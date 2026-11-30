@@ -206,6 +206,7 @@ rustup component add llvm-tools-preview
 - type は `feat` / `fix` / `docs` / `refactor` / `chore` / `perf`。
 - main へ直接 push しない。PR 経由で入れる。例外は、Nightly が自動で作る版上げのコミットだけである。
 - 版を上げるコミットは `release: vX.Y.Z`。
+- ISSUE の本文は `.github/ISSUE_TEMPLATE/` のテンプレートで書く。作業は `task.md`、不具合は `bug.md` を使う。作業の ISSUE で実装を縛るのは、整合性や達成に関わるものだけにする。不具合の ISSUE には対応方針を書かない。
 
 ## リリース
 
