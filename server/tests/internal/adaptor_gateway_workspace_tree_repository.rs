@@ -2735,7 +2735,9 @@ pub async fn test_限定実行木読取_変更のないrootを読み直さず識
     }
     assert_eq!(repository.load_all_trees().await.unwrap().0, before);
     connection.execute("UPDATE node_events SET timestamp = timestamp + 1000 WHERE tree_id = 'other-session' AND event_type = 'started'", []).unwrap();
-    assert!(repository.load_all_trees().await.is_err());
+    let (trees, failures) = repository.load_all_trees().await.unwrap();
+    assert_eq!(trees, [expected.clone()]);
+    assert!(failures.is_empty());
 }
 
 #[tokio::test]
@@ -2991,14 +2993,13 @@ pub async fn test_全実行木読取_同じworkspaceの破損木と正常木を�
         for _ in 0..2 {
             let (trees, failures) = repository.load_all_trees().await.unwrap();
             assert_eq!(trees.len(), 1);
-            assert_eq!(trees[0].executions().len(), 1);
-            assert_eq!(trees[0].executions()[0].execution_id, "healthy");
-            assert_eq!(failures.len(), 1);
-            assert_eq!(failures[0].0, "broken");
-            assert!(matches!(
-                failures[0].1,
-                WorkflowError::CorruptStoredState(_)
-            ));
+            assert_eq!(trees[0].executions().len(), 2);
+            assert_eq!(trees[0].unreadable_executions()[0].0.execution_id, "broken");
+            assert!(trees[0]
+                .executions()
+                .iter()
+                .any(|row| row.execution_id == "healthy" && row.unreadable_reason.is_none()));
+            assert!(failures.is_empty());
         }
         // When / Then
         connection

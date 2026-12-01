@@ -422,7 +422,10 @@ fn test_単独session_node完了事実は対象外nodeで拒否される() {
     // When
     let result = fold_execution_tree(TREE, &wrong_node.records);
     // Then
-    assert!(result.is_err());
+    assert_eq!(
+        result.unwrap().unwrap().aggregate.unreadable_reason(),
+        Some(&crate::domain::workflow::UnreadableReason::StateUnderivable)
+    );
 }
 
 #[test]
@@ -442,7 +445,10 @@ fn test_単独session_node完了事実はworkflowの木で拒否される() {
     // When
     let result = fold_execution_tree(TREE, &wrong_tree.records);
     // Then
-    assert!(result.is_err());
+    assert_eq!(
+        result.unwrap().unwrap().aggregate.unreadable_reason(),
+        Some(&crate::domain::workflow::UnreadableReason::StateUnderivable)
+    );
 }
 
 fn started_root(root: TreeRootFact) -> NodeFact {
@@ -3121,9 +3127,14 @@ fn test_repository所属の観測_旧実行木の不足だけを補い子の所�
         assert_eq!(derive_read_model(&folded).status, ExecutionStatus::Running);
     }
     log.push(root_meta, NodeFact::RepositoryRootObserved("/other".into()));
-    assert!(fold_execution_tree(TREE, &log.records)
-        .unwrap_err()
-        .contains("conflicting repository roots"));
+    assert_eq!(
+        fold_execution_tree(TREE, &log.records)
+            .unwrap()
+            .unwrap()
+            .aggregate
+            .unreadable_reason(),
+        Some(&crate::domain::workflow::UnreadableReason::StateUnderivable)
+    );
 }
 
 fn plan_sequence_log() -> FactLog {
@@ -3282,4 +3293,22 @@ fn test_事実の追記_session_nodeごとのsession状態を同じ走査から�
         assert!(session.facts.archived);
     }
     assert!(!folded.sessions.contains_key("main-exec"));
+}
+
+#[test]
+fn test_所属の矛盾した実行木は理由を保持して一度だけアーカイブできる() {
+    let (mut log, meta) = completed_standalone_log("/gone");
+    for path in ["/first", "/second"] {
+        log.push(meta.clone(), NodeFact::RepositoryRootObserved(path.into()));
+    }
+    let (fold, mut tree) = TreeFold::from_records(TREE, &log.records).unwrap().unwrap();
+    assert_eq!(
+        tree.aggregate.unreadable_reason(),
+        Some(&crate::domain::workflow::UnreadableReason::StateUnderivable)
+    );
+    assert!(fold.requires_restart(&log.records[0]));
+    assert_eq!(derive_read_model(&tree).status, ExecutionStatus::Unreadable);
+    assert!(derive_read_model(&tree).node_executions.is_empty());
+    assert!(tree.aggregate.archive(10.0).unwrap().is_some());
+    assert!(tree.aggregate.archive(11.0).unwrap().is_none());
 }

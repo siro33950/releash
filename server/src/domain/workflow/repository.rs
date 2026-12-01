@@ -29,6 +29,12 @@ pub struct ExecutionTreeArchiveTarget {
     pub status: crate::domain::workflow::ExecutionStatus,
 }
 
+/// 実行木のアーカイブと復元を記録し、その対象を読む。
+///
+/// 最初の事実が持つ所属の情報を読めない実行木は、どのメソッドも対象にしない。
+/// 一覧は返さず、ID を指定した読み取りと操作は `WorkflowError::NotFound` を返す。
+/// 保存された行を読む実装は、この実行木を見つけたとき、ログに
+/// `execution tree <id> is unreadable: ownership unreadable` の行を書く。`<id>` は実行木の ID である。
 #[async_trait::async_trait]
 pub trait ExecutionTreeArchiveRepository: Send + Sync {
     async fn location(
@@ -51,8 +57,12 @@ pub trait ExecutionTreeArchiveRepository: Send + Sync {
         repository_root: &str,
         timestamp: f64,
     ) -> Result<(), WorkflowError>;
+    /// アーカイブと復元の対象を読む。読み込めない実行木は、`status` が
+    /// `ExecutionStatus::Unreadable` の対象になる。
     async fn target(&self, execution_id: &str)
         -> Result<ExecutionTreeArchiveTarget, WorkflowError>;
+    /// 実行木をアーカイブする。受け付けるかは `ExecutionTree::archive` が決める。
+    /// 読み込めない実行木も、同じメソッドでアーカイブする。
     async fn archive(
         &self,
         execution_id: &ExecutionTreeId,
@@ -79,13 +89,11 @@ pub trait FacetRepository: Send + Sync {
     fn get(&self, kind: FacetKind, key: &str) -> Result<Facet, WorkflowError>;
 }
 
-pub struct WorkflowStartupRecord {
-    pub execution: crate::domain::workflow::entities::workflow_execution::ExecutionTree,
-    pub definition_error: Option<String>,
-}
-
+/// 起動時に続きを進める実行木を列挙する。
 #[async_trait::async_trait]
 pub trait WorkflowStartupRepository: Send + Sync {
+    /// 続きを進める候補の実行木の ID を返す。
+    ///
+    /// 最初の事実が持つ所属の情報を読めない実行木は返さない。
     async fn list_tree_ids(&self) -> Result<Vec<String>, WorkflowError>;
-    async fn load(&self, tree_id: &str) -> Result<Option<WorkflowStartupRecord>, WorkflowError>;
 }

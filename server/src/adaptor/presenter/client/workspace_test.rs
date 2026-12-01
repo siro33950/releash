@@ -69,6 +69,8 @@ fn nodes_json(tree: &WorkspaceTree) -> serde_json::Value {
 
 fn workflow_execution(execution_id: &str) -> WorkspaceExecution {
     WorkspaceExecution {
+        unreadable_reason: None,
+        started_at: 0.0,
         execution_id: execution_id.to_string(),
         launched_as: ExecutionTreeLaunch::Workflow,
         worktree_path: "/repo".to_string(),
@@ -773,13 +775,15 @@ fn test_workspaces一覧_持ち主の値と取得の状態を画面が読む名�
                                 "error": "nodes failed"
                             },
                             "snapshot": null,
-                            "executions": []
+                            "executions": [],
+                            "unreadableExecutions": []
                         },
                         {
                             "path": "/repo-worktrees/feature",
                             "status": {"state": "empty", "error": null},
                             "snapshot": {"nodes": []},
-                            "executions": []
+                            "executions": [],
+                            "unreadableExecutions": []
                         }
                     ]
                 },

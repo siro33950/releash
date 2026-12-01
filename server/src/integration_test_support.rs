@@ -835,6 +835,7 @@ pub mod workflow {
     pub use crate::adaptor::gateway::workflow::summary_query::{
         FacetFileQueryService, WorkflowDefinitionFileQueryService,
     };
+    pub use crate::domain::workflow::UnreadableReason;
     pub use crate::usecase::workflow::{FacetQueryService, WorkflowDefinitionQueryService};
 
     pub use crate::adaptor::controller::client::workflow::get_facet_inner;
@@ -1135,7 +1136,6 @@ pub mod workflow {
     pub use crate::usecase::workflow::runtime_resolver::WorkflowDefinitionResolver;
     pub use crate::usecase::workflow::runtime_resolver::WorkflowDefinitionResolverError;
     pub use crate::usecase::workflow::runtime_snapshot::RuntimeCommitSnapshot;
-    pub use crate::usecase::workflow::startup::check_startup_definition;
     pub use crate::usecase::workflow::startup::WorkflowStartupGateway;
     pub use crate::usecase::workflow::startup::WorkflowStartupUsecase;
     pub use crate::usecase::workflow::workspace_tree::WorkspaceNodeContentDto;

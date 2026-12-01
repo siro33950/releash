@@ -2,6 +2,22 @@ use super::*;
 use crate::domain::workflow::NodeFact;
 
 impl ExecutionTree {
+    /// 読み込めない実行木を、最初の事実が持つ所属の情報と、読み込めない理由から復元する。
+    ///
+    /// 状態は「読み込めない」になり、Node を持たない。`timestamp` は最初の事実の時刻である。
+    /// アーカイブの記録は、復元の後に `replay_archive` で反映する。
+    pub fn restore_unreadable(
+        tree_id: &str,
+        root: &crate::domain::workflow::TreeRootFact,
+        timestamp: f64,
+        reason: crate::domain::workflow::UnreadableReason,
+    ) -> Self {
+        Self {
+            state: RuntimeExecutionState::Unreadable(reason),
+            ..Self::restore_without_definition(tree_id, root, timestamp)
+        }
+    }
+
     pub fn restore_without_definition(
         tree_id: &str,
         root: &crate::domain::workflow::TreeRootFact,

@@ -550,9 +550,7 @@ pub(crate) mod canonical_runtime_owner_snapshot_tests {
     }
 
     #[test]
-    pub fn test_owner一覧_decodeとfoldの破損をdata_lossで返す() {
-        use releashd::test_support::integration::transport::classified_error;
-
+    pub fn test_owner一覧_decodeとfoldの破損を実行中のownerから除く() {
         for decode_failure in [true, false] {
             // Given
             let connection = connection_with_active_workflow_owners(1);
@@ -574,13 +572,10 @@ pub(crate) mod canonical_runtime_owner_snapshot_tests {
             }
 
             // When
-            let error = canonical_runtime_owner_snapshot(&connection, 1).unwrap_err();
+            let owners = canonical_runtime_owner_snapshot(&connection, 1).unwrap();
 
             // Then
-            assert_eq!(
-                classified_error(error).code,
-                connectrpc::ErrorCode::DataLoss
-            );
+            assert!(owners.is_empty());
         }
     }
 

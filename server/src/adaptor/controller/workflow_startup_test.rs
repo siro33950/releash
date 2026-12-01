@@ -1,6 +1,6 @@
 use super::*;
 use crate::domain::failure::{StorageFailureSource, TechnicalFailureNature};
-use crate::domain::workflow::repository::{WorkflowStartupRecord, WorkflowStartupRepository};
+use crate::domain::workflow::repository::WorkflowStartupRepository;
 use crate::usecase::workflow::startup::WorkflowStartupGateway;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -31,10 +31,6 @@ impl WorkflowStartupRepository for Trees {
             std::future::pending::<()>().await;
         }
         Ok(["first", "second"].map(String::from).into())
-    }
-
-    async fn load(&self, _: &str) -> Result<Option<WorkflowStartupRecord>, WorkflowError> {
-        Ok(None)
     }
 }
 
@@ -113,7 +109,7 @@ mod recovery_scenarios {
         super::recover(&crate::test_support::retry::test_retrying(), usecase).await
     }
     #[tokio::test]
-    async fn test_起動時復旧_列挙と定義確認とreconciliationの順序を所有する() {
+    async fn test_起動時復旧_列挙した実行木をそれぞれ再開する() {
         // Given
         let startup = Arc::new(Startup {
             calls: Mutex::new(Vec::new()),
@@ -127,13 +123,7 @@ mod recovery_scenarios {
         execute(&usecase).await.unwrap();
 
         // Then
-        let pass = [
-            "list",
-            "load:first",
-            "reconcile:first",
-            "load:second",
-            "reconcile:second",
-        ];
+        let pass = ["list", "reconcile:first", "reconcile:second"];
         let calls = startup.calls.lock().unwrap();
         assert_eq!(calls.first().unwrap(), "list");
         for tree in ["first", "second"] {
@@ -152,9 +142,10 @@ mod recovery_scenarios {
     }
 
     #[tokio::test]
-    async fn test_起動時復旧_定義確認に失敗したtreeを再生せず後続を処理して最初の失敗を返す() {
+    async fn test_起動時復旧_前進失敗後も後続を処理し競合なら再試行する() {
         for conflict in [false, true] {
-            for failure in ["load:first", "reconcile:first"] {
+            {
+                let failure = "reconcile:first";
                 // Given
                 let startup = Arc::new(Startup {
                     calls: Mutex::new(Vec::new()),
@@ -180,13 +171,7 @@ mod recovery_scenarios {
                         .iter()
                         .filter(|call| call.as_str() == "reconcile:first")
                         .count(),
-                    if conflict && failure == "reconcile:first" {
-                        2
-                    } else if conflict || failure == "reconcile:first" {
-                        1
-                    } else {
-                        0
-                    }
+                    if conflict { 2 } else { 1 }
                 );
             }
         }
@@ -215,9 +200,7 @@ mod recovery_scenarios {
     async fn test_起動時前進_競合後に読み直して再試行する() {
         for conflicts in [1, 5] {
             // Given
-            let mut repository = repository();
-            repository.unreadable = false;
-            let repository = Arc::new(repository);
+            let repository = Arc::new(Repository);
             let runtime = Arc::new(ConflictingStartup {
                 conflicts,
                 calls: Default::default(),
@@ -234,34 +217,20 @@ mod recovery_scenarios {
     }
 
     #[tokio::test]
-    async fn test_起動時復旧_定義不明と前進失敗を要対応として記録する() {
-        for unreadable in [false, true] {
+    async fn test_起動時復旧_前進失敗を要対応として記録する() {
+        {
             // Given
-            let mut repository = repository();
-            repository.unreadable = unreadable;
-            let repository = Arc::new(repository);
+            let repository = Arc::new(Repository);
             let runtime = Arc::new(FailedStartup::default());
             let usecase = WorkflowStartupUsecase::new(repository.clone(), runtime.clone());
 
             // When
             let (retrying, store) = crate::test_support::retry::test_retrying_with_store();
             let error = recover(&retrying, &usecase).await.unwrap_err();
-            if unreadable {
-                assert!(
-                    matches!(error, WorkflowError::IncompatibleStoredEvent(reason) if reason.contains("completion"))
-                );
-            } else {
-                assert!(
-                    matches!(error, WorkflowError::External(message) if message == "advancement failed")
-                );
-            }
-
-            // Then
-            assert!(repository.terminal.lock().unwrap().is_none());
-            assert_eq!(
-                runtime.0.load(std::sync::atomic::Ordering::SeqCst),
-                usize::from(!unreadable)
+            assert!(
+                matches!(error, WorkflowError::External(message) if message == "advancement failed")
             );
+            assert_eq!(runtime.0.load(std::sync::atomic::Ordering::SeqCst), 1);
             let observations = store.records("tree");
             assert_eq!(observations.len(), 1);
             assert!(observations[0].requires_attention);

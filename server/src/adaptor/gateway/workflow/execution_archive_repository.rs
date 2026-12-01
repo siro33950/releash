@@ -46,6 +46,21 @@ impl ExecutionTreeArchiveFactRepository {
         Ok(ExecutionTreeArchiveSnapshot { records })
     }
 
+    async fn archive_tree(
+        &self,
+        id: &str,
+    ) -> Result<crate::domain::workflow::services::fact_replay::FoldedTree, WorkflowError> {
+        let rows = fact_log::read_tree_rows_from(&self.backend, id).await?;
+        if rows
+            .first()
+            .and_then(|row| fact_log::owned_root(id, &row.detail))
+            .is_none()
+        {
+            return Err(WorkflowError::NotFound(id.into()));
+        }
+        fact_log::fold_tree_rows(id, &rows)?.ok_or_else(|| WorkflowError::NotFound(id.into()))
+    }
+
     async fn read_candidate_page(
         &self,
         after: Option<&str>,
@@ -53,25 +68,41 @@ impl ExecutionTreeArchiveFactRepository {
     ) -> Result<Vec<ExecutionTreeArchiveCandidate>, WorkflowError> {
         let after = after.unwrap_or("").to_string();
         self.backend.run_indexed(move |connection| {
+            use crate::adaptor::gateway::local_event_store::reader::storage_unavailable;
             let mut statement = connection.prepare(
-                "SELECT tree_id, json_extract(detail, '$.root.worktreePath'),
-                        json_extract(detail, '$.root.workspaceIdentity'),
-                        COALESCE(json_extract(detail, '$.root.repositoryRoot'),
-                          (SELECT json_extract(owner.detail, '$.repositoryRoot')
-                           FROM node_events owner WHERE owner.tree_id = node_events.tree_id
-                             AND owner.parent_id IS NULL AND owner.event_type = 'repository_root_observed'
-                           ORDER BY owner.seq LIMIT 1))
-                 FROM node_events WHERE tree_id > ?1 AND parent_id IS NULL AND event_type = 'started'
+                "SELECT tree_id, detail,
+                    (SELECT CASE WHEN json_valid(owner.detail) THEN json_extract(owner.detail, '$.repositoryRoot') END
+                     FROM node_events owner WHERE owner.tree_id = node_events.tree_id
+                       AND owner.parent_id IS NULL AND owner.event_type = 'repository_root_observed'
+                     ORDER BY owner.seq LIMIT 1)
+                 FROM node_events WHERE tree_id > ?1
                    AND seq = (SELECT MIN(root.seq) FROM node_events root WHERE root.tree_id = node_events.tree_id)
                    AND (?2 OR COALESCE((SELECT event_type FROM node_events archive
                      WHERE archive.tree_id = node_events.tree_id AND archive.parent_id IS NULL
                        AND archive.event_type IN ('archive_requested', 'restore_requested')
                      ORDER BY seq DESC LIMIT 1), '') != 'archive_requested')
-                 ORDER BY tree_id LIMIT 128"
-            ).map_err(|error| crate::adaptor::gateway::local_event_store::reader::storage_unavailable(&error))?;
-            statement.query_map(rusqlite::params![after, include_archived], |row| Ok(ExecutionTreeArchiveCandidate {
-                execution_id: row.get(0)?, worktree_path: row.get(1)?, workspace_identity: row.get(2)?, repository_root: row.get(3)?,
-            })).and_then(|rows| rows.collect()).map_err(|error| crate::adaptor::gateway::local_event_store::reader::storage_unavailable(&error))
+                 ORDER BY tree_id"
+            ).map_err(|error| storage_unavailable(&error))?;
+            let rows = statement.query_map(rusqlite::params![after, include_archived], |row| {
+                let id: String = row.get(0)?;
+                let detail: String = row.get(1)?;
+                let Some(root) = fact_log::owned_root(&id, &detail) else {
+                    return Ok(None);
+                };
+                Ok(Some(ExecutionTreeArchiveCandidate {
+                    execution_id: id,
+                    worktree_path: root.worktree_path,
+                    workspace_identity: root.workspace_identity,
+                    repository_root: match root.repository_root {
+                        Some(root) => Some(root),
+                        None => row.get(2)?,
+                    },
+                }))
+            }).map_err(|error| storage_unavailable(&error))?;
+            rows.filter_map(Result::transpose)
+                .take(128)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| storage_unavailable(&error))
         }).await.map_err(|error| WorkflowError::from(fact_log::FactReadError::Query(error)))
     }
 
@@ -98,10 +129,8 @@ impl ExecutionTreeArchiveFactRepository {
             .await
             .map_err(|error| WorkflowError::from(fact_log::FactReadError::Query(error)))?
             .ok_or_else(|| WorkflowError::NotFound(execution_id.to_string()))?;
-        let root = fact_log::record_from_row(&row)
-            .map_err(WorkflowError::external)?
-            .ok_or_else(|| WorkflowError::NotFound(execution_id.to_string()))?;
-        fact_log::append_single_fact(store, &root.meta, &fact, (timestamp * 1000.0) as i64).await
+        let meta = fact_log::node_meta_from_row(&row).map_err(WorkflowError::CorruptStoredState)?;
+        fact_log::append_single_fact(store, &meta, &fact, (timestamp * 1000.0) as i64).await
     }
 }
 
@@ -125,8 +154,7 @@ impl ExecutionTreeArchiveRepository for ExecutionTreeArchiveFactRepository {
             .await
             .map_err(|error| WorkflowError::from(fact_log::FactReadError::Query(error)))?
             .ok_or_else(|| WorkflowError::NotFound(execution_id.into()))?;
-        let mut root = super::stored_definition::read_tree_header(&row.detail)
-            .map_err(WorkflowError::CorruptStoredState)?
+        let mut root = fact_log::owned_root(&row.tree_id, &row.detail)
             .ok_or_else(|| WorkflowError::NotFound(execution_id.into()))?;
         if root.repository_root.is_none() {
             let id = execution_id.to_string();
@@ -230,10 +258,7 @@ impl ExecutionTreeArchiveRepository for ExecutionTreeArchiveFactRepository {
         &self,
         execution_id: &str,
     ) -> Result<ExecutionTreeArchiveTarget, WorkflowError> {
-        let folded = fact_log::fold_tree_from(&self.backend, execution_id)
-            .await
-            .map_err(WorkflowError::from)?
-            .ok_or_else(|| WorkflowError::NotFound(execution_id.to_string()))?;
+        let folded = self.archive_tree(execution_id).await?;
         let status =
             crate::domain::workflow::services::fact_replay::derive_read_model(&folded).status;
         Ok(ExecutionTreeArchiveTarget {
@@ -250,10 +275,7 @@ impl ExecutionTreeArchiveRepository for ExecutionTreeArchiveFactRepository {
         execution_id: &ExecutionTreeId,
         archived_at: f64,
     ) -> Result<(), WorkflowError> {
-        let mut tree = fact_log::fold_tree_from(&self.backend, execution_id.as_str())
-            .await
-            .map_err(WorkflowError::from)?
-            .ok_or_else(|| WorkflowError::NotFound(execution_id.to_string()))?;
+        let mut tree = self.archive_tree(execution_id.as_str()).await?;
         if let Some(fact) = tree.aggregate.archive(archived_at)? {
             return self.append(execution_id.as_str(), fact, archived_at).await;
         }
@@ -265,10 +287,7 @@ impl ExecutionTreeArchiveRepository for ExecutionTreeArchiveFactRepository {
         execution_id: &ExecutionTreeId,
         restored_at: f64,
     ) -> Result<(), WorkflowError> {
-        let mut tree = fact_log::fold_tree_from(&self.backend, execution_id.as_str())
-            .await
-            .map_err(WorkflowError::from)?
-            .ok_or_else(|| WorkflowError::NotFound(execution_id.to_string()))?;
+        let mut tree = self.archive_tree(execution_id.as_str()).await?;
         if let Some(fact) = tree.aggregate.restore_archive() {
             self.append(execution_id.as_str(), fact, restored_at)
                 .await?;

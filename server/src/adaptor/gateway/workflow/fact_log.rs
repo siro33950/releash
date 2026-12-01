@@ -701,16 +701,119 @@ pub async fn read_tree_records_from(
     backend: &FactLogReadBackend,
     tree_id: &str,
 ) -> Result<Vec<NodeFactRecord>, FactReadError> {
+    let rows = read_tree_rows_from(backend, tree_id).await?;
+    records_from_tree_rows(&rows).map_err(FactReadError::Corrupt)
+}
+
+pub(super) async fn read_tree_rows_from(
+    backend: &FactLogReadBackend,
+    tree_id: &str,
+) -> Result<Vec<NodeEventRow>, FactReadError> {
     let tree_id_owned = tree_id.to_string();
-    let rows = backend
+    backend
         .run_indexed(move |connection| {
             node_events::read_tree(connection, &tree_id_owned).map_err(|error| {
                 crate::adaptor::gateway::local_event_store::reader::storage_unavailable(&error)
             })
         })
         .await
-        .map_err(FactReadError::Query)?;
-    records_from_tree_rows(&rows).map_err(FactReadError::Corrupt)
+        .map_err(FactReadError::Query)
+}
+
+pub(crate) fn owned_root(
+    tree_id: &str,
+    detail: &str,
+) -> Option<super::stored_definition::TreeRootHeader> {
+    let root = super::stored_definition::read_tree_header(detail)
+        .ok()
+        .flatten()
+        .filter(|root| {
+            !root.workspace_identity.trim().is_empty()
+                && crate::domain::workflow::TreeRootFact::valid_worktree_path(&root.worktree_path)
+        });
+    if root.is_none() {
+        log::warn!("execution tree {tree_id} is unreadable: ownership unreadable");
+    }
+    root
+}
+
+pub(crate) fn unreadable_tree(
+    rows: &[NodeEventRow],
+) -> Option<crate::domain::workflow::services::fact_replay::FoldedTree> {
+    use crate::domain::workflow::{
+        entities::workflow_execution::ExecutionTree, services::fact_replay::FoldedTree,
+        TreeRootFact, UnreadableReason,
+    };
+    let first = rows.first()?;
+    let header = owned_root(&first.tree_id, &first.detail)?;
+    let root = TreeRootFact {
+        workspace_identity: header.workspace_identity,
+        worktree_path: header.worktree_path,
+        repository_root: header.repository_root,
+        launched_as: header.launched_as,
+        request: String::new(),
+        definition: None,
+        workflow_name: String::new(),
+    };
+    let terminal = terminal_fact_in_rows(rows).unwrap_or(false);
+    let reason = rows.iter().find_map(|row| {
+        if row.event_type == "started"
+            && terminal
+            && super::stored_definition::decode_terminal_started(&row.detail).is_ok()
+            && node_meta_from_row(row).is_ok()
+        {
+            return None;
+        }
+        let fact_type = row.event_type.clone();
+        if !terminal
+            && row.seq == first.seq
+            && super::stored_definition::definition_error(&row.detail)
+                .ok()
+                .flatten()
+                .is_some()
+        {
+            return Some(UnreadableReason::DefinitionUnreadable { fact_type });
+        }
+        record_from_row(row)
+            .err()
+            .map(|_| match fact_codec::decode(&row.event_type, &row.detail) {
+                Err(fact_codec::NodeFactDecodeError::UnknownEventType(_)) => {
+                    UnreadableReason::UnknownFactType { fact_type }
+                }
+                _ => UnreadableReason::FactShapeMismatch { fact_type },
+            })
+    })?;
+    let mut aggregate = ExecutionTree::restore_unreadable(
+        &first.tree_id,
+        &root,
+        first.timestamp_ms as f64 / 1000.0,
+        reason,
+    );
+    for row in rows.iter().filter(|row| row.parent_id.is_none()) {
+        match row.event_type.as_str() {
+            "archive_requested" | "restore_requested" => {
+                match record_from_row(row)
+                    .ok()
+                    .flatten()
+                    .map(|record| record.fact)
+                {
+                    Some(NodeFact::ArchiveRequested(fact)) => aggregate.replay_archive(Some(fact)),
+                    Some(NodeFact::RestoreRequested) => aggregate.replay_archive(None),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(FoldedTree {
+        aggregate,
+        root,
+        artifact_contracts: Default::default(),
+        runtime_failure_reasons: Default::default(),
+        session_activities: Default::default(),
+        session_display_names: Default::default(),
+        sessions: Default::default(),
+    })
 }
 
 pub(crate) fn terminal_fact_in_rows(rows: &[NodeEventRow]) -> Result<bool, String> {
@@ -1012,7 +1115,19 @@ pub async fn reconcile_tree_pass(
         .await
         .map_err(FactReadError::Query)?;
     let mut head = rows.last().map_or(0, |row| row.seq);
-    let records = records_from_tree_rows(&rows).map_err(FactReadError::Corrupt)?;
+    let records = match records_from_tree_rows(&rows) {
+        Ok(records) => records,
+        Err(error) => {
+            return unreadable_tree(&rows)
+                .map(|folded| {
+                    Some(TreeReconciliation {
+                        folded,
+                        starts: Vec::new(),
+                    })
+                })
+                .ok_or_else(|| FactReadError::Corrupt(error).into())
+        }
+    };
     drop(rows);
     let Some(folded) =
         crate::domain::workflow::services::fact_replay::fold_execution_tree(tree_id, &records)
@@ -1166,19 +1281,15 @@ pub(crate) async fn list_tree_roots(
 ) -> Result<Vec<(String, super::stored_definition::TreeRootHeader)>, FactReadError> {
     let rows = backend
         .run_indexed(move |connection| {
-            node_events::list_tree_roots(connection, "started").map_err(|error| {
+            node_events::first_tree_rows(connection, None).map_err(|error| {
                 crate::adaptor::gateway::local_event_store::reader::storage_unavailable(&error)
             })
         })
         .await
         .map_err(FactReadError::Query)?;
-    let mut seen = std::collections::HashSet::new();
     let mut roots = Vec::new();
     for row in rows {
-        if !seen.insert(row.tree_id.clone()) {
-            continue;
-        }
-        let Some(root) = super::stored_definition::read_tree_header(&row.detail)? else {
+        let Some(root) = owned_root(&row.tree_id, &row.detail) else {
             continue;
         };
         if worktree_path.is_none_or(|wanted| wanted == root.worktree_path) {
@@ -1202,9 +1313,23 @@ pub async fn fold_tree_from(
     backend: &FactLogReadBackend,
     tree_id: &str,
 ) -> Result<Option<crate::domain::workflow::services::fact_replay::FoldedTree>, FactReadError> {
-    let records = read_tree_records_from(backend, tree_id).await?;
-    crate::domain::workflow::services::fact_replay::fold_execution_tree(tree_id, &records)
-        .map_err(FactReadError::Corrupt)
+    let rows = read_tree_rows_from(backend, tree_id).await?;
+    fold_tree_rows(tree_id, &rows)
+}
+
+pub(super) fn fold_tree_rows(
+    tree_id: &str,
+    rows: &[NodeEventRow],
+) -> Result<Option<crate::domain::workflow::services::fact_replay::FoldedTree>, FactReadError> {
+    match records_from_tree_rows(rows) {
+        Ok(records) => {
+            crate::domain::workflow::services::fact_replay::fold_execution_tree(tree_id, &records)
+                .map_err(FactReadError::Corrupt)
+        }
+        Err(error) => unreadable_tree(rows)
+            .map(Some)
+            .ok_or(FactReadError::Corrupt(error)),
+    }
 }
 
 /// fold 済み read model から実行 metadata record を導出する。

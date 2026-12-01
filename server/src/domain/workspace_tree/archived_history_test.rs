@@ -108,3 +108,32 @@ fn test_archive履歴の値_sessionとworkflowの識別子と名前と時刻を�
         ("workflow-id", "Workflow title", 12.5)
     );
 }
+
+#[test]
+fn test_読み込めない実行は開始時刻とid順で表示しアーカイブ後は履歴にも含めない() {
+    use crate::domain::workflow::{ExecutionStatus, UnreadableReason};
+    let unreadable = |id, started_at| {
+        let mut row = execution(id, ExecutionTreeLaunch::Workflow);
+        row.status = ExecutionStatus::Unreadable;
+        row.unreadable_reason = Some(UnreadableReason::StateUnderivable);
+        row.started_at = started_at;
+        row
+    };
+    let tree = tree(
+        vec![],
+        vec![
+            unreadable("c", 2.0),
+            unreadable("b", 1.0),
+            unreadable("a", 1.0),
+            archived(unreadable("d", 0.0), 3.0),
+        ],
+    );
+    let ids: Vec<_> = tree
+        .unreadable_executions()
+        .into_iter()
+        .map(|(row, _)| row.execution_id.as_str())
+        .collect();
+    assert_eq!(ids, ["a", "b", "c"]);
+    assert!(tree.archived_history(None).is_empty());
+    assert!(tree.card_executions().is_empty());
+}

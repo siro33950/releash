@@ -333,7 +333,7 @@ impl SqliteWorkspaceQueryService {
         for execution in executions {
             let (_, record) = &*execution;
             let keep = match status {
-                Some(ExecutionStatusFilter::Active) => !record.status.is_finished(),
+                Some(ExecutionStatusFilter::Active) => record.status.is_active(),
                 None => true,
             };
             if keep {
@@ -342,9 +342,10 @@ impl SqliteWorkspaceQueryService {
         }
         // 旧一覧と同じ並び: active が先、次に更新時刻の新しい順、最後に id。
         records.sort_by(|left, right| {
-            left.status
-                .is_finished()
-                .cmp(&right.status.is_finished())
+            right
+                .status
+                .is_active()
+                .cmp(&left.status.is_active())
                 .then_with(|| {
                     f64::from_bits(right.updated_at_bits)
                         .total_cmp(&f64::from_bits(left.updated_at_bits))

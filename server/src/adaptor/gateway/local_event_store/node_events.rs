@@ -193,6 +193,7 @@ pub(crate) fn standalone_roots_after(
 
 /// First root fact (`parent_id IS NULL`) of the given event type in one tree,
 /// selected by the smallest seq.
+#[cfg(any(test, feature = "test-support"))]
 pub fn first_root_row_of_tree(
     connection: &Connection,
     tree_id: &str,
@@ -249,6 +250,7 @@ pub fn latest_row_for_node_with_event_types(
     rows.next().transpose()
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn first_row_for_tree_with_event_types(
     connection: &Connection,
     tree_id: &str,
@@ -303,9 +305,30 @@ pub fn first_row_of_tree(
     rows.next().transpose()
 }
 
+pub(crate) fn first_tree_rows(
+    connection: &Connection,
+    ids: Option<&[String]>,
+) -> Result<Vec<NodeEventRow>, rusqlite::Error> {
+    let (filter, ids) = match ids {
+        Some(ids) => (
+            "WHERE tree_id IN (SELECT value FROM json_each(?1))",
+            Some(serde_json::to_string(ids).expect("serializable tree IDs")),
+        ),
+        None => ("", None),
+    };
+    let mut statement = connection.prepare(&format!(
+        "SELECT {ROW_COLUMNS} FROM node_events WHERE (tree_id, seq) IN
+         (SELECT tree_id, MIN(seq) FROM node_events {filter} GROUP BY tree_id)
+         ORDER BY timestamp, tree_id"
+    ))?;
+    let rows = statement.query_map(rusqlite::params_from_iter(ids), row_from_sql)?;
+    rows.collect()
+}
+
 /// List every root fact of the given event type (`parent_id IS NULL`),
 /// oldest tree first. The event type is a caller-provided narrowing value so
 /// the fact vocabulary stays owned by the domain.
+#[cfg(any(test, feature = "test-support"))]
 pub fn list_tree_roots(
     connection: &Connection,
     root_event_type: &str,
@@ -336,6 +359,7 @@ pub fn tree_root_identities(
     rows.collect()
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn first_root_rows_for_trees(
     connection: &Connection,
     tree_ids: &[String],

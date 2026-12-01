@@ -233,6 +233,11 @@ fn synthesized_metadata_events(execution: &WorkflowExecutionMetadata) -> Vec<Wor
             });
         }
         ExecutionStatus::Running => {}
+        ExecutionStatus::Unreadable => {
+            if let WorkflowEvent::NodeStarted { node_name, .. } = &mut events[1] {
+                *node_name = "missing".into();
+            }
+        }
     }
     events
 }

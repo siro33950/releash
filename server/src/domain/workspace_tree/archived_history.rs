@@ -56,6 +56,7 @@ impl WorkspaceTree {
     ///
     /// Session として起動した実行は、Session が Archive 済みのものを返す。
     /// Workflow として起動した実行は、この Workspace の worktree で動き、Archive の記録があるものを返す。
+    /// 読み込めない実行は、Archive の記録があっても返さない。
     ///
     /// 並べる時刻は `ArchivedExecution::ordered_at` が決める。
     /// 時刻が同じ実行は、`ArchivedExecution::id` の順に並べる。
@@ -65,6 +66,7 @@ impl WorkspaceTree {
         let mut entries = self
             .executions()
             .iter()
+            .filter(|execution| execution.unreadable_reason.is_none())
             .filter_map(|execution| {
                 let archive = execution.archive.as_ref()?;
                 let entry = match execution.launched_as {
@@ -99,6 +101,30 @@ impl WorkspaceTree {
                 .then_with(|| left.id().cmp(right.id()))
         });
         entries
+    }
+
+    /// 画面に出す、読み込めない実行を、理由と一緒に返す。
+    ///
+    /// Archive の記録がある実行は返さない。
+    /// 開始の時刻の古い順に並べる。時刻が同じ実行は、実行の ID の順に並べる。
+    pub fn unreadable_executions(
+        &self,
+    ) -> Vec<(
+        &WorkspaceExecution,
+        &crate::domain::workflow::UnreadableReason,
+    )> {
+        let mut rows: Vec<_> = self
+            .executions()
+            .iter()
+            .filter(|execution| execution.archive.is_none())
+            .filter_map(|execution| Some((execution, execution.unreadable_reason.as_ref()?)))
+            .collect();
+        rows.sort_by(|(a, _), (b, _)| {
+            a.started_at
+                .total_cmp(&b.started_at)
+                .then_with(|| a.execution_id.cmp(&b.execution_id))
+        });
+        rows
     }
 }
 

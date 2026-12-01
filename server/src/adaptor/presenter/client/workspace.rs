@@ -119,10 +119,43 @@ fn worktree(row: &WorkspaceListWorktree) -> Result<wire::WorkspaceWorktreeList, 
                 node_count: nodes.node_count() as u64,
             })
             .collect(),
+        unreadable_executions: row
+            .tree
+            .value
+            .iter()
+            .flat_map(WorkspaceTree::unreadable_executions)
+            .map(|(execution, reason)| unreadable_execution(execution, reason))
+            .collect(),
         path: Some(row.worktree.path.clone()),
         status: Some(status(&row.tree, empty)),
         snapshot,
     })
+}
+
+fn unreadable_execution(
+    execution: &crate::domain::workspace_tree::WorkspaceExecution,
+    reason: &crate::domain::workflow::UnreadableReason,
+) -> wire::UnreadableExecution {
+    use crate::domain::workflow::UnreadableReason;
+    use wire::UnreadableCause;
+    let (cause, fact_type) = match reason {
+        UnreadableReason::UnknownFactType { fact_type } => {
+            (UnreadableCause::UnknownFactType, Some(fact_type.clone()))
+        }
+        UnreadableReason::FactShapeMismatch { fact_type } => {
+            (UnreadableCause::FactShapeMismatch, Some(fact_type.clone()))
+        }
+        UnreadableReason::DefinitionUnreadable { fact_type } => (
+            UnreadableCause::DefinitionUnreadable,
+            Some(fact_type.clone()),
+        ),
+        UnreadableReason::StateUnderivable => (UnreadableCause::StateUnderivable, None),
+    };
+    wire::UnreadableExecution {
+        execution_id: execution.execution_id.clone(),
+        cause: cause as i32,
+        fact_type,
+    }
 }
 
 fn tree_snapshot(tree: &WorkspaceTree) -> Result<wire::WorkspaceTreeSnapshot, String> {

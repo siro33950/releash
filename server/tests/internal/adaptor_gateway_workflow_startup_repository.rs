@@ -12,8 +12,9 @@ use releashd::test_support::integration::workflow::StoredWorkflowStartupReposito
 use releashd::test_support::integration::workflow::WorkflowError;
 use releashd::test_support::integration::workflow::WorkflowStartupRepository;
 
+use releashd::test_support::integration::workflow::{fold_tree_from, FactLogReadBackend};
 #[tokio::test]
-pub async fn test_起動時判定_rootと最初の終端だけで復元し通常の事実をdecodeしない() {
+pub async fn test_起動時判定_終端の前に壊れた事実がある木は所属を保ち読み込めない() {
     // Given
     let dir = tempfile::tempdir().unwrap();
     let store = LocalEventStore::open(LocalEventStoreConfig::production(
@@ -70,22 +71,33 @@ pub async fn test_起動時判定_rootと最初の終端だけで復元し通常
     )
     .await
     .unwrap();
-    let repository = StoredWorkflowStartupRepository(store);
+    let repository = StoredWorkflowStartupRepository(store.clone());
 
     // When
-    let record = repository.load("tree").await.unwrap().unwrap();
+    let record = fold_tree_from(&FactLogReadBackend::Live(store.clone()), "tree")
+        .await
+        .unwrap()
+        .unwrap();
 
     // Then
-    assert_eq!(record.execution.state(), &RuntimeExecutionState::Completed);
-    assert_eq!(record.execution.updated_at, 3.0);
-    assert!(record.definition_error.is_none());
-    assert!(record.execution.workflow.is_none());
+    assert!(matches!(
+        record.aggregate.state(),
+        RuntimeExecutionState::Unreadable(_)
+    ));
+    assert_eq!(record.aggregate.started_at, 1.0);
+    assert!(record.aggregate.node_executions.is_empty());
+    assert!(record.aggregate.workflow.is_none());
     assert_eq!(repository.list_tree_ids().await.unwrap(), ["tree"]);
-    assert!(repository.load("missing").await.unwrap().is_none());
+    assert!(
+        fold_tree_from(&FactLogReadBackend::Live(store.clone()), "missing")
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]
-pub async fn test_起動時判定_壊れた終端を読取失敗として返す() {
+pub async fn test_起動時判定_壊れた終端を読み込めない状態として返す() {
     // Given
     let dir = tempfile::tempdir().unwrap();
     let store = LocalEventStore::open(LocalEventStoreConfig::production(
@@ -122,10 +134,15 @@ pub async fn test_起動時判定_壊れた終端を読取失敗として返す(
         .await
         .unwrap();
     // When / Then
-    assert!(StoredWorkflowStartupRepository(store)
-        .load("tree")
-        .await
-        .is_err());
+    assert!(matches!(
+        fold_tree_from(&FactLogReadBackend::Live(store), "tree")
+            .await
+            .unwrap()
+            .unwrap()
+            .aggregate
+            .state(),
+        RuntimeExecutionState::Unreadable(_)
+    ));
 }
 
 #[tokio::test]
@@ -157,14 +174,14 @@ pub async fn test_起動時判定_読取後に追記された最新の終端状�
         )
         .await
         .unwrap();
-        let repository = StoredWorkflowStartupRepository(store.clone());
-        assert!(repository
-            .load("tree")
-            .await
-            .unwrap()
-            .unwrap()
-            .execution
-            .is_active());
+        assert!(
+            fold_tree_from(&FactLogReadBackend::Live(store.clone()), "tree")
+                .await
+                .unwrap()
+                .unwrap()
+                .aggregate
+                .is_active()
+        );
         releashd::test_support::integration::workflow::append_single_fact(
             &store,
             &root.meta,
@@ -177,15 +194,15 @@ pub async fn test_起動時判定_読取後に追記された最新の終端状�
             releashd::test_support::integration::workflow::read_tree_records(&store, "tree")
                 .await
                 .unwrap();
-        releashd::test_support::integration::workflow::check_startup_definition(
-            &repository,
-            "tree",
-        )
-        .await
-        .unwrap();
-        let latest = repository.load("tree").await.unwrap().unwrap();
+        fold_tree_from(&FactLogReadBackend::Live(store.clone()), "tree")
+            .await
+            .unwrap();
+        let latest = fold_tree_from(&FactLogReadBackend::Live(store.clone()), "tree")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(
-            latest.execution.is_active(),
+            latest.aggregate.is_active(),
             concurrent.terminal_state().is_none()
         );
         assert_eq!(
@@ -228,21 +245,16 @@ pub async fn test_起動時判定_書込口を閉じても保存済み終端を�
         .await
         .unwrap();
     store.close_write_queue_for_tests();
-    let repository = StoredWorkflowStartupRepository(store.clone());
     for _ in 0..2 {
-        releashd::test_support::integration::workflow::check_startup_definition(
-            &repository,
-            "tree",
-        )
-        .await
-        .unwrap();
+        fold_tree_from(&FactLogReadBackend::Live(store.clone()), "tree")
+            .await
+            .unwrap();
         assert_eq!(
-            repository
-                .load("tree")
+            fold_tree_from(&FactLogReadBackend::Live(store.clone()), "tree")
                 .await
                 .unwrap()
                 .unwrap()
-                .execution
+                .aggregate
                 .state(),
             &RuntimeExecutionState::Aborted
         );
@@ -295,20 +307,15 @@ pub async fn test_起動時判定_書込口を閉じても未終端と異なる�
                 .await
                 .unwrap();
         store.close_write_queue_for_tests();
-        let repository = StoredWorkflowStartupRepository(store.clone());
-        releashd::test_support::integration::workflow::check_startup_definition(
-            &repository,
-            "tree",
-        )
-        .await
-        .unwrap();
+        fold_tree_from(&FactLogReadBackend::Live(store.clone()), "tree")
+            .await
+            .unwrap();
         assert_eq!(
-            repository
-                .load("tree")
+            fold_tree_from(&FactLogReadBackend::Live(store.clone()), "tree")
                 .await
                 .unwrap()
                 .unwrap()
-                .execution
+                .aggregate
                 .is_active(),
             terminal.is_none()
         );
@@ -335,7 +342,7 @@ pub async fn test_起動時判定_読取失敗を成功や競合に変換しな�
         releashd::test_support::integration::platform::LocalEventQueryError::QueryBusy,
     ));
     let error = StoredWorkflowStartupRepository(store)
-        .load("tree")
+        .list_tree_ids()
         .await
         .err()
         .unwrap();
@@ -351,8 +358,8 @@ pub async fn test_起動時判定_存在しない実行木の確認で追記し�
         std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
     ))
     .unwrap();
-    let repository = StoredWorkflowStartupRepository(store);
-    releashd::test_support::integration::workflow::check_startup_definition(&repository, "missing")
+    let repository = StoredWorkflowStartupRepository(store.clone());
+    fold_tree_from(&FactLogReadBackend::Live(store.clone()), "missing")
         .await
         .unwrap();
     assert!(repository.list_tree_ids().await.unwrap().is_empty());
@@ -372,7 +379,11 @@ pub async fn test_起動時読取_実経路で失敗分類を保持する() {
     for (failure, expected) in ReadFailure::cases() {
         store.fail_next_read(failure);
         // When
-        let error = repository.load("tree").await.err().expect("read must fail");
+        let error = repository
+            .list_tree_ids()
+            .await
+            .err()
+            .expect("read must fail");
         // Then
         assert_eq!(classified_error(error).code, expected);
     }

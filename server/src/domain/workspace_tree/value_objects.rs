@@ -252,6 +252,10 @@ pub struct WorkspaceExecution {
     pub worktree_path: String,
     pub workflow_name: String,
     pub status: ExecutionStatus,
+    /// 実行木が読み込めない理由。`status` が `ExecutionStatus::Unreadable` のときだけ持つ。
+    pub unreadable_reason: Option<crate::domain::workflow::UnreadableReason>,
+    /// 最初の事実の時刻。1970 年からの秒。
+    pub(crate) started_at: f64,
     pub(crate) updated_at: f64,
     pub archive: Option<crate::domain::workflow::ExecutionTreeArchiveRecord>,
     /// Session として起動した実行木の session。

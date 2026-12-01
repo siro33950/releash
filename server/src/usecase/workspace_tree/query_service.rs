@@ -11,6 +11,8 @@ pub trait WorkspaceQueryService: Send + Sync {
         node_ids: &[String],
     ) -> SessionNodeResolutionDto;
 
+    /// Node の詳細を読む。読み込めない実行木は Node を持たないので、探す対象にならない。
+    /// 同じ Workspace に読み込めない実行木があっても、読み取りは成功する。
     async fn node_detail(
         &self,
         workspace_identity: &WorkspaceIdentity,
@@ -22,6 +24,11 @@ pub trait WorkspaceQueryService: Send + Sync {
         node_execution_id: &str,
     ) -> Result<crate::usecase::workflow::WorkflowGetOutputResult, WorkflowError>;
 
+    /// workflow として起動した実行木の要約を読む。
+    ///
+    /// 読み込めない実行木があっても、読み取りは成功する。読み込めない実行木は、状態が
+    /// `ExecutionStatus::Unreadable` の要約になり、`ExecutionStatusFilter::Active` には当たらない。
+    /// 最初の事実が持つ所属の情報を読めない実行木は返さない。
     async fn execution_summaries(
         &self,
         workspace_identity: Option<&WorkspaceIdentity>,

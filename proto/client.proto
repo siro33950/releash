@@ -812,6 +812,8 @@ message ExecutionStatusView {
     running = 0 [(json_enum_name) = "running"];
     completed = 2 [(json_enum_name) = "completed"];
     aborted = 3 [(json_enum_name) = "aborted"];
+    // 保存された内容が原因で、今の版が読み込めない。この状態の実行木は Node を持たない。
+    unreadable = 4 [(json_enum_name) = "unreadable"];
   }
   optional Value value = 1 [json_name = "value", (json_required) = true];
 }
@@ -1978,10 +1980,35 @@ message WorktreeExecutionSummary {
   string status = 5;
   uint64 node_count = 6;
 }
+// 今の版が実行木を読み込めない原因。
+enum UnreadableCause {
+  UNREADABLE_CAUSE_UNSPECIFIED = 0;
+  // 今の版が知らない種類の事実がある。
+  UNREADABLE_CAUSE_UNKNOWN_FACT_TYPE = 1 [(json_enum_name) = "unknownFactType"];
+  // 事実の中身の形が、今の版と合わない。
+  UNREADABLE_CAUSE_FACT_SHAPE_MISMATCH = 2 [(json_enum_name) = "factShapeMismatch"];
+  // 終わっていない実行木で、開始時に記録した workflow 定義を今の版で読めない。
+  UNREADABLE_CAUSE_DEFINITION_UNREADABLE = 3 [(json_enum_name) = "definitionUnreadable"];
+  // 事実は 1 件ずつ復元できるが、その並びから実行木の状態を導けない。
+  UNREADABLE_CAUSE_STATE_UNDERIVABLE = 4 [(json_enum_name) = "stateUnderivable"];
+}
+// 保存された内容が原因で、今の版が読み込めない実行木。
+// Archive するには、`ArchiveWorkspaceWorkflowExecution` に `execution_id` を渡す。
+message UnreadableExecution {
+  // 実行木の ID。
+  string execution_id = 1;
+  UnreadableCause cause = 2;
+  // 復元できなかった事実の種類の名前。
+  // `cause` が `UNREADABLE_CAUSE_STATE_UNDERIVABLE` のときは無い。
+  optional string fact_type = 3;
+}
 message WorkspaceWorktreeList {
   reserved 4;
   reserved "workflow_history";
   repeated WorktreeExecutionSummary executions = 6;
+  // この worktree に属する、読み込めない実行木。Archive 済みのものは含まない。
+  // 開始の時刻の古い順に並ぶ。`executions` と `snapshot` には含まない。
+  repeated UnreadableExecution unreadable_executions = 7;
   optional string path = 1 [json_name = "path", (json_required) = true];
   optional WorkspaceListStatus status = 2 [json_name = "status", (json_required) = true];
   optional WorkspaceTreeSnapshot snapshot = 3 [json_name = "snapshot", (json_nullable) = true];

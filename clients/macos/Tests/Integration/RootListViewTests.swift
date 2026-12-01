@@ -624,3 +624,88 @@ final class RootListViewTests: IntegrationTestCase {
     await model.stop()
   }
 }
+
+extension RootListViewTests {
+  @MainActor func testUnreadableExecutionShowsItsIDAndFactAndOffersOnlyArchive() async throws {
+    // Given
+    let http = TestHTTPClient()
+    let path = "/repo"
+    let execution = "execution-from-earlier-version"
+    var tree = Releash_Client_V1_WorkspaceWorktreeList()
+    tree.path = path
+    tree.snapshot.nodes.items = [
+      .with {
+        $0.node.id = "healthy"
+        $0.node.title = "Healthy workflow"
+        $0.node.contentKind.value = .command
+        $0.node.status.value = .attention
+      }
+    ]
+    tree.unreadableExecutions = [
+      .with {
+        $0.executionID = execution
+        $0.cause = .unknownFactType
+        $0.factType = "future_fact"
+      }
+    ]
+    var repository = Releash_Client_V1_WorkspaceRepositoryList()
+    repository.path = path
+    repository.worktrees.items = [tree]
+    http.state.withLock { $0.repositories = [repository] }
+    let model = try await testModel(http)
+    // When: select the worktree containing both executions.
+    model.selectWorktree(path)
+    let host = await ViewHarness(RootListView(model: model, path: path))
+    defer { host.close() }
+
+    // Then
+    try await eventuallyView(host) {
+      let healthy = host.element("root:healthy")
+      return healthy?.value == "attention" && healthy?.label.contains("Healthy workflow") == true
+        && host.texts().contains { $0.contains(execution) }
+        && host.texts().contains { $0.contains("future_fact") }
+    }
+    let reasons: [(Releash_Client_V1_UnreadableCause, String?, String)] = [
+      (.unknownFactType, "future_fact", "unknown|unrecognized|未知|知らない|未対応"),
+      (.factShapeMismatch, "session_attached", "shape|incompatible|mismatch|不一致|形式|形"),
+      (.definitionUnreadable, "started", "definition|定義"),
+      (.stateUnderivable, nil, "deriv|reconstruct|状態.*(導|復元|構築)"),
+    ]
+    var previousFact: String?
+    for (cause, fact, meaning) in reasons {
+      // Given
+      tree.unreadableExecutions[0].cause = cause
+      tree.unreadableExecutions[0].clearFactType()
+      if let fact { tree.unreadableExecutions[0].factType = fact }
+      repository.worktrees.items = [tree]
+      var payload = Releash_Client_V1_StatePayload()
+      payload.workspaces.repositories.items = [repository]
+      // When: deliver the reason for this execution.
+      try http.publish(payload, target: "workspaces")
+      // Then
+      try await eventuallyView(host) {
+        let text = host.texts().joined(separator: " ").lowercased()
+        return text.contains(execution)
+          && text.range(of: "unreadable|cannot read|読み込め|読み取れ", options: .regularExpression) != nil
+          && text.range(of: meaning, options: .regularExpression) != nil
+          && (fact.map { text.contains($0) } ?? true)
+          && (previousFact.map { !text.contains($0) } ?? true)
+      }
+      previousFact = fact
+    }
+    // Given: the unreadable row is visible.
+    let row = try XCTUnwrap(host.texts().first { $0.contains(execution) })
+    var actions = [String]()
+    // When
+    try await host.menu(row, selecting: "Archive") { actions = $0.filter { !$0.isEmpty } }
+
+    // Then
+    XCTAssertEqual(actions, ["Archive"])
+    try await eventually { !http.requests("ArchiveWorkspaceWorkflowExecution").isEmpty }
+    let request = try Releash_Client_V1_ArchiveWorkspaceWorkflowExecutionRequest(
+      serializedBytes: XCTUnwrap(http.requests("ArchiveWorkspaceWorkflowExecution").last?.message))
+    XCTAssertEqual(request.executionID, execution)
+    XCTAssertEqual(request.worktreePath, path)
+    await model.stop()
+  }
+}

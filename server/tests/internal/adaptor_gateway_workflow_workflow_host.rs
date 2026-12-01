@@ -2244,7 +2244,7 @@ pub async fn test_worktree排他_abort対象の所在地を読めなければ記
             .host
             .abort_workflow_execution(&fixture.app, "broken", None)
             .await,
-        Err(WorkflowRuntimeError::SessionStore(_))
+        Err(WorkflowRuntimeError::ExecutionNotFound(id)) if id == "broken"
     ));
     assert_eq!(
         releashd::test_support::integration::workflow::read_tree_records(
@@ -6896,14 +6896,22 @@ nodes:
                 releashd::test_support::integration::daemon::serving(),
             );
 
-            let error =
-                crate::adaptor_gateway_workflow_workflow_host_test_helpers::reconcile_startup(
-                    &host, &app,
-                )
-                .await
-                .unwrap_err();
-
-            assert!(matches!(error, WorkflowRuntimeError::SessionStore(_)));
+            crate::adaptor_gateway_workflow_workflow_host_test_helpers::reconcile_startup(
+                &host, &app,
+            )
+            .await
+            .unwrap();
+            let corrupt = releashd::test_support::integration::workflow::fold_tree_from(
+                &releashd::test_support::integration::workflow::FactLogReadBackend::Live(
+                    store.clone(),
+                ),
+                CORRUPT_TREE_ID,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert!(corrupt.aggregate.unreadable_reason().is_some());
+            assert!(corrupt.aggregate.archive_record().is_none());
             assert_eq!(
                 releashd::test_support::integration::workflow::read_tree_records(
                     &store,
@@ -6917,8 +6925,9 @@ nodes:
         }
 
         #[tokio::test]
-        pub async fn test_起動時復旧_未対応permissionはabortせず要対応を記録する() {
+        pub async fn test_起動時復旧_未対応permissionはabortせず読み込めない実行として残す() {
             const TREE_ID: &str = "00000000-0000-4000-8000-000000000004";
+            use releashd::test_support::integration::workflow::UnreadableReason;
             let directory = tempfile::tempdir().unwrap();
             let store = LocalEventStore::open(LocalEventStoreConfig::production(
                 directory.path().to_path_buf(),
@@ -6995,8 +7004,10 @@ nodes:
 
             use releashd::test_support::integration::workflow::HostWorkflowStartup;
             use releashd::test_support::integration::workflow::StoredWorkflowStartupRepository;
-            use releashd::test_support::integration::workflow::WorkflowStartupRepository;
-            let repository = Arc::new(StoredWorkflowStartupRepository(store));
+            use releashd::test_support::integration::workflow::{
+                fold_tree_from, FactLogReadBackend,
+            };
+            let repository = Arc::new(StoredWorkflowStartupRepository(store.clone()));
             let connection = rusqlite::Connection::open(
                 releashd::test_support::integration::persistence::StoreLayout::new(
                     directory.path(),
@@ -7016,28 +7027,24 @@ nodes:
                         repository.clone(),
                         runtime.clone(),
                     );
-                assert!(
-                    releashd::test_support::integration::platform::recover(&queue, &startup)
-                        .await
-                        .unwrap_err()
-                        .to_string()
-                        .contains("bypassPermissions")
-                );
-                let after = repository.load(TREE_ID).await.unwrap().unwrap();
+                releashd::test_support::integration::platform::recover(&queue, &startup)
+                    .await
+                    .unwrap();
+                let after = fold_tree_from(&FactLogReadBackend::Live(store.clone()), TREE_ID)
+                    .await
+                    .unwrap()
+                    .unwrap();
                 let count: i64 = connection
                     .query_row("SELECT COUNT(*) FROM node_events", [], |row| row.get(0))
                     .unwrap();
                 assert_eq!(count, 1);
-                assert!(after.execution.is_active());
-                let observations = failure_store.records(TREE_ID);
-                assert_eq!(observations.len(), 1);
                 assert_eq!(
-                    observations[0].record.kind,
-                    releashd::test_support::integration::platform::Failure::Business(
-                        releashd::test_support::integration::platform::BusinessFailure::Other
-                    )
+                    after.aggregate.unreadable_reason(),
+                    Some(&UnreadableReason::DefinitionUnreadable {
+                        fact_type: "started".into()
+                    })
                 );
-                assert!(observations[0].requires_attention);
+                assert!(failure_store.records(TREE_ID).is_empty());
             }
         }
     }
