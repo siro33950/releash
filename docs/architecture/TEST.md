@@ -2,14 +2,24 @@
 
 ## 種類
 
-種類は検証に関わる仕組みと操作の仕方で決める。置き場所は種類ごとに分け、置き場所から種類が決まるようにする。
-Nx の `test` target は単体と統合を、`e2e` target は振る舞いを実行する。
+種類は、何をモックに差し替えるかと、どう操作するかで決める。サーバ、CLI、macOS のどれにも同じ定義を使う。
+置き場所は種類ごとに分け、置き場所から種類が決まるようにする。
+Nx の `test` target は単体と統合を実行する。振る舞いは、macOS は `e2e` target、CLI は `test-behavior` target で実行する。
 
-| 種類 | 確かめること |
+| 種類 | 確かめ方 |
 |---|---|
-| 単体 | 単一の仕組みで完結すること |
-| 統合 | 2つ以上の仕組み（サーバ/DB、クライアント/サーバ、サーバ/OS）の関連 |
-| 振る舞い（macOS） | 本物のサーバ・DB・OS を含む構成に対し、XCUITest でユーザと同様の操作をして確かめる妥当性 |
+| 単体 | 対象の依存をモックに差し替えて確かめる |
+| 統合 | テスト対象のプロセスの中はモックにせず、プロセスの外だけをモックに差し替えて確かめる |
+| 振る舞い | 全部を実際に起動し、ユーザと同じ操作で確かめる。macOS は XCUITest、CLI はコマンドの実行で操作する |
+
+プロセスの中と外は次のように分ける。
+
+| 区分 | 対象 |
+|---|---|
+| 中（統合でもモックにしない） | SQLite、ファイル、tempdir 上の git リポジトリ、PTY と tmux |
+| 外（統合ではモックにする） | 別のプロセス（サーバから見た `releash`、CLI から見た `releashd`、macOS から見た `releashd` と同梱の `releash`）、GitHub API、provider CLI |
+
+別のプロセスを起動するテストのうち、ユーザと同じ操作をしないものは、統合にも振る舞いにも置かない。
 
 ## 書かないテスト
 
@@ -33,18 +43,19 @@ Nx の `test` target は単体と統合を、`e2e` target は振る舞いを実�
 | 単体（macOS） | `clients/macos/Tests/Unit/` | `./nx run macos:test-unit` | PR 層 |
 | 統合（macOS） | `clients/macos/Tests/Integration/` | `./nx run macos:test-integration` | PR 層 |
 | 単体（配布スクリプト） | `.github/scripts/` の `<impl>_test.cjs`、`<impl>_test.py` | `./nx run workspace:test` | PR 層の `test` target |
+| 振る舞い（CLI） | `clients/cli/behavior/` | `./nx run cli:test-behavior` | PR 層 |
 | 振る舞い（macOS） | `clients/macos/UITests/` | `./nx run macos:e2e` | Nightly の公開関門。失敗したテストは 1 回再試行し、失敗が残れば Issue を作成または追記して公開を停止 |
 
-macOS のテストは、通信や操作の境界を差し替えて状態・入出力を確かめるものを単体に置く。
-実ウィンドウ、アクセシビリティ、terminal の描画、アプリ bundle やファイルの読み書きとの接続を検証するものは統合に置く。
+macOS の統合テストは、サーバとの通信を `TestHTTPClient` に、同梱の `releash` の呼び出しをモックに差し替え、アプリの中は本物を使う。
+単体テストと統合テストは、ウィンドウを画面に出さない。View は表示しないウィンドウに載せ、アクセシビリティの情報から状態を読み、操作する。
 実カーソルの移動や OS への入力イベントの投稿でユーザの操作を模した確認は、振る舞いテスト（XCUITest）だけで行う。単体テストと統合テストでは行わない。
 共通のテスト補助は `clients/macos/Tests/Shared/` に置く。
 FileViewer の JavaScript 単体テストは `macos:test-unit` に含める。
 
 手動で実行するテストはコミットしない。
 
-統合テストに必要なバイナリは、各 `test` target の `dependsOn` で先にビルドする。
-サーバのテストは `cli:build`、CLI のテストは `server:build` と `cli:build` に依存する。
+テストが起動するバイナリは、そのテストを実行する target の `dependsOn` で先にビルドする。
+CLI の振る舞いテストは `server:build` と `cli:build` に依存する。
 個別のテストを直接実行する場合も、対応する build target を先に実行する。
 テストから cargo は呼ばない。
 
@@ -86,7 +97,9 @@ Given / When / Then をコメントで区切り、前提・操作・検証を分
 - **domain の trait（Repository、ドメインサービス）と usecase の trait（QueryService、購読の配信の口）**: `mockall` でモック生成可、または手書きの fake 実装
 - **git2**: 実 git リポジトリを `tempdir` 上に作り、統合テストとして書く
 - **外部 HTTP API**: 偽サーバを立てる
-- **長時間プロセス（PTY, Provider CLI）**: 単体テストでは呼ばず、Terminal Surfaceのbyte I/O、AgentSession lifecycle、Provider lifecycle signalを個別に単体テストし、実processは別途手動・統合テストで検証する。Provider conversationをReleashのMessage modelへ変換するtestは作らない
+- **別のプロセス（`releashd`、`releash`）**: 統合テストでは偽物に差し替える。本物どうしを組み合わせて確かめるのは振る舞いテストだけにする
+- **PTY と tmux**: 単体テストでは呼ばず、Terminal Surface の byte I/O、AgentSession lifecycle を個別に単体テストする。本物は統合テストで動かす
+- **Provider CLI**: 単体テストでも統合テストでも fixture に差し替える。Provider lifecycle signal は単体テストで確かめる。Provider conversation を Releash の Message model へ変換するテストは作らない
 
 ## テストヘルパー
 

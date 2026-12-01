@@ -108,6 +108,7 @@ Nx Cloud は使わない。
 
 ```bash
 ./nx run-many -t lint test build --exclude=macos
+./nx run cli:test-behavior
 ./nx run macos:lint
 ./nx run macos:test
 ./nx run macos:build
@@ -121,18 +122,20 @@ macos は macOS runner、それ以外は Linux runner で実行する。
 
 | プロジェクト | target |
 |---|---|
-| server、cli | `lint`、`test`、`build` |
+| server | `lint`、`test`、`build` |
+| cli | `lint`、`test`、`test-behavior`、`build` |
 | macos | `lint`、`generate`、`helpers`、`build`、`test`、`test-unit`、`test-integration`、`e2e`、`dev` |
 | workspace | `lint`、`test`、`coverage` |
 
 `test` は各テスト target を集約する。
 server と cli の `test` は `test-unit`（単体・doc）と `test-integration` を集約する。
-バイナリの build 依存は Rust の統合テストにだけ置く。
+CLI の振る舞いテストは `cli:test-behavior` で実行し、PR と main push の CI で `cli-required` に含める。
+他のプロジェクトのバイナリへの build 依存は、`cli:test-behavior` にだけ置く。
 macOS の CI は `lint`、`test-unit`、`test-integration` を別々の job で実行する。
 CI の `test-integration` は、失敗したテストを 1 回だけ再試行する。再試行で通ったテストは関門を通し、main push では Issue に記録し、PR では警告として表示する。
-テストが失敗した job、cancel された job、不安定なテストが出た job は、xcresult を artifact に保存する。統合テストの失敗には、アプリのウィンドウ画像が添付される。
+テストが失敗した job、cancel された job、不安定なテストが出た job は、xcresult を artifact に保存する。
 `macos:test` は単体と統合を集約する。各テストは必要なアプリをビルドするため、CI で `macos:build` を重ねて実行しない。
-同じ Nx 実行内では macOS の単体・統合テストを直列に実行し、アプリとウィンドウの競合を避ける。CI では別々の runner で並列に実行する。
+同じ Nx 実行内では macOS の単体・統合テストを直列に実行し、テストが起動するアプリどうしの競合を避ける。CI では別々の runner で並列に実行する。
 Swift の lint は Xcode 付属の `swift-format lint --strict` を使い、`Sources/`、`Tests/`、`UITests/` と `BuildTools/Package.swift` を対象にする。生成コードと依存ライブラリは対象に含めない。
 macOS の回帰の E2E は、次のコマンドで実行する。
 画面がロックされておらず、アプリを前面に出せる Mac が必要である。
@@ -143,7 +146,7 @@ macOS の回帰の E2E は、次のコマンドで実行する。
 ```
 
 回帰の E2E は機能ごとの主たる動作だけを確かめ、リポジトリに入る XCUITest は回帰の E2E だけにする。
-不具合の再発防止はサーバの受け入れテストか Swift の単体テストに足し、回帰の E2E は足さない。
+不具合の再発防止は単体テストか統合テストに足し、回帰の E2E は足さない。
 `--test` を省略すると回帰の E2E を全部回す。複数指定には `--test` を繰り返す。
 本番との共存確認では、本番のアプリとサーバを起動した状態で `--verify-production` を付ける。実行前の PID と起動時刻を、E2E の実行中とテスト環境の終了処理後に照合する。本番が起動していなければ失敗する。
 同じ Mac の E2E は排他で実行し、後から呼んだコマンドは待つ。
