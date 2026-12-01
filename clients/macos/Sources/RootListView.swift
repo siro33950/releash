@@ -115,8 +115,13 @@ struct RootListView: View {
             switch row {
             case .node(let item): nameCell(item, isRoot: rootIDs.contains(item.rootID))
             case .unreadable(let execution):
-              Text("\(execution.executionID) · Unreadable · \(execution.reasonText)")
-                .contextMenu { Button("Archive") { archiveRoot(execution.executionID) } }
+              HStack {
+                Text("\(execution.executionID) · Unreadable · \(execution.reasonText)")
+                Spacer()
+                Button("Archive") { archiveRoot(execution.executionID) }.controlSize(.small)
+                  .accessibilityIdentifier("archive:\(execution.executionID)")
+              }
+              .contextMenu { Button("Archive") { archiveRoot(execution.executionID) } }
             }
           }
           .width(min: UIStyle.nodeNameMinimumWidth, ideal: UIStyle.nodeNameWidth)

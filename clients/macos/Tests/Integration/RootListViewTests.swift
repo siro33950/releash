@@ -706,6 +706,15 @@ extension RootListViewTests {
       serializedBytes: XCTUnwrap(http.requests("ArchiveWorkspaceWorkflowExecution").last?.message))
     XCTAssertEqual(request.executionID, execution)
     XCTAssertEqual(request.worktreePath, path)
+
+    // When: press the row's own Archive button without opening the menu.
+    try await host.press("archive:\(execution)")
+
+    // Then
+    try await eventually { http.requests("ArchiveWorkspaceWorkflowExecution").count == 2 }
+    let pressed = try Releash_Client_V1_ArchiveWorkspaceWorkflowExecutionRequest(
+      serializedBytes: XCTUnwrap(http.requests("ArchiveWorkspaceWorkflowExecution").last?.message))
+    XCTAssertEqual(pressed.executionID, execution)
     await model.stop()
   }
 }

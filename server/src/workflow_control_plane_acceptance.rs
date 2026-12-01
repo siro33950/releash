@@ -117,6 +117,7 @@ struct ExecutionResponse {
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum ExecutionStatusResponse {
+    Unreadable,
     Running,
     Completed,
     Aborted,
@@ -1243,6 +1244,9 @@ impl From<ExecutionResponse> for AcceptanceWorkflowExecution {
         Self {
             id: value.id,
             status: match value.status {
+                ExecutionStatusResponse::Unreadable => {
+                    AcceptanceWorkflowExecutionStatus::Unreadable
+                }
                 ExecutionStatusResponse::Running => AcceptanceWorkflowExecutionStatus::Running,
                 ExecutionStatusResponse::Completed => AcceptanceWorkflowExecutionStatus::Completed,
                 ExecutionStatusResponse::Aborted => AcceptanceWorkflowExecutionStatus::Aborted,
