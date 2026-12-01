@@ -26,3 +26,10 @@ tempfile = "3"
 prost-build = "0.14.4"
 connectrpc-build = "=0.9.0"
 protoc-bin-vendored = "3"
+
+[features]
+behavior-test = []
+
+[[test]]
+name = "behavior_server"
+path = "behavior/server_test.rs"

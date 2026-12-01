@@ -274,7 +274,7 @@ final class PullRequestAcceptanceTests: IntegrationTestCase {
       // Then
       try await eventuallyView(host) { host.element("base")?.value == "main" }
       XCTAssertEqual(try value("base", host), "main")
-      try await MenuHarness().open(press: { try await host.press("base") }) { menu in
+      try await host.menu("base") { menu in
         XCTAssertEqual(
           Set(menu.items.filter { !$0.isSeparatorItem }.map(\.title)), ["main", "develop"])
       }
@@ -287,7 +287,7 @@ final class PullRequestAcceptanceTests: IntegrationTestCase {
       try await creationForm(http, host)
       try await edit("Title", text: "New PR title", host)
       try await edit("Description（任意）", text: "New PR description", host)
-      try await MenuHarness().open(selection: ["develop"], press: { try await host.press("base") })
+      try await host.menu("base", selection: ["develop"])
       // When
       try await pressButton("PR を作成", host)
       // Then
@@ -610,110 +610,17 @@ final class PullRequestAcceptanceTests: IntegrationTestCase {
     }
   }
 
-  @MainActor func test_B009_originに無いブランチはPRもpushも作らず入力を保つ() async throws {
+  @MainActor func test_B028_届いたCommentを届いた順に並べ件数を見出しの右に出す() async throws {
     // Given
-    try await withDaemon(github: true, existingPR: false) { fixture, model, host in
-      try await host.press("PR")
-      try await eventuallyView(host) { host.element("PR を作成") != nil }
-      try await edit("Title", text: "Retained title", host)
-      try await edit("Description（任意）", text: "Retained description", host)
+    var pr = pullRequest()
+    pr.comments = [
+      comment("First", body: "old comment", secondsAgo: 10800),
+      comment("Reviewer", body: "review body", secondsAgo: 7200),
+      comment("Last", body: "new comment", secondsAgo: 3600),
+    ]
+    try await withPanel { http, _, host in
       // When
-      try await pressButton("PR を作成", host)
-      // Then
-      try await eventually { model.failure?.localizedCaseInsensitiveContains("push") == true }
-      XCTAssertEqual(try value("Title", host, editable: true), "Retained title")
-      XCTAssertEqual(try value("Description（任意）", host, editable: true), "Retained description")
-      let prs =
-        try JSONSerialization.jsonObject(
-          with: fixture.run(fixture.gh, ["pr", "list", "--state", "all", "--json", "number"]))
-        as? [[String: Any]]
-      XCTAssertEqual(try XCTUnwrap(prs).count, 0)
-      let refs = try fixture.git(["ls-remote", fixture.origin.path, "refs/heads/feature"])
-      XCTAssertEqual(
-        String(decoding: refs, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines), "")
-    }
-  }
-
-  @MainActor func test_B011_B012_GitHub以外の実リポジトリでは作成欄が出て作成は失敗する() async throws {
-    // Given
-    try await withDaemon(github: false, existingPR: false) { _, model, host in
-      // When
-      try await host.press("PR")
-      // Then
-      try await eventuallyView(host) { host.element("このブランチの PR はありません") != nil }
-      for label in ["Title", "Description（任意）", "base", "draft で作る", "PR を作成"] {
-        XCTAssertNotNil(host.element(label), host.debugDump())
-      }
-      // Given
-      try await edit("Title", text: "Non GitHub PR", host)
-      // When
-      try await pressButton("PR を作成", host)
-      // Then
-      try await eventually { model.failure?.contains("GitHub") == true }
-    }
-  }
-
-  @MainActor func test_PR作成と投稿のRPC成功で外部状態と購読表示が更新される() async throws {
-    // Given
-    try await withDaemon(github: true, existingPR: false) { fixture, model, host in
-      try fixture.git(["push", fixture.origin.path, "feature"])
-      try fixture.git(["update-ref", "refs/remotes/origin/feature", "HEAD"])
-      try await host.press("PR")
-      try await eventuallyView(host) { host.element("PR を作成") != nil }
-      let client = try XCTUnwrap(model.client)
-      var request = Releash_Client_V1_CreatePullRequestRequest()
-      request.worktreePath = fixture.repository.path
-      request.title = "Created through daemon"
-      request.body = "Description through daemon"
-      request.base = "main"
-      request.draft = true
-      // When
-      _ = try await client.createPullRequest(request: request, headers: model.headers).result.get()
-      // Then
-      try await eventuallyView(host) {
-        host.element(request.title) != nil && host.element(request.body) != nil
-          && host.element("PR を作成") == nil
-      }
-      let created = try XCTUnwrap(
-        JSONSerialization.jsonObject(
-          with:
-            fixture.run(
-              fixture.gh,
-              ["pr", "view", "2128", "--json", "headRefName,baseRefName,isDraft,title,body"]))
-          as? [String: Any])
-      XCTAssertEqual(created["headRefName"] as? String, "feature")
-      XCTAssertEqual(created["baseRefName"] as? String, request.base)
-      XCTAssertEqual(created["title"] as? String, request.title)
-      XCTAssertEqual(created["body"] as? String, request.body)
-      XCTAssertEqual(created["isDraft"] as? Bool, true)
-      // Given
-      var post = Releash_Client_V1_PostPullRequestCommentRequest()
-      post.worktreePath = fixture.repository.path
-      post.number = 2128
-      post.body = "Posted through daemon"
-      // When
-      _ = try await client.postPullRequestComment(request: post, headers: model.headers).result
-        .get()
-      // Then
-      try await eventuallyView(host) { host.element(post.body) != nil }
-      let comments = try XCTUnwrap(
-        JSONSerialization.jsonObject(
-          with:
-            fixture.run(fixture.gh, ["api", "repos/acceptance/repository/issues/2128/comments"]))
-          as? [[String: Any]])
-      XCTAssertEqual(comments.last?["body"] as? String, post.body)
-      XCTAssertGreaterThan(
-        try screenFrame(find(post.body, host)).midY,
-        try screenFrame(find("new comment", host)).midY)
-      try assertCount("4", heading: "COMMENTS", host)
-    }
-  }
-
-  @MainActor func test_B028_実サーバがCommentとレビュー本文を統合し対象外を除く() async throws {
-    // Given: gh fixture に issue comments、本文あり/なしの reviews、コード行 comments を用意する。
-    try await withDaemon(github: true, existingPR: true) { _, _, host in
-      // When
-      try await host.press("PR")
+      try await show(pr, http, host)
       // Then
       try await eventuallyView(host) { host.element("new comment") != nil }
       let frames = try ["old comment", "review body", "new comment"].map {
@@ -722,66 +629,40 @@ final class PullRequestAcceptanceTests: IntegrationTestCase {
       XCTAssertLessThan(frames[0].midY, frames[1].midY)
       XCTAssertLessThan(frames[1].midY, frames[2].midY)
       try assertCount("3", heading: "COMMENTS", host)
-      XCTAssertNil(host.element("EmptyReviewer"), host.debugDump())
-      XCTAssertNil(host.element("code line comment"), host.debugDump())
     }
   }
 
-  @MainActor func test_B034_実サーバがGitHub側のcheck更新を操作なしで取り込む() async throws {
+  @MainActor func test_B034_checkの更新が届くと操作なしで表示が替わる() async throws {
     // Given
-    try await withDaemon(github: true, existingPR: true) { fixture, _, host in
-      try await host.press("PR")
+    var pr = pullRequest()
+    pr.checks.passed = 7
+    pr.checks.pending = 1
+    pr.checks.passedNames = (1...7).map { "passed \($0)" }
+    pr.checks.listed = [
+      .with {
+        $0.name = "running check"
+        $0.bucket = .pending
+        $0.startedAt = UInt64(Date().timeIntervalSince1970) - 300
+      }
+    ]
+    try await withPanel { http, _, host in
+      try await show(pr, http, host)
       try await eventuallyView(host) { host.element("running check") != nil }
       try assertCount("通過 7", heading: "CHECKS", host)
-      // When: 外部の check だけを変更し、RPC や snapshot 配信で更新を促さない。
-      try fixture.completeCheck()
-      // Then: 30 秒の取得周期に、通信と画面反映の猶予を加えて待つ。
-      let deadline = ContinuousClock.now + .seconds(35)
-      repeat {
-        await host.refresh()
-        if host.element("running check") == nil && host.element("通過 8") != nil { break }
-        try await Task.sleep(for: .milliseconds(50))
-      } while ContinuousClock.now < deadline
-      XCTAssertNil(host.element("running check"), host.debugDump())
+      // When
+      pr.checks.passed = 8
+      pr.checks.pending = 0
+      pr.checks.passedNames.append("running check")
+      pr.checks.listed = []
+      try await deliver(.with { $0.present = pr }, http: http)
+      // Then
+      try await eventuallyView(host) {
+        host.element("running check") == nil && host.element("通過 8") != nil
+      }
       try assertCount("通過 8", heading: "CHECKS", host)
     }
   }
 
-  @MainActor private func withDaemon(
-    github: Bool, existingPR: Bool,
-    _ body: (PullRequestDaemonFixture, AppModel, ViewHarness) async throws -> Void
-  ) async throws {
-    let fixture = try PullRequestDaemonFixture(github: github, existingPR: existingPR)
-    defer { fixture.close() }
-    let discovery = fixture.data.appendingPathComponent("client-api.json")
-    try await eventually { FileManager.default.fileExists(atPath: discovery.path) }
-    let status = try JSONSerialization.data(withJSONObject: [
-      "running": true, "compatibility": "compatible", "release_compatibility": "compatible",
-      "discovery_file": discovery.path,
-    ])
-    let model = AppModel(
-      cli: CLI(
-        executable: fixture.helpers.appendingPathComponent("releash"), run: { _, _ in status }))
-    await model.start()
-    let host = await ViewHarness(
-      RightPanelView(expanded: .constant(true), model: model),
-      size: NSSize(width: 500, height: 1000))
-    do {
-      try await eventually { model.connected }
-      var add = Releash_Client_V1_AddRepoPathRequest()
-      add.path = fixture.repository.path
-      _ = try await XCTUnwrap(model.client).addRepoPath(request: add, headers: model.headers).result
-        .get()
-      model.selectWorktree(fixture.repository.path)
-      try await body(fixture, model, host)
-    } catch {
-      host.close()
-      await model.stop()
-      throw error
-    }
-    host.close()
-    await model.stop()
-  }
   @MainActor private func show(
     _ pr: Releash_Client_V1_PullRequestView, _ http: TestHTTPClient, _ host: ViewHarness
   ) async throws {
@@ -913,11 +794,8 @@ final class PullRequestAcceptanceTests: IntegrationTestCase {
   @MainActor private func edit(_ name: String, text: String, _ host: ViewHarness) async throws {
     try await eventuallyView(host) {
       guard let element = lookup(name, host, editable: true) else { return false }
-      NSApp.activate()
-      host.window.makeKeyAndOrderFront(nil)
       AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-      return (attribute(element, kAXFocusedAttribute) as? Bool) == true
-        && host.window.firstResponder is NSTextView
+      return host.isEditing(element)
     }
     let editor = try XCTUnwrap(host.window.firstResponder as? NSTextView)
     editor.insertText(
@@ -956,10 +834,7 @@ final class PullRequestAcceptanceTests: IntegrationTestCase {
   }
 
   @MainActor private func frame(_ name: String, _ host: ViewHarness) throws -> NSRect {
-    var rect = try screenFrame(find(name, host))
-    rect.origin.y = try XCTUnwrap(NSScreen.screens.first).frame.height - rect.maxY
-    return try XCTUnwrap(host.window.contentView).convert(
-      host.window.convertFromScreen(rect), from: nil)
+    try contentRect(of: find(name, host), in: host.window)
   }
 
   @MainActor private func header(_ pr: Releash_Client_V1_PullRequestView, _ host: ViewHarness)
@@ -1114,221 +989,4 @@ final class PullRequestAcceptanceTests: IntegrationTestCase {
     }
     return collect(window)
   }
-}
-
-@MainActor private final class PullRequestDaemonFixture {
-  let root: URL
-  let data: URL
-  let repository: URL
-  let origin: URL
-  let gh: URL
-  let state: URL
-  let helpers = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers")
-  let daemon = Process()
-
-  init(github: Bool, existingPR: Bool) throws {
-    let temporary = try FileManager.default.temporaryDirectory.resourceValues(forKeys: [
-      .canonicalPathKey
-    ])
-    root = URL(fileURLWithPath: try XCTUnwrap(temporary.canonicalPath))
-      .appendingPathComponent("pr-acceptance-" + UUID().uuidString)
-    data = root.appendingPathComponent("data")
-    repository = root.appendingPathComponent("repository")
-    origin = root.appendingPathComponent("origin.git")
-    gh = root.appendingPathComponent("bin/gh")
-    state = root.appendingPathComponent("github.json")
-    do {
-      for directory in [data, repository, gh.deletingLastPathComponent()] {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-      }
-      try git(["init", "-b", "main"])
-      try git([
-        "-c", "user.name=Acceptance", "-c", "user.email=acceptance@example.invalid",
-        "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "initial",
-      ])
-      try git(["init", "--bare", origin.path])
-      try git(["push", origin.path, "main"])
-      try git([
-        "remote", "add", "origin",
-        github
-          ? "https://github.com/acceptance/repository.git"
-          : "https://gitlab.com/acceptance/repository.git",
-      ])
-      try git(["remote", "set-url", "--push", "origin", origin.path])
-      try git(["update-ref", "refs/remotes/origin/main", "HEAD"])
-      try git(["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"])
-      try git(["checkout", "-b", "feature"])
-      if existingPR {
-        try git(["push", origin.path, "feature"])
-        try git(["update-ref", "refs/remotes/origin/feature", "HEAD"])
-      }
-      try JSONSerialization.data(withJSONObject: [
-        "exists": existingPR, "passed": false, "now": Int(Date().timeIntervalSince1970),
-      ]).write(to: state, options: .atomic)
-      try "export PATH=\"$RELEASH_PR_BIN:$PATH\"\n".write(
-        to: gh.deletingLastPathComponent().appendingPathComponent(".zprofile"), atomically: true,
-        encoding: .utf8)
-      try Self.script.write(to: gh, atomically: true, encoding: .utf8)
-      try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: gh.path)
-      daemon.executableURL = helpers.appendingPathComponent("releashd")
-      daemon.arguments = ["--data-dir", data.path]
-      daemon.currentDirectoryURL = repository
-      var environment = ProcessInfo.processInfo.environment
-      environment["RELEASH_DATA_DIR"] = data.path
-      environment["RELEASH_WORKFLOWS_DIR"] = data.appendingPathComponent("workflows").path
-      environment["RELEASH_PR_FIXTURE"] = state.path
-      environment["SHELL"] = "/bin/zsh"
-      environment["ZDOTDIR"] = gh.deletingLastPathComponent().path
-      environment["RELEASH_PR_BIN"] = gh.deletingLastPathComponent().path
-      environment["PATH"] =
-        gh.deletingLastPathComponent().path + ":" + (environment["PATH"] ?? "/usr/bin:/bin")
-      daemon.environment = environment
-      daemon.standardInput = FileHandle.nullDevice
-      daemon.standardOutput = FileHandle.nullDevice
-      daemon.standardError = FileHandle.nullDevice
-      try daemon.run()
-    } catch {
-      close()
-      throw error
-    }
-  }
-
-  func completeCheck() throws {
-    var external = try XCTUnwrap(
-      JSONSerialization.jsonObject(with: Data(contentsOf: state)) as? [String: Any])
-    external["passed"] = true
-    try JSONSerialization.data(withJSONObject: external).write(to: state, options: .atomic)
-  }
-
-  @discardableResult func git(_ arguments: [String]) throws -> Data {
-    try run(URL(fileURLWithPath: "/usr/bin/git"), arguments)
-  }
-
-  @discardableResult func run(_ executable: URL, _ arguments: [String]) throws -> Data {
-    let process = Process()
-    process.executableURL = executable
-    process.arguments = arguments
-    process.currentDirectoryURL = repository
-    var environment = ProcessInfo.processInfo.environment
-    environment["RELEASH_PR_FIXTURE"] = state.path
-    process.environment = environment
-    let output = Pipe()
-    process.standardOutput = output
-    process.standardError = output
-    try process.run()
-    let bytes = output.fileHandleForReading.readDataToEndOfFile()
-    process.waitUntilExit()
-    guard process.terminationStatus == 0 else {
-      throw CLIFailure(message: "\(arguments): \(String(decoding: bytes, as: UTF8.self))")
-    }
-    return bytes
-  }
-
-  func close() {
-    if daemon.isRunning {
-      daemon.terminate()
-      daemon.waitUntilExit()
-    }
-    try? FileManager.default.removeItem(at: root)
-  }
-
-  private static let script = #"""
-    #!/usr/bin/python3
-    import datetime, json, os, sys
-    from pathlib import Path
-
-    path = Path(os.environ["RELEASH_PR_FIXTURE"])
-    state = json.loads(path.read_text())
-    args = sys.argv[1:]
-    now = state["now"]
-    def date(seconds):
-        return datetime.datetime.fromtimestamp(now - seconds, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
-    def entry(author, body, seconds):
-        return {"author": {"login": author, "__typename": "User"},
-                "user": {"login": author, "type": "User"}, "body": body,
-                "createdAt": date(seconds), "created_at": date(seconds),
-                "submittedAt": date(seconds), "submitted_at": date(seconds)}
-    comments = [entry("Last", "new comment", 3600), entry("First", "old comment", 10800)]
-    comments += [entry("Poster", body, -1) for body in state.get("posted", [])]
-    reviews = [entry("EmptyReviewer", "", 5400), entry("Reviewer", "review body", 7200)]
-    lines = [dict(entry("LineReviewer", "code line comment", 1800), path="src/main.rs", line=1)]
-    url = "https://github.com/acceptance/repository/pull/2128"
-    checks = [{"name": "passed " + str(i), "bucket": "pass", "state": "SUCCESS",
-               "startedAt": date(300), "completedAt": date(60), "link": "", "workflow": "CI"}
-              for i in range(1, 8)]
-    checks.append({"name": "running check", "bucket": "pass" if state["passed"] else "pending",
-                   "state": "SUCCESS" if state["passed"] else "IN_PROGRESS",
-                   "startedAt": date(300), "completedAt": date(0) if state["passed"] else "0001-01-01T00:00:00Z",
-                   "link": "", "workflow": "CI"})
-    rollup = [{"__typename": "CheckRun", "name": c["name"],
-               "status": "COMPLETED" if c["bucket"] == "pass" else "IN_PROGRESS",
-               "conclusion": "SUCCESS" if c["bucket"] == "pass" else None,
-               "startedAt": c["startedAt"], "completedAt": c["completedAt"] or None,
-               "detailsUrl": ""} for c in checks]
-    pr = {"number": 2128, "title": "Thread 面を作り直す", "body": "PR body", "url": url,
-          "html_url": url, "state": "OPEN", "isDraft": False, "draft": False,
-          "headRefName": "feature", "baseRefName": "main", "head": {"ref": "feature"},
-          "base": {"ref": "main"}, "comments": comments, "reviews": reviews,
-          "statusCheckRollup": rollup, "reviewComments": lines}
-    pr.update(state.get("created", {}))
-    def save():
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(state))
-        os.replace(temporary, path)
-    def emit(value, status=0):
-        if "--slurp" in args:
-            value = [value]
-        print(json.dumps(value))
-        sys.exit(status)
-    if args == ["--version"]:
-        print("gh version 2.0.0 (acceptance fixture)")
-    elif args[:2] == ["auth", "status"]:
-        print("Logged in to github.com as acceptance")
-    elif args[:2] == ["repo", "view"]:
-        emit({"defaultBranchRef": {"name": "main"}, "nameWithOwner": "acceptance/repository"})
-    elif args[:2] == ["pr", "list"]:
-        requested = args[args.index("--state") + 1] if "--state" in args else "open"
-        emit([pr] if state["exists"] and requested in ("all", "open") else [])
-    elif args[:2] == ["pr", "view"]:
-        if not state["exists"]:
-            sys.exit("no pull request found")
-        emit(pr)
-    elif args[:2] == ["pr", "checks"]:
-        emit(checks, 0 if state["passed"] else 8)
-    elif args[:2] == ["pr", "create"]:
-        state["exists"] = True
-        state["created"] = {"title": args[args.index("--title") + 1],
-                            "body": args[args.index("--body") + 1],
-                            "headRefName": args[args.index("--head") + 1],
-                            "baseRefName": args[args.index("--base") + 1],
-                            "isDraft": "--draft" in args}
-        save()
-        print(url)
-    elif args[:2] == ["pr", "comment"]:
-        if args[2] != "2128":
-            sys.exit("unknown pull request")
-        state.setdefault("posted", []).append(args[args.index("--body") + 1])
-        save()
-        print(url + "#comment")
-    elif args[:1] == ["api"]:
-        endpoint = next((a for a in args[1:] if a.startswith("repos/")), "")
-        method = args[args.index("--method") + 1] if "--method" in args else (
-            args[args.index("-X") + 1] if "-X" in args else "GET")
-        if method == "POST" and endpoint.endswith("/pulls"):
-            state["exists"] = True
-            path.write_text(json.dumps(state))
-            emit(pr)
-        elif endpoint.endswith("/issues/2128/comments"):
-            emit(comments)
-        elif endpoint.endswith("/pulls/2128/reviews"):
-            emit(reviews)
-        elif endpoint.endswith("/pulls/2128/comments"):
-            emit(lines)
-        elif endpoint.endswith("/pulls/2128"):
-            emit(dict(pr, state="open"))
-        else:
-            sys.exit("unsupported fixture API: " + " ".join(args))
-    else:
-        sys.exit("unsupported fixture command: " + " ".join(args))
-    """#
 }

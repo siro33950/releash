@@ -667,13 +667,6 @@ func testWorkflowSettings(_ http: TestHTTPClient) {
   }
 }
 
-private final class FileViewerWindow: NSPanel {
-  override var occlusionState: NSWindow.OcclusionState { .visible }
-  override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
-    frameRect
-  }
-}
-
 @MainActor protocol FileViewerAcceptanceFixture {}
 
 extension FileViewerAcceptanceFixture {
@@ -749,22 +742,16 @@ extension FileViewerAcceptanceFixture {
   }
 
   func window<V: View>(_ view: V) -> NSWindow {
-    let window = FileViewerWindow(
+    let window = OffscreenWindow(
       contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700),
-      styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+      styleMask: [.titled], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     window.title = "FileViewerAcceptance-" + UUID().uuidString
     let content = NSHostingView(rootView: view)
     content.sizingOptions = []
     window.contentView = content
-    let screens = NSScreen.screens.map(\.frame).reduce(NSRect.zero) { $0.union($1) }
-    window.setFrameOrigin(
-      NSPoint(
-        x: screens.minX - window.frame.width - 100, y: screens.minY - window.frame.height - 100))
     content.layoutSubtreeIfNeeded()
-    window.orderBack(nil)
-    window.displayIfNeeded()
-    XCTAssertFalse(NSScreen.screens.contains { $0.frame.intersects(window.frame) })
+    orderOffscreen(window)
     return window
   }
 

@@ -23,9 +23,11 @@ pub mod daemon {
     pub use crate::adaptor::controller::daemon::default_timeout;
     pub use crate::adaptor::controller::daemon::shutdown_with_deadline;
     pub use crate::adaptor::controller::daemon::Daemon;
+    pub use crate::adaptor::gateway::daemon::acquire_startup_lock;
     pub use crate::adaptor::gateway::daemon::serving;
     pub use crate::adaptor::gateway::daemon::InMemoryDaemonRepository;
     pub use crate::domain::daemon::DaemonRequest;
+    pub use crate::domain::daemon::StartupFailureKind;
     pub use crate::domain::daemon::StopAcceptance;
     pub use crate::domain::daemon::StopRequest;
 
@@ -199,6 +201,7 @@ pub mod platform {
     pub use crate::adaptor::gateway::comment::FileReviewEventStore;
     pub use crate::adaptor::gateway::comment::SystemReviewClock;
     pub use crate::adaptor::gateway::comment::UuidReviewIdGenerator;
+    pub use crate::adaptor::gateway::external_editor::launcher_impl::open_paths_with;
     pub use crate::adaptor::gateway::external_editor::scanner_impl::MacInstalledEditorGateway;
     pub use crate::adaptor::gateway::external_editor::settings_gateway_impl::EditorSettingsConfigGateway;
     pub use crate::adaptor::gateway::failure_records::FailureRecordStore;
@@ -285,7 +288,9 @@ pub mod platform {
     pub use crate::domain::git_host::value_objects::pr::PrStatus;
     pub use crate::domain::git_host::IssueFilter;
     pub use crate::domain::git_host::IssueOptions;
-    pub use crate::domain::git_host::{ActionsJobId, NewPullRequest, PrCommentText, PullRequest};
+    pub use crate::domain::git_host::{
+        ActionsJobId, Check, CheckBucket, Checks, NewPullRequest, PrCommentText, PullRequest,
+    };
     pub use crate::domain::local_event::batch::CommitBatchError;
     pub use crate::domain::local_event::batch::CommitBatchResult;
     pub use crate::domain::local_event::batch::CommitOperationKind;

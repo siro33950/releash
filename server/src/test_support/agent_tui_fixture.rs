@@ -333,6 +333,77 @@ fn execute_fixture_command(
     output
 }
 
+/// `releash hook receive --provider <provider>` の偽物。サーバが provider に渡す環境変数の
+/// scope で `ReceiveProviderSignal` を 1 回呼び、失敗は stderr に出して `{}` で正常終了する。
+pub fn receive_provider_signal(provider: &str) {
+    let result = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build fake releash runtime")
+        .block_on(send_provider_signal(provider));
+    if let Err(message) = result {
+        eprintln!("error: {message}");
+    }
+    print!("{{}}");
+}
+
+async fn send_provider_signal(provider: &str) -> Result<(), String> {
+    use crate::infrastructure::client_protocol::{rpc, wire};
+    use connectrpc::client::{ClientConfig, HttpClient};
+    use std::io::Read;
+
+    let variable = |name: &str| env::var(name).unwrap_or_else(|_| panic!("{name} is required"));
+    let mut payload = Vec::new();
+    std::io::stdin()
+        .read_to_end(&mut payload)
+        .expect("read provider payload");
+    let discovery: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::path::Path::new(&variable("RELEASH_DATA_DIR")).join("client-api.json"))
+            .map_err(|_| "unavailable: server is not running")?,
+    )
+    .map_err(|error| format!("unavailable: {error}"))?;
+    let config = ClientConfig::new(
+        format!("http://127.0.0.1:{}", discovery["port"])
+            .parse()
+            .expect("server url"),
+    )
+    .with_default_header(
+        "authorization",
+        format!("Bearer {}", variable("RELEASH_PROVIDER_LIFECYCLE_TOKEN")),
+    );
+    let request = wire::ReceiveProviderSignalRequest {
+        provider: Some(wire::AgentSessionProviderDto::try_from(provider)?),
+        slot_id: variable("RELEASH_PROVIDER_LIFECYCLE_SLOT_ID"),
+        binding_id: variable("RELEASH_PROVIDER_LIFECYCLE_BINDING_ID"),
+        capability: variable("RELEASH_PROVIDER_LIFECYCLE_CAPABILITY"),
+        agent_session_id: variable("RELEASH_PROVIDER_LIFECYCLE_AGENT_SESSION_ID"),
+        payload,
+    };
+    let request = <rpc::ReceiveProviderSignalRequest as buffa::Message>::decode_from_slice(
+        &prost::Message::encode_to_vec(&request),
+    )
+    .expect("convert provider signal request");
+    let response = rpc::ClientServiceClient::new(HttpClient::plaintext(), config)
+        .receive_provider_signal(request)
+        .await
+        .map_err(|error| {
+            format!(
+                "{}: {}",
+                error.code.as_str(),
+                error.message.unwrap_or_default()
+            )
+        })?
+        .into_owned();
+    let response = <wire::ReceiveProviderSignalResponse as prost::Message>::decode(
+        buffa::Message::encode_to_vec(&response).as_slice(),
+    )
+    .expect("convert provider signal response");
+    match response.rejected {
+        Some(rejected) => Err(format!("failed_precondition: {}", rejected.reason)),
+        None => Ok(()),
+    }
+}
+
 fn run_lifecycle_command(command: &FixtureLifecycleCommand, payload: &FixtureLifecyclePayload) {
     let output = execute_fixture_command(command, payload);
     serde_json::from_slice::<serde_json::Value>(&output.stdout)

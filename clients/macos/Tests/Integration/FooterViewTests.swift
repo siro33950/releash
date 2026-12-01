@@ -11,14 +11,12 @@ import XCTest
 
   init(_ model: AppModel) async {
     existingWindows = Set(NSApp.windows.map(ObjectIdentifier.init))
-    window = NSWindow(
+    window = OffscreenWindow(
       contentRect: NSRect(x: 0, y: 0, width: 1600, height: 80),
       styleMask: [.titled], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     window.contentView = NSHostingView(rootView: FooterView(model: model))
-    window.center()
-    NSApp.activate()
-    window.makeKeyAndOrderFront(nil)
+    orderOffscreen(window)
     let result = await Task.detached {
       let application = AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier)
       var windows: CFTypeRef?

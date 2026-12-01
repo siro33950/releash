@@ -1,4 +1,3 @@
-import ApplicationServices
 import Connect
 import SwiftUI
 import XCTest
@@ -15,7 +14,6 @@ final class CreateBranchViewTests: IntegrationTestCase {
     model.selectedWorktree = "/repo/original"
     let host = await ViewHarness(branchWindow(model))
     defer { host.close() }
-    try await makeKey(host)
     try await host.press("open-branch-sheet")
     try await eventuallyView(host) { host.element("create-branch-name") != nil }
     try focusSheet(host)
@@ -46,7 +44,6 @@ final class CreateBranchViewTests: IntegrationTestCase {
     model.selectedWorktree = "/repo"
     let host = await ViewHarness(branchWindow(model))
     defer { host.close() }
-    try await makeKey(host)
     try await host.press("open-branch-sheet")
     try await eventuallyView(host) { host.element("create-branch-name") != nil }
     try focusSheet(host)
@@ -106,7 +103,6 @@ final class CreateBranchViewTests: IntegrationTestCase {
     model.selectedWorktree = "/repo/linked"
     let host = await ViewHarness(branchWindow(model))
     defer { host.close() }
-    try await makeKey(host)
     try await host.press("open-branch-sheet")
     try await eventuallyView(host) { host.element("create-branch-name") != nil }
     // When
@@ -126,7 +122,6 @@ final class CreateBranchViewTests: IntegrationTestCase {
     let second = await ViewHarness(branchWindow(model))
     defer { second.close() }
     // When
-    try await makeKey(first)
     try await first.press("open-branch-sheet")
     // Then
     try await eventuallyView(first) { first.element("create-branch-name") != nil }
@@ -134,7 +129,6 @@ final class CreateBranchViewTests: IntegrationTestCase {
     // When
     try focusSheet(first)
     try await first.setTextField("feature/first")
-    try await makeKey(second)
     try await second.press("open-branch-sheet")
     // Then
     try await eventuallyView(second) { second.element("create-branch-name") != nil }
@@ -162,7 +156,6 @@ final class CreateBranchViewTests: IntegrationTestCase {
     let host = await ViewHarness(branchWindow(model))
     defer { host.close() }
     // When
-    try await makeKey(host)
     try await host.press("open-branch-sheet")
     // Then
     try await eventuallyView(host) { host.element("create-branch-name") != nil }
@@ -195,20 +188,7 @@ final class CreateBranchViewTests: IntegrationTestCase {
     }
     let sheet = try XCTUnwrap(host.window.attachedSheet)
     let field = try XCTUnwrap(fields(try XCTUnwrap(sheet.contentView)).first { $0.isEditable })
-    sheet.makeKeyAndOrderFront(nil)
     XCTAssertTrue(sheet.makeFirstResponder(field))
-  }
-
-  @MainActor private func makeKey(_ host: ViewHarness) async throws {
-    let application = AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier)
-    XCTAssertEqual(
-      AXUIElementSetAttributeValue(application, kAXFrontmostAttribute as CFString, kCFBooleanTrue),
-      .success)
-    XCTAssertTrue(host.window.canBecomeKey)
-    try await eventually {
-      host.window.makeKeyAndOrderFront(nil)
-      return NSApp.keyWindow === host.window
-    }
   }
 }
 

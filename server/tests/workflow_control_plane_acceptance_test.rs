@@ -37,10 +37,7 @@ fn install_fixture_executable(
         alternate_screen: true,
         emit_input_completion_marker: true,
         lifecycle_command: Some(FixtureLifecycleCommand {
-            executable: std::path::Path::new(env!("CARGO_BIN_EXE_releashd"))
-                .with_file_name("releash")
-                .to_string_lossy()
-                .into_owned(),
+            executable: env!("CARGO_BIN_EXE_releash-agent-tui-fixture").to_string(),
             arguments: vec![
                 "hook".to_string(),
                 "receive".to_string(),

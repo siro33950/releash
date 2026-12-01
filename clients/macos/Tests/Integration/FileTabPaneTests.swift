@@ -35,12 +35,12 @@ final class FileTabPaneTests: IntegrationTestCase {
         * UIStyle.dividerWidth
       let host = NSHostingView(rootView: view.toolbar)
       host.sizingOptions = []
-      let window = NSWindow(
+      let window = OffscreenWindow(
         contentRect: NSRect(x: 0, y: 0, width: width, height: 44), styleMask: [.borderless],
         backing: .buffered, defer: false)
       window.isReleasedWhenClosed = false
       window.contentView = host
-      window.orderFront(nil)
+      orderOffscreen(window)
       defer { window.close() }
       host.layoutSubtreeIfNeeded()
       window.displayIfNeeded()

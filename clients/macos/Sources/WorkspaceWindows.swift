@@ -14,6 +14,11 @@ final class WorkspaceWindows: NSObject, NSApplicationDelegate, NSWindowDelegate 
   private var awaitingLaunchSettings = false
   var terminationTimeout: Duration = .seconds(5)
   var replyToTermination: (Bool) -> Void = { NSApp.reply(toApplicationShouldTerminate: $0) }
+  var statusBar = NSStatusBar.system
+  var present: (NSWindow) -> Void = { window in
+    window.makeKeyAndOrderFront(nil)
+    NSApp.activate()
+  }
 
   override convenience init() {
     self.init(model: AppModel())
@@ -25,8 +30,16 @@ final class WorkspaceWindows: NSObject, NSApplicationDelegate, NSWindowDelegate 
     super.init()
   }
 
+  private static var testing: Bool {
+    ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+  }
+
+  func applicationWillFinishLaunching(_ notification: Notification) {
+    if Self.testing { NSApp.setActivationPolicy(.prohibited) }
+  }
+
   func applicationDidFinishLaunching(_ notification: Notification) {
-    guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+    guard !Self.testing else { return }
     model.updater.start()
     prepareLaunch(event: NSAppleEventManager.shared().currentAppleEvent)
     Task { await start() }
@@ -39,7 +52,8 @@ final class WorkspaceWindows: NSObject, NSApplicationDelegate, NSWindowDelegate 
 
   func prepareLaunch(event: NSAppleEventDescriptor?) {
     guard settingsSubscription == nil else { return }
-    statusMenu = StatusMenu(model: model) { [weak self] in self?.showWindow() }
+    statusMenu = StatusMenu(model: model, statusBar: statusBar) { [weak self] in self?.showWindow()
+    }
     awaitingLaunchSettings = Self.isLoginItemLaunch(event)
     if !awaitingLaunchSettings { openWindow() }
     settingsSubscription = model.subscribe("desktop-settings") { [weak self] payload in
@@ -74,8 +88,7 @@ final class WorkspaceWindows: NSObject, NSApplicationDelegate, NSWindowDelegate 
       return
     }
     if window.isMiniaturized { window.deminiaturize(nil) }
-    window.makeKeyAndOrderFront(nil)
-    NSApp.activate()
+    present(window)
   }
 
   func openWindow() {
@@ -103,8 +116,7 @@ final class WorkspaceWindows: NSObject, NSApplicationDelegate, NSWindowDelegate 
       window.cascadeTopLeft(from: NSPoint(x: previous.frame.minX, y: previous.frame.maxY))
     }
     windows.append(window)
-    window.makeKeyAndOrderFront(nil)
-    NSApp.activate()
+    present(window)
   }
 
   func createBranch() {

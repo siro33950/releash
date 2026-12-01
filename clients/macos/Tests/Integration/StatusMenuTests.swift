@@ -5,27 +5,27 @@ import XCTest
 @testable import Releash
 
 final class StatusMenuTests: IntegrationTestCase {
-  @MainActor func test_メニューバー_設定項目は既存のSettingsウィンドウを開く() async throws {
+  @MainActor func test_メニューバー_設定項目は主メニューの設定コマンドを実行しアプリを前面化する() throws {
     // Given
-    let status = StatusMenu(model: AppModel()) {}
+    let status = StatusMenu(model: AppModel(), statusBar: NSStatusBar()) {}
+    var activated = 0
+    status.activate = { activated += 1 }
     defer { status.remove() }
     let menu = try XCTUnwrap(status.item.menu)
-    let before = Set(NSApp.windows.map(ObjectIdentifier.init))
-    defer {
-      for window in NSApp.windows where !before.contains(ObjectIdentifier(window)) {
-        window.close()
-      }
-    }
+    let app = try XCTUnwrap(NSApp.mainMenu?.items.first?.submenu)
+    let settings = try XCTUnwrap(
+      app.items.first { $0.keyEquivalent == "," && $0.keyEquivalentModifierMask == .command })
+    let original = (settings.target, settings.action)
+    let receiver = SettingsReceiver()
+    settings.target = receiver
+    settings.action = #selector(SettingsReceiver.open(_:))
+    defer { (settings.target, settings.action) = original }
     status.menuNeedsUpdate(menu)
     // When
     menu.performActionForItem(at: try XCTUnwrap(menu.items.firstIndex { $0.title == "設定…" }))
     // Then
-    try await eventually {
-      NSApp.windows.contains {
-        !before.contains(ObjectIdentifier($0)) && $0.isVisible
-          && $0.identifier?.rawValue == "com_apple_SwiftUI_Settings_window"
-      }
-    }
+    XCTAssertEqual(receiver.opened, 1)
+    XCTAssertEqual(activated, 1)
   }
 
   @MainActor func test_メニューバー_画面が無くても残り項目から画面を復元して選択する() async throws {
@@ -35,6 +35,7 @@ final class StatusMenuTests: IntegrationTestCase {
     let loginItem = LoginItemRegistration()
     loginItem.status = { .notRegistered }
     let delegate = WorkspaceWindows(model: model, loginItem: loginItem)
+    let presented = PresentedWindows(delegate)
     let event = NSAppleEventDescriptor(
       eventClass: kCoreEventClass, eventID: kAEOpenApplication,
       targetDescriptor: nil, returnID: AEReturnID(kAutoGenerateReturnID),
@@ -69,6 +70,7 @@ final class StatusMenuTests: IntegrationTestCase {
     }
     // When
     for window in NSApp.windows where window.delegate === delegate { window.close() }
+    let shown = presented.windows.count
     // Then
     XCTAssertTrue(status.item.isVisible)
     XCTAssertFalse(delegate.applicationShouldTerminateAfterLastWindowClosed(NSApp))
@@ -77,13 +79,13 @@ final class StatusMenuTests: IntegrationTestCase {
     menu.performActionForItem(at: 0)
     // Then
     let window = try XCTUnwrap(NSApp.windows.first { $0.delegate === delegate && $0.isVisible })
+    XCTAssertTrue(presented.windows.dropFirst(shown) == [window])
     XCTAssertEqual(model.selectedWorktree, "/repo/linked")
     try await eventually { model.layoutLoaded }
     // When
-    window.miniaturize(nil)
     menu.performActionForItem(at: 0)
     // Then
-    XCTAssertFalse(window.isMiniaturized)
+    XCTAssertTrue(presented.windows.dropFirst(shown) == [window, window])
     XCTAssertTrue(window.isVisible)
     XCTAssertEqual(NSApp.windows.filter { $0.delegate === delegate && $0.isVisible }.count, 1)
     // When
@@ -91,8 +93,15 @@ final class StatusMenuTests: IntegrationTestCase {
     let open = try XCTUnwrap(menu.items.firstIndex { $0.title == "開く" })
     menu.performActionForItem(at: open)
     // Then
-    XCTAssertTrue(NSApp.windows.contains { $0.delegate === delegate && $0.isVisible })
+    let reopened = try XCTUnwrap(
+      NSApp.windows.first { $0.delegate === delegate && $0.isVisible })
+    XCTAssertTrue(presented.windows.last === reopened)
     XCTAssertTrue(status.item.isVisible)
     await model.stop()
   }
+}
+
+@MainActor private final class SettingsReceiver: NSObject {
+  var opened = 0
+  @objc func open(_ sender: Any?) { opened += 1 }
 }

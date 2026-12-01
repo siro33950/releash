@@ -109,7 +109,7 @@ async fn start(dir: &Path, resolved: &data_dir::DataDir) -> Result<bool, Connect
     Ok(true)
 }
 
-pub async fn run(dir: &Path, command: ServerSubcommand) -> Result<String, ConnectError> {
+pub(crate) async fn run(dir: &Path, command: ServerSubcommand) -> Result<String, ConnectError> {
     run_resolved(
         dir,
         &data_dir::DataDir::explicit(dir.to_path_buf()),
@@ -169,7 +169,10 @@ fn app_bundle(executable: &Path) -> Option<&Path> {
         .find(|path| path.extension().is_some_and(|extension| extension == "app"))
 }
 
-pub async fn launch(dir: &Path, resolved: &data_dir::DataDir) -> Result<String, ConnectError> {
+pub(crate) async fn launch(
+    dir: &Path,
+    resolved: &data_dir::DataDir,
+) -> Result<String, ConnectError> {
     start(dir, resolved).await?;
     let executable = current_executable()?;
     launch_started(dir, resolved, &executable, open_app).await
@@ -177,7 +180,7 @@ pub async fn launch(dir: &Path, resolved: &data_dir::DataDir) -> Result<String, 
 
 /// サーバを起動した後にアプリを開くかを決める。`dir` が既定の data dir か、その旧 data dir ならアプリを開く。
 /// それ以外の data dir ではアプリを開かず、開かなかった理由と状態表示を返す。
-async fn launch_started(
+pub async fn launch_started(
     dir: &Path,
     resolved: &data_dir::DataDir,
     executable: &Path,

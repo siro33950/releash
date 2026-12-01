@@ -177,7 +177,3 @@ fn stderr_tail(path: &Path) -> Result<String, std::io::Error> {
     file.read_to_end(&mut bytes)?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
-
-#[cfg(test)]
-#[path = "daemon_test.rs"]
-mod daemon_tests;

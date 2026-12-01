@@ -1,7 +1,9 @@
-use super::*;
+use releashd::test_support::integration::platform::open_paths_with;
+use releashd::test_support::integration::platform::EditorError;
+use std::path::PathBuf;
 
 #[test]
-fn test_外部編集_フォルダとファイルを一度の起動に順に渡す() {
+pub fn test_外部編集_フォルダとファイルを一度の起動に順に渡す() {
     // Given
     let directory = tempfile::tempdir().unwrap();
     let folder = directory.path().join("workflow folder");
@@ -40,7 +42,7 @@ fn test_外部編集_フォルダとファイルを一度の起動に順に渡�
 }
 
 #[test]
-fn test_外部編集_未選択なら全パスを確認して一度に渡す() {
+pub fn test_外部編集_未選択なら全パスを確認して一度に渡す() {
     // Given
     let paths = [PathBuf::from("."), PathBuf::from("Cargo.toml")];
     // When
@@ -60,7 +62,7 @@ fn test_外部編集_未選択なら全パスを確認して一度に渡す() {
 }
 
 #[test]
-fn test_外部編集_空パスと未選択で存在しないパスは起動しない() {
+pub fn test_外部編集_空パスと未選択で存在しないパスは起動しない() {
     // Given / When
     for paths in [
         vec![],
@@ -76,7 +78,7 @@ fn test_外部編集_空パスと未選択で存在しないパスは起動し�
 }
 
 #[test]
-fn test_外部編集_起動失敗に対象を付けて返す() {
+pub fn test_外部編集_起動失敗に対象を付けて返す() {
     // Given / When
     let error = open_paths_with(&[PathBuf::from(".")], "Code", "定義", |_| {
         Err(std::io::Error::other("launch failed"))
@@ -90,7 +92,7 @@ fn test_外部編集_起動失敗に対象を付けて返す() {
 }
 
 #[test]
-fn test_外部編集_エディタ指定時も存在しないパスは起動しない() {
+pub fn test_外部編集_エディタ指定時も存在しないパスは起動しない() {
     // Given
     let dir = tempfile::tempdir().unwrap();
     let paths = [dir.path().to_path_buf(), dir.path().join("missing.yml")];

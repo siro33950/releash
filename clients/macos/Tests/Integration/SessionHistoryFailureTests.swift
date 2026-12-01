@@ -43,8 +43,7 @@ final class SessionHistoryFailureTests: IntegrationTestCase {
     let layout = model.panes.layoutInput
     let host = await ViewHarness(RootListView(model: model, path: "/repo"))
     defer { host.close() }
-    try await MenuHarness().open(
-      selection: ["History…"], press: { try await host.press("More") })
+    try await host.menu("More", selection: ["History…"])
     try await eventually {
       !host.window.sheets.isEmpty
         && http.state.withLock { $0.subscriptions.contains { $0.target == "archived-history" } }

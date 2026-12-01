@@ -16,7 +16,7 @@ mod commands;
 pub mod json;
 mod output;
 mod review;
-mod server;
+pub mod server;
 mod values;
 mod workflow;
 

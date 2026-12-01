@@ -10,7 +10,7 @@ final class StatusMenuTests: XCTestCase {
     let http = TestHTTPClient()
     let model = try await testModel(http)
     var opened = 0
-    let status = StatusMenu(model: model) { opened += 1 }
+    let status = StatusMenu(model: model, statusBar: NSStatusBar()) { opened += 1 }
     defer { status.remove() }
     let menu = try XCTUnwrap(status.item.menu)
     try await eventually {
@@ -105,7 +105,7 @@ final class StatusMenuTests: XCTestCase {
     // Given
     let http = TestHTTPClient()
     let model = try await testModel(http)
-    let status = StatusMenu(model: model) {}
+    let status = StatusMenu(model: model, statusBar: NSStatusBar()) {}
     defer { status.remove() }
     let menu = try XCTUnwrap(status.item.menu)
     try await eventually {
@@ -157,7 +157,9 @@ final class StatusMenuTests: XCTestCase {
     // Given
     let model = AppModel()
     var opened = 0
-    let status = StatusMenu(model: model) { opened += 1 }
+    let status = StatusMenu(model: model, statusBar: NSStatusBar()) { opened += 1 }
+    var activated = 0
+    status.activate = { activated += 1 }
     defer { status.remove() }
     let menu = try XCTUnwrap(status.item.menu)
     status.menuNeedsUpdate(menu)
@@ -188,6 +190,7 @@ final class StatusMenuTests: XCTestCase {
     menu.performActionForItem(at: 1)
     // Then
     XCTAssertEqual(receiver.opened, 1)
+    XCTAssertEqual(activated, 1)
   }
 }
 

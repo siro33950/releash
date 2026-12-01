@@ -35,7 +35,7 @@ impl EditorLauncherGateway for NativeEditorLauncherGateway {
     }
 }
 
-fn open_paths_with(
+pub fn open_paths_with(
     paths: &[PathBuf],
     editor: &str,
     label: &str,
@@ -62,7 +62,3 @@ fn open_paths_with(
         EditorError::Launch(format!("エディタで{label}を開けませんでした: {error}"))
     })
 }
-
-#[cfg(test)]
-#[path = "launcher_impl_test.rs"]
-mod launcher_impl_tests;

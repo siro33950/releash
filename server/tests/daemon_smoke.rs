@@ -185,7 +185,14 @@ fn start(directory: &Path) -> (Daemon, Value) {
     start_with_parent(directory, false)
 }
 fn start_with_parent(directory: &Path, parent_pipe: bool) -> (Daemon, Value) {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_releashd"));
+    start_executable(
+        Path::new(env!("CARGO_BIN_EXE_releashd")),
+        directory,
+        parent_pipe,
+    )
+}
+fn start_executable(executable: &Path, directory: &Path, parent_pipe: bool) -> (Daemon, Value) {
+    let mut command = Command::new(executable);
     command
         .arg("--data-dir")
         .arg(directory)
@@ -379,17 +386,26 @@ async fn quit(daemon: &mut Daemon, socket: &mut Socket) {
     }
 }
 
+/// サーバが隣の `releash` を CLI として扱うため、`releashd` を偽の `releash` と並べる。
+fn install_beside_fake_cli(installation: &Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let releashd = installation.join("releashd");
+    if std::fs::hard_link(env!("CARGO_BIN_EXE_releashd"), &releashd).is_err() {
+        std::fs::copy(env!("CARGO_BIN_EXE_releashd"), &releashd).unwrap();
+    }
+    let cli = installation.join("releash");
+    std::fs::write(&cli, "#!/bin/sh\nprintf 'fake-releash %s' \"$*\"\n").unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    releashd
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn test_headless単独起動_commandと永続化と再起動とexitを実processで確認する() {
     // Given
     let directory = tempfile::tempdir().unwrap();
-    let help = Command::new(Path::new(env!("CARGO_BIN_EXE_releashd")).with_file_name("releash"))
-        .arg("--help")
-        .output()
-        .unwrap();
-    assert!(help.status.success());
-    assert!(!String::from_utf8(help.stdout).unwrap().contains("daemon"));
-    let (mut daemon, discovery) = start(directory.path());
+    let installation = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let releashd = install_beside_fake_cli(installation.path());
+    let (mut daemon, discovery) = start_executable(&releashd, directory.path(), false);
     assert_ne!(
         discovery["pid"].as_u64().unwrap(),
         u64::from(std::process::id())
@@ -437,12 +453,6 @@ async fn test_headless単独起動_commandと永続化と再起動とexitを実p
     )
     .await;
     assert_eq!(read_external_editor(&socket).await, "daemon-smoke");
-    let status = Command::new(Path::new(env!("CARGO_BIN_EXE_releashd")).with_file_name("releash"))
-        .args(["workflow", "status", "550e8400-e29b-41d4-a716-446655440000"])
-        .env("RELEASH_DATA_DIR", directory.path())
-        .output()
-        .unwrap();
-    assert_eq!(status.status.code(), Some(1));
     let alias = if cfg!(debug_assertions) {
         "releash-dev"
     } else {
@@ -486,15 +496,17 @@ async fn test_headless単独起動_commandと永続化と再起動とexitを実p
             .trim(),
         directory.path().join("bin").join(alias).to_string_lossy()
     );
-    assert!(std::fs::read_to_string(directory.path().join("child-cli"))
-        .unwrap()
-        .contains("workflow"));
+    assert_eq!(
+        std::fs::read_to_string(directory.path().join("child-cli")).unwrap(),
+        "fake-releash --help"
+    );
     let wrapper = std::fs::read_to_string(directory.path().join("bin").join(alias)).unwrap();
     assert!(wrapper.contains(
-        &Path::new(env!("CARGO_BIN_EXE_releashd"))
-            .with_file_name("releash")
+        installation
+            .path()
+            .join("releash")
             .to_string_lossy()
-            .into_owned()
+            .as_ref()
     ));
     let child_pid = std::fs::read_to_string(directory.path().join("child-pid"))
         .unwrap()
@@ -767,7 +779,14 @@ async fn test_daemon本番配線_状態を購読へ配信する() {
     let wire::command_result::Command::DiagnoseWorkflowDirectory(diagnosed) = diagnosed else {
         panic!("diagnostic report");
     };
-    assert!(diagnosed.report.is_some());
+    let report = diagnosed.report.unwrap();
+    assert!(report
+        .workflow_summaries
+        .unwrap()
+        .entries
+        .contains_key("push-smoke"));
+    assert!(report.facet_summaries.is_some());
+    assert!(report.facet_usage.is_some());
     for (dir, expected) in [
         ("relative".into(), connectrpc::ErrorCode::InvalidArgument),
         (
@@ -775,19 +794,18 @@ async fn test_daemon本番配線_状態を購読へ配信する() {
             connectrpc::ErrorCode::NotFound,
         ),
     ] {
-        assert_eq!(
-            call(
-                &socket.client,
-                C::DiagnoseWorkflowDirectory(wire::DiagnoseWorkflowDirectoryRequest {
-                    dir: Some(dir)
-                })
-            )
-            .await
-            .unwrap_err()
-            .code,
-            expected
-        );
+        let error = call(
+            &socket.client,
+            C::DiagnoseWorkflowDirectory(wire::DiagnoseWorkflowDirectoryRequest { dir: Some(dir) }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, expected);
+        if expected == connectrpc::ErrorCode::NotFound {
+            assert_eq!(error.message.as_deref(), Some("Command failed"));
+        }
     }
+    assert!(!root.join("missing").exists());
     let workflow_result = request(
         &mut socket,
         "workflow",

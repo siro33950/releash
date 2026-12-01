@@ -202,12 +202,7 @@ final class SidebarAcceptanceTests: IntegrationTestCase {
   }
 
   @MainActor private func frame(_ element: AXUIElement, in host: ViewHarness) throws -> NSRect {
-    let value = try XCTUnwrap(attribute(element, "AXFrame"))
-    var screen = CGRect.zero
-    XCTAssertTrue(AXValueGetValue(value as! AXValue, .cgRect, &screen))
-    screen.origin.y = try XCTUnwrap(NSScreen.screens.first).frame.height - screen.maxY
-    let view = try XCTUnwrap(host.window.contentView)
-    return view.convert(host.window.convertFromScreen(screen), from: nil)
+    try contentRect(of: element, in: host.window)
   }
 
   @discardableResult @MainActor private func assertIcon(

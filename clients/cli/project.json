@@ -21,8 +21,7 @@
       "cache": false,
       "inputs": [
         "default",
-        "rust",
-        "{workspaceRoot}/server/**/*"
+        "rust"
       ]
     },
     "build": {
@@ -50,8 +49,7 @@
       },
       "inputs": [
         "default",
-        "rust",
-        "{workspaceRoot}/server/**/*"
+        "rust"
       ],
       "cache": false
     },
@@ -60,6 +58,21 @@
       "options": {
         "commands": [
           "cargo test --locked --test '*' -p releash"
+        ],
+        "cwd": ".",
+        "parallel": false
+      },
+      "inputs": [
+        "default",
+        "rust"
+      ],
+      "cache": false
+    },
+    "test-behavior": {
+      "executor": "nx:run-commands",
+      "options": {
+        "commands": [
+          "cargo test --locked -p releash --features behavior-test --test 'behavior_*'"
         ],
         "cwd": ".",
         "parallel": false

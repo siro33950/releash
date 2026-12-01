@@ -31,7 +31,7 @@ final class WindowControlsTests: IntegrationTestCase {
         #selector(NSWindow.close), #selector(NSWindow.miniaturize(_:)),
         #selector(NSWindow.toggleFullScreen(_:)),
       ])
-    window.orderFront(nil)
+    orderOffscreen(window)
     XCTAssertTrue(window.isVisible)
     buttons[0].performClick(nil)
     XCTAssertFalse(window.isVisible)

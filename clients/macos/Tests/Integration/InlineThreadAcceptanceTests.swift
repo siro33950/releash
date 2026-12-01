@@ -553,10 +553,9 @@ import XCTest
       let root = host.contentView!
       root.displayIfNeeded()
       guard
-        let frame = try? self.elementFrame(
-          try XCTUnwrap(self.findElement(host, name: "thread-body:inline")))
+        let rect = try? contentRect(
+          of: XCTUnwrap(self.findElement(host, name: "thread-body:inline")), in: host)
       else { return false }
-      let rect = root.convert(host.convertFromScreen(frame), from: nil)
       guard let bitmap = root.bitmapImageRepForCachingDisplay(in: rect) else { return false }
       root.cacheDisplay(in: rect, to: bitmap)
       var redPixels = 0
@@ -638,25 +637,6 @@ import XCTest
       XCTAssertTrue(panelHTTP.requests(method).isEmpty, method)
     }
     XCTAssertEqual(panelHTTP.state.withLock { $0.reviewThreads["/repo"]?.items }, [value])
-  }
-
-  private func elementFrame(_ body: AXUIElement) throws -> NSRect {
-    var rawPosition: CFTypeRef?
-    var rawSize: CFTypeRef?
-    XCTAssertEqual(
-      AXUIElementCopyAttributeValue(body, kAXPositionAttribute as CFString, &rawPosition), .success)
-    XCTAssertEqual(
-      AXUIElementCopyAttributeValue(body, kAXSizeAttribute as CFString, &rawSize), .success)
-    let position = try XCTUnwrap(rawPosition) as! AXValue
-    let size = try XCTUnwrap(rawSize) as! AXValue
-    var origin = CGPoint.zero
-    var dimensions = CGSize.zero
-    XCTAssertTrue(AXValueGetValue(position, .cgPoint, &origin))
-    XCTAssertTrue(AXValueGetValue(size, .cgSize, &dimensions))
-    return NSRect(
-      x: origin.x,
-      y: try XCTUnwrap(NSScreen.screens.first).frame.maxY - origin.y - dimensions.height,
-      width: dimensions.width, height: dimensions.height)
   }
 
   private func panel(

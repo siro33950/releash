@@ -961,6 +961,49 @@ fn test_cli_unimplementedと購読失敗で再起動を案内する() {
 }
 
 #[test]
+fn test_hook_発見ファイルが無いか古い場合は接続先へ送らずstderrへ失敗を出しexit0にする() {
+    use std::io::Write;
+    use std::process::Stdio;
+    for stale in [false, true] {
+        // Given
+        let server = support::Server::start_hook();
+        let path = server.directory().join("client-api.json");
+        if stale {
+            let discovery: releash::discovery::LocalApiDiscovery =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let discovery = releash::discovery::LocalApiDiscovery {
+                process_started_at: discovery.process_started_at + 1,
+                ..discovery
+            };
+            std::fs::write(&path, serde_json::to_vec(&discovery).unwrap()).unwrap();
+        } else {
+            std::fs::remove_file(&path).unwrap();
+        }
+        // When
+        let mut child = server
+            .command(&["hook", "receive", "--provider", "claude"])
+            .env("RELEASH_PROVIDER_LIFECYCLE_TOKEN", "hook-token")
+            .env("RELEASH_PROVIDER_LIFECYCLE_SLOT_ID", "slot")
+            .env("RELEASH_PROVIDER_LIFECYCLE_BINDING_ID", "binding")
+            .env("RELEASH_PROVIDER_LIFECYCLE_CAPABILITY", "capability")
+            .env("RELEASH_PROVIDER_LIFECYCLE_AGENT_SESSION_ID", "session")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(b"opaque").unwrap();
+        let output = child.wait_with_output().unwrap();
+        // Then
+        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(output.stdout, b"{}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("server is not running"), "{stderr}");
+        assert!(server.finish().is_empty());
+    }
+}
+
+#[test]
 fn test_cli_古い発見ファイルではstatusが未起動で既存操作はunavailableになる() {
     // Given
     let dir = tempfile::tempdir().unwrap();
@@ -1434,4 +1477,68 @@ fn test_cli_statusline_転送開始で上限超過ログを切り詰める() {
     assert!(output.status.success());
     assert!(std::fs::metadata(&log).unwrap().len() <= 65536);
     server.finish();
+}
+
+#[test]
+fn test_状態表示_未起動でも成功しtokenを出さない() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let status = |json: bool| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_releash"));
+        command.arg("--data-dir").arg(dir.path()).arg("status");
+        if json {
+            command.arg("--json");
+        }
+        command.output().unwrap()
+    };
+    // When
+    let machine = status(true);
+    let human = status(false);
+    // Then
+    assert_eq!(machine.status.code(), Some(0));
+    assert_eq!(human.status.code(), Some(0));
+    let output = String::from_utf8(machine.stdout).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(value["running"], false);
+    assert_eq!(value["client"]["release"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(value["client"]["protocol"], releash::descriptor::protocol());
+    assert_eq!(value["data_dir"], dir.path().to_str().unwrap());
+    assert_eq!(value.get("server"), Some(&serde_json::Value::Null));
+    assert_eq!(value.get("connection"), Some(&serde_json::Value::Null));
+    assert_eq!(value.get("uptime_seconds"), Some(&serde_json::Value::Null));
+    assert_eq!(value.get("compatibility"), Some(&serde_json::Value::Null));
+    assert_eq!(value.get("guidance"), Some(&serde_json::Value::Null));
+    assert_eq!(
+        value["startup_guidance"],
+        "Run `releash server start`, then retry. If startup fails, check the error and the server log in the data directory."
+    );
+    assert_eq!(
+        value["discovery_file"],
+        releash::discovery::discovery_file(dir.path())
+            .to_str()
+            .unwrap()
+    );
+    assert!(!output.contains("token"));
+    assert!(String::from_utf8(human.stdout)
+        .unwrap()
+        .contains("not running"));
+    assert!(!releash::discovery::discovery_file(dir.path()).exists());
+}
+
+#[test]
+fn test_停止_未起動なら失敗する() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    // When
+    let output = Command::new(env!("CARGO_BIN_EXE_releash"))
+        .arg("--data-dir")
+        .arg(dir.path())
+        .args(["server", "stop"])
+        .output()
+        .unwrap();
+    // Then
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8(output.stderr)
+        .unwrap()
+        .starts_with("error: unavailable: "));
 }

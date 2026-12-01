@@ -609,10 +609,14 @@ async fn test_pr取得_複数ページのcommentと提出済みreviewだけを�
                     r#"{"number":42,"url":"url","state":"OPEN","isDraft":false,"title":"title","body":""}"#
                 }
                 ["pr", "checks", ..] => "[]",
-                ["api", endpoint, "--paginate", "--slurp"] if endpoint.ends_with("/comments") => {
+                ["api", endpoint, "--paginate", "--slurp"]
+                    if endpoint.ends_with("/issues/42/comments") =>
+                {
                     r#"[[{"user":{"login":"alice","type":"User"},"body":"first","created_at":"2026-01-01T00:00:00Z"}],[{"user":{"login":"bot","type":"Bot"},"body":"last","created_at":"2026-01-01T00:02:00Z"}]]"#
                 }
-                ["api", endpoint, "--paginate", "--slurp"] if endpoint.ends_with("/reviews") => {
+                ["api", endpoint, "--paginate", "--slurp"]
+                    if endpoint.ends_with("/pulls/42/reviews") =>
+                {
                     r#"[[{"user":{"login":"alice","type":"User"},"body":"pending","submitted_at":null}],[{"user":{"login":"bob","type":"User"},"body":"review","submitted_at":"2026-01-01T00:01:00Z"}]]"#
                 }
                 _ => panic!("unexpected arguments: {args:?}"),
