@@ -2034,7 +2034,7 @@ pub async fn test_sessionタブ詳細_実行木と異なるrootの終端を子�
 }
 
 #[tokio::test]
-pub async fn test_sessionタブ詳細_保存定義と異なる終了履歴を復元し稼働中の不整合は拒否する() {
+pub async fn test_sessionタブ詳細_保存定義と異なる終了履歴を復元し稼働中の不整合は詳細から除く() {
     use releashd::test_support::integration::workflow::append_single_fact;
     // Given
     let (directory, store, parent, child) =
@@ -2064,7 +2064,8 @@ pub async fn test_sessionタブ詳細_保存定義と異なる終了履歴を復
         &child.node_execution_id
     )
     .await
-    .is_err());
+    .unwrap()
+    .is_none());
     // When
     append_single_fact(&store, &parent, &NodeFact::ExecutionCompleted, 9000)
         .await
@@ -3255,7 +3256,6 @@ pub async fn test_一覧と詳細の継続読取_未変更の事実を読まず�
 
 #[tokio::test]
 pub async fn test_実行木読取_保存事実の破損を保存先障害と区別して返す() {
-    use releashd::test_support::integration::workflow::WorkflowError;
     // Given
     for event_type in ["started", "session_attached"] {
         let directory = tempfile::tempdir().unwrap();
@@ -3291,16 +3291,18 @@ pub async fn test_実行木読取_保存事実の破損を保存先障害と区�
         let query = service(&store);
         // When / Then
         for _ in 0..2 {
-            assert!(matches!(
-                query.execution_records(None, None).await,
-                Err(WorkflowError::CorruptStoredState(_))
-            ));
-            assert!(matches!(
-                query
-                    .node_detail(&WorkspaceIdentity::new("/repo"), tree)
-                    .await,
-                Err(WorkflowError::CorruptStoredState(_))
-            ));
+            let records = query.execution_records(None, None).await.unwrap();
+            if event_type == "started" {
+                assert!(records.is_empty());
+            } else {
+                assert_eq!(records.len(), 1);
+                assert_eq!(records[0].status.as_str(), "unreadable");
+            }
+            assert!(query
+                .node_detail(&WorkspaceIdentity::new("/repo"), tree)
+                .await
+                .unwrap()
+                .is_none());
         }
     }
 }

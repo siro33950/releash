@@ -17,6 +17,9 @@ pub enum RuntimeExecutionState {
     Running,
     Completed,
     Aborted,
+    /// 保存された内容が原因で、今の版が読み込めない。事実としては記録しない。
+    /// 保存された事実を読む側が、読み込みに失敗したときにこの状態の実行木を作る。
+    Unreadable(super::UnreadableReason),
 }
 
 impl RuntimeExecutionState {
@@ -25,6 +28,7 @@ impl RuntimeExecutionState {
             Self::Running => NODE_STATUS_RUNNING,
             Self::Completed => NODE_STATUS_COMPLETED,
             Self::Aborted => NODE_STATUS_ABORTED,
+            Self::Unreadable(_) => "unreadable",
         }
     }
 

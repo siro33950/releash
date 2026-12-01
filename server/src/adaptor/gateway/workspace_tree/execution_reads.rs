@@ -23,16 +23,14 @@ pub(super) struct TreeRoot {
 
 impl TreeRoot {
     fn from_row(row: &NodeEventRow) -> Result<Option<Self>, LocalEventQueryError> {
-        crate::adaptor::gateway::workflow::stored_definition::read_tree_header(&row.detail)
-            .map_err(|reason| fold_query_error(fact_log::FactReadError::Corrupt(reason)))
-            .map(|header| {
-                header.map(|header| Self {
-                    workspace_identity: header.workspace_identity,
-                    worktree_path: header.worktree_path,
-                    launched_as: header.launched_as,
-                    started_at_ms: row.timestamp_ms,
-                })
-            })
+        Ok(
+            fact_log::owned_root(&row.tree_id, &row.detail).map(|header| Self {
+                workspace_identity: header.workspace_identity,
+                worktree_path: header.worktree_path,
+                launched_as: header.launched_as,
+                started_at_ms: row.timestamp_ms,
+            }),
+        )
     }
 }
 
@@ -59,7 +57,7 @@ impl HeldTree {
 }
 
 struct HeldFold {
-    fold: TreeFold,
+    fold: Option<TreeFold>,
     /// ここまでの事実を fold に足した。
     read_through: i64,
     /// 終端の事実を持つ木は、started の復元の仕方が変わる。
@@ -161,8 +159,8 @@ impl ExecutionReads {
                         needs_root.then_some(id.clone())
                     })
                     .collect::<Vec<_>>();
-                let roots = node_events::first_root_rows_for_trees(&transaction, &ids, "started")
-                    .map_err(unavailable)?;
+                let roots =
+                    node_events::first_tree_rows(&transaction, Some(&ids)).map_err(unavailable)?;
                 Ok((heads, roots, ids))
             })
             .await?;
@@ -188,7 +186,11 @@ impl ExecutionReads {
                             .as_ref()
                             .is_some_and(|root| root.launched_as == ExecutionTreeLaunch::Session)
                     {
-                        tree.session_root = Some(read_session_root(&row)?);
+                        match read_session_root(&row) {
+                            Ok(root) => tree.session_root = Some(root),
+                            Err(LocalEventQueryError::Corrupt { .. }) => {}
+                            Err(error) => return Err(error),
+                        }
                     }
                 }
             } else {
@@ -247,7 +249,11 @@ impl ExecutionReads {
             .iter()
             .filter_map(|id| {
                 let tree = &held[id];
-                let read = tree.fold.as_ref().map_or(0, |fold| fold.read_through);
+                let read = tree
+                    .fold
+                    .as_ref()
+                    .filter(|fold| fold.view.0.aggregate.unreadable_reason().is_none())
+                    .map_or(0, |fold| fold.read_through);
                 (tree.fold.is_none() || read < tree.head).then_some((id.clone(), read))
             })
             .collect::<HashMap<_, _>>();
@@ -267,7 +273,11 @@ impl ExecutionReads {
                     continue;
                 };
                 let tree = held.get_mut(id).expect("selected tree is held");
-                if let Some(fold) = &mut tree.fold {
+                if let Some(fold) = tree
+                    .fold
+                    .as_mut()
+                    .filter(|fold| fold.view.0.aggregate.unreadable_reason().is_none())
+                {
                     if append_rows(fold, &rows).is_none() {
                         tree.fold = None;
                         restart.insert(id.clone(), 0);
@@ -364,7 +374,7 @@ impl ExecutionReads {
                 let heads =
                     node_events::reference_heads(&transaction, &HashSet::from([requested.clone()]))
                         .map_err(unavailable)?;
-                let row = node_events::first_root_row_of_tree(&transaction, &requested, "started")
+                let row = node_events::first_row_of_tree(&transaction, &requested)
                     .map_err(unavailable)?;
                 Ok((heads.first().map(|(_, head)| *head), row))
             })
@@ -379,6 +389,9 @@ impl ExecutionReads {
             Some(&row),
             idle,
         )?;
+        if held.get(id).is_none_or(|tree| tree.root.is_none()) {
+            return Ok(None);
+        }
         Ok(self.advance(&mut held, &[id.to_string()]).await?.pop())
     }
 }
@@ -426,14 +439,28 @@ fn read_all_after(
 
 fn restore_fold(id: &str, rows: &[NodeEventRow]) -> Result<Option<HeldFold>, LocalEventQueryError> {
     let corrupt = |reason: String| fold_query_error(fact_log::FactReadError::Corrupt(reason));
-    let records = fact_log::records_from_tree_rows(rows).map_err(corrupt)?;
-    let Some((fold, folded)) = TreeFold::from_records(id, &records).map_err(corrupt)? else {
-        return Ok(None);
+    let (fold, folded, terminal) = match fact_log::records_from_tree_rows(rows) {
+        Ok(records) => {
+            let Some((fold, folded)) = TreeFold::from_records(id, &records).map_err(corrupt)?
+            else {
+                return Ok(None);
+            };
+            (
+                Some(fold),
+                folded,
+                fact_log::terminal_fact_in_rows(rows).map_err(corrupt)?,
+            )
+        }
+        Err(error) => (
+            None,
+            fact_log::unreadable_tree(rows).ok_or_else(|| corrupt(error))?,
+            false,
+        ),
     };
     Ok(Some(HeldFold {
         fold,
         read_through: rows.last().map_or(0, |row| row.seq),
-        terminal: fact_log::terminal_fact_in_rows(rows).map_err(corrupt)?,
+        terminal,
         view: folded_execution(folded),
         used_at: std::time::Instant::now(),
     }))
@@ -462,14 +489,15 @@ fn folded_execution(folded: FoldedTree) -> FoldedExecution {
 
 /// 追記された行を fold に足す。足せない事実が含まれていれば None。
 fn append_rows(held: &mut HeldFold, rows: &[NodeEventRow]) -> Option<FoldedExecution> {
+    let fold = held.fold.as_mut()?;
     let records = fact_log::records_from_appended_rows(rows, held.terminal).ok()??;
     for record in &records {
-        if held.fold.requires_restart(record) {
+        if fold.requires_restart(record) {
             return None;
         }
-        held.fold.push(record).ok()?;
+        fold.push(record).ok()?;
     }
-    held.view = folded_execution(held.fold.view().ok()?);
+    held.view = folded_execution(fold.view().ok()?);
     if let Some(row) = rows.last() {
         held.read_through = row.seq;
     }

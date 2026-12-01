@@ -34,9 +34,15 @@ pub struct RuntimeSnapshotNodeProjection<'a> {
     >,
 }
 
+/// 1 本の実行木から、Workspace の木の節を作る。
+///
+/// 読み込めない実行木からは節を作らず、空の並びを返す。
 pub fn runtime_snapshot_nodes(
     input: RuntimeSnapshotNodeProjection<'_>,
 ) -> Result<Vec<crate::domain::workspace_tree::WorkspaceTreeNode>, String> {
+    if input.execution.status == crate::domain::workflow::ExecutionStatus::Unreadable {
+        return Ok(Vec::new());
+    }
     use crate::domain::workflow::NodeExecutionFailureKind;
     use crate::domain::workspace_tree::{
         WorkspaceStructureFact as F, WorkspaceTree, WorkspaceTreeProjector,

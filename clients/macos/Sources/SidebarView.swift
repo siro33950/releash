@@ -137,6 +137,9 @@ struct WorktreeCard: View {
           }
         }
         if let worktree {
+          ForEach(worktree.unreadableExecutions, id: \.executionID) { execution in
+            Text("\(execution.executionID) · Unreadable").lineLimit(1)
+          }
           ForEach(worktree.executions, id: \.id) { execution in
             HStack(spacing: UIStyle.rowSpacing) {
               CardIcon(image: Image(execution.isWorkflow ? "waypoints" : "bot"))

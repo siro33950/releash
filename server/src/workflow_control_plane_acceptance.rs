@@ -54,6 +54,7 @@ const APPROVAL_ARTIFACT_CODEX_WORKFLOW: &str = "acceptance-approval-artifact-cod
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AcceptanceWorkflowExecutionStatus {
+    Unreadable,
     Running,
     Completed,
     Aborted,
@@ -116,6 +117,7 @@ struct ExecutionResponse {
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum ExecutionStatusResponse {
+    Unreadable,
     Running,
     Completed,
     Aborted,
@@ -1192,6 +1194,7 @@ fn acceptance_execution_from_runtime(
             RuntimeExecutionState::Running => AcceptanceWorkflowExecutionStatus::Running,
             RuntimeExecutionState::Completed => AcceptanceWorkflowExecutionStatus::Completed,
             RuntimeExecutionState::Aborted => AcceptanceWorkflowExecutionStatus::Aborted,
+            RuntimeExecutionState::Unreadable(_) => AcceptanceWorkflowExecutionStatus::Unreadable,
         },
         node_executions: snapshot
             .node_executions
@@ -1241,6 +1244,9 @@ impl From<ExecutionResponse> for AcceptanceWorkflowExecution {
         Self {
             id: value.id,
             status: match value.status {
+                ExecutionStatusResponse::Unreadable => {
+                    AcceptanceWorkflowExecutionStatus::Unreadable
+                }
                 ExecutionStatusResponse::Running => AcceptanceWorkflowExecutionStatus::Running,
                 ExecutionStatusResponse::Completed => AcceptanceWorkflowExecutionStatus::Completed,
                 ExecutionStatusResponse::Aborted => AcceptanceWorkflowExecutionStatus::Aborted,

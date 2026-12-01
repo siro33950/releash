@@ -1599,3 +1599,6 @@ async fn test_履歴_B007_B020_ArchiveのSessionとWorkflowを時刻順に購読
     drop((history, filtered));
     quit(&mut daemon, &mut socket).await;
 }
+
+#[path = "daemon_smoke/unreadable_execution_acceptance.rs"]
+mod unreadable_execution_acceptance;

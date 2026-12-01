@@ -149,6 +149,8 @@ impl SqliteWorkspaceTreeRepository {
             worktree_path: record.worktree_path.clone(),
             workflow_name: record.workflow_name.clone(),
             status: record.status,
+            unreadable_reason: folded.aggregate.unreadable_reason().cloned(),
+            started_at: f64::from_bits(record.started_at_bits),
             updated_at: f64::from_bits(record.updated_at_bits),
             archive: folded.aggregate.archive_record(),
             session: self.execution_session(folded).await?,
@@ -184,7 +186,7 @@ impl SqliteWorkspaceTreeRepository {
         )>,
         LocalEventQueryError,
     > {
-        if folded.root.launched_as != ExecutionTreeLaunch::Session {
+        if folded.root.launched_as != ExecutionTreeLaunch::Session || folded.sessions.is_empty() {
             return Ok(None);
         }
         let tree_id = folded.aggregate.id.as_str();

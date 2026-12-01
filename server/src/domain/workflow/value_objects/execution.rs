@@ -6,6 +6,8 @@ pub enum ExecutionStatus {
     Running,
     Completed,
     Aborted,
+    /// 保存された内容が原因で、今の版が読み込めない。実行中でも、終わった状態でもない。
+    Unreadable,
 }
 
 impl ExecutionStatus {
@@ -14,6 +16,7 @@ impl ExecutionStatus {
             Self::Running => "running",
             Self::Completed => "completed",
             Self::Aborted => "aborted",
+            Self::Unreadable => "unreadable",
         }
     }
 

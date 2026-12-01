@@ -363,3 +363,66 @@ private struct SidebarIconRaster {
   }
 
 }
+
+extension SidebarAcceptanceTests {
+  @MainActor func testUnreadableExecutionAppearsUnderItsWorktreeWithoutAnAction() async throws {
+    // Given
+    let http = TestHTTPClient()
+    var repo = repository(["main"])
+    let id = "execution-from-earlier-version"
+    repo.worktrees.items[0].executions = [
+      .with {
+        $0.id = "healthy"
+        $0.title = "Healthy workflow"
+        $0.isWorkflow = true
+        $0.status = "attention"
+        $0.nodeCount = 1
+      }
+    ]
+    http.state.withLock { $0.repositories = [repo] }
+    let model = try await testModel(http)
+    let host = await ViewHarness(SidebarView(model: model, creating: .constant(false)))
+    defer { host.close() }
+
+    // When
+    var normalMenu = [String]()
+    try await host.menu("worktree:main", selecting: nil) { normalMenu = $0 }
+    repo.worktrees.items[0].unreadableExecutions = [
+      .with {
+        $0.executionID = id
+        $0.cause = .unknownFactType
+        $0.factType = "future_fact"
+      }
+    ]
+    var payload = Releash_Client_V1_StatePayload()
+    payload.workspaces.repositories.items = [repo]
+    try http.publish(payload, target: "workspaces")
+    try await host.press("worktree:main")
+    try await eventuallyView(host) {
+      guard let label = host.element("worktree:main")?.label else { return false }
+      return label.contains("Healthy workflow") && label.contains("Workflow, attention")
+        && label.contains(id)
+    }
+
+    // Then
+    let label = try XCTUnwrap(host.element("worktree:main")).label.lowercased()
+    XCTAssertTrue(label.contains(id))
+    XCTAssertNotNil(
+      label.range(of: "unreadable|cannot read|読み込め|読み取れ", options: .regularExpression))
+    try await host.menu("worktree:main", selecting: nil) { XCTAssertEqual($0, normalMenu) }
+    let controls = try axElements(in: host).filter { element in
+      let label = attribute(element, kAXDescriptionAttribute) as? String ?? ""
+      let value = attribute(element, kAXValueAttribute) as? String ?? ""
+      let identifier = attribute(element, kAXIdentifierAttribute) as? String
+      return identifier != "worktree:main" && (label.contains(id) || value.contains(id))
+    }
+    for control in controls {
+      var actions: CFArray?
+      XCTAssertEqual(AXUIElementCopyActionNames(control, &actions), .success)
+      let names = actions as? [String] ?? []
+      XCTAssertFalse(names.contains(kAXPressAction as String))
+      XCTAssertFalse(names.contains(kAXShowMenuAction as String))
+    }
+    await model.stop()
+  }
+}

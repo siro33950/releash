@@ -72,6 +72,8 @@ pub(super) fn execution(
     launched_as: ExecutionTreeLaunch,
 ) -> WorkspaceExecution {
     WorkspaceExecution {
+        unreadable_reason: None,
+        started_at: 0.0,
         execution_id: execution_id.to_string(),
         launched_as,
         worktree_path: WORKSPACE.to_string(),

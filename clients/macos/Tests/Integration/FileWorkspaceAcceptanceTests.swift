@@ -690,8 +690,13 @@ final class FileWorkspaceAcceptanceTests: IntegrationTestCase {
     await model.stop()
   }
 
-  @MainActor func test_ファイル復元_b028_旧版の中央ファイルタブをどちらの領域にも出さない() async throws {
-    // Given: workspace.state_changed v1 from the schema before 435fda4f.
+  @MainActor private func withFileDaemon(
+    _ test:
+      @MainActor (
+        URL, URL, URL, CLI, (String, [String]) throws -> Data,
+        () async throws -> Void, () async throws -> Void
+      ) async throws -> Void
+  ) async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let data = root.appendingPathComponent("data")
     let repo = root.appendingPathComponent("repo")
@@ -730,8 +735,6 @@ final class FileWorkspaceAcceptanceTests: IntegrationTestCase {
         "-c", "user.name=Acceptance", "-c", "user.email=test@example.invalid", "-c",
         "commit.gpgsign=false", "commit", "--allow-empty", "-m", "initial",
       ])
-    try "legacy\n".write(
-      to: repo.appendingPathComponent("legacy.rs"), atomically: true, encoding: .utf8)
     let discovery = data.appendingPathComponent("client-api.json")
     func start() async throws {
       let process = Process()
@@ -763,77 +766,181 @@ final class FileWorkspaceAcceptanceTests: IntegrationTestCase {
       "discovery_file": discovery.path,
     ])
     let cli = CLI(executable: helpers.appendingPathComponent("releash"), run: { _, _ in status })
-    try await start()
-    let writer = AppModel(cli: cli)
-    await writer.start()
-    do {
-      let client = try XCTUnwrap(writer.client)
-      var save = Releash_Client_V1_SaveWorkspaceStateRequest()
-      save.worktreeName = repo.path
-      save.state.version = 1
-      save.state.etag = "0"
-      _ = try await client.saveWorkspaceState(request: save, headers: writer.headers).result.get()
-    } catch {
-      await writer.stop()
-      throw error
+    func stop() async throws {
+      daemon?.terminate()
+      try await eventually { daemon?.isRunning == false }
+      daemon?.waitUntilExit()
     }
-    await writer.stop()
-    daemon?.terminate()
-    try await eventually { daemon?.isRunning == false }
-    daemon?.waitUntilExit()
-    let legacy = try XCTUnwrap(
-      Data(
-        base64Encoded:
-          "eLd7InZlcnNpb24iOjEsInBhbmVzIjp7ImtpbmQiOiJwYW5lIiwiaWQiOiJwYW5lIiwiYWN0aXZlX3RhYiI6Im9sZC1maWxlIiwidGFicyI6W3siaWQiOiJvbGQtZmlsZSIsImtpbmQiOiJmaWxlIiwiZmlsZV9wYXRoIjoibGVnYWN5LnJzIiwiZmlsZV9tb2RlIjoiZGlmZiIsImZpbGVfYmFzZSI6ImJyYW5jaC1iYXNlIn1dfX0="
-      ))
-    let payload = legacy.map { String(format: "%02x", $0) }.joined()
-    let hash = SHA256.hash(data: legacy).map { String(format: "%02x", $0) }.joined()
-    let changed = try run(
-      "/usr/bin/sqlite3",
-      [
-        data.appendingPathComponent("local-event-store.sqlite3").path,
-        "UPDATE events SET payload = X'\(payload)', payload_sha256 = X'\(hash)' WHERE event_type = 'workspace.state_changed'; SELECT changes();",
-      ])
-    XCTAssertEqual(
-      String(decoding: changed, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines), "1")
-    try await start()
-    let model = AppModel(cli: cli)
-    await model.start()
-    do {
-      let host = await ViewHarness(
-        HStack {
-          WorkspacePaneView(model: model)
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("acceptance-center")
-          RightPanelView(expanded: .constant(true), model: model)
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("acceptance-files")
-        }, size: NSSize(width: 1400, height: 700))
-      defer { host.close() }
-      // When
-      model.selectWorktree(repo.path)
-      try await eventually { model.layoutLoaded }
-      try await host.press("ファイル")
-      try await eventuallyView(host) { host.element("file:legacy.rs") != nil }
-      // Then: inspect both displayed regions, not the DTO or the database.
-      let content = try XCTUnwrap(host.window.contentView)
-      let split = try XCTUnwrap(
-        views(content, of: NSSplitView.self)
-          .first { $0.isVertical && $0.arrangedSubviews.count == 2 })
-      XCTAssertGreaterThan(split.arrangedSubviews[1].frame.width, 0)
-      XCTAssertGreaterThan(split.arrangedSubviews[1].frame.height, 0)
-      for region in ["acceptance-center", "acceptance-files"] {
-        let bounds = try frame(region, in: host)
-        XCTAssertGreaterThan(bounds.width, 0)
-        XCTAssertGreaterThan(bounds.height, 0)
-        let titles = try buttonTitles(in: element(region, in: host))
-        XCTAssertFalse(titles.contains("legacy.rs"), "\(region) に旧版のタブが表示されています")
+    try await test(root, data, repo, cli, run, start, stop)
+  }
+
+  @MainActor func test_ファイル復元_b028_旧版の中央ファイルタブをどちらの領域にも出さない() async throws {
+    // Given: workspace.state_changed v1 from the schema before 435fda4f.
+    try await withFileDaemon { _, data, repo, cli, run, start, stop in
+      try "legacy\n".write(
+        to: repo.appendingPathComponent("legacy.rs"), atomically: true, encoding: .utf8)
+      try await start()
+      let writer = AppModel(cli: cli)
+      await writer.start()
+      do {
+        let client = try XCTUnwrap(writer.client)
+        var save = Releash_Client_V1_SaveWorkspaceStateRequest()
+        save.worktreeName = repo.path
+        save.state.version = 1
+        save.state.etag = "0"
+        _ = try await client.saveWorkspaceState(request: save, headers: writer.headers).result.get()
+      } catch {
+        await writer.stop()
+        throw error
       }
-    } catch {
+      await writer.stop()
+      try await stop()
+      let legacy = try XCTUnwrap(
+        Data(
+          base64Encoded:
+            "eLd7InZlcnNpb24iOjEsInBhbmVzIjp7ImtpbmQiOiJwYW5lIiwiaWQiOiJwYW5lIiwiYWN0aXZlX3RhYiI6Im9sZC1maWxlIiwidGFicyI6W3siaWQiOiJvbGQtZmlsZSIsImtpbmQiOiJmaWxlIiwiZmlsZV9wYXRoIjoibGVnYWN5LnJzIiwiZmlsZV9tb2RlIjoiZGlmZiIsImZpbGVfYmFzZSI6ImJyYW5jaC1iYXNlIn1dfX0="
+        ))
+      let payload = legacy.map { String(format: "%02x", $0) }.joined()
+      let hash = SHA256.hash(data: legacy).map { String(format: "%02x", $0) }.joined()
+      let changed = try run(
+        "/usr/bin/sqlite3",
+        [
+          data.appendingPathComponent("local-event-store.sqlite3").path,
+          "UPDATE events SET payload = X'\(payload)', payload_sha256 = X'\(hash)' WHERE event_type = 'workspace.state_changed'; SELECT changes();",
+        ])
+      XCTAssertEqual(
+        String(decoding: changed, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines),
+        "1")
+      try await start()
+      let model = AppModel(cli: cli)
+      await model.start()
+      do {
+        let host = await ViewHarness(
+          HStack {
+            WorkspacePaneView(model: model)
+              .accessibilityElement(children: .contain)
+              .accessibilityIdentifier("acceptance-center")
+            RightPanelView(expanded: .constant(true), model: model)
+              .accessibilityElement(children: .contain)
+              .accessibilityIdentifier("acceptance-files")
+          }, size: NSSize(width: 1400, height: 700))
+        defer { host.close() }
+        // When
+        model.selectWorktree(repo.path)
+        try await eventually { model.layoutLoaded }
+        try await host.press("ファイル")
+        try await eventuallyView(host) { host.element("file:legacy.rs") != nil }
+        // Then: inspect both displayed regions, not the DTO or the database.
+        let content = try XCTUnwrap(host.window.contentView)
+        let split = try XCTUnwrap(
+          views(content, of: NSSplitView.self)
+            .first { $0.isVertical && $0.arrangedSubviews.count == 2 })
+        XCTAssertGreaterThan(split.arrangedSubviews[1].frame.width, 0)
+        XCTAssertGreaterThan(split.arrangedSubviews[1].frame.height, 0)
+        for region in ["acceptance-center", "acceptance-files"] {
+          let bounds = try frame(region, in: host)
+          XCTAssertGreaterThan(bounds.width, 0)
+          XCTAssertGreaterThan(bounds.height, 0)
+          let titles = try buttonTitles(in: element(region, in: host))
+          XCTAssertFalse(titles.contains("legacy.rs"), "\(region) に旧版のタブが表示されています")
+        }
+      } catch {
+        await model.stop()
+        throw error
+      }
       await model.stop()
-      throw error
     }
-    await model.stop()
+  }
+
+  @MainActor func test_端末タブ_b020_GC後に作り直したworktreeに以前のterminalタブが出ない() async throws {
+    try await withFileDaemon { root, data, repo, cli, run, start, stop in
+      // Given
+      let y = root.appendingPathComponent("linked").resolvingSymlinksInPath()
+      let git = "/usr/bin/git"
+      _ = try run(git, ["worktree", "add", "-b", "linked", y.path])
+      try "note".write(to: y.appendingPathComponent("note.txt"), atomically: true, encoding: .utf8)
+      try await start()
+      let writer = AppModel(cli: cli)
+      await writer.start()
+      let client = try XCTUnwrap(writer.client)
+      var add = Releash_Client_V1_AddRepoPathRequest()
+      add.path = repo.resolvingSymlinksInPath().path
+      _ = try await client.addRepoPath(request: add, headers: writer.headers).result.get()
+      writer.selectWorktree(y.path)
+      try await eventually { writer.layoutLoaded }
+      var thread = Releash_Client_V1_CreateReviewThreadRequest()
+      thread.worktreeName = y.path
+      thread.filePath = "note.txt"
+      thread.content = "before GC"
+      _ = try await client.createReviewThread(request: thread, headers: writer.headers).result.get()
+      let before = await ViewHarness(WorkspacePaneView(model: writer))
+      defer { before.close() }
+      let pane = try XCTUnwrap(writer.panes.controller.focusedPaneId)
+      writer.panes.open(.terminal, in: pane)
+      writer.savePaneLayout()
+      let content = try XCTUnwrap(before.window.contentView)
+      try await eventually { !self.views(content, of: TerminalScreen.self).isEmpty }
+      let tabID = try XCTUnwrap(writer.layout.tabs.first { $0.kind == .terminal }?.id)
+      try await eventually { writer.pendingSaves[y.path] == nil }
+      writer.selectWorktree(repo.resolvingSymlinksInPath().path)
+      try await eventually { writer.layoutLoaded }
+      writer.selectWorktree(y.path)
+      try await eventually {
+        writer.layoutLoaded && writer.layout.tabs.contains { $0.id == tabID }
+      }
+      await writer.stop()
+      try await stop()
+      let tree = UUID().uuidString
+      let detail = try JSONSerialization.data(withJSONObject: [
+        "root": [
+          "repositoryRoot": repo.resolvingSymlinksInPath().path, "workspaceIdentity": y.path,
+          "worktreePath": y.path, "launchedAs": "workflow", "request": "",
+          "workflowName": "before-gc",
+          "definition": [
+            "name": "before-gc", "description": "",
+            "entry": "main", "nodes": ["main": ["command": "true"]],
+          ],
+        ]
+      ])
+      let json = String(decoding: detail, as: UTF8.self).replacingOccurrences(of: "'", with: "''")
+      _ = try run(
+        "/usr/bin/sqlite3",
+        [
+          data.appendingPathComponent("local-event-store.sqlite3").path,
+          """
+          INSERT INTO node_events VALUES
+          ('\(tree)',1,'\(tree)',NULL,'main','command',1,'started',NULL,'\(json)',1),
+          ('\(tree)',2,'\(tree)',NULL,'main','command',1,'future_fact',NULL,'{}',2);
+          """,
+        ])
+      _ = try run(git, ["worktree", "remove", "--force", y.path])
+      let cache = data.appendingPathComponent("lsp/typescript")
+      try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+      let entry = cache.appendingPathComponent("cache.bin")
+      try Data([1]).write(to: entry)
+      for url in [entry, cache] {
+        try FileManager.default.setAttributes(
+          [.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: url.path)
+      }
+      try await start()
+      try await eventually { !FileManager.default.fileExists(atPath: cache.path) }
+      // When
+      _ = try run(git, ["worktree", "add", y.path, "linked"])
+      let model = AppModel(cli: cli)
+      await model.start()
+      model.selectWorktree(y.path)
+      try await eventually { model.layoutLoaded }
+      let after = await ViewHarness(WorkspacePaneView(model: model))
+      defer { after.close() }
+      let restored = try XCTUnwrap(after.window.contentView)
+      // Then
+      XCTAssertFalse(model.layout.tabs.contains { $0.id == tabID })
+      XCTAssertFalse(
+        views(restored, of: TerminalScreen.self).contains {
+          $0.accessibilityIdentifier() == "terminal:\(tabID)"
+        })
+      await model.stop()
+    }
   }
 
 }

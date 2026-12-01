@@ -26,13 +26,7 @@ pub async fn recover(
             .restart(
                 FailureKey::new("workflow_recovery", &tree_id),
                 RetryBackoff::RECOVERY,
-                |progress| {
-                    bounded(
-                        ATTEMPT_LIMIT,
-                        expired,
-                        usecase.recover_tree(&tree_id, progress),
-                    )
-                },
+                |_| bounded(ATTEMPT_LIMIT, expired, usecase.recover_tree(&tree_id)),
             )
             .await
     }))

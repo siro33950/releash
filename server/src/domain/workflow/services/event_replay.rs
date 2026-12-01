@@ -126,7 +126,7 @@ fn derive_active_fields(
     status: ExecutionStatus,
     nodes: &[NodeExecution],
 ) -> (ExecutionStatus, Option<String>, Option<ApprovalTarget>) {
-    if status.is_finished() {
+    if !status.is_active() {
         return (status, None, None);
     }
 

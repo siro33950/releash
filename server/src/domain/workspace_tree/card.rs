@@ -4,6 +4,9 @@ use super::{
     WorkspaceExecution, WorkspaceNodeKind, WorkspacePublicRoot, WorkspaceTree, WorkspaceTreeNode,
 };
 impl WorkspaceTree {
+    /// Archive の記録が無い実行と、その実行を代表する節を返す。
+    ///
+    /// 読み込めない実行は返さない。読み込めない実行は節を持たないためである。
     pub(crate) fn active_execution_roots(
         &self,
     ) -> impl Iterator<Item = (&WorkspaceExecution, WorkspacePublicRoot<'_>)> {
@@ -21,7 +24,9 @@ impl WorkspaceTree {
         }
         self.executions()
             .iter()
-            .filter(|execution| execution.archive.is_none())
+            .filter(|execution| {
+                execution.archive.is_none() && execution.unreadable_reason.is_none()
+            })
             .filter_map(move |execution| {
                 let root = roots.get(execution.execution_id.as_str())?;
                 Some((

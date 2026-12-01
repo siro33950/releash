@@ -11,7 +11,7 @@ fn test_実行木読取保持_未使用のfoldを期限で破棄する() {
         .unwrap();
     let mut tree = HeldTree {
         fold: Some(HeldFold {
-            fold,
+            fold: Some(fold),
             read_through: records.last().unwrap().seq,
             terminal: false,
             view: folded_execution(folded),

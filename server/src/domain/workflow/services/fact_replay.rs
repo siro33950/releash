@@ -21,6 +21,9 @@ use crate::domain::workflow::{
 mod fact_replay_tests;
 
 /// fold の結果: 導出された実行木の状態。
+///
+/// 読み込めない実行木では、`aggregate` が「読み込めない」状態になり、`root` が所属の情報を持つ。
+/// ほかの項目は空である。
 #[derive(Debug, Clone, PartialEq)]
 pub struct FoldedTree {
     pub aggregate: ExecutionTreeAggregate,
@@ -92,7 +95,13 @@ impl SessionTitleObservationState {
 
 /// 1 tree 分の事実行列から実行木の状態を導出する。
 ///
-/// 空の行列、または root の started を持たない行列は「木は存在しない」。
+/// 空の行列は「木は存在しない」。
+///
+/// 事実の並びから状態を導けない行列は、理由が `UnreadableReason::StateUnderivable` の
+/// 読み込めない実行木になる。その実行木には、root の archive / restore の事実を反映する。
+///
+/// 最初の事実が started でない行列と、最初の事実が所属の情報を持たない行列は、失敗を返す。
+/// 属する worktree が分からず、実行木を作れないためである。
 pub fn fold_execution_tree(
     tree_id: &str,
     records: &[NodeFactRecord],
@@ -120,6 +129,8 @@ pub struct TreeFold {
 
 impl TreeFold {
     /// 全件を読んで、fold の状態とその時点の実行木を作る。木が存在しなければ None。
+    ///
+    /// 状態を導けない行列と、失敗を返す行列の扱いは [`fold_execution_tree`] と同じである。
     pub fn from_records(
         tree_id: &str,
         records: &[NodeFactRecord],
@@ -149,13 +160,16 @@ impl TreeFold {
 
     /// この事実を足しても全件からの導出と同じ結果にならない場合に true。
     /// 呼び出し側はその tree を最初から読み直す。
+    ///
+    /// 読み込めない実行木の fold では、どの事実でも true を返す。
     pub fn requires_restart(&self, record: &NodeFactRecord) -> bool {
-        record.meta.parent_id.is_none()
-            && matches!(
-                &record.fact,
-                NodeFact::RepositoryRootObserved(repository_root)
-                    if self.folded.root.repository_root.as_ref() != Some(repository_root)
-            )
+        self.folded.aggregate.unreadable_reason().is_some()
+            || record.meta.parent_id.is_none()
+                && matches!(
+                    &record.fact,
+                    NodeFact::RepositoryRootObserved(repository_root)
+                        if self.folded.root.repository_root.as_ref() != Some(repository_root)
+                )
     }
 
     pub fn push(&mut self, record: &NodeFactRecord) -> Result<(), String> {
@@ -333,6 +347,7 @@ fn fold_all(
     Ok(result)
 }
 
+/// 全件から fold する。決めることは [`fold_execution_tree`] の Doc コメントにある。
 fn fold_records_from_start(
     tree_id: &str,
     records: &[NodeFactRecord],
@@ -356,6 +371,31 @@ fn fold_records_from_start(
             "tree {tree_id} root started carries no tree root fact"
         ));
     };
+    if !TreeRootFact::valid_worktree_path(&root.worktree_path)
+        || root.workspace_identity.trim().is_empty()
+    {
+        return Err(format!("tree {tree_id} has no root workspace"));
+    }
+    let unreadable = || {
+        let mut fold = TreeFold::start(tree_id, root.without_definition(), timestamp_of(first));
+        fold.folded.aggregate = ExecutionTreeAggregate::restore_unreadable(
+            tree_id,
+            root,
+            timestamp_of(first),
+            crate::domain::workflow::UnreadableReason::StateUnderivable,
+        );
+        for record in records.iter().filter(|r| r.meta.parent_id.is_none()) {
+            match &record.fact {
+                NodeFact::ArchiveRequested(fact) => {
+                    fold.folded.aggregate.replay_archive(Some(fact.clone()))
+                }
+                NodeFact::RestoreRequested => fold.folded.aggregate.replay_archive(None),
+                _ => {}
+            }
+        }
+        let view = fold.folded.clone();
+        (fold, view)
+    };
     let mut root = root.clone();
 
     for record in records {
@@ -363,7 +403,7 @@ fn fold_records_from_start(
             if let NodeFact::RepositoryRootObserved(repository_root) = &record.fact {
                 match &root.repository_root {
                     Some(existing) if existing != repository_root => {
-                        return Err(format!("tree {tree_id} has conflicting repository roots"));
+                        return Ok(Some(unreadable()));
                     }
                     _ => root.repository_root = Some(repository_root.clone()),
                 }
@@ -380,6 +420,7 @@ fn fold_records_from_start(
         }
         result => result,
     }
+    .or_else(|_| Ok(unreadable()))
     .map(Some)
 }
 
@@ -467,12 +508,15 @@ fn timestamp_of(record: &NodeFactRecord) -> f64 {
 }
 
 /// fold 済みの実行木から公開 read model を導出する。
+///
+/// 読み込めない実行木は、状態が `ExecutionStatus::Unreadable` で、Node を持たない read model になる。
 pub fn derive_read_model(tree: &FoldedTree) -> ExecutionTreeReadModel {
     let aggregate = &tree.aggregate;
     let status = match aggregate.state() {
+        RuntimeExecutionState::Running => ExecutionStatus::Running,
         RuntimeExecutionState::Completed => ExecutionStatus::Completed,
         RuntimeExecutionState::Aborted => ExecutionStatus::Aborted,
-        _ => ExecutionStatus::Running,
+        RuntimeExecutionState::Unreadable(_) => ExecutionStatus::Unreadable,
     };
     let request = aggregate.request.clone().unwrap_or_default();
     let nodes: Vec<NodeExecution> = aggregate

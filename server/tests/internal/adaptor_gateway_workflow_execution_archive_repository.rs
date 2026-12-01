@@ -556,3 +556,68 @@ pub async fn test_archive候補_repo補完の期限と取消を保持し次のpa
         assert_eq!(cancellation.0.load(Ordering::SeqCst), usize::from(!expire));
     }
 }
+
+#[tokio::test]
+async fn test_所属不明の木_id指定は見つからず一覧は空白と壊れた所属を除く() {
+    let (directory, _store, repository, meta) = fixture();
+    let id = ExecutionTreeId::new(meta.tree_id.clone()).unwrap();
+    let db =
+        rusqlite::Connection::open(directory.path().join("local-event-store.sqlite3")).unwrap();
+    let original: String = db
+        .query_row("SELECT detail FROM node_events WHERE seq=1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    for field in ["workspaceIdentity", "worktreePath", "malformed"] {
+        let mut root: serde_json::Value = serde_json::from_str(&original).unwrap();
+        root["root"][field] = "  ".into();
+        let detail = if field == "malformed" {
+            "{".into()
+        } else {
+            root.to_string()
+        };
+        db.execute("UPDATE node_events SET detail=?1 WHERE seq=1", [detail])
+            .unwrap();
+        for error in [
+            repository.location(id.as_str()).await.unwrap_err(),
+            repository.target(id.as_str()).await.unwrap_err(),
+            repository.archive(&id, 2.0).await.unwrap_err(),
+            repository.restore(&id, 3.0).await.unwrap_err(),
+            repository
+                .record_repository_root(id.as_str(), "/repo", 4.0)
+                .await
+                .unwrap_err(),
+        ] {
+            assert!(
+                matches!(error, WorkflowError::NotFound(ref missing) if missing == id.as_str()),
+                "{error:?}"
+            );
+        }
+        assert!(repository.candidate_page(None).await.unwrap().is_empty());
+        assert!(repository
+            .worktree_target_page("/repo", None)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+    db.execute("UPDATE node_events SET detail=?1 WHERE seq=1", [&original])
+        .unwrap();
+    db.execute(
+        "WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<128)
+        INSERT INTO node_events SELECT printf('!%03d', n), seq, node_execution_id, parent_id,
+        node_name, kind, attempt, event_type, session_id, '{}', timestamp FROM node_events, ids
+        WHERE tree_id=?1 AND seq=1",
+        [id.as_str()],
+    )
+    .unwrap();
+    for page in [
+        repository.candidate_page(None).await.unwrap(),
+        repository
+            .worktree_target_page("/repo", None)
+            .await
+            .unwrap(),
+    ] {
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].execution_id, id.as_str());
+    }
+}

@@ -16,6 +16,7 @@ pub(crate) mod predicate;
 pub(crate) mod runtime_event;
 pub(crate) mod runtime_projection;
 pub(crate) mod state;
+mod unreadable_reason;
 pub(crate) mod worktree_origin;
 
 pub use contract::{ContractType, ContractValidationResult, ContractViolation};
@@ -59,6 +60,7 @@ pub use runtime_projection::{
     NodeHistoryEntry, RuntimeArtifact, TokenUsage, NODE_STATUS_ABORTED, NODE_STATUS_COMPLETED,
 };
 pub use state::RuntimeExecutionState;
+pub use unreadable_reason::UnreadableReason;
 pub use worktree_origin::{
     isolated_worktree_owner, IsolatedWorktree, WorktreeInheritance, WorktreeInventoryEntry,
 };

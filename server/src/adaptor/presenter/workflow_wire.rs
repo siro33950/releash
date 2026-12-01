@@ -32,6 +32,7 @@ pub enum WorkflowGetOutputResponse {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ExecutionStatusView {
+    Unreadable,
     Running,
     Completed,
     Aborted,

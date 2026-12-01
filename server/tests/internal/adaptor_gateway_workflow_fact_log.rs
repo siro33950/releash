@@ -1534,6 +1534,7 @@ pub(crate) mod terminal_fact_tests {
 
     #[tokio::test]
     pub async fn test_起動時定義確認_書込が失敗する状態でもabortを保存しない() {
+        use releashd::test_support::integration::workflow::UnreadableReason;
         let dir = tempfile::tempdir().unwrap();
         let store = LocalEventStore::open(LocalEventStoreConfig::production(
             dir.path().into(),
@@ -1544,22 +1545,26 @@ pub(crate) mod terminal_fact_tests {
         let connection =
             rusqlite::Connection::open(StoreLayout::new(dir.path()).database_path()).unwrap();
         connection.execute_batch("CREATE TRIGGER fail_startup_abort BEFORE INSERT ON node_events WHEN NEW.event_type = 'abort_requested' BEGIN SELECT RAISE(ABORT, 'injected abort failure'); END;").unwrap();
-        let repository =
-            releashd::test_support::integration::workflow::StoredWorkflowStartupRepository(
-                store.clone(),
-            );
         let before = read_raw_rows(&store, TREE).await;
         for _ in 0..2 {
-            assert!(matches!(
-                releashd::test_support::integration::workflow::check_startup_definition(&repository, TREE).await,
-                Err(releashd::test_support::integration::workflow::WorkflowError::IncompatibleStoredEvent(reason)) if reason.contains("completion")
-            ));
+            let result = reconcile_tree_pass(&store, TREE, 3.0, &mut || "unused".into())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                result.folded.aggregate.unreadable_reason(),
+                Some(&UnreadableReason::DefinitionUnreadable {
+                    fact_type: "started".into()
+                })
+            );
+            assert!(result.starts.is_empty());
             assert_eq!(read_raw_rows(&store, TREE).await, before);
         }
     }
 
     #[tokio::test]
     pub async fn test_起動時定義確認_旧定義の未完了と完了事実のない過去完了をabortしない() {
+        use releashd::test_support::integration::workflow::UnreadableReason;
         for completed_signals in [false, true] {
             let dir = tempfile::tempdir().unwrap();
             let store = LocalEventStore::open(LocalEventStoreConfig::production(
@@ -1572,17 +1577,23 @@ pub(crate) mod terminal_fact_tests {
             legacy_tree(&store, completed_signals).await;
             let backend = FactLogReadBackend::Live(store.clone());
             let before = read_raw_rows(&store, TREE).await;
-            let repository =
-                releashd::test_support::integration::workflow::StoredWorkflowStartupRepository(
-                    store.clone(),
-                );
             for _ in 0..2 {
-                assert!(matches!(
-                    releashd::test_support::integration::workflow::check_startup_definition(&repository, TREE)
-                        .await,
-                    Err(releashd::test_support::integration::workflow::WorkflowError::IncompatibleStoredEvent(_))
-                ));
-                assert!(fold_tree_from(&backend, TREE).await.is_err());
+                let result = reconcile_tree_pass(&store, TREE, 3.0, &mut || "unused".into())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(result.starts.is_empty());
+                assert_eq!(
+                    fold_tree_from(&backend, TREE)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .aggregate
+                        .unreadable_reason(),
+                    Some(&UnreadableReason::DefinitionUnreadable {
+                        fact_type: "started".into()
+                    })
+                );
                 assert_eq!(read_raw_rows(&store, TREE).await, before);
             }
         }

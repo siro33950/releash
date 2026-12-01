@@ -43,11 +43,9 @@ impl WorkflowExecutionProjectionRepository for WorkflowExecutionProjectionLogRep
         &self,
         execution_id: &ExecutionTreeId,
     ) -> Result<Option<ExecutionTree>, WorkflowError> {
-        let records = fact_log::read_tree_records_from(&self.backend, execution_id.as_str())
+        let Some(tree) = fact_log::fold_tree_from(&self.backend, execution_id.as_str())
             .await
-            .map_err(WorkflowError::from)?;
-        let Some(tree) = fact_replay::fold_execution_tree(execution_id.as_str(), &records)
-            .map_err(WorkflowError::external)?
+            .map_err(WorkflowError::from)?
         else {
             return Ok(None);
         };

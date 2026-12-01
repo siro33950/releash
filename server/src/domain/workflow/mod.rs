@@ -39,9 +39,10 @@ pub use value_objects::{
     SessionAttachedFact, SessionContinuationAdmittedFact, SessionDelegate,
     SessionExecutionTreeRootFacts, SessionNodeRenamedFact, SessionPermission, SessionSpec,
     StartedFact, StopReceivedFact, SubmitReceivedFact, TimeoutKind, TokenUsage, TreeRootFact,
-    WorkflowDefinitionContent, WorkflowDefinitionName, WorkflowEvent, WorkflowExecutionId,
-    WorkflowExecutionSummary, WorkflowFacetContents, WorkflowSourceFormat, WorkspaceWorktreePath,
-    WorktreeInheritance, WorktreeInventoryEntry, WorktreeMode, NODE_STATUS_COMPLETED,
+    UnreadableReason, WorkflowDefinitionContent, WorkflowDefinitionName, WorkflowEvent,
+    WorkflowExecutionId, WorkflowExecutionSummary, WorkflowFacetContents, WorkflowSourceFormat,
+    WorkspaceWorktreePath, WorktreeInheritance, WorktreeInventoryEntry, WorktreeMode,
+    NODE_STATUS_COMPLETED,
 };
 
 #[cfg(any(test, feature = "test-support"))]

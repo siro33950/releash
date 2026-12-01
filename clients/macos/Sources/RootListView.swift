@@ -46,6 +46,18 @@ extension Releash_Client_V1_WorkspaceTreeItem {
   }
 }
 
+private enum NodeTableRow: Identifiable {
+  case node(Releash_Client_V1_WorkspaceTreeItem)
+  case unreadable(Releash_Client_V1_UnreadableExecution)
+
+  var id: String {
+    switch self {
+    case .node(let item): item.rootID
+    case .unreadable(let execution): execution.executionID
+    }
+  }
+}
+
 struct RootListView: View {
   @Bindable var model: AppModel
   let path: String
@@ -59,9 +71,11 @@ struct RootListView: View {
   @State private var detailHeight: CGFloat?
   private static let splitSpace = "node-panel-split"
 
+  private var worktree: Releash_Client_V1_WorkspaceWorktreeList? {
+    model.repositories.flatMap(\.worktrees.items).first { $0.path == path }
+  }
   var roots: [Releash_Client_V1_WorkspaceTreeItem] {
-    model.repositories.flatMap(\.worktrees.items).first { $0.path == path }?.snapshot.nodes.items
-      ?? []
+    worktree?.snapshot.nodes.items ?? []
   }
   private var defaultExpansion: [String: Bool] {
     var values: [String: Bool] = [:]
@@ -93,29 +107,58 @@ struct RootListView: View {
           ProgressView("Starting Workflow…").controlSize(.small)
         }
         Table(
-          of: Releash_Client_V1_WorkspaceTreeItem.self,
+          of: NodeTableRow.self,
           selection: Binding(
             get: { selected }, set: { selectionChanged(to: $0, by: NSApp.currentEvent) })
         ) {
-          TableColumn("Node") { item in nameCell(item, isRoot: rootIDs.contains(item.rootID)) }
-            .width(min: UIStyle.nodeNameMinimumWidth, ideal: UIStyle.nodeNameWidth)
-          TableColumn("Elapsed") { item in missingCell(item, "Elapsed") }
-            .width(UIStyle.nodeMetricWidth)
-          TableColumn("Active") { item in missingCell(item, "Active") }
-            .width(UIStyle.nodeMetricWidth)
-          TableColumn("Token") { item in missingCell(item, "Token") }
-            .width(UIStyle.nodeMetricWidth)
-          TableColumn("Cost") { item in missingCell(item, "Cost") }
-            .width(UIStyle.nodeMetricWidth)
-          TableColumn("Model") { item in modelCell(item) }
-            .width(min: UIStyle.nodeModelMinimumWidth, ideal: UIStyle.nodeModelWidth)
-          TableColumn("Artifact") { item in artifactCell(item) }.width(UIStyle.nodeMetricWidth)
-          TableColumn("Timeline") { item in Color.clear.modifier(RowActivation { open(item) }) }
-            .width(min: UIStyle.nodeTimelineMinimumWidth, ideal: UIStyle.nodeTimelineWidth)
+          TableColumn("Node") { row in
+            switch row {
+            case .node(let item): nameCell(item, isRoot: rootIDs.contains(item.rootID))
+            case .unreadable(let execution):
+              HStack {
+                Text("\(execution.executionID) · Unreadable · \(execution.reasonText)")
+                Spacer()
+                Button("Archive") { archiveRoot(execution.executionID) }.controlSize(.small)
+                  .accessibilityIdentifier("archive:\(execution.executionID)")
+              }
+              .contextMenu { Button("Archive") { archiveRoot(execution.executionID) } }
+            }
+          }
+          .width(min: UIStyle.nodeNameMinimumWidth, ideal: UIStyle.nodeNameWidth)
+          TableColumn("Elapsed") { row in
+            if case .node(let item) = row { missingCell(item, "Elapsed") }
+          }
+          .width(UIStyle.nodeMetricWidth)
+          TableColumn("Active") { row in
+            if case .node(let item) = row { missingCell(item, "Active") }
+          }
+          .width(UIStyle.nodeMetricWidth)
+          TableColumn("Token") { row in
+            if case .node(let item) = row { missingCell(item, "Token") }
+          }
+          .width(UIStyle.nodeMetricWidth)
+          TableColumn("Cost") { row in
+            if case .node(let item) = row { missingCell(item, "Cost") }
+          }
+          .width(UIStyle.nodeMetricWidth)
+          TableColumn("Model") { row in
+            if case .node(let item) = row { modelCell(item) }
+          }
+          .width(min: UIStyle.nodeModelMinimumWidth, ideal: UIStyle.nodeModelWidth)
+          TableColumn("Artifact") { row in
+            if case .node(let item) = row { artifactCell(item) }
+          }.width(UIStyle.nodeMetricWidth)
+          TableColumn("Timeline") { row in
+            if case .node(let item) = row { Color.clear.modifier(RowActivation { open(item) }) }
+          }
+          .width(min: UIStyle.nodeTimelineMinimumWidth, ideal: UIStyle.nodeTimelineWidth)
         } rows: {
           WorkspaceTableRows(
             items: roots, isExpanded: isExpanded, setExpanded: setExpanded,
             expandedPastAttempts: $expandedPastAttempts)
+          ForEach(worktree?.unreadableExecutions ?? [], id: \.executionID) { execution in
+            TableRow(NodeTableRow.unreadable(execution))
+          }
         }
         .scrollContentBackground(.hidden).alternatingRowBackgrounds(.disabled)
         .frame(maxHeight: .infinity)
@@ -427,20 +470,20 @@ extension Releash_Client_V1_WorkspaceTreeItem {
 }
 
 private struct WorkspaceTableRows: TableRowContent {
-  typealias TableRowValue = Releash_Client_V1_WorkspaceTreeItem
+  typealias TableRowValue = NodeTableRow
   let items: [Releash_Client_V1_WorkspaceTreeItem]
   let isExpanded: (Releash_Client_V1_WorkspaceTreeItem) -> Bool
   let setExpanded: (String, Bool) -> Void
   @Binding var expandedPastAttempts: Set<String>
 
-  @TableRowBuilder<Releash_Client_V1_WorkspaceTreeItem>
-  var tableRowBody: some TableRowContent<Releash_Client_V1_WorkspaceTreeItem> {
+  @TableRowBuilder<NodeTableRow>
+  var tableRowBody: some TableRowContent<NodeTableRow> {
     ForEach(items, id: \.rootID) { (item: Releash_Client_V1_WorkspaceTreeItem) in
       if item.children.isEmpty {
-        TableRow(item)
+        TableRow(NodeTableRow.node(item))
       } else {
         DisclosureTableRow(
-          item,
+          NodeTableRow.node(item),
           isExpanded: Binding(
             get: { isExpanded(item) },
             set: { setExpanded(item.rootID, $0) })
@@ -465,5 +508,17 @@ extension Releash_Client_V1_WorkspaceTreeItem: Identifiable {
   func find(_ id: String) -> Self? {
     if rootID == id { return self }
     return (children + pastAttempts).lazy.compactMap { $0.find(id) }.first
+  }
+}
+
+extension Releash_Client_V1_UnreadableExecution {
+  fileprivate var reasonText: String {
+    switch cause {
+    case .unknownFactType: "Unknown fact type (\(factType))"
+    case .factShapeMismatch: "Fact shape mismatch (\(factType))"
+    case .definitionUnreadable: "Unreadable workflow definition (\(factType))"
+    case .stateUnderivable: "Cannot derive execution state"
+    default: "Unknown reason"
+    }
   }
 }

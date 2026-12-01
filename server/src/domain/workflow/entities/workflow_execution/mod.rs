@@ -370,6 +370,8 @@ impl Default for ExecutionTreeRestore {
 pub enum ExecutionStateSet {
     Active,
     Finished,
+    /// 読み込めない。実行中でも、終わった状態でもない。
+    Unreadable,
 }
 
 /// A defined outcome for every operation/state matrix cell.
@@ -715,12 +717,16 @@ impl ExecutionTree {
         }
     }
 
+    /// 実行木をアーカイブし、記録する事実を返す。
+    ///
+    /// 終わった実行木と、読み込めない実行木を受け付ける。実行中の実行木は拒否する。
+    /// アーカイブ済みの実行木では、事実を返さない。
     pub fn archive(
         &mut self,
         archived_at: f64,
     ) -> Result<Option<crate::domain::workflow::NodeFact>, crate::domain::workflow::WorkflowError>
     {
-        if !self.is_finished() {
+        if !self.is_finished() && self.unreadable_reason().is_none() {
             return Err(crate::domain::workflow::WorkflowError::invalid_state(
                 "execution tree must be terminal before archive",
             ));
@@ -3545,23 +3551,36 @@ impl ExecutionTree {
         TransitionOutcome::Applied
     }
 
+    /// 状態が、実行中、終わった、読み込めないのどれに当たるかを決める。
     pub fn state_set(&self) -> ExecutionStateSet {
         match self.state {
             RuntimeExecutionState::Running => ExecutionStateSet::Active,
             RuntimeExecutionState::Completed | RuntimeExecutionState::Aborted => {
                 ExecutionStateSet::Finished
             }
+            RuntimeExecutionState::Unreadable(_) => ExecutionStateSet::Unreadable,
         }
     }
 
+    /// 実行中か。読み込めない実行木は実行中ではない。
     pub fn is_active(&self) -> bool {
         self.state_set() == ExecutionStateSet::Active
     }
 
+    /// 終わっているか。読み込めない実行木は終わった状態ではない。
     pub fn is_finished(&self) -> bool {
         self.state_set() == ExecutionStateSet::Finished
     }
 
+    /// 読み込めない実行木なら、その理由。
+    pub fn unreadable_reason(&self) -> Option<&crate::domain::workflow::UnreadableReason> {
+        match &self.state {
+            RuntimeExecutionState::Unreadable(reason) => Some(reason),
+            _ => None,
+        }
+    }
+
+    /// 実行中の実行木を中止する。終わった実行木と読み込めない実行木には適用しない。
     pub fn abort(&mut self) -> TransitionOutcome {
         match self.state_set() {
             ExecutionStateSet::Active => {
@@ -3569,7 +3588,9 @@ impl ExecutionTree {
 
                 TransitionOutcome::Applied
             }
-            ExecutionStateSet::Finished => TransitionOutcome::NotApplicable,
+            ExecutionStateSet::Finished | ExecutionStateSet::Unreadable => {
+                TransitionOutcome::NotApplicable
+            }
         }
     }
 

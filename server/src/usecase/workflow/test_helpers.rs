@@ -164,60 +164,15 @@ impl WorkflowEventRepository for FakeEventRepository {
 
 #[cfg(test)]
 pub(crate) mod startup {
-    use crate::domain::workflow::entities::workflow_execution::ExecutionTree;
-    use crate::domain::workflow::repository::WorkflowStartupRecord;
     use crate::domain::workflow::repository::WorkflowStartupRepository;
     use crate::domain::workflow::WorkflowError;
-    use crate::domain::workflow::{ExecutionTreeLaunch, NodeFact, TreeRootFact};
     use crate::usecase::workflow::startup::*;
     use std::sync::Mutex;
-
-    pub(crate) struct Repository {
-        pub(crate) terminal: Mutex<Option<NodeFact>>,
-        pub(crate) unreadable: bool,
-        pub(crate) fail_load: bool,
-    }
-
+    pub(crate) struct Repository;
     #[async_trait::async_trait]
     impl WorkflowStartupRepository for Repository {
         async fn list_tree_ids(&self) -> Result<Vec<String>, WorkflowError> {
             Ok(vec!["tree".into()])
-        }
-
-        async fn load(
-            &self,
-            tree_id: &str,
-        ) -> Result<Option<WorkflowStartupRecord>, WorkflowError> {
-            if self.fail_load {
-                return Err(WorkflowError::external("read failed"));
-            }
-            let root = TreeRootFact {
-                repository_root: None,
-                workspace_identity: "/repo".into(),
-                worktree_path: "/repo".into(),
-                request: String::new(),
-                workflow_name: "old".into(),
-                definition: None,
-                launched_as: ExecutionTreeLaunch::Workflow,
-            };
-            let mut execution = ExecutionTree::restore_without_definition(tree_id, &root, 1.0);
-            if let Some(fact) = self.terminal.lock().unwrap().as_ref() {
-                execution.replay_terminal_fact(fact, 2.0);
-            }
-            Ok(Some(WorkflowStartupRecord {
-                execution,
-                definition_error: self
-                    .unreadable
-                    .then(|| "Workflow definition is unavailable: completion".into()),
-            }))
-        }
-    }
-
-    pub(crate) fn repository() -> Repository {
-        Repository {
-            terminal: Mutex::new(None),
-            unreadable: true,
-            fail_load: false,
         }
     }
 
@@ -257,16 +212,6 @@ pub(crate) mod startup {
         async fn list_tree_ids(&self) -> Result<Vec<String>, WorkflowError> {
             self.record("list".into())?;
             Ok(["first", "second"].map(String::from).into())
-        }
-
-        async fn load(
-            &self,
-            tree_id: &str,
-        ) -> Result<Option<WorkflowStartupRecord>, WorkflowError> {
-            self.record(format!("load:{tree_id}"))?;
-            let mut repository = repository();
-            repository.unreadable = false;
-            repository.load(tree_id).await
         }
     }
 
@@ -328,10 +273,6 @@ pub(crate) mod startup {
     impl WorkflowStartupRepository for FailingStartupList {
         async fn list_tree_ids(&self) -> Result<Vec<String>, WorkflowError> {
             Err(self.0.clone())
-        }
-
-        async fn load(&self, _: &str) -> Result<Option<WorkflowStartupRecord>, WorkflowError> {
-            panic!("failed enumeration must not load a tree")
         }
     }
 }

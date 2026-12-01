@@ -78,6 +78,8 @@ fn overview_tree(
     }
     let mut tree = WorkspaceTree::restore(path, vec![owner, child]).unwrap();
     tree.record_executions(vec![WorkspaceExecution {
+        unreadable_reason: None,
+        started_at: 0.0,
         execution_id: "execution".into(),
         launched_as: if provider.is_some() {
             ExecutionTreeLaunch::Session

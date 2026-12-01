@@ -300,13 +300,29 @@ pub fn canonical_runtime_owner_snapshot(
         return Err(LocalEventQueryError::InvalidRequest);
     }
     // 統一 Node 事実ログの木ごとの fold で生存 owner を導出する。
-    let roots = super::node_events::list_tree_roots(connection, "started")
+    let roots = super::node_events::first_tree_rows(connection, None)
         .map_err(|error| storage_unavailable(&error))?;
     let mut owners = Vec::new();
     for root in roots {
         let rows = super::node_events::read_tree(connection, &root.tree_id)
             .map_err(|error| storage_unavailable(&error))?;
-        let records = records_from_tree_rows(&rows).map_err(|error| corrupt(&error))?;
+        if crate::adaptor::gateway::workflow::fact_log::owned_root(&root.tree_id, &root.detail)
+            .is_none()
+        {
+            continue;
+        }
+        let records = match records_from_tree_rows(&rows) {
+            Ok(records) => records,
+            Err(_) => continue,
+        };
+        let Some(folded) = fact_replay::fold_execution_tree(&root.tree_id, &records)
+            .map_err(|error| corrupt(&error))?
+        else {
+            continue;
+        };
+        if folded.aggregate.unreadable_reason().is_some() {
+            continue;
+        }
         let Some(NodeFact::Started(started)) = records.first().map(|record| &record.fact) else {
             continue;
         };
@@ -335,11 +351,7 @@ pub fn canonical_runtime_owner_snapshot(
                 }
             }
             Some(tree_root) if tree_root.launched_as == ExecutionTreeLaunch::Workflow => {
-                let folded = fact_replay::fold_execution_tree(&root.tree_id, &records)
-                    .map_err(|error| corrupt(&error))?
-                    .ok_or_else(|| corrupt("runtime owner tree fold missing"))?;
-                let read_model = fact_replay::derive_read_model(&folded);
-                if read_model.status.is_active() {
+                if folded.aggregate.is_active() {
                     owners.push(CanonicalRuntimeOwnerView::ActiveWorkflow {
                         worktree_path: tree_root.worktree_path.clone(),
                     });

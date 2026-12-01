@@ -613,6 +613,9 @@ impl WorkspaceTreeProjector {
                     updated_at,
                 } => {
                     if let Some(workflow) = tree.workflow_node_mut(&execution_id) {
+                        if status == ExecutionStatus::Unreadable {
+                            return Err(WorkspaceTreeError::InvalidNode(workflow.id.clone()));
+                        }
                         workflow.title = non_empty_or(workflow_name, DEFAULT_WORKFLOW_TITLE);
                         workflow.status = workflow_status(status);
                         workflow.updated_at_bits = updated_at.to_bits();
@@ -900,11 +903,15 @@ fn node_shape_is_valid(node: &WorkspaceTreeNode) -> bool {
     }
 }
 
+/// 実行木の状態から、Workflow を表す節の状態を決める。
+///
+/// 読み込めない実行木は節を持たない。
 pub(super) fn workflow_status(status: ExecutionStatus) -> WorkspaceNodeStatus {
     match status {
         ExecutionStatus::Running => WorkspaceNodeStatus::Running,
         ExecutionStatus::Completed => WorkspaceNodeStatus::Completed,
         ExecutionStatus::Aborted => WorkspaceNodeStatus::Aborted,
+        ExecutionStatus::Unreadable => unreachable!("unreadable executions have no workflow node"),
     }
 }
 

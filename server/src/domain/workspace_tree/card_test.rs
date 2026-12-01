@@ -35,6 +35,8 @@ fn test_カード集計_実行木単位で過去の試行と構造nodeとarchive
     }
     WorkspaceTreeProjector::project(&mut tree, facts).unwrap();
     tree.record_executions(vec![WorkspaceExecution {
+        unreadable_reason: None,
+        started_at: 0.0,
         execution_id: id.into(),
         launched_as: ExecutionTreeLaunch::Workflow,
         worktree_path: "/repo".into(),
@@ -99,6 +101,8 @@ fn test_カード集計_archive済みの実行木は行に含めない() {
     )
     .unwrap();
     tree.record_executions(vec![WorkspaceExecution {
+        unreadable_reason: None,
+        started_at: 0.0,
         execution_id: id.into(),
         launched_as: ExecutionTreeLaunch::Workflow,
         worktree_path: "/repo".into(),
@@ -158,6 +162,8 @@ fn test_カード集計_session行を先に並べる() {
     .unwrap();
     tree.record_executions(vec![
         WorkspaceExecution {
+        unreadable_reason: None,
+        started_at: 0.0,
             execution_id: workflow.into(),
             launched_as: ExecutionTreeLaunch::Workflow,
             worktree_path: "/repo".into(),
@@ -168,6 +174,8 @@ fn test_カード集計_session行を先に並べる() {
             session: None,
         },
         WorkspaceExecution {
+        unreadable_reason: None,
+        started_at: 0.0,
             execution_id: session.into(),
             launched_as: ExecutionTreeLaunch::Session,
             worktree_path: "/repo".into(),
@@ -255,6 +263,8 @@ fn test_カード集計_launched_asで種別と題名と状態を揃える() {
     )
     .unwrap();
     tree.record_executions(vec![WorkspaceExecution {
+        unreadable_reason: None,
+        started_at: 0.0,
         execution_id: id.into(),
         launched_as: ExecutionTreeLaunch::Session,
         worktree_path: "/repo".into(),
@@ -311,6 +321,8 @@ fn test_カード集計_子のないworkflowもownerの状態で行に含める(
     )
     .unwrap();
     tree.record_executions(vec![WorkspaceExecution {
+        unreadable_reason: None,
+        started_at: 0.0,
         execution_id: id.into(),
         launched_as: ExecutionTreeLaunch::Workflow,
         worktree_path: "/repo".into(),
@@ -445,6 +457,8 @@ fn test_カード集計_ループ再訪とその子とfanoutの別項目をす�
     }
     WorkspaceTreeProjector::project(&mut tree, facts).unwrap();
     tree.record_executions(vec![WorkspaceExecution {
+        unreadable_reason: None,
+        started_at: 0.0,
         execution_id: id.into(),
         launched_as: ExecutionTreeLaunch::Workflow,
         worktree_path: "/repo".into(),
@@ -583,6 +597,8 @@ fn test_カード集計_delegateの各発火と入れ子の部分木を数える
         }
         WorkspaceTreeProjector::project(&mut tree, facts).unwrap();
         tree.record_executions(vec![WorkspaceExecution {
+            unreadable_reason: None,
+            started_at: 0.0,
             execution_id: "00000000-0000-4000-8000-000000001204".into(),
             launched_as: ExecutionTreeLaunch::Workflow,
             worktree_path: "/repo".into(),
@@ -672,6 +688,8 @@ fn test_カード集計_retry履歴とその部分木を除き置き換え後の
         ]);
         WorkspaceTreeProjector::project(&mut tree, facts).unwrap();
         tree.record_executions(vec![WorkspaceExecution {
+            unreadable_reason: None,
+            started_at: 0.0,
             execution_id: "00000000-0000-4000-8000-000000001204".into(),
             launched_as: ExecutionTreeLaunch::Workflow,
             worktree_path: "/repo".into(),

@@ -312,6 +312,9 @@ impl TryFrom<crate::adaptor::presenter::workflow_wire::ExecutionStatusView>
     ) -> Result<Self, String> {
         Ok(Self {
             value: Some(match value {
+                crate::adaptor::presenter::workflow_wire::ExecutionStatusView::Unreadable => {
+                    wire::execution_status_view::Value::Unreadable as i32
+                }
                 crate::adaptor::presenter::workflow_wire::ExecutionStatusView::Running => {
                     wire::execution_status_view::Value::Running as i32
                 }
