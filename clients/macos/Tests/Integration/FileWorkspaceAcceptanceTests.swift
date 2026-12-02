@@ -99,14 +99,7 @@ final class FileWorkspaceAcceptanceTests: IntegrationTestCase {
       }
       return nil
     }
-    let app = AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier)
-    let windows = attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
-    guard
-      let window = windows.first(where: {
-        attribute($0, kAXTitleAttribute) as? String == host.window.title
-      }),
-      let found = find(window)
-    else {
+    guard let found = find(try accessibilityWindow(host.window)) else {
       throw NSError(
         domain: "FileWorkspaceAcceptance", code: 1,
         userInfo: [NSLocalizedDescriptionKey: "Missing accessibility element: \(name)"])

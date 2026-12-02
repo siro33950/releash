@@ -41,11 +41,7 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
   }
 
   @MainActor private func windowElement(_ host: ViewHarness) throws -> AXUIElement {
-    let app = AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier)
-    return try XCTUnwrap(
-      (attribute(app, kAXWindowsAttribute) as? [AXUIElement])?.first {
-        attribute($0, kAXTitleAttribute) as? String == host.window.title
-      })
+    try accessibilityWindow(host.window)
   }
 
   @MainActor private func parents(of element: AXUIElement) -> [AXUIElement] {

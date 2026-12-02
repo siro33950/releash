@@ -4,6 +4,7 @@ import SwiftUI
 
 @MainActor final class StatusMenu: NSObject, NSMenuDelegate {
   let item: NSStatusItem
+  private let statusBar: NSStatusBar
   private let model: AppModel
   private let showWindow: () -> Void
   private var overview: Releash_Client_V1_ExecutionOverviewDto?
@@ -15,6 +16,7 @@ import SwiftUI
   ) {
     self.model = model
     self.showWindow = showWindow
+    self.statusBar = statusBar
     item = statusBar.statusItem(withLength: NSStatusItem.squareLength)
     super.init()
     let image = NSImage(named: "StatusBarIcon")
@@ -37,7 +39,7 @@ import SwiftUI
   func remove() {
     if let subscription { model.unsubscribe(subscription) }
     subscription = nil
-    item.statusBar?.removeStatusItem(item)
+    statusBar.removeStatusItem(item)
   }
 
   private var available: Bool {

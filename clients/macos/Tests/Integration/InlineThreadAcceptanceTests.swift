@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Bonsplit
+import Network
 import ObjectiveC
 import SwiftProtobuf
 import SwiftUI
@@ -537,7 +538,8 @@ import XCTest
     let server = try InlineImageServer()
     defer { server.stop() }
     var value = thread()
-    value.comments.items[0].content = "![受入画像](\(server.url))"
+    let url = try await server.start()
+    value.comments.items[0].content = "![受入画像](\(url))"
     // When
     let (_, _, _, web) = try await file([value])
     try await toggleThread(web)
@@ -553,8 +555,9 @@ import XCTest
       let root = host.contentView!
       root.displayIfNeeded()
       guard
-        let rect = try? contentRect(
-          of: XCTUnwrap(self.findElement(host, name: "thread-body:inline")), in: host)
+        let rect = self.findElement(host, name: "thread-body:inline").flatMap({
+          try? contentRect(of: $0, in: host)
+        })
       else { return false }
       guard let bitmap = root.bitmapImageRepForCachingDisplay(in: rect) else { return false }
       root.cacheDisplay(in: rect, to: bitmap)
@@ -666,46 +669,51 @@ extension NSWorkspace {
   }
 }
 
-private final class InlineImageServer {
-  let process = Process()
-  let url: String
+private final class InlineImageServer: @unchecked Sendable {
+  private let listener: NWListener
 
   init() throws {
-    let output = Pipe()
-    process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-    process.arguments = [
-      "-u", "-c",
-      """
-      import base64
-      from http.server import BaseHTTPRequestHandler, HTTPServer
-      class Handler(BaseHTTPRequestHandler):
-          def do_GET(self):
-              body = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKElEQVR4nO3NsQ0AAAzCMP5/un0CNkuZ41wybXsHAAAAAAAAAAAAxR4yw/wuPL6QkAAAAABJRU5ErkJggg==')
-              self.send_response(200)
-              self.send_header('Content-Type', 'image/png')
-              self.send_header('Content-Length', str(len(body)))
-              self.end_headers()
-              self.wfile.write(body)
-          def log_message(self, *args): pass
-      server = HTTPServer(('127.0.0.1', 0), Handler)
-      print(server.server_port, flush=True)
-      server.serve_forever()
-      """,
-    ]
-    process.standardOutput = output
-    process.standardError = FileHandle.nullDevice
-    try process.run()
-    let port = String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-    guard UInt16(port) != nil else {
-      if process.isRunning { process.terminate() }
-      throw NSError(domain: "InlineImageServer", code: 1)
+    let parameters = NWParameters.tcp
+    parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+    listener = try NWListener(using: parameters)
+    let body = Data(
+      base64Encoded:
+        "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKElEQVR4nO3NsQ0AAAzCMP5/un0CNkuZ41wybXsHAAAAAAAAAAAAxR4yw/wuPL6QkAAAAABJRU5ErkJggg=="
+    )!
+    let response =
+      Data(
+        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+          .utf8) + body
+    listener.newConnectionHandler = { connection in
+      connection.start(queue: .global())
+      connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { _, _, _, _ in
+        connection.send(
+          content: response, completion: .contentProcessed { _ in connection.cancel() })
+      }
     }
-    url = "http://127.0.0.1:\(port)/image.png"
   }
 
-  func stop() {
-    if process.isRunning { process.terminate() }
-    process.waitUntilExit()
+  func start() async throws -> String {
+    let port: UInt16 = try await withCheckedThrowingContinuation { continuation in
+      listener.stateUpdateHandler = { [listener] state in
+        switch state {
+        case .ready:
+          listener.stateUpdateHandler = nil
+          continuation.resume(returning: listener.port?.rawValue ?? 0)
+        case .failed(let error):
+          listener.stateUpdateHandler = nil
+          continuation.resume(throwing: error)
+        case .cancelled:
+          listener.stateUpdateHandler = nil
+          continuation.resume(throwing: CancellationError())
+        default:
+          break
+        }
+      }
+      listener.start(queue: .global())
+    }
+    return "http://127.0.0.1:\(port)/image.png"
   }
+
+  func stop() { listener.cancel() }
 }

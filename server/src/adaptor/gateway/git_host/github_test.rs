@@ -617,7 +617,7 @@ async fn test_pr取得_複数ページのcommentと提出済みreviewだけを�
                 ["api", endpoint, "--paginate", "--slurp"]
                     if endpoint.ends_with("/pulls/42/reviews") =>
                 {
-                    r#"[[{"user":{"login":"alice","type":"User"},"body":"pending","submitted_at":null}],[{"user":{"login":"bob","type":"User"},"body":"review","submitted_at":"2026-01-01T00:01:00Z"}]]"#
+                    r#"[[{"user":{"login":"alice","type":"User"},"body":"pending","submitted_at":null}],[{"user":{"login":"bob","type":"User"},"body":"review","submitted_at":"2026-01-01T00:01:00Z"},{"user":{"login":"EmptyReviewer","type":"User"},"body":"","submitted_at":"2026-01-01T00:01:30Z"}]]"#
                 }
                 _ => panic!("unexpected arguments: {args:?}"),
             };
@@ -639,6 +639,11 @@ async fn test_pr取得_複数ページのcommentと提出済みreviewだけを�
         ["first", "review", "last"]
     );
     assert!(pr.conversation.entries()[2].author.is_bot);
+    assert!(!pr
+        .conversation
+        .entries()
+        .iter()
+        .any(|entry| entry.author.login == "EmptyReviewer"));
 }
 
 #[tokio::test]

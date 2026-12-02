@@ -128,10 +128,7 @@ final class SidebarAcceptanceTests: IntegrationTestCase {
     await model.stop()
   }
   @MainActor private func axElements(in host: ViewHarness) throws -> [AXUIElement] {
-    let app = AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier)
-    let windows = attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
-    let window = try XCTUnwrap(
-      windows.first { attribute($0, kAXTitleAttribute) as? String == host.window.title })
+    let window = try accessibilityWindow(host.window)
     var visited: [AXUIElement] = []
     func collect(_ item: AXUIElement) {
       guard !visited.contains(where: { CFEqual($0, item) }) else { return }

@@ -973,13 +973,7 @@ final class PullRequestAcceptanceTests: IntegrationTestCase {
   }
 
   @MainActor private func elements(_ host: ViewHarness) -> [AXUIElement] {
-    let app = AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier)
-    let windows = attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
-    guard
-      let window = windows.first(where: {
-        attribute($0, kAXTitleAttribute) as? String == host.window.title
-      })
-    else { return [] }
+    guard let window = try? accessibilityWindow(host.window) else { return [] }
     var visited: [AXUIElement] = []
     func collect(_ element: AXUIElement) -> [AXUIElement] {
       guard !visited.contains(where: { CFEqual($0, element) }) else { return [] }

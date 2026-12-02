@@ -352,14 +352,16 @@ async fn send_provider_signal(provider: &str) -> Result<(), String> {
     use connectrpc::client::{ClientConfig, HttpClient};
     use std::io::Read;
 
-    let variable = |name: &str| env::var(name).unwrap_or_else(|_| panic!("{name} is required"));
+    let variable = |name: &str| env::var(name).map_err(|_| format!("{name} is required"));
     let mut payload = Vec::new();
     std::io::stdin()
         .read_to_end(&mut payload)
         .expect("read provider payload");
     let discovery: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(std::path::Path::new(&variable("RELEASH_DATA_DIR")).join("client-api.json"))
-            .map_err(|_| "unavailable: server is not running")?,
+        &std::fs::read(
+            std::path::Path::new(&variable("RELEASH_DATA_DIR")?).join("client-api.json"),
+        )
+        .map_err(|_| "unavailable: server is not running")?,
     )
     .map_err(|error| format!("unavailable: {error}"))?;
     let config = ClientConfig::new(
@@ -369,14 +371,15 @@ async fn send_provider_signal(provider: &str) -> Result<(), String> {
     )
     .with_default_header(
         "authorization",
-        format!("Bearer {}", variable("RELEASH_PROVIDER_LIFECYCLE_TOKEN")),
-    );
+        format!("Bearer {}", variable("RELEASH_PROVIDER_LIFECYCLE_TOKEN")?),
+    )
+    .with_default_timeout(crate::adaptor::controller::daemon::default_timeout());
     let request = wire::ReceiveProviderSignalRequest {
         provider: Some(wire::AgentSessionProviderDto::try_from(provider)?),
-        slot_id: variable("RELEASH_PROVIDER_LIFECYCLE_SLOT_ID"),
-        binding_id: variable("RELEASH_PROVIDER_LIFECYCLE_BINDING_ID"),
-        capability: variable("RELEASH_PROVIDER_LIFECYCLE_CAPABILITY"),
-        agent_session_id: variable("RELEASH_PROVIDER_LIFECYCLE_AGENT_SESSION_ID"),
+        slot_id: variable("RELEASH_PROVIDER_LIFECYCLE_SLOT_ID")?,
+        binding_id: variable("RELEASH_PROVIDER_LIFECYCLE_BINDING_ID")?,
+        capability: variable("RELEASH_PROVIDER_LIFECYCLE_CAPABILITY")?,
+        agent_session_id: variable("RELEASH_PROVIDER_LIFECYCLE_AGENT_SESSION_ID")?,
         payload,
     };
     let request = <rpc::ReceiveProviderSignalRequest as buffa::Message>::decode_from_slice(

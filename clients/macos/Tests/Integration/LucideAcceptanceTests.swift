@@ -505,11 +505,7 @@ extension LucideAcceptanceTests {
       return (attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? []).lazy
         .compactMap(find).first
     }
-    let app = AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier)
-    let window = try XCTUnwrap(
-      (attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []).first {
-        attribute($0, kAXTitleAttribute) as? String == host.window.title
-      }, name)
+    let window = try accessibilityWindow(host.window)
     return try contentRect(of: try XCTUnwrap(find(window), name), in: host.window)
   }
 

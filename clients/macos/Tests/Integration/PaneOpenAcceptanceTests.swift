@@ -213,20 +213,30 @@ final class PaneOpenAcceptanceTests: IntegrationTestCase {
   /// 本物のサーバは pane を指定した起動で、その pane の末尾に Session のタブを足し、選択は変えずに配置を配信する。
   /// あわせて、worktree の一覧に Session の Node を配信する。
   private func deliverSession(_ http: TestHTTPClient, pane: String) throws {
+    func append(_ layout: inout Releash_Client_V1_PaneLayout) -> Bool {
+      switch layout.node {
+      case .pane(var value) where value.id == pane:
+        value.tabs.append(
+          .with {
+            $0.id = "session-agent-session"
+            $0.kind = .session
+            $0.agentSessionID = "agent-session"
+          })
+        layout.pane = value
+        return true
+      case .split(var split):
+        guard append(&split.first) || append(&split.second) else { return false }
+        layout.split = split
+        return true
+      default:
+        return false
+      }
+    }
     var layout = Releash_Client_V1_StatePayload()
     layout.workspaceState.value = try XCTUnwrap(http.state.withLock { $0.layouts["/repo/a"] })
-    layout.workspaceState.value.paneLayout =
-      PaneLayout.split(
-        id: "split", axis: .horizontal, ratio: 0.5,
-        first: .pane(id: "first", tabs: [], active: nil),
-        second: .pane(
-          id: pane,
-          tabs: [
-            PaneTab(id: "existing-terminal", kind: .terminal),
-            PaneTab(id: "session-agent-session", kind: .session, agentSessionID: "agent-session"),
-          ],
-          active: "existing-terminal")
-      ).message
+    guard append(&layout.workspaceState.value.paneLayout) else {
+      throw CLIFailure(message: "保存済みの配置に pane \(pane) が無い")
+    }
     layout.workspaceState.value.etag = String(
       (Int(layout.workspaceState.value.etag) ?? 0) + 1)
     http.state.withLock { $0.layouts["/repo/a"] = layout.workspaceState.value }
@@ -303,13 +313,7 @@ final class PaneOpenAcceptanceTests: IntegrationTestCase {
   }
 
   static func elements(_ host: ViewHarness, named name: String) -> [AXUIElement] {
-    let app = AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier)
-    let windows = attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
-    guard
-      let window = windows.first(where: {
-        attribute($0, kAXTitleAttribute) as? String == host.window.title
-      })
-    else { return [] }
+    guard let window = try? accessibilityWindow(host.window) else { return [] }
     var visited: [AXUIElement] = []
     func collect(_ element: AXUIElement) -> [AXUIElement] {
       guard !visited.contains(where: { CFEqual($0, element) }) else { return [] }

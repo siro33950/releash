@@ -17,6 +17,7 @@ struct ViewElement {
   let window: NSWindow
   let existingWindows: Set<ObjectIdentifier>
   private var snapshot: [ViewElement] = []
+  private var missingWindow: String?
   init<V: View>(
     _ view: V, size: NSSize = NSSize(width: 1000, height: 700)
   ) async {
@@ -39,7 +40,10 @@ struct ViewElement {
       window.close()
     }
   }
-  func refresh() async { readSnapshot() }
+  func refresh() async {
+    window.contentView?.layoutSubtreeIfNeeded()
+    readSnapshot()
+  }
   private func readSnapshot() {
     snapshot = {
       func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -69,8 +73,12 @@ struct ViewElement {
           + (attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? []).flatMap(collect)
       }
       let app = AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier)
-      let windows = (attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []).filter {
-        attribute($0, kAXTitleAttribute) as? String == window.title
+      var windows: [AXUIElement] = []
+      do {
+        windows = [try accessibilityWindow(window)]
+        missingWindow = nil
+      } catch {
+        missingWindow = error.localizedDescription
       }
       let menus = (attribute(app, kAXChildrenAttribute) as? [AXUIElement] ?? []).filter {
         attribute($0, kAXRoleAttribute) as? String == kAXMenuRole
@@ -84,7 +92,10 @@ struct ViewElement {
   func value(_ element: ViewElement?) -> String? { element?.value }
   func texts() -> [String] { snapshot.flatMap { [$0.label, $0.value] } }
   func debugDump() -> String {
-    snapshot.map { "\($0.role)#\($0.identifier)[\($0.label)|\($0.value)]" }.joined(separator: " ")
+    snapshot.isEmpty
+      ? missingWindow ?? ""
+      : snapshot.map { "\($0.role)#\($0.identifier)[\($0.label)|\($0.value)]" }
+        .joined(separator: " ")
   }
   func press(_ name: String, file: StaticString = #filePath, line: UInt = #line) async throws {
     func target() -> ViewElement? {
@@ -212,24 +223,26 @@ struct ViewElement {
     inspect: @MainActor (NSMenu) throws -> Void = { _ in }
   ) async throws {
     let resolved = try await resolveMenu(element, role: role)
-    var current = try XCTUnwrap(resolved, "メニューを取り出せません", file: file, line: line)
-    var opened = [current]
-    open(current)
-    try inspect(current)
     var chosen: (NSMenu, Int)?
-    for (offset, title) in selection.enumerated() {
-      let index = try XCTUnwrap(
-        current.items.firstIndex { $0.title == title }, title, file: file, line: line)
-      if offset == selection.count - 1 {
-        XCTAssertTrue(current.items[index].isEnabled, title, file: file, line: line)
-        chosen = (current, index)
-      } else {
-        current = try XCTUnwrap(current.items[index].submenu, title, file: file, line: line)
-        opened.append(current)
-        open(current)
+    do {
+      var current = try XCTUnwrap(resolved, "メニューを取り出せません", file: file, line: line)
+      var opened = [current]
+      open(current)
+      defer { for menu in opened.reversed() { close(menu) } }
+      try inspect(current)
+      for (offset, title) in selection.enumerated() {
+        let index = try XCTUnwrap(
+          current.items.firstIndex { $0.title == title }, title, file: file, line: line)
+        if offset == selection.count - 1 {
+          XCTAssertTrue(current.items[index].isEnabled, title, file: file, line: line)
+          chosen = (current, index)
+        } else {
+          current = try XCTUnwrap(current.items[index].submenu, title, file: file, line: line)
+          opened.append(current)
+          open(current)
+        }
       }
     }
-    for menu in opened.reversed() { close(menu) }
     if let (menu, index) = chosen { menu.performActionForItem(at: index) }
     await refresh()
   }

@@ -93,7 +93,8 @@ function behaviorGated(source) {
       if (code[end] === "[") depth++;
       else if (code[end] === "]" && --depth === 0) break;
     }
-    if (/feature\s*=\s*"behavior-test"/.test(source.slice(match.index, end + 1))) return true;
+    const attribute = source.slice(match.index, end + 1);
+    if (/feature\s*=\s*"behavior-test"/.test(attribute) && !/\b(not|any)\s*\(/.test(attribute)) return true;
   }
   return false;
 }

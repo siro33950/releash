@@ -781,13 +781,7 @@ extension FileViewerAcceptanceFixture {
       }
       return nil
     }
-    let app = AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier)
-    let windows = attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
-    guard
-      let window = windows.first(where: {
-        attribute($0, kAXTitleAttribute) as? String == host.title
-      })
-    else { return nil }
+    guard let window = try? accessibilityWindow(host) else { return nil }
     return find(window)
   }
 

@@ -42,6 +42,9 @@ final class OffscreenWindow: NSWindow {
   // 位置の自動保存は製品と同じ defaults に書くため、画面外の位置を残さない。
   window.setFrameAutosaveName("")
   window.setFrameOrigin(offscreen(window.frame).origin)
+  // アクセシビリティのウィンドウ一覧は、作業中の Space に無いウィンドウを返さない。
+  // 実行中に利用者が Space を切り替えても読めるよう、どの Space にも置く。
+  window.collectionBehavior.insert(.canJoinAllSpaces)
   window.orderBack(nil)
   window.displayIfNeeded()
 }
@@ -58,26 +61,40 @@ final class OffscreenWindow: NSWindow {
   }
 }
 
+/// 自プロセスのアクセシビリティのウィンドウ一覧から、題名が `window` と一致するウィンドウを返す。
+/// 見つからなければ失敗を記録せずに、その時点の一覧とウィンドウの状態を持つエラーを throw する。
+@MainActor func accessibilityWindow(_ window: NSWindow) throws -> AXUIElement {
+  var windows: CFTypeRef?
+  let result = AXUIElementCopyAttributeValue(
+    AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier),
+    kAXWindowsAttribute as CFString, &windows)
+  let elements = windows as? [AXUIElement] ?? []
+  let titles = elements.map {
+    var title: CFTypeRef?
+    AXUIElementCopyAttributeValue($0, kAXTitleAttribute as CFString, &title)
+    return title as? String ?? ""
+  }
+  if let index = titles.firstIndex(of: window.title) { return elements[index] }
+  throw CLIFailure(
+    message: "Missing accessibility window: AXError=\(result.rawValue) titles=\(titles) "
+      + "title=\(window.title) isVisible=\(window.isVisible) "
+      + "isOnActiveSpace=\(window.isOnActiveSpace) frame=\(window.frame) "
+      + "collectionBehavior=\(window.collectionBehavior.rawValue) NSApp.isHidden=\(NSApp.isHidden)")
+}
+
 /// アクセシビリティの枠（主画面の左上が原点）を、ウィンドウの contentView の座標に直す。
+/// 取れないときは失敗を記録せずに throw し、`try?` で取れるまで待つ呼び出し元が使えるようにする。
 @MainActor func contentRect(of element: AXUIElement, in window: NSWindow) throws -> NSRect {
   func frame(_ element: AXUIElement) throws -> CGRect {
     var value: CFTypeRef?
     AXUIElementCopyAttributeValue(element, "AXFrame" as CFString, &value)
     var rect = CGRect.zero
-    let found = AXValueGetValue(try XCTUnwrap(value) as! AXValue, .cgRect, &rect)
-    return try XCTUnwrap(found ? rect : nil)
+    guard let value, CFGetTypeID(value) == AXValueGetTypeID(),
+      AXValueGetValue(value as! AXValue, .cgRect, &rect)
+    else { throw CLIFailure(message: "Missing accessibility frame") }
+    return rect
   }
-  var windows: CFTypeRef?
-  AXUIElementCopyAttributeValue(
-    AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier),
-    kAXWindowsAttribute as CFString, &windows)
-  let host = try XCTUnwrap(
-    (windows as? [AXUIElement] ?? []).first {
-      var title: CFTypeRef?
-      AXUIElementCopyAttributeValue($0, kAXTitleAttribute as CFString, &title)
-      return title as? String == window.title
-    }, window.title)
-  let outer = try frame(host)
+  let outer = try frame(accessibilityWindow(window))
   let inner = try frame(element)
   let local = NSRect(
     x: inner.minX - outer.minX, y: outer.maxY - inner.maxY, width: inner.width,
@@ -104,7 +121,7 @@ enum MenuCapture {
         let returnType = method_copyReturnType(method)
         defer { free(returnType) }
         let block: Any =
-          switch (type === NSMenu.self, String(cString: returnType) == "B") {
+          switch (type === NSMenu.self, ["B", "c"].contains(String(cString: returnType))) {
           case (true, true):
             { (menu: NSMenu) -> Bool in
               recorded = menu
