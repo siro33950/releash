@@ -41,11 +41,7 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
   }
 
   @MainActor private func windowElement(_ host: ViewHarness) throws -> AXUIElement {
-    let app = AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier)
-    return try XCTUnwrap(
-      (attribute(app, kAXWindowsAttribute) as? [AXUIElement])?.first {
-        attribute($0, kAXTitleAttribute) as? String == host.window.title
-      })
+    try accessibilityWindow(host.window)
   }
 
   @MainActor private func parents(of element: AXUIElement) -> [AXUIElement] {
@@ -165,16 +161,13 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
     _ host: ViewHarness, selecting choice: String? = nil,
     inspect: @escaping @MainActor ([NSMenuItem]) -> Void = { _ in }
   ) async throws {
-    let probe = SourceControlMenuProbe()
-    NotificationCenter.default.addObserver(
-      probe, selector: #selector(SourceControlMenuProbe.began(_:)),
-      name: NSMenu.didBeginTrackingNotification, object: nil)
-    defer { NotificationCenter.default.removeObserver(probe) }
-    try await host.menu("▾", selecting: nil) { _ in
-      inspect(probe.menu?.items.filter { !$0.isSeparatorItem } ?? [])
+    var opened: NSMenu?
+    try await host.menu("▾") { menu in
+      opened = menu
+      inspect(menu.items.filter { !$0.isSeparatorItem })
     }
     if let choice {
-      let menu = try XCTUnwrap(probe.menu)
+      let menu = try XCTUnwrap(opened)
       let index = try XCTUnwrap(menu.items.firstIndex { commandName($0.title) == choice })
       XCTAssertTrue(menu.items[index].isEnabled, choice)
       guard menu.items[index].isEnabled else { return }
@@ -1545,9 +1538,4 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
       await model.stop()
     }
   }
-}
-
-@MainActor private final class SourceControlMenuProbe: NSObject {
-  var menu: NSMenu?
-  @objc func began(_ notification: Notification) { menu = notification.object as? NSMenu }
 }

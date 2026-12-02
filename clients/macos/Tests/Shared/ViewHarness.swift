@@ -17,15 +17,12 @@ struct ViewElement {
   let window: NSWindow
   let existingWindows: Set<ObjectIdentifier>
   private var snapshot: [ViewElement] = []
-  private var menuHandled = false
-  private var trackingMenu: NSMenu?
-  private var menuTracking = false
-  private var menuSelection: (menu: NSMenu, index: Int)?
+  private var missingWindow: String?
   init<V: View>(
     _ view: V, size: NSSize = NSSize(width: 1000, height: 700)
   ) async {
     existingWindows = Set(NSApp.windows.map(ObjectIdentifier.init))
-    window = NSWindow(
+    window = OffscreenWindow(
       contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered,
       defer: false)
     super.init()
@@ -35,9 +32,7 @@ struct ViewElement {
     host.sizingOptions = []
     window.contentView = host
     host.layoutSubtreeIfNeeded()
-    window.displayIfNeeded()
-    NSApp.activate()
-    window.makeKeyAndOrderFront(nil)
+    orderOffscreen(window)
     await refresh()
   }
   func close() {
@@ -45,7 +40,10 @@ struct ViewElement {
       window.close()
     }
   }
-  func refresh() async { readSnapshot() }
+  func refresh() async {
+    window.contentView?.layoutSubtreeIfNeeded()
+    readSnapshot()
+  }
   private func readSnapshot() {
     snapshot = {
       func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -75,8 +73,12 @@ struct ViewElement {
           + (attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? []).flatMap(collect)
       }
       let app = AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier)
-      let windows = (attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []).filter {
-        attribute($0, kAXTitleAttribute) as? String == window.title
+      var windows: [AXUIElement] = []
+      do {
+        windows = [try accessibilityWindow(window)]
+        missingWindow = nil
+      } catch {
+        missingWindow = error.localizedDescription
       }
       let menus = (attribute(app, kAXChildrenAttribute) as? [AXUIElement] ?? []).filter {
         attribute($0, kAXRoleAttribute) as? String == kAXMenuRole
@@ -90,7 +92,10 @@ struct ViewElement {
   func value(_ element: ViewElement?) -> String? { element?.value }
   func texts() -> [String] { snapshot.flatMap { [$0.label, $0.value] } }
   func debugDump() -> String {
-    snapshot.map { "\($0.role)#\($0.identifier)[\($0.label)|\($0.value)]" }.joined(separator: " ")
+    snapshot.isEmpty
+      ? missingWindow ?? ""
+      : snapshot.map { "\($0.role)#\($0.identifier)[\($0.label)|\($0.value)]" }
+        .joined(separator: " ")
   }
   func press(_ name: String, file: StaticString = #filePath, line: UInt = #line) async throws {
     func target() -> ViewElement? {
@@ -132,84 +137,113 @@ struct ViewElement {
         expanded ? kCFBooleanTrue : kCFBooleanFalse), .success)
     await refresh()
   }
-  @objc private func menuBegan(_ notification: Notification) {
-    trackingMenu = notification.object as? NSMenu
-    menuTracking = true
+  /// 要素が開くメニューを、画面に出さずイベントの追跡も始めずに取り出す。
+  /// AppKit のポップアップボタンと右クリックのメニューは、ビューから公開の API で読む。
+  /// SwiftUI の Menu はビューから読めないため、要素を押して MenuCapture が記録したメニューを受け取る。
+  /// 期限までに記録されなければ nil を返す。
+  private func resolveMenu(_ element: AXUIElement, role: String) async throws -> NSMenu? {
+    let content = try XCTUnwrap(window.contentView)
+    let rect = try contentRect(of: element, in: window)
+    let point = NSPoint(x: rect.midX, y: rect.midY)
+    let event = try XCTUnwrap(
+      NSEvent.mouseEvent(
+        with: .rightMouseDown, location: content.convert(point, to: nil), modifierFlags: [],
+        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+        context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    let button = [kAXMenuButtonRole, kAXPopUpButtonRole].contains(role)
+    var view = content.hitTest(content.convert(point, to: content.superview))
+    while let current = view {
+      if let menu = (current as? NSPopUpButton)?.menu ?? (button ? nil : current.menu(for: event)) {
+        return menu
+      }
+      view = current.superview
+    }
+    // メニューの表示の入口は MenuCapture が差し替えてあり、押しても表示も追跡もされない。
+    MenuCapture.recorded = nil
+    defer { MenuCapture.recorded = nil }
+    let action = button ? kAXPressAction : kAXShowMenuAction
+    XCTAssertEqual(AXUIElementPerformAction(element, action as CFString), .success)
+    let deadline = ContinuousClock.now + .seconds(5)
+    while MenuCapture.recorded == nil && ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    return MenuCapture.recorded
   }
-  @objc private func menuEnded(_ notification: Notification) {
-    if notification.object as? NSMenu === trackingMenu { menuTracking = false }
+  /// 表示したときと同じ順に、開く前の更新、開いた通知、閉じた通知を送る。
+  private func open(_ menu: NSMenu) {
+    menu.delegate?.menuNeedsUpdate?(menu)
+    menu.update()
+    menu.delegate?.menuWillOpen?(menu)
   }
+  private func close(_ menu: NSMenu) { menu.delegate?.menuDidClose?(menu) }
+  /// 名前で見つけた要素のメニューの項目名を `inspect` に渡し、`choice` を選ぶ。
+  /// メニューが無ければ空の一覧を渡す。
   func menu(
     _ name: String, selecting choice: String?, file: StaticString = #filePath, line: UInt = #line,
     inspect: @escaping @MainActor ([String]) -> Void
   ) async throws {
     try await eventuallyView(self, { element(name) != nil }, file: file, line: line)
     let row = try XCTUnwrap(element(name), file: file, line: line)
-    menuHandled = false
-    trackingMenu = nil
-    menuTracking = false
-    menuSelection = nil
-    NotificationCenter.default.addObserver(
-      self, selector: #selector(menuBegan(_:)), name: NSMenu.didBeginTrackingNotification,
-      object: nil)
-    NotificationCenter.default.addObserver(
-      self, selector: #selector(menuEnded(_:)), name: NSMenu.didEndTrackingNotification,
-      object: nil)
-    defer {
-      NotificationCenter.default.removeObserver(
-        self, name: NSMenu.didBeginTrackingNotification, object: nil)
-      NotificationCenter.default.removeObserver(
-        self, name: NSMenu.didEndTrackingNotification, object: nil)
-      trackingMenu = nil
-      menuSelection = nil
-    }
+    var menu: NSMenu?
     let deadline = ContinuousClock.now + .seconds(5)
-    let timer = Timer(timeInterval: 0.05, repeats: true) { [self] timer in
-      let handled = MainActor.assumeIsolated {
-        guard let menu = trackingMenu else { return false }
-        let titles = menu.items.map(\.title)
-        guard let choice else {
-          inspect(titles)
-          menuHandled = true
-          menu.cancelTracking()
-          return true
-        }
-        guard let index = titles.firstIndex(of: choice) else {
-          if ContinuousClock.now < deadline { return false }
-          inspect(titles)
-          XCTAssertNil(choice)
-          menuHandled = true
-          menu.cancelTracking()
-          return true
-        }
-        inspect(titles)
-        menuHandled = true
-        menuSelection = (menu, index)
-        menu.cancelTracking()
-        return true
+    repeat {
+      menu = try await resolveMenu(row.reference, role: row.role)
+      if let menu {
+        open(menu)
+        close(menu)
+        if choice.map({ menu.items.map(\.title).contains($0) }) ?? true { break }
+      } else if choice == nil {
+        break
       }
-      if handled { timer.invalidate() }
+      try await Task.sleep(for: .milliseconds(20))
+    } while ContinuousClock.now < deadline
+    let titles = menu?.items.map(\.title) ?? []
+    inspect(titles)
+    guard let choice, let menu, let index = titles.firstIndex(of: choice) else {
+      XCTAssertNil(choice, "\(titles)", file: file, line: line)
+      return
     }
-    RunLoop.main.add(timer, forMode: .eventTracking)
-    defer { timer.invalidate() }
-    await withCheckedContinuation { continuation in
-      DispatchQueue.main.async { [self] in
-        let action =
-          row.role == kAXMenuButtonRole as String || row.role == kAXPopUpButtonRole as String
-          ? kAXPressAction : kAXShowMenuAction
-        let result = AXUIElementPerformAction(row.reference, action as CFString)
-        XCTAssertEqual(result, .success)
-        continuation.resume()
+    menu.performActionForItem(at: index)
+    await refresh()
+  }
+  /// 名前で見つけた要素のメニューを `inspect` に渡し、`selection` の順に項目をたどって選ぶ。
+  func menu(
+    _ name: String, selection: [String] = [], file: StaticString = #filePath,
+    line: UInt = #line, inspect: @MainActor (NSMenu) throws -> Void = { _ in }
+  ) async throws {
+    try await eventuallyView(self, { element(name) != nil }, file: file, line: line)
+    let row = try XCTUnwrap(element(name), file: file, line: line)
+    try await menu(
+      at: row.reference, role: row.role, selection: selection, file: file, line: line,
+      inspect: inspect)
+  }
+  func menu(
+    at element: AXUIElement, role: String = kAXMenuButtonRole, selection: [String] = [],
+    file: StaticString = #filePath, line: UInt = #line,
+    inspect: @MainActor (NSMenu) throws -> Void = { _ in }
+  ) async throws {
+    let resolved = try await resolveMenu(element, role: role)
+    var chosen: (NSMenu, Int)?
+    do {
+      var current = try XCTUnwrap(resolved, "メニューを取り出せません", file: file, line: line)
+      var opened = [current]
+      open(current)
+      defer { for menu in opened.reversed() { close(menu) } }
+      try inspect(current)
+      for (offset, title) in selection.enumerated() {
+        let index = try XCTUnwrap(
+          current.items.firstIndex { $0.title == title }, title, file: file, line: line)
+        if offset == selection.count - 1 {
+          XCTAssertTrue(current.items[index].isEnabled, title, file: file, line: line)
+          chosen = (current, index)
+        } else {
+          current = try XCTUnwrap(current.items[index].submenu, title, file: file, line: line)
+          opened.append(current)
+          open(current)
+        }
       }
     }
-    if choice != nil || trackingMenu != nil {
-      try await eventually({ menuHandled && !menuTracking }, file: file, line: line)
-    }
-    if !menuHandled {
-      inspect([])
-      XCTAssertNil(choice, file: file, line: line)
-    }
-    if let selection = menuSelection { selection.menu.performActionForItem(at: selection.index) }
+    if let (menu, index) = chosen { menu.performActionForItem(at: index) }
     await refresh()
   }
   func pressAlertButton(_ name: String) async throws {
@@ -226,7 +260,6 @@ struct ViewElement {
       let result = await XCTWaiter.fulfillment(of: [dismissed], timeout: 5)
       XCTAssertEqual(result, .completed)
       try await eventually { !sheet.isVisible && self.window.attachedSheet !== sheet }
-      window.makeKeyAndOrderFront(nil)
     }
     await refresh()
   }
@@ -243,8 +276,6 @@ struct ViewElement {
       await refresh()
       element = field()
       if let element {
-        NSApp.activate()
-        window.makeKeyAndOrderFront(nil)
         result = AXUIElementSetAttributeValue(
           element.reference, kAXFocusedAttribute as CFString, kCFBooleanTrue)
       }
@@ -259,13 +290,15 @@ struct ViewElement {
       file: file, line: line)
     await refresh()
   }
-  private func isEditing(_ element: AXUIElement) -> Bool {
-    var value: CFTypeRef?
-    guard
-      AXUIElementCopyAttributeValue(element, kAXFocusedAttribute as CFString, &value) == .success,
-      (value as? Bool) == true
+  /// 入力欄の編集が始まっているかを、ファーストレスポンダの入力用のビューが
+  /// その入力欄の位置にあるかで確かめる。アプリが前面にないと、アクセシビリティの
+  /// フォーカスの属性は真にならないため使わない。
+  func isEditing(_ element: AXUIElement) -> Bool {
+    guard let editor = window.firstResponder as? NSTextView,
+      let field = editor.delegate as? NSView, let content = window.contentView,
+      let rect = try? contentRect(of: element, in: window)
     else { return false }
-    return window.firstResponder is NSTextView
+    return content.convert(field.bounds, from: field).contains(NSPoint(x: rect.midX, y: rect.midY))
   }
   /// 識別子で見つけた入力欄の入力を、アクセシビリティの操作で確定する。
   func confirm(_ name: String, file: StaticString = #filePath, line: UInt = #line) async throws {

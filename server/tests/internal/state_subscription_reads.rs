@@ -2116,3 +2116,102 @@ async fn test_pr購読_ブランチ変更後の内容を周期を待たずに配
     .expect("ブランチ変更後の PR が配信されない");
     assert_eq!(fixture.issues.pull_request_calls.lock().last(), Some(&2));
 }
+
+#[tokio::test(start_paused = true)]
+async fn test_pr購読_GitHub側のcheckの変化を操作なしで次の周期に配信する() {
+    use releashd::test_support::integration::client_protocol::wire;
+    use releashd::test_support::integration::platform::{
+        Check, CheckBucket, Checks, PrInfo, PrState,
+    };
+    use releashd::test_support::integration::subscriptions::PublishedState;
+
+    // Given
+    let fixture = Fixture::new();
+    let git = git2::Repository::open(&fixture.path).unwrap();
+    let branch = git.head().unwrap().shorthand().unwrap().to_string();
+    let check = |name: &str, bucket| Check {
+        name: name.into(),
+        bucket,
+        started_at: Some(1),
+        completed_at: None,
+        job: None,
+    };
+    let passed: Vec<_> = (1..=7)
+        .map(|i| check(&format!("passed {i}"), CheckBucket::Pass))
+        .collect();
+    let running = PullRequest {
+        info: PrInfo {
+            number: 2128,
+            url: "url".into(),
+            state: PrState::Open,
+            draft: false,
+        },
+        title: "title".into(),
+        body: "body".into(),
+        checks: Checks::new(
+            [
+                passed.clone(),
+                vec![check("running check", CheckBucket::Pending)],
+            ]
+            .concat(),
+        ),
+        conversation: Default::default(),
+    };
+    *fixture.issues.pr_status.lock() = Some(PrStatus {
+        open_prs: vec![(branch, running.info.clone())],
+        completed_prs: vec![],
+    });
+    *fixture.issues.pull_request.lock() = Some(running.clone());
+    let subscriptions = fixture.subscriptions.with_reads(
+        Arc::new(StateSubscriptionReads(fixture.reads.clone())),
+        None,
+        vec![],
+        String::new(),
+    );
+    let mut stream = Box::pin(subscriptions.open("client".into()).unwrap());
+    let target = T::PullRequest(fixture.path.clone());
+    start_read(&subscriptions, "client", &target.to_string())
+        .await
+        .unwrap();
+    let started = tokio::time::Instant::now();
+
+    // When
+    *fixture.issues.pull_request.lock() = Some(PullRequest {
+        checks: Checks::new([passed, vec![check("running check", CheckBucket::Pass)]].concat()),
+        ..running
+    });
+
+    // Then
+    let checks = tokio::time::timeout(CacheTtl::EXTERNAL_INFORMATION.duration() * 2, async {
+        while let Some(event) = stream.next().await {
+            let StateSubscriptionEvent::Item(_, Event::Change(_, _, value)) = event else {
+                continue;
+            };
+            let PublishedState::Value(value) = value.as_ref() else {
+                panic!("PR の読み取りに失敗した");
+            };
+            let Some(wire::state_payload::Value::PullRequest(snapshot)) = &value.value else {
+                continue;
+            };
+            let Some(wire::pull_request_snapshot::BranchPullRequest::Present(pr)) =
+                &snapshot.branch_pull_request
+            else {
+                continue;
+            };
+            let checks = pr.checks.clone().unwrap();
+            if checks.passed == 8 {
+                return checks;
+            }
+        }
+        panic!("PR の配信前に購読が終了した");
+    })
+    .await
+    .expect("GitHub 側の check の変化が配信されない");
+    assert!(started.elapsed() >= CacheTtl::EXTERNAL_INFORMATION.duration());
+    assert_eq!(checks.pending, 0);
+    assert!(checks.listed.is_empty());
+    assert_eq!(
+        checks.passed_names.last().map(String::as_str),
+        Some("running check")
+    );
+}

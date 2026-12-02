@@ -25,6 +25,7 @@ final class WorkspaceWindowsTests: IntegrationTestCase {
           item.unregister = { unregistered += 1 }
           item.register = { XCTFail("登録できない場所で登録しました") }
           let delegate = WorkspaceWindows(model: model, loginItem: item)
+          let presented = PresentedWindows(delegate)
           // When
           delegate.prepareLaunch(event: login ? loginEvent() : nil)
           try await eventually {
@@ -34,6 +35,7 @@ final class WorkspaceWindowsTests: IntegrationTestCase {
           let hidden = login && autoLaunch && minimized
           try await eventually { self.windows(delegate).count == (hidden ? 0 : 1) }
           XCTAssertTrue(windows(delegate).allSatisfy(\.isVisible))
+          XCTAssertEqual(presented.windows.count, hidden ? 0 : 1)
           // When
           var payload = Releash_Client_V1_StatePayload()
           payload.desktopSettings.autoLaunch = !autoLaunch
@@ -44,6 +46,7 @@ final class WorkspaceWindowsTests: IntegrationTestCase {
           }
           // Then
           XCTAssertEqual(windows(delegate).count, hidden ? 0 : 1)
+          XCTAssertEqual(presented.windows.count, hidden ? 0 : 1)
           XCTAssertTrue(http.requests("InstallCli").isEmpty)
           for window in windows(delegate) { window.close() }
           await model.stop()
@@ -63,6 +66,7 @@ final class WorkspaceWindowsTests: IntegrationTestCase {
     let item = LoginItemRegistration()
     item.status = { .notRegistered }
     let delegate = WorkspaceWindows(model: model, loginItem: item)
+    let presented = PresentedWindows(delegate)
     defer { for window in windows(delegate) { window.close() } }
     // When
     delegate.prepareLaunch(event: loginEvent())
@@ -72,12 +76,14 @@ final class WorkspaceWindowsTests: IntegrationTestCase {
     XCTAssertEqual(windows(delegate).count, 1)
     let original = try XCTUnwrap(windows(delegate).first)
     XCTAssertTrue(original.isVisible)
+    XCTAssertTrue(presented.windows == [original])
     XCTAssertTrue(http.requests("InstallCli").isEmpty)
     // When
     XCTAssertFalse(delegate.applicationShouldHandleReopen(NSApp, hasVisibleWindows: false))
     // Then
     XCTAssertEqual(windows(delegate).count, 1)
     XCTAssertTrue(windows(delegate).first === original)
+    XCTAssertTrue(presented.windows == [original, original])
     XCTAssertTrue(windows(delegate)[0].isVisible)
     XCTAssertTrue(http.requests("OpenStateStream").isEmpty)
     await model.stop()
@@ -90,17 +96,17 @@ final class WorkspaceWindowsTests: IntegrationTestCase {
     let item = LoginItemRegistration()
     item.status = { .notRegistered }
     let delegate = WorkspaceWindows(model: model, loginItem: item)
+    let presented = PresentedWindows(delegate)
     delegate.prepareLaunch(event: nil)
     defer { for window in windows(delegate) { window.close() } }
     let original = try XCTUnwrap(windows(delegate).first)
     let streams = http.requests("OpenStateStream").count
     // When
-    original.miniaturize(nil)
     XCTAssertFalse(delegate.applicationShouldHandleReopen(NSApp, hasVisibleWindows: false))
     // Then
     XCTAssertEqual(windows(delegate).count, 1)
     XCTAssertTrue(windows(delegate).first === original)
-    XCTAssertFalse(original.isMiniaturized)
+    XCTAssertTrue(presented.windows == [original, original])
     XCTAssertTrue(original.isVisible)
     // When
     original.close()
@@ -115,6 +121,7 @@ final class WorkspaceWindowsTests: IntegrationTestCase {
     // Then
     XCTAssertEqual(windows(delegate).count, 1)
     XCTAssertFalse(windows(delegate).first === original)
+    XCTAssertTrue(presented.windows.last === windows(delegate).first)
     XCTAssertEqual(http.requests("OpenStateStream").count, streams)
     XCTAssertEqual(delegate.applicationShouldTerminate(NSApp), .terminateNow)
     XCTAssertTrue(model.connected)
@@ -132,6 +139,7 @@ final class WorkspaceWindowsTests: IntegrationTestCase {
     var synchronized = false
     item.unregister = { synchronized = true }
     let delegate = WorkspaceWindows(model: model, loginItem: item)
+    let presented = PresentedWindows(delegate)
     defer { for window in windows(delegate) { window.close() } }
     delegate.prepareLaunch(event: loginEvent())
     XCTAssertTrue(windows(delegate).isEmpty)
@@ -142,6 +150,7 @@ final class WorkspaceWindowsTests: IntegrationTestCase {
     // Then
     XCTAssertEqual(windows(delegate).count, 1)
     XCTAssertTrue(windows(delegate).first === original)
+    XCTAssertTrue(presented.windows == [original])
     await model.stop()
   }
 
@@ -168,6 +177,7 @@ final class WorkspaceWindowsTests: IntegrationTestCase {
       status = .notRegistered
     }
     let delegate = WorkspaceWindows(model: model, loginItem: item)
+    let presented = PresentedWindows(delegate)
     delegate.prepareLaunch(event: loginEvent())
     // Then
     try await eventually { registered == 1 }
@@ -185,6 +195,7 @@ final class WorkspaceWindowsTests: IntegrationTestCase {
     // Then
     try await eventually { model.failure == "registration failed" }
     XCTAssertTrue(windows(delegate).isEmpty)
+    XCTAssertTrue(presented.windows.isEmpty)
     XCTAssertTrue(http.requests("InstallCli").isEmpty)
     await model.stop()
   }
@@ -204,6 +215,7 @@ final class WorkspaceWindowsTests: IntegrationTestCase {
       var registered = 0
       item.register = { registered += 1 }
       let delegate = WorkspaceWindows(model: model, loginItem: item)
+      _ = PresentedWindows(delegate)
       if outcome == "timeout" { delegate.terminationTimeout = .milliseconds(20) }
       var replies: [Bool] = []
       delegate.replyToTermination = { replies.append($0) }

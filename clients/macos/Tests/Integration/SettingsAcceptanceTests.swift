@@ -32,9 +32,11 @@ final class SettingsAcceptanceTests: IntegrationTestCase {
     try await eventuallyView(host) { host.element("settings-auto-launch") != nil }
     XCTAssertLessThan(try frame("System", host).maxX, try frame("settings-auto-launch", host).minX)
     XCTAssertFalse(host.window.title.contains("System"))
-    let contentTop = host.window.convertToScreen(host.window.contentLayoutRect).maxY
+    let content = try XCTUnwrap(host.window.contentView)
     for item in try elements("System", host) {
-      XCTAssertGreaterThanOrEqual(try screenFrame(item).minY, screenHeight - contentTop)
+      XCTAssertLessThanOrEqual(
+        content.convert(try contentRect(of: item, in: host.window), to: nil).maxY,
+        host.window.contentLayoutRect.maxY)
     }
     await model.stop()
   }
@@ -333,8 +335,6 @@ final class SettingsAcceptanceTests: IntegrationTestCase {
     await model.stop()
   }
 
-  @MainActor private var screenHeight: CGFloat { NSScreen.screens.first?.frame.height ?? 0 }
-
   private func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
     var value: CFTypeRef?
     guard AXUIElementCopyAttributeValue(element, key as CFString, &value) == .success else {
@@ -349,11 +349,7 @@ final class SettingsAcceptanceTests: IntegrationTestCase {
   }
 
   @MainActor private func window(_ host: ViewHarness) throws -> AXUIElement {
-    let app = AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier)
-    return try XCTUnwrap(
-      (attribute(app, kAXWindowsAttribute) as? [AXUIElement])?.first {
-        attribute($0, kAXTitleAttribute) as? String == host.window.title
-      })
+    try accessibilityWindow(host.window)
   }
 
   @MainActor private func elements(_ name: String, _ host: ViewHarness) throws -> [AXUIElement] {
@@ -382,14 +378,18 @@ final class SettingsAcceptanceTests: IntegrationTestCase {
     return rect
   }
 
-  @MainActor private func frame(_ name: String, _ host: ViewHarness) throws -> CGRect {
+  @MainActor private func match(_ name: String, _ host: ViewHarness) throws -> AXUIElement {
     let matches = try elements(name, host)
     let roles = ["AXHeading", kAXStaticTextRole]
     let match =
       roles.lazy.compactMap { role in
         matches.first { self.attribute($0, kAXRoleAttribute) as? String == role }
       }.first ?? matches.first
-    return try screenFrame(XCTUnwrap(match, name))
+    return try XCTUnwrap(match, name)
+  }
+
+  @MainActor private func frame(_ name: String, _ host: ViewHarness) throws -> CGRect {
+    try screenFrame(match(name, host))
   }
 
   @MainActor private func assertGroup(
@@ -427,23 +427,20 @@ final class SettingsAcceptanceTests: IntegrationTestCase {
     }
     for scroll in scrollViews(view) {
       guard let document = scroll.documentView else { continue }
-      var target = try frame(text, host)
-      target.origin.y = screenHeight - target.maxY
-      let local = document.convert(host.window.convertFromScreen(target), from: nil)
+      let local = document.convert(try localFrame(text, host), from: view)
       if document.bounds.contains(local) { document.scrollToVisible(local) }
     }
     view.layoutSubtreeIfNeeded()
     host.window.displayIfNeeded()
     let description = try frame(text, host)
+    let described = try localFrame(text, host)
     let labels = try elements(label, host).map(screenFrame)
     XCTAssertTrue(
       labels.contains { $0.maxY <= description.minY && abs($0.minX - description.minX) < 3 }, label)
     host.window.appearance = NSAppearance(named: .aqua)
     view.layoutSubtreeIfNeeded()
     host.window.displayIfNeeded()
-    var screen = description
-    screen.origin.y = screenHeight - description.maxY
-    let region = view.convert(host.window.convertFromScreen(screen), from: nil).integral
+    let region = described.integral
     XCTAssertTrue(view.bounds.contains(region), text)
     let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: region))
     view.cacheDisplay(in: region, to: bitmap)
@@ -550,10 +547,7 @@ final class SettingsAcceptanceTests: IntegrationTestCase {
     await host.refresh()
   }
   @MainActor private func localFrame(_ name: String, _ host: ViewHarness) throws -> NSRect {
-    var screen = try frame(name, host)
-    screen.origin.y = screenHeight - screen.maxY
-    return try XCTUnwrap(host.window.contentView).convert(
-      host.window.convertFromScreen(screen), from: nil)
+    try contentRect(of: match(name, host), in: host.window)
   }
 
   @MainActor private func assertIconPresent(_ title: String, _ host: ViewHarness) throws {

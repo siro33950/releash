@@ -1,5 +1,5 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum StartupFailureKind {
+pub enum StartupFailureKind {
     StoreInUse,
     StorageUnavailable(crate::domain::failure::TechnicalFailureNature),
     UnsupportedRuntime,

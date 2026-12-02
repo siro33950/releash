@@ -1,5 +1,7 @@
 pub(crate) mod tests {
 
+    use releashd::test_support::integration::client_protocol::wire;
+    use releashd::test_support::integration::workflow::Severity;
     use releashd::test_support::integration::workflow::WorkflowDiagnosticsFileGateway;
     use releashd::test_support::integration::workflow::WorkflowDiagnosticsGateway;
     use releashd::test_support::integration::workflow::WorkflowDiagnosticsTarget;
@@ -64,6 +66,7 @@ pub(crate) mod tests {
             WorkflowError::NotFound(message)
                 if message == format!("directory does not exist: {}", missing.display())
         ));
+        assert!(!missing.exists());
     }
 
     #[test]
@@ -108,5 +111,154 @@ pub(crate) mod tests {
 
         // Then
         assert!(matches!(error, WorkflowError::External(_)));
+    }
+
+    const VALID_WORKFLOW: &str = r#"name: valid-fixture
+description: valid diagnostics fixture
+nodes:
+  main:
+    session:
+      provider: claude
+      facets:
+        instruction: fixture-instruction
+"#;
+
+    const INVALID_WORKFLOW: &str = r#"name: invalid-fixture
+description: invalid permission fixture
+nodes:
+  main:
+    session:
+      provider: claude
+      permission: unknown
+"#;
+
+    const BOOLEAN_SCALAR_SCHEMA_WORKFLOW: &str = r#"name: boolean-scalar-schema
+description: boolean scalar schema fixture
+schemas:
+  payload:
+    type: object
+    properties:
+      foo: boolean
+nodes:
+  main:
+    command: printf ok
+"#;
+
+    const NESTED_SCHEMA_REFERENCE_WORKFLOW: &str = r#"name: nested-schema-reference
+description: nested schema reference fixture
+schemas:
+  payload:
+    type: object
+    properties:
+      nested:
+        type: object
+        properties:
+          child: result
+  result:
+    type: object
+    properties:
+      value: string
+nodes:
+  main:
+    command: printf ok
+"#;
+
+    const INVALID_NESTED_ARRAY_SCHEMA_WORKFLOW: &str = r#"name: invalid-nested-array-schema
+description: invalid nested array schema fixture
+schemas:
+  payload:
+    type: object
+    properties:
+      values:
+        type: array
+        items: bad.reference
+nodes:
+  main:
+    command: printf ok
+"#;
+
+    #[test]
+    pub fn test_診断gateway_指定directoryのreport全体がfixtureごとに一致する() {
+        for (files, expected) in [
+            (
+                &[
+                    ("valid-fixture.yml", VALID_WORKFLOW),
+                    (
+                        "facets/instructions/fixture-instruction.md",
+                        "# Fixture instruction\n",
+                    ),
+                ][..],
+                include_str!("../fixtures/diagnostics/valid.json"),
+            ),
+            (
+                &[("invalid-fixture.yml", INVALID_WORKFLOW)][..],
+                include_str!("../fixtures/diagnostics/invalid.json"),
+            ),
+            (
+                &[
+                    ("boolean-scalar-schema.yml", BOOLEAN_SCALAR_SCHEMA_WORKFLOW),
+                    (
+                        "nested-schema-reference.yml",
+                        NESTED_SCHEMA_REFERENCE_WORKFLOW,
+                    ),
+                ][..],
+                include_str!("../fixtures/diagnostics/scalar_schema.json"),
+            ),
+            (
+                &[(
+                    "invalid-nested-array-schema.yml",
+                    INVALID_NESTED_ARRAY_SCHEMA_WORKFLOW,
+                )][..],
+                include_str!("../fixtures/diagnostics/nested_schema.json"),
+            ),
+        ] {
+            // Given
+            let configured = TempDir::new().unwrap();
+            std::fs::write(configured.path().join("applied-only.yml"), "name: [").unwrap();
+            let requested = TempDir::new().unwrap();
+            for (path, content) in files {
+                let path = requested.path().join(path);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, content).unwrap();
+            }
+
+            // When
+            let report = WorkflowDiagnosticsFileGateway::new(configured.path(), configured.path())
+                .diagnose_all(WorkflowDiagnosticsTarget::Directory(
+                    requested.path().to_path_buf(),
+                ))
+                .unwrap();
+
+            // Then
+            let response = wire::DiagnoseWorkflowDirectoryResponse::try_from(report).unwrap();
+            assert_eq!(
+                releashd::test_support::integration::wire::from_message(
+                    "releash.client.v1.DiagnosticReport",
+                    &response.report.unwrap(),
+                )
+                .unwrap(),
+                serde_json::from_str::<serde_json::Value>(expected).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    pub fn test_診断gateway_適用済みdirectoryの定義を対象にする() {
+        // Given
+        let configured = TempDir::new().unwrap();
+        std::fs::write(configured.path().join("applied-only.yml"), "name: [").unwrap();
+
+        // When
+        let report = WorkflowDiagnosticsFileGateway::new(configured.path(), configured.path())
+            .diagnose_all(WorkflowDiagnosticsTarget::AppliedConfigDirectory)
+            .unwrap();
+
+        // Then
+        assert!(report
+            .items
+            .iter()
+            .any(|item| item.severity == Severity::Error
+                && item.workflow_name.as_deref() == Some("applied-only")));
+        assert!(report.workflow_summaries.contains_key("applied-only"));
     }
 }

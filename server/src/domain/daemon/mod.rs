@@ -1,6 +1,7 @@
 mod failure;
 pub(crate) mod identity;
-pub(crate) use failure::{StartupFailure, StartupFailureKind};
+pub(crate) use failure::StartupFailure;
+pub use failure::StartupFailureKind;
 pub(crate) use identity::DaemonIdentity;
 use std::collections::BTreeSet;
 

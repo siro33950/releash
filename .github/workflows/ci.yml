@@ -67,11 +67,32 @@ jobs:
     needs: plan
     uses: ./.github/workflows/ci-checks.yml
     with:
-      affected: ${{ contains(fromJSON(needs.plan.outputs.projects), 'cli') || contains(fromJSON(needs.plan.outputs.projects), 'server') }}
+      affected: ${{ contains(fromJSON(needs.plan.outputs.projects), 'cli') }}
       ref: ${{ needs.plan.outputs.ref }}
       group: cli
       project: cli
       targets: '["test-integration"]'
+      runner: macos-latest
+
+  cli-behavior-checks:
+    needs: plan
+    uses: ./.github/workflows/ci-checks.yml
+    with:
+      affected: ${{ contains(fromJSON(needs.plan.outputs.projects), 'cli') || contains(fromJSON(needs.plan.outputs.projects), 'server') }}
+      ref: ${{ needs.plan.outputs.ref }}
+      group: cli
+      project: cli
+      targets: '["test-behavior"]'
+
+  cli-macos-behavior-checks:
+    needs: plan
+    uses: ./.github/workflows/ci-checks.yml
+    with:
+      affected: ${{ contains(fromJSON(needs.plan.outputs.projects), 'cli') || contains(fromJSON(needs.plan.outputs.projects), 'server') }}
+      ref: ${{ needs.plan.outputs.ref }}
+      group: cli
+      project: cli
+      targets: '["test-behavior"]'
       runner: macos-latest
 
   quality-checks:
@@ -202,7 +223,7 @@ jobs:
         run: test "$PLAN_RESULT" = success && test "$CHECK_RESULT" = success
 
   cli-required:
-    needs: [plan, cli-checks, cli-macos-checks]
+    needs: [plan, cli-checks, cli-macos-checks, cli-behavior-checks, cli-macos-behavior-checks]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -210,7 +231,7 @@ jobs:
       - name: Require successful cli checks
         env:
           PLAN_RESULT: ${{ needs.plan.result }}
-          CHECK_RESULT: ${{ needs.cli-checks.result == 'success' && needs.cli-macos-checks.result == 'success' && 'success' || 'failure' }}
+          CHECK_RESULT: ${{ needs.cli-checks.result == 'success' && needs.cli-macos-checks.result == 'success' && needs.cli-behavior-checks.result == 'success' && needs.cli-macos-behavior-checks.result == 'success' && 'success' || 'failure' }}
         run: test "$PLAN_RESULT" = success && test "$CHECK_RESULT" = success
 
   quality-required:

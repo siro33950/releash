@@ -244,7 +244,7 @@ impl Host {
             )
             .unwrap();
         let worktree = path.join("repository").to_str().unwrap().to_owned();
-        let cli = Path::new(env!("CARGO_BIN_EXE_releashd")).with_file_name("releash");
+        let cli = Path::new(env!("CARGO_BIN_EXE_releash-agent-tui-fixture"));
         let fixture = path.join("provider");
         let quote = |path: &Path| format!("'{}'", path.to_str().unwrap().replace('\'', "'\"'\"'"));
         std::fs::write(&fixture, format!(r#"#!/bin/sh
@@ -267,7 +267,7 @@ while :; do
   fi
   sleep 0.02
 done
-"#, root = quote(&path), cli = quote(&cli))).unwrap();
+"#, root = quote(&path), cli = quote(cli))).unwrap();
         std::fs::set_permissions(&fixture, std::fs::Permissions::from_mode(0o755)).unwrap();
         let (daemon, discovery) = start(&path);
         let socket = connect(&discovery).await;

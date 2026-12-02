@@ -345,6 +345,54 @@ fn corrupt_latest_event(directory: &std::path::Path) {
 }
 
 #[tokio::test]
+async fn test_表示状態読取_旧版が中央に保存したファイルタブを落とし選択を外す() {
+    use releashd::test_support::integration::platform::PaneLayout;
+    use sha2::Digest;
+    // Given
+    let directory = TempDir::new().unwrap();
+    let store = releashd::test_support::integration::platform::workspace_state_store(
+        directory.path().into(),
+    );
+    store
+        .save(
+            "worktree",
+            make_state(),
+            releashd::test_support::integration::platform::StreamVersion::new(0).unwrap(),
+        )
+        .await
+        .unwrap();
+    drop(store);
+    let legacy = r#"{"version":1,"panes":{"kind":"pane","id":"pane","active_tab":"old-file","tabs":[{"id":"old-file","kind":"file","file_path":"legacy.rs","file_mode":"diff","file_base":"branch-base"}]}}"#;
+    let mut payload = vec![0x78, u8::try_from(legacy.len()).unwrap()];
+    payload.extend_from_slice(legacy.as_bytes());
+    let hash = sha2::Sha256::digest(&payload).to_vec();
+    assert_eq!(
+        event_connection(directory.path())
+            .execute(
+                "UPDATE events SET payload = ?1, payload_sha256 = ?2 WHERE event_type = 'workspace.state_changed'",
+                rusqlite::params![payload, hash],
+            )
+            .unwrap(),
+        1
+    );
+    // When
+    let restarted = releashd::test_support::integration::platform::workspace_state_store(
+        directory.path().into(),
+    );
+    let loaded = restarted.read("worktree").await.unwrap().1.unwrap();
+    // Then
+    assert_eq!(
+        loaded,
+        WorkspaceState {
+            panes: Some(PaneLayout::pane("pane".into(), vec![], None).unwrap()),
+            version: 1,
+            tabs: None,
+            layout: None,
+        }
+    );
+}
+
+#[tokio::test]
 async fn test_配置の交互保存_reactの省略後もswiftの分割とタブを再起動時に復元する() {
     use releashd::test_support::integration::platform::{
         save_workspace_state, PaneLayout, PaneTab, PaneTabKind, SplitAxis,

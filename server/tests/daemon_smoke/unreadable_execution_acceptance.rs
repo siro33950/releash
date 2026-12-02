@@ -393,6 +393,56 @@ async fn test_読めない実行木と同じworktreeで一覧と詳細と開始�
         panic!("file thread creation")
     };
     let thread_id = thread.id.unwrap();
+    let layout = vec![path.clone(), path.clone()];
+    let wire::state_payload::Value::WorkspaceState(before) = expect_state(
+        &mut subscribe_state(&socket, "workspace-state", layout.clone()).await,
+        "layout before GC",
+        |v| matches!(v, wire::state_payload::Value::WorkspaceState(_)),
+    )
+    .await
+    else {
+        unreachable!()
+    };
+    request(
+        &mut socket,
+        "terminal tab",
+        C::SaveWorkspaceState(wire::SaveWorkspaceStateRequest {
+            worktree_name: Some(path.clone()),
+            state: Some(wire::WorkspaceStateDto {
+                version: Some(1),
+                etag: Some(
+                    before
+                        .value
+                        .and_then(|state| state.etag)
+                        .unwrap_or_else(|| "0".into()),
+                ),
+                pane_layout: Some(wire::PaneLayout {
+                    node: Some(wire::pane_layout::Node::Pane(wire::Pane {
+                        id: "pane".into(),
+                        tabs: vec![wire::PaneTab {
+                            id: "terminal-before-gc".into(),
+                            kind: wire::PaneTabKind::Terminal as i32,
+                            ..Default::default()
+                        }],
+                        active_tab: Some("terminal-before-gc".into()),
+                    })),
+                }),
+                ..Default::default()
+            }),
+        }),
+    )
+    .await;
+    expect_state(
+        &mut subscribe_state(&socket, "workspace-state", layout.clone()).await,
+        "terminal tab saved",
+        |v| {
+            matches!(v, wire::state_payload::Value::WorkspaceState(state) if matches!(
+                state.value.as_ref().and_then(|state| state.pane_layout.as_ref()).and_then(|layout| layout.node.as_ref()),
+                Some(wire::pane_layout::Node::Pane(pane)) if pane.tabs.iter().any(|tab| tab.id == "terminal-before-gc")
+            ))
+        },
+    )
+    .await;
     let gc_tree = begin(&mut socket, &path, "unreadable-acceptance").await;
     quit(&mut daemon, &mut socket).await;
     let db = rusqlite::Connection::open(root.join("local-event-store.sqlite3")).unwrap();
@@ -444,5 +494,24 @@ async fn test_読めない実行木と同じworktreeで一覧と詳細と開始�
     )
     .await;
     expect_state(&mut threads,"file Thread removed",|v| matches!(v,wire::state_payload::Value::ReviewThreads(list) if !list.items.iter().any(|r|r.id.as_ref()==Some(&thread_id)))).await;
+    expect_state(
+        &mut subscribe_state(&socket, "workspace-state", layout).await,
+        "terminal tab removed",
+        |v| {
+            let wire::state_payload::Value::WorkspaceState(state) = v else {
+                return false;
+            };
+            let Some(wire::pane_layout::Node::Pane(pane)) = state
+                .value
+                .as_ref()
+                .and_then(|state| state.pane_layout.as_ref())
+                .and_then(|layout| layout.node.as_ref())
+            else {
+                return state.value.is_none();
+            };
+            !pane.tabs.iter().any(|tab| tab.id == "terminal-before-gc")
+        },
+    )
+    .await;
     quit(&mut daemon, &mut socket).await;
 }

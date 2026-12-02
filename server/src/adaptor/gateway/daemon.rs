@@ -97,7 +97,7 @@ pub(crate) fn serving_with_identity(
     repository
 }
 /// 保存先ごとの起動ロックを取る。同じ保存先で起動中の process があれば `StoreInUse` を返す。
-pub(crate) fn acquire_startup_lock(
+pub fn acquire_startup_lock(
     data_dir: &std::path::Path,
 ) -> Result<std::fs::File, crate::domain::daemon::StartupFailureKind> {
     use crate::domain::daemon::StartupFailureKind as K;

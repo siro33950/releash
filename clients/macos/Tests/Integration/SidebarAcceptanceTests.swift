@@ -128,10 +128,7 @@ final class SidebarAcceptanceTests: IntegrationTestCase {
     await model.stop()
   }
   @MainActor private func axElements(in host: ViewHarness) throws -> [AXUIElement] {
-    let app = AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier)
-    let windows = attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
-    let window = try XCTUnwrap(
-      windows.first { attribute($0, kAXTitleAttribute) as? String == host.window.title })
+    let window = try accessibilityWindow(host.window)
     var visited: [AXUIElement] = []
     func collect(_ item: AXUIElement) {
       guard !visited.contains(where: { CFEqual($0, item) }) else { return }
@@ -202,12 +199,7 @@ final class SidebarAcceptanceTests: IntegrationTestCase {
   }
 
   @MainActor private func frame(_ element: AXUIElement, in host: ViewHarness) throws -> NSRect {
-    let value = try XCTUnwrap(attribute(element, "AXFrame"))
-    var screen = CGRect.zero
-    XCTAssertTrue(AXValueGetValue(value as! AXValue, .cgRect, &screen))
-    screen.origin.y = try XCTUnwrap(NSScreen.screens.first).frame.height - screen.maxY
-    let view = try XCTUnwrap(host.window.contentView)
-    return view.convert(host.window.convertFromScreen(screen), from: nil)
+    try contentRect(of: element, in: host.window)
   }
 
   @discardableResult @MainActor private func assertIcon(

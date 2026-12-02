@@ -13,8 +13,7 @@ final class SessionHistoryViewTests: IntegrationTestCase {
     let host = await ViewHarness(RootListView(model: model, path: "/repo"))
     defer { host.close() }
     // When
-    try await MenuHarness().open(
-      selection: ["History…"], press: { try await host.press("More") })
+    try await host.menu("More", selection: ["History…"])
     try await eventually { !host.window.sheets.isEmpty }
     // Then
     XCTAssertEqual(
@@ -638,16 +637,9 @@ final class SessionHistoryViewTests: IntegrationTestCase {
   @MainActor private func doubleClickRow(_ name: String, in host: ViewHarness) async throws {
     try await eventuallyView(host) { host.element(name) != nil }
     let row = try XCTUnwrap(elements(named: name, in: host).first)
-    var origin = CGPoint.zero
-    var size = CGSize.zero
-    let position = try XCTUnwrap(attribute(row, kAXPositionAttribute))
-    let dimensions = try XCTUnwrap(attribute(row, kAXSizeAttribute))
-    XCTAssertTrue(AXValueGetValue(position as! AXValue, .cgPoint, &origin))
-    XCTAssertTrue(AXValueGetValue(dimensions as! AXValue, .cgSize, &size))
-    let screenHeight = try XCTUnwrap(NSScreen.screens.first).frame.maxY
-    let point = host.window.convertPoint(
-      fromScreen: NSPoint(
-        x: origin.x + size.width / 2, y: screenHeight - origin.y - size.height / 2))
+    let rect = try contentRect(of: row, in: host.window)
+    let point = try XCTUnwrap(host.window.contentView).convert(
+      NSPoint(x: rect.midX, y: rect.midY), to: nil)
     for count in 1...2 {
       let up = try XCTUnwrap(
         NSEvent.mouseEvent(
@@ -669,13 +661,7 @@ final class SessionHistoryViewTests: IntegrationTestCase {
   }
 
   @MainActor private func elements(named name: String, in host: ViewHarness) -> [AXUIElement] {
-    let app = AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier)
-    let windows = attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
-    guard
-      let window = windows.first(where: {
-        attribute($0, kAXTitleAttribute) as? String == host.window.title
-      })
-    else { return [] }
+    guard let window = try? accessibilityWindow(host.window) else { return [] }
     var visited: [AXUIElement] = []
     func collect(_ element: AXUIElement) -> [AXUIElement] {
       guard !visited.contains(where: { CFEqual($0, element) }) else { return [] }

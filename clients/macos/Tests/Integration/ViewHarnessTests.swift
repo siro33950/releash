@@ -39,6 +39,42 @@ import XCTest
     XCTAssertEqual(state.presses, 1)
   }
 
+  @Observable fileprivate final class MenuState {
+    var current = 0
+    var selected: Int?
+  }
+
+  private struct CapturingMenu: View {
+    var state: MenuState
+
+    var body: some View {
+      let current = state.current
+      Button("選択") { state.selected = current }
+    }
+  }
+
+  private struct ContextMenuTarget: View {
+    var state: MenuState
+
+    var body: some View {
+      Text("右クリック対象").contextMenu { CapturingMenu(state: state) }
+    }
+  }
+
+  func test_メニュー操作_直前に変えたモデルの値を捕まえた項目を選択する() async throws {
+    // Given
+    let state = MenuState()
+    let host = await ViewHarness(ContextMenuTarget(state: state))
+    defer { host.close() }
+    try await host.menu("右クリック対象", selecting: "選択") { _ in }
+    XCTAssertEqual(state.selected, 0)
+    // When
+    state.current = 1
+    try await host.menu("右クリック対象", selecting: "選択") { _ in }
+    // Then
+    XCTAssertEqual(state.selected, 1)
+  }
+
   private final class MenuButton: NSButton, NSMenuDelegate {
     var onSelection: (Bool) -> Void = { _ in }
     private var menuClosed = false

@@ -61,9 +61,9 @@ function placementErrors(path, source) {
   const testAttribute = TEST_ATTRIBUTE.test(source);
   const rustSource = /^(?:server\/src\/|clients\/cli\/src\/)/.test(path);
   if (rustSource && /(?:^|\/)(?:test_helpers[^/]+|[^/]+_test_helpers)\.rs$/.test(path)) return [`${path}: テスト補助は test_helpers.rs にまとめてください`];
-  const auxiliary = /(?:^|\/)test_support\//.test(path) || /(?:^|\/)test_helpers\.rs$/.test(path) || /^(?:server|clients\/cli)\/tests\/(?:support|helpers|fixtures)\//.test(path);
+  const auxiliary = /(?:^|\/)test_support\//.test(path) || /(?:^|\/)test_helpers\.rs$/.test(path) || /^(?:server\/tests|clients\/cli\/(?:tests|behavior))\/(?:support|helpers|fixtures)\//.test(path);
   if (auxiliary) return testFile || testAttribute ? [`${path}: 補助ファイルの置き場所にテストを置かないでください`] : [];
-  const rustIntegration = /^(?:server|clients\/cli)\/tests\//.test(path);
+  const rustIntegration = /^(?:server\/tests|clients\/cli\/(?:tests|behavior))\//.test(path);
   const errors = [];
   if (/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(path) && !/^clients\/macos\/FileViewer\/[^/]+\.test\.js$/.test(path)) errors.push("フロントのテストの置き場所が規約と一致しません");
   if (path.endsWith("_test.rs") && !rustSource && !rustIntegration) errors.push("Rust テストの置き場所が規約と一致しません");
@@ -84,6 +84,21 @@ function placementErrors(path, source) {
   return errors.map(message => `${path}: ${message}`);
 }
 
+function behaviorGated(source) {
+  const code = rustCode(source);
+  for (const match of code.matchAll(/#!\s*\[\s*cfg\s*\(/g)) {
+    let depth = 0;
+    let end = match.index;
+    for (; end < code.length; end++) {
+      if (code[end] === "[") depth++;
+      else if (code[end] === "]" && --depth === 0) break;
+    }
+    const attribute = source.slice(match.index, end + 1);
+    if (/feature\s*=\s*"behavior-test"/.test(attribute) && !/\b(not|any)\s*\(/.test(attribute)) return true;
+  }
+  return false;
+}
+
 function integrationErrors(sources) {
   const errors = [];
   for (const root of ["server", "clients/cli"]) {
@@ -93,6 +108,11 @@ function integrationErrors(sources) {
     const entries = [...sources.keys()].filter(path => path.startsWith(directory) && !path.slice(directory.length).includes("/") && path.endsWith(".rs"));
     for (const target of targets) {
       const path = target.match(/^path\s*=\s*"([^"]+)"/m)?.[1];
+      const name = target.match(/^name\s*=\s*"([^"]+)"/m)?.[1] ?? "";
+      if (path?.startsWith("behavior/")) {
+        if (!name.startsWith("behavior_")) errors.push(`${root}/Cargo.toml: ${path} の [[test]] の name は behavior_ で始めてください`);
+        if (!behaviorGated(sources.get(`${root}/${path}`) ?? "")) errors.push(`${root}/${path}: 振る舞いテストの入口に #![cfg(feature = "behavior-test")] を付けてください`);
+      } else if (path?.startsWith("tests/") && name.startsWith("behavior_")) errors.push(`${root}/Cargo.toml: ${path} の [[test]] の name を behavior_ で始めないでください`);
       if (/^test\s*=\s*false\s*$/m.test(target)) {
         errors.push(`${root}/Cargo.toml: [[test]] の test = false はテストを実行しません`);
         if (path) entries.splice(entries.indexOf(`${root}/${path}`), entries.includes(`${root}/${path}`) ? 1 : 0);
@@ -115,7 +135,9 @@ function integrationErrors(sources) {
     }
     entries.forEach(visit);
     for (const [path, source] of sources) {
-      if (path.startsWith(directory) && TEST_ATTRIBUTE.test(rustCode(source)) && !reachable.has(path)) errors.push(`${path}: 統合テストの入口から取り込まれていません`);
+      if (!TEST_ATTRIBUTE.test(rustCode(source)) || reachable.has(path)) continue;
+      if (path.startsWith(directory)) errors.push(`${path}: 統合テストの入口から取り込まれていません`);
+      else if (path.startsWith(`${root}/behavior/`)) errors.push(`${path}: 振る舞いテストの入口として Cargo.toml の [[test]] に登録されていません`);
     }
   }
   return errors;

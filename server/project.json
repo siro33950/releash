@@ -22,8 +22,7 @@
       "cache": false,
       "inputs": [
         "default",
-        "rust",
-        "{workspaceRoot}/clients/cli/**/*"
+        "rust"
       ]
     },
     "build": {
@@ -51,8 +50,7 @@
       },
       "inputs": [
         "default",
-        "rust",
-        "{workspaceRoot}/clients/cli/**/*"
+        "rust"
       ],
       "cache": false
     },
@@ -65,19 +63,9 @@
         "cwd": ".",
         "parallel": false
       },
-      "dependsOn": [
-        {
-          "target": "build",
-          "projects": [
-            "cli"
-          ],
-          "params": "ignore"
-        }
-      ],
       "inputs": [
         "default",
-        "rust",
-        "{workspaceRoot}/clients/cli/**/*"
+        "rust"
       ],
       "cache": false
     }

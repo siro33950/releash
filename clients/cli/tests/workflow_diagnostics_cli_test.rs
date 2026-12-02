@@ -1,140 +1,110 @@
-#[path = "support/diagnostics.rs"]
+#[allow(dead_code)]
 mod support;
+use prost::Message;
+use releash::wire;
 use std::process::Command;
-use support::DiagnosticsHost;
 
 const RELEASH_CLI_PATH: &str = env!("CARGO_BIN_EXE_releash");
 
-const VALID_WORKFLOW: &str = r#"name: valid-fixture
-description: valid diagnostics fixture
-nodes:
-  main:
-    session:
-      provider: claude
-      facets:
-        instruction: fixture-instruction
-"#;
-
-const INVALID_WORKFLOW: &str = r#"name: invalid-fixture
-description: invalid permission fixture
-nodes:
-  main:
-    session:
-      provider: claude
-      permission: unknown
-"#;
-
-const BOOLEAN_SCALAR_SCHEMA_WORKFLOW: &str = r#"name: boolean-scalar-schema
-description: boolean scalar schema fixture
-schemas:
-  payload:
-    type: object
-    properties:
-      foo: boolean
-nodes:
-  main:
-    command: printf ok
-"#;
-
-const NESTED_SCHEMA_REFERENCE_WORKFLOW: &str = r#"name: nested-schema-reference
-description: nested schema reference fixture
-schemas:
-  payload:
-    type: object
-    properties:
-      nested:
-        type: object
-        properties:
-          child: result
-  result:
-    type: object
-    properties:
-      value: string
-nodes:
-  main:
-    command: printf ok
-"#;
-
-const INVALID_NESTED_ARRAY_SCHEMA_WORKFLOW: &str = r#"name: invalid-nested-array-schema
-description: invalid nested array schema fixture
-schemas:
-  payload:
-    type: object
-    properties:
-      values:
-        type: array
-        items: bad.reference
-nodes:
-  main:
-    command: printf ok
-"#;
-
-fn write_valid_fixture(directory: &std::path::Path) {
-    let facet_directory = directory.join("facets").join("instructions");
-    std::fs::create_dir_all(&facet_directory).unwrap();
-    std::fs::write(directory.join("valid-fixture.yml"), VALID_WORKFLOW).unwrap();
-    std::fs::write(
-        facet_directory.join("fixture-instruction.md"),
-        "# Fixture instruction\n",
-    )
-    .unwrap();
-}
-
-fn write_invalid_fixture(directory: &std::path::Path) {
-    std::fs::write(directory.join("invalid-fixture.yml"), INVALID_WORKFLOW).unwrap();
-}
-
-fn write_scalar_schema_fixture(directory: &std::path::Path) {
-    std::fs::write(
-        directory.join("boolean-scalar-schema.yml"),
-        BOOLEAN_SCALAR_SCHEMA_WORKFLOW,
-    )
-    .unwrap();
-    std::fs::write(
-        directory.join("nested-schema-reference.yml"),
-        NESTED_SCHEMA_REFERENCE_WORKFLOW,
-    )
-    .unwrap();
-}
-
-fn write_invalid_nested_array_schema_fixture(directory: &std::path::Path) {
-    std::fs::write(
-        directory.join("invalid-nested-array-schema.yml"),
-        INVALID_NESTED_ARRAY_SCHEMA_WORKFLOW,
-    )
-    .unwrap();
-}
-
-fn write_applied_fixture(directory: &std::path::Path) {
-    std::fs::write(directory.join("applied-only.yml"), "name: [").unwrap();
-}
-
-fn run_diagnostics_cli(
-    data_directory: &std::path::Path,
-    target_directory: Option<&std::path::Path>,
-    json: bool,
-) -> std::process::Output {
-    let mut command = Command::new(RELEASH_CLI_PATH);
-    command.args(["workflow", "diagnostics"]);
-    if let Some(target_directory) = target_directory {
-        command.arg("--dir").arg(target_directory);
+fn summary(error_count: u64) -> wire::DiagnosticSummary {
+    wire::DiagnosticSummary {
+        error_count: Some(error_count),
+        info_count: Some(0),
     }
-    if json {
-        command.arg("--json");
-    }
-    command
-        .env("RELEASH_DATA_DIR", data_directory)
-        .output()
-        .unwrap()
 }
 
-fn json_stdout(output: &std::process::Output) -> serde_json::Value {
-    serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
-        panic!(
-            "diagnostics stdout must be JSON: {error}; stdout={}",
-            String::from_utf8_lossy(&output.stdout)
-        )
+fn report(with_error: bool) -> wire::DiagnosticReport {
+    let errors = u64::from(with_error);
+    let items = if with_error {
+        vec![wire::DiagnosticItem {
+            code: Some("WFS002".into()),
+            severity: Some(wire::Severity {
+                value: Some(wire::severity::Value::Error as i32),
+            }),
+            stage: Some(wire::DiagnosticStage {
+                value: Some(wire::diagnostic_stage::Value::ParseShape as i32),
+            }),
+            span: Some(wire::DiagnosticSpan {
+                source: None,
+                start_line: Some(7),
+                start_col: Some(7),
+                end_line: Some(7),
+                end_col: Some(17),
+            }),
+            message: Some("invalid session permission 'unknown'".into()),
+            workflow_name: Some("fixture".into()),
+            node_name: Some("main".into()),
+            facet_key: None,
+            facet_kind: None,
+            field: Some("permission".into()),
+        }]
+    } else {
+        Vec::new()
+    };
+    wire::DiagnosticReport {
+        items: Some(wire::ListDiagnosticItem { items }),
+        workflow_summaries: Some(wire::MapDiagnosticSummary {
+            entries: [("fixture".to_string(), summary(errors))].into(),
+        }),
+        facet_summaries: Some(wire::MapDiagnosticSummary {
+            entries: Default::default(),
+        }),
+        facet_usage: Some(wire::MapListFacetUsageEntry {
+            entries: Default::default(),
+        }),
+        total: Some(summary(errors)),
+    }
+}
+
+fn report_json(with_error: bool) -> serde_json::Value {
+    let errors = u64::from(with_error);
+    let items = if with_error {
+        serde_json::json!([{
+            "code": "WFS002",
+            "field": "permission",
+            "message": "invalid session permission 'unknown'",
+            "node_name": "main",
+            "severity": "error",
+            "span": {"end_col": 17, "end_line": 7, "start_col": 7, "start_line": 7},
+            "stage": "parse_shape",
+            "workflow_name": "fixture"
+        }])
+    } else {
+        serde_json::json!([])
+    };
+    serde_json::json!({
+        "facet_summaries": {},
+        "facet_usage": {},
+        "items": items,
+        "total": {"error_count": errors, "info_count": 0},
+        "workflow_summaries": {"fixture": {"error_count": errors, "info_count": 0}}
     })
+}
+
+/// 要求の dir を確かめ、report を返す偽サーバ
+fn diagnostics_server(
+    expected_dir: Option<String>,
+    response: Result<wire::DiagnosticReport, &'static str>,
+) -> support::Server {
+    support::Server::start_unary(Box::new(move |method, body| {
+        assert!(method.contains("/DiagnoseWorkflowDirectory "));
+        assert_eq!(
+            wire::DiagnoseWorkflowDirectoryRequest::decode(body).unwrap(),
+            wire::DiagnoseWorkflowDirectoryRequest {
+                dir: expected_dir.clone()
+            }
+        );
+        match &response {
+            Ok(report) => (
+                200,
+                wire::DiagnoseWorkflowDirectoryResponse {
+                    report: Some(report.clone()),
+                }
+                .encode_to_vec(),
+            ),
+            Err(error) => (404, error.as_bytes().to_vec()),
+        }
+    }))
 }
 
 #[test]
@@ -203,332 +173,35 @@ fn test_診断cli_helpに対象directoryと終了コードと出力形式が載�
     }
 }
 
-#[tokio::test]
-async fn test_診断cli_存在しないdirはnot_foundで終わる() {
-    let data_directory = tempfile::tempdir().unwrap();
-    let applied_directory = tempfile::tempdir().unwrap();
-    let fixture_parent = tempfile::tempdir().unwrap();
-    let missing_directory = fixture_parent.path().join("missing");
-    let host = DiagnosticsHost::start(
-        data_directory.path().to_path_buf(),
-        applied_directory.path().to_path_buf(),
-    )
-    .unwrap();
-    let output = run_diagnostics_cli(data_directory.path(), Some(&missing_directory), true);
-    assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&output.stderr).unwrap(),
-        serde_json::json!({"error":{"code":"not_found","message": "Command failed"}})
-    );
-    assert!(!missing_directory.exists());
-    host.shutdown().await.unwrap();
-}
+#[test]
+fn test_診断cli_dir指定の要求を送りreportをそのままjsonで出しerrorの有無で終了コードを変える() {
+    for (with_error, code) in [(true, 3), (false, 0)] {
+        // Given
+        let directory = tempfile::tempdir().unwrap();
+        let dir = directory.path().to_str().unwrap();
+        let server = diagnostics_server(Some(dir.into()), Ok(report(with_error)));
 
-#[tokio::test]
-async fn test_診断local_api_実http経由で指定directoryのreportを返す() {
-    // Given
-    let data_directory = tempfile::tempdir().unwrap();
-    let applied_directory = tempfile::tempdir().unwrap();
-    let fixture_directory = tempfile::tempdir().unwrap();
-    std::fs::write(fixture_directory.path().join("custom.yml"), "name: [").unwrap();
-    let host = DiagnosticsHost::start(
-        data_directory.path().to_path_buf(),
-        applied_directory.path().to_path_buf(),
-    )
-    .unwrap();
-    // When
-    let report = host.diagnose(Some(fixture_directory.path())).await.unwrap();
+        // When
+        let output = server.run(&["workflow", "diagnostics", "--dir", dir, "--json"]);
 
-    // Then
-    assert!(report["workflow_summaries"]["custom"].is_object());
-    assert!(report["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|item| item["workflow_name"] == "custom"));
-    assert!(report["facet_summaries"].is_object());
-    assert!(report["facet_usage"].is_object());
-    host.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn test_診断_cli経路はvalid_fixtureで診断総数を含むjsonを返す() {
-    // Given
-    let data_directory = tempfile::tempdir().unwrap();
-    let applied_directory = tempfile::tempdir().unwrap();
-    let fixture_directory = tempfile::tempdir().unwrap();
-    write_valid_fixture(fixture_directory.path());
-    write_applied_fixture(applied_directory.path());
-    let host = DiagnosticsHost::start(
-        data_directory.path().to_path_buf(),
-        applied_directory.path().to_path_buf(),
-    )
-    .unwrap();
-    // When
-    let expected: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/diagnostics/valid.json")).unwrap();
-    let cli_output =
-        run_diagnostics_cli(data_directory.path(), Some(fixture_directory.path()), true);
-    let cli_report = json_stdout(&cli_output);
-
-    // Then
-    assert_eq!(cli_output.status.code(), Some(0));
-    assert_eq!(cli_report, expected);
-    host.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn test_診断_cli経路はinvalid_fixtureで診断総数を含むjsonを返す() {
-    // Given
-    let data_directory = tempfile::tempdir().unwrap();
-    let applied_directory = tempfile::tempdir().unwrap();
-    let fixture_directory = tempfile::tempdir().unwrap();
-    write_invalid_fixture(fixture_directory.path());
-    write_applied_fixture(applied_directory.path());
-    let host = DiagnosticsHost::start(
-        data_directory.path().to_path_buf(),
-        applied_directory.path().to_path_buf(),
-    )
-    .unwrap();
-
-    // When
-    let expected: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/diagnostics/invalid.json")).unwrap();
-    let cli_output =
-        run_diagnostics_cli(data_directory.path(), Some(fixture_directory.path()), true);
-    let cli_report = json_stdout(&cli_output);
-
-    // Then
-    assert_eq!(cli_output.status.code(), Some(3));
-    assert_eq!(cli_report, expected);
-    let item = cli_report["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|item| item["code"] == "WFS002")
-        .expect("WFS002 diagnostic");
-    assert_eq!(item["severity"], "error");
-    assert_eq!(item["stage"], "parse_shape");
-    assert_eq!(item["field"], "permission");
-    assert_eq!(item["span"]["start_line"], 7);
-    host.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn test_診断_cli経路はscalar_schema宣言のwfs002で診断総数を含むjsonを返す() {
-    // Given
-    let data_directory = tempfile::tempdir().unwrap();
-    let applied_directory = tempfile::tempdir().unwrap();
-    let fixture_directory = tempfile::tempdir().unwrap();
-    write_scalar_schema_fixture(fixture_directory.path());
-    let host = DiagnosticsHost::start(
-        data_directory.path().to_path_buf(),
-        applied_directory.path().to_path_buf(),
-    )
-    .unwrap();
-
-    // When
-    let expected: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/diagnostics/scalar_schema.json")).unwrap();
-    let cli_output =
-        run_diagnostics_cli(data_directory.path(), Some(fixture_directory.path()), true);
-    let cli_report = json_stdout(&cli_output);
-
-    // Then
-    assert_eq!(cli_output.status.code(), Some(3));
-    assert_eq!(cli_report, expected);
-    let items = cli_report["items"].as_array().unwrap();
-    for (workflow_name, message_fragment) in [
-        (
-            "boolean-scalar-schema",
-            "properties.foo: scalar schema supports only 'string', got 'boolean'",
-        ),
-        (
-            "nested-schema-reference",
-            "properties.nested: properties.child: scalar schema supports only 'string', got 'result'",
-        ),
-    ] {
-        let item = items
-            .iter()
-            .find(|item| item["code"] == "WFS002" && item["workflow_name"] == workflow_name)
-            .unwrap_or_else(|| panic!("{workflow_name} must produce WFS002"));
-        assert_eq!(item["severity"], "error");
-        assert_eq!(item["stage"], "parse_shape");
-        let message = item["message"].as_str().unwrap();
-        assert!(message.starts_with("workflow shape error: error:"));
-        assert!(message.contains(message_fragment), "unexpected WFS002 item: {item:?}");
-        assert!(item["span"]["start_line"].as_u64().is_some());
+        // Then
+        assert_eq!(output.status.code(), Some(code));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+            report_json(with_error)
+        );
+        assert!(output.stderr.is_empty());
+        assert_eq!(server.finish().len(), 2);
     }
-    host.shutdown().await.unwrap();
 }
 
-#[tokio::test]
-async fn test_診断_cli経路はnested_schema_validationのwfs002で診断総数を含むjsonを返す() {
+#[test]
+fn test_診断cli_dir省略時はdir無しで要求し人向け表示にdiagnosticと件数を出す() {
     // Given
-    let data_directory = tempfile::tempdir().unwrap();
-    let applied_directory = tempfile::tempdir().unwrap();
-    let fixture_directory = tempfile::tempdir().unwrap();
-    write_invalid_nested_array_schema_fixture(fixture_directory.path());
-    let host = DiagnosticsHost::start(
-        data_directory.path().to_path_buf(),
-        applied_directory.path().to_path_buf(),
-    )
-    .unwrap();
+    let server = diagnostics_server(None, Ok(report(true)));
 
     // When
-    let expected: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/diagnostics/nested_schema.json")).unwrap();
-    let cli_output =
-        run_diagnostics_cli(data_directory.path(), Some(fixture_directory.path()), true);
-    let cli_report = json_stdout(&cli_output);
-
-    // Then
-    assert_eq!(cli_output.status.code(), Some(3));
-    assert_eq!(cli_report, expected);
-    let item = cli_report["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|item| item["code"] == "WFS002")
-        .expect("nested schema declaration must produce WFS002");
-    assert_eq!(item["severity"], "error");
-    assert_eq!(item["stage"], "parse_shape");
-    assert!(item["message"]
-        .as_str()
-        .unwrap()
-        .contains("must start with an ASCII alphanumeric"));
-    assert_eq!(item["span"]["start_line"], 7);
-    host.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn test_診断_cli経路は指定directory配下のfacetを含めて適用前に診断する() {
-    // Given
-    let data_directory = tempfile::tempdir().unwrap();
-    let applied_directory = tempfile::tempdir().unwrap();
-    let fixture_directory = tempfile::tempdir().unwrap();
-    write_valid_fixture(fixture_directory.path());
-    write_applied_fixture(applied_directory.path());
-    let host = DiagnosticsHost::start(
-        data_directory.path().to_path_buf(),
-        applied_directory.path().to_path_buf(),
-    )
-    .unwrap();
-
-    // When
-    let output = run_diagnostics_cli(data_directory.path(), Some(fixture_directory.path()), true);
-    let report = json_stdout(&output);
-
-    // Then
-    assert_eq!(output.status.code(), Some(0));
-    assert!(!report["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|item| { item["code"] == "FAC002" && item["facet_key"] == "fixture-instruction" }));
-    assert!(!report["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|item| { item["code"] == "FAC000" && item["facet_key"] == "fixture-instruction" }));
-    assert!(report["facet_usage"]["instruction/fixture-instruction"].is_array());
-    assert_eq!(
-        report["facet_summaries"]["instruction/fixture-instruction"],
-        serde_json::json!({ "error_count": 0, "info_count": 0 })
-    );
-    assert!(report["workflow_summaries"].get("applied-only").is_none());
-    host.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn test_診断_error検出時に終了コード3を返す() {
-    // Given
-    let data_directory = tempfile::tempdir().unwrap();
-    let applied_directory = tempfile::tempdir().unwrap();
-    let fixture_directory = tempfile::tempdir().unwrap();
-    write_invalid_fixture(fixture_directory.path());
-    let host = DiagnosticsHost::start(
-        data_directory.path().to_path_buf(),
-        applied_directory.path().to_path_buf(),
-    )
-    .unwrap();
-
-    // When
-    let output = run_diagnostics_cli(data_directory.path(), Some(fixture_directory.path()), true);
-
-    // Then
-    assert_eq!(output.status.code(), Some(3));
-    host.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn test_診断_error無しなら終了コード0を返す() {
-    // Given
-    let data_directory = tempfile::tempdir().unwrap();
-    let applied_directory = tempfile::tempdir().unwrap();
-    let fixture_directory = tempfile::tempdir().unwrap();
-    write_valid_fixture(fixture_directory.path());
-    let host = DiagnosticsHost::start(
-        data_directory.path().to_path_buf(),
-        applied_directory.path().to_path_buf(),
-    )
-    .unwrap();
-
-    // When
-    let output = run_diagnostics_cli(data_directory.path(), Some(fixture_directory.path()), true);
-    let report = json_stdout(&output);
-
-    // Then
-    assert_eq!(output.status.code(), Some(0));
-    assert!(report["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|item| item["severity"] != "error"));
-    host.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn test_診断_dir省略時は適用済みconfig_directoryを対象にする() {
-    // Given
-    let data_directory = tempfile::tempdir().unwrap();
-    let applied_directory = tempfile::tempdir().unwrap();
-    let fixture_directory = tempfile::tempdir().unwrap();
-    write_valid_fixture(fixture_directory.path());
-    write_applied_fixture(applied_directory.path());
-    let host = DiagnosticsHost::start(
-        data_directory.path().to_path_buf(),
-        applied_directory.path().to_path_buf(),
-    )
-    .unwrap();
-
-    // When
-    let output = run_diagnostics_cli(data_directory.path(), None, true);
-    let report = json_stdout(&output);
-
-    // Then
-    assert_eq!(output.status.code(), Some(3));
-    assert!(report["workflow_summaries"]["applied-only"].is_object());
-    assert!(report["workflow_summaries"].get("valid-fixture").is_none());
-    host.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn test_診断_human_readable出力に検出したdiagnosticが含まれる() {
-    // Given
-    let data_directory = tempfile::tempdir().unwrap();
-    let applied_directory = tempfile::tempdir().unwrap();
-    let fixture_directory = tempfile::tempdir().unwrap();
-    write_invalid_fixture(fixture_directory.path());
-    let host = DiagnosticsHost::start(
-        data_directory.path().to_path_buf(),
-        applied_directory.path().to_path_buf(),
-    )
-    .unwrap();
-
-    // When
-    let output = run_diagnostics_cli(data_directory.path(), Some(fixture_directory.path()), false);
+    let output = server.run(&["workflow", "diagnostics"]);
 
     // Then
     assert_eq!(output.status.code(), Some(3));
@@ -536,5 +209,35 @@ async fn test_診断_human_readable出力に検出したdiagnosticが含まれ�
     assert!(serde_json::from_str::<serde_json::Value>(&stdout).is_err());
     assert!(stdout.lines().any(|line| line.contains("WFS002")));
     assert!(stdout.lines().any(|line| line.starts_with("1 error, ")));
-    host.shutdown().await.unwrap();
+    assert_eq!(server.finish().len(), 2);
+}
+
+#[test]
+fn test_診断cli_サーバのnot_foundを終了コード1とstderrのjsonにする() {
+    // Given
+    let parent = tempfile::tempdir().unwrap();
+    let missing = parent.path().join("missing");
+    let server = diagnostics_server(
+        Some(missing.to_str().unwrap().into()),
+        Err(r#"{"code":"not_found","message":"Command failed"}"#),
+    );
+
+    // When
+    let output = server.run(&[
+        "workflow",
+        "diagnostics",
+        "--dir",
+        missing.to_str().unwrap(),
+        "--json",
+    ]);
+
+    // Then
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&output.stderr).unwrap(),
+        serde_json::json!({"error":{"code":"not_found","message": "Command failed"}})
+    );
+    assert!(!missing.exists());
+    assert_eq!(server.finish().len(), 2);
 }

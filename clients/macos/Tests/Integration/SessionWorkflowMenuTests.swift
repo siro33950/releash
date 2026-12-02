@@ -13,8 +13,8 @@ final class SessionWorkflowMenuTests: IntegrationTestCase {
     let host = await ViewHarness(SessionWorkflowMenu(model: model, path: "/repo/a"))
     defer { host.close() }
     // When
-    try await MenuHarness().open(
-      press: { try await host.press("New") },
+    try await host.menu(
+      "New",
       inspect: { menu in
         // Then
         let workflow = try XCTUnwrap(menu.items.first { $0.title == "Workflow" })
@@ -35,8 +35,8 @@ final class SessionWorkflowMenuTests: IntegrationTestCase {
     defer { host.close() }
     for (index, provider) in model.providers.enumerated() {
       // When
-      try await MenuHarness().open(
-        selection: ["Session", provider.displayName], press: { try await host.press("開く") },
+      try await host.menu(
+        "開く", selection: ["Session", provider.displayName],
         inspect: { menu in
           let submenu = try XCTUnwrap(menu.items.first { $0.title == "Session" }?.submenu)
           submenu.update()
@@ -72,8 +72,8 @@ final class SessionWorkflowMenuTests: IntegrationTestCase {
       let host = await ViewHarness(PaneOpenMenu(model: model, pane: second))
       defer { host.close() }
       // When
-      try await MenuHarness().open(
-        selection: ["Terminal"], press: { try await host.press("開く") },
+      try await host.menu(
+        "開く", selection: ["Terminal"],
         inspect: { menu in
           XCTAssertEqual(
             menu.items.map(\.title),

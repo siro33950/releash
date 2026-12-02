@@ -7,9 +7,6 @@ import XCTest
 @testable import Releash
 
 final class LucideAcceptanceTests: IntegrationTestCase {
-  @MainActor private var menuImageInspected: XCTestExpectation?
-  @MainActor private var trackingMenu: NSMenu?
-
   @MainActor func test_B001_B005_サイドバーの操作とカードが指定された形と色になる() async throws {
     // Given
     let model = AppModel()
@@ -343,20 +340,13 @@ final class LucideAcceptanceTests: IntegrationTestCase {
     defer { host.close() }
     try await assertIcon("plus", in: host, element: "開く")
     // When / Then
-    let inspected = expectation(description: "Terminal menu image inspected")
-    menuImageInspected = inspected
-    NotificationCenter.default.addObserver(
-      self, selector: #selector(inspectTerminalMenu(_:)),
-      name: NSMenu.didBeginTrackingNotification, object: nil)
-    defer {
-      NotificationCenter.default.removeObserver(
-        self, name: NSMenu.didBeginTrackingNotification, object: nil)
-      menuImageInspected = nil
-      trackingMenu = nil
+    try await host.menu("開く") { menu in
+      let item = try XCTUnwrap(menu.items.first { $0.title == "Terminal" })
+      let image = try XCTUnwrap(item.image)
+      let actual = try IconRaster(image: image, size: 24)
+      let expected = try Self.reference("terminal", size: 24)
+      XCTAssertNotNil(actual.find(expected, color: nil), "B-015: Terminal menu image")
     }
-    let dismissed = XCTNSNotificationExpectation(name: NSMenu.didEndTrackingNotification)
-    try await host.press("開く")
-    await fulfillment(of: [inspected, dismissed], timeout: 5)
   }
 
   @MainActor func test_B016_ファイルのDiff操作に指定アイコンが出る() async throws {
@@ -490,28 +480,6 @@ extension LucideAcceptanceTests {
     }
   }
 
-  @MainActor @objc private func inspectTerminalMenu(_ notification: Notification) {
-    guard let menu = notification.object as? NSMenu else { return }
-    trackingMenu = menu
-    let cancel = Timer(
-      timeInterval: 0.05, target: self, selector: #selector(cancelTerminalMenu),
-      userInfo: nil, repeats: false)
-    RunLoop.main.add(cancel, forMode: .common)
-    RunLoop.main.add(cancel, forMode: .eventTracking)
-    do {
-      let item = try XCTUnwrap(menu.items.first { $0.title == "Terminal" })
-      let image = try XCTUnwrap(item.image)
-      let actual = try IconRaster(image: image, size: 24)
-      let expected = try Self.reference("terminal", size: 24)
-      XCTAssertNotNil(actual.find(expected, color: nil), "B-015: Terminal menu image")
-      menuImageInspected?.fulfill()
-    } catch { XCTFail("\(error)") }
-  }
-
-  @MainActor @objc private func cancelTerminalMenu() {
-    trackingMenu?.cancelTracking()
-  }
-
   @MainActor private static func reference(_ name: String, size: Int, scale: CGFloat? = nil)
     throws
     -> IconRaster
@@ -537,18 +505,8 @@ extension LucideAcceptanceTests {
       return (attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? []).lazy
         .compactMap(find).first
     }
-    let app = AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier)
-    let window = try XCTUnwrap(
-      (attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []).first {
-        attribute($0, kAXTitleAttribute) as? String == host.window.title
-      }, name)
-    let value = try XCTUnwrap(attribute(try XCTUnwrap(find(window), name), "AXFrame"), name)
-    var screen = CGRect.zero
-    XCTAssertTrue(AXValueGetValue(value as! AXValue, .cgRect, &screen), name)
-    // AX の座標は主画面の左上が原点である。AppKit の画面座標（左下が原点）に直す
-    screen.origin.y = try XCTUnwrap(NSScreen.screens.first).frame.height - screen.maxY
-    let view = try XCTUnwrap(host.window.contentView)
-    return view.convert(host.window.convertFromScreen(screen), from: nil)
+    let window = try accessibilityWindow(host.window)
+    return try contentRect(of: try XCTUnwrap(find(window), name), in: host.window)
   }
 
   @MainActor private func assertIcon(

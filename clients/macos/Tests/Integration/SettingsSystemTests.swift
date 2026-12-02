@@ -24,6 +24,7 @@ final class SettingsSystemTests: IntegrationTestCase {
       status = .notRegistered
     }
     let delegate = WorkspaceWindows(model: model, loginItem: item)
+    _ = PresentedWindows(delegate)
     delegate.prepareLaunch(event: nil)
     defer {
       for window in NSApp.windows where window.delegate === delegate { window.close() }

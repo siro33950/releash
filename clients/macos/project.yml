@@ -109,6 +109,8 @@ targets:
     dependencies:
       - target: Releash
     settings: &test_host
+      base:
+        INFOPLIST_KEY_NSPrincipalClass: ReleashScreenPolicy
       configs:
         Debug:
           TEST_HOST: $(BUILT_PRODUCTS_DIR)/Releash Dev.app/Contents/MacOS/Releash Dev

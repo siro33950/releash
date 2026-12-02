@@ -64,7 +64,7 @@ jobs:
         if: ${{ inputs.affected && (contains(fromJSON('["server", "cli"]'), inputs.group)) }}
         with:
           shared-key: pr-${{ inputs.group }}
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && (contains(matrix.target, 'test-unit') || (runner.os == 'macOS' && inputs.group == 'cli' && matrix.target == 'test-integration')) }}
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && ((inputs.group == 'cli' && matrix.target == 'test-behavior') || (inputs.group != 'cli' && contains(matrix.target, 'test-unit'))) }}
       - name: Run check
         if: inputs.affected
         env:
