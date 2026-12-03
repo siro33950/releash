@@ -24,6 +24,7 @@ pub(crate) mod tests {
             artifacts: HashMap::new(),
             node_executions: node_is_waiting_approval
                 .then(|| RuntimeNodeExecution {
+                    superseded_by: None,
                     worktree: None,
                     id: "node-execution-1".to_string(),
                     execution_id: "execution-1".to_string(),

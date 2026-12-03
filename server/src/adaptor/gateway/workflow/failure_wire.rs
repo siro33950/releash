@@ -1,7 +1,7 @@
 use serde::de::{Error as DeError, Unexpected};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::domain::workflow::{FailureDisposition, NodeExecutionFailureKind, TimeoutKind};
+use crate::domain::workflow::{FailureDisposition, NodeExecutionFailureKind};
 
 impl Serialize for NodeExecutionFailureKind {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
@@ -45,26 +45,6 @@ impl<'de> Deserialize<'de> for FailureDisposition {
     }
 }
 
-impl Serialize for TimeoutKind {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(self.as_str())
-    }
-}
-
-impl<'de> Deserialize<'de> for TimeoutKind {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let value = String::deserialize(deserializer)?;
-        timeout_kind_from_str(&value)
-            .ok_or_else(|| D::Error::invalid_value(Unexpected::Str(&value), &"a timeout kind"))
-    }
-}
-
 fn node_execution_failure_kind_from_str(value: &str) -> Option<NodeExecutionFailureKind> {
     match value {
         "startup_timeout" => Some(NodeExecutionFailureKind::StartupTimeout),
@@ -72,7 +52,6 @@ fn node_execution_failure_kind_from_str(value: &str) -> Option<NodeExecutionFail
         "model_refusal" => Some(NodeExecutionFailureKind::ModelRefusal),
         "structured_output_mismatch" => Some(NodeExecutionFailureKind::StructuredOutputMismatch),
         "validation_failure" => Some(NodeExecutionFailureKind::ValidationFailure),
-        "user_abort" => Some(NodeExecutionFailureKind::UserAbort),
         "infrastructure_crash" => Some(NodeExecutionFailureKind::InfrastructureCrash),
         _ => None,
     }
@@ -83,15 +62,6 @@ fn failure_disposition_from_str(value: &str) -> Option<FailureDisposition> {
         "retryable" => Some(FailureDisposition::Retryable),
         "partial" => Some(FailureDisposition::Partial),
         "terminal" => Some(FailureDisposition::Terminal),
-        "user-action-required" => Some(FailureDisposition::UserActionRequired),
-        _ => None,
-    }
-}
-
-fn timeout_kind_from_str(value: &str) -> Option<TimeoutKind> {
-    match value {
-        "startup" => Some(TimeoutKind::Startup),
-        "stale" => Some(TimeoutKind::Stale),
         _ => None,
     }
 }

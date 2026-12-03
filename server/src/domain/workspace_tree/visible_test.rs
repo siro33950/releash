@@ -16,7 +16,7 @@ fn workflow_nodes(execution_id: &str) -> Vec<WorkspaceTreeNode> {
         execution_id,
         1,
     );
-    retried.status = WorkspaceNodeStatus::Aborted;
+    retried.status = WorkspaceNodeStatus::Running;
     let mut fix = in_execution(
         node(
             &format!("{execution_id}-fix-2"),

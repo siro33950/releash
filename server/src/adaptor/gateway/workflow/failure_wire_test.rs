@@ -11,9 +11,9 @@ pub(crate) mod tests {
 
     #[test]
     fn failure_disposition_wire_serde_uses_stable_strings() {
-        let json = serde_json::to_string(&FailureDisposition::UserActionRequired).unwrap();
-        assert_eq!(json, "\"user-action-required\"");
+        let json = serde_json::to_string(&FailureDisposition::Retryable).unwrap();
+        assert_eq!(json, "\"retryable\"");
         let back: FailureDisposition = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, FailureDisposition::UserActionRequired);
+        assert_eq!(back, FailureDisposition::Retryable);
     }
 }

@@ -1522,6 +1522,15 @@ async fn test_履歴_B007_B020_ArchiveのSessionとWorkflowを時刻順に購読
         root.join("config/releash/workflows")
     };
     std::fs::write(workflows.join("development-v4.yml"), "name: development-v4\ndescription: history acceptance\nnodes:\n  main:\n    command: printf done\n    completion:\n      require: approval\n").unwrap();
+    // Session B の Archive、workflow の更新、Session A の Archive を別々の秒にする。
+    let archive = |execution: &str| {
+        C::ArchiveWorkspaceWorkflowExecution(wire::ArchiveWorkspaceWorkflowExecutionRequest {
+            worktree_path: Some(worktree.into()),
+            execution_id: Some(execution.into()),
+        })
+    };
+    request(&mut socket, "archive", archive(&sessions[1].1)).await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
     let started = request(
         &mut socket,
         "workflow",
@@ -1536,19 +1545,17 @@ async fn test_履歴_B007_B020_ArchiveのSessionとWorkflowを時刻順に購読
         panic!("workflow start")
     };
     let workflow = started.value.unwrap();
-    // 作成順と Archive 順を変え、異なる秒に操作して時刻の同値を避ける。
-    for execution in [&sessions[1].1, &workflow, &sessions[0].1] {
-        request(
-            &mut socket,
-            "archive",
-            C::ArchiveWorkspaceWorkflowExecution(wire::ArchiveWorkspaceWorkflowExecutionRequest {
-                worktree_path: Some(worktree.into()),
-                execution_id: Some(execution.clone()),
-            }),
-        )
-        .await;
-        tokio::time::sleep(Duration::from_millis(1100)).await;
-    }
+    let mut execution =
+        subscribe_state(&socket, "workflow-execution", vec![workflow.clone()]).await;
+    expect_state(&mut execution, "workflow waiting for approval", |value| {
+        matches!(value, wire::state_payload::Value::WorkflowExecution(snapshot)
+            if snapshot.value.iter().flat_map(|tree| &tree.node_executions)
+                .flat_map(|nodes| &nodes.items).any(|node| node.can_approve == Some(true)))
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    request(&mut socket, "archive", archive(&workflow)).await;
+    request(&mut socket, "archive", archive(&sessions[0].1)).await;
     // When
     let mut history = subscribe_state(&socket, "archived-history", vec![worktree.into()]).await;
     let snapshot = expect_state(&mut history, "three archived rows", |value| {

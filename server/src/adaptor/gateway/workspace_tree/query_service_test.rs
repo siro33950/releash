@@ -37,7 +37,7 @@ fn node() -> WorkspaceTreeNode {
         can_rename: false,
         can_approve: true,
         can_retry: false,
-        can_abort: false,
+        archive_stops_process: false,
         can_archive: false,
         display_command: None,
         shell: None,
@@ -141,7 +141,7 @@ fn execution_summary_rejects_non_finite_timestamp() {
 fn test_隔離node詳細_実行中と成果物なし終端でもbranchとpathを公開する() {
     // Given
     let expected = crate::domain::workflow::IsolatedWorktree::for_attempt("/repo", "isolated", 2);
-    for status in [WorkspaceNodeStatus::Running, WorkspaceNodeStatus::Aborted] {
+    for status in [WorkspaceNodeStatus::Running, WorkspaceNodeStatus::Completed] {
         let mut node = child_node(
             "isolated",
             "execution",
@@ -206,11 +206,11 @@ fn test_command詳細_実行時のshellとcwdとabort対象を配る() {
     // When
     let mut workflow = node();
     workflow.kind = WorkspaceNodeKind::Workflow;
-    workflow.can_abort = true;
+    workflow.archive_stops_process = true;
     let detail = node_detail_with_workflow(command, Some(&workflow));
     // Then
     assert_eq!(detail.execution_id.as_deref(), Some("execution"));
-    assert!(detail.can_abort);
+    assert!(detail.archive_stops_process);
     assert_eq!(
         detail.error_reason.as_deref(),
         Some("Command exited with code 2")
@@ -232,7 +232,7 @@ fn test_node詳細_workflowの節が無くても詳細を返しabort不可とす
     // Then
     assert_eq!(detail.id, "node");
     assert_eq!(detail.execution_id.as_deref(), Some("missing-execution"));
-    assert!(!detail.can_abort);
+    assert!(!detail.archive_stops_process);
 }
 
 #[test]
@@ -241,12 +241,12 @@ fn test_node詳細_完了したworkflowの節のabort不可を配る() {
     let mut workflow = node();
     workflow.kind = WorkspaceNodeKind::Workflow;
     workflow.status = WorkspaceNodeStatus::Completed;
-    workflow.can_abort = false;
+    workflow.archive_stops_process = false;
     // When
     let detail = node_detail_with_workflow(node(), Some(&workflow));
     // Then
     assert_eq!(detail.id, "node");
-    assert!(!detail.can_abort);
+    assert!(!detail.archive_stops_process);
 }
 
 #[test]

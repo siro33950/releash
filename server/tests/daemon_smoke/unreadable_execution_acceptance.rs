@@ -158,7 +158,7 @@ async fn test_読めない実行木と同じworktreeで一覧と詳細と開始�
     )
     .unwrap();
     for (id, kind, detail) in [
-        (UNKNOWN, "future_fact", "{}"),
+        (UNKNOWN, "abort_requested", "{}"),
         (DELETE_UNKNOWN, "future_fact", "{}"),
         (SHAPE, "session_attached", "[]"),
     ] {
@@ -199,7 +199,7 @@ async fn test_読めない実行木と同じworktreeで一覧と詳細と開始�
         (
             UNKNOWN,
             wire::UnreadableCause::UnknownFactType,
-            Some("future_fact"),
+            Some("abort_requested"),
         ),
         (
             SHAPE,
@@ -302,7 +302,7 @@ async fn test_読めない実行木と同じworktreeで一覧と詳細と開始�
     .unwrap();
     assert_eq!(
         db.execute(
-            "DELETE FROM node_events WHERE tree_id=?1 AND event_type='future_fact'",
+            "DELETE FROM node_events WHERE tree_id=?1 AND event_type='abort_requested'",
             [UNKNOWN]
         )
         .unwrap(),

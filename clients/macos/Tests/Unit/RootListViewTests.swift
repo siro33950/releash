@@ -106,7 +106,7 @@ final class RootListViewTests: XCTestCase {
     XCTAssertEqual(RootListView.detailHeight(total: 60, chosen: nil), 0)
   }
 
-  @MainActor func testArchiveRetryResumeAndAbortUseServerTargetsAndReportFailure() async throws {
+  @MainActor func testArchiveRetryAndResumeUseServerTargetsAndReportFailure() async throws {
     let http = TestHTTPClient()
     let model = try await testModel(http)
     var root = Releash_Client_V1_WorkspaceTreeItem()
@@ -117,12 +117,10 @@ final class RootListViewTests: XCTestCase {
     detail.id = "command-node"
     detail.executionID = "execution"
     model.retryNode(path: "/repo", id: detail.id)
-    model.abortExecution(id: detail.executionID)
     try await eventually {
       !http.requests("ArchiveWorkspaceWorkflowExecution").isEmpty
         && !http.requests("RetryWorkspaceNode").isEmpty
         && !http.requests("ResumeWorkspaceSessionNode").isEmpty
-        && !http.requests("AbortWorkflow").isEmpty
     }
     let archive = try Releash_Client_V1_ArchiveWorkspaceWorkflowExecutionRequest(
       serializedBytes: XCTUnwrap(http.requests("ArchiveWorkspaceWorkflowExecution").first?.message))
@@ -135,12 +133,9 @@ final class RootListViewTests: XCTestCase {
     let resume = try Releash_Client_V1_ResumeWorkspaceSessionNodeRequest(
       serializedBytes: XCTUnwrap(http.requests("ResumeWorkspaceSessionNode").first?.message))
     XCTAssertEqual(resume.nodeID, "session-node")
-    let abort = try Releash_Client_V1_AbortWorkflowRequest(
-      serializedBytes: XCTUnwrap(http.requests("AbortWorkflow").first?.message))
-    XCTAssertEqual(abort.executionID, "execution")
-    http.state.withLock { $0.failedMethod = "AbortWorkflow" }
-    model.abortExecution(id: detail.executionID)
-    try await eventually { model.failure == "AbortWorkflow failed" }
+    http.state.withLock { $0.failedMethod = "RetryWorkspaceNode" }
+    model.retryNode(path: "/repo", id: detail.id)
+    try await eventually { model.failure == "RetryWorkspaceNode failed" }
     await model.stop()
   }
 

@@ -1075,7 +1075,6 @@ pub mod workflow {
     pub use crate::domain::workflow::value_objects::node_execution::NodeCompletionSignalState;
     pub use crate::domain::workflow::value_objects::node_execution::NodeExecutionStatus;
     pub use crate::domain::workflow::value_objects::node_execution::NodeProcessPresence;
-    pub use crate::domain::workflow::value_objects::node_fact::AbortRequestedFact;
     pub use crate::domain::workflow::value_objects::node_fact::AgentActivityObservedFact;
     pub use crate::domain::workflow::value_objects::node_fact::AgentSessionActivity;
     pub use crate::domain::workflow::value_objects::node_fact::ArchiveRequestedFact;
@@ -1098,8 +1097,6 @@ pub mod workflow {
     pub use crate::domain::workflow::value_objects::runtime_projection::TokenUsage;
     pub use crate::domain::workflow::value_objects::state::RuntimeExecutionState;
     pub use crate::domain::workflow::value_objects::worktree_origin::IsolatedWorktree;
-    pub use crate::usecase::workflow::command::abort_execution::AbortExecutionCommand;
-    pub use crate::usecase::workflow::command::abort_execution::WorkflowAbortExecutionUsecase;
     pub use crate::usecase::workflow::command::approval::ApprovalCommand;
     pub use crate::usecase::workflow::command::retry_node::ResumeSessionNodeCommand;
     pub use crate::usecase::workflow::command::retry_node::RetryNodeCommand;
@@ -1121,7 +1118,6 @@ pub mod workflow {
     pub use crate::usecase::workflow::node_startup::FailedNodeStart;
     pub use crate::usecase::workflow::output::WorkflowOutputUsecase;
     pub use crate::usecase::workflow::ports::ExecutionTreeProcessGateway;
-    pub use crate::usecase::workflow::ports::WorkflowAbortExecutionGateway;
     pub use crate::usecase::workflow::ports::WorkflowDiagnosticsGateway;
     pub use crate::usecase::workflow::ports::WorkflowDiagnosticsTarget;
     pub use crate::usecase::workflow::ports::WorkflowEventDraft;
@@ -1170,12 +1166,13 @@ pub mod workspace {
             .iter()
             .find(|node| node.node_execution_id.as_deref() == Some(node_id))
             .map(|node| {
-                let can_abort = tree.nodes().iter().any(|owner| {
-                    Some(owner.id.as_str()) == node.execution_id.as_deref() && owner.can_abort
+                let archive_stops_process = tree.nodes().iter().any(|owner| {
+                    Some(owner.id.as_str()) == node.execution_id.as_deref()
+                        && owner.archive_stops_process
                 });
                 crate::adaptor::gateway::workspace_tree::query_service::node_detail(
                     node.clone(),
-                    can_abort,
+                    archive_stops_process,
                 )
             }))
     }

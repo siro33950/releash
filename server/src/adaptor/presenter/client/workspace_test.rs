@@ -44,7 +44,7 @@ fn node() -> WorkspaceTreeNode {
         can_rename: false,
         can_approve: true,
         can_retry: false,
-        can_abort: false,
+        archive_stops_process: false,
         can_archive: false,
         display_command: None,
         shell: None,
@@ -112,7 +112,7 @@ fn tree_owner(execution_id: &str) -> WorkspaceTreeNode {
     owner.node_name = None;
     owner.attempt = None;
     owner.can_approve = false;
-    owner.can_abort = true;
+    owner.archive_stops_process = true;
     owner.can_archive = true;
     owner
 }
@@ -179,7 +179,7 @@ fn sequence_and_fanout_are_distinct_recursive_branches_under_the_public_root() {
     assert_eq!(json[0]["status"], "active");
     assert!(json[0]["workflowCapabilities"].get("canStop").is_none());
     assert!(json[0]["workflowCapabilities"].get("canResume").is_none());
-    assert_eq!(json[0]["workflowCapabilities"]["canAbort"], true);
+    assert_eq!(json[0]["workflowCapabilities"]["archiveStopsProcess"], true);
     assert_eq!(json[0]["children"][0]["kind"], "fanout");
     assert_eq!(json[0]["children"][0]["status"], "active");
     assert_eq!(json[0]["children"][0]["children"][0]["kind"], "node");
@@ -208,7 +208,7 @@ fn standalone_session_is_a_public_node_root_with_backend_lifecycle_capabilities(
     assert_eq!(json[0]["contentKind"], "session");
     assert_eq!(json[0]["sessionId"], "session-ref");
     assert_eq!(json[0]["workflowCapabilities"]["canArchive"], true);
-    assert_eq!(json[0]["workflowCapabilities"]["canAbort"], true);
+    assert_eq!(json[0]["workflowCapabilities"]["archiveStopsProcess"], true);
 }
 
 #[test]
@@ -230,7 +230,7 @@ fn leaf_workflow_root_keeps_workflow_capabilities_on_the_node() {
     assert_eq!(json[0]["id"], execution_id);
     assert!(json[0]["workflowCapabilities"].get("canStop").is_none());
     assert!(json[0]["workflowCapabilities"].get("canResume").is_none());
-    assert_eq!(json[0]["workflowCapabilities"]["canAbort"], true);
+    assert_eq!(json[0]["workflowCapabilities"]["archiveStopsProcess"], true);
 }
 
 fn assert_public_root_title(kind: WorkspaceNodeKind) {
@@ -459,7 +459,7 @@ fn test_workspaceツリー契約_completedでも終了時capabilityを維持す�
     let execution_id = "completed-workflow-execution";
     let mut owner = tree_owner(execution_id);
     owner.status = WorkspaceNodeStatus::Completed;
-    owner.can_abort = false;
+    owner.archive_stops_process = false;
     owner.can_archive = true;
     let mut completed = child_node(
         "completed",
@@ -478,7 +478,10 @@ fn test_workspaceツリー契約_completedでも終了時capabilityを維持す�
     assert_eq!(json[0]["status"], "idle");
     assert!(json[0]["workflowCapabilities"].get("canStop").is_none());
     assert!(json[0]["workflowCapabilities"].get("canResume").is_none());
-    assert_eq!(json[0]["workflowCapabilities"]["canAbort"], false);
+    assert_eq!(
+        json[0]["workflowCapabilities"]["archiveStopsProcess"],
+        false
+    );
     assert_eq!(json[0]["workflowCapabilities"]["canArchive"], true);
 }
 
@@ -541,7 +544,7 @@ fn test_delegate_親の過去attemptに当該attemptのchild部分木を投影�
         "implement",
     );
     past.attempt = Some(1);
-    past.status = WorkspaceNodeStatus::Aborted;
+    past.status = WorkspaceNodeStatus::Running;
     let mut current = child_node(
         "current",
         "tree",
@@ -606,7 +609,7 @@ fn test_workspaceツリー投影_artifactの数と合成子の失敗理由を返
         let session = WorkspaceNodeKind::WorkflowSession;
         let mut past = child_node("past", "composite", "tree", session, "work");
         past.attempt = Some(1);
-        past.status = WorkspaceNodeStatus::Aborted;
+        past.status = WorkspaceNodeStatus::Running;
         past.has_artifact = true;
         let mut current = child_node("current", "composite", "tree", session, "work");
         current.attempt = Some(2);
@@ -636,7 +639,7 @@ fn test_過去attempt_子のないsessionとcommandも通常行と同じkindを�
         let owner = tree_owner("tree");
         let mut past = child_node("past", "tree", "tree", kind, "work");
         past.attempt = Some(1);
-        past.status = WorkspaceNodeStatus::Aborted;
+        past.status = WorkspaceNodeStatus::Running;
         let mut current = child_node("current", "tree", "tree", kind, "work");
         current.attempt = Some(2);
         current.sibling_order = 1;
@@ -872,7 +875,7 @@ fn test_実行木の変換_archive済みを除いて現行の木を返す() {
     // Given
     let mut archived_workflow = workflow_execution("archived-workflow");
     archived_workflow.workflow_name = "01_author-spec".into();
-    archived_workflow.status = ExecutionStatus::Aborted;
+    archived_workflow.status = ExecutionStatus::Running;
     archived_workflow.updated_at = 5.0;
     archived_workflow.archive = Some(ExecutionTreeArchiveRecord {
         execution_id: "archived-workflow".into(),

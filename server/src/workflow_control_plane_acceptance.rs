@@ -57,15 +57,13 @@ pub enum AcceptanceWorkflowExecutionStatus {
     Unreadable,
     Running,
     Completed,
-    Aborted,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AcceptanceNodeExecutionStatus {
     Running,
     WaitingApproval,
-    Succeeded,
-    Aborted,
+    Completed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,7 +118,6 @@ enum ExecutionStatusResponse {
     Unreadable,
     Running,
     Completed,
-    Aborted,
 }
 
 #[derive(Deserialize)]
@@ -159,8 +156,7 @@ struct ArtifactResponse {
 enum NodeExecutionStatusResponse {
     Running,
     WaitingApproval,
-    Succeeded,
-    Aborted,
+    Completed,
 }
 
 struct AcceptanceWorkflowDefinitionResolver;
@@ -912,15 +908,6 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
         .map_err(|error| error.to_string())
     }
 
-    pub async fn abort(&self, execution_id: &str) -> Result<(), String> {
-        self.call(
-            "abort_workflow",
-            serde_json::json!({"executionId":execution_id}),
-        )
-        .await
-        .map(|_| ())
-    }
-
     pub async fn launch_manual_agent_session(
         &self,
         worktree_path: &str,
@@ -1193,7 +1180,6 @@ fn acceptance_execution_from_runtime(
         status: match snapshot.state {
             RuntimeExecutionState::Running => AcceptanceWorkflowExecutionStatus::Running,
             RuntimeExecutionState::Completed => AcceptanceWorkflowExecutionStatus::Completed,
-            RuntimeExecutionState::Aborted => AcceptanceWorkflowExecutionStatus::Aborted,
             RuntimeExecutionState::Unreadable(_) => AcceptanceWorkflowExecutionStatus::Unreadable,
         },
         node_executions: snapshot
@@ -1216,8 +1202,7 @@ fn acceptance_execution_from_runtime(
                         NodeExecutionStatus::WaitingApproval => {
                             AcceptanceNodeExecutionStatus::WaitingApproval
                         }
-                        NodeExecutionStatus::Succeeded => AcceptanceNodeExecutionStatus::Succeeded,
-                        NodeExecutionStatus::Aborted => AcceptanceNodeExecutionStatus::Aborted,
+                        NodeExecutionStatus::Completed => AcceptanceNodeExecutionStatus::Completed,
                     },
                     agent_session_id: node.session_id,
                     submit_received: matches!(
@@ -1249,7 +1234,6 @@ impl From<ExecutionResponse> for AcceptanceWorkflowExecution {
                 }
                 ExecutionStatusResponse::Running => AcceptanceWorkflowExecutionStatus::Running,
                 ExecutionStatusResponse::Completed => AcceptanceWorkflowExecutionStatus::Completed,
-                ExecutionStatusResponse::Aborted => AcceptanceWorkflowExecutionStatus::Aborted,
             },
             node_executions: value
                 .node_executions
@@ -1277,8 +1261,7 @@ impl From<NodeExecutionResponse> for AcceptanceNodeExecution {
                 NodeExecutionStatusResponse::WaitingApproval => {
                     AcceptanceNodeExecutionStatus::WaitingApproval
                 }
-                NodeExecutionStatusResponse::Succeeded => AcceptanceNodeExecutionStatus::Succeeded,
-                NodeExecutionStatusResponse::Aborted => AcceptanceNodeExecutionStatus::Aborted,
+                NodeExecutionStatusResponse::Completed => AcceptanceNodeExecutionStatus::Completed,
             },
             agent_session_id: value.session_id,
             submit_received: value.submit_received,

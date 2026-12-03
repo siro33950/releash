@@ -62,47 +62,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn workflow_node_failure_records_failure_attributes() {
-        let _guard = lock_test_telemetry();
-        reset_test_metrics();
-        set_active(true);
-
-        record_workflow_node_failure("startup_timeout", "retryable", Some("startup"), Some(2));
-
-        let records = records_named("releash.operation.status");
-        assert!(records.iter().any(|record| {
-            has_attr(record, KEY_OPERATION, "workflow.node.failure")
-                && has_attr(record, KEY_STATUS, "failure")
-                && has_attr(record, attributes::KEY_FAILURE_KIND, "startup_timeout")
-                && has_attr(record, attributes::KEY_FAILURE_DISPOSITION, "retryable")
-                && has_attr(record, attributes::KEY_RETRY_COUNT, "2")
-                && has_attr(record, attributes::KEY_TIMEOUT_KIND, "startup")
-        }));
-        reset_test_metrics();
-    }
-
-    #[test]
-    fn workflow_node_failure_records_user_abort_disposition() {
-        let _guard = lock_test_telemetry();
-        reset_test_metrics();
-        set_active(true);
-
-        record_workflow_node_failure("user_abort", "user-action-required", None, None);
-
-        let records = records_named("releash.operation.status");
-        assert!(records.iter().any(|record| {
-            has_attr(record, KEY_OPERATION, "workflow.node.failure")
-                && has_attr(record, attributes::KEY_FAILURE_KIND, "user_abort")
-                && has_attr(
-                    record,
-                    attributes::KEY_FAILURE_DISPOSITION,
-                    "user-action-required",
-                )
-        }));
-        reset_test_metrics();
-    }
-
-    #[test]
     fn measure_result_returns_ok_and_err_unchanged_when_inactive() {
         let _guard = lock_test_telemetry();
         reset_test_metrics();

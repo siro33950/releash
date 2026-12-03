@@ -14,7 +14,6 @@ fn client_priority_level(path: &str) -> Option<&'static str> {
         | "StartStateSubscription"
         | "StopStateSubscription" => Some("interactive"),
         "StartWorkflow"
-        | "AbortWorkflow"
         | "ApproveWorkspaceNode"
         | "RetryWorkspaceNode"
         | "ResumeWorkspaceSessionNode"

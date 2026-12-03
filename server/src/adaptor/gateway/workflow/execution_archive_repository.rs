@@ -276,7 +276,7 @@ impl ExecutionTreeArchiveRepository for ExecutionTreeArchiveFactRepository {
         archived_at: f64,
     ) -> Result<(), WorkflowError> {
         let mut tree = self.archive_tree(execution_id.as_str()).await?;
-        if let Some(fact) = tree.aggregate.archive(archived_at)? {
+        if let Some(fact) = tree.aggregate.archive(archived_at) {
             return self.append(execution_id.as_str(), fact, archived_at).await;
         }
         Ok(())

@@ -429,7 +429,7 @@ fn fact_rows_for_events(
                 });
                 rows.push(pending_row(&meta, tree_id, &fact, timestamp)?);
             }
-            WorkflowEvent::ExecutionCompleted { .. } | WorkflowEvent::ExecutionAborted { .. } => {
+            WorkflowEvent::ExecutionCompleted { .. } => {
                 let meta = match batch_roots.get(tree_id) {
                     Some(meta) => meta.clone(),
                     None => root_lookup(tree_id)?.ok_or_else(|| {
@@ -438,11 +438,12 @@ fn fact_rows_for_events(
                         )
                     })?,
                 };
-                let fact = match event {
-                    WorkflowEvent::ExecutionCompleted { .. } => NodeFact::ExecutionCompleted,
-                    _ => NodeFact::AbortRequested(Default::default()),
-                };
-                rows.push(pending_row(&meta, tree_id, &fact, timestamp)?);
+                rows.push(pending_row(
+                    &meta,
+                    tree_id,
+                    &NodeFact::ExecutionCompleted,
+                    timestamp,
+                )?);
             }
             WorkflowEvent::ApprovalRequested {
                 node_execution_id,

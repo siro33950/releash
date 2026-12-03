@@ -481,18 +481,12 @@ pub async fn test_workflow変更_protoは実引数とruntime結果を保持す�
         Arc::new(releashd::test_support::integration::workflow::NoopArchiveRepository),
     ));
     let (app, dispatch) = parity_app_with_runtime(Some(runtime));
-    let id = "00000000-0000-4000-8000-000000000001";
     for failure in [false, true] {
         if failure {
             let mut errors = gateway.errors.lock().unwrap();
             errors.start = Some(
                 releashd::test_support::integration::workflow::WorkflowError::external(
                     "start failed",
-                ),
-            );
-            errors.abort = Some(
-                releashd::test_support::integration::workflow::WorkflowError::external(
-                    "abort failed",
                 ),
             );
         }
@@ -503,16 +497,6 @@ pub async fn test_workflow変更_protoは実引数とruntime結果を保持す�
         );
         assert_eq!(expected.is_err(), failure);
         assert_parity(&dispatch, "start_workflow", json!({"workflowName":"workflow-name","worktreePath":"/workspace with space","request":"日本語の依頼"}), expected).await;
-        let expected =
-            outcome(invoke_dispatch(&app, "abort_workflow", json!({"executionId": id})).await);
-        assert_eq!(expected.is_err(), failure);
-        assert_parity(
-            &dispatch,
-            "abort_workflow",
-            json!({"executionId":id}),
-            expected,
-        )
-        .await;
     }
     let commands = gateway.commands.lock().unwrap();
     assert_eq!(commands.starts.len(), 2);
@@ -520,8 +504,6 @@ pub async fn test_workflow変更_protoは実引数とruntime結果を保持す�
     assert_eq!(commands.starts[0].workflow_name, "workflow-name");
     assert_eq!(commands.starts[0].worktree_path, "/workspace with space");
     assert_eq!(commands.starts[0].request.as_deref(), Some("日本語の依頼"));
-    assert_eq!(commands.aborts.len(), 2);
-    assert_eq!(commands.aborts[0], commands.aborts[1]);
 }
 
 fn outcome<T: serde::Serialize, E: serde::Serialize>(result: Result<T, E>) -> Result<Value, Value> {

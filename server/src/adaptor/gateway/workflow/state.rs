@@ -2,9 +2,7 @@ use crate::adaptor::gateway::workflow::domain_mapping::{
     artifacts_to_domain, node_history_entries_to_domain, runtime_execution_state_to_domain,
     token_usage_to_domain, workflow_definition_to_domain,
 };
-pub use crate::domain::workflow::entities::workflow_execution::{
-    RuntimeNodeExecution as NodeExecution, RuntimeNodeExecutionStatus as NodeExecutionStatus,
-};
+pub use crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecution as NodeExecution;
 #[cfg(test)]
 pub use crate::domain::workflow::value_objects::FanoutChildSnapshot;
 use crate::domain::workflow::NodeKindName;
@@ -58,16 +56,8 @@ fn node_execution_to_domain(execution: NodeExecution) -> crate::domain::workflow
         },
         attempt: execution.attempt,
         process_presence: Default::default(),
-        status: match execution.status {
-            NodeExecutionStatus::Running => crate::domain::workflow::NodeExecutionStatus::Running,
-            NodeExecutionStatus::WaitingApproval => {
-                crate::domain::workflow::NodeExecutionStatus::WaitingApproval
-            }
-            NodeExecutionStatus::Succeeded => {
-                crate::domain::workflow::NodeExecutionStatus::Succeeded
-            }
-            NodeExecutionStatus::Aborted => crate::domain::workflow::NodeExecutionStatus::Aborted,
-        },
+        status: execution.status,
+        superseded_by: execution.superseded_by,
         session_id: execution.session_id,
         display_command: execution.display_command,
         shell: execution.shell,

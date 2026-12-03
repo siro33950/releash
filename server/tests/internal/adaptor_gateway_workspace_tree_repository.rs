@@ -1786,8 +1786,6 @@ pub async fn test_workspace_tree読取_追記された事実だけを足し最�
 
 #[tokio::test]
 pub async fn test_workspace_tree読取_終端の事実が追記された木は最初から読み直す() {
-    use releashd::test_support::integration::workflow::AbortRequestedFact;
-
     use releashd::test_support::integration::workflow::RuntimeExecutionState;
     // Given: 一度読んだ実行木
     let workspace = WorkspaceIdentity::new("/repo");
@@ -1805,14 +1803,9 @@ pub async fn test_workspace_tree読取_終端の事実が追記された木は�
     meta.node_name = node.node_name.unwrap();
 
     // When: 終端の事実が追記される
-    append_single_fact(
-        &store,
-        &meta,
-        &NodeFact::AbortRequested(AbortRequestedFact::default()),
-        10_000,
-    )
-    .await
-    .unwrap();
+    append_single_fact(&store, &meta, &NodeFact::ExecutionCompleted, 10_000)
+        .await
+        .unwrap();
     let folds = tree_fold_count();
     let held = repository
         .folded_tree("agent-session-1")
@@ -1822,7 +1815,7 @@ pub async fn test_workspace_tree読取_終端の事実が追記された木は�
 
     // Then: 最初から読み直し、store から直接 fold した結果と一致する
     assert_eq!(tree_fold_count(), folds + 1);
-    assert_eq!(*held.0.aggregate.state(), RuntimeExecutionState::Aborted);
+    assert_eq!(*held.0.aggregate.state(), RuntimeExecutionState::Completed);
     let direct = fold_tree_from(&FactLogReadBackend::Live(store), "agent-session-1")
         .await
         .unwrap()
@@ -2415,7 +2408,7 @@ pub async fn test_会話詳細の合成子_保存事実から部分完了と承�
 
 #[tokio::test]
 pub async fn test_全実行木読取_全worktreeを返し保持済みのfoldへ追記だけを反映する() {
-    use releashd::test_support::integration::workflow::{AbortRequestedFact, AgentSessionActivity};
+    use releashd::test_support::integration::workflow::AgentSessionActivity;
     // Given
     let first = WorkspaceIdentity::new("/repo/first");
     let second = WorkspaceIdentity::new("/repo/second");
@@ -2485,14 +2478,9 @@ pub async fn test_全実行木読取_全worktreeを返し保持済みのfoldへ�
     );
     assert_eq!(changed[1], before[1]);
     assert_eq!(tree_fold_count(), folds);
-    append_single_fact(
-        &store,
-        &meta,
-        &NodeFact::AbortRequested(AbortRequestedFact::default()),
-        11_000,
-    )
-    .await
-    .unwrap();
+    append_single_fact(&store, &meta, &NodeFact::ExecutionCompleted, 11_000)
+        .await
+        .unwrap();
     let completed = repository.load_all_trees().await.unwrap().0;
     let direct = SqliteWorkspaceTreeRepository::new(
         store.clone(),

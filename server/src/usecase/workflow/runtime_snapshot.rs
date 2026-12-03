@@ -133,6 +133,7 @@ fn runtime_node_execution_to_domain(
         kind: execution.kind,
         attempt: execution.attempt,
         process_presence: Default::default(),
+        superseded_by: execution.superseded_by,
         status: match execution.status {
             RuntimeNodeExecutionStatus::Running => {
                 crate::domain::workflow::NodeExecutionStatus::Running
@@ -140,11 +141,8 @@ fn runtime_node_execution_to_domain(
             RuntimeNodeExecutionStatus::WaitingApproval => {
                 crate::domain::workflow::NodeExecutionStatus::WaitingApproval
             }
-            RuntimeNodeExecutionStatus::Succeeded => {
-                crate::domain::workflow::NodeExecutionStatus::Succeeded
-            }
-            RuntimeNodeExecutionStatus::Aborted => {
-                crate::domain::workflow::NodeExecutionStatus::Aborted
+            RuntimeNodeExecutionStatus::Completed => {
+                crate::domain::workflow::NodeExecutionStatus::Completed
             }
         },
         session_id: execution.session_id,

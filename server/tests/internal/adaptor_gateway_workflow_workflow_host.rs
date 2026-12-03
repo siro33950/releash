@@ -47,7 +47,6 @@ use releashd::test_support::integration::workflow::SubmitOutputCommand;
 use releashd::test_support::integration::workflow::TransitionOutcome;
 use releashd::test_support::integration::workflow::WorkflowControlPlaneUsecase;
 use releashd::test_support::integration::workflow::WorkflowDefaults;
-use releashd::test_support::integration::workflow::WorkflowDefinitionContent;
 use releashd::test_support::integration::workflow::WorkflowEvent;
 use releashd::test_support::integration::workflow::WorkflowExecutionInsert;
 use releashd::test_support::integration::workflow::WorkflowRuntimeCommandGateway;
@@ -79,7 +78,6 @@ pub async fn test_実行木読取_load_execution_revisionで失敗分類を保�
 #[tokio::test]
 pub async fn test_実行木archive_状態確認後の自然完了で再登録できなくても終了状態を保って隠す() {
     use releashd::test_support::integration::workflow::ExecutionTreeArchiveRepository;
-    use releashd::test_support::integration::workflow::NodeFact;
     // Given
     let fixture = archive_fixture();
     let id = archive_workflow(&fixture).await;
@@ -121,17 +119,10 @@ pub async fn test_実行木archive_状態確認後の自然完了で再登録で
         1
     );
     assert!(fixture.sessions.live_sessions.lock().unwrap().is_empty());
-    assert!(
-        !releashd::test_support::integration::workflow::read_tree_records(&fixture.store, &id)
-            .await
-            .unwrap()
-            .iter()
-            .any(|record| matches!(record.fact, NodeFact::AbortRequested(_)))
-    );
 }
 
 #[tokio::test]
-pub async fn test_起動時recovery_gcのabortと直列化しarchive後に実行木もプロセスも復元しない() {
+pub async fn test_起動時recovery_gcのarchiveと直列化しarchive後に実行木もプロセスも復元しない() {
     use releashd::test_support::integration::persistence::ExecutionTreeGc;
     use releashd::test_support::integration::workflow::NodeFactMeta;
     use releashd::test_support::integration::workflow::StartedFact;
@@ -232,7 +223,7 @@ pub async fn test_起動時recovery_gcのabortと直列化しarchive後に実行
         // Then
         assert_eq!(
             fixture.repository.target(id).await.unwrap().status,
-            ExecutionStatus::Aborted
+            ExecutionStatus::Running
         );
         assert!(fixture.sessions.prepared.lock().unwrap().is_empty());
         assert!(fixture.sessions.activated.lock().unwrap().is_empty());
@@ -354,10 +345,9 @@ pub async fn test_起動時recovery_通常起動と同じsessionを一度だけ�
             .count(),
         1
     );
-    assert!(!records.iter().any(|record| matches!(
-        record.fact,
-        NodeFact::RuntimeFailureObserved(_) | NodeFact::AbortRequested(_)
-    )));
+    assert!(!records
+        .iter()
+        .any(|record| matches!(record.fact, NodeFact::RuntimeFailureObserved(_))));
 }
 
 #[tokio::test]
@@ -472,8 +462,9 @@ pub async fn test_workflow起動_構築時に渡した保存先のfacetをsessio
 }
 
 #[tokio::test]
-pub async fn test_workflow永続化_本番構成で起動から完了とabortまで状態ファイルを作らない() {
-    for status in [ExecutionStatus::Completed, ExecutionStatus::Aborted] {
+pub async fn test_workflow永続化_本番構成で起動から完了まで状態ファイルを作らない() {
+    {
+        let status = ExecutionStatus::Completed;
         // Given
         let directory = tempfile::tempdir().unwrap();
         let store = LocalEventStore::open(LocalEventStoreConfig::production(
@@ -519,11 +510,7 @@ pub async fn test_workflow永続化_本番構成で起動から完了とabortま
         assert!(!directory.path().join("workflow_executions").exists());
 
         // When
-        if status == ExecutionStatus::Aborted {
-            host.abort_workflow_execution(&app, &execution_id, None)
-                .await
-                .unwrap();
-        } else {
+        {
             let node = &snapshot.node_executions[0];
             let control = WorkflowControlPlaneUsecase::new(
                 releashd::test_support::integration::platform::shared().clone(),
@@ -675,13 +662,13 @@ pub async fn test_実行木archive_gcはrepository_rootのない旧実行木も�
     );
     assert_eq!(
         fixture.repository.target(id).await.unwrap().status,
-        ExecutionStatus::Aborted
+        ExecutionStatus::Running
     );
     assert!(fixture.sessions.live_sessions.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
-pub async fn test_実行木archive_workflowをabortして停止完了後に隠し起動枠を解放する() {
+pub async fn test_実行木archive_workflowのsessionを止め一覧から隠す() {
     // Given
     let fixture = archive_fixture();
     let id = archive_workflow(&fixture).await;
@@ -692,32 +679,16 @@ pub async fn test_実行木archive_workflowをabortして停止完了後に隠�
     assert!(fixture.sessions.live_sessions.lock().unwrap().is_empty());
     assert_eq!(
         fixture.repository.target(&id).await.unwrap().status,
-        ExecutionStatus::Aborted
+        ExecutionStatus::Running
     );
     assert_eq!(fixture.visible_root_count("/missing/worktree").await, 0);
     let facts =
         releashd::test_support::integration::workflow::read_tree_records(&fixture.store, &id)
             .await
             .unwrap();
-    let abort = facts
+    assert!(facts
         .iter()
-        .position(|record| {
-            matches!(
-                record.fact,
-                releashd::test_support::integration::workflow::NodeFact::AbortRequested(_)
-            )
-        })
-        .unwrap();
-    let archive = facts
-        .iter()
-        .position(|record| {
-            matches!(
-                record.fact,
-                releashd::test_support::integration::workflow::NodeFact::ArchiveRequested(_)
-            )
-        })
-        .unwrap();
-    assert!(abort < archive);
+        .any(|record| matches!(record.fact, NodeFact::ArchiveRequested(_))));
     let next = archive_workflow(&fixture).await;
     assert_ne!(id, next);
 }
@@ -756,7 +727,7 @@ pub async fn test_実行木archive_provider_idのない単独sessionも同じ操
     assert!(fixture.sessions.live_sessions.lock().unwrap().is_empty());
     assert_eq!(
         fixture.repository.target(id).await.unwrap().status,
-        ExecutionStatus::Aborted
+        ExecutionStatus::Running
     );
     assert_eq!(
         fixture
@@ -771,7 +742,7 @@ pub async fn test_実行木archive_provider_idのない単独sessionも同じ操
 }
 
 #[tokio::test]
-pub async fn test_実行木archive_abort書込失敗ではarchiveを記録しない() {
+pub async fn test_実行木archive_書込失敗ではarchiveを記録しない() {
     // Given
     let fixture = archive_fixture();
     let id = archive_workflow(&fixture).await;
@@ -782,6 +753,7 @@ pub async fn test_実行木archive_abort書込失敗ではarchiveを記録しな
         fixture.runtime.archive_execution_tree(&id)
     )
     .await
+    .unwrap()
     .is_err());
     // Then
     assert_eq!(
@@ -856,13 +828,13 @@ pub async fn test_実行木archive_gcはgit登録の消失だけで判定する(
     );
     assert_eq!(
         fixture.repository.target(&id).await.unwrap().status,
-        ExecutionStatus::Aborted
+        ExecutionStatus::Running
     );
     assert!(fixture.sessions.live_sessions.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
-pub async fn test_実行木archive_停止失敗では隠さず再実行で完了する() {
+pub async fn test_実行木archive_停止失敗でもarchiveを保持し再実行で停止する() {
     let fixture = archive_fixture();
     let id = archive_workflow(&fixture).await;
     fixture
@@ -870,16 +842,19 @@ pub async fn test_実行木archive_停止失敗では隠さず再実行で完了
         .stop_fails
         .store(true, std::sync::atomic::Ordering::SeqCst);
     assert!(fixture.runtime.archive_execution_tree(&id).await.is_err());
-    assert!(fixture
-        .repository
-        .archive_snapshot_for(std::slice::from_ref(&id))
-        .await
-        .unwrap()
-        .records
-        .is_empty());
+    assert_eq!(
+        fixture
+            .repository
+            .archive_snapshot_for(std::slice::from_ref(&id))
+            .await
+            .unwrap()
+            .records
+            .len(),
+        1
+    );
     assert_eq!(
         fixture.repository.target(&id).await.unwrap().status,
-        ExecutionStatus::Aborted
+        ExecutionStatus::Running
     );
     fixture
         .sessions
@@ -901,16 +876,11 @@ pub async fn test_実行木archive_停止失敗では隠さず再実行で完了
 
 #[tokio::test]
 pub async fn test_実行木archive_終了済みは状態を保持しrestoreでも再開しない() {
-    for status in [ExecutionStatus::Aborted, ExecutionStatus::Completed] {
+    {
+        let status = ExecutionStatus::Completed;
         let fixture = archive_fixture();
         let id = archive_workflow(&fixture).await;
-        if status == ExecutionStatus::Aborted {
-            fixture
-                .host
-                .abort_workflow_execution(&fixture.app, &id, None)
-                .await
-                .unwrap();
-        } else {
+        {
             let state = fixture
                 .host
                 .get_state_by_execution_id(&fixture.app, &id)
@@ -951,22 +921,11 @@ pub async fn test_実行木archive_終了済みは状態を保持しrestoreで�
             .records
             .is_empty());
         assert!(fixture.sessions.live_sessions.lock().unwrap().is_empty());
-        let facts =
-            releashd::test_support::integration::workflow::read_tree_records(&fixture.store, &id)
-                .await
-                .unwrap();
-        assert_eq!(
-            facts
-                .iter()
-                .filter(|record| matches!(record.fact, NodeFact::AbortRequested(_)))
-                .count(),
-            usize::from(status == ExecutionStatus::Aborted)
-        );
     }
 }
 
 #[tokio::test]
-pub async fn test_実行木archive_command停止完了まではarchiveを記録しない() {
+pub async fn test_実行木archive_command停止を待つ間もarchiveの記録を保持する() {
     use releashd::test_support::integration::workflow::CommandSpec;
 
     use releashd::test_support::integration::workflow::NodeKind;
@@ -1028,25 +987,29 @@ pub async fn test_実行木archive_command停止完了まではarchiveを記録�
         );
     let archive = fixture.runtime.archive_worktree("/missing/worktree/");
     tokio::pin!(archive);
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(30), &mut archive)
+    crate::adaptor_gateway_workflow_workflow_host_test_helpers::poll_until_pending(
+        archive.as_mut(),
+        || {
+            fixture
+                .host
+                .node_processes
+                .test_active_commands()
+                .lock()
+                .unwrap()
+                .is_empty()
+        },
+    )
+    .await;
+    assert_eq!(
+        fixture
+            .repository
+            .archive_snapshot_for(&[id.into()])
             .await
-            .is_err()
+            .unwrap()
+            .records
+            .len(),
+        1
     );
-    assert!(fixture
-        .host
-        .node_processes
-        .test_active_commands()
-        .lock()
-        .unwrap()
-        .is_empty());
-    assert!(fixture
-        .repository
-        .archive_snapshot_for(&[id.into()])
-        .await
-        .unwrap()
-        .records
-        .is_empty());
     stopped.send(()).unwrap();
     archive.await.unwrap();
 }
@@ -1176,7 +1139,7 @@ pub async fn test_実行木archive_gcは単独sessionの所属repoだけの読�
         // Then
         assert_eq!(
             fixture.repository.target(id).await.unwrap().status,
-            ExecutionStatus::Aborted
+            ExecutionStatus::Running
         );
         assert!(fixture.sessions.live_sessions.lock().unwrap().is_empty());
         assert_eq!(worktree_path.exists(), folder_remains);
@@ -1227,7 +1190,6 @@ pub async fn test_実行木restore_同じarchive期間への並行要求は一�
 #[tokio::test]
 pub async fn test_worktree削除中_外部変更を拒否して読み取りと内部archiveを許可する() {
     use releashd::test_support::integration::platform::WorktreeExecutionArchiver;
-    use releashd::test_support::integration::workflow::AbortExecutionCommand;
     use releashd::test_support::integration::workflow::ApprovalCommand;
     use releashd::test_support::integration::workflow::ResumeSessionNodeCommand;
     use releashd::test_support::integration::workflow::RetryNodeCommand;
@@ -1262,14 +1224,6 @@ pub async fn test_worktree削除中_外部変更を拒否して読み取りと�
         fixture
             .runtime
             .restore_execution_tree(&id)
-            .await
-            .unwrap_err(),
-        fixture
-            .runtime
-            .abort_execution(AbortExecutionCommand {
-                execution_id: id.clone(),
-                expected_node_name: None,
-            })
             .await
             .unwrap_err(),
         fixture
@@ -1337,7 +1291,7 @@ pub async fn test_worktree削除中_外部変更を拒否して読み取りと�
         .unwrap();
     assert_eq!(
         fixture.repository.target(&id).await.unwrap().status,
-        ExecutionStatus::Aborted
+        ExecutionStatus::Running
     );
     assert!(fixture.sessions.live_sessions.lock().unwrap().is_empty());
     assert!(
@@ -1474,7 +1428,7 @@ async fn assert_legacy_linked_worktree_gc(remove_directory: bool, remove_before_
     );
     assert_eq!(
         fixture.repository.target(id).await.unwrap().status,
-        ExecutionStatus::Aborted
+        ExecutionStatus::Running
     );
     assert_eq!(path.exists(), !remove_directory);
 }
@@ -1581,7 +1535,7 @@ pub async fn test_記録からの操作_完了済み単独sessionは再開後も
         .iter()
         .find(|node| node.id == id)
         .unwrap();
-    assert_eq!(node.status, NodeExecutionStatus::Succeeded);
+    assert_eq!(node.status, NodeExecutionStatus::Completed);
     assert_eq!(
         node.completion_signals,
         releashd::test_support::integration::workflow::NodeCompletionSignalState::Pending
@@ -1625,8 +1579,6 @@ pub async fn test_起動時前進_恒久失敗でもabortせず他の木を進�
     .await
     .unwrap();
     // Then
-    assert!(!failed_records.iter().any(|record| matches!(&record.fact,
-        releashd::test_support::integration::workflow::NodeFact::AbortRequested(fact) if fact.reason.as_ref().is_some_and(|reason| reason.contains("missing-startup-facet-1840")))));
     assert_eq!(
         host.load_execution(&fixture.app, &failed.execution_id)
             .await
@@ -1766,10 +1718,7 @@ pub async fn test_起動時前進_reply喪失後は保存済みなら続行し�
                 .count(),
             usize::from(persisted)
         );
-        assert_eq!(
-            records.iter().filter(|record| matches!(&record.fact, NodeFact::AbortRequested(fact) if fact.reason.as_ref().is_some_and(|reason| reason.contains("startup advancement commit failed")))).count(),
-            0
-        );
+
         assert_eq!(
             host.load_execution(&fixture.app, &interrupted.execution_id)
                 .await
@@ -1869,14 +1818,7 @@ pub async fn test_起動時session紐付け_reply喪失後は保存済みなら�
                 usize::from(persisted)
             );
         }
-        let aborts = records
-            .iter()
-            .filter_map(|record| match &record.fact {
-                NodeFact::AbortRequested(fact) => Some(fact),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert!(aborts.is_empty());
+
         assert!(host
             .load_execution(&fixture.app, &interrupted.execution_id)
             .await
@@ -1913,180 +1855,6 @@ pub async fn test_起動時session紐付け_reply喪失後は保存済みなら�
             healthy_records
         );
         assert!(host.test_startup_retries().lock().await.is_empty());
-    }
-}
-
-#[tokio::test]
-pub async fn test_worktree排他_再起動直後の記録を使い占有実行をエラーに含む() {
-    // Given
-    let fixture = crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture::new(0);
-    let active = fixture
-        .persist_started("  main: {session: {provider: codex}}\n", "/repo")
-        .await;
-    let host = fixture.restarted_host();
-    let attempted: WorkflowDefinitionContent = serde_saphyr::from_str("name: attempted\ndescription: test\nnodes:\n  main: {session: {provider: codex, facets: {instruction: policy-confirmation}}}\n").unwrap();
-    // When
-    let error = host
-        .start_resolved_workflow(&fixture.app, attempted, "/repo".into(), None)
-        .await
-        .unwrap_err();
-    // Then
-    let message = error.to_string();
-    assert!(message.contains("Worktree '/repo'"));
-    assert!(message.contains(&active.execution_id));
-    assert!(message.contains("isolated"));
-    assert!(!message.contains("attempted"));
-    assert!(fixture.sessions.prepared.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-pub async fn test_worktree排他_同時起動は一件だけ成功し外部abort後は起動できる() {
-    // Given
-    let fixture = crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture::new(0);
-    let workflow: WorkflowDefinitionContent = serde_saphyr::from_str("name: concurrent\ndescription: test\nnodes:\n  main: {session: {provider: codex, facets: {instruction: policy-confirmation}}}\n").unwrap();
-    let facet_guard = fixture.host.test_execution_facet_contents().lock().await;
-    // When
-    let mut first = Box::pin(fixture.host.start_resolved_workflow(
-        &fixture.app,
-        workflow.clone(),
-        "/repo".into(),
-        None,
-    ));
-    assert!(futures_util::poll!(first.as_mut()).is_pending());
-    let mut second = Box::pin(fixture.host.start_resolved_workflow(
-        &fixture.app,
-        workflow.clone(),
-        "/repo".into(),
-        None,
-    ));
-    assert!(futures_util::poll!(second.as_mut()).is_pending());
-    drop(facet_guard);
-    let (first, second) = tokio::join!(first, second);
-    // Then
-    assert_eq!(usize::from(first.is_ok()) + usize::from(second.is_ok()), 1);
-    let (id, error) = match (first, second) {
-        (Ok(id), Err(error)) | (Err(error), Ok(id)) => (id, error),
-        _ => unreachable!(),
-    };
-    assert!(error.to_string().contains(&id));
-    releashd::test_support::integration::workflow::append_facts_for_events(
-        &fixture.store,
-        &[WorkflowEvent::ExecutionAborted {
-            execution_id: id,
-            aborted_node: None,
-            timestamp: current_timestamp(),
-        }],
-    )
-    .await
-    .unwrap();
-    assert!(fixture
-        .host
-        .start_resolved_workflow(&fixture.app, workflow, "/repo".into(), None,)
-        .await
-        .is_ok());
-}
-
-#[tokio::test]
-pub async fn test_worktree排他_abort待機中も別worktreeは起動し同一worktreeだけ待つ() {
-    for (abort_succeeds, before_commit) in [(true, true), (false, true), (true, false)] {
-        // Given
-        let fixture = crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture::new(0);
-        let active = fixture
-            .persist_started("  main: {session: {provider: codex}}\n", "/repo")
-            .await;
-        let workflow: WorkflowDefinitionContent = serde_saphyr::from_str("name: concurrent\ndescription: test\nnodes:\n  main: {session: {provider: codex, facets: {instruction: policy-confirmation}}}\n").unwrap();
-        let gate = fixture
-            .host
-            .runtime_activation_gate(&active.execution_id)
-            .await;
-        let activation_guard = if before_commit {
-            Some(gate.test_lock().lock().await)
-        } else {
-            None
-        };
-        let shutdown_guard = if before_commit {
-            None
-        } else {
-            Some(fixture.host.test_active_command_executions().lock().await)
-        };
-        let mut abort = Box::pin(fixture.host.abort_workflow_execution(
-            &fixture.app,
-            &active.execution_id,
-            if abort_succeeds {
-                None
-            } else {
-                Some("other-node")
-            },
-        ));
-        if before_commit {
-            crate::adaptor_gateway_workflow_workflow_host_test_helpers::poll_until_pending(
-                abort.as_mut(),
-                || Arc::strong_count(&gate) > 1,
-            )
-            .await;
-        } else {
-            tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                tokio::select! {
-                    _ = abort.as_mut() => panic!("abort must wait for shutdown"),
-                    _ = async {
-                        while fixture.host.load_execution(&fixture.app, &active.execution_id).await.unwrap().is_active() {
-                            tokio::task::yield_now().await;
-                        }
-                    } => {},
-                }
-            }).await.unwrap();
-        }
-
-        // When
-        let mut same = Box::pin(fixture.host.start_resolved_workflow(
-            &fixture.app,
-            workflow.clone(),
-            "/repo/".into(),
-            None,
-        ));
-        assert!(futures_util::poll!(same.as_mut()).is_pending());
-        let other_id = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            fixture
-                .host
-                .start_resolved_workflow(&fixture.app, workflow, "/other".into(), None),
-        )
-        .await
-        .expect("別worktreeの起動はAbortの終了を待たない")
-        .unwrap();
-
-        // Then
-        assert_eq!(
-            fixture
-                .host
-                .load_execution(&fixture.app, &active.execution_id)
-                .await
-                .unwrap()
-                .is_active(),
-            before_commit
-        );
-        assert!(
-            !releashd::test_support::integration::workflow::read_tree_records(
-                &fixture.store,
-                &other_id
-            )
-            .await
-            .unwrap()
-            .is_empty()
-        );
-        assert!(futures_util::poll!(same.as_mut()).is_pending());
-        drop(activation_guard);
-        drop(shutdown_guard);
-        assert_eq!(abort.await.is_ok(), abort_succeeds);
-        let result = same.await;
-        if abort_succeeds {
-            assert_ne!(result.unwrap(), active.execution_id);
-        } else {
-            assert!(result
-                .unwrap_err()
-                .to_string()
-                .contains(&active.execution_id));
-        }
     }
 }
 
@@ -2149,11 +1917,7 @@ pub async fn test_commit排他_別実行木のcommitとcommand起動判定を妨
             .unwrap()
     );
     drop(other);
-    fixture
-        .host
-        .abort_workflow_execution(&fixture.app, &second.execution_id, None)
-        .await
-        .unwrap();
+    fixture.archive_tree(&second.execution_id).await.unwrap();
     let mut spawn = Box::pin(
         fixture
             .host
@@ -2196,71 +1960,6 @@ pub async fn test_worktree排他_待機者と共有し不要なlockを保持し�
     let locks = fixture.host.test_workflow_start_locks().lock().await;
     assert_eq!(locks.len(), 1);
     assert!(locks.contains_key("/other"));
-}
-
-#[tokio::test]
-pub async fn test_worktree排他_abort対象の所在地を読めなければ記録を変更せずエラーにする() {
-    // Given
-    let fixture = crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture::new(0);
-    let active = fixture
-        .persist_started("  main: {session: {provider: codex}}\n", "/repo")
-        .await;
-    let records = releashd::test_support::integration::workflow::read_tree_records(
-        &fixture.store,
-        &active.execution_id,
-    )
-    .await
-    .unwrap();
-    let mut broken = releashd::test_support::integration::workflow::pending_single_fact(
-        &records[0].meta,
-        &records[0].fact,
-        1_000,
-    )
-    .unwrap();
-    broken.row.tree_id = "broken".into();
-    broken.row.detail = "{".into();
-    fixture
-        .store
-        .append_node_event(broken.row, Some(1_000))
-        .await
-        .unwrap();
-    let mut unavailable = fixture.app.clone();
-    unavailable.store = None;
-
-    // When / Then
-    assert!(matches!(
-        fixture
-            .host
-            .abort_workflow_execution(&unavailable, &active.execution_id, None)
-            .await,
-        Err(WorkflowRuntimeError::SessionStore(_))
-    ));
-    assert!(
-        matches!(fixture.host.abort_workflow_execution(&fixture.app, "missing", None).await,
-        Err(WorkflowRuntimeError::ExecutionNotFound(id)) if id == "missing")
-    );
-    assert!(matches!(
-        fixture
-            .host
-            .abort_workflow_execution(&fixture.app, "broken", None)
-            .await,
-        Err(WorkflowRuntimeError::ExecutionNotFound(id)) if id == "broken"
-    ));
-    assert_eq!(
-        releashd::test_support::integration::workflow::read_tree_records(
-            &fixture.store,
-            &active.execution_id
-        )
-        .await
-        .unwrap(),
-        records
-    );
-    assert!(fixture
-        .host
-        .test_workflow_start_locks()
-        .lock()
-        .await
-        .is_empty());
 }
 
 fn command_input(snapshot: &RuntimeCommitSnapshot) -> CommandExecutionInput {
@@ -2439,9 +2138,9 @@ pub async fn test_commit結果不明_一部や別内容は競合とし保存済�
                     *timestamp += 1.0;
                 }
             }
-            "complete" => concurrent.push(WorkflowEvent::ExecutionAborted {
+            "complete" => concurrent.push(WorkflowEvent::ExecutionCompleted {
                 execution_id: snapshot.execution_id.clone(),
-                aborted_node: None,
+                total_token_usage: Default::default(),
                 timestamp: 4.0,
             }),
             _ => unreachable!(),
@@ -2549,7 +2248,7 @@ pub async fn test_commit競合_候補作成後に外部が保存した事実を�
         .await
         .unwrap();
     let mut candidate = before.clone();
-    candidate.transition_aborted();
+    candidate.complete();
     let records = releashd::test_support::integration::workflow::read_tree_records(
         &fixture.store,
         &snapshot.execution_id,
@@ -2582,9 +2281,9 @@ pub async fn test_commit競合_候補作成後に外部が保存した事実を�
                 before,
                 candidate,
                 TransitionOutcome::Applied,
-                &[WorkflowEvent::ExecutionAborted {
+                &[WorkflowEvent::ExecutionCompleted {
                     execution_id: snapshot.execution_id.clone(),
-                    aborted_node: None,
+                    total_token_usage: Default::default(),
                     timestamp: current_timestamp(),
                 }],
                 Vec::new(),
@@ -2796,69 +2495,6 @@ pub async fn test_記録からのretry_外部writerが作った最新attemptを�
 }
 
 #[tokio::test]
-pub async fn test_abort競合_外部writerの追記後も最新記録を中止する() {
-    // Given
-    let fixture = crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture::new(0);
-    let snapshot = fixture
-        .persist_started("  main: {command: true}\n", "/repo")
-        .await;
-    let meta = releashd::test_support::integration::workflow::read_tree_records(
-        &fixture.store,
-        &snapshot.execution_id,
-    )
-    .await
-    .unwrap()[0]
-        .meta
-        .clone();
-    let commit_lock = fixture.host.commit_lock(&snapshot.execution_id).await;
-    let guard = commit_lock.lock().await;
-    let mut abort = Box::pin(fixture.host.abort_workflow_execution(
-        &fixture.app,
-        &snapshot.execution_id,
-        None,
-    ));
-    crate::adaptor_gateway_workflow_workflow_host_test_helpers::poll_until_pending(
-        abort.as_mut(),
-        || Arc::strong_count(&commit_lock) > 1,
-    )
-    .await;
-    // When
-    releashd::test_support::integration::workflow::append_single_fact(
-        &fixture.store,
-        &meta,
-        &NodeFact::CommandSpawned(
-            releashd::test_support::integration::workflow::CommandSpawnedFact {
-                display_command: "external".into(),
-                shell: None,
-                cwd: None,
-            },
-        ),
-        2000,
-    )
-    .await
-    .unwrap();
-    drop(guard);
-    abort.await.unwrap();
-    // Then
-    let records = releashd::test_support::integration::workflow::read_tree_records(
-        &fixture.store,
-        &snapshot.execution_id,
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        records
-            .iter()
-            .filter(|record| matches!(record.fact, NodeFact::AbortRequested(_)))
-            .count(),
-        1
-    );
-    assert!(records
-        .iter()
-        .any(|record| matches!(record.fact, NodeFact::CommandSpawned(_))));
-}
-
-#[tokio::test]
 pub async fn test_command結果競合_最新記録で成功を保存し終端なら理由付きで反映しない() {
     for abort in [false, true] {
         // Given
@@ -2893,7 +2529,7 @@ pub async fn test_command結果競合_最新記録で成功を保存し終端な
             &fixture.store,
             &meta,
             &if abort {
-                NodeFact::AbortRequested(Default::default())
+                NodeFact::ExecutionCompleted
             } else {
                 NodeFact::CommandSpawned(
                     releashd::test_support::integration::workflow::CommandSpawnedFact {
@@ -2962,9 +2598,9 @@ pub async fn test_command結果競合_最新記録で成功を保存し終端な
 }
 
 #[tokio::test]
-pub async fn test_操作競合_abortとcommand結果は4回を超えて収束し障害事実を追加しない() {
+pub async fn test_操作競合_command結果は4回を超えて収束し障害事実を追加しない() {
     const CONFLICT_COUNT: usize = 5;
-    for command in [false, true] {
+    {
         // Given
         releashd::test_support::integration::platform::install_capturing_logger();
         let fixture = crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture::new(0);
@@ -2982,20 +2618,11 @@ pub async fn test_操作競合_abortとcommand結果は4回を超えて収束し
             .clone();
         let commit_lock = fixture.host.commit_lock(&snapshot.execution_id).await;
         let mut guard = commit_lock.lock().await;
-        let mut operation = Box::pin(async {
-            if command {
-                fixture
-                    .host
-                    .finish_command_execution(&fixture.app, input.clone(), Ok(command_output()))
-                    .await;
-                Ok(())
-            } else {
-                fixture
-                    .host
-                    .abort_workflow_execution(&fixture.app, &snapshot.execution_id, None)
-                    .await
-            }
-        });
+        let mut operation = Box::pin(fixture.host.finish_command_execution(
+            &fixture.app,
+            input,
+            Ok(command_output()),
+        ));
         // When
         for attempt in 0..CONFLICT_COUNT {
             crate::adaptor_gateway_workflow_workflow_host_test_helpers::poll_until_pending(
@@ -3029,9 +2656,8 @@ pub async fn test_操作競合_abortとcommand結果は4回を超えて収束し
                 _ = operation.as_mut() => panic!("operation must retry after conflict"),
             };
         }
-        let result = operation.await;
+        operation.await;
         // Then
-        result.unwrap();
         let records = releashd::test_support::integration::workflow::read_tree_records(
             &fixture.store,
             &snapshot.execution_id,
@@ -3098,9 +2724,9 @@ pub async fn test_command起動失敗競合_最新attemptへ保存し終端や�
             // When
             let timestamp = current_timestamp();
             let events = match change {
-                "abort" => vec![WorkflowEvent::ExecutionAborted {
+                "abort" => vec![WorkflowEvent::ExecutionCompleted {
                     execution_id: input.test_execution_id().clone(),
-                    aborted_node: None,
+                    total_token_usage: Default::default(),
                     timestamp,
                 }],
                 "retry" => vec![
@@ -3333,9 +2959,9 @@ pub async fn test_session準備競合_最新記録で紐付けを再評価し準
             releashd::test_support::integration::workflow::append_facts_for_events(
                 &fixture.store,
                 &[match change {
-                    "abort" => WorkflowEvent::ExecutionAborted {
+                    "abort" => WorkflowEvent::ExecutionCompleted {
                         execution_id: snapshot.execution_id.clone(),
-                        aborted_node: None,
+                        total_token_usage: Default::default(),
                         timestamp: current_timestamp(),
                     },
                     "attached" => WorkflowEvent::SessionAttached {
@@ -3469,9 +3095,9 @@ pub async fn test_自動再起動競合_最新記録で再評価し上限まで�
             releashd::test_support::integration::workflow::append_facts_for_events(
                 &fixture.store,
                 &[if change == "abort" {
-                    WorkflowEvent::ExecutionAborted {
+                    WorkflowEvent::ExecutionCompleted {
                         execution_id: snapshot.execution_id.clone(),
-                        aborted_node: None,
+                        total_token_usage: Default::default(),
                         timestamp: current_timestamp(),
                     }
                 } else {
@@ -4022,7 +3648,7 @@ pub async fn test_command完了監視_起動元の期限後も完了を反映し
         .iter()
         .find(|node| node.id == id)
         .unwrap();
-    assert_eq!(node.status, NodeExecutionStatus::Succeeded);
+    assert_eq!(node.status, NodeExecutionStatus::Completed);
     assert!(fixture
         .host
         .test_command_completion_observers()
@@ -4345,7 +3971,7 @@ pub(crate) mod workflow_host_tests {
                 let expected = if require_approval {
                     NodeExecutionStatus::WaitingApproval
                 } else {
-                    NodeExecutionStatus::Succeeded
+                    NodeExecutionStatus::Completed
                 };
                 assert_eq!(
                     snapshot
@@ -4406,7 +4032,7 @@ pub(crate) mod workflow_host_tests {
                 assert!(completed
                     .node_executions
                     .iter()
-                    .all(|node| node.status == NodeExecutionStatus::Succeeded));
+                    .all(|node| node.status == NodeExecutionStatus::Completed));
                 let folded = releashd::test_support::integration::workflow::fold_tree_from(
                     &releashd::test_support::integration::workflow::FactLogReadBackend::Live(
                         store.clone(),
@@ -4417,7 +4043,7 @@ pub(crate) mod workflow_host_tests {
                 .unwrap()
                 .unwrap();
                 let replayed = folded.aggregate.node_execution(&node_execution_id).unwrap();
-                assert_eq!(replayed.status, NodeExecutionStatus::Succeeded);
+                assert_eq!(replayed.status, NodeExecutionStatus::Completed);
                 assert_eq!(replayed.artifact.as_ref().unwrap()["ok"], exit_code == 0);
                 assert_eq!(replayed.artifact.as_ref().unwrap()["exit_code"], exit_code);
                 assert_eq!(*folded.aggregate.state(), RuntimeExecutionState::Completed);
@@ -4666,7 +4292,7 @@ pub(crate) mod workflow_host_tests {
             assert_eq!(
                 current.node_executions[0].status,
                 if durable {
-                    NodeExecutionStatus::Succeeded
+                    NodeExecutionStatus::Completed
                 } else {
                     NodeExecutionStatus::WaitingApproval
                 }
@@ -5641,9 +5267,9 @@ nodes:
                 .unwrap();
             releashd::test_support::integration::workflow::append_facts_for_events(
                 &fixture.store,
-                &[WorkflowEvent::ExecutionAborted {
+                &[WorkflowEvent::ExecutionCompleted {
                     execution_id: session_id.to_string(),
-                    aborted_node: None,
+                    total_token_usage: Default::default(),
                     timestamp: 2.0,
                 }],
             )
@@ -5750,7 +5376,7 @@ nodes:
                 node.completion_signals,
                 releashd::test_support::integration::workflow::NodeCompletionSignalState::Pending
             );
-            assert_eq!(node.status, NodeExecutionStatus::Succeeded);
+            assert_eq!(node.status, NodeExecutionStatus::Completed);
             assert_eq!(
                 folded.session_activities[session_id],
                 releashd::test_support::integration::workflow::AgentSessionActivity::AwaitingInstruction
@@ -6093,7 +5719,7 @@ nodes:
                 assert_eq!(
                     node.status,
                     if tree_id == standalone_id {
-                        NodeExecutionStatus::Succeeded
+                        NodeExecutionStatus::Completed
                     } else {
                         NodeExecutionStatus::Running
                     }
@@ -6195,10 +5821,7 @@ nodes:
             let second = host
                 .start_resolved_workflow(&app, workflow, EFFECT_WORKTREE_PATH.to_string(), None)
                 .await;
-            assert!(matches!(
-                second,
-                Err(WorkflowRuntimeError::AlreadyActive(_))
-            ));
+            assert_ne!(second.unwrap(), workflow_id);
         }
 
         async fn wait_for_single_terminal_stop(fixture: &RuntimeEffectFixture) {
@@ -6260,7 +5883,7 @@ nodes:
             assert!(result.is_ok(), "unexpected provider Stop error: {result:?}");
             assert_eq!(
                 persisted_node_status(&fixture).await,
-                NodeExecutionStatus::Succeeded
+                NodeExecutionStatus::Completed
             );
             wait_for_single_terminal_stop(&fixture).await;
             let page = fixture
@@ -6303,7 +5926,7 @@ nodes:
             assert!(result.is_ok(), "unexpected Submit error: {result:?}");
             assert_eq!(
                 persisted_node_status(&fixture).await,
-                NodeExecutionStatus::Succeeded
+                NodeExecutionStatus::Completed
             );
             wait_for_single_terminal_stop(&fixture).await;
         }
@@ -6419,7 +6042,7 @@ nodes:
             assert!(result.is_ok(), "unexpected provider Stop error: {result:?}");
             assert_eq!(
                 persisted_node_status(&fixture).await,
-                NodeExecutionStatus::Succeeded
+                NodeExecutionStatus::Completed
             );
         }
 
@@ -6447,7 +6070,7 @@ nodes:
                 .unwrap();
             assert_eq!(
                 persisted_node_status(&fixture).await,
-                NodeExecutionStatus::Succeeded
+                NodeExecutionStatus::Completed
             );
             wait_for_single_terminal_stop(&fixture).await;
 
@@ -6468,7 +6091,7 @@ nodes:
             assert!(result.is_ok(), "unexpected repeated Stop error: {result:?}");
             assert_eq!(
                 persisted_node_status(&fixture).await,
-                NodeExecutionStatus::Succeeded
+                NodeExecutionStatus::Completed
             );
             wait_for_single_terminal_stop(&fixture).await;
         }
@@ -6525,7 +6148,7 @@ nodes:
             assert!(result.is_ok(), "unexpected approval error: {result:?}");
             assert_eq!(
                 persisted_node_status(&fixture).await,
-                NodeExecutionStatus::Succeeded
+                NodeExecutionStatus::Completed
             );
             wait_for_single_terminal_stop(&fixture).await;
         }
@@ -6613,26 +6236,6 @@ nodes:
                 NodeExecutionStatus::Running
             );
             assert_eq!(fixture.stop_calls.lock().unwrap().len(), 0);
-        }
-
-        #[tokio::test]
-        pub async fn test_abort_agent_session停止失敗でも成功とabortedを維持する() {
-            // Given
-            let fixture = runtime_effect_fixture(NodeCompletion::default(), true).await;
-
-            // When
-            let result = fixture
-                .host
-                .abort_workflow_execution(&fixture.app, &fixture.execution_id, None)
-                .await;
-
-            // Then
-            assert!(result.is_ok(), "unexpected abort error: {result:?}");
-            assert_eq!(
-                persisted_node_status(&fixture).await,
-                NodeExecutionStatus::Aborted
-            );
-            wait_for_single_terminal_stop(&fixture).await;
         }
     }
 

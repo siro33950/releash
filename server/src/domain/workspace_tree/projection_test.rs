@@ -21,7 +21,6 @@ fn test_未紐づけsession_プロセス不在判定でも青になる() {
         workspace_identity: "/repo",
         workflow_definition: Some(&WorkflowDefinitionContent::default()),
         node_executions: &[runtime],
-        retry_predecessors: &Default::default(),
         delegate_waiting_node_ids: &Default::default(),
         execution_active: true,
         started_at: 1.0,
@@ -55,7 +54,7 @@ fn test_完了済みworkflow_session_プロセス消失後も緑になる() {
     let mut runtime = node(
         "workflow-session",
         EXECUTION_ID,
-        RuntimeNodeExecutionStatus::Succeeded,
+        RuntimeNodeExecutionStatus::Completed,
     );
     runtime.kind = NodeKindName::Session;
     runtime.session_id = Some("session".into());
@@ -80,7 +79,6 @@ fn test_完了済みworkflow_session_プロセス消失後も緑になる() {
             workspace_identity: "/repo",
             workflow_definition: Some(&WorkflowDefinitionContent::default()),
             node_executions: std::slice::from_ref(&runtime),
-            retry_predecessors: &Default::default(),
             delegate_waiting_node_ids: &Default::default(),
             execution_active: true,
             started_at: 1.0,
@@ -141,7 +139,6 @@ fn test_delegate親_子のactivityを集約する() {
             workspace_identity: "/repo",
             workflow_definition: Some(&WorkflowDefinitionContent::default()),
             node_executions: &nodes,
-            retry_predecessors: &Default::default(),
             delegate_waiting_node_ids: &["parent".into()].into_iter().collect(),
             execution_active: true,
             started_at: 1.0,
@@ -184,6 +181,7 @@ pub(crate) mod tests {
         status: RuntimeNodeExecutionStatus,
     ) -> RuntimeNodeExecution {
         RuntimeNodeExecution {
+            superseded_by: None,
             worktree: None,
             id: id.to_string(),
             execution_id: execution_id.to_string(),
@@ -230,7 +228,6 @@ pub(crate) mod tests {
             workspace_identity: "/repo",
             workflow_definition: Some(&WorkflowDefinitionContent::default()),
             node_executions: &[runtime],
-            retry_predecessors: &std::collections::HashMap::new(),
             delegate_waiting_node_ids: &Default::default(),
             execution_active: true,
             started_at: 1.0,
@@ -253,7 +250,7 @@ pub(crate) mod tests {
             crate::domain::workflow::IsolatedWorktree::for_attempt("/repo", "isolated", 2);
         for status in [
             RuntimeNodeExecutionStatus::Running,
-            RuntimeNodeExecutionStatus::Aborted,
+            RuntimeNodeExecutionStatus::Completed,
         ] {
             let mut runtime = node("isolated", EXECUTION_ID, status);
             runtime.worktree = Some(expected.clone());
@@ -266,7 +263,7 @@ pub(crate) mod tests {
                 projected.status,
                 match status {
                     RuntimeNodeExecutionStatus::Running => WorkspaceNodeStatus::Running,
-                    RuntimeNodeExecutionStatus::Aborted => WorkspaceNodeStatus::Aborted,
+                    RuntimeNodeExecutionStatus::Completed => WorkspaceNodeStatus::Completed,
                     _ => unreachable!(),
                 }
             );
@@ -288,7 +285,7 @@ pub(crate) mod tests {
         let mut runtime = node(
             "command",
             EXECUTION_ID,
-            RuntimeNodeExecutionStatus::Succeeded,
+            RuntimeNodeExecutionStatus::Completed,
         );
         runtime.artifact = Some(command_shaped_artifact());
         runtime.completed_at = Some(3.0);
@@ -318,7 +315,7 @@ pub(crate) mod tests {
             let mut runtime = node(
                 "command",
                 EXECUTION_ID,
-                RuntimeNodeExecutionStatus::Succeeded,
+                RuntimeNodeExecutionStatus::Completed,
             );
             runtime.artifact = Some(artifact);
             runtime.completed_at = Some(3.0);
@@ -343,7 +340,7 @@ pub(crate) mod tests {
             let mut runtime = node(
                 "artifact-node",
                 EXECUTION_ID,
-                RuntimeNodeExecutionStatus::Succeeded,
+                RuntimeNodeExecutionStatus::Completed,
             );
             runtime.kind = kind;
             runtime.display_command = None;
@@ -367,33 +364,28 @@ pub(crate) mod tests {
             node.can_approve,
             node.can_retry,
             node.can_resume_session,
-            node.can_abort,
+            node.archive_stops_process,
             node.can_archive,
         )
     }
 
     #[test]
     fn same_retry_target_requires_matching_name_and_parent_scope() {
-        use crate::domain::workflow::ExecutionParentRef;
-
-        let base = node("left", EXECUTION_ID, RuntimeNodeExecutionStatus::Running);
-        let mut same_lane = node("right", EXECUTION_ID, RuntimeNodeExecutionStatus::Running);
-        assert!(same_retry_target(&base, &same_lane));
-
-        // 別名は別ターゲット。
-        let mut other_name = same_lane.clone();
-        other_name.node_name = "other".to_string();
-        assert!(!same_retry_target(&base, &other_name));
-
-        // 同名でも親スコープ（lane）が違えば別ターゲット。
-        same_lane.parent = Some(ExecutionParentRef::sequence_child("part-lane-1"));
-        let mut other_lane = same_lane.clone();
-        other_lane.parent = Some(ExecutionParentRef::sequence_child("part-lane-2"));
-        assert!(!same_retry_target(&same_lane, &other_lane));
-
-        let mut peer = same_lane.clone();
-        peer.parent = Some(ExecutionParentRef::sequence_child("part-lane-1"));
-        assert!(same_retry_target(&same_lane, &peer));
+        use crate::domain::workflow::services::history::same_retry_target;
+        assert!(same_retry_target("work", None, "work", None));
+        assert!(!same_retry_target("work", None, "other", None));
+        assert!(!same_retry_target(
+            "work",
+            Some("lane-1"),
+            "work",
+            Some("lane-2")
+        ));
+        assert!(same_retry_target(
+            "work",
+            Some("lane-1"),
+            "work",
+            Some("lane-1")
+        ));
     }
 
     #[test]
@@ -403,7 +395,7 @@ pub(crate) mod tests {
         let completed = node(
             "completed",
             EXECUTION_ID,
-            RuntimeNodeExecutionStatus::Succeeded,
+            RuntimeNodeExecutionStatus::Completed,
         );
         let unrelated = node(
             "unrelated",
@@ -428,7 +420,6 @@ pub(crate) mod tests {
             workspace_identity: "/repo",
             workflow_definition: Some(&definition),
             node_executions: &node_executions,
-            retry_predecessors: &std::collections::HashMap::new(),
             delegate_waiting_node_ids: &Default::default(),
             execution_active: true,
             started_at: 1.0,
@@ -489,7 +480,6 @@ pub(crate) mod tests {
             workspace_identity: "/repo",
             workflow_definition: Some(&WorkflowDefinitionContent::default()),
             node_executions: &[session],
-            retry_predecessors: &std::collections::HashMap::new(),
             delegate_waiting_node_ids: &Default::default(),
             execution_active: true,
             started_at: 1.0,
@@ -538,7 +528,6 @@ pub(crate) mod tests {
             workspace_identity: "/repo",
             workflow_definition: Some(&definition),
             node_executions: &[waiting.clone()],
-            retry_predecessors: &std::collections::HashMap::new(),
             delegate_waiting_node_ids: &Default::default(),
             execution_active: true,
             started_at: 1.0,
@@ -569,7 +558,6 @@ pub(crate) mod tests {
             workspace_identity: "/repo",
             workflow_definition: Some(&definition),
             node_executions: &[waiting.clone()],
-            retry_predecessors: &std::collections::HashMap::new(),
             delegate_waiting_node_ids: &Default::default(),
             execution_active: false,
             started_at: 1.0,
@@ -585,10 +573,10 @@ pub(crate) mod tests {
 
     #[test]
     fn explicit_retry_links_group_only_the_retry_chain_in_execution_order() {
-        let mut first = node("first", EXECUTION_ID, RuntimeNodeExecutionStatus::Aborted);
+        let mut first = node("first", EXECUTION_ID, RuntimeNodeExecutionStatus::Running);
         first.attempt = 1;
         first.completed_at = Some(3.0);
-        let mut second = node("second", EXECUTION_ID, RuntimeNodeExecutionStatus::Aborted);
+        let mut second = node("second", EXECUTION_ID, RuntimeNodeExecutionStatus::Running);
         second.attempt = 2;
         second.started_at = 4.0;
         second.completed_at = Some(5.0);
@@ -598,15 +586,13 @@ pub(crate) mod tests {
         let mut loop_visit = node(
             "same-name-loop-visit",
             EXECUTION_ID,
-            RuntimeNodeExecutionStatus::Succeeded,
+            RuntimeNodeExecutionStatus::Completed,
         );
         loop_visit.attempt = 4;
         loop_visit.started_at = 7.0;
         loop_visit.completed_at = Some(8.0);
-        let retry_predecessors = std::collections::HashMap::from([
-            ("second".to_string(), "first".to_string()),
-            ("latest".to_string(), "second".to_string()),
-        ]);
+        first.superseded_by = Some(second.id.clone());
+        second.superseded_by = Some(latest.id.clone());
         let execution = execution();
 
         let nodes = runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
@@ -616,7 +602,6 @@ pub(crate) mod tests {
             workspace_identity: "/repo",
             workflow_definition: Some(&WorkflowDefinitionContent::default()),
             node_executions: &[first, second, latest, loop_visit],
-            retry_predecessors: &retry_predecessors,
             delegate_waiting_node_ids: &Default::default(),
             execution_active: true,
             started_at: 1.0,
@@ -664,13 +649,8 @@ pub(crate) mod tests {
             ),
             (
                 "completed",
-                RuntimeNodeExecutionStatus::Succeeded,
+                RuntimeNodeExecutionStatus::Completed,
                 WorkspaceNodeStatus::Completed,
-            ),
-            (
-                "aborted",
-                RuntimeNodeExecutionStatus::Aborted,
-                WorkspaceNodeStatus::Aborted,
             ),
         ];
         let runtime_nodes = cases
@@ -685,7 +665,6 @@ pub(crate) mod tests {
             workspace_identity: "/repo",
             workflow_definition: Some(&WorkflowDefinitionContent::default()),
             node_executions: &runtime_nodes,
-            retry_predecessors: &std::collections::HashMap::new(),
             delegate_waiting_node_ids: &Default::default(),
             execution_active: true,
             started_at: 1.0,
@@ -715,7 +694,7 @@ pub(crate) mod tests {
         let mut sequence = node(
             "sequence",
             EXECUTION_ID,
-            RuntimeNodeExecutionStatus::Succeeded,
+            RuntimeNodeExecutionStatus::Completed,
         );
         sequence.node_name = "sequence".to_string();
         sequence.kind = NodeKindName::Sequence;
@@ -749,7 +728,6 @@ pub(crate) mod tests {
             workspace_identity: "/repo",
             workflow_definition: Some(&WorkflowDefinitionContent::default()),
             node_executions: &runtime_nodes,
-            retry_predecessors: &std::collections::HashMap::new(),
             delegate_waiting_node_ids: &Default::default(),
             execution_active: true,
             started_at: 1.0,
@@ -813,7 +791,6 @@ pub(crate) mod tests {
             workspace_identity: "/repo",
             workflow_definition: Some(&WorkflowDefinitionContent::default()),
             node_executions: &[waiting],
-            retry_predecessors: &std::collections::HashMap::new(),
             delegate_waiting_node_ids: &Default::default(),
             execution_active: true,
             started_at: 1.0,
@@ -883,7 +860,6 @@ pub(crate) mod tests {
                     workspace_identity: "/repo",
                     workflow_definition: Some(&definition),
                     node_executions: &runtime_nodes,
-                    retry_predecessors: &std::collections::HashMap::new(),
                     delegate_waiting_node_ids: &Default::default(),
                     execution_active: true,
                     started_at: 1.0,
@@ -924,10 +900,7 @@ pub(crate) mod tests {
     #[test]
     fn test_session再開可否_終わった実行木の終わったnodeでもプロセスが居なければ再開できる() {
         use crate::domain::workflow::NodeProcessPresence as P;
-        for status in [
-            RuntimeNodeExecutionStatus::Succeeded,
-            RuntimeNodeExecutionStatus::Aborted,
-        ] {
+        for status in [RuntimeNodeExecutionStatus::Completed] {
             // Given
             let mut runtime = node("leaf", EXECUTION_ID, status);
             runtime.kind = NodeKindName::Session;
@@ -942,7 +915,6 @@ pub(crate) mod tests {
                 workspace_identity: "/repo",
                 workflow_definition: Some(&WorkflowDefinitionContent::default()),
                 node_executions: &[runtime],
-                retry_predecessors: &Default::default(),
                 delegate_waiting_node_ids: &Default::default(),
                 execution_active: false,
                 started_at: 1.0,
@@ -987,7 +959,6 @@ pub(crate) mod tests {
                         workspace_identity: "/repo",
                         workflow_definition: Some(&WorkflowDefinitionContent::default()),
                         node_executions: &[runtime],
-                        retry_predecessors: &Default::default(),
                         delegate_waiting_node_ids: &Default::default(),
                         execution_active: true,
                         started_at: 1.0,
@@ -1042,7 +1013,6 @@ fn test_sessionノード_providerとmodelを定義から配る() {
         workspace_identity: "/repo",
         workflow_definition: Some(&definition),
         node_executions: &[runtime],
-        retry_predecessors: &Default::default(),
         delegate_waiting_node_ids: &Default::default(),
         execution_active: true,
         started_at: 1.0,
@@ -1089,7 +1059,6 @@ fn test_model配信_指定のないsessionとcommandは空欄になる() {
             workspace_identity: "/repo",
             workflow_definition: Some(&definition),
             node_executions: &[runtime],
-            retry_predecessors: &Default::default(),
             delegate_waiting_node_ids: &Default::default(),
             execution_active: true,
             started_at: 1.0,
@@ -1126,7 +1095,6 @@ fn test_session起動失敗理由_session未紐づけなら行に載り紐づけ
             workspace_identity: "/repo",
             workflow_definition: Some(&WorkflowDefinitionContent::default()),
             node_executions: &[runtime],
-            retry_predecessors: &Default::default(),
             delegate_waiting_node_ids: &Default::default(),
             execution_active: true,
             started_at: 1.0,

@@ -46,7 +46,6 @@ fn execution_status_to_view(
     match status {
         workflow::ExecutionStatus::Running => workflow_wire::ExecutionStatusView::Running,
         workflow::ExecutionStatus::Completed => workflow_wire::ExecutionStatusView::Completed,
-        workflow::ExecutionStatus::Aborted => workflow_wire::ExecutionStatusView::Aborted,
         workflow::ExecutionStatus::Unreadable => workflow_wire::ExecutionStatusView::Unreadable,
     }
 }
@@ -179,10 +178,9 @@ fn node_status_to_view(
         workflow::NodeExecutionStatus::WaitingApproval => {
             workflow_wire::NodeExecutionStatusView::WaitingApproval
         }
-        workflow::NodeExecutionStatus::Succeeded => {
-            workflow_wire::NodeExecutionStatusView::Succeeded
+        workflow::NodeExecutionStatus::Completed => {
+            workflow_wire::NodeExecutionStatusView::Completed
         }
-        workflow::NodeExecutionStatus::Aborted => workflow_wire::NodeExecutionStatusView::Aborted,
     }
 }
 

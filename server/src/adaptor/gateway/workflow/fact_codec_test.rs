@@ -13,7 +13,6 @@ mod vocabulary_tests {
 
     #[test]
     fn test_事実語彙_event_typeが固定文字列である() {
-        // Given: 全21 variant
         let facts: Vec<NodeFact> = vec![
             NodeFact::Started(StartedFact {
                 worktree: None,
@@ -71,7 +70,6 @@ mod vocabulary_tests {
             NodeFact::ResumeRequested,
             NodeFact::StandaloneSessionNodeCompleted,
             NodeFact::ExecutionCompleted,
-            NodeFact::AbortRequested(Default::default()),
             NodeFact::ArchiveRequested(ArchiveRequestedFact {
                 archived_at: 12.345678,
             }),
@@ -101,7 +99,6 @@ mod vocabulary_tests {
                 "resume_requested",
                 "standalone_session_node_completed",
                 "execution_completed",
-                "abort_requested",
                 "archive_requested",
                 "restore_requested",
             ]
@@ -183,12 +180,7 @@ mod vocabulary_tests {
 
     #[test]
     fn test_payloadなし事実のdetailはjson_object以外を拒否する() {
-        for event_type in [
-            "retry_requested",
-            "resume_requested",
-            "abort_requested",
-            "restore_requested",
-        ] {
+        for event_type in ["retry_requested", "resume_requested", "restore_requested"] {
             assert!(fact_codec::decode(event_type, "{}").is_ok());
             let error = fact_codec::decode(event_type, "not-json")
                 .expect_err("a corrupted detail must not decode");
@@ -411,25 +403,15 @@ fn test_delegate注入事実_child識別子の欠落と空文字と非文字列�
 }
 
 #[test]
-fn test_終端事実_abort理由と旧形式の空detailを往復する() {
-    // Given
-    let fact = NodeFact::AbortRequested(AbortRequestedFact {
-        reason: Some("Workflow definition is unavailable: completion".into()),
-    });
-    // When / Then
-    assert_eq!(
-        fact_codec::decode(
-            fact_codec::event_type(&fact),
-            &fact_codec::encode_detail(&fact).unwrap()
-        )
-        .unwrap(),
-        fact
-    );
-    assert_eq!(
-        fact_codec::decode("abort_requested", "{}").unwrap(),
-        NodeFact::AbortRequested(Default::default())
-    );
-    assert!(fact_codec::decode("abort_requested", "[]").is_err());
+fn test_旧abort事実_理由の有無にかかわらず未知の種類として返す() {
+    for detail in ["{}", r#"{"reason":"user abort"}"#] {
+        assert_eq!(
+            fact_codec::decode("abort_requested", detail),
+            Err(NodeFactDecodeError::UnknownEventType(
+                "abort_requested".into()
+            ))
+        );
+    }
     assert!(fact_codec::decode("execution_completed", "[]").is_err());
 }
 

@@ -512,7 +512,7 @@ fn test_起動契約_隔離合成子は準備要求だけを返し葉runtimeと�
 }
 
 #[test]
-fn test_worktree準備判定_実行中と導出で完了済みの合成子を許可しabort後を拒否する() {
+fn test_worktree準備判定_実行中と導出で完了済みの合成子を許可しarchive中を拒否する() {
     // Given
     let mut execution = execution("  main: {worktree: isolated, fanout: {items: [], children: [work]}}\n  work: {command: true}");
     let mut ids = ids();
@@ -520,15 +520,15 @@ fn test_worktree準備判定_実行中と導出で完了済みの合成子を許
     let id = root.node_execution_id();
     // When / Then
     assert!(execution.can_prepare_node_worktree(id));
-    let mut aborted = execution.clone();
-    aborted.transition_aborted();
-    assert!(!aborted.can_prepare_node_worktree(id));
+    let mut archived = execution.clone();
+    archived.archive(2.0);
+    assert!(!archived.can_prepare_node_worktree(id));
     execution
         .start_prepared_composite(id, &mut ids, 2.0)
         .unwrap();
     assert_eq!(
         execution.node_execution(id).unwrap().status,
-        RuntimeNodeExecutionStatus::Succeeded
+        RuntimeNodeExecutionStatus::Completed
     );
     assert!(execution.can_prepare_node_worktree(id));
     assert!(!execution.can_prepare_node_worktree("missing"));
@@ -613,7 +613,7 @@ fn test_合成子再入_成功済みdelegate子は未注入の結果だけ返す
     complete(&mut execution, &work, Some(json!({"ok": false})), &mut ids);
     assert_eq!(
         execution.node_execution(child_id).unwrap().status,
-        RuntimeNodeExecutionStatus::Succeeded
+        RuntimeNodeExecutionStatus::Completed
     );
     let count = execution.node_executions.len();
 

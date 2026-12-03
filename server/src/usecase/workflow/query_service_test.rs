@@ -212,6 +212,7 @@ pub(crate) mod tests {
             error_reason: None,
             total_token_usage: TokenUsage::default(),
             node_executions: vec![NodeExecution {
+                superseded_by: None,
                 process_presence: Default::default(),
                 worktree: None,
                 id: "ne-review-1".to_string(),

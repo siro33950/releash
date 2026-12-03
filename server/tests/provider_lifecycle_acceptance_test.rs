@@ -819,11 +819,11 @@ async fn test_providerライフサイクル受入_runtimeコマンドの呼び�
     assert_eq!(host.workflow_runtime_command_count(), 0);
     let response = reqwest::Client::new()
         .post(format!(
-            "http://127.0.0.1:{}/releash.client.v1.ClientService/AbortWorkflow",
+            "http://127.0.0.1:{}/releash.client.v1.ClientService/StartWorkflow",
             discovery["port"].as_u64().unwrap()
         ))
         .bearer_auth(discovery["token"].as_str().unwrap())
-        .json(&serde_json::json!({"executionId":"00000000-0000-0000-0000-000000000001"}))
+        .json(&serde_json::json!({"workflowName":"missing","worktreePath":directory.path()}))
         .send()
         .await
         .unwrap();

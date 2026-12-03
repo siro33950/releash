@@ -8,7 +8,9 @@ fn test_workflow状態復元_三状態をそのまま復元する() {
     for state in [
         RuntimeExecutionState::Running,
         RuntimeExecutionState::Completed,
-        RuntimeExecutionState::Aborted,
+        RuntimeExecutionState::Unreadable(
+            crate::domain::workflow::UnreadableReason::StateUnderivable,
+        ),
     ] {
         // Given
         let restore = ExecutionTreeRestore {
@@ -137,7 +139,7 @@ fn test_単独session_node完了事実はrootを一度だけ完了する() {
     assert_eq!(outcome, TransitionOutcome::Applied);
     assert_eq!(
         tree.node_execution("root").unwrap().status,
-        RuntimeNodeExecutionStatus::Succeeded
+        RuntimeNodeExecutionStatus::Completed
     );
     assert_eq!(tree.node_execution("root").unwrap().completed_at, Some(2.0));
 
@@ -147,7 +149,7 @@ fn test_単独session_node完了事実はrootを一度だけ完了する() {
     assert_eq!(repeated, TransitionOutcome::AlreadyApplied);
     assert_eq!(
         tree.node_execution("root").unwrap().status,
-        RuntimeNodeExecutionStatus::Succeeded
+        RuntimeNodeExecutionStatus::Completed
     );
     assert_eq!(tree.node_execution("root").unwrap().completed_at, Some(2.0));
 }
@@ -189,7 +191,7 @@ fn test_provider停止_完了済みsessionではstopを受理しnodeの完了シ
 
 #[test]
 
-fn test_provider停止_中断済みsessionではstopを受理しnodeの完了シグナルは適用しない() {
+fn test_provider停止_置換済みsessionではstopを受理しnodeの完了シグナルは適用しない() {
     // Given
     let mut tree = execution(
         "name: session\ndescription: test\nnodes:\n  main: {session: {provider: codex}}\n",
@@ -204,10 +206,7 @@ fn test_provider停止_中断済みsessionではstopを受理しnodeの完了シ
     )
     .unwrap();
     tree.attach_node_session("root", "agent".into(), 2.0);
-    assert_eq!(
-        tree.abort_node_execution("root", 3.0),
-        TransitionOutcome::Applied
-    );
+    tree.supersede_node_execution("root", "successor", 3.0);
     let node_before = tree.node_execution("root").unwrap().clone();
 
     // When
@@ -321,13 +320,16 @@ fn test_node起動_起動済みのleafと終了したleafは再起動しない()
         node.display_command = None;
         for status in [
             RuntimeNodeExecutionStatus::WaitingApproval,
-            RuntimeNodeExecutionStatus::Succeeded,
-            RuntimeNodeExecutionStatus::Aborted,
+            RuntimeNodeExecutionStatus::Completed,
         ] {
             node.status = status;
             assert!(!node.can_start_process());
         }
         node.status = RuntimeNodeExecutionStatus::Running;
+        node.supersede("new", 12.0);
+        assert!(!node.can_start_process());
+        node.status = RuntimeNodeExecutionStatus::Running;
+        node.superseded_by = None;
         for kind in [NodeKindName::Sequence, NodeKindName::Fanout] {
             node.kind = kind;
             assert!(!node.can_start_process());
@@ -415,7 +417,7 @@ nodes:
     );
     assert_eq!(part.result_summary, None);
     assert_eq!(part.token_usage, None);
-    assert_eq!(part.status, RuntimeNodeExecutionStatus::Succeeded);
+    assert_eq!(part.status, RuntimeNodeExecutionStatus::Completed);
     let artifact = execution.flattened_artifacts().remove("part").unwrap();
     assert_eq!(artifact.contract, None);
     assert_eq!(artifact.result, None);
@@ -1156,36 +1158,66 @@ fn test_completion要求_全node種別で本来の完了条件後に承認を待
             assert!(execution
                 .node_executions()
                 .iter()
-                .all(|node| node.status == RuntimeNodeExecutionStatus::Succeeded));
+                .all(|node| node.status == RuntimeNodeExecutionStatus::Completed));
         }
     }
 }
 
 #[test]
 
-fn test_実行木archive遷移_未終了を拒否し終了状態を変えずarchiveとrestoreを冪等に受理する() {
+fn test_実行木archive遷移_状態を保ちarchiveとrestoreを冪等に受理する() {
     use crate::domain::workflow::{ArchiveRequestedFact, NodeFact};
-    // Given
-    let mut execution = ExecutionTree::restore(RuntimeExecutionState::Running);
-    // When / Then
-    assert!(execution.archive(1.0).is_err());
-    assert!(execution.restore_archive().is_none());
-    execution.replay_aborted_at(2.0, None);
-    let before = execution.state().clone();
+    for state in [
+        RuntimeExecutionState::Running,
+        RuntimeExecutionState::Completed,
+    ] {
+        let mut execution = ExecutionTree::restore(state.clone());
+        assert_eq!(
+            execution.archive(3.125),
+            Some(NodeFact::ArchiveRequested(ArchiveRequestedFact {
+                archived_at: 3.125
+            }))
+        );
+        assert!(!execution.is_active());
+        assert!(execution.archive(4.0).is_none());
+        assert_eq!(
+            execution.restore_archive(),
+            Some(NodeFact::RestoreRequested)
+        );
+        assert!(execution.restore_archive().is_none());
+        assert_eq!(execution.state(), &state);
+        assert_eq!(
+            execution.is_active(),
+            state == RuntimeExecutionState::Running
+        );
+    }
+}
+
+#[test]
+fn test_attempt置換_古い実行だけが進行対象から外れる() {
+    let (mut tree, leaf) = session_tree();
+    let id = leaf.node_execution_id.as_str();
+    assert_eq!(tree.predecessor_of("next"), None);
+    let node = tree
+        .runtime
+        .node_executions
+        .iter_mut()
+        .find(|node| node.id == id)
+        .unwrap();
+    node.artifact = Some(serde_json::json!("pending"));
+    let name = node.node_name.clone();
+    assert!(node.is_active());
+    assert_eq!(node.supersede("next", 20.0), TransitionOutcome::Applied);
+    assert!(!node.is_active());
+    assert_eq!(node.status, RuntimeNodeExecutionStatus::Completed);
+    assert_eq!(node.completed_at, Some(20.0));
+    assert_eq!(node.superseded_by.as_deref(), Some("next"));
     assert_eq!(
-        execution.archive(3.125).unwrap(),
-        Some(NodeFact::ArchiveRequested(ArchiveRequestedFact {
-            archived_at: 3.125,
-        }))
+        node.supersede("other", 21.0),
+        TransitionOutcome::NotApplicable
     );
-    assert!(execution.archive(4.0).unwrap().is_none());
-    assert_eq!(
-        execution.restore_archive(),
-        Some(NodeFact::RestoreRequested)
-    );
-    assert!(execution.restore_archive().is_none());
-    assert_eq!(execution.state(), &before);
-    assert!(execution.archive(5.0).unwrap().is_some());
+    assert_eq!(tree.predecessor_of("next"), Some(id));
+    assert!(!tree.flattened_artifacts().contains_key(&name));
 }
 
 #[test]
@@ -1205,7 +1237,7 @@ fn test_command反映判定_実行木とnodeとattemptが一致するrunningだ�
         tree.validate_command_attempt(id, "main", 1),
         Err("command NodeExecution is no longer running")
     );
-    tree.transition_aborted();
+    tree.complete();
     assert_eq!(
         tree.validate_command_attempt(id, "main", 1),
         Err("execution tree is terminal")
@@ -1257,13 +1289,13 @@ fn test_session再開_終わったnodeも会話が残れば再開し無ければ
     finish_leaf(&mut tree, &leaf, None, &mut id_source());
     assert_eq!(
         tree.node_execution(&id).unwrap().status,
-        RuntimeNodeExecutionStatus::Succeeded
+        RuntimeNodeExecutionStatus::Completed
     );
-    let (mut aborted, aborted_leaf) = session_tree();
-    aborted.transition_aborted();
+    let (mut archived, archived_leaf) = session_tree();
+    archived.archive(2.0);
     for (tree, id) in [
         (&tree, id.as_str()),
-        (&aborted, &aborted_leaf.node_execution_id),
+        (&archived, &archived_leaf.node_execution_id),
     ] {
         // When / Then
         assert_eq!(
@@ -1315,17 +1347,6 @@ pub(crate) mod tests {
 
     fn aggregate(state: RuntimeExecutionState) -> ExecutionTree {
         ExecutionTree::restore(state)
-    }
-
-    fn states() -> [(ExecutionStateSet, RuntimeExecutionState); 3] {
-        [
-            (ExecutionStateSet::Active, RuntimeExecutionState::Running),
-            (ExecutionStateSet::Finished, RuntimeExecutionState::Aborted),
-            (
-                ExecutionStateSet::Finished,
-                RuntimeExecutionState::Completed,
-            ),
-        ]
     }
 
     #[test]
@@ -1393,53 +1414,31 @@ pub(crate) mod tests {
 
     #[test]
 
-    fn state_sets_are_exhaustive() {
-        for (expected, state) in states() {
-            assert_eq!(aggregate(state).state_set(), expected);
-        }
-        assert_eq!(
-            aggregate(RuntimeExecutionState::Aborted).state_set(),
-            ExecutionStateSet::Finished
-        );
-    }
-
-    #[test]
-
-    fn test_workflow状態遷移_実行中だけ完了とabortへ遷移する() {
-        // Given / When / Then
-        for (state, complete, abort) in [
-            (
-                RuntimeExecutionState::Running,
-                TransitionOutcome::Applied,
-                TransitionOutcome::Applied,
-            ),
+    fn test_workflow状態遷移_実行中だけ完了へ遷移する() {
+        for (state, outcome) in [
+            (RuntimeExecutionState::Running, TransitionOutcome::Applied),
             (
                 RuntimeExecutionState::Completed,
                 TransitionOutcome::AlreadyApplied,
-                TransitionOutcome::NotApplicable,
             ),
             (
-                RuntimeExecutionState::Aborted,
-                TransitionOutcome::NotApplicable,
+                RuntimeExecutionState::Unreadable(
+                    crate::domain::workflow::UnreadableReason::StateUnderivable,
+                ),
                 TransitionOutcome::NotApplicable,
             ),
         ] {
-            let mut completed = aggregate(state.clone());
-            assert_eq!(completed.complete(), complete);
-            let expected = if state == RuntimeExecutionState::Aborted {
-                &state
-            } else {
-                &RuntimeExecutionState::Completed
-            };
-            assert_eq!(completed.state(), expected);
-            let mut aborted = aggregate(state.clone());
-            assert_eq!(aborted.abort(), abort);
-            let expected = if state == RuntimeExecutionState::Completed {
-                &state
-            } else {
-                &RuntimeExecutionState::Aborted
-            };
-            assert_eq!(aborted.state(), expected);
+            let mut tree = aggregate(state.clone());
+            assert_eq!(tree.is_active(), state == RuntimeExecutionState::Running);
+            assert_eq!(tree.complete(), outcome);
+            assert_eq!(
+                tree.state(),
+                if outcome == TransitionOutcome::NotApplicable {
+                    &state
+                } else {
+                    &RuntimeExecutionState::Completed
+                }
+            );
         }
     }
 
@@ -1467,10 +1466,7 @@ pub(crate) mod tests {
             RuntimeNodeExecutionStatus::Running,
             RuntimeNodeExecutionStatus::WaitingApproval,
         ] {
-            for terminal in [
-                RuntimeNodeExecutionStatus::Succeeded,
-                RuntimeNodeExecutionStatus::Aborted,
-            ] {
+            for replaced in [false, true] {
                 let mut before = restored_execution(RuntimeExecutionState::Running);
                 before
                     .begin_node_attempt(
@@ -1485,7 +1481,11 @@ pub(crate) mod tests {
                 before.attach_node_session("node-execution-1", "agent-session-1".to_string(), 11.0);
                 before.node_executions[0].status = active;
                 let mut after = before.clone();
-                after.node_executions[0].status = terminal;
+                if replaced {
+                    after.node_executions[0].supersede("new", 12.0);
+                } else {
+                    after.node_executions[0].status = RuntimeNodeExecutionStatus::Completed;
+                }
 
                 assert_eq!(
                     after.newly_terminal_sessions_since(&before),
@@ -1493,7 +1493,7 @@ pub(crate) mod tests {
                         node_execution_id: "node-execution-1".to_string(),
                         agent_session_id: "agent-session-1".to_string(),
                     }],
-                    "{active:?} -> {terminal:?}"
+                    "{active:?}, replaced={replaced}"
                 );
             }
         }
@@ -1520,7 +1520,7 @@ pub(crate) mod tests {
                 "terminal",
                 NodeKindName::Session,
                 Some("terminal-session"),
-                RuntimeNodeExecutionStatus::Succeeded,
+                RuntimeNodeExecutionStatus::Completed,
             ),
             (
                 "command",
@@ -1555,7 +1555,7 @@ pub(crate) mod tests {
                 .iter_mut()
                 .find(|node| node.id == id)
                 .unwrap()
-                .status = RuntimeNodeExecutionStatus::Aborted;
+                .status = RuntimeNodeExecutionStatus::Completed;
         }
 
         assert!(after.newly_terminal_sessions_since(&before).is_empty());
@@ -1640,7 +1640,7 @@ pub(crate) mod tests {
         );
 
         let node = &execution.node_executions()[0];
-        assert_eq!(node.status, RuntimeNodeExecutionStatus::Succeeded);
+        assert_eq!(node.status, RuntimeNodeExecutionStatus::Completed);
         assert_eq!(node.session_id.as_deref(), Some("session-1"));
         assert_eq!(
             node.artifact.as_ref(),
@@ -2077,7 +2077,7 @@ pub(crate) mod tests {
         assert_eq!(execution.node_executions().len(), 2);
         let previous = &execution.node_executions()[0];
         assert_eq!(previous.id, previous_id);
-        assert_eq!(previous.status, RuntimeNodeExecutionStatus::Aborted);
+        assert_eq!(previous.status, RuntimeNodeExecutionStatus::Completed);
         assert_eq!(
             previous.completion_signals,
             NodeCompletionSignalState::SubmitReceived
@@ -2093,11 +2093,7 @@ pub(crate) mod tests {
         assert_eq!(current.attempt, 2);
         assert_eq!(current.status, RuntimeNodeExecutionStatus::Running);
         assert_eq!(
-            execution
-                .runtime
-                .retry_predecessors
-                .get("node-execution-2")
-                .map(String::as_str),
+            execution.predecessor_of("node-execution-2"),
             Some(previous_id.as_str())
         );
         assert_eq!(
@@ -2148,8 +2144,12 @@ pub(crate) mod tests {
         let restarted = restarted.unwrap();
         assert_eq!(restarted.attempt.attempt, 2);
         assert_eq!(
-            execution.node_execution(&node_execution_id).unwrap().status,
-            RuntimeNodeExecutionStatus::Aborted
+            execution
+                .node_execution(&node_execution_id)
+                .unwrap()
+                .superseded_by
+                .as_deref(),
+            Some("retry-attempt")
         );
         assert_eq!(
             restarted.attempt.status,
@@ -2159,7 +2159,7 @@ pub(crate) mod tests {
 
     #[test]
 
-    fn node_attempt_abort_and_approval_transitions_are_closed() {
+    fn node_attempt_supersession_and_approval_transitions_are_closed() {
         let mut execution = restored_execution(RuntimeExecutionState::Running);
         let first_id = execution
             .begin_node_attempt(
@@ -2184,7 +2184,12 @@ pub(crate) mod tests {
             TransitionOutcome::Applied
         );
         assert_eq!(
-            execution.abort_node_execution(&first_id, 13.0),
+            execution
+                .node_executions
+                .iter_mut()
+                .find(|node| node.id == first_id)
+                .unwrap()
+                .supersede("node-execution-2", 13.0),
             TransitionOutcome::Applied
         );
         assert_eq!(
@@ -2202,12 +2207,14 @@ pub(crate) mod tests {
                 16.0,
             )
             .unwrap();
+        execution.record_node_completion_signal(&second_id, NodeCompletionSignal::Submit, 16.5);
+        execution.record_node_completion_signal(&second_id, NodeCompletionSignal::Stop, 17.0);
         assert_eq!(
-            execution.abort_node_execution(&second_id, 17.0),
+            execution.complete_node_execution(&second_id, None, None, 17.0),
             TransitionOutcome::Applied
         );
         assert_eq!(
-            execution.abort_node_execution(&second_id, 18.0),
+            execution.complete_node_execution(&second_id, None, None, 18.0),
             TransitionOutcome::AlreadyApplied
         );
         assert_eq!(execution.node_executions.len(), 2);
@@ -2302,7 +2309,7 @@ pub(crate) mod tests {
                 .find(|node| node.id == "child-1")
                 .unwrap()
                 .status,
-            RuntimeNodeExecutionStatus::Succeeded
+            RuntimeNodeExecutionStatus::Completed
         );
         assert_eq!(execution.state(), &RuntimeExecutionState::Running);
     }
@@ -2369,7 +2376,7 @@ pub(crate) mod tests {
             .iter()
             .find(|node| node.id == "child-execution-1")
             .unwrap();
-        assert_eq!(old.status, RuntimeNodeExecutionStatus::Aborted);
+        assert_eq!(old.superseded_by.as_deref(), Some("child-execution-2"));
         assert_eq!(
             old.completion_signals,
             NodeCompletionSignalState::StopReceived
@@ -2611,7 +2618,7 @@ pub(crate) mod tests {
                     .find(|node| node.node_name == name)
                     .unwrap()
                     .status,
-                RuntimeNodeExecutionStatus::Succeeded,
+                RuntimeNodeExecutionStatus::Completed,
                 "composite instance '{name}' must complete bottom-up"
             );
         }
@@ -2989,62 +2996,6 @@ pub(crate) mod tests {
 
     #[test]
 
-    fn abort_records_every_active_lane_leaf_even_with_equal_name_and_attempt() {
-        // fanout の並走 lane は同じ部品 sequence を走らせるため、同名 node が
-        // 同一 attempt（スコープ採番）でアクティブになる。abort は全 lane の
-        // leaf を記録する。
-        let mut execution = tree_execution(vec![
-            tree_sequence_node("main", vec![ChildEntry::reference("fan")]),
-            NodeDefinition {
-                name: "fan".to_string(),
-                kind: NodeKind::Fanout(FanoutSpec {
-                    children: vec![ChildEntry::reference("part")],
-                    items: Some(crate::domain::workflow::ItemsSource::Literal(vec![
-                        serde_json::json!("a"),
-                        serde_json::json!("b"),
-                    ])),
-                }),
-                ..Default::default()
-            },
-            tree_sequence_node("part", vec![ChildEntry::reference("fix")]),
-            tree_command_node("fix"),
-        ]);
-        let mut new_id = tree_id_source();
-        let applied = execution.start_root(&mut new_id, 1.0).unwrap();
-        let ExecutionAdvanceDecision::StartNodes(leaves) = applied.decision else {
-            panic!("start must yield one fix leaf per lane");
-        };
-        assert_eq!(leaves.len(), 2);
-        let fixes: Vec<_> = execution
-            .node_executions()
-            .iter()
-            .filter(|node| node.node_name == "fix")
-            .collect();
-        assert_eq!(
-            (fixes[0].attempt, fixes[1].attempt),
-            (1, 1),
-            "both lanes must carry the same scope-local attempt"
-        );
-
-        execution.record_aborted_history_for_active_leaves(2.0);
-
-        let aborted: Vec<_> = execution
-            .node_history
-            .iter()
-            .filter(|entry| {
-                entry.node_name == "fix"
-                    && entry.state == crate::domain::workflow::value_objects::NODE_STATUS_ABORTED
-            })
-            .collect();
-        assert_eq!(
-            aborted.len(),
-            2,
-            "every active lane leaf must get its own aborted entry"
-        );
-    }
-
-    #[test]
-
     fn direct_fanout_child_lanes_each_start_at_attempt_one_and_retry_independently() {
         // items 2 件の直接 fanout 子（leaf）は lane ごとに attempt 1 で始まり、
         // 片方の retry だけがその lane の attempt 2 になる。
@@ -3213,7 +3164,7 @@ fn test_command準備_実行環境を記録し終了済みattemptには上書き
         ),
         TransitionOutcome::AlreadyApplied
     );
-    tree.abort_node_execution("root", 4.0);
+    tree.supersede_node_execution("root", "successor", 3.0);
     assert_eq!(
         tree.record_node_display_command(
             "root",
@@ -3257,6 +3208,6 @@ fn test_順序合成の成果_children外への遷移は完了でき統合成果
         .iter()
         .find(|node| node.node_name == "main")
         .unwrap();
-    assert_eq!(root.status, RuntimeNodeExecutionStatus::Succeeded);
+    assert_eq!(root.status, RuntimeNodeExecutionStatus::Completed);
     assert_eq!(root.artifact, Some(json!({"first": {"first": true}})));
 }

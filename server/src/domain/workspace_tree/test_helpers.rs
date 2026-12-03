@@ -47,7 +47,7 @@ pub(super) fn node(
         can_approve: false,
         can_retry: false,
         can_resume_session: false,
-        can_abort: false,
+        archive_stops_process: false,
         can_archive: false,
         display_command: None,
         shell: None,

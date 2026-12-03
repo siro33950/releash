@@ -2,31 +2,34 @@ pub(crate) mod tests {
     use super::super::*;
 
     #[test]
-    fn test_workflow状態_実行中と完了とabortの語彙と操作可否を保つ() {
+    fn test_workflow状態_実行中と完了と読み込めない状態の語彙と操作可否を保つ() {
         // Given / When / Then
         for (status, name, active) in [
             (ExecutionStatus::Running, "running", true),
             (ExecutionStatus::Completed, "completed", false),
-            (ExecutionStatus::Aborted, "aborted", false),
+            (ExecutionStatus::Unreadable, "unreadable", false),
         ] {
             assert_eq!(status.as_str(), name);
             assert_eq!(status.is_active(), active);
-            assert_eq!(status.is_finished(), !active);
-            assert_eq!(status.is_finished(), !active);
-            assert_eq!(status.can_abort(), active);
+            assert_eq!(status.is_finished(), status == ExecutionStatus::Completed);
         }
     }
 
     #[test]
     fn retryable_node_ids_only_include_the_latest_current_attempt() {
         let node = |id: &str, node_name: &str, attempt: u32| NodeExecution {
+            superseded_by: (id == "review-1").then(|| "review-2".to_owned()),
             worktree: None,
             id: id.to_string(),
             execution_id: "execution-1".to_string(),
             node_name: node_name.to_string(),
             kind: crate::domain::workflow::NodeKindName::Command,
             attempt,
-            status: crate::domain::workflow::NodeExecutionStatus::Running,
+            status: if id == "review-1" {
+                crate::domain::workflow::NodeExecutionStatus::Completed
+            } else {
+                crate::domain::workflow::NodeExecutionStatus::Running
+            },
             session_id: None,
             display_command: None,
             shell: None,

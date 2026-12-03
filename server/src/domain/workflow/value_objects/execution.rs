@@ -5,8 +5,7 @@ use std::collections::HashSet;
 pub enum ExecutionStatus {
     Running,
     Completed,
-    Aborted,
-    /// 保存された内容が原因で、今の版が読み込めない。実行中でも、終わった状態でもない。
+    /// 保存された内容が原因で、今の版が読み込めない。実行中でも、完了した状態でもない。
     Unreadable,
 }
 
@@ -15,7 +14,6 @@ impl ExecutionStatus {
         match self {
             Self::Running => "running",
             Self::Completed => "completed",
-            Self::Aborted => "aborted",
             Self::Unreadable => "unreadable",
         }
     }
@@ -24,14 +22,9 @@ impl ExecutionStatus {
         self == Self::Running
     }
 
-    /// 実行を再開できない最終状態かどうか。
-    ///
+    /// 完了した実行木かどうか。
     pub fn is_finished(self) -> bool {
-        matches!(self, Self::Completed | Self::Aborted)
-    }
-
-    pub fn can_abort(self) -> bool {
-        self.is_active()
+        self == Self::Completed
     }
 }
 
@@ -81,13 +74,6 @@ impl ExecutionTree {
         self.node_executions
             .iter()
             .filter(|node| node.can_retry())
-            .filter(|node| {
-                self.node_executions.iter().all(|candidate| {
-                    candidate.node_name != node.node_name
-                        || candidate.parent != node.parent
-                        || candidate.attempt <= node.attempt
-                })
-            })
             .map(|node| node.id.clone())
             .collect()
     }

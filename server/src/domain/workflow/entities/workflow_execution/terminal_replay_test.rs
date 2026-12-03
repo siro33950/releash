@@ -1,5 +1,5 @@
 use super::*;
-use crate::domain::workflow::{AbortRequestedFact, TreeRootFact};
+use crate::domain::workflow::TreeRootFact;
 
 fn execution() -> ExecutionTree {
     ExecutionTree::restore_without_definition(
@@ -18,7 +18,7 @@ fn execution() -> ExecutionTree {
 }
 
 #[test]
-fn test_終端復元_abort時も成功済みfanoutだけ再試行前を除いたusageを合算する() {
+fn test_終端復元_完了したfanoutで置換前のattemptを除いてusageを合算する() {
     // Given
     for succeeded in [false, true] {
         let mut execution = execution();
@@ -55,7 +55,7 @@ fn test_終端復元_abort時も成功済みfanoutだけ再試行前を除いた
                 3.0,
             );
             if id == "old" {
-                execution.request_node_retry(id, 4.0);
+                execution.supersede_node_execution(id, "new", 4.0);
             } else {
                 execution.record_node_completion_signal(id, NodeCompletionSignal::Submit, 4.0);
                 execution.record_node_completion_signal(id, NodeCompletionSignal::Stop, 5.0);
@@ -75,108 +75,19 @@ fn test_終端復元_abort時も成功済みfanoutだけ再試行前を除いた
         }
 
         // When
-        execution.replay_terminal_fact(&NodeFact::AbortRequested(Default::default()), 7.0);
+        execution.replay_terminal_fact(&NodeFact::ExecutionCompleted, 7.0);
 
         // Then
         assert_eq!(
             execution.node_execution("old").unwrap().status,
-            RuntimeNodeExecutionStatus::Aborted
+            RuntimeNodeExecutionStatus::Completed
         );
         assert_eq!(
             execution.node_execution("fan").unwrap().token_usage,
-            succeeded.then_some(TokenUsage {
+            Some(TokenUsage {
                 input_tokens: 3,
                 output_tokens: 6,
             })
         );
-    }
-}
-
-#[test]
-fn test_起動時abort_未完了で定義が読めないときだけ理由付きで遷移する() {
-    // Given
-    let mut execution = execution();
-    // When / Then
-    assert!(execution.abort_unavailable_definition(None, 2.0).is_none());
-    assert!(execution.is_active());
-    let reason = "Workflow definition is unavailable: completion";
-    assert_eq!(
-        execution.abort_unavailable_definition(Some(reason.into()), 3.0),
-        Some(NodeFact::AbortRequested(AbortRequestedFact {
-            reason: Some(reason.into())
-        }))
-    );
-    assert_eq!(execution.state(), &RuntimeExecutionState::Aborted);
-    assert_eq!(execution.error_reason.as_deref(), Some(reason));
-    assert_eq!(execution.updated_at, 3.0);
-    assert!(execution
-        .abort_unavailable_definition(Some("again".into()), 4.0)
-        .is_none());
-    assert_eq!(execution.updated_at, 3.0);
-}
-
-#[test]
-fn test_起動時abort_完了とabortの既存終端を変更しない() {
-    // Given
-    for fact in [
-        NodeFact::ExecutionCompleted,
-        NodeFact::AbortRequested(AbortRequestedFact {
-            reason: Some("human abort".into()),
-        }),
-    ] {
-        let mut execution = execution();
-        execution.replay_terminal_fact(&fact, 2.0);
-        let before = execution.clone();
-        // When
-        assert!(execution
-            .abort_unavailable_definition(Some("unreadable".into()), 3.0)
-            .is_none());
-        // Then
-        assert_eq!(execution, before);
-        assert!(execution.workflow.is_none());
-    }
-}
-
-#[test]
-fn test_起動時前進失敗_理由付きabortは実行中だけに一度適用する() {
-    // Given
-    let mut tree = execution();
-    // When
-    let fact = tree
-        .abort_with_reason("advance failed".into(), 3.0)
-        .unwrap();
-    // Then
-    assert_eq!(
-        fact,
-        NodeFact::AbortRequested(AbortRequestedFact {
-            reason: Some("advance failed".into())
-        })
-    );
-    assert_eq!(tree.state(), &RuntimeExecutionState::Aborted);
-    assert!(tree.abort_with_reason("again".into(), 4.0).is_none());
-    let mut completed = execution();
-    completed.replay_terminal_fact(&NodeFact::ExecutionCompleted, 2.0);
-    assert!(completed.abort_with_reason("late".into(), 3.0).is_none());
-}
-
-impl ExecutionTree {
-    pub fn abort_unavailable_definition(
-        &mut self,
-        reason: Option<String>,
-        timestamp: f64,
-    ) -> Option<NodeFact> {
-        self.abort_with_reason(reason?, timestamp)
-    }
-
-    pub fn abort_with_reason(&mut self, reason: String, timestamp: f64) -> Option<NodeFact> {
-        if !self.is_active() {
-            return None;
-        }
-        self.replay_aborted_at(timestamp, Some(reason.clone()));
-        Some(NodeFact::AbortRequested(
-            crate::domain::workflow::AbortRequestedFact {
-                reason: Some(reason),
-            },
-        ))
     }
 }

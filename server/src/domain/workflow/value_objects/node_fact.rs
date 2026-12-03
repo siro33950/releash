@@ -75,8 +75,6 @@ pub enum NodeFact {
     ResumeRequested,
     StandaloneSessionNodeCompleted,
     ExecutionCompleted,
-    /// 人間または起動時処理による中止。
-    AbortRequested(AbortRequestedFact),
     /// 人間の行動: 木の archive（root にのみ受理される）。
     ArchiveRequested(ArchiveRequestedFact),
     /// 人間の行動: 木の restore（root にのみ受理される）。
@@ -294,10 +292,9 @@ impl AgentSessionActivity {
     pub fn after_fact(self, fact: &NodeFact) -> Self {
         match fact {
             NodeFact::AgentActivityObserved(fact) => fact.activity,
-            NodeFact::ProcessExited(_)
-            | NodeFact::StopReceived(_)
-            | NodeFact::AbortRequested(_)
-            | NodeFact::RestoreRequested => Self::AwaitingInstruction,
+            NodeFact::ProcessExited(_) | NodeFact::StopReceived(_) | NodeFact::RestoreRequested => {
+                Self::AwaitingInstruction
+            }
             _ => self,
         }
     }
@@ -341,16 +338,12 @@ pub struct ApprovalGrantedFact {
     pub comment: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct AbortRequestedFact {
-    pub reason: Option<String>,
-}
-
 impl NodeFact {
+    /// 実行木を終わりの状態にする事実なら、その状態を返す。
+    /// 該当する事実は、実行木の完了だけである。
     pub fn terminal_state(&self) -> Option<super::RuntimeExecutionState> {
         match self {
             Self::ExecutionCompleted => Some(super::RuntimeExecutionState::Completed),
-            Self::AbortRequested(_) => Some(super::RuntimeExecutionState::Aborted),
             _ => None,
         }
     }

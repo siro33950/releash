@@ -1,4 +1,4 @@
-use super::{command::AbortExecutionCommand, WorkflowRuntimeUsecase};
+use super::WorkflowRuntimeUsecase;
 use crate::domain::workflow::{ExecutionTreeArchiveRepository, ExecutionTreeId, WorkflowError};
 
 impl WorkflowRuntimeUsecase {
@@ -69,6 +69,10 @@ impl WorkflowRuntimeUsecase {
         Ok(lock.lock_owned().await)
     }
 
+    /// 実行木をアーカイブする。完了しているかどうかに関係なく受け付ける。
+    ///
+    /// 先にアーカイブを記録し、その後にプロセスを止める。記録した時点で実行木は進まなくなるので、
+    /// プロセスを止めている間に次の Node が始まることは無い。
     pub async fn archive_execution_tree(&self, execution_id: &str) -> Result<(), WorkflowError> {
         let _mutation = self.begin_execution_tree_mutation(execution_id).await?;
         let repository = self.execution_archives.clone();
@@ -89,33 +93,10 @@ impl WorkflowRuntimeUsecase {
         let _operation = self.lock_execution_tree(execution_id).await?;
         let id = ExecutionTreeId::new(execution_id.to_string())?;
         let target = repository.target(execution_id).await?;
-        if target.status.is_active() {
-            let result = async {
-                self.runtime
-                    .register_started_execution_tree(execution_id)
-                    .await?;
-                self.abort_execution
-                    .execute(AbortExecutionCommand {
-                        execution_id: execution_id.to_string(),
-                        expected_node_name: None,
-                    })
-                    .await
-            }
-            .await;
-            if let Err(error) = result {
-                if !matches!(
-                    error,
-                    WorkflowError::InvalidState(_) | WorkflowError::NotFound(_)
-                ) || repository.target(execution_id).await?.status.is_active()
-                {
-                    return Err(error);
-                }
-            }
-        }
+        repository.archive(&id, archived_at).await?;
         self.runtime
             .stop_execution_tree_processes(execution_id)
             .await?;
-        repository.archive(&id, archived_at).await?;
         let tabs = self
             .session_tabs
             .archive_execution(&target.workspace_identity, execution_id)
@@ -151,6 +132,10 @@ impl WorkflowRuntimeUsecase {
         Ok(())
     }
 
+    /// アーカイブした実行木を復元する。
+    ///
+    /// 復元を記録した後に、実行木の途切れた続きを進める。完了していない実行木は、
+    /// 起動時と同じ手順で、起動していない Node を起動し、途切れた前進を行う。
     pub async fn restore_execution_tree(&self, execution_id: &str) -> Result<(), WorkflowError> {
         let _mutation = self.begin_execution_tree_mutation(execution_id).await?;
         let _operation = self.lock_execution_tree(execution_id).await?;
@@ -174,6 +159,7 @@ impl WorkflowRuntimeUsecase {
             .session_tabs
             .restore_execution(&target.workspace_identity, execution_id)
             .await;
+        let continued = self.runtime.continue_execution_tree(execution_id).await;
         if let Some(publisher) = &self.state_publisher {
             publisher.notify(
                 crate::usecase::state_subscription::StateChangeSource::Worktree(
@@ -181,7 +167,7 @@ impl WorkflowRuntimeUsecase {
                 ),
             );
         }
-        tabs
+        tabs.and(continued)
     }
 }
 

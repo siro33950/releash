@@ -45,7 +45,6 @@ impl ExecutionTree {
                 current_session_id: None,
                 scopes: Vec::new(),
                 node_executions: Vec::new(),
-                retry_predecessors: HashMap::new(),
                 request: (!root.request.is_empty()).then(|| root.request.clone()),
             },
         }
@@ -55,17 +54,11 @@ impl ExecutionTree {
         let Some(state) = fact.terminal_state() else {
             return;
         };
-        self.state = state.clone();
-        self.runtime.error_reason = match fact {
-            NodeFact::AbortRequested(fact) => fact.reason.clone(),
-            _ => None,
-        };
+        self.state = state;
+        self.runtime.error_reason = None;
         for node in &mut self.runtime.node_executions {
-            if node.status.is_active() {
-                node.status = match state {
-                    RuntimeExecutionState::Completed => RuntimeNodeExecutionStatus::Succeeded,
-                    _ => RuntimeNodeExecutionStatus::Aborted,
-                };
+            if node.is_active() {
+                node.status = RuntimeNodeExecutionStatus::Completed;
                 node.completed_at = Some(timestamp);
             }
         }
@@ -79,6 +72,9 @@ impl ExecutionTree {
     fn restore_terminal_artifacts(&mut self) {
         let mut children: HashMap<String, Vec<usize>> = HashMap::new();
         for (index, node) in self.runtime.node_executions.iter().enumerate() {
+            if node.superseded_by.is_some() {
+                continue;
+            }
             if let Some(parent) = &node.parent {
                 children
                     .entry(parent.parent_id.clone())
@@ -88,7 +84,8 @@ impl ExecutionTree {
         }
         for index in (0..self.runtime.node_executions.len()).rev() {
             let node = &self.runtime.node_executions[index];
-            if node.status != RuntimeNodeExecutionStatus::Succeeded {
+            if node.status != RuntimeNodeExecutionStatus::Completed || node.superseded_by.is_some()
+            {
                 continue;
             }
             let child_indices = children
@@ -112,7 +109,7 @@ impl ExecutionTree {
                 let mut values = serde_json::Map::new();
                 for child_index in child_indices {
                     let child = &self.runtime.node_executions[*child_index];
-                    if child.status != RuntimeNodeExecutionStatus::Succeeded
+                    if child.status != RuntimeNodeExecutionStatus::Completed
                         || (node.kind == NodeKindName::Sequence && child.artifact.is_none())
                     {
                         continue;
@@ -142,7 +139,7 @@ impl ExecutionTree {
                     .rev()
                     .map(|index| &self.runtime.node_executions[*index])
                     .find(|child| {
-                        child.status == RuntimeNodeExecutionStatus::Succeeded
+                        child.status == RuntimeNodeExecutionStatus::Completed
                             && child
                                 .parent
                                 .as_ref()

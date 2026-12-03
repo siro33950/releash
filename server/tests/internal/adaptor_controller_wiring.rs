@@ -319,9 +319,20 @@ async fn test_workflow開始_本番runtime配線で隔離したfacet本文をses
     let config = Arc::new(AppConfig::new(configuration, data_dir.join("releash.toml")));
     let publisher = releashd::test_support::integration::subscriptions::test_subscriptions();
     let terminal = releashd::test_support::integration::platform::build_terminal_surface_application_with_data_dir(data_dir.clone());
+    let session_tabs = releashd::test_support::integration::workspace::SessionTabsUsecase::new(
+        Arc::new(
+            releashd::test_support::integration::workspace::MemoryWorkspaceStateRepository::default(
+            ),
+        ),
+        releashd::test_support::integration::workspace::SqliteWorkspaceTreeRepository::new(
+            store.clone(),
+            Arc::new(FailureRecordStore::default()),
+        ),
+        publisher.clone(),
+    );
     let sessions = compose_agent_sessions(AgentSessionCompositionInput {
         failures: std::sync::Arc::new(FailureRecordStore::default()),
-        session_tabs: releashd::test_support::integration::workspace::test_session_tabs(),
+        session_tabs: session_tabs.clone(),
         git: Arc::new(
             releashd::test_support::integration::repository::GitGateway::new(config.clone()),
         ),
@@ -373,7 +384,7 @@ async fn test_workflow開始_本番runtime配線で隔離したfacet本文をses
             state_changes: publisher.clone(),
         },
         WorkflowRuntimeCommandGatewayDeps {
-            session_tabs: releashd::test_support::integration::workspace::test_session_tabs(),
+            session_tabs: session_tabs.clone(),
             node_processes: processes,
             git_usecase: repository.clone(),
             app_config: config,
@@ -421,15 +432,7 @@ async fn test_workflow開始_本番runtime配線で隔離したfacet本文をses
         .execution_summaries(None, None)
         .await
         .unwrap();
-    runtime
-        .abort_execution(
-            releashd::test_support::integration::workflow::AbortExecutionCommand {
-                execution_id,
-                expected_node_name: None,
-            },
-        )
-        .await
-        .unwrap();
+    runtime.archive_execution_tree(&execution_id).await.unwrap();
 
     // Then
     let received = received

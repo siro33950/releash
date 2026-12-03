@@ -7,7 +7,8 @@ pub trait WorkflowStartupGateway: Send + Sync {
     fn current_timestamp(&self) -> f64;
     /// 実行木の、途切れた続きを進める。
     ///
-    /// 実行中でない実行木は進めず、成功を返す。読み込めない実行木は実行中ではない。
+    /// 進める対象でない実行木は進めず、成功を返す。完了した実行木、アーカイブされた実行木、
+    /// 読み込めない実行木は、進める対象ではない。
     async fn reconcile_tree(&self, tree_id: &str, timestamp: f64) -> Result<(), WorkflowError>;
 }
 

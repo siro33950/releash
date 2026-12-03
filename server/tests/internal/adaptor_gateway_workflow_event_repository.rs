@@ -128,9 +128,9 @@ pub(crate) mod tests {
 
         releashd::test_support::integration::workflow::append_canonical_events(
             &store,
-            &[WorkflowEvent::ExecutionAborted {
+            &[WorkflowEvent::ExecutionCompleted {
                 execution_id: execution_id.to_string(),
-                aborted_node: None,
+                total_token_usage: Default::default(),
                 timestamp: 2.0,
             }],
         )
@@ -140,7 +140,7 @@ pub(crate) mod tests {
         let second = repo.read(&execution_id).await.unwrap();
         assert_eq!(second.len(), 2);
         assert_eq!(second[0], first[0]);
-        assert_eq!(second[1].event_kind, "abort_requested");
+        assert_eq!(second[1].event_kind, "execution_completed");
         assert_eq!(second[1].timestamp, 2.0);
     }
 

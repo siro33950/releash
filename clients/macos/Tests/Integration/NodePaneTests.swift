@@ -91,7 +91,6 @@ final class NodePaneTests: IntegrationTestCase {
     detail.id = "root"
     detail.title = "Command"
     detail.executionID = "execution"
-    detail.canAbort = true
     detail.capabilities.canRetry = true
     detail.errorReason = "current failure"
     detail.content.command.displayCommand = "printf current"
@@ -148,16 +147,12 @@ final class NodePaneTests: IntegrationTestCase {
     XCTAssertEqual(host.value(host.element("command-stdout")), "current stdout")
     XCTAssertEqual(host.value(host.element("command-stderr")), "current stderr")
     try await host.press("Retry")
-    try await host.press("Abort")
     try await eventually {
-      !http.requests("RetryWorkspaceNode").isEmpty && !http.requests("AbortWorkflow").isEmpty
+      !http.requests("RetryWorkspaceNode").isEmpty
     }
     let retry = try Releash_Client_V1_RetryWorkspaceNodeRequest(
       serializedBytes: XCTUnwrap(http.requests("RetryWorkspaceNode").last?.message))
-    let abort = try Releash_Client_V1_AbortWorkflowRequest(
-      serializedBytes: XCTUnwrap(http.requests("AbortWorkflow").last?.message))
     XCTAssertEqual(retry.nodeID, "root")
-    XCTAssertEqual(abort.executionID, "execution")
     let label = "\(Date(timeIntervalSince1970: 12345).formatted()) · old failure"
     try await host.press(label)
     try await eventually { (try? model.panes.layout().tabs.last?.nodeID) == "old" }
@@ -171,12 +166,11 @@ final class NodePaneTests: IntegrationTestCase {
     XCTAssertEqual(oldHost.value(oldHost.element("command-stderr")), "old stderr")
     XCTAssertTrue(oldHost.texts().contains("Exit code: 7 · 123 ms"))
     oldHost.close()
-    detail.canAbort = false
     detail.capabilities.canRetry = false
     var payload = Releash_Client_V1_StatePayload()
     payload.nodeDetail.value = detail
     try http.publish(payload, target: "node-detail")
-    try await eventuallyView(host) { host.element("Retry") == nil && host.element("Abort") == nil }
+    try await eventuallyView(host) { host.element("Retry") == nil }
     host.close()
     await model.stop()
   }

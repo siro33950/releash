@@ -12,103 +12,28 @@ use releashd::test_support::integration::workflow::WorkflowError;
 use std::sync::Arc;
 
 #[tokio::test]
-pub async fn test_実行木archive_abortと自然完了の競合だけを終了状態の再読取で解消する() {
-    use releashd::test_support::integration::persistence::LocalEventStore;
-
-    use releashd::test_support::integration::workflow::AbortExecutionCommand;
-    use releashd::test_support::integration::workflow::NodeFact;
-    use releashd::test_support::integration::workflow::WorkflowAbortExecutionGateway;
-    use releashd::test_support::integration::workflow::WorkflowAbortExecutionUsecase;
-    use releashd::test_support::integration::workflow::WorkflowError;
-
-    struct CompletingAbort {
-        store: Arc<LocalEventStore>,
-        complete: bool,
-        error: WorkflowError,
+pub async fn test_実行中の実行木を二度archiveしても一度だけ記録し状態を保つ() {
+    let fixture = archive_fixture();
+    let id = archive_workflow(&fixture).await;
+    for _ in 0..2 {
+        fixture.runtime.archive_execution_tree(&id).await.unwrap();
     }
-    #[async_trait::async_trait]
-    impl WorkflowAbortExecutionGateway for CompletingAbort {
-        async fn abort_execution(
-            &self,
-            command: AbortExecutionCommand,
-        ) -> Result<(), WorkflowError> {
-            if self.complete {
-                let records = releashd::test_support::integration::workflow::read_tree_records(
-                    &self.store,
-                    &command.execution_id,
-                )
-                .await
-                .unwrap();
-                let meta = &records[0].meta;
-                for kind in ["submit_received", "stop_received"] {
-                    releashd::test_support::integration::workflow::append_single_fact(
-                        &self.store,
-                        meta,
-                        &releashd::test_support::integration::workflow::decode(kind, "{}").unwrap(),
-                        2000,
-                    )
-                    .await
-                    .unwrap();
-                }
-            }
-            Err(self.error.clone())
-        }
-    }
-
-    for complete in [false, true] {
-        for error in [
-            WorkflowError::invalid_state("already terminal"),
-            WorkflowError::NotFound("runtime already released".into()),
-            WorkflowError::external("abort persistence failed"),
-        ] {
-            // Given
-            let mut fixture = archive_fixture();
-            let id = archive_workflow(&fixture).await;
-            fixture
-                .runtime
-                .test_replace_abort_execution(WorkflowAbortExecutionUsecase::new(Arc::new(
-                    CompletingAbort {
-                        store: fixture.store.clone(),
-                        complete,
-                        error: error.clone(),
-                    },
-                )));
-            // When
-            let result = fixture.runtime.archive_execution_tree(&id).await;
-            // Then
-            let succeeds = complete && !matches!(error, WorkflowError::External(_));
-            if succeeds {
-                result.unwrap();
-                assert!(fixture.sessions.live_sessions.lock().unwrap().is_empty());
-            } else {
-                assert_eq!(result, Err(error));
-            }
-            assert_eq!(
-                fixture.repository.target(&id).await.unwrap().status,
-                if complete {
-                    ExecutionStatus::Completed
-                } else {
-                    ExecutionStatus::Running
-                }
-            );
-            let archives = fixture
-                .repository
-                .archive_snapshot_for(std::slice::from_ref(&id))
-                .await
-                .unwrap();
-            assert_eq!(archives.records.len(), usize::from(succeeds));
-            assert!(
-                !releashd::test_support::integration::workflow::read_tree_records(
-                    &fixture.store,
-                    &id
-                )
-                .await
-                .unwrap()
-                .iter()
-                .any(|record| matches!(record.fact, NodeFact::AbortRequested(_)))
-            );
-        }
-    }
+    let records =
+        releashd::test_support::integration::workflow::read_tree_records(&fixture.store, &id)
+            .await
+            .unwrap();
+    assert_eq!(
+        records
+            .iter()
+            .filter(|row| matches!(row.fact, NodeFact::ArchiveRequested(_)))
+            .count(),
+        1
+    );
+    assert_eq!(
+        fixture.repository.target(&id).await.unwrap().status,
+        ExecutionStatus::Running
+    );
+    assert!(fixture.sessions.live_sessions.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -187,7 +112,7 @@ pub async fn test_実行木archive_同じworktreeのworkflowと複数sessionを�
     for id in [workflow.as_str(), ids[0], ids[1]] {
         assert_eq!(
             fixture.repository.target(id).await.unwrap().status,
-            ExecutionStatus::Aborted
+            ExecutionStatus::Running
         );
     }
     assert!(fixture.sessions.live_sessions.lock().unwrap().is_empty());
@@ -229,16 +154,18 @@ pub async fn test_終了済み実行木_archiveとrestore成功後だけ所属wo
     // Given
     let mut fixture = archive_fixture();
     let id = archive_workflow(&fixture).await;
-    fixture
-        .runtime
-        .abort_execution(
-            releashd::test_support::integration::workflow::AbortExecutionCommand {
-                execution_id: id.clone(),
-                expected_node_name: None,
-            },
-        )
-        .await
-        .unwrap();
+    let records =
+        releashd::test_support::integration::workflow::read_tree_records(&fixture.store, &id)
+            .await
+            .unwrap();
+    releashd::test_support::integration::workflow::append_single_fact(
+        &fixture.store,
+        &records[0].meta,
+        &NodeFact::ExecutionCompleted,
+        2000,
+    )
+    .await
+    .unwrap();
     let publisher = releashd::test_support::integration::subscriptions::test_subscriptions();
     let mut changes = releashd::test_support::integration::subscriptions::changes(&publisher);
     fixture.runtime = fixture.runtime.with_state_publisher(publisher);
@@ -290,7 +217,7 @@ pub async fn test_実行木archiveとrestore_workspace識別子と異なるworkt
     releashd::test_support::integration::workflow::append_single_fact(
         &fixture.store,
         &meta,
-        &NodeFact::AbortRequested(Default::default()),
+        &NodeFact::ExecutionCompleted,
         2,
     )
     .await

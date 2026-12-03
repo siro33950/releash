@@ -15,38 +15,32 @@ final class NodeInspectorTests: IntegrationTestCase {
     detail.errorReason = "Selected node failed"
     detail.content.command = .init()
     detail.capabilities.canRetry = true
-    detail.canAbort = true
     http.state.withLock { $0.nodeDetails[detail.id] = detail }
     let model = try await testModel(http)
     let host = await ViewHarness(
       NodeInspector(model: model, path: "/selected-worktree", nodeID: detail.id))
     defer { host.close() }
     try await eventuallyView(host) {
-      host.element("Retry")?.enabled == true && host.element("Abort")?.enabled == true
+      host.element("Retry")?.enabled == true
     }
     XCTAssertTrue(host.texts().contains("Selected node failed"))
     XCTAssertTrue(host.texts().contains("No Artifact"))
     XCTAssertNil(host.element("artifact-json"))
     try await host.press("Retry")
-    try await host.press("Abort")
     try await eventually {
-      !http.requests("RetryWorkspaceNode").isEmpty && !http.requests("AbortWorkflow").isEmpty
+      !http.requests("RetryWorkspaceNode").isEmpty
     }
     let retry = try Releash_Client_V1_RetryWorkspaceNodeRequest(
       serializedBytes: XCTUnwrap(http.requests("RetryWorkspaceNode").last?.message))
     XCTAssertEqual(retry.worktreePath, "/selected-worktree")
     XCTAssertEqual(retry.nodeID, "selected-child")
-    let abort = try Releash_Client_V1_AbortWorkflowRequest(
-      serializedBytes: XCTUnwrap(http.requests("AbortWorkflow").last?.message))
-    XCTAssertEqual(abort.executionID, "selected-execution")
     detail.clearErrorReason()
     detail.capabilities.canRetry = false
-    detail.canAbort = false
     var payload = Releash_Client_V1_StatePayload()
     payload.nodeDetail.value = detail
     try http.publish(payload, target: "node-detail")
     try await eventuallyView(host) {
-      host.element("Retry")?.enabled == false && host.element("Abort")?.enabled == false
+      host.element("Retry")?.enabled == false
     }
     XCTAssertFalse(host.texts().contains("Selected node failed"))
     await model.stop()
@@ -73,7 +67,6 @@ final class NodeInspectorTests: IntegrationTestCase {
       try await eventuallyView(host) { host.texts().contains(title) }
       XCTAssertTrue(host.texts().contains("Elapsed — · Active — · Token — · Cost —"))
       XCTAssertEqual(host.element("Retry")?.enabled, false)
-      XCTAssertEqual(host.element("Abort")?.enabled, false)
       XCTAssertEqual(host.element("node-detail-worktree")?.value, worktree)
       XCTAssertNil(host.element("node-detail-failure"))
       XCTAssertTrue(host.texts().contains("No Artifact"))
@@ -115,7 +108,6 @@ final class NodeInspectorTests: IntegrationTestCase {
       try await host.press("artifact-json")
       try await eventuallyView(host) { host.texts().contains("\"" + artifact + "\"") }
       XCTAssertEqual(host.element("Retry")?.enabled, false)
-      XCTAssertEqual(host.element("Abort")?.enabled, false)
       let subscriptions = http.state.withLock { state in
         state.subscriptions.filter {
           ($0.target == "node-detail" && $0.args == ["/repo", id]) || $0.target == "node-artifact"

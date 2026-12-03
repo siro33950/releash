@@ -136,17 +136,6 @@ mod workspace_tree_tests {
                 node_execution_id: node_execution_id.to_string(),
                 timestamp,
             }),
-            WorkspaceNodeStatus::Aborted => Some(WorkspaceStructureFact::NodeFailed {
-                execution_id: execution_id.to_string(),
-                node_execution_id: node_execution_id.to_string(),
-                reason: "test failure".to_string(),
-                failure_kind: if status == WorkspaceNodeStatus::Aborted {
-                    NodeExecutionFailureKind::UserAbort
-                } else {
-                    NodeExecutionFailureKind::ValidationFailure
-                },
-                timestamp,
-            }),
         }
     }
 
@@ -282,13 +271,6 @@ mod workspace_tree_tests {
                 attempt: 1,
                 parent: Some(ExecutionParentRef::fanout_child("inner-fanout", None, 0)),
                 timestamp: 4.0,
-            },
-            WorkspaceStructureFact::NodeFailed {
-                execution_id: execution_id.to_string(),
-                node_execution_id: "failed-leaf".to_string(),
-                reason: "test failure".to_string(),
-                failure_kind: NodeExecutionFailureKind::ValidationFailure,
-                timestamp: 5.0,
             },
             WorkspaceStructureFact::NodeCompleted {
                 execution_id: execution_id.to_string(),
@@ -1292,13 +1274,6 @@ mod workspace_tree_tests {
                     parent: Some(ExecutionParentRef::fanout_child("checks", None, 0)),
                     timestamp: 6.0,
                 },
-                WorkspaceStructureFact::NodeFailed {
-                    execution_id: execution_id.to_string(),
-                    node_execution_id: "lint".to_string(),
-                    reason: "internal lint failure".to_string(),
-                    failure_kind: NodeExecutionFailureKind::ValidationFailure,
-                    timestamp: 7.0,
-                },
                 WorkspaceStructureFact::NodeStarted {
                     execution_id: execution_id.to_string(),
                     node_execution_id: "test".to_string(),
@@ -1329,7 +1304,7 @@ mod workspace_tree_tests {
             workflow.status_classification,
             WorkspaceNodeStatusClassification::Attention
         );
-        assert!(workflow.can_abort);
+        assert!(!workflow.archive_stops_process);
         assert!(workflow.can_archive);
         assert_eq!(
             tree.session_node("plan-session").unwrap().status,
@@ -1896,84 +1871,6 @@ mod workspace_tree_tests {
     }
 
     #[test]
-    fn test_親分類集約_bind前sessionの終了状態をsequenceとfanoutへ反映する() {
-        let cases = [(
-            NodeExecutionFailureKind::UserAbort,
-            WorkspaceNodeStatus::Aborted,
-            WorkspaceNodeStatusClassification::Active,
-            WorkspaceNodeStatusClassification::Active,
-        )];
-        for kind in [NodeKindName::Sequence, NodeKindName::Fanout] {
-            for (failure_kind, child_status, child_expected, parent_expected) in cases {
-                let execution_id = format!(
-                    "00000000-0000-4000-8000-{:012x}",
-                    0x300 + kind as u64 * 0x10 + failure_kind as u64
-                );
-                let mut tree = WorkspaceTree::empty("/repo");
-                WorkspaceTreeProjector::project(
-                    &mut tree,
-                    [
-                        WorkspaceStructureFact::WorkflowStarted {
-                            execution_id: execution_id.clone(),
-                            workflow_name: "workflow".to_string(),
-                            worktree_path: "/repo".to_string(),
-                            dynamic_fanout_names: definition().dynamic_fanout_names(),
-                            timestamp: 1.0,
-                        },
-                        WorkspaceStructureFact::NodeStarted {
-                            execution_id: execution_id.clone(),
-                            node_execution_id: "branch".to_string(),
-                            node_name: "branch".to_string(),
-                            kind,
-                            attempt: 1,
-                            parent: None,
-                            timestamp: 2.0,
-                        },
-                        WorkspaceStructureFact::NodeStarted {
-                            execution_id: execution_id.clone(),
-                            node_execution_id: "session".to_string(),
-                            node_name: "session".to_string(),
-                            kind: NodeKindName::Session,
-                            attempt: 1,
-                            parent: Some(parent_ref(kind, "branch", 0)),
-                            timestamp: 3.0,
-                        },
-                        WorkspaceStructureFact::NodeFailed {
-                            execution_id: execution_id.clone(),
-                            node_execution_id: "session".to_string(),
-                            reason: "provider launch failed".to_string(),
-                            failure_kind,
-                            timestamp: 4.0,
-                        },
-                    ],
-                )
-                .unwrap();
-
-                let session = tree
-                    .nodes()
-                    .iter()
-                    .find(|node| node.node_execution_id.as_deref() == Some("session"))
-                    .unwrap();
-                assert_eq!(session.session_id, None);
-                assert_eq!(session.status, child_status, "{kind:?} {failure_kind:?}");
-                assert_eq!(
-                    session.status_classification, child_expected,
-                    "{kind:?} {failure_kind:?}"
-                );
-                let branch = tree
-                    .nodes()
-                    .iter()
-                    .find(|node| node.node_execution_id.as_deref() == Some("branch"))
-                    .unwrap();
-                assert_eq!(
-                    branch.status_classification, parent_expected,
-                    "{kind:?} {failure_kind:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
     fn missing_session_keeps_node_but_returns_no_unusable_session_id() {
         let execution_id = "00000000-0000-4000-8000-000000000012";
         let mut tree = WorkspaceTree::empty("/repo");
@@ -2005,59 +1902,6 @@ mod workspace_tree_tests {
             .find(|node| node.node_execution_id.as_deref() == Some("missing-session"))
             .unwrap();
         assert_eq!(node.session_id, None);
-    }
-
-    #[test]
-    fn runtime_failure_observation_preserves_running_approval_and_terminal_states() {
-        let execution_id = "00000000-0000-4000-8000-000000000743";
-        for status in [
-            WorkspaceNodeStatus::Running,
-            WorkspaceNodeStatus::Waiting,
-            WorkspaceNodeStatus::Completed,
-            WorkspaceNodeStatus::Aborted,
-        ] {
-            let mut tree = WorkspaceTree::empty("/repo");
-            WorkspaceTreeProjector::project(
-                &mut tree,
-                [
-                    WorkspaceStructureFact::WorkflowStarted {
-                        execution_id: execution_id.into(),
-                        workflow_name: "review".into(),
-                        worktree_path: "/repo".into(),
-                        dynamic_fanout_names: Default::default(),
-                        timestamp: 1.0,
-                    },
-                    WorkspaceStructureFact::NodeStarted {
-                        execution_id: execution_id.into(),
-                        node_execution_id: "node".into(),
-                        node_name: "work".into(),
-                        kind: NodeKindName::Session,
-                        attempt: 1,
-                        parent: None,
-                        timestamp: 2.0,
-                    },
-                ],
-            )
-            .unwrap();
-            let node = tree.execution_node_mut(execution_id, "node").unwrap();
-            node.status = status;
-            node.can_approve = status == WorkspaceNodeStatus::Waiting;
-            WorkspaceTreeProjector::project(
-                &mut tree,
-                [WorkspaceStructureFact::NodeFailed {
-                    execution_id: execution_id.into(),
-                    node_execution_id: "node".into(),
-                    reason: "provider failed".into(),
-                    failure_kind: NodeExecutionFailureKind::InfrastructureCrash,
-                    timestamp: 3.0,
-                }],
-            )
-            .unwrap();
-            let node = tree.execution_node_mut(execution_id, "node").unwrap();
-            assert_eq!(node.status, status);
-            assert_eq!(node.can_approve, status == WorkspaceNodeStatus::Waiting);
-            assert_eq!(node.error_reason, None);
-        }
     }
 
     #[test]

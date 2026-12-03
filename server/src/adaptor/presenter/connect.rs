@@ -500,9 +500,7 @@ impl ConnectFailure for crate::usecase::workflow::runtime_error::WorkflowRuntime
         match self {
             Self::Store(failure) => failure.connect_code(),
             Self::Technical(stopped) => stopped.connect_code(),
-            Self::AlreadyActive(_) | Self::InvalidState(_) => {
-                connectrpc::ErrorCode::FailedPrecondition
-            }
+            Self::InvalidState(_) => connectrpc::ErrorCode::FailedPrecondition,
             Self::Conflict(_) => connectrpc::ErrorCode::Aborted,
             Self::ExecutionNotFound(_) | Self::SessionNotFound(_) => {
                 connectrpc::ErrorCode::NotFound

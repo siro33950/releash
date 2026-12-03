@@ -6,7 +6,7 @@ use super::definition::WorkflowDefinitionContent;
 #[cfg(any(test, feature = "test-support"))]
 #[cfg(any(test, feature = "test-support"))]
 use super::node_execution::NodeExecution;
-use super::runtime_projection::{NODE_STATUS_ABORTED, NODE_STATUS_COMPLETED, NODE_STATUS_RUNNING};
+use super::runtime_projection::{NODE_STATUS_COMPLETED, NODE_STATUS_RUNNING};
 
 #[cfg(any(test, feature = "test-support"))]
 use super::runtime_projection::{NodeHistoryEntry, RuntimeArtifact, TokenUsage};
@@ -16,7 +16,6 @@ use super::runtime_projection::{NodeHistoryEntry, RuntimeArtifact, TokenUsage};
 pub enum RuntimeExecutionState {
     Running,
     Completed,
-    Aborted,
     /// 保存された内容が原因で、今の版が読み込めない。事実としては記録しない。
     /// 保存された事実を読む側が、読み込みに失敗したときにこの状態の実行木を作る。
     Unreadable(super::UnreadableReason),
@@ -27,7 +26,6 @@ impl RuntimeExecutionState {
         match self {
             Self::Running => NODE_STATUS_RUNNING,
             Self::Completed => NODE_STATUS_COMPLETED,
-            Self::Aborted => NODE_STATUS_ABORTED,
             Self::Unreadable(_) => "unreadable",
         }
     }

@@ -22,8 +22,7 @@ impl WorkflowEvent {
             | Self::NodeFailed { execution_id, .. }
             | Self::ApprovalRequested { execution_id, .. }
             | Self::ApprovalResolved { execution_id, .. }
-            | Self::ExecutionCompleted { execution_id, .. }
-            | Self::ExecutionAborted { execution_id, .. } => execution_id,
+            | Self::ExecutionCompleted { execution_id, .. } => execution_id,
         }
     }
 
@@ -42,8 +41,7 @@ impl WorkflowEvent {
             | Self::NodeFailed { timestamp, .. }
             | Self::ApprovalRequested { timestamp, .. }
             | Self::ApprovalResolved { timestamp, .. }
-            | Self::ExecutionCompleted { timestamp, .. }
-            | Self::ExecutionAborted { timestamp, .. } => *timestamp,
+            | Self::ExecutionCompleted { timestamp, .. } => *timestamp,
         }
     }
 }

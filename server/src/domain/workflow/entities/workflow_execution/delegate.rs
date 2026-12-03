@@ -406,15 +406,10 @@ impl ExecutionTree {
     pub(super) fn delegate_continuation_parent<'a>(&'a self, parent_id: &'a str) -> &'a str {
         delegate_continuation(
             parent_id,
-            self.runtime.node_executions.iter().map(|node| {
-                (
-                    node.id.as_str(),
-                    self.runtime
-                        .retry_predecessors
-                        .get(&node.id)
-                        .map(String::as_str),
-                )
-            }),
+            self.runtime
+                .node_executions
+                .iter()
+                .map(|node| (node.id.as_str(), self.predecessor_of(&node.id))),
         )
     }
 
@@ -443,6 +438,9 @@ impl ExecutionTree {
     }
 
     pub fn pending_delegate_injection(&self, parent_id: &str) -> Option<DelegateInjection> {
+        if !self.is_active() {
+            return None;
+        }
         let state = self.delegates.get(parent_id)?;
         let parent = self.node_execution(parent_id)?;
         let child = state.pending_injection(parent.status, parent.completion_signals)?;

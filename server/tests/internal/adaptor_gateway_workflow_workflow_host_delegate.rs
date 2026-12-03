@@ -1,12 +1,8 @@
 use crate::adaptor_gateway_workflow_workflow_host_test_helpers::*;
 use releashd::test_support::integration::workflow::current_timestamp;
-use releashd::test_support::integration::workflow::DelegateContinuationGateway;
-use releashd::test_support::integration::workflow::HostDelegateContinuation;
 use releashd::test_support::integration::workflow::NodeExecutionStatus;
 use releashd::test_support::integration::workflow::NodeStart;
-use releashd::test_support::integration::workflow::RuntimeCommitSnapshot;
 use releashd::test_support::integration::workflow::TransitionOutcome;
-use releashd::test_support::integration::workflow::WorkflowControlPlaneCommit;
 use releashd::test_support::integration::workflow::WorkflowDefinitionContent;
 use releashd::test_support::integration::workflow::WorkflowEvent;
 use releashd::test_support::integration::workflow::WorkflowRuntimeError;
@@ -203,7 +199,7 @@ pub async fn test_delegate_child実行中の親再開とchild再開をまたい�
             .clone();
         assert_eq!(
             live.node_execution(&child.id).unwrap().status,
-            NodeExecutionStatus::Succeeded
+            NodeExecutionStatus::Completed
         );
         assert_eq!(child.parent.as_ref().unwrap().parent_id, original_parent.id);
         assert!(live.pending_delegate_injections().is_empty());
@@ -409,7 +405,7 @@ pub async fn test_delegate_注入を永続化して同じsessionへ戻しchild�
         .unwrap();
         assert_eq!(
             folded.aggregate.node_execution(&parent.id).unwrap().status,
-            NodeExecutionStatus::Succeeded
+            NodeExecutionStatus::Completed
         );
         assert_eq!(fixture.sessions.prepared.lock().unwrap().len(), 3);
     }
@@ -896,7 +892,7 @@ pub async fn test_delegate_sequenceとfanoutのchildを提出から起動して�
             assert_eq!(
                 current.status,
                 if passed {
-                    NodeExecutionStatus::Succeeded
+                    NodeExecutionStatus::Completed
                 } else {
                     NodeExecutionStatus::Running
                 }
@@ -1135,7 +1131,7 @@ pub async fn test_delegate_隔離合成子の準備中に空のchildが完了し
     assert_eq!(execution.node_executions.len(), 2);
     assert_eq!(
         execution.node_executions[1].status,
-        NodeExecutionStatus::Succeeded
+        NodeExecutionStatus::Completed
     );
     assert_eq!(
         execution.node_executions[0].status,
@@ -1443,7 +1439,7 @@ pub async fn test_delegate_childの新attemptへのresumeは親を待機させ�
         .is_active());
     assert_eq!(
         folded.aggregate.node_execution(&parent.id).unwrap().status,
-        NodeExecutionStatus::Succeeded
+        NodeExecutionStatus::Completed
     );
     assert_eq!(fixture.sessions.continuations.lock().unwrap().len(), 2);
 }
@@ -1805,7 +1801,7 @@ pub async fn test_delegate_false_childが親stopより先に完了しても再�
         let execution = &executions[&tree];
         assert_eq!(
             execution.node_execution(&child.id).unwrap().status,
-            NodeExecutionStatus::Succeeded
+            NodeExecutionStatus::Completed
         );
         let current_parent = execution.node_execution(&parent.id).unwrap();
         assert_eq!(current_parent.attempt, parent.attempt);
@@ -2114,158 +2110,6 @@ pub async fn test_delegate_child起動の失敗精算が競合しても提出は
     assert!(!records
         .iter()
         .any(|record| matches!(record.fact, NodeFact::RuntimeFailureObserved(_))));
-}
-
-struct ConflictingContinuation {
-    inner: HostDelegateContinuation,
-}
-
-#[async_trait::async_trait]
-impl DelegateContinuationGateway for ConflictingContinuation {
-    fn current_timestamp(&self) -> f64 {
-        self.inner.current_timestamp()
-    }
-
-    async fn load_execution(&self, id: &str) -> Result<DomainExecutionTree, WorkflowRuntimeError> {
-        self.inner.load_execution(id).await
-    }
-
-    async fn restore_provider(
-        &self,
-        session: &str,
-        node: &str,
-    ) -> Result<(), WorkflowRuntimeError> {
-        self.inner.restore_provider(session, node).await
-    }
-
-    async fn send_instruction(
-        &self,
-        session: &str,
-        child: &str,
-        instruction: &str,
-    ) -> Result<(), WorkflowRuntimeError> {
-        self.inner
-            .send_instruction(session, child, instruction)
-            .await
-    }
-
-    async fn commit(
-        &self,
-        _: WorkflowControlPlaneCommit,
-    ) -> Result<RuntimeCommitSnapshot, WorkflowRuntimeError> {
-        Err(WorkflowRuntimeError::Conflict("concurrent writer".into()))
-    }
-}
-
-#[tokio::test]
-pub async fn test_委任_保存の競合が続いてもabortを完了し注入も失敗精算も残さない() {
-    // Given
-    let fixture = Fixture::new(0);
-    let tree = fixture.start(&definition("")).await;
-    let control = control(&fixture, &fixture.host);
-    let parent = fixture
-        .host
-        .load_executions(&fixture.app, &tree)
-        .await
-        .unwrap()[&tree]
-        .node_executions[0]
-        .clone();
-    submit(&control, &parent.id, serde_json::json!({"passed": false})).await;
-    stop(&control, &tree, &parent).await;
-    let child = fixture
-        .host
-        .load_executions(&fixture.app, &tree)
-        .await
-        .unwrap()[&tree]
-        .node_executions
-        .last()
-        .unwrap()
-        .clone();
-    submit(&control, &child.id, serde_json::json!({"passed": false})).await;
-    releashd::test_support::integration::workflow::append_facts_for_events(
-        &fixture.store,
-        &[WorkflowEvent::NodeStopReceived {
-            execution_id: tree.clone(),
-            node_execution_id: child.id,
-            timestamp: current_timestamp(),
-        }],
-    )
-    .await
-    .unwrap();
-    let folded = releashd::test_support::integration::workflow::fold_tree_from(
-        &releashd::test_support::integration::workflow::FactLogReadBackend::Live(
-            fixture.store.clone(),
-        ),
-        &tree,
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    let injection = folded
-        .aggregate
-        .pending_delegate_injection(&parent.id)
-        .unwrap();
-
-    let mut host = fixture.host.clone();
-    host.delegate_continuation = Some(Arc::new(
-        releashd::test_support::integration::workflow::DelegateContinuationUsecase {
-            retrying: host.queue.clone(),
-            gateway: Arc::new(ConflictingContinuation {
-                inner: HostDelegateContinuation {
-                    host: host.clone(),
-                    app: fixture.app.clone(),
-                },
-            }),
-        },
-    ));
-    // When
-    let inject = host.inject_delegate_result(
-        &fixture.app,
-        &tree,
-        &injection,
-        releashd::test_support::integration::workflow::DelegateInjectionOrigin::Automatic,
-    );
-    let abort = async {
-        loop {
-            if let Some(item) = releashd::test_support::integration::platform::shared_store()
-                .records(&parent.id)
-                .into_iter()
-                .find(|item| item.record.count >= 2)
-            {
-                assert!(item.record.active);
-                assert!(!item.requires_attention);
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-        host.abort_workflow_execution(&fixture.app, &tree, None)
-            .await
-            .unwrap();
-    };
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        let (result, ()) = tokio::join!(inject, abort);
-        result.unwrap();
-    })
-    .await
-    .unwrap();
-    let records =
-        releashd::test_support::integration::workflow::read_tree_records(&fixture.store, &tree)
-            .await
-            .unwrap();
-    let after = host
-        .load_control_plane_execution(&fixture.app, &tree)
-        .await
-        .unwrap()
-        .unwrap();
-    // Then
-    assert!(!records
-        .iter()
-        .any(|r| matches!(r.fact, NodeFact::DelegateResultInjected(_))));
-    assert_eq!(
-        after.node_execution(&parent.id).unwrap().status,
-        NodeExecutionStatus::Aborted
-    );
-    assert_eq!(fixture.sessions.continuations.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

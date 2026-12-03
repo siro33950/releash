@@ -6,13 +6,12 @@ use crate::domain::app_config::AppConfigRepository;
 use crate::domain::workflow::WorkflowRuntimeSnapshot;
 use crate::domain::workflow::{WorkflowDefinitionContent, WorkflowError};
 use crate::usecase::git_usecase::GitUsecase;
-use crate::usecase::workflow::command::{AbortExecutionCommand, ResolvedStartExecutionCommand};
+use crate::usecase::workflow::command::ResolvedStartExecutionCommand;
 use crate::usecase::workflow::control_plane::{
     WorkflowControlPlaneCommit, WorkflowControlPlaneGateway,
 };
 use crate::usecase::workflow::ports::{
-    WorkflowAbortExecutionGateway, WorkflowRuntimeShutdownGateway, WorkflowRuntimeStateGateway,
-    WorkflowStartExecutionGateway,
+    WorkflowRuntimeShutdownGateway, WorkflowRuntimeStateGateway, WorkflowStartExecutionGateway,
 };
 
 use crate::adaptor::gateway::workflow::workflow_host::WorkflowRuntimeHost;
@@ -93,9 +92,6 @@ fn workflow_runtime_error_to_workflow_error(error: WorkflowRuntimeError) -> Work
         | error @ WorkflowRuntimeError::SessionNotFound(_) => {
             WorkflowError::NotFound(error.to_string())
         }
-        error @ WorkflowRuntimeError::AlreadyActive(_) => {
-            WorkflowError::InvalidState(error.to_string())
-        }
         WorkflowRuntimeError::InvalidState(message) => WorkflowError::InvalidState(message),
         WorkflowRuntimeError::Conflict(message) => WorkflowError::Conflict(message),
         WorkflowRuntimeError::UnauthorizedWorktree(message) => WorkflowError::validation(message),
@@ -104,20 +100,6 @@ fn workflow_runtime_error_to_workflow_error(error: WorkflowRuntimeError) -> Work
         }
         WorkflowRuntimeError::SessionStore(message)
         | WorkflowRuntimeError::AgentSession(message) => WorkflowError::external(message),
-    }
-}
-
-#[async_trait::async_trait]
-impl WorkflowAbortExecutionGateway for WorkflowRuntimeCommandGateway {
-    async fn abort_execution(&self, command: AbortExecutionCommand) -> Result<(), WorkflowError> {
-        self.driver
-            .abort_workflow_execution(
-                &self.app,
-                &command.execution_id,
-                command.expected_node_name.as_deref(),
-            )
-            .await
-            .map_err(workflow_runtime_error_to_workflow_error)
     }
 }
 
@@ -280,6 +262,13 @@ impl crate::usecase::workflow::ports::ExecutionTreeProcessGateway
     async fn stop_execution_tree_processes(&self, execution_id: &str) -> Result<(), WorkflowError> {
         self.driver
             .stop_execution_tree_processes(&self.app, execution_id)
+            .await
+            .map_err(workflow_runtime_error_to_workflow_error)
+    }
+
+    async fn continue_execution_tree(&self, execution_id: &str) -> Result<(), WorkflowError> {
+        self.driver
+            .reconcile_tree(&self.app, execution_id, self.current_timestamp())
             .await
             .map_err(workflow_runtime_error_to_workflow_error)
     }

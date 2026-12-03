@@ -254,40 +254,6 @@ pub async fn test_空の隔離fanout出力_保存事実を一度だけ読みstat
         artifact.value["worktree"]["branch"],
         "releash/isolated/main-id-a1"
     );
-    // Given: approval を宣言しない同じ空 Fanout に保存済み abort がある
-    for fact in [
-        releashd::test_support::integration::workflow::NodeFact::AbortRequested(Default::default()),
-        releashd::test_support::integration::workflow::NodeFact::RuntimeFailureObserved(
-            releashd::test_support::integration::workflow::RuntimeFailureObservedFact {
-                reason: "creation failed".into(),
-                failure_kind:
-                    releashd::test_support::integration::workflow::NodeExecutionFailureKind::InfrastructureCrash,
-            },
-        ),
-    ] {
-        releashd::test_support::integration::workflow::append_single_fact(&store, &records[0].meta, &fact, 2000)
-            .await
-            .unwrap();
-        events.reads.store(0, Ordering::SeqCst);
-        // When / Then
-        assert_eq!(
-            without_tree_fold(usecase.get_output(id, "main"))
-                .await
-                .unwrap(),
-            WorkflowGetOutputResult::NotSubmitted
-        );
-        assert_eq!(events.reads.load(Ordering::SeqCst), 1);
-        let records = releashd::test_support::integration::workflow::read_tree_records(&store, id).await.unwrap();
-        let folded = releashd::test_support::integration::workflow::fold_execution_tree(id, &records)
-            .unwrap()
-            .unwrap();
-        let read_model = releashd::test_support::integration::workflow::derive_read_model(&folded);
-        assert_eq!(
-            read_model.status,
-            releashd::test_support::integration::workflow::ExecutionStatus::Aborted
-        );
-        assert!(read_model.node_executions[0].artifact.is_none());
-    }
 }
 
 async fn without_tree_fold<T>(read: impl std::future::Future<Output = T>) -> T {

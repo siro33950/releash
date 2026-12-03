@@ -293,8 +293,7 @@ async fn test_delegate_送付後に注入済みまたは対象変更または中
                 );
             },
             _ => |execution| {
-                execution.abort_active_node_executions(8.0);
-                execution.abort();
+                execution.archive(8.0);
             },
         });
         let usecase = continuation(gateway.clone());

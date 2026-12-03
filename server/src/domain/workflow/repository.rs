@@ -61,8 +61,8 @@ pub trait ExecutionTreeArchiveRepository: Send + Sync {
     /// `ExecutionStatus::Unreadable` の対象になる。
     async fn target(&self, execution_id: &str)
         -> Result<ExecutionTreeArchiveTarget, WorkflowError>;
-    /// 実行木をアーカイブする。受け付けるかは `ExecutionTree::archive` が決める。
-    /// 読み込めない実行木も、同じメソッドでアーカイブする。
+    /// 実行木をアーカイブする。完了していない実行木、完了した実行木、読み込めない実行木を、
+    /// 同じメソッドでアーカイブする。アーカイブ済みの実行木では、何も記録しない。
     async fn archive(
         &self,
         execution_id: &ExecutionTreeId,

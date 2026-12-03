@@ -263,29 +263,6 @@ fn test_写像_合成子の成果と完了は行にならない() {
 }
 
 #[test]
-fn test_写像_abortはrootのnodeに紐づくabort_requestedになる() {
-    // Given: 既存の tree（root meta は root_lookup で解決される）
-    let root_meta = FactRowMeta {
-        node_execution_id: "main-exec".to_string(),
-        parent_id: None,
-        node_name: "main".to_string(),
-        kind: NodeKindName::Sequence,
-        attempt: 1,
-    };
-    let events = vec![WorkflowEvent::ExecutionAborted {
-        execution_id: TREE.to_string(),
-        aborted_node: None,
-        timestamp: 9.0,
-    }];
-
-    let rows =
-        fact_rows_for_events(&events, no_lookup, move |_| Ok(Some(root_meta.clone()))).unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].row.event_type, "abort_requested");
-    assert_eq!(rows[0].row.node_execution_id, "main-exec");
-}
-
-#[test]
 fn test_写像_バッチ外のnodeはmeta_lookupで補完される() {
     // Given: started が過去バッチにある node への submit
     let known: HashMap<&str, FactRowMeta> = HashMap::from([(
@@ -327,10 +304,10 @@ fn test_終端復元_定義本文を入れ替えても名前と実行状態と�
         detail: String::new(),
         timestamp_ms: 1_000,
     };
-    for event_type in ["execution_completed", "abort_requested"] {
+    {
         let terminal = NodeEventRow {
             seq: 2,
-            event_type: event_type.into(),
+            event_type: "execution_completed".into(),
             detail: "{}".into(),
             timestamp_ms: 2_000,
             ..started.clone()

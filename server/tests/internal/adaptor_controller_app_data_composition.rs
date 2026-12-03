@@ -871,7 +871,7 @@ pub async fn test_startup_gc結線_消失候補の未終了実行木をabortし�
     assert!(path.exists());
     assert_eq!(
         fixture.repository.target(id).await.unwrap().status,
-        ExecutionStatus::Aborted
+        ExecutionStatus::Running
     );
 }
 

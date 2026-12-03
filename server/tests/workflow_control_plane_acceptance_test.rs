@@ -479,7 +479,7 @@ async fn test_atui_040_同時submit_stopは競合を利用者へ返さず一度�
 
     let advanced = wait_for_node_count(&host, &execution_id, 3).await;
     let leaves = leaf_nodes(&advanced);
-    assert_eq!(leaves[0].status, AcceptanceNodeExecutionStatus::Succeeded);
+    assert_eq!(leaves[0].status, AcceptanceNodeExecutionStatus::Completed);
     assert_eq!(leaves[1].status, AcceptanceNodeExecutionStatus::Running);
     host.shutdown().await.unwrap();
 }
@@ -571,7 +571,7 @@ async fn test_atui_040_autoは両signal順序と重複に依存せず後続を�
         let advanced_leaves = leaf_nodes(&advanced);
         assert_eq!(
             advanced_leaves[0].status,
-            AcceptanceNodeExecutionStatus::Succeeded
+            AcceptanceNodeExecutionStatus::Completed
         );
         assert_eq!(
             advanced_leaves[1].status,
@@ -808,7 +808,7 @@ async fn test_atui_041_fanout兄弟は独立し全子成功時だけ一度完了
         completed
             .node_executions
             .iter()
-            .filter(|node| node.status == AcceptanceNodeExecutionStatus::Succeeded)
+            .filter(|node| node.status == AcceptanceNodeExecutionStatus::Completed)
             .count(),
         3,
     );
@@ -882,14 +882,6 @@ async fn test_atui_042_片側signalは再起動後も同じattemptへ復元さ�
             recovered.node_executions[0].status,
             AcceptanceNodeExecutionStatus::Running
         );
-        let duplicate_start = host_after
-            .start_auto_workflow(&worktree, AcceptanceProvider::Claude)
-            .await
-            .unwrap_err();
-        assert!(
-            duplicate_start.contains("failed_precondition"),
-            "{duplicate_start}"
-        );
         host_after.shutdown().await.unwrap();
     }
 }
@@ -940,7 +932,7 @@ async fn test_issue_1958_session起動木は完了済みnodeへのsubmitとretry
     assert_eq!(before_retry.node_executions.len(), 1);
     assert_eq!(
         before_retry.node_executions[0].status,
-        AcceptanceNodeExecutionStatus::Succeeded
+        AcceptanceNodeExecutionStatus::Completed
     );
     assert!(!before_retry.node_executions[0].submit_received);
     assert_eq!(
@@ -989,7 +981,7 @@ async fn test_issue_1958_session起動木は完了済みnodeへのsubmitとretry
     let after_stop = host.execution_direct(&session_id).await.unwrap().unwrap();
     assert_eq!(
         after_stop.node_executions[0].status,
-        AcceptanceNodeExecutionStatus::Succeeded
+        AcceptanceNodeExecutionStatus::Completed
     );
     assert!(!after_stop.node_executions[0].submit_received);
     assert!(!after_stop.node_executions[0].stop_received);
@@ -1009,7 +1001,7 @@ async fn test_issue_1958_session起動木は完了済みnodeへのsubmitとretry
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn test_issue_1826_session木のarchiveはabortしrestoreでは手動resumeを待つ() {
+async fn test_issue_1826_session木はarchiveで停止しrestore後に手動resumeできる() {
     // Given
     let root = tempfile::TempDir::new().unwrap();
     let worktree = root.path().join("standalone-archive-restore");
@@ -1059,13 +1051,6 @@ async fn test_issue_1826_session木のarchiveはabortしrestoreでは手動resum
         .agent_session_has_active_launch_binding(&session_id)
         .await
         .unwrap());
-    let archived = host.execution(&session_id).await.unwrap().unwrap();
-    assert_eq!(archived.status, AcceptanceWorkflowExecutionStatus::Aborted);
-    assert_eq!(
-        archived.node_executions[0].status,
-        AcceptanceNodeExecutionStatus::Succeeded
-    );
-
     // When
     host.restore_agent_session(&session_id).await.unwrap();
     // Then
@@ -1075,17 +1060,6 @@ async fn test_issue_1826_session木のarchiveはabortしrestoreでは手動resum
     );
     assert_eq!(host.active_provider_process_count(), 0);
     assert!(host.terminal().get(terminal_owner.clone()).is_err());
-    assert_eq!(
-        host.execution(&session_id).await.unwrap().unwrap(),
-        archived
-    );
-    assert!(!host
-        .execution_fact_event_types(&session_id)
-        .await
-        .unwrap()
-        .iter()
-        .any(|event| event == "resume_requested"));
-
     // When
     host.resume_session_node(&session_id).await.unwrap();
     // Then
@@ -1114,24 +1088,6 @@ async fn test_issue_1826_session木のarchiveはabortしrestoreでは手動resum
         ],
     )
     .await;
-    let events = host.execution_fact_event_types(&session_id).await.unwrap();
-    let abort = events
-        .iter()
-        .position(|event| event == "abort_requested")
-        .unwrap();
-    let archive = events
-        .iter()
-        .position(|event| event == "archive_requested")
-        .unwrap();
-    let restore = events
-        .iter()
-        .position(|event| event == "restore_requested")
-        .unwrap();
-    let resume = events
-        .iter()
-        .position(|event| event == "resume_requested")
-        .unwrap();
-    assert!(abort < archive && archive < restore && restore < resume);
     // When
     host.archive_agent_session(&session_id).await.unwrap();
     // Then
@@ -1664,7 +1620,7 @@ async fn test_issue_1654_workflow完了時にproviderを停止しcheckpointか�
     assert_eq!(completed.node_executions.len(), 1);
     assert_eq!(
         completed.node_executions[0].status,
-        AcceptanceNodeExecutionStatus::Succeeded
+        AcceptanceNodeExecutionStatus::Completed
     );
     assert!(!host.terminal().get(terminal_owner).unwrap().is_exited);
     host.shutdown().await.unwrap();
@@ -1686,28 +1642,8 @@ async fn test_issue_1654_cap超過回数の終端後もworkflowと手動session�
         let running = wait_for_node_count(&host, &execution_id, 1).await;
         let node = running.node_executions[0].clone();
         let session_id = node.agent_session_id.clone().unwrap();
-        host.abort(&execution_id).await.unwrap();
-        wait_for_execution_status(
-            &host,
-            &execution_id,
-            AcceptanceWorkflowExecutionStatus::Aborted,
-        )
-        .await;
-        wait_for_agent_session_lifecycle(
-            &host,
-            &session_id,
-            AcceptanceAgentSessionAvailability::Paused,
-        )
-        .await;
-        assert_eq!(
-            host.execution(&execution_id)
-                .await
-                .unwrap()
-                .unwrap()
-                .node_executions[0]
-                .status,
-            AcceptanceNodeExecutionStatus::Aborted
-        );
+        host.archive_agent_session(&session_id).await.unwrap();
+        assert_eq!(host.active_provider_process_count(), 0);
     }
 
     let next_execution_id = host
@@ -1734,6 +1670,8 @@ async fn test_issue_1654_cap超過回数の終端後もworkflowと手動session�
         Some(AcceptanceAgentSessionAvailability::Open)
     );
 
-    host.abort(&next_execution_id).await.unwrap();
+    host.archive_agent_session(next.node_executions[0].agent_session_id.as_deref().unwrap())
+        .await
+        .unwrap();
     host.shutdown().await.unwrap();
 }

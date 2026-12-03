@@ -184,8 +184,8 @@ pub fn test_正本サンプル_fanout内の隔離sessionがdelegateを発火し�
             .map(|node| node.status)
             .collect::<Vec<_>>(),
         [
-            RuntimeNodeExecutionStatus::Succeeded,
-            RuntimeNodeExecutionStatus::Succeeded,
+            RuntimeNodeExecutionStatus::Completed,
+            RuntimeNodeExecutionStatus::Completed,
         ]
     );
     assert_eq!(
@@ -195,7 +195,7 @@ pub fn test_正本サンプル_fanout内の隔離sessionがdelegateを発火し�
             .find(|node| node.node_name == "implement_all")
             .expect("canonical fanout must have started")
             .status,
-        RuntimeNodeExecutionStatus::Succeeded
+        RuntimeNodeExecutionStatus::Completed
     );
 }
 

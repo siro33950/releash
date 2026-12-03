@@ -1153,7 +1153,7 @@ pub async fn test_agent_session_repository_異常終了したsession起動木を
             .node_execution("agent-session-abnormal-resume")
             .unwrap()
             .status,
-        releashd::test_support::integration::workflow::NodeExecutionStatus::Succeeded
+        releashd::test_support::integration::workflow::NodeExecutionStatus::Completed
     );
 
     saved
@@ -1180,7 +1180,7 @@ pub async fn test_agent_session_repository_異常終了したsession起動木を
             .node_execution("agent-session-abnormal-resume")
             .unwrap()
             .status,
-        releashd::test_support::integration::workflow::NodeExecutionStatus::Succeeded
+        releashd::test_support::integration::workflow::NodeExecutionStatus::Completed
     );
 }
 

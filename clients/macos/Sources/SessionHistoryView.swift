@@ -129,7 +129,7 @@ struct SessionHistoryView: View {
     let action = { restoreWorkflow(workflow.executionID) }
     let status: (color: Color, text: String) =
       workflow.status.value == .completed
-      ? (.green, "完了") : (.red, "中止")
+      ? (.green, "完了") : (.secondary, "未完了")
     return
       historyRow(
         id: id, title: workflow.title,

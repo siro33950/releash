@@ -45,8 +45,7 @@ use crate::domain::workflow::RuntimeExecutionState;
 use crate::domain::workflow::WorkflowEvent;
 use crate::domain::workflow::WorkflowFacetContents;
 use crate::domain::workflow::{
-    ContractValidationResult, FailureClassification, NodeExecutionFailureKind,
-    SchemaDef as DomainSchemaDef,
+    ContractValidationResult, NodeExecutionFailureKind, SchemaDef as DomainSchemaDef,
 };
 use crate::domain::workflow::{NodeKindName, WorkflowDefinitionContent};
 use crate::infrastructure::process::command_runner::{
@@ -110,6 +109,7 @@ pub struct WorkflowRuntimeHost {
     command_completion_observers: Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>,
     /// node_execution_id → shutdown reason consumed by the completion observer.
     command_shutdown_intents: Arc<Mutex<HashMap<String, ActiveCommandShutdownIntent>>>,
+    #[cfg(feature = "test-support")]
     workspace_query: Arc<dyn crate::usecase::workspace_tree::WorkspaceQueryService>,
     workflow_resolver: Arc<dyn WorkflowDefinitionResolver>,
     worktree_resolver: Arc<dyn ManagedWorktreeResolver>,
@@ -485,7 +485,7 @@ impl WorkflowRuntimeHost {
         queue: std::sync::Arc<crate::usecase::retry::Retrying>,
         workflow_resolver: Arc<dyn WorkflowDefinitionResolver>,
         worktree_resolver: Arc<dyn ManagedWorktreeResolver>,
-        workspace_query: Arc<dyn crate::usecase::workspace_tree::WorkspaceQueryService>,
+        _workspace_query: Arc<dyn crate::usecase::workspace_tree::WorkspaceQueryService>,
         workflow_agent_sessions: Arc<dyn WorkflowAgentSessionPort>,
         isolated_worktrees: Arc<dyn crate::domain::workflow::IsolatedWorktreeGateway>,
         daemon: Arc<crate::adaptor::gateway::daemon::InMemoryDaemonRepository>,
@@ -503,7 +503,8 @@ impl WorkflowRuntimeHost {
             active_command_executions: Arc::new(Mutex::new(HashMap::new())),
             command_completion_observers: Arc::new(Mutex::new(HashMap::new())),
             command_shutdown_intents: Arc::new(Mutex::new(HashMap::new())),
-            workspace_query,
+            #[cfg(feature = "test-support")]
+            workspace_query: _workspace_query,
             workflow_resolver,
             worktree_resolver,
             workflow_agent_sessions,
@@ -726,17 +727,6 @@ impl WorkflowRuntimeHost {
 
         let start_lock = self.workflow_start_lock(&worktree_path).await;
         let start_guard = start_lock.lock().await;
-        let candidates =
-            crate::usecase::workspace_tree::WorkspaceQueryService::execution_summaries(
-                self.workspace_query.as_ref(),
-                Some(&crate::domain::workspace_tree::WorkspaceIdentity::new(
-                    &worktree_path,
-                )),
-                Some(crate::domain::workflow::ExecutionStatusFilter::Active),
-            )
-            .await
-            .map_err(|error| WorkflowRuntimeError::SessionStore(error.to_string()))?;
-        workflow_runtime_start_guard::validate_start(&worktree_path, &candidates)?;
         let now = current_timestamp();
         let execution_id = uuid::Uuid::new_v4().to_string();
         self.execution_facet_contents
@@ -1173,9 +1163,10 @@ impl WorkflowRuntimeHost {
                     continue;
                 };
                 let execution = &loaded;
-                if !execution
-                    .node_execution(&leaf.node_execution_id)
-                    .is_some_and(|node| node.can_start_process())
+                if !execution.is_active()
+                    || !execution
+                        .node_execution(&leaf.node_execution_id)
+                        .is_some_and(|node| node.can_start_process())
                 {
                     continue;
                 }
@@ -1289,7 +1280,7 @@ impl WorkflowRuntimeHost {
                     let mut candidate = snapshot_before.clone();
                     let mut events = Vec::new();
                     for (node_execution_id, session_id) in &session_setups {
-                        if !candidate
+                        if !candidate.is_active() || !candidate
                             .node_execution(node_execution_id)
                             .is_some_and(|node| node.can_start_process())
                             || candidate.attach_node_session(
@@ -2082,10 +2073,7 @@ impl WorkflowRuntimeHost {
         worktree_path: &str,
     ) {
         let execution_id = snapshot.execution_id.clone();
-        let is_finished = matches!(
-            snapshot.state,
-            RuntimeExecutionState::Completed | RuntimeExecutionState::Aborted
-        );
+        let is_finished = matches!(snapshot.state, RuntimeExecutionState::Completed);
         workflow_runtime_session::broadcast_state(app, worktree_path).await;
         if is_finished {
             self.release_terminal_execution(&execution_id).await;

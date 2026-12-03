@@ -56,6 +56,7 @@ pub(crate) mod tests {
 
     fn node() -> workflow::NodeExecution {
         workflow::NodeExecution {
+            superseded_by: None,
             process_presence: Default::default(),
             worktree: None,
             id: "node-1".to_string(),

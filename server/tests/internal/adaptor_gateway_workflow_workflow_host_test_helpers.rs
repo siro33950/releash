@@ -308,6 +308,22 @@ pub(crate) struct Fixture {
 }
 
 impl Fixture {
+    pub(crate) async fn archive_tree(
+        &self,
+        id: &str,
+    ) -> Result<(), releashd::test_support::integration::workflow::WorkflowError> {
+        let runtime = releashd::test_support::integration::workflow::WorkflowRuntimeUsecase::new_with_workspace_trees(
+            Arc::new(WorkflowRuntimeCommandGateway::new_with_driver(
+                self.app.clone(),
+                Arc::new(self.host.clone()),
+            )),
+            Arc::new(ExecutionTreeArchiveFactRepository::new(self.store.clone())),
+            SqliteWorkspaceTreeRepository::new(self.store.clone(), Arc::new(FailureRecordStore::default())),
+            Arc::new(releashd::test_support::integration::workspace::MemoryWorkspaceStateRepository::default()),
+        );
+        runtime.archive_execution_tree(id).await
+    }
+
     pub(crate) fn daemon_repository(
         &self,
     ) -> Arc<releashd::test_support::integration::daemon::InMemoryDaemonRepository> {
@@ -462,7 +478,7 @@ impl Fixture {
                     .iter()
                     .find(|node| node.kind == NodeKindName::Command && !node.status.is_active())
                 {
-                    assert_eq!(node.status, NodeExecutionStatus::Succeeded, "{node:?}");
+                    assert_eq!(node.status, NodeExecutionStatus::Completed, "{node:?}");
                     return node.artifact.clone().unwrap();
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;

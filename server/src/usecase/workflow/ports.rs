@@ -4,7 +4,7 @@ use crate::domain::workflow::{
     ExecutionTree, ExecutionTreeId, WorkflowDefinitionContent, WorkflowError,
 };
 
-use super::command::{AbortExecutionCommand, ResolvedStartExecutionCommand};
+use super::command::ResolvedStartExecutionCommand;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct WorkflowEventDraft {
@@ -91,13 +91,17 @@ pub trait WorkflowStartExecutionGateway: Send + Sync {
 }
 
 #[async_trait::async_trait]
-pub trait WorkflowAbortExecutionGateway: Send + Sync {
-    async fn abort_execution(&self, command: AbortExecutionCommand) -> Result<(), WorkflowError>;
-}
-
-#[async_trait::async_trait]
 pub trait ExecutionTreeProcessGateway: Send + Sync {
+    /// 実行木のプロセスをすべて止める。
+    ///
+    /// Session と Command のプロセスを止め、起動の途中の Node の起動と、起動の再試行を取り消す。
+    /// アーカイブを記録した後に呼ぶ。プロセスが居ない実行木では、何もせず成功を返す。
     async fn stop_execution_tree_processes(&self, execution_id: &str) -> Result<(), WorkflowError>;
+    /// 実行木の、途切れた続きを進める。
+    ///
+    /// 起動時に `WorkflowStartupGateway::reconcile_tree` が行うことを、1 本の実行木に行う。
+    /// 進める対象でない実行木は進めず、成功を返す。
+    async fn continue_execution_tree(&self, execution_id: &str) -> Result<(), WorkflowError>;
 }
 
 #[async_trait::async_trait]
@@ -117,7 +121,6 @@ pub trait WorkflowRuntimeShutdownGateway: Send + Sync {
 pub trait WorkflowRuntimeCommandGateway:
     WorkflowStartExecutionGateway
     + ExecutionTreeProcessGateway
-    + WorkflowAbortExecutionGateway
     + crate::usecase::workflow::control_plane::WorkflowControlPlaneGateway
     + WorkflowRuntimeStateGateway
     + WorkflowRuntimeShutdownGateway
@@ -127,7 +130,6 @@ pub trait WorkflowRuntimeCommandGateway:
 impl<T> WorkflowRuntimeCommandGateway for T where
     T: WorkflowStartExecutionGateway
         + ExecutionTreeProcessGateway
-        + WorkflowAbortExecutionGateway
         + crate::usecase::workflow::control_plane::WorkflowControlPlaneGateway
         + WorkflowRuntimeStateGateway
         + WorkflowRuntimeShutdownGateway

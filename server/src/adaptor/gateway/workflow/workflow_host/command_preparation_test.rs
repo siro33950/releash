@@ -53,11 +53,9 @@ mod command_preparation_tests {
         let input = input_for(&node_execution_id);
         assert!(command_execution_input_is_current(&execution, &input));
 
-        // Abort 後の command は起動しない。
-        assert_eq!(
-            execution.abort_node_execution(&node_execution_id, 2.0),
-            crate::domain::workflow::entities::workflow_execution::TransitionOutcome::Applied
-        );
+        execution
+            .restart_node_attempt_at(&node_execution_id, "new".into(), 2.0)
+            .unwrap();
         assert!(!command_execution_input_is_current(&execution, &input));
     }
 }

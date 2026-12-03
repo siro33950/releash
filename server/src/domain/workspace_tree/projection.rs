@@ -19,7 +19,6 @@ pub struct RuntimeSnapshotNodeProjection<'a> {
     pub workflow_definition: Option<&'a crate::domain::workflow::WorkflowDefinitionContent>,
     pub node_executions:
         &'a [crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecution],
-    pub retry_predecessors: &'a std::collections::HashMap<String, String>,
     pub delegate_waiting_node_ids: &'a std::collections::HashSet<String>,
     pub execution_active: bool,
     pub started_at: f64,
@@ -43,7 +42,6 @@ pub fn runtime_snapshot_nodes(
     if input.execution.status == crate::domain::workflow::ExecutionStatus::Unreadable {
         return Ok(Vec::new());
     }
-    use crate::domain::workflow::NodeExecutionFailureKind;
     use crate::domain::workspace_tree::{
         WorkspaceStructureFact as F, WorkspaceTree, WorkspaceTreeProjector,
     };
@@ -55,7 +53,6 @@ pub fn runtime_snapshot_nodes(
         workspace_identity,
         workflow_definition,
         node_executions,
-        retry_predecessors,
         delegate_waiting_node_ids,
         execution_active,
         started_at,
@@ -87,11 +84,14 @@ pub fn runtime_snapshot_nodes(
             parent: node.parent.clone(),
             timestamp: node.started_at,
         });
-        if let Some(predecessor_node_execution_id) = retry_predecessors.get(&node.id) {
+        if let Some(predecessor) = node_executions
+            .iter()
+            .find(|candidate| candidate.superseded_by.as_deref() == Some(node.id.as_str()))
+        {
             facts.push(F::NodeRetryLinked {
                 execution_id: execution_id.to_string(),
                 node_execution_id: node.id.clone(),
-                predecessor_node_execution_id: predecessor_node_execution_id.clone(),
+                predecessor_node_execution_id: predecessor.id.clone(),
             });
         }
         if let Some(session_id) = node.session_id.as_deref() {
@@ -163,15 +163,6 @@ pub fn runtime_snapshot_nodes(
                     node_execution_id: node.id.clone(),
                     timestamp,
                 },
-                T::Failed(_) => F::NodeFailed {
-                    execution_id: execution_id.into(),
-                    node_execution_id: node.id.clone(),
-                    reason: super::value_objects::aborted_node_reason(node.status)
-                        .unwrap()
-                        .into(),
-                    failure_kind: NodeExecutionFailureKind::UserAbort,
-                    timestamp,
-                },
                 T::Started(_) | T::Bound(_) | T::Prepared(_) => {
                     unreachable!("snapshot emits only artifact and state after start")
                 }
@@ -201,16 +192,7 @@ pub fn runtime_snapshot_nodes(
             .get(&runtime.id)
             .copied()
             .unwrap_or_default();
-        node.can_retry = runtime.status.can_retry_in_execution(
-            execution_active,
-            runtime.kind,
-            node.process_presence,
-            || {
-                node_executions.iter().all(|candidate| {
-                    !same_retry_target(runtime, candidate) || candidate.attempt <= runtime.attempt
-                })
-            },
-        );
+        node.can_retry = execution_active && runtime.can_retry(node.process_presence);
         node.provider = workflow_definition
             .and_then(|definition| definition.node_by_name(&runtime.node_name))
             .and_then(|definition| match &definition.kind {
@@ -234,6 +216,19 @@ pub fn runtime_snapshot_nodes(
         }
         node.can_resume_session = runtime.can_resume_session(node.process_presence);
     }
+    let archive_stops_process = node_executions
+        .iter()
+        .filter(|runtime| runtime.execution_id == execution_id)
+        .any(|runtime| {
+            process_presences
+                .get(&runtime.id)
+                .copied()
+                .unwrap_or_default()
+                .archive_stops_process(runtime.kind)
+        });
+    if let Some(workflow) = tree.workflow_node_mut(execution_id) {
+        workflow.archive_stops_process = archive_stops_process;
+    }
     tree.recompute_status_classifications();
     Ok(tree
         .nodes()
@@ -241,13 +236,6 @@ pub fn runtime_snapshot_nodes(
         .filter(|node| node.execution_id.as_deref() == Some(execution_id))
         .cloned()
         .collect())
-}
-
-fn same_retry_target(
-    left: &crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecution,
-    right: &crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecution,
-) -> bool {
-    left.node_name == right.node_name && left.parent == right.parent
 }
 
 #[cfg(test)]

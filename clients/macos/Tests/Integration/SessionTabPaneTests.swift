@@ -251,7 +251,7 @@ final class SessionTabPaneTests: IntegrationTestCase {
     snapshot.session.operations.canArchive = true
     snapshot.node.id = "node"
     snapshot.node.title = "Session title"
-    snapshot.node.canAbort = true
+    snapshot.node.archiveStopsProcess = true
     snapshot.node.capabilities.canRename = true
     http.state.withLock { $0.sessionTabs["agent"] = snapshot }
     let model = try await testModel(http)
@@ -282,32 +282,35 @@ final class SessionTabPaneTests: IntegrationTestCase {
       XCTAssertTrue($0.contains("Archive"))
     }
     // Then
-    try await eventuallyView(host) { host.element("Abort and Archive") != nil }
+    try await eventuallyView(host) { host.element("キャンセル") != nil }
     // When
     try await host.pressAlertButton("キャンセル")
     // Then
     XCTAssertTrue(http.requests("ArchiveWorkspaceWorkflowExecution").isEmpty)
-    try await eventuallyView(host) { host.element("Abort and Archive") == nil }
+    try await eventuallyView(host) { host.element("キャンセル") == nil }
     // When
     try await host.menu("Session title", selecting: "Archive") {
       // Then
       XCTAssertTrue($0.contains("Archive"))
     }
     // Then
-    try await eventuallyView(host) { host.element("Abort and Archive") != nil }
+    try await eventuallyView(host) { host.element("キャンセル") != nil }
     // When
-    try await host.pressAlertButton("Abort and Archive")
+    try await host.pressAlertButton(
+      processArchiveButton(in: host.window, texts: host.texts(), cancel: "キャンセル"))
     // Then
     try await eventually { http.requests("ArchiveWorkspaceWorkflowExecution").count == 1 }
-    try await eventuallyView(host) { host.element("Abort and Archive") == nil }
+    try await eventuallyView(host) { host.element("キャンセル") == nil }
     // Given
-    snapshot.node.canAbort = false
+    snapshot.node.archiveStopsProcess = false
     var payload = Releash_Client_V1_StatePayload()
     payload.sessionTab = snapshot
     // When
     try http.publish(payload, target: "session-tab")
     // Then
-    try await eventually { model.panes.sessionSnapshots.values.first?.node.canAbort == false }
+    try await eventually {
+      model.panes.sessionSnapshots.values.first?.node.archiveStopsProcess == false
+    }
     // When
     try await host.menu("Session title", selecting: "Archive") {
       // Then
@@ -608,7 +611,6 @@ final class SessionTabPaneTests: IntegrationTestCase {
           $0.subscriptions.filter { $0.target == "session-tab" || $0.target == "terminal" }
         }, subscriptions)
       XCTAssertTrue(http.requests("ArchiveWorkspaceWorkflowExecution").isEmpty)
-      XCTAssertTrue(http.requests("AbortWorkflow").isEmpty)
       try await eventually {
         guard let data = http.requests("SaveWorkspaceState").last?.message,
           let saved = try? Releash_Client_V1_SaveWorkspaceStateRequest(serializedBytes: data),

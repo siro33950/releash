@@ -252,7 +252,7 @@ fn workflow_capabilities(
 ) -> Option<wire::WorkspaceWorkflowCapabilities> {
     item.execution_owner()
         .map(|owner| wire::WorkspaceWorkflowCapabilities {
-            can_abort: Some(owner.can_abort),
+            archive_stops_process: Some(owner.archive_stops_process),
             can_archive: Some(owner.can_archive),
         })
 }

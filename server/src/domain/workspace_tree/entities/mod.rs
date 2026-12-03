@@ -15,7 +15,7 @@ use super::value_objects::{
 use super::{WorkspaceNodeStatusClassification, WorkspacePublicRoot};
 use crate::domain::workflow::{
     AgentSessionActivity, ExecutionParentRef, ExecutionStatus, NodeCompletionSignalState,
-    NodeExecutionFailureKind, NodeKindName,
+    NodeKindName,
 };
 
 pub(super) const DEFAULT_WORKFLOW_TITLE: &str = "Workflow";
@@ -264,7 +264,7 @@ impl WorkspaceTree {
             can_retry: false,
             can_resume_session: false,
             process_presence: Default::default(),
-            can_abort: true,
+            archive_stops_process: false,
             can_archive: true,
             display_command: None,
             shell: None,
@@ -310,7 +310,7 @@ impl WorkspaceTree {
                 can_retry: false,
                 can_resume_session: false,
                 process_presence: Default::default(),
-                can_abort: false,
+                archive_stops_process: false,
                 can_archive: false,
                 display_command: None,
                 shell: None,
@@ -429,7 +429,7 @@ impl WorkspaceTree {
             can_retry: false,
             can_resume_session: false,
             process_presence: Default::default(),
-            can_abort: false,
+            archive_stops_process: false,
             can_archive: false,
             display_command: None,
             shell: None,
@@ -520,10 +520,6 @@ impl WorkspaceTree {
                 Some((
                     node.node_execution_id.as_deref()?,
                     node.retry_predecessor_id.as_deref(),
-                    matches!(
-                        node.status,
-                        WorkspaceNodeStatus::Completed | WorkspaceNodeStatus::Aborted
-                    ),
                 ))
             }),
         );
@@ -619,7 +615,6 @@ impl WorkspaceTreeProjector {
                         workflow.title = non_empty_or(workflow_name, DEFAULT_WORKFLOW_TITLE);
                         workflow.status = workflow_status(status);
                         workflow.updated_at_bits = updated_at.to_bits();
-                        workflow.can_abort = status.can_abort();
                         workflow.can_archive = true;
                     }
                 }
@@ -754,26 +749,6 @@ impl WorkspaceTreeProjector {
                     WorkspaceNodeStatus::Completed,
                     None,
                 )?,
-                WorkspaceStructureFact::NodeFailed {
-                    execution_id,
-                    node_execution_id,
-                    reason: _,
-                    failure_kind,
-                    timestamp: _,
-                } => {
-                    if failure_kind == NodeExecutionFailureKind::UserAbort {
-                        update_node_state(
-                            tree,
-                            &execution_id,
-                            &node_execution_id,
-                            WorkspaceNodeStatus::Aborted,
-                            super::value_objects::aborted_node_reason(
-                                crate::domain::workflow::NodeExecutionStatus::Aborted,
-                            )
-                            .map(str::to_string),
-                        )?;
-                    }
-                }
                 WorkspaceStructureFact::NodeApprovalRequested {
                     execution_id,
                     node_execution_id,
@@ -910,7 +885,6 @@ pub(super) fn workflow_status(status: ExecutionStatus) -> WorkspaceNodeStatus {
     match status {
         ExecutionStatus::Running => WorkspaceNodeStatus::Running,
         ExecutionStatus::Completed => WorkspaceNodeStatus::Completed,
-        ExecutionStatus::Aborted => WorkspaceNodeStatus::Aborted,
         ExecutionStatus::Unreadable => unreachable!("unreadable executions have no workflow node"),
     }
 }

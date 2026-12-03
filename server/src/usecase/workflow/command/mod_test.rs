@@ -6,9 +6,7 @@ pub(crate) mod tests {
     use crate::usecase::workflow::control_plane::{
         WorkflowControlPlaneCommit, WorkflowControlPlaneGateway,
     };
-    use crate::usecase::workflow::ports::{
-        WorkflowAbortExecutionGateway, WorkflowStartExecutionGateway,
-    };
+    use crate::usecase::workflow::ports::WorkflowStartExecutionGateway;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
@@ -41,17 +39,6 @@ pub(crate) mod tests {
         ) -> Result<String, WorkflowError> {
             self.calls.lock().unwrap().push("start");
             Ok("00000000-0000-0000-0000-000000000001".to_string())
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl WorkflowAbortExecutionGateway for FakeRuntimeGateway {
-        async fn abort_execution(
-            &self,
-            _command: AbortExecutionCommand,
-        ) -> Result<(), WorkflowError> {
-            self.calls.lock().unwrap().push("abort");
-            Ok(())
         }
     }
 
@@ -161,10 +148,6 @@ pub(crate) mod tests {
         }
     }
 
-    fn valid_execution_id() -> String {
-        "00000000-0000-0000-0000-000000000001".to_string()
-    }
-
     #[tokio::test]
     async fn control_plane_conflict_is_retried_until_the_operation_converges() {
         let attempts = AtomicUsize::new(0);
@@ -219,16 +202,9 @@ pub(crate) mod tests {
             })
             .await
             .unwrap();
-        WorkflowAbortExecutionUsecase::new(gateway.clone())
-            .execute(AbortExecutionCommand {
-                execution_id: valid_execution_id(),
-                expected_node_name: None,
-            })
-            .await
-            .unwrap();
         assert_eq!(
             gateway.calls.lock().unwrap().as_slice(),
-            ["resolve_worktree", "resolve_workflow", "start", "abort",]
+            ["resolve_worktree", "resolve_workflow", "start",]
         );
     }
 
@@ -241,13 +217,6 @@ pub(crate) mod tests {
                 workflow_name: "bad name!".to_string(),
                 worktree_path: "/tmp/wt".to_string(),
                 request: None,
-            })
-            .await
-            .is_err());
-        assert!(WorkflowAbortExecutionUsecase::new(gateway.clone())
-            .execute(AbortExecutionCommand {
-                execution_id: "not-a-uuid".to_string(),
-                expected_node_name: None,
             })
             .await
             .is_err());

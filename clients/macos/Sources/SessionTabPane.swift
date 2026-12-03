@@ -90,7 +90,7 @@ struct SessionTabMenu: View {
 extension AppModel {
   func requestArchiveSessionTab(_ snapshot: Releash_Client_V1_SessionTabSnapshot) {
     guard snapshot.hasNode, snapshot.session.operations.canArchive else { return }
-    if snapshot.node.canAbort {
+    if snapshot.node.archiveStopsProcess {
       panes.archivingSession = snapshot
     } else {
       archiveSessionTab(snapshot)

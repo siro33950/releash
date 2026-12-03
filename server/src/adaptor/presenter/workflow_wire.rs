@@ -35,7 +35,6 @@ pub enum ExecutionStatusView {
     Unreadable,
     Running,
     Completed,
-    Aborted,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -52,8 +51,7 @@ pub enum NodeKindView {
 pub enum NodeExecutionStatusView {
     Running,
     WaitingApproval,
-    Succeeded,
-    Aborted,
+    Completed,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

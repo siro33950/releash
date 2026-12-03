@@ -27,10 +27,6 @@ struct NodeInspector: View {
           Spacer(minLength: 0)
           Button("Retry") { model.retryNode(path: path, id: detail.id) }
             .disabled(!detail.capabilities.canRetry)
-          Button("Abort") {
-            if detail.hasExecutionID { model.abortExecution(id: detail.executionID) }
-          }
-          .disabled(!detail.canAbort)
         }.padding(UIStyle.spacing)
         if detail.hasErrorReason {
           HStack(spacing: UIStyle.rowSpacing) {

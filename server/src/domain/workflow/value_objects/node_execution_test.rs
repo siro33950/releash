@@ -2,11 +2,30 @@ pub(crate) mod tests {
     use super::super::*;
 
     #[test]
+    fn test_archiveで停止するのはプロセス不在が未確認のleafだけ() {
+        for presence in [
+            NodeProcessPresence::Live,
+            NodeProcessPresence::Unknown,
+            NodeProcessPresence::ConfirmedAbsent,
+        ] {
+            for kind in [NodeKindName::Command, NodeKindName::Session] {
+                assert_eq!(
+                    presence.archive_stops_process(kind),
+                    presence != NodeProcessPresence::ConfirmedAbsent
+                );
+            }
+            for kind in [NodeKindName::Sequence, NodeKindName::Fanout] {
+                assert!(!presence.archive_stops_process(kind));
+            }
+        }
+    }
+
+    #[test]
     fn node_execution_status_reports_active_states() {
         assert!(NodeExecutionStatus::Running.is_active());
         assert!(NodeExecutionStatus::WaitingApproval.is_active());
-        assert!(!NodeExecutionStatus::Succeeded.is_active());
-        assert_eq!(NodeExecutionStatus::Succeeded.as_str(), "succeeded");
+        assert!(!NodeExecutionStatus::Completed.is_active());
+        assert_eq!(NodeExecutionStatus::Completed.as_str(), "completed");
     }
 
     #[test]
@@ -47,8 +66,7 @@ pub(crate) mod tests {
         for (status, retry_command) in [
             (S::Running, true),
             (S::WaitingApproval, false),
-            (S::Succeeded, false),
-            (S::Aborted, false),
+            (S::Completed, false),
         ] {
             for presence in [P::Live, P::Unknown, P::ConfirmedAbsent] {
                 let absent = presence == P::ConfirmedAbsent;
@@ -56,76 +74,11 @@ pub(crate) mod tests {
                     status.can_retry(NodeKindName::Command, presence),
                     absent && retry_command
                 );
-                for execution in [
-                    crate::domain::workflow::ExecutionStatus::Running,
-                    crate::domain::workflow::ExecutionStatus::Completed,
-                    crate::domain::workflow::ExecutionStatus::Aborted,
-                ] {
-                    for latest in [false, true] {
-                        assert_eq!(
-                            status.can_retry_in_execution(
-                                execution.is_active(),
-                                NodeKindName::Command,
-                                presence,
-                                || latest
-                            ),
-                            execution.is_active() && latest && absent && retry_command
-                        );
-                    }
-                }
                 assert!(!status.can_retry(NodeKindName::Session, presence));
                 for kind in [NodeKindName::Sequence, NodeKindName::Fanout] {
                     assert!(!status.can_retry(kind, presence));
                 }
             }
-        }
-    }
-
-    #[test]
-    fn test_再試行可否_再試行できるcommandだけ最新判定を評価する() {
-        // Given
-        use NodeExecutionStatus as S;
-        use NodeProcessPresence as P;
-        for (active, kind, status, presence, called) in [
-            (
-                true,
-                NodeKindName::Session,
-                S::Running,
-                P::ConfirmedAbsent,
-                false,
-            ),
-            (
-                false,
-                NodeKindName::Command,
-                S::Running,
-                P::ConfirmedAbsent,
-                false,
-            ),
-            (true, NodeKindName::Command, S::Running, P::Live, false),
-            (
-                true,
-                NodeKindName::Command,
-                S::Succeeded,
-                P::ConfirmedAbsent,
-                false,
-            ),
-            (
-                true,
-                NodeKindName::Command,
-                S::Running,
-                P::ConfirmedAbsent,
-                true,
-            ),
-        ] {
-            let mut evaluated = false;
-            // When
-            let allowed = status.can_retry_in_execution(active, kind, presence, || {
-                evaluated = true;
-                false
-            });
-            // Then
-            assert!(!allowed);
-            assert_eq!(evaluated, called);
         }
     }
 

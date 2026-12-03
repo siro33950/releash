@@ -12,12 +12,6 @@ fn workflow_tab_error_is_redacted() {
     assert!(!err.contains("message body"));
 }
 
-/// Spec issues-1011 finding 12: command 入口の `validate_execution_id` は path traversal や
-/// 形式不正な execution_id を拒否し、後段の Execution Store / engine に到達させない。
-/// abort_workflow / get_workflow_state / approve_workflow_node /
-/// get_workflow_execution / get_workflow_execution_log / get_workflow_execution_state /
-/// resolve_worktree_by_execution の全 command で共通に使われるため、入力種別ごとに
-/// 受理/拒否を一括で担保する。
 #[test]
 fn validate_execution_id_table_accepts_uuid_and_rejects_invalid_inputs() {
     // 受理: 正規 UUID（生成値）と既知サンプル
@@ -29,7 +23,7 @@ fn validate_execution_id_table_accepts_uuid_and_rejects_invalid_inputs() {
     ];
     for input in accepted {
         assert!(
-            validate_execution_id(input).is_ok(),
+            crate::domain::workflow::WorkflowExecutionId::new(input).is_ok(),
             "valid UUID must be accepted: {input}"
         );
     }
@@ -50,7 +44,7 @@ fn validate_execution_id_table_accepts_uuid_and_rejects_invalid_inputs() {
     ];
     for input in rejected {
         assert!(
-            validate_execution_id(input).is_err(),
+            crate::domain::workflow::WorkflowExecutionId::new(input).is_err(),
             "invalid execution_id must be rejected: {input:?}"
         );
     }

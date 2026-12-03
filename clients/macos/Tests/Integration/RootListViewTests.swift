@@ -249,7 +249,7 @@ final class RootListViewTests: IntegrationTestCase {
     session.node.capabilities.canRename = true
     session.node.capabilities.canResumeSession = true
     session.node.workflowCapabilities.canArchive = true
-    session.node.workflowCapabilities.canAbort = true
+    session.node.workflowCapabilities.archiveStopsProcess = true
     tree.snapshot.nodes.items[0] = session
     repo.worktrees.items = [tree]
     var payload = Releash_Client_V1_StatePayload()
@@ -272,8 +272,9 @@ final class RootListViewTests: IntegrationTestCase {
     try await host.menu("root:session-root", selecting: "Archive") {
       XCTAssertTrue($0.contains("Archive"))
     }
-    try await eventuallyView(host) { host.element("Abort and Archive") != nil }
-    try await host.pressAlertButton("Abort and Archive")
+    try await eventuallyView(host) { host.element("Cancel") != nil }
+    try await host.pressAlertButton(
+      processArchiveButton(in: host.window, texts: host.texts(), cancel: "Cancel"))
     try await eventually { http.requests("ArchiveWorkspaceWorkflowExecution").count == 1 }
     try await host.menu("root:session-root", selecting: "Rename") {
       XCTAssertTrue($0.contains("Rename"))
@@ -295,7 +296,7 @@ final class RootListViewTests: IntegrationTestCase {
     tabPayload.sessionTab = tabSnapshot
     try http.publish(tabPayload, target: "session-tab")
     session.node.title = "Renamed title"
-    session.node.workflowCapabilities.canAbort = false
+    session.node.workflowCapabilities.archiveStopsProcess = false
     tree.snapshot.nodes.items[0] = session
     repo.worktrees.items = [tree]
     payload.workspaces.repositories.items = [repo]
@@ -309,7 +310,24 @@ final class RootListViewTests: IntegrationTestCase {
       XCTAssertTrue($0.contains("Archive"))
     }
     try await eventually { http.requests("ArchiveWorkspaceWorkflowExecution").count == 2 }
-    XCTAssertNil(host.element("Abort and Archive"))
+    XCTAssertNil(host.element("Cancel"))
+    tree.snapshot.nodes.items.removeFirst()
+    repo.worktrees.items = [tree]
+    payload.workspaces.repositories.items = [repo]
+    try http.publish(payload, target: "workspaces")
+    try await eventuallyView(host) { host.element("root:session-root") == nil }
+    sequence.sequence.workflowCapabilities.canArchive = true
+    sequence.sequence.workflowCapabilities.archiveStopsProcess = false
+    tree.snapshot.nodes.items = [sequence]
+    repo.worktrees.items = [tree]
+    payload.workspaces.repositories.items = [repo]
+    try http.publish(payload, target: "workspaces")
+    try await eventuallyView(host) { host.element("root:command-root") == nil }
+    try await host.menu("root:sequence-root", selecting: "Archive") {
+      XCTAssertTrue($0.contains("Archive"))
+    }
+    try await eventually { http.requests("ArchiveWorkspaceWorkflowExecution").count == 3 }
+    XCTAssertNil(host.window.attachedSheet)
     host.close()
     await model.stop()
   }
@@ -645,7 +663,7 @@ extension RootListViewTests {
       .with {
         $0.executionID = execution
         $0.cause = .unknownFactType
-        $0.factType = "future_fact"
+        $0.factType = "abort_requested"
       }
     ]
     var repository = Releash_Client_V1_WorkspaceRepositoryList()
@@ -663,10 +681,10 @@ extension RootListViewTests {
       let healthy = host.element("root:healthy")
       return healthy?.value == "attention" && healthy?.label.contains("Healthy workflow") == true
         && host.texts().contains { $0.contains(execution) }
-        && host.texts().contains { $0.contains("future_fact") }
+        && host.texts().contains { $0.contains("abort_requested") }
     }
     let reasons: [(Releash_Client_V1_UnreadableCause, String?, String)] = [
-      (.unknownFactType, "future_fact", "unknown|unrecognized|未知|知らない|未対応"),
+      (.unknownFactType, "abort_requested", "unknown|unrecognized|未知|知らない|未対応"),
       (.factShapeMismatch, "session_attached", "shape|incompatible|mismatch|不一致|形式|形"),
       (.definitionUnreadable, "started", "definition|定義"),
       (.stateUnderivable, nil, "deriv|reconstruct|状態.*(導|復元|構築)"),

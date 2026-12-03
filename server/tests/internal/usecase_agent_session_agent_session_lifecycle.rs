@@ -3292,14 +3292,7 @@ async fn archive_running_session(
     };
     let records = read_tree_records(store, session_id).await.unwrap();
     let meta = &records[0].meta;
-    append_single_fact(
-        store,
-        meta,
-        &NodeFact::AbortRequested(Default::default()),
-        100,
-    )
-    .await
-    .unwrap();
+
     lifecycle
         .stop_for_terminal_execution_tree_node_preserving_checkpoint(
             session_id,

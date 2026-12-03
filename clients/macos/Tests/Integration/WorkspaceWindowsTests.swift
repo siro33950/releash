@@ -125,7 +125,6 @@ final class WorkspaceWindowsTests: IntegrationTestCase {
     XCTAssertEqual(http.requests("OpenStateStream").count, streams)
     XCTAssertEqual(delegate.applicationShouldTerminate(NSApp), .terminateNow)
     XCTAssertTrue(model.connected)
-    XCTAssertTrue(http.requests("AbortWorkflow").isEmpty)
     XCTAssertTrue(http.requests("InstallCli").isEmpty)
     await model.stop()
   }

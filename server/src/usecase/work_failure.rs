@@ -195,7 +195,7 @@ impl From<&crate::usecase::workflow::runtime_error::WorkflowRuntimeError> for Fa
         match error {
             E::Store(failure) => Failure::from(failure),
             E::Technical(stopped) => Failure::from(stopped),
-            E::AlreadyActive(_) | E::InvalidState(_) => Failure::Business(BusinessFailure::Other),
+            E::InvalidState(_) => Failure::Business(BusinessFailure::Other),
             E::Conflict(_) => Failure::Business(BusinessFailure::VersionConflict),
             E::ExecutionNotFound(_) | E::SessionNotFound(_) => {
                 Failure::Business(BusinessFailure::Other)

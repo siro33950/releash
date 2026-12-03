@@ -22,7 +22,7 @@ struct StoredRepositoryRootFact {
 }
 
 pub(crate) fn terminal_event_types() -> &'static [&'static str] {
-    &["execution_completed", "abort_requested"]
+    &["execution_completed"]
 }
 
 const PROCESS_EXITED_EVENT_TYPE: &str = "process_exited";
@@ -59,7 +59,6 @@ pub fn event_type(fact: &NodeFact) -> &'static str {
         NodeFact::ResumeRequested => "resume_requested",
         NodeFact::StandaloneSessionNodeCompleted => "standalone_session_node_completed",
         NodeFact::ExecutionCompleted => "execution_completed",
-        NodeFact::AbortRequested(_) => "abort_requested",
         NodeFact::ArchiveRequested(_) => "archive_requested",
         NodeFact::RestoreRequested => "restore_requested",
     }
@@ -89,7 +88,6 @@ pub fn encode_detail(fact: &NodeFact) -> Result<String, serde_json::Error> {
         NodeFact::SessionContinuationAdmitted(fact) => serde_json::to_string(fact),
         NodeFact::ArtifactProduced(fact) => serde_json::to_string(fact),
         NodeFact::ApprovalGranted(fact) => serde_json::to_string(fact),
-        NodeFact::AbortRequested(fact) => serde_json::to_string(fact),
         NodeFact::ArchiveRequested(fact) => serde_json::to_string(&StoredArchiveFact {
             archived_at: fact.archived_at,
         }),
@@ -171,10 +169,6 @@ pub fn decode(event_type: &str, detail: &str) -> Result<NodeFact, NodeFactDecode
             empty(event_type, detail).map(|()| NodeFact::StandaloneSessionNodeCompleted)
         }
         "execution_completed" => empty(event_type, detail).map(|()| NodeFact::ExecutionCompleted),
-        "abort_requested" => {
-            empty(event_type, detail)?;
-            parse(event_type, detail).map(NodeFact::AbortRequested)
-        }
         "archive_requested" => {
             empty(event_type, detail)?;
             parse::<StoredArchiveFact>(event_type, detail).map(|fact| {
@@ -354,13 +348,6 @@ struct ApprovalGrantedFactDetail {
     pub comment: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(remote = "AbortRequestedFact")]
-struct AbortRequestedFactDetail {
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub reason: Option<String>,
-}
-
 macro_rules! payload_serde {
     ($payload:ty, $detail:ident) => {
         impl Serialize for $payload {
@@ -414,7 +401,6 @@ payload_serde!(SubmitReceivedFact, SubmitReceivedFactDetail);
 payload_serde!(StopReceivedFact, StopReceivedFactDetail);
 payload_serde!(ArtifactProducedFact, ArtifactProducedFactDetail);
 payload_serde!(ApprovalGrantedFact, ApprovalGrantedFactDetail);
-payload_serde!(AbortRequestedFact, AbortRequestedFactDetail);
 mod workflow_definition_snapshot_serde {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 

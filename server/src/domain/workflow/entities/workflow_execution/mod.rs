@@ -153,6 +153,12 @@ pub struct RuntimeNodeExecution {
     pub kind: NodeKindName,
     pub attempt: u32,
     pub status: RuntimeNodeExecutionStatus,
+    /// この実行を置き換えた、新しい attempt の NodeExecution の ID。
+    /// 置き換えられていなければ None。
+    ///
+    /// 置き換えられた実行の `status` は `Completed` である。
+    /// 成果を出して完了した実行と区別するときは、この値を見る。
+    pub superseded_by: Option<String>,
     pub session_id: Option<String>,
     pub display_command: Option<String>,
     pub shell: Option<String>,
@@ -169,8 +175,31 @@ pub struct RuntimeNodeExecution {
 }
 
 impl RuntimeNodeExecution {
+    /// 今も進む実行か。
+    ///
+    /// 完了した実行は進まない。新しい attempt に置き換えられた実行も、完了した実行である。
+    /// 進まない実行は、提出、承認、完了のシグナル、Session の接続、Command の準備を受け付けない。
+    pub fn is_active(&self) -> bool {
+        self.status.is_active()
+    }
+
+    /// この実行を、新しい attempt `successor_id` に置き換えられた実行にする。
+    ///
+    /// 進む実行だけを置き換えられる。完了した実行と、既に置き換えられた実行には適用しない。
+    /// `status` を `Completed` にし、完了の時刻を `timestamp` にする。
+    pub fn supersede(&mut self, successor_id: &str, timestamp: f64) -> TransitionOutcome {
+        if !self.is_active() {
+            return TransitionOutcome::NotApplicable;
+        }
+        self.superseded_by = Some(successor_id.to_owned());
+        self.status = RuntimeNodeExecutionStatus::Completed;
+        self.completed_at = Some(timestamp);
+        TransitionOutcome::Applied
+    }
+
     pub fn can_start_process(&self) -> bool {
-        self.status == RuntimeNodeExecutionStatus::Running
+        self.is_active()
+            && self.status == RuntimeNodeExecutionStatus::Running
             && !self.kind.is_composite_kind()
             && self.session_id.is_none()
             && self.display_command.is_none()
@@ -182,12 +211,14 @@ impl RuntimeNodeExecution {
             .is_some_and(ExecutionParentRef::is_fanout_child)
     }
 
+    /// 新しい attempt で再実行できるか。置き換えられた実行は再実行できない。
     pub fn can_restart(&self) -> bool {
-        self.status.can_restart(self.kind)
+        self.is_active() && self.status.can_restart(self.kind)
     }
 
+    /// Retry できるか。置き換えられた実行は Retry できない。
     pub fn can_retry(&self, presence: crate::domain::workflow::NodeProcessPresence) -> bool {
-        self.status.can_retry(self.kind, presence)
+        self.is_active() && self.status.can_retry(self.kind, presence)
     }
 
     pub fn can_resume_session(
@@ -198,7 +229,7 @@ impl RuntimeNodeExecution {
     }
 
     pub(crate) fn session_attachment_transition(
-        status: RuntimeNodeExecutionStatus,
+        active: bool,
         previous: Option<&str>,
         current: Option<&str>,
         next: &str,
@@ -206,7 +237,7 @@ impl RuntimeNodeExecution {
     ) -> TransitionOutcome {
         if previous == Some(next) && (fanout_child || current == Some(next)) {
             TransitionOutcome::AlreadyApplied
-        } else if status.is_active() {
+        } else if active {
             TransitionOutcome::Applied
         } else {
             TransitionOutcome::NotApplicable
@@ -214,13 +245,13 @@ impl RuntimeNodeExecution {
     }
 
     pub(crate) fn command_preparation_transition(
-        status: RuntimeNodeExecutionStatus,
+        active: bool,
         previous: Option<(&str, Option<&str>, Option<&str>)>,
         next: (&str, Option<&str>, Option<&str>),
     ) -> TransitionOutcome {
         if previous == Some(next) {
             TransitionOutcome::AlreadyApplied
-        } else if status.is_active() {
+        } else if active {
             TransitionOutcome::Applied
         } else {
             TransitionOutcome::NotApplicable
@@ -234,7 +265,7 @@ impl RuntimeNodeExecution {
         cwd: Option<String>,
     ) -> TransitionOutcome {
         let outcome = Self::command_preparation_transition(
-            self.status,
+            self.is_active(),
             self.display_command
                 .as_deref()
                 .map(|command| (command, self.shell.as_deref(), self.cwd.as_deref())),
@@ -265,7 +296,7 @@ impl RuntimeNodeExecution {
     }
 
     pub fn record_completion_signal(&mut self, signal: NodeCompletionSignal) -> TransitionOutcome {
-        if self.kind != NodeKindName::Session || !self.status.is_active() {
+        if self.kind != NodeKindName::Session || !self.is_active() {
             return TransitionOutcome::NotApplicable;
         }
         let next = self.completion_signals.receive(signal);
@@ -282,24 +313,23 @@ impl RuntimeNodeExecution {
         token_usage: Option<TokenUsage>,
         completed_at: f64,
     ) -> TransitionOutcome {
-        if self.status == RuntimeNodeExecutionStatus::Succeeded {
+        if self.superseded_by.is_some() {
+            return TransitionOutcome::NotApplicable;
+        }
+        if self.status == RuntimeNodeExecutionStatus::Completed {
             return TransitionOutcome::AlreadyApplied;
         }
-        if !self.status.is_active() {
+        if !self.is_active() {
             return TransitionOutcome::NotApplicable;
         }
         if self.kind == NodeKindName::Session && !self.completion_signals.is_ready() {
             return TransitionOutcome::NotApplicable;
         }
-        self.status = RuntimeNodeExecutionStatus::Succeeded;
+        self.status = RuntimeNodeExecutionStatus::Completed;
         self.artifact = artifact;
         self.token_usage = token_usage;
         self.completed_at = Some(completed_at);
         TransitionOutcome::Applied
-    }
-
-    pub fn abort(&mut self, completed_at: f64) -> TransitionOutcome {
-        self.transition_status(RuntimeNodeExecutionStatus::Aborted, Some(completed_at))
     }
 
     fn transition_status(
@@ -310,7 +340,7 @@ impl RuntimeNodeExecution {
         if self.status == status {
             return TransitionOutcome::AlreadyApplied;
         }
-        if !self.status.is_active() {
+        if !self.is_active() {
             return TransitionOutcome::NotApplicable;
         }
         self.status = status;
@@ -364,14 +394,6 @@ impl Default for ExecutionTreeRestore {
             request: None,
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ExecutionStateSet {
-    Active,
-    Finished,
-    /// 読み込めない。実行中でも、終わった状態でもない。
-    Unreadable,
 }
 
 /// A defined outcome for every operation/state matrix cell.
@@ -618,9 +640,6 @@ pub struct ExecutionTreeView {
     /// アクティブな合成子実行インスタンスのスコープ（開始順。先頭が root）。
     pub scopes: Vec<ScopeRuntime>,
     pub node_executions: Vec<RuntimeNodeExecution>,
-    /// retry で開始された NodeExecution から直前の attempt への関係。
-    /// 永続 snapshot ではなく、live transition または事実 replay から導出する。
-    pub retry_predecessors: HashMap<String, String>,
     pub request: Option<String>,
 }
 
@@ -658,7 +677,7 @@ impl ExecutionTree {
         {
             return Err("command attempt does not match");
         }
-        if node.status != RuntimeNodeExecutionStatus::Running {
+        if !node.is_active() || node.status != RuntimeNodeExecutionStatus::Running {
             return Err("command NodeExecution is no longer running");
         }
         Ok(())
@@ -711,7 +730,6 @@ impl ExecutionTree {
                 current_session_id: restore.current_session_id,
                 scopes: restore.scopes,
                 node_executions: restore.node_executions,
-                retry_predecessors: HashMap::new(),
                 request: restore.request,
             },
         }
@@ -719,28 +737,24 @@ impl ExecutionTree {
 
     /// 実行木をアーカイブし、記録する事実を返す。
     ///
-    /// 終わった実行木と、読み込めない実行木を受け付ける。実行中の実行木は拒否する。
+    /// 完了していない実行木、完了した実行木、読み込めない実行木のどれも受け付ける。
     /// アーカイブ済みの実行木では、事実を返さない。
-    pub fn archive(
-        &mut self,
-        archived_at: f64,
-    ) -> Result<Option<crate::domain::workflow::NodeFact>, crate::domain::workflow::WorkflowError>
-    {
-        if !self.is_finished() && self.unreadable_reason().is_none() {
-            return Err(crate::domain::workflow::WorkflowError::invalid_state(
-                "execution tree must be terminal before archive",
-            ));
-        }
+    ///
+    /// アーカイブは Node の状態を変えない。完了していない実行木は、アーカイブ中は進まず、
+    /// 復元すると続きから進む。
+    pub fn archive(&mut self, archived_at: f64) -> Option<crate::domain::workflow::NodeFact> {
         if self.archive.is_some() {
-            return Ok(None);
+            return None;
         }
         let fact = crate::domain::workflow::ArchiveRequestedFact { archived_at };
         self.archive = Some(fact.clone());
-        Ok(Some(crate::domain::workflow::NodeFact::ArchiveRequested(
-            fact,
-        )))
+        Some(crate::domain::workflow::NodeFact::ArchiveRequested(fact))
     }
 
+    /// アーカイブ済みの実行木を復元し、記録する事実を返す。
+    ///
+    /// アーカイブされていない実行木では、事実を返さない。
+    /// 復元は、実行木の状態と Node の状態を変えない。完了していない実行木は、また進む。
     pub fn restore_archive(&mut self) -> Option<crate::domain::workflow::NodeFact> {
         self.archive
             .take()
@@ -752,6 +766,16 @@ impl ExecutionTree {
         archive: Option<crate::domain::workflow::ArchiveRequestedFact>,
     ) {
         self.archive = archive;
+    }
+
+    /// `node_execution_id` の実行が置き換えた、古い実行の ID。
+    /// 置き換えた実行が無ければ None。
+    pub fn predecessor_of(&self, node_execution_id: &str) -> Option<&str> {
+        self.runtime
+            .node_executions
+            .iter()
+            .find(|node| node.superseded_by.as_deref() == Some(node_execution_id))
+            .map(|node| node.id.as_str())
     }
 
     /// 実行木が archive 済みなら、その記録。
@@ -794,6 +818,10 @@ impl ExecutionTree {
             .find(|execution| execution.id == node_execution_id)
     }
 
+    /// `before` では進んでいて、今は進まない Session の実行を返す。
+    ///
+    /// 該当するのは、完了した実行と、新しい attempt に置き換えられた実行である。
+    /// 呼び出し側は、返った Session のプロセスを止める。
     pub fn newly_terminal_sessions_since(
         &self,
         before: &ExecutionTree,
@@ -805,10 +833,10 @@ impl ExecutionTree {
             .runtime
             .node_executions
             .iter()
-            .filter(|node| node.kind == NodeKindName::Session && node.status.is_active())
+            .filter(|node| node.kind == NodeKindName::Session && node.is_active())
             .filter_map(|previous| {
                 let current = self.node_execution(&previous.id)?;
-                if current.status.is_active() {
+                if current.is_active() {
                     return None;
                 }
                 Some(NewlyTerminalSession {
@@ -817,10 +845,6 @@ impl ExecutionTree {
                 })
             })
             .collect()
-    }
-
-    pub fn transition_aborted(&mut self) -> TransitionOutcome {
-        self.abort()
     }
 
     /// root node の実行を開始する（起動カスケード）。
@@ -1239,6 +1263,7 @@ impl ExecutionTree {
             kind: node.kind_name(),
             attempt,
             status: RuntimeNodeExecutionStatus::Running,
+            superseded_by: None,
             session_id: None,
             display_command: None,
             shell: None,
@@ -1938,9 +1963,7 @@ impl ExecutionTree {
             &mut events,
         )
         .ok()?;
-        self.runtime
-            .retry_predecessors
-            .insert(new_node_execution_id.clone(), node_execution_id.to_string());
+        self.supersede_node_execution(node_execution_id, &new_node_execution_id, timestamp);
         if let Some(parent_id) = parent_scope_id
             .as_deref()
             .filter(|id| self.is_delegate_parent(id))
@@ -1976,7 +1999,7 @@ impl ExecutionTree {
             .runtime
             .node_executions
             .iter()
-            .filter(|attempt| attempt.node_name == node_name && attempt.status.is_active())
+            .filter(|attempt| attempt.node_name == node_name && attempt.is_active())
             .collect::<Vec<_>>();
         let target = if let Some(node_execution_id) = node_execution_id {
             candidates
@@ -2134,6 +2157,7 @@ impl ExecutionTree {
             kind,
             attempt,
             status: RuntimeNodeExecutionStatus::Running,
+            superseded_by: None,
             session_id: None,
             display_command: None,
             shell: None,
@@ -2170,7 +2194,7 @@ impl ExecutionTree {
             .as_ref()
             .map(|parent| parent.parent_id.clone());
         let outcome = RuntimeNodeExecution::session_attachment_transition(
-            execution.status,
+            execution.is_active(),
             execution.session_id.as_deref(),
             self.runtime.current_session_id.as_deref(),
             &session_id,
@@ -2387,7 +2411,7 @@ impl ExecutionTree {
         else {
             return TransitionOutcome::NotApplicable;
         };
-        if !execution.status.is_active() {
+        if !execution.is_active() {
             return TransitionOutcome::NotApplicable;
         }
         self.accept_submitted_artifact(node_execution_id, result, output, Some(contract), timestamp)
@@ -2436,18 +2460,27 @@ impl ExecutionTree {
         outcome
     }
 
-    pub fn abort_node_execution(
+    /// 古い実行 `predecessor_id` を、新しい attempt `successor_id` に置き換えられた実行にする。
+    fn supersede_node_execution(
         &mut self,
-        node_execution_id: &str,
+        predecessor_id: &str,
+        successor_id: &str,
         timestamp: f64,
-    ) -> TransitionOutcome {
-        self.set_node_status(
-            node_execution_id,
-            RuntimeNodeExecutionStatus::Aborted,
-            timestamp,
-        )
+    ) {
+        if let Some(predecessor) = self
+            .runtime
+            .node_executions
+            .iter_mut()
+            .find(|node| node.id == predecessor_id)
+        {
+            let _ = predecessor.supersede(successor_id, timestamp);
+        }
     }
 
+    /// 再実行の指示を再生する。
+    ///
+    /// 直後に再生される新しい attempt の開始を、置き換えとして扱えるように、対象を覚える。
+    /// 古い実行を置き換えられた実行にするのは、新しい attempt の開始を再生するときである。
     pub fn request_node_retry(
         &mut self,
         node_execution_id: &str,
@@ -2467,16 +2500,9 @@ impl ExecutionTree {
                         .map(|parent| parent.parent_id.clone()),
                 });
         if self.runtime.workflow.is_none() {
-            let Some(node) = self
-                .runtime
-                .node_executions
-                .iter_mut()
-                .find(|node| node.id == node_execution_id)
-            else {
+            if self.node_execution(node_execution_id).is_none() {
                 return TransitionOutcome::NotApplicable;
-            };
-            node.status = RuntimeNodeExecutionStatus::Aborted;
-            node.completed_at = Some(timestamp);
+            }
             self.runtime.updated_at = timestamp;
             return TransitionOutcome::Applied;
         }
@@ -2504,29 +2530,26 @@ impl ExecutionTree {
         if !admission(target) {
             return TransitionOutcome::NotApplicable;
         }
-        let target_is_active = target.status.is_active();
+        let target_is_active = target.is_active();
         let target_node_name = target.node_name.clone();
         let parent_scope_id = target
             .parent
             .as_ref()
             .map(|parent| parent.parent_id.clone());
         let target_is_fanout_child = target.is_fanout_child();
-        if target_is_active {
-            let _ = self.abort_node_execution(node_execution_id, timestamp);
-            if target_is_fanout_child {
-                if let Some(slot) = parent_scope_id
-                    .as_deref()
-                    .and_then(|scope_id| self.scope_mut(scope_id))
-                    .and_then(ScopeRuntime::fanout_mut)
-                    .and_then(|fanout| {
-                        fanout
-                            .children
-                            .iter_mut()
-                            .find(|slot| slot.node_execution_id == node_execution_id)
-                    })
-                {
-                    let _ = slot.interrupt(timestamp);
-                }
+        if target_is_active && target_is_fanout_child {
+            if let Some(slot) = parent_scope_id
+                .as_deref()
+                .and_then(|scope_id| self.scope_mut(scope_id))
+                .and_then(ScopeRuntime::fanout_mut)
+                .and_then(|fanout| {
+                    fanout
+                        .children
+                        .iter_mut()
+                        .find(|slot| slot.node_execution_id == node_execution_id)
+                })
+            {
+                let _ = slot.interrupt(timestamp);
             }
         }
         // 同スコープに残る古い成果を消す（新しい attempt が上書きする前提を保つ）。
@@ -2542,20 +2565,6 @@ impl ExecutionTree {
         }
         self.runtime.updated_at = timestamp;
         TransitionOutcome::Applied
-    }
-
-    pub fn abort_active_node_executions(&mut self, timestamp: f64) -> Vec<String> {
-        let mut aborted = Vec::new();
-        for execution in &mut self.runtime.node_executions {
-            if execution.status.is_active() {
-                let _ = execution.abort(timestamp);
-                aborted.push(execution.id.clone());
-            }
-        }
-        if !aborted.is_empty() {
-            self.runtime.updated_at = timestamp;
-        }
-        aborted
     }
 
     pub fn complete_node_execution(
@@ -2595,7 +2604,7 @@ impl ExecutionTree {
         }) else {
             return TransitionOutcome::NotApplicable;
         };
-        if node.status == RuntimeNodeExecutionStatus::Succeeded {
+        if node.status == RuntimeNodeExecutionStatus::Completed {
             return TransitionOutcome::AlreadyApplied;
         }
         if !node.status.can_complete_standalone(
@@ -2605,7 +2614,7 @@ impl ExecutionTree {
         ) {
             return TransitionOutcome::NotApplicable;
         }
-        node.status = RuntimeNodeExecutionStatus::Succeeded;
+        node.status = RuntimeNodeExecutionStatus::Completed;
         node.completed_at = Some(timestamp);
         self.runtime.updated_at = timestamp;
         TransitionOutcome::Applied
@@ -2669,17 +2678,7 @@ impl ExecutionTree {
             .iter()
             .find(|execution| execution.id == node_execution_id)
             .ok_or(NodeSubmitRejection::NodeExecutionNotFound)?;
-        if !execution.status.is_active() {
-            return Err(NodeSubmitRejection::AttemptNotCurrent);
-        }
-        // 実行木上でこの attempt が現行であること: 同じ node のより新しい
-        // attempt が既に開始されていれば、この attempt は過去のもの。
-        let superseded = self.runtime.node_executions.iter().any(|candidate| {
-            candidate.node_name == execution.node_name
-                && candidate.parent == execution.parent
-                && candidate.attempt > execution.attempt
-        });
-        if superseded {
+        if !execution.is_active() {
             return Err(NodeSubmitRejection::AttemptNotCurrent);
         }
         Ok(NodeSubmitTarget {
@@ -2702,11 +2701,8 @@ impl ExecutionTree {
             return NodeCompletionHandshakeDecision::NotApplicable;
         };
         match execution.status {
-            RuntimeNodeExecutionStatus::WaitingApproval | RuntimeNodeExecutionStatus::Succeeded => {
+            RuntimeNodeExecutionStatus::WaitingApproval | RuntimeNodeExecutionStatus::Completed => {
                 return NodeCompletionHandshakeDecision::AlreadySettled;
-            }
-            RuntimeNodeExecutionStatus::Aborted => {
-                return NodeCompletionHandshakeDecision::NotApplicable;
             }
             RuntimeNodeExecutionStatus::Running => {}
         }
@@ -2915,7 +2911,7 @@ impl ExecutionTree {
         }
         if !self
             .node_execution(node_execution_id)
-            .is_some_and(|node| node.status.is_active())
+            .is_some_and(|node| node.is_active())
         {
             return Ok(());
         }
@@ -2995,12 +2991,12 @@ impl ExecutionTree {
                             && sequence.current_child.as_deref() == Some(node.node_name.as_str())
                     })
                     .max_by_key(|node| node.attempt)
-                    .is_some_and(|node| node.status.is_active()),
+                    .is_some_and(|node| node.is_active()),
                 ScopeRuntimeKind::Fanout(_) => self.runtime.node_executions.iter().any(|node| {
                     node.parent
                         .as_ref()
                         .is_some_and(|parent| parent.parent_id == *scope_id)
-                        && node.status.is_active()
+                        && node.is_active()
                 }),
             };
             if has_active_child && matches!(scope.kind, ScopeRuntimeKind::Sequence(_)) {
@@ -3026,7 +3022,7 @@ impl ExecutionTree {
                             .max_by_key(|node| node.attempt)
                             .map(|node| node.status);
                         // 完了済みの子からの前進だけが未実行の行動。
-                        if latest_settled == Some(RuntimeNodeExecutionStatus::Succeeded) {
+                        if latest_settled == Some(RuntimeNodeExecutionStatus::Completed) {
                             pending.push(PendingAdvance::AfterChild {
                                 scope_id: scope_id.clone(),
                                 child_name: child_name.clone(),
@@ -3320,9 +3316,7 @@ impl ExecutionTree {
         .map_err(|reason| format!("node_started was rejected: {reason:?}"))?;
         if let Some(predecessor) = retry_predecessor {
             self.inherit_pending_delegate_result(&predecessor, node_execution_id);
-            self.runtime
-                .retry_predecessors
-                .insert(node_execution_id.to_string(), predecessor);
+            self.supersede_node_execution(&predecessor, node_execution_id, timestamp);
         }
         // 合成子ならスコープを生やす。
         if node.is_some()
@@ -3404,6 +3398,7 @@ impl ExecutionTree {
 
     /// 表示用の「現在の node」。承認待ちを優先し、無ければ最後にアクティブな
     /// leaf、それも無ければ最後にアクティブな node。
+    #[cfg(any(test, feature = "test-support"))]
     pub fn display_current_node(&self) -> Option<String> {
         if let Some(waiting) = self
             .runtime
@@ -3418,13 +3413,13 @@ impl ExecutionTree {
             .node_executions
             .iter()
             .rev()
-            .find(|execution| execution.status.is_active() && !execution.kind.is_composite_kind())
+            .find(|execution| execution.is_active() && !execution.kind.is_composite_kind())
             .or_else(|| {
                 self.runtime
                     .node_executions
                     .iter()
                     .rev()
-                    .find(|execution| execution.status.is_active())
+                    .find(|execution| execution.is_active())
             })
             // アクティブが無い（失敗停止した Running など）場合も「現在の node」
             // は空にしない: 最後に開始された node（失敗した node）を指す。
@@ -3462,7 +3457,9 @@ impl ExecutionTree {
         }
         // 完了済み合成子・単独 leaf の成果も node_executions から補完する。
         for execution in &self.runtime.node_executions {
-            if execution.status == RuntimeNodeExecutionStatus::Succeeded {
+            if execution.status == RuntimeNodeExecutionStatus::Completed
+                && execution.superseded_by.is_none()
+            {
                 if let Some(value) = &execution.artifact {
                     artifacts
                         .entry(execution.node_name.clone())
@@ -3482,94 +3479,15 @@ impl ExecutionTree {
         artifacts
     }
 
-    pub fn record_history_entry(&mut self, entry: NodeHistoryEntry, timestamp: f64) {
-        self.runtime.node_history.push(entry);
-        self.runtime.updated_at = timestamp;
-    }
-
-    /// abort 時: アクティブな leaf 全件を "aborted" として node_history へ記録する。
+    /// サーバが進める実行木か。
     ///
-    /// attempt はスコープごとに採番されるため、並走 lane の同名 node は同じ
-    /// (node_name, attempt) を持ちうる。アクティブな leaf は定義上まだ history に
-    /// 記録されていないので、重複判定は行わず全件を記録する。
-    pub fn record_aborted_history_for_active_leaves(&mut self, timestamp: f64) {
-        let active_leaves: Vec<_> = self
-            .runtime
-            .node_executions
-            .iter()
-            .filter(|node| node.status.is_active() && !node.kind.is_composite_kind())
-            .map(|node| {
-                (
-                    node.node_name.clone(),
-                    node.attempt,
-                    node.session_id.clone(),
-                    node.token_usage.clone().unwrap_or_default(),
-                )
-            })
-            .collect();
-        for (node_name, attempt, session_id, token_usage) in active_leaves {
-            let entry = crate::domain::workflow::services::history::aborted_node_history_entry(
-                node_name,
-                attempt,
-                session_id,
-                token_usage,
-                timestamp,
-            );
-            self.record_history_entry(entry, timestamp);
-        }
-    }
-
-    pub fn touch(&mut self, timestamp: f64) {
-        self.runtime.updated_at = timestamp;
-    }
-
-    fn set_node_status(
-        &mut self,
-        node_execution_id: &str,
-        status: RuntimeNodeExecutionStatus,
-        timestamp: f64,
-    ) -> TransitionOutcome {
-        let Some(execution) = self
-            .runtime
-            .node_executions
-            .iter_mut()
-            .find(|execution| execution.id == node_execution_id)
-        else {
-            return TransitionOutcome::NotApplicable;
-        };
-        if execution.status == status {
-            return TransitionOutcome::AlreadyApplied;
-        }
-        if !execution.status.is_active() {
-            return TransitionOutcome::NotApplicable;
-        }
-        execution.status = status;
-        if !status.is_active() {
-            execution.completed_at = Some(timestamp);
-        }
-        self.runtime.updated_at = timestamp;
-        TransitionOutcome::Applied
-    }
-
-    /// 状態が、実行中、終わった、読み込めないのどれに当たるかを決める。
-    pub fn state_set(&self) -> ExecutionStateSet {
-        match self.state {
-            RuntimeExecutionState::Running => ExecutionStateSet::Active,
-            RuntimeExecutionState::Completed | RuntimeExecutionState::Aborted => {
-                ExecutionStateSet::Finished
-            }
-            RuntimeExecutionState::Unreadable(_) => ExecutionStateSet::Unreadable,
-        }
-    }
-
-    /// 実行中か。読み込めない実行木は実行中ではない。
+    /// 読み込めて、完了しておらず、アーカイブされていない実行木だけが進む。
+    /// 進まない実行木は、提出、承認、Retry、Resume による再実行、Node の開始を受け付けない。
+    /// アーカイブされた実行木は、復元するとまた進む。
+    ///
+    /// 事実の再生でも同じ判定を使う。アーカイブ中に記録された事実は、実行木を進めない。
     pub fn is_active(&self) -> bool {
-        self.state_set() == ExecutionStateSet::Active
-    }
-
-    /// 終わっているか。読み込めない実行木は終わった状態ではない。
-    pub fn is_finished(&self) -> bool {
-        self.state_set() == ExecutionStateSet::Finished
+        matches!(self.state, RuntimeExecutionState::Running) && self.archive.is_none()
     }
 
     /// 読み込めない実行木なら、その理由。
@@ -3577,20 +3495,6 @@ impl ExecutionTree {
         match &self.state {
             RuntimeExecutionState::Unreadable(reason) => Some(reason),
             _ => None,
-        }
-    }
-
-    /// 実行中の実行木を中止する。終わった実行木と読み込めない実行木には適用しない。
-    pub fn abort(&mut self) -> TransitionOutcome {
-        match self.state_set() {
-            ExecutionStateSet::Active => {
-                self.state = RuntimeExecutionState::Aborted;
-
-                TransitionOutcome::Applied
-            }
-            ExecutionStateSet::Finished | ExecutionStateSet::Unreadable => {
-                TransitionOutcome::NotApplicable
-            }
         }
     }
 
@@ -3613,29 +3517,6 @@ impl ExecutionTree {
             RuntimeExecutionState::Running => ReplayOutcome::AlreadyApplied,
             _ => ReplayOutcome::Rejected(TransitionRejection::NotActive),
         }
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn replay_aborted(&mut self) -> TransitionOutcome {
-        self.abort()
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn replay_aborted_at(
-        &mut self,
-        timestamp: f64,
-        reason: Option<String>,
-    ) -> TransitionOutcome {
-        let outcome = self.replay_aborted();
-        if matches!(
-            outcome,
-            TransitionOutcome::Applied | TransitionOutcome::AlreadyApplied
-        ) {
-            self.abort_active_node_executions(timestamp);
-            self.runtime.error_reason = reason;
-            self.runtime.updated_at = timestamp;
-        }
-        outcome
     }
 }
 

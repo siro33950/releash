@@ -290,7 +290,7 @@ fn test_node詳細の転送_分類と実行識別とmodelと過去の試行の�
             error_reason: Some("Failed review".into()),
         }],
         execution_id: Some("execution".into()),
-        can_abort: true,
+        archive_stops_process: true,
         process_presence: "confirmed_absent",
         worktree: None,
         id: "current".into(),
@@ -391,7 +391,7 @@ fn test_session詳細の転送_ドメインの状態と操作可否を既存の�
         can_approve: true,
         can_retry: false,
         can_resume_session: true,
-        can_abort: false,
+        archive_stops_process: false,
         can_archive: false,
         display_command: None,
         shell: None,
@@ -409,7 +409,7 @@ fn test_session詳細の転送_ドメインの状態と操作可否を既存の�
         let expected = serde_json::json!({
             "id": "node", "title": "Review", "classification": "attention", "status": "waiting",
             "processPresence": "confirmed_absent", "nodeExecutionId": "visit", "nodeName": "review",
-            "model": "test-model", "pastAttempts": [], "executionId": "execution", "canAbort": true,
+            "model": "test-model", "pastAttempts": [], "executionId": "execution", "archiveStopsProcess": true,
             "hasArtifact": true, "errorReason": "needs attention", "updatedAt": 124.0,
             "capabilities": {"canRename": true, "canApprove": true, "canRetry": false, "canResumeSession": true},
             "content": {"kind": "session", "sessionId": "session"}

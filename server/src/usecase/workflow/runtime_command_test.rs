@@ -190,17 +190,6 @@ pub(crate) mod tests {
     }
 
     #[async_trait::async_trait]
-    impl WorkflowAbortExecutionGateway for FakeRuntimeGateway {
-        async fn abort_execution(
-            &self,
-            _command: AbortExecutionCommand,
-        ) -> Result<(), WorkflowError> {
-            self.calls.lock().unwrap().push("abort");
-            Ok(())
-        }
-    }
-
-    #[async_trait::async_trait]
     impl WorkflowControlPlaneGateway for FakeRuntimeGateway {
         fn node_process_presence(
             &self,
@@ -328,6 +317,10 @@ pub(crate) mod tests {
 
     #[async_trait::async_trait]
     impl crate::usecase::workflow::ports::ExecutionTreeProcessGateway for FakeRuntimeGateway {
+        async fn continue_execution_tree(&self, _: &str) -> Result<(), WorkflowError> {
+            unreachable!("restore is not used by this fixture")
+        }
+
         async fn stop_execution_tree_processes(&self, _: &str) -> Result<(), WorkflowError> {
             unreachable!("process cleanup is not used by this fixture")
         }
@@ -473,13 +466,6 @@ pub(crate) mod tests {
             })
             .await
             .unwrap();
-        usecase
-            .abort_execution(AbortExecutionCommand {
-                execution_id: "00000000-0000-0000-0000-000000000001".to_string(),
-                expected_node_name: None,
-            })
-            .await
-            .unwrap();
         let _ = usecase
             .get_state_by_execution_id("00000000-0000-0000-0000-000000000001")
             .await
@@ -490,7 +476,6 @@ pub(crate) mod tests {
                 "resolve_worktree",
                 "resolve_workflow",
                 "start",
-                "abort",
                 "state_by_execution"
             ]
         );
@@ -540,15 +525,6 @@ pub(crate) mod tests {
             gateway.clone(),
             Arc::new(crate::usecase::workflow::NoopArchiveRepository),
         );
-
-        let abort_err = usecase
-            .abort_execution(AbortExecutionCommand {
-                execution_id: "not-a-uuid".to_string(),
-                expected_node_name: None,
-            })
-            .await
-            .unwrap_err();
-        assert!(matches!(abort_err, WorkflowError::Validation(_)));
 
         let approval_err = usecase
             .resolve_approval(ApprovalCommand {
