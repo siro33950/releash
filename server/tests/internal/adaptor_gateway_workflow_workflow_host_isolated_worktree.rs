@@ -463,6 +463,7 @@ pub async fn test_起動再試行_停止する分類では最初のattemptだけ
 #[tokio::test]
 pub async fn test_自動再試行_archiveとshutdownは待機を終了し追加起動しない() {
     for abort in [true, false] {
+        // Given
         let fixture = Fixture::new(usize::MAX);
         let tree = fixture
             .start("  main: {worktree: isolated, session: {provider: codex}}")
@@ -543,6 +544,7 @@ pub async fn test_自動再試行_待機中の手動resume後に旧attemptを再
 
 #[tokio::test]
 pub async fn test_自動再試行_archiveは準備中のsession起動を取り消す() {
+    // Given
     let fixture = Fixture::new(0);
     fixture
         .sessions
@@ -565,6 +567,7 @@ pub async fn test_自動再試行_archiveは準備中のsession起動を取り�
         .sessions
         .preparation_conflicts
         .store(false, Ordering::SeqCst);
+    // When / Then
     let archive = fixture.archive_tree(&tree);
     tokio::pin!(archive);
     let archived = async {
@@ -649,6 +652,7 @@ pub async fn test_自動再試行_shutdownは進行中の準備の終了を待�
 
 #[tokio::test]
 pub async fn test_session起動_準備済みの旧attemptを除外して兄弟だけを起動する() {
+    // Given
     let (fixture, root) = Fixture::with_repository();
     let snapshot = fixture.persist_started(
         "  main: {fanout: {children: [one, two]}}\n  one: {session: {provider: codex, facets: {instruction: policy-confirmation}}}\n  two: {session: {provider: codex, facets: {instruction: policy-confirmation}}}", &root,
@@ -690,6 +694,7 @@ pub async fn test_session起動_準備済みの旧attemptを除外して兄弟�
         .await
         .unwrap()[&snapshot.execution_id]
         .clone();
+    // When / Then
     assert_eq!(after.node_executions.len(), 4);
     assert_eq!(
         after.node_execution(&first.id).unwrap().status,
@@ -896,6 +901,7 @@ pub async fn session_resume_requires_confirmed_absence_and_manual_retry_is_rejec
 
 #[tokio::test]
 pub async fn resume_without_a_conversation_starts_a_new_attempt_even_when_the_worktree_exists() {
+    // Given
     let (fixture, root) = Fixture::with_repository();
     let id = fixture
         .start_at(
@@ -930,6 +936,7 @@ pub async fn resume_without_a_conversation_starts_a_new_attempt_even_when_the_wo
         .await
         .unwrap();
     let nodes = &executions[&id].node_executions;
+    // When / Then
     assert_eq!(nodes.len(), 2);
     assert_eq!(nodes[0].status, NodeExecutionStatus::Completed);
     assert_eq!(
@@ -947,6 +954,7 @@ pub async fn resume_without_a_conversation_starts_a_new_attempt_even_when_the_wo
 
 #[tokio::test]
 pub async fn missing_worktree_rejects_command_retry_but_does_not_prevent_archive() {
+    // Given
     let mut fixture = Fixture::new(0);
     *fixture.host.test_worktree_resolver_mut() = Arc::new(CanonicalizingWorktreeResolver);
     let missing = fixture._directory.path().join("missing");
@@ -961,6 +969,7 @@ pub async fn missing_worktree_rejects_command_retry_but_does_not_prevent_archive
         .await
         .unwrap();
     let node = &snapshot.node_executions[0];
+    // When / Then
     assert!(fixture
         .host
         .test_worktree_resolver()

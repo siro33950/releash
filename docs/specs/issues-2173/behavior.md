@@ -93,7 +93,7 @@ AND どちらの行にも、「中止」は出ない
 ## B-014: Node の状態の表示
 
 GIVEN 実行木 T に、実行中の Node、承認待ちの Node、完了した Node がある
-WHEN 利用者が、`releash workflow status` で T を表示する
+WHEN 利用者が、`releash workflow status --json` で T を表示する
 THEN 3 つの Node の状態は、順に `running`、`waiting_approval`、`completed` と出る
 
 ## B-015: 新しい attempt に置き換えられた古い実行
@@ -102,7 +102,7 @@ GIVEN 実行木 T の Session の Node N に、実行 A がある
 WHEN 利用者の Resume によって、N の実行が、新しい attempt の実行 B に置き換えられる
 THEN A のプロセスは居ない
 AND A は、B の行の過去の attempt として出る
-AND A の行に、失敗の印は出ない
+AND A の行に、置き換えられたことを理由とする失敗の印は出ない
 AND A は、介入待ちに数えられない
 
 ## B-016: 古い実行への提出

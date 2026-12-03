@@ -82,7 +82,7 @@ mod client_tests {
             let value = json!({
                 "id": "execution-1", "workflowName": "review", "status": status,
                 "currentNode": "review", "worktreePath": "/repo",
-                "startedAt": 1.0, "updatedAt": 2.0, "completedAt": null, "errorReason": null,
+                "startedAt": 1.0, "updatedAt": 2.0, "completedAt": null,
                 "totalTokenUsage": {"inputTokens": 13, "outputTokens": 8},
                 "nodeExecutions": [], "artifacts": [], "fanouts": [], "approvalTarget": null
             });

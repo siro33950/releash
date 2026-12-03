@@ -49,8 +49,10 @@ mod command_preparation_tests {
 
     #[test]
     fn command_input_is_current_only_while_the_node_execution_is_running() {
+        // Given
         let (mut execution, node_execution_id) = execution_with_running_command();
         let input = input_for(&node_execution_id);
+        // When / Then
         assert!(command_execution_input_is_current(&execution, &input));
 
         execution

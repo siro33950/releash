@@ -1,6 +1,7 @@
 use crate::adaptor_gateway_workflow_workflow_host_test_helpers::archive_fixture;
 use crate::adaptor_gateway_workflow_workflow_host_test_helpers::archive_fixture_with_resolver;
 use crate::adaptor_gateway_workflow_workflow_host_test_helpers::archive_workflow;
+use crate::adaptor_gateway_workflow_workflow_host_test_helpers::tree_status;
 use releashd::test_support::integration::subscriptions::StateChangeSource;
 use releashd::test_support::integration::workflow::ExecutionStatus;
 use releashd::test_support::integration::workflow::ExecutionTreeArchiveRepository;
@@ -13,8 +14,10 @@ use std::sync::Arc;
 
 #[tokio::test]
 pub async fn test_実行中の実行木を二度archiveしても一度だけ記録し状態を保つ() {
+    // Given
     let fixture = archive_fixture();
     let id = archive_workflow(&fixture).await;
+    // When / Then
     for _ in 0..2 {
         fixture.runtime.archive_execution_tree(&id).await.unwrap();
     }
@@ -30,7 +33,7 @@ pub async fn test_実行中の実行木を二度archiveしても一度だけ記�
         1
     );
     assert_eq!(
-        fixture.repository.target(&id).await.unwrap().status,
+        tree_status(&fixture.store, &id).await,
         ExecutionStatus::Running
     );
     assert!(fixture.sessions.live_sessions.lock().unwrap().is_empty());
@@ -111,7 +114,7 @@ pub async fn test_実行木archive_同じworktreeのworkflowと複数sessionを�
     // Then
     for id in [workflow.as_str(), ids[0], ids[1]] {
         assert_eq!(
-            fixture.repository.target(id).await.unwrap().status,
+            tree_status(&fixture.store, id).await,
             ExecutionStatus::Running
         );
     }
@@ -251,75 +254,95 @@ async fn test_実行木archiveとrestore_sessionタブを増減して選択を�
         WorkspaceIdentity, WorkspaceTreeRepository,
     };
     // Given
-    let fixture = archive_fixture();
-    let execution_id = archive_workflow(&fixture).await;
-    let target = fixture.repository.target(&execution_id).await.unwrap();
-    let tree = fixture
-        .trees
-        .load_execution_tree(
-            &WorkspaceIdentity::new(&target.workspace_identity),
-            &execution_id,
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(tree.nodes().iter().any(|node| node.session_id.is_some()));
-    let selected = PaneTab {
-        id: "selected".into(),
-        kind: PaneTabKind::Terminal,
-        node_id: None,
-        agent_session_id: None,
-    };
-    let mut state = WorkspaceState {
-        panes: Some(
-            PaneLayout::pane(
-                "pane".into(),
-                vec![selected.clone()],
-                Some(selected.id.clone()),
+    for stop_fails in [false, true] {
+        let mut fixture = archive_fixture();
+        let publisher = releashd::test_support::integration::subscriptions::test_subscriptions();
+        let mut changes = releashd::test_support::integration::subscriptions::changes(&publisher);
+        fixture.runtime = fixture.runtime.with_state_publisher(publisher);
+        let execution_id = archive_workflow(&fixture).await;
+        let target = fixture.repository.target(&execution_id).await.unwrap();
+        let tree = fixture
+            .trees
+            .load_execution_tree(
+                &WorkspaceIdentity::new(&target.workspace_identity),
+                &execution_id,
             )
-            .unwrap(),
-        ),
-        ..WorkspaceState::default()
-    };
-    state.add_execution_tabs(&tree);
-    fixture
-        .workspace_states
-        .save(
-            &target.workspace_identity,
-            state.clone(),
-            StreamVersion::zero(),
-        )
-        .await
-        .unwrap();
-    // When
-    fixture
-        .runtime
-        .archive_execution_tree(&execution_id)
-        .await
-        .unwrap();
-    // Then
-    let (_, archived) = fixture
-        .workspace_states
-        .read(&target.workspace_identity)
-        .await
-        .unwrap();
-    let mut expected = state.clone();
-    expected.panes =
-        Some(PaneLayout::pane("pane".into(), vec![selected], Some("selected".into())).unwrap());
-    assert_eq!(archived, Some(expected));
-    // When
-    fixture
-        .runtime
-        .restore_execution_tree(&execution_id)
-        .await
-        .unwrap();
-    // Then
-    let (_, restored) = fixture
-        .workspace_states
-        .read(&target.workspace_identity)
-        .await
-        .unwrap();
-    assert_eq!(restored, Some(state));
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(tree.nodes().iter().any(|node| node.session_id.is_some()));
+        let selected = PaneTab {
+            id: "selected".into(),
+            kind: PaneTabKind::Terminal,
+            node_id: None,
+            agent_session_id: None,
+        };
+        let mut state = WorkspaceState {
+            panes: Some(
+                PaneLayout::pane(
+                    "pane".into(),
+                    vec![selected.clone()],
+                    Some(selected.id.clone()),
+                )
+                .unwrap(),
+            ),
+            ..WorkspaceState::default()
+        };
+        state.add_execution_tabs(&tree);
+        fixture
+            .workspace_states
+            .save(
+                &target.workspace_identity,
+                state.clone(),
+                StreamVersion::zero(),
+            )
+            .await
+            .unwrap();
+        fixture
+            .sessions
+            .stop_fails
+            .store(stop_fails, std::sync::atomic::Ordering::SeqCst);
+        // When
+        let result = fixture.runtime.archive_execution_tree(&execution_id).await;
+        // Then
+        assert_eq!(result.is_err(), stop_fails);
+        assert_eq!(
+            fixture
+                .repository
+                .archive_snapshot_for(std::slice::from_ref(&execution_id))
+                .await
+                .unwrap()
+                .records
+                .len(),
+            1
+        );
+        assert_eq!(
+            changes.try_recv().unwrap(),
+            StateChangeSource::Worktree(target.worktree_path.clone())
+        );
+        let (_, archived) = fixture
+            .workspace_states
+            .read(&target.workspace_identity)
+            .await
+            .unwrap();
+        let mut expected = state.clone();
+        expected.panes =
+            Some(PaneLayout::pane("pane".into(), vec![selected], Some("selected".into())).unwrap());
+        assert_eq!(archived, Some(expected));
+        // When
+        fixture
+            .runtime
+            .restore_execution_tree(&execution_id)
+            .await
+            .unwrap();
+        // Then
+        let (_, restored) = fixture
+            .workspace_states
+            .read(&target.workspace_identity)
+            .await
+            .unwrap();
+        assert_eq!(restored, Some(state));
+    }
 }
 
 #[tokio::test]

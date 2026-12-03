@@ -64,6 +64,7 @@ fn definition(child_worktree: &str) -> String {
 
 #[tokio::test]
 pub async fn test_delegate_child実行中の親再開とchild再開をまたいで継続先と再生が一致する() {
+    // Given
     for lost_worktree in [false, true] {
         let (fixture, root) = Fixture::with_repository();
         let tree = fixture
@@ -143,6 +144,7 @@ pub async fn test_delegate_child実行中の親再開とchild再開をまたい�
                 .unwrap()
                 .clone();
         }
+        // When / Then
         assert_eq!(parent.attempt, 3);
         assert_eq!(
             fixture

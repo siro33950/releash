@@ -106,6 +106,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     pub async fn read_after_cached_read_observes_incremental_append() {
+        // Given
         let tmp = TempDir::new().unwrap();
         let store = LocalEventStore::open(LocalEventStoreConfig::production(
             tmp.path().to_path_buf(),
@@ -123,6 +124,7 @@ pub(crate) mod tests {
 
         // ExecutionStarted と root の NodeStarted は 1 つの root started 行に融合される。
         let first = repo.read(&execution_id).await.unwrap();
+        // When / Then
         assert_eq!(first.len(), 1);
         assert_eq!(first[0].event_kind, "started");
 

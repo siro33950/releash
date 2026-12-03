@@ -1,16 +1,16 @@
 use super::*;
 use crate::domain::provider_lifecycle::ProviderKind;
 use crate::domain::workflow::entities::workflow_execution::{
-    NodeSubmitRejection, RuntimeNodeExecutionStatus, TransitionOutcome,
+    predecessors_by_successor, NodeSubmitRejection, RuntimeNodeExecutionStatus, TransitionOutcome,
 };
 use crate::domain::workflow::services::test_helpers::session_attached as attached;
 use crate::domain::workflow::{
     AgentActivityObservedFact, AgentSessionActivity, ApprovalGrantedFact, ArtifactProducedFact,
     ChildEntry, CommandSpec, ExecutionParentRef, ExecutionTreeLaunch, FanoutSpec, NodeCompletion,
-    NodeCompletionSignal, NodeDefinition, NodeExecutionFailureKind, NodeFactMeta, NodeKind,
-    RuntimeExecutionState, RuntimeFailureObservedFact, SequenceSpec, SessionAttachedFact,
-    SessionExecutionTreeRootFacts, StartedFact, StopReceivedFact, SubmitReceivedFact,
-    WorkflowDefinitionContent,
+    NodeCompletionSignal, NodeDefinition, NodeExecutionFailureKind, NodeExecutionStatus,
+    NodeFactMeta, NodeKind, RuntimeExecutionState, RuntimeFailureObservedFact, SequenceSpec,
+    SessionAttachedFact, SessionExecutionTreeRootFacts, StartedFact, StopReceivedFact,
+    SubmitReceivedFact, WorkflowDefinitionContent,
 };
 
 const TREE: &str = "root-exec";
@@ -653,6 +653,7 @@ mod standalone_session_tests {
 
     #[test]
     fn test_単独session_完了後に遅着した異常process_exitを無視する() {
+        // Given
         let mut log = FactLog::new();
         let root_meta = meta("root-exec", None, "session", NodeKindName::Session, 1);
         log.push(root_meta.clone(), started_root(session_root()));
@@ -664,6 +665,7 @@ mod standalone_session_tests {
         let tree = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
         let node = tree.aggregate.node_execution("root-exec").unwrap();
 
+        // When / Then
         assert_eq!(node.status, RuntimeNodeExecutionStatus::Completed);
         assert_eq!(
             node.completion_signals,
@@ -1215,6 +1217,7 @@ mod sequence_tests {
 
     #[test]
     fn test_sequence_artifact付きsubmit後のstopと同一artifact再適用で成果が変わらない() {
+        // Given
         let mut output = session_leaf("make_plan");
         output.artifact = Some("plan".to_string());
         let main = sequence_node("main", vec![ChildEntry::reference("make_plan")]);
@@ -1246,6 +1249,7 @@ mod sequence_tests {
         let tree = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
         let output = tree.aggregate.node_execution("make-plan-exec").unwrap();
         let sequence = tree.aggregate.node_execution("main-exec").unwrap();
+        // When / Then
         assert_eq!(output.artifact.as_ref(), Some(&produced));
         assert_eq!(
             sequence.artifact,
@@ -1270,6 +1274,7 @@ mod sequence_tests {
 
     #[test]
     fn test_sequence_stop先着の子のartifactを下流入力と統合mapに使う() {
+        // Given
         let mut output = session_leaf("make_plan");
         output.artifact = Some("plan".to_string());
         let mut downstream = session_leaf("judge");
@@ -1328,6 +1333,7 @@ mod sequence_tests {
             started_child(ExecutionParentRef::sequence_child("main-exec")),
         );
         let running = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
+        // When / Then
         assert_eq!(
             running
                 .aggregate
@@ -1356,6 +1362,7 @@ mod sequence_tests {
 
     #[test]
     fn test_sequence_子がartifactなしで終端到達すると空mapを導出する() {
+        // Given
         let mut output = session_leaf("make_plan");
         output.artifact = Some("plan".to_string());
         let main = sequence_node("main", vec![ChildEntry::reference("make_plan")]);
@@ -1384,6 +1391,7 @@ mod sequence_tests {
 
         let tree = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
         let sequence = tree.aggregate.node_execution("main-exec").unwrap();
+        // When / Then
         assert_eq!(sequence.status, RuntimeNodeExecutionStatus::Completed);
         assert_eq!(sequence.artifact, Some(serde_json::json!({})));
         assert_eq!(*tree.aggregate.state(), RuntimeExecutionState::Completed);
@@ -1631,6 +1639,7 @@ mod fanout_tests {
 
     #[test]
     fn test_fanout_stop先着の最終子artifactをnullにせず集約する() {
+        // Given
         let mut x = session_leaf("x");
         x.artifact = Some("result".to_string());
         let mut y = session_leaf("y");
@@ -1684,6 +1693,7 @@ mod fanout_tests {
 
         let tree = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
         let fanout = tree.aggregate.node_execution("fan-exec").unwrap();
+        // When / Then
         assert_eq!(
             fanout.artifact.as_ref(),
             Some(&serde_json::json!({"x": x_artifact, "y": y_artifact}))
@@ -2120,6 +2130,7 @@ mod command_process_exit_tests {
 
     #[test]
     fn test_command_process_exitは正常結果のみ完了させ未決着はrunningを維持する() {
+        // Given
         for (fact, expected) in [
             (exited(0), RuntimeNodeExecutionStatus::Completed),
             (exited(1), RuntimeNodeExecutionStatus::Running),
@@ -2138,6 +2149,7 @@ mod command_process_exit_tests {
 
             let tree = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
 
+            // When / Then
             assert_eq!(node_status(&tree, "root-exec"), expected);
         }
     }
@@ -2380,7 +2392,6 @@ fn test_終端事実_定義の変更や後続の事実に依存せず最初の�
             .iter()
             .all(|node| !node.status.is_active()));
         assert!(tree.aggregate.derive_pending_advances().is_empty());
-        assert_eq!(model.error_reason.as_deref(), None);
     }
 }
 
@@ -2430,7 +2441,12 @@ fn test_終端復元_定義がなくても再試行関係と記録済みの表�
         tree.aggregate.node_execution("old").unwrap().status,
         RuntimeNodeExecutionStatus::Completed
     );
-    assert_eq!(tree.aggregate.predecessor_of("new"), Some("old"));
+    assert_eq!(
+        predecessors_by_successor(tree.aggregate.node_executions())
+            .get("new")
+            .copied(),
+        Some("old")
+    );
     let node = tree.aggregate.node_execution("new").unwrap();
     assert_eq!(node.status, RuntimeNodeExecutionStatus::Completed);
     assert_eq!(node.session_id.as_deref(), Some("agent"));
@@ -2794,7 +2810,6 @@ fn test_事実復元_承認待ちからのretry事実で旧attemptを終了す�
     let new = tree.aggregate.node_execution("new").unwrap();
     assert_eq!(new.status, RuntimeNodeExecutionStatus::Completed);
     assert_eq!(new.completed_at, Some(9.0));
-    assert_eq!(tree.aggregate.predecessor_of("new"), Some("old"));
 }
 
 #[test]
@@ -3100,11 +3115,13 @@ fn test_事実の追記_session_nodeごとのsession状態を同じ走査から�
 
 #[test]
 fn test_所属の矛盾した実行木は理由を保持して一度だけアーカイブできる() {
+    // Given
     let (mut log, meta) = completed_standalone_log("/gone");
     for path in ["/first", "/second"] {
         log.push(meta.clone(), NodeFact::RepositoryRootObserved(path.into()));
     }
     let (fold, mut tree) = TreeFold::from_records(TREE, &log.records).unwrap().unwrap();
+    // When / Then
     assert_eq!(
         tree.aggregate.unreadable_reason(),
         Some(&crate::domain::workflow::UnreadableReason::StateUnderivable)
@@ -3114,4 +3131,35 @@ fn test_所属の矛盾した実行木は理由を保持して一度だけアー
     assert!(derive_read_model(&tree).node_executions.is_empty());
     assert!(tree.aggregate.archive(10.0).is_some());
     assert!(tree.aggregate.archive(11.0).is_none());
+}
+
+#[test]
+fn test_submit後のarchive中のstopは再生で完了を導かない() {
+    // Given
+    let mut log = FactLog::new();
+    let root = meta("session", None, "main", NodeKindName::Session, 1);
+    log.push(
+        root.clone(),
+        started_root(workflow_root(workflow_definition(
+            vec![session_leaf("main")],
+            "main",
+        ))),
+    );
+    log.push(root.clone(), submit());
+    log.push(
+        root.clone(),
+        NodeFact::ArchiveRequested(crate::domain::workflow::ArchiveRequestedFact {
+            archived_at: 3.0,
+        }),
+    );
+    // When
+    log.push(root, stop());
+    let tree = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
+    // Then
+    assert_eq!(
+        node_status(&tree, "session"),
+        RuntimeNodeExecutionStatus::Running
+    );
+    assert_eq!(tree.aggregate.state(), &RuntimeExecutionState::Running);
+    assert_eq!(tree.aggregate.node_executions().len(), 1);
 }

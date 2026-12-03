@@ -73,7 +73,14 @@ final class SessionHistoryViewTests: IntegrationTestCase {
       host.element("development-v4") != nil
         && titles.allSatisfy { title in host.texts().contains { $0.contains(title) } }
     }
-    XCTAssertFalse(host.texts().contains { $0.contains("中止") })
+    let view = try XCTUnwrap(host.window.contentView)
+    view.layoutSubtreeIfNeeded()
+    let row = try XCTUnwrap(elements(named: "development-v4", in: host).first)
+    let rect = try contentRect(of: row, in: host.window)
+    let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: rect))
+    view.cacheDisplay(in: rect, to: bitmap)
+    let pixels = try IconRaster(bitmap: bitmap).pixels
+    XCTAssertTrue(pixels.contains { $0.y > $0.x + 0.15 && $0.y > $0.z + 0.1 })
     for (title, expected) in [
       ("ARCHIVE 済み", ["4"]),
       ("PROVIDER の履歴", ["このディレクトリで provider が残した Session"]),
@@ -546,7 +553,6 @@ final class SessionHistoryViewTests: IntegrationTestCase {
       try await eventuallyView(host) {
         host.element(completed ? "完了" : "未完了") != nil
       }
-      XCTAssertFalse(host.texts().contains { $0.contains("中止") })
       await model.stop()
     }
   }

@@ -235,6 +235,11 @@ impl NodeExecution {
         self.status.is_active()
     }
 
+    /// 成果を出して完了した実行か。新しい attempt に置き換えられた実行は含まない。
+    pub fn completed_with_result(&self) -> bool {
+        self.status == NodeExecutionStatus::Completed && self.superseded_by.is_none()
+    }
+
     /// Retry できるか。置き換えられた実行は Retry できない。
     pub fn can_retry(&self) -> bool {
         self.is_active() && self.status.can_retry(self.kind, self.process_presence)

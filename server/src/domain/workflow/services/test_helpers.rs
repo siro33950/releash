@@ -1030,3 +1030,35 @@ pub fn isolated_delegate_facts(submitted: bool) -> Vec<crate::domain::workflow::
     }
     records
 }
+
+#[cfg(test)]
+pub fn completed_fanout() -> crate::domain::workflow::NodeExecution {
+    use crate::domain::workflow::*;
+    NodeExecution {
+        worktree: None,
+        id: "old".into(),
+        execution_id: "tree".into(),
+        node_name: "fan".into(),
+        kind: NodeKindName::Fanout,
+        attempt: 1,
+        status: NodeExecutionStatus::Completed,
+        superseded_by: None,
+        process_presence: Default::default(),
+        session_id: None,
+        display_command: None,
+        shell: None,
+        cwd: None,
+        result_summary: None,
+        artifact: Some(Artifact {
+            node_name: "fan".into(),
+            contract: None,
+            value: serde_json::json!("old"),
+            produced_at: 2.0,
+        }),
+        token_usage: None,
+        parent: None,
+        completion_signals: Default::default(),
+        started_at: 1.0,
+        completed_at: Some(2.0),
+    }
+}

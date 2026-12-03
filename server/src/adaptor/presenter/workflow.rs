@@ -16,7 +16,6 @@ pub fn workflow_execution_to_view(
         started_at: execution.started_at,
         updated_at: execution.updated_at,
         completed_at: execution.completed_at,
-        error_reason: execution.error_reason,
         total_token_usage: token_usage_to_view(execution.total_token_usage),
         node_executions: execution
             .node_executions

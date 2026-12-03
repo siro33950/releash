@@ -1197,6 +1197,7 @@ mod workspace_tree_tests {
 
     #[test]
     fn branch_status_capabilities_and_session_activity_are_backend_aggregated() {
+        // Given
         let execution_id = "00000000-0000-4000-8000-000000000153";
         let mut workflow = definition();
         workflow.nodes.extend([
@@ -1299,6 +1300,7 @@ mod workspace_tree_tests {
         .unwrap();
 
         let workflow = tree.workflow_node(execution_id).unwrap();
+        // When / Then
         assert_eq!(workflow.status, WorkspaceNodeStatus::Running);
         assert_eq!(
             workflow.status_classification,

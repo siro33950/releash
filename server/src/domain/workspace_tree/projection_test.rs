@@ -214,7 +214,6 @@ pub(crate) mod tests {
             started_at_bits: 1.0f64.to_bits(),
             updated_at_bits: 10.0f64.to_bits(),
             completed_at_bits: None,
-            error_reason: None,
             total_token_usage: TokenUsage::default(),
         }
     }
@@ -370,26 +369,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn same_retry_target_requires_matching_name_and_parent_scope() {
-        use crate::domain::workflow::services::history::same_retry_target;
-        assert!(same_retry_target("work", None, "work", None));
-        assert!(!same_retry_target("work", None, "other", None));
-        assert!(!same_retry_target(
-            "work",
-            Some("lane-1"),
-            "work",
-            Some("lane-2")
-        ));
-        assert!(same_retry_target(
-            "work",
-            Some("lane-1"),
-            "work",
-            Some("lane-1")
-        ));
-    }
-
-    #[test]
     fn runtime_snapshot_nodes_uses_bounded_defaults_and_filters_other_executions() {
+        // Given
         let mut failed = node("failed", EXECUTION_ID, RuntimeNodeExecutionStatus::Running);
         failed.artifact = Some(serde_json::json!({"unexpected": true}));
         let completed = node(
@@ -431,6 +412,7 @@ pub(crate) mod tests {
         })
         .unwrap();
 
+        // When / Then
         assert!(nodes
             .iter()
             .all(|node| node.execution_id.as_deref() == Some(EXECUTION_ID)));
@@ -573,10 +555,15 @@ pub(crate) mod tests {
 
     #[test]
     fn explicit_retry_links_group_only_the_retry_chain_in_execution_order() {
-        let mut first = node("first", EXECUTION_ID, RuntimeNodeExecutionStatus::Running);
+        // Given
+        let mut first = node("first", EXECUTION_ID, RuntimeNodeExecutionStatus::Completed);
         first.attempt = 1;
         first.completed_at = Some(3.0);
-        let mut second = node("second", EXECUTION_ID, RuntimeNodeExecutionStatus::Running);
+        let mut second = node(
+            "second",
+            EXECUTION_ID,
+            RuntimeNodeExecutionStatus::Completed,
+        );
         second.attempt = 2;
         second.started_at = 4.0;
         second.completed_at = Some(5.0);
@@ -621,6 +608,7 @@ pub(crate) mod tests {
         let latest = by_execution_id["latest"];
         let loop_visit = by_execution_id["same-name-loop-visit"];
 
+        // When / Then
         assert!(first.is_retry_history);
         assert!(second.is_retry_history);
         assert!(!latest.is_retry_history);
@@ -636,6 +624,7 @@ pub(crate) mod tests {
 
     #[test]
     fn started_nodes_keep_every_execution_status() {
+        // Given
         let cases = [
             (
                 "running",
@@ -677,6 +666,7 @@ pub(crate) mod tests {
         .unwrap();
 
         for (id, _, expected) in cases {
+            // When / Then
             assert_eq!(
                 nodes
                     .iter()
@@ -686,6 +676,51 @@ pub(crate) mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn test_archiveの停止確認は全nodeが不在なら不要() {
+        // Given
+        let execution = execution();
+        let runtime_nodes = [
+            node("one", EXECUTION_ID, RuntimeNodeExecutionStatus::Running),
+            node("two", EXECUTION_ID, RuntimeNodeExecutionStatus::Running),
+        ];
+        let presences = runtime_nodes
+            .iter()
+            .map(|n| {
+                (
+                    n.id.clone(),
+                    crate::domain::workflow::NodeProcessPresence::ConfirmedAbsent,
+                )
+            })
+            .collect();
+        // When
+        let nodes = runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
+            process_presences: &presences,
+            execution_id: EXECUTION_ID,
+            workflow_name: "workflow",
+            workspace_identity: "/repo",
+            workflow_definition: Some(&WorkflowDefinitionContent::default()),
+            node_executions: &runtime_nodes,
+            delegate_waiting_node_ids: &Default::default(),
+            execution_active: true,
+            started_at: 1.0,
+            updated_at: 10.0,
+            execution: &execution,
+            session_activities: &Default::default(),
+            session_display_names: &Default::default(),
+            runtime_failure_reasons: &Default::default(),
+        })
+        .unwrap();
+        // Then
+        assert!(
+            !nodes
+                .iter()
+                .find(|n| n.node_execution_id.is_none())
+                .unwrap()
+                .archive_stops_process
+        );
     }
 
     #[test]

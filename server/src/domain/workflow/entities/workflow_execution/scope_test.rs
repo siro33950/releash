@@ -37,7 +37,7 @@ fn test_合成子の成果_再試行前の子を除き開始順と最新成果�
     // Given
     let mut aggregate = ExecutionTree::restore_runtime(ExecutionTreeRestore::default());
     for (id, name, status, value) in [
-        ("old", "a", S::Running, "old"),
+        ("old", "a", S::Completed, "old"),
         ("other", "b", S::Completed, "other"),
         ("new", "a", S::Completed, "new"),
     ] {
@@ -63,7 +63,7 @@ fn test_合成子の成果_再試行前の子を除き開始順と最新成果�
                 parent: Some(ExecutionParentRef::sequence_child("scope")),
                 completion_signals: Default::default(),
                 started_at: 0.0,
-                completed_at: None,
+                completed_at: Some(2.0),
             });
     }
     let node = NodeDefinition {

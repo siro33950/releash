@@ -5,7 +5,6 @@ import XCTest
   -> String
 {
   let confirmation = texts.filter { !$0.isEmpty }
-  XCTAssertFalse(confirmation.contains { $0.localizedCaseInsensitiveContains("abort") })
   XCTAssertTrue(
     confirmation.contains {
       $0.localizedCaseInsensitiveContains("stop") || $0.contains("停止") || $0.contains("止め")

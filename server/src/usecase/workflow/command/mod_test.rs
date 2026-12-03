@@ -192,6 +192,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn command_usecases_delegate_valid_commands() {
+        // Given
         let gateway = Arc::new(FakeRuntimeGateway::default());
 
         WorkflowStartExecutionUsecase::new(gateway.clone())
@@ -202,6 +203,7 @@ pub(crate) mod tests {
             })
             .await
             .unwrap();
+        // When / Then
         assert_eq!(
             gateway.calls.lock().unwrap().as_slice(),
             ["resolve_worktree", "resolve_workflow", "start",]

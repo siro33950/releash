@@ -52,7 +52,7 @@
 ## 実行木と Node の状態
 
 - 実行木の状態は、実行中、完了、中止、読み込めないの 4 つである。
-- Node の状態は、実行中、承認待ち、成功、中止の 4 つである。`releash workflow status` の出力では、`running`、`waiting_approval`、`succeeded`、`aborted` である。画面は、成功を `completed` と出す。
+- Node の状態は、実行中、承認待ち、成功、中止の 4 つである。`releash workflow status --json` の出力では、`running`、`waiting_approval`、`succeeded`、`aborted` である。画面は、成功を `completed` と出す。
 - 0 以外で終わった Command の Node も、成功になる。成否は Artifact の `ok` に入る。
 - Node が中止になるのは、実行木が Abort されたときと、Retry や Resume でその実行が新しい attempt に置き換えられたときである。
 - 中止の Node は、画面で「Workflow node aborted」を理由とする失敗の印を伴う。
@@ -122,7 +122,7 @@
 - R-006: 画面と proto に、実行木を Abort する操作が無い。
 - R-007: 利用者が、プロセスが居る実行木のアーカイブを選ぶと、画面は、プロセスを止めてアーカイブしてよいかを確認する。確認の文とボタンは、Abort の語を含まない。プロセスが居ない実行木のアーカイブでは、実行木が完了しているかどうかに関係なく、画面は確認しない。
 - R-008: 実行木の状態に、中止が無い。実行木について `releash workflow status` が出す状態は、実行中、完了、読み込めないのどれかである。Archive 済みの一覧（History）は、workflow の行に、完了したか、完了していないかを出し、「中止」を出さない。
-- R-009: Node の状態は、実行中、承認待ち、完了の 3 つである。`releash workflow status` の出力では、`running`、`waiting_approval`、`completed` である。中止（`aborted`）と成功（`succeeded`）は無い。画面は、Node に、中止を理由とする失敗の印を出さない。
+- R-009: Node の状態は、実行中、承認待ち、完了の 3 つである。`releash workflow status --json` の出力では、`running`、`waiting_approval`、`completed` である。中止（`aborted`）と成功（`succeeded`）は無い。画面は、Node に、中止を理由とする失敗の印を出さない。
 - R-010: Retry や Resume で Node の実行が新しい attempt に置き換えられると、古い実行のプロセスが止まる。サーバは、古い実行への提出を受け付けない。古い実行の状態は、完了になる。古い実行は、最新の実行の過去の attempt として出て、介入待ちに数えない。
 - R-011: サーバが Session のプロセスを止めるのは、その Session の Node が完了したとき、その実行が新しい attempt に置き換えられたとき、実行木がアーカイブされたときである。
 - R-012: worktree の削除と、アプリデータの GC は、対象の worktree の実行木を、完了しているかどうかに関係なくアーカイブし、そのプロセスを止める。

@@ -345,7 +345,6 @@ pub fn build_workflow_runtime_usecase(
             deps.git_usecase,
             deps.app_config,
         )),
-        deps.workspace_query,
         deps.agent_session_launch,
         deps.agent_session_initial_instruction,
         deps.agent_session_lifecycle,

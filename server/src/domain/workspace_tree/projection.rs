@@ -71,6 +71,10 @@ pub fn runtime_snapshot_nodes(
             .unwrap_or_default(),
         timestamp: started_at,
     }];
+    let predecessors =
+        crate::domain::workflow::entities::workflow_execution::predecessors_by_successor(
+            node_executions,
+        );
     for node in node_executions
         .iter()
         .filter(|node| node.execution_id == execution_id)
@@ -84,14 +88,11 @@ pub fn runtime_snapshot_nodes(
             parent: node.parent.clone(),
             timestamp: node.started_at,
         });
-        if let Some(predecessor) = node_executions
-            .iter()
-            .find(|candidate| candidate.superseded_by.as_deref() == Some(node.id.as_str()))
-        {
+        if let Some(predecessor) = predecessors.get(node.id.as_str()) {
             facts.push(F::NodeRetryLinked {
                 execution_id: execution_id.to_string(),
                 node_execution_id: node.id.clone(),
-                predecessor_node_execution_id: predecessor.id.clone(),
+                predecessor_node_execution_id: (*predecessor).to_owned(),
             });
         }
         if let Some(session_id) = node.session_id.as_deref() {

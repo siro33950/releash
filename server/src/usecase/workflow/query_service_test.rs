@@ -209,7 +209,6 @@ pub(crate) mod tests {
             started_at: 1.0,
             updated_at: 1.0,
             completed_at: None,
-            error_reason: None,
             total_token_usage: TokenUsage::default(),
             node_executions: vec![NodeExecution {
                 superseded_by: None,

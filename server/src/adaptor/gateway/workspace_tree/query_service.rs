@@ -690,7 +690,6 @@ pub fn execution_summary(
         started_at,
         updated_at,
         completed_at,
-        error_reason: record.error_reason,
         total_token_usage: record.total_token_usage,
     })
 }

@@ -259,14 +259,11 @@ impl ExecutionTreeArchiveRepository for ExecutionTreeArchiveFactRepository {
         execution_id: &str,
     ) -> Result<ExecutionTreeArchiveTarget, WorkflowError> {
         let folded = self.archive_tree(execution_id).await?;
-        let status =
-            crate::domain::workflow::services::fact_replay::derive_read_model(&folded).status;
         Ok(ExecutionTreeArchiveTarget {
             execution_id: execution_id.to_string(),
             worktree_path: folded.root.worktree_path,
             workspace_identity: folded.root.workspace_identity,
             repository_root: folded.root.repository_root,
-            status,
         })
     }
 

@@ -1117,6 +1117,7 @@ pub async fn test_agent_session_repository_異常exitをfailure付きprocess_exi
 
 #[tokio::test]
 pub async fn test_agent_session_repository_異常終了したsession起動木をresumeする() {
+    // Given
     let directory = TempDir::new().unwrap();
     let store = open_store(&directory);
     let repository = new_repository(&store);
@@ -1147,6 +1148,7 @@ pub async fn test_agent_session_repository_異常終了したsession起動木を
     .await
     .unwrap()
     .unwrap();
+    // When / Then
     assert_eq!(
         failed
             .aggregate

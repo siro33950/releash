@@ -180,7 +180,9 @@ mod vocabulary_tests {
 
     #[test]
     fn test_payloadなし事実のdetailはjson_object以外を拒否する() {
+        // Given
         for event_type in ["retry_requested", "resume_requested", "restore_requested"] {
+            // When / Then
             assert!(fact_codec::decode(event_type, "{}").is_ok());
             let error = fact_codec::decode(event_type, "not-json")
                 .expect_err("a corrupted detail must not decode");
@@ -404,7 +406,9 @@ fn test_delegate注入事実_child識別子の欠落と空文字と非文字列�
 
 #[test]
 fn test_旧abort事実_理由の有無にかかわらず未知の種類として返す() {
+    // Given
     for detail in ["{}", r#"{"reason":"user abort"}"#] {
+        // When / Then
         assert_eq!(
             fact_codec::decode("abort_requested", detail),
             Err(NodeFactDecodeError::UnknownEventType(

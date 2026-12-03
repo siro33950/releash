@@ -1363,7 +1363,6 @@ pub(crate) mod terminal_fact_tests {
             started_at: 1.0,
             updated_at: 2.0,
             completed_at: Some(2.0),
-            error_reason: None,
             total_token_usage: Default::default(),
         };
 

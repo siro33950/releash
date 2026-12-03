@@ -73,6 +73,7 @@ impl WorkflowRuntimeUsecase {
     ///
     /// 先にアーカイブを記録し、その後にプロセスを止める。記録した時点で実行木は進まなくなるので、
     /// プロセスを止めている間に次の Node が始まることは無い。
+    /// プロセスの停止に失敗しても、Session のタブの更新と通知を行ってから、その失敗を返す。
     pub async fn archive_execution_tree(&self, execution_id: &str) -> Result<(), WorkflowError> {
         let _mutation = self.begin_execution_tree_mutation(execution_id).await?;
         let repository = self.execution_archives.clone();
@@ -94,9 +95,10 @@ impl WorkflowRuntimeUsecase {
         let id = ExecutionTreeId::new(execution_id.to_string())?;
         let target = repository.target(execution_id).await?;
         repository.archive(&id, archived_at).await?;
-        self.runtime
+        let stopped = self
+            .runtime
             .stop_execution_tree_processes(execution_id)
-            .await?;
+            .await;
         let tabs = self
             .session_tabs
             .archive_execution(&target.workspace_identity, execution_id)
@@ -108,7 +110,7 @@ impl WorkflowRuntimeUsecase {
                 ),
             );
         }
-        tabs
+        tabs.and(stopped)
     }
 
     pub async fn archive_worktree(&self, worktree_path: &str) -> Result<(), WorkflowError> {

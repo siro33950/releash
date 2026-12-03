@@ -46,7 +46,6 @@ pub struct WorkflowRuntimeSnapshot {
     pub workflow_name: String,
     pub worktree_path: String,
     pub request: String,
-    pub error_reason: Option<String>,
     pub state: RuntimeExecutionState,
     pub current_node_name: Option<String>,
     pub current_session_id: Option<String>,

@@ -1346,7 +1346,6 @@ pub(crate) fn metadata_record_from_read_model(
         started_at_bits: model.started_at.to_bits(),
         updated_at_bits: model.updated_at.to_bits(),
         completed_at_bits: model.completed_at.map(f64::to_bits),
-        error_reason: model.error_reason.clone(),
         total_token_usage: model.total_token_usage.clone(),
     }
 }

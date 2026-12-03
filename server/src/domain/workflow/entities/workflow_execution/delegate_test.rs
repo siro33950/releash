@@ -205,6 +205,7 @@ fn test_delegate_親の述語が真ならchildを起こさず二信号で完了�
 
 #[test]
 fn test_delegate_再開後のchild完了は最新の親を承認待ちにする() {
+    // Given
     let (mut execution, mut ids, parent) = fixture("child.passed", 2, true);
     submit(&mut execution, &parent, json!({"round": 1}), &mut ids);
     stop(&mut execution, &parent, &mut ids);
@@ -214,6 +215,7 @@ fn test_delegate_再開後のchild完了は最新の親を承認待ちにする(
         .attempt
         .id;
     finish_child(&mut execution, &parent, json!({"passed": true}), &mut ids);
+    // When / Then
     assert_eq!(
         execution.node_execution(&next).unwrap().status,
         RuntimeNodeExecutionStatus::WaitingApproval

@@ -7,13 +7,13 @@ use std::collections::HashMap;
 
 use crate::domain::workflow::entities::workflow_execution::{
     ExecutionTree as ExecutionTreeAggregate, ExecutionTreeRestore, RuntimeNodeExecution,
-    RuntimeNodeExecutionStatus, WorkflowDefaults,
+    WorkflowDefaults,
 };
 use crate::domain::workflow::services::{event_replay, transition};
 use crate::domain::workflow::{
     AgentSessionActivity, Artifact, ExecutionStatus, ExecutionTree as ExecutionTreeReadModel,
-    NodeCompletionSignal, NodeExecution, NodeExecutionStatus, NodeFact, NodeFactRecord,
-    NodeKindName, RuntimeExecutionState, TreeRootFact,
+    NodeCompletionSignal, NodeExecution, NodeFact, NodeFactRecord, NodeKindName,
+    RuntimeExecutionState, TreeRootFact,
 };
 
 #[cfg(test)]
@@ -544,7 +544,6 @@ pub fn derive_read_model(tree: &FoldedTree) -> ExecutionTreeReadModel {
         started_at: aggregate.started_at,
         updated_at: aggregate.updated_at,
         completed_at: status.is_finished().then_some(aggregate.updated_at),
-        error_reason: aggregate.error_reason.clone(),
         total_token_usage: event_replay::derive_total_token_usage(&nodes),
         node_executions: nodes,
         artifacts: fields.artifacts,
@@ -601,11 +600,7 @@ fn read_model_node(
     node: &RuntimeNodeExecution,
     recorded_contract: Option<String>,
 ) -> NodeExecution {
-    let status = match node.status {
-        RuntimeNodeExecutionStatus::Running => NodeExecutionStatus::Running,
-        RuntimeNodeExecutionStatus::WaitingApproval => NodeExecutionStatus::WaitingApproval,
-        RuntimeNodeExecutionStatus::Completed => NodeExecutionStatus::Completed,
-    };
+    let status = node.status;
     let result_summary = node.result_summary.clone();
     let contract = recorded_contract.or_else(|| {
         aggregate
@@ -739,6 +734,7 @@ pub(super) fn apply_record(
                 aggregate.derive_session_settlement(id, timestamp)
             }
         }
+        NodeFact::StopReceived(_) if !aggregate.is_active() => Ok(()),
         NodeFact::StopReceived(fact) => {
             if fact.result_summary.is_some() || fact.token_usage.is_some() {
                 let _ = aggregate.record_pending_result(

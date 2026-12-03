@@ -147,6 +147,7 @@ fn child_node(
 
 #[test]
 fn sequence_and_fanout_are_distinct_recursive_branches_under_the_public_root() {
+    // Given
     let execution_id = "workflow-execution";
     let owner = tree_owner(execution_id);
     let sequence = child_node(
@@ -174,6 +175,7 @@ fn sequence_and_fanout_are_distinct_recursive_branches_under_the_public_root() {
 
     let json = nodes_json(&tree);
 
+    // When / Then
     assert_eq!(json[0]["kind"], "sequence");
     assert_eq!(json[0]["id"], execution_id);
     assert_eq!(json[0]["status"], "active");
@@ -188,6 +190,7 @@ fn sequence_and_fanout_are_distinct_recursive_branches_under_the_public_root() {
 
 #[test]
 fn standalone_session_is_a_public_node_root_with_backend_lifecycle_capabilities() {
+    // Given
     let execution_id = "session-tree";
     let owner = tree_owner(execution_id);
     let mut session = child_node(
@@ -203,6 +206,7 @@ fn standalone_session_is_a_public_node_root_with_backend_lifecycle_capabilities(
 
     let json = nodes_json(&tree);
 
+    // When / Then
     assert_eq!(json[0]["kind"], "node");
     assert_eq!(json[0]["id"], execution_id);
     assert_eq!(json[0]["contentKind"], "session");
@@ -213,6 +217,7 @@ fn standalone_session_is_a_public_node_root_with_backend_lifecycle_capabilities(
 
 #[test]
 fn leaf_workflow_root_keeps_workflow_capabilities_on_the_node() {
+    // Given
     let execution_id = "leaf-workflow";
     let owner = tree_owner(execution_id);
     let leaf = child_node(
@@ -226,6 +231,7 @@ fn leaf_workflow_root_keeps_workflow_capabilities_on_the_node() {
 
     let json = nodes_json(&tree);
 
+    // When / Then
     assert_eq!(json[0]["kind"], "node");
     assert_eq!(json[0]["id"], execution_id);
     assert!(json[0]["workflowCapabilities"].get("canStop").is_none());

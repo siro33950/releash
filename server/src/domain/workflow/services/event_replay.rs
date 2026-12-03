@@ -72,9 +72,7 @@ pub(crate) fn derive_top_level_artifacts(
         .filter(|node| {
             // fanout 子の成果は親の集約 Artifact に含まれるため、
             // トップレベル一覧には混ぜない。
-            node.status == NodeExecutionStatus::Completed
-                && node.superseded_by.is_none()
-                && !node.is_fanout_child()
+            node.completed_with_result() && !node.is_fanout_child()
         })
         .filter_map(|node| node.artifact.clone())
         .collect::<Vec<_>>();
@@ -114,10 +112,10 @@ pub(crate) fn derive_fanouts(nodes: &[NodeExecution]) -> Vec<Fanout> {
                     .then_with(|| left.id.cmp(&right.id))
             });
             Fanout {
-                artifact: (parent.status == NodeExecutionStatus::Completed
-                    && parent.superseded_by.is_none())
-                .then(|| parent.artifact.clone())
-                .flatten(),
+                artifact: parent
+                    .completed_with_result()
+                    .then(|| parent.artifact.clone())
+                    .flatten(),
                 parent,
                 children,
             }
@@ -159,3 +157,7 @@ fn derive_active_fields(
         .map(|node| node.node_name.clone());
     (ExecutionStatus::Running, current_node, None)
 }
+
+#[cfg(test)]
+#[path = "event_replay_test.rs"]
+mod event_replay_tests;

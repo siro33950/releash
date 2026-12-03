@@ -17,6 +17,7 @@ pub(crate) mod tests {
 
     #[test]
     fn retryable_node_ids_only_include_the_latest_current_attempt() {
+        // Given
         let node = |id: &str, node_name: &str, attempt: u32| NodeExecution {
             superseded_by: (id == "review-1").then(|| "review-2".to_owned()),
             worktree: None,
@@ -52,7 +53,6 @@ pub(crate) mod tests {
             started_at: 1.0,
             updated_at: 2.0,
             completed_at: None,
-            error_reason: None,
             total_token_usage: TokenUsage::default(),
             node_executions: vec![
                 node("review-1", "review", 1),
@@ -64,6 +64,7 @@ pub(crate) mod tests {
             approval_target: None,
         };
 
+        // When / Then
         assert_eq!(
             execution.retryable_node_execution_ids(),
             std::collections::HashSet::from(["review-2".to_string(), "other-1".to_string()])

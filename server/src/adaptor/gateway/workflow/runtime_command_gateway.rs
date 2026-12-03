@@ -29,7 +29,6 @@ pub struct WorkflowRuntimeCommandGatewayDeps {
     pub isolated_worktrees: Arc<dyn crate::domain::workflow::IsolatedWorktreeGateway>,
     pub git_usecase: Arc<GitUsecase>,
     pub app_config: Arc<dyn AppConfigRepository>,
-    pub workspace_query: Arc<dyn crate::usecase::workspace_tree::WorkspaceQueryService>,
     pub agent_session_launch: Arc<crate::usecase::agent_session::AgentSessionLaunchUsecase>,
     pub agent_session_initial_instruction:
         Arc<crate::usecase::agent_session::AgentSessionInitialInstructionUsecase>,

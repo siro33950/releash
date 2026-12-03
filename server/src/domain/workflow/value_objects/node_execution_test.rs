@@ -3,12 +3,14 @@ pub(crate) mod tests {
 
     #[test]
     fn test_archiveで停止するのはプロセス不在が未確認のleafだけ() {
+        // Given
         for presence in [
             NodeProcessPresence::Live,
             NodeProcessPresence::Unknown,
             NodeProcessPresence::ConfirmedAbsent,
         ] {
             for kind in [NodeKindName::Command, NodeKindName::Session] {
+                // When / Then
                 assert_eq!(
                     presence.archive_stops_process(kind),
                     presence != NodeProcessPresence::ConfirmedAbsent
@@ -22,6 +24,7 @@ pub(crate) mod tests {
 
     #[test]
     fn node_execution_status_reports_active_states() {
+        // Given / When / Then
         assert!(NodeExecutionStatus::Running.is_active());
         assert!(NodeExecutionStatus::WaitingApproval.is_active());
         assert!(!NodeExecutionStatus::Completed.is_active());
@@ -63,6 +66,7 @@ pub(crate) mod tests {
     fn manual_node_actions_require_confirmed_absence_and_the_matching_leaf_kind() {
         use NodeExecutionStatus as S;
         use NodeProcessPresence as P;
+        // Given
         for (status, retry_command) in [
             (S::Running, true),
             (S::WaitingApproval, false),
@@ -70,6 +74,7 @@ pub(crate) mod tests {
         ] {
             for presence in [P::Live, P::Unknown, P::ConfirmedAbsent] {
                 let absent = presence == P::ConfirmedAbsent;
+                // When / Then
                 assert_eq!(
                     status.can_retry(NodeKindName::Command, presence),
                     absent && retry_command
@@ -100,4 +105,18 @@ pub(crate) mod tests {
             }
         }
     }
+}
+
+#[test]
+fn test_完了は置き換えられていない成果を区別する() {
+    use crate::domain::workflow::{services::test_helpers::completed_fanout, NodeExecutionStatus};
+    // Given
+    let mut node = completed_fanout();
+    // When / Then
+    assert!(node.completed_with_result());
+    node.superseded_by = Some("next".into());
+    assert!(!node.completed_with_result());
+    node.superseded_by = None;
+    node.status = NodeExecutionStatus::Running;
+    assert!(!node.completed_with_result());
 }

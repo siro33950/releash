@@ -95,6 +95,7 @@ pub(crate) struct TestSessions {
     pub(crate) continuation_entered: tokio::sync::Notify,
     pub(crate) continuation_release: tokio::sync::Notify,
     pub(crate) recovery_fails: AtomicBool,
+    pub(crate) recovery_started: StdMutex<Option<tokio::sync::oneshot::Sender<()>>>,
     pub(crate) stop_fails: AtomicBool,
     pub(crate) preparation_fails: AtomicBool,
     pub(crate) preparation_conflicts: AtomicBool,
@@ -194,6 +195,11 @@ impl WorkflowAgentSessionPort for TestSessions {
         session_id: &str,
         node_id: &str,
     ) -> Result<(), WorkflowRuntimeError> {
+        let started = self.recovery_started.lock().unwrap().take();
+        if let Some(started) = started {
+            let _ = started.send(());
+            std::future::pending::<()>().await;
+        }
         self.recovered.lock().unwrap().push(node_id.into());
         if self.recovery_fails.load(Ordering::SeqCst) {
             Err(WorkflowRuntimeError::AgentSession(
@@ -209,7 +215,7 @@ impl WorkflowAgentSessionPort for TestSessions {
         session_id: &str,
         _node_id: &str,
     ) -> Result<(), WorkflowRuntimeError> {
-        if self.stop_fails.load(Ordering::SeqCst) {
+        if self.stop_fails.swap(false, Ordering::SeqCst) {
             return Err(WorkflowRuntimeError::AgentSession("stop failed".into()));
         }
         self.live_sessions.lock().unwrap().remove(session_id);
@@ -349,7 +355,6 @@ impl Fixture {
             releashd::test_support::integration::platform::shared().clone(),
             Arc::new(crate::adaptor_gateway_workflow_workflow_host::workflow_host_tests::UnusedWorkflowResolver),
             Arc::new(crate::adaptor_gateway_workflow_workflow_host::workflow_host_tests::AcceptingWorktreeResolver),
-            workspace_query(store.clone()),
             sessions.clone(),
             worktrees.clone(),
             releashd::test_support::integration::daemon::serving(),
@@ -448,7 +453,6 @@ impl Fixture {
             releashd::test_support::integration::platform::shared().clone(),
             Arc::new(crate::adaptor_gateway_workflow_workflow_host::workflow_host_tests::UnusedWorkflowResolver),
             Arc::new(crate::adaptor_gateway_workflow_workflow_host::workflow_host_tests::AcceptingWorktreeResolver),
-            self.host.test_workspace_query().clone(),
             self.sessions.clone(),
             self.host.test_isolated_worktrees().clone(),
             releashd::test_support::integration::daemon::serving(),
@@ -527,8 +531,18 @@ pub(crate) fn take_workflow_execution_broadcasts(
     releashd::test_support::integration::subscriptions::take_changes(receiver)
 }
 
-pub(crate) fn workspace_query(store: Arc<LocalEventStore>) -> Arc<SqliteWorkspaceQueryService> {
-    SqliteWorkspaceQueryService::new(store)
+pub(crate) async fn tree_status(
+    store: &Arc<LocalEventStore>,
+    id: &str,
+) -> releashd::test_support::integration::workflow::ExecutionStatus {
+    use releashd::test_support::integration::workflow::{
+        derive_read_model, fold_tree_from, FactLogReadBackend,
+    };
+    let tree = fold_tree_from(&FactLogReadBackend::Live(store.clone()), id)
+        .await
+        .unwrap()
+        .unwrap();
+    derive_read_model(&tree).status
 }
 
 pub(crate) fn dependencies(store: Option<Arc<LocalEventStore>>) -> WorkflowRuntimeDependencies {
@@ -544,7 +558,6 @@ use crate::adaptor_gateway_workflow_workflow_host::workflow_host_tests::Acceptin
 use crate::adaptor_gateway_workflow_workflow_host::workflow_host_tests::UnusedWorkflowResolver;
 use releashd::test_support::integration::workflow::ExecutionTreeArchiveFactRepository;
 use releashd::test_support::integration::workflow::WorkflowRuntimeCommandGateway;
-use releashd::test_support::integration::workspace::SqliteWorkspaceQueryService;
 use releashd::test_support::integration::workspace::SqliteWorkspaceTreeRepository;
 pub(crate) struct ArchiveFixture {
     pub(crate) directory: tempfile::TempDir,
@@ -594,7 +607,6 @@ pub(crate) fn archive_fixture_with_resolver(
         store.clone(),
         std::sync::Arc::new(FailureRecordStore::default()),
     );
-    let query = SqliteWorkspaceQueryService::new(store.clone());
     let app = crate::adaptor_gateway_workflow_workflow_host_test_helpers::dependencies(Some(
         store.clone(),
     ));
@@ -604,7 +616,6 @@ pub(crate) fn archive_fixture_with_resolver(
         releashd::test_support::integration::platform::shared().clone(),
         Arc::new(UnusedWorkflowResolver),
         resolver,
-        query,
         sessions.clone(),
         Arc::new(TestWorktrees::default()),
         releashd::test_support::integration::daemon::serving(),

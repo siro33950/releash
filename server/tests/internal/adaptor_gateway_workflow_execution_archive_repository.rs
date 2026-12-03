@@ -104,10 +104,6 @@ pub async fn test_実行木restore_終了状態を保ちsessionはpausedにな�
         .unwrap()
         .records
         .is_empty());
-    assert_eq!(
-        repository.target(&meta.tree_id).await.unwrap().status,
-        releashd::test_support::integration::workflow::ExecutionStatus::Completed
-    );
     let records =
         releashd::test_support::integration::workflow::read_tree_records(&store, &meta.tree_id)
             .await

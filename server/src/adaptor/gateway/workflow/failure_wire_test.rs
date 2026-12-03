@@ -11,7 +11,9 @@ pub(crate) mod tests {
 
     #[test]
     fn failure_disposition_wire_serde_uses_stable_strings() {
+        // Given
         let json = serde_json::to_string(&FailureDisposition::Retryable).unwrap();
+        // When / Then
         assert_eq!(json, "\"retryable\"");
         let back: FailureDisposition = serde_json::from_str(&json).unwrap();
         assert_eq!(back, FailureDisposition::Retryable);

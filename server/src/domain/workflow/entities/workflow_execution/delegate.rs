@@ -404,12 +404,15 @@ impl ExecutionTree {
     }
 
     pub(super) fn delegate_continuation_parent<'a>(&'a self, parent_id: &'a str) -> &'a str {
+        let predecessors = predecessors_by_successor(&self.runtime.node_executions);
         delegate_continuation(
             parent_id,
-            self.runtime
-                .node_executions
-                .iter()
-                .map(|node| (node.id.as_str(), self.predecessor_of(&node.id))),
+            self.runtime.node_executions.iter().map(|node| {
+                (
+                    node.id.as_str(),
+                    predecessors.get(node.id.as_str()).copied(),
+                )
+            }),
         )
     }
 

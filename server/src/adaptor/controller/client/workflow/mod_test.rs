@@ -14,6 +14,7 @@ fn workflow_tab_error_is_redacted() {
 
 #[test]
 fn validate_execution_id_table_accepts_uuid_and_rejects_invalid_inputs() {
+    // Given
     // 受理: 正規 UUID（生成値）と既知サンプル
     let generated = uuid::Uuid::new_v4().to_string();
     let accepted = [
@@ -22,6 +23,7 @@ fn validate_execution_id_table_accepts_uuid_and_rejects_invalid_inputs() {
         "00000000-0000-0000-0000-000000000000",
     ];
     for input in accepted {
+        // When / Then
         assert!(
             crate::domain::workflow::WorkflowExecutionId::new(input).is_ok(),
             "valid UUID must be accepted: {input}"

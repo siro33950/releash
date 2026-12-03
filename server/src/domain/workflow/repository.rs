@@ -26,7 +26,6 @@ pub struct ExecutionTreeArchiveTarget {
     pub worktree_path: String,
     pub workspace_identity: String,
     pub repository_root: Option<String>,
-    pub status: crate::domain::workflow::ExecutionStatus,
 }
 
 /// 実行木のアーカイブと復元を記録し、その対象を読む。

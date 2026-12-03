@@ -523,19 +523,12 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
 		})
 		.map_err(|error| format!("Provider availability初期化失敗: {error:?}"))?;
 
-        let workspace_query: Arc<dyn crate::usecase::workspace_tree::WorkspaceQueryService> =
-            crate::adaptor::gateway::workspace_tree::SqliteWorkspaceQueryService::with_reads(
-                execution_reads.clone(),
-                work.failures.clone(),
-            );
-
         let workflows_dir = config.data_dir.join("acceptance-workflows");
         let mut driver = WorkflowRuntimeHost::new_canonical(
             workflows_dir.clone(),
             work.retrying.clone(),
             Arc::new(AcceptanceWorkflowDefinitionResolver),
             Arc::new(AcceptanceManagedWorktreeResolver),
-            workspace_query,
             composition.launch.clone(),
             composition.initial_instruction.clone(),
             composition.lifecycle.clone(),

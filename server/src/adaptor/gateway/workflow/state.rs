@@ -22,7 +22,6 @@ pub(crate) fn runtime_commit_snapshot_to_domain_snapshot(
         workflow_name: state.workflow_name,
         worktree_path: state.worktree_path,
         request: state.request,
-        error_reason: state.error_reason,
         state: runtime_execution_state_to_domain(&state.state),
         current_node_name: state.current_node_name,
         current_session_id: state.current_session_id,

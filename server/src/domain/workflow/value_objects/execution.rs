@@ -61,7 +61,6 @@ pub struct ExecutionTree {
     pub started_at: f64,
     pub updated_at: f64,
     pub completed_at: Option<f64>,
-    pub error_reason: Option<String>,
     pub total_token_usage: TokenUsage,
     pub node_executions: Vec<NodeExecution>,
     pub artifacts: Vec<Artifact>,

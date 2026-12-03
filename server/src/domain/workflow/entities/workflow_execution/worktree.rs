@@ -2,7 +2,7 @@ use super::*;
 
 impl ExecutionTree {
     pub fn can_prepare_node_worktree(&self, node_execution_id: &str) -> bool {
-        self.archive.is_none()
+        !self.is_archived()
             && self.node_execution(node_execution_id).is_some_and(|node| {
                 node.can_start_process()
                     || node.kind.is_composite_kind()

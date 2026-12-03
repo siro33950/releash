@@ -1232,7 +1232,6 @@ impl TryFrom<crate::adaptor::presenter::workflow_wire::WorkflowExecutionView>
             started_at: Some(cv(value.started_at)?),
             updated_at: Some(cv(value.updated_at)?),
             completed_at: value.completed_at.map(cv).transpose()?,
-            error_reason: value.error_reason.map(cv).transpose()?,
             total_token_usage: Some(cv(value.total_token_usage)?),
             node_executions: Some(cv(value.node_executions)?),
             artifacts: Some(cv(value.artifacts)?),

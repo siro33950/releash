@@ -39,7 +39,6 @@ impl ExecutionTree {
                 workspace_identity: root.workspace_identity.clone(),
                 repository_root: root.repository_root.clone(),
                 launched_as: root.launched_as,
-                error_reason: None,
                 started_at: timestamp,
                 updated_at: timestamp,
                 current_session_id: None,
@@ -55,7 +54,6 @@ impl ExecutionTree {
             return;
         };
         self.state = state;
-        self.runtime.error_reason = None;
         for node in &mut self.runtime.node_executions {
             if node.is_active() {
                 node.status = RuntimeNodeExecutionStatus::Completed;
@@ -84,8 +82,7 @@ impl ExecutionTree {
         }
         for index in (0..self.runtime.node_executions.len()).rev() {
             let node = &self.runtime.node_executions[index];
-            if node.status != RuntimeNodeExecutionStatus::Completed || node.superseded_by.is_some()
-            {
+            if !node.completed_with_result() {
                 continue;
             }
             let child_indices = children

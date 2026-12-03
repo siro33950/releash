@@ -75,22 +75,6 @@ pub async fn test_worktree削除一覧_本番runtime配線で受理した削除�
     })
     .unwrap();
     let processes = Arc::new(WorkflowNodeProcesses::new(terminal));
-    let (_, workspace_query) = build_workflow_services_with_repository_worktrees(
-        Arc::new(releashd::test_support::integration::platform::FailureRecordStore::default()),
-        repository.clone(),
-        config.clone(),
-        execution_reads.clone(),
-        processes.clone(),
-        releashd::test_support::integration::platform::WorkflowEditorDependencies {
-            settings: Arc::new(
-                releashd::test_support::integration::workflow::NoopEditorSettingsGateway,
-            ),
-            launcher: Arc::new(
-                releashd::test_support::integration::workflow::NoopEditorLauncherGateway,
-            ),
-            workflows_dir: root.join("workflows"),
-        },
-    );
     let (runtime, _) = build_workflow_runtime_usecase(
         retrying.clone(),
         WorkflowRuntimeDependencies {
@@ -104,7 +88,6 @@ pub async fn test_worktree削除一覧_本番runtime配線で受理した削除�
             node_processes: processes,
             git_usecase: repository.clone(),
             app_config: config,
-            workspace_query,
             agent_session_launch: sessions.launch,
             agent_session_initial_instruction: sessions.initial_instruction,
             agent_session_lifecycle: sessions.lifecycle,
@@ -211,7 +194,6 @@ pub(crate) mod tests {
                 started_at: 1.0,
                 updated_at: 2.0,
                 completed_at: None,
-                error_reason: None,
                 total_token_usage: Default::default(),
             },
             &[],
@@ -388,7 +370,6 @@ async fn test_workflow開始_本番runtime配線で隔離したfacet本文をses
             node_processes: processes,
             git_usecase: repository.clone(),
             app_config: config,
-            workspace_query: workspace_query.clone(),
             agent_session_launch: sessions.launch.clone(),
             agent_session_initial_instruction: sessions.initial_instruction.clone(),
             agent_session_lifecycle: sessions.lifecycle.clone(),

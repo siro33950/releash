@@ -1,3 +1,4 @@
+use crate::adaptor_gateway_workflow_workflow_host_test_helpers::tree_status;
 pub(crate) mod tests {
 
     use std::path::Path;
@@ -816,7 +817,6 @@ use std::sync::Arc;
 pub async fn test_startup_gc結線_消失候補の未終了実行木をabortしてarchiveする() {
     use crate::adaptor_gateway_workflow_workflow_host_test_helpers::archive_fixture;
     use releashd::test_support::integration::workflow::ExecutionStatus;
-    use releashd::test_support::integration::workflow::ExecutionTreeArchiveRepository;
     use releashd::test_support::integration::workflow::NodeFact;
     use releashd::test_support::integration::workflow::SessionExecutionTreeRootFacts;
     // Given
@@ -870,7 +870,7 @@ pub async fn test_startup_gc結線_消失候補の未終了実行木をabortし�
     assert_eq!(report.report.errors, 0);
     assert!(path.exists());
     assert_eq!(
-        fixture.repository.target(id).await.unwrap().status,
+        tree_status(&fixture.store, id).await,
         ExecutionStatus::Running
     );
 }

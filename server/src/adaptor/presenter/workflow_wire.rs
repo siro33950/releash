@@ -154,7 +154,6 @@ pub struct WorkflowExecutionView {
     pub started_at: f64,
     pub updated_at: f64,
     pub completed_at: Option<f64>,
-    pub error_reason: Option<String>,
     pub total_token_usage: TokenUsageView,
     pub node_executions: Vec<NodeExecutionView>,
     pub artifacts: Vec<ArtifactView>,

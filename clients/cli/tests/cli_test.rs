@@ -597,6 +597,7 @@ fn test_cli_workflow_status_実行中と完了のjsonを表示する() {
         ("completed", wire::execution_status_view::Value::Completed),
     ] {
         use wire::node_execution_status_view::Value as NodeStatus;
+        // Given
         let statuses = if status == "running" {
             vec![
                 NodeStatus::Running,
@@ -652,7 +653,6 @@ fn test_cli_workflow_status_実行中と完了のjsonを表示する() {
                             } else {
                                 Some(12.0)
                             },
-                            error_reason: None,
                             total_token_usage: Some(wire::TokenUsageView {
                                 input_tokens: Some(7),
                                 output_tokens: Some(9),
@@ -673,7 +673,9 @@ fn test_cli_workflow_status_実行中と完了のjsonを表示する() {
                 (200, Vec::new())
             }),
         );
+        // When
         let output = server.run(&["workflow", "status", "execution", "--json"]);
+        // Then
         assert_eq!(
             output.status.code(),
             Some(0),
@@ -695,7 +697,7 @@ fn test_cli_workflow_status_実行中と完了のjsonを表示する() {
         }
         assert_eq!(
             view,
-            serde_json::json!({"id":"execution","workflowName":"fixture","status":status,"currentNode":"main","worktreePath":"/workspace","startedAt":10.0,"updatedAt":11.0,"completedAt":if status == "running" { None } else { Some(12.0) },"errorReason":null,"totalTokenUsage":{"inputTokens":7,"outputTokens":9},"nodeExecutions":null,"artifacts":[],"fanouts":[],"approvalTarget":null})
+            serde_json::json!({"id":"execution","workflowName":"fixture","status":status,"currentNode":"main","worktreePath":"/workspace","startedAt":10.0,"updatedAt":11.0,"completedAt":if status == "running" { None } else { Some(12.0) },"totalTokenUsage":{"inputTokens":7,"outputTokens":9},"nodeExecutions":null,"artifacts":[],"fanouts":[],"approvalTarget":null})
         );
         assert_eq!(server.finish().len(), 3);
     }

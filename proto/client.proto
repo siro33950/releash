@@ -796,7 +796,8 @@ message WorkflowExecutionView {
   optional double started_at = 7 [json_name = "startedAt", (json_required) = true];
   optional double updated_at = 8 [json_name = "updatedAt", (json_required) = true];
   optional double completed_at = 9 [json_name = "completedAt", (json_nullable) = true];
-  optional string error_reason = 10 [json_name = "errorReason", (json_nullable) = true];
+  reserved 10;
+  reserved "error_reason";
   optional TokenUsageView total_token_usage = 13 [json_name = "totalTokenUsage", (json_required) = true];
   optional ListNodeExecutionView node_executions = 14 [json_name = "nodeExecutions", (json_required) = true];
   optional ListArtifactView artifacts = 15 [json_name = "artifacts", (json_required) = true];

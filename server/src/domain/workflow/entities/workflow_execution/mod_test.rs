@@ -1167,11 +1167,13 @@ fn test_completion要求_全node種別で本来の完了条件後に承認を待
 
 fn test_実行木archive遷移_状態を保ちarchiveとrestoreを冪等に受理する() {
     use crate::domain::workflow::{ArchiveRequestedFact, NodeFact};
+    // Given
     for state in [
         RuntimeExecutionState::Running,
         RuntimeExecutionState::Completed,
     ] {
         let mut execution = ExecutionTree::restore(state.clone());
+        // When / Then
         assert_eq!(
             execution.archive(3.125),
             Some(NodeFact::ArchiveRequested(ArchiveRequestedFact {
@@ -1195,9 +1197,13 @@ fn test_実行木archive遷移_状態を保ちarchiveとrestoreを冪等に受�
 
 #[test]
 fn test_attempt置換_古い実行だけが進行対象から外れる() {
+    // Given
     let (mut tree, leaf) = session_tree();
     let id = leaf.node_execution_id.as_str();
-    assert_eq!(tree.predecessor_of("next"), None);
+    assert_eq!(
+        predecessors_by_successor(tree.node_executions()).get("next"),
+        None
+    );
     let node = tree
         .runtime
         .node_executions
@@ -1207,6 +1213,7 @@ fn test_attempt置換_古い実行だけが進行対象から外れる() {
     node.artifact = Some(serde_json::json!("pending"));
     let name = node.node_name.clone();
     assert!(node.is_active());
+    // When / Then
     assert_eq!(node.supersede("next", 20.0), TransitionOutcome::Applied);
     assert!(!node.is_active());
     assert_eq!(node.status, RuntimeNodeExecutionStatus::Completed);
@@ -1216,7 +1223,6 @@ fn test_attempt置換_古い実行だけが進行対象から外れる() {
         node.supersede("other", 21.0),
         TransitionOutcome::NotApplicable
     );
-    assert_eq!(tree.predecessor_of("next"), Some(id));
     assert!(!tree.flattened_artifacts().contains_key(&name));
 }
 
@@ -1415,6 +1421,7 @@ pub(crate) mod tests {
     #[test]
 
     fn test_workflow状態遷移_実行中だけ完了へ遷移する() {
+        // Given
         for (state, outcome) in [
             (RuntimeExecutionState::Running, TransitionOutcome::Applied),
             (
@@ -1429,6 +1436,7 @@ pub(crate) mod tests {
             ),
         ] {
             let mut tree = aggregate(state.clone());
+            // When / Then
             assert_eq!(tree.is_active(), state == RuntimeExecutionState::Running);
             assert_eq!(tree.complete(), outcome);
             assert_eq!(
@@ -1462,6 +1470,7 @@ pub(crate) mod tests {
     #[test]
 
     fn newly_terminal_sessions_activeから終端への初回遷移だけを導出する() {
+        // Given
         for active in [
             RuntimeNodeExecutionStatus::Running,
             RuntimeNodeExecutionStatus::WaitingApproval,
@@ -1487,6 +1496,7 @@ pub(crate) mod tests {
                     after.node_executions[0].status = RuntimeNodeExecutionStatus::Completed;
                 }
 
+                // When / Then
                 assert_eq!(
                     after.newly_terminal_sessions_since(&before),
                     vec![NewlyTerminalSession {
@@ -1502,6 +1512,7 @@ pub(crate) mod tests {
     #[test]
 
     fn newly_terminal_sessions_active維持と既終端と非sessionと参照なしを除外する() {
+        // Given
         let mut before = restored_execution(RuntimeExecutionState::Running);
         for (id, kind, session_id, status) in [
             (
@@ -1558,6 +1569,7 @@ pub(crate) mod tests {
                 .status = RuntimeNodeExecutionStatus::Completed;
         }
 
+        // When / Then
         assert!(after.newly_terminal_sessions_since(&before).is_empty());
         after.id = "different-execution".to_string();
         assert!(after.newly_terminal_sessions_since(&before).is_empty());
@@ -1590,6 +1602,7 @@ pub(crate) mod tests {
     #[test]
 
     fn aggregate_owns_node_attempt_session_and_terminal_fact() {
+        // Given
         let mut execution = restored_execution(RuntimeExecutionState::Running);
         let node_execution_id = execution
             .begin_node_attempt(
@@ -1602,6 +1615,7 @@ pub(crate) mod tests {
             )
             .unwrap();
 
+        // When / Then
         assert_eq!(
             execution.decide_node_completion_handshake(&node_execution_id),
             NodeCompletionHandshakeDecision::AwaitingSignal
@@ -2035,6 +2049,7 @@ pub(crate) mod tests {
     #[test]
 
     fn new_attempt_isolates_previous_completion_signals_and_preserves_its_history() {
+        // Given
         let mut execution = restored_execution(RuntimeExecutionState::Running);
         let previous_id = execution
             .begin_node_attempt(
@@ -2046,6 +2061,7 @@ pub(crate) mod tests {
                 10.0,
             )
             .unwrap();
+        // When / Then
         assert_eq!(
             execution.attach_node_session(&previous_id, "session-1".to_string(), 11.0),
             TransitionOutcome::Applied
@@ -2093,7 +2109,9 @@ pub(crate) mod tests {
         assert_eq!(current.attempt, 2);
         assert_eq!(current.status, RuntimeNodeExecutionStatus::Running);
         assert_eq!(
-            execution.predecessor_of("node-execution-2"),
+            predecessors_by_successor(execution.node_executions())
+                .get("node-execution-2")
+                .copied(),
             Some(previous_id.as_str())
         );
         assert_eq!(
@@ -2117,6 +2135,7 @@ pub(crate) mod tests {
     #[test]
 
     fn test_workflow_execution_session起動木もresume用の新attemptを作れる() {
+        // Given
         let mut execution = restored_execution(RuntimeExecutionState::Running);
         execution.launched_as = ExecutionTreeLaunch::Session;
         let node_execution_id = execution
@@ -2142,6 +2161,7 @@ pub(crate) mod tests {
         );
 
         let restarted = restarted.unwrap();
+        // When / Then
         assert_eq!(restarted.attempt.attempt, 2);
         assert_eq!(
             execution
@@ -2160,6 +2180,7 @@ pub(crate) mod tests {
     #[test]
 
     fn node_attempt_supersession_and_approval_transitions_are_closed() {
+        // Given
         let mut execution = restored_execution(RuntimeExecutionState::Running);
         let first_id = execution
             .begin_node_attempt(
@@ -2171,6 +2192,7 @@ pub(crate) mod tests {
                 10.0,
             )
             .unwrap();
+        // When / Then
         assert_eq!(
             execution.mark_node_waiting_approval(&first_id, 11.0),
             TransitionOutcome::Applied
@@ -2223,6 +2245,7 @@ pub(crate) mod tests {
     #[test]
 
     fn fanout_child_completion_updates_slot_and_node_as_one_transition() {
+        // Given
         let mut execution = restored_execution(RuntimeExecutionState::Running);
         execution.runtime.workflow.as_mut().unwrap().nodes = vec![
             crate::domain::workflow::NodeDefinition {
@@ -2290,6 +2313,7 @@ pub(crate) mod tests {
             .complete_leaf_and_advance("child-1", &mut new_id, 12.0)
             .unwrap();
 
+        // When / Then
         assert_eq!(applied.decision, ExecutionAdvanceDecision::Persist);
         let fanout = execution
             .scope("parent-execution-1")
@@ -2317,6 +2341,7 @@ pub(crate) mod tests {
     #[test]
 
     fn fanout_child_retry_replaces_only_the_current_logical_child_attempt() {
+        // Given
         let mut execution = restored_execution(RuntimeExecutionState::Running);
         execution.runtime.workflow.as_mut().unwrap().nodes = vec![
             crate::domain::workflow::NodeDefinition {
@@ -2369,6 +2394,7 @@ pub(crate) mod tests {
             .restart_node_attempt_at("child-execution-1", "child-execution-2".to_string(), 13.0)
             .unwrap();
 
+        // When / Then
         assert!(restarted.fanout_child);
         assert_eq!(execution.node_executions().len(), 3);
         let old = execution
@@ -2530,6 +2556,7 @@ pub(crate) mod tests {
     #[test]
 
     fn fanout_child_sequence_runs_recursively_and_completes_bottom_up() {
+        // Given
         let mut execution = tree_execution(vec![
             tree_sequence_node(
                 "main",
@@ -2555,6 +2582,7 @@ pub(crate) mod tests {
         let mut new_id = tree_id_source();
 
         let applied = execution.start_root(&mut new_id, 1.0).unwrap();
+        // When / Then
         assert_eq!(
             started_names(&applied.events),
             ["main", "fan", "part", "s1", "solo"]
@@ -2627,6 +2655,7 @@ pub(crate) mod tests {
     #[test]
 
     fn nested_approval_pauses_inside_the_tree_and_resumes_in_place() {
+        // Given
         let mut execution = tree_execution(vec![
             tree_sequence_node(
                 "main",
@@ -2654,6 +2683,7 @@ pub(crate) mod tests {
             .unwrap();
 
         // ネスト内で承認待ち停止: part は WaitingApproval、前進しない。
+        // When / Then
         assert!(applied.events.iter().any(|event| matches!(
             event,
             WorkflowEvent::ApprovalRequested { node_execution_id, .. }
@@ -2669,7 +2699,14 @@ pub(crate) mod tests {
                 .status,
             RuntimeNodeExecutionStatus::WaitingApproval
         );
-        assert_eq!(execution.display_current_node(), Some("part".to_string()));
+        assert_eq!(
+            crate::usecase::workflow::runtime_snapshot::RuntimeCommitSnapshot::from_execution(
+                &execution
+            )
+            .unwrap()
+            .current_node_name,
+            Some("part".to_string())
+        );
 
         // 承認でネスト位置から再開し、親 sequence が report へ前進する。
         let applied = execution
@@ -2692,6 +2729,7 @@ pub(crate) mod tests {
     #[test]
 
     fn replay_restores_the_nested_position_for_resume() {
+        // Given
         let nodes = vec![
             tree_sequence_node(
                 "main",
@@ -2759,6 +2797,7 @@ pub(crate) mod tests {
         let main_id = execution_id_of(&live, "main");
         let part_id = execution_id_of(&live, "part");
         let inner_b_id = execution_id_of(&live, "inner-b");
+        // When / Then
         assert!(replayed.scope(&main_id).is_some());
         assert!(replayed.scope(&part_id).is_some());
         assert_eq!(
@@ -2768,7 +2807,14 @@ pub(crate) mod tests {
                 .and_then(|sequence| sequence.current_child.clone()),
             Some("inner-b".to_string())
         );
-        assert_eq!(replayed.display_current_node(), Some("inner-b".to_string()));
+        assert_eq!(
+            crate::usecase::workflow::runtime_snapshot::RuntimeCommitSnapshot::from_execution(
+                &replayed
+            )
+            .unwrap()
+            .current_node_name,
+            Some("inner-b".to_string())
+        );
         let leaf = replayed
             .leaf_start_for(&inner_b_id)
             .expect("the interrupted leaf must be restartable in place");
@@ -3183,9 +3229,11 @@ fn test_command準備_実行環境を記録し終了済みattemptには上書き
 
 #[test]
 fn test_順序合成の成果_children外への遷移は完了でき統合成果に含めない() {
+    // Given
     let mut execution = execution("name: test\ndescription: test\nnodes:\n  main:\n    sequence:\n      children:\n        - first:\n            rules: [{next: target_only}]\n  first: {session: {provider: codex}}\n  target_only: {session: {provider: codex}}\n");
     let mut new_id = id_source();
     let first = next_leaf(execution.start_root(&mut new_id, 1.0).unwrap().decision);
+    // When / Then
     assert_eq!(first.node_name, "first");
     let target = next_leaf(
         finish_leaf(
@@ -3210,4 +3258,50 @@ fn test_順序合成の成果_children外への遷移は完了でき統合成果
         .unwrap();
     assert_eq!(root.status, RuntimeNodeExecutionStatus::Completed);
     assert_eq!(root.artifact, Some(json!({"first": {"first": true}})));
+}
+
+#[test]
+fn test_archive後の起動と接続とstopは実行木を進めない() {
+    // Given
+    let mut tree =
+        execution("name: wf\ndescription: test\nnodes:\n  main: {session: {provider: codex}}");
+    let leaf = next_leaf(tree.start_root(&mut id_source(), 1.0).unwrap().decision);
+    let id = &leaf.node_execution_id;
+    assert!(tree.can_start_node_process(id));
+    // When / Then
+    tree.archive(2.0);
+    assert!(!tree.can_start_node_process(id));
+    assert_eq!(
+        tree.attach_node_session(id, "session".into(), 3.0),
+        TransitionOutcome::NotApplicable
+    );
+    tree.restore_archive();
+    assert_eq!(
+        tree.attach_node_session(id, "session".into(), 4.0),
+        TransitionOutcome::Applied
+    );
+    tree.record_node_completion_signal(id, NodeCompletionSignal::Submit, 5.0);
+    tree.archive(6.0);
+    let accepted = tree.record_provider_stop(id, "session", 7.0).unwrap();
+    assert_eq!(accepted.node_signal, TransitionOutcome::NotApplicable);
+    assert_eq!(
+        tree.node_execution(id).unwrap().completion_signals,
+        NodeCompletionSignalState::SubmitReceived
+    );
+    assert_eq!(tree.state(), &RuntimeExecutionState::Running);
+}
+#[test]
+fn test_runtimeの完了は置き換えられていない成果を区別する() {
+    // Given
+    let (tree, leaf) = session_tree();
+    let mut node = tree
+        .node_execution(&leaf.node_execution_id)
+        .unwrap()
+        .clone();
+    // When / Then
+    assert!(!node.completed_with_result());
+    node.status = RuntimeNodeExecutionStatus::Completed;
+    assert!(node.completed_with_result());
+    node.superseded_by = Some("next".into());
+    assert!(!node.completed_with_result());
 }

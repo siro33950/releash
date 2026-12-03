@@ -21,10 +21,7 @@ pub struct RuntimeCommitSnapshot {
     pub worktree_path: String,
     pub repository_root: Option<String>,
     #[cfg(any(test, feature = "test-support"))]
-    #[cfg(any(test, feature = "test-support"))]
     pub(crate) request: String,
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) error_reason: Option<String>,
     pub state: RuntimeExecutionState,
     /// 表示用の「現在の node」（実行木からの導出値）。
     #[cfg(any(test, feature = "test-support"))]
@@ -57,13 +54,31 @@ impl RuntimeCommitSnapshot {
             worktree_path: execution.worktree_path.clone(),
             repository_root: execution.repository_root.clone(),
             #[cfg(any(test, feature = "test-support"))]
-            #[cfg(any(test, feature = "test-support"))]
             request: execution.request.clone().unwrap_or_default(),
-            #[cfg(any(test, feature = "test-support"))]
-            error_reason: execution.error_reason.clone(),
             state: execution.state().clone(),
             #[cfg(any(test, feature = "test-support"))]
-            current_node_name: execution.display_current_node(),
+            current_node_name: {
+                use crate::domain::workflow::{
+                    services::event_replay::derive_workflow_execution_fields, ExecutionStatus,
+                };
+                if matches!(execution.state(), RuntimeExecutionState::Running) {
+                    let nodes: Vec<_> = execution
+                        .node_executions
+                        .iter()
+                        .cloned()
+                        .map(runtime_node_execution_to_domain)
+                        .collect();
+                    derive_workflow_execution_fields(
+                        execution.request.as_deref().unwrap_or_default(),
+                        execution.started_at,
+                        ExecutionStatus::Running,
+                        &nodes,
+                    )
+                    .current_node
+                } else {
+                    None
+                }
+            },
             #[cfg(any(test, feature = "test-support"))]
             current_session_id: execution.current_session_id.clone(),
             #[cfg(any(test, feature = "test-support"))]
@@ -99,7 +114,6 @@ pub(crate) fn runtime_commit_snapshot_to_domain_snapshot(
         workflow_name: state.workflow_name,
         worktree_path: state.worktree_path,
         request: state.request,
-        error_reason: state.error_reason,
         state: state.state,
         current_node_name: state.current_node_name,
         current_session_id: state.current_session_id,
@@ -121,8 +135,6 @@ pub(crate) fn runtime_commit_snapshot_to_domain_snapshot(
 fn runtime_node_execution_to_domain(
     execution: RuntimeNodeExecution,
 ) -> crate::domain::workflow::NodeExecution {
-    use crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecutionStatus;
-
     let artifact_node_name = execution.node_name.clone();
     let artifact_produced_at = execution.completed_at.unwrap_or(execution.started_at);
     crate::domain::workflow::NodeExecution {
@@ -134,17 +146,7 @@ fn runtime_node_execution_to_domain(
         attempt: execution.attempt,
         process_presence: Default::default(),
         superseded_by: execution.superseded_by,
-        status: match execution.status {
-            RuntimeNodeExecutionStatus::Running => {
-                crate::domain::workflow::NodeExecutionStatus::Running
-            }
-            RuntimeNodeExecutionStatus::WaitingApproval => {
-                crate::domain::workflow::NodeExecutionStatus::WaitingApproval
-            }
-            RuntimeNodeExecutionStatus::Completed => {
-                crate::domain::workflow::NodeExecutionStatus::Completed
-            }
-        },
+        status: execution.status,
         session_id: execution.session_id,
         display_command: execution.display_command,
         shell: execution.shell,
