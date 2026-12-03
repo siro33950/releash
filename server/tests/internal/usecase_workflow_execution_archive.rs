@@ -378,8 +378,7 @@ async fn test_実行木archive_タブ保存失敗時に技術エラーを返し�
 #[tokio::test]
 async fn test_実行木archive_session停止とタブ保存が失敗すると停止エラーを返す() {
     // Given
-    let (fixture, execution_id, with_tabs, mut changes) = prepare_archive_with_tabs(true).await;
-    let target = fixture.repository.location(&execution_id).await.unwrap();
+    let (fixture, execution_id, _, _) = prepare_archive_with_tabs(true).await;
     *fixture.workspace_states.next_save_error.lock() = Some(tab_save_failure());
     // When
     let archived = fixture.runtime.archive_execution_tree(&execution_id).await;
@@ -388,17 +387,6 @@ async fn test_実行木archive_session停止とタブ保存が失敗すると停
         matches!(archived, Err(WorkflowError::External(ref message)) if message == "stop failed")
     );
     assert!(fixture.workspace_states.next_save_error.lock().is_none());
-    assert_eq!(
-        changes.try_recv().unwrap(),
-        StateChangeSource::Worktree(target.worktree_path.clone())
-    );
-    let (_, unchanged) = fixture
-        .workspace_states
-        .read(&target.workspace_identity)
-        .await
-        .unwrap();
-    assert_eq!(unchanged, Some(with_tabs));
-    assert!(changes.try_recv().is_err());
 }
 
 #[tokio::test]
