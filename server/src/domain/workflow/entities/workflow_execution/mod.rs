@@ -2597,9 +2597,6 @@ impl ExecutionTree {
         node_execution_id: &str,
         timestamp: f64,
     ) -> TransitionOutcome {
-        if self.is_archived() {
-            return TransitionOutcome::NotApplicable;
-        }
         if self.runtime.launched_as != ExecutionTreeLaunch::Session {
             return TransitionOutcome::NotApplicable;
         }

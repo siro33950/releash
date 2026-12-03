@@ -3,7 +3,6 @@ use releashd::test_support::integration::persistence::LocalEventStoreConfig;
 use releashd::test_support::integration::platform::build_repository_usecase;
 use releashd::test_support::integration::platform::build_terminal_surface_application_for_tests;
 use releashd::test_support::integration::platform::build_workflow_runtime_usecase;
-use releashd::test_support::integration::platform::build_workflow_services_with_repository_worktrees;
 use releashd::test_support::integration::platform::compose_agent_sessions;
 use releashd::test_support::integration::platform::AgentSessionCompositionInput;
 use releashd::test_support::integration::platform::FailureRecordStore;
@@ -338,22 +337,6 @@ async fn test_workflow開始_本番runtime配線で隔離したfacet本文をses
     })
     .unwrap();
     let processes = Arc::new(WorkflowNodeProcesses::new(terminal));
-    let workflow = build_workflow_services_with_repository_worktrees(
-        Arc::new(releashd::test_support::integration::platform::FailureRecordStore::default()),
-        repository.clone(),
-        config.clone(),
-        execution_reads.clone(),
-        processes.clone(),
-        releashd::test_support::integration::platform::WorkflowEditorDependencies {
-            settings: Arc::new(
-                releashd::test_support::integration::workflow::NoopEditorSettingsGateway,
-            ),
-            launcher: Arc::new(
-                releashd::test_support::integration::workflow::NoopEditorLauncherGateway,
-            ),
-            workflows_dir: workflows_dir.clone(),
-        },
-    );
     let (runtime, _) = build_workflow_runtime_usecase(
         retrying.clone(),
         WorkflowRuntimeDependencies {
@@ -406,11 +389,9 @@ async fn test_workflow開始_本番runtime配線で隔離したfacet本文をses
         }
     })
     .await;
-    let summaries = workflow.list_workflow_summaries().await.unwrap();
     runtime.archive_execution_tree(&execution_id).await.unwrap();
 
     // Then
-    let received = received
-        .unwrap_or_else(|error| panic!("initial instruction: {error}; executions: {summaries:?}"));
+    let received = received.unwrap_or_else(|error| panic!("initial instruction: {error}"));
     assert_eq!(received.split_once("\n\n").unwrap().0, instruction);
 }

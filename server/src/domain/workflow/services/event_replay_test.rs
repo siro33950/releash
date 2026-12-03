@@ -15,7 +15,8 @@ fn test_置き換えられたfanoutの成果は一覧にもfanoutにも載らな
 }
 
 #[test]
-fn test_現在のnodeは承認待ちの親か実行中のleafになる() {
+fn test_現在のnode導出_承認待ちの親か実行中のleafを返す() {
+    // Given
     let mut parent = crate::domain::workflow::services::test_helpers::completed_fanout();
     parent.node_name = "part".into();
     parent.kind = NodeKindName::Sequence;
@@ -37,12 +38,14 @@ fn test_現在のnodeは承認待ちの親か実行中のleafになる() {
     ] {
         parent.status = parent_status;
         leaf.status = leaf_status;
+        // When
         let fields = derive_workflow_execution_fields(
             "",
             1.0,
             ExecutionStatus::Running,
             &[parent.clone(), leaf.clone()],
         );
+        // Then
         assert_eq!(fields.current_node.as_deref(), Some(expected));
     }
 }

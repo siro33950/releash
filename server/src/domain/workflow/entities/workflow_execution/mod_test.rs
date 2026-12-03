@@ -3291,33 +3291,18 @@ fn test_runtimeの完了は置き換えられていない成果を区別する()
 }
 
 #[test]
-fn test_archive済みの単独session_nodeは完了しない() {
-    let (mut tree, leaf) = session_tree();
-    tree.runtime.launched_as = ExecutionTreeLaunch::Session;
-    let id = &leaf.node_execution_id;
-    tree.archive(2.0);
-    let before = tree.node_execution(id).unwrap().clone();
-    assert_eq!(
-        tree.complete_standalone_session_node(id, 3.0),
-        TransitionOutcome::NotApplicable
-    );
-    assert_eq!(tree.node_execution(id).unwrap(), &before);
-}
-
-#[test]
-fn test_置き換え済みの単独session_nodeは完了しない() {
+fn test_単独session_node完了_置き換え済みなら状態を保つ() {
+    // Given
     let (mut tree, leaf) = session_tree();
     tree.runtime.launched_as = ExecutionTreeLaunch::Session;
     let id = &leaf.node_execution_id;
     tree.supersede_node_execution(id, "next", 2.0);
-    assert_eq!(
-        tree.decide_node_completion_handshake(id),
-        NodeCompletionHandshakeDecision::NotApplicable
-    );
     let before = tree.node_execution(id).unwrap().clone();
-    assert_eq!(
-        tree.complete_standalone_session_node(id, 3.0),
-        TransitionOutcome::NotApplicable
-    );
+    // When
+    let handshake = tree.decide_node_completion_handshake(id);
+    let outcome = tree.complete_standalone_session_node(id, 3.0);
+    // Then
+    assert_eq!(handshake, NodeCompletionHandshakeDecision::NotApplicable);
+    assert_eq!(outcome, TransitionOutcome::NotApplicable);
     assert_eq!(tree.node_execution(id).unwrap(), &before);
 }

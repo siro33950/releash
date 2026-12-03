@@ -778,7 +778,6 @@ pub(super) fn apply_record(
         NodeFact::StandaloneSessionNodeCompleted => {
             match aggregate.complete_standalone_session_node(id, timestamp) {
                 TransitionOutcome::Applied | TransitionOutcome::AlreadyApplied => Ok(()),
-                TransitionOutcome::NotApplicable if aggregate.archive_record().is_some() => Ok(()),
                 outcome => Err(format!(
                     "standalone session node completion failed: {outcome:?}"
                 )),

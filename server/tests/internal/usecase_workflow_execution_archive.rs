@@ -2,6 +2,11 @@ use crate::adaptor_gateway_workflow_workflow_host_test_helpers::archive_fixture;
 use crate::adaptor_gateway_workflow_workflow_host_test_helpers::archive_fixture_with_resolver;
 use crate::adaptor_gateway_workflow_workflow_host_test_helpers::archive_workflow;
 use crate::adaptor_gateway_workflow_workflow_host_test_helpers::tree_status;
+use crate::adaptor_gateway_workflow_workflow_host_test_helpers::ArchiveFixture;
+use releashd::test_support::integration::platform::{
+    StreamVersion, TechnicalFailure, TechnicalFailureNature, WorkspaceState, WorkspaceStateError,
+};
+use releashd::test_support::integration::repository::WorkspaceStateRepository;
 use releashd::test_support::integration::subscriptions::StateChangeSource;
 use releashd::test_support::integration::workflow::ExecutionStatus;
 use releashd::test_support::integration::workflow::ExecutionTreeArchiveRepository;
@@ -10,6 +15,7 @@ use releashd::test_support::integration::workflow::ManagedWorktreeResolverError;
 use releashd::test_support::integration::workflow::NodeFact;
 use releashd::test_support::integration::workflow::SessionExecutionTreeRootFacts;
 use releashd::test_support::integration::workflow::WorkflowError;
+use releashd::test_support::integration::workspace::{WorkspaceIdentity, WorkspaceTreeRepository};
 use std::sync::Arc;
 
 #[tokio::test]
@@ -348,25 +354,69 @@ async fn test_実行木archiveとrestore_sessionタブを増減して選択を�
 #[tokio::test]
 async fn test_実行木archiveとrestore_sessionタブ保存に失敗しても所属worktreeの購読を更新し失敗を返す(
 ) {
-    verify_archive_tab_save_failure(false).await;
+    // Given
+    let fixture = archive_fixture();
+    let (fixture, execution_id, mut changes) =
+        verify_archive_tab_save_failure(fixture, false).await;
+    let target = fixture.repository.location(&execution_id).await.unwrap();
+    let (version, _) = fixture
+        .workspace_states
+        .read(&target.workspace_identity)
+        .await
+        .unwrap();
+    fixture
+        .workspace_states
+        .save(
+            &target.workspace_identity,
+            WorkspaceState::default(),
+            version,
+        )
+        .await
+        .unwrap();
+    // When
+    *fixture.workspace_states.next_save_error.lock() = Some(tab_save_failure());
+    let restored = fixture.runtime.restore_execution_tree(&execution_id).await;
+    // Then
+    assert!(matches!(restored, Err(WorkflowError::Technical(_))));
+    assert_eq!(
+        changes.try_recv().unwrap(),
+        StateChangeSource::Worktree(target.worktree_path)
+    );
+    let (_, unchanged) = fixture
+        .workspace_states
+        .read(&target.workspace_identity)
+        .await
+        .unwrap();
+    assert_eq!(unchanged, Some(WorkspaceState::default()));
+    assert!(changes.try_recv().is_err());
 }
 
 #[tokio::test]
 async fn test_実行木archive_session停止とタブ保存が失敗すると停止エラーを返す() {
-    verify_archive_tab_save_failure(true).await;
+    // Given
+    let fixture = archive_fixture();
+    // When
+    let (_, _, mut changes) = verify_archive_tab_save_failure(fixture, true).await;
+    // Then
+    assert!(changes.try_recv().is_err());
 }
 
-async fn verify_archive_tab_save_failure(stop_fails: bool) {
-    use releashd::test_support::integration::platform::{
-        StreamVersion, TechnicalFailure, TechnicalFailureNature, WorkspaceState,
-        WorkspaceStateError,
-    };
-    use releashd::test_support::integration::repository::WorkspaceStateRepository;
-    use releashd::test_support::integration::workspace::{
-        WorkspaceIdentity, WorkspaceTreeRepository,
-    };
+fn tab_save_failure() -> WorkspaceStateError {
+    WorkspaceStateError::Technical(TechnicalFailure {
+        nature: TechnicalFailureNature::Other,
+        message: "tab save failed".into(),
+    })
+}
+
+async fn verify_archive_tab_save_failure(
+    mut fixture: ArchiveFixture,
+    stop_fails: bool,
+) -> (
+    ArchiveFixture,
+    String,
+    tokio::sync::broadcast::Receiver<StateChangeSource>,
+) {
     // Given
-    let mut fixture = archive_fixture();
     let execution_id = archive_workflow(&fixture).await;
     let target = fixture.repository.location(&execution_id).await.unwrap();
     let tree = fixture
@@ -393,18 +443,12 @@ async fn verify_archive_tab_save_failure(stop_fails: bool) {
     let publisher = releashd::test_support::integration::subscriptions::test_subscriptions();
     let mut changes = releashd::test_support::integration::subscriptions::changes(&publisher);
     fixture.runtime = fixture.runtime.with_state_publisher(publisher);
-    let tab_failure = || {
-        WorkspaceStateError::Technical(TechnicalFailure {
-            nature: TechnicalFailureNature::Other,
-            message: "tab save failed".into(),
-        })
-    };
     fixture
         .sessions
         .stop_fails
         .store(stop_fails, std::sync::atomic::Ordering::SeqCst);
     // When
-    *fixture.workspace_states.next_save_error.lock() = Some(tab_failure());
+    *fixture.workspace_states.next_save_error.lock() = Some(tab_save_failure());
     let archived = fixture.runtime.archive_execution_tree(&execution_id).await;
     // Then
     if stop_fails {
@@ -419,36 +463,11 @@ async fn verify_archive_tab_save_failure(stop_fails: bool) {
         changes.try_recv().unwrap(),
         StateChangeSource::Worktree(target.worktree_path.clone())
     );
-    let (version, unchanged) = fixture
-        .workspace_states
-        .read(&target.workspace_identity)
-        .await
-        .unwrap();
-    assert_eq!(unchanged, Some(with_tabs));
-    // Given
-    fixture
-        .workspace_states
-        .save(
-            &target.workspace_identity,
-            WorkspaceState::default(),
-            version,
-        )
-        .await
-        .unwrap();
-    // When
-    *fixture.workspace_states.next_save_error.lock() = Some(tab_failure());
-    let restored = fixture.runtime.restore_execution_tree(&execution_id).await;
-    // Then
-    assert!(matches!(restored, Err(WorkflowError::Technical(_))));
-    assert_eq!(
-        changes.try_recv().unwrap(),
-        StateChangeSource::Worktree(target.worktree_path)
-    );
     let (_, unchanged) = fixture
         .workspace_states
         .read(&target.workspace_identity)
         .await
         .unwrap();
-    assert_eq!(unchanged, Some(WorkspaceState::default()));
-    assert!(changes.try_recv().is_err());
+    assert_eq!(unchanged, Some(with_tabs));
+    (fixture, execution_id, changes)
 }
