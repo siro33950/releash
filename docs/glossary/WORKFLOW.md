@@ -8,7 +8,7 @@
 | --- | --- |
 | definition grammar | root、Contract、Node、children、rule の受理形 |
 | load-time validation | Diagnostic、名前解決、型検査、control-flow 検査 |
-| runtime | Node の実行、Artifact、辺の進行、実行木の Abort、Session の Resume、Command の Retry |
+| runtime | Node の実行、Artifact、辺の進行、実行木のアーカイブと復元、Session の Resume、Command の Retry |
 | execution trigger | UI / CLI / API からの WorkflowExecution 起動 |
 
 定義は起動時刻、周期、外部イベント購読を持たない。未知 field、旧形式、互換 alias は受理せず、Error Diagnostic が一つでもある定義は実行できない。
