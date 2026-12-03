@@ -207,7 +207,8 @@ impl RuntimeNodeExecution {
 
     /// 成果を出して完了した実行か。新しい attempt に置き換えられた実行は含まない。
     pub fn completed_with_result(&self) -> bool {
-        self.status == RuntimeNodeExecutionStatus::Completed && self.superseded_by.is_none()
+        self.status
+            .completed_with_result(self.superseded_by.as_deref())
     }
 
     pub fn can_start_process(&self) -> bool {

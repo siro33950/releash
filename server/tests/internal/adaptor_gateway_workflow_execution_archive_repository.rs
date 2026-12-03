@@ -383,15 +383,6 @@ pub async fn test_repository所属の記録_追記を繰り返さず再読込後
             .as_deref(),
         Some("/owner")
     );
-    assert_eq!(
-        reader
-            .target(&meta.tree_id)
-            .await
-            .unwrap()
-            .repository_root
-            .as_deref(),
-        Some("/owner")
-    );
     assert!(repository
         .record_repository_root(&meta.tree_id, "/other", 4.0)
         .await
@@ -561,7 +552,6 @@ async fn test_所属不明の木_id指定は見つからず一覧は空白と壊
             .unwrap();
         for error in [
             repository.location(id.as_str()).await.unwrap_err(),
-            repository.target(id.as_str()).await.unwrap_err(),
             repository.archive(&id, 2.0).await.unwrap_err(),
             repository.restore(&id, 3.0).await.unwrap_err(),
             repository

@@ -20,14 +20,6 @@ pub struct ExecutionTreeArchiveCandidate {
     pub repository_root: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct ExecutionTreeArchiveTarget {
-    pub execution_id: String,
-    pub worktree_path: String,
-    pub workspace_identity: String,
-    pub repository_root: Option<String>,
-}
-
 /// 実行木のアーカイブと復元を記録し、その対象を読む。
 ///
 /// 最初の事実が持つ所属の情報を読めない実行木は、どのメソッドも対象にしない。
@@ -56,10 +48,6 @@ pub trait ExecutionTreeArchiveRepository: Send + Sync {
         repository_root: &str,
         timestamp: f64,
     ) -> Result<(), WorkflowError>;
-    /// アーカイブと復元の対象を読む。読み込めない実行木は、`status` が
-    /// `ExecutionStatus::Unreadable` の対象になる。
-    async fn target(&self, execution_id: &str)
-        -> Result<ExecutionTreeArchiveTarget, WorkflowError>;
     /// 実行木をアーカイブする。完了していない実行木、完了した実行木、読み込めない実行木を、
     /// 同じメソッドでアーカイブする。アーカイブ済みの実行木では、何も記録しない。
     async fn archive(

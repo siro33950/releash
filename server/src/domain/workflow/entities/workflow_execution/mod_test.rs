@@ -2699,14 +2699,6 @@ pub(crate) mod tests {
                 .status,
             RuntimeNodeExecutionStatus::WaitingApproval
         );
-        assert_eq!(
-            crate::usecase::workflow::runtime_snapshot::RuntimeCommitSnapshot::from_execution(
-                &execution
-            )
-            .unwrap()
-            .current_node_name,
-            Some("part".to_string())
-        );
 
         // 承認でネスト位置から再開し、親 sequence が report へ前進する。
         let applied = execution
@@ -2805,14 +2797,6 @@ pub(crate) mod tests {
                 .scope(&part_id)
                 .and_then(ScopeRuntime::sequence)
                 .and_then(|sequence| sequence.current_child.clone()),
-            Some("inner-b".to_string())
-        );
-        assert_eq!(
-            crate::usecase::workflow::runtime_snapshot::RuntimeCommitSnapshot::from_execution(
-                &replayed
-            )
-            .unwrap()
-            .current_node_name,
             Some("inner-b".to_string())
         );
         let leaf = replayed
@@ -3304,4 +3288,36 @@ fn test_runtimeの完了は置き換えられていない成果を区別する()
     assert!(node.completed_with_result());
     node.superseded_by = Some("next".into());
     assert!(!node.completed_with_result());
+}
+
+#[test]
+fn test_archive済みの単独session_nodeは完了しない() {
+    let (mut tree, leaf) = session_tree();
+    tree.runtime.launched_as = ExecutionTreeLaunch::Session;
+    let id = &leaf.node_execution_id;
+    tree.archive(2.0);
+    let before = tree.node_execution(id).unwrap().clone();
+    assert_eq!(
+        tree.complete_standalone_session_node(id, 3.0),
+        TransitionOutcome::NotApplicable
+    );
+    assert_eq!(tree.node_execution(id).unwrap(), &before);
+}
+
+#[test]
+fn test_置き換え済みの単独session_nodeは完了しない() {
+    let (mut tree, leaf) = session_tree();
+    tree.runtime.launched_as = ExecutionTreeLaunch::Session;
+    let id = &leaf.node_execution_id;
+    tree.supersede_node_execution(id, "next", 2.0);
+    assert_eq!(
+        tree.decide_node_completion_handshake(id),
+        NodeCompletionHandshakeDecision::NotApplicable
+    );
+    let before = tree.node_execution(id).unwrap().clone();
+    assert_eq!(
+        tree.complete_standalone_session_node(id, 3.0),
+        TransitionOutcome::NotApplicable
+    );
+    assert_eq!(tree.node_execution(id).unwrap(), &before);
 }

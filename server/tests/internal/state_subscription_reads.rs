@@ -999,8 +999,7 @@ pub async fn test_sessionタブ購読_背景処理の注意状態の発生と解
             ),
             None,
             None,
-        )
-        .0,
+        ),
     );
     let subscriptions = fixture.subscriptions.with_reads(
         Arc::new(StateSubscriptionReads(reads.clone())),
@@ -1096,8 +1095,7 @@ pub async fn test_sessionタブ購読_子の背景失敗の発生と解消を親
             releashd::test_support::integration::workspace::ExecutionReads::new(store.clone()),
             None,
             None,
-        )
-        .0,
+        ),
     );
     let subscriptions = fixture.subscriptions.with_reads(
         Arc::new(StateSubscriptionReads(reads.clone())),
@@ -1611,8 +1609,7 @@ pub async fn test_保存済み会話タブの購読_旧参照を解決し一部�
             ),
             None,
             None,
-        )
-        .0,
+        ),
     );
     save_workspace_state(
         reads.workspace_state.as_ref(),
@@ -1884,8 +1881,7 @@ async fn test_実行木概要購読_全worktreeの失敗と解消をworkspace_li
             ),
             None,
             None,
-        )
-        .0,
+        ),
     );
     let subscriptions = fixture.subscriptions.with_reads(
         Arc::new(StateSubscriptionReads(reads.clone())),

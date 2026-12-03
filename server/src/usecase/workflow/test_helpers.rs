@@ -34,13 +34,6 @@ impl ExecutionTreeArchiveRepository for NoopArchiveRepository {
     ) -> Result<Vec<crate::domain::workflow::ExecutionTreeArchiveCandidate>, WorkflowError> {
         unreachable!()
     }
-    async fn target(
-        &self,
-        _: &str,
-    ) -> Result<crate::domain::workflow::ExecutionTreeArchiveTarget, WorkflowError> {
-        unreachable!()
-    }
-
     async fn archive(
         &self,
         _execution_id: &crate::domain::workflow::ExecutionTreeId,

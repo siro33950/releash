@@ -223,7 +223,7 @@ pub(crate) mod tests {
             .to_string_lossy()
             .into_owned();
         seed_b006_execution(&store, &workspace).await;
-        let (workflow, query) = build_workflow_services_with_gateways(
+        let workflow = build_workflow_services_with_gateways(
             Arc::new(releashd::test_support::integration::platform::FailureRecordStore::default()),
             Arc::new(PassthroughManagedWorktreeGateway),
             Arc::new(releashd::test_support::integration::workflow::NoopEditorSettingsGateway),
@@ -241,10 +241,7 @@ pub(crate) mod tests {
             .unwrap();
         // Then
         assert!(!tree.visible().roots().is_empty());
-        assert_eq!(
-            query.execution_summaries(None, None).await.unwrap().len(),
-            1
-        );
+        assert_eq!(tree.executions().len(), 1);
     }
 }
 
@@ -341,7 +338,7 @@ async fn test_workflow開始_本番runtime配線で隔離したfacet本文をses
     })
     .unwrap();
     let processes = Arc::new(WorkflowNodeProcesses::new(terminal));
-    let (_, workspace_query) = build_workflow_services_with_repository_worktrees(
+    let workflow = build_workflow_services_with_repository_worktrees(
         Arc::new(releashd::test_support::integration::platform::FailureRecordStore::default()),
         repository.clone(),
         config.clone(),
@@ -409,10 +406,7 @@ async fn test_workflow開始_本番runtime配線で隔離したfacet本文をses
         }
     })
     .await;
-    let summaries = workspace_query
-        .execution_summaries(None, None)
-        .await
-        .unwrap();
+    let summaries = workflow.list_workflow_summaries().await.unwrap();
     runtime.archive_execution_tree(&execution_id).await.unwrap();
 
     // Then

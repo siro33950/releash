@@ -68,7 +68,6 @@ pub fn workflow_read(
         None,
         workflows_dir,
     )
-    .0
 }
 
 pub fn workflow_services(

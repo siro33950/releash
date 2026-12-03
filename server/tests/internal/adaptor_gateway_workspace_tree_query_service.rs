@@ -1713,8 +1713,7 @@ pub async fn test_sessionタブ詳細_id所在から名前と一覧と同じ色�
             releashd::test_support::integration::workspace::ExecutionReads::new(store),
             None,
             None,
-        )
-        .0;
+        );
     // When
     failures.observe(
         &FailureKey::new("session-tab", &item.tree_location.node_execution_id),

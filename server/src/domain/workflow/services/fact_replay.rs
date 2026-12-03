@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use crate::domain::workflow::entities::workflow_execution::{
     ExecutionTree as ExecutionTreeAggregate, ExecutionTreeRestore, RuntimeNodeExecution,
-    WorkflowDefaults,
+    TransitionOutcome, WorkflowDefaults,
 };
 use crate::domain::workflow::services::{event_replay, transition};
 use crate::domain::workflow::{
@@ -777,9 +777,11 @@ pub(super) fn apply_record(
         NodeFact::ResumeRequested => Ok(()),
         NodeFact::StandaloneSessionNodeCompleted => {
             match aggregate.complete_standalone_session_node(id, timestamp) {
-                crate::domain::workflow::entities::workflow_execution::TransitionOutcome::Applied
-                | crate::domain::workflow::entities::workflow_execution::TransitionOutcome::AlreadyApplied => Ok(()),
-                outcome => Err(format!("standalone session node completion failed: {outcome:?}")),
+                TransitionOutcome::Applied | TransitionOutcome::AlreadyApplied => Ok(()),
+                TransitionOutcome::NotApplicable if aggregate.archive_record().is_some() => Ok(()),
+                outcome => Err(format!(
+                    "standalone session node completion failed: {outcome:?}"
+                )),
             }
         }
         NodeFact::ExecutionCompleted => {

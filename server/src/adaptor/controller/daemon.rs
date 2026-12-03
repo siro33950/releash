@@ -483,7 +483,7 @@ pub async fn compose(
         ),
     );
     let editor_launcher = Arc::new(adaptor::gateway::external_editor::NativeEditorLauncherGateway);
-    let (workflow_usecase, _) =
+    let workflow_usecase =
         adaptor::controller::wiring::build_workflow_services_with_repository_worktrees(
             failure_store.clone(),
             git_usecase.clone(),

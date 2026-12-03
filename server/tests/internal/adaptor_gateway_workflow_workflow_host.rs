@@ -780,7 +780,7 @@ pub async fn test_実行木archive_gcはgit登録の消失だけで判定する(
     assert_eq!(
         fixture
             .repository
-            .target(&id)
+            .location(&id)
             .await
             .unwrap()
             .repository_root
@@ -1071,7 +1071,7 @@ pub async fn test_実行木archive_gcは単独sessionの所属repoだけの読�
         assert_eq!(
             fixture
                 .repository
-                .target(id)
+                .location(id)
                 .await
                 .unwrap()
                 .repository_root
@@ -1355,7 +1355,7 @@ async fn assert_legacy_linked_worktree_gc(remove_directory: bool, remove_before_
     .unwrap();
     assert!(fixture
         .repository
-        .target(id)
+        .location(id)
         .await
         .unwrap()
         .repository_root

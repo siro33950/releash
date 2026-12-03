@@ -259,10 +259,10 @@ impl WorkflowUsecase {
         execution_id: &str,
     ) -> Result<(), WorkflowError> {
         crate::domain::workflow::ExecutionTreeId::new(execution_id.to_string())?;
-        let target = self.execution_archives.target(execution_id).await?;
+        let location = self.execution_archives.location(execution_id).await?;
         if crate::domain::workspace_tree::WorkspaceIdentity::new(
             self.resolve_worktree_path(worktree_path)?,
-        ) != crate::domain::workspace_tree::WorkspaceIdentity::new(&target.workspace_identity)
+        ) != crate::domain::workspace_tree::WorkspaceIdentity::new(&location.workspace_identity)
         {
             return Err(WorkflowError::validation(
                 "execution tree worktree does not match",

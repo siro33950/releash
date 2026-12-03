@@ -93,7 +93,7 @@ impl WorkflowRuntimeUsecase {
     ) -> Result<(), WorkflowError> {
         let _operation = self.lock_execution_tree(execution_id).await?;
         let id = ExecutionTreeId::new(execution_id.to_string())?;
-        let target = repository.target(execution_id).await?;
+        let location = repository.location(execution_id).await?;
         repository.archive(&id, archived_at).await?;
         let stopped = self
             .runtime
@@ -101,16 +101,16 @@ impl WorkflowRuntimeUsecase {
             .await;
         let tabs = self
             .session_tabs
-            .archive_execution(&target.workspace_identity, execution_id)
+            .archive_execution(&location.workspace_identity, execution_id)
             .await;
         if let Some(publisher) = &self.state_publisher {
             publisher.notify(
                 crate::usecase::state_subscription::StateChangeSource::Worktree(
-                    target.worktree_path,
+                    location.worktree_path,
                 ),
             );
         }
-        tabs.and(stopped)
+        stopped.and(tabs)
     }
 
     pub async fn archive_worktree(&self, worktree_path: &str) -> Result<(), WorkflowError> {
@@ -150,22 +150,22 @@ impl WorkflowRuntimeUsecase {
     ) -> Result<(), WorkflowError> {
         let id = ExecutionTreeId::new(execution_id.to_string())?;
         let repository = self.execution_archives.clone();
-        let target = repository.target(execution_id).await?;
+        let location = repository.location(execution_id).await?;
         self.runtime
-            .resolve_start_execution_worktree(target.worktree_path.clone())
+            .resolve_start_execution_worktree(location.worktree_path.clone())
             .await?;
         repository
             .restore(&id, self.runtime.current_timestamp())
             .await?;
         let tabs = self
             .session_tabs
-            .restore_execution(&target.workspace_identity, execution_id)
+            .restore_execution(&location.workspace_identity, execution_id)
             .await;
         let continued = self.runtime.continue_execution_tree(execution_id).await;
         if let Some(publisher) = &self.state_publisher {
             publisher.notify(
                 crate::usecase::state_subscription::StateChangeSource::Worktree(
-                    target.worktree_path,
+                    location.worktree_path,
                 ),
             );
         }

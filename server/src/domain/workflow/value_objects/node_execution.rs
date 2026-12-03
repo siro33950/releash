@@ -164,6 +164,12 @@ impl NodeExecutionStatus {
     pub fn is_active(self) -> bool {
         matches!(self, Self::Running | Self::WaitingApproval)
     }
+
+    /// 成果を出して完了した実行の状態か。`superseded_by` は、その実行を置き換えた実行の ID である。
+    /// 新しい attempt に置き換えられた実行は、状態が `Completed` でも含まない。
+    pub fn completed_with_result(self, superseded_by: Option<&str>) -> bool {
+        self == Self::Completed && superseded_by.is_none()
+    }
 }
 
 /// event replay から構築する node 実行 1 回分の read model。
@@ -237,7 +243,8 @@ impl NodeExecution {
 
     /// 成果を出して完了した実行か。新しい attempt に置き換えられた実行は含まない。
     pub fn completed_with_result(&self) -> bool {
-        self.status == NodeExecutionStatus::Completed && self.superseded_by.is_none()
+        self.status
+            .completed_with_result(self.superseded_by.as_deref())
     }
 
     /// Retry できるか。置き換えられた実行は Retry できない。

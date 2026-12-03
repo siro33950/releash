@@ -38,6 +38,9 @@ impl WorkflowRuntimeHost {
                         session_id, &node.id,
                     )
                     .await;
+                if let Err(error) = &stopped {
+                    log::warn!("workflow execution tree '{execution_id}', NodeExecution '{}': failed to stop AgentSession '{session_id}': {error}", node.id);
+                }
                 result = result.and(stopped);
             }
         }

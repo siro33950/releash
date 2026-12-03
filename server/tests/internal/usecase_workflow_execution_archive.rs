@@ -225,7 +225,7 @@ pub async fn test_実行木archiveとrestore_workspace識別子と異なるworkt
     )
     .await
     .unwrap();
-    let target = fixture.repository.target(id).await.unwrap();
+    let target = fixture.repository.location(id).await.unwrap();
     assert_ne!(target.workspace_identity, target.worktree_path);
     let publisher = releashd::test_support::integration::subscriptions::test_subscriptions();
     let mut changes = releashd::test_support::integration::subscriptions::changes(&publisher);
@@ -260,7 +260,7 @@ async fn test_実行木archiveとrestore_sessionタブを増減して選択を�
         let mut changes = releashd::test_support::integration::subscriptions::changes(&publisher);
         fixture.runtime = fixture.runtime.with_state_publisher(publisher);
         let execution_id = archive_workflow(&fixture).await;
-        let target = fixture.repository.target(&execution_id).await.unwrap();
+        let target = fixture.repository.location(&execution_id).await.unwrap();
         let tree = fixture
             .trees
             .load_execution_tree(
@@ -348,6 +348,15 @@ async fn test_実行木archiveとrestore_sessionタブを増減して選択を�
 #[tokio::test]
 async fn test_実行木archiveとrestore_sessionタブ保存に失敗しても所属worktreeの購読を更新し失敗を返す(
 ) {
+    verify_archive_tab_save_failure(false).await;
+}
+
+#[tokio::test]
+async fn test_実行木archive_session停止とタブ保存が失敗すると停止エラーを返す() {
+    verify_archive_tab_save_failure(true).await;
+}
+
+async fn verify_archive_tab_save_failure(stop_fails: bool) {
     use releashd::test_support::integration::platform::{
         StreamVersion, TechnicalFailure, TechnicalFailureNature, WorkspaceState,
         WorkspaceStateError,
@@ -359,7 +368,7 @@ async fn test_実行木archiveとrestore_sessionタブ保存に失敗しても�
     // Given
     let mut fixture = archive_fixture();
     let execution_id = archive_workflow(&fixture).await;
-    let target = fixture.repository.target(&execution_id).await.unwrap();
+    let target = fixture.repository.location(&execution_id).await.unwrap();
     let tree = fixture
         .trees
         .load_execution_tree(
@@ -390,11 +399,22 @@ async fn test_実行木archiveとrestore_sessionタブ保存に失敗しても�
             message: "tab save failed".into(),
         })
     };
+    fixture
+        .sessions
+        .stop_fails
+        .store(stop_fails, std::sync::atomic::Ordering::SeqCst);
     // When
     *fixture.workspace_states.next_save_error.lock() = Some(tab_failure());
     let archived = fixture.runtime.archive_execution_tree(&execution_id).await;
     // Then
-    assert!(matches!(archived, Err(WorkflowError::Technical(_))));
+    if stop_fails {
+        assert!(
+            matches!(archived, Err(WorkflowError::External(ref message)) if message == "stop failed")
+        );
+    } else {
+        assert!(matches!(archived, Err(WorkflowError::Technical(_))));
+    }
+    assert!(fixture.workspace_states.next_save_error.lock().is_none());
     assert_eq!(
         changes.try_recv().unwrap(),
         StateChangeSource::Worktree(target.worktree_path.clone())

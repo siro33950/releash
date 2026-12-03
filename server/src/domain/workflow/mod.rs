@@ -20,7 +20,7 @@ pub use gateway::{
 };
 pub use repository::{
     ExecutionTreeArchiveCandidate, ExecutionTreeArchiveRecord, ExecutionTreeArchiveRepository,
-    ExecutionTreeArchiveTarget, FacetRepository, WorkflowDefinitionRepository,
+    FacetRepository, WorkflowDefinitionRepository,
 };
 pub use services::{contract, validation};
 pub use value_objects::{

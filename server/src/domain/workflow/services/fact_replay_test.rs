@@ -3163,3 +3163,19 @@ fn test_submit後のarchive中のstopは再生で完了を導かない() {
     assert_eq!(tree.aggregate.state(), &RuntimeExecutionState::Running);
     assert_eq!(tree.aggregate.node_executions().len(), 1);
 }
+
+#[test]
+fn test_archive後の単独session完了事実はnodeを進めない() {
+    let (mut log, meta) = legacy_standalone_log("/repo");
+    log.push(
+        meta.clone(),
+        NodeFact::ArchiveRequested(crate::domain::workflow::ArchiveRequestedFact {
+            archived_at: 2.0,
+        }),
+    );
+    log.push(meta, NodeFact::StandaloneSessionNodeCompleted);
+    let folded = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
+    let node = &folded.aggregate.node_executions()[0];
+    assert_eq!(node.status, RuntimeNodeExecutionStatus::Running);
+    assert_eq!(node.completed_at, None);
+}

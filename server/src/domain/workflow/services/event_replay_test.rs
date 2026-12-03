@@ -13,3 +13,36 @@ fn test_置き換えられたfanoutの成果は一覧にもfanoutにも載らな
     assert_eq!(fields.fanouts.len(), 1);
     assert!(fields.fanouts[0].artifact.is_none());
 }
+
+#[test]
+fn test_現在のnodeは承認待ちの親か実行中のleafになる() {
+    let mut parent = crate::domain::workflow::services::test_helpers::completed_fanout();
+    parent.node_name = "part".into();
+    parent.kind = NodeKindName::Sequence;
+    let mut leaf = parent.clone();
+    leaf.id = "child".into();
+    leaf.node_name = "inner-b".into();
+    leaf.kind = NodeKindName::Session;
+    for (parent_status, leaf_status, expected) in [
+        (
+            NodeExecutionStatus::WaitingApproval,
+            NodeExecutionStatus::Completed,
+            "part",
+        ),
+        (
+            NodeExecutionStatus::Running,
+            NodeExecutionStatus::Running,
+            "inner-b",
+        ),
+    ] {
+        parent.status = parent_status;
+        leaf.status = leaf_status;
+        let fields = derive_workflow_execution_fields(
+            "",
+            1.0,
+            ExecutionStatus::Running,
+            &[parent.clone(), leaf.clone()],
+        );
+        assert_eq!(fields.current_node.as_deref(), Some(expected));
+    }
+}

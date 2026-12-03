@@ -5,8 +5,8 @@ use std::sync::Arc;
 use super::fact_log::{self, FactLogReadBackend};
 use crate::adaptor::gateway::local_event_store::LocalEventStore;
 use crate::domain::workflow::{
-    ExecutionTreeArchiveCandidate, ExecutionTreeArchiveRepository, ExecutionTreeArchiveTarget,
-    ExecutionTreeId, NodeFact, WorkflowError,
+    ExecutionTreeArchiveCandidate, ExecutionTreeArchiveRepository, ExecutionTreeId, NodeFact,
+    WorkflowError,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -252,19 +252,6 @@ impl ExecutionTreeArchiveRepository for ExecutionTreeArchiveFactRepository {
                 .await
             }
         }
-    }
-
-    async fn target(
-        &self,
-        execution_id: &str,
-    ) -> Result<ExecutionTreeArchiveTarget, WorkflowError> {
-        let folded = self.archive_tree(execution_id).await?;
-        Ok(ExecutionTreeArchiveTarget {
-            execution_id: execution_id.to_string(),
-            worktree_path: folded.root.worktree_path,
-            workspace_identity: folded.root.workspace_identity,
-            repository_root: folded.root.repository_root,
-        })
     }
 
     async fn archive(
