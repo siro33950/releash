@@ -72,7 +72,7 @@ pub(crate) fn derive_top_level_artifacts(
         .filter(|node| {
             // fanout 子の成果は親の集約 Artifact に含まれるため、
             // トップレベル一覧には混ぜない。
-            node.status == NodeExecutionStatus::Succeeded && !node.is_fanout_child()
+            node.completed_with_result() && !node.is_fanout_child()
         })
         .filter_map(|node| node.artifact.clone())
         .collect::<Vec<_>>();
@@ -112,7 +112,8 @@ pub(crate) fn derive_fanouts(nodes: &[NodeExecution]) -> Vec<Fanout> {
                     .then_with(|| left.id.cmp(&right.id))
             });
             Fanout {
-                artifact: (parent.status == NodeExecutionStatus::Succeeded)
+                artifact: parent
+                    .completed_with_result()
                     .then(|| parent.artifact.clone())
                     .flatten(),
                 parent,
@@ -133,7 +134,7 @@ fn derive_active_fields(
     let waiting = nodes
         .iter()
         .rev()
-        .filter(|node| node.status == NodeExecutionStatus::WaitingApproval)
+        .filter(|node| node.is_active() && node.status == NodeExecutionStatus::WaitingApproval)
         .collect::<Vec<_>>();
     if let Some(node) = waiting.first() {
         let current_node = Some(node.node_name.clone());
@@ -148,11 +149,15 @@ fn derive_active_fields(
     let current_node = nodes
         .iter()
         .rev()
-        .find(|node| node.status.is_active() && !node.kind.is_composite_kind())
-        .or_else(|| nodes.iter().rev().find(|node| node.status.is_active()))
+        .find(|node| node.is_active() && !node.kind.is_composite_kind())
+        .or_else(|| nodes.iter().rev().find(|node| node.is_active()))
         // アクティブが無い（失敗停止した Running など）場合も「現在の node」
         // は空にしない: 最後に開始された node（失敗した node）を指す。
         .or_else(|| nodes.last())
         .map(|node| node.node_name.clone());
     (ExecutionStatus::Running, current_node, None)
 }
+
+#[cfg(test)]
+#[path = "event_replay_test.rs"]
+mod event_replay_tests;

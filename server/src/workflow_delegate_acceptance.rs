@@ -24,9 +24,7 @@ use crate::adaptor::gateway::workflow::workflow_host::{
 use crate::adaptor::gateway::workflow::{
     ExecutionTreeArchiveFactRepository, WorkflowRuntimeCommandGateway,
 };
-use crate::adaptor::gateway::workspace_tree::{
-    SqliteWorkspaceQueryService, SqliteWorkspaceTreeRepository,
-};
+use crate::adaptor::gateway::workspace_tree::SqliteWorkspaceTreeRepository;
 use crate::domain::provider_lifecycle::{
     ArmedProviderLifecycle, ProviderKind, ProviderLifecycleIngressResult, ProviderLifecycleScope,
     ProviderLifecycleSignal, ProviderLifecycleSlotId,
@@ -76,15 +74,12 @@ impl WorkflowDelegateAcceptanceHost {
                 store.clone(),
             );
         let archives = Arc::new(ExecutionTreeArchiveFactRepository::new(store.clone()));
-        let workspace_query =
-            SqliteWorkspaceQueryService::with_reads(execution_reads.clone(), work.failures.clone());
         let sessions = Arc::new(AcceptanceSessions::default());
         let host = WorkflowRuntimeHost::with_runtime_ports(
             data_dir.join("acceptance-workflows"),
             work.retrying.clone(),
             Arc::new(UnusedWorkflowResolver),
             Arc::new(AcceptanceWorktrees),
-            workspace_query,
             sessions.clone(),
             Arc::new(AcceptanceWorktrees),
             crate::adaptor::gateway::daemon::serving(),

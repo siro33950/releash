@@ -151,7 +151,6 @@ impl ProviderLifecycleAcceptanceHost {
         let mut dispatch = crate::adaptor::controller::client::ClientCommandDispatch::new(daemon);
         for names in [
             &["start_workflow"][..],
-            &["abort_workflow"][..],
             &["approve_workflow_node"][..],
             &["workflow_submit_output"][..],
         ] {

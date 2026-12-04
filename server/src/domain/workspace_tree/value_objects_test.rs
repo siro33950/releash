@@ -81,7 +81,7 @@ fn node(kind: WorkspaceNodeKind, status: WorkspaceNodeStatus) -> WorkspaceTreeNo
         can_approve: false,
         can_retry: false,
         can_resume_session: false,
-        can_abort: false,
+        archive_stops_process: false,
         can_archive: false,
         display_command: None,
         shell: None,
@@ -229,11 +229,11 @@ fn test_表示状態分類_実行中sessionの記録上workingでもプロセス
 }
 
 #[test]
-fn test_表示状態分類_中断済みsessionがstopして子がなければ緑() {
+fn test_表示状態分類_完了済みsessionがstopして子がなければ緑() {
     // Given
     let mut session = node(
         WorkspaceNodeKind::WorkflowSession,
-        WorkspaceNodeStatus::Aborted,
+        WorkspaceNodeStatus::Completed,
     );
     session.activity = Some(AgentSessionActivity::AwaitingInstruction);
     session.process_presence = NodeProcessPresence::Live;

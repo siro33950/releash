@@ -211,7 +211,7 @@ pub async fn test_隔離読み取り_実体なしでも実行中と失敗後とa
                 failure_kind: NodeExecutionFailureKind::InfrastructureCrash,
             },
         )),
-        Some(NodeFact::AbortRequested(Default::default())),
+        Some(NodeFact::ExecutionCompleted),
     ] {
         let fixture = Fixture::new(true).await;
         let expected = IsolatedWorktree::for_attempt("/repo", &fixture.child.node_execution_id, 2);

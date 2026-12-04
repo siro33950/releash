@@ -7,13 +7,13 @@ use std::collections::HashMap;
 
 use crate::domain::workflow::entities::workflow_execution::{
     ExecutionTree as ExecutionTreeAggregate, ExecutionTreeRestore, RuntimeNodeExecution,
-    RuntimeNodeExecutionStatus, WorkflowDefaults,
+    TransitionOutcome, WorkflowDefaults,
 };
 use crate::domain::workflow::services::{event_replay, transition};
 use crate::domain::workflow::{
     AgentSessionActivity, Artifact, ExecutionStatus, ExecutionTree as ExecutionTreeReadModel,
-    NodeCompletionSignal, NodeExecution, NodeExecutionStatus, NodeFact, NodeFactRecord,
-    NodeKindName, RuntimeExecutionState, TreeRootFact,
+    NodeCompletionSignal, NodeExecution, NodeFact, NodeFactRecord, NodeKindName,
+    RuntimeExecutionState, TreeRootFact,
 };
 
 #[cfg(test)]
@@ -515,7 +515,6 @@ pub fn derive_read_model(tree: &FoldedTree) -> ExecutionTreeReadModel {
     let status = match aggregate.state() {
         RuntimeExecutionState::Running => ExecutionStatus::Running,
         RuntimeExecutionState::Completed => ExecutionStatus::Completed,
-        RuntimeExecutionState::Aborted => ExecutionStatus::Aborted,
         RuntimeExecutionState::Unreadable(_) => ExecutionStatus::Unreadable,
     };
     let request = aggregate.request.clone().unwrap_or_default();
@@ -545,7 +544,6 @@ pub fn derive_read_model(tree: &FoldedTree) -> ExecutionTreeReadModel {
         started_at: aggregate.started_at,
         updated_at: aggregate.updated_at,
         completed_at: status.is_finished().then_some(aggregate.updated_at),
-        error_reason: aggregate.error_reason.clone(),
         total_token_usage: event_replay::derive_total_token_usage(&nodes),
         node_executions: nodes,
         artifacts: fields.artifacts,
@@ -602,12 +600,7 @@ fn read_model_node(
     node: &RuntimeNodeExecution,
     recorded_contract: Option<String>,
 ) -> NodeExecution {
-    let status = match node.status {
-        RuntimeNodeExecutionStatus::Running => NodeExecutionStatus::Running,
-        RuntimeNodeExecutionStatus::WaitingApproval => NodeExecutionStatus::WaitingApproval,
-        RuntimeNodeExecutionStatus::Succeeded => NodeExecutionStatus::Succeeded,
-        RuntimeNodeExecutionStatus::Aborted => NodeExecutionStatus::Aborted,
-    };
+    let status = node.status;
     let result_summary = node.result_summary.clone();
     let contract = recorded_contract.or_else(|| {
         aggregate
@@ -622,6 +615,7 @@ fn read_model_node(
         kind: node.kind,
         attempt: node.attempt,
         status,
+        superseded_by: node.superseded_by.clone(),
         process_presence: Default::default(),
         session_id: node.session_id.clone(),
         display_command: node.display_command.clone(),
@@ -670,7 +664,10 @@ pub(super) fn apply_record(
     record: &NodeFactRecord,
     defer_submit_settlement: bool,
 ) -> Result<(), String> {
-    if !matches!(record.fact, NodeFact::AbortRequested(_)) {
+    if !matches!(
+        record.fact,
+        NodeFact::ArchiveRequested(_) | NodeFact::RestoreRequested
+    ) {
         aggregate.derive_empty_isolated_fanouts(
             matches!(record.fact, NodeFact::RuntimeFailureObserved(_))
                 .then_some(record.meta.node_execution_id.as_str()),
@@ -737,6 +734,7 @@ pub(super) fn apply_record(
                 aggregate.derive_session_settlement(id, timestamp)
             }
         }
+        NodeFact::StopReceived(_) if !aggregate.is_active() => Ok(()),
         NodeFact::StopReceived(fact) => {
             if fact.result_summary.is_some() || fact.token_usage.is_some() {
                 let _ = aggregate.record_pending_result(
@@ -779,12 +777,13 @@ pub(super) fn apply_record(
         NodeFact::ResumeRequested => Ok(()),
         NodeFact::StandaloneSessionNodeCompleted => {
             match aggregate.complete_standalone_session_node(id, timestamp) {
-                crate::domain::workflow::entities::workflow_execution::TransitionOutcome::Applied
-                | crate::domain::workflow::entities::workflow_execution::TransitionOutcome::AlreadyApplied => Ok(()),
-                outcome => Err(format!("standalone session node completion failed: {outcome:?}")),
+                TransitionOutcome::Applied | TransitionOutcome::AlreadyApplied => Ok(()),
+                outcome => Err(format!(
+                    "standalone session node completion failed: {outcome:?}"
+                )),
             }
         }
-        NodeFact::AbortRequested(_) | NodeFact::ExecutionCompleted => {
+        NodeFact::ExecutionCompleted => {
             aggregate.replay_terminal_fact(&record.fact, timestamp);
             Ok(())
         }
@@ -925,8 +924,6 @@ pub struct SessionFactsView {
     /// session が受理済みの delegate 続行指示の識別子。
     pub admitted_continuations: Vec<String>,
     /// 後続の attach / resume が無い process_exited（= Paused の根拠）。
-    /// Abort の指示（`AbortRequested`）だけでは立てない。Abort で止める Session も、
-    /// 停止の操作が `ProcessExited` を記録したときに立つ。
     pub exited: bool,
     /// 後続の restore が無い archive_requested。
     pub archived: bool,

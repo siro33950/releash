@@ -126,7 +126,7 @@ schemas:
                     .find(|node| node.id == reviewer.id)
                     .unwrap()
                     .status,
-                NodeExecutionStatus::Succeeded
+                NodeExecutionStatus::Completed
             );
         }
 

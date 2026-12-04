@@ -35,7 +35,6 @@ pub enum ExecutionStatusView {
     Unreadable,
     Running,
     Completed,
-    Aborted,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -52,8 +51,7 @@ pub enum NodeKindView {
 pub enum NodeExecutionStatusView {
     Running,
     WaitingApproval,
-    Succeeded,
-    Aborted,
+    Completed,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -156,7 +154,6 @@ pub struct WorkflowExecutionView {
     pub started_at: f64,
     pub updated_at: f64,
     pub completed_at: Option<f64>,
-    pub error_reason: Option<String>,
     pub total_token_usage: TokenUsageView,
     pub node_executions: Vec<NodeExecutionView>,
     pub artifacts: Vec<ArtifactView>,

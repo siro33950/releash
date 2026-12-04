@@ -72,11 +72,6 @@ struct CommandPane: View {
           if detail.capabilities.canRetry {
             Button("Retry") { model.retryNode(path: path, id: detail.id) }
           }
-          if detail.canAbort {
-            Button("Abort") {
-              if detail.hasExecutionID { model.abortExecution(id: detail.executionID) }
-            }
-          }
         }
         if detail.hasErrorReason {
           Text(detail.errorReason).foregroundStyle(.red).textSelection(.enabled)

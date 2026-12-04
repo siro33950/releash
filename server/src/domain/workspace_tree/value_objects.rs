@@ -1,6 +1,6 @@
 use crate::domain::workflow::{
     AgentSessionActivity, ExecutionParentRef, ExecutionStatus, NodeCompletionSignalState,
-    NodeExecutionFailureKind, NodeExecutionStatus, NodeKindName, NodeProcessPresence,
+    NodeExecutionStatus, NodeKindName, NodeProcessPresence,
 };
 
 pub(super) const INTERNAL_SIBLING_ORDER: u64 = i64::MAX as u64;
@@ -44,7 +44,6 @@ impl From<NodeKindName> for WorkspaceNodeKind {
 pub enum WorkspaceNodeStatus {
     Running,
     Waiting,
-    Aborted,
     Completed,
 }
 
@@ -54,8 +53,7 @@ impl From<crate::domain::workflow::NodeExecutionStatus> for WorkspaceNodeStatus 
         match status {
             S::Running => Self::Running,
             S::WaitingApproval => Self::Waiting,
-            S::Succeeded => Self::Completed,
-            S::Aborted => Self::Aborted,
+            S::Completed => Self::Completed,
         }
     }
 }
@@ -69,7 +67,6 @@ impl WorkspaceNodeStatus {
         match self {
             Self::Running => "running",
             Self::Waiting => "waiting",
-            Self::Aborted => "aborted",
             Self::Completed => "completed",
         }
     }
@@ -161,7 +158,12 @@ pub struct WorkspaceTreeNode {
     pub can_approve: bool,
     pub can_retry: bool,
     pub can_resume_session: bool,
-    pub can_abort: bool,
+    /// 実行木のアーカイブが、プロセスを止めることになるか。
+    ///
+    /// 実行木を表す節だけが true になり得る。その実行木の Node のうち、
+    /// `NodeProcessPresence::archive_stops_process` が true のものが 1 つでもあれば true。
+    /// 画面は、true のときにアーカイブの確認を出す。
+    pub archive_stops_process: bool,
     pub can_archive: bool,
     pub display_command: Option<String>,
     pub shell: Option<String>,
@@ -180,13 +182,6 @@ pub(crate) fn node_failure_reason(
             .filter(|result| result.exit_code != 0)
             .map(|result| format!("Command exited with code {}", result.exit_code))
     })
-}
-
-pub(crate) fn aborted_node_reason(
-    status: crate::domain::workflow::NodeExecutionStatus,
-) -> Option<&'static str> {
-    (status == crate::domain::workflow::NodeExecutionStatus::Aborted)
-        .then_some("Workflow node aborted")
 }
 
 impl WorkspaceTreeNode {
@@ -327,13 +322,6 @@ pub enum WorkspaceStructureFact {
         node_execution_id: String,
         timestamp: f64,
     },
-    NodeFailed {
-        execution_id: String,
-        node_execution_id: String,
-        reason: String,
-        failure_kind: NodeExecutionFailureKind,
-        timestamp: f64,
-    },
     NodeApprovalRequested {
         execution_id: String,
         node_execution_id: String,
@@ -433,10 +421,7 @@ impl WorkspaceNodeClassification {
         };
         let node = if self.background_failure || self.status == WorkspaceNodeStatus::Waiting {
             Some(C::Attention)
-        } else if matches!(
-            self.status,
-            WorkspaceNodeStatus::Completed | WorkspaceNodeStatus::Aborted
-        ) {
+        } else if self.status == WorkspaceNodeStatus::Completed {
             Some(C::Idle)
         } else if self.delegate_waits_for_child {
             None
@@ -545,7 +530,6 @@ pub(crate) enum NodeTimestampObservation {
     Artifact(f64),
     Approval(f64),
     Completed(f64),
-    Failed(f64),
 }
 
 impl NodeTimestampObservation {
@@ -563,8 +547,7 @@ impl NodeTimestampObservation {
             match status {
                 NodeExecutionStatus::Running => None,
                 NodeExecutionStatus::WaitingApproval => Some(Self::Approval(execution_updated)),
-                NodeExecutionStatus::Succeeded => Some(Self::Completed(settled)),
-                NodeExecutionStatus::Aborted => Some(Self::Failed(settled)),
+                NodeExecutionStatus::Completed => Some(Self::Completed(settled)),
             },
         ]
         .into_iter()
@@ -610,12 +593,6 @@ impl NodeTimestampObservation {
                 timestamp,
                 ..
             } => (execution_id, node_execution_id, Self::Completed(*timestamp)),
-            F::NodeFailed {
-                execution_id,
-                node_execution_id,
-                timestamp,
-                ..
-            } => (execution_id, node_execution_id, Self::Failed(*timestamp)),
             _ => return None,
         };
         Some((execution, node, change))
@@ -628,8 +605,7 @@ impl NodeTimestampObservation {
             | Self::Prepared(time)
             | Self::Artifact(time)
             | Self::Approval(time)
-            | Self::Completed(time)
-            | Self::Failed(time) => time,
+            | Self::Completed(time) => time,
         }
     }
 

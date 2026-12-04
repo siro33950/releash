@@ -4,7 +4,7 @@ use crate::domain::workflow::{
     WorkspaceWorktreePath,
 };
 
-use super::{AbortExecutionCommand, ApprovalCommand, StartExecutionCommand, SubmitOutputCommand};
+use super::{ApprovalCommand, StartExecutionCommand, SubmitOutputCommand};
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct WorkflowRuntimeCommandPreflight;
@@ -16,15 +16,6 @@ impl WorkflowRuntimeCommandPreflight {
     ) -> Result<(), WorkflowError> {
         WorkflowDefinitionName::new(command.workflow_name.clone())?;
         WorkspaceWorktreePath::new(command.worktree_path.clone())?;
-        Ok(())
-    }
-
-    pub(crate) fn validate_abort_execution(
-        &self,
-        command: &AbortExecutionCommand,
-    ) -> Result<(), WorkflowError> {
-        crate::domain::workflow::ExecutionTreeId::new(command.execution_id.clone())?;
-        validate_optional_node_name(command.expected_node_name.as_deref())?;
         Ok(())
     }
 
@@ -60,11 +51,4 @@ impl WorkflowRuntimeCommandPreflight {
     ) -> Result<(), WorkflowError> {
         ExecutionTreeId::new(execution_id.to_string()).map(|_| ())
     }
-}
-
-fn validate_optional_node_name(value: Option<&str>) -> Result<(), WorkflowError> {
-    if let Some(value) = value {
-        NodeDefinitionName::new(value.to_string())?;
-    }
-    Ok(())
 }

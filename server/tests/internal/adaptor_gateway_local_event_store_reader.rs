@@ -608,13 +608,12 @@ pub(crate) mod canonical_runtime_owner_snapshot_tests {
     }
 
     #[test]
-    pub fn test_owner一覧_旧定義の完了とabortを除外してactiveだけを返す() {
+    pub fn test_owner一覧_旧定義の完了を除外してactiveだけを返す() {
         // Given
         let connection = connection_with_active_workflow_owners(1);
-        for (tree_id, terminal) in [
-            ("completed", NodeFact::ExecutionCompleted),
-            ("aborted", NodeFact::AbortRequested(Default::default())),
-        ] {
+        {
+            let tree_id = "completed";
+            let terminal = NodeFact::ExecutionCompleted;
             let fact = workflow_root("/snapshot/legacy");
             insert_root(&connection, tree_id, &fact);
             let mut detail: serde_json::Value = serde_json::from_str(

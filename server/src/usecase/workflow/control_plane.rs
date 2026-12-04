@@ -737,9 +737,6 @@ fn runtime_error_to_workflow_error(error: WorkflowRuntimeError) -> WorkflowError
         WorkflowRuntimeError::Technical(stopped) => WorkflowError::Technical(stopped),
         WorkflowRuntimeError::ExecutionNotFound(message)
         | WorkflowRuntimeError::SessionNotFound(message) => WorkflowError::NotFound(message),
-        error @ WorkflowRuntimeError::AlreadyActive(_) => {
-            WorkflowError::InvalidState(error.to_string())
-        }
         WorkflowRuntimeError::InvalidState(message) => WorkflowError::InvalidState(message),
         WorkflowRuntimeError::Conflict(message) => WorkflowError::Conflict(message),
         WorkflowRuntimeError::UnauthorizedWorktree(message) => WorkflowError::validation(message),

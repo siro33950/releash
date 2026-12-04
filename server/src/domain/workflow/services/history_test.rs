@@ -1,23 +1,42 @@
-pub(crate) mod tests {
-    use super::super::*;
+use super::retry_history_chains;
 
-    #[test]
-    fn aborted_node_history_entry_keeps_session_and_token_usage() {
-        let entry = aborted_node_history_entry(
-            "review".to_string(),
-            3,
-            Some("session-review".to_string()),
-            TokenUsage {
-                input_tokens: 5,
-                output_tokens: 8,
-            },
-            12.0,
-        );
+#[test]
+fn test_過去の試行を置き換え順に最新の実行へまとめる() {
+    // Given
+    let attempts = [
+        ("old", None),
+        ("second", Some("old")),
+        ("current", Some("second")),
+        ("unrelated", None),
+    ];
+    // When
+    let chains = retry_history_chains(attempts);
+    // Then
+    assert_eq!(
+        chains,
+        vec![(
+            "current".to_owned(),
+            vec!["old".to_owned(), "second".to_owned()]
+        )]
+    );
+}
 
-        assert_eq!(entry.node_name, "review");
-        assert_eq!(entry.attempt, 3);
-        assert_eq!(entry.session_id.as_deref(), Some("session-review"));
-        assert_eq!(entry.token_usage.unwrap().input_tokens, 5);
-        assert_eq!(entry.state, "aborted");
-    }
+#[test]
+fn same_retry_target_requires_matching_name_and_parent_scope() {
+    use crate::domain::workflow::services::history::same_retry_target;
+    // Given / When / Then
+    assert!(same_retry_target("work", None, "work", None));
+    assert!(!same_retry_target("work", None, "other", None));
+    assert!(!same_retry_target(
+        "work",
+        Some("lane-1"),
+        "work",
+        Some("lane-2")
+    ));
+    assert!(same_retry_target(
+        "work",
+        Some("lane-1"),
+        "work",
+        Some("lane-1")
+    ));
 }

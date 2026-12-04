@@ -13,7 +13,6 @@ fn running(name: &str) -> WorkflowExecutionSummary {
         started_at: 1.0,
         updated_at: 1.0,
         completed_at: None,
-        error_reason: None,
         total_token_usage: Default::default(),
     }
 }

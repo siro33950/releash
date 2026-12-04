@@ -561,13 +561,13 @@ struct WorkspacePaneView: View {
       }
     }
     .alert(
-      "実行をAbortしてArchiveしますか？",
+      "プロセスを停止してアーカイブしますか？",
       isPresented: Binding(
         get: { model.panes.archivingSession != nil },
         set: { if !$0 { model.panes.archivingSession = nil } })
     ) {
       Button("キャンセル", role: .cancel) { model.panes.archivingSession = nil }
-      Button("Abort and Archive", role: .destructive) {
+      Button("停止してアーカイブ", role: .destructive) {
         model.confirmArchiveSessionTab()
       }
     }

@@ -104,7 +104,7 @@ pub async fn test_隔離復旧_生成後かつ起動記録前のleafと合成子
         assert_eq!(attempts[0].id, node.id);
         assert_eq!(attempts[0].attempt, 1);
         assert_eq!(attempts[0].worktree.as_ref(), Some(worktree));
-        assert!(attempts.iter().all(|attempt| matches!(attempt.status, NodeExecutionStatus::Running | NodeExecutionStatus::Succeeded)));
+        assert!(attempts.iter().all(|attempt| matches!(attempt.status, NodeExecutionStatus::Running | NodeExecutionStatus::Completed)));
         assert_eq!(std::fs::read_to_string(format!("{}/keep", worktree.path)).unwrap(), "uncommitted");
     }
 }
@@ -167,7 +167,12 @@ pub async fn test_隔離起動_生成失敗後は自動で新しいattemptだけ
         .iter()
         .all(|failure| failure.record.operation != "workflow_node_start"));
     assert_eq!(attempts.len(), 2);
-    assert_eq!(attempts[0].status, NodeExecutionStatus::Aborted);
+    assert_eq!(attempts[0].status, NodeExecutionStatus::Completed);
+    assert_eq!(
+        attempts[0].superseded_by.as_deref(),
+        Some(attempts[1].id.as_str())
+    );
+    assert!(!attempts[0].is_active());
     assert_eq!(attempts[1].status, NodeExecutionStatus::Running);
     assert_eq!(attempts[1].attempt, 2);
     assert_ne!(attempts[0].worktree, attempts[1].worktree);
@@ -192,7 +197,7 @@ pub async fn test_隔離起動_生成失敗後は自動で新しいattemptだけ
             .node_execution(&attempts[0].id)
             .unwrap()
             .status,
-        NodeExecutionStatus::Aborted
+        NodeExecutionStatus::Completed
     );
 }
 
@@ -456,19 +461,16 @@ pub async fn test_起動再試行_停止する分類では最初のattemptだけ
 }
 
 #[tokio::test]
-pub async fn test_自動再試行_abortとshutdownは待機を終了し追加起動しない() {
+pub async fn test_自動再試行_archiveとshutdownは待機を終了し追加起動しない() {
     for abort in [true, false] {
+        // Given
         let fixture = Fixture::new(usize::MAX);
         let tree = fixture
             .start("  main: {worktree: isolated, session: {provider: codex}}")
             .await;
         assert_eq!(fixture.host.test_startup_retries().lock().await.len(), 1);
         if abort {
-            fixture
-                .host
-                .abort_workflow_execution(&fixture.app, &tree, None)
-                .await
-                .unwrap();
+            fixture.archive_tree(&tree).await.unwrap();
         } else {
             releashd::test_support::integration::daemon::DaemonUsecase::test_with_repository(
                 fixture.host.test_daemon().clone(),
@@ -541,6 +543,66 @@ pub async fn test_自動再試行_待機中の手動resume後に旧attemptを再
 }
 
 #[tokio::test]
+pub async fn test_自動再試行_archiveは準備中のsession起動を取り消す() {
+    // Given
+    let fixture = Fixture::new(0);
+    fixture
+        .sessions
+        .preparation_conflicts
+        .store(true, Ordering::SeqCst);
+    let tree = fixture
+        .start("  main: {session: {provider: codex, facets: {instruction: policy-confirmation}}}")
+        .await;
+    fixture
+        .sessions
+        .block_preparation
+        .store(true, Ordering::SeqCst);
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        fixture.sessions.preparation_entered.notified(),
+    )
+    .await
+    .unwrap();
+    fixture
+        .sessions
+        .preparation_conflicts
+        .store(false, Ordering::SeqCst);
+    // When / Then
+    let archive = fixture.archive_tree(&tree);
+    tokio::pin!(archive);
+    let archived = async {
+        loop {
+            let records = releashd::test_support::integration::workflow::read_tree_records(
+                &fixture.store,
+                &tree,
+            )
+            .await
+            .unwrap();
+            if records
+                .iter()
+                .any(|record| matches!(record.fact, NodeFact::ArchiveRequested(_)))
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::select! {
+            result = &mut archive => panic!("archive returned during preparation: {result:?}"),
+            _ = archived => {}
+        }
+        fixture.sessions.preparation_release.notify_one();
+        archive.await.unwrap();
+    })
+    .await
+    .unwrap();
+    fixture.wait_startup_retries().await;
+    assert!(fixture.sessions.live_sessions.lock().unwrap().is_empty());
+    assert!(fixture.sessions.activated.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 pub async fn test_自動再試行_shutdownは進行中の準備の終了を待つ() {
     let fixture = Fixture::new(0);
     fixture
@@ -590,6 +652,7 @@ pub async fn test_自動再試行_shutdownは進行中の準備の終了を待�
 
 #[tokio::test]
 pub async fn test_session起動_準備済みの旧attemptを除外して兄弟だけを起動する() {
+    // Given
     let (fixture, root) = Fixture::with_repository();
     let snapshot = fixture.persist_started(
         "  main: {fanout: {children: [one, two]}}\n  one: {session: {provider: codex, facets: {instruction: policy-confirmation}}}\n  two: {session: {provider: codex, facets: {instruction: policy-confirmation}}}", &root,
@@ -631,10 +694,11 @@ pub async fn test_session起動_準備済みの旧attemptを除外して兄弟�
         .await
         .unwrap()[&snapshot.execution_id]
         .clone();
+    // When / Then
     assert_eq!(after.node_executions.len(), 4);
     assert_eq!(
         after.node_execution(&first.id).unwrap().status,
-        NodeExecutionStatus::Aborted
+        NodeExecutionStatus::Completed
     );
     assert_eq!(fixture.sessions.activated.lock().unwrap().len(), 2);
     assert!(!fixture
@@ -837,6 +901,7 @@ pub async fn session_resume_requires_confirmed_absence_and_manual_retry_is_rejec
 
 #[tokio::test]
 pub async fn resume_without_a_conversation_starts_a_new_attempt_even_when_the_worktree_exists() {
+    // Given
     let (fixture, root) = Fixture::with_repository();
     let id = fixture
         .start_at(
@@ -871,8 +936,14 @@ pub async fn resume_without_a_conversation_starts_a_new_attempt_even_when_the_wo
         .await
         .unwrap();
     let nodes = &executions[&id].node_executions;
+    // When / Then
     assert_eq!(nodes.len(), 2);
-    assert_eq!(nodes[0].status, NodeExecutionStatus::Aborted);
+    assert_eq!(nodes[0].status, NodeExecutionStatus::Completed);
+    assert_eq!(
+        nodes[0].superseded_by.as_deref(),
+        Some(nodes[1].id.as_str())
+    );
+    assert!(!nodes[0].is_active());
     assert_eq!(nodes[1].attempt, 2);
     assert_ne!(nodes[1].session_id, previous.session_id);
     let instructions = fixture.sessions.initial_instructions.lock().unwrap();
@@ -882,7 +953,8 @@ pub async fn resume_without_a_conversation_starts_a_new_attempt_even_when_the_wo
 }
 
 #[tokio::test]
-pub async fn missing_worktree_rejects_command_retry_but_does_not_prevent_abort() {
+pub async fn missing_worktree_rejects_command_retry_but_does_not_prevent_archive() {
+    // Given
     let mut fixture = Fixture::new(0);
     *fixture.host.test_worktree_resolver_mut() = Arc::new(CanonicalizingWorktreeResolver);
     let missing = fixture._directory.path().join("missing");
@@ -897,6 +969,7 @@ pub async fn missing_worktree_rejects_command_retry_but_does_not_prevent_abort()
         .await
         .unwrap();
     let node = &snapshot.node_executions[0];
+    // When / Then
     assert!(fixture
         .host
         .test_worktree_resolver()
@@ -918,11 +991,7 @@ pub async fn missing_worktree_rejects_command_retry_but_does_not_prevent_abort()
             .contains("execution worktree does not exist"),
         "{error}"
     );
-    fixture
-        .host
-        .abort_workflow_execution(&fixture.app, &id, None)
-        .await
-        .unwrap();
+    fixture.archive_tree(&id).await.unwrap();
     let folded = releashd::test_support::integration::workflow::fold_tree_from(
         &releashd::test_support::integration::workflow::FactLogReadBackend::Live(
             fixture.store.clone(),
@@ -934,7 +1003,7 @@ pub async fn missing_worktree_rejects_command_retry_but_does_not_prevent_abort()
     .unwrap();
     assert_eq!(
         folded.aggregate.node_executions[0].status,
-        NodeExecutionStatus::Aborted
+        NodeExecutionStatus::Running
     );
     assert!(fixture
         .host
@@ -1141,7 +1210,7 @@ pub async fn test_command再試行_プロセス無しでフォルダがあれば
             .unwrap()
             .unwrap();
             if current.aggregate.node_executions.last().unwrap().status
-                == NodeExecutionStatus::Succeeded
+                == NodeExecutionStatus::Completed
             {
                 assert_eq!(
                     current
@@ -1173,12 +1242,12 @@ pub async fn test_command再試行_プロセス無しでフォルダがあれば
     assert_eq!(folded.aggregate.node_executions.len(), 2);
     assert_eq!(
         folded.aggregate.node_executions[0].status,
-        NodeExecutionStatus::Aborted
+        NodeExecutionStatus::Completed
     );
     let next = &folded.aggregate.node_executions[1];
     assert_ne!(next.id, old.id);
     assert_eq!(next.attempt, 2);
-    assert_eq!(next.status, NodeExecutionStatus::Succeeded);
+    assert_eq!(next.status, NodeExecutionStatus::Completed);
     assert!(
         releashd::test_support::integration::workflow::read_tree_records(
             &fixture.store,
@@ -1387,7 +1456,7 @@ pub async fn test_空の隔離fanout_記録で完了が導出されても準備�
 #[tokio::test]
 pub async fn test_隔離合成子競合_最新記録で子開始を再評価し競合を障害にしない() {
     const CONFLICT_COUNT: usize = 5;
-    for change in ["sibling", "abort", "exhausted"] {
+    for change in ["sibling", "archive", "exhausted"] {
         for kind in ["sequence", "fanout"] {
             // Given
             let fixture = Fixture::new(0);
@@ -1424,27 +1493,33 @@ pub async fn test_隔離合成子競合_最新記録で子開始を再評価し�
                     || Arc::strong_count(&commit_lock) > 1,
                 )
                 .await;
-                releashd::test_support::integration::workflow::append_facts_for_events(
-                    &fixture.store,
-                    &[if change == "abort" {
-                        WorkflowEvent::ExecutionAborted {
-                            execution_id: snapshot.execution_id.clone(),
-                            aborted_node: None,
-                            timestamp: current_timestamp(),
-                        }
-                    } else {
-                        WorkflowEvent::CommandSpawned {
+                if change == "archive" {
+                    use releashd::test_support::integration::workflow::{
+                        ExecutionTreeArchiveFactRepository, ExecutionTreeArchiveRepository,
+                        ExecutionTreeId,
+                    };
+                    ExecutionTreeArchiveFactRepository::new(fixture.store.clone())
+                        .archive(
+                            &ExecutionTreeId::new(snapshot.execution_id.clone()).unwrap(),
+                            current_timestamp(),
+                        )
+                        .await
+                        .unwrap();
+                } else {
+                    releashd::test_support::integration::workflow::append_facts_for_events(
+                        &fixture.store,
+                        &[WorkflowEvent::CommandSpawned {
                             execution_id: snapshot.execution_id.clone(),
                             node_execution_id: sibling.id.clone(),
                             display_command: format!("external-{attempt}"),
                             shell: None,
                             cwd: None,
                             timestamp: current_timestamp(),
-                        }
-                    }],
-                )
-                .await
-                .unwrap();
+                        }],
+                    )
+                    .await
+                    .unwrap();
+                }
                 if attempt + 1 == attempts {
                     drop(guard);
                     break;
@@ -1461,7 +1536,7 @@ pub async fn test_隔離合成子競合_最新記録で子開始を再評価し�
 
             // Then
             match change {
-                "abort" => assert!(result.unwrap().is_none()),
+                "archive" => assert!(result.unwrap().is_none()),
                 _ => {
                     let (_, decision) = result.unwrap().unwrap();
                     assert!(matches!(decision,
@@ -1492,11 +1567,7 @@ pub async fn test_隔離合成子競合_最新記録で子開始を再評価し�
                 .unwrap();
             assert_eq!(
                 execution.node_execution(&target.id).unwrap().status,
-                if change == "abort" {
-                    NodeExecutionStatus::Aborted
-                } else {
-                    NodeExecutionStatus::Running
-                }
+                NodeExecutionStatus::Running
             );
         }
     }
@@ -1692,7 +1763,7 @@ pub async fn test_session再開_完了したnodeは状態を変えずに会話�
     assert_eq!(completed.state(), &RuntimeExecutionState::Completed);
     assert_eq!(
         completed.node_executions[0].status,
-        NodeExecutionStatus::Succeeded
+        NodeExecutionStatus::Completed
     );
     fixture.sessions.live_sessions.lock().unwrap().clear();
     let resume = || {
@@ -1722,7 +1793,7 @@ pub async fn test_session再開_完了したnodeは状態を変えずに会話�
     assert_eq!(resumed.node_executions.len(), 1);
     assert_eq!(
         resumed.node_executions[0].status,
-        NodeExecutionStatus::Succeeded
+        NodeExecutionStatus::Completed
     );
 
     // Given

@@ -19,23 +19,24 @@ pub(crate) mod tests {
         execution
     }
 
-    fn aborted_event() -> WorkflowEvent {
-        WorkflowEvent::ExecutionAborted {
+    fn completed_event() -> WorkflowEvent {
+        WorkflowEvent::ExecutionCompleted {
             execution_id: "execution".into(),
-            aborted_node: None,
+            total_token_usage: Default::default(),
             timestamp: 1.0,
         }
     }
 
     #[tokio::test]
     async fn persistence_failure_keeps_exact_pre_commit_aggregate_and_releases_no_effects() {
+        // Given
         let mut live = ExecutionTree::restore(RuntimeExecutionState::Running);
         let before = live.clone();
         let prepared = PreparedWorkflowTransaction::observe(&live, |candidate| {
-            let outcome = candidate.abort();
+            let outcome = candidate.complete();
             Ok(WorkflowRuntimeDecision {
                 outcome,
-                events: vec![aborted_event()],
+                events: vec![completed_event()],
                 effects: vec![WorkflowRuntimeEffect::BroadcastState],
             })
         })
@@ -44,6 +45,7 @@ pub(crate) mod tests {
             .persist(&mut live, |_| std::future::ready(Err("disk")))
             .await;
 
+        // When / Then
         assert!(matches!(
             result,
             Err(WorkflowTransactionCommitError::Persistence("disk"))
@@ -53,12 +55,13 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn effects_become_available_only_after_durable_persistence() {
+        // Given
         let mut live = ExecutionTree::restore(RuntimeExecutionState::Running);
         let prepared = PreparedWorkflowTransaction::observe(&live, |candidate| {
-            let outcome = candidate.abort();
+            let outcome = candidate.complete();
             Ok(WorkflowRuntimeDecision {
                 outcome,
-                events: vec![aborted_event()],
+                events: vec![completed_event()],
                 effects: vec![WorkflowRuntimeEffect::BroadcastState],
             })
         })
@@ -68,19 +71,21 @@ pub(crate) mod tests {
             .await
             .unwrap();
 
+        // When / Then
         assert_eq!(durable.outcome(), TransitionOutcome::Applied);
         assert_eq!(
             durable.into_effects(),
             vec![WorkflowRuntimeEffect::BroadcastState]
         );
-        assert_eq!(live.state(), &RuntimeExecutionState::Aborted);
+        assert_eq!(live.state(), &RuntimeExecutionState::Completed);
     }
 
     #[tokio::test]
     async fn already_applied_observation_persists_event_without_changing_aggregate() {
+        // Given
         let mut live = ExecutionTree::restore(RuntimeExecutionState::Running);
         let before = live.clone();
-        let event = aborted_event();
+        let event = completed_event();
         let prepared = PreparedWorkflowTransaction::capture_with_outcome(
             before.clone(),
             before.clone(),
@@ -99,6 +104,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
 
+        // When / Then
         assert_eq!(durable.outcome(), TransitionOutcome::AlreadyApplied);
         assert_eq!(persisted, vec![event]);
         assert_eq!(live, before);
@@ -106,12 +112,19 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn newly_terminal_session_stop_effect_becomes_available_after_persistence() {
+        // Given
         let mut live = execution_with_attached_session();
         let prepared = PreparedWorkflowTransaction::observe(&live, |candidate| {
-            let outcome = candidate.abort_node_execution("node-execution", 2.0);
+            for signal in [
+                crate::domain::workflow::NodeCompletionSignal::Submit,
+                crate::domain::workflow::NodeCompletionSignal::Stop,
+            ] {
+                candidate.record_node_completion_signal("node-execution", signal, 2.0);
+            }
+            let outcome = candidate.complete_node_execution("node-execution", None, None, 2.0);
             Ok(WorkflowRuntimeDecision {
                 outcome,
-                events: vec![aborted_event()],
+                events: vec![completed_event()],
                 effects: vec![WorkflowRuntimeEffect::BroadcastState],
             })
         })
@@ -122,6 +135,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
 
+        // When / Then
         assert_eq!(
             durable.into_effects(),
             vec![
@@ -136,12 +150,13 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn newly_terminal_session_persistence_failure_keeps_active_aggregate() {
+        // Given
         let mut live = execution_with_attached_session();
         let prepared = PreparedWorkflowTransaction::observe(&live, |candidate| {
-            let outcome = candidate.abort_node_execution("node-execution", 2.0);
+            let outcome = candidate.complete_node_execution("node-execution", None, None, 2.0);
             Ok(WorkflowRuntimeDecision {
                 outcome,
-                events: vec![aborted_event()],
+                events: vec![completed_event()],
                 effects: vec![WorkflowRuntimeEffect::BroadcastState],
             })
         })
@@ -151,6 +166,7 @@ pub(crate) mod tests {
             .persist(&mut live, |_| std::future::ready(Err("disk")))
             .await;
 
+        // When / Then
         assert!(matches!(
             result,
             Err(WorkflowTransactionCommitError::Persistence("disk"))
@@ -164,18 +180,19 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn stale_candidate_is_rejected_without_persistence() {
+        // Given
         let live = ExecutionTree::restore(RuntimeExecutionState::Running);
         let prepared = PreparedWorkflowTransaction::observe(&live, |candidate| {
-            let outcome = candidate.abort();
+            let outcome = candidate.complete();
             Ok(WorkflowRuntimeDecision {
                 outcome,
-                events: vec![aborted_event()],
+                events: vec![completed_event()],
                 effects: Vec::new(),
             })
         })
         .unwrap();
         let mut stale = ExecutionTree::restore(RuntimeExecutionState::Running);
-        stale.abort();
+        stale.complete();
         let mut persisted = false;
 
         let result = prepared
@@ -185,6 +202,7 @@ pub(crate) mod tests {
             })
             .await;
 
+        // When / Then
         assert!(matches!(
             result,
             Err(WorkflowTransactionCommitError::StaleCandidate)

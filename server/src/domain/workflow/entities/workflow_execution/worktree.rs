@@ -2,14 +2,14 @@ use super::*;
 
 impl ExecutionTree {
     pub fn can_prepare_node_worktree(&self, node_execution_id: &str) -> bool {
-        self.state() != &RuntimeExecutionState::Aborted
+        !self.is_archived()
             && self.node_execution(node_execution_id).is_some_and(|node| {
                 node.can_start_process()
                     || node.kind.is_composite_kind()
                         && matches!(
                             node.status,
                             RuntimeNodeExecutionStatus::Running
-                                | RuntimeNodeExecutionStatus::Succeeded
+                                | RuntimeNodeExecutionStatus::Completed
                         )
             })
     }
@@ -77,7 +77,7 @@ impl ExecutionTree {
         let node = self.node_execution(scope_id).ok_or_else(|| {
             crate::domain::workflow::WorkflowError::invalid_state("composite execution is missing")
         })?;
-        if node.status == RuntimeNodeExecutionStatus::Succeeded {
+        if node.status == RuntimeNodeExecutionStatus::Completed {
             let ancestors = std::iter::successors(Some(node), |node| {
                 node.parent
                     .as_ref()

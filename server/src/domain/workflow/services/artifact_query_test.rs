@@ -131,10 +131,8 @@ impl Log {
 
 #[test]
 fn test_終端の成果_定義なしで子孫を復元し終端後の事実を無視する() {
-    for terminal in [
-        NodeFact::ExecutionCompleted,
-        NodeFact::AbortRequested(Default::default()),
-    ] {
+    {
+        let terminal = NodeFact::ExecutionCompleted;
         for keep_definition in [false, true] {
             // Given
             let mut log = Log::new("  main: {sequence: {children: [group, other]}}\n  group: {worktree: isolated, fanout: {children: [work]}}\n  work: {worktree: isolated, session: {provider: codex}}\n  other: {command: true}");
@@ -281,7 +279,7 @@ fn test_隔離合成子の成果_入れ子と同名slotを混ぜず最後に完�
 }
 
 #[test]
-fn test_隔離合成子の成果_承認までは未提出で中止後も確定済みの成果を保持する() {
+fn test_隔離合成子の成果_承認までは未提出でarchive後も確定済みの成果を保持する() {
     // Given
     let mut log = Log::new("  main: {worktree: isolated, completion: {require: approval}, sequence: {children: [work]}}\n  work: {session: {provider: codex}}");
     log.start("main-id", "main", None, 1);
@@ -301,7 +299,12 @@ fn test_隔離合成子の成果_承認までは未提出で中止後も確定�
     );
     let output = log.output("main").unwrap();
     assert_eq!(output.produced_at, 5.0);
-    log.fact("main-id", NodeFact::AbortRequested(Default::default()));
+    log.fact(
+        "main-id",
+        NodeFact::ArchiveRequested(crate::domain::workflow::ArchiveRequestedFact {
+            archived_at: 8.0,
+        }),
+    );
     assert_eq!(log.output("main"), Some(output));
 }
 
@@ -343,7 +346,7 @@ fn test_隔離合成子の成果_失敗したslotの再試行では旧attemptの
 }
 
 #[test]
-fn test_隔離合成子の成果_途中の中止と欠損したrepository_rootから成果を捏造しない() {
+fn test_隔離合成子の成果_途中のarchiveと欠損したrepository_rootから成果を捏造しない() {
     // Given
     let mut log = Log::new("  main: {worktree: isolated, sequence: {children: [work]}}\n  work: {session: {provider: codex}}");
     log.start("main-id", "main", None, 1);
@@ -354,7 +357,12 @@ fn test_隔離合成子の成果_途中の中止と欠損したrepository_root�
         1,
     );
     log.submit("work-id", None);
-    log.fact("main-id", NodeFact::AbortRequested(Default::default()));
+    log.fact(
+        "main-id",
+        NodeFact::ArchiveRequested(crate::domain::workflow::ArchiveRequestedFact {
+            archived_at: 8.0,
+        }),
+    );
     // When / Then
     assert!(log.output("main").is_none());
     log.records.pop();
@@ -645,7 +653,7 @@ fn test_空の隔離fanout_保存事実だけからworktree成果と完了を復
         output.value,
         serde_json::json!({"worktree": {"branch": "releash/isolated/main-id-a1", "path": "/repo-worktrees/.releash-isolated/main-id-a1"}})
     );
-    assert_eq!(folded.aggregate.node_execution("main-id").unwrap().status, crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecutionStatus::Succeeded);
+    assert_eq!(folded.aggregate.node_execution("main-id").unwrap().status, crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecutionStatus::Completed);
     assert_eq!(
         fact_replay::derive_read_model(&folded).status,
         crate::domain::workflow::ExecutionStatus::Completed
@@ -653,9 +661,9 @@ fn test_空の隔離fanout_保存事実だけからworktree成果と完了を復
 }
 
 #[test]
-fn test_空の隔離fanout_承認待ちと生成失敗と中止を完了へ置き換えない() {
+fn test_空の隔離fanout_承認待ちと生成失敗とarchiveを完了へ置き換えない() {
     // Given
-    for outcome in ["approval", "failure", "abort"] {
+    for outcome in ["approval", "failure", "archive"] {
         let completion = if outcome != "failure" {
             ", completion: {require: approval}"
         } else {
@@ -675,7 +683,12 @@ fn test_空の隔離fanout_承認待ちと生成失敗と中止を完了へ置�
                     },
                 ),
             ),
-            "abort" => log.fact("main-id", NodeFact::AbortRequested(Default::default())),
+            "archive" => log.fact(
+                "main-id",
+                NodeFact::ArchiveRequested(crate::domain::workflow::ArchiveRequestedFact {
+                    archived_at: 8.0,
+                }),
+            ),
             _ => {}
         }
         // Then
@@ -725,26 +738,28 @@ fn test_空の隔離fanout_動的itemsと後続nodeの事実をliveと同じ順�
 }
 
 #[test]
-fn test_空の隔離fanout_承認なしでも保存済みabortと後続failureを保持する() {
+fn test_空の隔離fanout_承認なしでも保存済みarchiveと後続failureを保持する() {
     // Given
-    for parent_abort in [false, true] {
-        for failure_after_abort in [false, true] {
-            let prefix = if parent_abort {
+    for parent_archive in [false, true] {
+        for failure_after_archive in [false, true] {
+            let prefix = if parent_archive {
                 "  root: {sequence: {children: [main]}}\n"
             } else {
                 ""
             };
             let mut log = Log::new(&format!("{prefix}  main: {{worktree: isolated, fanout: {{items: [], children: [work]}}}}\n  work: {{session: {{provider: codex}}}}"));
-            let parent = parent_abort.then(|| {
+            let parent = parent_archive.then(|| {
                 log.start("root-id", "root", None, 1);
                 ExecutionParentRef::sequence_child("root-id")
             });
             log.start("main-id", "main", parent, 1);
             log.fact(
-                if parent_abort { "root-id" } else { "main-id" },
-                NodeFact::AbortRequested(Default::default()),
+                if parent_archive { "root-id" } else { "main-id" },
+                NodeFact::ArchiveRequested(crate::domain::workflow::ArchiveRequestedFact {
+                    archived_at: 8.0,
+                }),
             );
-            if failure_after_abort {
+            if failure_after_archive {
                 log.fact("main-id", NodeFact::RuntimeFailureObserved(crate::domain::workflow::RuntimeFailureObservedFact {
                     reason: "creation failed".into(),
                     failure_kind: crate::domain::workflow::NodeExecutionFailureKind::InfrastructureCrash,
@@ -759,7 +774,7 @@ fn test_空の隔離fanout_承認なしでも保存済みabortと後続failure�
             assert!(output.is_none());
             assert_eq!(
                 fact_replay::derive_read_model(&folded).status,
-                crate::domain::workflow::ExecutionStatus::Aborted
+                crate::domain::workflow::ExecutionStatus::Running
             );
             let node = folded.aggregate.node_execution("main-id").unwrap();
             assert!(node.artifact.is_none());
@@ -855,7 +870,7 @@ fn test_delegate_保存事実の再生は注入前後と同一内容の再提出
     let tree = fact_replay::fold_execution_tree("tree", &log.records)
         .unwrap()
         .unwrap();
-    assert_eq!(tree.aggregate.node_execution("parent").unwrap().status, crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecutionStatus::Succeeded);
+    assert_eq!(tree.aggregate.node_execution("parent").unwrap().status, crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecutionStatus::Completed);
     assert_eq!(
         log.output("main").unwrap().value,
         serde_json::json!({"done": false, "child": {"passed": false, "round": 2}})

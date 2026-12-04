@@ -5,7 +5,7 @@
 //! 範囲と兄弟参照の解決空間はこのスコープに閉じ、同じ部品 sequence を再訪する
 //! たび新しいスコープが生まれてカウントはフレッシュになる。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::domain::workflow::services::routing::{route_in_scope, RouteDecision};
 use crate::domain::workflow::value_objects::RuntimeArtifact;
@@ -148,11 +148,7 @@ impl ExecutionTree {
                     .is_some_and(|parent| parent.parent_id == scope_id)
             })
             .collect();
-        let replaced: HashSet<_> = children
-            .iter()
-            .filter_map(|child| self.runtime.retry_predecessors.get(&child.id))
-            .collect();
-        children.retain(|child| !replaced.contains(&child.id));
+        children.retain(|child| child.superseded_by.is_none());
         children
     }
 
@@ -190,7 +186,7 @@ impl ExecutionTree {
                     children.len() >= count * fanout.children.len()
                         && children
                             .iter()
-                            .all(|child| child.status == NodeExecutionStatus::Succeeded)
+                            .all(|child| child.status == NodeExecutionStatus::Completed)
                 })
                 .map(|_| RouteDecision::Completed)),
             _ => Ok(None),
@@ -207,7 +203,7 @@ impl ExecutionTree {
     ) -> Result<Option<(NodeExecutionStatus, Option<serde_json::Value>)>, WorkflowError> {
         let children = self.scope_children(scope_id);
         use NodeExecutionStatus as S;
-        if status == S::Aborted || status == S::WaitingApproval && !approved {
+        if status == S::WaitingApproval && !approved {
             return Ok(None);
         }
         if let NodeKind::Fanout(fanout) = &node.kind {
@@ -218,7 +214,7 @@ impl ExecutionTree {
         let status = if !approved && node.requires_approval_completion() {
             S::WaitingApproval
         } else {
-            S::Succeeded
+            S::Completed
         };
         if status == S::WaitingApproval {
             return Ok(Some((status, None)));
@@ -252,7 +248,7 @@ impl ExecutionTree {
             match &node.kind {
                 NodeKind::Sequence(_) => {
                     artifacts.remove(&key);
-                    if child.status == S::Succeeded {
+                    if child.status == S::Completed {
                         if let Some(value) = &child.artifact {
                             artifacts.insert(key, value.clone());
                         }

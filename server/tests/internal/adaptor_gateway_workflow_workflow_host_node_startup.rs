@@ -34,7 +34,7 @@ async fn test_一時失敗の再起動_保存済み実行を読み直しleafと�
             NodeStart::InjectDelegate(_) => panic!("unexpected delegate injection"),
             NodeStart::PrepareComposite(_) => assert!(nodes.contains("children")),
         }
-        fixture.host.abort_workflow_execution(&fixture.app, &started.execution_id, None).await.unwrap();
+        fixture.archive_tree(&started.execution_id).await.unwrap();
         assert!(gateway.restart(id, AttemptProgress::Continue).await.unwrap().is_none());
         assert!(fixture.sessions.prepared.lock().unwrap().is_empty());
     }

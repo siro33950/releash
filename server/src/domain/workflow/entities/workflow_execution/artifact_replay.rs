@@ -61,7 +61,7 @@ impl ExecutionTree {
     ) -> Result<(), String> {
         let timestamp = child.completed_at.unwrap_or(child.started_at);
         match child.status {
-            RuntimeNodeExecutionStatus::Succeeded => {
+            RuntimeNodeExecutionStatus::Completed => {
                 if child.kind == NodeKindName::Session {
                     if let Some(target) = self
                         .runtime

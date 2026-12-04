@@ -127,10 +127,4 @@ pub enum WorkflowEvent {
         total_token_usage: TokenUsage,
         timestamp: f64,
     },
-    ExecutionAborted {
-        execution_id: String,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        aborted_node: Option<String>,
-        timestamp: f64,
-    },
 }

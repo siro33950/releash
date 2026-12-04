@@ -5,8 +5,8 @@ use std::sync::Arc;
 use super::fact_log::{self, FactLogReadBackend};
 use crate::adaptor::gateway::local_event_store::LocalEventStore;
 use crate::domain::workflow::{
-    ExecutionTreeArchiveCandidate, ExecutionTreeArchiveRepository, ExecutionTreeArchiveTarget,
-    ExecutionTreeId, NodeFact, WorkflowError,
+    ExecutionTreeArchiveCandidate, ExecutionTreeArchiveRepository, ExecutionTreeId, NodeFact,
+    WorkflowError,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -254,29 +254,13 @@ impl ExecutionTreeArchiveRepository for ExecutionTreeArchiveFactRepository {
         }
     }
 
-    async fn target(
-        &self,
-        execution_id: &str,
-    ) -> Result<ExecutionTreeArchiveTarget, WorkflowError> {
-        let folded = self.archive_tree(execution_id).await?;
-        let status =
-            crate::domain::workflow::services::fact_replay::derive_read_model(&folded).status;
-        Ok(ExecutionTreeArchiveTarget {
-            execution_id: execution_id.to_string(),
-            worktree_path: folded.root.worktree_path,
-            workspace_identity: folded.root.workspace_identity,
-            repository_root: folded.root.repository_root,
-            status,
-        })
-    }
-
     async fn archive(
         &self,
         execution_id: &ExecutionTreeId,
         archived_at: f64,
     ) -> Result<(), WorkflowError> {
         let mut tree = self.archive_tree(execution_id.as_str()).await?;
-        if let Some(fact) = tree.aggregate.archive(archived_at)? {
+        if let Some(fact) = tree.aggregate.archive(archived_at) {
             return self.append(execution_id.as_str(), fact, archived_at).await;
         }
         Ok(())

@@ -14,7 +14,6 @@ fn client_priority_level(path: &str) -> Option<&'static str> {
         | "StartStateSubscription"
         | "StopStateSubscription" => Some("interactive"),
         "StartWorkflow"
-        | "AbortWorkflow"
         | "ApproveWorkspaceNode"
         | "RetryWorkspaceNode"
         | "ResumeWorkspaceSessionNode"
@@ -484,7 +483,7 @@ pub async fn compose(
         ),
     );
     let editor_launcher = Arc::new(adaptor::gateway::external_editor::NativeEditorLauncherGateway);
-    let (workflow_usecase, workspace_query_service) =
+    let workflow_usecase =
         adaptor::controller::wiring::build_workflow_services_with_repository_worktrees(
             failure_store.clone(),
             git_usecase.clone(),
@@ -553,7 +552,6 @@ pub async fn compose(
                 node_processes,
                 git_usecase: git_usecase.clone(),
                 app_config: config_repository.clone(),
-                workspace_query: workspace_query_service.clone(),
                 agent_session_launch: agent_session_launch.clone(),
                 agent_session_initial_instruction: agent_session_initial_instruction.clone(),
                 agent_session_lifecycle: agent_session_lifecycle.clone(),

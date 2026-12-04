@@ -843,12 +843,4 @@ extension AppModel {
       _ = try await client.retryWorkspaceNode(request: request, headers: self.headers).result.get()
     }
   }
-  func abortExecution(id: String) {
-    guard let client else { return }
-    var request = Releash_Client_V1_AbortWorkflowRequest()
-    request.executionID = id
-    perform {
-      _ = try await client.abortWorkflow(request: request, headers: self.headers).result.get()
-    }
-  }
 }

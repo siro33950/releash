@@ -106,8 +106,7 @@ pub struct FanoutSlot {
 pub enum NodeExecutionStatus {
     Running,
     WaitingApproval,
-    Succeeded,
-    Aborted,
+    Completed,
 }
 
 impl NodeExecutionStatus {
@@ -136,7 +135,7 @@ impl NodeExecutionStatus {
         if !self.accepts_approval(workflow) {
             return false;
         }
-        *self = Self::Succeeded;
+        *self = Self::Completed;
         *completed_at = Some(timestamp);
         true
     }
@@ -145,16 +144,6 @@ impl NodeExecutionStatus {
         !kind.is_composite_kind()
             && (self == Self::Running
                 || (kind == NodeKindName::Session && self == Self::WaitingApproval))
-    }
-
-    pub(crate) fn can_retry_in_execution(
-        self,
-        execution_active: bool,
-        kind: NodeKindName,
-        presence: NodeProcessPresence,
-        latest: impl FnOnce() -> bool,
-    ) -> bool {
-        execution_active && self.can_retry(kind, presence) && latest()
     }
 
     pub fn can_retry(self, kind: NodeKindName, presence: NodeProcessPresence) -> bool {
@@ -168,13 +157,18 @@ impl NodeExecutionStatus {
         match self {
             Self::Running => "running",
             Self::WaitingApproval => "waiting_approval",
-            Self::Succeeded => "succeeded",
-            Self::Aborted => "aborted",
+            Self::Completed => "completed",
         }
     }
 
     pub fn is_active(self) -> bool {
         matches!(self, Self::Running | Self::WaitingApproval)
+    }
+
+    /// 成果を出して完了した実行の状態か。`superseded_by` は、その実行を置き換えた実行の ID である。
+    /// 新しい attempt に置き換えられた実行は、状態が `Completed` でも含まない。
+    pub fn completed_with_result(self, superseded_by: Option<&str>) -> bool {
+        self == Self::Completed && superseded_by.is_none()
     }
 }
 
@@ -188,6 +182,12 @@ pub struct NodeExecution {
     pub kind: NodeKindName,
     pub attempt: u32,
     pub status: NodeExecutionStatus,
+    /// この実行を置き換えた、新しい attempt の NodeExecution の ID。
+    /// 置き換えられていなければ None。
+    ///
+    /// 置き換えられた実行の `status` は `Completed` である。
+    /// 成果を出して完了した実行と区別するときは、この値を見る。
+    pub superseded_by: Option<String>,
     pub process_presence: NodeProcessPresence,
     pub session_id: Option<String>,
     pub display_command: Option<String>,
@@ -215,6 +215,15 @@ impl NodeProcessPresence {
         kind == NodeKindName::Session && self == Self::ConfirmedAbsent
     }
 
+    /// 実行木のアーカイブが、この Node のプロセスを止めることになるか。
+    ///
+    /// Session と Command の Node で、プロセスが居ないと確かめられていないときに true。
+    /// 在否が不明の Node は、プロセスが居るものとして扱う。
+    /// Sequence と Fanout の Node はプロセスを持たないので false。
+    pub fn archive_stops_process(self, kind: NodeKindName) -> bool {
+        !kind.is_composite_kind() && self != Self::ConfirmedAbsent
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Live => "live",
@@ -225,8 +234,22 @@ impl NodeProcessPresence {
 }
 
 impl NodeExecution {
+    /// 今も進む実行か。
+    ///
+    /// 完了した実行は進まない。新しい attempt に置き換えられた実行も、完了した実行である。
+    pub fn is_active(&self) -> bool {
+        self.status.is_active()
+    }
+
+    /// 成果を出して完了した実行か。新しい attempt に置き換えられた実行は含まない。
+    pub fn completed_with_result(&self) -> bool {
+        self.status
+            .completed_with_result(self.superseded_by.as_deref())
+    }
+
+    /// Retry できるか。置き換えられた実行は Retry できない。
     pub fn can_retry(&self) -> bool {
-        self.status.can_retry(self.kind, self.process_presence)
+        self.is_active() && self.status.can_retry(self.kind, self.process_presence)
     }
 
     pub fn can_resume_session(&self) -> bool {

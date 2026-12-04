@@ -417,14 +417,9 @@ pub(crate) mod append_contract_tests {
         let meta = test_fact_meta("unavailable-tree", "unavailable-node");
 
         // When: 事実行を追記する
-        let error = append_single_fact(
-            &store,
-            &meta,
-            &NodeFact::AbortRequested(Default::default()),
-            1_000,
-        )
-        .await
-        .unwrap_err();
+        let error = append_single_fact(&store, &meta, &NodeFact::ExecutionCompleted, 1_000)
+            .await
+            .unwrap_err();
 
         // Then: 失敗が握りつぶされず呼び出し元へ返り、行は記録されない
         assert_eq!(
@@ -1187,13 +1182,13 @@ pub(crate) mod round_trip_tests {
             tree.aggregate
                 .node_execution("a-exec")
                 .map(|node| node.status),
-            Some(RuntimeNodeExecutionStatus::Succeeded)
+            Some(RuntimeNodeExecutionStatus::Completed)
         );
         assert_eq!(
             tree.aggregate
                 .node_execution("run-exec")
                 .map(|node| node.status),
-            Some(RuntimeNodeExecutionStatus::Succeeded)
+            Some(RuntimeNodeExecutionStatus::Completed)
         );
         assert!(tree.root.definition.is_some());
         let NodeFact::Started(started) = releashd::test_support::integration::workflow::decode(
@@ -1368,7 +1363,6 @@ pub(crate) mod terminal_fact_tests {
             started_at: 1.0,
             updated_at: 2.0,
             completed_at: Some(2.0),
-            error_reason: None,
             total_token_usage: Default::default(),
         };
 
@@ -1449,16 +1443,13 @@ pub(crate) mod terminal_fact_tests {
             expected.aggregate.node_execution("root").unwrap().status,
             releashd::test_support::integration::workflow::NodeExecutionStatus::WaitingApproval
         );
-        expected.aggregate.replay_aborted_at(4.0, None);
+        expected
+            .aggregate
+            .replay_terminal_fact(&NodeFact::ExecutionCompleted, 4.0);
         let expected = releashd::test_support::integration::workflow::derive_read_model(&expected);
-        append_single_fact(
-            &store,
-            &root,
-            &NodeFact::AbortRequested(Default::default()),
-            4_000,
-        )
-        .await
-        .unwrap();
+        append_single_fact(&store, &root, &NodeFact::ExecutionCompleted, 4_000)
+            .await
+            .unwrap();
         let before = read_raw_rows(&store, TREE).await;
         let readonly = releashd::test_support::integration::persistence::LocalEventReadStore::open(
             dir.path(),
@@ -1600,12 +1591,10 @@ pub(crate) mod terminal_fact_tests {
     }
 
     #[tokio::test]
-    pub async fn test_終端復元_旧定義でも完了とabortを保持し起動時に事実を追加しない() {
+    pub async fn test_終端復元_旧定義でも完了を保持し起動時に事実を追加しない() {
         // Given
-        for terminal in [
-            NodeFact::ExecutionCompleted,
-            NodeFact::AbortRequested(Default::default()),
-        ] {
+        {
+            let terminal = NodeFact::ExecutionCompleted;
             let dir = tempfile::tempdir().unwrap();
             let store = LocalEventStore::open(LocalEventStoreConfig::production(
                 dir.path().into(),
@@ -1684,7 +1673,7 @@ pub(crate) mod terminal_fact_tests {
         );
         assert_eq!(
             folded.aggregate.node_execution("root").unwrap().status,
-            releashd::test_support::integration::workflow::NodeExecutionStatus::Succeeded
+            releashd::test_support::integration::workflow::NodeExecutionStatus::Completed
         );
     }
 }
@@ -1725,7 +1714,7 @@ pub async fn test_起動時前進_head競合を失敗と区別し最新記録か
                                 &store,
                                 &meta,
                                 &if abort {
-                                    NodeFact::AbortRequested(Default::default())
+                                    NodeFact::ExecutionCompleted
                                 } else {
                                     NodeFact::ResumeRequested
                                 },

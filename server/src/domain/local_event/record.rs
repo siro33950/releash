@@ -56,6 +56,5 @@ pub struct WorkflowExecutionMetadataRecord {
     pub started_at_bits: u64,
     pub updated_at_bits: u64,
     pub completed_at_bits: Option<u64>,
-    pub error_reason: Option<String>,
     pub total_token_usage: WorkflowTokenUsage,
 }

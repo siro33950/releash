@@ -1,45 +1,24 @@
 //! Workflow history entry construction rules.
 
-use crate::domain::workflow::value_objects::{NodeHistoryEntry, TokenUsage, NODE_STATUS_ABORTED};
-
-pub fn aborted_node_history_entry(
-    node_name: String,
-    attempt: u32,
-    session_id: Option<String>,
-    token_usage: TokenUsage,
-    timestamp: f64,
-) -> NodeHistoryEntry {
-    NodeHistoryEntry {
-        node_name,
-        completed_at: timestamp,
-        result: None,
-        session_id,
-        token_usage: Some(token_usage),
-        artifact: None,
-        attempt,
-        fanout_children: None,
-        state: NODE_STATUS_ABORTED.to_string(),
-    }
-}
-
 #[cfg(test)]
 #[path = "history_test.rs"]
 mod history_tests;
 
+/// 最新の実行ごとに、置き換えられた過去の実行を古い順に並べる。
+///
+/// `nodes` は、実行の ID と、その実行が置き換えた古い実行の ID の組である。
+/// 置き換えられた実行は、状態に関係なく過去の実行として並べる。
 pub(crate) fn retry_history_chains<'a>(
-    nodes: impl IntoIterator<Item = (&'a str, Option<&'a str>, bool)>,
+    nodes: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
 ) -> Vec<(String, Vec<String>)> {
     use std::collections::{HashMap, HashSet};
-    let nodes: HashMap<_, _> = nodes
-        .into_iter()
-        .map(|(id, predecessor, terminal)| (id, (predecessor, terminal)))
-        .collect();
+    let nodes: HashMap<_, _> = nodes.into_iter().collect();
     let predecessors: HashSet<_> = nodes
         .values()
-        .filter_map(|(predecessor, _)| *predecessor)
+        .filter_map(|predecessor| *predecessor)
         .collect();
     let mut chains = Vec::new();
-    for (&head, &(predecessor, _)) in &nodes {
+    for (&head, &predecessor) in &nodes {
         if predecessor.is_none() || predecessors.contains(head) {
             continue;
         }
@@ -50,7 +29,7 @@ pub(crate) fn retry_history_chains<'a>(
             if !visited.insert(id) {
                 break;
             }
-            let Some(&(previous, true)) = nodes.get(id) else {
+            let Some(&previous) = nodes.get(id) else {
                 break;
             };
             chain.push(id.to_string());

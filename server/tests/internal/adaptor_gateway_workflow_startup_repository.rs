@@ -66,7 +66,7 @@ pub async fn test_起動時判定_終端の前に壊れた事実がある木は�
     releashd::test_support::integration::workflow::append_single_fact(
         &store,
         &root.meta,
-        &NodeFact::AbortRequested(Default::default()),
+        &NodeFact::ExecutionCompleted,
         4_000,
     )
     .await
@@ -149,7 +149,6 @@ pub async fn test_起動時判定_壊れた終端を読み込めない状態と�
 pub async fn test_起動時判定_読取後に追記された最新の終端状態を読み直す() {
     for concurrent in [
         NodeFact::ExecutionCompleted,
-        NodeFact::AbortRequested(Default::default()),
         NodeFact::StopReceived(
             releashd::test_support::integration::workflow::StopReceivedFact {
                 result_summary: None,
@@ -216,6 +215,7 @@ pub async fn test_起動時判定_読取後に追記された最新の終端状�
 
 #[tokio::test]
 pub async fn test_起動時判定_書込口を閉じても保存済み終端を読み重複追記しない() {
+    // Given
     let dir = tempfile::tempdir().unwrap();
     let store = LocalEventStore::open(LocalEventStoreConfig::production(
         dir.path().into(),
@@ -236,7 +236,7 @@ pub async fn test_起動時判定_書込口を閉じても保存済み終端を�
     releashd::test_support::integration::workflow::append_single_fact(
         &store,
         &root.meta,
-        &NodeFact::AbortRequested(Default::default()),
+        &NodeFact::ExecutionCompleted,
         2_000,
     )
     .await
@@ -249,6 +249,7 @@ pub async fn test_起動時判定_書込口を閉じても保存済み終端を�
         fold_tree_from(&FactLogReadBackend::Live(store.clone()), "tree")
             .await
             .unwrap();
+        // When / Then
         assert_eq!(
             fold_tree_from(&FactLogReadBackend::Live(store.clone()), "tree")
                 .await
@@ -256,7 +257,7 @@ pub async fn test_起動時判定_書込口を閉じても保存済み終端を�
                 .unwrap()
                 .aggregate
                 .state(),
-            &RuntimeExecutionState::Aborted
+            &RuntimeExecutionState::Completed
         );
         assert_eq!(
             releashd::test_support::integration::workflow::read_tree_records(&store, "tree")
@@ -269,15 +270,8 @@ pub async fn test_起動時判定_書込口を閉じても保存済み終端を�
 
 #[tokio::test]
 pub async fn test_起動時判定_書込口を閉じても未終端と異なる終端の内容を変更しない() {
-    for terminal in [
-        None,
-        Some(NodeFact::ExecutionCompleted),
-        Some(NodeFact::AbortRequested(
-            releashd::test_support::integration::workflow::AbortRequestedFact {
-                reason: Some("user abort".into()),
-            },
-        )),
-    ] {
+    // Given
+    for terminal in [None, Some(NodeFact::ExecutionCompleted)] {
         let dir = tempfile::tempdir().unwrap();
         let store = LocalEventStore::open(LocalEventStoreConfig::production(
             dir.path().into(),
@@ -310,6 +304,7 @@ pub async fn test_起動時判定_書込口を閉じても未終端と異なる�
         fold_tree_from(&FactLogReadBackend::Live(store.clone()), "tree")
             .await
             .unwrap();
+        // When / Then
         assert_eq!(
             fold_tree_from(&FactLogReadBackend::Live(store.clone()), "tree")
                 .await

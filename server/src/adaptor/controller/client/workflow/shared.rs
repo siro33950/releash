@@ -36,33 +36,6 @@ pub fn register_shared(
         );
     }
     {
-        let runtime = deps.workflow_runtime_usecase.clone();
-        router.register_domain(
-            &["abort_workflow"],
-            Box::new(move |command| {
-                let runtime = runtime.clone();
-                Box::pin(async move {
-                    let wire::command_request::Command::AbortWorkflow(args) = command else {
-                        return Err(invalid_request("Mismatched command"));
-                    };
-                    let result = async move {
-                        let runtime = runtime
-                            .ok_or_else(|| invalid_request("Command dependency unavailable"))?;
-                        outcome(
-                            runtime::abort_workflow_shared(
-                                &runtime,
-                                convert(required(args.execution_id, "executionId")?)?,
-                            )
-                            .await,
-                        )
-                    }
-                    .await?;
-                    Ok(wire::command_result::Command::AbortWorkflow(result))
-                })
-            }),
-        );
-    }
-    {
         let state = deps.app_state.clone();
         router.register_domain(
             &["open_facet_in_editor"],

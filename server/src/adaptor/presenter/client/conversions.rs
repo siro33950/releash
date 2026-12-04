@@ -321,9 +321,6 @@ impl TryFrom<crate::adaptor::presenter::workflow_wire::ExecutionStatusView>
                 crate::adaptor::presenter::workflow_wire::ExecutionStatusView::Completed => {
                     wire::execution_status_view::Value::Completed as i32
                 }
-                crate::adaptor::presenter::workflow_wire::ExecutionStatusView::Aborted => {
-                    wire::execution_status_view::Value::Aborted as i32
-                }
             }),
         })
     }
@@ -553,11 +550,8 @@ impl TryFrom<crate::adaptor::presenter::workflow_wire::NodeExecutionStatusView>
                 crate::adaptor::presenter::workflow_wire::NodeExecutionStatusView::WaitingApproval => {
                     wire::node_execution_status_view::Value::WaitingApproval as i32
                 }
-                crate::adaptor::presenter::workflow_wire::NodeExecutionStatusView::Succeeded => {
-                    wire::node_execution_status_view::Value::Succeeded as i32
-                }
-                crate::adaptor::presenter::workflow_wire::NodeExecutionStatusView::Aborted => {
-                    wire::node_execution_status_view::Value::Aborted as i32
+                crate::adaptor::presenter::workflow_wire::NodeExecutionStatusView::Completed => {
+                    wire::node_execution_status_view::Value::Completed as i32
                 }
             }),
         })
@@ -1238,7 +1232,6 @@ impl TryFrom<crate::adaptor::presenter::workflow_wire::WorkflowExecutionView>
             started_at: Some(cv(value.started_at)?),
             updated_at: Some(cv(value.updated_at)?),
             completed_at: value.completed_at.map(cv).transpose()?,
-            error_reason: value.error_reason.map(cv).transpose()?,
             total_token_usage: Some(cv(value.total_token_usage)?),
             node_executions: Some(cv(value.node_executions)?),
             artifacts: Some(cv(value.artifacts)?),
@@ -1472,7 +1465,7 @@ impl TryFrom<(crate::domain::workspace_tree::WorkspaceTreeNode, bool)>
 {
     type Error = String;
     fn try_from(
-        (node, can_abort): (crate::domain::workspace_tree::WorkspaceTreeNode, bool),
+        (node, archive_stops_process): (crate::domain::workspace_tree::WorkspaceTreeNode, bool),
     ) -> Result<Self, String> {
         let updated_at = node.updated_at();
         let error_reason = node.failure_reason();
@@ -1487,7 +1480,7 @@ impl TryFrom<(crate::domain::workspace_tree::WorkspaceTreeNode, bool)>
             model: node.model,
             past_attempts: Vec::new(),
             execution_id: node.execution_id,
-            can_abort: Some(can_abort),
+            archive_stops_process: Some(archive_stops_process),
             worktree: node.worktree.map(|worktree| wire::NodeWorktreeDto {
                 branch: Some(worktree.branch),
                 path: Some(worktree.path),
@@ -1526,7 +1519,7 @@ impl TryFrom<crate::usecase::workflow::WorkspaceNodeDetailDto> for wire::Workspa
                 .map(cv)
                 .collect::<Result<_, _>>()?,
             execution_id: value.execution_id,
-            can_abort: Some(value.can_abort),
+            archive_stops_process: Some(value.archive_stops_process),
             process_presence: Some(cv(value.process_presence)?),
             worktree: value.worktree.map(cv).transpose()?,
             id: Some(cv(value.id)?),
@@ -1551,9 +1544,6 @@ impl TryFrom<crate::domain::workspace_tree::WorkspaceNodeStatus> for wire::Works
                 }
                 crate::domain::workspace_tree::WorkspaceNodeStatus::Waiting => {
                     wire::workspace_node_status::Value::Waiting as i32
-                }
-                crate::domain::workspace_tree::WorkspaceNodeStatus::Aborted => {
-                    wire::workspace_node_status::Value::Aborted as i32
                 }
                 crate::domain::workspace_tree::WorkspaceNodeStatus::Completed => {
                     wire::workspace_node_status::Value::Completed as i32

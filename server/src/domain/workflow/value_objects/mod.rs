@@ -32,9 +32,7 @@ pub use definition::{
 pub use execution::{ApprovalTarget, Artifact, ExecutionStatus, ExecutionTree, Fanout};
 pub use execution_metadata::{ExecutionStatusFilter, WorkflowExecutionSummary};
 pub use facet::{FacetContents, FacetKey, FacetKind, WorkflowFacetContents};
-pub use failure::{
-    FailureClassification, FailureDisposition, NodeExecutionFailureKind, TimeoutKind,
-};
+pub use failure::{FailureDisposition, NodeExecutionFailureKind};
 pub use field_path::FieldPath;
 pub use ids::{
     ExecutionTreeId, NodeDefinitionName, WorkflowDefinitionName, WorkflowExecutionId,
@@ -45,9 +43,9 @@ pub use node_execution::{
     NodeExecutionStatus, NodeProcessPresence,
 };
 pub use node_fact::{
-    AbortRequestedFact, AgentActivityObservedFact, AgentSessionActivity, ApprovalGrantedFact,
-    ArchiveRequestedFact, ArtifactProducedFact, CommandSpawnedFact, ExecutionTreeLaunch, NodeFact,
-    NodeFactMeta, NodeFactRecord, ProcessExitedFact, ProviderSessionTitleObservedFact,
+    AgentActivityObservedFact, AgentSessionActivity, ApprovalGrantedFact, ArchiveRequestedFact,
+    ArtifactProducedFact, CommandSpawnedFact, ExecutionTreeLaunch, NodeFact, NodeFactMeta,
+    NodeFactRecord, ProcessExitedFact, ProviderSessionTitleObservedFact,
     RuntimeFailureObservedFact, SessionAttachedFact, SessionContinuationAdmittedFact,
     SessionExecutionTreeRootFacts, SessionNodeRenamedFact, StartedFact, StopReceivedFact,
     SubmitReceivedFact, TreeRootFact,
@@ -57,7 +55,7 @@ pub use runtime_event::WorkflowEvent;
 #[cfg(test)]
 pub use runtime_projection::FanoutChildSnapshot;
 pub use runtime_projection::{
-    NodeHistoryEntry, RuntimeArtifact, TokenUsage, NODE_STATUS_ABORTED, NODE_STATUS_COMPLETED,
+    NodeHistoryEntry, RuntimeArtifact, TokenUsage, NODE_STATUS_COMPLETED,
 };
 pub use state::RuntimeExecutionState;
 pub use unreadable_reason::UnreadableReason;

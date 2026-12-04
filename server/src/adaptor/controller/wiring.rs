@@ -62,7 +62,6 @@ use crate::usecase::workflow::{
     WorkflowRuntimeUsecase, WorkflowUsecase, WorkspaceNodeActionResolver,
     WorkspaceNodeCommandUsecase,
 };
-use crate::usecase::workspace_tree::WorkspaceQueryService;
 
 /// git ベースの repository usecase を既定の gateway 実装で構築する。
 /// terminal runtime を持たない composition（standalone read-only・テスト）向けに、
@@ -210,8 +209,7 @@ pub fn build_workflow_usecase_and_store(
         ExecutionReads::new(local_event_store.clone()),
         None,
         workflows_dir,
-    )
-    .0;
+    );
     (workflow_usecase, local_event_store)
 }
 
@@ -228,10 +226,7 @@ pub fn build_workflow_services_with_repository_worktrees(
     execution_reads: Arc<ExecutionReads>,
     processes: Arc<dyn crate::domain::workflow::NodeProcessReader>,
     editor: WorkflowEditorDependencies,
-) -> (
-    WorkflowUsecase,
-    Arc<dyn crate::usecase::workspace_tree::WorkspaceQueryService>,
-) {
+) -> WorkflowUsecase {
     build_workflow_services_with_gateways(
         failures,
         Arc::new(RepositoryManagedWorktreeGateway::new(
@@ -257,7 +252,7 @@ pub fn build_workflow_services_with_gateways(
     execution_reads: Arc<ExecutionReads>,
     processes: Option<Arc<dyn crate::domain::workflow::NodeProcessReader>>,
     workflows_dir: Option<std::path::PathBuf>,
-) -> (WorkflowUsecase, Arc<dyn WorkspaceQueryService>) {
+) -> WorkflowUsecase {
     let store = execution_reads.store.clone();
     let workflows_dir =
         workflows_dir.unwrap_or_else(WorkflowDefinitionFileRepository::default_workflows_dir);
@@ -279,7 +274,6 @@ pub fn build_workflow_services_with_gateways(
     Arc::get_mut(&mut workspace_query)
         .expect("new workspace query service")
         .processes = processes.clone();
-    let workspace_query: Arc<dyn WorkspaceQueryService> = workspace_query;
     let definitions = Arc::new(WorkflowDefinitionFileRepository::new(
         workflows_dir.clone(),
         facets_base_dir.clone(),
@@ -294,7 +288,7 @@ pub fn build_workflow_services_with_gateways(
         facets_base_dir.clone(),
     ));
     let query = WorkflowQueryService::new(definitions.clone(), events, execution_projection);
-    let workflow_usecase = WorkflowUsecase::new(
+    WorkflowUsecase::new(
         query.clone(),
         Arc::new(WorkflowDefinitionFileQueryService::new(
             workflows_dir.clone(),
@@ -314,9 +308,8 @@ pub fn build_workflow_services_with_gateways(
         diagnostics,
         execution_archives.clone(),
         workspace_nodes,
-        workspace_query.clone(),
-    );
-    (workflow_usecase, workspace_query)
+        workspace_query,
+    )
 }
 
 pub fn build_workflow_runtime_usecase(
@@ -345,7 +338,6 @@ pub fn build_workflow_runtime_usecase(
             deps.git_usecase,
             deps.app_config,
         )),
-        deps.workspace_query,
         deps.agent_session_launch,
         deps.agent_session_initial_instruction,
         deps.agent_session_lifecycle,

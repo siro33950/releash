@@ -11,7 +11,6 @@ pub(crate) mod tests {
             started_at: 1.0,
             updated_at: 2.0,
             completed_at: None,
-            error_reason: None,
             total_token_usage: TokenUsageView::default(),
             node_executions: Vec::new(),
             artifacts: vec![ArtifactView {
@@ -44,7 +43,6 @@ pub(crate) mod tests {
                 "artifacts",
                 "completedAt",
                 "currentNode",
-                "errorReason",
                 "fanouts",
                 "id",
                 "nodeExecutions",

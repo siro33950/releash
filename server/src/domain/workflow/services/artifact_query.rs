@@ -15,10 +15,10 @@ struct NodeArtifact {
 struct ArtifactQuery<'a> {
     root: &'a TreeRootFact,
     terminal: Option<&'a NodeFactRecord>,
+    archive_records: Vec<&'a NodeFactRecord>,
     starts: Vec<&'a NodeFactRecord>,
     by_node: HashMap<&'a str, Vec<&'a NodeFactRecord>>,
     children: HashMap<&'a str, Vec<&'a NodeFactRecord>>,
-    aborts: Vec<&'a NodeFactRecord>,
     submitted_artifact_sequences: HashSet<i64>,
 }
 
@@ -105,10 +105,10 @@ impl<'a> ArtifactQuery<'a> {
         let mut query = Self {
             root,
             terminal,
+            archive_records: Vec::new(),
             starts: Vec::new(),
             by_node: HashMap::new(),
             children: HashMap::new(),
-            aborts: Vec::new(),
             submitted_artifact_sequences: records
                 .windows(2)
                 .filter(|pair| fact_replay::is_submitted_artifact_pair(&pair[0], &pair[1]))
@@ -124,6 +124,14 @@ impl<'a> ArtifactQuery<'a> {
             }
             if terminal.is_some_and(|terminal| record.seq > terminal.seq) {
                 continue;
+            }
+            if record.meta.parent_id.is_none()
+                && matches!(
+                    record.fact,
+                    NodeFact::ArchiveRequested(_) | NodeFact::RestoreRequested
+                )
+            {
+                query.archive_records.push(record);
             }
             if let NodeFact::Started(started) = &record.fact {
                 if let Some(parent) = &started.parent {
@@ -156,9 +164,6 @@ impl<'a> ArtifactQuery<'a> {
                         .push(record);
                 }
                 query.starts.push(record);
-            }
-            if matches!(record.fact, NodeFact::AbortRequested(_)) {
-                query.aborts.push(record);
             }
             query
                 .by_node
@@ -211,17 +216,11 @@ impl<'a> ArtifactQuery<'a> {
         if definition.has_child_executions() {
             return self.composite_artifact(start, definition, before);
         }
-        let mut records: Vec<_> = self.by_node[start.meta.node_execution_id.as_str()]
+        let records: Vec<_> = self.by_node[start.meta.node_execution_id.as_str()]
             .iter()
             .copied()
             .filter(|record| record.seq < before)
             .collect();
-        records.extend(self.aborts.iter().copied().filter(|record| {
-            record.seq > start.seq
-                && record.seq < before
-                && record.meta.node_execution_id != start.meta.node_execution_id
-        }));
-        records.sort_by_key(|record| record.seq);
         Ok(fact_replay::fold_leaf_artifact(
             self.root,
             &records,
@@ -252,7 +251,6 @@ impl<'a> ArtifactQuery<'a> {
         let mut observations: Vec<_> = self.by_node[id]
             .iter()
             .copied()
-            .chain(self.aborts.iter().copied())
             .filter(|record| record.seq > start.seq && record.seq < before)
             .map(Observation::Fact)
             .collect();
@@ -285,6 +283,13 @@ impl<'a> ArtifactQuery<'a> {
                 );
             }
         }
+        observations.extend(
+            self.archive_records
+                .iter()
+                .copied()
+                .filter(|record| record.seq > start.seq && record.seq < before)
+                .map(Observation::Fact),
+        );
         observations.sort_by_key(Observation::order);
         observations.dedup_by_key(|observation| observation.order());
         let items = definition

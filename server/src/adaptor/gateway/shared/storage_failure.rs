@@ -130,7 +130,6 @@ impl From<crate::usecase::workflow::runtime_error::WorkflowRuntimeError> for Sto
             E::Technical(failure) => return failure.into(),
             E::Conflict(message) => W::Conflict(message),
             E::InvalidState(message) | E::AgentSession(message) => W::InvalidState(message),
-            error @ E::AlreadyActive(_) => W::InvalidState(error.to_string()),
             E::ExecutionNotFound(message) | E::SessionNotFound(message) => W::NotFound(message),
             E::InvalidWorkflow(message) | E::ValidationError(message) => W::Validation(message),
             E::UnauthorizedWorktree(message) | E::UnauthorizedApprovalTarget(message) => {

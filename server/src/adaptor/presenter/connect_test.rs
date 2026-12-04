@@ -60,22 +60,6 @@ fn test_失敗分類を単一の対応表でconnectへ変換する() {
 }
 
 #[test]
-fn test_実行中のworktreeは状態を直すまで再試行できない() {
-    // Given
-    let error = crate::usecase::workflow::runtime_error::WorkflowRuntimeError::AlreadyActive(
-        crate::domain::workflow::services::start_admission::WorktreeActiveExecution {
-            worktree_path: "/worktree".into(),
-            execution_id: "execution".into(),
-            workflow_name: "workflow".into(),
-        },
-    );
-    // When
-    let error = command_error(AppError::from_failure(error).into());
-    // Then
-    assert_eq!(error.code, connectrpc::ErrorCode::FailedPrecondition);
-}
-
-#[test]
 fn test_技術的な失敗_自身の性質だけから転送コードを決める() {
     use crate::domain::failure::{TechnicalFailure, TechnicalFailureNature as N};
     use connectrpc::ErrorCode as C;
@@ -719,16 +703,6 @@ mod connect_mapping_tests {
         ),
         (
             crate::usecase::workflow::runtime_error::WorkflowRuntimeError::AgentSession("reason".into()),
-            F::FailedPrecondition,
-        ),
-        (
-            crate::usecase::workflow::runtime_error::WorkflowRuntimeError::AlreadyActive(
-                crate::domain::workflow::services::start_admission::WorktreeActiveExecution {
-                    worktree_path: "/repo".into(),
-                    execution_id: "execution".into(),
-                    workflow_name: "workflow".into(),
-                },
-            ),
             F::FailedPrecondition,
         ),
         (

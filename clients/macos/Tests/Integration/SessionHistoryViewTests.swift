@@ -53,7 +53,7 @@ final class SessionHistoryViewTests: IntegrationTestCase {
       session("Thread 面を GitHub の Conversation の見せ方にする", at: now.addingTimeInterval(-7200)),
       session("別の Session", id: "second", at: yesterday),
       workflow("development-v4", id: "completed", at: workflowTime, completed: true),
-      workflow("中止した Workflow", id: "aborted", at: yesterday, completed: false),
+      workflow("途中の Workflow", id: "unfinished", at: yesterday, completed: false),
     ]
     http.state.withLock {
       $0.history.items.items = [
@@ -66,13 +66,21 @@ final class SessionHistoryViewTests: IntegrationTestCase {
     // Then
     let titles = [
       "ARCHIVE 済み", "PROVIDER の履歴", "このディレクトリで provider が残した Session",
-      "Thread 面を GitHub の Conversation の見せ方にする", "Workflow", "完了", "中止", "昨日 18:42",
+      "Thread 面を GitHub の Conversation の見せ方にする", "Workflow", "完了", "未完了", "昨日 18:42",
       "Source Control 面の Commit メニューに Push を足したい",
     ]
     try await eventuallyView(host) {
       host.element("development-v4") != nil
         && titles.allSatisfy { title in host.texts().contains { $0.contains(title) } }
     }
+    let view = try XCTUnwrap(host.window.contentView)
+    view.layoutSubtreeIfNeeded()
+    let row = try XCTUnwrap(elements(named: "development-v4", in: host).first)
+    let rect = try contentRect(of: row, in: host.window)
+    let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: rect))
+    view.cacheDisplay(in: rect, to: bitmap)
+    let pixels = try IconRaster(bitmap: bitmap).pixels
+    XCTAssertTrue(pixels.contains { $0.y > $0.x + 0.15 && $0.y > $0.z + 0.1 })
     for (title, expected) in [
       ("ARCHIVE 済み", ["4"]),
       ("PROVIDER の履歴", ["このディレクトリで provider が残した Session"]),
@@ -533,7 +541,7 @@ final class SessionHistoryViewTests: IntegrationTestCase {
     await model.stop()
   }
 
-  @MainActor func test_B011_B012_Workflowの状態を文字と緑または赤の点で表示する() async throws {
+  @MainActor func test_Issue2173_B013_Workflowの完了と未完了を表示する() async throws {
     for completed in [true, false] {
       // Given
       let (http, model) = try await setup()
@@ -543,19 +551,8 @@ final class SessionHistoryViewTests: IntegrationTestCase {
       defer { host.close() }
       // When / Then
       try await eventuallyView(host) {
-        host.texts().contains { $0.contains(completed ? "完了" : "中止") }
+        host.element(completed ? "完了" : "未完了") != nil
       }
-      let view = try XCTUnwrap(host.window.contentView)
-      view.layoutSubtreeIfNeeded()
-      let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-      view.cacheDisplay(in: view.bounds, to: bitmap)
-      let pixels = try IconRaster(bitmap: bitmap).pixels
-      XCTAssertTrue(
-        pixels.contains { pixel in
-          completed
-            ? pixel.y > pixel.x + 0.15 && pixel.y > pixel.z + 0.1
-            : pixel.x > pixel.y + 0.2 && pixel.x > pixel.z + 0.2
-        }, completed ? "完了を示す緑の点" : "中止を示す赤の点")
       await model.stop()
     }
   }
@@ -618,7 +615,7 @@ final class SessionHistoryViewTests: IntegrationTestCase {
       $0.workflow.executionID = id
       $0.workflow.worktreePath = "/repo"
       $0.workflow.title = title
-      $0.workflow.status.value = completed ? .completed : .aborted
+      $0.workflow.status.value = completed ? .completed : .running
       $0.workflow.updatedAt = date.timeIntervalSince1970
     }
   }

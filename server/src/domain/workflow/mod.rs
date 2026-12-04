@@ -20,29 +20,28 @@ pub use gateway::{
 };
 pub use repository::{
     ExecutionTreeArchiveCandidate, ExecutionTreeArchiveRecord, ExecutionTreeArchiveRepository,
-    ExecutionTreeArchiveTarget, FacetRepository, WorkflowDefinitionRepository,
+    FacetRepository, WorkflowDefinitionRepository,
 };
 pub use services::{contract, validation};
 pub use value_objects::{
-    is_reserved_node_name, isolated_worktree_owner, AbortRequestedFact, AgentActivityObservedFact,
+    is_reserved_node_name, isolated_worktree_owner, AgentActivityObservedFact,
     AgentSessionActivity, ApprovalGrantedFact, ApprovalTarget, ArchiveRequestedFact, Artifact,
     ArtifactProducedFact, ChildEntry, CommandSpawnedFact, CommandSpec, CompletionRequirement,
     ContractType, ContractValidationResult, EnvironmentVariableName, EnvironmentVariableNameError,
     ExecutionParentRef, ExecutionStatus, ExecutionStatusFilter, ExecutionTree, ExecutionTreeId,
-    ExecutionTreeLaunch, FacetContents, FacetKey, FacetKind, FacetRefs, FailureClassification,
-    FailureDisposition, Fanout, FanoutSlot, FanoutSpec, FieldPath, InputParam, InputParameterRef,
-    IsolatedWorktree, ItemsSource, NodeCompletion, NodeCompletionSignal, NodeCompletionSignalState,
-    NodeDefinition, NodeDefinitionName, NodeExecution, NodeExecutionFailureKind,
-    NodeExecutionStatus, NodeFact, NodeFactMeta, NodeFactRecord, NodeKind, NodeKindName,
-    NodeProcessPresence, Predicate, ProcessExitedFact, ProviderSessionTitleObservedFact, Rule,
-    RuntimeExecutionState, RuntimeFailureObservedFact, SchemaDef, SequenceSpec,
-    SessionAttachedFact, SessionContinuationAdmittedFact, SessionDelegate,
-    SessionExecutionTreeRootFacts, SessionNodeRenamedFact, SessionPermission, SessionSpec,
-    StartedFact, StopReceivedFact, SubmitReceivedFact, TimeoutKind, TokenUsage, TreeRootFact,
-    UnreadableReason, WorkflowDefinitionContent, WorkflowDefinitionName, WorkflowEvent,
-    WorkflowExecutionId, WorkflowExecutionSummary, WorkflowFacetContents, WorkflowSourceFormat,
-    WorkspaceWorktreePath, WorktreeInheritance, WorktreeInventoryEntry, WorktreeMode,
-    NODE_STATUS_COMPLETED,
+    ExecutionTreeLaunch, FacetContents, FacetKey, FacetKind, FacetRefs, FailureDisposition, Fanout,
+    FanoutSlot, FanoutSpec, FieldPath, InputParam, InputParameterRef, IsolatedWorktree,
+    ItemsSource, NodeCompletion, NodeCompletionSignal, NodeCompletionSignalState, NodeDefinition,
+    NodeDefinitionName, NodeExecution, NodeExecutionFailureKind, NodeExecutionStatus, NodeFact,
+    NodeFactMeta, NodeFactRecord, NodeKind, NodeKindName, NodeProcessPresence, Predicate,
+    ProcessExitedFact, ProviderSessionTitleObservedFact, Rule, RuntimeExecutionState,
+    RuntimeFailureObservedFact, SchemaDef, SequenceSpec, SessionAttachedFact,
+    SessionContinuationAdmittedFact, SessionDelegate, SessionExecutionTreeRootFacts,
+    SessionNodeRenamedFact, SessionPermission, SessionSpec, StartedFact, StopReceivedFact,
+    SubmitReceivedFact, TokenUsage, TreeRootFact, UnreadableReason, WorkflowDefinitionContent,
+    WorkflowDefinitionName, WorkflowEvent, WorkflowExecutionId, WorkflowExecutionSummary,
+    WorkflowFacetContents, WorkflowSourceFormat, WorkspaceWorktreePath, WorktreeInheritance,
+    WorktreeInventoryEntry, WorktreeMode, NODE_STATUS_COMPLETED,
 };
 
 #[cfg(any(test, feature = "test-support"))]

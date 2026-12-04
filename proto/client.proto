@@ -20,7 +20,6 @@ message CommandRequest {
     AppendSessionReviewCommentRequest append_session_review_comment = 190;
     CreateSessionReviewThreadRequest create_session_review_thread = 189;
     DiagnoseWorkflowDirectoryRequest diagnose_workflow_directory = 192;
-    AbortWorkflowRequest abort_workflow = 10;
     AddRepoPathRequest add_repo_path = 13;
     AppendReviewCommentRequest append_review_comment = 14;
     ApproveWorkspaceNodeRequest approve_workspace_node = 15;
@@ -89,6 +88,8 @@ message CommandRequest {
     WorkflowSubmitOutputRequest workflow_submit_output = 179;
     RefreshWorkspacesRequest refresh_workspaces = 186;
   }
+  reserved 10;
+  reserved "abort_workflow";
 }
 
 message CommandResult {
@@ -97,7 +98,6 @@ message CommandResult {
     AppendSessionReviewCommentResponse append_session_review_comment = 190;
     CreateSessionReviewThreadResponse create_session_review_thread = 189;
     DiagnoseWorkflowDirectoryResponse diagnose_workflow_directory = 192;
-    Unit abort_workflow = 10;
     ResultBool add_repo_path = 13;
     ReviewThreadDto append_review_comment = 14;
     Unit approve_workspace_node = 15;
@@ -166,10 +166,8 @@ message CommandResult {
     Unit workflow_submit_output = 179;
     Unit refresh_workspaces = 186;
   }
-}
-
-message AbortWorkflowRequest {
-  optional string execution_id = 1 [json_name = "executionId", (json_required) = true];
+  reserved 10;
+  reserved "abort_workflow";
 }
 
 message Unit {
@@ -798,7 +796,8 @@ message WorkflowExecutionView {
   optional double started_at = 7 [json_name = "startedAt", (json_required) = true];
   optional double updated_at = 8 [json_name = "updatedAt", (json_required) = true];
   optional double completed_at = 9 [json_name = "completedAt", (json_nullable) = true];
-  optional string error_reason = 10 [json_name = "errorReason", (json_nullable) = true];
+  reserved 10;
+  reserved "error_reason";
   optional TokenUsageView total_token_usage = 13 [json_name = "totalTokenUsage", (json_required) = true];
   optional ListNodeExecutionView node_executions = 14 [json_name = "nodeExecutions", (json_required) = true];
   optional ListArtifactView artifacts = 15 [json_name = "artifacts", (json_required) = true];
@@ -811,7 +810,8 @@ message ExecutionStatusView {
   enum Value {
     running = 0 [(json_enum_name) = "running"];
     completed = 2 [(json_enum_name) = "completed"];
-    aborted = 3 [(json_enum_name) = "aborted"];
+    reserved 3;
+    reserved "aborted";
     // 保存された内容が原因で、今の版が読み込めない。この状態の実行木は Node を持たない。
     unreadable = 4 [(json_enum_name) = "unreadable"];
   }
@@ -881,8 +881,9 @@ message NodeExecutionStatusView {
     unspecified = 0;
     running = 1 [(json_enum_name) = "running"];
     waiting_approval = 3 [(json_enum_name) = "waiting_approval"];
-    succeeded = 4 [(json_enum_name) = "succeeded"];
-    aborted = 6 [(json_enum_name) = "aborted"];
+    completed = 4 [(json_enum_name) = "completed"];
+    reserved 6;
+    reserved "aborted", "succeeded";
   }
   optional Value value = 1 [json_name = "value", (json_required) = true];
 }
@@ -938,7 +939,10 @@ message ApprovalTargetView {
 
 message WorkspaceNodeDetailDto {
   optional string execution_id = 16 [json_name = "executionId"];
-  optional bool can_abort = 17 [json_name = "canAbort"];
+  reserved 17;
+  reserved "can_abort";
+  // 実行木の Archive が、プロセスを止めることになるか。true のときに、画面は Archive の確認を出す。
+  optional bool archive_stops_process = 23 [json_name = "archiveStopsProcess"];
   optional NodeProcessPresence process_presence = 15 [json_name = "processPresence", (json_required) = true];
   optional NodeWorktreeDto worktree = 1 [json_name = "worktree", (json_nullable) = true, (json_omit_none) = true];
   optional string id = 2 [json_name = "id", (json_required) = true];
@@ -1066,8 +1070,11 @@ message WorkspaceNode {
 }
 
 message WorkspaceWorkflowCapabilities {
-  optional bool can_abort = 3 [json_name = "canAbort", (json_required) = true];
+  reserved 3;
+  reserved "can_abort";
   optional bool can_archive = 4 [json_name = "canArchive", (json_required) = true];
+  // 実行木の Archive が、プロセスを止めることになるか。true のときに、画面は Archive の確認を出す。
+  optional bool archive_stops_process = 5 [json_name = "archiveStopsProcess", (json_required) = true];
 }
 
 message ListWorkspaceTreeItem {
@@ -1753,7 +1760,8 @@ message WorkspaceNodeStatus {
     unspecified = 0;
     running = 1 [(json_enum_name) = "running"];
     waiting = 4 [(json_enum_name) = "waiting"];
-    aborted = 5 [(json_enum_name) = "aborted"];
+    reserved 5;
+    reserved "aborted";
     completed = 6 [(json_enum_name) = "completed"];
   }
   optional Value value = 1 [(json_required) = true];
@@ -1775,7 +1783,8 @@ message WorkspaceHistoryStatus {
     unspecified = 0;
     running = 1 [(json_enum_name) = "running"];
     waiting = 4 [(json_enum_name) = "waiting"];
-    aborted = 5 [(json_enum_name) = "aborted"];
+    reserved 5;
+    reserved "aborted";
     completed = 6 [(json_enum_name) = "completed"];
   }
   optional Value value = 1 [(json_required) = true];
@@ -1858,7 +1867,6 @@ service ClientService {
   rpc StartStateSubscription(StartStateSubscriptionRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
   rpc StopStateSubscription(StopStateSubscriptionRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
   rpc RefreshWorkspaces(RefreshWorkspacesRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc AbortWorkflow(AbortWorkflowRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
   rpc ReportTerminalProcessed(ReportTerminalProcessedRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
   rpc AddRepoPath(AddRepoPathRequest) returns (ResultBool) { option (scope) = SCOPE_OPERATOR; }
   rpc AppendReviewComment(AppendReviewCommentRequest) returns (ReviewThreadDto) { option (scope) = SCOPE_OPERATOR; }

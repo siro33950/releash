@@ -37,14 +37,15 @@ fn test_合成子の成果_再試行前の子を除き開始順と最新成果�
     // Given
     let mut aggregate = ExecutionTree::restore_runtime(ExecutionTreeRestore::default());
     for (id, name, status, value) in [
-        ("old", "a", S::Aborted, "old"),
-        ("other", "b", S::Succeeded, "other"),
-        ("new", "a", S::Succeeded, "new"),
+        ("old", "a", S::Completed, "old"),
+        ("other", "b", S::Completed, "other"),
+        ("new", "a", S::Completed, "new"),
     ] {
         aggregate
             .runtime
             .node_executions
             .push(RuntimeNodeExecution {
+                superseded_by: (id == "old").then(|| "new".into()),
                 worktree: None,
                 id: id.into(),
                 execution_id: "tree".into(),
@@ -62,13 +63,9 @@ fn test_合成子の成果_再試行前の子を除き開始順と最新成果�
                 parent: Some(ExecutionParentRef::sequence_child("scope")),
                 completion_signals: Default::default(),
                 started_at: 0.0,
-                completed_at: None,
+                completed_at: Some(2.0),
             });
     }
-    aggregate
-        .runtime
-        .retry_predecessors
-        .insert("new".into(), "old".into());
     let node = NodeDefinition {
         name: "scope".into(),
         kind: NodeKind::Sequence(SequenceSpec {
@@ -91,7 +88,7 @@ fn test_合成子の成果_再試行前の子を除き開始順と最新成果�
             .finish_composite("scope", &node, S::Running, false, None)
             .unwrap(),
         Some((
-            S::Succeeded,
+            S::Completed,
             Some(serde_json::json!({"a":"new", "b":"other"}))
         ))
     );

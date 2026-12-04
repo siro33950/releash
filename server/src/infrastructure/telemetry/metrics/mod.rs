@@ -379,38 +379,6 @@ pub(crate) fn record_hot_path_duration(metric: HotPathMetric, status: OpStatus, 
     metrics.operation_status.add(1, &attrs);
 }
 
-pub(crate) fn record_workflow_node_failure(
-    kind: &'static str,
-    disposition: &'static str,
-    timeout_kind: Option<&'static str>,
-    retry_count: Option<u32>,
-) {
-    if !is_performance_active() {
-        return;
-    }
-    let mut attrs = vec![
-        KeyValue::new(KEY_OPERATION, "workflow.node.failure"),
-        KeyValue::new(KEY_STATUS, OpStatus::Failure.as_str()),
-        KeyValue::new(attributes::KEY_FAILURE_KIND, kind),
-        KeyValue::new(attributes::KEY_FAILURE_DISPOSITION, disposition),
-    ];
-    if let Some(retry_count) = retry_count {
-        attrs.push(KeyValue::new(
-            attributes::KEY_RETRY_COUNT,
-            retry_count.to_string(),
-        ));
-    }
-    if let Some(timeout_kind) = timeout_kind {
-        attrs.push(KeyValue::new(attributes::KEY_TIMEOUT_KIND, timeout_kind));
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    record_test_metric("releash.operation.status", 1.0, &attrs);
-    let Some(metrics) = METRICS.get() else {
-        return;
-    };
-    metrics.operation_status.add(1, &attrs);
-}
-
 pub(crate) fn record_startup(metric: StartupMetric, elapsed: Duration) {
     if !is_performance_active() {
         return;

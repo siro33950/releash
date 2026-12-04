@@ -1,9 +1,5 @@
 pub(crate) const KEY_OPERATION: &str = "releash.operation";
 pub(crate) const KEY_STATUS: &str = "releash.status";
-pub(crate) const KEY_FAILURE_KIND: &str = "failure.kind";
-pub(crate) const KEY_FAILURE_DISPOSITION: &str = "failure.disposition";
-pub(crate) const KEY_RETRY_COUNT: &str = "failure.retry_count";
-pub(crate) const KEY_TIMEOUT_KIND: &str = "failure.timeout_kind";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OpStatus {

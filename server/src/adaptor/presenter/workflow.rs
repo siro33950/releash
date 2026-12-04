@@ -16,7 +16,6 @@ pub fn workflow_execution_to_view(
         started_at: execution.started_at,
         updated_at: execution.updated_at,
         completed_at: execution.completed_at,
-        error_reason: execution.error_reason,
         total_token_usage: token_usage_to_view(execution.total_token_usage),
         node_executions: execution
             .node_executions
@@ -46,7 +45,6 @@ fn execution_status_to_view(
     match status {
         workflow::ExecutionStatus::Running => workflow_wire::ExecutionStatusView::Running,
         workflow::ExecutionStatus::Completed => workflow_wire::ExecutionStatusView::Completed,
-        workflow::ExecutionStatus::Aborted => workflow_wire::ExecutionStatusView::Aborted,
         workflow::ExecutionStatus::Unreadable => workflow_wire::ExecutionStatusView::Unreadable,
     }
 }
@@ -179,10 +177,9 @@ fn node_status_to_view(
         workflow::NodeExecutionStatus::WaitingApproval => {
             workflow_wire::NodeExecutionStatusView::WaitingApproval
         }
-        workflow::NodeExecutionStatus::Succeeded => {
-            workflow_wire::NodeExecutionStatusView::Succeeded
+        workflow::NodeExecutionStatus::Completed => {
+            workflow_wire::NodeExecutionStatusView::Completed
         }
-        workflow::NodeExecutionStatus::Aborted => workflow_wire::NodeExecutionStatusView::Aborted,
     }
 }
 

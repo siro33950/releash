@@ -202,7 +202,6 @@ pub async fn workflow_read_facade_owns_active_aggregation_filtering_and_dto_proj
         started_at: 1.0,
         updated_at: 1.0,
         completed_at: None,
-        error_reason: None,
         total_token_usage: Default::default(),
     }];
     let fixture = Fixture::with_executions(executions.clone());

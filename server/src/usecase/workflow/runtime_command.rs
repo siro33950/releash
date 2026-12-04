@@ -9,16 +9,15 @@ use super::command::ResolvedStartExecutionCommand;
 #[cfg(test)]
 use super::command::WorkflowRuntimeCommandPreflight;
 use super::command::{
-    AbortExecutionCommand, ApprovalCommand, ResumeSessionNodeCommand, RetryNodeCommand,
-    StartExecutionCommand, SubmitOutputCommand, WorkflowAbortExecutionUsecase,
-    WorkflowRetryNodeUsecase, WorkflowStartExecutionUsecase, WorkflowSubmitOutputUsecase,
+    ApprovalCommand, ResumeSessionNodeCommand, RetryNodeCommand, StartExecutionCommand,
+    SubmitOutputCommand, WorkflowRetryNodeUsecase, WorkflowStartExecutionUsecase,
+    WorkflowSubmitOutputUsecase,
 };
 use super::control_plane::{WorkflowControlPlaneGateway, WorkflowControlPlaneUsecase};
 use super::ports::WorkflowRuntimeCommandGateway;
 #[cfg(test)]
 use super::ports::{
-    WorkflowAbortExecutionGateway, WorkflowRuntimeShutdownGateway, WorkflowRuntimeStateGateway,
-    WorkflowStartExecutionGateway,
+    WorkflowRuntimeShutdownGateway, WorkflowRuntimeStateGateway, WorkflowStartExecutionGateway,
 };
 
 #[derive(Clone)]
@@ -35,7 +34,6 @@ pub struct WorkflowRuntimeUsecase {
         >,
     >,
     start_execution: WorkflowStartExecutionUsecase,
-    pub(super) abort_execution: WorkflowAbortExecutionUsecase,
     retry_node: WorkflowRetryNodeUsecase,
     submit_output: WorkflowSubmitOutputUsecase,
     control_plane: WorkflowControlPlaneUsecase,
@@ -68,7 +66,6 @@ impl WorkflowRuntimeUsecase {
             runtime: runtime.clone(),
             archive_locks: Default::default(),
             start_execution: WorkflowStartExecutionUsecase::new(runtime.clone()),
-            abort_execution: WorkflowAbortExecutionUsecase::new(runtime.clone()),
             retry_node: WorkflowRetryNodeUsecase::new(
                 retrying.clone(),
                 control_plane_runtime.clone(),
@@ -89,16 +86,6 @@ impl WorkflowRuntimeUsecase {
     ) -> Result<String, WorkflowError> {
         let _mutation = self.begin_worktree_mutation(&command.worktree_path)?;
         self.start_execution.execute(command).await
-    }
-
-    pub async fn abort_execution(
-        &self,
-        command: AbortExecutionCommand,
-    ) -> Result<(), WorkflowError> {
-        let _mutation = self
-            .begin_execution_tree_mutation(&command.execution_id)
-            .await?;
-        self.abort_execution.execute(command).await
     }
 
     pub async fn retry_node(&self, command: RetryNodeCommand) -> Result<(), WorkflowError> {
@@ -339,10 +326,6 @@ pub(crate) mod runtime_command_tests;
 
 #[cfg(feature = "test-support")]
 impl WorkflowRuntimeUsecase {
-    pub fn test_replace_abort_execution(&mut self, abort_execution: WorkflowAbortExecutionUsecase) {
-        self.abort_execution = abort_execution;
-    }
-
     pub fn test_replace_worktree_operations(
         &mut self,
         operations: Arc<crate::usecase::worktree_operation::WorktreeOperations>,

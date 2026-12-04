@@ -443,7 +443,7 @@ pub(crate) mod tests {
                 ),
             )
             .unwrap();
-        let (workflow_usecase, _) =
+        let workflow_usecase =
             releashd::test_support::integration::platform::build_workflow_services_with_repository_worktrees(
                 Arc::new(releashd::test_support::integration::platform::FailureRecordStore::default()),
                 git_usecase.clone(),

@@ -56,6 +56,7 @@ pub(crate) mod tests {
 
     fn node() -> workflow::NodeExecution {
         workflow::NodeExecution {
+            superseded_by: None,
             process_presence: Default::default(),
             worktree: None,
             id: "node-1".to_string(),
@@ -94,7 +95,6 @@ pub(crate) mod tests {
             started_at: 1.0,
             updated_at: 2.0,
             completed_at: None,
-            error_reason: None,
             total_token_usage: workflow::TokenUsage {
                 input_tokens: 3,
                 output_tokens: 2,

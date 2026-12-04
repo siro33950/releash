@@ -33,7 +33,8 @@ pub struct WorkspaceNodeDetailDto {
     pub model: Option<String>,
     pub past_attempts: Vec<WorkspaceNodeAttemptDto>,
     pub execution_id: Option<String>,
-    pub can_abort: bool,
+    /// 実行木のアーカイブが、プロセスを止めることになるか。画面は、true のときに確認を出す。
+    pub archive_stops_process: bool,
     pub process_presence: &'static str,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<NodeWorktreeDto>,
@@ -215,10 +216,11 @@ impl WorkflowUsecase {
                     == Some(session.tree_location.node_execution_id.as_str())
             })
             .map(|node| {
-                let can_abort = tree.nodes().iter().any(|owner| {
-                    Some(owner.id.as_str()) == node.execution_id.as_deref() && owner.can_abort
+                let archive_stops_process = tree.nodes().iter().any(|owner| {
+                    Some(owner.id.as_str()) == node.execution_id.as_deref()
+                        && owner.archive_stops_process
                 });
-                (node.clone(), can_abort)
+                (node.clone(), archive_stops_process)
             }))
     }
 
@@ -257,10 +259,10 @@ impl WorkflowUsecase {
         execution_id: &str,
     ) -> Result<(), WorkflowError> {
         crate::domain::workflow::ExecutionTreeId::new(execution_id.to_string())?;
-        let target = self.execution_archives.target(execution_id).await?;
+        let location = self.execution_archives.location(execution_id).await?;
         if crate::domain::workspace_tree::WorkspaceIdentity::new(
             self.resolve_worktree_path(worktree_path)?,
-        ) != crate::domain::workspace_tree::WorkspaceIdentity::new(&target.workspace_identity)
+        ) != crate::domain::workspace_tree::WorkspaceIdentity::new(&location.workspace_identity)
         {
             return Err(WorkflowError::validation(
                 "execution tree worktree does not match",

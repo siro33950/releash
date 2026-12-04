@@ -49,15 +49,15 @@ mod command_preparation_tests {
 
     #[test]
     fn command_input_is_current_only_while_the_node_execution_is_running() {
+        // Given
         let (mut execution, node_execution_id) = execution_with_running_command();
         let input = input_for(&node_execution_id);
+        // When / Then
         assert!(command_execution_input_is_current(&execution, &input));
 
-        // Abort 後の command は起動しない。
-        assert_eq!(
-            execution.abort_node_execution(&node_execution_id, 2.0),
-            crate::domain::workflow::entities::workflow_execution::TransitionOutcome::Applied
-        );
+        execution
+            .restart_node_attempt_at(&node_execution_id, "new".into(), 2.0)
+            .unwrap();
         assert!(!command_execution_input_is_current(&execution, &input));
     }
 }

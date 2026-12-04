@@ -48,26 +48,11 @@ fn fixture() -> (
 }
 
 #[tokio::test]
-pub async fn test_実行木archive_終了前は拒否して終了後の理由と時刻を事実から読む() {
+pub async fn test_実行木archive_未完了の木をアーカイブして時刻を事実から読む() {
     // Given
-    let (directory, store, repository, meta) = fixture();
+    let (directory, _store, repository, meta) = fixture();
     let id = ExecutionTreeId::new(meta.tree_id.clone()).unwrap();
     // When / Then
-    assert!(repository.archive(&id, 123.456789).await.is_err());
-    assert!(repository
-        .archive_snapshot_for(std::slice::from_ref(&meta.tree_id))
-        .await
-        .unwrap()
-        .records
-        .is_empty());
-    releashd::test_support::integration::workflow::append_single_fact(
-        &store,
-        &meta,
-        &NodeFact::AbortRequested(Default::default()),
-        2,
-    )
-    .await
-    .unwrap();
     repository.archive(&id, 123.456789).await.unwrap();
     let records = repository
         .archive_snapshot_for(std::slice::from_ref(&meta.tree_id))
@@ -104,7 +89,7 @@ pub async fn test_実行木restore_終了状態を保ちsessionはpausedにな�
     releashd::test_support::integration::workflow::append_single_fact(
         &store,
         &meta,
-        &NodeFact::AbortRequested(Default::default()),
+        &NodeFact::ExecutionCompleted,
         2,
     )
     .await
@@ -119,10 +104,6 @@ pub async fn test_実行木restore_終了状態を保ちsessionはpausedにな�
         .unwrap()
         .records
         .is_empty());
-    assert_eq!(
-        repository.target(&meta.tree_id).await.unwrap().status,
-        releashd::test_support::integration::workflow::ExecutionStatus::Aborted
-    );
     let records =
         releashd::test_support::integration::workflow::read_tree_records(&store, &meta.tree_id)
             .await
@@ -262,7 +243,7 @@ pub async fn test_archive候補_履歴や定義をfoldせずページングしgc
             .replace("\"definition\":{", "\"unreadableDefinition\":{");
         let mut corrupt = releashd::test_support::integration::workflow::pending_single_fact(
             &meta,
-            &NodeFact::AbortRequested(Default::default()),
+            &NodeFact::ExecutionCompleted,
             2,
         )
         .unwrap();
@@ -276,7 +257,7 @@ pub async fn test_archive候補_履歴や定義をfoldせずページングしgc
     releashd::test_support::integration::workflow::append_single_fact(
         &store,
         &meta,
-        &NodeFact::AbortRequested(Default::default()),
+        &NodeFact::ExecutionCompleted,
         2,
     )
     .await
@@ -396,15 +377,6 @@ pub async fn test_repository所属の記録_追記を繰り返さず再読込後
     assert_eq!(
         reader
             .location(&meta.tree_id)
-            .await
-            .unwrap()
-            .repository_root
-            .as_deref(),
-        Some("/owner")
-    );
-    assert_eq!(
-        reader
-            .target(&meta.tree_id)
             .await
             .unwrap()
             .repository_root
@@ -580,7 +552,6 @@ async fn test_所属不明の木_id指定は見つからず一覧は空白と壊
             .unwrap();
         for error in [
             repository.location(id.as_str()).await.unwrap_err(),
-            repository.target(id.as_str()).await.unwrap_err(),
             repository.archive(&id, 2.0).await.unwrap_err(),
             repository.restore(&id, 3.0).await.unwrap_err(),
             repository

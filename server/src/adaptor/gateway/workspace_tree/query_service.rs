@@ -577,10 +577,13 @@ fn node_detail_with_workflow(
     node: WorkspaceTreeNode,
     workflow: Option<&WorkspaceTreeNode>,
 ) -> WorkspaceNodeDetailDto {
-    node_detail(node, workflow.is_some_and(|workflow| workflow.can_abort))
+    node_detail(
+        node,
+        workflow.is_some_and(|workflow| workflow.archive_stops_process),
+    )
 }
 
-pub fn node_detail(node: WorkspaceTreeNode, can_abort: bool) -> WorkspaceNodeDetailDto {
+pub fn node_detail(node: WorkspaceTreeNode, archive_stops_process: bool) -> WorkspaceNodeDetailDto {
     let updated_at = node.updated_at();
     let error_reason = node.failure_reason();
     let (submit_received, stop_received, waiting_for) = signal_display(node.completion_signals);
@@ -615,7 +618,7 @@ pub fn node_detail(node: WorkspaceTreeNode, can_abort: bool) -> WorkspaceNodeDet
         model: node.model,
         past_attempts: Vec::new(),
         execution_id: node.execution_id,
-        can_abort,
+        archive_stops_process,
         process_presence: node.process_presence.as_str(),
         worktree: node
             .worktree
@@ -687,7 +690,6 @@ pub fn execution_summary(
         started_at,
         updated_at,
         completed_at,
-        error_reason: record.error_reason,
         total_token_usage: record.total_token_usage,
     })
 }

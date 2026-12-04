@@ -14,7 +14,6 @@ pub(crate) mod tests {
             workflow_name: "wf".to_string(),
             worktree_path: "/repo".to_string(),
             request: "ship it".to_string(),
-            error_reason: None,
             state: RuntimeExecutionState::Running,
             current_node_name: Some("approval".to_string()),
             current_session_id: None,
@@ -24,6 +23,7 @@ pub(crate) mod tests {
             artifacts: HashMap::new(),
             node_executions: node_is_waiting_approval
                 .then(|| RuntimeNodeExecution {
+                    superseded_by: None,
                     worktree: None,
                     id: "node-execution-1".to_string(),
                     execution_id: "execution-1".to_string(),

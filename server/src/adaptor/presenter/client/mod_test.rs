@@ -78,11 +78,11 @@ mod client_tests {
     #[test]
     fn test_workflow応答_connectの詳細と一覧は三状態の値を保ち削除項目を含まない() {
         // Given / When / Then
-        for status in ["running", "completed", "aborted"] {
+        for status in ["running", "completed", "unreadable"] {
             let value = json!({
                 "id": "execution-1", "workflowName": "review", "status": status,
                 "currentNode": "review", "worktreePath": "/repo",
-                "startedAt": 1.0, "updatedAt": 2.0, "completedAt": null, "errorReason": null,
+                "startedAt": 1.0, "updatedAt": 2.0, "completedAt": null,
                 "totalTokenUsage": {"inputTokens": 13, "outputTokens": 8},
                 "nodeExecutions": [], "artifacts": [], "fanouts": [], "approvalTarget": null
             });

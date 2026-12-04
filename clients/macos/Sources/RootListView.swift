@@ -205,11 +205,11 @@ struct RootListView: View {
     }
     .sheet(isPresented: $history) { SessionHistoryView(model: model, path: path) }
     .alert(
-      "Abort and archive this execution?",
+      "Stop the processes and archive this execution?",
       isPresented: Binding(get: { archive != nil }, set: { if !$0 { archive = nil } })
     ) {
       Button("Cancel", role: .cancel) { archive = nil }
-      Button("Abort and Archive", role: .destructive) {
+      Button("Stop and Archive", role: .destructive) {
         if let root = archive { archiveRoot(root) }
         archive = nil
       }
@@ -323,7 +323,7 @@ struct RootListView: View {
           }
           if item.workflowCapabilities.canArchive {
             Button("Archive") {
-              if item.workflowCapabilities.canAbort {
+              if item.workflowCapabilities.archiveStopsProcess {
                 archive = item.rootID
               } else {
                 archiveRoot(item.rootID)

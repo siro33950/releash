@@ -70,7 +70,6 @@ impl TryFrom<String> for wire::ExecutionStatusView {
             value: Some(match value.as_str() {
                 "running" => wire::execution_status_view::Value::Running as i32,
                 "completed" => wire::execution_status_view::Value::Completed as i32,
-                "aborted" => wire::execution_status_view::Value::Aborted as i32,
                 _ => return Err(format!("Invalid ExecutionStatusView: {value}")),
             }),
         })
@@ -578,8 +577,7 @@ impl TryFrom<String> for wire::NodeExecutionStatusView {
                 "waiting_approval" => {
                     wire::node_execution_status_view::Value::WaitingApproval as i32
                 }
-                "succeeded" => wire::node_execution_status_view::Value::Succeeded as i32,
-                "aborted" => wire::node_execution_status_view::Value::Aborted as i32,
+                "completed" => wire::node_execution_status_view::Value::Completed as i32,
                 _ => return Err(format!("Invalid NodeExecutionStatusView: {value}")),
             }),
         })
@@ -1065,7 +1063,6 @@ impl TryFrom<String> for wire::WorkspaceHistoryStatus {
             value: Some(match value.as_str() {
                 "running" => wire::workspace_history_status::Value::Running as i32,
                 "waiting" => wire::workspace_history_status::Value::Waiting as i32,
-                "aborted" => wire::workspace_history_status::Value::Aborted as i32,
                 "completed" => wire::workspace_history_status::Value::Completed as i32,
                 _ => return Err(format!("Invalid WorkspaceHistoryStatus: {value}")),
             }),
@@ -1085,7 +1082,6 @@ impl TryFrom<String> for wire::WorkspaceNodeStatus {
             value: Some(match value.as_str() {
                 "running" => wire::workspace_node_status::Value::Running as i32,
                 "waiting" => wire::workspace_node_status::Value::Waiting as i32,
-                "aborted" => wire::workspace_node_status::Value::Aborted as i32,
                 "completed" => wire::workspace_node_status::Value::Completed as i32,
                 _ => return Err(format!("Invalid WorkspaceNodeStatus: {value}")),
             }),

@@ -134,6 +134,32 @@ fn find_worktree<'a>(
         .flat_map(|repo| &repo.worktrees.as_ref().unwrap().items)
         .find(|tree| tree.path.as_deref() == Some(path))
 }
+fn sequence_node<'a>(
+    snapshot: &'a wire::WorkspaceListSnapshot,
+    worktree: &str,
+    node_execution_id: &str,
+) -> Option<&'a wire::WorkspaceNode> {
+    let tree = find_worktree(snapshot, worktree)?;
+    tree.snapshot
+        .as_ref()?
+        .nodes
+        .as_ref()?
+        .items
+        .iter()
+        .filter_map(|item| match item.variant.as_ref()? {
+            wire::workspace_tree_item::Variant::Sequence(sequence) => sequence.children.as_ref(),
+            _ => None,
+        })
+        .flat_map(|children| &children.items)
+        .find_map(|item| match item.variant.as_ref()? {
+            wire::workspace_tree_item::Variant::Node(node)
+                if node.node_execution_id.as_deref() == Some(node_execution_id) =>
+            {
+                Some(node)
+            }
+            _ => None,
+        })
+}
 struct Daemon(Child);
 impl Drop for Daemon {
     fn drop(&mut self) {
@@ -448,6 +474,10 @@ done
     }
 
     async fn workflow(&self, nodes: &str) -> String {
+        self.named_workflow("tabs", nodes).await
+    }
+
+    async fn named_workflow(&self, name: &str, nodes: &str) -> String {
         let workflows = if cfg!(target_os = "macos") {
             self.root
                 .path()
@@ -461,10 +491,10 @@ done
             "Exercise session tabs.",
         )
         .unwrap();
-        std::fs::write(workflows.join("tabs.yml"), format!("name: tabs\ndescription: Session tab acceptance\nschemas:\n  result: {{type: object, properties: {{passed: {{type: boolean}}}}, required: [passed]}}\nnodes:\n{nodes}")).unwrap();
+        std::fs::write(workflows.join(format!("{name}.yml")), format!("name: {name}\ndescription: Session tab acceptance\nschemas:\n  result: {{type: object, properties: {{passed: {{type: boolean}}}}, required: [passed]}}\nnodes:\n{nodes}")).unwrap();
         let result = self
             .command(C::StartWorkflow(wire::StartWorkflowRequest {
-                workflow_name: Some("tabs".into()),
+                workflow_name: Some(name.into()),
                 worktree_path: Some(self.worktree.clone()),
                 ..Default::default()
             }))
@@ -501,8 +531,8 @@ done
         result
     }
 
-    async fn submit(&self, node: &str, passed: bool) {
-        self.command(C::WorkflowSubmitOutput(wire::WorkflowSubmitOutputRequest {
+    fn submission(node: &str, passed: bool) -> C {
+        C::WorkflowSubmitOutput(wire::WorkflowSubmitOutputRequest {
             node_execution_id: Some(node.into()),
             artifact: Some(wire::WorkflowSubmitArtifactInput {
                 contract: Some("result".into()),
@@ -525,8 +555,11 @@ done
                     )),
                 }),
             }),
-        }))
-        .await;
+        })
+    }
+
+    async fn submit(&self, node: &str, passed: bool) {
+        self.command(Self::submission(node, passed)).await;
     }
 
     async fn finish(mut self) {
@@ -548,7 +581,7 @@ fn tab_count(layout: Option<&wire::PaneLayout>, session: &str) -> usize {
     }
 }
 
-// B-003, B-004, B-011
+// issues-2119 B-003, B-004, B-011
 #[tokio::test]
 async fn test_会話タブ_provider終了と消失で閉じ再接続でも開かない() {
     for exit in ["exit", "crash", "without-conversation"] {
@@ -598,7 +631,7 @@ async fn test_会話タブ_provider終了と消失で閉じ再接続でも開か
     }
 }
 
-// B-007, B-008, B-010
+// issues-2119 B-007, B-008, B-010
 #[tokio::test]
 async fn test_会話タブ_停止中の明示表示を保ちresumeで一つ開く() {
     for reopen in [false, true] {
@@ -641,10 +674,10 @@ async fn test_会話タブ_停止中の明示表示を保ちresumeで一つ開�
     }
 }
 
-// B-001, B-002, B-005, B-006, B-011
+// issues-2119 B-001, B-002, B-005, B-006, B-011
 #[tokio::test]
-async fn test_会話タブ_workflow完了とabortとarchiveで閉じる() {
-    for action in ["complete", "abort", "archive", "reopen-archive"] {
+async fn test_会話タブ_workflow完了とarchiveで閉じる() {
+    for action in ["complete", "archive", "reopen-archive"] {
         // Given
         let mut host = Host::new().await;
         let archive = action.ends_with("archive");
@@ -683,23 +716,13 @@ async fn test_会話タブ_workflow完了とabortとarchiveで閉じる() {
                 host.submit(&node, true).await;
                 host.provider(&session, "stop");
             }
-            "abort" => {
-                host.command(C::AbortWorkflow(wire::AbortWorkflowRequest {
-                    execution_id: Some(execution.clone()),
-                }))
-                .await;
-            }
             _ => host.archive(&execution).await,
         }
         // Then
         if !archive {
             let mut execution_state =
                 subscribe_state(&host.socket, "workflow-execution", vec![execution.clone()]).await;
-            let expected = if action == "complete" {
-                wire::execution_status_view::Value::Completed
-            } else {
-                wire::execution_status_view::Value::Aborted
-            } as i32;
+            let expected = wire::execution_status_view::Value::Completed as i32;
             expect_state(&mut execution_state, "execution ended", |state| {
             matches!(state, wire::state_payload::Value::WorkflowExecution(state) if state.value.as_ref().and_then(|view| view.status.as_ref()).and_then(|status| status.value) == Some(expected))
         }).await;
@@ -724,7 +747,7 @@ async fn test_会話タブ_workflow完了とabortとarchiveで閉じる() {
     }
 }
 
-// B-009
+// issues-2119 B-009
 #[tokio::test]
 async fn test_会話タブ_delegateの結果で再起動した親sessionを開く() {
     // Given
@@ -799,5 +822,461 @@ async fn test_会話タブ_pane指定の起動で指定したpaneに開く() {
     };
     assert_eq!(tab_count(split.first.as_deref(), &session), 0);
     assert_eq!(tab_count(split.second.as_deref(), &session), 1);
+    host.finish().await;
+}
+
+const SEQUENCE: &str = "  main: {sequence: {children: [first, second]}}\n  first:\n    session: {provider: claude, facets: {instruction: tabs}}\n    artifact: result\n  second:\n    session: {provider: claude, facets: {instruction: tabs}}\n    artifact: result\n";
+
+async fn expect_rows(host: &Host, ids: &[&str], visible: bool) {
+    let mut stream = subscribe_workspaces(&host.socket).await;
+    expect_workspace(&mut stream, "execution rows", |snapshot| {
+        find_worktree(snapshot, &host.worktree).is_some_and(|tree| {
+            tree.snapshot.is_some() && ids.iter().all(|id| {
+                let in_table = tree.snapshot.iter().flat_map(|s| &s.nodes).flat_map(|n| &n.items)
+                    .any(|row| matches!(&row.variant, Some(wire::workspace_tree_item::Variant::Sequence(n)) if n.id.as_deref() == Some(*id)));
+                in_table == visible && tree.executions.iter().any(|row| row.id == *id) == visible
+            })
+        })
+    }).await;
+}
+
+async fn stopped(pid: &str) {
+    let pid = pid.trim().parse::<i32>().unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH)
+        );
+    })
+    .await
+    .expect("provider process stopped");
+}
+
+// issues-2173 B-001, B-002
+#[tokio::test]
+async fn test_実行木の並行実行_同じworktreeの二つの実行木がそれぞれの提出で次のnodeへ進む() {
+    // Given
+    let host = Host::new().await;
+    let first = host.workflow(SEQUENCE).await;
+    let t = host.node(&first, "first").await;
+    // When
+    let second = host
+        .named_workflow("publish", &SEQUENCE.replace("second", "publish"))
+        .await;
+    let u = host.node(&second, "first").await;
+    // Then
+    expect_rows(&host, &[&first, &second], true).await;
+    for (tree, (node, session), next) in [(&first, t, "second"), (&second, u, "publish")] {
+        let pid = host.ready(&session, None).await;
+        host.provider(&session, "stop");
+        host.submit(&node, true).await;
+        host.node(tree, next).await;
+        stopped(&pid).await;
+    }
+    host.finish().await;
+}
+
+// issues-2173 B-003, B-006, B-007, B-008, B-012, B-013, B-016
+#[tokio::test]
+async fn test_実行木の復元_途中の実行木はarchive中に進まず復元後のresumeと提出で進む() {
+    // Given
+    let host = Host::new().await;
+    let without_conversation = host.root.path().join("without-conversation");
+    std::fs::write(&without_conversation, "").unwrap();
+    let execution = host.workflow(SEQUENCE).await;
+    let (old, session) = host.node(&execution, "first").await;
+    let pid = host.ready(&session, None).await;
+    // When
+    host.archive(&execution).await;
+    if let Err(error) = call(&host.socket.client, Host::submission(&old, true)).await {
+        assert_eq!(
+            error.code,
+            connectrpc::ErrorCode::FailedPrecondition,
+            "{error}"
+        );
+    }
+    // Then
+    let finished = host
+        .named_workflow("finished", "  main: {command: 'printf done'}\n")
+        .await;
+    let mut completed_tree =
+        subscribe_state(&host.socket, "workflow-execution", vec![finished.clone()]).await;
+    expect_state(
+        &mut completed_tree,
+        "workflow started after archived submission has finished",
+        |value| {
+            matches!(value, wire::state_payload::Value::WorkflowExecution(state)
+            if state.value.as_ref().and_then(|tree| tree.status).and_then(|status| status.value)
+                == Some(wire::execution_status_view::Value::Completed as i32))
+        },
+    )
+    .await;
+    let mut archived =
+        subscribe_state(&host.socket, "workflow-execution", vec![execution.clone()]).await;
+    let Some(wire::state_payload::Value::WorkflowExecution(snapshot)) = archived.next().await
+    else {
+        panic!("archived workflow snapshot")
+    };
+    let nodes = snapshot.value.unwrap().node_executions.unwrap().items;
+    assert!(nodes
+        .iter()
+        .all(|node| node.node_name.as_deref() != Some("second")));
+    stopped(&pid).await;
+    expect_rows(&host, &[&execution], false).await;
+    let mut history = subscribe_state(
+        &host.socket,
+        "archived-history",
+        vec![host.worktree.clone()],
+    )
+    .await;
+    expect_state(&mut history,"archived workflow",|v| matches!(v,wire::state_payload::Value::ArchivedHistory(list) if list.items.iter().any(|item| matches!(&item.variant,Some(wire::archived_history_item::Variant::Workflow(w)) if w.execution_id.as_ref()==Some(&execution) && w.status.and_then(|s|s.value)==Some(wire::workspace_history_status::Value::Running as i32))))).await;
+    // When
+    host.command(C::RestoreWorkspaceWorkflowExecution(
+        wire::RestoreWorkspaceWorkflowExecutionRequest {
+            worktree_path: Some(host.worktree.clone()),
+            execution_id: Some(execution.clone()),
+        },
+    ))
+    .await;
+    // Then
+    expect_rows(&host, &[&execution], true).await;
+    let mut stream =
+        subscribe_state(&host.socket, "workflow-execution", vec![execution.clone()]).await;
+    expect_state(&mut stream, "restored first node", |v| {
+        let wire::state_payload::Value::WorkflowExecution(snapshot) = v else {
+            return false;
+        };
+        snapshot.value.as_ref().is_some_and(|tree| {
+            tree.status.and_then(|s| s.value)
+                == Some(wire::execution_status_view::Value::Running as i32)
+                && tree.node_executions.as_ref().is_some_and(|nodes| {
+                    nodes
+                        .items
+                        .iter()
+                        .all(|n| n.node_name.as_deref() != Some("second"))
+                        && nodes.items.iter().any(|n| {
+                            n.id.as_ref() == Some(&old)
+                                && n.process_presence.and_then(|p| p.value)
+                                    == Some(
+                                        wire::node_process_presence::Value::ConfirmedAbsent as i32,
+                                    )
+                        })
+                })
+        })
+    })
+    .await;
+    // When
+    let mut workspace = subscribe_workspaces(&host.socket).await;
+    let snapshot = expect_workspace(&mut workspace, "restored session", |snapshot| {
+        sequence_node(snapshot, &host.worktree, &old).is_some()
+    })
+    .await;
+    std::fs::remove_file(without_conversation).unwrap();
+    let row = sequence_node(&snapshot, &host.worktree, &old).unwrap();
+    host.resume(row.id.as_deref().unwrap()).await;
+    // Then
+    let state = expect_state(&mut stream, "replacement attempt", |v| {
+        matches!(v,wire::state_payload::Value::WorkflowExecution(s) if s.value.iter().flat_map(|t| &t.node_executions).flat_map(|n| &n.items).any(|n| n.node_name.as_deref()==Some("first") && n.id.as_ref()!=Some(&old) && n.session_id.is_some()))
+    }).await;
+    let wire::state_payload::Value::WorkflowExecution(s) = state else {
+        unreachable!()
+    };
+    let nodes = s.value.unwrap().node_executions.unwrap().items;
+    let new = nodes
+        .iter()
+        .find(|n| n.node_name.as_deref() == Some("first") && n.id.as_ref() != Some(&old))
+        .unwrap();
+    let session = new.session_id.as_deref().unwrap();
+    host.ready(session, Some(&pid)).await;
+    host.provider(session, "stop");
+    assert!(call(&host.socket.client, Host::submission(&old, true))
+        .await
+        .is_err());
+    let mut current =
+        subscribe_state(&host.socket, "workflow-execution", vec![execution.clone()]).await;
+    let wire::state_payload::Value::WorkflowExecution(snapshot) = current.next().await.unwrap()
+    else {
+        panic!("execution snapshot")
+    };
+    assert!(snapshot
+        .value
+        .unwrap()
+        .node_executions
+        .unwrap()
+        .items
+        .iter()
+        .all(|n| n.node_name.as_deref() != Some("second")));
+    host.submit(new.id.as_deref().unwrap(), true).await;
+    host.node(&execution, "second").await;
+    host.finish().await;
+}
+
+// issues-2173 B-009, B-013
+#[tokio::test]
+async fn test_実行木の復元_完了した実行木は履歴から一覧に戻り完了状態を保つ() {
+    // Given
+    let host = Host::new().await;
+    let execution = host
+        .workflow("  main: {sequence: {children: [step]}}\n  step: {command: 'printf done'}\n")
+        .await;
+    let mut current =
+        subscribe_state(&host.socket, "workflow-execution", vec![execution.clone()]).await;
+    let completed = |v: &wire::state_payload::Value| matches!(v, wire::state_payload::Value::WorkflowExecution(s) if s.value.as_ref().and_then(|t| t.status).and_then(|s|s.value)==Some(wire::execution_status_view::Value::Completed as i32));
+    expect_state(&mut current, "completed workflow", completed).await;
+    let mut history = subscribe_state(
+        &host.socket,
+        "archived-history",
+        vec![host.worktree.clone()],
+    )
+    .await;
+    // When
+    host.archive(&execution).await;
+    expect_state(&mut history, "completed history row", |v| matches!(v, wire::state_payload::Value::ArchivedHistory(list) if list.items.iter().any(|item| matches!(&item.variant,Some(wire::archived_history_item::Variant::Workflow(w)) if w.execution_id.as_ref()==Some(&execution) && w.status.and_then(|s|s.value)==Some(wire::workspace_history_status::Value::Completed as i32))))).await;
+    host.command(C::RestoreWorkspaceWorkflowExecution(
+        wire::RestoreWorkspaceWorkflowExecutionRequest {
+            worktree_path: Some(host.worktree.clone()),
+            execution_id: Some(execution.clone()),
+        },
+    ))
+    .await;
+    expect_rows(&host, &[&execution], true).await;
+    let mut restored =
+        subscribe_state(&host.socket, "workflow-execution", vec![execution.clone()]).await;
+    expect_state(&mut restored, "restored completed workflow", completed).await;
+    host.finish().await;
+}
+
+// issues-2173 B-015
+#[tokio::test]
+async fn test_実行の再開_resumeで置き換えた実行は停止し介入待ちでない過去のattemptになる() {
+    // Given
+    let host = Host::new().await;
+    let without_conversation = host.root.path().join("without-conversation");
+    std::fs::write(&without_conversation, "").unwrap();
+    let execution = host.workflow(SEQUENCE).await;
+    let (old, session) = host.node(&execution, "first").await;
+    let pid = host.ready(&session, None).await;
+    host.archive(&execution).await;
+    host.command(C::RestoreWorkspaceWorkflowExecution(
+        wire::RestoreWorkspaceWorkflowExecutionRequest {
+            worktree_path: Some(host.worktree.clone()),
+            execution_id: Some(execution.clone()),
+        },
+    ))
+    .await;
+    let mut workspace = subscribe_workspaces(&host.socket).await;
+    let snapshot = expect_workspace(&mut workspace, "restored session", |s| {
+        sequence_node(s, &host.worktree, &old).is_some()
+    })
+    .await;
+    std::fs::remove_file(without_conversation).unwrap();
+    // When
+    host.resume(
+        sequence_node(&snapshot, &host.worktree, &old)
+            .unwrap()
+            .id
+            .as_deref()
+            .unwrap(),
+    )
+    .await;
+    // Then
+    stopped(&pid).await;
+    let mut workspaces = subscribe_workspaces(&host.socket).await;
+    let mut stream = subscribe_state(&host.socket, "workflow-execution", vec![execution]).await;
+    let state = expect_state(&mut stream, "new attempt", |v| matches!(v, wire::state_payload::Value::WorkflowExecution(s) if s.value.iter().flat_map(|t| &t.node_executions).flat_map(|n| &n.items).any(|n| n.node_name.as_deref()==Some("first") && n.id.as_ref()!=Some(&old) && n.session_id.is_some()))).await;
+    let wire::state_payload::Value::WorkflowExecution(s) = state else {
+        unreachable!()
+    };
+    let new = s
+        .value
+        .unwrap()
+        .node_executions
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|n| n.node_name.as_deref() == Some("first") && n.id.as_ref() != Some(&old))
+        .unwrap()
+        .id
+        .unwrap();
+    expect_workspace(
+        &mut workspaces,
+        "previous attempt under resumed node",
+        |v| {
+            let Some(node) = sequence_node(v, &host.worktree, &new) else {
+                return false;
+            };
+            node.past_attempts
+                .iter()
+                .flat_map(|a| &a.items)
+                .any(|attempt| {
+                    let Some(wire::workspace_past_attempt::Variant::Node(past)) = &attempt.variant
+                    else {
+                        return false;
+                    };
+                    past.node_execution_id.as_ref() == Some(&old)
+                        && past.error_reason.is_none()
+                        && past.status.and_then(|s| s.value).is_some_and(|status| {
+                            status != wire::workspace_status_classification::Value::Attention as i32
+                        })
+                })
+        },
+    )
+    .await;
+    host.finish().await;
+}
+
+// issues-2173 B-018, B-019
+#[tokio::test]
+async fn test_作業ツリーの削除_再作成後に実行木は戻らず一覧からの削除ではプロセスも残らない() {
+    for external in [false, true] {
+        // Given
+        let mut host = Host::new().await;
+        let repo = host.worktree.clone();
+        let create = || {
+            C::CreateWorktrees(wire::CreateWorktreesRequest {
+                repo_path: repo.clone(),
+                branches: vec!["acceptance".into()],
+                ..Default::default()
+            })
+        };
+        let wire::command_result::Command::CreateWorktrees(created) = host.command(create()).await
+        else {
+            panic!("worktree")
+        };
+        host.worktree = created.items.into_iter().next().unwrap();
+        let execution = host.workflow(SEQUENCE).await;
+        let (_, session) = host.node(&execution, "first").await;
+        let pid = host.ready(&session, None).await;
+        expect_rows(&host, &[&execution], true).await;
+        // When
+        if external {
+            assert!(Command::new("git")
+                .args(["-C", &repo, "worktree", "remove", "--force", &host.worktree])
+                .status()
+                .unwrap()
+                .success());
+            quit(&mut host.daemon, &mut host.socket).await;
+            let cache = host.root.path().join("lsp/typescript");
+            std::fs::create_dir_all(&cache).unwrap();
+            let entry = cache.join("cache.bin");
+            std::fs::write(&entry, b"expired").unwrap();
+            let expired = filetime::FileTime::from_unix_time(1, 0);
+            filetime::set_file_mtime(&entry, expired).unwrap();
+            filetime::set_file_mtime(&cache, expired).unwrap();
+            (host.daemon, host.discovery) = start(&host.root.path().canonicalize().unwrap());
+            host.socket = connect(&host.discovery).await;
+            tokio::time::timeout(Duration::from_secs(15), async {
+                while cache.try_exists().unwrap() {
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                }
+            })
+            .await
+            .expect("startup GC swept the expired cache");
+        } else {
+            host.command(C::RemoveWorktree(wire::RemoveWorktreeRequest {
+                repo_path: Some(repo.clone()),
+                worktree_path: Some(host.worktree.clone()),
+                force: Some(true),
+            }))
+            .await;
+        }
+        let wire::command_result::Command::CreateWorktrees(created) = host.command(create()).await
+        else {
+            panic!("recreate worktree")
+        };
+        assert_eq!(created.items, [host.worktree.clone()]);
+        // Then
+        if !external {
+            stopped(&pid).await;
+        }
+        expect_rows(&host, &[&execution], false).await;
+        host.finish().await;
+    }
+}
+
+// issues-2173 B-014 の CLI が受け取る Node 状態
+#[tokio::test]
+async fn test_実行木の購読_進行中の各nodeの状態を返す() {
+    // Given
+    let host = Host::new().await;
+    let execution = host.workflow("  main: {sequence: {children: [build, review]}}\n  build: {command: 'printf built'}\n  review:\n    command: printf reviewed\n    completion: {require: approval}\n").await;
+    let mut stream =
+        subscribe_state(&host.socket, "workflow-execution", vec![execution.clone()]).await;
+    let state = expect_state(&mut stream, "review waiting for approval", |v| {
+        let wire::state_payload::Value::WorkflowExecution(snapshot) = v else {
+            return false;
+        };
+        snapshot
+            .value
+            .iter()
+            .flat_map(|t| &t.node_executions)
+            .flat_map(|nodes| &nodes.items)
+            .any(|n| n.node_name.as_deref() == Some("review") && n.can_approve == Some(true))
+    })
+    .await;
+    // Then
+    let wire::state_payload::Value::WorkflowExecution(snapshot) = state else {
+        panic!("workflow snapshot")
+    };
+    let nodes = snapshot.value.unwrap().node_executions.unwrap().items;
+    use wire::node_execution_status_view::Value as Status;
+    for (name, expected) in [
+        ("main", Status::Running),
+        ("review", Status::WaitingApproval),
+        ("build", Status::Completed),
+    ] {
+        let node = nodes
+            .iter()
+            .find(|node| node.node_name.as_deref() == Some(name))
+            .unwrap();
+        assert_eq!(
+            node.status.and_then(|s| s.value),
+            Some(expected as i32),
+            "{name}"
+        );
+    }
+    host.finish().await;
+}
+
+// issues-2173 B-020
+#[tokio::test]
+async fn test_実行木の一覧_abortの記録がある過去の実行木はworktreeの読み込めない実行として出る() {
+    // Given
+    let mut host = Host::new().await;
+    let execution = host.workflow("  main: {command: 'printf done'}\n").await;
+    quit(&mut host.daemon, &mut host.socket).await;
+    let root = host.root.path().canonicalize().unwrap();
+    {
+        let db = rusqlite::Connection::open(root.join("local-event-store.sqlite3")).unwrap();
+        let inserted = db.execute(
+            "INSERT INTO node_events (tree_id, seq, node_execution_id, parent_id, node_name, kind, attempt, event_type, session_id, detail, timestamp)
+             SELECT tree_id, (SELECT MAX(seq) + 1 FROM node_events WHERE tree_id = ?1),
+                    node_execution_id, parent_id, node_name, kind, attempt, 'abort_requested', NULL, '{}', timestamp
+             FROM node_events WHERE tree_id = ?1 AND seq = 1",
+            [&execution],
+        ).unwrap();
+        assert_eq!(inserted, 1);
+    }
+    // When
+    (host.daemon, host.discovery) = start(&root);
+    host.socket = connect(&host.discovery).await;
+    let mut stream = subscribe_workspaces(&host.socket).await;
+    // Then
+    expect_workspace(
+        &mut stream,
+        "legacy Abort row in the selected worktree",
+        |snapshot| {
+            find_worktree(snapshot, &host.worktree).is_some_and(|tree| {
+                tree.unreadable_executions.iter().any(|row| {
+                    row.execution_id == execution
+                        && row.fact_type.as_deref() == Some("abort_requested")
+                })
+            })
+        },
+    )
+    .await;
     host.finish().await;
 }

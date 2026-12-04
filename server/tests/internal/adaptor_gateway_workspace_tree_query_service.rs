@@ -708,7 +708,7 @@ pub async fn test_workspaceツリー投影_同じfoldのworkflow履歴と表示�
     // When
     let snapshot = visible_rows(&repository, &workspace).await;
     let tree_title = snapshot[0].title.as_str();
-    archive_aborted(&store, execution_id, 2, 10.0).await;
+    archive_completed(&store, execution_id, 2, 10.0).await;
     let archived = load_tree(&repository, &workspace).await;
     let history = archived.archived_history(None);
 
@@ -831,7 +831,7 @@ pub async fn test_workspaceノード詳細_public_rootと子nodeの名前はnode
 }
 
 #[tokio::test]
-pub async fn test_workspace読取_未対応定義がabort済みでもcommand出力とsession参照を取得できる() {
+pub async fn test_workspace読取_未対応定義が完了済みでもcommand出力とsession参照を取得できる() {
     // Given
     for unavailable in ["main", "command", "session", "unused"] {
         let directory = tempfile::tempdir().unwrap();
@@ -868,9 +868,7 @@ pub async fn test_workspace読取_未対応定義がabort済みでもcommand出�
                     kind: releashd::test_support::integration::workflow::NodeKindName::Sequence,
                     attempt: 1,
                 },
-                &releashd::test_support::integration::workflow::NodeFact::AbortRequested(
-                    Default::default(),
-                ),
+                &releashd::test_support::integration::workflow::NodeFact::ExecutionCompleted,
                 10_000,
             )
             .await
@@ -927,7 +925,7 @@ pub async fn test_workspace読取_未対応定義がabort済みでもcommand出�
                 content.session_id.as_deref(),
                 Some("00000000-0000-4000-8000-000000001744-session")
             );
-            assert_eq!(session_detail.status, "aborted");
+            assert_eq!(session_detail.status, "completed");
             assert!(!command_detail.capabilities.can_retry);
             assert!(!session_detail.capabilities.can_resume_session);
         }
@@ -967,7 +965,7 @@ pub async fn test_archive履歴_手動とworktree消失の事実の時刻と理�
         )
         .await
         .unwrap();
-        archive_aborted(&store, id, updated_at_ms, at).await;
+        archive_completed(&store, id, updated_at_ms, at).await;
     }
     // When
     let tree = load_tree(&repository, &WorkspaceIdentity::new("/repo")).await;
@@ -989,7 +987,7 @@ pub async fn test_archive履歴_手動とworktree消失の事実の時刻と理�
         assert!(matches!(
             item,
             releashd::test_support::integration::workspace::ArchivedExecution::Workflow(execution)
-                if execution.status == ExecutionStatus::Aborted
+                if execution.status == ExecutionStatus::Completed
         ));
     }
     assert_eq!(
@@ -998,8 +996,8 @@ pub async fn test_archive履歴_手動とworktree消失の事実の時刻と理�
     );
 }
 
-/// 実行木を abort してから archive する。
-async fn archive_aborted(
+/// 実行木を完了 してから archive する。
+async fn archive_completed(
     store: &Arc<LocalEventStore>,
     execution_id: &str,
     updated_at_ms: i64,
@@ -1015,7 +1013,7 @@ async fn archive_aborted(
     releashd::test_support::integration::workflow::append_single_fact(
         store,
         &root.meta,
-        &NodeFact::AbortRequested(Default::default()),
+        &NodeFact::ExecutionCompleted,
         updated_at_ms,
     )
     .await
@@ -1303,8 +1301,8 @@ pub async fn test_command詳細_記録から実行環境と過去attemptの出�
         ] {
             let workspace = WorkspaceIdentity::new("/repo");
             for (id, stdout, exit_code, reason) in [
-                (&old_id, "kept", 0, "Workflow node aborted"),
-                (&new_id, "retry", 2, "Command exited with code 2"),
+                (&old_id, "kept", 0, None),
+                (&new_id, "retry", 2, Some("Command exited with code 2")),
             ] {
                 let node = releashd::test_support::integration::workspace::node_for_execution(
                     &*repository,
@@ -1332,8 +1330,8 @@ pub async fn test_command詳細_記録から実行環境と過去attemptの出�
                     assert_eq!(detail.past_attempts[0].id, old.id);
                 }
                 assert_eq!(detail.execution_id.as_deref(), Some(tree_id));
-                assert!(detail.can_abort);
-                assert_eq!(detail.error_reason.as_deref(), Some(reason));
+                assert!(detail.archive_stops_process);
+                assert_eq!(detail.error_reason.as_deref(), reason);
                 let WorkspaceNodeContentDto::Command(content) = detail.content else {
                     panic!("command expected")
                 };
@@ -1555,7 +1553,7 @@ pub async fn test_command詳細_完了済み実行のabort不可をrepositoryか
         .unwrap();
     // Then
     assert_eq!(detail.execution_id.as_deref(), Some(tree_id));
-    assert!(!detail.can_abort);
+    assert!(detail.archive_stops_process);
 }
 
 #[tokio::test]
@@ -1715,8 +1713,7 @@ pub async fn test_sessionタブ詳細_id所在から名前と一覧と同じ色�
             releashd::test_support::integration::workspace::ExecutionReads::new(store),
             None,
             None,
-        )
-        .0;
+        );
     // When
     failures.observe(
         &FailureKey::new("session-tab", &item.tree_location.node_execution_id),
@@ -1916,7 +1913,7 @@ pub async fn test_準備中の会話詳細_中止後に観測した起動失敗�
     append_single_fact(
         &store,
         &records[0].meta,
-        &NodeFact::AbortRequested(Default::default()),
+        &NodeFact::ExecutionCompleted,
         5000,
     )
     .await
@@ -1961,12 +1958,10 @@ pub async fn test_準備中の会話詳細_中止後に観測した起動失敗�
 
 #[tokio::test]
 pub async fn test_sessionタブ詳細_実行木と異なるrootの終端を子にも適用する() {
-    use releashd::test_support::integration::workflow::{append_single_fact, AbortRequestedFact};
+    use releashd::test_support::integration::workflow::append_single_fact;
     // Given
-    for terminal in [
-        NodeFact::ExecutionCompleted,
-        NodeFact::AbortRequested(AbortRequestedFact::default()),
-    ] {
+    {
+        let terminal = NodeFact::ExecutionCompleted;
         let (_directory, store, parent, child) =
             crate::adaptor_gateway_workspace_tree_repository::delegate_fixture(
                 "/repo",
@@ -1989,7 +1984,7 @@ pub async fn test_sessionタブ詳細_実行木と異なるrootの終端を子�
             .await
             .unwrap()
             .unwrap()
-            .can_abort
+            .archive_stops_process
         );
         // When
         append_single_fact(&store, &parent, &terminal, 9000)
@@ -2019,8 +2014,11 @@ pub async fn test_sessionタブ詳細_実行木と異なるrootの終端を子�
                 .await
                 .unwrap()
                 .unwrap();
-            assert!(!detail.can_abort);
-            assert_eq!(detail.can_abort, listed_detail.can_abort);
+            assert!(detail.archive_stops_process);
+            assert_eq!(
+                detail.archive_stops_process,
+                listed_detail.archive_stops_process
+            );
             assert_eq!(detail.status, listed_detail.status);
             assert_eq!(detail.updated_at, listed_detail.updated_at);
             assert_eq!(detail.error_reason, listed_detail.error_reason);
@@ -2095,7 +2093,7 @@ pub async fn test_sessionタブ詳細_保存定義と異なる終了履歴を復
             detail.classification,
             listed.status_classification.as_public_str()
         );
-        assert!(!detail.can_abort);
+        assert!(detail.archive_stops_process);
     }
 }
 

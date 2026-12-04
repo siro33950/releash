@@ -11,14 +11,6 @@ pub(crate) fn validate_workflow_shape(
         .map_err(|err| domain_validation_to_runtime_error(err, workflow))
 }
 
-pub(crate) fn validate_start(
-    worktree_path: &str,
-    candidates: &[domain::WorkflowExecutionSummary],
-) -> Result<(), WorkflowRuntimeError> {
-    domain::services::start_admission::validate_worktree_start(worktree_path, candidates)
-        .map_err(WorkflowRuntimeError::AlreadyActive)
-}
-
 fn domain_validation_to_runtime_error(
     err: domain::WorkflowError,
     _workflow: &domain::WorkflowDefinitionContent,

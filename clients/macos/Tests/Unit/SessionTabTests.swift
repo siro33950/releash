@@ -338,7 +338,7 @@ final class SessionTabTests: XCTestCase {
     snapshot.session.treeLocation.treeID = "tree"
     snapshot.session.operations.canArchive = true
     snapshot.node.id = "node"
-    snapshot.node.canAbort = true
+    snapshot.node.archiveStopsProcess = true
     // When
     model.requestArchiveSessionTab(snapshot)
     // Then
@@ -356,14 +356,14 @@ final class SessionTabTests: XCTestCase {
     try await eventually { http.requests("ArchiveWorkspaceWorkflowExecution").count == 1 }
     XCTAssertNil(model.panes.archivingSession)
     // Given
-    snapshot.node.canAbort = false
+    snapshot.node.archiveStopsProcess = false
     // When
     model.requestArchiveSessionTab(snapshot)
     // Then
     try await eventually { http.requests("ArchiveWorkspaceWorkflowExecution").count == 2 }
     // Given
     snapshot.session.operations.canArchive = false
-    snapshot.node.canAbort = true
+    snapshot.node.archiveStopsProcess = true
     // When
     model.requestArchiveSessionTab(snapshot)
     // Then
@@ -383,7 +383,7 @@ final class SessionTabTests: XCTestCase {
     XCTAssertEqual(archive.executionID, "tree")
     XCTAssertEqual(archive.worktreePath, "/repo")
     // Given
-    snapshot.node.canAbort = false
+    snapshot.node.archiveStopsProcess = false
     snapshot.session.operations.canArchive = true
     http.state.withLock { $0.failedMethod = "ArchiveWorkspaceWorkflowExecution" }
     // When

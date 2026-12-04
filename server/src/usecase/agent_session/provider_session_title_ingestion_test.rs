@@ -258,7 +258,6 @@ fn standalone_session_title(tree_id: &str, records: &[NodeFactRecord]) -> String
         started_at_bits: model.started_at.to_bits(),
         updated_at_bits: model.updated_at.to_bits(),
         completed_at_bits: model.completed_at.map(f64::to_bits),
-        error_reason: model.error_reason,
         total_token_usage: model.total_token_usage,
     };
     runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
@@ -268,7 +267,6 @@ fn standalone_session_title(tree_id: &str, records: &[NodeFactRecord]) -> String
         workspace_identity: &folded.root.workspace_identity,
         workflow_definition: folded.aggregate.workflow.as_ref(),
         node_executions: &folded.aggregate.node_executions,
-        retry_predecessors: &folded.aggregate.retry_predecessors,
         delegate_waiting_node_ids: &Default::default(),
         execution_active: folded.aggregate.is_active(),
         started_at: folded.aggregate.started_at,

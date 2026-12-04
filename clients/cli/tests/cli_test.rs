@@ -590,13 +590,50 @@ fn test_cli_review変更_要求値を一度だけ送りサーバの書き手とj
 }
 
 #[test]
-fn test_cli_workflow_status_三状態の既存jsonを表示する() {
+fn test_cli_workflow_status_実行中と完了のjsonを表示する() {
     use prost::Message;
     for (status, value) in [
         ("running", wire::execution_status_view::Value::Running),
         ("completed", wire::execution_status_view::Value::Completed),
-        ("aborted", wire::execution_status_view::Value::Aborted),
     ] {
+        use wire::node_execution_status_view::Value as NodeStatus;
+        // Given
+        let statuses = if status == "running" {
+            vec![
+                NodeStatus::Running,
+                NodeStatus::WaitingApproval,
+                NodeStatus::Completed,
+            ]
+        } else {
+            vec![NodeStatus::Completed]
+        };
+        let nodes = statuses
+            .into_iter()
+            .enumerate()
+            .map(|(index, status)| wire::NodeExecutionView {
+                id: Some(format!("node-{index}")),
+                execution_id: Some("execution".into()),
+                node_name: Some(format!("step-{index}")),
+                attempt: Some(1),
+                kind: Some(wire::NodeKindView {
+                    value: Some(wire::node_kind_view::Value::Session as i32),
+                }),
+                status: Some(wire::NodeExecutionStatusView {
+                    value: Some(status as i32),
+                }),
+                process_presence: Some(wire::NodeProcessPresence {
+                    value: Some(wire::node_process_presence::Value::ConfirmedAbsent as i32),
+                }),
+                can_resume_session: Some(false),
+                submit_received: Some(false),
+                stop_received: Some(false),
+                can_approve: Some(false),
+                can_retry: Some(false),
+                has_artifact: Some(false),
+                started_at: Some(10.0),
+                ..Default::default()
+            })
+            .collect();
         let server = support::Server::start_checked(
             wire::StatePayload {
                 value: Some(wire::state_payload::Value::WorkflowExecution(
@@ -616,16 +653,11 @@ fn test_cli_workflow_status_三状態の既存jsonを表示する() {
                             } else {
                                 Some(12.0)
                             },
-                            error_reason: if status == "aborted" {
-                                Some("aborted reason".into())
-                            } else {
-                                None
-                            },
                             total_token_usage: Some(wire::TokenUsageView {
                                 input_tokens: Some(7),
                                 output_tokens: Some(9),
                             }),
-                            node_executions: Some(wire::ListNodeExecutionView::default()),
+                            node_executions: Some(wire::ListNodeExecutionView { items: nodes }),
                             artifacts: Some(wire::ListArtifactView::default()),
                             fanouts: Some(wire::ListFanoutView::default()),
                             approval_target: None,
@@ -641,16 +673,31 @@ fn test_cli_workflow_status_三状態の既存jsonを表示する() {
                 (200, Vec::new())
             }),
         );
+        // When
         let output = server.run(&["workflow", "status", "execution", "--json"]);
+        // Then
         assert_eq!(
             output.status.code(),
             Some(0),
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+        let mut view: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let nodes = view["nodeExecutions"].take();
+        let labels: Vec<_> = nodes
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|node| node["status"].as_str().unwrap())
+            .collect();
+        if status == "running" {
+            assert_eq!(labels, ["running", "waiting_approval", "completed"]);
+        } else {
+            assert_eq!(labels, ["completed"]);
+        }
         assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
-            serde_json::json!({"id":"execution","workflowName":"fixture","status":status,"currentNode":"main","worktreePath":"/workspace","startedAt":10.0,"updatedAt":11.0,"completedAt":if status == "running" { None } else { Some(12.0) },"errorReason":if status == "aborted" { Some("aborted reason") } else { None },"totalTokenUsage":{"inputTokens":7,"outputTokens":9},"nodeExecutions":[],"artifacts":[],"fanouts":[],"approvalTarget":null})
+            view,
+            serde_json::json!({"id":"execution","workflowName":"fixture","status":status,"currentNode":"main","worktreePath":"/workspace","startedAt":10.0,"updatedAt":11.0,"completedAt":if status == "running" { None } else { Some(12.0) },"totalTokenUsage":{"inputTokens":7,"outputTokens":9},"nodeExecutions":null,"artifacts":[],"fanouts":[],"approvalTarget":null})
         );
         assert_eq!(server.finish().len(), 3);
     }

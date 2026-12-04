@@ -225,13 +225,6 @@ fn synthesized_metadata_events(execution: &WorkflowExecutionMetadata) -> Vec<Wor
                 timestamp: settled_at,
             });
         }
-        ExecutionStatus::Aborted => {
-            events.push(WorkflowEvent::ExecutionAborted {
-                execution_id: execution.execution_id.clone(),
-                aborted_node: None,
-                timestamp: settled_at,
-            });
-        }
         ExecutionStatus::Running => {}
         ExecutionStatus::Unreadable => {
             if let WorkflowEvent::NodeStarted { node_name, .. } = &mut events[1] {

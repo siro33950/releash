@@ -4,13 +4,11 @@ pub(crate) mod test_support {
     use std::sync::Arc;
     use std::sync::Mutex;
 
-    use releashd::test_support::integration::workflow::AbortExecutionCommand;
     use releashd::test_support::integration::workflow::ApprovalCommand;
     use releashd::test_support::integration::workflow::ResolvedStartExecutionCommand;
     use releashd::test_support::integration::workflow::RetryNodeCommand;
     use releashd::test_support::integration::workflow::SubmitOutputArtifact;
     use releashd::test_support::integration::workflow::SubmitOutputCommand;
-    use releashd::test_support::integration::workflow::WorkflowAbortExecutionGateway;
     use releashd::test_support::integration::workflow::WorkflowControlPlaneCommit;
     use releashd::test_support::integration::workflow::WorkflowControlPlaneGateway;
     use releashd::test_support::integration::workflow::WorkflowDefinitionContent;
@@ -28,7 +26,6 @@ pub(crate) mod test_support {
     pub(crate) struct RecordedRuntimeCommands {
         pub(crate) starts: Vec<ResolvedStartExecutionCommand>,
         pub(crate) approvals: Vec<ApprovalCommand>,
-        pub(crate) aborts: Vec<AbortExecutionCommand>,
         pub(crate) retries: Vec<RetryNodeCommand>,
         pub(crate) outputs: Vec<SubmitOutputCommand>,
     }
@@ -36,7 +33,6 @@ pub(crate) mod test_support {
     #[derive(Default)]
     pub(crate) struct RecordedRuntimeErrors {
         pub(crate) start: Option<WorkflowError>,
-        pub(crate) abort: Option<WorkflowError>,
         approval: Option<WorkflowError>,
         output: Option<WorkflowError>,
     }
@@ -72,20 +68,6 @@ pub(crate) mod test_support {
             }
             self.commands.lock().unwrap().starts.push(command);
             Ok("00000000-0000-4000-8000-000000000001".to_string())
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl WorkflowAbortExecutionGateway for RecordingRuntimeGateway {
-        async fn abort_execution(
-            &self,
-            command: AbortExecutionCommand,
-        ) -> Result<(), WorkflowError> {
-            if let Some(error) = self.errors.lock().unwrap().abort.clone() {
-                return Err(error);
-            }
-            self.commands.lock().unwrap().aborts.push(command);
-            Ok(())
         }
     }
 
@@ -405,6 +387,10 @@ pub(crate) mod test_support {
     impl releashd::test_support::integration::workflow::ExecutionTreeProcessGateway
         for RecordingRuntimeGateway
     {
+        async fn continue_execution_tree(&self, _: &str) -> Result<(), WorkflowError> {
+            unreachable!("restore is not used by this fixture")
+        }
+
         async fn stop_execution_tree_processes(&self, _: &str) -> Result<(), WorkflowError> {
             unreachable!("process cleanup is not used by this fixture")
         }

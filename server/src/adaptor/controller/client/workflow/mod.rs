@@ -50,22 +50,6 @@ fn validation_error_string(
     format!("validation_error: {e}")
 }
 
-// ---- ワークフロー実行コマンド ----
-
-/// `execution_id` の形式検証（path traversal / 不正文字対策）。
-/// UUID（RFC 4122）形式のみ許容する。
-fn validate_execution_id(
-    execution_id: &str,
-) -> Result<(), crate::adaptor::presenter::error::AppError> {
-    uuid::Uuid::parse_str(execution_id)
-        .map(|_| ())
-        .map_err(|_| {
-            crate::adaptor::presenter::error::AppError::invalid_request(
-                "Invalid execution_id format (must be UUID)",
-            )
-        })
-}
-
 // ---- [05] read-only execution 観測 API ----
 //
 // `execution_id` 主語で workflow execution を観測する read-only API。

@@ -383,7 +383,7 @@ extension SidebarAcceptanceTests {
       .with {
         $0.executionID = id
         $0.cause = .unknownFactType
-        $0.factType = "future_fact"
+        $0.factType = "abort_requested"
       }
     ]
     var payload = Releash_Client_V1_StatePayload()

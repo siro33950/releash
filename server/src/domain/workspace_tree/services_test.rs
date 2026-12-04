@@ -42,7 +42,7 @@ pub(crate) mod tests {
             can_rename: false,
             can_approve: false,
             can_retry: false,
-            can_abort: false,
+            archive_stops_process: false,
             can_archive: false,
             display_command: None,
             shell: None,

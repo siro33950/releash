@@ -199,12 +199,13 @@ fn test_delegate_親の述語が真ならchildを起こさず二信号で完了�
     stop(&mut execution, &parent, &mut ids);
     assert_eq!(
         execution.node_execution(&parent).unwrap().status,
-        RuntimeNodeExecutionStatus::Succeeded
+        RuntimeNodeExecutionStatus::Completed
     );
 }
 
 #[test]
 fn test_delegate_再開後のchild完了は最新の親を承認待ちにする() {
+    // Given
     let (mut execution, mut ids, parent) = fixture("child.passed", 2, true);
     submit(&mut execution, &parent, json!({"round": 1}), &mut ids);
     stop(&mut execution, &parent, &mut ids);
@@ -214,13 +215,18 @@ fn test_delegate_再開後のchild完了は最新の親を承認待ちにする(
         .attempt
         .id;
     finish_child(&mut execution, &parent, json!({"passed": true}), &mut ids);
+    // When / Then
     assert_eq!(
         execution.node_execution(&next).unwrap().status,
         RuntimeNodeExecutionStatus::WaitingApproval
     );
     assert_eq!(
-        execution.node_execution(&parent).unwrap().status,
-        RuntimeNodeExecutionStatus::Aborted
+        execution
+            .node_execution(&parent)
+            .unwrap()
+            .superseded_by
+            .as_deref(),
+        Some(next.as_str())
     );
     assert!(execution.pending_delegate_injections().is_empty());
 }
@@ -279,7 +285,7 @@ fn test_delegate_提出で発火し同じsessionで再提出し上限後は最�
     // Then
     assert_eq!(execution.node_executions.len(), 3);
     let node = execution.node_execution(&parent).unwrap();
-    assert_eq!(node.status, RuntimeNodeExecutionStatus::Succeeded);
+    assert_eq!(node.status, RuntimeNodeExecutionStatus::Completed);
     assert_eq!(
         node.artifact.as_ref().unwrap()["child"],
         json!({"passed": false, "round": 2})
@@ -367,7 +373,7 @@ nodes:
         .iter()
         .any(|node| node.node_name == "done"));
     let parent = execution.node_execution(&parent).unwrap();
-    assert_eq!(parent.status, RuntimeNodeExecutionStatus::Succeeded);
+    assert_eq!(parent.status, RuntimeNodeExecutionStatus::Completed);
     assert_eq!(
         parent.artifact.as_ref().unwrap()["child"],
         json!({"passed": false, "round": 2})
@@ -408,7 +414,7 @@ fn test_delegate_childの成功はstopを待ち承認条件と併記できる() 
     execution.apply_approval(&parent, &mut ids, 5.0).unwrap();
     assert_eq!(
         execution.node_execution(&parent).unwrap().status,
-        RuntimeNodeExecutionStatus::Succeeded
+        RuntimeNodeExecutionStatus::Completed
     );
 }
 
@@ -432,7 +438,7 @@ fn test_delegate_注入前の中断は結果を再利用し注入後の中断は
             .node_execution(&child_id(&execution, &parent))
             .unwrap()
             .status,
-        RuntimeNodeExecutionStatus::Succeeded
+        RuntimeNodeExecutionStatus::Completed
     );
 }
 
@@ -726,7 +732,7 @@ fn test_delegate_falseのchildがstop前に完了してもstop後に一度だけ
         assert_eq!(execution.node_executions.len(), 2);
         assert_eq!(
             execution.node_execution(&child).unwrap().status,
-            RuntimeNodeExecutionStatus::Succeeded
+            RuntimeNodeExecutionStatus::Completed
         );
         let node = execution.node_execution(&parent).unwrap();
         assert_eq!(
