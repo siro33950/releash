@@ -1,4 +1,30 @@
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use crate::domain::workflow::WorkflowError;
+
+/// 診断する workflow 定義を置いた、利用者が指定したディレクトリ。絶対 path である。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiagnosticsDirectory(PathBuf);
+
+impl DiagnosticsDirectory {
+    /// 絶対 path でないディレクトリは、どこを指すかが決まらないため受け付けない(`WorkflowError::Validation`)。
+    /// ディレクトリが実在するかは、ここでは確かめない。
+    pub fn new(path: PathBuf) -> Result<Self, WorkflowError> {
+        if !path.is_absolute() {
+            return Err(WorkflowError::Validation(format!(
+                "diagnostics target directory must be an absolute path: {}",
+                path.display()
+            )));
+        }
+        Ok(Self(path))
+    }
+
+    /// 診断するディレクトリの path を返す。
+    pub fn as_path(&self) -> &Path {
+        &self.0
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// 診断の重大度。

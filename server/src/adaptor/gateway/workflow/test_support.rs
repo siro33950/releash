@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::adaptor::gateway::local_event_store::LocalEventStore;
 
 #[cfg(any(test, feature = "test-support"))]
-use super::event::WorkflowEvent;
+use crate::domain::workflow::PendingNodeFact;
 #[cfg(any(test, feature = "test-support"))]
 use crate::domain::workflow::WorkflowExecutionSummary as WorkflowExecutionMetadata;
 
@@ -67,9 +67,20 @@ pub async fn seed_workflow_session_facts(
         ],
         entry: "main".to_string(),
     };
+    use crate::domain::workflow::{NodeDefinitionIdSource, NodeExecutionId};
+    let source = super::runtime_command_gateway::NodeDefinitionIds;
+    let definition = definition
+        .load(&mut || source.next_id())
+        .map_err(|e| e.to_string())?;
+    let child = definition
+        .ids_by_display_name("impl")
+        .pop()
+        .expect("fixture defines impl");
+    let root_id =
+        NodeExecutionId::new(seed.workflow_execution_id.to_owned()).map_err(|e| e.to_string())?;
     let root_meta = NodeFactMeta {
         tree_id: seed.workflow_execution_id.to_string(),
-        node_execution_id: seed.workflow_execution_id.to_string(),
+        node_execution_id: root_id.clone(),
         parent_id: None,
         node_name: "main".to_string(),
         kind: NodeKindName::Sequence,
@@ -77,8 +88,9 @@ pub async fn seed_workflow_session_facts(
     };
     let node_meta = NodeFactMeta {
         tree_id: seed.workflow_execution_id.to_string(),
-        node_execution_id: seed.node_execution_id.to_string(),
-        parent_id: Some(seed.workflow_execution_id.to_string()),
+        node_execution_id: NodeExecutionId::new(seed.node_execution_id.to_owned())
+            .map_err(|e| e.to_string())?,
+        parent_id: Some(root_id.clone()),
         node_name: "impl".to_string(),
         kind: NodeKindName::Session,
         attempt: 1,
@@ -87,6 +99,7 @@ pub async fn seed_workflow_session_facts(
         store,
         &root_meta,
         &NodeFact::Started(StartedFact {
+            definition_id: definition.entry().clone(),
             worktree: None,
             parent: None,
             root: Some(Box::new(TreeRootFact {
@@ -98,7 +111,7 @@ pub async fn seed_workflow_session_facts(
                 .to_string(),
                 worktree_path: seed.worktree_path.to_string(),
                 request: seed.request.to_string(),
-                workflow_name: definition.name.clone(),
+                workflow_name: definition.name().into(),
                 definition: Some(definition),
                 launched_as: ExecutionTreeLaunch::Workflow,
             })),
@@ -111,10 +124,9 @@ pub async fn seed_workflow_session_facts(
         store,
         &node_meta,
         &NodeFact::Started(StartedFact {
+            definition_id: child,
             worktree: None,
-            parent: Some(ExecutionParentRef::sequence_child(
-                seed.workflow_execution_id,
-            )),
+            parent: Some(ExecutionParentRef::sequence_child(root_id)),
             root: None,
         }),
         2,
@@ -140,109 +152,95 @@ pub async fn seed_workflow_session_facts(
 pub async fn seed_canonical_execution(
     store: &Arc<LocalEventStore>,
     execution: &WorkflowExecutionMetadata,
-    events: &[WorkflowEvent],
+    facts: &[PendingNodeFact],
 ) {
-    if events.is_empty() {
-        // 事実列が既に seed 済みなら合成しない（既存の木を正とする）。
-        let existing = super::fact_log::read_tree_records(store, &execution.execution_id)
-            .await
-            .unwrap();
-        if existing.is_empty() {
-            let synthesized = synthesized_metadata_events(execution);
-            super::fact_log::append_facts_for_events(store, &synthesized)
-                .await
-                .unwrap();
-        }
-    } else {
-        super::fact_log::append_facts_for_events(store, events)
-            .await
-            .unwrap();
+    if !facts.is_empty() {
+        super::fact_log::append_facts(store, facts).await.unwrap();
+        return;
     }
+    if !super::fact_log::read_tree_records(store, &execution.execution_id)
+        .await
+        .unwrap()
+        .is_empty()
+    {
+        return;
+    }
+    let facts = synthesized_metadata_facts(execution);
+    super::fact_log::append_facts(store, &facts).await.unwrap();
 }
 
-/// metadata のみの seed を fold（node_events）でも観測できるよう、
-/// 状態に対応する最小の事実列を合成する。
-#[cfg(any(test, feature = "test-support"))]
-fn synthesized_metadata_events(execution: &WorkflowExecutionMetadata) -> Vec<WorkflowEvent> {
-    use crate::domain::workflow::{
-        ExecutionStatus, NodeDefinition, NodeKindName, WorkflowDefinitionContent,
-    };
-
+fn synthesized_metadata_facts(execution: &WorkflowExecutionMetadata) -> Vec<PendingNodeFact> {
+    use crate::domain::workflow::*;
+    let source = super::runtime_command_gateway::NodeDefinitionIds;
     let definition = WorkflowDefinitionContent {
         name: execution.workflow_name.clone(),
-        description: String::new(),
-        schemas: Default::default(),
         nodes: vec![NodeDefinition {
-            name: "main".to_string(),
-            kind: crate::domain::workflow::NodeKind::Session(
-                crate::domain::workflow::SessionSpec::default(),
-            ),
-            artifact: None,
-            input: Vec::new(),
-            completion: crate::domain::workflow::NodeCompletion::default(),
-            worktree: None,
+            name: "main".into(),
+            ..NodeDefinition::default()
         }],
-        entry: "main".to_string(),
+        ..WorkflowDefinitionContent::default()
+    }
+    .load(&mut || source.next_id())
+    .unwrap();
+    let meta = NodeFactMeta {
+        tree_id: execution.execution_id.clone(),
+        node_execution_id: NodeExecutionId::new(format!("{}-root", execution.execution_id))
+            .unwrap(),
+        parent_id: None,
+        node_name: "main".into(),
+        kind: NodeKindName::Session,
+        attempt: 1,
     };
-    let root_node_execution_id = format!("{}-root", execution.execution_id);
-    let mut events = vec![
-        WorkflowEvent::ExecutionStarted {
+    let started = NodeFact::Started(StartedFact {
+        definition_id: if execution.status == ExecutionStatus::Unreadable {
+            source.next_id()
+        } else {
+            definition.entry().clone()
+        },
+        worktree: None,
+        parent: None,
+        root: Some(Box::new(TreeRootFact {
             repository_root: None,
-            execution_id: execution.execution_id.clone(),
-            workflow_name: execution.workflow_name.clone(),
+            workspace_identity: execution.worktree_path.clone(),
             worktree_path: execution.worktree_path.clone(),
             request: String::new(),
-            definition,
-            timestamp: execution.started_at,
-        },
-        WorkflowEvent::NodeStarted {
-            worktree: None,
-            execution_id: execution.execution_id.clone(),
-            node_execution_id: root_node_execution_id.clone(),
-            node_name: "main".to_string(),
-            kind: NodeKindName::Session,
-            attempt: 1,
-            parent: None,
-            timestamp: execution.started_at,
-        },
-    ];
-    let settled_at = execution.completed_at.unwrap_or(execution.updated_at);
-    match execution.status {
-        ExecutionStatus::Completed => {
-            events.push(WorkflowEvent::NodeSubmitReceived {
-                execution_id: execution.execution_id.clone(),
-                node_execution_id: root_node_execution_id.clone(),
-                timestamp: settled_at,
+            workflow_name: execution.workflow_name.clone(),
+            definition: Some(definition),
+            launched_as: ExecutionTreeLaunch::Workflow,
+        })),
+    });
+    let mut facts = vec![PendingNodeFact {
+        meta: meta.clone(),
+        timestamp: execution.started_at,
+        fact: started,
+    }];
+    if execution.status == ExecutionStatus::Completed {
+        let timestamp = execution.completed_at.unwrap_or(execution.updated_at);
+        for fact in [
+            NodeFact::SubmitReceived(SubmitReceivedFact { request_id: None }),
+            NodeFact::StopReceived(StopReceivedFact {
+                result_summary: None,
+                token_usage: Some(execution.total_token_usage.clone()),
+            }),
+            NodeFact::ExecutionCompleted,
+        ] {
+            facts.push(PendingNodeFact {
+                meta: meta.clone(),
+                timestamp,
+                fact,
             });
-            events.push(WorkflowEvent::NodeStopReceived {
-                execution_id: execution.execution_id.clone(),
-                node_execution_id: root_node_execution_id,
-                timestamp: settled_at,
-            });
-            events.push(WorkflowEvent::ExecutionCompleted {
-                execution_id: execution.execution_id.clone(),
-                total_token_usage: execution.total_token_usage.clone(),
-                timestamp: settled_at,
-            });
-        }
-        ExecutionStatus::Running => {}
-        ExecutionStatus::Unreadable => {
-            if let WorkflowEvent::NodeStarted { node_name, .. } = &mut events[1] {
-                *node_name = "missing".into();
-            }
         }
     }
-    events
+    facts
 }
 
-#[cfg(any(test, feature = "test-support"))]
 pub async fn append_canonical_events(
     store: &Arc<LocalEventStore>,
-    events: &[WorkflowEvent],
+    facts: &[PendingNodeFact],
 ) -> Result<(), String> {
-    super::fact_log::append_facts_for_events(store, events)
+    super::fact_log::append_facts(store, facts)
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -292,31 +290,79 @@ pub async fn seed_unavailable_definition(
         .unwrap();
     let command = NodeFactMeta {
         tree_id: tree_id.into(),
-        node_execution_id: format!("{tree_id}-command"),
-        parent_id: Some(tree_id.into()),
+        node_execution_id: NodeExecutionId::new(format!("{tree_id}-command")).unwrap(),
+        parent_id: Some(NodeExecutionId::new(tree_id.into()).unwrap()),
         node_name: "command".into(),
         kind: NodeKindName::Command,
         attempt: 1,
     };
     let session = NodeFactMeta {
-        node_execution_id: format!("{tree_id}-session"),
+        node_execution_id: NodeExecutionId::new(format!("{tree_id}-session")).unwrap(),
         node_name: "session".into(),
         kind: NodeKindName::Session,
         ..command.clone()
     };
-    let started = NodeFact::Started(StartedFact {
-        worktree: None,
-        root: None,
-        parent: Some(ExecutionParentRef::sequence_child(tree_id)),
-    });
+    let started = |id| {
+        NodeFact::Started(StartedFact {
+            definition_id: NodeDefinitionId::new(id).unwrap(),
+            worktree: None,
+            root: None,
+            parent: Some(ExecutionParentRef::sequence_child(
+                NodeExecutionId::new(tree_id.into()).unwrap(),
+            )),
+        })
+    };
     for (index, (meta, fact)) in [
-        (command.clone(), started.clone()),
-        (command.clone(), NodeFact::CommandSpawned(CommandSpawnedFact { display_command: "printf kept".into(), shell: Some("/bin/sh".into()), cwd: Some(workspace.into()) })),
-        (command.clone(), NodeFact::ArtifactProduced(ArtifactProducedFact { contract: None, value: serde_json::json!({"stdout":"kept", "stderr":"", "exit_code":0, "duration":10}), request_id: None })),
-        (command, NodeFact::ProcessExited(ProcessExitedFact { exit_code: Some(0), result_summary: None, failure_reason: None, failure_kind: None })),
-        (session.clone(), started),
-        (session, NodeFact::SessionAttached(SessionAttachedFact { session_id: format!("{tree_id}-session"), provider_session_id: Some("provider-session".into()), transcript_ref: Some("/transcripts/session.jsonl".into()), initial_instruction_admitted: true })),
-    ].iter().enumerate() {
-        super::fact_log::append_single_fact(store, meta, fact, index as i64 + 2).await.unwrap();
+        (
+            command.clone(),
+            started("00000000-0000-4000-8000-000000000002"),
+        ),
+        (
+            command.clone(),
+            NodeFact::CommandSpawned(CommandSpawnedFact {
+                display_command: "printf kept".into(),
+                shell: Some("/bin/sh".into()),
+                cwd: Some(workspace.into()),
+            }),
+        ),
+        (
+            command.clone(),
+            NodeFact::ArtifactProduced(ArtifactProducedFact {
+                contract: None,
+                value: super::fact_codec::workflow_value_from_json(
+                    serde_json::json!({"stdout":"kept", "stderr":"", "exit_code":0, "duration":10}),
+                ),
+                request_id: None,
+            }),
+        ),
+        (
+            command,
+            NodeFact::ProcessExited(ProcessExitedFact {
+                exit_code: Some(0),
+                result_summary: None,
+                failure_reason: None,
+                failure_kind: None,
+            }),
+        ),
+        (
+            session.clone(),
+            started("00000000-0000-4000-8000-000000000003"),
+        ),
+        (
+            session,
+            NodeFact::SessionAttached(SessionAttachedFact {
+                session_id: format!("{tree_id}-session"),
+                provider_session_id: Some("provider-session".into()),
+                transcript_ref: Some("/transcripts/session.jsonl".into()),
+                initial_instruction_admitted: true,
+            }),
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        super::fact_log::append_single_fact(store, meta, fact, index as i64 + 2)
+            .await
+            .unwrap();
     }
 }

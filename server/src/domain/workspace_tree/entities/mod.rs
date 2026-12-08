@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 use super::value_objects::{
     WorkspaceExecution, WorkspaceIdentity, WorkspaceNodeKind, WorkspaceNodeStatus,
-    WorkspaceStructureFact, WorkspaceTreeError, WorkspaceTreeNode, INTERNAL_SIBLING_ORDER,
+    WorkspaceStructureFact, WorkspaceTreeError, WorkspaceTreeNode,
 };
 use super::{WorkspaceNodeStatusClassification, WorkspacePublicRoot};
 use crate::domain::workflow::{
@@ -138,9 +138,7 @@ impl WorkspaceTree {
                     return Err(WorkspaceTreeError::InvalidParent(node.id.clone()));
                 }
             }
-            if !node.is_internal_rule_record()
-                && !sibling_orders.insert((node.parent_id.as_deref(), node.sibling_order))
-            {
+            if !sibling_orders.insert((node.parent_id.as_deref(), node.sibling_order)) {
                 return Err(WorkspaceTreeError::DuplicateSiblingOrder(node.id.clone()));
             }
             if let Some(node_execution_id) = &node.node_execution_id {
@@ -178,9 +176,7 @@ impl WorkspaceTree {
     fn next_sibling_order(&self, parent_id: Option<&str>) -> u64 {
         self.nodes
             .iter()
-            .filter(|node| {
-                node.parent_id.as_deref() == parent_id && !node.is_internal_rule_record()
-            })
+            .filter(|node| node.parent_id.as_deref() == parent_id)
             .map(|node| node.sibling_order)
             .max()
             .and_then(|value| value.checked_add(1))
@@ -220,7 +216,6 @@ impl WorkspaceTree {
         execution_id: String,
         workflow_name: String,
         worktree_path: String,
-        dynamic_fanout_names: std::collections::BTreeSet<String>,
         timestamp: f64,
     ) -> Result<(), WorkspaceTreeError> {
         if WorkspaceIdentity::new(&worktree_path) != self.workspace_identity {
@@ -272,53 +267,6 @@ impl WorkspaceTree {
             command_result: None,
             dynamic_fanout: false,
         });
-        // These compact rule records are aggregate state, not visible Nodes.
-        // They preserve dynamic/static fanout identity across later commits
-        // without retaining the full Workflow definition.
-        for name in dynamic_fanout_names {
-            let status = WorkspaceNodeStatus::Waiting;
-            let completion_signals = NodeCompletionSignalState::default();
-
-            self.nodes.push(WorkspaceTreeNode {
-                worktree: None,
-                id: dynamic_fanout_sentinel_id(&execution_id, &name),
-                parent_id: Some(execution_id.clone()),
-                sibling_order: INTERNAL_SIBLING_ORDER,
-                kind: WorkspaceNodeKind::Fanout,
-                title: name,
-                status,
-                status_classification: WorkspaceNodeStatusClassification::Idle,
-                delegate_waits_for_child: false,
-                background_failure: false,
-                activity: None,
-                error_reason: None,
-                updated_at_bits: timestamp.to_bits(),
-                execution_id: Some(execution_id.clone()),
-                node_execution_id: None,
-                node_name: None,
-                attempt: None,
-                retry_predecessor_id: None,
-                past_attempt_ids: Vec::new(),
-                is_retry_history: false,
-                completion_signals,
-                has_artifact: false,
-                session_id: None,
-                model: None,
-                provider: None,
-                can_rename: false,
-                can_approve: false,
-                can_retry: false,
-                can_resume_session: false,
-                process_presence: Default::default(),
-                archive_stops_process: false,
-                can_archive: false,
-                display_command: None,
-                shell: None,
-                cwd: None,
-                command_result: None,
-                dynamic_fanout: true,
-            });
-        }
         Ok(())
     }
 
@@ -331,6 +279,7 @@ impl WorkspaceTree {
         kind: NodeKindName,
         attempt: u32,
         parent: Option<ExecutionParentRef>,
+        dynamic_fanout: bool,
         timestamp: f64,
     ) -> Result<(), WorkspaceTreeError> {
         if self
@@ -353,7 +302,7 @@ impl WorkspaceTree {
                     node.execution_id.as_deref() == Some(execution_id.as_str())
                         && node.node_execution_id.as_deref() == Some(parent.parent_id.as_str())
                 })
-                .ok_or_else(|| WorkspaceTreeError::MissingParent(parent.parent_id.clone()))?;
+                .ok_or_else(|| WorkspaceTreeError::MissingParent(parent.parent_id.to_string()))?;
             let parent_tree_id = parent_node.id.clone();
             let parent_dynamic = parent_node.dynamic_fanout;
             let prior = self
@@ -387,11 +336,6 @@ impl WorkspaceTree {
                 node_semantic_key(&execution_id, &node_name, kind, None, occurrence, false);
             (workflow_id, semantic_key)
         };
-        let dynamic_fanout = kind == NodeKindName::Fanout
-            && self
-                .nodes
-                .iter()
-                .any(|node| node.id == dynamic_fanout_sentinel_id(&execution_id, &node_name));
         let sibling_order = self.next_sibling_order(Some(&parent_id));
         let status = WorkspaceNodeStatus::Running;
         let completion_signals = NodeCompletionSignalState::default();
@@ -465,7 +409,7 @@ impl WorkspaceTree {
         }
         let mut by_parent = BTreeMap::<String, Vec<usize>>::new();
         for (index, node) in self.nodes.iter().enumerate() {
-            if !node.is_internal_rule_record() && !node.is_retry_history {
+            if !node.is_retry_history {
                 if let Some(parent) = &node.parent_id {
                     by_parent.entry(parent.clone()).or_default().push(index);
                 }
@@ -480,7 +424,7 @@ impl WorkspaceTree {
                     WorkspaceNodeKind::Fanout
                         | WorkspaceNodeKind::Workflow
                         | WorkspaceNodeKind::Sequence
-                ) && !node.is_internal_rule_record()
+                )
             })
             .map(|node| node.id.clone())
             .collect::<Vec<_>>();
@@ -593,13 +537,11 @@ impl WorkspaceTreeProjector {
                     execution_id,
                     workflow_name,
                     worktree_path,
-                    dynamic_fanout_names,
                     timestamp,
                 } => tree.apply_workflow_started(
                     execution_id,
                     workflow_name,
                     worktree_path,
-                    dynamic_fanout_names,
                     timestamp,
                 )?,
                 WorkspaceStructureFact::WorkflowSummaryProjected {
@@ -625,6 +567,7 @@ impl WorkspaceTreeProjector {
                     kind,
                     attempt,
                     parent,
+                    dynamic_fanout,
                     timestamp,
                 } => tree.apply_node_started(
                     execution_id,
@@ -633,6 +576,7 @@ impl WorkspaceTreeProjector {
                     kind,
                     attempt,
                     parent,
+                    dynamic_fanout,
                     timestamp,
                 )?,
                 WorkspaceStructureFact::NodeRetryLinked {
@@ -825,18 +769,10 @@ fn node_shape_is_valid(node: &WorkspaceTreeNode) -> bool {
                 && node.activity.is_none()
         }
         WorkspaceNodeKind::Fanout => {
-            let structural_shape = if node.is_internal_rule_record() {
-                node.parent_id.is_some()
-                    && !has_node_execution
-                    && !has_node_name
-                    && node.attempt.is_none()
-                    && node.dynamic_fanout
-            } else {
-                node.parent_id.is_some()
-                    && has_node_execution
-                    && has_node_name
-                    && node.attempt.is_some()
-            };
+            let structural_shape = node.parent_id.is_some()
+                && has_node_execution
+                && has_node_name
+                && node.attempt.is_some();
             has_execution
                 && structural_shape
                 && node.session_id.is_none()
@@ -1102,13 +1038,6 @@ fn normalized_uuid_simple(value: &str) -> Option<String> {
     (normalized.len() == 32).then_some(normalized)
 }
 
-fn dynamic_fanout_sentinel_id(execution_id: &str, node_name: &str) -> String {
-    opaque_id(
-        "workspace-internal-dynamic-fanout",
-        &format!("{execution_id}\0{node_name}"),
-    )
-}
-
 #[cfg(test)]
 #[path = "mod_test.rs"]
 mod mod_tests;
@@ -1138,43 +1067,70 @@ fn node_identity(
 pub(crate) struct NodeIdentityIndex {
     pub identities: std::collections::HashMap<String, String>,
     counts: std::collections::HashMap<(Option<String>, String), usize>,
-    dynamic: HashSet<String>,
+    /// `items` を Artifact から取る Fanout の定義の ID。item ごとの定義を含む。
+    dynamic: HashSet<crate::domain::workflow::NodeDefinitionId>,
     dynamic_parents: HashSet<String>,
     roots: Vec<(String, String, u32)>,
 }
 
 impl NodeIdentityIndex {
+    /// 事実 1 件から、Node の識別を記録する。
+    ///
+    /// 最初の started からは、実行木の定義のうち、`items` を Artifact から取る Fanout の定義の
+    /// ID を持つ。`ItemDefinitionsCreated` からは、記録の `source` がその中にある定義の ID を加える。
+    /// 定義そのものは持たない。
+    /// started からは、Node が実行する定義の ID がその中にあるかを `record_start_identity` に渡す。
     pub fn record(
         &mut self,
         record: &crate::domain::workflow::NodeFactRecord,
     ) -> Result<(), WorkspaceTreeError> {
         use crate::domain::workflow::NodeFact;
-        let NodeFact::Started(started) = &record.fact else {
-            return Ok(());
-        };
-        if let Some(definition) = started
-            .root
-            .as_ref()
-            .and_then(|root| root.definition.as_ref())
-        {
-            self.dynamic = definition.dynamic_fanout_names().into_iter().collect();
+        match &record.fact {
+            NodeFact::Started(started) => {
+                if let Some(workflow) = started.root.as_ref().and_then(|r| r.definition.as_ref()) {
+                    self.dynamic = workflow
+                        .nodes()
+                        .into_iter()
+                        .filter(|n| n.is_dynamic_fanout())
+                        .map(|n| n.id.clone())
+                        .collect();
+                }
+                self.record_start_identity(
+                    &record.meta,
+                    started.parent.as_ref(),
+                    self.dynamic.contains(&started.definition_id),
+                )
+            }
+            NodeFact::ItemDefinitionsCreated(records) => {
+                for definition in records {
+                    if self.dynamic.contains(&definition.source) {
+                        self.dynamic.insert(definition.id.clone());
+                    }
+                }
+                Ok(())
+            }
+            _ => Ok(()),
         }
-        self.record_start_identity(&record.meta, started.parent.as_ref())
     }
 
+    /// `dynamic_fanout` は、Node が実行する定義が、`items` を Artifact から取る Fanout かである。
     pub(crate) fn record_start_identity(
         &mut self,
         meta: &crate::domain::workflow::NodeFactMeta,
         parent: Option<&ExecutionParentRef>,
+        dynamic_fanout: bool,
     ) -> Result<(), WorkspaceTreeError> {
-        if self.identities.contains_key(&meta.node_execution_id) {
+        if self
+            .identities
+            .contains_key(meta.node_execution_id.as_str())
+        {
             return Ok(());
         }
 
         let count = self
             .counts
             .entry((
-                parent.map(|parent| parent.parent_id.clone()),
+                parent.map(|parent| parent.parent_id.to_string()),
                 meta.node_name.clone(),
             ))
             .or_default();
@@ -1184,26 +1140,27 @@ impl NodeIdentityIndex {
             meta.kind,
             parent,
             *count,
-            parent.is_some_and(|parent| self.dynamic_parents.contains(&parent.parent_id)),
+            parent.is_some_and(|parent| self.dynamic_parents.contains(parent.parent_id.as_str())),
         );
         *count += 1;
-        if meta.kind == NodeKindName::Fanout && self.dynamic.contains(&meta.node_name) {
-            self.dynamic_parents.insert(meta.node_execution_id.clone());
+        if dynamic_fanout {
+            self.dynamic_parents
+                .insert(meta.node_execution_id.to_string());
         }
         self.identities.insert(
-            meta.node_execution_id.clone(),
+            meta.node_execution_id.to_string(),
             node_identity(
                 &meta.tree_id,
                 meta.kind,
                 &key,
                 meta.kind == NodeKindName::Session
-                    && meta.node_execution_id == meta.tree_id
+                    && meta.node_execution_id == meta.tree_id.as_str()
                     && parent.is_none(),
             )?,
         );
         if parent.is_none() {
             self.roots.push((
-                meta.node_execution_id.clone(),
+                meta.node_execution_id.to_string(),
                 meta.node_name.clone(),
                 meta.attempt,
             ));
@@ -1248,19 +1205,19 @@ fn node_semantic_key(
     if let Some(parent) = parent {
         match parent.fanout_slot() {
             Some(slot) if dynamic => fanout_dynamic_child_occurrence_key(
-                &parent.parent_id,
+                parent.parent_id.as_str(),
                 slot.child_index,
                 name,
                 occurrence,
             ),
             Some(slot) => fanout_child_occurrence_key(
-                &parent.parent_id,
+                parent.parent_id.as_str(),
                 slot.item_index,
                 slot.child_index,
                 name,
                 occurrence,
             ),
-            None => sequence_child_occurrence_key(&parent.parent_id, name, occurrence),
+            None => sequence_child_occurrence_key(parent.parent_id.as_str(), name, occurrence),
         }
     } else {
         match kind {

@@ -1,16 +1,12 @@
-use std::sync::Arc;
-
 use crate::domain::workflow::WorkflowError;
-use crate::usecase::workflow::control_plane::{
-    WorkflowControlPlaneGateway, WorkflowControlPlaneUsecase,
-};
+use crate::usecase::workflow::control_plane::WorkflowControlPlaneUsecase;
 
 use super::preflight::WorkflowRuntimeCommandPreflight;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SubmitOutputArtifact {
     pub contract: String,
-    pub value: serde_json::Value,
+    pub value: crate::domain::workflow::WorkflowValue,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -26,18 +22,17 @@ pub(crate) struct WorkflowSubmitOutputUsecase {
 }
 
 impl WorkflowSubmitOutputUsecase {
-    pub(crate) fn new(
-        retrying: std::sync::Arc<crate::usecase::retry::Retrying>,
-        runtime: Arc<dyn WorkflowControlPlaneGateway>,
-    ) -> Self {
+    pub(crate) fn new(control_plane: WorkflowControlPlaneUsecase) -> Self {
         Self {
-            control_plane: WorkflowControlPlaneUsecase::new(retrying, runtime),
+            control_plane,
             preflight: WorkflowRuntimeCommandPreflight,
         }
     }
 
     pub(crate) async fn execute(&self, command: SubmitOutputCommand) -> Result<(), WorkflowError> {
-        self.preflight.validate_submit_output(&command)?;
-        self.control_plane.submit_output(command).await
+        let node_execution_id = self.preflight.validate_submit_output(&command)?;
+        self.control_plane
+            .submit_output(node_execution_id, command.artifact)
+            .await
     }
 }

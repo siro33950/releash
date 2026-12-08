@@ -1,37 +1,10 @@
-use std::collections::BTreeMap;
 #[cfg(test)]
 use std::collections::HashMap;
 
-use crate::adaptor::gateway::workflow::schema;
 #[cfg(test)]
 use crate::adaptor::gateway::workflow::state as runtime_state;
+#[cfg(test)]
 use crate::domain::workflow as domain;
-
-pub(crate) fn workflow_definition_to_domain(
-    workflow: &schema::WorkflowDefinitionYaml,
-) -> domain::WorkflowDefinitionContent {
-    domain::WorkflowDefinitionContent {
-        name: workflow.name.clone(),
-        description: workflow.description.clone(),
-
-        schemas: workflow_schemas_to_domain(&workflow.schemas),
-        nodes: workflow
-            .nodes
-            .iter()
-            .map(node_definition_to_domain)
-            .collect(),
-        entry: workflow.entry.clone(),
-    }
-}
-
-pub(crate) fn workflow_schemas_to_domain(
-    schemas: &BTreeMap<String, schema::SchemaDef>,
-) -> BTreeMap<String, domain::SchemaDef> {
-    schemas
-        .iter()
-        .map(|(name, schema)| (name.clone(), schema_def_to_domain(schema)))
-        .collect()
-}
 
 #[cfg(test)]
 pub(crate) fn runtime_execution_state_to_domain(
@@ -118,85 +91,3 @@ pub(crate) fn token_usage_to_domain(usage: &runtime_state::TokenUsage) -> domain
         output_tokens: usage.output_tokens,
     }
 }
-
-pub(crate) fn node_definition_to_domain(node: &schema::NodeDefinition) -> domain::NodeDefinition {
-    domain::NodeDefinition {
-        name: node.name.clone(),
-        kind: node_kind_to_domain(&node.kind),
-        artifact: node.artifact.clone(),
-        input: node.input.clone(),
-        completion: node.completion.clone(),
-        worktree: node.worktree,
-    }
-}
-
-pub(crate) fn node_kind_to_domain(kind: &schema::NodeKind) -> domain::NodeKind {
-    match kind {
-        schema::NodeKind::Command(spec) => domain::NodeKind::Command(domain::CommandSpec {
-            command: spec.command.clone(),
-            env: spec.env.clone(),
-        }),
-        schema::NodeKind::Session(spec) => domain::NodeKind::Session(domain::SessionSpec {
-            provider: spec.provider,
-            model: spec.model.clone(),
-            permission: spec.permission,
-            facets: facet_refs_to_domain(&spec.facets),
-        }),
-        schema::NodeKind::Fanout(spec) => domain::NodeKind::Fanout(domain::FanoutSpec {
-            children: spec.children.clone(),
-            items: spec.items.as_ref().map(items_source_to_domain),
-        }),
-        schema::NodeKind::Sequence(spec) => domain::NodeKind::Sequence(domain::SequenceSpec {
-            entry: spec.entry.clone(),
-            children: spec.children.clone(),
-        }),
-    }
-}
-
-fn facet_refs_to_domain(facets: &schema::FacetRefs) -> domain::FacetRefs {
-    domain::FacetRefs {
-        policy: facets.policy.clone(),
-        knowledge: facets.knowledge.clone(),
-        instruction: facets.instruction.clone(),
-    }
-}
-
-fn items_source_to_domain(items: &schema::ItemsSource) -> domain::ItemsSource {
-    match items {
-        schema::ItemsSource::Literal(values) => domain::ItemsSource::Literal(values.clone()),
-        schema::ItemsSource::ArtifactField { node, field_path } => {
-            domain::ItemsSource::ArtifactField {
-                node: node.clone(),
-                field_path: field_path.clone(),
-            }
-        }
-    }
-}
-
-pub(crate) fn schema_def_to_domain(schema: &schema::SchemaDef) -> domain::SchemaDef {
-    match schema {
-        schema::SchemaDef::Object {
-            properties,
-            required,
-        } => domain::SchemaDef::Object {
-            properties: properties
-                .iter()
-                .map(|(name, schema)| (name.clone(), schema_def_to_domain(schema)))
-                .collect(),
-            required: required.clone(),
-        },
-        schema::SchemaDef::Array { items } => domain::SchemaDef::Array {
-            items: items.clone(),
-        },
-        schema::SchemaDef::String { r#enum } => domain::SchemaDef::String {
-            r#enum: r#enum.clone(),
-        },
-        schema::SchemaDef::Boolean => domain::SchemaDef::Boolean,
-        schema::SchemaDef::Integer => domain::SchemaDef::Integer,
-        schema::SchemaDef::Number => domain::SchemaDef::Number,
-    }
-}
-
-#[cfg(test)]
-#[path = "domain_mapping_test.rs"]
-mod domain_mapping_tests;

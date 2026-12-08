@@ -107,13 +107,9 @@ impl SqliteWorkspaceTreeRepository {
     ) -> Result<Vec<WorkspaceTreeNode>, LocalEventQueryError> {
         super::snapshot_nodes(workspace, folded, record, &self.processes).map_err(|error| {
             match error {
-                WorkflowError::Technical(failure) => LocalEventQueryError::Technical(failure),
-                WorkflowError::External(message) => {
-                    LocalEventQueryError::Technical(crate::domain::failure::TechnicalFailure {
-                        nature: crate::domain::failure::TechnicalFailureNature::Other,
-                        message,
-                    })
-                }
+                WorkflowError::Technical(
+                    crate::domain::workflow::WorkflowTechnicalFailure::Failure(failure),
+                ) => LocalEventQueryError::Technical(failure),
                 error => invariant_query_error(error),
             }
         })
@@ -201,7 +197,7 @@ impl SqliteWorkspaceTreeRepository {
             session.facts.clone(),
             context,
             &location.tree_id,
-            &location.node_execution_id,
+            location.node_execution_id.as_str(),
             &session.session_id,
         )
         .map_err(|error| invariant_query_error(format!("{error:?}")))?;
@@ -231,8 +227,13 @@ impl SqliteWorkspaceTreeRepository {
             attempt: u32::try_from(row.attempt)
                 .map_err(|_| invariant_query_error("session root attempt is invalid"))?,
             tree_id: row.tree_id,
-            node_execution_id: row.node_execution_id,
-            parent_id: row.parent_id,
+            node_execution_id: crate::domain::workflow::NodeExecutionId::new(row.node_execution_id)
+                .map_err(|_| invariant_query_error("session root node_execution_id is invalid"))?,
+            parent_id: row
+                .parent_id
+                .map(crate::domain::workflow::NodeExecutionId::new)
+                .transpose()
+                .map_err(|_| invariant_query_error("session root parent_id is invalid"))?,
             node_name: row.node_name,
         };
         let context =

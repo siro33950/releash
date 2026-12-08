@@ -28,6 +28,7 @@ fn fixture() -> (
     .unwrap();
     let facts = SessionExecutionTreeRootFacts::new(
         "00000000-0000-4000-8000-000000000001",
+        releashd::test_support::integration::workflow::new_definition_id(),
         "/repo",
         "/repo",
         ProviderKind::Codex,
@@ -185,9 +186,15 @@ pub async fn test_実行木archive対象_git削除と同じ実体のpathとworks
             alias.to_string_lossy().into_owned(),
         ),
     ] {
-        let facts =
-            SessionExecutionTreeRootFacts::new(id, workspace, path, ProviderKind::Codex, None)
-                .unwrap();
+        let facts = SessionExecutionTreeRootFacts::new(
+            id,
+            releashd::test_support::integration::workflow::new_definition_id(),
+            workspace,
+            path,
+            ProviderKind::Codex,
+            None,
+        )
+        .unwrap();
         releashd::test_support::integration::workflow::append_fact_batch_for_seed(
             &store,
             &facts.into_facts(),
@@ -225,9 +232,15 @@ pub async fn test_archive候補_履歴や定義をfoldせずページングしgc
     let (_directory, store, repository, meta) = fixture();
     for index in 0..260 {
         let id = format!("tree-{index:03}");
-        let facts =
-            SessionExecutionTreeRootFacts::new(&id, "/repo", "/repo", ProviderKind::Codex, None)
-                .unwrap();
+        let facts = SessionExecutionTreeRootFacts::new(
+            &id,
+            releashd::test_support::integration::workflow::new_definition_id(),
+            "/repo",
+            "/repo",
+            ProviderKind::Codex,
+            None,
+        )
+        .unwrap();
         let meta = facts.meta.clone();
         let mut rows = facts
             .into_facts()
@@ -305,6 +318,7 @@ pub async fn test_worktreearchive候補_対象外の壊れたpathを解決せず
         let id = format!("other-{index:03}");
         let facts = SessionExecutionTreeRootFacts::new(
             &id,
+            releashd::test_support::integration::workflow::new_definition_id(),
             broken.to_str().unwrap(),
             broken.to_str().unwrap(),
             ProviderKind::Codex,

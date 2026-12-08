@@ -3,8 +3,6 @@ use crate::domain::workflow::{
     NodeExecutionStatus, NodeKindName, NodeProcessPresence,
 };
 
-pub(super) const INTERNAL_SIBLING_ORDER: u64 = i64::MAX as u64;
-
 /// Canonical identity used to partition a Workspace query.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct WorkspaceIdentity(String);
@@ -207,12 +205,6 @@ impl WorkspaceTreeNode {
             && self.parent_id == self.execution_id
     }
 
-    pub fn is_internal_rule_record(&self) -> bool {
-        self.kind == WorkspaceNodeKind::Fanout
-            && self.sibling_order == INTERNAL_SIBLING_ORDER
-            && self.node_execution_id.is_none()
-    }
-
     pub(super) fn classify_status(
         &self,
         children: impl IntoIterator<Item = WorkspaceNodeStatusClassification>,
@@ -234,7 +226,7 @@ impl WorkspaceTreeNode {
             activity: self.activity,
             has_session: self.session_id.is_some(),
             completion_signals: self.completion_signals,
-            hidden: self.is_internal_rule_record() || self.is_retry_history,
+            hidden: self.is_retry_history,
         }
     }
 }
@@ -263,7 +255,6 @@ pub enum WorkspaceStructureFact {
         execution_id: String,
         workflow_name: String,
         worktree_path: String,
-        dynamic_fanout_names: std::collections::BTreeSet<String>,
         timestamp: f64,
     },
     WorkflowSummaryProjected {
@@ -279,6 +270,9 @@ pub enum WorkspaceStructureFact {
         kind: NodeKindName,
         attempt: u32,
         parent: Option<ExecutionParentRef>,
+        /// `items` を Artifact から取る Fanout の定義を実行する Node か。
+        /// Node が実行する定義を ID で引いて決める。
+        dynamic_fanout: bool,
         timestamp: f64,
     },
     NodeRetryLinked {

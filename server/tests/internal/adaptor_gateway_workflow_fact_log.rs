@@ -37,7 +37,7 @@ use releashd::test_support::integration::workflow::RuntimeExecutionState;
 use releashd::test_support::integration::workflow::SessionExecutionTreeRootFacts;
 use releashd::test_support::integration::workflow::WorkflowDefinitionContent;
 
-use releashd::test_support::integration::workflow::{node_started, started_event, TREE};
+use releashd::test_support::integration::workflow::{node_started, TREE};
 
 fn open_fd_count() -> usize {
     std::fs::read_dir("/dev/fd").unwrap().count()
@@ -424,12 +424,10 @@ pub(crate) mod append_contract_tests {
         // Then: 失敗が握りつぶされず呼び出し元へ返り、行は記録されない
         assert_eq!(
             error,
-            releashd::test_support::integration::workflow::WorkflowError::Store(
-                releashd::test_support::integration::platform::StorageFailure::from(
+            releashd::test_support::integration::workflow::WorkflowError::Technical(releashd::test_support::integration::workflow::WorkflowTechnicalFailure::Store(releashd::test_support::integration::platform::StorageFailure::from(
                     releashd::test_support::integration::platform::CommitBatchError::AppendOutcomeUnknown
                 )
-                .with_message("node fact append failed: node event write outcome is unknown")
-            )
+                .with_message("node fact append failed: node event write outcome is unknown")))
         );
         assert!(read_raw_rows(&store, "unavailable-tree").await.is_empty());
     }
@@ -470,12 +468,10 @@ pub(crate) mod append_contract_tests {
         // Then: 容量拒否が返り、成功済みの1行だけが durable のまま残る
         assert_eq!(
             error,
-            releashd::test_support::integration::workflow::WorkflowError::Store(
-                releashd::test_support::integration::platform::StorageFailure::from(
+            releashd::test_support::integration::workflow::WorkflowError::Technical(releashd::test_support::integration::workflow::WorkflowTechnicalFailure::Store(releashd::test_support::integration::platform::StorageFailure::from(
                     releashd::test_support::integration::platform::CommitBatchError::CapacityExceeded
                 )
-                .with_message("node fact append failed: batch capacity exceeded")
-            )
+                .with_message("node fact append failed: batch capacity exceeded")))
         );
         let stored = read_raw_rows(&store, "partial-tree").await;
         assert_eq!(stored.len(), 1);
@@ -522,7 +518,6 @@ pub(crate) mod reconciliation_tests {
         append_facts_for_events(
             &store,
             &[
-                started_event(),
                 node_started("main-exec", "main", NodeKindName::Sequence, None, 1.0),
                 node_started(
                     "a-exec",
@@ -606,7 +601,7 @@ pub(crate) mod reconciliation_tests {
         use releashd::test_support::integration::workflow::PendingAdvance;
         // Given
         let (_directory, store) = open_store();
-        let definition: WorkflowDefinitionContent = serde_saphyr::from_str("name: delegate\ndescription: test\nnodes:\n  main: {session: {provider: codex}, artifact: result, completion: {delegate: {child: verify, when: child.ok, max_iterations: 2}}}\n  verify: {command: check}\nschemas:\n  result: {type: object, properties: {}, required: []}").unwrap();
+        let definition: WorkflowDefinitionContent = releashd::test_support::integration::workflow::parse_workflow_yaml("name: delegate\ndescription: test\nnodes:\n  main: {session: {provider: codex}, artifact: result, completion: {delegate: {child: verify, when: child.ok, max_iterations: 2}}}\n  verify: {command: check}\nschemas:\n  result: {type: object, properties: {}, required: []}").unwrap();
         let parent_meta = test_fact_meta(TREE, "parent");
         let root = TreeRootFact {
             repository_root: None,
@@ -772,7 +767,6 @@ pub(crate) mod reconciliation_tests {
         append_facts_for_events(
             &store,
             &[
-                started_event(),
                 node_started("main-exec", "main", NodeKindName::Sequence, None, 1.0),
                 node_started(
                     "a-exec",
@@ -882,10 +876,13 @@ pub(crate) mod reconciliation_tests {
         let (_root, store) = open_store();
         append_facts_for_events(
             &store,
-            &[
-                started_event(),
-                node_started("main-exec", "main", NodeKindName::Sequence, None, 1.0),
-            ],
+            &[node_started(
+                "main-exec",
+                "main",
+                NodeKindName::Sequence,
+                None,
+                1.0,
+            )],
         )
         .await
         .unwrap();
@@ -973,7 +970,6 @@ pub(crate) mod reconciliation_tests {
         append_facts_for_events(
             &store,
             &[
-                started_event(),
                 node_started("main-exec", "main", NodeKindName::Sequence, None, 1.0),
                 node_started(
                     "a-exec",
@@ -1049,6 +1045,7 @@ pub(crate) mod round_trip_tests {
         let session_id = "agent-session-seed-atomic";
         let facts = SessionExecutionTreeRootFacts::new(
             session_id,
+            releashd::test_support::integration::workflow::new_definition_id(),
             "workspace-1",
             "/repo/.worktrees/feature",
             releashd::test_support::integration::providers::ProviderKind::Codex,
@@ -1098,7 +1095,6 @@ pub(crate) mod round_trip_tests {
         // Given: 起動 → a(session) 完了 → run(command) 完了 の live イベント列
         let batches: Vec<Vec<WorkflowEvent>> = vec![
             vec![
-                started_event(),
                 node_started("main-exec", "main", NodeKindName::Sequence, None, 1.0),
                 node_started(
                     "a-exec",
@@ -1690,10 +1686,13 @@ pub async fn test_起動時前進_head競合を失敗と区別し最新記録か
         .unwrap();
         append_facts_for_events(
             &store,
-            &[
-                started_event(),
-                node_started("main-exec", "main", NodeKindName::Sequence, None, 1.0),
-            ],
+            &[node_started(
+                "main-exec",
+                "main",
+                NodeKindName::Sequence,
+                None,
+                1.0,
+            )],
         )
         .await
         .unwrap();
@@ -1764,6 +1763,7 @@ pub async fn test_追記結果確認_全行一致と競合と未保存を共通�
     .unwrap();
     let root = SessionExecutionTreeRootFacts::new(
         "tree",
+        releashd::test_support::integration::workflow::new_definition_id(),
         "/repo",
         "/repo",
         releashd::test_support::integration::providers::ProviderKind::Codex,
@@ -1870,7 +1870,7 @@ pub async fn test_fact読み出し_liveとread_onlyでsql失敗をdomainへ分�
             let workflow = releashd::test_support::integration::workflow::WorkflowError::from(fact);
             // Then
             assert!(
-                matches!(workflow, releashd::test_support::integration::workflow::WorkflowError::Store(failure)
+                matches!(workflow, releashd::test_support::integration::workflow::WorkflowError::Technical(releashd::test_support::integration::workflow::WorkflowTechnicalFailure::Store(failure))
                 if matches!(&failure.source, releashd::test_support::integration::platform::StorageFailureSource::Query(value) if value == &error))
             );
         }

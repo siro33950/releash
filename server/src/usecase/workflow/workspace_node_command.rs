@@ -115,7 +115,9 @@ impl WorkspaceNodeCommandUsecase {
             .approve_node(ApprovalCommand {
                 execution_id: target.execution_id,
                 node_name: target.node_name,
-                node_execution_id: Some(target.node_execution_id),
+                node_execution_id: Some(crate::domain::workflow::NodeExecutionId::new(
+                    target.node_execution_id,
+                )?),
                 comment: None,
             })
             .await
@@ -166,7 +168,7 @@ impl WorkspaceNodeCommandUsecase {
 
 fn map_session_rename_error(error: AgentSessionRenameError) -> WorkflowError {
     match error {
-        AgentSessionRenameError::Store(kind) => WorkflowError::Store(kind),
+        AgentSessionRenameError::Store(kind) => WorkflowError::Technical(kind.into()),
         AgentSessionRenameError::NotFound => {
             WorkflowError::NotFound("AgentSession for Workspace Node was not found".to_string())
         }
@@ -179,11 +181,13 @@ fn map_session_rename_error(error: AgentSessionRenameError) -> WorkflowError {
         AgentSessionRenameError::ProviderSessionAlreadyOwned => WorkflowError::InvalidState(
             "Provider session is already owned by another AgentSession".to_string(),
         ),
-        AgentSessionRenameError::Unavailable => WorkflowError::Store(
-            crate::domain::failure::TechnicalFailure {
-                message: "AgentSession rename storage is unavailable".to_string(),
-                nature: crate::domain::failure::TechnicalFailureNature::Transient,
-            }
+        AgentSessionRenameError::Unavailable => WorkflowError::Technical(
+            crate::domain::failure::StorageFailure::from(
+                crate::domain::failure::TechnicalFailure {
+                    message: "AgentSession rename storage is unavailable".to_string(),
+                    nature: crate::domain::failure::TechnicalFailureNature::Transient,
+                },
+            )
             .into(),
         ),
         AgentSessionRenameError::Corrupt => {

@@ -1,6 +1,4 @@
-use crate::domain::failure::{
-    StorageFailure, StorageFailureSource, TechnicalFailure, TechnicalFailureNature,
-};
+use crate::domain::failure::{StorageFailure, StorageFailureSource, TechnicalFailureNature};
 use crate::domain::local_event::{CommitBatchError, LocalEventQueryError};
 
 impl From<CommitBatchError> for StorageFailure {
@@ -39,24 +37,19 @@ impl From<LocalEventQueryError> for StorageFailure {
     }
 }
 
-impl From<TechnicalFailure> for StorageFailure {
-    fn from(error: TechnicalFailure) -> Self {
-        Self {
-            nature: error.nature,
-            context: None,
-            source: StorageFailureSource::Technical(error),
-        }
-    }
-}
-
 impl From<crate::domain::workflow::WorkflowError> for StorageFailure {
     fn from(error: crate::domain::workflow::WorkflowError) -> Self {
+        use crate::domain::workflow::WorkflowTechnicalFailure;
         let error = match error {
-            crate::domain::workflow::WorkflowError::Store(failure) => return failure,
+            crate::domain::workflow::WorkflowError::Technical(WorkflowTechnicalFailure::Store(
+                failure,
+            )) => return failure,
             error => error,
         };
         let nature = match &error {
-            crate::domain::workflow::WorkflowError::Technical(failure) => failure.nature,
+            crate::domain::workflow::WorkflowError::Technical(
+                WorkflowTechnicalFailure::Failure(failure),
+            ) => failure.nature,
             _ => TechnicalFailureNature::Other,
         };
         Self {
@@ -117,44 +110,6 @@ impl From<crate::usecase::agent_session::AgentSessionQueryError> for StorageFail
             E::Unavailable => R::Unavailable.into(),
             E::Corrupt => R::Corrupt.into(),
             E::InvalidRequest => R::InvalidRequest.into(),
-        }
-    }
-}
-
-impl From<crate::usecase::workflow::runtime_error::WorkflowRuntimeError> for StorageFailure {
-    fn from(error: crate::usecase::workflow::runtime_error::WorkflowRuntimeError) -> Self {
-        use crate::domain::workflow::WorkflowError as W;
-        use crate::usecase::workflow::runtime_error::WorkflowRuntimeError as E;
-        let source = match error {
-            E::Store(failure) => return failure,
-            E::Technical(failure) => return failure.into(),
-            E::Conflict(message) => W::Conflict(message),
-            E::InvalidState(message) | E::AgentSession(message) => W::InvalidState(message),
-            E::ExecutionNotFound(message) | E::SessionNotFound(message) => W::NotFound(message),
-            E::InvalidWorkflow(message) | E::ValidationError(message) => W::Validation(message),
-            E::UnauthorizedWorktree(message) | E::UnauthorizedApprovalTarget(message) => {
-                W::UnauthorizedApprovalTarget(message)
-            }
-            E::SessionStore(message) => W::External(message),
-        };
-        source.into()
-    }
-}
-
-impl From<crate::usecase::failure::WorkFailure> for StorageFailure {
-    fn from(error: crate::usecase::failure::WorkFailure) -> Self {
-        use crate::domain::workflow::WorkflowError as W;
-        use crate::usecase::failure::{BusinessFailure, Failure};
-        match error.kind {
-            Failure::Business(BusinessFailure::VersionConflict) => {
-                W::Conflict(error.message).into()
-            }
-            Failure::Business(BusinessFailure::Other) => W::InvalidState(error.message).into(),
-            Failure::Technical(nature) => TechnicalFailure {
-                nature,
-                message: error.message,
-            }
-            .into(),
         }
     }
 }
@@ -253,15 +208,20 @@ use crate::domain::workflow::WorkflowError;
 impl From<crate::domain::local_event::CommitBatchError> for WorkflowError {
     fn from(error: crate::domain::local_event::CommitBatchError) -> Self {
         let message = format!("node fact append failed: {error}");
-        Self::storage(error, message)
+        workflow_storage_error(error, message)
     }
 }
 
-impl WorkflowError {
-    pub(crate) fn storage(
-        error: impl Into<crate::domain::failure::StorageFailure>,
-        message: impl Into<String>,
-    ) -> Self {
-        Self::Store(error.into().with_message(message))
+/// 記録先の失敗を、文言 `message` を付けて workflow の失敗に変える。
+///
+/// 集約の版の競合は `WorkflowError::Conflict` に、それ以外は記録先の技術的な失敗にする。
+pub(crate) fn workflow_storage_error(
+    error: impl Into<StorageFailure>,
+    message: impl Into<String>,
+) -> WorkflowError {
+    let failure = error.into().with_message(message);
+    match failure.version_conflict() {
+        Some(reason) => WorkflowError::Conflict(reason.into()),
+        None => WorkflowError::Technical(failure.into()),
     }
 }

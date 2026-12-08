@@ -1,5 +1,5 @@
 fn command_result_from_value(
-    value: &serde_json::Value,
+    value: &crate::domain::workflow::WorkflowValue,
 ) -> Option<crate::domain::workspace_tree::WorkspaceCommandResult> {
     Some(crate::domain::workspace_tree::WorkspaceCommandResult {
         exit_code: value.get("exit_code")?.as_i64()?,
@@ -10,25 +10,31 @@ fn command_result_from_value(
 }
 
 pub struct RuntimeSnapshotNodeProjection<'a> {
-    pub runtime_failure_reasons: &'a std::collections::HashMap<String, String>,
-    pub process_presences:
-        &'a std::collections::HashMap<String, crate::domain::workflow::NodeProcessPresence>,
+    pub runtime_failure_reasons:
+        &'a std::collections::HashMap<crate::domain::workflow::NodeExecutionId, String>,
+    pub process_presences: &'a std::collections::HashMap<
+        crate::domain::workflow::NodeExecutionId,
+        crate::domain::workflow::NodeProcessPresence,
+    >,
     pub execution_id: &'a str,
     pub workflow_name: &'a str,
     pub workspace_identity: &'a str,
-    pub workflow_definition: Option<&'a crate::domain::workflow::WorkflowDefinitionContent>,
+    pub workflow_definition: Option<&'a crate::domain::workflow::ResolvedWorkflowDefinition>,
     pub node_executions:
         &'a [crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecution],
-    pub delegate_waiting_node_ids: &'a std::collections::HashSet<String>,
+    pub delegate_waiting_node_ids:
+        &'a std::collections::HashSet<crate::domain::workflow::NodeExecutionId>,
     pub execution_active: bool,
     pub started_at: f64,
     pub updated_at: f64,
     pub execution: &'a crate::domain::local_event::WorkflowExecutionMetadataRecord,
 
-    pub session_activities:
-        &'a std::collections::HashMap<String, crate::domain::workflow::AgentSessionActivity>,
+    pub session_activities: &'a std::collections::HashMap<
+        crate::domain::workflow::NodeExecutionId,
+        crate::domain::workflow::AgentSessionActivity,
+    >,
     pub session_display_names: &'a std::collections::HashMap<
-        String,
+        crate::domain::workflow::NodeExecutionId,
         crate::domain::workflow::services::fact_replay::SessionDisplayNameInputs,
     >,
 }
@@ -66,9 +72,6 @@ pub fn runtime_snapshot_nodes(
         execution_id: execution_id.to_string(),
         workflow_name: workflow_name.to_string(),
         worktree_path: workspace_identity.to_string(),
-        dynamic_fanout_names: workflow_definition
-            .map(|definition| definition.dynamic_fanout_names())
-            .unwrap_or_default(),
         timestamp: started_at,
     }];
     let predecessors =
@@ -81,24 +84,27 @@ pub fn runtime_snapshot_nodes(
     {
         facts.push(F::NodeStarted {
             execution_id: execution_id.to_string(),
-            node_execution_id: node.id.clone(),
+            node_execution_id: node.id.to_string(),
             node_name: node.node_name.clone(),
             kind: node.kind,
             attempt: node.attempt,
             parent: node.parent.clone(),
+            dynamic_fanout: workflow_definition
+                .and_then(|definition| definition.node(&node.definition_id))
+                .is_some_and(|definition| definition.is_dynamic_fanout()),
             timestamp: node.started_at,
         });
-        if let Some(predecessor) = predecessors.get(node.id.as_str()) {
+        if let Some(predecessor) = predecessors.get(&node.id) {
             facts.push(F::NodeRetryLinked {
                 execution_id: execution_id.to_string(),
-                node_execution_id: node.id.clone(),
-                predecessor_node_execution_id: (*predecessor).to_owned(),
+                node_execution_id: node.id.to_string(),
+                predecessor_node_execution_id: predecessor.to_string(),
             });
         }
         if let Some(session_id) = node.session_id.as_deref() {
             facts.push(F::NodeAgentBound {
                 execution_id: execution_id.to_string(),
-                node_execution_id: node.id.clone(),
+                node_execution_id: node.id.to_string(),
                 session_id: session_id.to_string(),
                 timestamp: node.started_at,
             });
@@ -106,7 +112,7 @@ pub fn runtime_snapshot_nodes(
         if node.kind == crate::domain::workflow::NodeKindName::Session {
             facts.push(F::NodeActivityProjected {
                 execution_id: execution_id.to_string(),
-                node_execution_id: node.id.clone(),
+                node_execution_id: node.id.to_string(),
                 activity: session_activities
                     .get(&node.id)
                     .copied()
@@ -118,7 +124,7 @@ pub fn runtime_snapshot_nodes(
                 .unwrap_or_default();
             facts.push(F::NodeSessionDisplayNameProjected {
                 execution_id: execution_id.to_string(),
-                node_execution_id: node.id.clone(),
+                node_execution_id: node.id.to_string(),
                 manual_name: display_name.manual_name,
                 provider_session_title: display_name.provider_session_title,
             });
@@ -126,7 +132,7 @@ pub fn runtime_snapshot_nodes(
         if let Some(display_command) = &node.display_command {
             facts.push(F::NodeCommandPrepared {
                 execution_id: execution_id.to_string(),
-                node_execution_id: node.id.clone(),
+                node_execution_id: node.id.to_string(),
                 display_command: display_command.clone(),
                 shell: node.shell.clone(),
                 cwd: node.cwd.clone(),
@@ -147,7 +153,7 @@ pub fn runtime_snapshot_nodes(
             let fact = match observation {
                 T::Artifact(_) => F::NodeArtifactProduced {
                     execution_id: execution_id.into(),
-                    node_execution_id: node.id.clone(),
+                    node_execution_id: node.id.to_string(),
                     command_result_candidate: node
                         .artifact
                         .as_ref()
@@ -156,12 +162,12 @@ pub fn runtime_snapshot_nodes(
                 },
                 T::Approval(_) => F::NodeApprovalRequested {
                     execution_id: execution_id.into(),
-                    node_execution_id: node.id.clone(),
+                    node_execution_id: node.id.to_string(),
                     timestamp,
                 },
                 T::Completed(_) => F::NodeCompleted {
                     execution_id: execution_id.into(),
-                    node_execution_id: node.id.clone(),
+                    node_execution_id: node.id.to_string(),
                     timestamp,
                 },
                 T::Started(_) | T::Bound(_) | T::Prepared(_) => {
@@ -183,7 +189,7 @@ pub fn runtime_snapshot_nodes(
         .iter()
         .filter(|runtime| runtime.execution_id == execution_id)
     {
-        let Some(node) = tree.execution_node_mut(execution_id, &runtime.id) else {
+        let Some(node) = tree.execution_node_mut(execution_id, runtime.id.as_str()) else {
             continue;
         };
         node.completion_signals = runtime.completion_signals;
@@ -195,15 +201,15 @@ pub fn runtime_snapshot_nodes(
             .unwrap_or_default();
         node.can_retry = execution_active && runtime.can_retry(node.process_presence);
         node.provider = workflow_definition
-            .and_then(|definition| definition.node_by_name(&runtime.node_name))
+            .and_then(|definition| definition.node(&runtime.definition_id))
             .and_then(|definition| match &definition.kind {
-                crate::domain::workflow::NodeKind::Session(spec) => Some(spec.provider),
+                crate::domain::workflow::ResolvedNodeKind::Session(spec) => Some(spec.provider),
                 _ => None,
             });
         node.model = workflow_definition
-            .and_then(|definition| definition.node_by_name(&runtime.node_name))
+            .and_then(|definition| definition.node(&runtime.definition_id))
             .and_then(|definition| match &definition.kind {
-                crate::domain::workflow::NodeKind::Session(spec) => spec.model.clone(),
+                crate::domain::workflow::ResolvedNodeKind::Session(spec) => spec.model.clone(),
                 _ => None,
             });
         node.worktree = runtime.worktree.clone();

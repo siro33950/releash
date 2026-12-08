@@ -34,13 +34,14 @@ fn test_作業列の失敗_版競合だけが業務の手順を読み直す() {
         );
         assert_eq!(next_attempt(Failure::from(&error)), None);
     }
-    let error = WorkflowError::Store(StorageFailure::from(
-        LocalEventQueryError::CanonicalWriterRequired,
+    let error = WorkflowError::Technical(crate::domain::workflow::WorkflowTechnicalFailure::Store(
+        StorageFailure::from(LocalEventQueryError::CanonicalWriterRequired),
     ));
     assert_eq!(next_attempt(Failure::from(&error)), None);
-    let stored_conflict = WorkflowError::Store(StorageFailure::from(WorkflowError::Conflict(
-        "head advanced".into(),
-    )));
+    let stored_conflict =
+        WorkflowError::Technical(crate::domain::workflow::WorkflowTechnicalFailure::Store(
+            StorageFailure::from(WorkflowError::Conflict("head advanced".into())),
+        ));
     assert_eq!(
         Failure::from(&stored_conflict),
         Failure::Business(BusinessFailure::VersionConflict)
@@ -50,7 +51,9 @@ fn test_作業列の失敗_版競合だけが業務の手順を読み直す() {
         Some(AttemptProgress::Reload)
     );
     let stored_commit_conflict =
-        WorkflowError::Store(StorageFailure::from(CommitBatchError::TreeHeadConflict));
+        WorkflowError::Technical(crate::domain::workflow::WorkflowTechnicalFailure::Store(
+            StorageFailure::from(CommitBatchError::TreeHeadConflict),
+        ));
     assert_eq!(
         Failure::from(&stored_commit_conflict),
         Failure::Business(BusinessFailure::VersionConflict)
@@ -65,13 +68,14 @@ fn test_作業列の失敗_技術的な性質を保ち一時的な失敗だけ�
         TechnicalFailureNature::Cancelled,
         TechnicalFailureNature::Other,
     ] {
-        let error = WorkflowError::Store(
-            TechnicalFailure {
-                nature,
-                message: "operation failed".into(),
-            }
-            .into(),
-        );
+        let error =
+            WorkflowError::Technical(crate::domain::workflow::WorkflowTechnicalFailure::Store(
+                TechnicalFailure {
+                    nature,
+                    message: "operation failed".into(),
+                }
+                .into(),
+            ));
         let failure = Failure::from(&error);
         assert_eq!(failure, Failure::Technical(nature));
         assert_eq!(
@@ -98,12 +102,14 @@ fn test_結果不明の追記_技術的な再確認を続け元の失敗を保�
     );
     assert!(matches!(
         error,
-        WorkflowError::Store(crate::domain::failure::StorageFailure {
-            source: crate::domain::failure::StorageFailureSource::Commit(
-                CommitBatchError::AppendOutcomeUnknown
-            ),
-            ..
-        })
+        WorkflowError::Technical(crate::domain::workflow::WorkflowTechnicalFailure::Store(
+            crate::domain::failure::StorageFailure {
+                source: crate::domain::failure::StorageFailureSource::Commit(
+                    CommitBatchError::AppendOutcomeUnknown
+                ),
+                ..
+            }
+        ))
     ));
 }
 

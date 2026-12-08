@@ -3,11 +3,14 @@ use super::*;
 #[test]
 fn test_review_scanの辺_正本サンプルの統合mapで既存の遷移先を維持する() {
     // Given
-    let workflow: WorkflowDefinitionContent = serde_saphyr::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../workflows/examples/full-cycle-development.yml"
-    )))
-    .unwrap();
+    let workflow: WorkflowDefinitionContent =
+        crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(include_str!(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../workflows/examples/full-cycle-development.yml"
+            )
+        ))
+        .unwrap();
     let sequence = workflow.node_by_name("review").unwrap().sequence().unwrap();
 
     // When / Then
@@ -31,8 +34,9 @@ fn test_review_scanの辺_正本サンプルの統合mapで既存の遷移先を
 #[test]
 fn test_参照schema集約_辺の既存診断messageを維持する() {
     // Given
-    let workflow: WorkflowDefinitionContent = serde_saphyr::from_str(
-        r#"
+    let workflow: WorkflowDefinitionContent =
+        crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(
+            r#"
 name: routing-message
 description: test
 schemas: {text: string}
@@ -41,8 +45,8 @@ nodes:
   missing: {session: {provider: codex}, artifact: unknown}
   silent: {session: {provider: codex}}
 "#,
-    )
-    .unwrap();
+        )
+        .unwrap();
 
     // When / Then
     for (name, expected) in [
@@ -71,11 +75,14 @@ nodes:
 #[test]
 fn test_fanoutの辺_名前と添字とsequence経由の値に従って遷移する() {
     // Given
-    let workflow: WorkflowDefinitionContent = serde_saphyr::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/src/adaptor/gateway/workflow/fixtures/valid/fanout-map-routing.yml"
-    )))
-    .unwrap();
+    let workflow: WorkflowDefinitionContent =
+        crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(include_str!(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/src/adaptor/gateway/workflow/fixtures/valid/fanout-map-routing.yml"
+            )
+        ))
+        .unwrap();
     let sequence = workflow.node_by_name("main").unwrap().sequence().unwrap();
     assert!(validate_rules(&workflow).is_empty());
     for (node, artifact, target) in [
@@ -134,11 +141,14 @@ fn test_fanoutの辺_名前と添字とsequence経由の値に従って遷移す
 #[test]
 fn test_fanoutの辺_switchのslot欠番は網羅ならエラーで非網羅ならnextへ遷移する() {
     // Given
-    let workflow: WorkflowDefinitionContent = serde_saphyr::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/src/adaptor/gateway/workflow/fixtures/valid/fanout-map-routing.yml"
-    )))
-    .unwrap();
+    let workflow: WorkflowDefinitionContent =
+        crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(include_str!(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/src/adaptor/gateway/workflow/fixtures/valid/fanout-map-routing.yml"
+            )
+        ))
+        .unwrap();
     let sequence = workflow.node_by_name("main").unwrap().sequence().unwrap();
     let artifact = serde_json::json!({});
     assert!(validate_rules(&workflow).is_empty());
@@ -175,11 +185,14 @@ fn test_fanoutの辺_switchのslot欠番は網羅ならエラーで非網羅な�
 #[test]
 fn test_fanoutの辺_未知段と非objectとmap終端の診断messageを維持する() {
     // Given
-    let workflow: WorkflowDefinitionContent = serde_saphyr::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/src/adaptor/gateway/workflow/fixtures/valid/fanout-map-routing.yml"
-    )))
-    .unwrap();
+    let workflow: WorkflowDefinitionContent =
+        crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(include_str!(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/src/adaptor/gateway/workflow/fixtures/valid/fanout-map-routing.yml"
+            )
+        ))
+        .unwrap();
     for (field, reason) in [
         ("nested_fan.missing", "routing field 'nested_fan.missing' has undeclared segment 2 ('missing')"),
         ("nested_fan.nested_a.passed.field", "routing field 'nested_fan.nested_a.passed.field' cannot resolve segment 4 ('field') from a non-object value"),
@@ -196,11 +209,14 @@ fn test_fanoutの辺_未知段と非objectとmap終端の診断messageを維持�
 #[test]
 fn test_正本サンプルのfanout集約後の辺_整合確認の判断で既存の遷移先を維持する() {
     // Given
-    let workflow: WorkflowDefinitionContent = serde_saphyr::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../workflows/examples/full-cycle-development.yml"
-    )))
-    .unwrap();
+    let workflow: WorkflowDefinitionContent =
+        crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(include_str!(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../workflows/examples/full-cycle-development.yml"
+            )
+        ))
+        .unwrap();
     let sequence = workflow
         .node_by_name("implementation")
         .unwrap()
@@ -343,7 +359,8 @@ fn test_述語の辺_合成子のmapを経由して単一参照と同じ値を�
             &format!("on: {field}"),
             &format!("on: {{and: [{field}, {{or: [{field}]}}]}}"),
         );
-        let workflow: WorkflowDefinitionContent = serde_saphyr::from_str(&source).unwrap();
+        let workflow: WorkflowDefinitionContent =
+            crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(&source).unwrap();
         let sequence = workflow.entry_node().unwrap().sequence().unwrap();
         // When / Then
         assert!(validate_rules(&workflow).is_empty());

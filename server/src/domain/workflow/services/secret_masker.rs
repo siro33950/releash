@@ -2,6 +2,8 @@
 
 use std::sync::LazyLock;
 
+use crate::domain::workflow::WorkflowValue;
+
 static PRIVATE_KEY_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"(?is)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----")
         .unwrap()
@@ -34,17 +36,17 @@ pub fn mask_sensitive_text(text: &str, configured_secrets: &[String]) -> String 
     masked
 }
 
-pub fn mask_json_strings(value: &mut serde_json::Value, configured_secrets: &[String]) {
+pub fn mask_json_strings(value: &mut WorkflowValue, configured_secrets: &[String]) {
     match value {
-        serde_json::Value::String(s) => {
+        WorkflowValue::String(s) => {
             *s = mask_sensitive_text(s, configured_secrets);
         }
-        serde_json::Value::Array(items) => {
+        WorkflowValue::List(items) => {
             for item in items {
                 mask_json_strings(item, configured_secrets);
             }
         }
-        serde_json::Value::Object(map) => {
+        WorkflowValue::Object(map) => {
             for item in map.values_mut() {
                 mask_json_strings(item, configured_secrets);
             }
@@ -55,9 +57,9 @@ pub fn mask_json_strings(value: &mut serde_json::Value, configured_secrets: &[St
 
 pub fn mask_sensitive_artifact(
     _contract: &str,
-    mut value: serde_json::Value,
+    mut value: WorkflowValue,
     secrets: &[String],
-) -> serde_json::Value {
+) -> WorkflowValue {
     mask_json_strings(&mut value, secrets);
     value
 }

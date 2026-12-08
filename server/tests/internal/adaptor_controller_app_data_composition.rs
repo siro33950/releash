@@ -227,6 +227,7 @@ pub(crate) mod tests {
     )> {
         releashd::test_support::integration::workflow::SessionExecutionTreeRootFacts::new(
             session_id,
+            releashd::test_support::integration::workflow::new_definition_id(),
             worktree_path,
             worktree_path,
             releashd::test_support::integration::providers::ProviderKind::Claude,
@@ -828,6 +829,7 @@ pub async fn test_startup_gc結線_消失候補の未終了実行木をabortし�
     let id = "00000000-0000-4000-8000-000000000995";
     let mut facts = SessionExecutionTreeRootFacts::new(
         id,
+        releashd::test_support::integration::workflow::new_definition_id(),
         path.to_str().unwrap(),
         path.to_str().unwrap(),
         releashd::test_support::integration::providers::ProviderKind::Codex,
@@ -894,7 +896,7 @@ async fn test_起動時gc入口_後続ページの失敗にも先行処理の警
             after: Option<&str>,
         ) -> Result<Vec<ExecutionTreeArchiveCandidate>, WorkflowError> {
             if after.is_some() {
-                return Err(WorkflowError::external("gc-next-page-failed"));
+                return Err(WorkflowError::technical("gc-next-page-failed"));
             }
             Ok(["gc-owner-failed", "gc-archive-failed"]
                 .map(|id| ExecutionTreeArchiveCandidate {
@@ -907,13 +909,13 @@ async fn test_起動時gc入口_後続ページの失敗にも先行処理の警
         }
         async fn record_repository_root(&self, id: &str, _: &str) -> Result<(), WorkflowError> {
             if id == "gc-owner-failed" {
-                Err(WorkflowError::external("gc-owner-reason"))
+                Err(WorkflowError::technical("gc-owner-reason"))
             } else {
                 Ok(())
             }
         }
         async fn archive_removed_tree(&self, _: &str) -> Result<(), WorkflowError> {
-            Err(WorkflowError::external("gc-archive-reason"))
+            Err(WorkflowError::technical("gc-archive-reason"))
         }
     }
     // Given
@@ -937,7 +939,7 @@ async fn test_起動時gc入口_後続ページの失敗にも先行処理の警
         .await;
     // Then
     assert!(
-        matches!(&failure.stopped, Some(releashd::test_support::integration::persistence::GcStopCause::ExecutionTrees(WorkflowError::External(error))) if error == "gc-next-page-failed")
+        matches!(&failure.stopped, Some(releashd::test_support::integration::persistence::GcStopCause::ExecutionTrees(WorkflowError::Technical(error))) if error.to_string() == "gc-next-page-failed")
     );
     assert_eq!(failure.report.errors, 2);
     let warnings = captured_warning_messages();

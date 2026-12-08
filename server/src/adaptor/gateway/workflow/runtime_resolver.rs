@@ -1,40 +1,24 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::adaptor::gateway::workflow::schema::WorkflowDefinitionYaml;
 use crate::domain::app_config::AppConfigRepository;
+use crate::domain::workflow::WorkflowDefinitionContent;
+use crate::domain::workflow::{ManagedWorktreeService, WorkflowError};
 use crate::usecase::git_usecase::GitUsecase;
-use crate::usecase::workflow::runtime_resolver::{
-    ManagedWorktreeResolver, ManagedWorktreeResolverError, WorkflowDefinitionResolver,
-    WorkflowDefinitionResolverError,
-};
 
-pub struct DefaultWorkflowDefinitionResolver {
-    workflows_dir: std::path::PathBuf,
+#[derive(Debug)]
+pub enum WorkflowDefinitionResolverError {
+    InvalidWorkflow(String),
+    Infrastructure(String),
 }
 
-impl DefaultWorkflowDefinitionResolver {
-    pub fn new(workflows_dir: std::path::PathBuf) -> Self {
-        Self { workflows_dir }
-    }
-}
-
-#[async_trait::async_trait]
-impl WorkflowDefinitionResolver for DefaultWorkflowDefinitionResolver {
-    async fn resolve(
-        &self,
-        workflow_name: &str,
-    ) -> Result<crate::domain::workflow::WorkflowDefinitionContent, WorkflowDefinitionResolverError>
-    {
-        let workflow_name = workflow_name.to_string();
-        let dir = self.workflows_dir.clone();
-        crate::common::operation_context::spawn_blocking(move || {
-            resolve_workflow_by_name(&dir, &dir, &workflow_name)
-        })
-        .await
-        .map_err(|e| {
-            WorkflowDefinitionResolverError::Infrastructure(format!("task join error: {e}"))
-        })?
+impl std::fmt::Display for WorkflowDefinitionResolverError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidWorkflow(message) | Self::Infrastructure(message) => {
+                write!(f, "{message}")
+            }
+        }
     }
 }
 
@@ -49,7 +33,7 @@ pub fn resolve_workflow_by_name(
     workflows_dir: &Path,
     facets_base_dir: &Path,
     workflow_name: &str,
-) -> Result<WorkflowDefinitionYaml, WorkflowDefinitionResolverError> {
+) -> Result<WorkflowDefinitionContent, WorkflowDefinitionResolverError> {
     let mut matches = Vec::new();
     let mut exact_file_error = None;
 
@@ -160,19 +144,19 @@ impl AppConfigManagedWorktreeResolver {
 }
 
 #[async_trait::async_trait]
-impl ManagedWorktreeResolver for AppConfigManagedWorktreeResolver {
-    async fn resolve(&self, worktree_path: String) -> Result<String, ManagedWorktreeResolverError> {
+impl ManagedWorktreeService for AppConfigManagedWorktreeResolver {
+    async fn resolve(&self, worktree_path: &str) -> Result<String, WorkflowError> {
         super::worktree_gateway::canonicalize_managed_worktree_path(
             Arc::clone(&self.usecase),
             Arc::clone(&self.config),
-            worktree_path,
+            worktree_path.to_string(),
         )
         .await
         .map_err(|error| match error {
-            crate::domain::workflow::WorkflowError::Technical(stopped) => {
-                ManagedWorktreeResolverError::Technical(stopped)
+            super::worktree_gateway::ManagedWorktreeFailure::Technical(error) => error,
+            super::worktree_gateway::ManagedWorktreeFailure::Rejected(message) => {
+                WorkflowError::validation(message)
             }
-            error => ManagedWorktreeResolverError::Validation(error.to_string()),
         })
     }
 }

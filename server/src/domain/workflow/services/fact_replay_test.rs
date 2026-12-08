@@ -1,9 +1,11 @@
 use super::*;
 use crate::domain::provider_lifecycle::ProviderKind;
+use crate::domain::workflow::entities::workflow_execution::test_helpers::new_definition_id;
 use crate::domain::workflow::entities::workflow_execution::{
     predecessors_by_successor, NodeSubmitRejection, RuntimeNodeExecutionStatus, TransitionOutcome,
 };
 use crate::domain::workflow::services::test_helpers::session_attached as attached;
+use crate::domain::workflow::ExecutionStatus;
 use crate::domain::workflow::{
     AgentActivityObservedFact, AgentSessionActivity, ApprovalGrantedFact, ArtifactProducedFact,
     ChildEntry, CommandSpec, ExecutionParentRef, ExecutionTreeLaunch, FanoutSpec, NodeCompletion,
@@ -123,9 +125,16 @@ fn session_root() -> TreeRootFact {
         worktree: None,
         root: Some(root),
         ..
-    }) = SessionExecutionTreeRootFacts::new(TREE, "/repo", "/repo", ProviderKind::Codex, None)
-        .unwrap()
-        .started
+    }) = SessionExecutionTreeRootFacts::new(
+        TREE,
+        new_definition_id(),
+        "/repo",
+        "/repo",
+        ProviderKind::Codex,
+        None,
+    )
+    .unwrap()
+    .started
     else {
         unreachable!();
     };
@@ -133,8 +142,15 @@ fn session_root() -> TreeRootFact {
 }
 
 fn completed_standalone_log(path: &str) -> (FactLog, NodeFactMeta) {
-    let seed =
-        SessionExecutionTreeRootFacts::new(TREE, path, path, ProviderKind::Codex, None).unwrap();
+    let seed = SessionExecutionTreeRootFacts::new(
+        TREE,
+        new_definition_id(),
+        path,
+        path,
+        ProviderKind::Codex,
+        None,
+    )
+    .unwrap();
     let root_meta = seed.meta.clone();
     let mut log = FactLog::new();
     for (meta, fact) in seed.into_facts() {
@@ -144,8 +160,15 @@ fn completed_standalone_log(path: &str) -> (FactLog, NodeFactMeta) {
 }
 
 fn legacy_standalone_log(path: &str) -> (FactLog, NodeFactMeta) {
-    let seed =
-        SessionExecutionTreeRootFacts::new(TREE, path, path, ProviderKind::Codex, None).unwrap();
+    let seed = SessionExecutionTreeRootFacts::new(
+        TREE,
+        new_definition_id(),
+        path,
+        path,
+        ProviderKind::Codex,
+        None,
+    )
+    .unwrap();
     let root_meta = seed.meta.clone();
     let mut log = FactLog::new();
     for (meta, fact) in seed.into_facts() {
@@ -690,7 +713,7 @@ mod standalone_session_tests {
 
         // When
         let tree = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
-        let model = derive_read_model(&tree);
+        let model = tree.aggregate.read_model();
 
         // Then: root leaf でも result_summary が失われない
         assert_eq!(
@@ -1425,7 +1448,7 @@ mod fanout_tests {
             ("items: [],", 0, 0),
             ("", 2, 0),
         ] {
-            let definition: WorkflowDefinitionContent = serde_saphyr::from_str(&format!(
+            let definition: WorkflowDefinitionContent = crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(&format!(
                 "name: usage\ndescription: test\nnodes:\n  main: {{fanout: {{children: [fan]}}}}\n  fan: {{worktree: isolated, fanout: {{{items} children: [first, second]}}}}\n  first: {{session: {{provider: codex}}}}\n  second: {{session: {{provider: codex}}}}"
             ))
             .unwrap();
@@ -1488,7 +1511,7 @@ mod fanout_tests {
 
             // When
             let actual = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
-            let model = derive_read_model(&actual);
+            let model = actual.aggregate.read_model();
 
             // Then
             let total = (usage_count * (usage_count + 1) / 2) as u64;
@@ -1623,7 +1646,7 @@ mod fanout_tests {
         }
 
         let tree = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
-        let model = derive_read_model(&tree);
+        let model = tree.aggregate.read_model();
 
         for (id, expected) in [("worker-a", None), ("worker-b", Some("result-b"))] {
             assert_eq!(
@@ -1727,7 +1750,7 @@ mod approval_tests {
 
         // Then
         assert_eq!(
-            derive_read_model(&waiting).current_node.as_deref(),
+            waiting.aggregate.read_model().current_node.as_deref(),
             Some("reviewed")
         );
         assert_eq!(
@@ -1927,7 +1950,10 @@ mod failure_tests {
         // When
         let tree = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
         // Then
-        assert_eq!(derive_read_model(&tree).current_node.as_deref(), Some("c"));
+        assert_eq!(
+            tree.aggregate.read_model().current_node.as_deref(),
+            Some("c")
+        );
         assert_eq!(
             node_status(&tree, "c-exec"),
             RuntimeNodeExecutionStatus::Running
@@ -2262,7 +2288,7 @@ mod input_validation_tests {
 #[test]
 fn test_隔離成果選択_同名slotは開始順と完了順によらず最後に提出した成果を選ぶ() {
     // Given
-    let definition: WorkflowDefinitionContent = serde_saphyr::from_str("name: test\ndescription: test\nnodes:\n  main: {fanout: {items: [x, y], children: [work]}}\n  work: {worktree: isolated, session: {provider: codex}}")
+    let definition: WorkflowDefinitionContent = crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml("name: test\ndescription: test\nnodes:\n  main: {fanout: {items: [x, y], children: [work]}}\n  work: {worktree: isolated, session: {provider: codex}}")
         .unwrap();
     let mut root = workflow_root(definition);
     root.repository_root = Some("/repo".into());
@@ -2391,7 +2417,7 @@ fn test_終端事実_定義の変更や後続の事実に依存せず最初の�
         log.push(root_meta, NodeFact::ExecutionCompleted);
         // When
         let tree = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
-        let model = derive_read_model(&tree);
+        let model = tree.aggregate.read_model();
         // Then
         assert_eq!(tree.aggregate.state(), &terminal.terminal_state().unwrap());
         assert_eq!(model.completed_at, Some(3.0));
@@ -2539,7 +2565,10 @@ fn test_終端復元_読める定義では終端前に完了した葉の状態�
         let actual = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
 
         // Then
-        assert_eq!(derive_read_model(&actual), derive_read_model(&expected));
+        assert_eq!(
+            actual.aggregate.read_model(),
+            expected.aggregate.read_model()
+        );
         for name in ["command", "session"] {
             assert_eq!(
                 actual.aggregate.node_execution(name).unwrap().status,
@@ -2573,7 +2602,7 @@ fn test_終端復元_完了済み隔離nodeの提出artifactにworktreeを保持
 
     // When
     let tree = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
-    let model = derive_read_model(&tree);
+    let model = tree.aggregate.read_model();
 
     // Then
     let node = &model.node_executions[0];
@@ -2624,7 +2653,10 @@ fn test_終端復元_読める定義と定義なしで同じ状態と記録属�
     assert!(expected.aggregate.workflow.is_some());
     assert!(actual.root.definition.is_none());
     assert!(actual.aggregate.workflow.is_none());
-    assert_eq!(derive_read_model(&actual), derive_read_model(&expected));
+    assert_eq!(
+        actual.aggregate.read_model(),
+        expected.aggregate.read_model()
+    );
 }
 
 #[test]
@@ -2675,7 +2707,7 @@ fn test_終端復元_定義なしworkflowの葉は完了条件を推定せず終
 
             // When
             let tree = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
-            let model = derive_read_model(&tree);
+            let model = tree.aggregate.read_model();
 
             // Then
             assert_eq!(tree.aggregate.state(), &terminal.terminal_state().unwrap());
@@ -2760,7 +2792,7 @@ fn test_事実復元_定義なしでも承認事実の完了時刻と提出属�
         }
         // When
         let tree = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
-        let model = derive_read_model(&tree);
+        let model = tree.aggregate.read_model();
         // Then
         assert!(tree.aggregate.workflow.is_none());
         assert!(tree.aggregate.node_history.is_empty());
@@ -2871,12 +2903,12 @@ fn test_終端復元_読める定義の承認条件と全node公開情報を維�
             let expected = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
             let terminal_time = log.seq as f64 + 1.0;
             let terminal = NodeFact::ExecutionCompleted;
-            let expected_nodes = derive_read_model(&expected).node_executions;
+            let expected_nodes = expected.aggregate.read_model().node_executions;
             log.push(root, terminal.clone());
 
             // When
             let actual = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
-            let model = derive_read_model(&actual);
+            let model = actual.aggregate.read_model();
 
             // Then
             assert_eq!(
@@ -2950,7 +2982,10 @@ fn test_repository所属の観測_旧実行木の不足だけを補い子の所�
         );
         let folded = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
         assert_eq!(folded.root.repository_root.as_deref(), Some("/repo"));
-        assert_eq!(derive_read_model(&folded).status, ExecutionStatus::Running);
+        assert_eq!(
+            folded.aggregate.read_model().status,
+            ExecutionStatus::Running
+        );
     }
     log.push(root_meta, NodeFact::RepositoryRootObserved("/other".into()));
     assert_eq!(
@@ -3135,8 +3170,11 @@ fn test_所属の矛盾した実行木は理由を保持して一度だけアー
         Some(&crate::domain::workflow::UnreadableReason::StateUnderivable)
     );
     assert!(fold.requires_restart(&log.records[0]));
-    assert_eq!(derive_read_model(&tree).status, ExecutionStatus::Unreadable);
-    assert!(derive_read_model(&tree).node_executions.is_empty());
+    assert_eq!(
+        tree.aggregate.read_model().status,
+        ExecutionStatus::Unreadable
+    );
+    assert!(tree.aggregate.read_model().node_executions.is_empty());
     assert!(tree.aggregate.archive(10.0).is_some());
     assert!(tree.aggregate.archive(11.0).is_none());
 }

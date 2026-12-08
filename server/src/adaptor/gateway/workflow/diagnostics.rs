@@ -1,8 +1,7 @@
 use crate::adaptor::gateway::workflow::builtin;
-use crate::adaptor::gateway::workflow::domain_mapping::workflow_definition_to_domain;
 use crate::adaptor::gateway::workflow::facet::{self, FacetKind};
 use crate::adaptor::gateway::workflow::lua;
-use crate::adaptor::gateway::workflow::schema::{NodeKind, Rule, WorkflowDefinitionYaml};
+use crate::adaptor::gateway::workflow::schema::WorkflowDefinitionYaml;
 use crate::adaptor::gateway::workflow::span_map::YamlSpanMap;
 use crate::adaptor::gateway::workflow::workflow_host::prompt_rendering;
 use crate::domain::workflow::validation;
@@ -11,6 +10,7 @@ use crate::domain::workflow::validation::{
     InvalidSchemaKind,
 };
 use crate::domain::workflow::SessionPermission;
+use crate::domain::workflow::{NodeKind, Rule, WorkflowDefinitionContent};
 use crate::usecase::workflow::diagnostic_dto::{
     DiagnosticItem, DiagnosticReport, DiagnosticSpan, DiagnosticStage, DiagnosticSummary,
     FacetUsageEntry, Severity,
@@ -104,12 +104,12 @@ pub enum DiagnosticScope {
 }
 
 type LoadedWorkflowDiagnostics =
-    Result<(WorkflowDefinitionYaml, Vec<DiagnosticItem>, bool), Vec<DiagnosticItem>>;
+    Result<(WorkflowDefinitionContent, Vec<DiagnosticItem>, bool), Vec<DiagnosticItem>>;
 type NamedWorkflowDiagnostics = (String, LoadedWorkflowDiagnostics);
 
 #[derive(Debug, Clone)]
 pub struct WorkflowSourceDiagnostics {
-    pub workflow: Option<WorkflowDefinitionYaml>,
+    pub workflow: Option<WorkflowDefinitionContent>,
     pub diagnostics: Vec<DiagnosticItem>,
 }
 
@@ -160,7 +160,7 @@ pub fn diagnose_workflow_source(
     }
 
     let workflow = match serde_saphyr::from_str::<WorkflowDefinitionYaml>(source) {
-        Ok(workflow) => workflow,
+        Ok(workflow) => workflow.into_content(),
         Err(error) => {
             diagnostics.push(deserialize_error_diagnostic(
                 &error,
@@ -182,12 +182,11 @@ pub fn diagnose_workflow_source(
 }
 
 pub(crate) fn diagnose_workflow_definition(
-    wf: &WorkflowDefinitionYaml,
+    wf: &WorkflowDefinitionContent,
     span_map: Option<&YamlSpanMap>,
 ) -> Vec<DiagnosticItem> {
     let mut items = Vec::new();
-    let workflow = workflow_definition_to_domain(wf);
-    for error in validation::validate_all(&workflow) {
+    for error in validation::validate_all(wf) {
         items.push(validation_error_to_diagnostic(wf, &error, span_map));
     }
     items
@@ -1169,7 +1168,7 @@ fn deserialize_error_diagnostic(
 }
 
 fn validation_error_to_diagnostic(
-    wf: &WorkflowDefinitionYaml,
+    wf: &WorkflowDefinitionContent,
     error: &validation::ValidationError,
     span_map: Option<&YamlSpanMap>,
 ) -> DiagnosticItem {
@@ -1278,7 +1277,7 @@ fn stage_for_code(code: &str) -> DiagnosticStage {
 }
 
 fn span_for_validation_error(
-    wf: &WorkflowDefinitionYaml,
+    wf: &WorkflowDefinitionContent,
     error: &validation::ValidationError,
     span_map: &YamlSpanMap,
 ) -> Option<DiagnosticSpan> {
@@ -1315,7 +1314,7 @@ fn span_for_validation_error(
 /// children エントリ（entry_name はエントリの参照名）の YAML パス。
 /// base = `nodes.<合成子>.<kind>.children[<index>]`。名前付き（②③）は
 /// `<base>.<名前>` が本体のパスになる。
-fn child_entry_base_paths(wf: &WorkflowDefinitionYaml, entry_name: &str) -> Vec<String> {
+fn child_entry_base_paths(wf: &WorkflowDefinitionContent, entry_name: &str) -> Vec<String> {
     let mut bases = Vec::new();
     for node in &wf.nodes {
         let (kind_key, children) = match &node.kind {
@@ -1335,7 +1334,7 @@ fn child_entry_base_paths(wf: &WorkflowDefinitionYaml, entry_name: &str) -> Vec<
 }
 
 fn entry_rule_span(
-    wf: &WorkflowDefinitionYaml,
+    wf: &WorkflowDefinitionContent,
     entry_name: &str,
     span_map: &YamlSpanMap,
     suffix: Option<String>,
@@ -1360,7 +1359,7 @@ fn entry_rule_span(
 }
 
 fn invalid_rule_suffix(
-    wf: &WorkflowDefinitionYaml,
+    wf: &WorkflowDefinitionContent,
     entry_name: &str,
     kind: InvalidRuleKind,
 ) -> Option<String> {
@@ -1396,7 +1395,7 @@ fn invalid_rule_suffix(
 }
 
 fn entry_rule_index(
-    wf: &WorkflowDefinitionYaml,
+    wf: &WorkflowDefinitionContent,
     entry_name: &str,
     matches_rule: impl Fn(&Rule) -> bool,
 ) -> Option<usize> {
@@ -1422,14 +1421,14 @@ fn entry_rule_index(
     None
 }
 
-fn node_base_path(wf: &WorkflowDefinitionYaml, node_name: &str) -> Option<String> {
+fn node_base_path(wf: &WorkflowDefinitionContent, node_name: &str) -> Option<String> {
     wf.nodes
         .iter()
         .find(|node| node.name == node_name)
         .map(|node| format!("nodes.{}", node.name))
 }
 
-fn node_field_path(wf: &WorkflowDefinitionYaml, node_name: &str, field: &str) -> Option<String> {
+fn node_field_path(wf: &WorkflowDefinitionContent, node_name: &str, field: &str) -> Option<String> {
     let base = node_base_path(wf, node_name)?;
     let suffix = match field {
         "provider" => format!("session.{field}"),
@@ -1520,7 +1519,7 @@ fn diagnose_with_scope(
             }
         }
     }
-    let workflow_lookup: HashMap<&str, &WorkflowDefinitionYaml> = workflows
+    let workflow_lookup: HashMap<&str, &WorkflowDefinitionContent> = workflows
         .iter()
         .filter_map(|(_, result)| {
             result
@@ -1619,7 +1618,7 @@ pub fn collect_all_facet_keys(
 }
 
 fn collect_referenced_facet_keys(
-    workflow: &WorkflowDefinitionYaml,
+    workflow: &WorkflowDefinitionContent,
     base_dir: &Path,
 ) -> Result<HashSet<String>, facet::FacetError> {
     let mut checked = HashSet::new();
@@ -1631,7 +1630,7 @@ fn collect_referenced_facet_keys(
 }
 
 fn collect_reachable_facet_keys(
-    workflow: &WorkflowDefinitionYaml,
+    workflow: &WorkflowDefinitionContent,
     base_dir: &Path,
 ) -> HashSet<String> {
     let mut checked = HashSet::new();
@@ -1649,7 +1648,7 @@ fn collect_reachable_facet_keys(
 
 /// 失敗しない走査。`try_for_each_workflow_facet_ref` と同じ順序で参照を訪れる。
 fn for_each_workflow_facet_ref(
-    workflow: &WorkflowDefinitionYaml,
+    workflow: &WorkflowDefinitionContent,
     mut visit: impl FnMut(FacetKind, &str),
 ) {
     try_for_each_workflow_facet_ref(workflow, |kind, key| {
@@ -1660,7 +1659,7 @@ fn for_each_workflow_facet_ref(
 }
 
 fn try_for_each_workflow_facet_ref<E>(
-    workflow: &WorkflowDefinitionYaml,
+    workflow: &WorkflowDefinitionContent,
     mut visit: impl FnMut(FacetKind, &str) -> Result<(), E>,
 ) -> Result<(), E> {
     for node in &workflow.nodes {
@@ -1700,7 +1699,7 @@ fn collect_existing_facet_key(
 /// どちらでも欠損した参照名・node・slot を失わない。facet inventory 自体を読めない場合は
 /// I/O error を欠損参照へ誤分類せず、そのまま caller へ伝搬する。
 pub fn diagnose_workflow_facet_references(
-    workflow: &WorkflowDefinitionYaml,
+    workflow: &WorkflowDefinitionContent,
     facets_base_dir: &Path,
 ) -> Result<Vec<DiagnosticItem>, facet::FacetError> {
     let all_facet_keys = collect_referenced_facet_keys(workflow, facets_base_dir)?;
@@ -1881,7 +1880,7 @@ fn invalid_rule_field_name(kind: InvalidRuleKind) -> &'static str {
 }
 
 fn diagnose_workflow(
-    wf: &WorkflowDefinitionYaml,
+    wf: &WorkflowDefinitionContent,
     builtin: bool,
     name: &str,
     all_facet_keys: &HashSet<String>,
@@ -1913,7 +1912,7 @@ fn diagnose_workflow(
 }
 
 fn check_workflow_facet_references(
-    wf: &WorkflowDefinitionYaml,
+    wf: &WorkflowDefinitionContent,
     name: &str,
     all_facet_keys: &HashSet<String>,
     items: &mut Vec<DiagnosticItem>,
@@ -2062,7 +2061,7 @@ fn check_facet_template_references(
     facet_key: &str,
     facet_kind_name: &str,
     facet_id: &str,
-    workflow_lookup: &HashMap<&str, &WorkflowDefinitionYaml>,
+    workflow_lookup: &HashMap<&str, &WorkflowDefinitionContent>,
     facet_usage: &HashMap<String, Vec<FacetUsageEntry>>,
     items: &mut Vec<DiagnosticItem>,
     workflow_summaries: &mut HashMap<String, DiagnosticSummary>,
@@ -2075,12 +2074,12 @@ fn check_facet_template_references(
         let Some(workflow) = workflow_lookup.get(usage.workflow_name.as_str()).copied() else {
             continue;
         };
-        let domain_workflow = workflow_definition_to_domain(workflow);
+        let domain_workflow = workflow;
         let Some(usage_node) = domain_workflow.node_by_name(&usage.node_name) else {
             continue;
         };
         for error in
-            validation::validate_template_references_for_node(&domain_workflow, usage_node, content)
+            validation::validate_template_references_for_node(domain_workflow, usage_node, content)
         {
             let span = facet_template_error_span(content, &error);
             let mut item = validation_error_to_diagnostic(workflow, &error, None)

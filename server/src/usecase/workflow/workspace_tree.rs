@@ -5,6 +5,7 @@ use super::workspace_node_command::{
     WorkspaceSessionNodeRenameTarget,
 };
 use super::WorkflowUsecase;
+use crate::domain::local_event::LocalEventQueryError;
 use crate::domain::workflow::WorkflowError;
 use crate::domain::workspace_tree::{WorkspaceIdentity, WorkspaceTree};
 use crate::usecase::fetched::Fetched;
@@ -176,7 +177,7 @@ impl WorkflowUsecase {
         &self,
         worktree_path: &str,
     ) -> Result<WorkspaceTree, WorkflowError> {
-        let workspace = WorkspaceIdentity::new(self.resolve_worktree_path(worktree_path)?);
+        let workspace = WorkspaceIdentity::new(self.resolve_worktree_path(worktree_path).await?);
         self.load_workspace_trees(&[workspace])
             .await
             .pop()
@@ -189,7 +190,7 @@ impl WorkflowUsecase {
         node_id: &str,
     ) -> Result<Option<WorkspaceNodeDetailDto>, WorkflowError> {
         let workspace = crate::domain::workspace_tree::WorkspaceIdentity::new(
-            self.resolve_worktree_path(worktree_path)?,
+            self.resolve_worktree_path(worktree_path).await?,
         );
         self.workspace_query.node_detail(&workspace, node_id).await
     }
@@ -227,8 +228,10 @@ impl WorkflowUsecase {
     pub(crate) async fn get_workspace_node_artifact(
         &self,
         node_execution_id: &str,
-    ) -> Result<super::query_service::WorkflowGetOutputResult, WorkflowError> {
-        self.workspace_query.node_artifact(node_execution_id).await
+    ) -> Result<Option<crate::domain::workflow::Artifact>, WorkflowError> {
+        self.output
+            .get_node_execution_output(node_execution_id)
+            .await
     }
 
     pub(crate) async fn archive_workspace_workflow_execution(
@@ -258,10 +261,10 @@ impl WorkflowUsecase {
         worktree_path: &str,
         execution_id: &str,
     ) -> Result<(), WorkflowError> {
-        crate::domain::workflow::ExecutionTreeId::new(execution_id.to_string())?;
-        let location = self.execution_archives.location(execution_id).await?;
+        let tree_id = crate::domain::workflow::ExecutionTreeId::new(execution_id.to_string())?;
+        let location = self.execution_archives.location(tree_id.as_str()).await?;
         if crate::domain::workspace_tree::WorkspaceIdentity::new(
-            self.resolve_worktree_path(worktree_path)?,
+            self.resolve_worktree_path(worktree_path).await?,
         ) != crate::domain::workspace_tree::WorkspaceIdentity::new(&location.workspace_identity)
         {
             return Err(WorkflowError::validation(
@@ -280,13 +283,13 @@ impl WorkspaceNodeActionResolver for WorkflowUsecase {
         node_id: &str,
     ) -> Result<WorkspaceNodeApprovalTarget, WorkflowError> {
         let workspace = crate::domain::workspace_tree::WorkspaceIdentity::new(
-            self.resolve_worktree_path(worktree_path)?,
+            self.resolve_worktree_path(worktree_path).await?,
         );
         let node = self
             .workspace_nodes
             .load_node(&workspace, node_id)
             .await
-            .map_err(|error| WorkflowError::external(error.to_string()))?
+            .map_err(node_read_failure)?
             .ok_or_else(|| {
                 WorkflowError::NotFound(format!("Workspace node not found: {node_id}"))
             })?;
@@ -310,13 +313,13 @@ impl WorkspaceNodeActionResolver for WorkflowUsecase {
         node_id: &str,
     ) -> Result<WorkspaceNodeRetryTarget, WorkflowError> {
         let workspace = crate::domain::workspace_tree::WorkspaceIdentity::new(
-            self.resolve_worktree_path(worktree_path)?,
+            self.resolve_worktree_path(worktree_path).await?,
         );
         let node = self
             .workspace_nodes
             .load_node(&workspace, node_id)
             .await
-            .map_err(|error| WorkflowError::external(error.to_string()))?
+            .map_err(node_read_failure)?
             .ok_or_else(|| {
                 WorkflowError::NotFound(format!("Workspace node not found: {node_id}"))
             })?;
@@ -339,13 +342,13 @@ impl WorkspaceNodeActionResolver for WorkflowUsecase {
         node_id: &str,
     ) -> Result<super::command::ResumeSessionNodeCommand, WorkflowError> {
         let workspace = crate::domain::workspace_tree::WorkspaceIdentity::new(
-            self.resolve_worktree_path(worktree_path)?,
+            self.resolve_worktree_path(worktree_path).await?,
         );
         let node = self
             .workspace_nodes
             .load_node(&workspace, node_id)
             .await
-            .map_err(|error| WorkflowError::external(error.to_string()))?
+            .map_err(node_read_failure)?
             .ok_or_else(|| {
                 WorkflowError::NotFound(format!("Workspace node not found: {node_id}"))
             })?;
@@ -368,13 +371,13 @@ impl WorkspaceNodeActionResolver for WorkflowUsecase {
         node_id: &str,
     ) -> Result<WorkspaceSessionNodeRenameTarget, WorkflowError> {
         let workspace = crate::domain::workspace_tree::WorkspaceIdentity::new(
-            self.resolve_worktree_path(worktree_path)?,
+            self.resolve_worktree_path(worktree_path).await?,
         );
         let node = self
             .workspace_nodes
             .load_node(&workspace, node_id)
             .await
-            .map_err(|error| WorkflowError::external(error.to_string()))?
+            .map_err(node_read_failure)?
             .ok_or_else(|| {
                 WorkflowError::NotFound(format!("Workspace node not found: {node_id}"))
             })?;
@@ -388,4 +391,14 @@ impl WorkspaceNodeActionResolver for WorkflowUsecase {
             .ok_or_else(|| WorkflowError::invalid_state("Workspace Session Node is not bound"))?;
         Ok(WorkspaceSessionNodeRenameTarget { agent_session_id })
     }
+}
+
+/// Node の読み取りの失敗を、種類を保ったまま workflow の失敗にする。
+fn node_read_failure(error: LocalEventQueryError) -> WorkflowError {
+    let message = error.to_string();
+    WorkflowError::Technical(
+        crate::domain::failure::StorageFailure::from(error)
+            .with_message(message)
+            .into(),
+    )
 }

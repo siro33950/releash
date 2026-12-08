@@ -1040,9 +1040,15 @@ pub async fn test_workflow単一取得_単独sessionをworkflow_summaryとして
     .unwrap();
     let session = "00000000-0000-4000-8000-000000000991";
     let workflow = "00000000-0000-4000-8000-000000000992";
-    let facts =
-        SessionExecutionTreeRootFacts::new(session, "/repo", "/repo", ProviderKind::Codex, None)
-            .unwrap();
+    let facts = SessionExecutionTreeRootFacts::new(
+        session,
+        releashd::test_support::integration::workflow::new_definition_id(),
+        "/repo",
+        "/repo",
+        ProviderKind::Codex,
+        None,
+    )
+    .unwrap();
     releashd::test_support::integration::workflow::append_fact_batch_for_seed(
         &store,
         &facts.into_facts(),
@@ -1199,7 +1205,8 @@ pub async fn test_command詳細_記録から実行環境と過去attemptの出�
         } else {
             "name: retry\ndescription: test\nnodes:\n  main: {command: 'printf kept'}\n"
         };
-        let definition: WorkflowDefinitionContent = serde_saphyr::from_str(source).unwrap();
+        let definition: WorkflowDefinitionContent =
+            releashd::test_support::integration::workflow::parse_workflow_yaml(source).unwrap();
         let mut events = vec![
             WorkflowEvent::ExecutionStarted {
                 repository_root: None,
@@ -1361,10 +1368,11 @@ pub async fn test_command起動失敗_差分読取と再読込で詳細と過去
     let tree_id = "00000000-0000-4000-8000-000000002053";
     let old_id = format!("{tree_id}-command");
     let new_id = format!("{tree_id}-retry");
-    let definition: WorkflowDefinitionContent = serde_saphyr::from_str(
-        "name: retry\ndescription: test\nnodes:\n  main: {command: 'true'}\n",
-    )
-    .unwrap();
+    let definition: WorkflowDefinitionContent =
+        releashd::test_support::integration::workflow::parse_workflow_yaml(
+            "name: retry\ndescription: test\nnodes:\n  main: {command: 'true'}\n",
+        )
+        .unwrap();
     append_facts_for_events(
         &store,
         &[
@@ -1497,10 +1505,11 @@ pub async fn test_command詳細_完了済み実行のabort不可をrepositoryか
     .unwrap();
     let tree_id = "00000000-0000-4000-8000-000000001205";
     let node_id = format!("{tree_id}-command");
-    let definition: WorkflowDefinitionContent = serde_saphyr::from_str(
-        "name: completed\ndescription: test\nnodes:\n  main: {command: 'printf kept'}\n",
-    )
-    .unwrap();
+    let definition: WorkflowDefinitionContent =
+        releashd::test_support::integration::workflow::parse_workflow_yaml(
+            "name: completed\ndescription: test\nnodes:\n  main: {command: 'printf kept'}\n",
+        )
+        .unwrap();
     append_facts_for_events(
         &store,
         &[
@@ -2733,9 +2742,15 @@ pub fn test_単独会話の別名索引_未変更の開始を再解析せず追�
     use releashd::test_support::integration::workflow::{NodeFact, SessionExecutionTreeRootFacts};
     use releashd::test_support::integration::{persistence as node_events, workflow as fact_log};
     // Given
-    let root =
-        SessionExecutionTreeRootFacts::new("session", "/repo", "/repo", ProviderKind::Claude, None)
-            .unwrap();
+    let root = SessionExecutionTreeRootFacts::new(
+        "session",
+        releashd::test_support::integration::workflow::new_definition_id(),
+        "/repo",
+        "/repo",
+        ProviderKind::Claude,
+        None,
+    )
+    .unwrap();
     let records = [
         releashd::test_support::integration::workflow::NodeFactRecord {
             meta: root.meta.clone(),
@@ -2849,9 +2864,15 @@ pub async fn test_旧会話参照照会_未発見の単独参照で全workspace�
         assert_eq!(searches.load(Ordering::SeqCst), 0);
     }
     // Given
-    let root =
-        SessionExecutionTreeRootFacts::new("later", "/repo", "/repo", ProviderKind::Claude, None)
-            .unwrap();
+    let root = SessionExecutionTreeRootFacts::new(
+        "later",
+        releashd::test_support::integration::workflow::new_definition_id(),
+        "/repo",
+        "/repo",
+        ProviderKind::Claude,
+        None,
+    )
+    .unwrap();
     append_single_fact(&store, &root.meta, &root.started, 1000)
         .await
         .unwrap();
@@ -2908,10 +2929,11 @@ pub async fn test_workflow一覧_fact_storeから項目と順序と絞り込み�
         ("completed", "/repo", 3.0, true),
         ("other", "/other", 4.0, false),
     ] {
-        let definition: WorkflowDefinitionContent = serde_saphyr::from_str(
-            "name: listed\ndescription: test\nnodes:\n  main: {command: 'true'}\n",
-        )
-        .unwrap();
+        let definition: WorkflowDefinitionContent =
+            releashd::test_support::integration::workflow::parse_workflow_yaml(
+                "name: listed\ndescription: test\nnodes:\n  main: {command: 'true'}\n",
+            )
+            .unwrap();
         let mut events = vec![WorkflowEvent::ExecutionStarted {
             repository_root: None,
             execution_id: id.into(),
@@ -3006,7 +3028,7 @@ pub async fn test_workflow一覧_fact_storeから項目と順序と絞り込み�
 pub async fn test_node詳細_fact_storeとprocess読み口から存在状態と失敗を返す() {
     use releashd::test_support::integration::platform::FailureRecordStore;
     use releashd::test_support::integration::workflow::{
-        NodeKindName, NodeProcessPresence, NodeProcessReader, WorkflowError,
+        NodeExecutionId, NodeKindName, NodeProcessPresence, NodeProcessReader, WorkflowError,
     };
     use releashd::test_support::integration::workspace::{
         SqliteWorkspaceTreeRepository, WorkspaceTreeRepository,
@@ -3016,7 +3038,7 @@ pub async fn test_node詳細_fact_storeとprocess読み口から存在状態と�
         fn presence(
             &self,
             workspace: &str,
-            _: &str,
+            _: &NodeExecutionId,
             _: NodeKindName,
             _: Option<&str>,
         ) -> Result<NodeProcessPresence, WorkflowError> {
@@ -3056,9 +3078,7 @@ pub async fn test_node詳細_fact_storeとprocess読み口から存在状態と�
         Some(WorkflowError::CorruptStoredState(
             "process read failed".into(),
         )),
-        Some(WorkflowError::External(
-            "process registry unavailable".into(),
-        )),
+        Some(WorkflowError::technical("process registry unavailable")),
     ] {
         let mut query = service(&store);
         Arc::get_mut(&mut query).unwrap().processes = Some(Arc::new(Processes(failure.clone())));

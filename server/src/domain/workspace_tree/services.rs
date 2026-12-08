@@ -84,9 +84,7 @@ impl<'a> WorkspacePublicRoot<'a> {
             (
                 node.id.as_str(),
                 node.sibling_order,
-                node.parent_id.as_deref() == Some(owner.id.as_str())
-                    && !node.is_internal_rule_record()
-                    && !node.is_retry_history,
+                node.parent_id.as_deref() == Some(owner.id.as_str()) && !node.is_retry_history,
             )
         }))?;
         let node = *nodes.iter().find(|node| node.id == id)?;

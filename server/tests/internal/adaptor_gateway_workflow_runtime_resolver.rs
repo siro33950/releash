@@ -6,9 +6,9 @@ use releashd::test_support::integration::repository::AppConfigRepository;
 use releashd::test_support::integration::settings::AppConfigError;
 use releashd::test_support::integration::transport::ConnectFailure;
 use releashd::test_support::integration::workflow::AppConfigManagedWorktreeResolver;
-use releashd::test_support::integration::workflow::ManagedWorktreeResolver;
-use releashd::test_support::integration::workflow::ManagedWorktreeResolverError;
-use releashd::test_support::integration::workflow::WorkflowRuntimeError;
+use releashd::test_support::integration::workflow::ManagedWorktreeService;
+use releashd::test_support::integration::workflow::WorkflowError;
+use releashd::test_support::integration::workflow::WorkflowTechnicalFailure;
 use std::sync::Arc;
 
 struct Config(AppConfig);
@@ -45,13 +45,10 @@ pub async fn test_managed_worktree非同期解決_期限と取消の分類をrun
             Arc::new(token),
         );
         // When
-        let error = releashd::test_support::integration::platform::scope(
-            context,
-            resolver.resolve(root.clone()),
-        )
-        .await
-        .unwrap_err();
-        let error = WorkflowRuntimeError::from(error);
+        let error =
+            releashd::test_support::integration::platform::scope(context, resolver.resolve(&root))
+                .await
+                .unwrap_err();
         // Then
         let stopped = if expire {
             OperationStopped::Expired
@@ -63,14 +60,16 @@ pub async fn test_managed_worktree非同期解決_期限と取消の分類をrun
             releashd::test_support::integration::platform::TechnicalFailure::from(stopped)
                 .connect_code()
         );
-        assert!(matches!(error, WorkflowRuntimeError::Technical(value) if value == stopped.into()));
+        assert!(
+            matches!(error, WorkflowError::Technical(WorkflowTechnicalFailure::Failure(value)) if value == stopped.into())
+        );
     }
-    assert!(resolver.resolve(root).await.is_ok());
+    assert!(resolver.resolve(&root).await.is_ok());
     assert!(matches!(
         resolver
-            .resolve(dir.path().join("missing").to_string_lossy().into_owned())
+            .resolve(&dir.path().join("missing").to_string_lossy())
             .await,
-        Err(ManagedWorktreeResolverError::Validation(_))
+        Err(WorkflowError::Validation(_))
     ));
 }
 
@@ -101,12 +100,10 @@ async fn test_managed_worktree非同期解決_登録済みrepositoryのworktree�
 
     // When
     let accepted = resolver
-        .resolve(registered.join(".").to_string_lossy().into_owned())
+        .resolve(&registered.join(".").to_string_lossy())
         .await
         .unwrap();
-    let rejected = resolver
-        .resolve(unregistered.to_string_lossy().into_owned())
-        .await;
+    let rejected = resolver.resolve(&unregistered.to_string_lossy()).await;
 
     // Then
     assert_eq!(
@@ -115,7 +112,7 @@ async fn test_managed_worktree非同期解決_登録済みrepositoryのworktree�
     );
     assert!(matches!(
         rejected,
-        Err(ManagedWorktreeResolverError::Validation(message))
+        Err(WorkflowError::Validation(message))
             if message.contains("not a configured git worktree")
     ));
 }
@@ -223,7 +220,7 @@ return r.workflow{
 }
 
 use releashd::test_support::integration::workflow::{
-    DefaultWorkflowDefinitionResolver, WorkflowDefinitionResolver,
+    WorkflowDefinitionFileRepository, WorkflowDefinitionName, WorkflowDefinitionRepository,
 };
 
 #[tokio::test]
@@ -241,10 +238,13 @@ async fn test_workflow定義解決_注入された保存先から定義とfacet�
         "name: isolated-resolver-test\ndescription: isolated fixture\nnodes:\n  main:\n    session:\n      provider: claude\n      facets:\n        instruction: isolated\n",
     )
     .unwrap();
-    let resolver = DefaultWorkflowDefinitionResolver::new(directory.path().to_owned());
+    let resolver = WorkflowDefinitionFileRepository::new(directory.path(), directory.path());
 
     // When
-    let definition = resolver.resolve("isolated-resolver-test").await.unwrap();
+    let definition = resolver
+        .get_content_by_name(&WorkflowDefinitionName::new("isolated-resolver-test").unwrap())
+        .await
+        .unwrap();
 
     // Then
     assert_eq!(definition.name, "isolated-resolver-test");

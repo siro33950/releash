@@ -13,9 +13,7 @@ pub(crate) mod diagnostics;
 pub(crate) mod diagnostics_gateway;
 pub(crate) mod directory_service;
 pub(crate) mod domain_mapping;
-pub(crate) mod event;
 pub(crate) mod event_log_writer;
-pub(crate) mod event_repository;
 pub(crate) mod execution_archive_repository;
 pub(crate) mod execution_projection_repository;
 pub(crate) mod facet;
@@ -24,7 +22,6 @@ pub(crate) mod fact_codec;
 pub(crate) mod fact_log;
 pub(crate) mod failure_wire;
 pub(crate) mod lua;
-pub(crate) mod mapper;
 pub(crate) mod node_process;
 pub(crate) mod node_session_boundary;
 pub(crate) mod runtime_command_gateway;
@@ -47,7 +44,6 @@ pub(crate) mod worktree_context;
 pub(crate) mod worktree_gateway;
 
 pub(crate) use definition_repository::WorkflowDefinitionFileRepository;
-pub(crate) use event_repository::WorkflowEventLogRepository;
 pub(crate) use execution_archive_repository::ExecutionTreeArchiveFactRepository;
 pub(crate) use runtime_command_gateway::{
     WorkflowRuntimeCommandGateway, WorkflowRuntimeCommandGatewayDeps,

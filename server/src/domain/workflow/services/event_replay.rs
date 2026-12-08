@@ -64,8 +64,10 @@ pub(crate) fn derive_top_level_artifacts(
     let mut artifacts = vec![Artifact {
         node_name: "request".to_string(),
         contract: None,
-        value: serde_json::Value::String(request.to_string()),
+        value: crate::domain::workflow::WorkflowValue::String(request.to_string()),
         produced_at: started_at,
+        request_id: None,
+        submitted_at: None,
     }];
     let successful = nodes
         .iter()

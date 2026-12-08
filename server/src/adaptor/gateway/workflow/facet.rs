@@ -1,7 +1,7 @@
 use super::builtin;
-use super::schema::{FacetRefs, WorkflowDefinitionYaml};
 #[cfg(any(test, feature = "test-support"))]
 use super::storage;
+use crate::domain::workflow::{FacetRefs, WorkflowDefinitionContent};
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::fmt;
@@ -62,7 +62,7 @@ impl Serialize for FacetError {
 
 pub use crate::domain::workflow::FacetKind;
 
-pub use crate::domain::workflow::{FacetContents, WorkflowFacetContents};
+pub use crate::domain::workflow::FacetContents;
 
 pub fn validate_facet_key(key: &str) -> Result<(), FacetError> {
     crate::domain::workflow::FacetKey::new(key)
@@ -177,17 +177,17 @@ pub fn resolve_facet_path(
     Ok(path)
 }
 
-/// `WorkflowDefinitionYaml` に含まれる全 session node の facet 参照を解決し、gateway 側 read model として返す。
+/// `WorkflowDefinitionContent` に含まれる全 session node の facet 参照を解決し、gateway 側 read model として返す。
 ///
 /// 欠損 facet があれば `FacetError::NotFound` を伝搬し、load 経路で実行可能とは判定しない。
 pub fn resolve_workflow_facets(
-    workflow: &WorkflowDefinitionYaml,
+    workflow: &WorkflowDefinitionContent,
     base_dir: &Path,
-) -> Result<WorkflowFacetContents, FacetError> {
-    let mut resolved = WorkflowFacetContents::default();
+) -> Result<Vec<(String, FacetContents)>, FacetError> {
+    let mut resolved = Vec::new();
     for node in &workflow.nodes {
         if let Some(session) = node.session() {
-            resolved.insert_node(node.name.clone(), resolve_refs(&session.facets, base_dir)?);
+            resolved.push((node.name.clone(), resolve_refs(&session.facets, base_dir)?));
         }
     }
     Ok(resolved)

@@ -18,7 +18,8 @@ pub fn test_正本サンプル_fanout内の隔離sessionがdelegateを発火し�
     let source_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../workflows/examples/full-cycle-development.yml");
     let source = std::fs::read_to_string(source_path).unwrap();
-    let workflow: WorkflowDefinitionContent = serde_saphyr::from_str(&source).unwrap();
+    let workflow: WorkflowDefinitionContent =
+        releashd::test_support::integration::workflow::parse_workflow_yaml(&source).unwrap();
     let mut execution = ExecutionTree::restore_runtime(ExecutionTreeRestore {
         id: "canonical-example-execution".to_string(),
         repository_root: Some("/repo".into()),

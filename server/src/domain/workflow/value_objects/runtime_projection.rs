@@ -25,7 +25,7 @@ pub struct NodeHistoryEntry {
     pub result: Option<String>,
     pub session_id: Option<String>,
     pub token_usage: Option<TokenUsage>,
-    pub artifact: Option<serde_json::Value>,
+    pub artifact: Option<super::WorkflowValue>,
     pub attempt: u32,
     pub fanout_children: Option<Vec<FanoutChildSnapshot>>,
     pub state: String,
@@ -38,7 +38,7 @@ pub struct FanoutChildSnapshot {
     pub result: Option<String>,
     pub attempt: u32,
     pub completed_at: f64,
-    pub artifact: Option<serde_json::Value>,
+    pub artifact: Option<super::WorkflowValue>,
     pub contract: Option<String>,
     pub state: String,
     pub failure_kind: Option<NodeExecutionFailureKind>,
@@ -48,11 +48,12 @@ pub struct FanoutChildSnapshot {
 /// Private runtime artifact slot used while an execution is transitioning.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RuntimeArtifact {
-    pub node_name: String,
+    /// Artifact を出した NodeExecution が実行した Node の定義。
+    pub definition_id: super::NodeDefinitionId,
     pub attempt: u32,
     pub session_id: Option<String>,
     pub result: Option<String>,
-    pub artifact: Option<serde_json::Value>,
+    pub artifact: Option<super::WorkflowValue>,
     pub contract: Option<String>,
     pub token_usage: Option<TokenUsage>,
     pub completed_at: f64,

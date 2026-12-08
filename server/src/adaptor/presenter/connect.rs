@@ -288,17 +288,24 @@ impl ConnectFailure for crate::domain::workflow::error::WorkflowError {
     fn connect_code(&self) -> connectrpc::ErrorCode {
         match self {
             Self::Technical(error) => error.connect_code(),
-            Self::Store(kind) => kind.connect_code(),
-            Self::External(_) => connectrpc::ErrorCode::Internal,
             Self::Editor(error) => error.connect_code(),
             Self::CorruptStoredState(_) => connectrpc::ErrorCode::DataLoss,
-            Self::IncompatibleStoredEvent(_) | Self::InvalidState(_) => {
-                connectrpc::ErrorCode::FailedPrecondition
-            }
+            Self::IncompatibleStoredEvent(_)
+            | Self::InvalidState(_)
+            | Self::AgentSessionRejected(_) => connectrpc::ErrorCode::FailedPrecondition,
             Self::Validation(_) | Self::Diagnostics(_) => connectrpc::ErrorCode::InvalidArgument,
             Self::Conflict(_) => connectrpc::ErrorCode::Aborted,
             Self::NotFound(_) => connectrpc::ErrorCode::NotFound,
             Self::UnauthorizedApprovalTarget(_) => connectrpc::ErrorCode::PermissionDenied,
+        }
+    }
+}
+
+impl ConnectFailure for crate::domain::workflow::WorkflowTechnicalFailure {
+    fn connect_code(&self) -> connectrpc::ErrorCode {
+        match self {
+            Self::Failure(error) => error.connect_code(),
+            Self::Store(kind) => kind.connect_code(),
         }
     }
 }
@@ -491,28 +498,6 @@ impl ConnectFailure for crate::usecase::notion::error::NotionUsecaseError {
             Self::ConfigNotFound => connectrpc::ErrorCode::FailedPrecondition,
             Self::AppConfig(error) => error.connect_code(),
             Self::Notion(error) => error.connect_code(),
-        }
-    }
-}
-
-impl ConnectFailure for crate::usecase::workflow::runtime_error::WorkflowRuntimeError {
-    fn connect_code(&self) -> connectrpc::ErrorCode {
-        match self {
-            Self::Store(failure) => failure.connect_code(),
-            Self::Technical(stopped) => stopped.connect_code(),
-            Self::InvalidState(_) => connectrpc::ErrorCode::FailedPrecondition,
-            Self::Conflict(_) => connectrpc::ErrorCode::Aborted,
-            Self::ExecutionNotFound(_) | Self::SessionNotFound(_) => {
-                connectrpc::ErrorCode::NotFound
-            }
-            Self::InvalidWorkflow(_) | Self::ValidationError(_) => {
-                connectrpc::ErrorCode::InvalidArgument
-            }
-            Self::UnauthorizedWorktree(_) | Self::UnauthorizedApprovalTarget(_) => {
-                connectrpc::ErrorCode::PermissionDenied
-            }
-            Self::SessionStore(_) => connectrpc::ErrorCode::Internal,
-            Self::AgentSession(_) => connectrpc::ErrorCode::FailedPrecondition,
         }
     }
 }

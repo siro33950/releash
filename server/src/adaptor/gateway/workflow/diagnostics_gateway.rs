@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use crate::domain::workflow::WorkflowError;
-use crate::usecase::workflow::ports::{WorkflowDiagnosticsGateway, WorkflowDiagnosticsTarget};
+use crate::usecase::workflow::{WorkflowDiagnosticsQueryService, WorkflowDiagnosticsTarget};
 
 use super::diagnostics;
 
@@ -20,7 +20,7 @@ impl WorkflowDiagnosticsFileGateway {
     }
 }
 
-impl WorkflowDiagnosticsGateway for WorkflowDiagnosticsFileGateway {
+impl WorkflowDiagnosticsQueryService for WorkflowDiagnosticsFileGateway {
     fn diagnose_all(
         &self,
         target: WorkflowDiagnosticsTarget,
@@ -30,21 +30,22 @@ impl WorkflowDiagnosticsGateway for WorkflowDiagnosticsFileGateway {
                 diagnostics::diagnose_all(&self.workflows_dir, &self.facets_base_dir)
             }
             WorkflowDiagnosticsTarget::Directory(dir) => {
-                if let Err(error) = std::fs::read_dir(&dir) {
+                let dir = dir.as_path();
+                if let Err(error) = std::fs::read_dir(dir) {
                     if error.kind() == std::io::ErrorKind::NotFound {
                         return Err(WorkflowError::NotFound(format!(
                             "directory does not exist: {}",
                             dir.display()
                         )));
                     }
-                    return Err(WorkflowError::external(format!(
+                    return Err(WorkflowError::technical(format!(
                         "failed to read diagnostics target directory '{}': {error}",
                         dir.display()
                     )));
                 }
-                diagnostics::diagnose_directory(&dir)
+                diagnostics::diagnose_directory(dir)
             }
         };
-        report.map_err(|error| WorkflowError::external(error.to_string()))
+        report.map_err(|error| WorkflowError::technical(error.to_string()))
     }
 }

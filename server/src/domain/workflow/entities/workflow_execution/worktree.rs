@@ -1,7 +1,7 @@
 use super::*;
 
 impl ExecutionTree {
-    pub fn can_prepare_node_worktree(&self, node_execution_id: &str) -> bool {
+    pub fn can_prepare_node_worktree(&self, node_execution_id: &NodeExecutionId) -> bool {
         !self.is_archived()
             && self.node_execution(node_execution_id).is_some_and(|node| {
                 node.can_start_process()
@@ -14,7 +14,7 @@ impl ExecutionTree {
             })
     }
 
-    pub fn execution_worktree_path(&self, node_execution_id: &str) -> Option<&str> {
+    pub fn execution_worktree_path(&self, node_execution_id: &NodeExecutionId) -> Option<&str> {
         let node = self.node_execution(node_execution_id)?;
         let ancestors = std::iter::successors(Some(node), |node| {
             node.parent
@@ -27,7 +27,7 @@ impl ExecutionTree {
                 ancestors.map(|node| {
                     (
                         crate::domain::workflow::WorktreeInheritance::new(
-                            self.node_definition(&node.node_name)
+                            self.node_definition(&node.definition_id)
                                 .and_then(|definition| definition.worktree),
                         ),
                         node.worktree.as_ref(),
@@ -37,7 +37,7 @@ impl ExecutionTree {
         )
     }
 
-    pub fn parent_worktree_path(&self, node_execution_id: &str) -> Option<&str> {
+    pub fn parent_worktree_path(&self, node_execution_id: &NodeExecutionId) -> Option<&str> {
         let node = self.node_execution(node_execution_id)?;
         match &node.parent {
             Some(parent) => self.execution_worktree_path(&parent.parent_id),
@@ -45,7 +45,10 @@ impl ExecutionTree {
         }
     }
 
-    pub fn isolated_composite_start(&self, scope_id: &str) -> Option<CompositePreparation> {
+    pub fn isolated_composite_start(
+        &self,
+        scope_id: &NodeExecutionId,
+    ) -> Option<CompositePreparation> {
         let node = self.node_execution(scope_id)?;
         if node.worktree.is_none()
             || !node.kind.is_composite_kind()
@@ -63,15 +66,17 @@ impl ExecutionTree {
             return None;
         }
         Some(CompositePreparation {
-            node_execution_id: scope_id.to_string(),
+            node_execution_id: scope_id.clone(),
+            definition_id: node.definition_id.clone(),
             node_name: node.node_name.clone(),
         })
     }
 
     pub fn start_prepared_composite(
         &mut self,
-        scope_id: &str,
-        new_id: &mut dyn FnMut() -> String,
+        scope_id: &NodeExecutionId,
+        new_id: &mut dyn FnMut() -> NodeExecutionId,
+        new_definition_id: &mut dyn FnMut() -> crate::domain::workflow::NodeDefinitionId,
         timestamp: f64,
     ) -> Result<AppliedAdvance, crate::domain::workflow::WorkflowError> {
         let node = self.node_execution(scope_id).ok_or_else(|| {
@@ -88,7 +93,7 @@ impl ExecutionTree {
             if let Some(advance) = self.derive_pending_advances().into_iter().find(|advance| {
                 matches!(advance, PendingAdvance::AfterChild { scope_id, .. } if ancestors.contains(scope_id))
             }) {
-                return self.apply_pending_advance(&advance, new_id, timestamp);
+                return self.apply_pending_advance(&advance, new_id, new_definition_id, timestamp);
             }
             let starts = ancestors
                 .iter()
@@ -102,15 +107,15 @@ impl ExecutionTree {
                 } else {
                     ExecutionAdvanceDecision::StartNodes(starts)
                 },
-                events: Vec::new(),
+                facts: Vec::new(),
             });
         }
         let advance = match node.kind {
             NodeKindName::Sequence => PendingAdvance::StartEntry {
-                scope_id: scope_id.to_string(),
+                scope_id: scope_id.clone(),
             },
             NodeKindName::Fanout => PendingAdvance::ExpandFanout {
-                scope_id: scope_id.to_string(),
+                scope_id: scope_id.clone(),
             },
             _ => {
                 return Err(crate::domain::workflow::WorkflowError::invalid_state(
@@ -118,14 +123,14 @@ impl ExecutionTree {
                 ))
             }
         };
-        self.apply_pending_advance(&advance, new_id, timestamp)
+        self.apply_pending_advance(&advance, new_id, new_definition_id, timestamp)
     }
 
     pub(super) fn with_worktree_artifact(
         &self,
-        node_execution_id: &str,
-        artifact: Option<serde_json::Value>,
-    ) -> Option<serde_json::Value> {
+        node_execution_id: &NodeExecutionId,
+        artifact: Option<WorkflowValue>,
+    ) -> Option<WorkflowValue> {
         let Some(worktree) = self
             .node_execution(node_execution_id)
             .and_then(|node| node.worktree.as_ref())

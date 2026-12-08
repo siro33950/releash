@@ -146,7 +146,7 @@ pub(crate) mod tests {
 fn test_定義概要_読取失敗を既存の転送文言へ変える() {
     // Given
     let failure = crate::domain::failure::WorkFailure::from_error(
-        &crate::domain::workflow::WorkflowError::external("unreadable"),
+        &crate::domain::workflow::WorkflowError::technical("unreadable"),
     );
     let expected = format!("Workflow read failed: {failure}");
     let dto = crate::usecase::workflow::WorkflowSummaryDto {

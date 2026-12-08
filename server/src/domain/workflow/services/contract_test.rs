@@ -51,7 +51,11 @@ pub(crate) mod contract_service_tests {
     #[test]
     fn test_lookup_node_contract_top_level_fanout_childも探索する() {
         assert_eq!(
-            lookup_node_contract(&workflow(), "child").as_deref(),
+            workflow()
+                .node_by_name("child")
+                .unwrap()
+                .artifact
+                .as_deref(),
             Some("review")
         );
     }
@@ -61,9 +65,10 @@ pub(crate) mod contract_service_tests {
         let valid = validate_artifact_value(
             &workflow().schemas,
             "review",
-            serde_json::json!({
-                "verdict": "LGTM"
-            }),
+            WorkflowValue::Object(BTreeMap::from([(
+                "verdict".into(),
+                WorkflowValue::String("LGTM".into()),
+            )])),
         );
         assert!(matches!(
             valid,
@@ -76,9 +81,10 @@ pub(crate) mod contract_service_tests {
         let invalid = validate_artifact_value(
             &workflow().schemas,
             "review",
-            serde_json::json!({
-                "verdict": "MAYBE"
-            }),
+            WorkflowValue::Object(BTreeMap::from([(
+                "verdict".into(),
+                WorkflowValue::String("MAYBE".into()),
+            )])),
         );
         assert!(matches!(
             invalid,

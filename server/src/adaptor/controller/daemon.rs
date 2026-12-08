@@ -543,7 +543,6 @@ pub async fn compose(
             retrying.clone(),
             adaptor::gateway::workflow::workflow_host::WorkflowRuntimeDependencies {
                 store: Some(local_event_store.clone()),
-                config: Some(config_repository.clone()),
                 secrets: Some(config_secret_repository.clone()),
                 state_changes: state_subscriptions.clone(),
             },

@@ -13,8 +13,10 @@ struct Log {
 impl Log {
     fn new(nodes: &str) -> Self {
         let definition: WorkflowDefinitionContent =
-            serde_saphyr::from_str(&format!("name: test\ndescription: test\nnodes:\n{nodes}"))
-                .unwrap();
+            crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(&format!(
+                "name: test\ndescription: test\nnodes:\n{nodes}"
+            ))
+            .unwrap();
         Self {
             root: TreeRootFact {
                 repository_root: Some("/repo".into()),
@@ -655,7 +657,7 @@ fn test_空の隔離fanout_保存事実だけからworktree成果と完了を復
     );
     assert_eq!(folded.aggregate.node_execution("main-id").unwrap().status, crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecutionStatus::Completed);
     assert_eq!(
-        fact_replay::derive_read_model(&folded).status,
+        folded.aggregate.read_model().status,
         crate::domain::workflow::ExecutionStatus::Completed
     );
 }
@@ -773,7 +775,7 @@ fn test_空の隔離fanout_承認なしでも保存済みarchiveと後続failure
             // Then
             assert!(output.is_none());
             assert_eq!(
-                fact_replay::derive_read_model(&folded).status,
+                folded.aggregate.read_model().status,
                 crate::domain::workflow::ExecutionStatus::Running
             );
             let node = folded.aggregate.node_execution("main-id").unwrap();

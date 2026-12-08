@@ -100,7 +100,7 @@ struct FakeManagedWorktreeGateway;
 impl ManagedWorktreeGateway for FakeManagedWorktreeGateway {
     fn resolve(&self, worktree_path: &str) -> Result<String, WorkflowError> {
         if worktree_path == "reject" {
-            return Err(WorkflowError::external("not managed"));
+            return Err(WorkflowError::technical("not managed"));
         }
         Ok(format!("/canonical/{worktree_path}"))
     }
@@ -248,7 +248,7 @@ pub fn test_workflow読取_定義読取失敗を不在と区別する() {
     let result = fixture.usecase.get_workflow("missing");
     // Then
     assert!(
-        matches!(result, Err(WorkflowError::External(message)) if message == "definition unreadable")
+        matches!(result, Err(WorkflowError::Technical(message)) if message.to_string() == "definition unreadable")
     );
 }
 
@@ -264,7 +264,7 @@ pub fn test_workflow読取_解釈失敗を既定内容に置き換えない() {
                 path: "/workflows/present.lua".into(),
             },
             crate::domain::workflow::WorkflowSourceFormat::Lua,
-            Err(WorkflowError::external("parse failed")),
+            Err(WorkflowError::technical("parse failed")),
         ),
     );
     // When
@@ -275,7 +275,7 @@ pub fn test_workflow読取_解釈失敗を既定内容に置き換えない() {
         crate::domain::workflow::WorkflowSourceFormat::Lua
     );
     assert!(
-        matches!(definition.content(), Err(WorkflowError::External(message)) if message == "parse failed")
+        matches!(definition.content(), Err(WorkflowError::Technical(message)) if message.to_string() == "parse failed")
     );
 }
 

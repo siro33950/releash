@@ -56,7 +56,7 @@ fn test_command_env_空mapを省略し既存snapshotを空mapとして読む() {
 
 #[test]
 fn test_command_env_宣言をdefinition_snapshotで往復する() {
-    let workflow = serde_saphyr::from_str::<WorkflowDefinitionContent>(
+    let workflow = crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(
         r#"name: wf
 description: test
 nodes:
@@ -91,7 +91,9 @@ fn test_fanout_items_多段artifact参照を直列化表記で往復する() {
     let source = "plan.payload.targets";
 
     // When
-    let items = serde_json::from_value::<ItemsSource>(Value::String(source.to_string())).unwrap();
+    let items =
+        serde_json::from_value::<ItemsSource>(serde_json::Value::String(source.to_string()))
+            .unwrap();
     let serialized = serde_json::to_value(&items).unwrap();
 
     // Then
@@ -102,7 +104,7 @@ fn test_fanout_items_多段artifact参照を直列化表記で往復する() {
             field_path: FieldPath::new(["payload", "targets"]),
         }
     );
-    assert_eq!(serialized, Value::String(source.to_string()));
+    assert_eq!(serialized, serde_json::Value::String(source.to_string()));
 }
 
 #[test]
@@ -146,27 +148,6 @@ fn test_session_permission_未知値とprovider固有値は文字列構築とser
         assert!(serde_json::from_str::<SessionPermission>(&format!("\"{invalid}\"")).is_err());
         assert!(serde_saphyr::from_str::<SessionPermission>(invalid).is_err());
     }
-}
-
-// serde_json の直接デシリアライズ（イベント payload 復元経路）は上流に
-// 重複キー拒否が無いため、children エントリ本体の全フィールドが
-// 自前の重複検出で守られていることを検証する。
-#[test]
-fn test_子エントリ本体は重複completionキーを拒否する() {
-    let error = serde_json::from_str::<RawChildBody>(
-        r#"{"command":"echo hi","completion":{"require":"approval"},"completion":{"require":"approval"}}"#,
-    )
-    .unwrap_err();
-    assert!(error.to_string().contains("duplicate field `completion`"));
-}
-
-#[test]
-fn test_子エントリ本体は空リスト後の重複inputキーを拒否する() {
-    let error = serde_json::from_str::<RawChildBody>(
-        r#"{"command":"echo hi","input":[],"input":["spec"]}"#,
-    )
-    .unwrap_err();
-    assert!(error.to_string().contains("duplicate field `input`"));
 }
 
 #[test]
@@ -464,8 +445,10 @@ fn test_述語定義の保存_workflow全体の現在形式を再読込できる
         "{and: [passed, {or: [clean, skipped]}]}",
     ] {
         let workflow: WorkflowDefinitionContent =
-            serde_saphyr::from_str(&source.replace("{and: [passed, {or: [clean, skipped]}]}", on))
-                .unwrap();
+            crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(
+                &source.replace("{and: [passed, {or: [clean, skipped]}]}", on),
+            )
+            .unwrap();
         // When
         let serialized = serde_json::to_string(&workflow).unwrap();
         let restored: WorkflowDefinitionContent = serde_json::from_str(&serialized).unwrap();

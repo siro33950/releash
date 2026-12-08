@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::workflow::entities::workflow_execution::test_helpers::new_definition_id;
 use crate::domain::workflow::{
     AgentActivityObservedFact, AgentSessionActivity, ExecutionTreeLaunch, NodeFact, NodeFactMeta,
     NodeFactRecord, ProcessExitedFact, SessionExecutionTreeRootFacts,
@@ -7,6 +8,7 @@ use crate::domain::workflow::{
 fn session_records() -> Vec<NodeFactRecord> {
     SessionExecutionTreeRootFacts::new(
         "session-1",
+        new_definition_id(),
         "workspace-1",
         "/repo",
         ProviderKind::Claude,

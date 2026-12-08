@@ -2911,19 +2911,20 @@ pub async fn test_session文脈復元_全件と単木でproviderと隔離先が�
 #[tokio::test]
 pub async fn test_全実行木読取_同じworkspaceの破損木と正常木を分離して修復後に回復する() {
     use releashd::test_support::integration::workflow::{
-        AgentSessionActivity, NodeProcessPresence, NodeProcessReader, WorkflowError,
+        AgentSessionActivity, NodeExecutionId, NodeProcessPresence, NodeProcessReader,
+        WorkflowError,
     };
     struct Processes;
     impl NodeProcessReader for Processes {
         fn presence(
             &self,
             _: &str,
-            id: &str,
+            id: &NodeExecutionId,
             _: NodeKindName,
             _: Option<&str>,
         ) -> Result<NodeProcessPresence, WorkflowError> {
-            if id == "broken" {
-                Err(WorkflowError::External("process read failed".into()))
+            if id.as_str() == "broken" {
+                Err(WorkflowError::technical("process read failed"))
             } else {
                 Ok(NodeProcessPresence::Unknown)
             }

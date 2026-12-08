@@ -87,7 +87,7 @@ pub(crate) mod tests {
             &self,
             _node_execution_id: &str,
         ) -> Result<Option<String>, WorkflowError> {
-            Err(WorkflowError::external(
+            Err(WorkflowError::technical(
                 "control plane is not used by this test",
             ))
         }
@@ -99,7 +99,7 @@ pub(crate) mod tests {
             Option<crate::domain::workflow::entities::workflow_execution::ExecutionTree>,
             WorkflowError,
         > {
-            Err(WorkflowError::external(
+            Err(WorkflowError::technical(
                 "control plane is not used by this test",
             ))
         }
@@ -108,7 +108,7 @@ pub(crate) mod tests {
             &self,
             _tree_id: &str,
         ) -> Result<(), WorkflowError> {
-            Err(WorkflowError::external(
+            Err(WorkflowError::technical(
                 "control plane is not used by this test",
             ))
         }
@@ -119,7 +119,7 @@ pub(crate) mod tests {
             _node_name: &str,
             _node_execution_id: Option<&str>,
         ) -> Result<bool, WorkflowError> {
-            Err(WorkflowError::external(
+            Err(WorkflowError::technical(
                 "control plane is not used by this test",
             ))
         }
@@ -133,7 +133,7 @@ pub(crate) mod tests {
             _commit: WorkflowControlPlaneCommit,
         ) -> Result<crate::usecase::workflow::runtime_snapshot::RuntimeCommitSnapshot, WorkflowError>
         {
-            Err(WorkflowError::external(
+            Err(WorkflowError::technical(
                 "control plane is not used by this test",
             ))
         }
@@ -142,7 +142,9 @@ pub(crate) mod tests {
             &self,
             _worktree_path: &str,
             _snapshot: &crate::usecase::workflow::runtime_snapshot::RuntimeCommitSnapshot,
-            _outcome: Option<crate::usecase::workflow::runtime_driver::NodeOutcome>,
+            _outcome: Option<
+                crate::domain::workflow::entities::workflow_execution::ExecutionAdvanceDecision,
+            >,
         ) -> Result<(), WorkflowError> {
             Ok(())
         }
@@ -236,5 +238,38 @@ pub(crate) mod tests {
         .await
         .is_err());
         assert!(gateway.calls.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+pub async fn test_runtime再試行_競合だけを上限まで再実行する() {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
+    for (conflicts, storage_error) in [(0, false), (1, false), (4, false), (0, true)] {
+        // Given
+        let calls = AtomicUsize::new(0);
+        // When
+        let result = crate::usecase::workflow::command::retry_control_plane_conflicts(
+            crate::test_support::retry::shared(),
+            "test",
+            || async {
+                let attempt = calls.fetch_add(1, Ordering::SeqCst);
+                if storage_error {
+                    Err(crate::domain::workflow::WorkflowError::technical(
+                        "unavailable",
+                    ))
+                } else if attempt < conflicts {
+                    Err(crate::domain::workflow::WorkflowError::Conflict(
+                        "advanced".into(),
+                    ))
+                } else {
+                    Ok(())
+                }
+            },
+        )
+        .await;
+        // Then
+        assert_eq!(calls.load(Ordering::SeqCst), (conflicts + 1));
+        assert_eq!(result.is_ok(), !storage_error);
     }
 }

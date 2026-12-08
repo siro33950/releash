@@ -3,8 +3,9 @@ use super::*;
 #[test]
 fn test_参照schema集約_配線の既存診断messageを維持する() {
     // Given
-    let workflow: WorkflowDefinitionContent = serde_saphyr::from_str(
-        r#"
+    let workflow: WorkflowDefinitionContent =
+        crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(
+            r#"
 name: wiring-message
 description: test
 schemas: {text: string}
@@ -12,8 +13,8 @@ nodes:
   main: {command: check, artifact: text}
   source: {session: {provider: codex}, artifact: unknown}
 "#,
-    )
-    .unwrap();
+        )
+        .unwrap();
     let path = FieldPath::from_dotted("passed").unwrap();
 
     // When / Then
@@ -37,8 +38,9 @@ nodes:
 #[test]
 fn test_参照検証_非object契約と合成子経由の配線の原因段を両方収集する() {
     // Given
-    let mut workflow: WorkflowDefinitionContent = serde_saphyr::from_str(
-        r#"
+    let mut workflow: WorkflowDefinitionContent =
+        crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(
+            r#"
 name: nonobject-leaf
 description: test
 schemas: {text: string}
@@ -54,8 +56,8 @@ nodes:
   bad: {command: check, artifact: text}
   consume: {command: consume, input: [value]}
 "#,
-    )
-    .unwrap();
+        )
+        .unwrap();
     workflow.entry = "outer".to_string();
 
     // When
@@ -81,11 +83,14 @@ nodes:
 #[test]
 fn test_fanout参照検証_配線とitemsの失敗位置とmap終端のmessageを維持する() {
     // Given
-    let workflow: WorkflowDefinitionContent = serde_saphyr::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/src/adaptor/gateway/workflow/fixtures/valid/fanout-map-references.yml"
-    )))
-    .unwrap();
+    let workflow: WorkflowDefinitionContent =
+        crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(include_str!(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/src/adaptor/gateway/workflow/fixtures/valid/fanout-map-references.yml"
+            )
+        ))
+        .unwrap();
     for (path, suffix) in [
         (
             "nested_fan.unknown.passed",
@@ -140,8 +145,9 @@ fn test_fanout参照検証_配線とitemsの失敗位置とmap終端のmessage�
 #[test]
 fn test_fanout参照検証_items供給元の直接child参照と既存エラーを維持する() {
     // Given
-    let workflow: WorkflowDefinitionContent = serde_saphyr::from_str(
-        r#"
+    let workflow: WorkflowDefinitionContent =
+        crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(
+            r#"
 name: items-errors
 description: test
 schemas: {text: string}
@@ -153,8 +159,8 @@ nodes:
   silent: {session: {provider: codex}}
   missing: {session: {provider: codex}, artifact: unknown}
 "#,
-    )
-    .unwrap();
+        )
+        .unwrap();
     for (name, expected) in [
         (
             "a",

@@ -759,6 +759,7 @@ fn test_cli_output_submit_入力artifactを一度だけ送って提出状態へ�
                 })
             }
         );
+        let node = if file_input { "reporter#0" } else { "main" };
         let stored = requests[0].artifact.as_ref().unwrap();
         let server = support::Server::start_checked(
             wire::StatePayload {
@@ -778,11 +779,11 @@ fn test_cli_output_submit_入力artifactを一度だけ送って提出状態へ�
                     },
                 )),
             },
-            Box::new(|method, body| {
+            Box::new(move |method, body| {
                 assert!(method.contains("/StartStateSubscription "));
                 let request = wire::StartStateSubscriptionRequest::decode(body).unwrap();
                 assert_eq!(request.target, "workflow-output");
-                assert_eq!(request.args, ["execution", "main"]);
+                assert_eq!(request.args, ["execution", node]);
                 (200, Vec::new())
             }),
         );
@@ -792,7 +793,7 @@ fn test_cli_output_submit_入力artifactを一度だけ送って提出状態へ�
             "get",
             "execution",
             "--node",
-            "main",
+            node,
             "--json",
         ]);
         assert_eq!(output.status.code(), Some(0));

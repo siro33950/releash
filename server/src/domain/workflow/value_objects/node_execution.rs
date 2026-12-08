@@ -1,4 +1,4 @@
-use super::{Artifact, NodeKindName, TokenUsage};
+use super::{Artifact, NodeExecutionId, NodeKindName, TokenUsage};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NodeCompletionSignalState {
@@ -37,7 +37,7 @@ pub enum NodeCompletionSignal {
 /// 直接指す。ループで同名 node のインスタンスが複数並ぶ実行木でも一意に決まる。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ExecutionParentRef {
-    pub parent_id: String,
+    pub parent_id: NodeExecutionId,
     relation: ExecutionParentRelation,
 }
 
@@ -49,20 +49,20 @@ enum ExecutionParentRelation {
 }
 
 impl ExecutionParentRef {
-    pub fn sequence_child(parent_id: impl Into<String>) -> Self {
+    pub fn sequence_child(parent_id: NodeExecutionId) -> Self {
         Self {
-            parent_id: parent_id.into(),
+            parent_id,
             relation: ExecutionParentRelation::Sequence,
         }
     }
 
     pub fn fanout_child(
-        parent_id: impl Into<String>,
+        parent_id: NodeExecutionId,
         item_index: Option<usize>,
         child_index: usize,
     ) -> Self {
         Self {
-            parent_id: parent_id.into(),
+            parent_id,
             relation: ExecutionParentRelation::Fanout(FanoutSlot {
                 item_index,
                 child_index,
@@ -70,9 +70,9 @@ impl ExecutionParentRef {
         }
     }
 
-    pub fn delegate_child(parent_id: impl Into<String>) -> Self {
+    pub fn delegate_child(parent_id: NodeExecutionId) -> Self {
         Self {
-            parent_id: parent_id.into(),
+            parent_id,
             relation: ExecutionParentRelation::Delegate,
         }
     }
@@ -167,7 +167,7 @@ impl NodeExecutionStatus {
 
     /// 成果を出して完了した実行の状態か。`superseded_by` は、その実行を置き換えた実行の ID である。
     /// 新しい attempt に置き換えられた実行は、状態が `Completed` でも含まない。
-    pub fn completed_with_result(self, superseded_by: Option<&str>) -> bool {
+    pub fn completed_with_result(self, superseded_by: Option<&NodeExecutionId>) -> bool {
         self == Self::Completed && superseded_by.is_none()
     }
 }
@@ -176,7 +176,7 @@ impl NodeExecutionStatus {
 #[derive(Debug, Clone, PartialEq)]
 pub struct NodeExecution {
     pub worktree: Option<crate::domain::workflow::IsolatedWorktree>,
-    pub id: String,
+    pub id: NodeExecutionId,
     pub execution_id: String,
     pub node_name: String,
     pub kind: NodeKindName,
@@ -187,7 +187,7 @@ pub struct NodeExecution {
     ///
     /// 置き換えられた実行の `status` は `Completed` である。
     /// 成果を出して完了した実行と区別するときは、この値を見る。
-    pub superseded_by: Option<String>,
+    pub superseded_by: Option<NodeExecutionId>,
     pub process_presence: NodeProcessPresence,
     pub session_id: Option<String>,
     pub display_command: Option<String>,
@@ -244,7 +244,7 @@ impl NodeExecution {
     /// 成果を出して完了した実行か。新しい attempt に置き換えられた実行は含まない。
     pub fn completed_with_result(&self) -> bool {
         self.status
-            .completed_with_result(self.superseded_by.as_deref())
+            .completed_with_result(self.superseded_by.as_ref())
     }
 
     /// Retry できるか。置き換えられた実行は Retry できない。

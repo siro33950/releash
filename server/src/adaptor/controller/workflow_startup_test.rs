@@ -68,7 +68,9 @@ async fn test_起動時の再開_実行木ごとの試行に期限を掛け他�
     // When
     let error = recover(&retrying, &usecase).await.unwrap_err();
     // Then
-    let WorkflowError::Store(failure) = error else {
+    let WorkflowError::Technical(crate::domain::workflow::WorkflowTechnicalFailure::Store(failure)) =
+        error
+    else {
         panic!("expected storage failure")
     };
     assert_eq!(failure.nature, TechnicalFailureNature::TimedOut);
@@ -89,7 +91,9 @@ async fn test_起動時の再開_一覧の一時的な失敗をやり直し期�
     // When
     let error = recover(&retrying, &usecase).await.unwrap_err();
     // Then
-    let WorkflowError::Store(failure) = error else {
+    let WorkflowError::Technical(crate::domain::workflow::WorkflowTechnicalFailure::Store(failure)) =
+        error
+    else {
         panic!("expected storage failure")
     };
     assert_eq!(failure.nature, TechnicalFailureNature::TimedOut);
@@ -228,7 +232,7 @@ mod recovery_scenarios {
             let (retrying, store) = crate::test_support::retry::test_retrying_with_store();
             let error = recover(&retrying, &usecase).await.unwrap_err();
             assert!(
-                matches!(error, WorkflowError::External(message) if message == "advancement failed")
+                matches!(error, WorkflowError::Technical(message) if message.to_string() == "advancement failed")
             );
             assert_eq!(runtime.0.load(std::sync::atomic::Ordering::SeqCst), 1);
             let observations = store.records("tree");
@@ -274,7 +278,9 @@ mod recovery_scenarios {
             // Given
             let source = crate::domain::failure::StorageFailure::from(source);
             let startup = WorkflowStartupUsecase::new(
-                Arc::new(FailingStartupList(WorkflowError::Store(source.clone()))),
+                Arc::new(FailingStartupList(WorkflowError::Technical(
+                    crate::domain::workflow::WorkflowTechnicalFailure::Store(source.clone()),
+                ))),
                 Arc::new(Startup {
                     calls: Default::default(),
                     failure: None,
@@ -286,7 +292,7 @@ mod recovery_scenarios {
             let error = execute(&startup).await.unwrap_err();
             // Then
             assert!(
-                matches!(error, WorkflowError::Store(failure) if failure.source == source.source)
+                matches!(error, WorkflowError::Technical(crate::domain::workflow::WorkflowTechnicalFailure::Store(failure)) if failure.source == source.source)
             );
         }
     }

@@ -2,7 +2,10 @@ use super::*;
 use crate::domain::workflow::NodeFactRecord;
 
 pub(super) struct ReplayedNodeStart<'a> {
-    pub node_execution_id: &'a str,
+    pub node_execution_id: &'a NodeExecutionId,
+    /// 開始した NodeExecution が実行する Node の定義。
+    pub definition_id: &'a NodeDefinitionId,
+    /// 定義の表示名。
     pub node_name: &'a str,
     pub kind: NodeKindName,
     pub attempt: u32,
@@ -12,19 +15,26 @@ pub(super) struct ReplayedNodeStart<'a> {
 
 pub(super) enum ReplayScope {
     Recorded,
-    ArtifactRoot(Option<Vec<serde_json::Value>>),
+    ArtifactRoot(Option<Vec<WorkflowValue>>),
     ArtifactChild,
 }
 
 impl ExecutionTree {
+    /// Artifact を導く部分木の root として、`start` の NodeExecution の開始を再生する。
+    ///
+    /// 定義は `start` の started が持つ定義の ID で引く。
     pub(crate) fn replay_artifact_scope(
         &mut self,
         start: &NodeFactRecord,
-        items: Option<Vec<serde_json::Value>>,
+        items: Option<Vec<WorkflowValue>>,
     ) -> Result<(), String> {
+        let crate::domain::workflow::NodeFact::Started(fact) = &start.fact else {
+            return Err("artifact scope must begin with a started fact".into());
+        };
         self.replay_node_start(
             ReplayedNodeStart {
                 node_execution_id: &start.meta.node_execution_id,
+                definition_id: &fact.definition_id,
                 node_name: &start.meta.node_name,
                 kind: start.meta.kind,
                 attempt: start.meta.attempt,
@@ -45,6 +55,7 @@ impl ExecutionTree {
         self.replay_node_start(
             ReplayedNodeStart {
                 node_execution_id: &start.meta.node_execution_id,
+                definition_id: &fact.definition_id,
                 node_name: &start.meta.node_name,
                 kind: start.meta.kind,
                 attempt: start.meta.attempt,

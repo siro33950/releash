@@ -19,7 +19,7 @@ impl WorkflowDirectoryService for WorkflowDirectoryFileService {
     fn prepare(&self) -> Result<WorkflowDirectory, WorkflowError> {
         let directory = WorkflowDirectory::new(self.workflows_dir.clone());
         super::storage::ensure_dir(directory.path())
-            .map_err(|error| WorkflowError::external(error.to_string()))?;
+            .map_err(|error| WorkflowError::technical(error.to_string()))?;
         Ok(directory)
     }
 }

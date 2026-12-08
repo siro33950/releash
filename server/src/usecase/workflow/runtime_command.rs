@@ -1,24 +1,14 @@
 use std::sync::Arc;
 
 use crate::domain::workflow::WorkflowError;
-#[cfg(test)]
-use crate::domain::workflow::WorkflowRuntimeSnapshot;
 
-#[cfg(test)]
-use super::command::ResolvedStartExecutionCommand;
-#[cfg(test)]
-use super::command::WorkflowRuntimeCommandPreflight;
 use super::command::{
     ApprovalCommand, ResumeSessionNodeCommand, RetryNodeCommand, StartExecutionCommand,
     SubmitOutputCommand, WorkflowRetryNodeUsecase, WorkflowStartExecutionUsecase,
     WorkflowSubmitOutputUsecase,
 };
-use super::control_plane::{WorkflowControlPlaneGateway, WorkflowControlPlaneUsecase};
-use super::ports::WorkflowRuntimeCommandGateway;
-#[cfg(test)]
-use super::ports::{
-    WorkflowRuntimeShutdownGateway, WorkflowRuntimeStateGateway, WorkflowStartExecutionGateway,
-};
+use super::control_plane::WorkflowControlPlaneUsecase;
+use super::execution_progress::ExecutionProgressUsecase;
 
 #[derive(Clone)]
 pub struct WorkflowRuntimeUsecase {
@@ -27,7 +17,8 @@ pub struct WorkflowRuntimeUsecase {
         Option<crate::usecase::state_subscription::StateSubscriptionUsecase>,
     pub(super) worktree_operations: Arc<crate::usecase::worktree_operation::WorktreeOperations>,
     pub(super) execution_archives: Arc<dyn crate::domain::workflow::ExecutionTreeArchiveRepository>,
-    pub(super) runtime: Arc<dyn WorkflowRuntimeCommandGateway>,
+    pub(super) progress: ExecutionProgressUsecase,
+    pub(super) worktrees: Arc<dyn crate::domain::workflow::ManagedWorktreeService>,
     pub(super) archive_locks: Arc<
         std::sync::Mutex<
             std::collections::HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>,
@@ -37,8 +28,6 @@ pub struct WorkflowRuntimeUsecase {
     retry_node: WorkflowRetryNodeUsecase,
     submit_output: WorkflowSubmitOutputUsecase,
     control_plane: WorkflowControlPlaneUsecase,
-    #[cfg(test)]
-    preflight: WorkflowRuntimeCommandPreflight,
 }
 
 impl WorkflowRuntimeUsecase {
@@ -50,33 +39,41 @@ impl WorkflowRuntimeUsecase {
         self
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new_with_worktree_operations(
         retrying: std::sync::Arc<crate::usecase::retry::Retrying>,
-        runtime: Arc<dyn WorkflowRuntimeCommandGateway>,
+        progress: ExecutionProgressUsecase,
+        config: Arc<dyn crate::domain::app_config::AppConfigRepository>,
         execution_archives: Arc<dyn crate::domain::workflow::ExecutionTreeArchiveRepository>,
         worktree_operations: Arc<crate::usecase::worktree_operation::WorktreeOperations>,
         session_tabs: crate::usecase::workspace_state::session_tabs::SessionTabsUsecase,
+        providers: Arc<dyn crate::domain::agent_session::ProviderAvailabilityReader>,
+        facets: Arc<dyn crate::domain::workflow::FacetRepository>,
+        definitions: Arc<dyn crate::domain::workflow::WorkflowDefinitionRepository>,
+        worktrees: Arc<dyn crate::domain::workflow::ManagedWorktreeService>,
     ) -> Self {
-        let control_plane_runtime: Arc<dyn WorkflowControlPlaneGateway> = runtime.clone();
+        let control_plane = WorkflowControlPlaneUsecase::new(retrying, progress.clone(), config);
         Self {
             session_tabs,
             state_publisher: None,
             execution_archives,
             worktree_operations,
-            runtime: runtime.clone(),
+            worktrees: worktrees.clone(),
             archive_locks: Default::default(),
-            start_execution: WorkflowStartExecutionUsecase::new(runtime.clone()),
-            retry_node: WorkflowRetryNodeUsecase::new(
-                retrying.clone(),
-                control_plane_runtime.clone(),
+            start_execution: WorkflowStartExecutionUsecase::new(
+                worktrees,
+                progress.clone(),
+                definitions,
+                progress.definition_ids.clone(),
+                providers,
+                facets,
+                progress.isolated_worktrees.clone(),
+                progress.trees.clone(),
             ),
-            submit_output: WorkflowSubmitOutputUsecase::new(
-                retrying.clone(),
-                control_plane_runtime.clone(),
-            ),
-            control_plane: WorkflowControlPlaneUsecase::new(retrying, control_plane_runtime),
-            #[cfg(test)]
-            preflight: WorkflowRuntimeCommandPreflight,
+            retry_node: WorkflowRetryNodeUsecase::new(control_plane.clone()),
+            submit_output: WorkflowSubmitOutputUsecase::new(control_plane.clone()),
+            control_plane,
+            progress,
         }
     }
 
@@ -113,27 +110,19 @@ impl WorkflowRuntimeUsecase {
     }
 
     pub async fn submit_output(&self, command: SubmitOutputCommand) -> Result<(), WorkflowError> {
-        super::command::WorkflowRuntimeCommandPreflight.validate_submit_output(&command)?;
+        let node_execution_id =
+            super::command::WorkflowRuntimeCommandPreflight.validate_submit_output(&command)?;
         let id = self
-            .runtime
-            .resolve_workflow_execution_id(&command.node_execution_id)
+            .control_plane
+            .resolve_workflow_execution_id(&node_execution_id)
             .await?
-            .ok_or_else(|| WorkflowError::NotFound(command.node_execution_id.clone()))?;
+            .ok_or_else(|| WorkflowError::NotFound(node_execution_id.to_string()))?;
         let _mutation = self.begin_execution_tree_mutation(&id).await?;
         self.submit_output.execute(command).await
     }
 
-    #[cfg(test)]
-    pub async fn get_state_by_execution_id(
-        &self,
-        execution_id: &str,
-    ) -> Result<Option<WorkflowRuntimeSnapshot>, WorkflowError> {
-        self.preflight.validate_execution_lookup(execution_id)?;
-        self.runtime.get_state_by_execution_id(execution_id).await
-    }
-
     pub async fn shutdown_active_commands(&self) {
-        self.runtime.shutdown_active_commands().await;
+        self.progress.shutdown_active_commands().await;
     }
 }
 
@@ -180,9 +169,16 @@ impl crate::usecase::provider_lifecycle::ProviderExecutionTreeStopTransaction
     > {
         let recorded = self
             .control_plane
-            .record_provider_stop(command, lifecycle_events)
+            .record_provider_stop(command, &lifecycle_events)
             .await
             .map_err(provider_stop_error)?;
+        if !lifecycle_events.is_empty() {
+            if let Err(error) = self.progress.provider_events.append(lifecycle_events).await {
+                log::warn!(
+                    "workflow provider Stop facts committed but provider lifecycle commit failed: {error:?}"
+                );
+            }
+        }
         let control_plane = self.control_plane.clone();
         Ok(Box::pin(async move {
             control_plane
@@ -197,9 +193,6 @@ fn provider_stop_error(
     error: WorkflowError,
 ) -> crate::usecase::provider_lifecycle::ProviderLifecycleIngressUsecaseError {
     match error {
-        WorkflowError::Store(kind) => {
-            crate::usecase::provider_lifecycle::ProviderLifecycleIngressUsecaseError::Store(kind)
-        }
         WorkflowError::Validation(_)
         | WorkflowError::Diagnostics(_)
         | WorkflowError::InvalidState(_)
@@ -211,7 +204,7 @@ fn provider_stop_error(
             crate::usecase::provider_lifecycle::ProviderLifecycleIngressUsecaseError::Conflict
         }
         error @ (WorkflowError::Technical(_)
-        | WorkflowError::External(_)
+        | WorkflowError::AgentSessionRejected(_)
         | WorkflowError::Editor(_)) => {
             crate::usecase::provider_lifecycle::ProviderLifecycleIngressUsecaseError::Store(
                 error.into(),
@@ -233,46 +226,12 @@ impl crate::usecase::agent_session::WorktreeMutationAdmission for WorkflowRuntim
 }
 
 #[async_trait::async_trait]
-impl crate::usecase::agent_session::ExecutionTreeCache for WorkflowRuntimeUsecase {
-    async fn release_deleted_execution_tree(
-        &self,
-        tree_id: &str,
-    ) -> Result<(), crate::usecase::agent_session::ExecutionTreeCacheReleaseError> {
-        self.runtime
-            .release_deleted_execution_tree(tree_id)
-            .await
-            .map_err(|error| match error {
-                WorkflowError::Store(kind) => {
-                    crate::usecase::agent_session::ExecutionTreeCacheReleaseError::Store(kind)
-                }
-                error @ (WorkflowError::Technical(_)
-                | WorkflowError::External(_)
-                | WorkflowError::Editor(_)) => {
-                    crate::usecase::agent_session::ExecutionTreeCacheReleaseError::Store(
-                        error.into(),
-                    )
-                }
-                WorkflowError::Validation(_)
-                | WorkflowError::Diagnostics(_)
-                | WorkflowError::InvalidState(_)
-                | WorkflowError::NotFound(_)
-                | WorkflowError::UnauthorizedApprovalTarget(_)
-                | WorkflowError::Conflict(_)
-                | WorkflowError::CorruptStoredState(_)
-                | WorkflowError::IncompatibleStoredEvent(_) => {
-                    crate::usecase::agent_session::ExecutionTreeCacheReleaseError::Corrupt
-                }
-            })
-    }
-}
-
-#[async_trait::async_trait]
 impl crate::usecase::agent_session::StartedExecutionTreeRegistrar for WorkflowRuntimeUsecase {
     async fn register_started_execution_tree(
         &self,
         tree_id: &str,
     ) -> Result<(), crate::usecase::agent_session::StartedExecutionTreeRegistrationError> {
-        self.runtime
+        self.progress
             .register_started_execution_tree(tree_id)
             .await
             .map_err(map_started_execution_tree_error)
@@ -297,11 +256,8 @@ fn map_started_execution_tree_error(
     error: WorkflowError,
 ) -> crate::usecase::agent_session::StartedExecutionTreeRegistrationError {
     match error {
-        WorkflowError::Store(kind) => {
-            crate::usecase::agent_session::StartedExecutionTreeRegistrationError::Store(kind)
-        }
         error @ (WorkflowError::Technical(_)
-        | WorkflowError::External(_)
+        | WorkflowError::AgentSessionRejected(_)
         | WorkflowError::Editor(_)) => {
             crate::usecase::agent_session::StartedExecutionTreeRegistrationError::Store(
                 error.into(),

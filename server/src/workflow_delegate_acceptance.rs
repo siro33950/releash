@@ -15,12 +15,7 @@ use crate::adaptor::gateway::provider_lifecycle::{
     LocalProviderLifecycleEventRepository,
 };
 use crate::adaptor::gateway::workflow::fact_log::{self, FactLogReadBackend};
-use crate::adaptor::gateway::workflow::node_session_boundary::{
-    NodeSessionInfo, WorkflowAgentSessionPort, WorkflowSessionLaunchConfig,
-};
-use crate::adaptor::gateway::workflow::workflow_host::{
-    WorkflowRuntimeDependencies, WorkflowRuntimeHost,
-};
+use crate::adaptor::gateway::workflow::workflow_host::WorkflowRuntimeDependencies;
 use crate::adaptor::gateway::workflow::{
     ExecutionTreeArchiveFactRepository, WorkflowRuntimeCommandGateway,
 };
@@ -31,8 +26,9 @@ use crate::domain::provider_lifecycle::{
 };
 pub use crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecution;
 pub use crate::domain::workflow::NodeExecutionStatus;
+use crate::domain::workflow::{IsolatedWorktree, IsolatedWorktreeService, NodeFact, WorkflowError};
 use crate::domain::workflow::{
-    IsolatedWorktree, IsolatedWorktreeGateway, NodeFact, WorkflowDefinitionContent, WorkflowError,
+    ManagedWorktreeService, NodeExecutionId, NodeSessionLaunch, NodeSessionService,
 };
 pub use crate::provider_lifecycle_acceptance::{AcceptanceIngressResult, AcceptanceProvider};
 use crate::usecase::agent_session::AgentSessionUsecase;
@@ -40,21 +36,17 @@ use crate::usecase::provider_lifecycle::{
     ProviderExecutionTreeStopCommand, ProviderHookHealthUsecase, ProviderLifecycleIngressUsecase,
     ProviderLifecycleUsecase,
 };
-use crate::usecase::workflow::command::{SubmitOutputArtifact, SubmitOutputCommand};
+use crate::usecase::workflow::command::SubmitOutputArtifact;
 use crate::usecase::workflow::control_plane::WorkflowControlPlaneUsecase;
-use crate::usecase::workflow::runtime_error::WorkflowRuntimeError;
-use crate::usecase::workflow::runtime_resolver::{
-    ManagedWorktreeResolver, ManagedWorktreeResolverError, WorkflowDefinitionResolver,
-    WorkflowDefinitionResolverError,
-};
+
 use crate::usecase::workflow::WorkflowRuntimeUsecase;
 
 pub struct AcceptanceLaunch(ArmedProviderLifecycle);
 
 pub struct WorkflowDelegateAcceptanceHost {
     store: Arc<LocalEventStore>,
-    dependencies: WorkflowRuntimeDependencies,
-    host: WorkflowRuntimeHost,
+    workflows_dir: std::path::PathBuf,
+    runtime: Arc<WorkflowRuntimeUsecase>,
     sessions: Arc<AcceptanceSessions>,
     control: WorkflowControlPlaneUsecase,
     lifecycle: Arc<ProviderLifecycleUsecase>,
@@ -75,42 +67,63 @@ impl WorkflowDelegateAcceptanceHost {
             );
         let archives = Arc::new(ExecutionTreeArchiveFactRepository::new(store.clone()));
         let sessions = Arc::new(AcceptanceSessions::default());
-        let host = WorkflowRuntimeHost::with_runtime_ports(
-            data_dir.join("acceptance-workflows"),
-            work.retrying.clone(),
-            Arc::new(UnusedWorkflowResolver),
-            Arc::new(AcceptanceWorktrees),
-            sessions.clone(),
-            Arc::new(AcceptanceWorktrees),
-            crate::adaptor::gateway::daemon::serving(),
-        );
+        use crate::adaptor::gateway::workflow::{
+            facet_repository::WorkflowFacetFileRepository,
+            node_process::WorkflowNodeProcesses,
+            runtime_command_gateway::{
+                ExecutionTreeFactRepository, NodeDefinitionIds, NodeExecutionIds,
+            },
+            WorkflowDefinitionFileRepository,
+        };
+        use crate::usecase::workflow::execution_progress::{
+            ExecutionProgressDependencies, ExecutionProgressUsecase,
+        };
+        let workflows_dir = data_dir.join("acceptance-workflows");
+        std::fs::create_dir_all(&workflows_dir).unwrap();
+        let config = Arc::new(crate::adaptor::gateway::app_config::AppConfig::new(
+            Default::default(),
+            data_dir.join("config.json"),
+        ));
         let dependencies = WorkflowRuntimeDependencies {
             store: Some(store.clone()),
-            config: None,
             secrets: None,
             state_changes: crate::acceptance_test_support::state_subscriptions(),
         };
-        let host = crate::adaptor::controller::wiring::wire_delegate_continuation(
+        let gateway = Arc::new(WorkflowRuntimeCommandGateway::new(
             dependencies.clone(),
-            host,
-        );
-        let gateway = Arc::new(WorkflowRuntimeCommandGateway::new_with_driver(
-            dependencies.clone(),
-            Arc::new(host.clone()),
+            work.retrying.clone(),
         ));
+        let processes = Arc::new(WorkflowNodeProcesses::default());
+        let facets = Arc::new(WorkflowFacetFileRepository::new(workflows_dir.clone()));
+        let progress = ExecutionProgressUsecase::new(ExecutionProgressDependencies {
+            retrying: work.retrying.clone(),
+            trees: Arc::new(ExecutionTreeFactRepository::new(Some(store.clone()))),
+            sessions: sessions.clone(),
+            commands: processes.clone(),
+            processes,
+            isolated_worktrees: Arc::new(AcceptanceWorktrees),
+            facets: facets.clone(),
+            clock: gateway.clone(),
+            secrets: gateway.clone(),
+            node_execution_ids: Arc::new(NodeExecutionIds),
+            definition_ids: Arc::new(NodeDefinitionIds),
+            provider_events: gateway,
+            daemon: crate::adaptor::gateway::daemon::serving(),
+            state_changes: dependencies.state_changes.clone(),
+        });
+        let control = WorkflowControlPlaneUsecase::new(
+            work.retrying.clone(),
+            progress.clone(),
+            config.clone(),
+        );
         let runtime = Arc::new(WorkflowRuntimeUsecase::new_with_worktree_operations(work.retrying.clone(),
-            gateway.clone(),
-            archives,
-            Arc::new(crate::usecase::worktree_operation::WorktreeOperations::new(
-                Arc::new(
-                    crate::adaptor::gateway::repository::worktree_operation::FileWorktreeOperationLocks::new(data_dir),
-                ),
-            )),
+            progress, config, archives, Arc::new(crate::usecase::worktree_operation::WorktreeOperations::new(
+                Arc::new(crate::adaptor::gateway::repository::worktree_operation::FileWorktreeOperationLocks::new(data_dir)))),
             crate::usecase::workspace_state::session_tabs::SessionTabsUsecase::new(
-                Arc::new(crate::adaptor::gateway::workspace_state::WorkspaceStateStore::with_store( store.clone())),
-                SqliteWorkspaceTreeRepository::with_reads(execution_reads.clone(), work.failures.clone()),
-                dependencies.state_changes.clone(),
-            ),
+                Arc::new(crate::adaptor::gateway::workspace_state::WorkspaceStateStore::with_store(store.clone())),
+                SqliteWorkspaceTreeRepository::with_reads(execution_reads.clone(), work.failures.clone()), dependencies.state_changes.clone()),
+            Arc::new(crate::usecase::agent_session::test_helpers::FixedAvailability { available: true, checks: Default::default() }), facets,
+            Arc::new(WorkflowDefinitionFileRepository::new(workflows_dir.clone(), workflows_dir.clone())), Arc::new(AcceptanceWorktrees)
         ));
         let repository = Arc::new(LocalAgentSessionRepository::new(store.clone()));
         let lifecycle = Arc::new(ProviderLifecycleUsecase::new(
@@ -142,40 +155,48 @@ impl WorkflowDelegateAcceptanceHost {
                     store.installation_id().to_string(),
                 ),
             ))),
-            (repository, runtime),
+            (repository, runtime.clone()),
             dependencies.state_changes.clone(),
         );
         Self {
             store,
-            dependencies,
-            host,
+            workflows_dir,
+            runtime,
             sessions,
-            control: WorkflowControlPlaneUsecase::new(work.retrying.clone(), gateway),
+            control,
             lifecycle,
             ingress,
         }
     }
 
     pub async fn start(&self, nodes: &str, worktree: &str) -> String {
-        let definition = serde_saphyr::from_str(&format!(
-            "name: delegate\ndescription: test\nnodes:\n{nodes}"
-        ))
+        let name = format!("delegate-{}", uuid::Uuid::new_v4());
+        std::fs::write(
+            self.workflows_dir.join(format!("{name}.yml")),
+            format!("name: {name}\ndescription: test\nnodes:\n{nodes}"),
+        )
         .unwrap();
-        self.host
-            .start_resolved_workflow(&self.dependencies, definition, worktree.into(), None)
+        self.runtime
+            .start_execution(crate::usecase::workflow::command::StartExecutionCommand {
+                workflow_name: name,
+                worktree_path: worktree.into(),
+                request: None,
+            })
             .await
             .unwrap()
     }
 
     pub async fn submit(&self, node_id: &str, value: serde_json::Value) {
         self.control
-            .submit_output(SubmitOutputCommand {
-                node_execution_id: node_id.into(),
-                artifact: Some(SubmitOutputArtifact {
+            .submit_output(
+                NodeExecutionId::new(node_id.into()).unwrap(),
+                Some(SubmitOutputArtifact {
                     contract: "result".into(),
-                    value,
+                    value: crate::adaptor::gateway::workflow::fact_codec::workflow_value_from_json(
+                        value,
+                    ),
                 }),
-            })
+            )
             .await
             .unwrap();
     }
@@ -187,10 +208,10 @@ impl WorkflowDelegateAcceptanceHost {
                 ProviderExecutionTreeStopCommand {
                     agent_session_id: node.session_id.clone().unwrap(),
                     tree_id: tree.into(),
-                    node_execution_id: node.id.clone(),
+                    node_execution_id: node.id.to_string(),
                     binding_id: "binding".into(),
                 },
-                Vec::new(),
+                &[],
             )
             .await
             .unwrap();
@@ -338,39 +359,28 @@ impl WorkflowDelegateAcceptanceHost {
     }
 }
 
-struct UnusedWorkflowResolver;
-
-#[async_trait::async_trait]
-impl WorkflowDefinitionResolver for UnusedWorkflowResolver {
-    async fn resolve(
-        &self,
-        _name: &str,
-    ) -> Result<WorkflowDefinitionContent, WorkflowDefinitionResolverError> {
-        unreachable!("workflow definition is supplied by the integration test")
-    }
-}
-
 struct AcceptanceWorktrees;
 
 #[async_trait::async_trait]
-impl ManagedWorktreeResolver for AcceptanceWorktrees {
-    async fn resolve(&self, path: String) -> Result<String, ManagedWorktreeResolverError> {
-        Ok(path)
+impl ManagedWorktreeService for AcceptanceWorktrees {
+    async fn resolve(&self, path: &str) -> Result<String, WorkflowError> {
+        Ok(path.into())
     }
 }
 
-impl IsolatedWorktreeGateway for AcceptanceWorktrees {
-    fn repository_root(&self, _path: &str) -> Result<String, WorkflowError> {
+#[async_trait::async_trait]
+impl IsolatedWorktreeService for AcceptanceWorktrees {
+    async fn repository_root(&self, _path: &str) -> Result<String, WorkflowError> {
         Ok("/repo".into())
     }
-    fn is_created(
+    async fn exists(&self, _path: &str) -> Result<bool, WorkflowError> {
+        Ok(false)
+    }
+    async fn ensure_created(
         &self,
         _parent: &str,
         _worktree: &IsolatedWorktree,
-    ) -> Result<bool, WorkflowError> {
-        Ok(false)
-    }
-    fn create(&self, _parent: &str, _worktree: &IsolatedWorktree) -> Result<(), WorkflowError> {
+    ) -> Result<(), WorkflowError> {
         Ok(())
     }
 }
@@ -382,74 +392,37 @@ struct AcceptanceSessions {
 }
 
 #[async_trait::async_trait]
-impl WorkflowAgentSessionPort for AcceptanceSessions {
-    fn is_provider_available(&self, _provider: ProviderKind) -> bool {
-        true
-    }
-    async fn prepare_workflow_agent_session(
-        &self,
-        _workspace: &str,
-        cwd: &str,
-        _config: WorkflowSessionLaunchConfig,
-        _tree: &str,
-        node: &str,
-        _instruction: &str,
-    ) -> Result<NodeSessionInfo, WorkflowRuntimeError> {
+impl NodeSessionService for AcceptanceSessions {
+    async fn prepare(&self, launch: &NodeSessionLaunch) -> Result<String, WorkflowError> {
+        let id = launch.node_execution_id.to_string();
         self.prepared
             .lock()
             .unwrap()
-            .push((node.into(), cwd.into()));
-        Ok(NodeSessionInfo {
-            id: format!("agent-{node}"),
-        })
+            .push((id.clone(), launch.worktree_path.clone()));
+        Ok(format!("agent-{id}"))
     }
-    async fn activate_workflow_agent_session(
-        &self,
-        _session: &str,
-        node: &str,
-    ) -> Result<(), WorkflowRuntimeError> {
-        self.activated.lock().unwrap().push(node.into());
+    async fn activate(&self, _: &str, node: &NodeExecutionId) -> Result<(), WorkflowError> {
+        self.activated.lock().unwrap().push(node.to_string());
         Ok(())
     }
-    async fn confirm_workflow_agent_session_attachment(
-        &self,
-        _session: &str,
-    ) -> Result<(), WorkflowRuntimeError> {
-        Ok(())
-    }
-    async fn stop_agent_session_for_terminal_node_preserving_checkpoint(
-        &self,
-        _session: &str,
-        _node: &str,
-    ) -> Result<(), WorkflowRuntimeError> {
+    async fn stop(&self, _: &str, _: &NodeExecutionId) -> Result<(), WorkflowError> {
         Ok(())
     }
     async fn dispatch_continuation(
         &self,
         _session: &str,
-        _child: &str,
+        _child: &NodeExecutionId,
         _instruction: &str,
-    ) -> Result<(), WorkflowRuntimeError> {
+    ) -> Result<(), WorkflowError> {
         unreachable!("adjudication has not completed")
     }
-    async fn has_recoverable_conversation(
-        &self,
-        _session: &str,
-    ) -> Result<bool, WorkflowRuntimeError> {
+    async fn has_recoverable_conversation(&self, _session: &str) -> Result<bool, WorkflowError> {
         unreachable!("no session recovery in this scenario")
     }
-    async fn recover_workflow_agent_session_provider(
-        &self,
-        _session: &str,
-        _node: &str,
-    ) -> Result<(), WorkflowRuntimeError> {
+    async fn resume(&self, _session: &str, _node: &NodeExecutionId) -> Result<(), WorkflowError> {
         unreachable!("no session recovery in this scenario")
     }
-    async fn rollback_workflow_agent_session(
-        &self,
-        _session: &str,
-        _node: &str,
-    ) -> Result<(), WorkflowRuntimeError> {
+    async fn rollback(&self, _session: &str, _node: &NodeExecutionId) -> Result<(), WorkflowError> {
         unreachable!("no session rollback in this scenario")
     }
 }

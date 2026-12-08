@@ -5,7 +5,7 @@ use releashd::test_support::integration::providers::ProviderKind;
 use releashd::test_support::integration::workflow::current_timestamp;
 use releashd::test_support::integration::workflow::IsolatedWorktree;
 use releashd::test_support::integration::workflow::IsolatedWorktreeGateway;
-use releashd::test_support::integration::workflow::ManagedWorktreeResolver;
+use releashd::test_support::integration::workflow::ManagedWorktreeService;
 use releashd::test_support::integration::workflow::NodeExecutionStatus;
 use releashd::test_support::integration::workflow::NodeKindName;
 use releashd::test_support::integration::workflow::NodeSessionInfo;
@@ -13,10 +13,10 @@ use releashd::test_support::integration::workflow::RuntimeCommitSnapshot;
 use releashd::test_support::integration::workflow::WorkflowAgentSessionPort;
 use releashd::test_support::integration::workflow::WorkflowDefaults;
 use releashd::test_support::integration::workflow::WorkflowDefinitionContent;
+use releashd::test_support::integration::workflow::WorkflowError;
 use releashd::test_support::integration::workflow::WorkflowEvent;
 use releashd::test_support::integration::workflow::WorkflowExecutionInsert;
 use releashd::test_support::integration::workflow::WorkflowRuntimeDependencies;
-use releashd::test_support::integration::workflow::WorkflowRuntimeError;
 use releashd::test_support::integration::workflow::WorkflowRuntimeHost;
 use releashd::test_support::integration::workflow::WorkflowSessionLaunchConfig;
 use std::sync::atomic::AtomicBool;
@@ -66,12 +66,10 @@ impl IsolatedWorktreeGateway for TestWorktrees {
             })
             .is_ok()
         {
-            return Err(releashd::test_support::integration::workflow::WorkflowError::Store(
-                releashd::test_support::integration::platform::StorageFailure::from(
+            return Err(releashd::test_support::integration::workflow::WorkflowError::Technical(releashd::test_support::integration::workflow::WorkflowTechnicalFailure::Store(releashd::test_support::integration::platform::StorageFailure::from(
                     releashd::test_support::integration::platform::CommitBatchError::TreeHeadConflict,
                 )
-                .with_message("creation failed"),
-            ));
+                .with_message("creation failed"))));
         }
         Ok(())
     }
@@ -106,13 +104,10 @@ pub(crate) struct TestSessions {
 
 #[async_trait::async_trait]
 impl WorkflowAgentSessionPort for TestSessions {
-    async fn has_recoverable_conversation(&self, _id: &str) -> Result<bool, WorkflowRuntimeError> {
+    async fn has_recoverable_conversation(&self, _id: &str) -> Result<bool, WorkflowError> {
         Ok(!self.conversation_missing.load(Ordering::SeqCst))
     }
 
-    fn is_provider_available(&self, _provider: ProviderKind) -> bool {
-        true
-    }
     async fn prepare_workflow_agent_session(
         &self,
         workspace: &str,
@@ -121,7 +116,7 @@ impl WorkflowAgentSessionPort for TestSessions {
         _execution_id: &str,
         node_id: &str,
         instruction: &str,
-    ) -> Result<NodeSessionInfo, WorkflowRuntimeError> {
+    ) -> Result<NodeSessionInfo, WorkflowError> {
         if self.block_preparation.swap(false, Ordering::SeqCst) {
             self.preparation_entered.notify_one();
             self.preparation_release.notified().await;
@@ -131,10 +126,10 @@ impl WorkflowAgentSessionPort for TestSessions {
             .unwrap()
             .push((workspace.into(), cwd.into(), node_id.into()));
         if self.preparation_fails.load(Ordering::SeqCst) {
-            return Err(WorkflowRuntimeError::AgentSession("prepare failed".into()));
+            return Err(WorkflowError::AgentSessionRejected("prepare failed".into()));
         }
         if self.preparation_conflicts.load(Ordering::SeqCst) {
-            return Err(WorkflowRuntimeError::Conflict("prepare conflicted".into()));
+            return Err(WorkflowError::Conflict("prepare conflicted".into()));
         }
         self.initial_instructions
             .lock()
@@ -148,7 +143,7 @@ impl WorkflowAgentSessionPort for TestSessions {
         &self,
         session_id: &str,
         node_id: &str,
-    ) -> Result<(), WorkflowRuntimeError> {
+    ) -> Result<(), WorkflowError> {
         self.activated.lock().unwrap().push(node_id.into());
         self.live_sessions.lock().unwrap().insert(session_id.into());
         Ok(())
@@ -156,7 +151,7 @@ impl WorkflowAgentSessionPort for TestSessions {
     async fn confirm_workflow_agent_session_attachment(
         &self,
         _session_id: &str,
-    ) -> Result<(), WorkflowRuntimeError> {
+    ) -> Result<(), WorkflowError> {
         Ok(())
     }
     async fn dispatch_continuation(
@@ -164,13 +159,13 @@ impl WorkflowAgentSessionPort for TestSessions {
         session_id: &str,
         child_execution_id: &str,
         instruction: &str,
-    ) -> Result<(), WorkflowRuntimeError> {
+    ) -> Result<(), WorkflowError> {
         if self.block_continuation.load(Ordering::SeqCst) {
             self.continuation_entered.notify_one();
             self.continuation_release.notified().await;
         }
         if self.continuation_fails.load(Ordering::SeqCst) {
-            return Err(WorkflowRuntimeError::AgentSession(
+            return Err(WorkflowError::AgentSessionRejected(
                 "continuation failed".into(),
             ));
         }
@@ -194,7 +189,7 @@ impl WorkflowAgentSessionPort for TestSessions {
         &self,
         session_id: &str,
         node_id: &str,
-    ) -> Result<(), WorkflowRuntimeError> {
+    ) -> Result<(), WorkflowError> {
         let started = self.recovery_started.lock().unwrap().take();
         if let Some(started) = started {
             let _ = started.send(());
@@ -202,7 +197,7 @@ impl WorkflowAgentSessionPort for TestSessions {
         }
         self.recovered.lock().unwrap().push(node_id.into());
         if self.recovery_fails.load(Ordering::SeqCst) {
-            Err(WorkflowRuntimeError::AgentSession(
+            Err(WorkflowError::AgentSessionRejected(
                 "worktree is missing".into(),
             ))
         } else {
@@ -214,9 +209,9 @@ impl WorkflowAgentSessionPort for TestSessions {
         &self,
         session_id: &str,
         _node_id: &str,
-    ) -> Result<(), WorkflowRuntimeError> {
+    ) -> Result<(), WorkflowError> {
         if self.stop_fails.swap(false, Ordering::SeqCst) {
-            return Err(WorkflowRuntimeError::AgentSession("stop failed".into()));
+            return Err(WorkflowError::AgentSessionRejected("stop failed".into()));
         }
         self.live_sessions.lock().unwrap().remove(session_id);
         Ok(())
@@ -225,7 +220,7 @@ impl WorkflowAgentSessionPort for TestSessions {
         &self,
         session_id: &str,
         node_id: &str,
-    ) -> Result<(), WorkflowRuntimeError> {
+    ) -> Result<(), WorkflowError> {
         self.rolled_back.lock().unwrap().push(node_id.into());
         self.live_sessions.lock().unwrap().remove(session_id);
         Ok(())
@@ -413,10 +408,11 @@ impl Fixture {
     }
 
     pub(crate) async fn persist_started(&self, nodes: &str, root: &str) -> RuntimeCommitSnapshot {
-        let workflow: WorkflowDefinitionContent = serde_saphyr::from_str(&format!(
-            "name: isolated\ndescription: test\nnodes:\n{nodes}"
-        ))
-        .unwrap();
+        let workflow: WorkflowDefinitionContent =
+            releashd::test_support::integration::workflow::parse_workflow_yaml(&format!(
+                "name: isolated\ndescription: test\nnodes:\n{nodes}"
+            ))
+            .unwrap();
         let now = current_timestamp();
         let (snapshot, applied) = self
             .host
@@ -594,7 +590,7 @@ pub(crate) fn archive_fixture() -> ArchiveFixture {
 }
 
 pub(crate) fn archive_fixture_with_resolver(
-    resolver: Arc<dyn ManagedWorktreeResolver>,
+    resolver: Arc<dyn ManagedWorktreeService>,
 ) -> ArchiveFixture {
     let directory = tempfile::tempdir().unwrap();
     let store = LocalEventStore::open(LocalEventStoreConfig::production(
@@ -659,7 +655,7 @@ pub(crate) async fn archive_workflow(fixture: &ArchiveFixture) -> String {
 pub(crate) async fn reconcile_startup(
     host: &WorkflowRuntimeHost,
     app: &WorkflowRuntimeDependencies,
-) -> Result<(), WorkflowRuntimeError> {
+) -> Result<(), WorkflowError> {
     match releashd::test_support::integration::platform::wire_workflow_startup(
         app.clone(),
         Arc::new(host.clone()),
@@ -669,7 +665,7 @@ pub(crate) async fn reconcile_startup(
             &startup,
         )
         .await
-        .map_err(|error| WorkflowRuntimeError::SessionStore(error.to_string())),
+        .map_err(|error| WorkflowError::technical(error.to_string())),
         None => Ok(()),
     }
 }

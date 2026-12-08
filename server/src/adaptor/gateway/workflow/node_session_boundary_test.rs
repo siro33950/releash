@@ -71,7 +71,7 @@ fn test_session依存先の技術的失敗_性質とメッセージをruntimeま
         // Then
         for error in errors {
             assert!(
-                matches!(error, WorkflowRuntimeError::Technical(actual) if actual.nature == failure.nature && actual.message == format!("launch Workflow AgentSession for NodeExecution 'node-1': {}", failure.message) && actual.message.ends_with(&failure.message))
+                matches!(error, WorkflowError::Technical(crate::domain::workflow::WorkflowTechnicalFailure::Failure(actual)) if actual.nature == failure.nature && actual.message == format!("launch Workflow AgentSession for NodeExecution 'node-1': {}", failure.message) && actual.message.ends_with(&failure.message))
             );
         }
     }
@@ -155,6 +155,6 @@ fn test_workflow_agent_session_activation_owner競合の文言を保持する() 
     );
     // Then
     assert!(
-        matches!(error, WorkflowRuntimeError::AgentSession(ref message) if message == "activate Workflow AgentSession 'agent-session-1': kind=owner_conflict")
+        matches!(error, WorkflowError::AgentSessionRejected(ref message) if message == "activate Workflow AgentSession 'agent-session-1': kind=owner_conflict")
     );
 }

@@ -9,15 +9,14 @@ pub(crate) mod tests {
             StorageFailure, StorageFailureSource, TechnicalFailureNature,
         };
         use crate::usecase::agent_session::{
-            ExecutionTreeCache, ExecutionTreeCacheReleaseError, StartedExecutionTreeRegistrar,
-            StartedExecutionTreeRegistrationError,
+            StartedExecutionTreeRegistrar, StartedExecutionTreeRegistrationError,
         };
         use crate::usecase::provider_lifecycle::{
             ProviderExecutionTreeStopCommand, ProviderExecutionTreeStopTransaction,
         };
 
         #[tokio::test]
-        async fn test_workflow診断失敗_stopとcache解放と起動登録を拒否する() {
+        async fn test_workflow診断失敗_stopと起動登録を拒否する() {
             // Given
             let gateway = Arc::new(FakeRuntimeGateway {
                 failure: Some(WorkflowError::Diagnostics(Vec::new())),
@@ -35,12 +34,6 @@ pub(crate) mod tests {
                 }, Vec::new(),
             ).await.err().unwrap(), crate::usecase::provider_lifecycle::ProviderLifecycleIngressUsecaseError::InvalidInput);
             assert_eq!(
-                ExecutionTreeCache::release_deleted_execution_tree(&usecase, "tree")
-                    .await
-                    .unwrap_err(),
-                ExecutionTreeCacheReleaseError::Corrupt
-            );
-            assert_eq!(
                 StartedExecutionTreeRegistrar::register_started_execution_tree(&usecase, "tree")
                     .await
                     .unwrap_err(),
@@ -49,7 +42,7 @@ pub(crate) mod tests {
         }
 
         #[tokio::test]
-        async fn test_workflow失敗_stopとcache解放と起動登録で元の分類を保持する() {
+        async fn test_workflow失敗_stopと起動登録で元の分類を保持する() {
             // Given
             for error in [
                 WorkflowError::Technical(
@@ -58,17 +51,17 @@ pub(crate) mod tests {
                 WorkflowError::Technical(
                     crate::common::operation_context::OperationStopped::Cancelled.into(),
                 ),
-                WorkflowError::External("internal".into()),
+                WorkflowError::technical("internal"),
                 WorkflowError::Editor(crate::domain::external_editor::EditorError::Launch(
                     "launch".into(),
                 )),
-                WorkflowError::Store(
+                WorkflowError::Technical(crate::domain::workflow::WorkflowTechnicalFailure::Store(
                     crate::domain::failure::StorageFailure::from(
                         crate::domain::local_event::CommitBatchError::QueueBusy,
                     )
                     .with_message("busy"),
-                ),
-                WorkflowError::Store(
+                )),
+                WorkflowError::Technical(crate::domain::workflow::WorkflowTechnicalFailure::Store(
                     crate::domain::failure::StorageFailure::from(
                         crate::domain::failure::TechnicalFailure {
                             nature: crate::domain::failure::TechnicalFailureNature::TimedOut,
@@ -76,16 +69,18 @@ pub(crate) mod tests {
                         },
                     )
                     .with_message("expired"),
-                ),
-                WorkflowError::Store(
+                )),
+                WorkflowError::Technical(crate::domain::workflow::WorkflowTechnicalFailure::Store(
                     crate::domain::failure::StorageFailure::from(
                         crate::domain::local_event::CommitBatchError::PayloadConflict,
                     )
                     .with_message("repair"),
-                ),
+                )),
             ] {
                 let expected = match &error {
-                    WorkflowError::Store(failure) => failure.clone(),
+                    WorkflowError::Technical(
+                        crate::domain::workflow::WorkflowTechnicalFailure::Store(failure),
+                    ) => failure.clone(),
                     error => StorageFailure {
                         nature: match error {
                             WorkflowError::Technical(failure) => failure.nature,
@@ -128,16 +123,6 @@ pub(crate) mod tests {
                 )
             );
                 }
-                assert_eq!(
-                    match ExecutionTreeCache::release_deleted_execution_tree(&usecase, "tree")
-                        .await
-                        .unwrap_err()
-                    {
-                        ExecutionTreeCacheReleaseError::Store(failure) => failure,
-                        error => panic!("unexpected error: {error:?}"),
-                    },
-                    expected
-                );
                 assert_eq!(
                     match StartedExecutionTreeRegistrar::register_started_execution_tree(
                         &usecase, "tree"
@@ -234,7 +219,7 @@ pub(crate) mod tests {
             &self,
             _node_execution_id: &str,
         ) -> Result<Option<String>, WorkflowError> {
-            Err(WorkflowError::external(
+            Err(WorkflowError::technical(
                 "control plane is not used by this test",
             ))
         }
@@ -260,16 +245,9 @@ pub(crate) mod tests {
             if let Some(error) = &self.failure {
                 return Err(error.clone());
             }
-            Err(WorkflowError::external(
+            Err(WorkflowError::technical(
                 "control plane is not used by this test",
             ))
-        }
-
-        async fn release_deleted_execution_tree(&self, _: &str) -> Result<(), WorkflowError> {
-            match &self.failure {
-                Some(error) => Err(error.clone()),
-                None => Ok(()),
-            }
         }
 
         async fn approval_persisted(
@@ -278,7 +256,7 @@ pub(crate) mod tests {
             _node_name: &str,
             _node_execution_id: Option<&str>,
         ) -> Result<bool, WorkflowError> {
-            Err(WorkflowError::external(
+            Err(WorkflowError::technical(
                 "control plane is not used by this test",
             ))
         }
@@ -305,7 +283,9 @@ pub(crate) mod tests {
             &self,
             _worktree_path: &str,
             _snapshot: &crate::usecase::workflow::runtime_snapshot::RuntimeCommitSnapshot,
-            _outcome: Option<crate::usecase::workflow::runtime_driver::NodeOutcome>,
+            _outcome: Option<
+                crate::domain::workflow::entities::workflow_execution::ExecutionAdvanceDecision,
+            >,
         ) -> Result<(), WorkflowError> {
             self.calls.lock().unwrap().push("advance");
             match &self.advance_failure {

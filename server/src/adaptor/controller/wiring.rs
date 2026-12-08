@@ -14,10 +14,8 @@ use crate::adaptor::gateway::workflow::{
     execution_projection_repository::WorkflowExecutionProjectionLogRepository,
     facet_repository::WorkflowFacetFileRepository,
     summary_query::{FacetFileQueryService, WorkflowDefinitionFileQueryService},
-    WorkflowEventLogRepository,
 };
 use crate::adaptor::gateway::workspace_tree::execution_reads::ExecutionReads;
-use crate::usecase::workflow::query_service::WorkflowQueryService;
 use std::sync::Arc;
 
 use crate::adaptor::gateway::code::branch_base::BranchBaseResolverGateway;
@@ -47,7 +45,7 @@ use crate::adaptor::gateway::workflow::{
 use crate::domain::app_config::{AppConfigRepository, RepositoryConfigRepository};
 use crate::domain::git::WorktreeTerminalGateway;
 use crate::domain::git_host::{CacheTtl, IssueInfo};
-use crate::domain::workflow::ManagedWorktreeGateway;
+use crate::domain::workflow::ManagedWorktreeService;
 use crate::usecase::code_query_service::CodeQueryService;
 use crate::usecase::code_usecase::CodeUsecase;
 use crate::usecase::comment::{
@@ -57,7 +55,6 @@ use crate::usecase::git_host::GitHostUsecase;
 use crate::usecase::git_usecase::GitUsecase;
 #[cfg(any(test, feature = "test-support"))]
 use crate::usecase::terminal_surface::application::TerminalSurfaceApplication;
-use crate::usecase::workflow::runtime_error::WorkflowRuntimeError;
 use crate::usecase::workflow::{
     WorkflowRuntimeUsecase, WorkflowUsecase, WorkspaceNodeActionResolver,
     WorkspaceNodeCommandUsecase,
@@ -246,7 +243,7 @@ pub fn build_workflow_services_with_repository_worktrees(
 #[allow(clippy::too_many_arguments)]
 pub fn build_workflow_services_with_gateways(
     failures: Arc<crate::adaptor::gateway::failure_records::FailureRecordStore>,
-    worktrees: Arc<dyn ManagedWorktreeGateway>,
+    worktrees: Arc<dyn ManagedWorktreeService>,
     editor_settings: Arc<dyn crate::domain::external_editor::EditorSettingsGateway>,
     editor_launcher: Arc<dyn crate::domain::external_editor::EditorLauncherGateway>,
     execution_reads: Arc<ExecutionReads>,
@@ -256,7 +253,8 @@ pub fn build_workflow_services_with_gateways(
     let store = execution_reads.store.clone();
     let workflows_dir =
         workflows_dir.unwrap_or_else(WorkflowDefinitionFileRepository::default_workflows_dir);
-    let facets_base_dir = workflows_dir.clone();
+    let facets_base_dir =
+        crate::adaptor::gateway::workflow::facet::resolve_facets_base_dir(&workflows_dir);
     let execution_archives = Arc::new(ExecutionTreeArchiveFactRepository::new(store.clone()));
     let mut workspace_nodes =
         crate::adaptor::gateway::workspace_tree::SqliteWorkspaceTreeRepository::with_reads(
@@ -279,17 +277,20 @@ pub fn build_workflow_services_with_gateways(
         facets_base_dir.clone(),
     ));
     let facets = Arc::new(WorkflowFacetFileRepository::new(facets_base_dir.clone()));
-    let events = Arc::new(WorkflowEventLogRepository::with_store(store.clone()));
-    let mut projection = WorkflowExecutionProjectionLogRepository::new(store.clone());
-    projection.processes = processes;
-    let execution_projection = Arc::new(projection);
+    let execution_projection =
+        Arc::new(WorkflowExecutionProjectionLogRepository::new(store.clone()));
+    let trees = Arc::new(
+        crate::adaptor::gateway::workflow::runtime_command_gateway::ExecutionTreeFactRepository::new(
+            Some(store.clone()),
+        ),
+    );
     let diagnostics = Arc::new(WorkflowDiagnosticsFileGateway::new(
         workflows_dir.clone(),
         facets_base_dir.clone(),
     ));
-    let query = WorkflowQueryService::new(definitions.clone(), events, execution_projection);
     WorkflowUsecase::new(
-        query.clone(),
+        trees,
+        processes,
         Arc::new(WorkflowDefinitionFileQueryService::new(
             workflows_dir.clone(),
             facets_base_dir.clone(),
@@ -309,6 +310,7 @@ pub fn build_workflow_services_with_gateways(
         execution_archives.clone(),
         workspace_nodes,
         workspace_query,
+        execution_projection,
     )
 }
 
@@ -323,83 +325,84 @@ pub fn build_workflow_runtime_usecase(
         WorkflowRuntimeUsecase,
         Option<Arc<crate::usecase::workflow::startup::WorkflowStartupUsecase>>,
     ),
-    WorkflowRuntimeError,
+    crate::domain::workflow::WorkflowError,
 > {
     use crate::adaptor::gateway::workflow::{
-        runtime_resolver::{AppConfigManagedWorktreeResolver, DefaultWorkflowDefinitionResolver},
-        workflow_host::WorkflowRuntimeHost,
+        node_session_boundary::ProviderWorkflowAgentSessionPort,
+        runtime_command_gateway::{NodeDefinitionIds, NodeExecutionIds},
+        runtime_resolver::AppConfigManagedWorktreeResolver,
+        startup_repository::StoredWorkflowStartupRepository,
     };
+    use crate::usecase::workflow::execution_progress::{
+        ExecutionProgressDependencies, ExecutionProgressUsecase,
+    };
+    use crate::usecase::workflow::startup::WorkflowStartupUsecase;
     let operations = deps.git_usecase.worktree_operations();
-    let mut driver = WorkflowRuntimeHost::new_canonical(
-        workflows_dir.clone(),
-        retrying.clone(),
-        Arc::new(DefaultWorkflowDefinitionResolver::new(workflows_dir)),
-        Arc::new(AppConfigManagedWorktreeResolver::new(
-            deps.git_usecase,
-            deps.app_config,
-        )),
-        deps.agent_session_launch,
-        deps.agent_session_initial_instruction,
-        deps.agent_session_lifecycle,
-        deps.provider_availability,
-        deps.isolated_worktrees,
-        daemon,
-    );
-    driver.node_processes = deps.node_processes;
-    let driver = wire_delegate_continuation(app.clone(), driver);
-    let archives = Arc::new(ExecutionTreeArchiveFactRepository::from_backend(
-        crate::adaptor::gateway::workflow::fact_log::FactLogReadBackend::Live(
-            app.store.clone().ok_or_else(|| {
-                WorkflowRuntimeError::SessionStore("fact store unavailable".into())
-            })?,
-        ),
+    let facets_base_dir =
+        crate::adaptor::gateway::workflow::facet::resolve_facets_base_dir(&workflows_dir);
+    let facets = Arc::new(WorkflowFacetFileRepository::new(facets_base_dir.clone()));
+    let definitions = Arc::new(WorkflowDefinitionFileRepository::new(
+        workflows_dir,
+        facets_base_dir,
     ));
-    let driver = Arc::new(driver);
-    let startup = wire_workflow_startup(app.clone(), driver.clone());
-    let publisher = app.state_changes.clone();
+    let worktrees = Arc::new(AppConfigManagedWorktreeResolver::new(
+        deps.git_usecase,
+        deps.app_config.clone(),
+    ));
+    let store = app.store.clone().ok_or_else(|| {
+        crate::domain::workflow::WorkflowError::technical("fact store unavailable")
+    })?;
+    let archives = Arc::new(ExecutionTreeArchiveFactRepository::from_backend(
+        crate::adaptor::gateway::workflow::fact_log::FactLogReadBackend::Live(store.clone()),
+    ));
+    let runtime = Arc::new(WorkflowRuntimeCommandGateway::new(
+        app.clone(),
+        retrying.clone(),
+    ));
+    let progress = ExecutionProgressUsecase::new(ExecutionProgressDependencies {
+        retrying: retrying.clone(),
+        trees: Arc::new(
+            crate::adaptor::gateway::workflow::runtime_command_gateway::ExecutionTreeFactRepository::new(
+                app.store.clone(),
+            ),
+        ),
+        sessions: Arc::new(ProviderWorkflowAgentSessionPort::new(
+            deps.agent_session_launch,
+            deps.agent_session_initial_instruction,
+            deps.agent_session_lifecycle,
+        )),
+        commands: deps.node_processes.clone(),
+        processes: deps.node_processes,
+        isolated_worktrees: deps.isolated_worktrees,
+        facets: facets.clone(),
+        clock: runtime.clone(),
+        secrets: runtime.clone(),
+        node_execution_ids: Arc::new(NodeExecutionIds),
+        definition_ids: Arc::new(NodeDefinitionIds),
+        provider_events: runtime,
+        daemon,
+        state_changes: app.state_changes.clone(),
+    });
+    let startup = Arc::new(WorkflowStartupUsecase::new(
+        Arc::new(StoredWorkflowStartupRepository(store)),
+        progress.clone(),
+    ));
     Ok((
         WorkflowRuntimeUsecase::new_with_worktree_operations(
             retrying,
-            Arc::new(WorkflowRuntimeCommandGateway::new_with_driver(app, driver)),
+            progress,
+            deps.app_config,
             archives,
             operations,
             deps.session_tabs,
+            deps.provider_availability,
+            facets,
+            definitions,
+            worktrees,
         )
-        .with_state_publisher(publisher),
-        startup,
+        .with_state_publisher(app.state_changes),
+        Some(startup),
     ))
-}
-
-pub fn wire_delegate_continuation(
-    app: crate::adaptor::gateway::workflow::workflow_host::WorkflowRuntimeDependencies,
-    mut host: crate::adaptor::gateway::workflow::workflow_host::WorkflowRuntimeHost,
-) -> crate::adaptor::gateway::workflow::workflow_host::WorkflowRuntimeHost {
-    use crate::adaptor::gateway::workflow::workflow_host::delegate::HostDelegateContinuation;
-    use crate::usecase::workflow::delegate::DelegateContinuationUsecase;
-    host.delegate_continuation = Some(Arc::new(DelegateContinuationUsecase {
-        retrying: host.queue.clone(),
-        gateway: Arc::new(HostDelegateContinuation {
-            host: host.clone(),
-            app,
-        }),
-    }));
-    host
-}
-
-pub fn wire_workflow_startup(
-    app: crate::adaptor::gateway::workflow::workflow_host::WorkflowRuntimeDependencies,
-    host: Arc<crate::adaptor::gateway::workflow::workflow_host::WorkflowRuntimeHost>,
-) -> Option<Arc<crate::usecase::workflow::startup::WorkflowStartupUsecase>> {
-    use crate::adaptor::gateway::workflow::startup_repository::{
-        HostWorkflowStartup, StoredWorkflowStartupRepository,
-    };
-    use crate::usecase::workflow::startup::WorkflowStartupUsecase;
-
-    let store = app.store.clone()?;
-    Some(Arc::new(WorkflowStartupUsecase::new(
-        Arc::new(StoredWorkflowStartupRepository(store)),
-        Arc::new(HostWorkflowStartup { host, app }),
-    )))
 }
 
 /// Runs issue #1372 maintenance only after the fixed SQLite authority is

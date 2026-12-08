@@ -103,7 +103,7 @@ mod execution_tree_gc_tests {
         async fn record_repository_root(&self, id: &str, root: &str) -> Result<(), WorkflowError> {
             self.owners.lock().unwrap().push((id.into(), root.into()));
             if id == "6-record-fail" {
-                return Err(WorkflowError::external("repository record failed"));
+                return Err(WorkflowError::technical("repository record failed"));
             }
             Ok(())
         }
@@ -123,7 +123,7 @@ mod execution_tree_gc_tests {
         async fn archive_removed_tree(&self, id: &str) -> Result<(), WorkflowError> {
             self.archives.lock().unwrap().push(id.into());
             if id == "2-fail" {
-                return Err(WorkflowError::external("archive failed"));
+                return Err(WorkflowError::technical("archive failed"));
             }
             Ok(())
         }
@@ -587,7 +587,7 @@ mod workspace_state_gc_tests {
             _: &str,
         ) -> Result<(), crate::domain::workflow::WorkflowError> {
             if id == "record-fail" {
-                Err(crate::domain::workflow::WorkflowError::external(
+                Err(crate::domain::workflow::WorkflowError::technical(
                     "record failed",
                 ))
             } else {
@@ -600,7 +600,7 @@ mod workspace_state_gc_tests {
         ) -> Result<(), crate::domain::workflow::WorkflowError> {
             self.archived.lock().unwrap().push(id.into());
             if id == "fail" {
-                Err(crate::domain::workflow::WorkflowError::external(
+                Err(crate::domain::workflow::WorkflowError::technical(
                     "archive failed",
                 ))
             } else {

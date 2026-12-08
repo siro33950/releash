@@ -7,8 +7,7 @@ mod ids_tests {
         let session_id =
             crate::domain::agent_session::launch_resource_id("agent-session", "archive-test")
                 .unwrap();
-        assert!(ExecutionTreeId::new(session_id.clone()).is_ok());
-        assert!(WorkflowExecutionId::new(session_id).is_err());
+        assert!(ExecutionTreeId::new(session_id).is_ok());
         for invalid in [
             "agent-session-",
             "agent-session-123",

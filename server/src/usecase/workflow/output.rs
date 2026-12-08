@@ -1,67 +1,44 @@
-use crate::domain::workflow::{contract, WorkflowError};
+use std::sync::Arc;
 
-use super::event_draft;
-use super::query_service::{WorkflowGetOutputResult, WorkflowQueryService};
+use crate::domain::workflow::{Artifact, ExecutionTreeId, NodeArtifactRepository, WorkflowError};
 
 #[derive(Clone)]
 pub struct WorkflowOutputUsecase {
-    query: WorkflowQueryService,
+    artifacts: Arc<dyn NodeArtifactRepository>,
 }
 
 impl WorkflowOutputUsecase {
-    pub fn new(query: WorkflowQueryService) -> Self {
-        Self { query }
+    pub fn new(artifacts: Arc<dyn NodeArtifactRepository>) -> Self {
+        Self { artifacts }
     }
 
+    /// 表示名 `node_name` の Node が最後に出した Artifact を返す。Artifact がまだ無いときは None を返す。
     pub async fn get_output(
         &self,
         execution_id: &str,
         node_name: &str,
-    ) -> Result<WorkflowGetOutputResult, WorkflowError> {
-        let events = self.query.read_events(execution_id).await?;
-        match event_draft::node_exists_in_drafts(&events, node_name, execution_id)
-            .map_err(contract_lookup_error_to_workflow_error)?
-        {
-            true => {}
-            false => {
-                return Err(WorkflowError::validation(format!(
-                    "node '{node_name}' is not defined in workflow execution '{execution_id}'"
-                )))
-            }
-        }
-        if event_draft::node_is_isolated_in_drafts(&events, node_name, execution_id)
-            .map_err(contract_lookup_error_to_workflow_error)?
-        {
-            if let Some(submitted) =
-                event_draft::latest_isolated_artifact_from_drafts(&events, node_name, execution_id)?
-            {
-                return Ok(WorkflowGetOutputResult::Submitted {
-                    contract: submitted.contract,
-                    structured_output: submitted.value,
-                    submitted_at: submitted.submitted_at,
-                    request_id: submitted.request_id,
-                    timestamp: submitted.timestamp,
-                });
-            }
-            return self
-                .query
-                .get_node_output_from_events(execution_id, node_name, &events);
-        }
-
-        Ok(WorkflowQueryService::get_output_from_events(
-            &events, node_name,
-        ))
+    ) -> Result<Option<Artifact>, WorkflowError> {
+        let tree = ExecutionTreeId::new(execution_id.to_string())?;
+        self.artifacts
+            .latest_by_display_name(&tree, node_name)
+            .await
     }
-}
 
-fn contract_lookup_error_to_workflow_error(error: contract::ContractLookupError) -> WorkflowError {
-    match error {
-        contract::ContractLookupError::ExecutionNotFound { execution_id } => {
-            WorkflowError::NotFound(format!("Workflow execution not found: {execution_id}"))
-        }
-        contract::ContractLookupError::InvalidExecutionStartedPayload { details } => {
-            WorkflowError::validation(details)
-        }
+    /// NodeExecution `node_execution_id` が最後に出した Artifact を返す。Artifact がまだ無いときは None を返す。
+    ///
+    /// 空か空白だけの ID の NodeExecution は無いので、None を返す。
+    pub async fn get_node_execution_output(
+        &self,
+        node_execution_id: &str,
+    ) -> Result<Option<Artifact>, WorkflowError> {
+        let Ok(node_execution_id) =
+            crate::domain::workflow::NodeExecutionId::new(node_execution_id.to_string())
+        else {
+            return Ok(None);
+        };
+        self.artifacts
+            .latest_by_node_execution(&node_execution_id)
+            .await
     }
 }
 

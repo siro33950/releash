@@ -3,17 +3,16 @@
 //! 終端状態は事実から復元し、Node の公開情報には解釈可能な保存定義を使う。
 //! 進行規則は live 経路と aggregate の derive 系メソッドを共有する。
 
+use crate::domain::workflow::NodeExecutionId;
 use std::collections::HashMap;
 
 use crate::domain::workflow::entities::workflow_execution::{
     ExecutionTree as ExecutionTreeAggregate, ExecutionTreeRestore, RuntimeNodeExecution,
-    TransitionOutcome, WorkflowDefaults,
+    WorkflowDefaults,
 };
-use crate::domain::workflow::services::{event_replay, transition};
 use crate::domain::workflow::{
-    AgentSessionActivity, Artifact, ExecutionStatus, ExecutionTree as ExecutionTreeReadModel,
-    NodeCompletionSignal, NodeExecution, NodeFact, NodeFactRecord, NodeKindName,
-    RuntimeExecutionState, TreeRootFact,
+    AgentSessionActivity, NodeDefinitionId, NodeFact, NodeFactRecord, NodeKindName,
+    ResolvedWorkflowDefinition, TreeRootFact,
 };
 
 #[cfg(test)]
@@ -29,14 +28,13 @@ pub struct FoldedTree {
     pub aggregate: ExecutionTreeAggregate,
     /// root started に記録された木の実行構成。
     pub root: TreeRootFact,
-    pub artifact_contracts: HashMap<String, String>,
-    pub runtime_failure_reasons: HashMap<String, String>,
+    pub runtime_failure_reasons: HashMap<NodeExecutionId, String>,
     /// Session Node ごとに、同じ事実走査から導出した最新の provider 活動状態。
-    pub session_activities: HashMap<String, AgentSessionActivity>,
+    pub session_activities: HashMap<NodeExecutionId, AgentSessionActivity>,
     /// Session Node ごとに、同じ事実走査から導出した表示名の入力。
-    pub session_display_names: HashMap<String, SessionDisplayNameInputs>,
+    pub session_display_names: HashMap<NodeExecutionId, SessionDisplayNameInputs>,
     /// session が attach された Session Node ごとに、同じ事実走査から導出した session 状態。
-    pub sessions: HashMap<String, FoldedSession>,
+    pub sessions: HashMap<NodeExecutionId, FoldedSession>,
 }
 
 /// Session Node に最初に attach された session と、その状態。
@@ -118,8 +116,8 @@ pub struct TreeFold {
     tree_id: String,
     /// 確定した事実までを適用した状態。読み出しは [`TreeFold::view`] を通す。
     folded: FoldedTree,
-    session_title_observation_states: HashMap<String, SessionTitleObservationState>,
-    session_facts: HashMap<String, SessionFactsFold>,
+    session_title_observation_states: HashMap<NodeExecutionId, SessionTitleObservationState>,
+    session_facts: HashMap<NodeExecutionId, SessionFactsFold>,
     /// 後から現れた Session Node にも当てる、root の archive / restore の履歴。
     root_archive_facts: Vec<NodeFact>,
     terminal_seen: bool,
@@ -144,7 +142,6 @@ impl TreeFold {
             folded: FoldedTree {
                 aggregate: restore_aggregate(tree_id, &root, started_at),
                 root,
-                artifact_contracts: HashMap::new(),
                 runtime_failure_reasons: HashMap::new(),
                 session_activities: HashMap::new(),
                 session_display_names: HashMap::new(),
@@ -180,6 +177,7 @@ impl TreeFold {
                 record.meta.tree_id
             ));
         }
+        self.folded.aggregate.record_replayed_fact(record);
         let before_terminal = !self.terminal_seen;
         let follows_submit = match self.pending_submit.take() {
             Some(submit) => {
@@ -222,9 +220,10 @@ impl TreeFold {
             }
             if let NodeFact::ArtifactProduced(fact) = &record.fact {
                 if let Some(contract) = &fact.contract {
-                    self.folded
-                        .artifact_contracts
-                        .insert(record.meta.node_execution_id.clone(), contract.clone());
+                    self.folded.aggregate.record_replayed_artifact_contract(
+                        &record.meta.node_execution_id,
+                        contract,
+                    );
                 }
             }
             if matches!(record.fact, NodeFact::SubmitReceived(_)) {
@@ -384,6 +383,9 @@ fn fold_records_from_start(
             timestamp_of(first),
             crate::domain::workflow::UnreadableReason::StateUnderivable,
         );
+        for record in records {
+            fold.folded.aggregate.record_replayed_fact(record);
+        }
         for record in records.iter().filter(|r| r.meta.parent_id.is_none()) {
             match &record.fact {
                 NodeFact::ArchiveRequested(fact) => {
@@ -507,135 +509,6 @@ fn timestamp_of(record: &NodeFactRecord) -> f64 {
     record.timestamp_ms as f64 / 1000.0
 }
 
-/// fold 済みの実行木から公開 read model を導出する。
-///
-/// 読み込めない実行木は、状態が `ExecutionStatus::Unreadable` で、Node を持たない read model になる。
-pub fn derive_read_model(tree: &FoldedTree) -> ExecutionTreeReadModel {
-    let aggregate = &tree.aggregate;
-    let status = match aggregate.state() {
-        RuntimeExecutionState::Running => ExecutionStatus::Running,
-        RuntimeExecutionState::Completed => ExecutionStatus::Completed,
-        RuntimeExecutionState::Unreadable(_) => ExecutionStatus::Unreadable,
-    };
-    let request = aggregate.request.clone().unwrap_or_default();
-    let nodes: Vec<NodeExecution> = aggregate
-        .node_executions
-        .iter()
-        .map(|node| {
-            read_model_node(
-                aggregate,
-                node,
-                tree.artifact_contracts.get(&node.id).cloned(),
-            )
-        })
-        .collect();
-    let fields = event_replay::derive_workflow_execution_fields(
-        &request,
-        aggregate.started_at,
-        status,
-        &nodes,
-    );
-    ExecutionTreeReadModel {
-        id: aggregate.id.clone(),
-        workflow_name: aggregate.workflow_name.clone(),
-        status: fields.status,
-        current_node: fields.current_node,
-        worktree_path: aggregate.worktree_path.clone(),
-        started_at: aggregate.started_at,
-        updated_at: aggregate.updated_at,
-        completed_at: status.is_finished().then_some(aggregate.updated_at),
-        total_token_usage: event_replay::derive_total_token_usage(&nodes),
-        node_executions: nodes,
-        artifacts: fields.artifacts,
-        fanouts: fields.fanouts,
-        approval_target: fields.approval_target,
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn derive_node_artifact(
-    tree: &FoldedTree,
-    records: &[NodeFactRecord],
-    node_name: &str,
-) -> Option<Artifact> {
-    let submitted = records
-        .iter()
-        .rev()
-        .filter(|record| {
-            record.meta.node_name == node_name
-                && matches!(
-                    record.fact,
-                    NodeFact::SubmitReceived(_) | NodeFact::ArtifactProduced(_)
-                )
-        })
-        .find_map(|record| {
-            tree.aggregate
-                .node_execution(&record.meta.node_execution_id)
-                .filter(|node| node.artifact.is_some())
-        });
-    let node = submitted.or_else(|| {
-        tree.aggregate
-            .node_executions
-            .iter()
-            .filter(|node| node.node_name == node_name && node.artifact.is_some())
-            .max_by(|left, right| {
-                left.completed_at
-                    .unwrap_or(left.started_at)
-                    .total_cmp(&right.completed_at.unwrap_or(right.started_at))
-            })
-    })?;
-    Some(Artifact {
-        node_name: node_name.to_string(),
-        contract: tree
-            .aggregate
-            .node_definition(node_name)
-            .and_then(|definition| definition.artifact.clone()),
-        value: node.artifact.clone()?,
-        produced_at: node.completed_at.unwrap_or(node.started_at),
-    })
-}
-
-fn read_model_node(
-    aggregate: &ExecutionTreeAggregate,
-    node: &RuntimeNodeExecution,
-    recorded_contract: Option<String>,
-) -> NodeExecution {
-    let status = node.status;
-    let result_summary = node.result_summary.clone();
-    let contract = recorded_contract.or_else(|| {
-        aggregate
-            .node_definition(&node.node_name)
-            .and_then(|definition| definition.artifact.clone())
-    });
-    NodeExecution {
-        worktree: node.worktree.clone(),
-        id: node.id.clone(),
-        execution_id: node.execution_id.clone(),
-        node_name: node.node_name.clone(),
-        kind: node.kind,
-        attempt: node.attempt,
-        status,
-        superseded_by: node.superseded_by.clone(),
-        process_presence: Default::default(),
-        session_id: node.session_id.clone(),
-        display_command: node.display_command.clone(),
-        shell: node.shell.clone(),
-        cwd: node.cwd.clone(),
-        result_summary,
-        artifact: node.artifact.clone().map(|value| Artifact {
-            node_name: node.node_name.clone(),
-            contract,
-            value,
-            produced_at: node.completed_at.unwrap_or(node.started_at),
-        }),
-        token_usage: node.token_usage.clone(),
-        parent: node.parent.clone(),
-        completion_signals: node.completion_signals,
-        started_at: node.started_at,
-        completed_at: node.completed_at,
-    }
-}
-
 fn restore_aggregate(
     tree_id: &str,
     root: &TreeRootFact,
@@ -645,8 +518,6 @@ fn restore_aggregate(
         return ExecutionTreeAggregate::restore_without_definition(tree_id, root, started_at);
     };
     ExecutionTreeAggregate::restore_runtime(ExecutionTreeRestore {
-        id: tree_id.to_string(),
-        workflow: workflow.clone(),
         workflow_defaults: WorkflowDefaults,
         worktree_path: root.worktree_path.clone(),
         workspace_identity: root.workspace_identity.clone(),
@@ -655,15 +526,22 @@ fn restore_aggregate(
         started_at,
         updated_at: started_at,
         request: (!root.request.is_empty()).then(|| root.request.clone()),
-        ..ExecutionTreeRestore::default()
+        ..ExecutionTreeRestore::started(tree_id.to_string(), workflow.clone())
     })
 }
 
+/// 事実 1 件を集約に反映する。
+///
+/// 定義を引く必要がある事実（Command の終了の承認要否、Artifact の確定先）では、
+/// 事実の NodeExecution が実行する定義の ID で引く。
+/// `NodeFact::ItemDefinitionsCreated` は `ExecutionTree::replay_item_definitions_created` に渡す。
 pub(super) fn apply_record(
     aggregate: &mut ExecutionTreeAggregate,
     record: &NodeFactRecord,
     defer_submit_settlement: bool,
 ) -> Result<(), String> {
+    use crate::domain::workflow::entities::workflow_execution::TransitionOutcome;
+    use crate::domain::workflow::{services::transition, NodeCompletionSignal};
     if !matches!(
         record.fact,
         NodeFact::ArchiveRequested(_) | NodeFact::RestoreRequested
@@ -673,12 +551,15 @@ pub(super) fn apply_record(
                 .then_some(record.meta.node_execution_id.as_str()),
         )?;
     }
-    let id = record.meta.node_execution_id.as_str();
+    let id = &record.meta.node_execution_id;
     let timestamp = timestamp_of(record);
     match &record.fact {
         NodeFact::Started(started) => {
             aggregate.replay_started_fact(&record.meta, started, timestamp)
         }
+        NodeFact::ItemDefinitionsCreated(records) => aggregate
+            .replay_item_definitions_created(id, records)
+            .map_err(|e| e.to_string()),
         NodeFact::SessionAttached(fact) => {
             let _ = aggregate.attach_node_session(id, fact.session_id.clone(), timestamp);
             Ok(())
@@ -707,7 +588,8 @@ pub(super) fn apply_record(
                         );
                     }
                     if aggregate
-                        .node_definition(&record.meta.node_name)
+                        .node_execution(id)
+                        .and_then(|n| aggregate.node_definition(&n.definition_id))
                         .map(transition::decide_completion_disposition)
                         == Some(transition::CompletionDisposition::RequestApproval)
                     {
@@ -763,10 +645,12 @@ pub(super) fn apply_record(
         NodeFact::DelegateResultInjected(child_execution_id) => {
             let injection =
                 crate::domain::workflow::entities::workflow_execution::DelegateInjection {
-                    node_execution_id: id.to_string(),
+                    node_execution_id: id.clone(),
                     child_execution_id: child_execution_id.clone(),
                 };
-            aggregate.record_delegate_injected(&injection, timestamp);
+            aggregate
+                .record_delegate_injected(&injection, timestamp)
+                .map_err(|e| e.to_string())?;
             Ok(())
         }
         NodeFact::ApprovalGranted(_) => aggregate.derive_approval_completion(id, timestamp),
@@ -806,77 +690,61 @@ pub(super) fn apply_record(
     }
 }
 
+/// Artifact を導くために、定義 `definition` から実行を始める集約を作る。
+///
+/// 集約の定義は、`ResolvedWorkflowDefinition::with_entry` で `workflow` の entry を
+/// `definition` に替えたものである。Node の定義は `workflow` と同じものを持つ。
+/// `definition` が `workflow` に無いときは失敗する。
 pub(super) fn restore_artifact_scope(
     root: &TreeRootFact,
     first: &NodeFactRecord,
-    definition: &crate::domain::workflow::NodeDefinition,
-    workflow: &crate::domain::workflow::WorkflowDefinitionContent,
-) -> ExecutionTreeAggregate {
+    definition: &NodeDefinitionId,
+    workflow: &ResolvedWorkflowDefinition,
+) -> Result<ExecutionTreeAggregate, String> {
+    let started_at = timestamp_of(first);
     let mut aggregate = ExecutionTreeAggregate::restore_runtime(ExecutionTreeRestore {
         id: first.meta.tree_id.clone(),
-        workflow: crate::domain::workflow::WorkflowDefinitionContent {
-            name: root.workflow_name.clone(),
-            description: String::new(),
-
-            schemas: workflow.schemas.clone(),
-            nodes: std::iter::once(definition)
-                .chain(workflow.nodes.iter().filter(|candidate| {
-                    match &definition.kind {
-                        crate::domain::workflow::NodeKind::Sequence(spec) => spec
-                            .children
-                            .iter()
-                            .any(|child| child.name == candidate.name),
-                        crate::domain::workflow::NodeKind::Fanout(spec) => spec
-                            .children
-                            .iter()
-                            .any(|child| child.name == candidate.name),
-                        _ => definition
-                            .completion
-                            .delegate
-                            .as_ref()
-                            .is_some_and(|delegate| delegate.child == candidate.name),
-                    }
-                }))
-                .cloned()
-                .collect(),
-            entry: definition.name.clone(),
-        },
+        workflow: workflow.with_entry(definition).map_err(|e| e.to_string())?,
+        workflow_defaults: WorkflowDefaults,
         worktree_path: root.worktree_path.clone(),
         workspace_identity: root.workspace_identity.clone(),
         repository_root: root.repository_root.clone(),
         launched_as: root.launched_as,
-        started_at: timestamp_of(first),
-        ..ExecutionTreeRestore::default()
+        started_at,
+        updated_at: started_at,
+        request: Some(root.request.clone()),
     });
     let _ = aggregate.replay_started();
-    aggregate
+    Ok(aggregate)
 }
 
+/// 葉の NodeExecution の事実から、その Artifact と確定した事実の seq を導く。
+///
+/// 定義は、最初の started が持つ定義の ID で `workflow` から引く。
+/// `workflow` は、実行木の item ごとの定義を加えた後の定義である。
 pub(super) fn fold_leaf_artifact(
     root: &TreeRootFact,
+    workflow: &ResolvedWorkflowDefinition,
     records: &[&NodeFactRecord],
     submitted_artifact_sequences: &std::collections::HashSet<i64>,
 ) -> Result<Option<(RuntimeNodeExecution, i64)>, String> {
     let Some(first) = records.first() else {
         return Ok(None);
     };
-    let mut aggregate = if let Some(workflow) = root.definition.as_ref() {
-        let Some(definition) = workflow.node_by_name(&first.meta.node_name) else {
-            return Ok(None);
-        };
-        restore_artifact_scope(root, first, definition, workflow)
-    } else {
-        restore_aggregate(&first.meta.tree_id, root, timestamp_of(first))
+    let NodeFact::Started(start) = &first.fact else {
+        return Err("artifact must begin with a started fact".into());
     };
+    let mut aggregate = restore_artifact_scope(root, first, &start.definition_id, workflow)?;
     let mut settled_seq = first.seq;
     for (index, record) in records.iter().enumerate() {
         let previous = aggregate
             .node_executions
             .first()
             .map(|node| (node.status, node.completed_at));
-        if root.definition.is_some() && matches!(record.fact, NodeFact::Started(_)) {
+        if let NodeFact::Started(start) = &record.fact {
             aggregate.replay_node_started(
                 &record.meta.node_execution_id,
+                &start.definition_id,
                 &record.meta.node_name,
                 record.meta.kind,
                 record.meta.attempt,
@@ -939,7 +807,7 @@ impl SessionFactsView {
 /// session node に対する事実の走査で session 状態を導出する。
 pub fn derive_session_facts(
     records: &[NodeFactRecord],
-    node_execution_id: &str,
+    node_execution_id: &NodeExecutionId,
     session_id: &str,
 ) -> SessionFactsView {
     let mut session = SessionFactsFold::new(Some(session_id));

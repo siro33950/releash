@@ -54,10 +54,10 @@ impl Fixture {
             std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
         ))
         .unwrap();
-        let mut definition: WorkflowDefinitionContent = serde_saphyr::from_str(&format!("name: context\ndescription: test\nnodes:\n  main: {{worktree: isolated, sequence: {{children: [child]}}}}\n  child: {{worktree: {}, session: {{provider: codex, facets: {{instruction: policy-confirmation}}}}}}", if isolated_child {"isolated"} else {"shared"})).unwrap();
+        let mut definition: WorkflowDefinitionContent = releashd::test_support::integration::workflow::parse_workflow_yaml(&format!("name: context\ndescription: test\nnodes:\n  main: {{worktree: isolated, sequence: {{children: [child]}}}}\n  child: {{worktree: {}, session: {{provider: codex, facets: {{instruction: policy-confirmation}}}}}}", if isolated_child {"isolated"} else {"shared"})).unwrap();
         if fanout {
             definition.nodes.iter_mut().find(|node| node.name == "main").unwrap().kind =
-                serde_saphyr::from_str::<WorkflowDefinitionContent>("name: test\ndescription: test\nnodes:\n  main: {fanout: {items: [x, y], children: [child]}}\n  child: {session: {provider: codex}}")
+                releashd::test_support::integration::workflow::parse_workflow_yaml("name: test\ndescription: test\nnodes:\n  main: {fanout: {items: [x, y], children: [child]}}\n  child: {session: {provider: codex}}")
                     .unwrap().node_by_name("main").unwrap().kind.clone();
         }
         if contract {

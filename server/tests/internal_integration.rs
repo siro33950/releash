@@ -142,8 +142,6 @@ mod adaptor_gateway_workflow_lua_field_span;
 mod adaptor_gateway_workflow_lua_mod;
 #[path = "internal/adaptor_gateway_workflow_lua_stubs.rs"]
 mod adaptor_gateway_workflow_lua_stubs;
-#[path = "internal/adaptor_gateway_workflow_runtime_command_gateway.rs"]
-mod adaptor_gateway_workflow_runtime_command_gateway;
 #[path = "internal/adaptor_gateway_workflow_runtime_resolver.rs"]
 mod adaptor_gateway_workflow_runtime_resolver;
 #[path = "internal/adaptor_gateway_workflow_secret_source_gateway.rs"]

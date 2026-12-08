@@ -82,7 +82,7 @@ impl DelegateContinuationGateway for Gateway {
 }
 
 fn fixture(fail: Option<&'static str>) -> (std::sync::Arc<Gateway>, DelegateInjection) {
-    let workflow: WorkflowDefinitionContent = serde_saphyr::from_str("name: test\ndescription: test\nnodes:\n  main: {session: {provider: codex}, artifact: result, completion: {delegate: {child: check, when: child.ok, max_iterations: 2}}}\n  check: {command: check}").unwrap();
+    let workflow: WorkflowDefinitionContent = crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml("name: test\ndescription: test\nnodes:\n  main: {session: {provider: codex}, artifact: result, completion: {delegate: {child: check, when: child.ok, max_iterations: 2}}}\n  check: {command: check}").unwrap();
     let mut execution = ExecutionTree::restore_runtime(ExecutionTreeRestore {
         id: "tree".into(),
         workflow,

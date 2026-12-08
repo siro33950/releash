@@ -1,11 +1,11 @@
 use std::fmt;
 
 use super::diagnostics;
-use super::domain_mapping::workflow_definition_to_domain;
 use super::facet::{FacetError, FacetKind};
-use super::schema::{Summary, WorkflowDefinitionYaml};
+use super::schema::Summary;
 use super::storage;
 use crate::domain::workflow::validation::{self, ValidationError};
+use crate::domain::workflow::WorkflowDefinitionContent;
 use crate::usecase::workflow::diagnostic_dto::DiagnosticItem;
 
 const BUILTIN_01_AUTHOR_SPEC: &str = include_str!("../../../../../workflows/01_author-spec.yml");
@@ -150,7 +150,7 @@ impl std::error::Error for BuiltinError {}
 pub fn load_builtin_workflow_resolved(
     name: &str,
     base_facets_dir: &std::path::Path,
-) -> Result<Option<WorkflowDefinitionYaml>, BuiltinError> {
+) -> Result<Option<WorkflowDefinitionContent>, BuiltinError> {
     let Some(entry) = BUILTINS
         .iter()
         .find(|e| e.filename.strip_suffix(".yml") == Some(name))
@@ -164,15 +164,14 @@ pub fn load_builtin_workflow_resolved(
             diagnostics: diagnosis.diagnostics,
         });
     }
-    let wf: WorkflowDefinitionYaml = diagnosis.workflow.ok_or_else(|| BuiltinError::YamlParse {
-        filename: entry.filename,
-        message: "workflow source could not be parsed".to_string(),
-    })?;
-    validation::validate(&workflow_definition_to_domain(&wf)).map_err(|err| {
-        BuiltinError::Validation {
+    let wf: WorkflowDefinitionContent =
+        diagnosis.workflow.ok_or_else(|| BuiltinError::YamlParse {
             filename: entry.filename,
-            source: err,
-        }
+            message: "workflow source could not be parsed".to_string(),
+        })?;
+    validation::validate(&wf).map_err(|err| BuiltinError::Validation {
+        filename: entry.filename,
+        source: err,
     })?;
     if let Err(err) = storage::resolve_and_validate_workflow_facets(&wf, base_facets_dir) {
         return Err(match err {

@@ -1,12 +1,19 @@
 use super::*;
 
+const ENTRY: &str = "00000000-0000-4000-8000-000000000001";
+
+fn command_nodes() -> Value {
+    serde_json::json!([{"id":ENTRY,"name":"main","kind":{"command":{"command":"true"}},"input":[],"completion":{}}])
+}
+
 fn started_detail(nodes: Value) -> String {
     serde_json::json!({
+        "definitionId": ENTRY,
         "root": {
             "workspaceIdentity": "/repo", "worktreePath": "/repo",
             "request": "", "launchedAs": "workflow",
             "workflowName": "example",
-            "definition": { "name": "example", "description": "", "entry": "main", "nodes": nodes }
+            "definition": { "name": "example", "description": "", "entry": ENTRY, "schemas": {}, "nodes": nodes }
         }
     })
     .to_string()
@@ -38,13 +45,16 @@ fn test_保存定義_一部のnodeだけを解釈せず定義全体を拒否す�
 #[test]
 fn test_保存定義_全体を解釈できる場合はentryを保持する() {
     // Given
-    let detail = started_detail(serde_json::json!({"main": {"command": "true"}}));
+    let detail = started_detail(command_nodes());
     // When
     let NodeFact::Started(started) = decode_started(&detail).unwrap() else {
         panic!()
     };
     // Then
-    assert_eq!(started.root.unwrap().definition.unwrap().entry, "main");
+    assert_eq!(
+        started.root.unwrap().definition.unwrap().entry().as_str(),
+        ENTRY
+    );
     assert!(definition_error(&detail).unwrap().is_none());
 }
 
@@ -63,7 +73,7 @@ fn test_木の列挙_実行定義を解釈せず所属情報を取得できる()
 fn test_保存定義_壊れたroot情報は定義の非互換と混同しない() {
     // Given / When / Then
     assert!(definition_error("{").is_err());
-    let detail = started_detail(serde_json::json!({"main": {"command": "true"}}))
+    let detail = started_detail(command_nodes())
         .replace("\"launchedAs\":\"workflow\"", "\"launchedAs\":\"unknown\"");
     assert!(definition_error(&detail).is_err());
 }
@@ -113,10 +123,7 @@ fn test_終端started_定義本文の名前を読まず開始メタデータだ�
 #[test]
 fn test_終端started_旧ログの名前を定義本文から補完しない() {
     // Given
-    let mut detail: Value = serde_json::from_str(&started_detail(
-        serde_json::json!({"main": {"command": "true"}}),
-    ))
-    .unwrap();
+    let mut detail: Value = serde_json::from_str(&started_detail(command_nodes())).unwrap();
     detail["root"]
         .as_object_mut()
         .unwrap()
@@ -130,4 +137,22 @@ fn test_終端started_旧ログの名前を定義本文から補完しない() {
     assert!(root.workflow_name.is_empty());
     assert!(root.definition.is_none());
     assert!(decode_started(&detail.to_string()).is_ok());
+}
+
+#[test]
+fn test_保存定義_同じ表示名のsessionも定義idで読み分ける() {
+    // Given
+    let other = "00000000-0000-4000-8000-000000000002";
+    let detail = started_detail(serde_json::json!([
+        {"id": ENTRY, "name": "report", "kind": {"session": {"provider": "claude"}}},
+        {"id": other, "name": "report", "kind": {"session": {"provider": "codex"}}}
+    ]));
+    let root = read_tree_context(&detail).unwrap().unwrap();
+
+    // When / Then
+    assert_eq!(
+        root.node(other).unwrap()["kind"]["session"]["provider"],
+        "codex"
+    );
+    assert!(root.node("report").is_none());
 }

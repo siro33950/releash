@@ -58,6 +58,16 @@ impl StorageFailure {
     }
 }
 
+impl From<TechnicalFailure> for StorageFailure {
+    fn from(error: TechnicalFailure) -> Self {
+        Self {
+            nature: error.nature,
+            context: None,
+            source: StorageFailureSource::Technical(error),
+        }
+    }
+}
+
 impl std::fmt::Display for StorageFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &self.context {

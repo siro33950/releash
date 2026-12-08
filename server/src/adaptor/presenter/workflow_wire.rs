@@ -2,11 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug)]
 pub struct WorkflowSubmitArtifactInput {
     pub contract: String,
-    pub value: serde_json::Value,
+    pub value: crate::domain::workflow::WorkflowValue,
 }
 
 pub use crate::usecase::workflow::diagnostic_dto::{
@@ -14,15 +13,12 @@ pub use crate::usecase::workflow::diagnostic_dto::{
     FacetUsageEntry, Severity,
 };
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
+#[derive(Debug, Clone)]
 pub enum WorkflowGetOutputResponse {
     Submitted {
         contract: Option<String>,
-        structured_output: serde_json::Value,
-        #[serde(skip_serializing_if = "Option::is_none")]
+        structured_output: crate::domain::workflow::WorkflowValue,
         submitted_at: Option<f64>,
-        #[serde(skip_serializing_if = "Option::is_none")]
         request_id: Option<String>,
         timestamp: f64,
     },
@@ -68,13 +64,11 @@ pub struct TokenUsageView {
     pub output_tokens: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ArtifactView {
     pub node_name: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
     pub contract: Option<String>,
-    pub value: serde_json::Value,
+    pub value: crate::domain::workflow::WorkflowValue,
     pub produced_at: f64,
 }
 
@@ -88,12 +82,10 @@ pub struct ExecutionParentRefView {
     pub child_index: Option<usize>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NodeExecutionView {
     pub process_presence: String,
     pub can_resume_session: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<crate::usecase::workflow::NodeWorktreeDto>,
     pub id: String,
     pub execution_id: String,
@@ -103,34 +95,24 @@ pub struct NodeExecutionView {
     pub status: NodeExecutionStatusView,
     pub submit_received: bool,
     pub stop_received: bool,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
     pub waiting_for: Option<NodeCompletionSignalView>,
     pub can_approve: bool,
     pub can_retry: bool,
     pub has_artifact: bool,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
     pub session_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
     pub display_command: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
     pub result_summary: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
     pub artifact: Option<ArtifactView>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
     pub token_usage: Option<TokenUsageView>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
     pub parent: Option<ExecutionParentRefView>,
     pub started_at: f64,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
     pub completed_at: Option<f64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FanoutView {
     pub parent: NodeExecutionView,
     pub children: Vec<NodeExecutionView>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
     pub artifact: Option<ArtifactView>,
 }
 
@@ -143,8 +125,7 @@ pub struct ApprovalTargetView {
     pub session_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct WorkflowExecutionView {
     pub id: String,
     pub workflow_name: String,
@@ -165,24 +146,17 @@ pub struct WorkflowExecutionView {
 #[path = "workflow_wire_test.rs"]
 mod workflow_wire_tests;
 
-impl From<crate::usecase::workflow::WorkflowGetOutputResult> for WorkflowGetOutputResponse {
-    fn from(value: crate::usecase::workflow::WorkflowGetOutputResult) -> Self {
-        use crate::usecase::workflow::WorkflowGetOutputResult as Result;
-        match value {
-            Result::Submitted {
-                contract,
-                structured_output,
-                submitted_at,
-                request_id,
-                timestamp,
-            } => Self::Submitted {
-                contract,
-                structured_output,
-                submitted_at,
-                request_id,
-                timestamp,
+impl From<Option<crate::domain::workflow::Artifact>> for WorkflowGetOutputResponse {
+    fn from(artifact: Option<crate::domain::workflow::Artifact>) -> Self {
+        match artifact {
+            Some(artifact) => Self::Submitted {
+                contract: artifact.contract,
+                structured_output: artifact.value,
+                submitted_at: artifact.submitted_at,
+                request_id: artifact.request_id,
+                timestamp: artifact.produced_at,
             },
-            Result::NotSubmitted => Self::NotSubmitted,
+            None => Self::NotSubmitted,
         }
     }
 }

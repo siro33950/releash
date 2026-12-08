@@ -148,17 +148,25 @@ impl From<&crate::domain::workflow::error::WorkflowError> for Failure {
         use crate::domain::workflow::error::WorkflowError as E;
         match error {
             E::Technical(error) => Failure::from(error),
-            E::Store(kind) => Failure::from(kind),
-            E::External(_) => Failure::Technical(TechnicalFailureNature::Other),
             E::Editor(error) => Failure::from(error),
             E::CorruptStoredState(_) => Failure::Technical(TechnicalFailureNature::Other),
-            E::IncompatibleStoredEvent(_) | E::InvalidState(_) => {
+            E::IncompatibleStoredEvent(_) | E::InvalidState(_) | E::AgentSessionRejected(_) => {
                 Failure::Business(BusinessFailure::Other)
             }
             E::Validation(_) | E::Diagnostics(_) => Failure::Business(BusinessFailure::Other),
             E::Conflict(_) => Failure::Business(BusinessFailure::VersionConflict),
             E::NotFound(_) => Failure::Business(BusinessFailure::Other),
             E::UnauthorizedApprovalTarget(_) => Failure::Business(BusinessFailure::Other),
+        }
+    }
+}
+
+impl From<&crate::domain::workflow::WorkflowTechnicalFailure> for Failure {
+    fn from(error: &crate::domain::workflow::WorkflowTechnicalFailure) -> Self {
+        use crate::domain::workflow::WorkflowTechnicalFailure as E;
+        match error {
+            E::Failure(error) => Failure::from(error),
+            E::Store(kind) => Failure::from(kind),
         }
     }
 }
@@ -185,29 +193,6 @@ impl From<&crate::domain::provider_lifecycle::ProviderHookHealthRepositoryError>
             E::Conflict => Failure::Business(BusinessFailure::VersionConflict),
             E::StorageUnavailable => Failure::Technical(TechnicalFailureNature::Transient),
             E::Corrupt => Failure::Technical(TechnicalFailureNature::Other),
-        }
-    }
-}
-
-impl From<&crate::usecase::workflow::runtime_error::WorkflowRuntimeError> for Failure {
-    fn from(error: &crate::usecase::workflow::runtime_error::WorkflowRuntimeError) -> Self {
-        use crate::usecase::workflow::runtime_error::WorkflowRuntimeError as E;
-        match error {
-            E::Store(failure) => Failure::from(failure),
-            E::Technical(stopped) => Failure::from(stopped),
-            E::InvalidState(_) => Failure::Business(BusinessFailure::Other),
-            E::Conflict(_) => Failure::Business(BusinessFailure::VersionConflict),
-            E::ExecutionNotFound(_) | E::SessionNotFound(_) => {
-                Failure::Business(BusinessFailure::Other)
-            }
-            E::InvalidWorkflow(_) | E::ValidationError(_) => {
-                Failure::Business(BusinessFailure::Other)
-            }
-            E::UnauthorizedWorktree(_) | E::UnauthorizedApprovalTarget(_) => {
-                Failure::Business(BusinessFailure::Other)
-            }
-            E::SessionStore(_) => Failure::Technical(TechnicalFailureNature::Other),
-            E::AgentSession(_) => Failure::Business(BusinessFailure::Other),
         }
     }
 }

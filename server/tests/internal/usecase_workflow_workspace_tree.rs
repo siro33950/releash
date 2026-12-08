@@ -35,8 +35,15 @@ pub async fn test_archive_restore認可_別名は受理し非管理対象と別w
     )));
     for (id, path) in [(managed_id, &worktree), (unmanaged_id, &outside_path)] {
         let path = path.to_str().unwrap();
-        let facts =
-            SessionExecutionTreeRootFacts::new(id, path, path, ProviderKind::Codex, None).unwrap();
+        let facts = SessionExecutionTreeRootFacts::new(
+            id,
+            releashd::test_support::integration::workflow::new_definition_id(),
+            path,
+            path,
+            ProviderKind::Codex,
+            None,
+        )
+        .unwrap();
         releashd::test_support::integration::workflow::append_fact_batch_for_seed(
             &store,
             &facts.into_facts(),
@@ -157,7 +164,7 @@ pub async fn test_一覧の実行木_初回読取失敗を未取得と区別す�
     ];
     let (a, b) = (paths[0].as_str(), paths[1].as_str());
     trees.set(a, Ok(WorkspaceTree::empty(a)));
-    trees.set(b, Err(WorkflowError::external("store busy")));
+    trees.set(b, Err(WorkflowError::technical("store busy")));
 
     // When
     let first = usecase.retained_workspace_trees(&paths).await;
@@ -188,11 +195,11 @@ pub async fn test_一覧の実行木_取り直しの失敗で前の木を残し�
     ];
     let (a, b) = (paths[0].as_str(), paths[1].as_str());
     trees.set(a, Ok(WorkspaceTree::empty(a)));
-    trees.set(b, Err(WorkflowError::external("store busy")));
+    trees.set(b, Err(WorkflowError::technical("store busy")));
 
     usecase.retained_workspace_trees(&paths).await;
     // When
-    trees.set(a, Err(WorkflowError::external("store busy")));
+    trees.set(a, Err(WorkflowError::technical("store busy")));
     trees.set(b, Ok(WorkspaceTree::empty(b)));
     let second = usecase.retained_workspace_trees(&paths).await;
 
@@ -222,10 +229,10 @@ pub async fn test_一覧の実行木_一覧から外れた木の保持を捨て�
     ];
     let (a, b) = (paths[0].as_str(), paths[1].as_str());
     trees.set(a, Ok(WorkspaceTree::empty(a)));
-    trees.set(b, Err(WorkflowError::external("store busy")));
+    trees.set(b, Err(WorkflowError::technical("store busy")));
 
     usecase.retained_workspace_trees(&paths).await;
-    trees.set(a, Err(WorkflowError::external("store busy")));
+    trees.set(a, Err(WorkflowError::technical("store busy")));
     trees.set(b, Ok(WorkspaceTree::empty(b)));
     usecase.retained_workspace_trees(&paths).await;
 

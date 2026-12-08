@@ -1,6 +1,6 @@
 use super::*;
-use crate::adaptor::gateway::workflow::schema::Rule;
 use crate::adaptor::gateway::workflow::test_helpers::*;
+use crate::domain::workflow::Rule;
 
 const MERGED_REFERENCES: &str = include_str!("fixtures/valid/sequence-merged-references.yml");
 

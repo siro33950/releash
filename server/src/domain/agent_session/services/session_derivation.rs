@@ -41,8 +41,13 @@ pub(crate) fn derive_session_fields(
     node_execution_id: &str,
     session_id: &str,
 ) -> Result<DerivedAgentSessionFields, AgentSessionDerivationError> {
+    let session_facts =
+        match crate::domain::workflow::NodeExecutionId::new(node_execution_id.to_string()) {
+            Ok(id) => derive_session_facts(records, &id, session_id),
+            Err(_) => SessionFactsView::default(),
+        };
     session_fields_from_facts(
-        derive_session_facts(records, node_execution_id, session_id),
+        session_facts,
         context,
         tree_id,
         node_execution_id,

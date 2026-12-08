@@ -183,16 +183,18 @@ pub(crate) mod startup {
             if self.failure == Some(call.as_str()) && (!(self.conflict || self.temporary) || first)
             {
                 if self.temporary {
-                    Err(WorkflowError::Store(
-                        crate::domain::failure::StorageFailure::from(
-                            crate::domain::local_event::CommitBatchError::QueueBusy,
-                        )
-                        .with_message(call),
+                    Err(WorkflowError::Technical(
+                        crate::domain::workflow::WorkflowTechnicalFailure::Store(
+                            crate::domain::failure::StorageFailure::from(
+                                crate::domain::local_event::CommitBatchError::QueueBusy,
+                            )
+                            .with_message(call),
+                        ),
                     ))
                 } else if self.conflict {
                     Err(WorkflowError::Conflict(call))
                 } else {
-                    Err(WorkflowError::external(call))
+                    Err(WorkflowError::technical(call))
                 }
             } else {
                 Ok(())
@@ -256,7 +258,7 @@ pub(crate) mod startup {
 
         async fn reconcile_tree(&self, _: &str, _: f64) -> Result<(), WorkflowError> {
             self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Err(WorkflowError::external("advancement failed"))
+            Err(WorkflowError::technical("advancement failed"))
         }
     }
 
@@ -286,10 +288,34 @@ impl FakeDefinitionRepository {
     }
 }
 
+#[async_trait::async_trait]
 impl WorkflowDefinitionRepository for FakeDefinitionRepository {
+    async fn get_content_by_name(
+        &self,
+        name: &crate::domain::workflow::WorkflowDefinitionName,
+    ) -> Result<crate::domain::workflow::WorkflowDefinitionContent, WorkflowError> {
+        if let Some(message) = self.read_error.lock().unwrap().as_ref() {
+            return Err(WorkflowError::technical(message.clone()));
+        }
+        let definitions = self.definitions.lock().unwrap();
+        let mut matching = definitions
+            .values()
+            .filter_map(|d| d.content().ok())
+            .filter(|d| d.name == name.as_str());
+        let content = matching
+            .next()
+            .ok_or_else(|| WorkflowError::NotFound(name.as_str().into()))?;
+        if matching.next().is_some() {
+            return Err(WorkflowError::validation(format!(
+                "duplicate workflow name '{}'",
+                name.as_str()
+            )));
+        }
+        Ok(content.clone())
+    }
     fn get(&self, name: &str) -> Result<WorkflowDefinition, WorkflowError> {
         if let Some(message) = self.read_error.lock().unwrap().as_ref() {
-            return Err(WorkflowError::external(message));
+            return Err(WorkflowError::technical(message.clone()));
         }
         self.definitions
             .lock()

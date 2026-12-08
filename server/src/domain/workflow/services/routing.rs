@@ -1,19 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
-use serde_json::Value;
-
 use crate::domain::workflow::services::contract_schema::RoutingFieldKind;
 use crate::domain::workflow::services::{contract_schema, reference};
 use crate::domain::workflow::value_objects::{
-    ChildEntry, EffectiveRules, NodeDefinition, NodeKind, Rule, SchemaDef, SequenceSpec,
-    WorkflowDefinitionContent,
+    ChildEntry, EffectiveRules, NodeDefinition, NodeDefinitionId, NodeKind, ResolvedSequenceSpec,
+    ResolvedWorkflowDefinition, Rule, SchemaDef, SequenceSpec, WorkflowDefinitionContent,
 };
-use crate::domain::workflow::{FieldPath, WorkflowError};
+use crate::domain::workflow::{FieldPath, WorkflowError, WorkflowValue};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RouteDecision {
     Completed,
-    TransitionTo(String),
+    TransitionTo(NodeDefinitionId),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -626,7 +624,7 @@ fn validate_scope_cycles(owner: &str, sequence: &SequenceSpec) -> Vec<RoutingVal
 pub fn route(
     workflow: &WorkflowDefinitionContent,
     current_index: usize,
-    artifact: Option<&Value>,
+    artifact: Option<&WorkflowValue>,
     node_execution_counts: &HashMap<String, u32>,
 ) -> Result<RouteDecision, WorkflowError> {
     let node = workflow.nodes.get(current_index).ok_or_else(|| {
@@ -645,51 +643,56 @@ pub fn route(
     }
 }
 
-/// 1 つの sequence スコープ内の前進を決める。
+/// 1 つの sequence スコープ内で、子の定義 `from_child` が終わった後の行き先の定義を決める。
 ///
-/// 辺（rules / 隣接辺）はスコープの children エントリが持ち、loop_guard の
-/// カウント範囲はスコープインスタンスの `child_counts` に閉じる。children に
-/// 載らず行き先参照だけされた node は次を持たないため、そこからの前進は終端。
+/// 辺（rules / 隣接辺）はスコープの children エントリが持ち、行き先は定義の ID である。
+/// loop_guard のカウント範囲はスコープインスタンスの `child_counts`（定義ごとの開始回数）に閉じる。
+/// children に載らず行き先参照だけされた定義は次を持たないため、そこからの前進は終端。
 pub fn route_in_scope(
-    workflow: &WorkflowDefinitionContent,
-    sequence: &SequenceSpec,
-    from_child: &str,
-    artifact: Option<&Value>,
-    child_counts: &HashMap<String, u32>,
+    workflow: &ResolvedWorkflowDefinition,
+    sequence: &ResolvedSequenceSpec,
+    from_child: &NodeDefinitionId,
+    artifact: Option<&WorkflowValue>,
+    child_counts: &HashMap<NodeDefinitionId, u32>,
 ) -> Result<RouteDecision, ScopeRoutingError> {
-    let target = match sequence.effective_rules(from_child) {
-        EffectiveRules::Rules(rules) => {
-            raw_target(from_child, rules, artifact).map_err(ScopeRoutingError::Rule)?
-        }
-        EffectiveRules::AdjacentNext(next) => Some(next.to_string()),
-        EffectiveRules::Terminal => None,
-    };
-    let Some(target) = target else {
-        return Ok(RouteDecision::Completed);
-    };
-    guarded_target_in_scope(workflow, sequence, target, child_counts)
+    let entry = sequence
+        .child_entry(from_child)
+        .ok_or_else(|| ScopeRoutingError::NodeNotFound(from_child.to_string()))?;
+    match raw_target(&entry.name, &entry.rules, artifact).map_err(ScopeRoutingError::Rule)? {
+        Some(target) => guarded_target_in_scope(workflow, sequence, target, child_counts),
+        None => Ok(RouteDecision::Completed),
+    }
 }
 
+/// 行き先の定義に loop_guard を当て、上限に達していれば `on_exhausted` の定義へ辿り直して、
+/// 最終の行き先の定義を決める。
 fn guarded_target_in_scope(
-    workflow: &WorkflowDefinitionContent,
-    sequence: &SequenceSpec,
-    mut target: String,
-    child_counts: &HashMap<String, u32>,
+    workflow: &ResolvedWorkflowDefinition,
+    sequence: &ResolvedSequenceSpec,
+    target: NodeDefinitionId,
+    child_counts: &HashMap<NodeDefinitionId, u32>,
 ) -> Result<RouteDecision, ScopeRoutingError> {
-    for _ in 0..workflow.nodes.len() {
-        if workflow.node_by_name(&target).is_none() {
-            return Err(ScopeRoutingError::NodeNotFound(target));
+    let mut target = target;
+    let mut seen = HashSet::new();
+    while seen.insert(target.clone()) {
+        if workflow.node(&target).is_none() {
+            return Err(ScopeRoutingError::NodeNotFound(target.to_string()));
         }
-        let Some((max_iterations, on_exhausted)) =
-            sequence.child_entry(&target).and_then(entry_loop_guard)
-        else {
-            return Ok(RouteDecision::TransitionTo(target));
-        };
-        let count = child_counts.get(&target).copied().unwrap_or(0);
-        if count < max_iterations {
-            return Ok(RouteDecision::TransitionTo(target));
+        let guard = sequence.child_entry(&target).and_then(|entry| {
+            entry.rules.iter().find_map(|rule| match rule {
+                crate::domain::workflow::ResolvedRule::LoopGuard {
+                    max_iterations,
+                    on_exhausted,
+                } => Some((*max_iterations, on_exhausted)),
+                _ => None,
+            })
+        });
+        match guard {
+            Some((limit, next)) if child_counts.get(&target).copied().unwrap_or(0) >= limit => {
+                target = next.clone()
+            }
+            _ => return Ok(RouteDecision::TransitionTo(target)),
         }
-        target = on_exhausted.to_string();
     }
     Err(ScopeRoutingError::Rule(WorkflowError::validation(
         "loop_guard on_exhausted chain depth exceeded",
@@ -788,28 +791,32 @@ fn routing_field_path(field: &str) -> Result<FieldPath, String> {
 
 fn raw_target(
     node_name: &str,
-    rules: &[Rule],
-    artifact: Option<&Value>,
-) -> Result<Option<String>, WorkflowError> {
-    let discriminator = rules
-        .iter()
-        .find(|rule| matches!(rule, Rule::When { .. } | Rule::Switch { .. }));
+    rules: &[crate::domain::workflow::ResolvedRule],
+    artifact: Option<&WorkflowValue>,
+) -> Result<Option<NodeDefinitionId>, WorkflowError> {
+    let discriminator = rules.iter().find(|rule| {
+        matches!(
+            rule,
+            crate::domain::workflow::ResolvedRule::When { .. }
+                | crate::domain::workflow::ResolvedRule::Switch { .. }
+        )
+    });
     match discriminator {
-        Some(Rule::When { on, then, next }) => {
+        Some(crate::domain::workflow::ResolvedRule::When { on, then, next }) => {
             let is_true = on.evaluate(&mut |field| {
                 artifact
                     .zip(routing_field_path(field).ok())
                     .and_then(|(value, path)| reference::resolve_value_at_path(value, &path))
-                    .and_then(Value::as_bool)
+                    .and_then(WorkflowValue::as_bool)
                     .unwrap_or(false)
             });
             Ok(Some(if is_true { then } else { next }.clone()))
         }
-        Some(Rule::Switch { on, cases, next }) => {
+        Some(crate::domain::workflow::ResolvedRule::Switch { on, cases, next }) => {
             if let Some(target) = artifact
                 .zip(routing_field_path(on).ok())
                 .and_then(|(value, path)| reference::resolve_value_at_path(value, &path))
-                .and_then(Value::as_str)
+                .and_then(WorkflowValue::as_str)
                 .and_then(|value| cases.get(value))
             {
                 return Ok(Some(target.clone()));
@@ -821,7 +828,7 @@ fn raw_target(
             })
         }
         _ => Ok(rules.iter().find_map(|rule| match rule {
-            Rule::Next(next) => Some(next.clone()),
+            crate::domain::workflow::ResolvedRule::Next(next) => Some(next.clone()),
             _ => None,
         })),
     }

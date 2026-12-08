@@ -499,6 +499,7 @@ pub(crate) mod canonical_runtime_owner_snapshot_tests {
     fn session_root(session_id: &str, workspace_identity: &str, worktree_path: &str) -> NodeFact {
         SessionExecutionTreeRootFacts::new(
             session_id,
+            releashd::test_support::integration::workflow::new_definition_id(),
             workspace_identity,
             worktree_path,
             ProviderKind::Codex,

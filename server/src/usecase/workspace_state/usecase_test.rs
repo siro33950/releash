@@ -577,7 +577,7 @@ async fn test_旧会話参照の復元_解決を保存して再照会せず未�
     let failure = crate::usecase::workspace_tree::query_service::SessionNodeResolutionFailureDto {
         reference_id: "failed".into(),
         failure: crate::domain::failure::WorkFailure::from_error(
-            &crate::domain::workflow::WorkflowError::external("lookup failed"),
+            &crate::domain::workflow::WorkflowError::technical("lookup failed"),
         ),
     };
     query.session_nodes.lock().failures.push(failure.clone());
@@ -690,7 +690,7 @@ async fn test_旧会話参照の復元_書き戻し失敗でも配置と取得�
             crate::usecase::workspace_tree::query_service::SessionNodeResolutionFailureDto {
                 reference_id: "failed".into(),
                 failure: crate::domain::failure::WorkFailure::from_error(
-                    &crate::domain::workflow::WorkflowError::external("lookup failed"),
+                    &crate::domain::workflow::WorkflowError::technical("lookup failed"),
                 ),
             };
         query

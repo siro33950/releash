@@ -1033,7 +1033,7 @@ pub(crate) mod tests {
 #[test]
 fn test_sessionノード_providerとmodelを定義から配る() {
     // Given
-    let definition: WorkflowDefinitionContent = serde_saphyr::from_str(
+    let definition: WorkflowDefinitionContent = crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(
         "name: test\ndescription: test\nnodes:\n  test: {session: {provider: codex, model: test-model}}\n",
     )
     .unwrap();
@@ -1077,10 +1077,11 @@ fn test_model配信_指定のないsessionとcommandは空欄になる() {
         ("session: {provider: codex}", NodeKindName::Session),
         ("command: 'true'", NodeKindName::Command),
     ] {
-        let definition: WorkflowDefinitionContent = serde_saphyr::from_str(&format!(
-            "name: test\ndescription: test\nnodes:\n  test: {{{source}}}\n"
-        ))
-        .unwrap();
+        let definition: WorkflowDefinitionContent =
+            crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(&format!(
+                "name: test\ndescription: test\nnodes:\n  test: {{{source}}}\n"
+            ))
+            .unwrap();
         let mut runtime = node("current", EXECUTION_ID, RuntimeNodeExecutionStatus::Running);
         runtime.kind = kind;
         if kind == NodeKindName::Session {

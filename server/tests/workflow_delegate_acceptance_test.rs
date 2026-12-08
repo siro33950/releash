@@ -46,7 +46,7 @@ schemas:
             .into_iter()
             .find(|node| node.node_name == "implement")
             .unwrap();
-        host.submit(&parent.id, serde_json::json!({"passed": false}))
+        host.submit(parent.id.as_str(), serde_json::json!({"passed": false}))
             .await;
         host.stop_parent(&tree, &parent).await;
         let reviewers: Vec<_> = host
@@ -81,7 +81,7 @@ schemas:
                 associated_provider_session.as_deref(),
                 Some(provider_session_id.as_str())
             );
-            assert_eq!(worktree_path, host.launched_cwd(&reviewer.id));
+            assert_eq!(worktree_path, host.launched_cwd(reviewer.id.as_str()));
             assert_eq!(
                 worktree_path,
                 parent
@@ -89,7 +89,7 @@ schemas:
                     .as_ref()
                     .map_or(workspace, |worktree| worktree.path.as_str())
             );
-            host.submit(&reviewer.id, serde_json::json!({"passed": true}))
+            host.submit(reviewer.id.as_str(), serde_json::json!({"passed": true}))
                 .await;
             launches.push((launch, provider_session_id));
         }
@@ -116,7 +116,7 @@ schemas:
             );
 
             // Then
-            let (provider_sessions, stops) = host.session_facts(&tree, &reviewer.id).await;
+            let (provider_sessions, stops) = host.session_facts(&tree, reviewer.id.as_str()).await;
             assert!(provider_sessions.contains(&provider_session_id));
             assert_eq!(stops, 1);
             assert_eq!(
@@ -138,6 +138,6 @@ schemas:
             .unwrap();
         assert_eq!(adjudicate.status, NodeExecutionStatus::Running);
         assert!(adjudicate.session_id.is_some());
-        assert!(host.is_activated(&adjudicate.id));
+        assert!(host.is_activated(adjudicate.id.as_str()));
     }
 }

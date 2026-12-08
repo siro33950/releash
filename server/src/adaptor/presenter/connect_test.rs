@@ -90,23 +90,26 @@ fn test_作業手順の失敗_storeに包んでも転送コードを保持する
     // Given
     for (error, expected) in [
         (
-            WorkflowError::Technical(TechnicalFailure {
-                nature: TechnicalFailureNature::TimedOut,
-                message: "expired".into(),
-            }),
+            WorkflowError::Technical(
+                TechnicalFailure {
+                    nature: TechnicalFailureNature::TimedOut,
+                    message: "expired".into(),
+                }
+                .into(),
+            ),
             ErrorCode::DeadlineExceeded,
         ),
         (
-            WorkflowError::Technical(TechnicalFailure {
-                nature: TechnicalFailureNature::Cancelled,
-                message: "cancelled".into(),
-            }),
+            WorkflowError::Technical(
+                TechnicalFailure {
+                    nature: TechnicalFailureNature::Cancelled,
+                    message: "cancelled".into(),
+                }
+                .into(),
+            ),
             ErrorCode::Canceled,
         ),
-        (
-            WorkflowError::External("internal".into()),
-            ErrorCode::Internal,
-        ),
+        (WorkflowError::technical("internal"), ErrorCode::Internal),
         (
             WorkflowError::Editor(crate::domain::external_editor::EditorError::Launch(
                 "launch".into(),
@@ -114,22 +117,32 @@ fn test_作業手順の失敗_storeに包んでも転送コードを保持する
             ErrorCode::FailedPrecondition,
         ),
         (
-            WorkflowError::Store(StorageFailure::from(
-                crate::domain::local_event::CommitBatchError::QueueBusy,
-            )),
+            WorkflowError::Technical(
+                crate::domain::workflow::error::WorkflowTechnicalFailure::Store(
+                    StorageFailure::from(crate::domain::local_event::CommitBatchError::QueueBusy),
+                ),
+            ),
             ErrorCode::Unavailable,
         ),
         (
-            WorkflowError::Store(StorageFailure::from(TechnicalFailure {
-                nature: TechnicalFailureNature::TimedOut,
-                message: "expired".into(),
-            })),
+            WorkflowError::Technical(
+                crate::domain::workflow::error::WorkflowTechnicalFailure::Store(
+                    StorageFailure::from(TechnicalFailure {
+                        nature: TechnicalFailureNature::TimedOut,
+                        message: "expired".into(),
+                    }),
+                ),
+            ),
             ErrorCode::DeadlineExceeded,
         ),
         (
-            WorkflowError::Store(StorageFailure::from(
-                crate::domain::local_event::CommitBatchError::PayloadConflict,
-            )),
+            WorkflowError::Technical(
+                crate::domain::workflow::error::WorkflowTechnicalFailure::Store(
+                    StorageFailure::from(
+                        crate::domain::local_event::CommitBatchError::PayloadConflict,
+                    ),
+                ),
+            ),
             ErrorCode::FailedPrecondition,
         ),
     ] {
@@ -145,15 +158,15 @@ fn test_作業手順の失敗_storeに包んでも転送コードを保持する
 
 #[test]
 fn test_mainでstoreだった経路_connectのコードを保持する() {
+    use crate::adaptor::gateway::shared::storage_failure::workflow_storage_error;
     use crate::domain::agent_session::repository::AgentSessionRepositoryError;
     use crate::domain::failure::TechnicalFailure;
     use crate::domain::local_event::{CommitBatchError, LocalEventQueryError};
     use crate::domain::workflow::WorkflowError;
-    use crate::usecase::workflow::runtime_error::WorkflowRuntimeError;
 
     let cases = [
         (
-            WorkflowError::storage(CommitBatchError::QueueBusy, "commit"),
+            workflow_storage_error(CommitBatchError::QueueBusy, "commit"),
             ErrorCode::Unavailable,
         ),
         (
@@ -161,11 +174,11 @@ fn test_mainでstoreだった経路_connectのコードを保持する() {
             ErrorCode::Aborted,
         ),
         (
-            WorkflowError::storage(LocalEventQueryError::QueryBusy, "query"),
+            workflow_storage_error(LocalEventQueryError::QueryBusy, "query"),
             ErrorCode::Unavailable,
         ),
         (
-            WorkflowError::storage(
+            workflow_storage_error(
                 TechnicalFailure {
                     nature: crate::domain::failure::TechnicalFailureNature::TimedOut,
                     message: "deadline".into(),
@@ -175,7 +188,7 @@ fn test_mainでstoreだった経路_connectのコードを保持する() {
             ErrorCode::DeadlineExceeded,
         ),
         (
-            WorkflowError::storage(
+            workflow_storage_error(
                 WorkflowError::Editor(crate::domain::external_editor::EditorError::Launch(
                     "editor".into(),
                 )),
@@ -184,33 +197,20 @@ fn test_mainでstoreだった経路_connectのコードを保持する() {
             ErrorCode::FailedPrecondition,
         ),
         (
-            WorkflowError::Store(
-                crate::domain::failure::StorageFailure::from(WorkflowError::Conflict(
-                    "advanced".into(),
-                ))
-                .with_message("reconcile"),
+            WorkflowError::Technical(
+                crate::domain::workflow::error::WorkflowTechnicalFailure::Store(
+                    crate::domain::failure::StorageFailure::from(WorkflowError::Conflict(
+                        "advanced".into(),
+                    ))
+                    .with_message("reconcile"),
+                ),
             ),
             ErrorCode::Aborted,
         ),
     ];
     for (error, code) in cases {
-        assert!(matches!(error, WorkflowError::Store(_)));
         assert_eq!(error.connect_code(), code);
     }
-
-    let runtime = WorkflowRuntimeError::Store(
-        crate::domain::failure::StorageFailure::from(WorkflowError::Conflict("advanced".into()))
-            .with_message("isolated worktree"),
-    );
-    assert_eq!(runtime.connect_code(), ErrorCode::Aborted);
-    let WorkflowRuntimeError::Store(failure) = runtime else {
-        panic!("runtime error must stay in Store");
-    };
-    let workflow = WorkflowError::Store(failure);
-    assert_eq!(
-        workflow.connect_code().http_status(),
-        ErrorCode::Aborted.http_status()
-    );
 
     let owned = AgentSessionRepositoryError::ProviderSessionAlreadyOwned {
         agent_session_id: "owner".into(),
@@ -645,142 +645,6 @@ mod connect_mapping_tests {
         ),
         (
             crate::usecase::provider_lifecycle::ProviderLifecycleUsecaseError::Store(
-                (crate::domain::failure::TechnicalFailure {
-                    nature: crate::domain::failure::TechnicalFailureNature::Cancelled,
-                    message: "failure".into(),
-                })
-                .into(),
-            ),
-            F::Canceled,
-        ),
-    ];
-            for (error, expected) in cases {
-                // When / Then
-                assert_eq!(error.connect_code(), expected, "{error:?}");
-            }
-        }
-    }
-
-    mod usecase_workflow_runtime_error_test {
-        #[test]
-        fn test_失敗分類_全変種と委譲した理由を保持する() {
-            use crate::adaptor::presenter::connect::ConnectFailure;
-            use connectrpc::ErrorCode as F;
-            // Given
-            let cases = [
-        (
-            crate::usecase::workflow::runtime_error::WorkflowRuntimeError::ExecutionNotFound("reason".into()),
-            F::NotFound,
-        ),
-        (
-            crate::usecase::workflow::runtime_error::WorkflowRuntimeError::SessionNotFound("reason".into()),
-            F::NotFound,
-        ),
-        (
-            crate::usecase::workflow::runtime_error::WorkflowRuntimeError::InvalidWorkflow("reason".into()),
-            F::InvalidArgument,
-        ),
-        (
-            crate::usecase::workflow::runtime_error::WorkflowRuntimeError::InvalidState("reason".into()),
-            F::FailedPrecondition,
-        ),
-        (crate::usecase::workflow::runtime_error::WorkflowRuntimeError::Conflict("reason".into()), F::Aborted),
-        (
-            crate::usecase::workflow::runtime_error::WorkflowRuntimeError::ValidationError("reason".into()),
-            F::InvalidArgument,
-        ),
-        (
-            crate::usecase::workflow::runtime_error::WorkflowRuntimeError::UnauthorizedWorktree("reason".into()),
-            F::PermissionDenied,
-        ),
-        (
-            crate::usecase::workflow::runtime_error::WorkflowRuntimeError::UnauthorizedApprovalTarget("reason".into()),
-            F::PermissionDenied,
-        ),
-        (
-            crate::usecase::workflow::runtime_error::WorkflowRuntimeError::SessionStore("reason".into()),
-            F::Internal,
-        ),
-        (
-            crate::usecase::workflow::runtime_error::WorkflowRuntimeError::AgentSession("reason".into()),
-            F::FailedPrecondition,
-        ),
-        (
-            crate::usecase::workflow::runtime_error::WorkflowRuntimeError::Store(
-                (crate::domain::local_event::CommitBatchError::QueueBusy).into(),
-            ),
-            F::Unavailable,
-        ),
-        (
-            crate::usecase::workflow::runtime_error::WorkflowRuntimeError::Store(
-                (crate::domain::local_event::CommitBatchError::TreeHeadConflict).into(),
-            ),
-            F::Aborted,
-        ),
-        (
-            crate::usecase::workflow::runtime_error::WorkflowRuntimeError::Store(
-                (crate::domain::local_event::CommitBatchError::PayloadConflict).into(),
-            ),
-            F::FailedPrecondition,
-        ),
-        (
-            crate::usecase::workflow::runtime_error::WorkflowRuntimeError::Store(
-                (crate::domain::local_event::LocalEventQueryError::InvalidRequest).into(),
-            ),
-            F::InvalidArgument,
-        ),
-        (
-            crate::usecase::workflow::runtime_error::WorkflowRuntimeError::Store(
-                (crate::domain::failure::TechnicalFailure {
-                    nature: crate::domain::failure::TechnicalFailureNature::TimedOut,
-                    message: "failure".into(),
-                })
-                .into(),
-            ),
-            F::DeadlineExceeded,
-        ),
-        (
-            crate::usecase::workflow::runtime_error::WorkflowRuntimeError::Store(
-                (crate::domain::workflow::WorkflowError::NotFound("missing".into())).into(),
-            ),
-            F::NotFound,
-        ),
-        (
-            crate::usecase::workflow::runtime_error::WorkflowRuntimeError::Store(
-                (crate::domain::workflow::WorkflowError::UnauthorizedApprovalTarget(
-                    "denied".into(),
-                ))
-                .into(),
-            ),
-            F::PermissionDenied,
-        ),
-        (
-            crate::usecase::workflow::runtime_error::WorkflowRuntimeError::Store(
-                (crate::domain::local_event::CommitBatchError::CapacityExceeded).into(),
-            ),
-            F::ResourceExhausted,
-        ),
-        (
-            crate::usecase::workflow::runtime_error::WorkflowRuntimeError::Store(
-                (crate::domain::failure::TechnicalFailure {
-                    nature: crate::domain::failure::TechnicalFailureNature::Other,
-                    message: "failure".into(),
-                })
-                .into(),
-            ),
-            F::Internal,
-        ),
-        (
-            crate::usecase::workflow::runtime_error::WorkflowRuntimeError::Store(
-                (crate::domain::local_event::CommitBatchError::Corrupt {
-                    correlation_id: "id".into(),
-                })
-                .into(),
-            ),
-            F::DataLoss,
-        ),
-        (
-            crate::usecase::workflow::runtime_error::WorkflowRuntimeError::Store(
                 (crate::domain::failure::TechnicalFailure {
                     nature: crate::domain::failure::TechnicalFailureNature::Cancelled,
                     message: "failure".into(),
@@ -2145,7 +2009,7 @@ mod connect_mapping_tests {
             // Given
             let cases = [
                 (
-                    crate::domain::workflow::error::WorkflowError::External("reason".into()),
+                    crate::domain::workflow::error::WorkflowError::technical("reason"),
                     F::Internal,
                 ),
                 (
@@ -2208,30 +2072,36 @@ mod connect_mapping_tests {
                     F::PermissionDenied,
                 ),
                 (
-                    crate::domain::workflow::error::WorkflowError::Store(
-                        (crate::domain::failure::TechnicalFailure {
-                            nature: crate::domain::failure::TechnicalFailureNature::TimedOut,
-                            message: "failure".into(),
-                        })
-                        .into(),
+                    crate::domain::workflow::error::WorkflowError::Technical(
+                        crate::domain::workflow::error::WorkflowTechnicalFailure::Store(
+                            (crate::domain::failure::TechnicalFailure {
+                                nature: crate::domain::failure::TechnicalFailureNature::TimedOut,
+                                message: "failure".into(),
+                            })
+                            .into(),
+                        ),
                     ),
                     F::DeadlineExceeded,
                 ),
                 (
-                    crate::domain::workflow::error::WorkflowError::Store(
-                        crate::domain::failure::StorageFailure::from(
-                            crate::domain::local_event::CommitBatchError::QueueBusy,
-                        )
-                        .with_message("busy"),
+                    crate::domain::workflow::error::WorkflowError::Technical(
+                        crate::domain::workflow::error::WorkflowTechnicalFailure::Store(
+                            crate::domain::failure::StorageFailure::from(
+                                crate::domain::local_event::CommitBatchError::QueueBusy,
+                            )
+                            .with_message("busy"),
+                        ),
                     ),
                     F::Unavailable,
                 ),
                 (
-                    crate::domain::workflow::error::WorkflowError::Store(
-                        crate::domain::failure::StorageFailure::from(
-                            crate::domain::local_event::CommitBatchError::PayloadConflict,
-                        )
-                        .with_message("repair"),
+                    crate::domain::workflow::error::WorkflowError::Technical(
+                        crate::domain::workflow::error::WorkflowTechnicalFailure::Store(
+                            crate::domain::failure::StorageFailure::from(
+                                crate::domain::local_event::CommitBatchError::PayloadConflict,
+                            )
+                            .with_message("repair"),
+                        ),
                     ),
                     F::FailedPrecondition,
                 ),
@@ -2973,19 +2843,31 @@ fn test_thread送信失敗_原因のconnect_codeと固定文言を返す() {
             ErrorCode::NotFound,
             "The AgentSession is no longer available.",
         ),
-        (E::Session(Session::NotFound), ErrorCode::NotFound, session_data),
+        (
+            E::Session(Session::NotFound),
+            ErrorCode::NotFound,
+            session_data,
+        ),
         (
             E::Session(Session::InvalidOperation),
             ErrorCode::FailedPrecondition,
             session_data,
         ),
-        (E::Session(Session::Conflict), ErrorCode::Aborted, session_data),
+        (
+            E::Session(Session::Conflict),
+            ErrorCode::Aborted,
+            session_data,
+        ),
         (
             E::Session(Session::Unavailable),
             ErrorCode::Unavailable,
             session_data,
         ),
-        (E::Session(Session::Corrupt), ErrorCode::DataLoss, session_data),
+        (
+            E::Session(Session::Corrupt),
+            ErrorCode::DataLoss,
+            session_data,
+        ),
         (
             E::Session(Session::ProviderSessionAlreadyOwned {
                 agent_session_id: "internal session id".into(),
@@ -3072,7 +2954,9 @@ fn test_thread送信失敗_原因のconnect_codeと固定文言を返す() {
             terminal,
         ),
         (
-            E::Send(Send::Terminal(Terminal::InvalidOperation("internal state".into()))),
+            E::Send(Send::Terminal(Terminal::InvalidOperation(
+                "internal state".into(),
+            ))),
             ErrorCode::FailedPrecondition,
             terminal,
         ),

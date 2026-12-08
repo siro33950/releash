@@ -211,7 +211,6 @@ use crate::domain::workspace_tree::WorkspaceIdentity;
 use crate::usecase::agent_session::agent_session_launch::AgentSessionLaunchRequest;
 #[cfg(test)]
 use crate::usecase::agent_session::agent_session_launch::AgentSessionLaunchUsecase;
-use crate::usecase::agent_session::agent_session_launch::ExecutionTreeCacheReleaseError;
 use crate::usecase::agent_session::agent_session_launch::ProviderAgentRuntime;
 use crate::usecase::agent_session::agent_session_launch::StartedExecutionTreeRegistrationError;
 #[cfg(test)]
@@ -233,8 +232,6 @@ pub struct RecordingStartedExecutionTrees {
     pub operation_lock: Arc<tokio::sync::Mutex<()>>,
     pub tree_ids: Mutex<Vec<String>>,
     pub failure: Option<StartedExecutionTreeRegistrationError>,
-    pub releases: Mutex<Vec<String>>,
-    pub release_failure: Mutex<Option<ExecutionTreeCacheReleaseError>>,
 }
 
 impl crate::usecase::agent_session::agent_session_launch::WorktreeMutationAdmission
@@ -252,22 +249,6 @@ impl crate::usecase::agent_session::agent_session_launch::WorktreeMutationAdmiss
             .map_err(|error| {
                 crate::domain::workflow::error::WorkflowError::invalid_state(error.to_string())
             })
-    }
-}
-
-#[async_trait::async_trait]
-impl crate::usecase::agent_session::agent_session_launch::ExecutionTreeCache
-    for RecordingStartedExecutionTrees
-{
-    async fn release_deleted_execution_tree(
-        &self,
-        tree_id: &str,
-    ) -> Result<(), ExecutionTreeCacheReleaseError> {
-        self.releases.lock().unwrap().push(tree_id.to_string());
-        match self.release_failure.lock().unwrap().clone() {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
     }
 }
 

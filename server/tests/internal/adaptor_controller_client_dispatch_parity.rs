@@ -485,7 +485,7 @@ pub async fn test_workflow変更_protoは実引数とruntime結果を保持す�
         if failure {
             let mut errors = gateway.errors.lock().unwrap();
             errors.start = Some(
-                releashd::test_support::integration::workflow::WorkflowError::external(
+                releashd::test_support::integration::workflow::WorkflowError::technical(
                     "start failed",
                 ),
             );

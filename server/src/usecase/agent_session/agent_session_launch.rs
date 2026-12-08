@@ -120,13 +120,6 @@ pub enum StartedExecutionTreeRegistrationError {
     Corrupt,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ExecutionTreeCacheReleaseError {
-    Store(crate::domain::failure::StorageFailure),
-    Unavailable,
-    Corrupt,
-}
-
 pub trait WorktreeMutationAdmission: Send + Sync {
     fn begin_worktree_mutation(
         &self,
@@ -138,14 +131,6 @@ pub trait WorktreeMutationAdmission: Send + Sync {
 }
 
 #[async_trait::async_trait]
-pub trait ExecutionTreeCache: Send + Sync {
-    async fn release_deleted_execution_tree(
-        &self,
-        tree_id: &str,
-    ) -> Result<(), ExecutionTreeCacheReleaseError>;
-}
-
-#[async_trait::async_trait]
 pub trait StartedExecutionTreeRegistrar: Send + Sync {
     async fn register_started_execution_tree(
         &self,
@@ -154,18 +139,16 @@ pub trait StartedExecutionTreeRegistrar: Send + Sync {
 }
 
 pub trait AgentSessionLaunchExecutionTrees:
-    StartedExecutionTreeRegistrar + WorktreeMutationAdmission + ExecutionTreeCache
+    StartedExecutionTreeRegistrar + WorktreeMutationAdmission
 {
 }
-impl<T: StartedExecutionTreeRegistrar + WorktreeMutationAdmission + ExecutionTreeCache>
-    AgentSessionLaunchExecutionTrees for T
+impl<T: StartedExecutionTreeRegistrar + WorktreeMutationAdmission> AgentSessionLaunchExecutionTrees
+    for T
 {
 }
 
 #[async_trait::async_trait]
-pub trait AgentSessionExecutionTreeLifecycle:
-    WorktreeMutationAdmission + ExecutionTreeCache
-{
+pub trait AgentSessionExecutionTreeLifecycle: WorktreeMutationAdmission {
     async fn lock_execution_tree(
         &self,
         tree_id: &str,
@@ -1098,16 +1081,6 @@ impl AgentSessionLaunchUsecase {
             log::warn!(
                 "failed to roll back AgentSession history resume after execution tree registration failure: {rollback_error:?}"
             );
-            return;
-        }
-        if let Err(error) = self
-            .execution_trees
-            .release_deleted_execution_tree(created.session().tree_location().tree_id())
-            .await
-        {
-            log::warn!(
-                "failed to release deleted AgentSession execution tree after history resume rollback: {error:?}"
-            );
         }
     }
 
@@ -1178,17 +1151,6 @@ impl AgentSessionLaunchUsecase {
             )
             .await
             .map_err(map_session_error);
-        if session_result.is_ok() {
-            if let Err(error) = self
-                .execution_trees
-                .release_deleted_execution_tree(created.session().tree_location().tree_id())
-                .await
-            {
-                log::warn!(
-                    "failed to release deleted AgentSession execution tree after launch rollback: {error:?}"
-                );
-            }
-        }
         terminal_result?;
         lifecycle_result?;
         launch_result?;

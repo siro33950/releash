@@ -1125,12 +1125,13 @@ fn test_worktreeのbase候補の配信_ブランチの名前とデフォルト�
 #[test]
 fn test_購読payload_提出済みoutputの全フィールドを保持する() {
     // Given
-    let output = crate::usecase::workflow::WorkflowGetOutputResult::Submitted {
+    let output = crate::domain::workflow::Artifact {
+        node_name: "review".into(),
         contract: Some("review-result".into()),
-        structured_output: serde_json::json!("accepted"),
+        value: crate::domain::workflow::WorkflowValue::String("accepted".into()),
         submitted_at: Some(123.5),
         request_id: Some("request-1".into()),
-        timestamp: 124.5,
+        produced_at: 124.5,
     };
     // When
     let message = payload(&StateValue::WorkflowOutput(Some(output))).unwrap();
@@ -1247,7 +1248,7 @@ fn test_実行概要の部分成功_正常木と失敗idと原因を転送して
     );
     let failures = vec![(
         "broken".into(),
-        crate::domain::workflow::WorkflowError::External("read failed".into()),
+        crate::domain::workflow::WorkflowError::technical("read failed"),
     )];
     // When / Then
     for trees in [vec![tree], vec![]] {

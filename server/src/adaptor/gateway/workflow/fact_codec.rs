@@ -21,6 +21,57 @@ struct StoredRepositoryRootFact {
     repository_root: String,
 }
 
+/// 保存した JSON の値を、domain の値にする。
+pub(crate) fn workflow_value_from_json(value: serde_json::Value) -> WorkflowValue {
+    use serde_json::Value;
+    match value {
+        Value::Null => WorkflowValue::Null,
+        Value::Bool(v) => WorkflowValue::Boolean(v),
+        Value::String(v) => WorkflowValue::String(v),
+        Value::Array(v) => {
+            WorkflowValue::List(v.into_iter().map(workflow_value_from_json).collect())
+        }
+        Value::Object(v) => WorkflowValue::Object(
+            v.into_iter()
+                .map(|(k, v)| (k, workflow_value_from_json(v)))
+                .collect(),
+        ),
+        Value::Number(n) => {
+            if let Some(v) = n.as_i64() {
+                WorkflowValue::Integer(v.into())
+            } else if let Some(v) = n.as_u64() {
+                WorkflowValue::Integer(v.into())
+            } else {
+                WorkflowValue::Number(
+                    FiniteNumber::new(n.as_f64().expect("JSON number"))
+                        .expect("finite JSON number"),
+                )
+            }
+        }
+    }
+}
+
+/// domain の値を、保存する JSON の値にする。
+pub(crate) fn workflow_value_to_json(value: &WorkflowValue) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        WorkflowValue::Null => Value::Null,
+        WorkflowValue::Boolean(v) => Value::Bool(*v),
+        WorkflowValue::String(v) => Value::String(v.clone()),
+        WorkflowValue::Integer(n) => n
+            .as_i64()
+            .map(Value::from)
+            .unwrap_or_else(|| Value::from(n.as_u64().expect("unsigned integer"))),
+        WorkflowValue::Number(n) => Value::from(n.get()),
+        WorkflowValue::List(v) => Value::Array(v.iter().map(workflow_value_to_json).collect()),
+        WorkflowValue::Object(v) => Value::Object(
+            v.iter()
+                .map(|(k, v)| (k.clone(), workflow_value_to_json(v)))
+                .collect(),
+        ),
+    }
+}
+
 pub(crate) fn terminal_event_types() -> &'static [&'static str] {
     &["execution_completed"]
 }
@@ -41,6 +92,7 @@ pub(crate) fn activity_replay_event_types() -> &'static [&'static str] {
 pub fn event_type(fact: &NodeFact) -> &'static str {
     match fact {
         NodeFact::Started(_) => "started",
+        NodeFact::ItemDefinitionsCreated(_) => "item_definitions_created",
         NodeFact::RepositoryRootObserved(_) => "repository_root_observed",
         NodeFact::SessionAttached(_) => "session_attached",
         NodeFact::CommandSpawned(_) => "command_spawned",
@@ -68,6 +120,7 @@ pub fn event_type(fact: &NodeFact) -> &'static str {
 pub fn encode_detail(fact: &NodeFact) -> Result<String, serde_json::Error> {
     match fact {
         NodeFact::Started(fact) => serde_json::to_string(fact),
+        NodeFact::ItemDefinitionsCreated(records) => serde_json::to_string(records),
         NodeFact::RepositoryRootObserved(root) => {
             serde_json::to_string(&StoredRepositoryRootFact {
                 repository_root: root.clone(),
@@ -83,7 +136,7 @@ pub fn encode_detail(fact: &NodeFact) -> Result<String, serde_json::Error> {
         NodeFact::SubmitReceived(fact) => serde_json::to_string(fact),
         NodeFact::StopReceived(fact) => serde_json::to_string(fact),
         NodeFact::DelegateResultInjected(child) => {
-            serde_json::to_string(&serde_json::json!({"childExecutionId": child}))
+            serde_json::to_string(&serde_json::json!({"childExecutionId": child.as_str()}))
         }
         NodeFact::SessionContinuationAdmitted(fact) => serde_json::to_string(fact),
         NodeFact::ArtifactProduced(fact) => serde_json::to_string(fact),
@@ -118,6 +171,9 @@ pub fn decode(event_type: &str, detail: &str) -> Result<NodeFact, NodeFactDecode
     }
 
     match event_type {
+        "item_definitions_created" => {
+            parse(event_type, detail).map(NodeFact::ItemDefinitionsCreated)
+        }
         "started" => parse(event_type, detail).map(NodeFact::Started),
         "repository_root_observed" => {
             let fact: StoredRepositoryRootFact = parse(event_type, detail)?;
@@ -151,9 +207,9 @@ pub fn decode(event_type: &str, detail: &str) -> Result<NodeFact, NodeFactDecode
                 child_execution_id: String,
             }
             let detail: Detail = parse(event_type, detail)?;
-            (!detail.child_execution_id.is_empty())
-                .then_some(NodeFact::DelegateResultInjected(detail.child_execution_id))
-                .ok_or_else(|| NodeFactDecodeError::DetailMismatch {
+            crate::domain::workflow::NodeExecutionId::new(detail.child_execution_id)
+                .map(NodeFact::DelegateResultInjected)
+                .map_err(|_| NodeFactDecodeError::DetailMismatch {
                     event_type: event_type.into(),
                     reason: "childExecutionId is required".into(),
                 })
@@ -186,6 +242,8 @@ pub fn decode(event_type: &str, detail: &str) -> Result<NodeFact, NodeFactDecode
 #[serde(remote = "StartedFact")]
 #[serde(rename_all = "camelCase")]
 struct StartedFactDetail {
+    #[serde(with = "node_definition_id_serde")]
+    pub definition_id: NodeDefinitionId,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub worktree: Option<IsolatedWorktree>,
     /// 実行木上の親参照。root の started のみ None。
@@ -217,7 +275,7 @@ struct TreeRootFactDetail {
     pub worktree_path: String,
     pub request: String,
     #[serde(with = "workflow_definition_snapshot_serde")]
-    pub definition: Option<WorkflowDefinitionContent>,
+    pub definition: Option<ResolvedWorkflowDefinition>,
     #[serde(default)]
     pub workflow_name: String,
     pub launched_as: ExecutionTreeLaunch,
@@ -335,7 +393,8 @@ struct StopReceivedFactDetail {
 struct ArtifactProducedFactDetail {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub contract: Option<String>,
-    pub value: serde_json::Value,
+    #[serde(with = "workflow_value_serde")]
+    pub value: WorkflowValue,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub request_id: Option<String>,
 }
@@ -376,7 +435,7 @@ impl<'de> Deserialize<'de> for TreeRootFact {
             root.workflow_name = root
                 .definition
                 .as_ref()
-                .map(|definition| definition.name.clone())
+                .map(|definition| definition.name().to_string())
                 .unwrap_or_default();
         }
         Ok(root)
@@ -401,52 +460,249 @@ payload_serde!(SubmitReceivedFact, SubmitReceivedFactDetail);
 payload_serde!(StopReceivedFact, StopReceivedFactDetail);
 payload_serde!(ArtifactProducedFact, ArtifactProducedFactDetail);
 payload_serde!(ApprovalGrantedFact, ApprovalGrantedFactDetail);
-mod workflow_definition_snapshot_serde {
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "ItemDefinitionRecord", rename_all = "camelCase")]
+struct StoredItemDefinitionRecord {
+    #[serde(with = "node_definition_id_serde")]
+    id: NodeDefinitionId,
+    #[serde(with = "node_definition_id_serde")]
+    source: NodeDefinitionId,
+    item_index: usize,
+}
+payload_serde!(ItemDefinitionRecord, StoredItemDefinitionRecord);
+
+mod node_definition_id_serde {
+    use serde::{Deserializer, Serializer};
+
+    use super::NodeDefinitionId;
+
+    pub(super) fn serialize<S>(id: &NodeDefinitionId, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(id.as_str())
+    }
+
+    pub(super) fn deserialize<'de, D>(deserializer: D) -> Result<NodeDefinitionId, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        NodeDefinitionId::new(value).map_err(serde::de::Error::custom)
+    }
+}
+
+mod workflow_value_serde {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-    use super::WorkflowDefinitionContent;
+    use super::{workflow_value_from_json, workflow_value_to_json, WorkflowValue};
+
+    pub(super) fn serialize<S>(value: &WorkflowValue, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        workflow_value_to_json(value).serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D>(deserializer: D) -> Result<WorkflowValue, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        serde_json::Value::deserialize(deserializer).map(workflow_value_from_json)
+    }
+}
+
+use std::collections::BTreeMap;
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "ResolvedNodeDefinition", rename_all = "camelCase")]
+struct StoredResolvedNodeDefinition {
+    id: NodeDefinitionId,
+    name: String,
+    source: Option<NodeDefinitionId>,
+    kind: ResolvedNodeKind,
+    artifact: Option<String>,
+    input: Vec<InputParam>,
+    completion: ResolvedNodeCompletion,
+    worktree: Option<WorktreeMode>,
+}
+payload_serde!(ResolvedNodeDefinition, StoredResolvedNodeDefinition);
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "ResolvedNodeKind", rename_all = "camelCase")]
+enum StoredResolvedNodeKind {
+    Command(CommandSpec),
+    Session(SessionSpec),
+    Fanout(ResolvedFanoutSpec),
+    Sequence(ResolvedSequenceSpec),
+}
+payload_serde!(ResolvedNodeKind, StoredResolvedNodeKind);
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "ResolvedFanoutSpec", rename_all = "camelCase")]
+struct StoredResolvedFanoutSpec {
+    children: Vec<ResolvedChildEntry>,
+    items: Option<ResolvedItemsSource>,
+}
+payload_serde!(ResolvedFanoutSpec, StoredResolvedFanoutSpec);
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "ResolvedSequenceSpec", rename_all = "camelCase")]
+struct StoredResolvedSequenceSpec {
+    entry: NodeDefinitionId,
+    children: Vec<ResolvedChildEntry>,
+}
+payload_serde!(ResolvedSequenceSpec, StoredResolvedSequenceSpec);
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "ResolvedChildEntry", rename_all = "camelCase")]
+struct StoredResolvedChildEntry {
+    node: NodeDefinitionId,
+    name: String,
+    inputs: Vec<(String, ResolvedInputSource)>,
+    rules: Vec<ResolvedRule>,
+}
+payload_serde!(ResolvedChildEntry, StoredResolvedChildEntry);
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "ResolvedInputSource", rename_all = "camelCase")]
+enum StoredResolvedInputSource {
+    Request {
+        field_path: FieldPath,
+    },
+    Item {
+        field_path: FieldPath,
+    },
+    ParentParameter {
+        parameter: String,
+        field_path: FieldPath,
+    },
+    NodeArtifact {
+        node: NodeDefinitionId,
+        field_path: FieldPath,
+    },
+}
+payload_serde!(ResolvedInputSource, StoredResolvedInputSource);
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "ResolvedItemsSource", rename_all = "camelCase")]
+enum StoredResolvedItemsSource {
+    Literal(Vec<WorkflowValue>),
+    ArtifactField {
+        node: NodeDefinitionId,
+        field_path: FieldPath,
+    },
+}
+payload_serde!(ResolvedItemsSource, StoredResolvedItemsSource);
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "ResolvedRule", rename_all = "camelCase")]
+enum StoredResolvedRule {
+    When {
+        on: Predicate<String>,
+        then: NodeDefinitionId,
+        next: NodeDefinitionId,
+    },
+    Switch {
+        on: String,
+        cases: BTreeMap<String, NodeDefinitionId>,
+        next: Option<NodeDefinitionId>,
+    },
+    LoopGuard {
+        max_iterations: u32,
+        on_exhausted: NodeDefinitionId,
+    },
+    Next(NodeDefinitionId),
+}
+payload_serde!(ResolvedRule, StoredResolvedRule);
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "ResolvedNodeCompletion", rename_all = "camelCase")]
+struct StoredResolvedNodeCompletion {
+    require: Option<CompletionRequirement>,
+    delegate: Option<ResolvedSessionDelegate>,
+}
+payload_serde!(ResolvedNodeCompletion, StoredResolvedNodeCompletion);
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "ResolvedSessionDelegate", rename_all = "camelCase")]
+struct StoredResolvedSessionDelegate {
+    child: NodeDefinitionId,
+    inputs: Vec<(String, ResolvedInputSource)>,
+    when: Predicate<String>,
+    max_iterations: u32,
+}
+payload_serde!(ResolvedSessionDelegate, StoredResolvedSessionDelegate);
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "CompletionRequirement", rename_all = "snake_case")]
+enum StoredRequirement {
+    Approval,
+}
+payload_serde!(CompletionRequirement, StoredRequirement);
+payload_serde!(NodeDefinitionId, node_definition_id_serde);
+payload_serde!(WorkflowValue, workflow_value_serde);
+
+impl Serialize for FieldPath {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.segments().serialize(serializer)
+    }
+}
+impl<'de> Deserialize<'de> for FieldPath {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Vec::<String>::deserialize(deserializer).map(FieldPath::new)
+    }
+}
+pub(super) mod workflow_definition_snapshot_serde {
+    use serde::{Deserializer, Serializer};
+
+    use super::{
+        BTreeMap, NodeDefinitionId, ResolvedNodeDefinition, ResolvedWorkflowDefinition, SchemaDef,
+    };
+    use serde::{Deserialize, Serialize};
+    #[derive(Serialize)]
+    struct SnapshotRef<'a> {
+        name: &'a str,
+        description: &'a str,
+        schemas: &'a BTreeMap<String, SchemaDef>,
+        nodes: Vec<&'a ResolvedNodeDefinition>,
+        entry: &'a NodeDefinitionId,
+    }
+    #[derive(Deserialize)]
+    struct Snapshot {
+        name: String,
+        description: String,
+        schemas: BTreeMap<String, SchemaDef>,
+        nodes: Vec<ResolvedNodeDefinition>,
+        entry: NodeDefinitionId,
+    }
 
     pub(super) fn serialize<S>(
-        definition: &Option<WorkflowDefinitionContent>,
+        definition: &Option<ResolvedWorkflowDefinition>,
         serializer: S,
     ) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
     {
-        let definition = definition.as_ref().ok_or_else(|| {
-            serde::ser::Error::custom("started fact requires a workflow definition")
-        })?;
-        #[derive(Serialize)]
-        struct Snapshot<'a> {
-            #[serde(flatten)]
-            definition: &'a WorkflowDefinitionContent,
-            entry: &'a str,
-        }
-        Snapshot {
-            definition,
-            entry: &definition.entry,
-        }
-        .serialize(serializer)
+        definition
+            .as_ref()
+            .map(|workflow| SnapshotRef {
+                name: workflow.name(),
+                description: workflow.description(),
+                schemas: workflow.schemas(),
+                nodes: workflow.nodes(),
+                entry: workflow.entry(),
+            })
+            .serialize(serializer)
     }
 
-    pub(super) fn deserialize<'de, D>(
+    pub(crate) fn deserialize<'de, D>(
         deserializer: D,
-    ) -> Result<Option<WorkflowDefinitionContent>, D::Error>
+    ) -> Result<Option<ResolvedWorkflowDefinition>, D::Error>
     where
         D: Deserializer<'de>,
     {
-        #[derive(Deserialize)]
-        struct Snapshot {
-            entry: String,
-            #[serde(flatten)]
-            definition: WorkflowDefinitionContent,
-        }
-        let Snapshot {
-            mut definition,
-            entry,
-        } = Snapshot::deserialize(deserializer)?;
-        definition.entry = entry;
-        Ok(Some(definition))
+        Option::<Snapshot>::deserialize(deserializer)?
+            .map(|snapshot| {
+                ResolvedWorkflowDefinition::restore(
+                    snapshot.name,
+                    snapshot.description,
+                    snapshot.schemas,
+                    snapshot.nodes,
+                    snapshot.entry,
+                )
+            })
+            .transpose()
+            .map_err(serde::de::Error::custom)
     }
 }
 

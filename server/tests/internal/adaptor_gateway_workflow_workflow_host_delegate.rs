@@ -1544,7 +1544,8 @@ nodes:
 schemas:
   result: {type: object, properties: {passed: {type: boolean}, task: {type: string}}, required: [passed, task]}
 "#;
-    let definition: WorkflowDefinitionContent = serde_saphyr::from_str(source).unwrap();
+    let definition: WorkflowDefinitionContent =
+        releashd::test_support::integration::workflow::parse_workflow_yaml(source).unwrap();
     let expected_inputs = definition
         .node_by_name("worker")
         .unwrap()

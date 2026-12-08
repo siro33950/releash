@@ -370,14 +370,16 @@ pub(crate) mod test_support {
             releashd::test_support::integration::workflow::RuntimeCommitSnapshot::from_execution(
                 &commit.after,
             )
-            .map_err(|error| WorkflowError::external(error.to_string()))
+            .map_err(|error| WorkflowError::technical(error.to_string()))
         }
 
         async fn finish_control_plane_commit(
             &self,
             _worktree_path: &str,
             _snapshot: &releashd::test_support::integration::workflow::RuntimeCommitSnapshot,
-            _outcome: Option<releashd::test_support::integration::workflow::NodeOutcome>,
+            _outcome: Option<
+                releashd::test_support::integration::workflow::ExecutionAdvanceDecision,
+            >,
         ) -> Result<(), WorkflowError> {
             Ok(())
         }

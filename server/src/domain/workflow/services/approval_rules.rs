@@ -41,3 +41,13 @@ pub fn should_auto_approve_workflow_approval(
 #[cfg(test)]
 #[path = "approval_rules_test.rs"]
 mod approval_rules_tests;
+
+/// 自動承認する NodeExecution を選ぶ。`nodes` のうち、承認待ちの最初のものである。
+pub fn auto_approval_target(
+    nodes: &[crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecution],
+) -> Option<&crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecution> {
+    nodes.iter().find(|node| {
+        node.status
+            == crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecutionStatus::WaitingApproval
+    })
+}

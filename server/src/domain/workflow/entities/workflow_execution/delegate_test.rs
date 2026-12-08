@@ -1,6 +1,7 @@
 use super::*;
 use crate::domain::workflow::{
-    CommandSpec, NodeCompletion, NodeKind, Predicate, SessionDelegate, SessionSpec,
+    CommandSpec, NodeCompletion, NodeDefinition, NodeKind, Predicate, SessionDelegate, SessionSpec,
+    WorkflowDefinitionContent,
 };
 use serde_json::json;
 
@@ -295,7 +296,7 @@ fn test_delegate_提出で発火し同じsessionで再提出し上限後は最�
 #[test]
 fn test_delegate_上限後の提出は最後のchild結果でsequenceのgive_upへ進む() {
     // Given
-    let workflow: WorkflowDefinitionContent = serde_saphyr::from_str(
+    let workflow: WorkflowDefinitionContent = crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(
         r#"
 name: delegate-routing
 description: test
@@ -535,7 +536,8 @@ fn test_delegate_承認だけではchild待ちと未成立の続行を完了で�
 }
 
 fn execution_from_source(source: &str) -> (ExecutionTree, impl FnMut() -> String) {
-    let workflow: WorkflowDefinitionContent = serde_saphyr::from_str(source).unwrap();
+    let workflow: WorkflowDefinitionContent =
+        crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(source).unwrap();
     let errors = crate::domain::workflow::services::validation::validate_all(&workflow);
     assert!(errors.is_empty(), "{errors:?}");
     let mut execution = ExecutionTree::restore_runtime(ExecutionTreeRestore {

@@ -7,38 +7,38 @@ mod error_tests {
     fn test_session操作を経由してもworkflowの失敗分類を保持する() {
         // Given / When / Then
         for error in [
-            WorkflowError::Store(
+            WorkflowError::Technical(crate::domain::workflow::WorkflowTechnicalFailure::Store(
                 crate::domain::failure::StorageFailure::from(
                     crate::domain::local_event::CommitBatchError::QueueBusy,
                 )
                 .with_message("busy"),
-            ),
-            WorkflowError::Store(
+            )),
+            WorkflowError::Technical(crate::domain::workflow::WorkflowTechnicalFailure::Store(
                 crate::domain::failure::StorageFailure::from(
                     crate::domain::local_event::CommitBatchError::PayloadConflict,
                 )
                 .with_message("repair"),
-            ),
+            )),
             WorkflowError::Technical(crate::domain::failure::TechnicalFailure {
                 nature: crate::domain::failure::TechnicalFailureNature::Cancelled,
                 message: "query cancelled".into(),
             }),
-            WorkflowError::External("internal".into()),
+            WorkflowError::technical("internal"),
             WorkflowError::IncompatibleStoredEvent("version".into()),
             WorkflowError::CorruptStoredState("corrupt".into()),
-            WorkflowError::Store(
+            WorkflowError::Technical(crate::domain::workflow::WorkflowTechnicalFailure::Store(
                 (crate::domain::failure::TechnicalFailure {
                     nature: crate::domain::failure::TechnicalFailureNature::TimedOut,
                     message: "failure".into(),
                 })
                 .into(),
-            ),
+            )),
             WorkflowError::Conflict("revision".into()),
         ] {
             let expected = match &error {
-                WorkflowError::Store(failure) => {
-                    AgentSessionLifecycleUsecaseError::Store(failure.clone())
-                }
+                WorkflowError::Technical(
+                    crate::domain::workflow::WorkflowTechnicalFailure::Store(failure),
+                ) => AgentSessionLifecycleUsecaseError::Store(failure.clone()),
                 WorkflowError::CorruptStoredState(_) => AgentSessionLifecycleUsecaseError::Corrupt,
                 WorkflowError::Conflict(_) => {
                     AgentSessionLifecycleUsecaseError::Conflict(error.clone().into())
@@ -82,9 +82,10 @@ mod error_tests {
 
     #[test]
     fn test_workflowの結果不明を一時的なstore失敗に変えない() {
-        let error = WorkflowError::Store(
-            crate::domain::local_event::CommitBatchError::AppendOutcomeUnknown.into(),
-        );
+        let error =
+            WorkflowError::Technical(crate::domain::workflow::WorkflowTechnicalFailure::Store(
+                crate::domain::local_event::CommitBatchError::AppendOutcomeUnknown.into(),
+            ));
         // When / Then
         assert_eq!(
             map_workflow_error(error),
@@ -119,8 +120,8 @@ mod error_tests {
             E::Terminal(T::InvalidOperation("invalid".into())),
             E::Terminal(T::StaleAttachment),
             E::Terminal(T::OwnerConflict),
-            E::Workflow(crate::domain::workflow::WorkflowError::External(
-                "workflow".into(),
+            E::Workflow(crate::domain::workflow::WorkflowError::technical(
+                "workflow",
             )),
         ] {
             assert_eq!(error.technical_failure(), None);

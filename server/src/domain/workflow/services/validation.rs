@@ -699,7 +699,7 @@ fn collect_fanout_items_errors(workflow: &WorkflowDefinitionContent) -> Vec<Vali
 
         enum ElementShape<'a> {
             Contract(String),
-            Literals(&'a [serde_json::Value]),
+            Literals(&'a [crate::domain::workflow::WorkflowValue]),
         }
 
         let element_shape = match items {

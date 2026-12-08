@@ -163,16 +163,17 @@ fn test_node参照解決_未知キーと成果のない子と非objectを絶対�
 #[test]
 fn test_node参照解決_包含cycleへの再訪をその段で打ち切る() {
     // Given
-    let workflow: WorkflowDefinitionContent = serde_saphyr::from_str(
-        r#"
+    let workflow: WorkflowDefinitionContent =
+        crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(
+            r#"
 name: cycle-schema
 description: test
 nodes:
   main: {sequence: {children: [part]}}
   part: {fanout: {children: [main]}}
 "#,
-    )
-    .unwrap();
+        )
+        .unwrap();
 
     // When
     let result = resolve_node_field_path(
@@ -190,8 +191,9 @@ nodes:
 #[test]
 fn test_node参照解決_非objectのcommand契約と参照不能な成果を区別する() {
     // Given
-    let workflow: WorkflowDefinitionContent = serde_saphyr::from_str(
-        r#"
+    let workflow: WorkflowDefinitionContent =
+        crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(
+            r#"
 name: invalid-schema
 description: test
 schemas: {text: string}
@@ -200,8 +202,8 @@ nodes:
   silent: {session: {provider: codex}}
   missing: {session: {provider: codex}, artifact: missing}
 "#,
-    )
-    .unwrap();
+        )
+        .unwrap();
 
     // When / Then
     assert_eq!(
@@ -227,8 +229,9 @@ nodes:
 #[test]
 fn test_node参照解決_合成子経由の非object契約をleafの直前段に帰属させる() {
     // Given
-    let workflow: WorkflowDefinitionContent = serde_saphyr::from_str(
-        r#"
+    let workflow: WorkflowDefinitionContent =
+        crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(
+            r#"
 name: nonobject-leaf
 description: test
 schemas: {text: string}
@@ -237,8 +240,8 @@ nodes:
   part: {sequence: {children: [bad]}}
   bad: {command: check, artifact: text}
 "#,
-    )
-    .unwrap();
+        )
+        .unwrap();
     for (name, path, expected) in [
         (
             "main",
@@ -275,8 +278,9 @@ nodes:
 #[test]
 fn test_node参照解決_訪問済み集合は要求されたpathごとに閉じる() {
     // Given
-    let workflow: WorkflowDefinitionContent = serde_saphyr::from_str(
-        r#"
+    let workflow: WorkflowDefinitionContent =
+        crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(
+            r#"
 name: shared-schema
 description: test
 nodes:
@@ -285,8 +289,8 @@ nodes:
   right: {sequence: {children: [shared]}}
   shared: {command: check}
 "#,
-    )
-    .unwrap();
+        )
+        .unwrap();
     for side in ["left", "right"] {
         // When
         let result = resolve_node_field_path(
@@ -309,8 +313,9 @@ nodes:
 #[test]
 fn test_node参照解決_fanout内のsequenceとfanoutを経由してleafへ届く() {
     // Given
-    let workflow: WorkflowDefinitionContent = serde_saphyr::from_str(
-        r#"
+    let workflow: WorkflowDefinitionContent =
+        crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(
+            r#"
 name: nested-fanout
 description: test
 nodes:
@@ -320,8 +325,8 @@ nodes:
   leaf: {command: check}
   missing: {session: {provider: codex}, artifact: unknown}
 "#,
-    )
-    .unwrap();
+        )
+        .unwrap();
     let node = workflow.node_by_name("main").unwrap();
 
     // When
@@ -940,11 +945,14 @@ mod reference_path_test {
     #[test]
     fn test_正本サンプルのfanout配線_統合と整合確認と修正統合へ同じslot集合を渡す() {
         // Given
-        let workflow: WorkflowDefinitionContent = serde_saphyr::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../workflows/examples/full-cycle-development.yml"
-        )))
-        .unwrap();
+        let workflow: WorkflowDefinitionContent =
+            crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(include_str!(
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../workflows/examples/full-cycle-development.yml"
+                )
+            ))
+            .unwrap();
         let implementations = serde_json::json!({"0": {"verify_task": {"task_id": "one", "complete": true}}, "1": {"verify_task": {"task_id": "two", "complete": false}}});
         let fixes = serde_json::json!({"0": {"verify_fix": {"complete": true}}, "2": {"verify_fix": {"complete": false}}});
         let artifacts = HashMap::from([
@@ -986,8 +994,9 @@ mod reference_path_test {
 #[test]
 fn test_node参照解決_委任先の成果と隔離worktreeを正しいnodeから解決する() {
     // Given
-    let workflow: WorkflowDefinitionContent = serde_saphyr::from_str(
-        r#"
+    let workflow: WorkflowDefinitionContent =
+        crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(
+            r#"
 name: delegated-reference
 description: test
 schemas:
@@ -1009,8 +1018,8 @@ nodes:
       delegate: {child: isolated, when: passed, max_iterations: 1}
   isolated: {session: {provider: codex}, worktree: isolated}
 "#,
-    )
-    .unwrap();
+        )
+        .unwrap();
     for (name, path, schema) in [
         ("main", "child.worker.passed", SchemaDef::Boolean),
         ("main", "worktree.path", SchemaDef::String { r#enum: None }),

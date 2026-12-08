@@ -62,7 +62,9 @@ pub trait ProviderExecutionTreeStopTransaction: Send + Sync {
         ProviderLifecycleIngressUsecaseError,
     >;
 
-    /// provider の Stop を記録し、実行木を先へ進める処理を返す。
+    /// provider の Stop を実行木に記録し、続けて provider lifecycle の event を記録して、実行木を先へ進める処理を返す。
+    /// 実行木への記録が確定した後に lifecycle の event の記録が失敗しても、Stop の受理は成功のままにする。
+    /// 返した処理が失敗を返すのは、実行木を先へ進められなかったときだけ。
     /// 返した処理は、呼び出し側が provider lifecycle slot の lock を放してから待つ。
     async fn commit_provider_stop(
         &self,

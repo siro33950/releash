@@ -142,7 +142,7 @@ fn conflict_progress(error: &WorkspaceStateError) -> Option<AttemptProgress> {
 
 fn workflow_error(error: WorkspaceStateError) -> WorkflowError {
     match error {
-        WorkspaceStateError::Technical(error) => WorkflowError::Technical(error),
+        WorkspaceStateError::Technical(error) => WorkflowError::Technical(error.into()),
         WorkspaceStateError::VersionConflict => WorkflowError::Conflict(error.to_string()),
         WorkspaceStateError::InvalidLayout => WorkflowError::CorruptStoredState(error.to_string()),
     }

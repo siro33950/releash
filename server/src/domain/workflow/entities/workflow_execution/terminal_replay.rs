@@ -29,6 +29,7 @@ impl ExecutionTree {
             pending_restart: None,
             delegates: HashMap::new(),
             pending_empty_fanout: None,
+            replayed: Default::default(),
             runtime: ExecutionTreeView {
                 id: tree_id.to_string(),
                 workflow_name: root.workflow_name.clone(),
@@ -68,7 +69,7 @@ impl ExecutionTree {
     }
 
     fn restore_terminal_artifacts(&mut self) {
-        let mut children: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut children: HashMap<NodeExecutionId, Vec<usize>> = HashMap::new();
         for (index, node) in self.runtime.node_executions.iter().enumerate() {
             if node.superseded_by.is_some() {
                 continue;
@@ -103,7 +104,7 @@ impl ExecutionTree {
                     })
                     .max()
                     .unwrap_or(0);
-                let mut values = serde_json::Map::new();
+                let mut values = std::collections::BTreeMap::new();
                 for child_index in child_indices {
                     let child = &self.runtime.node_executions[*child_index];
                     if child.status != RuntimeNodeExecutionStatus::Completed
@@ -124,12 +125,9 @@ impl ExecutionTree {
                         }
                         _ => child.node_name.clone(),
                     };
-                    values.insert(
-                        key,
-                        child.artifact.clone().unwrap_or(serde_json::Value::Null),
-                    );
+                    values.insert(key, child.artifact.clone().unwrap_or(WorkflowValue::Null));
                 }
-                artifact = Some(serde_json::Value::Object(values));
+                artifact = Some(WorkflowValue::Object(values));
             } else if node.kind == NodeKindName::Session {
                 if let Some(child) = child_indices
                     .iter()
@@ -143,11 +141,12 @@ impl ExecutionTree {
                                 .is_some_and(ExecutionParentRef::is_delegate_child)
                     })
                 {
-                    if let (Some(object), Some(value)) = (
-                        artifact.as_mut().and_then(serde_json::Value::as_object_mut),
-                        child.artifact.as_ref(),
-                    ) {
-                        object.insert("child".into(), value.clone());
+                    if let Some(updated) = artifact
+                        .as_ref()
+                        .zip(child.artifact.as_ref())
+                        .and_then(|(object, value)| object.with_field("child", value.clone()))
+                    {
+                        artifact = Some(updated);
                     }
                 }
             }

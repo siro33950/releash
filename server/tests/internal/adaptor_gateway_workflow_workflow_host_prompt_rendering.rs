@@ -9,11 +9,12 @@ use tempfile::TempDir;
 #[tokio::test]
 pub async fn test_fanout集約command_fixtureのjqがmapの全slotのlgtmを判定する() {
     // Given
-    let workflow: WorkflowDefinitionContent = serde_saphyr::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/src/adaptor/gateway/workflow/fixtures/valid/fanout-command-reducer.yml"
-    )))
-    .unwrap();
+    let workflow: WorkflowDefinitionContent =
+        releashd::test_support::integration::workflow::parse_workflow_yaml(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/adaptor/gateway/workflow/fixtures/valid/fanout-command-reducer.yml"
+        )))
+        .unwrap();
     let command = workflow.node_by_name("judge").unwrap().command().unwrap();
     let cwd = TempDir::new().unwrap();
 

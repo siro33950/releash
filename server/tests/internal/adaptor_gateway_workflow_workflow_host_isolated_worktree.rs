@@ -2,7 +2,7 @@ use crate::adaptor_gateway_workflow_workflow_host_test_helpers::*;
 use releashd::test_support::integration::platform::FailureRecordStore;
 use releashd::test_support::integration::workflow::current_timestamp;
 use releashd::test_support::integration::workflow::ControlPlaneCommitCandidate;
-use releashd::test_support::integration::workflow::ManagedWorktreeResolver;
+use releashd::test_support::integration::workflow::ManagedWorktreeService;
 use releashd::test_support::integration::workflow::NodeExecutionStatus;
 use releashd::test_support::integration::workflow::NodeKindName;
 use releashd::test_support::integration::workflow::NodeStart;
@@ -1165,16 +1165,13 @@ pub async fn test_session再開_fanoutの準備中は起動を待ち兄弟を取
 struct CanonicalizingWorktreeResolver;
 
 #[async_trait::async_trait]
-impl ManagedWorktreeResolver for CanonicalizingWorktreeResolver {
+impl ManagedWorktreeService for CanonicalizingWorktreeResolver {
     async fn resolve(
         &self,
-        path: String,
-    ) -> Result<String, releashd::test_support::integration::workflow::ManagedWorktreeResolverError>
-    {
+        path: &str,
+    ) -> Result<String, releashd::test_support::integration::workflow::WorkflowError> {
         releashd::test_support::integration::workflow::normalize_worktree_filter_path(&path)
-            .map_err(
-            releashd::test_support::integration::workflow::ManagedWorktreeResolverError::Validation,
-        )
+            .map_err(releashd::test_support::integration::workflow::WorkflowError::Validation)
     }
 }
 

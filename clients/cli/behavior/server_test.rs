@@ -422,3 +422,5 @@ fn test_b026_並行起動_一つのサーバだけが起動する() {
     assert_eq!(std::fs::read(&discovery_file).unwrap(), running);
     assert_eq!(home.servers(), vec![process]);
 }
+
+mod workflow_identity;

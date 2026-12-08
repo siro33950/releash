@@ -280,7 +280,7 @@ fn test_node起動_起動済みのleafと終了したleafは再起動しない()
         ));
         let leaf = next_leaf(
             execution
-                .start_root(&mut id_source(), 1.0)
+                .start_root(&mut id_source(), &mut definition_id_source(), 1.0)
                 .unwrap()
                 .decision,
         );
@@ -369,7 +369,12 @@ nodes:
 "#,
     );
     let mut new_id = id_source();
-    let leaf = next_leaf(execution.start_root(&mut new_id, 1.0).unwrap().decision);
+    let leaf = next_leaf(
+        execution
+            .start_root(&mut new_id, &mut definition_id_source(), 1.0)
+            .unwrap()
+            .decision,
+    );
 
     // When
     assert_eq!(leaf.node_name, "a");
@@ -442,7 +447,12 @@ nodes:
 "#,
     );
     let mut new_id = id_source();
-    let leaf = next_leaf(execution.start_root(&mut new_id, 1.0).unwrap().decision);
+    let leaf = next_leaf(
+        execution
+            .start_root(&mut new_id, &mut definition_id_source(), 1.0)
+            .unwrap()
+            .decision,
+    );
 
     // When
     let completed = finish_leaf(&mut execution, &leaf, None, &mut new_id);
@@ -478,7 +488,12 @@ nodes:
 "#,
     );
     let mut new_id = id_source();
-    let leaf = next_leaf(execution.start_root(&mut new_id, 1.0).unwrap().decision);
+    let leaf = next_leaf(
+        execution
+            .start_root(&mut new_id, &mut definition_id_source(), 1.0)
+            .unwrap()
+            .decision,
+    );
 
     // When
     let leaf = next_leaf(
@@ -526,7 +541,12 @@ fn test_sequenceの多段参照_配線と辺とfanout展開へ統合mapの値を
         )
         .unwrap();
         let mut new_id = id_source();
-        let leaf = next_leaf(execution.start_root(&mut new_id, 1.0).unwrap().decision);
+        let leaf = next_leaf(
+            execution
+                .start_root(&mut new_id, &mut definition_id_source(), 1.0)
+                .unwrap()
+                .decision,
+        );
         let scan = json!({"ok": true, "has_open_threads": has_open_threads, "status": status, "tasks": ["first", "second"]});
 
         // When
@@ -626,7 +646,9 @@ fn test_fanoutの成果_itemsの有無と複数childrenでキーが決まり空�
     ] {
         let mut execution = fanout_execution(children, items);
         let mut new_id = id_source();
-        let started = execution.start_root(&mut new_id, 1.0).unwrap();
+        let started = execution
+            .start_root(&mut new_id, &mut definition_id_source(), 1.0)
+            .unwrap();
         let mut events = started.events;
 
         // When
@@ -797,7 +819,12 @@ fn test_fanoutの多段参照_名前と添字とsequence経由で入力束縛と
     )
     .unwrap();
     let mut new_id = id_source();
-    let leaf = next_leaf(execution.start_root(&mut new_id, 1.0).unwrap().decision);
+    let leaf = next_leaf(
+        execution
+            .start_root(&mut new_id, &mut definition_id_source(), 1.0)
+            .unwrap()
+            .decision,
+    );
     let named = json!({"passed": true, "tasks": ["first", "second"]});
     let indexed = json!({"passed": false, "tasks": []});
     let nested = json!({"passed": true, "tasks": ["third", "fourth"]});
@@ -877,7 +904,12 @@ fn test_fanoutの辺_確定したmapのwhenとswitchとsequence経由で次のle
         )
         .unwrap();
         let mut new_id = id_source();
-        let mut leaf = next_leaf(execution.start_root(&mut new_id, 1.0).unwrap().decision);
+        let mut leaf = next_leaf(
+            execution
+                .start_root(&mut new_id, &mut definition_id_source(), 1.0)
+                .unwrap()
+                .decision,
+        );
 
         // When
         assert_eq!(leaf.node_name, "a");
@@ -1007,7 +1039,12 @@ nodes:
 "#,
     );
     let mut new_id = id_source();
-    let leaf = next_leaf(execution.start_root(&mut new_id, 1.0).unwrap().decision);
+    let leaf = next_leaf(
+        execution
+            .start_root(&mut new_id, &mut definition_id_source(), 1.0)
+            .unwrap()
+            .decision,
+    );
     assert_eq!(
         execution.mark_node_waiting_approval(&leaf.node_execution_id, 2.0),
         TransitionOutcome::Applied
@@ -1049,7 +1086,12 @@ fn test_completion要求_全node種別で本来の完了条件後に承認を待
             let mut execution = execution(&source);
             let mut new_id = id_source();
             // When
-            let leaf = next_leaf(execution.start_root(&mut new_id, 1.0).unwrap().decision);
+            let leaf = next_leaf(
+                execution
+                    .start_root(&mut new_id, &mut definition_id_source(), 1.0)
+                    .unwrap()
+                    .decision,
+            );
             let completed_events = if leaf.kind == LeafKind::Session {
                 execution.record_node_completion_signal(
                     &leaf.node_execution_id,
@@ -1231,7 +1273,11 @@ fn test_attempt置換_古い実行だけが進行対象から外れる() {
 fn test_command反映判定_実行木とnodeとattemptが一致するrunningだけを受理する() {
     // Given
     let mut tree = execution("name: wf\ndescription: test\nnodes:\n  main:\n    command: true\n");
-    let leaf = next_leaf(tree.start_root(&mut id_source(), 1.0).unwrap().decision);
+    let leaf = next_leaf(
+        tree.start_root(&mut id_source(), &mut definition_id_source(), 1.0)
+            .unwrap()
+            .decision,
+    );
     let id = &leaf.node_execution_id;
     // When / Then
     assert!(tree.validate_command_attempt(id, "main", 1).is_ok());
@@ -1254,7 +1300,11 @@ fn session_tree() -> (ExecutionTree, LeafStart) {
     let mut tree = execution(
         "name: wf\ndescription: test\nnodes:\n  main:\n    session:\n      provider: claude\n",
     );
-    let leaf = next_leaf(tree.start_root(&mut id_source(), 1.0).unwrap().decision);
+    let leaf = next_leaf(
+        tree.start_root(&mut id_source(), &mut definition_id_source(), 1.0)
+            .unwrap()
+            .decision,
+    );
     assert_eq!(
         tree.attach_node_session(&leaf.node_execution_id, "session-1".to_string(), 1.5),
         TransitionOutcome::Applied
@@ -1326,7 +1376,12 @@ fn test_session再開_プロセスが居るか不明なnodeとsession以外と�
     let (tree, leaf) = session_tree();
     let mut command =
         execution("name: wf\ndescription: test\nnodes:\n  main:\n    command: 'true'\n");
-    let command_leaf = next_leaf(command.start_root(&mut id_source(), 1.0).unwrap().decision);
+    let command_leaf = next_leaf(
+        command
+            .start_root(&mut id_source(), &mut definition_id_source(), 1.0)
+            .unwrap()
+            .decision,
+    );
     // When / Then
     for presence in [P::Live, P::Unknown] {
         assert_eq!(
@@ -2431,7 +2486,8 @@ pub(crate) mod tests {
     // --- 実行木（#1463）: 合成子の再帰実行 -----------------------------------
 
     use crate::domain::workflow::{
-        ChildEntry, CommandSpec, FanoutSpec, NodeCompletion, NodeKind, Rule, SequenceSpec,
+        ChildEntry, CommandSpec, FanoutSpec, NodeCompletion, NodeDefinition, NodeKind, Rule,
+        SequenceSpec, WorkflowDefinitionContent,
     };
 
     fn tree_command_node(name: &str) -> NodeDefinition {
@@ -2502,7 +2558,9 @@ pub(crate) mod tests {
         let mut execution = tree_execution(vec![tree_sequence_node("main", vec![entry]), command]);
         execution.request = Some("document body".to_string());
         let mut new_id = tree_id_source();
-        let started = execution.start_root(&mut new_id, 1.0).unwrap();
+        let started = execution
+            .start_root(&mut new_id, &mut definition_id_source(), 1.0)
+            .unwrap();
         let ExecutionAdvanceDecision::StartNodes(leaves) = started.decision else {
             panic!("command leaf must start");
         };
@@ -2581,10 +2639,12 @@ pub(crate) mod tests {
         ]);
         let mut new_id = tree_id_source();
 
-        let applied = execution.start_root(&mut new_id, 1.0).unwrap();
+        let applied = execution
+            .start_root(&mut new_id, &mut definition_id_source(), 1.0)
+            .unwrap();
         // When / Then
         assert_eq!(
-            started_names(&applied.events),
+            started_names(&applied.facts),
             ["main", "fan", "part", "s1", "solo"]
         );
         let ExecutionAdvanceDecision::StartNodes(leaves) = applied.decision else {
@@ -2673,7 +2733,9 @@ pub(crate) mod tests {
         ]);
         let mut new_id = tree_id_source();
 
-        let applied = execution.start_root(&mut new_id, 1.0).unwrap();
+        let applied = execution
+            .start_root(&mut new_id, &mut definition_id_source(), 1.0)
+            .unwrap();
         let ExecutionAdvanceDecision::StartNodes(leaves) = applied.decision else {
             panic!("start must yield the inner leaf");
         };
@@ -2743,7 +2805,9 @@ pub(crate) mod tests {
         ];
         let mut live = tree_execution(nodes.clone());
         let mut new_id = tree_id_source();
-        let applied = live.start_root(&mut new_id, 1.0).unwrap();
+        let applied = live
+            .start_root(&mut new_id, &mut definition_id_source(), 1.0)
+            .unwrap();
         let ExecutionAdvanceDecision::StartNodes(leaves) = applied.decision else {
             panic!("start must yield the inner-a leaf");
         };
@@ -2855,7 +2919,9 @@ pub(crate) mod tests {
         ]);
         let mut new_id = tree_id_source();
 
-        let applied = execution.start_root(&mut new_id, 1.0).unwrap();
+        let applied = execution
+            .start_root(&mut new_id, &mut definition_id_source(), 1.0)
+            .unwrap();
         let ExecutionAdvanceDecision::StartNodes(leaves) = applied.decision else {
             panic!("start must yield one fix leaf per lane");
         };
@@ -2985,7 +3051,9 @@ pub(crate) mod tests {
         ]);
         let mut new_id = tree_id_source();
 
-        let applied = execution.start_root(&mut new_id, 1.0).unwrap();
+        let applied = execution
+            .start_root(&mut new_id, &mut definition_id_source(), 1.0)
+            .unwrap();
         let ExecutionAdvanceDecision::StartNodes(leaves) = applied.decision else {
             panic!("start must yield the prepare leaf");
         };
@@ -3046,7 +3114,9 @@ pub(crate) mod tests {
         ]);
         let mut new_id = tree_id_source();
 
-        let applied = execution.start_root(&mut new_id, 1.0).unwrap();
+        let applied = execution
+            .start_root(&mut new_id, &mut definition_id_source(), 1.0)
+            .unwrap();
         let ExecutionAdvanceDecision::StartNodes(leaves) = applied.decision else {
             panic!("start must yield one worker leaf per lane");
         };
@@ -3128,7 +3198,9 @@ pub(crate) mod tests {
         ]);
         let mut new_id = tree_id_source();
 
-        let applied = execution.start_root(&mut new_id, 1.0).unwrap();
+        let applied = execution
+            .start_root(&mut new_id, &mut definition_id_source(), 1.0)
+            .unwrap();
         let ExecutionAdvanceDecision::StartNodes(leaves) = applied.decision else {
             panic!("start must yield the first fix leaf");
         };
@@ -3216,7 +3288,12 @@ fn test_順序合成の成果_children外への遷移は完了でき統合成果
     // Given
     let mut execution = execution("name: test\ndescription: test\nnodes:\n  main:\n    sequence:\n      children:\n        - first:\n            rules: [{next: target_only}]\n  first: {session: {provider: codex}}\n  target_only: {session: {provider: codex}}\n");
     let mut new_id = id_source();
-    let first = next_leaf(execution.start_root(&mut new_id, 1.0).unwrap().decision);
+    let first = next_leaf(
+        execution
+            .start_root(&mut new_id, &mut definition_id_source(), 1.0)
+            .unwrap()
+            .decision,
+    );
     // When / Then
     assert_eq!(first.node_name, "first");
     let target = next_leaf(
@@ -3249,7 +3326,11 @@ fn test_archive後の起動と接続とstopは実行木を進めない() {
     // Given
     let mut tree =
         execution("name: wf\ndescription: test\nnodes:\n  main: {session: {provider: codex}}");
-    let leaf = next_leaf(tree.start_root(&mut id_source(), 1.0).unwrap().decision);
+    let leaf = next_leaf(
+        tree.start_root(&mut id_source(), &mut definition_id_source(), 1.0)
+            .unwrap()
+            .decision,
+    );
     let id = &leaf.node_execution_id;
     assert!(tree.can_start_node_process(id));
     // When / Then

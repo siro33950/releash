@@ -132,11 +132,11 @@ pub(crate) mod tests {
         // Given
         let service = service_with_metadata(
             crate::domain::workflow::WorkflowSourceFormat::Yaml,
-            Some(WorkflowError::external("read failed")),
+            Some(WorkflowError::technical("read failed")),
         );
         // When / Then
         assert!(
-            matches!(service.get_workflow("wf"), Err(WorkflowError::External(message)) if message == "read failed")
+            matches!(service.get_workflow("wf"), Err(WorkflowError::Technical(message)) if message.to_string() == "read failed")
         );
     }
     #[test]
@@ -144,7 +144,7 @@ pub(crate) mod tests {
         // Given
         let service = service_with_metadata(
             crate::domain::workflow::WorkflowSourceFormat::Yaml,
-            Some(WorkflowError::external("must not be called")),
+            Some(WorkflowError::technical("must not be called")),
         );
         // When / Then
         assert!(matches!(

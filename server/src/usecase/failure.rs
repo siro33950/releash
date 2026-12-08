@@ -36,7 +36,6 @@ macro_rules! retry_failure_from_debug {
 
 retry_failure_from_debug!(
     crate::domain::workflow::WorkflowError,
-    crate::usecase::workflow::runtime_error::WorkflowRuntimeError,
     crate::domain::provider_lifecycle::ProviderLifecycleRepositoryError,
     crate::domain::agent_session::repository::AgentSessionRepositoryError,
     crate::usecase::repository_state::error::RepositoryStateError,

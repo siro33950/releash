@@ -18,6 +18,27 @@ pub enum FailureDisposition {
 }
 
 impl NodeExecutionFailureKind {
+    /// Node の起動と実行の途中で起きた失敗 `error` を、NodeExecution の失敗の種類に分ける。
+    ///
+    /// 技術的な失敗と、保存された記録が読めない失敗は `InfrastructureCrash`、それ以外の業務の失敗は
+    /// `ValidationFailure` にする。
+    pub fn of_runtime_failure(error: &crate::domain::workflow::WorkflowError) -> Self {
+        use crate::domain::workflow::WorkflowError;
+        match error {
+            WorkflowError::Technical(_) | WorkflowError::CorruptStoredState(_) => {
+                Self::InfrastructureCrash
+            }
+            _ => Self::ValidationFailure,
+        }
+    }
+
+    /// Node の起動と実行の途中で起きた失敗 `error` を、Node の失敗の事実に記録する理由の文にする。
+    ///
+    /// 文は `workflow runtime activation failed: <失敗の表示>` である。
+    pub fn runtime_failure_reason(error: &crate::domain::workflow::WorkflowError) -> String {
+        format!("workflow runtime activation failed: {error}")
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::StartupTimeout => "startup_timeout",

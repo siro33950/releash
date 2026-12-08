@@ -12,20 +12,17 @@ use crate::adaptor::gateway::workflow::node_session_boundary::{
 use crate::adaptor::gateway::workflow::test_support::{
     seed_workflow_session_facts, WorkflowSessionFactSeed,
 };
-use crate::adaptor::gateway::workflow::workflow_host::WorkflowRuntimeHost;
-use crate::adaptor::gateway::workflow::WorkflowRuntimeCommandGateway;
+
+use crate::adaptor::gateway::workflow::WorkflowRuntimeCommandGatewayDeps;
 use crate::domain::provider_lifecycle::ProviderKind;
-use crate::domain::workflow::WorkflowDefinitionContent;
+
 use crate::infrastructure::local_api::LocalApiServer;
 use crate::terminal_subscription_acceptance::TerminalSubscriptionHarness as TerminalSurfaceRuntime;
 use crate::terminal_surface::TerminalSurfaceOwnerV1;
 use crate::usecase::agent_session::{
     AgentSessionHistoryReadUsecase, AgentSessionLaunchUsecase, AgentSessionReadUsecase,
 };
-use crate::usecase::workflow::runtime_resolver::{
-    ManagedWorktreeResolver, ManagedWorktreeResolverError, WorkflowDefinitionResolver,
-    WorkflowDefinitionResolverError,
-};
+
 use crate::usecase::workflow::WorkflowRuntimeUsecase;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -97,29 +94,6 @@ pub struct AcceptanceHistoryCandidate {
 pub struct AcceptanceHookWarning {
     pub provider: AcceptanceProvider,
     pub reason: String,
-}
-
-struct AcceptanceUnusedWorkflowDefinitionResolver;
-
-#[async_trait::async_trait]
-impl WorkflowDefinitionResolver for AcceptanceUnusedWorkflowDefinitionResolver {
-    async fn resolve(
-        &self,
-        workflow_name: &str,
-    ) -> Result<WorkflowDefinitionContent, WorkflowDefinitionResolverError> {
-        Err(WorkflowDefinitionResolverError::InvalidWorkflow(format!(
-            "agent-session acceptance host does not start workflow '{workflow_name}'"
-        )))
-    }
-}
-
-struct AcceptanceManagedWorktreeResolver;
-
-#[async_trait::async_trait]
-impl ManagedWorktreeResolver for AcceptanceManagedWorktreeResolver {
-    async fn resolve(&self, worktree_path: String) -> Result<String, ManagedWorktreeResolverError> {
-        Ok(worktree_path)
-    }
 }
 
 fn start_provider_api(
@@ -259,52 +233,42 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
                 composition.launch.clone(),
                 composition.initial_instruction.clone(),
                 composition.lifecycle.clone(),
-                composition.availability_reader.clone(),
             ));
-        let mut driver = WorkflowRuntimeHost::new_canonical(
-            data_dir.join("acceptance-workflows"),
+        let app_config = Arc::new(crate::adaptor::gateway::app_config::AppConfig::new(
+            Default::default(),
+            data_dir.join("config.json"),
+        ));
+        let (runtime, _) = crate::adaptor::controller::wiring::build_workflow_runtime_usecase(
             work.retrying.clone(),
-            Arc::new(AcceptanceUnusedWorkflowDefinitionResolver),
-            Arc::new(AcceptanceManagedWorktreeResolver),
-            composition.launch.clone(),
-            composition.initial_instruction.clone(),
-            composition.lifecycle.clone(),
-            composition.availability_reader.clone(),
-            Arc::new(crate::adaptor::gateway::workflow::RepositoryIsolatedWorktreeGateway),
-            crate::adaptor::gateway::daemon::serving(),
-        );
-        let node_processes = Arc::new(
-            crate::adaptor::gateway::workflow::node_process::WorkflowNodeProcesses::new(
-                terminal.application(),
-            ),
-        );
-        driver.node_processes = node_processes.clone();
-        let driver = Arc::new(driver);
-        let dependencies =
             crate::adaptor::gateway::workflow::workflow_host::WorkflowRuntimeDependencies {
                 store: Some(store.clone()),
-                config: None,
                 secrets: None,
-                state_changes: crate::acceptance_test_support::state_subscriptions(),
-            };
-        let gateway = Arc::new(WorkflowRuntimeCommandGateway::new_with_driver(
-            dependencies,
-            driver,
-        ));
-        let operations = Arc::new(crate::usecase::worktree_operation::WorktreeOperations::new(Arc::new(
-            crate::adaptor::gateway::repository::worktree_operation::FileWorktreeOperationLocks::new(&data_dir),
-        )));
-        let runtime = Arc::new(WorkflowRuntimeUsecase::new_with_worktree_operations(
-            work.retrying.clone(),
-            gateway,
-            Arc::new(
-                crate::adaptor::gateway::workflow::ExecutionTreeArchiveFactRepository::new(
-                    store.clone(),
+                state_changes: subscriptions.clone(),
+            },
+            WorkflowRuntimeCommandGatewayDeps {
+                session_tabs,
+                node_processes: Arc::new(
+                    crate::adaptor::gateway::workflow::node_process::WorkflowNodeProcesses::new(
+                        terminal.application(),
+                    ),
                 ),
-            ),
-            operations.clone(),
-            session_tabs,
-        ));
+                isolated_worktrees: Arc::new(
+                    crate::adaptor::gateway::workflow::RepositoryIsolatedWorktreeGateway,
+                ),
+                git_usecase: Arc::new(
+                    crate::adaptor::controller::wiring::build_repository_usecase(),
+                ),
+                app_config,
+                agent_session_launch: composition.launch.clone(),
+                agent_session_initial_instruction: composition.initial_instruction.clone(),
+                agent_session_lifecycle: composition.lifecycle.clone(),
+                provider_availability: composition.availability_reader.clone(),
+            },
+            crate::adaptor::gateway::daemon::serving(),
+            data_dir.join("acceptance-workflows"),
+        )
+        .map_err(|error| error.to_string())?;
+        let runtime = Arc::new(runtime);
         composition.execution_tree_stops.bind(runtime.clone());
         composition
             .execution_tree_registrations

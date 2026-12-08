@@ -113,7 +113,7 @@ impl ExecutionTreeArchiveFactRepository {
         timestamp: f64,
     ) -> Result<(), WorkflowError> {
         let FactLogReadBackend::Live(store) = &self.backend else {
-            return Err(WorkflowError::external("archive repository is read only"));
+            return Err(WorkflowError::technical("archive repository is read only"));
         };
         let tree_id = execution_id.to_string();
         let row = self
@@ -218,9 +218,9 @@ impl ExecutionTreeArchiveRepository for ExecutionTreeArchiveFactRepository {
                         super::super::repository::worktree::recorded_main_repo_path(path).map_err(
                             |error| match error {
                                 crate::domain::git::GitError::Technical(error) => {
-                                    WorkflowError::Technical(error)
+                                    WorkflowError::Technical(error.into())
                                 }
-                                error => WorkflowError::external(error.to_string()),
+                                error => WorkflowError::technical(error.to_string()),
                             },
                         )?;
                     if candidate.repository_root.is_some() {
@@ -283,7 +283,7 @@ impl ExecutionTreeArchiveRepository for ExecutionTreeArchiveFactRepository {
 fn archive_path_key(path: &str) -> Result<PathBuf, WorkflowError> {
     crate::adaptor::gateway::repository::worktree_operation::worktree_identity(path).map_err(
         |error| {
-            WorkflowError::external(format!(
+            WorkflowError::technical(format!(
                 "archive worktree path {path} could not be resolved: {error}"
             ))
         },

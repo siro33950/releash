@@ -1,12 +1,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use serde_json::Value;
-
 use super::contract_schema;
 
 use crate::domain::workflow::{
-    ChildEntry, EnvironmentVariableName, FieldPath, InputParameterRef, NodeDefinition, NodeKind,
-    NodeKindName, SchemaDef, WorkflowDefinitionContent,
+    EnvironmentVariableName, FieldPath, InputParameterRef, NodeDefinition, NodeDefinitionId,
+    NodeKind, NodeKindName, ResolvedChildEntry, ResolvedNodeDefinition, SchemaDef,
+    WorkflowDefinitionContent, WorkflowValue,
 };
 
 pub const REQUEST_ARTIFACT: &str = "request";
@@ -92,7 +91,7 @@ pub(crate) fn validate_workflow_reference_diagnostics(
             });
         }
         if let Some(command) = node.command() {
-            validate_node_template_content(node, &workflow.schemas, command, &mut errors);
+            validate_node_template_content(&node.input, &workflow.schemas, command, &mut errors);
         }
     }
 
@@ -109,7 +108,7 @@ pub(crate) fn validate_workflow_command_environment_references(
         };
         for (variable, input_reference) in &command.env {
             if let Some(source) = validate_input_parameter_reference(
-                node,
+                &node.input,
                 &workflow.schemas,
                 input_reference.parameter(),
                 input_reference.field_path(),
@@ -134,12 +133,12 @@ pub fn validate_template_references_for_node(
     content: &str,
 ) -> Vec<ReferenceResolveError> {
     let mut errors = Vec::new();
-    validate_node_template_content(node, schemas, content, &mut errors);
+    validate_node_template_content(&node.input, schemas, content, &mut errors);
     errors
 }
 
-fn validate_node_template_content(
-    node: &NodeDefinition,
+pub(super) fn validate_node_template_content(
+    inputs: &[crate::domain::workflow::InputParam],
     schemas: &BTreeMap<String, SchemaDef>,
     content: &str,
     errors: &mut Vec<ReferenceResolveError>,
@@ -149,19 +148,20 @@ fn validate_node_template_content(
             errors.push(ReferenceResolveError::InvalidInputRef { value: reference });
             continue;
         };
-        if let Some(error) = validate_input_parameter_reference(node, schemas, root, &field_path) {
+        if let Some(error) = validate_input_parameter_reference(inputs, schemas, root, &field_path)
+        {
             errors.push(error);
         }
     }
 }
 
 fn validate_input_parameter_reference(
-    node: &NodeDefinition,
+    inputs: &[crate::domain::workflow::InputParam],
     schemas: &BTreeMap<String, SchemaDef>,
     root: &str,
     field_path: &FieldPath,
 ) -> Option<ReferenceResolveError> {
-    let Some(parameter) = node.input_parameter(root) else {
+    let Some(parameter) = inputs.iter().find(|parameter| parameter.name == root) else {
         return Some(ReferenceResolveError::UnknownParameter {
             name: root.to_string(),
         });
@@ -275,7 +275,10 @@ fn artifact_child_name<'a>(node: &'a NodeDefinition, key: &str) -> Option<&'a st
     }
     match &node.kind {
         NodeKind::Sequence(sequence) => sequence.child_entry(key),
-        NodeKind::Fanout(fanout) => fanout.child_entry_for_artifact_key(key),
+        NodeKind::Fanout(fanout) => fanout
+            .artifact_keys()
+            .child_index(key)
+            .and_then(|index| fanout.children.get(index)),
         _ => None,
     }
     .map(|child| child.name.as_str())
@@ -386,29 +389,32 @@ pub(crate) fn artifact_field_schema(
     })
 }
 
-/// sequence（root スコープ）の children エントリの inputs から、node 起動時の
-/// パラメータ束縛を解決する。
+/// sequence の children エントリの inputs から、node 起動時のパラメータ束縛を解決する。
 ///
-/// 供給元: 兄弟 node の Artifact（`artifacts` は node 名キー）/ `request`。
+/// 供給元: 同じ Sequence の中の定義が出した Artifact（`artifacts` は定義の ID がキー）/
+/// `request` / 親の合成子の input パラメータ（`parameters`）。
 /// 解決できない供給元は束縛から除かれる（テンプレートは未解決のまま残る）。
 pub fn resolve_entry_bindings(
-    entry: Option<&ChildEntry>,
-    artifacts: &HashMap<String, Value>,
-) -> Vec<(String, Value)> {
-    let Some(entry) = entry else {
-        return Vec::new();
-    };
+    entry: Option<&ResolvedChildEntry>,
+    request: &WorkflowValue,
+    parameters: &HashMap<String, WorkflowValue>,
+    artifacts: &HashMap<NodeDefinitionId, WorkflowValue>,
+) -> Vec<(String, WorkflowValue)> {
+    use crate::domain::workflow::ResolvedInputSource as Source;
     entry
-        .inputs
-        .iter()
-        .filter_map(|(parameter, source)| {
-            artifacts
-                .get(source.root())
-                .and_then(|value| {
-                    let field_path = source.field_path()?;
-                    resolve_value_at_path(value, &field_path)
-                })
-                .map(|value| (parameter.clone(), value.clone()))
+        .into_iter()
+        .flat_map(|entry| &entry.inputs)
+        .filter_map(|(name, source)| {
+            let (value, path) = match source {
+                Source::Request { field_path } => (request, field_path),
+                Source::ParentParameter {
+                    parameter,
+                    field_path,
+                } => (parameters.get(parameter)?, field_path),
+                Source::NodeArtifact { node, field_path } => (artifacts.get(node)?, field_path),
+                Source::Item { .. } => return None,
+            };
+            Some((name.clone(), resolve_value_at_path(value, path)?.clone()))
         })
         .collect()
 }
@@ -423,57 +429,38 @@ pub fn resolve_entry_bindings(
 /// 自動束縛: entry が items を明示配線せず、node のパラメータがちょうど1つで
 /// 未配線なら、そのパラメータへ item を束縛する。
 pub fn resolve_fanout_child_bindings(
-    entry: Option<&ChildEntry>,
-    node: &NodeDefinition,
-    parent_parameters: &HashMap<String, Value>,
-    request: Option<&Value>,
-    item: Option<&Value>,
-) -> Vec<(String, Value)> {
-    let mut bindings: Vec<(String, Value)> = Vec::new();
-    let mut items_bound = false;
-
-    if let Some(entry) = entry {
-        for (parameter, source) in &entry.inputs {
-            let root = source.root();
-            let value = if root == ITEMS_SOURCE {
-                items_bound = true;
-                item.cloned()
-            } else if root == REQUEST_ARTIFACT {
-                request.cloned()
-            } else {
-                parent_parameters
-                    .get(root)
-                    .and_then(|value| {
-                        let (_, field_path) = FieldPath::from_reference(source.raw()).ok()?;
-                        resolve_value_at_path(value, &field_path)
-                    })
-                    .cloned()
-            };
-            if let Some(value) = value {
-                bindings.push((parameter.clone(), value));
-            }
-        }
-    }
-
-    if let Some(item) = item {
-        if !items_bound {
-            let unbound: Vec<_> = node
-                .input
-                .iter()
-                .filter(|param| {
-                    !bindings
-                        .iter()
-                        .any(|(bound, _)| bound == param.name.as_str())
-                })
-                .collect();
-            if node.input.len() == 1 {
-                if let [sole] = unbound.as_slice() {
-                    bindings.push((sole.name.clone(), item.clone()));
+    entry: Option<&ResolvedChildEntry>,
+    node: &ResolvedNodeDefinition,
+    parent_parameters: &HashMap<String, WorkflowValue>,
+    request: Option<&WorkflowValue>,
+    item: Option<&WorkflowValue>,
+) -> Vec<(String, WorkflowValue)> {
+    use crate::domain::workflow::ResolvedInputSource as Source;
+    let mut explicit_item = false;
+    let mut bindings: Vec<_> = entry
+        .into_iter()
+        .flat_map(|entry| &entry.inputs)
+        .filter_map(|(name, source)| {
+            let (value, path) = match source {
+                Source::Request { field_path } => (request?, field_path),
+                Source::ParentParameter {
+                    parameter,
+                    field_path,
+                } => (parent_parameters.get(parameter)?, field_path),
+                Source::Item { field_path } => {
+                    explicit_item = true;
+                    (item?, field_path)
                 }
-            }
+                Source::NodeArtifact { .. } => return None,
+            };
+            Some((name.clone(), resolve_value_at_path(value, path)?.clone()))
+        })
+        .collect();
+    if let ([param], Some(item)) = (node.input.as_slice(), item) {
+        if !explicit_item && !bindings.iter().any(|(name, _)| name == &param.name) {
+            bindings.push((param.name.clone(), item.clone()));
         }
     }
-
     bindings
 }
 
@@ -481,17 +468,17 @@ pub fn resolve_fanout_child_bindings(
 pub fn resolve_template_value<'a>(
     root: &str,
     field_path: &FieldPath,
-    values: &'a HashMap<String, Value>,
-) -> Option<&'a Value> {
+    values: &'a HashMap<String, WorkflowValue>,
+) -> Option<&'a WorkflowValue> {
     let value = values.get(root)?;
     resolve_value_at_path(value, field_path)
 }
 
 pub fn resolve_command_environment(
     env: &BTreeMap<EnvironmentVariableName, InputParameterRef>,
-    bindings: &[(String, Value)],
+    bindings: &[(String, WorkflowValue)],
 ) -> Result<Vec<(String, String)>, CommandEnvironmentResolutionError> {
-    let values: HashMap<&str, &Value> = bindings
+    let values: HashMap<&str, &WorkflowValue> = bindings
         .iter()
         .map(|(parameter, value)| (parameter.as_str(), value))
         .collect();
@@ -508,21 +495,16 @@ pub fn resolve_command_environment(
                         reference: input_reference.as_string(),
                     }
                 })?;
-            let value = reference_value_to_string(value);
+            let value = value.to_reference_text();
             Ok((variable.as_str().to_string(), value))
         })
         .collect()
 }
 
-pub fn reference_value_to_string(value: &Value) -> String {
-    match value {
-        Value::String(value) => value.clone(),
-        value => serde_json::to_string(value)
-            .expect("serde_json::Value must always serialize to JSON text"),
-    }
-}
-
-pub fn resolve_value_at_path<'a>(value: &'a Value, field_path: &FieldPath) -> Option<&'a Value> {
+pub fn resolve_value_at_path<'a>(
+    value: &'a WorkflowValue,
+    field_path: &FieldPath,
+) -> Option<&'a WorkflowValue> {
     let mut current = value;
     for segment in field_path.segments() {
         current = current.as_object()?.get(segment)?;

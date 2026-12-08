@@ -1272,7 +1272,7 @@ pub fn test_completion_delegate_無名sessionの自己artifactを正準名で配
                 )
                 .replace("work", &owner.name);
             let mut expected_workflow: WorkflowDefinitionContent =
-                serde_saphyr::from_str(&yaml).unwrap();
+                releashd::test_support::integration::workflow::parse_workflow_yaml(&yaml).unwrap();
             expected_workflow
                 .nodes
                 .iter_mut()
@@ -1407,10 +1407,14 @@ pub fn test_completion_delegate_複数inputsの記述順が異なってもyaml�
         ("max_iterations: 3", "max_iterations: 2"),
     ] {
         let different: WorkflowDefinitionContent =
-            serde_saphyr::from_str(&yaml.replace(old, new)).unwrap();
+            releashd::test_support::integration::workflow::parse_workflow_yaml(
+                &yaml.replace(old, new),
+            )
+            .unwrap();
         assert_ne!(workflow, different, "{new}");
     }
-    let yaml: WorkflowDefinitionContent = serde_saphyr::from_str(&yaml).unwrap();
+    let yaml: WorkflowDefinitionContent =
+        releashd::test_support::integration::workflow::parse_workflow_yaml(&yaml).unwrap();
     assert_eq!(
         yaml.node_by_name("work")
             .unwrap()
@@ -2209,8 +2213,9 @@ return r.workflow{
 "#,
         )
         .unwrap();
-        let yaml: WorkflowDefinitionContent = serde_saphyr::from_str(
-            r#"
+        let yaml: WorkflowDefinitionContent =
+            releashd::test_support::integration::workflow::parse_workflow_yaml(
+                r#"
 name: review
 description: Review
 schemas:
@@ -2234,8 +2239,8 @@ nodes:
             inputs:
               request_text: request
 "#,
-        )
-        .unwrap();
+            )
+            .unwrap();
 
         assert_eq!(loaded.workflow, yaml);
 

@@ -119,7 +119,7 @@ impl WorktreeExecutionArchiver for FakeRepo {
             .lock()
             .push((path.to_string(), self.removed_worktrees.lock().len()));
         if self.fail_archive {
-            return Err(crate::domain::workflow::WorkflowError::external(
+            return Err(crate::domain::workflow::WorkflowError::technical(
                 "archive failed",
             ));
         }

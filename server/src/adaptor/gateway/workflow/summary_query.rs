@@ -41,7 +41,7 @@ impl WorkflowDefinitionQueryService for WorkflowDefinitionFileQueryService {
             if !summaries.iter().any(|summary| summary.name == item.name) {
                 let content =
                     builtin::load_builtin_workflow_resolved(&item.name, &self.facets_base_dir)
-                        .map_err(|error| WorkflowError::external(error.to_string()))
+                        .map_err(|error| WorkflowError::technical(error.to_string()))
                         .and_then(|workflow| {
                             workflow.ok_or_else(|| WorkflowError::NotFound(item.name.clone()))
                         });
@@ -76,7 +76,7 @@ fn summary(
     name: String,
     builtin: bool,
     source_format: WorkflowSourceFormat,
-    content: Result<super::schema::WorkflowDefinitionYaml, WorkflowError>,
+    content: Result<crate::domain::workflow::WorkflowDefinitionContent, WorkflowError>,
     running: &[WorkflowExecutionSummary],
 ) -> WorkflowSummaryDto {
     let (description, failure, execution_name) = match content {
@@ -118,7 +118,7 @@ impl FacetFileQueryService {
 impl FacetQueryService for FacetFileQueryService {
     fn list_facet_summaries(&self, kind: FacetKind) -> Result<Vec<FacetSummaryDto>, WorkflowError> {
         list_facet_summaries(kind, &self.base_dir)
-            .map_err(|error| WorkflowError::external(error.to_string()))
+            .map_err(|error| WorkflowError::technical(error.to_string()))
     }
 }
 
