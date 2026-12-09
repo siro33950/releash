@@ -1,61 +1,48 @@
-use crate::adaptor_gateway_workflow_workflow_host_test_helpers::*;
+use crate::usecase_workflow_execution_progress_test_helpers::*;
+use releashd::test_support::integration::providers::ProviderExecutionTreeStopTransaction;
 use releashd::test_support::integration::workflow::current_timestamp;
 use releashd::test_support::integration::workflow::NodeExecutionStatus;
 use releashd::test_support::integration::workflow::NodeStart;
-use releashd::test_support::integration::workflow::TransitionOutcome;
 use releashd::test_support::integration::workflow::WorkflowDefinitionContent;
-use releashd::test_support::integration::workflow::WorkflowEvent;
-use releashd::test_support::integration::workflow::WorkflowRuntimeError;
-use releashd::test_support::integration::workflow::WorkflowRuntimeHost;
+use releashd::test_support::integration::workflow::WorkflowError;
+use releashd::test_support::integration::workflow::{self, NodeExecutionId};
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use releashd::test_support::integration::workflow::workflow_execution_ExecutionTree as DomainExecutionTree;
 use releashd::test_support::integration::workflow::NodeFact;
 use releashd::test_support::integration::workflow::RuntimeNodeExecution;
 use releashd::test_support::integration::workflow::SubmitOutputArtifact;
 use releashd::test_support::integration::workflow::SubmitOutputCommand;
-use releashd::test_support::integration::workflow::WorkflowControlPlaneUsecase;
+use releashd::test_support::integration::workflow::WorkflowRuntimeUsecase;
 use std::sync::atomic::Ordering;
 
-fn control(fixture: &Fixture, host: &WorkflowRuntimeHost) -> WorkflowControlPlaneUsecase {
-    let gateway = releashd::test_support::integration::workflow::WorkflowRuntimeCommandGateway::new_with_driver(
-        fixture.app.clone(),
-        Arc::new(host.clone()),
-    );
-    WorkflowControlPlaneUsecase::new(
-        releashd::test_support::integration::platform::shared().clone(),
-        Arc::new(gateway),
-    )
-}
-
-async fn submit(control: &WorkflowControlPlaneUsecase, id: &str, value: serde_json::Value) {
+async fn submit(control: &WorkflowRuntimeUsecase, id: &NodeExecutionId, value: serde_json::Value) {
     control
         .submit_output(SubmitOutputCommand {
-            node_execution_id: id.into(),
+            node_execution_id: id.to_string(),
             artifact: Some(SubmitOutputArtifact {
                 contract: "result".into(),
-                value,
+                value: workflow::workflow_value_from_json(value),
             }),
         })
         .await
         .unwrap();
 }
 
-async fn stop(control: &WorkflowControlPlaneUsecase, tree: &str, node: &RuntimeNodeExecution) {
+async fn stop(control: &WorkflowRuntimeUsecase, tree: &str, node: &RuntimeNodeExecution) {
     let recorded = control
-        .record_provider_stop(
+        .commit_provider_stop(
             releashd::test_support::integration::providers::ProviderExecutionTreeStopCommand {
                 agent_session_id: node.session_id.clone().unwrap(),
                 tree_id: tree.into(),
-                node_execution_id: node.id.clone(),
+                node_execution_id: node.id.to_string(),
                 binding_id: "binding".into(),
             },
             Vec::new(),
         )
         .await
         .unwrap();
-    control.advance_after_provider_stop(recorded).await.unwrap();
+    recorded.await.unwrap();
 }
 
 fn definition(child_worktree: &str) -> String {
@@ -77,12 +64,13 @@ pub async fn test_delegate_child実行中の親再開とchild再開をまたい�
                 &root,
             )
             .await;
-        let control = control(&fixture, &fixture.host);
+        let control = fixture.host.runtime.clone();
         let original_parent = fixture
             .host
-            .load_executions(&fixture.app, &tree)
+            .progress
+            .test_load_execution(&tree)
             .await
-            .unwrap()[&tree]
+            .unwrap()
             .node_executions[0]
             .clone();
         submit(
@@ -94,18 +82,20 @@ pub async fn test_delegate_child実行中の親再開とchild再開をまたい�
         stop(&control, &tree, &original_parent).await;
         let child = fixture
             .host
-            .load_executions(&fixture.app, &tree)
+            .progress
+            .test_load_execution(&tree)
             .await
-            .unwrap()[&tree]
+            .unwrap()
             .node_executions
             .last()
             .unwrap()
             .clone();
         let child_path = fixture
             .host
-            .load_executions(&fixture.app, &tree)
+            .progress
+            .test_load_execution(&tree)
             .await
-            .unwrap()[&tree]
+            .unwrap()
             .execution_worktree_path(&child.id)
             .unwrap()
             .to_string();
@@ -129,16 +119,17 @@ pub async fn test_delegate_child実行中の親再開とchild再開をまたい�
                 .resume_session_node(
                     releashd::test_support::integration::workflow::ResumeSessionNodeCommand {
                         execution_id: tree.clone(),
-                        node_execution_id: parent.id.clone(),
+                        node_execution_id: parent.id.to_string(),
                     },
                 )
                 .await
                 .unwrap();
             parent = fixture
                 .host
-                .load_executions(&fixture.app, &tree)
+                .progress
+                .test_load_execution(&tree)
                 .await
-                .unwrap()[&tree]
+                .unwrap()
                 .node_executions
                 .last()
                 .unwrap()
@@ -149,9 +140,10 @@ pub async fn test_delegate_child実行中の親再開とchild再開をまたい�
         assert_eq!(
             fixture
                 .host
-                .load_executions(&fixture.app, &tree)
+                .progress
+                .test_load_execution(&tree)
                 .await
-                .unwrap()[&tree]
+                .unwrap()
                 .execution_worktree_path(&child.id),
             Some(child_path.as_str())
         );
@@ -172,16 +164,17 @@ pub async fn test_delegate_child実行中の親再開とchild再開をまたい�
                 .resume_session_node(
                     releashd::test_support::integration::workflow::ResumeSessionNodeCommand {
                         execution_id: tree.clone(),
-                        node_execution_id: child.id.clone(),
+                        node_execution_id: child.id.to_string(),
                     },
                 )
                 .await
                 .unwrap();
             fixture
                 .host
-                .load_executions(&fixture.app, &tree)
+                .progress
+                .test_load_execution(&tree)
                 .await
-                .unwrap()[&tree]
+                .unwrap()
                 .node_executions
                 .last()
                 .unwrap()
@@ -195,9 +188,10 @@ pub async fn test_delegate_child実行中の親再開とchild再開をまたい�
         stop(&control, &tree, &child).await;
         let live = fixture
             .host
-            .load_executions(&fixture.app, &tree)
+            .progress
+            .test_load_execution(&tree)
             .await
-            .unwrap()[&tree]
+            .unwrap()
             .clone();
         assert_eq!(
             live.node_execution(&child.id).unwrap().status,
@@ -240,12 +234,13 @@ pub async fn test_delegate_child実行中の親再開とchild再開をまたい�
 pub async fn test_submit受付_child起動の恒久失敗で再試行せず応答する() {
     let fixture = Fixture::new(0);
     let tree = fixture.start(&definition("")).await;
-    let control = control(&fixture, &fixture.host);
+    let control = fixture.host.runtime.clone();
     let parent = fixture
         .host
-        .load_executions(&fixture.app, &tree)
+        .progress
+        .test_load_execution(&tree)
         .await
-        .unwrap()[&tree]
+        .unwrap()
         .node_executions[0]
         .clone();
     stop(&control, &tree, &parent).await;
@@ -259,20 +254,22 @@ pub async fn test_submit受付_child起動の恒久失敗で再試行せず応�
     assert_eq!(
         fixture
             .host
-            .load_executions(&fixture.app, &tree)
+            .progress
+            .test_load_execution(&tree)
             .await
-            .unwrap()[&tree]
+            .unwrap()
             .node_executions
             .len(),
         2
     );
-    assert!(fixture.host.test_startup_retries().lock().await.is_empty());
+    assert!(!fixture.host.progress.test_has_startup_retries().await);
     fixture.wait_startup_retries().await;
     let live = fixture
         .host
-        .load_executions(&fixture.app, &tree)
+        .progress
+        .test_load_execution(&tree)
         .await
-        .unwrap()[&tree]
+        .unwrap()
         .clone();
     assert_eq!(
         live.node_executions
@@ -295,12 +292,13 @@ pub async fn test_delegate_注入を永続化して同じsessionへ戻しchild�
                 ""
             }))
             .await;
-        let control = control(&fixture, &fixture.host);
+        let control = fixture.host.runtime.clone();
         let parent = fixture
             .host
-            .load_executions(&fixture.app, &tree)
+            .progress
+            .test_load_execution(&tree)
             .await
-            .unwrap()[&tree]
+            .unwrap()
             .node_executions[0]
             .clone();
         for round in 1..=2 {
@@ -308,9 +306,10 @@ pub async fn test_delegate_注入を永続化して同じsessionへ戻しchild�
             submit(&control, &parent.id, serde_json::json!({"passed": false})).await;
             let child = fixture
                 .host
-                .load_executions(&fixture.app, &tree)
+                .progress
+                .test_load_execution(&tree)
                 .await
-                .unwrap()[&tree]
+                .unwrap()
                 .node_executions
                 .last()
                 .unwrap()
@@ -343,10 +342,11 @@ pub async fn test_delegate_注入を永続化して同じsessionへ戻しchild�
             };
             let execution = fixture
                 .host
-                .load_executions(&fixture.app, &tree)
+                .progress
+                .test_load_execution(&tree)
                 .await
                 .unwrap();
-            let execution = &execution[&tree];
+            let execution = &execution;
             let current_parent = execution.node_execution(&parent.id).unwrap();
             assert_eq!(current_parent.attempt, 1);
             assert_eq!(current_parent.session_id, parent.session_id);
@@ -366,7 +366,8 @@ pub async fn test_delegate_注入を永続化して同じsessionへ戻しchild�
                     serde_json::json!({"branch": worktree.branch, "path": worktree.path});
                 assert_eq!(injected["child"]["worktree"], expected);
                 assert_eq!(
-                    current_parent.artifact.as_ref().unwrap()["child"]["worktree"],
+                    workflow::workflow_value_to_json(current_parent.artifact.as_ref().unwrap())
+                        ["child"]["worktree"],
                     expected
                 );
                 assert_eq!(worktree.path, child_path);
@@ -418,20 +419,22 @@ pub async fn test_delegate_結果注入の失敗は親をrunningに保ち注入�
     // Given
     let fixture = Fixture::new(0);
     let tree = fixture.start(&definition("")).await;
-    let control = control(&fixture, &fixture.host);
+    let control = fixture.host.runtime.clone();
     let parent = fixture
         .host
-        .load_executions(&fixture.app, &tree)
+        .progress
+        .test_load_execution(&tree)
         .await
-        .unwrap()[&tree]
+        .unwrap()
         .node_executions[0]
         .clone();
     submit(&control, &parent.id, serde_json::json!({"passed": false})).await;
     let child = fixture
         .host
-        .load_executions(&fixture.app, &tree)
+        .progress
+        .test_load_execution(&tree)
         .await
-        .unwrap()[&tree]
+        .unwrap()
         .node_executions
         .last()
         .unwrap()
@@ -474,12 +477,13 @@ pub async fn test_delegate_再起動後のresumeは完了childを再実行せず
         // Given
         let fixture = Fixture::new(0);
         let tree = fixture.start(&definition("")).await;
-        let initial_control = control(&fixture, &fixture.host);
+        let initial_control = fixture.host.runtime.clone();
         let parent = fixture
             .host
-            .load_executions(&fixture.app, &tree)
+            .progress
+            .test_load_execution(&tree)
             .await
-            .unwrap()[&tree]
+            .unwrap()
             .node_executions[0]
             .clone();
         submit(
@@ -490,9 +494,10 @@ pub async fn test_delegate_再起動後のresumeは完了childを再実行せず
         .await;
         let child = fixture
             .host
-            .load_executions(&fixture.app, &tree)
+            .progress
+            .test_load_execution(&tree)
             .await
-            .unwrap()[&tree]
+            .unwrap()
             .node_executions
             .last()
             .unwrap()
@@ -508,13 +513,14 @@ pub async fn test_delegate_再起動後のresumeは完了childを再実行せず
             stop(&initial_control, &tree, &child).await;
             fixture.sessions.live_sessions.lock().unwrap().clear();
         } else {
-            releashd::test_support::integration::workflow::append_facts_for_events(
+            append_recorded_fact(
                 &fixture.store,
-                &[WorkflowEvent::NodeStopReceived {
-                    execution_id: tree.clone(),
-                    node_execution_id: child.id.clone(),
-                    timestamp: current_timestamp(),
-                }],
+                &tree,
+                &child.id,
+                NodeFact::StopReceived(workflow::StopReceivedFact {
+                    result_summary: None,
+                    token_usage: None,
+                }),
             )
             .await
             .unwrap();
@@ -524,12 +530,8 @@ pub async fn test_delegate_再起動後のresumeは完了childを再実行せず
         reconcile_startup(&restored, &fixture.app).await.unwrap();
         // When
         restored
-            .resume_session_process(
-                &fixture.app,
-                &tree,
-                &parent.id,
-                parent.session_id.as_deref().unwrap(),
-            )
+            .progress
+            .test_resume_session_process(&tree, &parent.id, parent.session_id.as_deref().unwrap())
             .await
             .unwrap();
         // Then
@@ -567,13 +569,17 @@ pub async fn test_delegate_再起動後のresumeは完了childを再実行せず
         }
         assert_eq!(fixture.sessions.prepared.lock().unwrap().len(), 2);
         submit(
-            &control(&fixture, &restored),
+            &restored.runtime.clone(),
             &parent.id,
             serde_json::json!({"passed": false}),
         )
         .await;
         assert_eq!(
-            restored.load_executions(&fixture.app, &tree).await.unwrap()[&tree]
+            restored
+                .progress
+                .test_load_execution(&tree)
+                .await
+                .unwrap()
                 .node_executions
                 .last()
                 .unwrap()
@@ -588,12 +594,13 @@ pub async fn test_delegate_送信成功後の注入済み事実保存失敗か�
     // Given
     let fixture = Fixture::new(0);
     let tree = fixture.start(&definition("")).await;
-    let initial_control = control(&fixture, &fixture.host);
+    let initial_control = fixture.host.runtime.clone();
     let parent = fixture
         .host
-        .load_executions(&fixture.app, &tree)
+        .progress
+        .test_load_execution(&tree)
         .await
-        .unwrap()[&tree]
+        .unwrap()
         .node_executions[0]
         .clone();
     submit(
@@ -605,9 +612,10 @@ pub async fn test_delegate_送信成功後の注入済み事実保存失敗か�
     stop(&initial_control, &tree, &parent).await;
     let child = fixture
         .host
-        .load_executions(&fixture.app, &tree)
+        .progress
+        .test_load_execution(&tree)
         .await
-        .unwrap()[&tree]
+        .unwrap()
         .node_executions
         .last()
         .unwrap()
@@ -618,13 +626,14 @@ pub async fn test_delegate_送信成功後の注入済み事実保存失敗か�
         serde_json::json!({"passed": false}),
     )
     .await;
-    releashd::test_support::integration::workflow::append_facts_for_events(
+    append_recorded_fact(
         &fixture.store,
-        &[WorkflowEvent::NodeStopReceived {
-            execution_id: tree.clone(),
-            node_execution_id: child.id.clone(),
-            timestamp: current_timestamp(),
-        }],
+        &tree,
+        &child.id,
+        NodeFact::StopReceived(workflow::StopReceivedFact {
+            result_summary: None,
+            token_usage: None,
+        }),
     )
     .await
     .unwrap();
@@ -647,8 +656,8 @@ pub async fn test_delegate_送信成功後の注入済み事実保存失敗か�
     connection.execute_batch("CREATE TRIGGER fail_delegate_injected BEFORE INSERT ON node_events WHEN NEW.event_type = 'delegate_result_injected' BEGIN SELECT RAISE(ABORT, 'injected delegate fact failure'); END;").unwrap();
     fixture
         .host
-        .inject_delegate_result(
-            &fixture.app,
+        .progress
+        .test_inject_delegate(
             &tree,
             &injection,
             releashd::test_support::integration::workflow::DelegateInjectionOrigin::Automatic,
@@ -672,12 +681,8 @@ pub async fn test_delegate_送信成功後の注入済み事実保存失敗か�
 
     // When
     restored
-        .resume_session_process(
-            &fixture.app,
-            &tree,
-            &parent.id,
-            parent.session_id.as_deref().unwrap(),
-        )
+        .progress
+        .test_resume_session_process(&tree, &parent.id, parent.session_id.as_deref().unwrap())
         .await
         .unwrap();
 
@@ -701,8 +706,8 @@ pub async fn test_delegate_送信成功後の注入済み事実保存失敗か�
             .count(),
         1
     );
-    let executions = restored.load_executions(&fixture.app, &tree).await.unwrap();
-    let execution = &executions[&tree];
+    let executions = restored.progress.test_load_execution(&tree).await.unwrap();
+    let execution = &executions;
     let resumed_parent = execution.node_execution(&parent.id).unwrap();
     assert_eq!(resumed_parent.status, NodeExecutionStatus::Running);
     assert_eq!(resumed_parent.session_id, parent.session_id);
@@ -720,9 +725,10 @@ pub async fn test_delegate_共有worktreeでもresume時のprovider復元失敗�
         .await;
     let parent = fixture
         .host
-        .load_executions(&fixture.app, &tree)
+        .progress
+        .test_load_execution(&tree)
         .await
-        .unwrap()[&tree]
+        .unwrap()
         .node_executions[0]
         .clone();
     fixture.sessions.live_sessions.lock().unwrap().clear();
@@ -733,12 +739,8 @@ pub async fn test_delegate_共有worktreeでもresume時のprovider復元失敗�
     // When
     let result = fixture
         .host
-        .resume_session_process(
-            &fixture.app,
-            &tree,
-            &parent.id,
-            parent.session_id.as_deref().unwrap(),
-        )
+        .progress
+        .test_resume_session_process(&tree, &parent.id, parent.session_id.as_deref().unwrap())
         .await;
     // Then
     assert!(result.is_err());
@@ -765,18 +767,19 @@ pub async fn test_delegate_完了信号が先に届いてもartifact提出まで
     // Given
     let fixture = Fixture::new(0);
     let tree = fixture.start(&definition("")).await;
-    let control = control(&fixture, &fixture.host);
+    let control = fixture.host.runtime.clone();
     let parent = fixture
         .host
-        .load_executions(&fixture.app, &tree)
+        .progress
+        .test_load_execution(&tree)
         .await
-        .unwrap()[&tree]
+        .unwrap()
         .node_executions[0]
         .clone();
     // When
     control
         .submit_output(SubmitOutputCommand {
-            node_execution_id: parent.id.clone(),
+            node_execution_id: parent.id.to_string(),
             artifact: None,
         })
         .await
@@ -786,12 +789,13 @@ pub async fn test_delegate_完了信号が先に届いてもartifact提出まで
     {
         let executions = fixture
             .host
-            .load_executions(&fixture.app, &tree)
+            .progress
+            .test_load_execution(&tree)
             .await
             .unwrap();
-        assert_eq!(executions[&tree].node_executions.len(), 1);
+        assert_eq!(executions.node_executions.len(), 1);
         assert_eq!(
-            executions[&tree].node_execution(&parent.id).unwrap().status,
+            executions.node_execution(&parent.id).unwrap().status,
             NodeExecutionStatus::Running
         );
     }
@@ -799,9 +803,10 @@ pub async fn test_delegate_完了信号が先に届いてもartifact提出まで
     assert_eq!(
         fixture
             .host
-            .load_executions(&fixture.app, &tree)
+            .progress
+            .test_load_execution(&tree)
             .await
-            .unwrap()[&tree]
+            .unwrap()
             .node_executions
             .last()
             .unwrap()
@@ -827,12 +832,13 @@ pub async fn test_delegate_sequenceとfanoutのchildを提出から起動して�
             diagnosis.diagnostics
         );
         let tree = fixture.start(&nodes).await;
-        let control = control(&fixture, &fixture.host);
+        let control = fixture.host.runtime.clone();
         let parent = fixture
             .host
-            .load_executions(&fixture.app, &tree)
+            .progress
+            .test_load_execution(&tree)
             .await
-            .unwrap()[&tree]
+            .unwrap()
             .node_executions[0]
             .clone();
         for (round, passed) in [(1, false), (2, true)] {
@@ -842,10 +848,11 @@ pub async fn test_delegate_sequenceとfanoutのchildを提出から起動して�
             let (composite, judge) = {
                 let executions = fixture
                     .host
-                    .load_executions(&fixture.app, &tree)
+                    .progress
+                    .test_load_execution(&tree)
                     .await
                     .unwrap();
-                let execution = &executions[&tree];
+                let execution = &executions;
                 (
                     execution
                         .node_executions
@@ -860,9 +867,7 @@ pub async fn test_delegate_sequenceとfanoutのchildを提出から起動して�
             assert_eq!(composite.attempt, round);
             assert_eq!(
                 composite.parent,
-                Some(releashd::test_support::integration::workflow::ExecutionParentRef::delegate_child(
-                    &parent.id
-                ))
+                Some(releashd::test_support::integration::workflow::ExecutionParentRef::delegate_child(parent.id.clone()))
             );
             assert_eq!(judge.node_name, "judge");
             assert_eq!(judge.parent.as_ref().unwrap().parent_id, composite.id);
@@ -871,7 +876,7 @@ pub async fn test_delegate_sequenceとfanoutのchildを提出から起動して�
                 .activated
                 .lock()
                 .unwrap()
-                .contains(&judge.id));
+                .contains(&judge.id.to_string()));
             submit(&control, &judge.id, serde_json::json!({"passed": passed})).await;
             stop(&control, &tree, &judge).await;
             // Then
@@ -886,7 +891,7 @@ pub async fn test_delegate_sequenceとfanoutのchildを提出から起動して�
             .unwrap();
             let current = folded.aggregate.node_execution(&parent.id).unwrap();
             assert_eq!(
-                current.artifact.as_ref().unwrap()["child"],
+                workflow::workflow_value_to_json(current.artifact.as_ref().unwrap())["child"],
                 serde_json::json!({"judge": {"passed": passed}})
             );
             assert_eq!(current.session_id, parent.session_id);
@@ -916,12 +921,13 @@ pub async fn test_delegate_未完了childを持つ再起動resumeは既存child�
     // Given
     let fixture = Fixture::new(0);
     let tree = fixture.start(&definition("")).await;
-    let initial_control = control(&fixture, &fixture.host);
+    let initial_control = fixture.host.runtime.clone();
     let parent = fixture
         .host
-        .load_executions(&fixture.app, &tree)
+        .progress
+        .test_load_execution(&tree)
         .await
-        .unwrap()[&tree]
+        .unwrap()
         .node_executions[0]
         .clone();
     submit(
@@ -933,9 +939,10 @@ pub async fn test_delegate_未完了childを持つ再起動resumeは既存child�
     stop(&initial_control, &tree, &parent).await;
     let child = fixture
         .host
-        .load_executions(&fixture.app, &tree)
+        .progress
+        .test_load_execution(&tree)
         .await
-        .unwrap()[&tree]
+        .unwrap()
         .node_executions
         .last()
         .unwrap()
@@ -946,18 +953,14 @@ pub async fn test_delegate_未完了childを持つ再起動resumeは既存child�
     reconcile_startup(&restored, &fixture.app).await.unwrap();
     // When
     restored
-        .resume_session_process(
-            &fixture.app,
-            &tree,
-            &child.id,
-            child.session_id.as_deref().unwrap(),
-        )
+        .progress
+        .test_resume_session_process(&tree, &child.id, child.session_id.as_deref().unwrap())
         .await
         .unwrap();
     // Then
     {
-        let executions = restored.load_executions(&fixture.app, &tree).await.unwrap();
-        let execution = &executions[&tree];
+        let executions = restored.progress.test_load_execution(&tree).await.unwrap();
+        let execution = &executions;
         assert_eq!(execution.node_executions.len(), 2);
         assert!(execution.delegate_waits_for_child(&parent.id));
         assert_eq!(
@@ -976,9 +979,9 @@ pub async fn test_delegate_未完了childを持つ再起動resumeは既存child�
         .recovered
         .lock()
         .unwrap()
-        .contains(&child.id));
+        .contains(&child.id.to_string()));
     assert_eq!(fixture.sessions.prepared.lock().unwrap().len(), 2);
-    let resumed_control = control(&fixture, &restored);
+    let resumed_control = restored.runtime.clone();
     submit(
         &resumed_control,
         &child.id,
@@ -1012,33 +1015,36 @@ pub async fn test_delegate_同じpendingを並行注入しても送信とcommit�
     // Given
     let fixture = Fixture::new(0);
     let tree = fixture.start(&definition("")).await;
-    let control = control(&fixture, &fixture.host);
+    let control = fixture.host.runtime.clone();
     let parent = fixture
         .host
-        .load_executions(&fixture.app, &tree)
+        .progress
+        .test_load_execution(&tree)
         .await
-        .unwrap()[&tree]
+        .unwrap()
         .node_executions[0]
         .clone();
     submit(&control, &parent.id, serde_json::json!({"passed": false})).await;
     stop(&control, &tree, &parent).await;
     let child = fixture
         .host
-        .load_executions(&fixture.app, &tree)
+        .progress
+        .test_load_execution(&tree)
         .await
-        .unwrap()[&tree]
+        .unwrap()
         .node_executions
         .last()
         .unwrap()
         .clone();
     submit(&control, &child.id, serde_json::json!({"passed": false})).await;
-    releashd::test_support::integration::workflow::append_facts_for_events(
+    append_recorded_fact(
         &fixture.store,
-        &[WorkflowEvent::NodeStopReceived {
-            execution_id: tree.clone(),
-            node_execution_id: child.id,
-            timestamp: current_timestamp(),
-        }],
+        &tree,
+        &child.id,
+        NodeFact::StopReceived(workflow::StopReceivedFact {
+            result_summary: None,
+            token_usage: None,
+        }),
     )
     .await
     .unwrap();
@@ -1060,17 +1066,14 @@ pub async fn test_delegate_同じpendingを並行注入しても送信とcommit�
         .block_continuation
         .store(true, Ordering::SeqCst);
     // When
-    let dependencies = fixture.app.clone();
-    let first = fixture.host.inject_delegate_result(
-        &dependencies,
+    let first = fixture.host.progress.test_inject_delegate(
         &tree,
         &injection,
         releashd::test_support::integration::workflow::DelegateInjectionOrigin::Automatic,
     );
     let second = async {
         fixture.sessions.continuation_entered.notified().await;
-        let second = fixture.host.inject_delegate_result(
-            &dependencies,
+        let second = fixture.host.progress.test_inject_delegate(
             &tree,
             &injection,
             releashd::test_support::integration::workflow::DelegateInjectionOrigin::Automatic,
@@ -1112,12 +1115,13 @@ pub async fn test_delegate_隔離合成子の準備中に空のchildが完了し
     // Given
     let fixture = Fixture::new(0);
     let tree = fixture.start("  main: {artifact: result, session: {provider: codex, facets: {instruction: policy-confirmation}}, completion: {delegate: {child: checks, when: passed, max_iterations: 1}}}\n  checks: {worktree: isolated, fanout: {items: [], children: [{judge: {inputs: {item: items}}}]}}\n  judge: {input: [item], artifact: result, session: {provider: codex, facets: {instruction: policy-confirmation}}}\nschemas:\n  result: {type: object, properties: {passed: {type: boolean}}, required: [passed]}").await;
-    let control = control(&fixture, &fixture.host);
+    let control = fixture.host.runtime.clone();
     let parent = fixture
         .host
-        .load_executions(&fixture.app, &tree)
+        .progress
+        .test_load_execution(&tree)
         .await
-        .unwrap()[&tree]
+        .unwrap()
         .node_executions[0]
         .clone();
     stop(&control, &tree, &parent).await;
@@ -1126,10 +1130,11 @@ pub async fn test_delegate_隔離合成子の準備中に空のchildが完了し
     // Then
     let executions = fixture
         .host
-        .load_executions(&fixture.app, &tree)
+        .progress
+        .test_load_execution(&tree)
         .await
         .unwrap();
-    let execution = &executions[&tree];
+    let execution = &executions;
     assert_eq!(execution.node_executions.len(), 2);
     assert_eq!(
         execution.node_executions[1].status,
@@ -1150,41 +1155,17 @@ pub async fn test_delegate_隔離合成子の準備中に空のchildが完了し
 }
 
 #[tokio::test]
-pub async fn test_delegate_組み立てが欠けた入口は送信せずエラーを返す() {
-    // Given
-    let fixture = Fixture::new(0);
-    let mut host = fixture.host.clone();
-    host.delegate_continuation = None;
-    let injection = releashd::test_support::integration::workflow::DelegateInjection {
-        node_execution_id: "parent".into(),
-        child_execution_id: "child".into(),
-    };
-    // When
-    let error = host
-        .inject_delegate_result(
-            &fixture.app,
-            "tree",
-            &injection,
-            releashd::test_support::integration::workflow::DelegateInjectionOrigin::Automatic,
-        )
-        .await
-        .unwrap_err();
-    // Then
-    assert!(matches!(error, WorkflowRuntimeError::InvalidState(_)));
-    assert!(fixture.sessions.continuations.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
 pub async fn test_delegate_child待ち中の再submitは状態拒否となり保存済み成果を保持する() {
     // Given
     let fixture = Fixture::new(0);
     let tree = fixture.start(&definition("")).await;
-    let control = control(&fixture, &fixture.host);
+    let control = fixture.host.runtime.clone();
     let parent = fixture
         .host
-        .load_executions(&fixture.app, &tree)
+        .progress
+        .test_load_execution(&tree)
         .await
-        .unwrap()[&tree]
+        .unwrap()
         .node_executions[0]
         .clone();
     submit(&control, &parent.id, serde_json::json!({"passed": false})).await;
@@ -1195,10 +1176,10 @@ pub async fn test_delegate_child待ち中の再submitは状態拒否となり保
     // When
     let error = control
         .submit_output(SubmitOutputCommand {
-            node_execution_id: parent.id.clone(),
+            node_execution_id: parent.id.to_string(),
             artifact: Some(SubmitOutputArtifact {
                 contract: "result".into(),
-                value: serde_json::json!({"passed": true}),
+                value: workflow::workflow_value_from_json(serde_json::json!({"passed": true})),
             }),
         })
         .await
@@ -1219,21 +1200,24 @@ pub async fn test_delegate_child待ち中の再submitは状態拒否となり保
     );
     let executions = fixture
         .host
-        .load_executions(&fixture.app, &tree)
+        .progress
+        .test_load_execution(&tree)
         .await
         .unwrap();
-    let execution = &executions[&tree];
+    let execution = &executions;
     assert_eq!(
         execution.node_execution(&parent.id).unwrap().status,
         NodeExecutionStatus::Running
     );
     assert_eq!(
-        execution
-            .node_execution(&parent.id)
-            .unwrap()
-            .artifact
-            .as_ref()
-            .unwrap()["passed"],
+        workflow::workflow_value_to_json(
+            execution
+                .node_execution(&parent.id)
+                .unwrap()
+                .artifact
+                .as_ref()
+                .unwrap()
+        )["passed"],
         false
     );
     assert!(execution.delegate_waits_for_child(&parent.id));
@@ -1245,32 +1229,34 @@ pub async fn test_delegate_childの新attemptへのresumeは親を待機させ�
     // Given
     let fixture = Fixture::new(0);
     let tree = fixture.start(&definition("")).await;
-    let control = control(&fixture, &fixture.host);
+    let control = fixture.host.runtime.clone();
     let parent = fixture
         .host
-        .load_executions(&fixture.app, &tree)
+        .progress
+        .test_load_execution(&tree)
         .await
-        .unwrap()[&tree]
+        .unwrap()
         .node_executions[0]
         .clone();
     submit(&control, &parent.id, serde_json::json!({"passed": false})).await;
     stop(&control, &tree, &parent).await;
     let first = fixture
         .host
-        .load_executions(&fixture.app, &tree)
+        .progress
+        .test_load_execution(&tree)
         .await
-        .unwrap()[&tree]
+        .unwrap()
         .node_executions
         .last()
         .unwrap()
         .clone();
     fixture
         .host
-        .settle_runtime_failure_for_node(
-            &fixture.app,
+        .progress
+        .test_settle_runtime_failure_for_node(
             &tree,
             &first.id,
-            &WorkflowRuntimeError::AgentSession("child provider failed".into()),
+            &WorkflowError::AgentSessionRejected("child provider failed".into()),
         )
         .await
         .unwrap();
@@ -1280,16 +1266,17 @@ pub async fn test_delegate_childの新attemptへのresumeは親を待機させ�
         .resume_session_node(
             releashd::test_support::integration::workflow::ResumeSessionNodeCommand {
                 execution_id: tree.clone(),
-                node_execution_id: first.id.clone(),
+                node_execution_id: first.id.to_string(),
             },
         )
         .await
         .unwrap();
     let retry = fixture
         .host
-        .load_executions(&fixture.app, &tree)
+        .progress
+        .test_load_execution(&tree)
         .await
-        .unwrap()[&tree]
+        .unwrap()
         .node_executions
         .last()
         .unwrap()
@@ -1302,7 +1289,7 @@ pub async fn test_delegate_childの新attemptへのresumeは親を待機させ�
             child.parent,
             Some(
                 releashd::test_support::integration::workflow::ExecutionParentRef::delegate_child(
-                    &parent.id
+                    parent.id.clone()
                 )
             )
         );
@@ -1352,30 +1339,26 @@ pub async fn test_delegate_childの新attemptへのresumeは親を待機させ�
     .unwrap()
     .unwrap()
     .aggregate;
-    replayed.record_node_completion_signal(
-        &parent.id,
-        releashd::test_support::integration::workflow::NodeCompletionSignal::Submit,
-        current_timestamp(),
-    );
-    assert_eq!(
-        replayed.apply_submitted_output(
-            "main".into(),
-            &parent.id,
-            1,
-            parent.session_id.clone(),
-            "result".into(),
-            serde_json::json!({"passed": false}),
-            None,
-            current_timestamp()
-        ),
-        TransitionOutcome::Applied
-    );
+    let output = workflow::SubmittedOutput::validate(
+        replayed.workflow.as_ref().unwrap(),
+        &parent.definition_id,
+        "result".into(),
+        workflow::workflow_value_from_json(serde_json::json!({"passed": false})),
+        &[],
+    )
+    .unwrap();
     let advance = replayed
-        .apply_node_completion_handshake(
+        .accept_submission(
             &parent.id,
-            &mut || "next-child".into(),
+            parent.node_name.clone(),
+            parent.attempt,
+            parent.session_id.clone(),
+            Some(output),
+            &mut || NodeExecutionId::new("next-child".into()).unwrap(),
+            &mut workflow::new_definition_id,
             current_timestamp(),
         )
+        .unwrap()
         .unwrap();
     assert!(matches!(
         advance.advance,
@@ -1383,13 +1366,20 @@ pub async fn test_delegate_childの新attemptへのresumeは親を待機させ�
             releashd::test_support::integration::workflow::ExecutionAdvanceDecision::StartNodes(_)
         )
     ));
-    assert_eq!(replayed.node_execution("next-child").unwrap().attempt, 3);
+    assert_eq!(
+        replayed
+            .node_execution(&NodeExecutionId::new("next-child".into()).unwrap())
+            .unwrap()
+            .attempt,
+        3
+    );
     submit(&control, &parent.id, serde_json::json!({"passed": false})).await;
     let second = fixture
         .host
-        .load_executions(&fixture.app, &tree)
+        .progress
+        .test_load_execution(&tree)
         .await
-        .unwrap()[&tree]
+        .unwrap()
         .node_executions
         .last()
         .unwrap()
@@ -1408,10 +1398,11 @@ pub async fn test_delegate_childの新attemptへのresumeは親を待機させ�
     .unwrap();
     let executions = fixture
         .host
-        .load_executions(&fixture.app, &tree)
+        .progress
+        .test_load_execution(&tree)
         .await
         .unwrap();
-    let live = &executions[&tree];
+    let live = &executions;
     assert!(live.delegate_waits_for_child(&parent.id));
     assert!(folded.aggregate.delegate_waits_for_child(&parent.id));
     assert_replayed_nodes(live, &folded.aggregate);
@@ -1434,9 +1425,9 @@ pub async fn test_delegate_childの新attemptへのresumeは親を待機させ�
     .unwrap();
     assert!(!fixture
         .host
-        .load_control_plane_execution(&fixture.app, &tree)
+        .progress
+        .test_load_execution(&tree)
         .await
-        .unwrap()
         .unwrap()
         .is_active());
     assert_eq!(
@@ -1457,21 +1448,23 @@ pub async fn test_delegate_artifactを省略したisolated_session_childのworkt
             "check: {worktree: isolated,",
         );
     let tree = fixture.start(&nodes).await;
-    let control = control(&fixture, &fixture.host);
+    let control = fixture.host.runtime.clone();
     let parent = fixture
         .host
-        .load_executions(&fixture.app, &tree)
+        .progress
+        .test_load_execution(&tree)
         .await
-        .unwrap()[&tree]
+        .unwrap()
         .node_executions[0]
         .clone();
     submit(&control, &parent.id, serde_json::json!({"passed": false})).await;
     stop(&control, &tree, &parent).await;
     let child = fixture
         .host
-        .load_executions(&fixture.app, &tree)
+        .progress
+        .test_load_execution(&tree)
         .await
-        .unwrap()[&tree]
+        .unwrap()
         .node_executions
         .last()
         .unwrap()
@@ -1479,7 +1472,7 @@ pub async fn test_delegate_artifactを省略したisolated_session_childのworkt
     // When
     control
         .submit_output(SubmitOutputCommand {
-            node_execution_id: child.id.clone(),
+            node_execution_id: child.id.to_string(),
             artifact: None,
         })
         .await
@@ -1499,13 +1492,15 @@ pub async fn test_delegate_artifactを省略したisolated_session_childのworkt
     .unwrap()
     .unwrap();
     assert_eq!(
-        folded
-            .aggregate
-            .node_execution(&parent.id)
-            .unwrap()
-            .artifact
-            .as_ref()
-            .unwrap()["child"],
+        workflow::workflow_value_to_json(
+            folded
+                .aggregate
+                .node_execution(&parent.id)
+                .unwrap()
+                .artifact
+                .as_ref()
+                .unwrap()
+        )["child"],
         expected
     );
     let continuations = fixture.sessions.continuations.lock().unwrap();
@@ -1546,31 +1541,22 @@ schemas:
 "#;
     let definition: WorkflowDefinitionContent =
         releashd::test_support::integration::workflow::parse_workflow_yaml(source).unwrap();
-    let expected_inputs = definition
-        .node_by_name("worker")
-        .unwrap()
-        .completion
-        .delegate
-        .as_ref()
-        .unwrap()
-        .inputs
-        .clone();
     let tree = fixture
         .host
-        .start_resolved_workflow(
-            &fixture.app,
-            definition,
+        .start(
+            definition.clone(),
             "/repo-worktrees/development".into(),
             Some("specification".into()),
         )
         .await
         .unwrap();
-    let initial_control = control(&fixture, &fixture.host);
+    let initial_control = fixture.host.runtime.clone();
     let parent = fixture
         .host
-        .load_executions(&fixture.app, &tree)
+        .progress
+        .test_load_execution(&tree)
         .await
-        .unwrap()[&tree]
+        .unwrap()
         .node_executions
         .iter()
         .find(|node| node.node_name == "worker")
@@ -1585,9 +1571,10 @@ schemas:
     stop(&initial_control, &tree, &parent).await;
     let child = fixture
         .host
-        .load_executions(&fixture.app, &tree)
+        .progress
+        .test_load_execution(&tree)
         .await
-        .unwrap()[&tree]
+        .unwrap()
         .node_executions
         .last()
         .unwrap()
@@ -1598,13 +1585,14 @@ schemas:
         serde_json::json!({"passed": false, "task": "reviewed"}),
     )
     .await;
-    releashd::test_support::integration::workflow::append_facts_for_events(
+    append_recorded_fact(
         &fixture.store,
-        &[WorkflowEvent::NodeStopReceived {
-            execution_id: tree.clone(),
-            node_execution_id: child.id.clone(),
-            timestamp: current_timestamp(),
-        }],
+        &tree,
+        &child.id,
+        NodeFact::StopReceived(workflow::StopReceivedFact {
+            result_summary: None,
+            token_usage: None,
+        }),
     )
     .await
     .unwrap();
@@ -1620,14 +1608,23 @@ schemas:
     let NodeFact::Started(started) = root else {
         panic!("root must start the tree")
     };
+    let stored = started.root.unwrap().definition.unwrap();
+    let mut ids = definition
+        .nodes
+        .iter()
+        .map(|node| stored.ids_by_display_name(&node.name).pop().unwrap());
+    let expected = definition.load(&mut || ids.next().unwrap()).unwrap();
+    let expected_inputs = &expected
+        .node(&parent.definition_id)
+        .unwrap()
+        .completion
+        .delegate
+        .as_ref()
+        .unwrap()
+        .inputs;
     assert_eq!(
-        started
-            .root
-            .unwrap()
-            .definition
-            .as_ref()
-            .unwrap()
-            .node_by_name("worker")
+        &stored
+            .node(&parent.definition_id)
             .unwrap()
             .completion
             .delegate
@@ -1641,31 +1638,27 @@ schemas:
     reconcile_startup(&restored, &fixture.app).await.unwrap();
     // When
     restored
-        .resume_session_process(
-            &fixture.app,
-            &tree,
-            &parent.id,
-            parent.session_id.as_deref().unwrap(),
-        )
+        .progress
+        .test_resume_session_process(&tree, &parent.id, parent.session_id.as_deref().unwrap())
         .await
         .unwrap();
     submit(
-        &control(&fixture, &restored),
+        &restored.runtime.clone(),
         &parent.id,
         serde_json::json!({"passed": false, "task": "second"}),
     )
     .await;
     // Then
-    let executions = restored.load_executions(&fixture.app, &tree).await.unwrap();
-    let execution = &executions[&tree];
+    let executions = restored.progress.test_load_execution(&tree).await.unwrap();
+    let execution = &executions;
     let child = execution.node_executions.last().unwrap();
     assert_eq!(child.attempt, 2);
     assert_eq!(
-        execution
+        &execution
             .workflow
             .as_ref()
             .unwrap()
-            .node_by_name("worker")
+            .node(&parent.definition_id)
             .unwrap()
             .completion
             .delegate
@@ -1679,6 +1672,7 @@ schemas:
         .unwrap()
         .bindings
         .into_iter()
+        .map(|(name, value)| (name, workflow::workflow_value_to_json(&value)))
         .collect();
     assert_eq!(
         bindings,
@@ -1709,12 +1703,13 @@ pub async fn test_delegate_false_childが親stopより先に完了しても再�
         // Given
         let fixture = Fixture::new(0);
         let tree = fixture.start(&definition("")).await;
-        let initial_control = control(&fixture, &fixture.host);
+        let initial_control = fixture.host.runtime.clone();
         let parent = fixture
             .host
-            .load_executions(&fixture.app, &tree)
+            .progress
+            .test_load_execution(&tree)
             .await
-            .unwrap()[&tree]
+            .unwrap()
             .node_executions[0]
             .clone();
         submit(
@@ -1725,9 +1720,10 @@ pub async fn test_delegate_false_childが親stopより先に完了しても再�
         .await;
         let child = fixture
             .host
-            .load_executions(&fixture.app, &tree)
+            .progress
+            .test_load_execution(&tree)
             .await
-            .unwrap()[&tree]
+            .unwrap()
             .node_executions
             .last()
             .unwrap()
@@ -1742,9 +1738,10 @@ pub async fn test_delegate_false_childが親stopより先に完了しても再�
         assert!(fixture.sessions.continuations.lock().unwrap().is_empty());
         assert!(fixture
             .host
-            .load_executions(&fixture.app, &tree)
+            .progress
+            .test_load_execution(&tree)
             .await
-            .unwrap()[&tree]
+            .unwrap()
             .pending_delegate_injections()
             .is_empty());
         let restored = if interrupted {
@@ -1752,8 +1749,8 @@ pub async fn test_delegate_false_childが親stopより先に完了しても再�
             let restored = fixture.restarted_host();
             reconcile_startup(&restored, &fixture.app).await.unwrap();
             restored
-                .resume_session_process(
-                    &fixture.app,
+                .progress
+                .test_resume_session_process(
                     &tree,
                     &parent.id,
                     parent.session_id.as_deref().unwrap(),
@@ -1764,11 +1761,13 @@ pub async fn test_delegate_false_childが親stopより先に完了しても再�
         } else {
             fixture.host.clone()
         };
-        assert!(
-            restored.load_executions(&fixture.app, &tree).await.unwrap()[&tree]
-                .pending_delegate_injections()
-                .is_empty()
-        );
+        assert!(restored
+            .progress
+            .test_load_execution(&tree)
+            .await
+            .unwrap()
+            .pending_delegate_injections()
+            .is_empty());
         assert!(fixture
             .sessions
             .continuations
@@ -1777,7 +1776,7 @@ pub async fn test_delegate_false_childが親stopより先に完了しても再�
             .iter()
             .all(|(_, text)| !text.contains("\"child\"")));
         // When
-        let resumed_control = control(&fixture, &restored);
+        let resumed_control = restored.runtime.clone();
         stop(&resumed_control, &tree, &parent).await;
         stop(&resumed_control, &tree, &parent).await;
         // Then
@@ -1800,8 +1799,8 @@ pub async fn test_delegate_false_childが親stopより先に完了しても再�
                 .count(),
             1
         );
-        let executions = restored.load_executions(&fixture.app, &tree).await.unwrap();
-        let execution = &executions[&tree];
+        let executions = restored.progress.test_load_execution(&tree).await.unwrap();
+        let execution = &executions;
         assert_eq!(
             execution.node_execution(&child.id).unwrap().status,
             NodeExecutionStatus::Completed
@@ -1810,7 +1809,8 @@ pub async fn test_delegate_false_childが親stopより先に完了しても再�
         assert_eq!(current_parent.attempt, parent.attempt);
         assert_eq!(current_parent.session_id, parent.session_id);
         assert_eq!(
-            current_parent.artifact.as_ref().unwrap()["child"]["passed"],
+            workflow::workflow_value_to_json(current_parent.artifact.as_ref().unwrap())["child"]
+                ["passed"],
             false
         );
         let continuations = fixture.sessions.continuations.lock().unwrap();
@@ -1832,21 +1832,23 @@ pub async fn test_delegate_新attemptのresumeでも未注入結果を送り再�
         // Given
         let (fixture, root) = Fixture::with_repository();
         let tree = fixture.start_at(&definition(""), &root).await;
-        let control = control(&fixture, &fixture.host);
+        let control = fixture.host.runtime.clone();
         let parent = fixture
             .host
-            .load_executions(&fixture.app, &tree)
+            .progress
+            .test_load_execution(&tree)
             .await
-            .unwrap()[&tree]
+            .unwrap()
             .node_executions[0]
             .clone();
         submit(&control, &parent.id, serde_json::json!({"passed": false})).await;
         stop(&control, &tree, &parent).await;
         let child = fixture
             .host
-            .load_executions(&fixture.app, &tree)
+            .progress
+            .test_load_execution(&tree)
             .await
-            .unwrap()[&tree]
+            .unwrap()
             .node_executions
             .last()
             .unwrap()
@@ -1875,7 +1877,7 @@ pub async fn test_delegate_新attemptのresumeでも未注入結果を送り再�
             .resume_session_node(
                 releashd::test_support::integration::workflow::ResumeSessionNodeCommand {
                     execution_id: tree.clone(),
-                    node_execution_id: parent.id.clone(),
+                    node_execution_id: parent.id.to_string(),
                 },
             )
             .await
@@ -1883,9 +1885,10 @@ pub async fn test_delegate_新attemptのresumeでも未注入結果を送り再�
         // Then
         let live = fixture
             .host
-            .load_executions(&fixture.app, &tree)
+            .progress
+            .test_load_execution(&tree)
             .await
-            .unwrap()[&tree]
+            .unwrap()
             .clone();
         let next = live.node_executions.last().unwrap();
         assert_ne!(next.id, parent.id);
@@ -1947,7 +1950,7 @@ pub async fn test_delegate_結果注入が競合しても同じ回の他leafを�
             "/repo",
         )
         .await;
-    let tree = snapshot.execution_id.clone();
+    let tree = snapshot.id.clone();
     let node = |execution: &DomainExecutionTree, name: &str| {
         execution
             .node_executions
@@ -1958,14 +1961,15 @@ pub async fn test_delegate_結果注入が競合しても同じ回の他leafを�
     };
     let execution = fixture
         .host
-        .load_execution(&fixture.app, &tree)
+        .progress
+        .test_load_execution(&tree)
         .await
         .unwrap();
     let parent_id = node(&execution, "parent").id;
     fixture
         .host
-        .start_nodes(
-            &fixture.app,
+        .progress
+        .test_start_nodes(
             &tree,
             "/repo",
             vec![NodeStart::Leaf(
@@ -1974,29 +1978,32 @@ pub async fn test_delegate_結果注入が競合しても同じ回の他leafを�
         )
         .await
         .unwrap();
-    let control = control(&fixture, &fixture.host);
+    let control = fixture.host.runtime.clone();
     submit(&control, &parent_id, serde_json::json!({"passed": false})).await;
     let execution = fixture
         .host
-        .load_execution(&fixture.app, &tree)
+        .progress
+        .test_load_execution(&tree)
         .await
         .unwrap();
     stop(&control, &tree, &node(&execution, "parent")).await;
     let child = node(&execution, "check");
     submit(&control, &child.id, serde_json::json!({"passed": false})).await;
-    releashd::test_support::integration::workflow::append_facts_for_events(
+    append_recorded_fact(
         &fixture.store,
-        &[WorkflowEvent::NodeStopReceived {
-            execution_id: tree.clone(),
-            node_execution_id: child.id,
-            timestamp: current_timestamp(),
-        }],
+        &tree,
+        &child.id,
+        NodeFact::StopReceived(workflow::StopReceivedFact {
+            result_summary: None,
+            token_usage: None,
+        }),
     )
     .await
     .unwrap();
     let execution = fixture
         .host
-        .load_execution(&fixture.app, &tree)
+        .progress
+        .test_load_execution(&tree)
         .await
         .unwrap();
     let injection = execution.pending_delegate_injection(&parent_id).unwrap();
@@ -2014,19 +2021,19 @@ pub async fn test_delegate_結果注入が競合しても同じ回の他leafを�
     // 指示の送信中に記録を進め、注入済みの commit を競合させる。
     let operation = fixture
         .host
-        .start_nodes(&fixture.app, &tree, "/repo", starts);
+        .progress
+        .test_start_nodes(&tree, "/repo", starts);
     let interleave = async {
         fixture.sessions.continuation_entered.notified().await;
-        releashd::test_support::integration::workflow::append_facts_for_events(
+        append_recorded_fact(
             &fixture.store,
-            &[WorkflowEvent::CommandSpawned {
-                execution_id: tree.clone(),
-                node_execution_id: writer.clone(),
+            &tree,
+            &writer,
+            NodeFact::CommandSpawned(workflow::CommandSpawnedFact {
                 display_command: "external".into(),
                 shell: None,
                 cwd: None,
-                timestamp: current_timestamp(),
-            }],
+            }),
         )
         .await
         .unwrap();
@@ -2039,7 +2046,12 @@ pub async fn test_delegate_結果注入が競合しても同じ回の他leafを�
     let (result, ()) = tokio::join!(operation, interleave);
     // Then
     result.unwrap();
-    assert!(fixture.sessions.activated.lock().unwrap().contains(&other));
+    assert!(fixture
+        .sessions
+        .activated
+        .lock()
+        .unwrap()
+        .contains(&other.to_string()));
     let records =
         releashd::test_support::integration::workflow::read_tree_records(&fixture.store, &tree)
             .await
@@ -2062,7 +2074,8 @@ pub async fn test_delegate_結果注入が競合しても同じ回の他leafを�
             && matches!(record.fact, NodeFact::RuntimeFailureObserved(_))));
     let execution = fixture
         .host
-        .load_execution(&fixture.app, &tree)
+        .progress
+        .test_load_execution(&tree)
         .await
         .unwrap();
     assert_eq!(
@@ -2078,12 +2091,13 @@ pub async fn test_delegate_child起動の失敗精算が競合しても提出は
     // Given
     let fixture = Fixture::new(0);
     let tree = fixture.start(&definition("")).await;
-    let control = control(&fixture, &fixture.host);
+    let control = fixture.host.runtime.clone();
     let parent = fixture
         .host
-        .load_executions(&fixture.app, &tree)
+        .progress
+        .test_load_execution(&tree)
         .await
-        .unwrap()[&tree]
+        .unwrap()
         .node_executions[0]
         .clone();
     fixture
@@ -2093,10 +2107,10 @@ pub async fn test_delegate_child起動の失敗精算が競合しても提出は
     // When
     let result = control
         .submit_output(SubmitOutputCommand {
-            node_execution_id: parent.id.clone(),
+            node_execution_id: parent.id.to_string(),
             artifact: Some(SubmitOutputArtifact {
                 contract: "result".into(),
-                value: serde_json::json!({"passed": false}),
+                value: workflow::workflow_value_from_json(serde_json::json!({"passed": false})),
             }),
         })
         .await;
@@ -2120,33 +2134,36 @@ pub async fn test_delegate_resumeの注入失敗を返し親を失敗として�
     // Given
     let fixture = Fixture::new(0);
     let tree = fixture.start(&definition("")).await;
-    let control = control(&fixture, &fixture.host);
+    let control = fixture.host.runtime.clone();
     let parent = fixture
         .host
-        .load_executions(&fixture.app, &tree)
+        .progress
+        .test_load_execution(&tree)
         .await
-        .unwrap()[&tree]
+        .unwrap()
         .node_executions[0]
         .clone();
     submit(&control, &parent.id, serde_json::json!({"passed": false})).await;
     stop(&control, &tree, &parent).await;
     let child = fixture
         .host
-        .load_executions(&fixture.app, &tree)
+        .progress
+        .test_load_execution(&tree)
         .await
-        .unwrap()[&tree]
+        .unwrap()
         .node_executions
         .last()
         .unwrap()
         .clone();
     submit(&control, &child.id, serde_json::json!({"passed": false})).await;
-    releashd::test_support::integration::workflow::append_facts_for_events(
+    append_recorded_fact(
         &fixture.store,
-        &[WorkflowEvent::NodeStopReceived {
-            execution_id: tree.clone(),
-            node_execution_id: child.id,
-            timestamp: current_timestamp(),
-        }],
+        &tree,
+        &child.id,
+        NodeFact::StopReceived(workflow::StopReceivedFact {
+            result_summary: None,
+            token_usage: None,
+        }),
     )
     .await
     .unwrap();
@@ -2158,20 +2175,19 @@ pub async fn test_delegate_resumeの注入失敗を返し親を失敗として�
     // When
     let result = fixture
         .host
-        .resume_session_process(
-            &fixture.app,
-            &tree,
-            &parent.id,
-            parent.session_id.as_deref().unwrap(),
-        )
+        .progress
+        .test_resume_session_process(&tree, &parent.id, parent.session_id.as_deref().unwrap())
         .await;
     // Then
-    assert!(matches!(result, Err(WorkflowRuntimeError::AgentSession(_))));
+    assert!(matches!(
+        result,
+        Err(WorkflowError::AgentSessionRejected(_))
+    ));
     let after = fixture
         .host
-        .load_control_plane_execution(&fixture.app, &tree)
+        .progress
+        .test_load_execution(&tree)
         .await
-        .unwrap()
         .unwrap();
     assert_eq!(
         after.node_execution(&parent.id).unwrap().status,

@@ -1,258 +1,201 @@
-use releashd::test_support::integration::workflow::WorkflowExecutionProjectionRepository;
-
-use releashd::test_support::integration::persistence::LocalEventStore;
-use releashd::test_support::integration::workflow::ExecutionTreeId;
-use releashd::test_support::integration::workflow::WorkflowError;
-use releashd::test_support::integration::workflow::WorkflowEventDraft;
-use releashd::test_support::integration::workflow::WorkflowExecutionProjectionLogRepository;
+use releashd::test_support::integration::persistence::{LocalEventStore, LocalEventStoreConfig};
+use releashd::test_support::integration::platform::{workflow_services, RetryLimiter};
+use releashd::test_support::integration::workflow::{
+    append_single_fact, fold_execution_tree, new_definition_id, parse_workflow_yaml,
+    read_tree_records, ExecutionParentRef, ExecutionStatus, ExecutionTreeId, ExecutionTreeLaunch,
+    IsolatedWorktree, NodeExecutionId, NodeFact, NodeFactMeta, NodeKindName, StartedFact,
+    StopReceivedFact, SubmitReceivedFact, TreeRootFact,
+};
 use std::sync::Arc;
 
-use releashd::test_support::integration::persistence::LocalEventStoreConfig;
-use releashd::test_support::integration::workflow::ExecutionParentRef;
-use releashd::test_support::integration::workflow::NodeKindName;
+const TREE: &str = "00000000-0000-4000-8000-000000001733";
 
-use releashd::test_support::integration::workflow::WorkflowDefinitionContent;
-use releashd::test_support::integration::workflow::WorkflowDefinitionFileRepository;
-
-use releashd::test_support::integration::workflow::WorkflowEvent;
-use releashd::test_support::integration::workflow::WorkflowEventLogRepository;
-use releashd::test_support::integration::workflow::WorkflowEventRepository;
-use releashd::test_support::integration::workflow::WorkflowGetOutputResult;
-use releashd::test_support::integration::workflow::WorkflowOutputUsecase;
-use releashd::test_support::integration::workflow::WorkflowQueryService;
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
-
-struct CountingEvents {
-    repository: WorkflowEventLogRepository,
-    reads: AtomicUsize,
-}
-
-#[async_trait::async_trait]
-impl WorkflowEventRepository for CountingEvents {
-    async fn read(&self, id: &ExecutionTreeId) -> Result<Vec<WorkflowEventDraft>, WorkflowError> {
-        self.reads.fetch_add(1, Ordering::SeqCst);
-        self.repository.read(id).await
+async fn seed(store: &Arc<LocalEventStore>, kind: &str, empty: bool) -> Option<NodeFactMeta> {
+    let items = if empty { "items: [], " } else { "" };
+    let source = parse_workflow_yaml(&format!("name: test\ndescription: test\nnodes:\n  main: {{worktree: isolated, {kind}: {{{items}children: [work]}}}}\n  work: {{worktree: isolated, session: {{provider: codex}}}}")).unwrap();
+    let kind_name = source.node_by_name("main").unwrap().kind_name();
+    let definition = source.load(&mut new_definition_id).unwrap();
+    let child_id = definition.ids_by_display_name("work")[0].clone();
+    let root = NodeFactMeta {
+        tree_id: TREE.into(),
+        node_name: "main".into(),
+        node_execution_id: NodeExecutionId::new("main-id".into()).unwrap(),
+        kind: kind_name,
+        parent_id: None,
+        attempt: 1,
+    };
+    append_single_fact(
+        store,
+        &root,
+        &NodeFact::Started(StartedFact {
+            definition_id: definition.entry().clone(),
+            worktree: Some(IsolatedWorktree::for_attempt(
+                "/repo",
+                &root.node_execution_id,
+                1,
+            )),
+            parent: None,
+            root: Some(Box::new(TreeRootFact {
+                launched_as: ExecutionTreeLaunch::Workflow,
+                repository_root: Some("/repo".into()),
+                workspace_identity: "/repo".into(),
+                worktree_path: "/repo".into(),
+                request: String::new(),
+                workflow_name: "test".into(),
+                definition: Some(definition),
+            })),
+        }),
+        1000,
+    )
+    .await
+    .unwrap();
+    if empty {
+        return None;
     }
+    let leaf = NodeFactMeta {
+        tree_id: TREE.into(),
+        node_name: "work".into(),
+        node_execution_id: NodeExecutionId::new("work-id".into()).unwrap(),
+        kind: NodeKindName::Session,
+        parent_id: Some(root.node_execution_id.clone()),
+        attempt: 2,
+    };
+    let parent = if kind == "sequence" {
+        ExecutionParentRef::sequence_child(root.node_execution_id)
+    } else {
+        ExecutionParentRef::fanout_child(root.node_execution_id, None, 0)
+    };
+    append_single_fact(
+        store,
+        &leaf,
+        &NodeFact::Started(StartedFact {
+            definition_id: child_id,
+            worktree: Some(IsolatedWorktree::for_attempt(
+                "/repo",
+                &leaf.node_execution_id,
+                2,
+            )),
+            parent: Some(parent),
+            root: None,
+        }),
+        2000,
+    )
+    .await
+    .unwrap();
+    Some(leaf)
 }
 
 #[tokio::test]
-pub async fn test_隔離合成子の出力取得_保存されない成果を一度の読取で実行木の再構築なしに返す() {
+async fn test_隔離合成子の出力取得_保存されない成果を一度の読取で実行木の再構築なしに返す() {
     for kind in ["sequence", "fanout"] {
-        // Given
-        let directory = tempfile::TempDir::new().unwrap();
+        let directory = tempfile::tempdir().unwrap();
         let store = LocalEventStore::open(LocalEventStoreConfig::production(
             directory.path().into(),
-            std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
+            Arc::new(RetryLimiter::new()),
         ))
         .unwrap();
-        let id = "00000000-0000-4000-8000-000000001733";
-        let definition: WorkflowDefinitionContent = releashd::test_support::integration::workflow::parse_workflow_yaml(&format!(
-            "name: test\ndescription: test\nnodes:\n  main: {{worktree: isolated, {kind}: {{children: [work]}}}}\n  work: {{worktree: isolated, session: {{provider: codex}}}}"
-        )).unwrap();
-        let node_kind = definition.node_by_name("main").unwrap().kind_name();
-        let parent = if kind == "sequence" {
-            ExecutionParentRef::sequence_child("main-id")
-        } else {
-            ExecutionParentRef::fanout_child("main-id", None, 0)
-        };
-        releashd::test_support::integration::workflow::append_facts_for_events(
-            &store,
-            &[
-                WorkflowEvent::ExecutionStarted {
-                    execution_id: id.into(),
-                    workflow_name: "test".into(),
-                    repository_root: Some("/repo".into()),
-                    worktree_path: "/repo".into(),
-                    request: String::new(),
-                    definition,
-                    timestamp: 1.0,
-                },
-                WorkflowEvent::NodeStarted {
-                    worktree: None,
-                    execution_id: id.into(),
-                    node_execution_id: "main-id".into(),
-                    node_name: "main".into(),
-                    kind: node_kind,
-                    attempt: 1,
-                    parent: None,
-                    timestamp: 1.0,
-                },
-                WorkflowEvent::NodeStarted {
-                    worktree: None,
-                    execution_id: id.into(),
-                    node_execution_id: "work-id".into(),
-                    node_name: "work".into(),
-                    kind: NodeKindName::Session,
-                    attempt: 2,
-                    parent: Some(parent),
-                    timestamp: 2.0,
-                },
-            ],
-        )
-        .await
-        .unwrap();
-        let events = Arc::new(CountingEvents {
-            repository: WorkflowEventLogRepository::with_store(store.clone()),
-            reads: AtomicUsize::new(0),
-        });
-        let usecase = WorkflowOutputUsecase::new(WorkflowQueryService::new(
-            Arc::new(WorkflowDefinitionFileRepository::new(
-                directory.path(),
-                directory.path(),
-            )),
-            events.clone(),
-            Arc::new(WorkflowExecutionProjectionLogRepository::new(store.clone())),
-        ));
-        // When / Then
-        assert_eq!(
-            without_tree_fold(usecase.get_output(id, "main"))
-                .await
-                .unwrap(),
-            WorkflowGetOutputResult::NotSubmitted
-        );
-        assert_eq!(events.reads.swap(0, Ordering::SeqCst), 1);
-        let records = releashd::test_support::integration::workflow::read_tree_records(&store, id)
+        let leaf = seed(&store, kind, false).await.unwrap();
+        let reader = workflow_services(store.clone(), None);
+        let before = store.query_count();
+        assert!(without_tree_fold(reader.get_output(TREE, "main"))
             .await
-            .unwrap();
-        let leaf = records[1].meta.clone();
-        releashd::test_support::integration::workflow::append_single_fact(
+            .unwrap()
+            .is_none());
+        assert_eq!(store.query_count() - before, 1);
+        append_single_fact(
             &store,
             &leaf,
-            &releashd::test_support::integration::workflow::NodeFact::SubmitReceived(
-                releashd::test_support::integration::workflow::SubmitReceivedFact {
-                    request_id: None,
-                },
-            ),
+            &NodeFact::SubmitReceived(SubmitReceivedFact { request_id: None }),
             3000,
         )
         .await
         .unwrap();
-        releashd::test_support::integration::workflow::append_single_fact(
+        append_single_fact(
             &store,
             &leaf,
-            &releashd::test_support::integration::workflow::NodeFact::StopReceived(
-                releashd::test_support::integration::workflow::StopReceivedFact {
-                    result_summary: None,
-                    token_usage: None,
-                },
-            ),
+            &NodeFact::StopReceived(StopReceivedFact {
+                result_summary: None,
+                token_usage: None,
+            }),
             4000,
         )
         .await
         .unwrap();
-        let records = releashd::test_support::integration::workflow::read_tree_records(&store, id)
+        let records = read_tree_records(&store, TREE).await.unwrap();
+        assert!(!records
+            .iter()
+            .any(|record| matches!(record.fact, NodeFact::ArtifactProduced(_))));
+        let before = store.query_count();
+        let output = without_tree_fold(reader.get_output(TREE, "main"))
             .await
+            .unwrap()
             .unwrap();
-        assert!(!records.iter().any(|record| matches!(
-            record.fact,
-            releashd::test_support::integration::workflow::NodeFact::ArtifactProduced(_)
-        )));
-        let main_worktree =
-            releashd::test_support::integration::workflow::IsolatedWorktree::for_attempt(
-                "/repo", "main-id", 1,
-            );
-        let leaf_worktree =
-            releashd::test_support::integration::workflow::IsolatedWorktree::for_attempt(
-                "/repo", "work-id", 2,
-            );
+        assert_eq!(store.query_count() - before, 1);
         assert_eq!(
-            without_tree_fold(usecase.get_output(id, "main"))
-                .await
-                .unwrap(),
-            WorkflowGetOutputResult::Submitted {
-                contract: None,
-                submitted_at: None,
-                request_id: None,
-                timestamp: 4.0,
-                structured_output: serde_json::json!({ "worktree": {"branch": main_worktree.branch, "path": main_worktree.path}, "work": {"worktree": {"branch": leaf_worktree.branch, "path": leaf_worktree.path}} }),
-            }
+            (
+                output.contract,
+                output.request_id,
+                output.submitted_at,
+                output.produced_at
+            ),
+            (None, None, None, 4.0)
         );
-        assert_eq!(events.reads.load(Ordering::SeqCst), 1);
+        let root_tree =
+            IsolatedWorktree::for_attempt("/repo", &records[0].meta.node_execution_id, 1);
+        let leaf_tree = IsolatedWorktree::for_attempt("/repo", &leaf.node_execution_id, 2);
+        let value: serde_json::Value =
+            serde_json::from_str(&output.value.to_compact_json_text()).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({"worktree":{"branch":root_tree.branch,"path":root_tree.path},"work":{"worktree":{"branch":leaf_tree.branch,"path":leaf_tree.path}}})
+        );
     }
 }
 
 #[tokio::test]
-pub async fn test_空の隔離fanout出力_保存事実を一度だけ読みstatusと同じ完了成果を返す() {
-    // Given
-    let directory = tempfile::TempDir::new().unwrap();
+async fn test_空の隔離fanout出力_保存事実を一度だけ読みstatusと同じ完了成果を返す() {
+    let directory = tempfile::tempdir().unwrap();
     let store = LocalEventStore::open(LocalEventStoreConfig::production(
         directory.path().into(),
-        std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
+        Arc::new(RetryLimiter::new()),
     ))
     .unwrap();
-    let id = "00000000-0000-4000-8000-000000001733";
-    let definition: WorkflowDefinitionContent = releashd::test_support::integration::workflow::parse_workflow_yaml("name: test\ndescription: test\nnodes:\n  main: {worktree: isolated, fanout: {items: [], children: [work]}}\n  work: {session: {provider: codex}}").unwrap();
-    releashd::test_support::integration::workflow::append_facts_for_events(
-        &store,
-        &[
-            WorkflowEvent::ExecutionStarted {
-                execution_id: id.into(),
-                workflow_name: "test".into(),
-                repository_root: Some("/repo".into()),
-                worktree_path: "/repo".into(),
-                request: String::new(),
-                definition,
-                timestamp: 1.0,
-            },
-            WorkflowEvent::NodeStarted {
-                worktree: None,
-                execution_id: id.into(),
-                node_execution_id: "main-id".into(),
-                node_name: "main".into(),
-                kind: NodeKindName::Fanout,
-                attempt: 1,
-                parent: None,
-                timestamp: 1.0,
-            },
-        ],
-    )
-    .await
-    .unwrap();
-    let events = Arc::new(CountingEvents {
-        repository: WorkflowEventLogRepository::with_store(store.clone()),
-        reads: AtomicUsize::new(0),
-    });
-    let usecase = WorkflowOutputUsecase::new(WorkflowQueryService::new(
-        Arc::new(WorkflowDefinitionFileRepository::new(
-            directory.path(),
-            directory.path(),
-        )),
-        events.clone(),
-        Arc::new(WorkflowExecutionProjectionLogRepository::new(store.clone())),
-    ));
-    // When
-    let output = without_tree_fold(usecase.get_output(id, "main"))
+    seed(&store, "fanout", true).await;
+    let reader = workflow_services(store.clone(), None);
+    let before = store.query_count();
+    let output = without_tree_fold(reader.get_output(TREE, "main"))
         .await
-        .unwrap();
-    // Then
-    assert_eq!(events.reads.load(Ordering::SeqCst), 1);
-    let records = releashd::test_support::integration::workflow::read_tree_records(&store, id)
-        .await
-        .unwrap();
-    let folded = releashd::test_support::integration::workflow::fold_execution_tree(id, &records)
         .unwrap()
         .unwrap();
-    let read_model = releashd::test_support::integration::workflow::derive_read_model(&folded);
+    assert_eq!(store.query_count() - before, 1);
+    let records = read_tree_records(&store, TREE).await.unwrap();
+    let tree = fold_execution_tree(TREE, &records)
+        .unwrap()
+        .unwrap()
+        .aggregate
+        .read_model();
+    assert_eq!(tree.status, ExecutionStatus::Completed);
+    let artifact = tree.node_executions[0].artifact.as_ref().unwrap();
+    assert_eq!(output.value, artifact.value);
     assert_eq!(
-        read_model.status,
-        releashd::test_support::integration::workflow::ExecutionStatus::Completed
-    );
-    let artifact = read_model.node_executions[0].artifact.as_ref().unwrap();
-    assert_eq!(
-        output,
-        WorkflowGetOutputResult::Submitted {
-            contract: None,
-            submitted_at: None,
-            request_id: None,
-            timestamp: 1.0,
-            structured_output: artifact.value.clone(),
-        }
+        (
+            output.contract,
+            output.request_id,
+            output.submitted_at,
+            output.produced_at
+        ),
+        (None, None, None, 1.0)
     );
     assert_eq!(artifact.value.as_object().unwrap().len(), 1);
     assert_eq!(
-        artifact.value["worktree"]["branch"],
-        "releash/isolated/main-id-a1"
+        artifact
+            .value
+            .get("worktree")
+            .unwrap()
+            .get("branch")
+            .unwrap()
+            .as_str(),
+        Some("releash/isolated/main-id-a1")
     );
 }
 
@@ -277,13 +220,117 @@ pub async fn test_execution読取_実経路で失敗分類を保持する() {
         std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
     ))
     .unwrap();
-    let repository = WorkflowExecutionProjectionLogRepository::new(store.clone());
+    let reader = workflow_services(store.clone(), None);
     let id = ExecutionTreeId::new("00000000-0000-4000-8000-000000000001").unwrap();
     for (failure, expected) in ReadFailure::cases() {
         store.fail_next_read(failure);
         // When
-        let error = repository.get_execution(&id).await.unwrap_err();
+        let error = reader.get_execution_state(id.as_str()).await.unwrap_err();
         // Then
         assert_eq!(classified_error(error).code, expected);
     }
+}
+
+#[tokio::test]
+pub async fn test_node_artifact購読_同名の周回と再提出をnode実行idで分離する() {
+    use releashd::test_support::integration::workflow::{
+        ArtifactProducedFact, WorkflowExecutionProjectionLogRepository, WorkflowOutputUsecase,
+        WorkflowValue,
+    };
+    // Given
+    let directory = tempfile::tempdir().unwrap();
+    let store = LocalEventStore::open(LocalEventStoreConfig::production(
+        directory.path().into(),
+        Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
+    ))
+    .unwrap();
+    let meta = |id: &str| NodeFactMeta {
+        tree_id: "tree".into(),
+        node_execution_id: NodeExecutionId::new(id.into()).unwrap(),
+        parent_id: Some(NodeExecutionId::new("root".into()).unwrap()),
+        node_name: "loop".into(),
+        kind: NodeKindName::Session,
+        attempt: 1,
+    };
+    for (id, value, timestamp) in [
+        ("first", "old", 1000),
+        ("second", "second", 2000),
+        ("first", "first", 3000),
+    ] {
+        append_single_fact(
+            &store,
+            &meta(id),
+            &NodeFact::ArtifactProduced(ArtifactProducedFact {
+                contract: Some("result".into()),
+                value: WorkflowValue::Object(
+                    [("value".into(), WorkflowValue::String(value.into()))].into(),
+                ),
+                request_id: Some(value.into()),
+            }),
+            timestamp,
+        )
+        .await
+        .unwrap();
+    }
+    let query = WorkflowOutputUsecase::new(Arc::new(
+        WorkflowExecutionProjectionLogRepository::new(store.clone()),
+    ));
+    // When / Then
+    for (id, expected) in [("first", "first"), ("second", "second")] {
+        let artifact = query.get_node_execution_output(id).await.unwrap().unwrap();
+        assert_eq!(
+            artifact.value,
+            WorkflowValue::Object(
+                [("value".into(), WorkflowValue::String(expected.into()))].into()
+            )
+        );
+        assert_eq!(artifact.contract.as_deref(), Some("result"));
+        assert_eq!(artifact.request_id.as_deref(), Some(expected));
+    }
+    assert_eq!(
+        query.get_node_execution_output("missing").await.unwrap(),
+        None
+    );
+    let connection =
+        rusqlite::Connection::open(directory.path().join("local-event-store.sqlite3")).unwrap();
+    connection.execute("UPDATE node_events SET detail = 'broken' WHERE node_execution_id = 'first' AND event_type = 'artifact_produced'", []).unwrap();
+    assert!(matches!(
+        query.get_node_execution_output("first").await,
+        Err(releashd::test_support::integration::workflow::WorkflowError::CorruptStoredState(_))
+    ));
+}
+
+#[tokio::test]
+async fn test_定義を読めない完了済み実行木の表示名から記録済みの成果を返す() {
+    use releashd::test_support::integration::workflow::{
+        seed_unavailable_definition, WorkflowExecutionProjectionLogRepository,
+        WorkflowOutputUsecase, WorkflowValue,
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let store = LocalEventStore::open(LocalEventStoreConfig::production(
+        directory.path().into(),
+        Arc::new(RetryLimiter::new()),
+    ))
+    .unwrap();
+    seed_unavailable_definition(&store, TREE, "/repo", "unused").await;
+    let root = NodeFactMeta {
+        tree_id: TREE.into(),
+        node_execution_id: NodeExecutionId::new(TREE.into()).unwrap(),
+        parent_id: None,
+        node_name: "main".into(),
+        kind: NodeKindName::Sequence,
+        attempt: 1,
+    };
+    append_single_fact(&store, &root, &NodeFact::ExecutionCompleted, 10000)
+        .await
+        .unwrap();
+    let query = WorkflowOutputUsecase::new(Arc::new(
+        WorkflowExecutionProjectionLogRepository::new(store),
+    ));
+    let artifact = query.get_output(TREE, "command").await.unwrap().unwrap();
+    assert_eq!(
+        artifact.value.get("stdout"),
+        Some(&WorkflowValue::String("kept".into()))
+    );
+    assert!(query.get_output(TREE, "missing").await.unwrap().is_none());
 }

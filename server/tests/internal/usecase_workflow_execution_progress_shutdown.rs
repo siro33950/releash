@@ -1,15 +1,16 @@
-use crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture;
+use crate::usecase_workflow_execution_progress_test_helpers::Fixture;
+use releashd::test_support::integration::daemon::DaemonRepository;
 use releashd::test_support::integration::process::CommandRunOutput;
 use releashd::test_support::integration::process::CommandRunnerError;
-use releashd::test_support::integration::workflow::CommandExecutionInput;
-use releashd::test_support::integration::workflow::NodeExecutionFailureKind;
 use releashd::test_support::integration::workflow::NodeExecutionStatus;
 use releashd::test_support::integration::workflow::NodeFact;
 use releashd::test_support::integration::workflow::NodeKindName;
-use std::collections::BTreeMap;
+use releashd::test_support::integration::workflow::{
+    self, CommandExit, TestCommand, WorkflowTechnicalFailure,
+};
 use std::sync::Arc;
 
-async fn started_command(fixture: &Fixture, nodes: &str) -> CommandExecutionInput {
+async fn started_command(fixture: &Fixture, nodes: &str) -> TestCommand {
     let cwd = fixture._directory.path().to_str().unwrap();
     let snapshot = fixture.persist_started(nodes, cwd).await;
     let node = snapshot
@@ -17,23 +18,9 @@ async fn started_command(fixture: &Fixture, nodes: &str) -> CommandExecutionInpu
         .iter()
         .find(|node| node.kind == NodeKindName::Command)
         .unwrap();
-    let input = CommandExecutionInput::test_new(
-        (
-            snapshot.execution_id.clone(),
-            node.id.clone(),
-            node.node_name.clone(),
-            node.attempt,
-        ),
-        cwd.into(),
-        None,
-        Vec::new(),
-        None,
-        BTreeMap::new(),
-        None,
-    );
-    assert!(fixture
-        .host
-        .commit_command_spawned(&fixture.app, &input, "true".into())
+    let input = TestCommand::new(node, cwd, "true");
+    assert!(input
+        .record_spawn(&fixture.host.progress, "true".into())
         .await
         .unwrap());
     input
@@ -48,24 +35,10 @@ pub async fn test_command起動_起動済みの記録か登録があれば同じ
             .persist_started("  main: {command: true}", "/missing/worktree")
             .await;
         let node = &snapshot.node_executions[0];
-        let input = CommandExecutionInput::test_new(
-            (
-                snapshot.execution_id.clone(),
-                node.id.clone(),
-                node.node_name.clone(),
-                node.attempt,
-            ),
-            "/missing/worktree".into(),
-            Some("must-not-start".into()),
-            Vec::new(),
-            None,
-            BTreeMap::new(),
-            None,
-        );
+        let input = TestCommand::new(node, "/missing/worktree", "must-not-start");
         if persisted {
-            fixture
-                .host
-                .commit_command_spawned(&fixture.app, &input, "true".into())
+            input
+                .record_spawn(&fixture.host.progress, "true".into())
                 .await
                 .unwrap();
         } else {
@@ -82,23 +55,19 @@ pub async fn test_command起動_起動済みの記録か登録があれば同じ
         }
         let before = releashd::test_support::integration::workflow::read_tree_records(
             &fixture.store,
-            &snapshot.execution_id,
+            &snapshot.id,
         )
         .await
         .unwrap();
 
         // When
-        fixture
-            .host
-            .spawn_command_execution(&fixture.app, input)
-            .await
-            .unwrap();
+        input.start(&fixture.host.progress).await.unwrap();
 
         // Then
         assert_eq!(
             releashd::test_support::integration::workflow::read_tree_records(
                 &fixture.store,
-                &snapshot.execution_id
+                &snapshot.id
             )
             .await
             .unwrap(),
@@ -116,6 +85,7 @@ pub async fn test_command起動_起動済みの記録か登録があれば同じ
         );
         assert!(fixture
             .host
+            .progress
             .test_command_completion_observers()
             .lock()
             .await
@@ -151,7 +121,7 @@ pub async fn test_終了処理_commandの終了結果も次回起動での喪失
             let fixture = Fixture::new(0);
             let input =
                 started_command(&fixture, &format!("  main:\n    command: true{completion}")).await;
-            let execution_id = input.test_execution_id().clone();
+            let execution_id = input.launch.execution_tree_id.as_str().to_owned();
             let before = releashd::test_support::integration::workflow::read_tree_records(
                 &fixture.store,
                 &execution_id,
@@ -162,14 +132,22 @@ pub async fn test_終了処理_commandの終了結果も次回起動での喪失
 
             // When
             releashd::test_support::integration::daemon::DaemonUsecase::test_with_repository(
-                fixture.host.test_daemon().clone(),
+                fixture.host.daemon.clone(),
             )
             .stop(releashd::test_support::integration::daemon::StopRequest::Exit { code: 23 })
             .await;
-            fixture.host.shutdown_all_active_commands().await;
-            fixture
-                .host
-                .finish_command_execution(&fixture.app, input, output)
+            fixture.host.runtime.shutdown_active_commands().await;
+            input
+                .finish(
+                    &fixture.host.progress,
+                    match output {
+                        Ok(output) => CommandExit::Exited(workflow::process_output(output)),
+                        Err(CommandRunnerError::Cancelled) => CommandExit::Cancelled,
+                        Err(error) => {
+                            CommandExit::Failed(WorkflowTechnicalFailure::other(error.to_string()))
+                        }
+                    },
+                )
                 .await;
 
             // Then
@@ -198,7 +176,7 @@ pub async fn test_終了処理_commandの終了結果も次回起動での喪失
                 NodeExecutionStatus::Running
             );
             let restarted = fixture.restarted_host();
-            crate::adaptor_gateway_workflow_workflow_host_test_helpers::reconcile_startup(
+            crate::usecase_workflow_execution_progress_test_helpers::reconcile_startup(
                 &restarted,
                 &fixture.app,
             )
@@ -242,34 +220,22 @@ pub async fn test_終了処理_commandの保存待ちを終了し結果も後続
         // Given
         let fixture = Fixture::new(0);
         let input = started_command(&fixture, "  main: {sequence: {children: [work, next]}}\n  work: {command: true}\n  next: {command: true}").await;
-        let execution_id = input.test_execution_id().clone();
-        let node_execution_id = input.test_node_execution_id().clone();
-        let commit_lock = fixture.host.commit_lock(&execution_id).await;
+        let execution_id = input.launch.execution_tree_id.as_str().to_owned();
+        let node_execution_id = input.launch.node_execution_id.clone();
+        let commit_lock = fixture.host.progress.test_commit_lock(&execution_id).await;
         let executions = commit_lock.lock().await;
         let mut completion = Box::pin(async {
             match output {
                 Ok(output) => {
-                    fixture
-                        .host
-                        .commit_command_output(&fixture.app, input, output)
+                    input
+                        .commit_output(&fixture.host.progress, workflow::process_output(output))
                         .await
                 }
-                Err(error) => {
-                    fixture
-                        .host
-                        .settle_node_failure_for_node(
-                            &fixture.app,
-                            &input.test_execution_id(),
-                            &input.test_node_execution_id(),
-                            error.to_string(),
-                            NodeExecutionFailureKind::InfrastructureCrash,
-                        )
-                        .await
-                }
+                Err(error) => input.fail(&fixture.host.progress, error.to_string()).await,
             }
             .unwrap();
         });
-        crate::adaptor_gateway_workflow_workflow_host_test_helpers::poll_until_pending(
+        crate::usecase_workflow_execution_progress_test_helpers::poll_until_pending(
             completion.as_mut(),
             || Arc::strong_count(&commit_lock) > 1,
         )
@@ -277,11 +243,11 @@ pub async fn test_終了処理_commandの保存待ちを終了し結果も後続
 
         // When
         releashd::test_support::integration::daemon::DaemonUsecase::test_with_repository(
-            fixture.host.test_daemon().clone(),
+            fixture.host.daemon.clone(),
         )
         .stop(releashd::test_support::integration::daemon::StopRequest::Exit { code: 23 })
         .await;
-        let mut shutdown = Box::pin(fixture.host.shutdown_all_active_commands());
+        let mut shutdown = Box::pin(fixture.host.runtime.shutdown_active_commands());
         assert!(futures_util::poll!(shutdown.as_mut()).is_pending());
         drop(executions);
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
@@ -309,12 +275,13 @@ pub async fn test_終了処理_commandの保存待ちを終了し結果も後続
         assert!(!records.iter().any(|record| {
             record.meta.node_name == "next" && matches!(record.fact, NodeFact::CommandSpawned(_))
         }));
-        assert!(!fixture
-            .host
-            .test_daemon()
-            .admission()
-            .await
-            .admits(releashd::test_support::integration::daemon::DaemonRequest::Operation));
+        assert!(
+            !fixture
+                .host
+                .daemon
+                .admits(releashd::test_support::integration::daemon::DaemonRequest::Operation)
+                .await
+        );
     }
 }
 
@@ -331,28 +298,15 @@ pub async fn test_終了処理_commandの起動待ちを終了し停止後は起
         .iter()
         .find(|node| node.node_name == "main")
         .unwrap();
-    let input = CommandExecutionInput::test_new(
-        (
-            snapshot.execution_id.clone(),
-            node.id.clone(),
-            node.node_name.clone(),
-            1,
-        ),
-        cwd.into(),
-        Some("exec sleep 60".into()),
-        Vec::new(),
-        None,
-        BTreeMap::new(),
-        None,
-    );
-    let commit_lock = fixture.host.commit_lock(&input.test_execution_id()).await;
+    let input = TestCommand::new(node, cwd, "exec sleep 60");
+    let commit_lock = fixture
+        .host
+        .progress
+        .test_commit_lock(input.launch.execution_tree_id.as_str())
+        .await;
     let executions = commit_lock.lock().await;
-    let mut spawn = Box::pin(
-        fixture
-            .host
-            .spawn_command_execution(&fixture.app, input.clone()),
-    );
-    crate::adaptor_gateway_workflow_workflow_host_test_helpers::poll_until_pending(
+    let mut spawn = Box::pin(input.clone().start(&fixture.host.progress));
+    crate::usecase_workflow_execution_progress_test_helpers::poll_until_pending(
         spawn.as_mut(),
         || Arc::strong_count(&commit_lock) > 1,
     )
@@ -360,11 +314,11 @@ pub async fn test_終了処理_commandの起動待ちを終了し停止後は起
 
     // When
     releashd::test_support::integration::daemon::DaemonUsecase::test_with_repository(
-        fixture.host.test_daemon().clone(),
+        fixture.host.daemon.clone(),
     )
     .stop(releashd::test_support::integration::daemon::StopRequest::Exit { code: 23 })
     .await;
-    let mut shutdown = Box::pin(fixture.host.shutdown_all_active_commands());
+    let mut shutdown = Box::pin(fixture.host.runtime.shutdown_active_commands());
     assert!(futures_util::poll!(shutdown.as_mut()).is_pending());
     drop(executions);
     spawn.await.unwrap();
@@ -377,6 +331,7 @@ pub async fn test_終了処理_commandの起動待ちを終了し停止後は起
         .contains_key(&node.id));
     assert!(!fixture
         .host
+        .progress
         .test_command_completion_observers()
         .lock()
         .await
@@ -386,11 +341,7 @@ pub async fn test_終了処理_commandの起動待ちを終了し停止後は起
         .unwrap();
 
     // Then
-    fixture
-        .host
-        .spawn_command_execution(&fixture.app, input)
-        .await
-        .unwrap();
+    input.start(&fixture.host.progress).await.unwrap();
     assert!(fixture
         .host
         .node_processes
@@ -400,27 +351,30 @@ pub async fn test_終了処理_commandの起動待ちを終了し停止後は起
         .is_empty());
     assert!(fixture
         .host
+        .progress
         .test_command_completion_observers()
         .lock()
         .await
         .is_empty());
     assert!(fixture
         .host
+        .progress
         .test_active_command_executions()
         .lock()
         .await
         .is_empty());
-    assert!(!fixture
-        .host
-        .test_daemon()
-        .admission()
-        .await
-        .admits(releashd::test_support::integration::daemon::DaemonRequest::Operation));
+    assert!(
+        !fixture
+            .host
+            .daemon
+            .admits(releashd::test_support::integration::daemon::DaemonRequest::Operation)
+            .await
+    );
     let folded = releashd::test_support::integration::workflow::fold_tree_from(
         &releashd::test_support::integration::workflow::FactLogReadBackend::Live(
             fixture.store.clone(),
         ),
-        &snapshot.execution_id,
+        &snapshot.id,
     )
     .await
     .unwrap()
@@ -454,32 +408,16 @@ pub async fn test_command起動_別executionのobserver登録を待たずプロ�
             .iter()
             .find(|node| node.node_name == "main")
             .unwrap();
-        inputs.push(CommandExecutionInput::test_new(
-            (
-                snapshot.execution_id,
-                node.id.clone(),
-                node.node_name.clone(),
-                1,
-            ),
-            cwd.into(),
-            Some("exec sleep 60".into()),
-            Vec::new(),
-            None,
-            BTreeMap::new(),
-            None,
-        ));
+        inputs.push(TestCommand::new(node, cwd, "exec sleep 60"));
     }
     let observers = fixture
         .host
+        .progress
         .test_command_completion_observers()
         .lock()
         .await;
-    let mut first = Box::pin(
-        fixture
-            .host
-            .spawn_command_execution(&fixture.app, inputs[0].clone()),
-    );
-    crate::adaptor_gateway_workflow_workflow_host_test_helpers::poll_until_pending(
+    let mut first = Box::pin(inputs[0].clone().start(&fixture.host.progress));
+    crate::usecase_workflow_execution_progress_test_helpers::poll_until_pending(
         first.as_mut(),
         || {
             fixture
@@ -488,7 +426,7 @@ pub async fn test_command起動_別executionのobserver登録を待たずプロ�
                 .test_active_commands()
                 .lock()
                 .unwrap()
-                .contains_key(&inputs[0].test_node_execution_id())
+                .contains_key(&inputs[0].launch.node_execution_id)
         },
     )
     .await;
@@ -498,14 +436,10 @@ pub async fn test_command起動_別executionのobserver登録を待たずプロ�
         .test_active_commands()
         .lock()
         .unwrap()
-        .contains_key(&inputs[0].test_node_execution_id()));
+        .contains_key(&inputs[0].launch.node_execution_id));
     // When
-    let mut second = Box::pin(
-        fixture
-            .host
-            .spawn_command_execution(&fixture.app, inputs[1].clone()),
-    );
-    crate::adaptor_gateway_workflow_workflow_host_test_helpers::poll_until_pending(
+    let mut second = Box::pin(inputs[1].clone().start(&fixture.host.progress));
+    crate::usecase_workflow_execution_progress_test_helpers::poll_until_pending(
         second.as_mut(),
         || {
             fixture
@@ -514,7 +448,7 @@ pub async fn test_command起動_別executionのobserver登録を待たずプロ�
                 .test_active_commands()
                 .lock()
                 .unwrap()
-                .contains_key(&inputs[1].test_node_execution_id())
+                .contains_key(&inputs[1].launch.node_execution_id)
         },
     )
     .await;
@@ -524,13 +458,13 @@ pub async fn test_command起動_別executionのobserver登録を待たずプロ�
         .test_active_commands()
         .lock()
         .unwrap()
-        .contains_key(&inputs[1].test_node_execution_id());
+        .contains_key(&inputs[1].launch.node_execution_id);
     releashd::test_support::integration::daemon::DaemonUsecase::test_with_repository(
-        fixture.host.test_daemon().clone(),
+        fixture.host.daemon.clone(),
     )
     .stop(releashd::test_support::integration::daemon::StopRequest::Exit { code: 23 })
     .await;
-    let mut shutdown = Box::pin(fixture.host.shutdown_all_active_commands());
+    let mut shutdown = Box::pin(fixture.host.runtime.shutdown_active_commands());
     assert!(futures_util::poll!(shutdown.as_mut()).is_pending());
     drop(observers);
     let (first, second) = tokio::join!(first, second);
@@ -553,6 +487,7 @@ pub async fn test_command起動_別executionのobserver登録を待たずプロ�
         .is_empty());
     assert!(fixture
         .host
+        .progress
         .test_command_completion_observers()
         .lock()
         .await
@@ -564,10 +499,10 @@ pub async fn test_終了処理_workflowの後始末だけでは停止要求の�
     // Given
     let fixture = Fixture::new(0);
     let daemon = releashd::test_support::integration::daemon::DaemonUsecase::test_with_repository(
-        fixture.host.test_daemon().clone(),
+        fixture.host.daemon.clone(),
     );
     // When
-    fixture.host.shutdown_all_active_commands().await;
+    fixture.host.runtime.shutdown_active_commands().await;
     // Then
     assert_eq!(
         daemon

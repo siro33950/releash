@@ -1,8 +1,8 @@
-use crate::adaptor_gateway_workflow_workflow_host_test_helpers::archive_fixture;
-use crate::adaptor_gateway_workflow_workflow_host_test_helpers::archive_fixture_with_resolver;
-use crate::adaptor_gateway_workflow_workflow_host_test_helpers::archive_workflow;
-use crate::adaptor_gateway_workflow_workflow_host_test_helpers::tree_status;
-use crate::adaptor_gateway_workflow_workflow_host_test_helpers::ArchiveFixture;
+use crate::usecase_workflow_execution_progress_test_helpers::archive_fixture;
+use crate::usecase_workflow_execution_progress_test_helpers::archive_fixture_with_resolver;
+use crate::usecase_workflow_execution_progress_test_helpers::archive_workflow;
+use crate::usecase_workflow_execution_progress_test_helpers::tree_status;
+use crate::usecase_workflow_execution_progress_test_helpers::ArchiveFixture;
 use releashd::test_support::integration::platform::{
     StreamVersion, TechnicalFailure, TechnicalFailureNature, WorkspaceState, WorkspaceStateError,
 };
@@ -129,15 +129,20 @@ pub async fn test_実行木archive_同じworktreeのworkflowと複数sessionを�
 
 #[tokio::test]
 pub async fn test_実行木restore_所属worktreeが利用不可なら事実を追記しない() {
-    struct UnavailableWorktree;
+    struct UnavailableWorktree(std::sync::atomic::AtomicBool);
     #[async_trait::async_trait]
     impl ManagedWorktreeService for UnavailableWorktree {
-        async fn resolve(&self, _: &str) -> Result<String, WorkflowError> {
-            Err(WorkflowError::Validation("worktree unavailable".into()))
+        async fn resolve(&self, path: &str) -> Result<String, WorkflowError> {
+            if self.0.load(std::sync::atomic::Ordering::SeqCst) {
+                Err(WorkflowError::Validation("worktree unavailable".into()))
+            } else {
+                Ok(path.into())
+            }
         }
     }
     // Given
-    let fixture = archive_fixture_with_resolver(Arc::new(UnavailableWorktree));
+    let resolver = Arc::new(UnavailableWorktree(Default::default()));
+    let fixture = archive_fixture_with_resolver(resolver.clone());
     let id = archive_workflow(&fixture).await;
     fixture.runtime.archive_execution_tree(&id).await.unwrap();
     let before =
@@ -145,6 +150,7 @@ pub async fn test_実行木restore_所属worktreeが利用不可なら事実を�
             .await
             .unwrap();
     // When
+    resolver.0.store(true, std::sync::atomic::Ordering::SeqCst);
     assert!(fixture.runtime.restore_execution_tree(&id).await.is_err());
     // Then
     assert_eq!(

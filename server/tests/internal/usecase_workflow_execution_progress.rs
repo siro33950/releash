@@ -1,4 +1,4 @@
-use crate::adaptor_gateway_workflow_workflow_host_test_helpers::tree_status;
+use crate::usecase_workflow_execution_progress_test_helpers::tree_status;
 use releashd::test_support::integration::fixtures::adaptor_gateway_workflow_workflow_host_EFFECT_AGENT_SESSION_ID as EFFECT_AGENT_SESSION_ID;
 use releashd::test_support::integration::fixtures::adaptor_gateway_workflow_workflow_host_RecordingWorkflowAgentSessions as RecordingWorkflowAgentSessions;
 use releashd::test_support::integration::platform::FailureRecordStore;
@@ -7,12 +7,11 @@ use releashd::test_support::integration::workflow::ApprovalCommand;
 use releashd::test_support::integration::workflow::ExecutionTreeArchiveRepository;
 use releashd::test_support::integration::workflow::RetryNodeCommand;
 
-use crate::adaptor_gateway_workflow_workflow_host::workflow_host_tests::AcceptingWorktreeResolver;
-use crate::adaptor_gateway_workflow_workflow_host::workflow_host_tests::UnusedWorkflowResolver;
-use crate::adaptor_gateway_workflow_workflow_host_test_helpers::archive_fixture;
-use crate::adaptor_gateway_workflow_workflow_host_test_helpers::archive_workflow;
-use crate::adaptor_gateway_workflow_workflow_host_test_helpers::TestSessions;
-use crate::adaptor_gateway_workflow_workflow_host_test_helpers::TestWorktrees;
+use crate::usecase_workflow_execution_progress::workflow_host_tests::AcceptingWorktreeResolver;
+use crate::usecase_workflow_execution_progress_test_helpers::archive_fixture;
+use crate::usecase_workflow_execution_progress_test_helpers::archive_workflow;
+use crate::usecase_workflow_execution_progress_test_helpers::TestSessions;
+use crate::usecase_workflow_execution_progress_test_helpers::TestWorktrees;
 use releashd::test_support::integration::persistence::archive_removed_execution_trees;
 use releashd::test_support::integration::persistence::build_startup_gc_request;
 use releashd::test_support::integration::persistence::LiveWorktreeResolution;
@@ -21,7 +20,6 @@ use releashd::test_support::integration::persistence::LocalEventStore;
 use releashd::test_support::integration::persistence::LocalEventStoreConfig;
 use releashd::test_support::integration::persistence::StdGcFileSystem;
 use releashd::test_support::integration::persistence::StoreLayout;
-use releashd::test_support::integration::process::CommandRunOutput;
 use releashd::test_support::integration::process::CommandRunnerError;
 use releashd::test_support::integration::providers::ProviderKind;
 use releashd::test_support::integration::providers::{
@@ -31,8 +29,7 @@ use releashd::test_support::integration::sessions::AgentSession;
 use releashd::test_support::integration::sessions::AgentSessionTreeLocation;
 use releashd::test_support::integration::sessions::LocalAgentSessionRepository;
 use releashd::test_support::integration::workflow::current_timestamp;
-use releashd::test_support::integration::workflow::CommandExecutionInput;
-use releashd::test_support::integration::workflow::ControlPlaneCommitCandidate;
+use releashd::test_support::integration::workflow::workflow_execution_ExecutionTree;
 use releashd::test_support::integration::workflow::ExecutionStatus;
 use releashd::test_support::integration::workflow::ExecutionTreeLaunch;
 use releashd::test_support::integration::workflow::NodeExecutionFailureKind;
@@ -40,22 +37,144 @@ use releashd::test_support::integration::workflow::NodeExecutionStatus;
 use releashd::test_support::integration::workflow::NodeFact;
 use releashd::test_support::integration::workflow::NodeKindName;
 use releashd::test_support::integration::workflow::NodeStart;
-use releashd::test_support::integration::workflow::RuntimeActivationGate;
-use releashd::test_support::integration::workflow::RuntimeCommitSnapshot;
 use releashd::test_support::integration::workflow::RuntimeExecutionState;
 use releashd::test_support::integration::workflow::SessionExecutionTreeRootFacts;
 use releashd::test_support::integration::workflow::SubmitOutputCommand;
-use releashd::test_support::integration::workflow::TransitionOutcome;
+use releashd::test_support::integration::workflow::TestActivationGate;
 use releashd::test_support::integration::workflow::WorkflowControlPlaneUsecase;
-use releashd::test_support::integration::workflow::WorkflowDefaults;
 use releashd::test_support::integration::workflow::WorkflowError;
-use releashd::test_support::integration::workflow::WorkflowEvent;
-use releashd::test_support::integration::workflow::WorkflowExecutionInsert;
 use releashd::test_support::integration::workflow::WorkflowRuntimeCommandGateway;
-use releashd::test_support::integration::workflow::WorkflowRuntimeHost;
+use releashd::test_support::integration::workflow::{CommandExit, CommandOutput, TestCommand};
 use releashd::test_support::integration::workspace::SqliteWorkspaceTreeRepository;
 use releashd::test_support::integration::workspace::WorkspaceIdentity;
 use std::sync::Arc;
+
+use releashd::test_support::integration::workflow as facts;
+
+struct FixtureSessions(Arc<dyn facts::WorkflowAgentSessionPort>);
+
+#[async_trait::async_trait]
+impl facts::NodeSessionService for FixtureSessions {
+    async fn prepare(&self, launch: &facts::NodeSessionLaunch) -> Result<String, WorkflowError> {
+        self.0
+            .prepare_workflow_agent_session(
+                &launch.workspace_worktree_path,
+                &launch.worktree_path,
+                facts::WorkflowSessionLaunchConfig {
+                    provider: launch.provider,
+                    model: launch.model.clone(),
+                    permission: launch.permission,
+                },
+                launch.execution_tree_id.as_str(),
+                launch.node_execution_id.as_str(),
+                &launch.initial_instruction,
+            )
+            .await
+            .map(|session| session.id)
+    }
+
+    async fn activate(
+        &self,
+        session_id: &str,
+        node_execution_id: &facts::NodeExecutionId,
+    ) -> Result<(), WorkflowError> {
+        self.0
+            .activate_workflow_agent_session(session_id, node_execution_id.as_str())
+            .await?;
+        if let Err(error) = self
+            .0
+            .confirm_workflow_agent_session_attachment(session_id)
+            .await
+        {
+            log::warn!(
+                "NodeExecution '{node_execution_id}': failed to release attached AgentSession '{session_id}' launch state: {error}"
+            );
+        }
+        Ok(())
+    }
+
+    async fn rollback(
+        &self,
+        session_id: &str,
+        node_execution_id: &facts::NodeExecutionId,
+    ) -> Result<(), WorkflowError> {
+        self.0
+            .rollback_workflow_agent_session(session_id, node_execution_id.as_str())
+            .await
+    }
+
+    async fn resume(
+        &self,
+        session_id: &str,
+        node_execution_id: &facts::NodeExecutionId,
+    ) -> Result<(), WorkflowError> {
+        self.0
+            .recover_workflow_agent_session_provider(session_id, node_execution_id.as_str())
+            .await
+    }
+
+    async fn dispatch_continuation(
+        &self,
+        session_id: &str,
+        child_execution_id: &facts::NodeExecutionId,
+        instruction: &str,
+    ) -> Result<(), WorkflowError> {
+        self.0
+            .dispatch_continuation(session_id, child_execution_id.as_str(), instruction)
+            .await
+    }
+
+    async fn has_recoverable_conversation(&self, session_id: &str) -> Result<bool, WorkflowError> {
+        self.0.has_recoverable_conversation(session_id).await
+    }
+
+    async fn stop(
+        &self,
+        session_id: &str,
+        node_execution_id: &facts::NodeExecutionId,
+    ) -> Result<(), WorkflowError> {
+        self.0
+            .stop_agent_session_for_terminal_node_preserving_checkpoint(
+                session_id,
+                node_execution_id.as_str(),
+            )
+            .await
+    }
+}
+
+async fn stored_meta(store: &Arc<LocalEventStore>, tree: &str, node: &str) -> facts::NodeFactMeta {
+    facts::read_tree_records(store, tree)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|record| record.meta.node_execution_id.as_str() == node)
+        .unwrap()
+        .meta
+}
+
+fn stopped() -> NodeFact {
+    NodeFact::StopReceived(facts::StopReceivedFact {
+        result_summary: None,
+        token_usage: None,
+    })
+}
+
+fn attached(id: &str) -> NodeFact {
+    NodeFact::SessionAttached(facts::SessionAttachedFact {
+        session_id: id.into(),
+        transcript_ref: None,
+        provider_session_id: None,
+        initial_instruction_admitted: false,
+    })
+}
+
+fn command_spawned(display_command: String) -> NodeFact {
+    NodeFact::CommandSpawned(facts::CommandSpawnedFact {
+        display_command,
+        shell: None,
+        cwd: None,
+    })
+}
 
 #[tokio::test]
 pub async fn test_実行木読取_load_execution_revisionで失敗分類を保持する() {
@@ -66,7 +185,10 @@ pub async fn test_実行木読取_load_execution_revisionで失敗分類を保�
     for (failure, expected) in ReadFailure::cases() {
         fixture.store.fail_next_read(failure);
         // When
-        let error = WorkflowRuntimeHost::load_execution_revision(&fixture.app, "execution")
+        let error = fixture
+            .host
+            .progress
+            .test_load_execution_at("00000000-0000-4000-8000-000000000001")
             .await
             .unwrap_err();
         // Then
@@ -90,7 +212,7 @@ pub async fn test_実行木archive_状態確認後の自然完了で再登録で
             .await
             .unwrap();
     let meta = &records[0].meta;
-    let commit_lock = fixture.host.commit_lock(&id).await;
+    let commit_lock = fixture.host.progress.test_commit_lock(&id).await;
     let commit_guard = commit_lock.lock().await;
     let mut archive = Box::pin(fixture.runtime.archive_execution_tree(&id));
     assert!(futures_util::poll!(archive.as_mut()).is_pending());
@@ -147,14 +269,13 @@ pub async fn test_起動時recovery_gcのarchiveと直列化しarchive後に実�
         // Given
         let fixture = archive_fixture();
         let id = "00000000-0000-4000-8000-000000000997";
-        let definition = serde_saphyr::from_str(&format!(
-            "name: recovery\ndescription: test\nnodes:\n  main: {{{node}}}"
-        ))
+        let definition = releashd::test_support::integration::workflow::parse_workflow_yaml(
+            &format!("name: recovery\ndescription: test\nnodes:\n  main: {{{node}}}"),
+        )
         .unwrap();
-        let definition =
-            releashd::test_support::integration::workflow::schema_workflow_to_domain(definition)
-                .unwrap();
+        let definition = definition.load(&mut facts::new_definition_id).unwrap();
         let fact = NodeFact::Started(StartedFact {
+            definition_id: definition.entry().clone(),
             worktree: None,
             parent: None,
             root: Some(Box::new(TreeRootFact {
@@ -162,7 +283,7 @@ pub async fn test_起動時recovery_gcのarchiveと直列化しarchive後に実�
                 workspace_identity: "/missing/worktree".into(),
                 worktree_path: "/missing/worktree".into(),
                 request: String::new(),
-                workflow_name: definition.name.clone(),
+                workflow_name: definition.name().to_owned(),
                 definition: Some(definition),
                 launched_as,
             })),
@@ -172,7 +293,11 @@ pub async fn test_起動時recovery_gcのarchiveと直列化しarchive後に実�
             &[(
                 NodeFactMeta {
                     tree_id: id.into(),
-                    node_execution_id: id.into(),
+                    node_execution_id:
+                        releashd::test_support::integration::workflow::NodeExecutionId::new(
+                            id.into(),
+                        )
+                        .unwrap(),
                     parent_id: None,
                     node_name: "main".into(),
                     kind,
@@ -184,10 +309,10 @@ pub async fn test_起動時recovery_gcのarchiveと直列化しarchive後に実�
             id,
         )
         .unwrap();
-        let activation_gate = fixture.host.runtime_activation_gate(id).await;
+        let activation_gate = fixture.host.progress.test_activation_gate(id).await;
         let activation_guard = activation_gate.test_lock().lock().await;
         let mut recovery = Box::pin(
-            crate::adaptor_gateway_workflow_workflow_host_test_helpers::reconcile_startup(
+            crate::usecase_workflow_execution_progress_test_helpers::reconcile_startup(
                 &fixture.host,
                 &fixture.app,
             ),
@@ -205,7 +330,7 @@ pub async fn test_起動時recovery_gcのarchiveと直列化しarchive後に実�
             .records
             .is_empty());
         let mut operations = Box::pin(async { tokio::join!(recovery, archive) });
-        crate::adaptor_gateway_workflow_workflow_host_test_helpers::poll_until_pending(
+        crate::usecase_workflow_execution_progress_test_helpers::poll_until_pending(
             operations.as_mut(),
             || Arc::strong_count(&activation_gate) >= 3,
         )
@@ -217,7 +342,7 @@ pub async fn test_起動時recovery_gcのarchiveと直列化しarchive後に実�
                 .unwrap();
         recovered.unwrap();
         archived.unwrap();
-        crate::adaptor_gateway_workflow_workflow_host_test_helpers::reconcile_startup(
+        crate::usecase_workflow_execution_progress_test_helpers::reconcile_startup(
             &fixture.host,
             &fixture.app,
         )
@@ -260,7 +385,7 @@ pub async fn test_起動時recovery_起動済みの実行木のプロセスを�
             .await
             .unwrap();
     // When
-    crate::adaptor_gateway_workflow_workflow_host_test_helpers::reconcile_startup(
+    crate::usecase_workflow_execution_progress_test_helpers::reconcile_startup(
         &fixture.host,
         &fixture.app,
     )
@@ -279,13 +404,16 @@ pub async fn test_起動時recovery_起動済みの実行木のプロセスを�
 pub async fn test_起動時recovery_通常起動と同じsessionを一度だけ起動する() {
     // Given
     let fixture = archive_fixture();
-    let startup = releashd::test_support::integration::platform::wire_workflow_startup(
-        fixture.app.clone(),
-        fixture.host.clone(),
-    )
-    .unwrap();
+    let startup = releashd::test_support::integration::workflow::WorkflowStartupUsecase::new(
+        Arc::new(
+            releashd::test_support::integration::workflow::StoredWorkflowStartupRepository(
+                fixture.store.clone(),
+            ),
+        ),
+        fixture.host.progress.clone(),
+    );
     let retrying = releashd::test_support::integration::platform::test_retrying();
-    let mut gates = fixture.host.test_runtime_activation_locks().lock().await;
+    let mut gates = fixture.host.progress.test_activation_gates().lock().await;
     let mut start = Box::pin(archive_workflow(&fixture));
     assert!(futures_util::poll!(start.as_mut()).is_pending());
     let id = tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -304,11 +432,11 @@ pub async fn test_起動時recovery_通常起動と同じsessionを一度だけ�
     })
     .await
     .unwrap();
-    let gate = Arc::new(RuntimeActivationGate::new());
+    let gate = Arc::new(TestActivationGate::new());
     let guard = gate.test_lock().lock().await;
     gates.insert(id.clone(), Arc::downgrade(&gate));
     drop(gates);
-    crate::adaptor_gateway_workflow_workflow_host_test_helpers::poll_until_pending(
+    crate::usecase_workflow_execution_progress_test_helpers::poll_until_pending(
         start.as_mut(),
         || Arc::strong_count(&gate) > 1,
     )
@@ -334,7 +462,8 @@ pub async fn test_起動時recovery_通常起動と同じsessionを一度だけ�
     assert_eq!(fixture.sessions.live_sessions.lock().unwrap().len(), 1);
     assert!(fixture
         .host
-        .load_execution(&fixture.app, &id)
+        .progress
+        .test_load_execution(&id)
         .await
         .unwrap()
         .is_active());
@@ -357,7 +486,7 @@ pub async fn test_起動時recovery_通常起動と同じsessionを一度だけ�
 #[tokio::test]
 pub async fn test_起動時recovery_回復が先に起動したsessionへの古い起動要求を無視する() {
     // Given
-    let fixture = crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture::new(0);
+    let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
     let snapshot = fixture
         .persist_started(
             "  main: {session: {provider: codex, facets: {instruction: policy-confirmation}}}",
@@ -366,7 +495,8 @@ pub async fn test_起動時recovery_回復が先に起動したsessionへの古�
         .await;
     let execution = fixture
         .host
-        .load_execution(&fixture.app, &snapshot.execution_id)
+        .progress
+        .test_load_execution(&snapshot.id)
         .await
         .unwrap();
     let leaf = execution
@@ -377,7 +507,7 @@ pub async fn test_起動時recovery_回復が先に起動したsessionへの古�
         .block_preparation
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let mut recovery = Box::pin(
-        crate::adaptor_gateway_workflow_workflow_host_test_helpers::reconcile_startup(
+        crate::usecase_workflow_execution_progress_test_helpers::reconcile_startup(
             &fixture.host,
             &fixture.app,
         ),
@@ -393,9 +523,8 @@ pub async fn test_起動時recovery_回復が先に起動したsessionへの古�
     .unwrap();
 
     // When
-    let mut start = Box::pin(fixture.host.start_nodes(
-        &fixture.app,
-        &snapshot.execution_id,
+    let mut start = Box::pin(fixture.host.progress.test_start_nodes(
+        &snapshot.id,
         "/repo",
         vec![NodeStart::Leaf(leaf)],
     ));
@@ -407,7 +536,7 @@ pub async fn test_起動時recovery_回復が先に起動したsessionへの古�
         .unwrap();
     let before = releashd::test_support::integration::workflow::read_tree_records(
         &fixture.store,
-        &snapshot.execution_id,
+        &snapshot.id,
     )
     .await
     .unwrap();
@@ -422,7 +551,7 @@ pub async fn test_起動時recovery_回復が先に起動したsessionへの古�
     assert_eq!(
         releashd::test_support::integration::workflow::read_tree_records(
             &fixture.store,
-            &snapshot.execution_id
+            &snapshot.id
         )
         .await
         .unwrap(),
@@ -433,7 +562,7 @@ pub async fn test_起動時recovery_回復が先に起動したsessionへの古�
 #[tokio::test]
 pub async fn test_workflow起動_構築時に渡した保存先のfacetをsessionへ渡す() {
     // Given
-    let fixture = crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture::new(0);
+    let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
     let workflows_dir = fixture._directory.path().join("workflows");
     std::fs::create_dir_all(workflows_dir.join("instructions")).unwrap();
     std::fs::write(
@@ -441,7 +570,7 @@ pub async fn test_workflow起動_構築時に渡した保存先のfacetをsessio
         "isolated host instruction",
     )
     .unwrap();
-    let workflow = serde_saphyr::from_str(
+    let workflow = releashd::test_support::integration::workflow::parse_workflow_yaml(
         "name: isolated-host\ndescription: test\nnodes:\n  main: {session: {provider: codex, facets: {instruction: isolated-host}}}",
     )
     .unwrap();
@@ -449,7 +578,7 @@ pub async fn test_workflow起動_構築時に渡した保存先のfacetをsessio
     // When
     fixture
         .host
-        .start_resolved_workflow(&fixture.app, workflow, "/repo".into(), None)
+        .start(workflow, "/repo".into(), None)
         .await
         .unwrap();
 
@@ -476,55 +605,51 @@ pub async fn test_workflow永続化_本番構成で起動から完了まで状�
             std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
         ))
         .unwrap();
-        let app = crate::adaptor_gateway_workflow_workflow_host_test_helpers::dependencies(Some(
+        let app = crate::usecase_workflow_execution_progress_test_helpers::dependencies(Some(
             store.clone(),
         ));
         let query =
             releashd::test_support::integration::workspace::SqliteWorkspaceQueryService::new(
                 store.clone(),
             );
-        let host = Arc::new(WorkflowRuntimeHost::with_runtime_ports(
-            directory.path().join("workflows"),
-            releashd::test_support::integration::platform::shared().clone(),
-            Arc::new(UnusedWorkflowResolver),
-            Arc::new(AcceptingWorktreeResolver),
-            Arc::new(TestSessions::default()),
-            Arc::new(TestWorktrees::default()),
-            releashd::test_support::integration::daemon::serving(),
-        ));
-        let workflow = serde_saphyr::from_str(
+        let host = Arc::new(
+            crate::workflow_execution_progress_fixture::ProgressFixture::new(
+                directory.path(),
+                app.clone(),
+                Arc::new(TestSessions::default()),
+                Arc::new(TestWorktrees::default()),
+                Arc::new(AcceptingWorktreeResolver),
+                Arc::new(
+                    releashd::test_support::integration::workflow::WorkflowNodeProcesses::default(),
+                ),
+            ),
+        );
+        let workflow = releashd::test_support::integration::workflow::parse_workflow_yaml(
             "name: persistence\ndescription: test\nnodes:\n  main: {session: {provider: codex, facets: {instruction: policy-confirmation}}}",
         ).unwrap();
 
         // When
         let execution_id = host
-            .start_resolved_workflow(
-                &app,
-                workflow,
-                directory.path().to_string_lossy().into_owned(),
-                None,
-            )
+            .start(workflow, &directory.path().to_string_lossy(), None)
             .await
             .unwrap();
         let snapshot = host
-            .get_state_by_execution_id(&app, &execution_id)
+            .progress
+            .test_load_execution(&execution_id)
             .await
             .unwrap();
 
         // Then
-        assert_eq!(snapshot.state, RuntimeExecutionState::Running);
+        assert_eq!(*snapshot.state(), RuntimeExecutionState::Running);
         assert!(!directory.path().join("workflow_executions").exists());
 
         // When
         {
             let node = &snapshot.node_executions[0];
-            let control = WorkflowControlPlaneUsecase::new(
-                releashd::test_support::integration::platform::shared().clone(),
-                Arc::new(WorkflowRuntimeCommandGateway::new_with_driver(app, host)),
-            );
-            control
+            let control = host.control_plane.clone();
+            host.runtime
                 .submit_output(SubmitOutputCommand {
-                    node_execution_id: node.id.clone(),
+                    node_execution_id: node.id.to_string(),
                     artifact: None,
                 })
                 .await
@@ -534,10 +659,10 @@ pub async fn test_workflow永続化_本番構成で起動から完了まで状�
                     ProviderExecutionTreeStopCommand {
                         agent_session_id: node.session_id.clone().unwrap(),
                         tree_id: execution_id.clone(),
-                        node_execution_id: node.id.clone(),
+                        node_execution_id: node.id.to_string(),
                         binding_id: "binding-persistence-test".into(),
                     },
-                    Vec::new(),
+                    &[],
                 )
                 .await
                 .unwrap();
@@ -569,31 +694,6 @@ pub async fn test_workflow永続化_本番構成で起動から完了まで状�
         assert_eq!(reloaded, record);
         assert!(!directory.path().join("workflow_executions").exists());
     }
-}
-
-#[tokio::test]
-pub async fn test_workflow定義の起動_session木のidをworkflow専用境界で拒否する() {
-    // Given
-    let fixture = archive_fixture();
-    let source = serde_saphyr::from_str("name: archive\ndescription: test\nnodes:\n  main: {session: {provider: codex, facets: {instruction: policy-confirmation}}}").unwrap();
-    let workflow =
-        releashd::test_support::integration::workflow::schema_workflow_to_domain(source).unwrap();
-    let id = "agent-session-00000000000040008000000000000098";
-    // When
-    let result = fixture
-        .host
-        .insert_workflow_execution(WorkflowExecutionInsert::test_new(
-            id.into(),
-            workflow,
-            "/missing/worktree".into(),
-            None,
-            WorkflowDefaults,
-            1.0,
-        ))
-        .await;
-    // Then
-    assert!(matches!(result, Err(WorkflowError::Validation(_))));
-    assert!(fixture.sessions.live_sessions.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -891,14 +991,15 @@ pub async fn test_実行木archive_終了済みは状態を保持しrestoreで�
         {
             let state = fixture
                 .host
-                .get_state_by_execution_id(&fixture.app, &id)
+                .progress
+                .test_load_execution(&id)
                 .await
                 .unwrap();
             let node = &state.node_executions[0];
             fixture
                 .runtime
                 .submit_output(SubmitOutputCommand {
-                    node_execution_id: node.id.clone(),
+                    node_execution_id: node.id.to_string(),
                     artifact: None,
                 })
                 .await
@@ -909,7 +1010,7 @@ pub async fn test_実行木archive_終了済みは状態を保持しrestoreで�
                     ProviderExecutionTreeStopCommand {
                         agent_session_id: node.session_id.clone().unwrap(),
                         tree_id: id.clone(),
-                        node_execution_id: node.id.clone(),
+                        node_execution_id: node.id.to_string(),
                         binding_id: "archive-complete".into(),
                     },
                     Vec::new(),
@@ -935,10 +1036,7 @@ pub async fn test_実行木archive_終了済みは状態を保持しrestoreで�
 
 #[tokio::test]
 pub async fn test_実行木archive_command停止を待つ間もarchiveの記録を保持する() {
-    use releashd::test_support::integration::workflow::CommandSpec;
     // Given
-
-    use releashd::test_support::integration::workflow::NodeKind;
 
     let fixture = archive_fixture();
     let id = "00000000-0000-4000-8000-000000000013";
@@ -957,10 +1055,16 @@ pub async fn test_実行木archive_command停止を待つ間もarchiveの記録�
     };
     let root = started.root.as_mut().unwrap();
     root.launched_as = releashd::test_support::integration::workflow::ExecutionTreeLaunch::Workflow;
-    root.definition.as_mut().unwrap().nodes[0].kind = NodeKind::Command(CommandSpec {
-        command: "unused".into(),
-        env: Default::default(),
-    });
+    let definition_id = started.definition_id.clone();
+    root.definition = Some(
+        facts::parse_workflow_yaml(
+            "name: command-stop\ndescription: test\nnodes:\n  main: {command: unused}",
+        )
+        .unwrap()
+        .load(&mut || definition_id.clone())
+        .unwrap(),
+    );
+    root.workflow_name = "command-stop".into();
     releashd::test_support::integration::workflow::append_fact_batch_for_seed(
         &fixture.store,
         &[(facts.meta, facts.started)],
@@ -970,10 +1074,11 @@ pub async fn test_実行木archive_command停止を待つ間もarchiveの記録�
     .unwrap();
     fixture
         .host
+        .progress
         .test_active_command_executions()
         .lock()
         .await
-        .insert(id.into(), id.into());
+        .insert(facts::NodeExecutionId::new(id.into()).unwrap(), id.into());
     fixture
         .host
         .node_processes
@@ -981,24 +1086,25 @@ pub async fn test_実行木archive_command停止を待つ間もarchiveの記録�
         .lock()
         .unwrap()
         .insert(
-            id.into(),
+            releashd::test_support::integration::workflow::NodeExecutionId::new(id.into()).unwrap(),
             releashd::test_support::integration::process::ActiveCommandHandle::for_test(),
         );
     let (stopped, completion) = tokio::sync::oneshot::channel::<()>();
     fixture
         .host
+        .progress
         .test_command_completion_observers()
         .lock()
         .await
         .insert(
-            id.into(),
+            facts::NodeExecutionId::new(id.into()).unwrap(),
             tokio::spawn(async move {
                 completion.await.unwrap();
             }),
         );
     let archive = fixture.runtime.archive_worktree("/missing/worktree/");
     tokio::pin!(archive);
-    crate::adaptor_gateway_workflow_workflow_host_test_helpers::poll_until_pending(
+    crate::usecase_workflow_execution_progress_test_helpers::poll_until_pending(
         archive.as_mut(),
         || {
             fixture
@@ -1211,7 +1317,8 @@ pub async fn test_worktree削除中_外部変更を拒否して読み取りと�
     let id = archive_workflow(&fixture).await;
     let node = fixture
         .host
-        .get_state_by_execution_id(&fixture.app, &id)
+        .progress
+        .test_load_execution(&id)
         .await
         .unwrap()
         .node_executions[0]
@@ -1242,7 +1349,7 @@ pub async fn test_worktree削除中_外部変更を拒否して読み取りと�
             .runtime
             .retry_node(RetryNodeCommand {
                 execution_id: id.clone(),
-                node_execution_id: node.clone(),
+                node_execution_id: node.to_string(),
             })
             .await
             .unwrap_err(),
@@ -1250,7 +1357,7 @@ pub async fn test_worktree削除中_外部変更を拒否して読み取りと�
             .runtime
             .resume_session_node(ResumeSessionNodeCommand {
                 execution_id: id.clone(),
-                node_execution_id: node.clone(),
+                node_execution_id: node.to_string(),
             })
             .await
             .unwrap_err(),
@@ -1267,7 +1374,7 @@ pub async fn test_worktree削除中_外部変更を拒否して読み取りと�
         fixture
             .runtime
             .submit_output(SubmitOutputCommand {
-                node_execution_id: node,
+                node_execution_id: node.to_string(),
                 artifact: None,
             })
             .await
@@ -1453,8 +1560,8 @@ pub async fn test_記録からの操作_完了済み単独sessionは再開後も
     use releashd::test_support::integration::workflow::WorkflowError;
 
     // Given
-    let fixture = crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture::new(0);
-    let id = "resumed-session-without-runtime-registration";
+    let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
+    let id = "agent-session-00000000000000000000000000000001";
     let repository = LocalAgentSessionRepository::new(fixture.store.clone());
     let mut saved = repository
         .create(
@@ -1470,12 +1577,7 @@ pub async fn test_記録からの操作_完了済み単独sessionは再開後も
         )
         .await
         .unwrap();
-    fixture
-        .host
-        .load_control_plane_execution(&fixture.app, id)
-        .await
-        .unwrap()
-        .unwrap();
+    fixture.host.progress.test_load_execution(id).await.unwrap();
     saved
         .session_mut()
         .associate_provider_session("provider-session", None)
@@ -1487,15 +1589,11 @@ pub async fn test_記録からの操作_完了済み単独sessionは再開後も
         .complete_resume(AgentSessionRecoveryResult::Succeeded)
         .unwrap();
     repository.save(saved, "record-only-resume").await.unwrap();
-    let control = WorkflowControlPlaneUsecase::new(
-        releashd::test_support::integration::platform::shared().clone(),
-        Arc::new(WorkflowRuntimeCommandGateway::new_with_driver(
-            fixture.app.clone(),
-            Arc::new(fixture.restarted_host()),
-        )),
-    );
+    let control = fixture.restarted_host().control_plane;
     // When
-    let submit_error = control
+    let submit_error = fixture
+        .host
+        .runtime
         .submit_output(SubmitOutputCommand {
             node_execution_id: id.into(),
             artifact: None,
@@ -1510,7 +1608,7 @@ pub async fn test_記録からの操作_完了済み単独sessionは再開後も
                 node_execution_id: id.into(),
                 binding_id: "binding-resumed".into(),
             },
-            Vec::new(),
+            &[],
         )
         .await
         .unwrap();
@@ -1558,7 +1656,7 @@ pub async fn test_記録からの操作_完了済み単独sessionは再開後も
 #[tokio::test]
 pub async fn test_起動時前進_恒久失敗でもabortせず他の木を進める() {
     // Given
-    let fixture = crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture::new(0);
+    let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
     let failed = fixture.persist_started("  main: {session: {provider: codex, facets: {instruction: missing-startup-facet-1840}}}\n", "/failed").await;
     let healthy = fixture
         .persist_started(
@@ -1567,11 +1665,14 @@ pub async fn test_起動時前進_恒久失敗でもabortせず他の木を進�
         )
         .await;
     let host = Arc::new(fixture.restarted_host());
-    let startup = releashd::test_support::integration::platform::wire_workflow_startup(
-        fixture.app.clone(),
-        host.clone(),
-    )
-    .unwrap();
+    let startup = releashd::test_support::integration::workflow::WorkflowStartupUsecase::new(
+        Arc::new(
+            releashd::test_support::integration::workflow::StoredWorkflowStartupRepository(
+                fixture.store.clone(),
+            ),
+        ),
+        host.progress.clone(),
+    );
     // When
     assert!(releashd::test_support::integration::platform::recover(
         &releashd::test_support::integration::platform::test_retrying(),
@@ -1581,19 +1682,20 @@ pub async fn test_起動時前進_恒久失敗でもabortせず他の木を進�
     .is_err());
     let failed_records = releashd::test_support::integration::workflow::read_tree_records(
         &fixture.store,
-        &failed.execution_id,
+        &failed.id,
     )
     .await
     .unwrap();
     let healthy_records = releashd::test_support::integration::workflow::read_tree_records(
         &fixture.store,
-        &healthy.execution_id,
+        &healthy.id,
     )
     .await
     .unwrap();
     // Then
     assert_eq!(
-        host.load_execution(&fixture.app, &failed.execution_id)
+        host.progress
+            .test_load_execution(&failed.id)
             .await
             .unwrap()
             .state(),
@@ -1607,7 +1709,7 @@ pub async fn test_起動時前進_恒久失敗でもabortせず他の木を進�
     assert_eq!(
         releashd::test_support::integration::workflow::read_tree_records(
             &fixture.store,
-            &failed.execution_id
+            &failed.id
         )
         .await
         .unwrap(),
@@ -1616,13 +1718,13 @@ pub async fn test_起動時前進_恒久失敗でもabortせず他の木を進�
     assert_eq!(
         releashd::test_support::integration::workflow::read_tree_records(
             &fixture.store,
-            &healthy.execution_id
+            &healthy.id
         )
         .await
         .unwrap(),
         healthy_records
     );
-    assert!(host.test_startup_retries().lock().await.is_empty());
+    assert!(!host.progress.test_has_startup_retries().await);
 }
 
 #[tokio::test]
@@ -1631,7 +1733,7 @@ pub async fn test_起動時前進_reply喪失後は保存済みなら続行し�
 
     for persisted in [true, false] {
         // Given
-        let fixture = crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture::new(0);
+        let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
         let interrupted = fixture
             .persist_started(
                 "  main: {sequence: {children: [first, nested]}}\n  nested: {sequence: {children: [next]}}\n  first: {session: {provider: codex}}\n  next: {session: {provider: codex, facets: {instruction: policy-confirmation}}}\n",
@@ -1640,7 +1742,7 @@ pub async fn test_起動時前進_reply喪失後は保存済みなら続行し�
             .await;
         let records = releashd::test_support::integration::workflow::read_tree_records(
             &fixture.store,
-            &interrupted.execution_id,
+            &interrupted.id,
         )
         .await
         .unwrap();
@@ -1685,11 +1787,14 @@ pub async fn test_起動時前進_reply喪失後は保存済みなら続行し�
             connection.execute_batch("CREATE TRIGGER fail_startup_advance BEFORE INSERT ON node_events WHEN NEW.event_type = 'started' AND NEW.node_name = 'next' BEGIN SELECT RAISE(ABORT, 'injected advancement failure'); END;").unwrap();
         }
         let host = Arc::new(fixture.restarted_host());
-        let startup = releashd::test_support::integration::platform::wire_workflow_startup(
-            fixture.app.clone(),
-            host.clone(),
-        )
-        .unwrap();
+        let startup = releashd::test_support::integration::workflow::WorkflowStartupUsecase::new(
+            Arc::new(
+                releashd::test_support::integration::workflow::StoredWorkflowStartupRepository(
+                    fixture.store.clone(),
+                ),
+            ),
+            host.progress.clone(),
+        );
         fixture.store.fault_injector().arm_drop_reply();
 
         // When
@@ -1700,13 +1805,13 @@ pub async fn test_起動時前進_reply喪失後は保存済みなら続行し�
         .await;
         let records = releashd::test_support::integration::workflow::read_tree_records(
             &fixture.store,
-            &interrupted.execution_id,
+            &interrupted.id,
         )
         .await
         .unwrap();
         let healthy_records = releashd::test_support::integration::workflow::read_tree_records(
             &fixture.store,
-            &healthy.execution_id,
+            &healthy.id,
         )
         .await
         .unwrap();
@@ -1733,7 +1838,8 @@ pub async fn test_起動時前進_reply喪失後は保存済みなら続行し�
         );
 
         assert_eq!(
-            host.load_execution(&fixture.app, &interrupted.execution_id)
+            host.progress
+                .test_load_execution(&interrupted.id)
                 .await
                 .unwrap()
                 .state(),
@@ -1749,7 +1855,7 @@ pub async fn test_起動時前進_reply喪失後は保存済みなら続行し�
         assert_eq!(
             releashd::test_support::integration::workflow::read_tree_records(
                 &fixture.store,
-                &interrupted.execution_id
+                &interrupted.id
             )
             .await
             .unwrap(),
@@ -1758,13 +1864,13 @@ pub async fn test_起動時前進_reply喪失後は保存済みなら続行し�
         assert_eq!(
             releashd::test_support::integration::workflow::read_tree_records(
                 &fixture.store,
-                &healthy.execution_id
+                &healthy.id
             )
             .await
             .unwrap(),
             healthy_records
         );
-        assert!(host.test_startup_retries().lock().await.is_empty());
+        assert!(!host.progress.test_has_startup_retries().await);
     }
 }
 
@@ -1772,7 +1878,7 @@ pub async fn test_起動時前進_reply喪失後は保存済みなら続行し�
 pub async fn test_起動時session紐付け_reply喪失後は保存済みなら起動し未保存でもabortしない() {
     for persisted in [true, false] {
         // Given
-        let fixture = crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture::new(0);
+        let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
         let interrupted = fixture
             .persist_started(
                 "  main: {fanout: {children: [one, two]}}\n  one: {session: {provider: codex, facets: {instruction: policy-confirmation}}}\n  two: {session: {provider: codex, facets: {instruction: policy-confirmation}}}\n",
@@ -1793,11 +1899,14 @@ pub async fn test_起動時session紐付け_reply喪失後は保存済みなら�
             connection.execute_batch("CREATE TRIGGER fail_session_attachment BEFORE INSERT ON node_events WHEN NEW.event_type = 'session_attached' AND NEW.node_name = 'two' BEGIN SELECT RAISE(ABORT, 'injected attachment failure'); END;").unwrap();
         }
         let host = Arc::new(fixture.restarted_host());
-        let startup = releashd::test_support::integration::platform::wire_workflow_startup(
-            fixture.app.clone(),
-            host.clone(),
-        )
-        .unwrap();
+        let startup = releashd::test_support::integration::workflow::WorkflowStartupUsecase::new(
+            Arc::new(
+                releashd::test_support::integration::workflow::StoredWorkflowStartupRepository(
+                    fixture.store.clone(),
+                ),
+            ),
+            host.progress.clone(),
+        );
         fixture.store.fault_injector().arm_drop_reply();
 
         // When
@@ -1808,13 +1917,13 @@ pub async fn test_起動時session紐付け_reply喪失後は保存済みなら�
         .await;
         let records = releashd::test_support::integration::workflow::read_tree_records(
             &fixture.store,
-            &interrupted.execution_id,
+            &interrupted.id,
         )
         .await
         .unwrap();
         let healthy_records = releashd::test_support::integration::workflow::read_tree_records(
             &fixture.store,
-            &healthy.execution_id,
+            &healthy.id,
         )
         .await
         .unwrap();
@@ -1833,7 +1942,8 @@ pub async fn test_起動時session紐付け_reply喪失後は保存済みなら�
         }
 
         assert!(host
-            .load_execution(&fixture.app, &interrupted.execution_id)
+            .progress
+            .test_load_execution(&interrupted.id)
             .await
             .unwrap()
             .is_active());
@@ -1852,7 +1962,7 @@ pub async fn test_起動時session紐付け_reply喪失後は保存済みなら�
         assert_eq!(
             releashd::test_support::integration::workflow::read_tree_records(
                 &fixture.store,
-                &interrupted.execution_id
+                &interrupted.id
             )
             .await
             .unwrap(),
@@ -1861,28 +1971,28 @@ pub async fn test_起動時session紐付け_reply喪失後は保存済みなら�
         assert_eq!(
             releashd::test_support::integration::workflow::read_tree_records(
                 &fixture.store,
-                &healthy.execution_id
+                &healthy.id
             )
             .await
             .unwrap(),
             healthy_records
         );
-        assert!(host.test_startup_retries().lock().await.is_empty());
+        assert!(!host.progress.test_has_startup_retries().await);
     }
 }
 
 #[tokio::test]
 pub async fn test_commit排他_同一実行木で共有し不要なlockを保持し続けない() {
     // Given
-    let fixture = crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture::new(0);
-    let lock = fixture.host.commit_lock("tree-a").await;
+    let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
+    let lock = fixture.host.progress.test_commit_lock("tree-a").await;
     let guard = lock.lock().await;
-    let waiter = fixture.host.clone().commit_lock("tree-a").await;
+    let waiter = fixture.host.progress.test_commit_lock("tree-a").await;
 
     // When / Then
     assert!(Arc::ptr_eq(&lock, &waiter));
     assert!(waiter.try_lock().is_err());
-    let other = fixture.host.commit_lock("tree-b").await;
+    let other = fixture.host.progress.test_commit_lock("tree-b").await;
     assert!(other.try_lock().is_ok());
     let weak = Arc::downgrade(&lock);
     drop(guard);
@@ -1890,8 +2000,8 @@ pub async fn test_commit排他_同一実行木で共有し不要なlockを保持
     assert!(weak.upgrade().is_some());
     drop(waiter);
     assert!(weak.upgrade().is_none());
-    let _next = fixture.host.commit_lock("tree-b").await;
-    let locks = fixture.host.test_commit_locks().lock().await;
+    let _next = fixture.host.progress.test_commit_lock("tree-b").await;
+    let locks = fixture.host.progress.test_commit_locks().lock().await;
     assert_eq!(locks.len(), 1);
     assert!(locks.contains_key("tree-b"));
 }
@@ -1899,30 +2009,22 @@ pub async fn test_commit排他_同一実行木で共有し不要なlockを保持
 #[tokio::test]
 pub async fn test_commit排他_別実行木のcommitとcommand起動判定を妨げない() {
     // Given
-    let fixture = crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture::new(0);
+    let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
     let first = fixture
         .persist_started("  main: {command: true}\n", "/repo")
         .await;
     let second = fixture
         .persist_started("  main: {command: true}\n", "/other")
         .await;
-    let lock = fixture.host.commit_lock(&first.execution_id).await;
+    let lock = fixture.host.progress.test_commit_lock(&first.id).await;
     let guard = lock.lock().await;
     let first_input = command_input(&first);
-    let mut same = Box::pin(fixture.host.commit_command_spawned(
-        &fixture.app,
-        &first_input,
-        "true".into(),
-    ));
+    let mut same = Box::pin(first_input.record_spawn(&fixture.host.progress, "true".into()));
     assert!(futures_util::poll!(same.as_mut()).is_pending());
 
     // When / Then
     let second_input = command_input(&second);
-    let mut other = Box::pin(fixture.host.commit_command_spawned(
-        &fixture.app,
-        &second_input,
-        "true".into(),
-    ));
+    let mut other = Box::pin(second_input.record_spawn(&fixture.host.progress, "true".into()));
     assert!(
         tokio::time::timeout(std::time::Duration::from_secs(5), other.as_mut())
             .await
@@ -1930,12 +2032,8 @@ pub async fn test_commit排他_別実行木のcommitとcommand起動判定を妨
             .unwrap()
     );
     drop(other);
-    fixture.archive_tree(&second.execution_id).await.unwrap();
-    let mut spawn = Box::pin(
-        fixture
-            .host
-            .spawn_command_execution(&fixture.app, second_input),
-    );
+    fixture.archive_tree(&second.id).await.unwrap();
+    let mut spawn = Box::pin(second_input.start(&fixture.host.progress));
     tokio::time::timeout(std::time::Duration::from_secs(5), spawn.as_mut())
         .await
         .unwrap()
@@ -1952,26 +2050,17 @@ pub async fn test_commit排他_別実行木のcommitとcommand起動判定を妨
     assert!(same.await.unwrap());
 }
 
-fn command_input(snapshot: &RuntimeCommitSnapshot) -> CommandExecutionInput {
-    let node = &snapshot.node_executions[0];
-    CommandExecutionInput::test_new(
-        (
-            snapshot.execution_id.clone(),
-            node.id.clone(),
-            node.node_name.clone(),
-            node.attempt,
-        ),
-        snapshot.worktree_path.clone(),
-        Some("true".into()),
-        Vec::new(),
-        None,
-        Default::default(),
-        None,
+fn command_input(snapshot: &workflow_execution_ExecutionTree) -> TestCommand {
+    TestCommand::new(
+        &snapshot.node_executions[0],
+        &snapshot.worktree_path,
+        "true",
     )
 }
 
-fn command_output() -> CommandRunOutput {
-    CommandRunOutput {
+fn command_output() -> CommandOutput {
+    CommandOutput {
+        stdout_value: None,
         exit_code: 0,
         stdout: "done".into(),
         stderr: String::new(),
@@ -1983,34 +2072,39 @@ fn command_output() -> CommandRunOutput {
 pub async fn test_command反映_登録なしの起動と結果を保存し確定後は理由をログに残す() {
     // Given
     releashd::test_support::integration::platform::install_capturing_logger();
-    let fixture = crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture::new(0);
+    let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
     let snapshot = fixture
         .persist_started("  main: {command: true}\n", "/repo")
         .await;
     let host = fixture.restarted_host();
     let input = command_input(&snapshot);
     // When
-    assert!(host
-        .commit_command_spawned(&fixture.app, &input, "true".into())
+    assert!(input
+        .record_spawn(&host.progress, "true".into())
         .await
         .unwrap());
-    host.commit_command_output(&fixture.app, input.clone(), command_output())
+    input
+        .clone()
+        .commit_output(&host.progress, command_output())
         .await
         .unwrap();
     let completed = releashd::test_support::integration::workflow::read_tree_records(
         &fixture.store,
-        &snapshot.execution_id,
+        &snapshot.id,
     )
     .await
     .unwrap();
-    host.commit_command_output(&fixture.app, input.clone(), command_output())
+    input
+        .clone()
+        .commit_output(&host.progress, command_output())
         .await
         .unwrap();
-    assert!(!host
-        .commit_command_spawned(&fixture.app, &input, "late".into())
+    assert!(!input
+        .record_spawn(&host.progress, "late".into())
         .await
         .unwrap());
-    host.fail_current_command_node(&fixture.app, &input, "late failure".into())
+    input
+        .fail(&host.progress, "late failure".into())
         .await
         .unwrap();
     // Then
@@ -2025,7 +2119,7 @@ pub async fn test_command反映_登録なしの起動と結果を保存し確定
     assert_eq!(
         releashd::test_support::integration::workflow::read_tree_records(
             &fixture.store,
-            &snapshot.execution_id
+            &snapshot.id
         )
         .await
         .unwrap(),
@@ -2035,8 +2129,10 @@ pub async fn test_command反映_登録なしの起動と結果を保存し確定
     assert_eq!(
         warnings
             .iter()
-            .filter(|message| message.contains(&input.test_node_execution_id())
-                && message.contains("was not applied: execution tree is terminal"))
+            .filter(
+                |message| message.contains(&input.launch.node_execution_id.to_string())
+                    && message.contains("was not applied: execution tree is terminal")
+            )
             .count(),
         3
     );
@@ -2045,25 +2141,27 @@ pub async fn test_command反映_登録なしの起動と結果を保存し確定
 #[tokio::test]
 pub async fn test_command失敗_登録なしの最新attemptに保存し別attemptは反映しない() {
     // Given
-    let fixture = crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture::new(0);
+    let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
     let snapshot = fixture
         .persist_started("  main: {command: true}\n", "/repo")
         .await;
     let host = fixture.restarted_host();
     let input = command_input(&snapshot);
     // When
-    host.fail_current_command_node(&fixture.app, &input, "process wait failed".into())
+    input
+        .fail(&host.progress, "process wait failed".into())
         .await
         .unwrap();
     let before = releashd::test_support::integration::workflow::read_tree_records(
         &fixture.store,
-        &snapshot.execution_id,
+        &snapshot.id,
     )
     .await
     .unwrap();
     let mut stale = input.clone();
-    *stale.test_attempt_mut() += 1;
-    host.fail_current_command_node(&fixture.app, &stale, "wrong attempt".into())
+    stale.next_attempt();
+    stale
+        .fail(&host.progress, "wrong attempt".into())
         .await
         .unwrap();
     // Then
@@ -2074,7 +2172,7 @@ pub async fn test_command失敗_登録なしの最新attemptに保存し別attem
     assert_eq!(
         releashd::test_support::integration::workflow::read_tree_records(
             &fixture.store,
-            &snapshot.execution_id
+            &snapshot.id
         )
         .await
         .unwrap(),
@@ -2086,77 +2184,74 @@ pub async fn test_command失敗_登録なしの最新attemptに保存し別attem
 pub async fn test_commit結果不明_一部や別内容は競合とし保存済みbatchは再追記しない() {
     for change in ["partial", "session", "timestamp", "complete"] {
         // Given
-        let fixture = crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture::new(0);
+        let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
         let snapshot = fixture
             .persist_started("  main: {session: {provider: codex}}\n", "/repo")
             .await;
         let records = releashd::test_support::integration::workflow::read_tree_records(
             &fixture.store,
-            &snapshot.execution_id,
+            &snapshot.id,
         )
         .await
         .unwrap();
         let head = records.last().unwrap().seq;
+        use releashd::test_support::integration::workflow as wf;
+        let pending = |timestamp, fact| wf::PendingNodeFact {
+            meta: records[0].meta.clone(),
+            timestamp,
+            fact,
+        };
         let events = [
-            WorkflowEvent::SessionAttached {
-                execution_id: snapshot.execution_id.clone(),
-                node_execution_id: records[0].meta.node_execution_id.clone(),
-                session_id: "expected-session".into(),
-                timestamp: 2.0,
-            },
-            WorkflowEvent::NodeStopReceived {
-                execution_id: snapshot.execution_id.clone(),
-                node_execution_id: records[0].meta.node_execution_id.clone(),
-                timestamp: 3.0,
-            },
+            pending(
+                2.0,
+                wf::NodeFact::SessionAttached(wf::SessionAttachedFact {
+                    session_id: "expected-session".into(),
+                    provider_session_id: None,
+                    transcript_ref: None,
+                    initial_instruction_admitted: false,
+                }),
+            ),
+            pending(
+                3.0,
+                wf::NodeFact::StopReceived(wf::StopReceivedFact {
+                    result_summary: None,
+                    token_usage: None,
+                }),
+            ),
         ];
         let mut concurrent = events.to_vec();
         match change {
             "partial" => concurrent.truncate(1),
-            "session" | "timestamp" => {
-                let WorkflowEvent::SessionAttached {
-                    session_id,
-                    timestamp,
-                    ..
-                } = &mut concurrent[0]
-                else {
+            "session" => {
+                let wf::NodeFact::SessionAttached(attached) = &mut concurrent[0].fact else {
                     unreachable!()
                 };
-                if change == "session" {
-                    *session_id = "other-session".into();
-                } else {
-                    *timestamp += 1.0;
-                }
+                attached.session_id = "other-session".into();
             }
-            "complete" => concurrent.push(WorkflowEvent::ExecutionCompleted {
-                execution_id: snapshot.execution_id.clone(),
-                total_token_usage: Default::default(),
-                timestamp: 4.0,
-            }),
+            "timestamp" => concurrent[0].timestamp += 1.0,
+            "complete" => concurrent.push(pending(4.0, wf::NodeFact::ExecutionCompleted)),
             _ => unreachable!(),
         }
-        releashd::test_support::integration::workflow::append_facts_for_events(
-            &fixture.store,
-            &concurrent,
-        )
-        .await
-        .unwrap();
+        wf::append_canonical_events(&fixture.store, &concurrent)
+            .await
+            .unwrap();
         let before = releashd::test_support::integration::workflow::read_tree_records(
             &fixture.store,
-            &snapshot.execution_id,
+            &snapshot.id,
         )
         .await
         .unwrap();
         fixture.store.fault_injector().arm_drop_reply();
 
         // When
-        let result = WorkflowRuntimeHost::append_events_at_head(
-            &fixture.app,
-            &snapshot.execution_id,
-            head,
-            &events,
-        )
-        .await;
+        use wf::ExecutionTreeRepository;
+        let result = wf::ExecutionTreeFactRepository::new(Some(fixture.store.clone()))
+            .append(
+                &wf::ExecutionTreeId::parse(&snapshot.id).unwrap(),
+                wf::ExecutionTreeRevision::new(head),
+                &events,
+            )
+            .await;
 
         // Then
         if change == "complete" {
@@ -2170,7 +2265,7 @@ pub async fn test_commit結果不明_一部や別内容は競合とし保存済�
         assert_eq!(
             releashd::test_support::integration::workflow::read_tree_records(
                 &fixture.store,
-                &snapshot.execution_id
+                &snapshot.id
             )
             .await
             .unwrap(),
@@ -2182,28 +2277,39 @@ pub async fn test_commit結果不明_一部や別内容は競合とし保存済�
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 pub async fn test_commit結果不明_記録を読み直せなければ保存成功にしない() {
     // Given
-    let fixture = crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture::new(0);
+    let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
     let snapshot = fixture
         .persist_started("  main: {session: {provider: codex}}\n", "/repo")
         .await;
     let records = releashd::test_support::integration::workflow::read_tree_records(
         &fixture.store,
-        &snapshot.execution_id,
+        &snapshot.id,
     )
     .await
     .unwrap();
     let head = records.last().unwrap().seq;
-    let event = WorkflowEvent::SessionAttached {
-        execution_id: snapshot.execution_id.clone(),
-        node_execution_id: records[0].meta.node_execution_id.clone(),
-        session_id: "expected-session".into(),
+    use releashd::test_support::integration::workflow as wf;
+    use wf::ExecutionTreeRepository;
+    let event = wf::PendingNodeFact {
+        meta: records[0].meta.clone(),
         timestamp: 2.0,
+        fact: wf::NodeFact::SessionAttached(wf::SessionAttachedFact {
+            session_id: "expected-session".into(),
+            provider_session_id: None,
+            transcript_ref: None,
+            initial_instruction_admitted: false,
+        }),
     };
     let stall = fixture.store.fault_injector().arm_node_event_append_stall();
     fixture.store.fault_injector().arm_drop_reply();
-    let app = fixture.app.clone();
+    let repository = wf::ExecutionTreeFactRepository::new(Some(fixture.store.clone()));
     let commit = tokio::spawn(async move {
-        WorkflowRuntimeHost::append_events_at_head(&app, &snapshot.execution_id, head, &[event])
+        repository
+            .append(
+                &wf::ExecutionTreeId::parse(&snapshot.id).unwrap(),
+                wf::ExecutionTreeRevision::new(head),
+                &[event],
+            )
             .await
     });
     stall.wait_until_arrived();
@@ -2228,56 +2334,57 @@ pub async fn test_commit結果不明_記録を読み直せなければ保存成�
 #[tokio::test]
 pub async fn test_commit競合_候補作成後に外部が保存した事実を上書きしない() {
     // Given
-    let fixture = crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture::new(0);
+    let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
     let snapshot = fixture
         .persist_started("  main: {session: {provider: codex}}\n", "/repo")
         .await;
-    let before = fixture
+    let (before, revision) = fixture
         .host
-        .load_execution(&fixture.app, &snapshot.execution_id)
+        .progress
+        .test_load_execution_at(&snapshot.id)
         .await
         .unwrap();
     let mut candidate = before.clone();
     candidate.complete();
     let records = releashd::test_support::integration::workflow::read_tree_records(
         &fixture.store,
-        &snapshot.execution_id,
+        &snapshot.id,
     )
     .await
     .unwrap();
-    releashd::test_support::integration::workflow::append_facts_for_events(
+    releashd::test_support::integration::workflow::append_single_fact(
         &fixture.store,
-        &[WorkflowEvent::NodeStopReceived {
-            execution_id: snapshot.execution_id.clone(),
-            node_execution_id: records[0].meta.node_execution_id.clone(),
-            timestamp: current_timestamp() + 0.001,
-        }],
+        &records[0].meta,
+        &NodeFact::StopReceived(
+            releashd::test_support::integration::workflow::StopReceivedFact {
+                result_summary: None,
+                token_usage: None,
+            },
+        ),
+        ((current_timestamp() + 0.001) * 1000.0) as i64,
     )
     .await
     .unwrap();
     let advanced = releashd::test_support::integration::workflow::read_tree_records(
         &fixture.store,
-        &snapshot.execution_id,
+        &snapshot.id,
     )
     .await
     .unwrap();
     // When
     let error = fixture
         .host
-        .commit_control_plane_candidate(
-            &fixture.app,
-            ControlPlaneCommitCandidate::test_new(
-                &snapshot.execution_id,
-                before,
-                candidate,
-                TransitionOutcome::Applied,
-                &[WorkflowEvent::ExecutionCompleted {
-                    execution_id: snapshot.execution_id.clone(),
-                    total_token_usage: Default::default(),
-                    timestamp: current_timestamp(),
-                }],
-                Vec::new(),
-            ),
+        .progress
+        .test_commit_transition(
+            &snapshot.id,
+            revision,
+            &before,
+            &candidate,
+            &[facts::PendingNodeFact {
+                meta: records[0].meta.clone(),
+                fact: NodeFact::ExecutionCompleted,
+                timestamp: current_timestamp(),
+            }],
         )
         .await
         .unwrap_err();
@@ -2286,7 +2393,7 @@ pub async fn test_commit競合_候補作成後に外部が保存した事実を�
     assert_eq!(
         releashd::test_support::integration::workflow::read_tree_records(
             &fixture.store,
-            &snapshot.execution_id
+            &snapshot.id
         )
         .await
         .unwrap(),
@@ -2298,26 +2405,25 @@ pub async fn test_commit競合_候補作成後に外部が保存した事実を�
 pub async fn test_command反映_実行木がない場合は起動と結果と失敗の不反映理由を残す() {
     // Given
     releashd::test_support::integration::platform::install_capturing_logger();
-    let fixture = crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture::new(0);
+    let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
     let snapshot = fixture
         .persist_started("  main: {command: true}\n", "/repo")
         .await;
     let mut input = command_input(&snapshot);
-    *input.test_execution_id_mut() = format!("missing-{}", snapshot.execution_id);
+    let missing_id = format!("missing-{}", snapshot.id);
+    input.set_tree_id(missing_id.clone());
     // When
-    assert!(!fixture
-        .host
-        .commit_command_spawned(&fixture.app, &input, "true".into())
+    assert!(!input
+        .record_spawn(&fixture.host.progress, "true".into())
         .await
         .unwrap());
-    fixture
-        .host
-        .commit_command_output(&fixture.app, input.clone(), command_output())
+    input
+        .clone()
+        .commit_output(&fixture.host.progress, command_output())
         .await
         .unwrap();
-    fixture
-        .host
-        .fail_current_command_node(&fixture.app, &input, "missing".into())
+    input
+        .fail(&fixture.host.progress, "missing".into())
         .await
         .unwrap();
     // Then
@@ -2325,7 +2431,7 @@ pub async fn test_command反映_実行木がない場合は起動と結果と失
     assert_eq!(
         warnings
             .iter()
-            .filter(|message| message.contains(&input.test_execution_id())
+            .filter(|message| message.contains(&missing_id)
                 && message.contains("was not applied: execution tree was not found"))
             .count(),
         3
@@ -2333,7 +2439,7 @@ pub async fn test_command反映_実行木がない場合は起動と結果と失
     assert!(
         releashd::test_support::integration::workflow::read_tree_records(
             &fixture.store,
-            &input.test_execution_id()
+            &missing_id
         )
         .await
         .unwrap()
@@ -2344,7 +2450,7 @@ pub async fn test_command反映_実行木がない場合は起動と結果と失
 #[tokio::test]
 pub async fn test_記録からの承認_外部writerの完了信号で承認待ちになったnodeを承認する() {
     // Given
-    let fixture = crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture::new(0);
+    let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
     let snapshot = fixture
         .persist_started(
             "  main:\n    session: {provider: codex}\n    completion: {require: approval}\n",
@@ -2353,34 +2459,29 @@ pub async fn test_記録からの承認_外部writerの完了信号で承認待�
         .await;
     let before = fixture
         .host
-        .load_execution(&fixture.app, &snapshot.execution_id)
+        .progress
+        .test_load_execution(&snapshot.id)
         .await
         .unwrap();
     let node = &before.node_executions[0];
-    releashd::test_support::integration::workflow::append_facts_for_events(
-        &fixture.store,
-        &[
-            WorkflowEvent::NodeSubmitReceived {
-                execution_id: before.id.clone(),
-                node_execution_id: node.id.clone(),
-                timestamp: current_timestamp(),
-            },
-            WorkflowEvent::NodeStopReceived {
-                execution_id: before.id.clone(),
-                node_execution_id: node.id.clone(),
-                timestamp: current_timestamp(),
-            },
-        ],
-    )
-    .await
-    .unwrap();
-    let control = WorkflowControlPlaneUsecase::new(
-        releashd::test_support::integration::platform::shared().clone(),
-        Arc::new(WorkflowRuntimeCommandGateway::new_with_driver(
-            fixture.app.clone(),
-            Arc::new(fixture.host.clone()),
-        )),
-    );
+    let meta = stored_meta(&fixture.store, &before.id, node.id.as_str()).await;
+    for (meta, fact) in [
+        (
+            meta.clone(),
+            NodeFact::SubmitReceived(facts::SubmitReceivedFact { request_id: None }),
+        ),
+        (meta, stopped()),
+    ] {
+        facts::append_single_fact(
+            &fixture.store,
+            &meta,
+            &fact,
+            (current_timestamp() * 1000.0) as i64,
+        )
+        .await
+        .unwrap();
+    }
+    let control = fixture.host.clone().control_plane;
     // When
     control
         .resolve_approval(ApprovalCommand {
@@ -2409,7 +2510,7 @@ pub async fn test_記録からの承認_外部writerの完了信号で承認待�
 #[tokio::test]
 pub async fn test_記録からのretry_外部writerが作った最新attemptを再試行する() {
     // Given
-    let fixture = crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture::new(0);
+    let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
     let snapshot = fixture
         .persist_started(
             "  main:\n    command: true\n    input: [document]\n    env: {DOC: document}\n",
@@ -2418,40 +2519,38 @@ pub async fn test_記録からのretry_外部writerが作った最新attemptを�
         .await;
     let before = fixture
         .host
-        .load_execution(&fixture.app, &snapshot.execution_id)
+        .progress
+        .test_load_execution(&snapshot.id)
         .await
         .unwrap();
     let node = &before.node_executions[0];
     let next_id = uuid::Uuid::new_v4().to_string();
-    releashd::test_support::integration::workflow::append_facts_for_events(
-        &fixture.store,
-        &[
-            WorkflowEvent::NodeRetryRequested {
-                execution_id: before.id.clone(),
-                node_execution_id: node.id.clone(),
-                timestamp: current_timestamp(),
-            },
-            WorkflowEvent::NodeStarted {
-                execution_id: before.id.clone(),
-                node_execution_id: next_id.clone(),
-                node_name: node.node_name.clone(),
-                kind: node.kind,
-                attempt: 2,
-                parent: node.parent.clone(),
+    let meta = stored_meta(&fixture.store, &before.id, node.id.as_str()).await;
+    let mut next = meta.clone();
+    next.node_execution_id = facts::NodeExecutionId::new(next_id.clone()).unwrap();
+    next.attempt = 2;
+    for (meta, fact) in [
+        (meta, NodeFact::RetryRequested),
+        (
+            next,
+            NodeFact::Started(facts::StartedFact {
+                definition_id: node.definition_id.clone(),
                 worktree: None,
-                timestamp: current_timestamp(),
-            },
-        ],
-    )
-    .await
-    .unwrap();
-    let control = WorkflowControlPlaneUsecase::new(
-        releashd::test_support::integration::platform::shared().clone(),
-        Arc::new(WorkflowRuntimeCommandGateway::new_with_driver(
-            fixture.app.clone(),
-            Arc::new(fixture.host.clone()),
-        )),
-    );
+                parent: node.parent.clone(),
+                root: None,
+            }),
+        ),
+    ] {
+        facts::append_single_fact(
+            &fixture.store,
+            &meta,
+            &fact,
+            (current_timestamp() * 1000.0) as i64,
+        )
+        .await
+        .unwrap();
+    }
+    let control = fixture.host.clone().control_plane;
     // When
     control
         .retry_node(RetryNodeCommand {
@@ -2470,7 +2569,7 @@ pub async fn test_記録からのretry_外部writerが作った最新attemptを�
     .unwrap();
     assert!(records
         .iter()
-        .any(|record| record.meta.node_execution_id == next_id
+        .any(|record| record.meta.node_execution_id == next_id.as_str()
             && matches!(record.fact, NodeFact::RetryRequested)));
     assert!(records
         .iter()
@@ -2489,27 +2588,26 @@ pub async fn test_command結果競合_最新記録で成功を保存し終端な
     for abort in [false, true] {
         // Given
         releashd::test_support::integration::platform::install_capturing_logger();
-        let fixture = crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture::new(0);
+        let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
         let snapshot = fixture
             .persist_started("  main: {command: true}\n", "/repo")
             .await;
         let input = command_input(&snapshot);
         let meta = releashd::test_support::integration::workflow::read_tree_records(
             &fixture.store,
-            &snapshot.execution_id,
+            &snapshot.id,
         )
         .await
         .unwrap()[0]
             .meta
             .clone();
-        let commit_lock = fixture.host.commit_lock(&snapshot.execution_id).await;
+        let commit_lock = fixture.host.progress.test_commit_lock(&snapshot.id).await;
         let guard = commit_lock.lock().await;
-        let mut completion = Box::pin(fixture.host.finish_command_execution(
-            &fixture.app,
-            input.clone(),
-            Ok(command_output()),
+        let mut completion = Box::pin(input.clone().finish(
+            &fixture.host.progress,
+            CommandExit::Exited(command_output()),
         ));
-        crate::adaptor_gateway_workflow_workflow_host_test_helpers::poll_until_pending(
+        crate::usecase_workflow_execution_progress_test_helpers::poll_until_pending(
             completion.as_mut(),
             || Arc::strong_count(&commit_lock) > 1,
         )
@@ -2535,7 +2633,7 @@ pub async fn test_command結果競合_最新記録で成功を保存し終端な
         .unwrap();
         let before = releashd::test_support::integration::workflow::read_tree_records(
             &fixture.store,
-            &snapshot.execution_id,
+            &snapshot.id,
         )
         .await
         .unwrap();
@@ -2544,7 +2642,7 @@ pub async fn test_command結果競合_最新記録で成功を保存し終端な
         // Then
         let records = releashd::test_support::integration::workflow::read_tree_records(
             &fixture.store,
-            &snapshot.execution_id,
+            &snapshot.id,
         )
         .await
         .unwrap();
@@ -2556,8 +2654,10 @@ pub async fn test_command結果競合_最新記録で成功を保存し終端な
             assert!(
                 releashd::test_support::integration::platform::captured_warning_messages()
                     .iter()
-                    .any(|message| message.contains(&input.test_node_execution_id())
-                        && message.contains("was not applied: execution tree is terminal"))
+                    .any(
+                        |message| message.contains(&input.launch.node_execution_id.to_string())
+                            && message.contains("was not applied: execution tree is terminal")
+                    )
             );
         } else {
             assert_eq!(
@@ -2576,11 +2676,19 @@ pub async fn test_command結果競合_最新記録で成功を保存し終端な
             );
             let execution = fixture
                 .host
-                .load_execution(&fixture.app, &snapshot.execution_id)
+                .progress
+                .test_load_execution(&snapshot.id)
                 .await
                 .unwrap();
             assert_eq!(
-                execution.node_executions[0].artifact.as_ref().unwrap()["ok"],
+                execution.node_executions[0]
+                    .artifact
+                    .as_ref()
+                    .unwrap()
+                    .get("ok")
+                    .unwrap()
+                    .as_bool()
+                    .unwrap(),
                 true
             );
         }
@@ -2593,29 +2701,28 @@ pub async fn test_操作競合_command結果は4回を超えて収束し障害�
     {
         // Given
         releashd::test_support::integration::platform::install_capturing_logger();
-        let fixture = crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture::new(0);
+        let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
         let snapshot = fixture
             .persist_started("  main: {command: true}\n", "/repo")
             .await;
         let input = command_input(&snapshot);
         let meta = releashd::test_support::integration::workflow::read_tree_records(
             &fixture.store,
-            &snapshot.execution_id,
+            &snapshot.id,
         )
         .await
         .unwrap()[0]
             .meta
             .clone();
-        let commit_lock = fixture.host.commit_lock(&snapshot.execution_id).await;
+        let commit_lock = fixture.host.progress.test_commit_lock(&snapshot.id).await;
         let mut guard = commit_lock.lock().await;
-        let mut operation = Box::pin(fixture.host.finish_command_execution(
-            &fixture.app,
-            input,
-            Ok(command_output()),
+        let mut operation = Box::pin(input.finish(
+            &fixture.host.progress,
+            CommandExit::Exited(command_output()),
         ));
         // When
         for attempt in 0..CONFLICT_COUNT {
-            crate::adaptor_gateway_workflow_workflow_host_test_helpers::poll_until_pending(
+            crate::usecase_workflow_execution_progress_test_helpers::poll_until_pending(
                 operation.as_mut(),
                 || Arc::strong_count(&commit_lock) > 1,
             )
@@ -2650,7 +2757,7 @@ pub async fn test_操作競合_command結果は4回を超えて収束し障害�
         // Then
         let records = releashd::test_support::integration::workflow::read_tree_records(
             &fixture.store,
-            &snapshot.execution_id,
+            &snapshot.id,
         )
         .await
         .unwrap();
@@ -2666,7 +2773,8 @@ pub async fn test_操作競合_command結果は4回を超えて収束し障害�
             .any(|record| matches!(record.fact, NodeFact::RuntimeFailureObserved(_))));
         assert!(!fixture
             .host
-            .load_execution(&fixture.app, &snapshot.execution_id)
+            .progress
+            .test_load_execution(&snapshot.id)
             .await
             .unwrap()
             .is_active());
@@ -2680,80 +2788,71 @@ pub async fn test_command起動失敗競合_最新attemptへ保存し終端や�
         for change in ["current", "abort", "retry"] {
             // Given
             releashd::test_support::integration::platform::install_capturing_logger();
-            let fixture =
-                crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture::new(0);
+            let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
             let snapshot = fixture
                 .persist_started("  main: {command: true}\n", "/repo")
                 .await;
             let input = command_input(&snapshot);
-            let commit_lock = fixture.host.commit_lock(&snapshot.execution_id).await;
+            let commit_lock = fixture.host.progress.test_commit_lock(&snapshot.id).await;
             let guard = commit_lock.lock().await;
             let mut operation = Box::pin(async {
                 if spawned {
-                    fixture
-                        .host
-                        .commit_command_spawned(&fixture.app, &input, "true".into())
+                    input
+                        .record_spawn(&fixture.host.progress, "true".into())
                         .await
                 } else {
-                    fixture
-                        .host
-                        .fail_current_command_node(
-                            &fixture.app,
-                            &input,
-                            "process wait failed".into(),
-                        )
+                    input
+                        .fail(&fixture.host.progress, "process wait failed".into())
                         .await
                         .map(|()| true)
                 }
             });
-            crate::adaptor_gateway_workflow_workflow_host_test_helpers::poll_until_pending(
+            crate::usecase_workflow_execution_progress_test_helpers::poll_until_pending(
                 operation.as_mut(),
                 || Arc::strong_count(&commit_lock) > 1,
             )
             .await;
             // When
-            let timestamp = current_timestamp();
-            let events = match change {
-                "abort" => vec![WorkflowEvent::ExecutionCompleted {
-                    execution_id: input.test_execution_id().clone(),
-                    total_token_usage: Default::default(),
-                    timestamp,
-                }],
-                "retry" => vec![
-                    WorkflowEvent::NodeRetryRequested {
-                        execution_id: input.test_execution_id().clone(),
-                        node_execution_id: input.test_node_execution_id().clone(),
-                        timestamp,
-                    },
-                    WorkflowEvent::NodeStarted {
-                        execution_id: input.test_execution_id().clone(),
-                        node_execution_id: uuid::Uuid::new_v4().to_string(),
-                        node_name: input.test_node_name().clone(),
-                        kind: NodeKindName::Command,
-                        attempt: input.test_attempt() + 1,
-                        parent: None,
-                        worktree: None,
-                        timestamp,
-                    },
-                ],
-                _ => vec![WorkflowEvent::CommandSpawned {
-                    execution_id: input.test_execution_id().clone(),
-                    node_execution_id: input.test_node_execution_id().clone(),
-                    display_command: "external".into(),
-                    shell: None,
-                    cwd: None,
-                    timestamp,
-                }],
+            let node = &snapshot.node_executions[0];
+            let meta = stored_meta(&fixture.store, &snapshot.id, node.id.as_str()).await;
+            let changes = match change {
+                "abort" => vec![(meta, NodeFact::ExecutionCompleted)],
+                "retry" => {
+                    let mut next = meta.clone();
+                    next.node_execution_id =
+                        facts::NodeExecutionId::new(uuid::Uuid::new_v4().to_string()).unwrap();
+                    next.attempt += 1;
+                    vec![
+                        (meta, NodeFact::RetryRequested),
+                        (
+                            next,
+                            NodeFact::Started(facts::StartedFact {
+                                definition_id: node.definition_id.clone(),
+                                worktree: None,
+                                parent: None,
+                                root: None,
+                            }),
+                        ),
+                    ]
+                }
+                _ => vec![(
+                    meta,
+                    crate::usecase_workflow_execution_progress::command_spawned("external".into()),
+                )],
             };
-            releashd::test_support::integration::workflow::append_facts_for_events(
-                &fixture.store,
-                &events,
-            )
-            .await
-            .unwrap();
+            for (meta, fact) in changes {
+                facts::append_single_fact(
+                    &fixture.store,
+                    &meta,
+                    &fact,
+                    (current_timestamp() * 1000.0) as i64,
+                )
+                .await
+                .unwrap();
+            }
             let before = releashd::test_support::integration::workflow::read_tree_records(
                 &fixture.store,
-                &input.test_execution_id(),
+                input.launch.execution_tree_id.as_str(),
             )
             .await
             .unwrap();
@@ -2762,7 +2861,7 @@ pub async fn test_command起動失敗競合_最新attemptへ保存し終端や�
             // Then
             let records = releashd::test_support::integration::workflow::read_tree_records(
                 &fixture.store,
-                &input.test_execution_id(),
+                input.launch.execution_tree_id.as_str(),
             )
             .await
             .unwrap();
@@ -2773,9 +2872,9 @@ pub async fn test_command起動失敗競合_最新attemptへ保存し終端や�
                 let record = records.last().unwrap();
                 assert_eq!(
                     record.meta.node_execution_id,
-                    input.test_node_execution_id()
+                    input.launch.node_execution_id
                 );
-                assert_eq!(record.meta.attempt, input.test_attempt());
+                assert_eq!(record.meta.attempt, snapshot.node_executions[0].attempt);
                 if spawned {
                     assert!(
                         matches!(&record.fact, NodeFact::CommandSpawned(fact) if fact.display_command == "true")
@@ -2798,7 +2897,8 @@ pub async fn test_command起動失敗競合_最新attemptへ保存し終端や�
                 assert!(
                     releashd::test_support::integration::platform::captured_warning_messages()
                         .iter()
-                        .any(|message| message.contains(&input.test_node_execution_id())
+                        .any(|message| message
+                            .contains(&input.launch.node_execution_id.to_string())
                             && message.contains("was not applied")
                             && message.contains(reason))
                 );
@@ -2813,50 +2913,42 @@ pub async fn test_command起動失敗競合_上限で不反映理由を残し競
     for spawned in [true, false] {
         // Given
         releashd::test_support::integration::platform::install_capturing_logger();
-        let fixture = crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture::new(0);
+        let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
         let snapshot = fixture
             .persist_started("  main: {command: true}\n", "/repo")
             .await;
         let input = command_input(&snapshot);
-        let commit_lock = fixture.host.commit_lock(&snapshot.execution_id).await;
+        let commit_lock = fixture.host.progress.test_commit_lock(&snapshot.id).await;
         let mut guard = commit_lock.lock().await;
         let mut operation = Box::pin(async {
             if spawned {
-                assert!(fixture
-                    .host
-                    .commit_command_spawned(&fixture.app, &input, "true".into())
+                assert!(input
+                    .record_spawn(&fixture.host.progress, "true".into())
                     .await
                     .unwrap());
             } else {
-                fixture
-                    .host
-                    .finish_command_execution(
-                        &fixture.app,
-                        input.clone(),
-                        Err(CommandRunnerError::Wait(std::io::Error::other(
-                            "process wait failed",
-                        ))),
-                    )
+                input.clone().finish(&fixture.host.progress, CommandExit::Failed(releashd::test_support::integration::platform::TechnicalFailure { nature: releashd::test_support::integration::platform::TechnicalFailureNature::Other, message: "process wait failed".into() }.into()))
                     .await;
             }
         });
         // When
         for attempt in 0..CONFLICT_COUNT {
-            crate::adaptor_gateway_workflow_workflow_host_test_helpers::poll_until_pending(
+            crate::usecase_workflow_execution_progress_test_helpers::poll_until_pending(
                 operation.as_mut(),
                 || Arc::strong_count(&commit_lock) > 1,
             )
             .await;
-            releashd::test_support::integration::workflow::append_facts_for_events(
+            let meta = stored_meta(
                 &fixture.store,
-                &[WorkflowEvent::CommandSpawned {
-                    execution_id: input.test_execution_id().clone(),
-                    node_execution_id: input.test_node_execution_id().clone(),
-                    display_command: format!("external-{attempt}"),
-                    shell: None,
-                    cwd: None,
-                    timestamp: current_timestamp(),
-                }],
+                input.launch.execution_tree_id.as_str(),
+                input.launch.node_execution_id.as_str(),
+            )
+            .await;
+            facts::append_single_fact(
+                &fixture.store,
+                &meta,
+                &command_spawned(format!("external-{attempt}")),
+                (current_timestamp() * 1000.0) as i64,
             )
             .await
             .unwrap();
@@ -2876,7 +2968,7 @@ pub async fn test_command起動失敗競合_上限で不反映理由を残し競
         // Then
         let records = releashd::test_support::integration::workflow::read_tree_records(
             &fixture.store,
-            &input.test_execution_id(),
+            input.launch.execution_tree_id.as_str(),
         )
         .await
         .unwrap();
@@ -2902,14 +2994,15 @@ pub async fn test_session準備競合_最新記録で紐付けを再評価し準
     const CONFLICT_COUNT: usize = 5;
     for change in ["sibling", "abort", "attached", "exhausted"] {
         // Given
-        let fixture = crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture::new(0);
+        let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
         let snapshot = fixture.persist_started(
             "  main: {fanout: {children: [work, other]}}\n  work: {session: {provider: codex, facets: {instruction: policy-confirmation}}}\n  other: {command: 'must-not-start'}",
             "/repo",
         ).await;
         let execution = fixture
             .host
-            .load_execution(&fixture.app, &snapshot.execution_id)
+            .progress
+            .test_load_execution(&snapshot.id)
             .await
             .unwrap();
         let target = execution
@@ -2925,11 +3018,10 @@ pub async fn test_session準備競合_最新記録で紐付けを再評価し準
         let starts = vec![NodeStart::Leaf(
             execution.leaf_start_for(&target.id).unwrap(),
         )];
-        let commit_lock = fixture.host.commit_lock(&snapshot.execution_id).await;
+        let commit_lock = fixture.host.progress.test_commit_lock(&snapshot.id).await;
         let mut guard = commit_lock.lock().await;
-        let mut operation = Box::pin(fixture.host.start_nodes(
-            &fixture.app,
-            &snapshot.execution_id,
+        let mut operation = Box::pin(fixture.host.progress.test_start_nodes(
+            &snapshot.id,
             "/repo",
             starts,
         ));
@@ -2941,34 +3033,28 @@ pub async fn test_session準備競合_最新記録で紐付けを再評価し準
 
         // When
         for attempt in 0..attempts {
-            crate::adaptor_gateway_workflow_workflow_host_test_helpers::poll_until_pending(
+            crate::usecase_workflow_execution_progress_test_helpers::poll_until_pending(
                 operation.as_mut(),
                 || Arc::strong_count(&commit_lock) > 1,
             )
             .await;
-            releashd::test_support::integration::workflow::append_facts_for_events(
+            let (node, fact) = match change {
+                "abort" => (
+                    execution.node_executions[0].id.as_str(),
+                    NodeFact::ExecutionCompleted,
+                ),
+                "attached" => (target.id.as_str(), attached("external-session")),
+                _ => (
+                    sibling.id.as_str(),
+                    command_spawned(format!("external-{attempt}")),
+                ),
+            };
+            let meta = stored_meta(&fixture.store, &snapshot.id, node).await;
+            facts::append_single_fact(
                 &fixture.store,
-                &[match change {
-                    "abort" => WorkflowEvent::ExecutionCompleted {
-                        execution_id: snapshot.execution_id.clone(),
-                        total_token_usage: Default::default(),
-                        timestamp: current_timestamp(),
-                    },
-                    "attached" => WorkflowEvent::SessionAttached {
-                        execution_id: snapshot.execution_id.clone(),
-                        node_execution_id: target.id.clone(),
-                        session_id: "external-session".into(),
-                        timestamp: current_timestamp(),
-                    },
-                    _ => WorkflowEvent::CommandSpawned {
-                        execution_id: snapshot.execution_id.clone(),
-                        node_execution_id: sibling.id.clone(),
-                        display_command: format!("external-{attempt}"),
-                        shell: None,
-                        cwd: None,
-                        timestamp: current_timestamp(),
-                    },
-                }],
+                &meta,
+                &fact,
+                (current_timestamp() * 1000.0) as i64,
             )
             .await
             .unwrap();
@@ -2992,21 +3078,21 @@ pub async fn test_session準備競合_最新記録で紐付けを再評価し準
             assert!(fixture.sessions.rolled_back.lock().unwrap().is_empty());
             assert_eq!(
                 fixture.sessions.activated.lock().unwrap().as_slice(),
-                std::slice::from_ref(&target.id)
+                &[target.id.to_string()]
             );
         } else {
             let error = result.unwrap_err();
             assert!(matches!(error, WorkflowError::InvalidState(_)));
             assert_eq!(
                 fixture.sessions.rolled_back.lock().unwrap().as_slice(),
-                std::slice::from_ref(&target.id)
+                &[target.id.to_string()]
             );
             assert!(fixture.sessions.activated.lock().unwrap().is_empty());
         }
         assert_eq!(fixture.sessions.prepared.lock().unwrap().len(), 1);
         let records = releashd::test_support::integration::workflow::read_tree_records(
             &fixture.store,
-            &snapshot.execution_id,
+            &snapshot.id,
         )
         .await
         .unwrap();
@@ -3022,7 +3108,8 @@ pub async fn test_session準備競合_最新記録で紐付けを再評価し準
             .any(|record| matches!(record.fact, NodeFact::RuntimeFailureObserved(_))));
         let latest = fixture
             .host
-            .load_execution(&fixture.app, &snapshot.execution_id)
+            .progress
+            .test_load_execution(&snapshot.id)
             .await
             .unwrap();
         let expected = match change {
@@ -3042,14 +3129,15 @@ pub async fn test_自動再起動競合_最新記録で再評価し上限まで�
     const CONFLICT_COUNT: usize = 5;
     for change in ["sibling", "abort", "exhausted"] {
         // Given
-        let fixture = crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture::new(0);
+        let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
         let snapshot = fixture.persist_started(
             "  main: {fanout: {children: [work, other]}}\n  work: {command: 'must-not-start'}\n  other: {command: 'must-not-start'}",
             "/repo",
         ).await;
         let execution = fixture
             .host
-            .load_execution(&fixture.app, &snapshot.execution_id)
+            .progress
+            .test_load_execution(&snapshot.id)
             .await
             .unwrap();
         let target = execution
@@ -3062,13 +3150,14 @@ pub async fn test_自動再起動競合_最新記録で再評価し上限まで�
             .iter()
             .find(|node| node.node_name == "other")
             .unwrap();
-        let commit_lock = fixture.host.commit_lock(&snapshot.execution_id).await;
+        let commit_lock = fixture.host.progress.test_commit_lock(&snapshot.id).await;
         let mut guard = commit_lock.lock().await;
-        let mut operation = Box::pin(fixture.host.restart_node_attempt(
-            &fixture.app,
-            &snapshot.execution_id,
-            &target.id,
-        ));
+        let mut operation = Box::pin(
+            fixture
+                .host
+                .progress
+                .test_restart_attempt(&snapshot.id, &target.id),
+        );
         let attempts = if change == "exhausted" {
             CONFLICT_COUNT
         } else {
@@ -3077,29 +3166,27 @@ pub async fn test_自動再起動競合_最新記録で再評価し上限まで�
 
         // When
         for attempt in 0..attempts {
-            crate::adaptor_gateway_workflow_workflow_host_test_helpers::poll_until_pending(
+            crate::usecase_workflow_execution_progress_test_helpers::poll_until_pending(
                 operation.as_mut(),
                 || Arc::strong_count(&commit_lock) > 1,
             )
             .await;
-            releashd::test_support::integration::workflow::append_facts_for_events(
+            let (node, fact) = match change {
+                "abort" => (
+                    execution.node_executions[0].id.as_str(),
+                    NodeFact::ExecutionCompleted,
+                ),
+                _ => (
+                    sibling.id.as_str(),
+                    command_spawned(format!("external-{attempt}")),
+                ),
+            };
+            let meta = stored_meta(&fixture.store, &snapshot.id, node).await;
+            facts::append_single_fact(
                 &fixture.store,
-                &[if change == "abort" {
-                    WorkflowEvent::ExecutionCompleted {
-                        execution_id: snapshot.execution_id.clone(),
-                        total_token_usage: Default::default(),
-                        timestamp: current_timestamp(),
-                    }
-                } else {
-                    WorkflowEvent::CommandSpawned {
-                        execution_id: snapshot.execution_id.clone(),
-                        node_execution_id: sibling.id.clone(),
-                        display_command: format!("external-{attempt}"),
-                        shell: None,
-                        cwd: None,
-                        timestamp: current_timestamp(),
-                    }
-                }],
+                &meta,
+                &fact,
+                (current_timestamp() * 1000.0) as i64,
             )
             .await
             .unwrap();
@@ -3121,10 +3208,11 @@ pub async fn test_自動再起動競合_最新記録で再評価し上限まで�
         match change {
             "sibling" | "exhausted" => {
                 let start = result.unwrap().unwrap();
-                assert_ne!(start.node_execution_id(), target.id);
+                assert_ne!(start.node_execution_id(), &target.id);
                 let latest = fixture
                     .host
-                    .load_execution(&fixture.app, &snapshot.execution_id)
+                    .progress
+                    .test_load_execution(&snapshot.id)
                     .await
                     .unwrap();
                 assert_eq!(
@@ -3136,7 +3224,8 @@ pub async fn test_自動再起動競合_最新記録で再評価し上限まで�
                 );
                 assert!(fixture
                     .host
-                    .restart_node_attempt(&fixture.app, &snapshot.execution_id, &target.id)
+                    .progress
+                    .test_restart_attempt(&snapshot.id, &target.id)
                     .await
                     .unwrap()
                     .is_none());
@@ -3146,7 +3235,7 @@ pub async fn test_自動再起動競合_最新記録で再評価し上限まで�
         }
         let records = releashd::test_support::integration::workflow::read_tree_records(
             &fixture.store,
-            &snapshot.execution_id,
+            &snapshot.id,
         )
         .await
         .unwrap();
@@ -3166,14 +3255,15 @@ pub async fn test_自動再起動競合_最新記録で再評価し上限まで�
 #[tokio::test]
 pub async fn test_自動再起動_先行nodeのエラーを後続の起動成功nodeへ記録しない() {
     // Given
-    let fixture = crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture::new(0);
+    let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
     let snapshot = fixture.persist_started(
         "  main: {fanout: {children: [work, other]}}\n  work: {session: {provider: codex, facets: {instruction: policy-confirmation}}}\n  other: {session: {provider: codex, facets: {instruction: policy-confirmation}}}",
         "/repo",
     ).await;
     let execution = fixture
         .host
-        .load_execution(&fixture.app, &snapshot.execution_id)
+        .progress
+        .test_load_execution(&snapshot.id)
         .await
         .unwrap();
     let target = execution
@@ -3186,14 +3276,12 @@ pub async fn test_自動再起動_先行nodeのエラーを後続の起動成功
         .iter()
         .find(|node| node.node_name == "other")
         .unwrap();
-    releashd::test_support::integration::workflow::append_facts_for_events(
+    let meta = stored_meta(&fixture.store, &snapshot.id, target.id.as_str()).await;
+    facts::append_single_fact(
         &fixture.store,
-        &[WorkflowEvent::SessionAttached {
-            execution_id: snapshot.execution_id.clone(),
-            node_execution_id: target.id.clone(),
-            session_id: "unavailable-session".into(),
-            timestamp: current_timestamp(),
-        }],
+        &meta,
+        &attached("unavailable-session"),
+        (current_timestamp() * 1000.0) as i64,
     )
     .await
     .unwrap();
@@ -3202,11 +3290,20 @@ pub async fn test_自動再起動_先行nodeのエラーを後続の起動成功
     // When
     fixture
         .host
-        .schedule_startup_retries(
-            &fixture.app,
-            &snapshot.execution_id,
+        .progress
+        .test_schedule_startup_retries(
+            &snapshot.id,
             "/repo",
-            vec![target.id.as_str().into(), sibling.id.as_str().into()],
+            [target, sibling]
+                .map(|node| {
+                    facts::FailedNodeStart {
+                id: node.id.clone(),
+                kind: releashd::test_support::integration::platform::Failure::Business(
+                    releashd::test_support::integration::platform::BusinessFailure::VersionConflict,
+                ),
+            }
+                })
+                .to_vec(),
         )
         .await;
     fixture.wait_startup_retries().await;
@@ -3214,7 +3311,7 @@ pub async fn test_自動再起動_先行nodeのエラーを後続の起動成功
     // Then
     let records = releashd::test_support::integration::workflow::read_tree_records(
         &fixture.store,
-        &snapshot.execution_id,
+        &snapshot.id,
     )
     .await
     .unwrap();
@@ -3226,7 +3323,8 @@ pub async fn test_自動再起動_先行nodeのエラーを後続の起動成功
     assert_eq!(failures[0].meta.node_execution_id, target.id);
     let latest = fixture
         .host
-        .load_execution(&fixture.app, &snapshot.execution_id)
+        .progress
+        .test_load_execution(&snapshot.id)
         .await
         .unwrap();
     let restarted = latest
@@ -3236,7 +3334,7 @@ pub async fn test_自動再起動_先行nodeのエラーを後続の起動成功
         .unwrap();
     assert_eq!(
         fixture.sessions.activated.lock().unwrap().as_slice(),
-        std::slice::from_ref(&restarted.id)
+        &[restarted.id.to_string()]
     );
     assert!(restarted.status.is_active());
     assert!(records
@@ -3254,13 +3352,13 @@ pub async fn test_node事実追記_sqlite混雑をruntimeとconnectまで保持�
     use connectrpc::ErrorCode;
     use releashd::test_support::integration::transport::ConnectFailure;
     // Given
-    let fixture = crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture::new(0);
+    let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
     let snapshot = fixture
         .persist_started("  main: {session: {provider: codex}}\n", "/repo")
         .await;
     let records = releashd::test_support::integration::workflow::read_tree_records(
         &fixture.store,
-        &snapshot.execution_id,
+        &snapshot.id,
     )
     .await
     .unwrap();
@@ -3269,23 +3367,21 @@ pub async fn test_node事実追記_sqlite混雑をruntimeとconnectまで保持�
         rusqlite::Connection::open(StoreLayout::new(fixture._directory.path()).database_path())
             .unwrap();
     connection.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let event = WorkflowEvent::NodeStopReceived {
-        execution_id: snapshot.execution_id.clone(),
-        node_execution_id: records[0].meta.node_execution_id.clone(),
+    use facts::ExecutionTreeRepository;
+    let event = facts::PendingNodeFact {
+        meta: records[0].meta.clone(),
         timestamp: 3.0,
+        fact: stopped(),
     };
-    // When
-    let error = WorkflowRuntimeHost::append_events_at_head(
-        &fixture.app,
-        &snapshot.execution_id,
-        head,
-        std::slice::from_ref(&event),
-    )
-    .await
-    .unwrap_err();
-    let batch_error = fixture
-        .host
-        .write_log_required_batch(&fixture.app, &[event])
+    let error = facts::ExecutionTreeFactRepository::new(Some(fixture.store.clone()))
+        .append(
+            &facts::ExecutionTreeId::new(&snapshot.id).unwrap(),
+            facts::ExecutionTreeRevision::new(head),
+            std::slice::from_ref(&event),
+        )
+        .await
+        .unwrap_err();
+    let batch_error = facts::append_single_fact(&fixture.store, &event.meta, &event.fact, 3000)
         .await
         .unwrap_err();
     connection.execute_batch("ROLLBACK").unwrap();
@@ -3299,7 +3395,7 @@ pub async fn test_node事実追記_sqlite混雑をruntimeとconnectまで保持�
     assert_eq!(
         releashd::test_support::integration::workflow::read_tree_records(
             &fixture.store,
-            &snapshot.execution_id
+            &snapshot.id
         )
         .await
         .unwrap(),
@@ -3309,8 +3405,8 @@ pub async fn test_node事実追記_sqlite混雑をruntimeとconnectまで保持�
 
 #[tokio::test]
 pub async fn test_provider停止_完了済みworkflowと単独sessionはプロセスliveでも行が緑になる() {
-    use crate::adaptor_gateway_workflow_workflow_host::workflow_host_tests::runtime_effect_tests::sequential_runtime_effect_fixture;
-    use crate::adaptor_gateway_workflow_workflow_host::workflow_host_tests::EFFECT_WORKTREE_PATH;
+    use crate::usecase_workflow_execution_progress::workflow_host_tests::runtime_effect_tests::sequential_runtime_effect_fixture;
+    use crate::usecase_workflow_execution_progress::workflow_host_tests::EFFECT_WORKTREE_PATH;
 
     use releashd::test_support::integration::workspace::WorkspaceNodeStatus;
     use releashd::test_support::integration::workspace::WorkspaceNodeStatusClassification;
@@ -3366,7 +3462,7 @@ pub async fn test_provider停止_完了済みworkflowと単独sessionはプロ�
     };
     let recorded = fixture
         .control_plane
-        .record_provider_stop(workflow_stop.clone(), Vec::new())
+        .record_provider_stop(workflow_stop.clone(), &[])
         .await
         .unwrap();
     fixture
@@ -3375,7 +3471,8 @@ pub async fn test_provider停止_完了済みworkflowと単独sessionはプロ�
         .await
         .unwrap();
     fixture
-        .control_plane
+        .host
+        .runtime
         .submit_output(SubmitOutputCommand {
             node_execution_id: fixture.first_node_execution_id.clone(),
             artifact: None,
@@ -3390,7 +3487,7 @@ pub async fn test_provider停止_完了済みworkflowと単独sessionはプロ�
     .unwrap();
     let workflow_meta = &records
         .iter()
-        .find(|record| record.meta.node_execution_id == fixture.first_node_execution_id)
+        .find(|record| record.meta.node_execution_id == fixture.first_node_execution_id.as_str())
         .unwrap()
         .meta;
     releashd::test_support::integration::workflow::append_single_fact(
@@ -3407,7 +3504,7 @@ pub async fn test_provider停止_完了済みworkflowと単独sessionはプロ�
     .await
     .unwrap();
 
-    let standalone_id = "agent-session-completed-stop";
+    let standalone_id = "agent-session-00000000000000000000000000000002";
     LocalAgentSessionRepository::new(fixture.store.clone())
         .create(
             AgentSession::create(
@@ -3424,7 +3521,8 @@ pub async fn test_provider停止_完了済みworkflowと単独sessionはプロ�
         .unwrap();
     fixture
         .host
-        .register_started_execution_tree(&fixture._app, standalone_id)
+        .progress
+        .test_register_started_execution_tree(standalone_id)
         .await
         .unwrap();
     let standalone_records = releashd::test_support::integration::workflow::read_tree_records(
@@ -3490,7 +3588,7 @@ pub async fn test_provider停止_完了済みworkflowと単独sessionはプロ�
     // When
     let recorded = fixture
         .control_plane
-        .record_provider_stop(workflow_stop, Vec::new())
+        .record_provider_stop(workflow_stop, &[])
         .await
         .unwrap();
     fixture
@@ -3507,7 +3605,7 @@ pub async fn test_provider停止_完了済みworkflowと単独sessionはプロ�
                 node_execution_id: standalone_id.to_string(),
                 binding_id: "binding-completed-standalone".to_string(),
             },
-            Vec::new(),
+            &[],
         )
         .await
         .unwrap();
@@ -3560,32 +3658,28 @@ pub async fn test_command完了監視_起動元の期限後も完了を反映し
     use std::time::Duration;
     use std::time::Instant;
     // Given
-    let fixture = crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture::new(0);
+    let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
     let cwd = fixture._directory.path().to_str().unwrap();
     let snapshot = fixture
         .persist_started("  main: {command: true}", cwd)
         .await;
     let mut input = command_input(&snapshot);
-    *input.test_raw_command_mut() =
-        Some("while [ ! -f release ]; do sleep 0.01; done; printf done".into());
-    let id = input.test_node_execution_id().clone();
+    input.launch.command = "while [ ! -f release ]; do sleep 0.01; done; printf done".into();
+    let id = input.launch.node_execution_id.to_string().clone();
     let deadline = Instant::now() + Duration::from_millis(300);
     let context = releashd::test_support::integration::platform::ingress(Some(deadline), async {
-        fixture
-            .host
-            .spawn_command_execution(&fixture.app, input)
-            .await
-            .unwrap();
+        input.start(&fixture.host.progress).await.unwrap();
         releashd::test_support::integration::platform::current()
     })
     .await
     .unwrap();
     assert!(fixture
         .host
+        .progress
         .test_command_completion_observers()
         .lock()
         .await
-        .contains_key(&id));
+        .contains_key(id.as_str()));
     // When
     tokio::time::sleep(deadline.saturating_duration_since(Instant::now())).await;
     assert_eq!(
@@ -3597,10 +3691,11 @@ pub async fn test_command完了監視_起動元の期限後も完了を反映し
         loop {
             if !fixture
                 .host
+                .progress
                 .test_command_completion_observers()
                 .lock()
                 .await
-                .contains_key(&id)
+                .contains_key(id.as_str())
             {
                 break;
             }
@@ -3612,13 +3707,13 @@ pub async fn test_command完了監視_起動元の期限後も完了を反映し
     // Then
     let records = releashd::test_support::integration::workflow::read_tree_records(
         &fixture.store,
-        &snapshot.execution_id,
+        &snapshot.id,
     )
     .await
     .unwrap();
     assert!(records
         .iter()
-        .any(|record| record.meta.node_execution_id == id
+        .any(|record| record.meta.node_execution_id == id.as_str()
             && matches!(
                 record.fact,
                 releashd::test_support::integration::workflow::NodeFact::ProcessExited(_)
@@ -3627,7 +3722,7 @@ pub async fn test_command完了監視_起動元の期限後も完了を反映し
         &releashd::test_support::integration::workflow::FactLogReadBackend::Live(
             fixture.store.clone(),
         ),
-        &snapshot.execution_id,
+        &snapshot.id,
     )
     .await
     .unwrap()
@@ -3636,11 +3731,12 @@ pub async fn test_command完了監視_起動元の期限後も完了を反映し
         .aggregate
         .node_executions
         .iter()
-        .find(|node| node.id == id)
+        .find(|node| node.id == id.as_str())
         .unwrap();
     assert_eq!(node.status, NodeExecutionStatus::Completed);
     assert!(fixture
         .host
+        .progress
         .test_command_completion_observers()
         .lock()
         .await
@@ -3649,9 +3745,9 @@ pub async fn test_command完了監視_起動元の期限後も完了を反映し
 pub(crate) mod command_env_tests {
 
     use releashd::test_support::integration::workflow::command_env;
-    use releashd::test_support::integration::workflow::CommandExecutionInput;
-    use releashd::test_support::integration::workflow::WorkflowDefinitionContent;
-    use std::collections::BTreeMap;
+    use releashd::test_support::integration::workflow::{
+        CommandLaunch, ExecutionTreeId, NodeExecutionId,
+    };
 
     #[tokio::test]
     pub async fn test_command_env_yaml定義と束縛から子processへstringとjsonを渡す() {
@@ -3675,11 +3771,15 @@ nodes:
         let bindings = vec![
             (
                 "document".to_string(),
-                serde_json::Value::String("plain document".to_string()),
+                releashd::test_support::integration::workflow::WorkflowValue::String(
+                    "plain document".to_string(),
+                ),
             ),
             (
                 "metadata".to_string(),
-                serde_json::json!({"count": 2, "ready": true}),
+                releashd::test_support::integration::workflow::workflow_value_from_json(
+                    serde_json::json!({"count": 2, "ready": true}),
+                ),
             ),
         ];
         let definition_env =
@@ -3689,25 +3789,20 @@ nodes:
             )
             .unwrap();
         let cwd = tempfile::TempDir::new().unwrap();
-        let input = CommandExecutionInput::test_new(
-            (
-                "execution-1".to_string(),
-                "node-execution-1".to_string(),
-                "main".to_string(),
-                1,
-            ),
-            cwd.path().to_string_lossy().into_owned(),
-            Some(command.command.clone()),
-            Vec::new(),
-            None,
-            BTreeMap::new(),
-            None,
-        );
+        let input = CommandLaunch {
+            execution_tree_id: ExecutionTreeId::new("00000000-0000-4000-8000-000000000001")
+                .unwrap(),
+            node_execution_id: NodeExecutionId::new("node-execution-1".into()).unwrap(),
+            worktree_path: cwd.path().to_string_lossy().into_owned(),
+            command: command.command.clone(),
+            definition_env,
+            session_id: None,
+        };
 
         let output = releashd::test_support::integration::process::spawn_shell_command(
             cwd.path(),
             &command.command,
-            command_env(&input, definition_env),
+            command_env(&input),
             "workflow command",
             releashd::test_support::integration::process::OutputLimit {
                 max_bytes: releashd::test_support::integration::workflow::MAX_OUTPUT_SIZE,
@@ -3728,15 +3823,14 @@ nodes:
 }
 pub(crate) mod workflow_host_tests {
     use super::{RecordingWorkflowAgentSessions, EFFECT_AGENT_SESSION_ID};
-    use crate::adaptor_gateway_workflow_workflow_host_test_helpers::record_workflow_execution_broadcasts;
-    use crate::adaptor_gateway_workflow_workflow_host_test_helpers::take_workflow_execution_broadcasts;
+    use crate::usecase_workflow_execution_progress_test_helpers::record_workflow_execution_broadcasts;
+    use crate::usecase_workflow_execution_progress_test_helpers::take_workflow_execution_broadcasts;
     use releashd::test_support::integration::persistence::FaultInjector;
     use releashd::test_support::integration::persistence::LocalEventStore;
     use releashd::test_support::integration::persistence::LocalEventStoreConfig;
     use releashd::test_support::integration::persistence::NewNodeEventRow;
     use releashd::test_support::integration::platform::LoadStreamRequest;
     use releashd::test_support::integration::platform::StreamId;
-    use releashd::test_support::integration::process::CommandRunOutput;
     use releashd::test_support::integration::providers::ProviderKind;
     use releashd::test_support::integration::providers::ProviderLifecycleEvent;
     use releashd::test_support::integration::providers::ProviderLifecycleScope;
@@ -3748,7 +3842,7 @@ pub(crate) mod workflow_host_tests {
     use releashd::test_support::integration::sessions::LocalAgentSessionRepository;
     use releashd::test_support::integration::workflow::current_timestamp;
     use releashd::test_support::integration::workflow::ChildEntry;
-    use releashd::test_support::integration::workflow::CommandExecutionInput;
+    use releashd::test_support::integration::workflow::CommandOutput;
     use releashd::test_support::integration::workflow::ExecutionParentRef;
     use releashd::test_support::integration::workflow::ExecutionTreeLaunch;
     use releashd::test_support::integration::workflow::ManagedWorktreeService;
@@ -3757,14 +3851,9 @@ pub(crate) mod workflow_host_tests {
     use releashd::test_support::integration::workflow::NodeSessionInfo;
     use releashd::test_support::integration::workflow::RuntimeExecutionState;
     use releashd::test_support::integration::workflow::WorkflowAgentSessionPort;
-    use releashd::test_support::integration::workflow::WorkflowDefaults;
     use releashd::test_support::integration::workflow::WorkflowDefinitionContent;
-    use releashd::test_support::integration::workflow::WorkflowDefinitionResolver;
-    use releashd::test_support::integration::workflow::WorkflowEvent;
-    use releashd::test_support::integration::workflow::WorkflowExecutionInsert;
     use releashd::test_support::integration::workflow::WorkflowRuntimeCommandGateway;
     use releashd::test_support::integration::workflow::WorkflowRuntimeDependencies;
-    use releashd::test_support::integration::workflow::WorkflowRuntimeHost;
     use releashd::test_support::integration::workflow::WorkflowSessionLaunchConfig;
     use releashd::test_support::integration::workspace::SqliteWorkspaceTreeRepository;
     use std::sync::Arc;
@@ -3787,7 +3876,6 @@ pub(crate) mod workflow_host_tests {
     use releashd::test_support::integration::workflow::ApprovalCommand;
     use releashd::test_support::integration::workflow::SubmitOutputCommand;
     use releashd::test_support::integration::workflow::WorkflowControlPlaneUsecase;
-    use releashd::test_support::integration::workflow::WorkflowDefinitionResolverError;
     use releashd::test_support::integration::workflow::WorkflowError;
     use releashd::test_support::integration::workspace::WorkspaceIdentity;
     use releashd::test_support::integration::workspace::WorkspaceNodeStatusClassification;
@@ -3795,23 +3883,9 @@ pub(crate) mod workflow_host_tests {
     pub(crate) const EFFECT_WORKTREE_PATH: &str = "/repo/effect-test";
     const EFFECT_NODE_NAME: &str = "agent";
 
-    pub(crate) struct UnusedWorkflowResolver;
-
-    #[async_trait::async_trait]
-    impl WorkflowDefinitionResolver for UnusedWorkflowResolver {
-        async fn resolve(
-            &self,
-            _workflow_name: &str,
-        ) -> Result<WorkflowDefinitionContent, WorkflowDefinitionResolverError> {
-            Err(WorkflowDefinitionResolverError::Infrastructure(
-                "unused in startup recovery".to_string(),
-            ))
-        }
-    }
-
     struct UnusedWorktreeResolver;
 
-    pub(crate) struct AcceptingWorktreeResolver;
+    pub(crate) use crate::workflow_execution_test_services::AcceptingWorktreeResolver;
 
     #[async_trait::async_trait]
     impl ManagedWorktreeService for UnusedWorktreeResolver {
@@ -3819,13 +3893,6 @@ pub(crate) mod workflow_host_tests {
             Err(WorkflowError::Validation(
                 "unused in startup recovery".to_string(),
             ))
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl ManagedWorktreeService for AcceptingWorktreeResolver {
-        async fn resolve(&self, worktree_path: &str) -> Result<String, WorkflowError> {
-            Ok(worktree_path.to_owned())
         }
     }
 
@@ -3850,50 +3917,28 @@ pub(crate) mod workflow_host_tests {
                     ),
                 ))
                 .unwrap();
-                let app = crate::adaptor_gateway_workflow_workflow_host_test_helpers::dependencies(
+                let app = crate::usecase_workflow_execution_progress_test_helpers::dependencies(
                     Some(store.clone()),
                 );
-                let host = Arc::new(WorkflowRuntimeHost::with_runtime_ports(
-                    directory.path().join("workflows"),
-                    releashd::test_support::integration::platform::shared().clone(),
-                    Arc::new(UnusedWorkflowResolver),
-                    Arc::new(AcceptingWorktreeResolver),
-                    Arc::new(FailingWorkflowAgentSessions),
-                    Arc::new(crate::adaptor_gateway_workflow_workflow_host_test_helpers::TestWorktrees::default()),
-                    releashd::test_support::integration::daemon::serving(),
-                ));
+                let host = Arc::new(crate::workflow_execution_progress_fixture::ProgressFixture::new(
+                directory.path(), app.clone(), Arc::new(crate::usecase_workflow_execution_progress::FixtureSessions(Arc::new(FailingWorkflowAgentSessions))), Arc::new(crate::usecase_workflow_execution_progress_test_helpers::TestWorktrees::default()), Arc::new(AcceptingWorktreeResolver),
+                Arc::new(releashd::test_support::integration::workflow::WorkflowNodeProcesses::default()),
+            ));
                 let node_name = if parent.is_empty() { "main" } else { "run" };
                 let workflow = releashd::test_support::integration::workflow::parse_workflow_yaml(&format!(
                     "name: command-completion\ndescription: test\nnodes:\n{parent}  {node_name}:\n    command: 'true'\n{completion}"
                 ))
                 .unwrap();
                 let worktree_path = directory.path().to_string_lossy().into_owned();
-                let now = current_timestamp();
-                let execution_id = uuid::Uuid::new_v4().to_string();
-                let (started, applied) = host
-                    .insert_workflow_execution(WorkflowExecutionInsert::test_new(
-                        execution_id.clone(),
-                        workflow.clone(),
+                let started =
+                    releashd::test_support::integration::workflow::persist_started_workflow(
+                        &store,
+                        workflow,
+                        &worktree_path,
                         worktree_path.clone(),
-                        None,
-                        WorkflowDefaults,
-                        now,
-                    ))
-                    .await
-                    .unwrap();
-                let mut start_events = vec![WorkflowEvent::ExecutionStarted {
-                    repository_root: None,
-                    execution_id: execution_id.clone(),
-                    workflow_name: workflow.name.clone(),
-                    worktree_path: worktree_path.clone(),
-                    request: String::new(),
-                    definition: workflow,
-                    timestamp: now,
-                }];
-                start_events.extend(applied.events);
-                host.write_log_required_batch(&app, &start_events)
-                    .await
-                    .unwrap();
+                    )
+                    .await;
+                let execution_id = started.id.clone();
                 let node = started
                     .node_executions
                     .iter()
@@ -3901,35 +3946,23 @@ pub(crate) mod workflow_host_tests {
                     .unwrap();
                 assert_eq!(node.status, NodeExecutionStatus::Running);
                 let node_execution_id = node.id.clone();
-                let input = CommandExecutionInput::test_new(
-                    (
-                        execution_id.clone(),
-                        node_execution_id.clone(),
-                        node_name.to_string(),
-                        node.attempt,
-                    ),
-                    worktree_path,
-                    Some("true".to_string()),
-                    Vec::new(),
-                    None,
-                    Default::default(),
-                    None,
-                );
+                let input = super::TestCommand::new(node, &worktree_path, "true");
                 let mut broadcasts = record_workflow_execution_broadcasts(&app);
 
                 // When
-                host.commit_command_output(
-                    &app,
-                    input,
-                    CommandRunOutput {
-                        exit_code,
-                        stdout: "command finished".to_string(),
-                        stderr: String::new(),
-                        duration_ms: 10,
-                    },
-                )
-                .await
-                .unwrap();
+                input
+                    .commit_output(
+                        &host.progress,
+                        CommandOutput {
+                            stdout_value: None,
+                            exit_code,
+                            stdout: "command finished".to_string(),
+                            stderr: String::new(),
+                            duration_ms: 10,
+                        },
+                    )
+                    .await
+                    .unwrap();
 
                 // Then
                 let records = releashd::test_support::integration::workflow::read_tree_records(
@@ -3940,14 +3973,15 @@ pub(crate) mod workflow_host_tests {
                 .unwrap();
                 assert!(records.iter().any(|record| matches!(
                     &record.fact,
-                    NodeFact::ArtifactProduced(fact) if record.meta.node_execution_id == node_execution_id && fact.value["stdout"] == "command finished" && fact.value["ok"] == (exit_code == 0)
+                    NodeFact::ArtifactProduced(fact) if record.meta.node_execution_id == node_execution_id && fact.value.get("stdout").and_then(|v| v.as_str()) == Some("command finished") && fact.value.get("ok").and_then(|v| v.as_bool()) == Some(exit_code == 0)
                 )));
                 assert!(!records
                     .iter()
                     .any(|record| matches!(record.fact, NodeFact::ApprovalGranted(_))));
                 assert!(!take_workflow_execution_broadcasts(&mut broadcasts).is_empty());
                 let snapshot = host
-                    .get_state_by_execution_id(&app, &execution_id)
+                    .progress
+                    .test_load_execution(&execution_id)
                     .await
                     .unwrap();
                 let expected = if require_approval {
@@ -3966,7 +4000,8 @@ pub(crate) mod workflow_host_tests {
                 );
                 if require_approval {
                     let snapshot = host
-                        .get_state_by_execution_id(&app, &execution_id)
+                        .progress
+                        .test_load_execution(&execution_id)
                         .await
                         .unwrap();
                     assert_eq!(
@@ -3978,23 +4013,17 @@ pub(crate) mod workflow_host_tests {
                             .status,
                         NodeExecutionStatus::WaitingApproval
                     );
-                    assert_ne!(snapshot.state, RuntimeExecutionState::Completed);
-                    let gateway = Arc::new(WorkflowRuntimeCommandGateway::new_with_driver(
-                        app.clone(),
-                        host.clone(),
-                    ));
-                    WorkflowControlPlaneUsecase::new(
-                        releashd::test_support::integration::platform::shared().clone(),
-                        gateway,
-                    )
-                    .resolve_approval(ApprovalCommand {
-                        execution_id: execution_id.clone(),
-                        node_name: node_name.to_string(),
-                        node_execution_id: Some(node_execution_id.clone()),
-                        comment: None,
-                    })
-                    .await
-                    .unwrap();
+                    assert_ne!(*snapshot.state(), RuntimeExecutionState::Completed);
+                    host.control_plane
+                        .clone()
+                        .resolve_approval(ApprovalCommand {
+                            execution_id: execution_id.clone(),
+                            node_name: node_name.to_string(),
+                            node_execution_id: Some(node_execution_id.clone()),
+                            comment: None,
+                        })
+                        .await
+                        .unwrap();
                     let records = releashd::test_support::integration::workflow::read_tree_records(
                         &store,
                         &execution_id,
@@ -4007,10 +4036,11 @@ pub(crate) mod workflow_host_tests {
                             && matches!(record.fact, NodeFact::ApprovalGranted(_))));
                 }
                 let completed = host
-                    .get_state_by_execution_id(&app, &execution_id)
+                    .progress
+                    .test_load_execution(&execution_id)
                     .await
                     .unwrap();
-                assert_eq!(completed.state, RuntimeExecutionState::Completed);
+                assert_eq!(*completed.state(), RuntimeExecutionState::Completed);
                 assert!(completed
                     .node_executions
                     .iter()
@@ -4026,8 +4056,28 @@ pub(crate) mod workflow_host_tests {
                 .unwrap();
                 let replayed = folded.aggregate.node_execution(&node_execution_id).unwrap();
                 assert_eq!(replayed.status, NodeExecutionStatus::Completed);
-                assert_eq!(replayed.artifact.as_ref().unwrap()["ok"], exit_code == 0);
-                assert_eq!(replayed.artifact.as_ref().unwrap()["exit_code"], exit_code);
+                assert_eq!(
+                    replayed
+                        .artifact
+                        .as_ref()
+                        .unwrap()
+                        .get("ok")
+                        .unwrap()
+                        .as_bool()
+                        .unwrap(),
+                    exit_code == 0
+                );
+                assert_eq!(
+                    replayed
+                        .artifact
+                        .as_ref()
+                        .unwrap()
+                        .get("exit_code")
+                        .unwrap()
+                        .as_i64()
+                        .unwrap(),
+                    i64::from(exit_code)
+                );
                 assert_eq!(*folded.aggregate.state(), RuntimeExecutionState::Completed);
             }
         }
@@ -4037,32 +4087,19 @@ pub(crate) mod workflow_host_tests {
     pub async fn test_command完了_追記結果不明でもdurableな完了へliveとactiveを収束する() {
         // Given
         for durable in [false, true] {
-            let fixture =
-                crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture::new(0);
+            let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
             let started = fixture
                 .persist_started("  main: {command: 'true'}\n", "/repo")
                 .await;
-            let execution_id = &started.execution_id;
+            let execution_id = &started.id;
             let node = &started.node_executions[0];
             fixture
                 .host
-                .register_started_execution_tree(&fixture.app, execution_id)
+                .progress
+                .test_register_started_execution_tree(execution_id)
                 .await
                 .unwrap();
-            let input = CommandExecutionInput::test_new(
-                (
-                    execution_id.clone(),
-                    node.id.clone(),
-                    node.node_name.clone(),
-                    node.attempt,
-                ),
-                "/repo".into(),
-                Some("true".into()),
-                Vec::new(),
-                None,
-                Default::default(),
-                None,
-            );
+            let input = super::TestCommand::new(node, "/repo", "true");
             if durable {
                 fixture.store.fault_injector().arm_drop_reply();
             } else {
@@ -4072,10 +4109,10 @@ pub(crate) mod workflow_host_tests {
             // When
             let result = tokio::time::timeout(
                 std::time::Duration::from_millis(100),
-                fixture.host.commit_command_output(
-                    &fixture.app,
-                    input.clone(),
-                    CommandRunOutput {
+                input.clone().commit_output(
+                    &fixture.host.progress,
+                    CommandOutput {
+                        stdout_value: None,
                         exit_code: 0,
                         stdout: "done".into(),
                         stderr: String::new(),
@@ -4111,10 +4148,11 @@ pub(crate) mod workflow_host_tests {
             };
             let current = fixture
                 .host
-                .get_state_by_execution_id(&fixture.app, execution_id)
+                .progress
+                .test_load_execution(execution_id)
                 .await
                 .unwrap();
-            assert_eq!(current.state, expected_state);
+            assert_eq!(*current.state(), expected_state);
             let folded = releashd::test_support::integration::workflow::fold_tree_from(
                 &releashd::test_support::integration::workflow::FactLogReadBackend::Live(
                     fixture.store.clone(),
@@ -4126,18 +4164,12 @@ pub(crate) mod workflow_host_tests {
             .unwrap();
             assert_eq!(folded.aggregate.state(), &expected_state);
             if durable {
-                assert!(
-                    !fixture
-                        .host
-                        .command_execution_still_current(&fixture.app, &input)
-                        .await
-                );
-                fixture
-                    .host
-                    .commit_command_output(
-                        &fixture.app,
-                        input,
-                        CommandRunOutput {
+                assert!(!fixture.host.progress.test_is_current_command(&input).await);
+                input
+                    .commit_output(
+                        &fixture.host.progress,
+                        CommandOutput {
+                            stdout_value: None,
                             exit_code: 0,
                             stdout: "duplicate".into(),
                             stderr: String::new(),
@@ -4163,55 +4195,51 @@ pub(crate) mod workflow_host_tests {
     pub async fn test_承認完了_追記結果不明でもcanonicalな状態へliveとactiveを収束する() {
         // Given
         for durable in [false, true] {
-            let fixture =
-                crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture::new(0);
+            let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
             let started = fixture
                 .persist_started(
                     "  main:\n    session: {provider: claude}\n    completion: {require: approval}\n",
                     "/repo",
                 )
                 .await;
-            let execution_id = &started.execution_id;
+            let execution_id = &started.id;
             let node = &started.node_executions[0];
-            let timestamp = current_timestamp();
-            fixture
-                .host
-                .write_log_required_batch(
-                    &fixture.app,
-                    &[
-                        WorkflowEvent::NodeSubmitReceived {
-                            execution_id: execution_id.clone(),
-                            node_execution_id: node.id.clone(),
-                            timestamp,
-                        },
-                        WorkflowEvent::NodeStopReceived {
-                            execution_id: execution_id.clone(),
-                            node_execution_id: node.id.clone(),
-                            timestamp,
-                        },
-                    ],
+            use crate::usecase_workflow_execution_progress::{facts, stopped, stored_meta};
+            let meta = stored_meta(&fixture.store, execution_id, node.id.as_str()).await;
+            for (meta, fact) in [
+                (
+                    meta.clone(),
+                    facts::NodeFact::SubmitReceived(facts::SubmitReceivedFact { request_id: None }),
+                ),
+                (meta, stopped()),
+            ] {
+                facts::append_single_fact(
+                    &fixture.store,
+                    &meta,
+                    &fact,
+                    (current_timestamp() * 1000.0) as i64,
                 )
                 .await
                 .unwrap();
+            }
             fixture
                 .host
-                .register_started_execution_tree(&fixture.app, execution_id)
+                .progress
+                .test_register_started_execution_tree(execution_id)
                 .await
                 .unwrap();
             let before = fixture
                 .host
-                .get_state_by_execution_id(&fixture.app, execution_id)
+                .progress
+                .test_load_execution(execution_id)
                 .await
                 .unwrap();
-            assert_eq!(before.state, RuntimeExecutionState::Running);
+            assert_eq!(*before.state(), RuntimeExecutionState::Running);
             assert_eq!(
                 before.node_executions[0].status,
                 NodeExecutionStatus::WaitingApproval
             );
-            let gateway = Arc::new(WorkflowRuntimeCommandGateway::new_with_driver(
-                fixture.app.clone(),
-                Arc::new(fixture.host.clone()),
-            ));
+            let host = &fixture.host;
             if durable {
                 fixture.store.fault_injector().arm_drop_reply();
             } else {
@@ -4219,10 +4247,7 @@ pub(crate) mod workflow_host_tests {
             }
 
             // When
-            let control_plane = WorkflowControlPlaneUsecase::new(
-                releashd::test_support::integration::platform::shared().clone(),
-                gateway,
-            );
+            let control_plane = host.control_plane.clone();
             let result = tokio::time::timeout(
                 std::time::Duration::from_millis(100),
                 control_plane.resolve_approval(ApprovalCommand {
@@ -4267,10 +4292,11 @@ pub(crate) mod workflow_host_tests {
             };
             let current = fixture
                 .host
-                .get_state_by_execution_id(&fixture.app, execution_id)
+                .progress
+                .test_load_execution(execution_id)
                 .await
                 .unwrap();
-            assert_eq!(current.state, expected_state);
+            assert_eq!(*current.state(), expected_state);
             assert_eq!(
                 current.node_executions[0].status,
                 if durable {
@@ -4300,20 +4326,22 @@ pub(crate) mod workflow_host_tests {
             std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
         ))
         .unwrap();
-        let app = crate::adaptor_gateway_workflow_workflow_host_test_helpers::dependencies(Some(
+        let app = crate::usecase_workflow_execution_progress_test_helpers::dependencies(Some(
             store.clone(),
         ));
-        let host = WorkflowRuntimeHost::with_runtime_ports(
-            directory.path().join("workflows"),
-            releashd::test_support::integration::platform::shared().clone(),
-            Arc::new(UnusedWorkflowResolver),
-            Arc::new(AcceptingWorktreeResolver),
-            Arc::new(FailingWorkflowAgentSessions),
+        let host = crate::workflow_execution_progress_fixture::ProgressFixture::new(
+            directory.path(),
+            app.clone(),
+            Arc::new(crate::usecase_workflow_execution_progress::FixtureSessions(
+                Arc::new(FailingWorkflowAgentSessions),
+            )),
             Arc::new(
-                crate::adaptor_gateway_workflow_workflow_host_test_helpers::TestWorktrees::default(
-                ),
+                crate::usecase_workflow_execution_progress_test_helpers::TestWorktrees::default(),
             ),
-            releashd::test_support::integration::daemon::serving(),
+            Arc::new(AcceptingWorktreeResolver),
+            Arc::new(
+                releashd::test_support::integration::workflow::WorkflowNodeProcesses::default(),
+            ),
         );
         let workflow = releashd::test_support::integration::workflow::parse_workflow_yaml(
             r#"name: missing-command-env
@@ -4330,20 +4358,15 @@ nodes:
         .unwrap();
 
         let execution_id = host
-            .start_resolved_workflow(
-                &app,
-                workflow,
-                directory.path().to_string_lossy().into_owned(),
-                None,
-            )
+            .start(workflow, &directory.path().to_string_lossy(), None)
             .await
             .unwrap();
 
         assert!(!directory.path().join("command-spawned.marker").exists());
-        crate::adaptor_gateway_workflow_workflow_host_test_helpers::wait_startup_retries(&host)
-            .await;
+        crate::usecase_workflow_execution_progress_test_helpers::wait_startup_retries(&host).await;
         let snapshot = host
-            .get_state_by_execution_id(&app, &execution_id)
+            .progress
+            .test_load_execution(&execution_id)
             .await
             .unwrap();
         assert_eq!(snapshot.node_executions.len(), 1);
@@ -4391,20 +4414,22 @@ nodes:
             std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
         ))
         .unwrap();
-        let app = crate::adaptor_gateway_workflow_workflow_host_test_helpers::dependencies(Some(
+        let app = crate::usecase_workflow_execution_progress_test_helpers::dependencies(Some(
             store.clone(),
         ));
-        let host = WorkflowRuntimeHost::with_runtime_ports(
-            directory.path().join("workflows"),
-            releashd::test_support::integration::platform::shared().clone(),
-            Arc::new(UnusedWorkflowResolver),
-            Arc::new(AcceptingWorktreeResolver),
-            Arc::new(FailingWorkflowAgentSessions),
+        let host = crate::workflow_execution_progress_fixture::ProgressFixture::new(
+            directory.path(),
+            app.clone(),
+            Arc::new(crate::usecase_workflow_execution_progress::FixtureSessions(
+                Arc::new(FailingWorkflowAgentSessions),
+            )),
             Arc::new(
-                crate::adaptor_gateway_workflow_workflow_host_test_helpers::TestWorktrees::default(
-                ),
+                crate::usecase_workflow_execution_progress_test_helpers::TestWorktrees::default(),
             ),
-            releashd::test_support::integration::daemon::serving(),
+            Arc::new(AcceptingWorktreeResolver),
+            Arc::new(
+                releashd::test_support::integration::workflow::WorkflowNodeProcesses::default(),
+            ),
         );
         let workflow = releashd::test_support::integration::workflow::parse_workflow_yaml(
             r#"name: nul-command-env
@@ -4427,10 +4452,9 @@ nodes:
         .unwrap();
 
         let execution_id = host
-            .start_resolved_workflow(
-                &app,
+            .start(
                 workflow,
-                directory.path().to_string_lossy().into_owned(),
+                &directory.path().to_string_lossy(),
                 Some("before\0after".to_string()),
             )
             .await
@@ -4438,7 +4462,8 @@ nodes:
 
         assert!(!directory.path().join("command-spawned.marker").exists());
         let snapshot = host
-            .get_state_by_execution_id(&app, &execution_id)
+            .progress
+            .test_load_execution(&execution_id)
             .await
             .unwrap();
         assert_eq!(
@@ -4624,7 +4649,7 @@ nodes:
                                 node_execution_id: node_execution_id.to_string(),
                                 binding_id: "binding-stop-during-activation".to_string(),
                             },
-                            Vec::new(),
+                            &[],
                         )
                         .await?;
                     control_plane.advance_after_provider_stop(recorded).await
@@ -4857,7 +4882,7 @@ nodes:
             app: WorkflowRuntimeDependencies,
             store: Arc<LocalEventStore>,
             fault: Arc<FaultInjector>,
-            host: Arc<WorkflowRuntimeHost>,
+            host: Arc<crate::workflow_execution_progress_fixture::ProgressFixture>,
             control_plane: WorkflowControlPlaneUsecase,
             stop_calls: Arc<std::sync::Mutex<Vec<(String, String)>>>,
             execution_id: String,
@@ -4868,7 +4893,7 @@ nodes:
         pub(crate) struct SequentialRuntimeEffectFixture {
             pub(crate) _app: WorkflowRuntimeDependencies,
             pub(crate) store: Arc<LocalEventStore>,
-            pub(crate) host: Arc<WorkflowRuntimeHost>,
+            pub(crate) host: Arc<crate::workflow_execution_progress_fixture::ProgressFixture>,
             pub(crate) control_plane: WorkflowControlPlaneUsecase,
             calls: Arc<std::sync::Mutex<Vec<RuntimeEffectCall>>>,
             pub(crate) execution_id: String,
@@ -4910,17 +4935,15 @@ nodes:
             );
             config.fault = fault.clone();
             let store = LocalEventStore::open(config).unwrap();
-            let app = crate::adaptor_gateway_workflow_workflow_host_test_helpers::dependencies(
-                Some(store.clone()),
-            );
-            let host = Arc::new(WorkflowRuntimeHost::with_runtime_ports(
-                directory.path().join("workflows"),
-                releashd::test_support::integration::platform::shared().clone(),
-                Arc::new(UnusedWorkflowResolver),
-                Arc::new(AcceptingWorktreeResolver),
-                sessions,
-                Arc::new(crate::adaptor_gateway_workflow_workflow_host_test_helpers::TestWorktrees::default()),
-                releashd::test_support::integration::daemon::serving(),
+            let app = crate::usecase_workflow_execution_progress_test_helpers::dependencies(Some(
+                store.clone(),
+            ));
+            let host = Arc::new(crate::workflow_execution_progress_fixture::ProgressFixture::new(
+                directory.path(), app.clone(), Arc::new(crate::usecase_workflow_execution_progress::FixtureSessions(sessions)), Arc::new(
+                    crate::usecase_workflow_execution_progress_test_helpers::TestWorktrees::default(
+                    ),
+                ), Arc::new(AcceptingWorktreeResolver),
+                Arc::new(releashd::test_support::integration::workflow::WorkflowNodeProcesses::default()),
             ));
             let nodes = vec![NodeDefinition {
                 name: EFFECT_NODE_NAME.to_string(),
@@ -4946,11 +4969,12 @@ nodes:
                 entry: EFFECT_NODE_NAME.to_string(),
             };
             let execution_id = host
-                .start_resolved_workflow(&app, workflow, EFFECT_WORKTREE_PATH.to_string(), None)
+                .start(workflow, EFFECT_WORKTREE_PATH, None)
                 .await
                 .unwrap();
             let snapshot = host
-                .get_state_by_execution_id(&app, &execution_id)
+                .progress
+                .test_load_execution(&execution_id)
                 .await
                 .unwrap();
             let node_execution_id = snapshot
@@ -4971,14 +4995,7 @@ nodes:
                 "unexpected activation state"
             );
             assert_eq!(node.session_id.as_deref(), Some(EFFECT_AGENT_SESSION_ID));
-            let gateway = Arc::new(WorkflowRuntimeCommandGateway::new_with_driver(
-                app.clone(),
-                host.clone(),
-            ));
-            let control_plane = WorkflowControlPlaneUsecase::new(
-                releashd::test_support::integration::platform::shared().clone(),
-                gateway,
-            );
+            let control_plane = host.control_plane.clone();
             RuntimeEffectFixture {
                 app,
                 store,
@@ -4987,7 +5004,7 @@ nodes:
                 control_plane,
                 stop_calls,
                 execution_id,
-                node_execution_id,
+                node_execution_id: node_execution_id.to_string(),
                 _directory: directory,
             }
         }
@@ -5001,20 +5018,18 @@ nodes:
                 ),
             ))
             .unwrap();
-            let app = crate::adaptor_gateway_workflow_workflow_host_test_helpers::dependencies(
-                Some(store.clone()),
-            );
+            let app = crate::usecase_workflow_execution_progress_test_helpers::dependencies(Some(
+                store.clone(),
+            ));
             let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-            let host = Arc::new(WorkflowRuntimeHost::with_runtime_ports(
-                directory.path().join("workflows"),
-                releashd::test_support::integration::platform::shared().clone(),
-                Arc::new(UnusedWorkflowResolver),
-                Arc::new(AcceptingWorktreeResolver),
-                Arc::new(OrderedWorkflowAgentSessions {
+            let host = Arc::new(crate::workflow_execution_progress_fixture::ProgressFixture::new(
+                directory.path(), app.clone(), Arc::new(crate::usecase_workflow_execution_progress::FixtureSessions(Arc::new(OrderedWorkflowAgentSessions {
                     calls: calls.clone(),
-                }),
-                Arc::new(crate::adaptor_gateway_workflow_workflow_host_test_helpers::TestWorktrees::default()),
-                releashd::test_support::integration::daemon::serving(),
+                }))), Arc::new(
+                    crate::usecase_workflow_execution_progress_test_helpers::TestWorktrees::default(
+                    ),
+                ), Arc::new(AcceptingWorktreeResolver),
+                Arc::new(releashd::test_support::integration::workflow::WorkflowNodeProcesses::default()),
             ));
             let session_node = |name: &str| NodeDefinition {
                 name: name.to_string(),
@@ -5057,11 +5072,12 @@ nodes:
                 entry: "main".to_string(),
             };
             let execution_id = host
-                .start_resolved_workflow(&app, workflow, EFFECT_WORKTREE_PATH.to_string(), None)
+                .start(workflow, EFFECT_WORKTREE_PATH, None)
                 .await
                 .unwrap();
             let snapshot = host
-                .get_state_by_execution_id(&app, &execution_id)
+                .progress
+                .test_load_execution(&execution_id)
                 .await
                 .unwrap();
             let first = snapshot
@@ -5072,14 +5088,7 @@ nodes:
             assert_eq!(first.status, NodeExecutionStatus::Running);
             let first_node_execution_id = first.id.clone();
             let first_agent_session_id = first.session_id.clone().unwrap();
-            let gateway = Arc::new(WorkflowRuntimeCommandGateway::new_with_driver(
-                app.clone(),
-                host.clone(),
-            ));
-            let control_plane = WorkflowControlPlaneUsecase::new(
-                releashd::test_support::integration::platform::shared().clone(),
-                gateway,
-            );
+            let control_plane = host.control_plane.clone();
             SequentialRuntimeEffectFixture {
                 _app: app,
                 store,
@@ -5087,7 +5096,7 @@ nodes:
                 control_plane,
                 calls,
                 execution_id,
-                first_node_execution_id,
+                first_node_execution_id: first_node_execution_id.to_string(),
                 first_agent_session_id,
                 _directory: directory,
             }
@@ -5140,36 +5149,16 @@ nodes:
         }
 
         #[tokio::test]
-        pub async fn test_deleted実行木解放_facet本文を除去する() {
-            let fixture = runtime_effect_fixture(NodeCompletion::default(), false).await;
-            assert!(fixture
-                .host
-                .test_execution_facet_contents()
-                .lock()
-                .await
-                .contains_key(&fixture.execution_id));
-            fixture
-                .host
-                .release_deleted_execution_tree(&fixture.execution_id)
-                .await
-                .unwrap();
-            assert!(!fixture
-                .host
-                .test_execution_facet_contents()
-                .lock()
-                .await
-                .contains_key(&fixture.execution_id));
-        }
-
-        #[tokio::test]
         pub async fn test_started実行木登録_store未管理ならsession_storeを返す() {
             let fixture = runtime_effect_fixture(NodeCompletion::default(), false).await;
-            let unmanaged_app =
-                crate::adaptor_gateway_workflow_workflow_host_test_helpers::dependencies(None);
+            let unmanaged = fixture.host.progress.test_with_trees(Arc::new(
+                releashd::test_support::integration::workflow::ExecutionTreeFactRepository::new(
+                    None,
+                ),
+            ));
 
-            let error = fixture
-                .host
-                .register_started_execution_tree(&unmanaged_app, "unmanaged-tree")
+            let error = unmanaged
+                .test_register_started_execution_tree(&fixture.execution_id)
                 .await
                 .unwrap_err();
 
@@ -5179,17 +5168,18 @@ nodes:
         #[tokio::test]
         pub async fn test_started実行木登録_tree不在ならexecution_not_foundを返す() {
             let fixture = runtime_effect_fixture(NodeCompletion::default(), false).await;
-            let missing_tree_id = "missing-started-tree";
+            let missing_tree_id = "00000000-0000-4000-8000-000000000099";
 
             let error = fixture
                 .host
-                .register_started_execution_tree(&fixture.app, missing_tree_id)
+                .progress
+                .test_register_started_execution_tree(missing_tree_id)
                 .await
                 .unwrap_err();
 
             assert!(matches!(
                 error,
-                WorkflowError::NotFound(tree_id) if tree_id == missing_tree_id
+                WorkflowError::NotFound(message) if message == format!("No workflow execution found for session '{missing_tree_id}'")
             ));
         }
 
@@ -5197,7 +5187,7 @@ nodes:
         pub async fn test_started実行木登録_inactive_treeならinvalid_stateを返す() {
             // Given
             let fixture = runtime_effect_fixture(NodeCompletion::default(), false).await;
-            let session_id = "inactive-started-tree";
+            let session_id = "agent-session-00000000000000000000000000000003";
             LocalAgentSessionRepository::new(fixture.store.clone())
                 .create(
                     AgentSession::create(
@@ -5212,20 +5202,25 @@ nodes:
                 )
                 .await
                 .unwrap();
-            releashd::test_support::integration::workflow::append_facts_for_events(
+            let meta = crate::usecase_workflow_execution_progress::stored_meta(
                 &fixture.store,
-                &[WorkflowEvent::ExecutionCompleted {
-                    execution_id: session_id.to_string(),
-                    total_token_usage: Default::default(),
-                    timestamp: 2.0,
-                }],
+                session_id,
+                session_id,
+            )
+            .await;
+            releashd::test_support::integration::workflow::append_single_fact(
+                &fixture.store,
+                &meta,
+                &NodeFact::ExecutionCompleted,
+                2000,
             )
             .await
             .unwrap();
 
             let error = fixture
                 .host
-                .register_started_execution_tree(&fixture.app, session_id)
+                .progress
+                .test_register_started_execution_tree(session_id)
                 .await
                 .unwrap_err();
 
@@ -5238,7 +5233,7 @@ nodes:
         ) {
             // Given
             let fixture = runtime_effect_fixture(NodeCompletion::default(), false).await;
-            let session_id = "agent-session-reserved-before-commit";
+            let session_id = "agent-session-00000000000000000000000000000004";
             LocalAgentSessionRepository::new(fixture.store.clone())
                 .create(
                     AgentSession::create(
@@ -5254,7 +5249,7 @@ nodes:
                 .await
                 .unwrap();
 
-            crate::adaptor_gateway_workflow_workflow_host_test_helpers::reconcile_startup(
+            crate::usecase_workflow_execution_progress_test_helpers::reconcile_startup(
                 &fixture.host,
                 &fixture.app,
             )
@@ -5272,7 +5267,8 @@ nodes:
                 .any(|record| matches!(record.fact, NodeFact::ProcessExited(_))));
             fixture
                 .host
-                .register_started_execution_tree(&fixture.app, session_id)
+                .progress
+                .test_register_started_execution_tree(session_id)
                 .await
                 .unwrap();
 
@@ -5286,7 +5282,7 @@ nodes:
                         node_execution_id: session_id.to_string(),
                         binding_id: "binding-reserved-before-commit".to_string(),
                     },
-                    Vec::new(),
+                    &[],
                 )
                 .await
                 .unwrap();
@@ -5348,16 +5344,11 @@ nodes:
                 WorkspaceNodeStatusClassification::Idle
             );
 
-            let restarted = WorkflowRuntimeHost::with_runtime_ports(
-                fixture._directory.path().join("workflows"),
-                releashd::test_support::integration::platform::shared().clone(),
-                Arc::new(UnusedWorkflowResolver),
-                Arc::new(UnusedWorktreeResolver),
-                Arc::new(FailingWorkflowAgentSessions),
-                Arc::new(releashd::test_support::integration::workflow::RepositoryIsolatedWorktreeGateway),
-                releashd::test_support::integration::daemon::serving(),
+            let restarted = crate::workflow_execution_progress_fixture::ProgressFixture::new(
+                fixture._directory.path(), fixture.app.clone(), Arc::new(crate::usecase_workflow_execution_progress::FixtureSessions(Arc::new(FailingWorkflowAgentSessions))), Arc::new(releashd::test_support::integration::workflow::RepositoryIsolatedWorktreeGateway), Arc::new(UnusedWorktreeResolver),
+                Arc::new(releashd::test_support::integration::workflow::WorkflowNodeProcesses::default()),
             );
-            crate::adaptor_gateway_workflow_workflow_host_test_helpers::reconcile_startup(
+            crate::usecase_workflow_execution_progress_test_helpers::reconcile_startup(
                 &restarted,
                 &fixture.app,
             )
@@ -5430,15 +5421,17 @@ nodes:
                 )
                 .await
                 .unwrap();
-            let unmanaged_app =
-                crate::adaptor_gateway_workflow_workflow_host_test_helpers::dependencies(None);
-            assert!(fixture
-                .host
-                .register_started_execution_tree(&unmanaged_app, session_id)
+            let unmanaged = fixture.host.progress.test_with_trees(Arc::new(
+                releashd::test_support::integration::workflow::ExecutionTreeFactRepository::new(
+                    None,
+                ),
+            ));
+            assert!(unmanaged
+                .test_register_started_execution_tree(session_id)
                 .await
                 .is_err());
 
-            crate::adaptor_gateway_workflow_workflow_host_test_helpers::reconcile_startup(
+            crate::usecase_workflow_execution_progress_test_helpers::reconcile_startup(
                 &fixture.host,
                 &fixture.app,
             )
@@ -5467,33 +5460,23 @@ nodes:
                 ),
             ))
             .unwrap();
-            let app = crate::adaptor_gateway_workflow_workflow_host_test_helpers::dependencies(
-                Some(store.clone()),
-            );
+            let app = crate::usecase_workflow_execution_progress_test_helpers::dependencies(Some(
+                store.clone(),
+            ));
             let sessions = Arc::new(StopDuringActivationWorkflowAgentSessions {
                 control_plane: tokio::sync::Mutex::new(None),
                 execution_id: std::sync::Mutex::new(None),
                 activation_count: std::sync::atomic::AtomicUsize::new(0),
                 confirmation_count: std::sync::atomic::AtomicUsize::new(0),
             });
-            let host = Arc::new(WorkflowRuntimeHost::with_runtime_ports(
-                directory.path().join("workflows"),
-                releashd::test_support::integration::platform::shared().clone(),
-                Arc::new(UnusedWorkflowResolver),
-                Arc::new(AcceptingWorktreeResolver),
-                sessions.clone(),
-                Arc::new(crate::adaptor_gateway_workflow_workflow_host_test_helpers::TestWorktrees::default()),
-                releashd::test_support::integration::daemon::serving(),
+            let host = Arc::new(crate::workflow_execution_progress_fixture::ProgressFixture::new(
+                directory.path(), app.clone(), Arc::new(crate::usecase_workflow_execution_progress::FixtureSessions(sessions.clone())), Arc::new(
+                    crate::usecase_workflow_execution_progress_test_helpers::TestWorktrees::default(
+                    ),
+                ), Arc::new(AcceptingWorktreeResolver),
+                Arc::new(releashd::test_support::integration::workflow::WorkflowNodeProcesses::default()),
             ));
-            let gateway = Arc::new(WorkflowRuntimeCommandGateway::new_with_driver(
-                app.clone(),
-                host.clone(),
-            ));
-            *sessions.control_plane.lock().await =
-                Some(Arc::new(WorkflowControlPlaneUsecase::new(
-                    releashd::test_support::integration::platform::shared().clone(),
-                    gateway,
-                )));
+            *sessions.control_plane.lock().await = Some(Arc::new(host.control_plane.clone()));
             let workflow = WorkflowDefinitionContent {
                 name: "stop-during-activation".to_string(),
                 description: String::new(),
@@ -5519,13 +5502,14 @@ nodes:
 
             // When
             let execution_id = host
-                .start_resolved_workflow(&app, workflow, EFFECT_WORKTREE_PATH.to_string(), None)
+                .start(workflow, EFFECT_WORKTREE_PATH, None)
                 .await
                 .unwrap();
 
             // Then
             let snapshot = host
-                .get_state_by_execution_id(&app, &execution_id)
+                .progress
+                .test_load_execution(&execution_id)
                 .await
                 .unwrap();
             let node = snapshot
@@ -5580,7 +5564,7 @@ nodes:
         ) {
             // Given
             let fixture = runtime_effect_fixture(NodeCompletion::default(), false).await;
-            let standalone_id = "agent-session-standalone-stop";
+            let standalone_id = "agent-session-00000000000000000000000000000005";
             LocalAgentSessionRepository::new(fixture.store.clone())
                 .create(
                     AgentSession::create(
@@ -5597,7 +5581,8 @@ nodes:
                 .unwrap();
             fixture
                 .host
-                .register_started_execution_tree(&fixture.app, standalone_id)
+                .progress
+                .test_register_started_execution_tree(standalone_id)
                 .await
                 .unwrap();
 
@@ -5611,7 +5596,7 @@ nodes:
                         node_execution_id: standalone_id.to_string(),
                         binding_id: "binding-standalone-stop".to_string(),
                     },
-                    Vec::new(),
+                    &[],
                 )
                 .await
                 .unwrap();
@@ -5622,7 +5607,7 @@ nodes:
                 .unwrap();
             let recorded = fixture
                 .control_plane
-                .record_provider_stop(provider_stop_command(&fixture), Vec::new())
+                .record_provider_stop(provider_stop_command(&fixture), &[])
                 .await
                 .unwrap();
             fixture
@@ -5684,10 +5669,10 @@ nodes:
                 ),
             ))
             .unwrap();
-            let app = crate::adaptor_gateway_workflow_workflow_host_test_helpers::dependencies(
-                Some(store.clone()),
-            );
-            let session_id = "agent-session-workflow-coexistence";
+            let app = crate::usecase_workflow_execution_progress_test_helpers::dependencies(Some(
+                store.clone(),
+            ));
+            let session_id = "agent-session-00000000000000000000000000000006";
             LocalAgentSessionRepository::new(store.clone())
                 .create(
                     AgentSession::create(
@@ -5702,22 +5687,21 @@ nodes:
                 )
                 .await
                 .unwrap();
-            let host = Arc::new(WorkflowRuntimeHost::with_runtime_ports(
-                directory.path().join("workflows"),
-                releashd::test_support::integration::platform::shared().clone(),
-                Arc::new(UnusedWorkflowResolver),
-                Arc::new(AcceptingWorktreeResolver),
-                Arc::new(RecordingWorkflowAgentSessions {
+            let host = Arc::new(crate::workflow_execution_progress_fixture::ProgressFixture::new(
+                directory.path(), app.clone(), Arc::new(crate::usecase_workflow_execution_progress::FixtureSessions(Arc::new(RecordingWorkflowAgentSessions {
                     stop_calls: Arc::new(std::sync::Mutex::new(Vec::new())),
                     prepare_calls: Arc::new(std::sync::Mutex::new(Vec::new())),
                     provider_running_checks: Arc::new(std::sync::Mutex::new(Vec::new())),
                     recovery_fails: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     failing_agent_session_id: String::new(),
-                }),
-                Arc::new(crate::adaptor_gateway_workflow_workflow_host_test_helpers::TestWorktrees::default()),
-                releashd::test_support::integration::daemon::serving(),
+                }))), Arc::new(
+                    crate::usecase_workflow_execution_progress_test_helpers::TestWorktrees::default(
+                    ),
+                ), Arc::new(AcceptingWorktreeResolver),
+                Arc::new(releashd::test_support::integration::workflow::WorkflowNodeProcesses::default()),
             ));
-            host.register_started_execution_tree(&app, session_id)
+            host.progress
+                .test_register_started_execution_tree(session_id)
                 .await
                 .unwrap();
             let workflow = WorkflowDefinitionContent {
@@ -5745,27 +5729,18 @@ nodes:
 
             // When: workflow の実行として同じ worktree に木を起こす
             let workflow_id = host
-                .start_resolved_workflow(
-                    &app,
-                    workflow.clone(),
-                    EFFECT_WORKTREE_PATH.to_string(),
-                    None,
-                )
+                .start(workflow.clone(), EFFECT_WORKTREE_PATH, None)
                 .await
                 .unwrap();
 
             // Then: cache は両方を保持し、workflow registry は workflow だけを保持する
+            assert!(host.progress.test_load_execution(session_id).await.is_ok());
             assert!(host
-                .get_state_by_execution_id(&app, session_id)
+                .progress
+                .test_load_execution(&workflow_id)
                 .await
-                .is_some());
-            assert!(host
-                .get_state_by_execution_id(&app, &workflow_id)
-                .await
-                .is_some());
-            let second = host
-                .start_resolved_workflow(&app, workflow, EFFECT_WORKTREE_PATH.to_string(), None)
-                .await;
+                .is_ok());
+            let second = host.start(workflow, EFFECT_WORKTREE_PATH, None).await;
             assert_ne!(second.unwrap(), workflow_id);
         }
 
@@ -5797,7 +5772,8 @@ nodes:
             // Given
             let fixture = runtime_effect_fixture(NodeCompletion::default(), false).await;
             fixture
-                .control_plane
+                .host
+                .runtime
                 .submit_output(SubmitOutputCommand {
                     node_execution_id: fixture.node_execution_id.clone(),
                     artifact: None,
@@ -5815,7 +5791,7 @@ nodes:
             let result = async {
                 let recorded = fixture
                     .control_plane
-                    .record_provider_stop(provider_stop_command(&fixture), lifecycle_events)
+                    .record_provider_stop(provider_stop_command(&fixture), &lifecycle_events)
                     .await?;
                 fixture
                     .control_plane
@@ -5849,7 +5825,7 @@ nodes:
             let fixture = runtime_effect_fixture(NodeCompletion::default(), true).await;
             let recorded = fixture
                 .control_plane
-                .record_provider_stop(provider_stop_command(&fixture), Vec::new())
+                .record_provider_stop(provider_stop_command(&fixture), &[])
                 .await
                 .unwrap();
             fixture
@@ -5860,7 +5836,8 @@ nodes:
 
             // When
             let result = fixture
-                .control_plane
+                .host
+                .runtime
                 .submit_output(SubmitOutputCommand {
                     node_execution_id: fixture.node_execution_id.clone(),
                     artifact: None,
@@ -5890,7 +5867,7 @@ nodes:
                         node_execution_id: fixture.first_node_execution_id.clone(),
                         binding_id: "binding-order-test".to_string(),
                     },
-                    Vec::new(),
+                    &[],
                 )
                 .await
                 .unwrap();
@@ -5903,7 +5880,8 @@ nodes:
 
             // When
             fixture
-                .control_plane
+                .host
+                .runtime
                 .submit_output(SubmitOutputCommand {
                     node_execution_id: fixture.first_node_execution_id.clone(),
                     artifact: None,
@@ -5914,7 +5892,8 @@ nodes:
             // Then
             let snapshot = fixture
                 .host
-                .get_state_by_execution_id(&fixture._app, &fixture.execution_id)
+                .progress
+                .test_load_execution(&fixture.execution_id)
                 .await
                 .unwrap();
             let second = snapshot
@@ -5924,7 +5903,7 @@ nodes:
                 .unwrap();
             assert_eq!(second.status, NodeExecutionStatus::Running);
             let activate = RuntimeEffectCall::Activate {
-                node_execution_id: second.id.clone(),
+                node_execution_id: second.id.to_string(),
                 agent_session_id: second.session_id.clone().unwrap(),
             };
             assert!(
@@ -5960,7 +5939,8 @@ nodes:
             )
             .await;
             fixture
-                .control_plane
+                .host
+                .runtime
                 .submit_output(SubmitOutputCommand {
                     node_execution_id: fixture.node_execution_id.clone(),
                     artifact: None,
@@ -5972,7 +5952,7 @@ nodes:
             let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 let recorded = fixture
                     .control_plane
-                    .record_provider_stop(provider_stop_command(&fixture), Vec::new())
+                    .record_provider_stop(provider_stop_command(&fixture), &[])
                     .await?;
                 fixture
                     .control_plane
@@ -5997,7 +5977,7 @@ nodes:
             let fixture = runtime_effect_fixture(NodeCompletion::default(), false).await;
             let recorded = fixture
                 .control_plane
-                .record_provider_stop(provider_stop_command(&fixture), Vec::new())
+                .record_provider_stop(provider_stop_command(&fixture), &[])
                 .await
                 .unwrap();
             fixture
@@ -6006,7 +5986,8 @@ nodes:
                 .await
                 .unwrap();
             fixture
-                .control_plane
+                .host
+                .runtime
                 .submit_output(SubmitOutputCommand {
                     node_execution_id: fixture.node_execution_id.clone(),
                     artifact: None,
@@ -6023,7 +6004,7 @@ nodes:
             let result = async {
                 let recorded = fixture
                     .control_plane
-                    .record_provider_stop(provider_stop_command(&fixture), Vec::new())
+                    .record_provider_stop(provider_stop_command(&fixture), &[])
                     .await?;
                 fixture
                     .control_plane
@@ -6046,7 +6027,8 @@ nodes:
             // Given
             let fixture = runtime_effect_fixture(NodeCompletion::require_approval(), true).await;
             fixture
-                .control_plane
+                .host
+                .runtime
                 .submit_output(SubmitOutputCommand {
                     node_execution_id: fixture.node_execution_id.clone(),
                     artifact: None,
@@ -6055,7 +6037,7 @@ nodes:
                 .unwrap();
             let recorded = fixture
                 .control_plane
-                .record_provider_stop(provider_stop_command(&fixture), Vec::new())
+                .record_provider_stop(provider_stop_command(&fixture), &[])
                 .await
                 .unwrap();
             fixture
@@ -6065,14 +6047,15 @@ nodes:
                 .unwrap();
             let waiting = fixture
                 .host
-                .get_state_by_execution_id(&fixture.app, &fixture.execution_id)
+                .progress
+                .test_load_execution(&fixture.execution_id)
                 .await
                 .unwrap();
             assert_eq!(
                 waiting
                     .node_executions
                     .iter()
-                    .find(|node| node.id == fixture.node_execution_id)
+                    .find(|node| node.id == fixture.node_execution_id.as_str())
                     .unwrap()
                     .status,
                 NodeExecutionStatus::WaitingApproval
@@ -6084,7 +6067,12 @@ nodes:
                 .resolve_approval(ApprovalCommand {
                     execution_id: fixture.execution_id.clone(),
                     node_name: EFFECT_NODE_NAME.to_string(),
-                    node_execution_id: Some(fixture.node_execution_id.clone()),
+                    node_execution_id: Some(
+                        releashd::test_support::integration::workflow::NodeExecutionId::new(
+                            fixture.node_execution_id.clone(),
+                        )
+                        .unwrap(),
+                    ),
                     comment: None,
                 })
                 .await;
@@ -6114,10 +6102,13 @@ nodes:
             // When
             let result = fixture
                 .host
-                .settle_runtime_failure_for_node(
-                    &fixture.app,
+                .progress
+                .test_settle_runtime_failure_for_node(
                     &fixture.execution_id,
-                    &fixture.node_execution_id,
+                    &releashd::test_support::integration::workflow::NodeExecutionId::new(
+                        fixture.node_execution_id.clone(),
+                    )
+                    .unwrap(),
                     &runtime_error,
                 )
                 .await;
@@ -6153,10 +6144,13 @@ nodes:
             // When
             let result = fixture
                 .host
-                .settle_runtime_failure_for_node(
-                    &fixture.app,
+                .progress
+                .test_settle_runtime_failure_for_node(
                     &fixture.execution_id,
-                    &fixture.node_execution_id,
+                    &releashd::test_support::integration::workflow::NodeExecutionId::new(
+                        fixture.node_execution_id.clone(),
+                    )
+                    .unwrap(),
                     &runtime_error,
                 )
                 .await;
@@ -6168,14 +6162,15 @@ nodes:
             );
             let settled = fixture
                 .host
-                .get_state_by_execution_id(&fixture.app, &fixture.execution_id)
+                .progress
+                .test_load_execution(&fixture.execution_id)
                 .await
                 .unwrap();
             assert_eq!(
                 settled
                     .node_executions
                     .iter()
-                    .find(|node| node.id == fixture.node_execution_id)
+                    .find(|node| node.id == fixture.node_execution_id.as_str())
                     .unwrap()
                     .status,
                 NodeExecutionStatus::Running
@@ -6199,7 +6194,7 @@ nodes:
                 ),
             ))
             .unwrap();
-            let session_id = "agent-session-startup";
+            let session_id = "agent-session-00000000000000000000000000000007";
             LocalAgentSessionRepository::new(store.clone())
                 .create(
                     AgentSession::create(
@@ -6214,13 +6209,15 @@ nodes:
                 )
                 .await
                 .unwrap();
-            releashd::test_support::integration::workflow::append_facts_for_events(
+            let meta = crate::usecase_workflow_execution_progress::stored_meta(
+                &store, session_id, session_id,
+            )
+            .await;
+            releashd::test_support::integration::workflow::append_single_fact(
                 &store,
-                &[WorkflowEvent::NodeStopReceived {
-                    execution_id: session_id.to_string(),
-                    node_execution_id: session_id.to_string(),
-                    timestamp: 2.0,
-                }],
+                &meta,
+                &crate::usecase_workflow_execution_progress::stopped(),
+                2000,
             )
             .await
             .unwrap();
@@ -6230,30 +6227,20 @@ nodes:
             .await
             .unwrap()
             .len();
-            let app = crate::adaptor_gateway_workflow_workflow_host_test_helpers::dependencies(
-                Some(store.clone()),
-            );
-            let host = WorkflowRuntimeHost::with_runtime_ports(
-                directory.path().join("workflows"),
-                releashd::test_support::integration::platform::shared().clone(),
-                Arc::new(UnusedWorkflowResolver),
-                Arc::new(UnusedWorktreeResolver),
-                Arc::new(FailingWorkflowAgentSessions),
-                Arc::new(releashd::test_support::integration::workflow::RepositoryIsolatedWorktreeGateway),
-                releashd::test_support::integration::daemon::serving(),
+            let app = crate::usecase_workflow_execution_progress_test_helpers::dependencies(Some(
+                store.clone(),
+            ));
+            let host = crate::workflow_execution_progress_fixture::ProgressFixture::new(
+                directory.path(), app.clone(), Arc::new(crate::usecase_workflow_execution_progress::FixtureSessions(Arc::new(FailingWorkflowAgentSessions))), Arc::new(releashd::test_support::integration::workflow::RepositoryIsolatedWorktreeGateway), Arc::new(UnusedWorktreeResolver),
+                Arc::new(releashd::test_support::integration::workflow::WorkflowNodeProcesses::default()),
             );
 
             // When
-            crate::adaptor_gateway_workflow_workflow_host_test_helpers::reconcile_startup(
-                &host, &app,
-            )
-            .await
-            .unwrap();
-
-            let snapshot = host
-                .get_state_by_execution_id(&app, session_id)
+            crate::usecase_workflow_execution_progress_test_helpers::reconcile_startup(&host, &app)
                 .await
                 .unwrap();
+
+            let snapshot = host.progress.test_load_execution(session_id).await.unwrap();
             let node = snapshot
                 .node_executions
                 .iter()
@@ -6315,9 +6302,17 @@ nodes:
                 ],
                 entry: "main".to_string(),
             };
+            let definition = definition
+                .load(&mut releashd::test_support::integration::workflow::new_definition_id)
+                .unwrap();
+            let child_definition = definition.ids_by_display_name("impl").pop().unwrap();
             let root_meta = NodeFactMeta {
                 tree_id: tree_id.to_string(),
-                node_execution_id: tree_id.to_string(),
+                node_execution_id:
+                    releashd::test_support::integration::workflow::NodeExecutionId::new(
+                        tree_id.to_string(),
+                    )
+                    .unwrap(),
                 parent_id: None,
                 node_name: "main".to_string(),
                 kind: NodeKindName::Sequence,
@@ -6327,6 +6322,7 @@ nodes:
                 store,
                 &root_meta,
                 &NodeFact::Started(StartedFact {
+                    definition_id: definition.entry().clone(),
                     worktree: None,
                     parent: None,
                     root: Some(Box::new(TreeRootFact {
@@ -6334,7 +6330,7 @@ nodes:
                         workspace_identity: worktree_path.to_string(),
                         worktree_path: worktree_path.to_string(),
                         request: String::new(),
-                        workflow_name: definition.name.clone(),
+                        workflow_name: definition.name().to_owned(),
                         definition: Some(definition),
                         launched_as: ExecutionTreeLaunch::Workflow,
                     })),
@@ -6345,8 +6341,17 @@ nodes:
             .unwrap();
             let child_meta = NodeFactMeta {
                 tree_id: tree_id.to_string(),
-                node_execution_id: format!("{tree_id}-session"),
-                parent_id: Some(tree_id.to_string()),
+                node_execution_id:
+                    releashd::test_support::integration::workflow::NodeExecutionId::new(format!(
+                        "{tree_id}-session"
+                    ))
+                    .unwrap(),
+                parent_id: Some(
+                    releashd::test_support::integration::workflow::NodeExecutionId::new(
+                        tree_id.to_string(),
+                    )
+                    .unwrap(),
+                ),
                 node_name: "impl".to_string(),
                 kind: NodeKindName::Session,
                 attempt: 1,
@@ -6355,8 +6360,14 @@ nodes:
                 store,
                 &child_meta,
                 &NodeFact::Started(StartedFact {
+                    definition_id: child_definition,
                     worktree: None,
-                    parent: Some(ExecutionParentRef::sequence_child(tree_id)),
+                    parent: Some(ExecutionParentRef::sequence_child(
+                        releashd::test_support::integration::workflow::NodeExecutionId::new(
+                            tree_id.into(),
+                        )
+                        .unwrap(),
+                    )),
                     root: None,
                 }),
                 timestamp_ms + 1,
@@ -6403,14 +6414,11 @@ nodes:
             )
             .await
             .unwrap();
-            releashd::test_support::integration::workflow::append_facts_for_events(
+            releashd::test_support::integration::workflow::append_single_fact(
                 &store,
-                &[WorkflowEvent::SessionAttached {
-                    execution_id: VALID_TREE_ID.into(),
-                    node_execution_id: valid_records[1].meta.node_execution_id.clone(),
-                    session_id: "already-started".into(),
-                    timestamp: 0.006,
-                }],
+                &valid_records[1].meta,
+                &crate::usecase_workflow_execution_progress::attached("already-started"),
+                6,
             )
             .await
             .unwrap();
@@ -6429,24 +6437,17 @@ nodes:
             .unwrap()
             .len();
 
-            let app = crate::adaptor_gateway_workflow_workflow_host_test_helpers::dependencies(
-                Some(store.clone()),
-            );
-            let host = WorkflowRuntimeHost::with_runtime_ports(
-                directory.path().join("workflows"),
-                releashd::test_support::integration::platform::shared().clone(),
-                Arc::new(UnusedWorkflowResolver),
-                Arc::new(UnusedWorktreeResolver),
-                Arc::new(FailingWorkflowAgentSessions),
-                Arc::new(releashd::test_support::integration::workflow::RepositoryIsolatedWorktreeGateway),
-                releashd::test_support::integration::daemon::serving(),
+            let app = crate::usecase_workflow_execution_progress_test_helpers::dependencies(Some(
+                store.clone(),
+            ));
+            let host = crate::workflow_execution_progress_fixture::ProgressFixture::new(
+                directory.path(), app.clone(), Arc::new(crate::usecase_workflow_execution_progress::FixtureSessions(Arc::new(FailingWorkflowAgentSessions))), Arc::new(releashd::test_support::integration::workflow::RepositoryIsolatedWorktreeGateway), Arc::new(UnusedWorktreeResolver),
+                Arc::new(releashd::test_support::integration::workflow::WorkflowNodeProcesses::default()),
             );
 
-            crate::adaptor_gateway_workflow_workflow_host_test_helpers::reconcile_startup(
-                &host, &app,
-            )
-            .await
-            .unwrap();
+            crate::usecase_workflow_execution_progress_test_helpers::reconcile_startup(&host, &app)
+                .await
+                .unwrap();
             let corrupt = releashd::test_support::integration::workflow::fold_tree_from(
                 &releashd::test_support::integration::workflow::FactLogReadBackend::Live(
                     store.clone(),
@@ -6500,11 +6501,10 @@ nodes:
             else {
                 unreachable!();
             };
-            let NodeKind::Session(spec) = &mut root.definition.as_mut().unwrap().nodes[0].kind
-            else {
-                unreachable!();
-            };
-            spec.permission = Some(SessionPermission::Auto);
+            let definition_id = root.definition.as_ref().unwrap().entry().clone();
+            root.definition = Some(releashd::test_support::integration::workflow::parse_workflow_yaml(
+                "name: session\ndescription: test\nnodes:\n  main: {session: {provider: claude, permission: auto}}"
+            ).unwrap().load(&mut || definition_id.clone()).unwrap());
             let legacy_detail = releashd::test_support::integration::workflow::encode_detail(&fact)
                 .unwrap()
                 .replace(
@@ -6535,20 +6535,14 @@ nodes:
                     .is_err()
             );
 
-            let app = crate::adaptor_gateway_workflow_workflow_host_test_helpers::dependencies(
-                Some(store.clone()),
-            );
-            let host = WorkflowRuntimeHost::with_runtime_ports(
-                directory.path().join("workflows"),
-                releashd::test_support::integration::platform::shared().clone(),
-                Arc::new(UnusedWorkflowResolver),
-                Arc::new(UnusedWorktreeResolver),
-                Arc::new(FailingWorkflowAgentSessions),
-                Arc::new(releashd::test_support::integration::workflow::RepositoryIsolatedWorktreeGateway),
-                releashd::test_support::integration::daemon::serving(),
+            let app = crate::usecase_workflow_execution_progress_test_helpers::dependencies(Some(
+                store.clone(),
+            ));
+            let host = crate::workflow_execution_progress_fixture::ProgressFixture::new(
+                directory.path(), app.clone(), Arc::new(crate::usecase_workflow_execution_progress::FixtureSessions(Arc::new(FailingWorkflowAgentSessions))), Arc::new(releashd::test_support::integration::workflow::RepositoryIsolatedWorktreeGateway), Arc::new(UnusedWorktreeResolver),
+                Arc::new(releashd::test_support::integration::workflow::WorkflowNodeProcesses::default()),
             );
 
-            use releashd::test_support::integration::workflow::HostWorkflowStartup;
             use releashd::test_support::integration::workflow::StoredWorkflowStartupRepository;
             use releashd::test_support::integration::workflow::{
                 fold_tree_from, FactLogReadBackend,
@@ -6563,10 +6557,7 @@ nodes:
             .unwrap();
             let (queue, failure_store) =
                 releashd::test_support::integration::platform::test_retrying_with_store();
-            let runtime = Arc::new(HostWorkflowStartup {
-                host: Arc::new(host),
-                app,
-            });
+            let runtime = host.progress;
             for _ in 0..2 {
                 let startup =
                     releashd::test_support::integration::workflow::WorkflowStartupUsecase::new(
@@ -6622,7 +6613,7 @@ async fn test_同じworktreeへの同時開始はそれぞれの開始事実を�
 
 #[tokio::test]
 async fn test_archiveは最初の停止が失敗しても次のsessionを止める() {
-    use crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture;
+    use crate::usecase_workflow_execution_progress_test_helpers::Fixture;
     // Given
     let fixture = Fixture::new(0);
     let id = fixture.start("  main: {fanout: {children: [one, two]}}\n  one: {session: {provider: codex, facets: {instruction: policy-confirmation}}}\n  two: {session: {provider: codex, facets: {instruction: policy-confirmation}}}").await;
@@ -6662,8 +6653,7 @@ async fn test_restoreが起動前のsessionを開始する() {
 #[tokio::test]
 async fn test_archive停止は実行木を読み込めなくても進行中の起動を取り消す() {
     use releashd::test_support::integration::workflow::{
-        ExecutionTreeId, ExecutionTreeProcessGateway, WorkflowNodeProcesses,
-        WorkflowRuntimeCommandGateway,
+        ExecutionTreeId, WorkflowNodeProcesses, WorkflowRuntimeCommandGateway,
     };
     // Given
     let fixture = archive_fixture();
@@ -6679,10 +6669,11 @@ async fn test_archive停止は実行木を読み込めなくても進行中の�
     let node = fixture.sessions.activated.lock().unwrap()[0].clone();
     let (started, entered) = tokio::sync::oneshot::channel();
     *fixture.sessions.recovery_started.lock().unwrap() = Some(started);
-    let mut host = fixture.host.as_ref().clone();
-    host.node_processes = Arc::new(WorkflowNodeProcesses::new(fixture.sessions.clone()));
-    let host = Arc::new(host);
-    let resume = host.resume_session_process(&fixture.app, &id, &node, &session);
+    let node = facts::NodeExecutionId::new(node).unwrap();
+    let resume = fixture
+        .host
+        .progress
+        .test_resume_session_process(&id, &node, &session);
     tokio::pin!(resume);
     tokio::select! {
         result = &mut resume => panic!("resume ended before activation: {result:?}"),
@@ -6694,10 +6685,16 @@ async fn test_archive停止は実行木を読み込めなくても進行中の�
         .await
         .unwrap();
     let empty = archive_fixture();
-    let gateway = WorkflowRuntimeCommandGateway::new_with_driver(empty.app.clone(), host.clone());
+    let progress =
+        fixture
+            .host
+            .progress
+            .test_with_trees(Arc::new(facts::ExecutionTreeFactRepository::new(Some(
+                empty.store.clone(),
+            ))));
     // When
     let (stopped, resumed) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        tokio::join!(gateway.stop_execution_tree_processes(&id), resume)
+        tokio::join!(progress.test_stop_tree(&id), resume)
     })
     .await
     .unwrap();
@@ -6705,4 +6702,61 @@ async fn test_archive停止は実行木を読み込めなくても進行中の�
     assert!(stopped.is_err());
     assert!(resumed.unwrap_err().to_string().contains("cancelled"));
     assert!(fixture.sessions.live_sessions.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn runtime_usecase_delegates_active_command_shutdown() {
+    use facts::{CommandLaunch, CommandProcessService, ExecutionTreeId, NodeExecutionId};
+    let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
+    let worktree = tempfile::tempdir().unwrap();
+    let id = NodeExecutionId::new("running-command".into()).unwrap();
+    let tree = "00000000-0000-4000-8000-000000000001".to_owned();
+    fixture
+        .host
+        .node_processes
+        .start(&CommandLaunch {
+            execution_tree_id: ExecutionTreeId::new(tree.clone()).unwrap(),
+            node_execution_id: id.clone(),
+            worktree_path: worktree.path().to_str().unwrap().into(),
+            command: "exec sleep 10".into(),
+            definition_env: Vec::new(),
+            session_id: None,
+        })
+        .unwrap();
+    fixture
+        .host
+        .progress
+        .test_active_command_executions()
+        .lock()
+        .await
+        .insert(id.clone(), tree);
+
+    fixture.host.runtime.shutdown_active_commands().await;
+
+    assert!(matches!(
+        fixture.host.node_processes.wait_exit(&id).await,
+        CommandExit::Cancelled
+    ));
+}
+
+#[tokio::test]
+async fn test_サーバ停止_command同期中も停止を受理する() {
+    // Given
+    use releashd::test_support::integration::daemon;
+    let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
+    let admission = fixture.host.progress.test_hold_command_admission().await;
+    let daemon = daemon::DaemonUsecase::test_with_repository(fixture.host.daemon.clone());
+    let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
+    // When
+    tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        daemon::stop_daemon_shared(&daemon, &sender),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    // Then
+    drop(admission);
+    assert_eq!(receiver.try_recv().unwrap(), 0);
+    assert!(!daemon.admits(daemon::DaemonRequest::Operation).await);
 }

@@ -630,17 +630,29 @@ pub fn route(
     let node = workflow.nodes.get(current_index).ok_or_else(|| {
         WorkflowError::validation(format!("node index out of range: {current_index}"))
     })?;
-    match workflow.root_sequence() {
-        None => Ok(RouteDecision::Completed),
-        Some(sequence) => route_in_scope(
-            workflow,
-            sequence,
-            &node.name,
-            artifact,
-            node_execution_counts,
-        )
-        .map_err(WorkflowError::from),
-    }
+    let resolved = workflow.load(
+        &mut crate::domain::workflow::entities::workflow_execution::test_helpers::new_definition_id,
+    )?;
+    let Some(sequence) = resolved.entry_node().and_then(|node| node.sequence()) else {
+        return Ok(RouteDecision::Completed);
+    };
+    let counts = node_execution_counts
+        .iter()
+        .flat_map(|(name, count)| {
+            resolved
+                .ids_by_display_name(name)
+                .into_iter()
+                .map(|id| (id, *count))
+        })
+        .collect();
+    route_in_scope(
+        &resolved,
+        sequence,
+        &resolved.ids_by_display_name(&node.name)[0],
+        artifact,
+        &counts,
+    )
+    .map_err(Into::into)
 }
 
 /// 1 つの sequence スコープ内で、子の定義 `from_child` が終わった後の行き先の定義を決める。
@@ -655,9 +667,13 @@ pub fn route_in_scope(
     artifact: Option<&WorkflowValue>,
     child_counts: &HashMap<NodeDefinitionId, u32>,
 ) -> Result<RouteDecision, ScopeRoutingError> {
-    let entry = sequence
-        .child_entry(from_child)
-        .ok_or_else(|| ScopeRoutingError::NodeNotFound(from_child.to_string()))?;
+    let Some(entry) = sequence.child_entry(from_child) else {
+        return if workflow.node(from_child).is_some() {
+            Ok(RouteDecision::Completed)
+        } else {
+            Err(ScopeRoutingError::NodeNotFound(from_child.to_string()))
+        };
+    };
     match raw_target(&entry.name, &entry.rules, artifact).map_err(ScopeRoutingError::Rule)? {
         Some(target) => guarded_target_in_scope(workflow, sequence, target, child_counts),
         None => Ok(RouteDecision::Completed),

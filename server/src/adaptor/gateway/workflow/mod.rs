@@ -12,7 +12,6 @@ pub(crate) mod definition_repository;
 pub(crate) mod diagnostics;
 pub(crate) mod diagnostics_gateway;
 pub(crate) mod directory_service;
-pub(crate) mod domain_mapping;
 pub(crate) mod event_log_writer;
 pub(crate) mod execution_archive_repository;
 pub(crate) mod execution_projection_repository;
@@ -32,8 +31,6 @@ mod schema_contract_tests;
 pub(crate) mod secret_source;
 pub(crate) mod span_map;
 pub(crate) mod startup_repository;
-#[cfg(test)]
-pub(crate) mod state;
 pub(crate) mod storage;
 pub(crate) mod stored_definition;
 pub(crate) mod summary_query;

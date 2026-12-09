@@ -3,11 +3,16 @@ use crate::test_support_git::create_initial_commit;
 use releashd::test_support::integration::platform::OperationContext;
 use releashd::test_support::integration::workflow::ConfiguredWorktreeGateway;
 use releashd::test_support::integration::workflow::IsolatedWorktree;
-use releashd::test_support::integration::workflow::IsolatedWorktreeGateway;
-use releashd::test_support::integration::workflow::ManagedWorktreeGateway;
+use releashd::test_support::integration::workflow::IsolatedWorktreeService;
+use releashd::test_support::integration::workflow::ManagedWorktreeService;
 use releashd::test_support::integration::workflow::RepositoryIsolatedWorktreeGateway;
-use releashd::test_support::integration::workflow::WorkflowError;
 use std::sync::Arc;
+
+fn worktree_for_attempt(root: &str, id: &str, attempt: u32) -> IsolatedWorktree {
+    let id =
+        releashd::test_support::integration::workflow::NodeExecutionId::new(id.into()).unwrap();
+    IsolatedWorktree::for_attempt(root, &id, attempt)
+}
 
 fn repository() -> (tempfile::TempDir, git2::Repository, String) {
     let directory = tempfile::tempdir().unwrap();
@@ -21,17 +26,17 @@ fn repository() -> (tempfile::TempDir, git2::Repository, String) {
     )
 }
 
-#[test]
-pub fn test_隔離生成_親のheadから生成し未コミット変更を継承しない() {
+#[tokio::test]
+pub async fn test_隔離生成_親のheadから生成し未コミット変更を継承しない() {
     // Given
     let (_directory, repo, root) = repository();
     let head = add_and_commit(&repo, "file", "committed", "parent");
     std::fs::write(repo.workdir().unwrap().join("file"), "uncommitted").unwrap();
-    let worktree = IsolatedWorktree::for_attempt(&root, "node", 1);
+    let worktree = worktree_for_attempt(&root, "node", 1);
     let gateway = RepositoryIsolatedWorktreeGateway;
 
     // When
-    gateway.create(&root, &worktree).unwrap();
+    gateway.ensure_created(&root, &worktree).await.unwrap();
     let isolated = git2::Repository::open(&worktree.path).unwrap();
 
     // Then
@@ -49,28 +54,28 @@ pub fn test_隔離生成_親のheadから生成し未コミット変更を継承
         "uncommitted"
     );
     assert!(!std::path::Path::new(&worktree.path).starts_with(&root));
-    assert_eq!(gateway.repository_root(&worktree.path).unwrap(), root);
+    assert_eq!(gateway.repository_root(&worktree.path).await.unwrap(), root);
 }
 
-#[test]
-pub fn test_隔離生成_入れ子は直近親のheadを使いslotと再試行を独立させる() {
+#[tokio::test]
+pub async fn test_隔離生成_入れ子は直近親のheadを使いslotと再試行を独立させる() {
     // Given
     let (_directory, repo, root) = repository();
     let root_head = add_and_commit(&repo, "file", "root", "root");
     let gateway = RepositoryIsolatedWorktreeGateway;
-    let parent = IsolatedWorktree::for_attempt(&root, "parent", 1);
-    gateway.create(&root, &parent).unwrap();
+    let parent = worktree_for_attempt(&root, "parent", 1);
+    gateway.ensure_created(&root, &parent).await.unwrap();
     let parent_repo = git2::Repository::open(&parent.path).unwrap();
     let parent_head = add_and_commit(&parent_repo, "file", "parent", "parent");
-    let first = IsolatedWorktree::for_attempt(&root, "slot-one", 1);
-    let second = IsolatedWorktree::for_attempt(&root, "slot-two", 1);
-    let retry = IsolatedWorktree::for_attempt(&root, "slot-retry", 2);
+    let first = worktree_for_attempt(&root, "slot-one", 1);
+    let second = worktree_for_attempt(&root, "slot-two", 1);
+    let retry = worktree_for_attempt(&root, "slot-retry", 2);
 
     // When
-    gateway.create(&parent.path, &first).unwrap();
+    gateway.ensure_created(&parent.path, &first).await.unwrap();
     std::fs::write(format!("{}/file", first.path), "attempt one").unwrap();
-    gateway.create(&parent.path, &second).unwrap();
-    gateway.create(&parent.path, &retry).unwrap();
+    gateway.ensure_created(&parent.path, &second).await.unwrap();
+    gateway.ensure_created(&parent.path, &retry).await.unwrap();
 
     // Then
     for child in [&second, &retry] {
@@ -96,17 +101,21 @@ pub fn test_隔離生成_入れ子は直近親のheadを使いslotと再試行�
     );
 }
 
-#[test]
-pub fn test_隔離生成_衝突時は既存branchとworktreeを削除しない() {
+#[tokio::test]
+pub async fn test_隔離生成_衝突時は既存branchとworktreeを削除しない() {
     // Given
     let (_directory, _repo, root) = repository();
     let gateway = RepositoryIsolatedWorktreeGateway;
-    let first = IsolatedWorktree::for_attempt(&root, "node", 1);
-    gateway.create(&root, &first).unwrap();
+    let first = worktree_for_attempt(&root, "node", 1);
+    gateway.ensure_created(&root, &first).await.unwrap();
     std::fs::write(format!("{}/keep", first.path), "keep").unwrap();
 
     // When
-    let error = gateway.create(&root, &first).unwrap_err();
+    let isolated = git2::Repository::open(&first.path).unwrap();
+    isolated
+        .set_head_detached(isolated.head().unwrap().target().unwrap())
+        .unwrap();
+    let error = gateway.ensure_created(&root, &first).await.unwrap_err();
 
     // Then
     assert!(!error.to_string().is_empty());
@@ -117,55 +126,61 @@ pub fn test_隔離生成_衝突時は既存branchとworktreeを削除しない()
     assert!(git2::Repository::open(&first.path).is_ok());
 }
 
-#[test]
-pub fn test_隔離生成_headが未生成のrepositoryは失敗する() {
+#[tokio::test]
+pub async fn test_隔離生成_headが未生成のrepositoryは失敗する() {
     // Given
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("empty");
     git2::Repository::init(&root).unwrap();
     let root = root.to_str().unwrap();
-    let worktree = IsolatedWorktree::for_attempt(root, "node", 1);
+    let worktree = worktree_for_attempt(root, "node", 1);
 
     // When
-    let result = RepositoryIsolatedWorktreeGateway.create(root, &worktree);
+    let result = RepositoryIsolatedWorktreeGateway
+        .ensure_created(root, &worktree)
+        .await;
 
     // Then
     assert!(result.is_err());
     assert!(!std::path::Path::new(&worktree.path).exists());
 }
 
-#[test]
-pub fn test_隔離生成確認_同じattemptの登録とbranchとpathが揃えば変更を保って再利用できる() {
+#[tokio::test]
+pub async fn test_隔離生成確認_同じattemptの登録とbranchとpathが揃えば変更を保って再利用できる() {
     // Given
     let (_directory, repo, root) = repository();
     let gateway = RepositoryIsolatedWorktreeGateway;
-    let worktree = IsolatedWorktree::for_attempt(&root, "node", 1);
-    assert!(!gateway.is_created(&root, &worktree).unwrap());
-    gateway.create(&root, &worktree).unwrap();
+    let worktree = worktree_for_attempt(&root, "node", 1);
+    assert!(!gateway.exists(&worktree.path).await.unwrap());
+    gateway.ensure_created(&root, &worktree).await.unwrap();
     let isolated = git2::Repository::open(&worktree.path).unwrap();
     let head = add_and_commit(&isolated, "file", "isolated", "isolated");
     std::fs::write(format!("{}/keep", worktree.path), "uncommitted").unwrap();
     add_and_commit(&repo, "file", "parent advanced", "parent");
 
     // When / Then
-    assert!(gateway.is_created(&root, &worktree).unwrap());
-    assert!(gateway.is_created(&worktree.path, &worktree).unwrap());
+    gateway.ensure_created(&root, &worktree).await.unwrap();
+    gateway
+        .ensure_created(&worktree.path, &worktree)
+        .await
+        .unwrap();
     assert_eq!(isolated.head().unwrap().target(), Some(head));
     assert_eq!(
         std::fs::read_to_string(format!("{}/keep", worktree.path)).unwrap(),
         "uncommitted"
     );
     assert!(!gateway
-        .is_created(&root, &IsolatedWorktree::for_attempt(&root, "node", 2))
+        .exists(&worktree_for_attempt(&root, "node", 2).path)
+        .await
         .unwrap());
 }
 
-#[test]
-pub fn test_隔離生成確認_branchだけが存在する場合は生成済みと扱わない() {
+#[tokio::test]
+pub async fn test_隔離生成確認_branchだけが存在する場合は生成済みと扱わない() {
     // Given
     let (_directory, repo, root) = repository();
     let gateway = RepositoryIsolatedWorktreeGateway;
-    let worktree = IsolatedWorktree::for_attempt(&root, "node", 1);
+    let worktree = worktree_for_attempt(&root, "node", 1);
     repo.branch(
         &worktree.branch,
         &repo.head().unwrap().peel_to_commit().unwrap(),
@@ -174,53 +189,53 @@ pub fn test_隔離生成確認_branchだけが存在する場合は生成済み�
     .unwrap();
 
     // When / Then
-    assert!(!gateway.is_created(&root, &worktree).unwrap());
-    assert!(gateway.create(&root, &worktree).is_err());
+    assert!(!gateway.exists(&worktree.path).await.unwrap());
+    assert!(gateway.ensure_created(&root, &worktree).await.is_err());
     assert!(!std::path::Path::new(&worktree.path).exists());
 }
 
-#[test]
-pub fn test_隔離生成確認_branch不一致と実体喪失は再利用せず失敗する() {
+#[tokio::test]
+pub async fn test_隔離生成確認_branch不一致と実体喪失は再利用せず失敗する() {
     // Given
     let (_directory, _repo, root) = repository();
     let gateway = RepositoryIsolatedWorktreeGateway;
-    let worktree = IsolatedWorktree::for_attempt(&root, "node", 1);
-    gateway.create(&root, &worktree).unwrap();
+    let worktree = worktree_for_attempt(&root, "node", 1);
+    gateway.ensure_created(&root, &worktree).await.unwrap();
     let isolated = git2::Repository::open(&worktree.path).unwrap();
     isolated
         .set_head_detached(isolated.head().unwrap().target().unwrap())
         .unwrap();
 
     // When / Then
-    assert!(gateway.is_created(&root, &worktree).is_err());
+    assert!(gateway.ensure_created(&root, &worktree).await.is_err());
     std::fs::remove_dir_all(&worktree.path).unwrap();
-    assert!(gateway.is_created(&root, &worktree).is_err());
+    assert!(gateway.ensure_created(&root, &worktree).await.is_err());
     assert!(!std::path::Path::new(&worktree.path).exists());
 }
 
-#[test]
-pub fn test_隔離生成確認_同名登録でもpathまたはrepositoryが違えば再利用しない() {
+#[tokio::test]
+pub async fn test_隔離生成確認_同名登録でもpathまたはrepositoryが違えば再利用しない() {
     // Given
     let (_directory, _repo, root) = repository();
     let (_other_directory, _other_repo, other_root) = repository();
     let gateway = RepositoryIsolatedWorktreeGateway;
-    let worktree = IsolatedWorktree::for_attempt(&root, "node", 1);
-    let other = IsolatedWorktree::for_attempt(&other_root, "node", 1);
-    gateway.create(&root, &worktree).unwrap();
-    gateway.create(&other_root, &other).unwrap();
+    let worktree = worktree_for_attempt(&root, "node", 1);
+    let other = worktree_for_attempt(&other_root, "node", 1);
+    gateway.ensure_created(&root, &worktree).await.unwrap();
+    gateway.ensure_created(&other_root, &other).await.unwrap();
 
     // When / Then
-    assert!(gateway.is_created(&root, &other).is_err());
+    assert!(gateway.ensure_created(&root, &other).await.is_err());
     std::fs::copy(
         format!("{}/.git", other.path),
         format!("{}/.git", worktree.path),
     )
     .unwrap();
-    assert!(gateway.is_created(&root, &worktree).is_err());
+    assert!(gateway.ensure_created(&root, &worktree).await.is_err());
 }
 
-#[test]
-pub fn test_隔離worktree_全入口で期限切れと取り消しの分類を保持する() {
+#[tokio::test]
+pub async fn test_隔離worktree_全入口で期限切れと取り消しの分類を保持する() {
     use connectrpc::ErrorCode;
     use releashd::test_support::integration::platform::Deadline;
     use releashd::test_support::integration::platform::OperationContext;
@@ -230,7 +245,7 @@ pub fn test_隔離worktree_全入口で期限切れと取り消しの分類を�
     // Given
     let (_directory, repo, root) = repository();
     let gateway = RepositoryIsolatedWorktreeGateway;
-    let worktree = IsolatedWorktree::for_attempt(&root, "stopped", 1);
+    let worktree = worktree_for_attempt(&root, "stopped", 1);
     let token = tokio_util::sync::CancellationToken::new();
     token.cancel();
     for (context, expected) in [
@@ -244,23 +259,25 @@ pub fn test_隔離worktree_全入口で期限切れと取り消しの分類を�
         ),
     ] {
         // When / Then
-        releashd::test_support::integration::platform::sync_scope(context, || {
-            assert_eq!(
-                gateway.repository_root(&root).unwrap_err().connect_code(),
-                expected
-            );
+        releashd::test_support::integration::platform::scope(context, async {
             assert_eq!(
                 gateway
-                    .is_created(&root, &worktree)
+                    .repository_root(&root)
+                    .await
                     .unwrap_err()
                     .connect_code(),
                 expected
             );
             assert_eq!(
-                gateway.create(&root, &worktree).unwrap_err().connect_code(),
+                gateway
+                    .ensure_created(&root, &worktree)
+                    .await
+                    .unwrap_err()
+                    .connect_code(),
                 expected
             );
-        });
+        })
+        .await;
         assert!(!std::path::Path::new(&worktree.path).exists());
         assert!(repo
             .find_branch(&worktree.branch, git2::BranchType::Local)
@@ -279,11 +296,14 @@ pub fn test_managed_worktree解決_各操作の停止で別repositoryへ進ま�
         vec![root.clone(), second_root],
     );
     // When / Then
-    assert_stops_at_each_checkpoint(|| gateway.resolve(&root));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    assert_stops_at_each_checkpoint(|| runtime.block_on(gateway.resolve(&root)));
 }
 
-#[test]
-pub fn test_隔離生成確認_validateの停止を後続のパス検証エラーへ変えない() {
+#[tokio::test]
+pub async fn test_隔離生成確認_validateの停止を後続のパス検証エラーへ変えない() {
     use releashd::test_support::integration::platform::Cancellation;
 
     use std::sync::atomic::AtomicUsize;
@@ -297,8 +317,8 @@ pub fn test_隔離生成確認_validateの停止を後続のパス検証エラ�
     // Given
     let (_directory, _repo, root) = repository();
     let gateway = RepositoryIsolatedWorktreeGateway;
-    let mut worktree = IsolatedWorktree::for_attempt(&root, "validate", 1);
-    gateway.create(&root, &worktree).unwrap();
+    let mut worktree = worktree_for_attempt(&root, "validate", 1);
+    gateway.ensure_created(&root, &worktree).await.unwrap();
     let name = std::path::Path::new(&worktree.path).file_name().unwrap();
     worktree.path = std::path::Path::new(&root)
         .join("missing")
@@ -307,21 +327,17 @@ pub fn test_隔離生成確認_validateの停止を後続のパス検証エラ�
         .into_owned();
     let cancellation = Arc::new(CancelAfterValidate(AtomicUsize::new(0)));
     // When
-    let result = releashd::test_support::integration::platform::sync_scope(
+    let result = releashd::test_support::integration::platform::scope(
         OperationContext::new(None, cancellation.clone()),
-        || gateway.is_created(&root, &worktree),
-    );
+        gateway.ensure_created(&root, &worktree),
+    )
+    .await;
     // Then
-    assert!(matches!(
-        result,
-        Err(WorkflowError::Technical(
-            releashd::test_support::integration::platform::TechnicalFailure {
-                nature:
-                    releashd::test_support::integration::platform::TechnicalFailureNature::Cancelled,
-                ..
-            }
-        ))
-    ));
+    use releashd::test_support::integration::transport::ConnectFailure;
+    assert_eq!(
+        result.unwrap_err().connect_code(),
+        connectrpc::ErrorCode::Canceled
+    );
     assert_eq!(cancellation.0.load(Ordering::SeqCst), 6);
 }
 pub(crate) mod tests {

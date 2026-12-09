@@ -16,6 +16,11 @@ use releashd::test_support::integration::workflow::NodeFact;
 use releashd::test_support::integration::workflow::StopReceivedFact;
 use releashd::test_support::integration::workflow::WorkflowSessionFactSeed;
 use releashd::test_support::integration::workflow::WorkspaceNodeContentDto;
+use releashd::test_support::integration::workflow::{
+    append_canonical_events, ArtifactProducedFact, CommandSpawnedFact, ExecutionParentRef,
+    NodeDefinitionId, NodeExecutionId, NodeFactMeta, NodeKindName, PendingNodeFact, StartedFact,
+    TreeRootFact, WorkflowDefinitionContent, WorkflowValue,
+};
 use releashd::test_support::integration::workspace::SqliteWorkspaceQueryService;
 use releashd::test_support::integration::workspace::SqliteWorkspaceTreeRepository;
 use releashd::test_support::integration::workspace::WorkspaceIdentity;
@@ -26,6 +31,64 @@ use releashd::test_support::integration::workspace::WorkspaceTreeRepository;
 use releashd::test_support::integration::workspace::WorkspaceVisibleNode;
 use releashd::test_support::integration::workspace::{session_detail, StandaloneReferences};
 use std::sync::Arc;
+
+fn root_start(
+    tree: &str,
+    node: &str,
+    workspace: &str,
+    definition: WorkflowDefinitionContent,
+    timestamp: f64,
+) -> PendingNodeFact {
+    let definition = definition
+        .load(&mut || NodeDefinitionId::new(uuid::Uuid::new_v4().to_string()).unwrap())
+        .unwrap();
+    let entry = definition.entry_node().unwrap();
+    PendingNodeFact {
+        meta: NodeFactMeta {
+            tree_id: tree.into(),
+            node_execution_id: NodeExecutionId::new(node.into()).unwrap(),
+            node_name: "main".into(),
+            kind: entry.kind_name(),
+            parent_id: None,
+            attempt: 1,
+        },
+        timestamp,
+        fact: NodeFact::Started(StartedFact {
+            definition_id: definition.entry().clone(),
+            parent: None,
+            worktree: None,
+            root: Some(Box::new(TreeRootFact {
+                repository_root: None,
+                workspace_identity: workspace.into(),
+                worktree_path: workspace.into(),
+                request: String::new(),
+                workflow_name: definition.name().into(),
+                definition: Some(definition),
+                launched_as: ExecutionTreeLaunch::Workflow,
+            })),
+        }),
+    }
+}
+
+fn recorded(meta: &NodeFactMeta, fact: NodeFact, timestamp: f64) -> PendingNodeFact {
+    PendingNodeFact {
+        meta: meta.clone(),
+        fact,
+        timestamp,
+    }
+}
+
+fn retry_start(start: &PendingNodeFact, next: &str, timestamp: f64) -> PendingNodeFact {
+    let mut next_start = start.clone();
+    next_start.meta.node_execution_id = NodeExecutionId::new(next.into()).unwrap();
+    next_start.meta.attempt += 1;
+    next_start.timestamp = timestamp;
+    let NodeFact::Started(started) = &mut next_start.fact else {
+        unreachable!()
+    };
+    started.root = None;
+    next_start
+}
 
 fn service(store: &Arc<LocalEventStore>) -> Arc<SqliteWorkspaceQueryService> {
     SqliteWorkspaceQueryService::new(store.clone())
@@ -862,7 +925,7 @@ pub async fn test_workspace読取_未対応定義が完了済みでもcommand出
                 &store,
                 &releashd::test_support::integration::workflow::NodeFactMeta {
                     tree_id: tree.into(),
-                    node_execution_id: tree.into(),
+                    node_execution_id: NodeExecutionId::new(tree.into()).unwrap(),
                     parent_id: None,
                     node_name: "main".into(),
                     kind: releashd::test_support::integration::workflow::NodeKindName::Sequence,
@@ -1179,9 +1242,6 @@ pub async fn test_session選択_記録済みsessionとnodeのdtoを返し対象�
 
 #[tokio::test]
 pub async fn test_command詳細_記録から実行環境と過去attemptの出力を読める() {
-    use releashd::test_support::integration::workflow::{
-        append_facts_for_events, NodeKindName, WorkflowDefinitionContent, WorkflowEvent,
-    };
     for child in [false, true] {
         // Given
         let directory = tempfile::tempdir().unwrap();
@@ -1194,12 +1254,6 @@ pub async fn test_command詳細_記録から実行環境と過去attemptの出�
         let old_id = format!("{tree_id}-command");
         let new_id = format!("{tree_id}-command-retry");
         let parent_id = format!("{tree_id}-sequence");
-        let parent = child.then(|| {
-            releashd::test_support::integration::workflow::ExecutionParentRef::sequence_child(
-                parent_id.clone(),
-            )
-        });
-        let node_name = if child { "child" } else { "main" };
         let source = if child {
             "name: retry\ndescription: test\nnodes:\n  main: {sequence: {children: [{child: {}}]}}\n  child: {command: 'printf kept'}\n"
         } else {
@@ -1207,94 +1261,79 @@ pub async fn test_command詳細_記録から実行環境と過去attemptの出�
         };
         let definition: WorkflowDefinitionContent =
             releashd::test_support::integration::workflow::parse_workflow_yaml(source).unwrap();
-        let mut events = vec![
-            WorkflowEvent::ExecutionStarted {
-                repository_root: None,
-                execution_id: tree_id.into(),
-                workflow_name: "retry".into(),
-                worktree_path: "/repo".into(),
-                request: String::new(),
-                definition,
-                timestamp: 1.0,
-            },
-            WorkflowEvent::NodeStarted {
-                execution_id: tree_id.into(),
-                node_execution_id: old_id.clone(),
-                node_name: node_name.into(),
-                kind: NodeKindName::Command,
-                attempt: 1,
-                parent: parent.clone(),
-                worktree: None,
-                timestamp: 2.0,
-            },
-            WorkflowEvent::CommandSpawned {
-                execution_id: tree_id.into(),
-                node_execution_id: old_id.clone(),
-                display_command: "printf kept".into(),
-                shell: Some("/bin/sh".into()),
-                cwd: Some("/repo".into()),
-                timestamp: 3.0,
-            },
-            WorkflowEvent::ArtifactProduced {
-                execution_id: tree_id.into(),
-                node_execution_id: old_id.clone(),
-                node_name: node_name.into(),
-                contract: None,
-                value: serde_json::json!({"stdout":"kept", "stderr":"", "exit_code":0, "duration":10}),
-                request_id: None,
-                submitted_at: None,
-                timestamp: 4.0,
-            },
-            WorkflowEvent::NodeRetryRequested {
-                execution_id: tree_id.into(),
-                node_execution_id: old_id.clone(),
-                timestamp: 9.0,
-            },
-            WorkflowEvent::NodeStarted {
-                execution_id: tree_id.into(),
-                node_execution_id: new_id.clone(),
-                node_name: node_name.into(),
-                kind: NodeKindName::Command,
-                attempt: 2,
-                parent: parent.clone(),
-                worktree: None,
-                timestamp: 10.0,
-            },
-            WorkflowEvent::CommandSpawned {
-                execution_id: tree_id.into(),
-                node_execution_id: new_id.clone(),
-                display_command: "printf retry".into(),
-                shell: Some("/bin/sh".into()),
-                cwd: Some("/repo".into()),
-                timestamp: 11.0,
-            },
-            WorkflowEvent::ArtifactProduced {
-                execution_id: tree_id.into(),
-                node_execution_id: new_id.clone(),
-                node_name: node_name.into(),
-                contract: None,
-                value: serde_json::json!({"stdout":"retry", "stderr":"failure", "exit_code":2, "duration":20}),
-                request_id: None,
-                submitted_at: None,
-                timestamp: 12.0,
-            },
-        ];
-        if child {
-            events.insert(
-                1,
-                WorkflowEvent::NodeStarted {
-                    execution_id: tree_id.into(),
-                    node_execution_id: parent_id,
-                    node_name: "main".into(),
-                    kind: NodeKindName::Sequence,
-                    attempt: 1,
-                    parent: None,
-                    worktree: None,
-                    timestamp: 1.5,
+        let root = root_start(
+            tree_id,
+            if child { &parent_id } else { &old_id },
+            "/repo",
+            definition,
+            1.0,
+        );
+        let mut facts = vec![root.clone()];
+        let first = if child {
+            let NodeFact::Started(started) = &root.fact else {
+                unreachable!()
+            };
+            let definition = started.root.as_ref().unwrap().definition.as_ref().unwrap();
+            let id = root.meta.node_execution_id.clone();
+            let start = PendingNodeFact {
+                meta: NodeFactMeta {
+                    node_execution_id: NodeExecutionId::new(old_id.clone()).unwrap(),
+                    parent_id: Some(id.clone()),
+                    node_name: "child".into(),
+                    kind: NodeKindName::Command,
+                    ..root.meta.clone()
                 },
+                timestamp: 2.0,
+                fact: NodeFact::Started(StartedFact {
+                    definition_id: definition.ids_by_display_name("child").pop().unwrap(),
+                    parent: Some(ExecutionParentRef::sequence_child(id)),
+                    root: None,
+                    worktree: None,
+                }),
+            };
+            facts.push(start.clone());
+            start
+        } else {
+            root
+        };
+        let second = retry_start(&first, &new_id, 10.0);
+        for (start, command, stdout, stderr, code, duration) in [
+            (&first, "printf kept", "kept", "", 0_i64, 10_i64),
+            (&second, "printf retry", "retry", "failure", 2, 20),
+        ] {
+            if start.meta.attempt == 2 {
+                facts.push(recorded(&first.meta, NodeFact::RetryRequested, 9.0));
+                facts.push(second.clone());
+            }
+            facts.push(recorded(
+                &start.meta,
+                NodeFact::CommandSpawned(CommandSpawnedFact {
+                    display_command: command.into(),
+                    shell: Some("/bin/sh".into()),
+                    cwd: Some("/repo".into()),
+                }),
+                start.timestamp + 1.0,
+            ));
+            let value = WorkflowValue::Object(
+                [
+                    ("stdout".into(), WorkflowValue::String(stdout.into())),
+                    ("stderr".into(), WorkflowValue::String(stderr.into())),
+                    ("exit_code".into(), WorkflowValue::Integer(code.into())),
+                    ("duration".into(), WorkflowValue::Integer(duration.into())),
+                ]
+                .into(),
             );
+            facts.push(recorded(
+                &start.meta,
+                NodeFact::ArtifactProduced(ArtifactProducedFact {
+                    contract: None,
+                    request_id: None,
+                    value,
+                }),
+                start.timestamp + 2.0,
+            ));
         }
-        append_facts_for_events(&store, &events).await.unwrap();
+        append_canonical_events(&store, &facts).await.unwrap();
         // When / Then
         for repository in [
             SqliteWorkspaceTreeRepository::new(
@@ -1354,10 +1393,7 @@ pub async fn test_command詳細_記録から実行環境と過去attemptの出�
 
 #[tokio::test]
 pub async fn test_command起動失敗_差分読取と再読込で詳細と過去attemptへ理由を配る() {
-    use releashd::test_support::integration::workflow::{
-        append_facts_for_events, NodeExecutionFailureKind, NodeKindName, WorkflowDefinitionContent,
-        WorkflowEvent,
-    };
+    use releashd::test_support::integration::workflow::NodeExecutionFailureKind;
     // Given
     let directory = tempfile::tempdir().unwrap();
     let store = LocalEventStore::open(LocalEventStoreConfig::production(
@@ -1373,32 +1409,10 @@ pub async fn test_command起動失敗_差分読取と再読込で詳細と過去
             "name: retry\ndescription: test\nnodes:\n  main: {command: 'true'}\n",
         )
         .unwrap();
-    append_facts_for_events(
-        &store,
-        &[
-            WorkflowEvent::ExecutionStarted {
-                repository_root: None,
-                execution_id: tree_id.into(),
-                workflow_name: "retry".into(),
-                worktree_path: "/repo".into(),
-                request: String::new(),
-                definition,
-                timestamp: 1.0,
-            },
-            WorkflowEvent::NodeStarted {
-                execution_id: tree_id.into(),
-                node_execution_id: old_id.clone(),
-                node_name: "main".into(),
-                kind: NodeKindName::Command,
-                attempt: 1,
-                parent: None,
-                worktree: None,
-                timestamp: 2.0,
-            },
-        ],
-    )
-    .await
-    .unwrap();
+    let first = root_start(tree_id, &old_id, "/repo", definition, 2.0);
+    append_canonical_events(&store, std::slice::from_ref(&first))
+        .await
+        .unwrap();
     let repository = SqliteWorkspaceTreeRepository::new(
         store.clone(),
         std::sync::Arc::new(FailureRecordStore::default()),
@@ -1410,42 +1424,29 @@ pub async fn test_command起動失敗_差分読取と再読込で詳細と過去
         .iter()
         .all(|node| node.error_reason.is_none()));
     let reason = "failed to spawn command: directory not found";
-    append_facts_for_events(
+    append_canonical_events(
         &store,
-        &[WorkflowEvent::NodeFailed {
-            execution_id: tree_id.into(),
-            node_execution_id: old_id.clone(),
-            node_name: "main".into(),
-            attempt: 1,
-            reason: reason.into(),
-            failure_kind: NodeExecutionFailureKind::InfrastructureCrash,
-            retry_count: None,
-            timestamp: 3.0,
-        }],
+        &[recorded(
+            &first.meta,
+            NodeFact::RuntimeFailureObserved(
+                releashd::test_support::integration::workflow::RuntimeFailureObservedFact {
+                    reason: reason.into(),
+                    failure_kind: NodeExecutionFailureKind::InfrastructureCrash,
+                },
+            ),
+            3.0,
+        )],
     )
     .await
     .unwrap();
     // When / Then
     for retried in [false, true] {
         if retried {
-            append_facts_for_events(
+            append_canonical_events(
                 &store,
                 &[
-                    WorkflowEvent::NodeRetryRequested {
-                        execution_id: tree_id.into(),
-                        node_execution_id: old_id.clone(),
-                        timestamp: 4.0,
-                    },
-                    WorkflowEvent::NodeStarted {
-                        execution_id: tree_id.into(),
-                        node_execution_id: new_id.clone(),
-                        node_name: "main".into(),
-                        kind: NodeKindName::Command,
-                        attempt: 2,
-                        parent: None,
-                        worktree: None,
-                        timestamp: 5.0,
-                    },
+                    recorded(&first.meta, NodeFact::RetryRequested, 4.0),
+                    retry_start(&first, &new_id, 5.0),
                 ],
             )
             .await
@@ -1493,9 +1494,6 @@ pub async fn test_command起動失敗_差分読取と再読込で詳細と過去
 
 #[tokio::test]
 pub async fn test_command詳細_完了済み実行のabort不可をrepositoryから配る() {
-    use releashd::test_support::integration::workflow::{
-        append_facts_for_events, NodeKindName, WorkflowDefinitionContent, WorkflowEvent,
-    };
     // Given
     let directory = tempfile::tempdir().unwrap();
     let store = LocalEventStore::open(LocalEventStoreConfig::production(
@@ -1510,37 +1508,11 @@ pub async fn test_command詳細_完了済み実行のabort不可をrepositoryか
             "name: completed\ndescription: test\nnodes:\n  main: {command: 'printf kept'}\n",
         )
         .unwrap();
-    append_facts_for_events(
-        &store,
-        &[
-            WorkflowEvent::ExecutionStarted {
-                repository_root: None,
-                execution_id: tree_id.into(),
-                workflow_name: "completed".into(),
-                worktree_path: "/repo".into(),
-                request: String::new(),
-                definition,
-                timestamp: 1.0,
-            },
-            WorkflowEvent::NodeStarted {
-                execution_id: tree_id.into(),
-                node_execution_id: node_id.clone(),
-                node_name: "main".into(),
-                kind: NodeKindName::Command,
-                attempt: 1,
-                parent: None,
-                worktree: None,
-                timestamp: 2.0,
-            },
-            WorkflowEvent::ExecutionCompleted {
-                execution_id: tree_id.into(),
-                total_token_usage: Default::default(),
-                timestamp: 3.0,
-            },
-        ],
-    )
-    .await
-    .unwrap();
+    let start = root_start(tree_id, &node_id, "/repo", definition, 2.0);
+    let completed = recorded(&start.meta, NodeFact::ExecutionCompleted, 3.0);
+    append_canonical_events(&store, &[start, completed])
+        .await
+        .unwrap();
     let repository = SqliteWorkspaceTreeRepository::new(
         store.clone(),
         std::sync::Arc::new(FailureRecordStore::default()),
@@ -1563,74 +1535,6 @@ pub async fn test_command詳細_完了済み実行のabort不可をrepositoryか
     // Then
     assert_eq!(detail.execution_id.as_deref(), Some(tree_id));
     assert!(detail.archive_stops_process);
-}
-
-#[tokio::test]
-pub async fn test_node_artifact購読_同名の周回と再提出をnode実行idで分離する() {
-    use releashd::test_support::integration::workflow::{
-        append_single_fact, ArtifactProducedFact, NodeFactMeta, NodeKindName,
-        WorkflowGetOutputResult,
-    };
-    // Given
-    let directory = tempfile::tempdir().unwrap();
-    let store = LocalEventStore::open(LocalEventStoreConfig::production(
-        directory.path().into(),
-        Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
-    ))
-    .unwrap();
-    let meta = |id: &str| NodeFactMeta {
-        tree_id: "tree".into(),
-        node_execution_id: id.into(),
-        parent_id: Some("root".into()),
-        node_name: "loop".into(),
-        kind: NodeKindName::Session,
-        attempt: 1,
-    };
-    for (id, value, timestamp) in [
-        ("first", "old", 1000),
-        ("second", "second", 2000),
-        ("first", "first", 3000),
-    ] {
-        append_single_fact(
-            &store,
-            &meta(id),
-            &NodeFact::ArtifactProduced(ArtifactProducedFact {
-                contract: Some("result".into()),
-                value: serde_json::json!({"value":value}),
-                request_id: Some(value.into()),
-            }),
-            timestamp,
-        )
-        .await
-        .unwrap();
-    }
-    let query = service(&store);
-    // When / Then
-    for (id, expected) in [("first", "first"), ("second", "second")] {
-        let WorkflowGetOutputResult::Submitted {
-            structured_output,
-            contract,
-            request_id,
-            ..
-        } = query.node_artifact(id).await.unwrap()
-        else {
-            panic!("Artifact missing")
-        };
-        assert_eq!(structured_output, serde_json::json!({"value":expected}));
-        assert_eq!(contract.as_deref(), Some("result"));
-        assert_eq!(request_id.as_deref(), Some(expected));
-    }
-    assert_eq!(
-        query.node_artifact("missing").await.unwrap(),
-        WorkflowGetOutputResult::NotSubmitted
-    );
-    let connection =
-        rusqlite::Connection::open(directory.path().join("local-event-store.sqlite3")).unwrap();
-    connection.execute("UPDATE node_events SET detail = 'broken' WHERE node_execution_id = 'first' AND event_type = 'artifact_produced'", []).unwrap();
-    assert!(matches!(
-        query.node_artifact("first").await,
-        Err(releashd::test_support::integration::workflow::WorkflowError::CorruptStoredState(_))
-    ));
 }
 
 #[tokio::test]
@@ -1977,7 +1881,7 @@ pub async fn test_sessionタブ詳細_実行木と異なるrootの終端を子�
                 AgentSessionActivity::AwaitingInstruction,
             )
             .await;
-        assert_ne!(parent.tree_id, parent.node_execution_id);
+        assert_ne!(parent.tree_id, parent.node_execution_id.as_str());
         let repository = SqliteWorkspaceTreeRepository::new(
             store.clone(),
             std::sync::Arc::new(FailureRecordStore::default()),
@@ -1988,7 +1892,7 @@ pub async fn test_sessionタブ詳細_実行木と異なるrootの終端を子�
                 &*repository,
                 &WorkspaceIdentity::new("/repo"),
                 &parent.tree_id,
-                &child.node_execution_id
+                child.node_execution_id.as_str()
             )
             .await
             .unwrap()
@@ -2004,7 +1908,7 @@ pub async fn test_sessionタブ詳細_実行木と異なるrootの終端を子�
             let list = releashd::test_support::integration::workspace::node_for_execution(
                 &*repository,
                 &WorkspaceIdentity::new("/repo"),
-                &meta.node_execution_id,
+                meta.node_execution_id.as_str(),
             )
             .await
             .unwrap()
@@ -2013,7 +1917,7 @@ pub async fn test_sessionタブ詳細_実行木と異なるrootの終端を子�
                 &*repository,
                 &WorkspaceIdentity::new("/repo"),
                 &parent.tree_id,
-                &meta.node_execution_id,
+                meta.node_execution_id.as_str(),
             )
             .await
             .unwrap()
@@ -2054,8 +1958,8 @@ pub async fn test_sessionタブ詳細_保存定義と異なる終了履歴を復
         rusqlite::Connection::open(directory.path().join("local-event-store.sqlite3")).unwrap();
     connection
         .execute(
-            "UPDATE node_events SET node_name = 'missing' WHERE node_execution_id = ?1",
-            [&child.node_execution_id],
+            "UPDATE node_events SET detail = json_set(detail, '$.definitionId', '00000000-0000-4000-8000-000000001960') WHERE node_execution_id = ?1 AND event_type = 'started'",
+            [child.node_execution_id.as_str()],
         )
         .unwrap();
     let repository = SqliteWorkspaceTreeRepository::new(
@@ -2068,7 +1972,7 @@ pub async fn test_sessionタブ詳細_保存定義と異なる終了履歴を復
         &*repository,
         &WorkspaceIdentity::new("/repo"),
         &parent.tree_id,
-        &child.node_execution_id
+        child.node_execution_id.as_str()
     )
     .await
     .unwrap()
@@ -2083,7 +1987,7 @@ pub async fn test_sessionタブ詳細_保存定義と異なる終了履歴を復
             &*repository,
             &WorkspaceIdentity::new("/repo"),
             &parent.tree_id,
-            &meta.node_execution_id,
+            meta.node_execution_id.as_str(),
         )
         .await
         .unwrap()
@@ -2091,7 +1995,7 @@ pub async fn test_sessionタブ詳細_保存定義と異なる終了履歴を復
         let listed = releashd::test_support::integration::workspace::node_for_execution(
             &*repository,
             &WorkspaceIdentity::new("/repo"),
-            &meta.node_execution_id,
+            meta.node_execution_id.as_str(),
         )
         .await
         .unwrap()
@@ -2109,8 +2013,7 @@ pub async fn test_sessionタブ詳細_保存定義と異なる終了履歴を復
 #[tokio::test]
 pub async fn test_旧会話参照照会_追記された紐付けと再試行と削除を反映する() {
     use releashd::test_support::integration::workflow::{
-        append_single_fact, NodeDefinition, NodeFactMeta, NodeKindName, SessionAttachedFact,
-        StartedFact, TreeRootFact, WorkflowDefinitionContent,
+        append_single_fact, NodeDefinition, SessionAttachedFact,
     };
     // Given
     let directory = tempfile::tempdir().unwrap();
@@ -2120,44 +2023,27 @@ pub async fn test_旧会話参照照会_追記された紐付けと再試行と�
     ))
     .unwrap();
     let tree = "00000000-0000-4000-8000-000000002080";
-    let first = NodeFactMeta {
-        tree_id: tree.into(),
-        node_execution_id: "00000000-0000-4000-8000-000000002081".into(),
-        node_name: "main".into(),
-        kind: NodeKindName::Session,
-        parent_id: None,
-        attempt: 1,
-    };
-    let mut next = first.clone();
-    next.node_execution_id = "00000000-0000-4000-8000-000000002082".into();
-    next.attempt = 2;
-    append_single_fact(
-        &store,
-        &first,
-        &NodeFact::Started(StartedFact {
-            root: Some(Box::new(TreeRootFact {
-                repository_root: None,
-                workspace_identity: "/repo".into(),
-                worktree_path: "/repo".into(),
-                request: String::new(),
-                workflow_name: "main".into(),
-                definition: Some(WorkflowDefinitionContent {
-                    entry: "main".into(),
-                    nodes: vec![NodeDefinition {
-                        name: "main".into(),
-                        ..Default::default()
-                    }],
-                    ..Default::default()
-                }),
-                launched_as: ExecutionTreeLaunch::Workflow,
-            })),
-            parent: None,
-            worktree: None,
-        }),
-        1000,
-    )
-    .await
-    .unwrap();
+    let start = root_start(
+        tree,
+        "00000000-0000-4000-8000-000000002081",
+        "/repo",
+        WorkflowDefinitionContent {
+            name: "main".into(),
+            entry: "main".into(),
+            nodes: vec![NodeDefinition {
+                name: "main".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+        1.0,
+    );
+    let retry = retry_start(&start, "00000000-0000-4000-8000-000000002082", 3.0);
+    append_canonical_events(&store, std::slice::from_ref(&start))
+        .await
+        .unwrap();
+    let first = start.meta;
+    let next = retry.meta;
     let repository = SqliteWorkspaceTreeRepository::new(
         store.clone(),
         std::sync::Arc::new(FailureRecordStore::default()),
@@ -2165,7 +2051,7 @@ pub async fn test_旧会話参照照会_追記された紐付けと再試行と�
     let query = service(&store);
     let ids = vec![
         tree.into(),
-        first.node_execution_id.clone(),
+        first.node_execution_id.to_string(),
         "missing".into(),
     ];
     // When / Then
@@ -2192,7 +2078,7 @@ pub async fn test_旧会話参照照会_追記された紐付けと再試行と�
     let alias = before
         .nodes()
         .iter()
-        .find(|node| node.node_execution_id.as_deref() == Some(&first.node_execution_id))
+        .find(|node| node.node_execution_id.as_deref() == Some(first.node_execution_id.as_str()))
         .unwrap()
         .id
         .clone();
@@ -2237,14 +2123,7 @@ pub async fn test_旧会話参照照会_追記された紐付けと再試行と�
     // When
     for (meta, fact) in [
         (&first, NodeFact::RetryRequested),
-        (
-            &next,
-            NodeFact::Started(StartedFact {
-                root: None,
-                parent: None,
-                worktree: None,
-            }),
-        ),
+        (&next, retry.fact),
         (&next, attach("next-agent")),
     ] {
         append_single_fact(&store, meta, &fact, 3000).await.unwrap();
@@ -2254,7 +2133,10 @@ pub async fn test_旧会話参照照会_追記された紐付けと再試行と�
         .await;
     // Then
     assert_eq!(result.sessions[tree], "next-agent");
-    assert_eq!(result.sessions[&first.node_execution_id], "first-agent");
+    assert_eq!(
+        result.sessions[first.node_execution_id.as_str()],
+        "first-agent"
+    );
     assert_eq!(result.sessions[&alias], "first-agent");
     assert!(result.failures.is_empty());
     // When
@@ -2330,7 +2212,7 @@ pub async fn test_sessionタブ詳細_再試行した親の旧委任子と動的
                 &*repository,
                 &WorkspaceIdentity::new("/repo"),
                 &target.tree_id,
-                &target.node_execution_id,
+                target.node_execution_id.as_str(),
             )
             .await
             .unwrap()
@@ -2338,7 +2220,7 @@ pub async fn test_sessionタブ詳細_再試行した親の旧委任子と動的
             let list = releashd::test_support::integration::workspace::node_for_execution(
                 &*repository,
                 &WorkspaceIdentity::new("/repo"),
-                &target.node_execution_id,
+                target.node_execution_id.as_str(),
             )
             .await
             .unwrap()
@@ -2395,7 +2277,7 @@ pub async fn test_旧会話参照照会_保持した動的並列の親と出現�
     // Given
     let boundary = records
         .iter()
-        .position(|record| record.meta.node_name == "judge")
+        .position(|record| matches!(record.meta.node_name.as_str(), "judge#0#0" | "judge#0#1"))
         .unwrap()
         + 1;
     let workspace = WorkspaceIdentity::new("/repo");
@@ -2404,7 +2286,9 @@ pub async fn test_旧会話参照照会_保持した動的並列の親と出現�
         append_single_fact(&store, &record.meta, &record.fact, record.timestamp_ms)
             .await
             .unwrap();
-        if matches!(record.fact, NodeFact::Started(_)) && record.meta.node_name == "judge" {
+        if matches!(record.fact, NodeFact::Started(_))
+            && matches!(record.meta.node_name.as_str(), "judge#0#0" | "judge#0#1")
+        {
             let session = format!("agent-{}", record.meta.node_execution_id);
             append_single_fact(
                 &store,
@@ -2419,7 +2303,7 @@ pub async fn test_旧会話参照照会_保持した動的並列の親と出現�
             )
             .await
             .unwrap();
-            expected.insert(record.meta.node_execution_id.clone(), session);
+            expected.insert(record.meta.node_execution_id.to_string(), session);
         }
         if position + 1 == boundary {
             // When: retain the dynamic parent and first occurrence before appending the next.
@@ -2456,9 +2340,9 @@ pub async fn test_旧会話参照照会_保持した動的並列の親と出現�
     rusqlite::Connection::open(directory.path().join("local-event-store.sqlite3")).unwrap()
         .execute("UPDATE node_events SET detail = 'broken' WHERE node_execution_id = ?1 AND event_type = 'started'", [first]).unwrap();
     let query = service(&store);
-    let root = &records[0].meta.node_execution_id;
+    let root = records[0].meta.node_execution_id.as_str();
     let mut damaged_ids = ids;
-    damaged_ids.push(root.clone());
+    damaged_ids.push(root.to_string());
     let damaged = query.resolve_session_nodes(&workspace, &damaged_ids).await;
     assert_eq!(damaged.sessions.len(), 1);
     assert_eq!(damaged.sessions[root], "dynamic-parent-agent");
@@ -2598,7 +2482,7 @@ pub async fn test_session更新時刻_兄弟合成子の承認を差分で反映
             &*repository,
             &WorkspaceIdentity::new("/other"),
             &other[0].meta.tree_id,
-            &other[0].meta.node_execution_id,
+            other[0].meta.node_execution_id.as_str(),
         )
         .await
         .unwrap()
@@ -2691,7 +2575,7 @@ pub async fn test_隔離sessionの成果再提出_受理済みworktree情報を�
             &*repository,
             &workspace,
             &record.meta.tree_id,
-            &record.meta.node_execution_id,
+            record.meta.node_execution_id.as_str(),
         )
         .await
         .unwrap()
@@ -2699,7 +2583,7 @@ pub async fn test_隔離sessionの成果再提出_受理済みworktree情報を�
         let listed = releashd::test_support::integration::workspace::node_for_execution(
             &*repository,
             &workspace,
-            &record.meta.node_execution_id,
+            record.meta.node_execution_id.as_str(),
         )
         .await
         .unwrap()
@@ -2905,10 +2789,7 @@ pub async fn test_旧会話参照照会_未発見の単独参照で全workspace�
 
 #[tokio::test]
 pub async fn test_workflow一覧_fact_storeから項目と順序と絞り込みを復元する() {
-    use releashd::test_support::integration::workflow::{
-        append_facts_for_events, ExecutionStatusFilter, NodeKindName, WorkflowDefinitionContent,
-        WorkflowEvent,
-    };
+    use releashd::test_support::integration::workflow::ExecutionStatusFilter;
     // Given
     let directory = tempfile::tempdir().unwrap();
     let store = LocalEventStore::open(LocalEventStoreConfig::production(
@@ -2934,33 +2815,13 @@ pub async fn test_workflow一覧_fact_storeから項目と順序と絞り込み�
                 "name: listed\ndescription: test\nnodes:\n  main: {command: 'true'}\n",
             )
             .unwrap();
-        let mut events = vec![WorkflowEvent::ExecutionStarted {
-            repository_root: None,
-            execution_id: id.into(),
-            workflow_name: "listed".into(),
-            worktree_path: workspace.into(),
-            request: String::new(),
-            definition,
-            timestamp: started,
-        }];
-        events.push(WorkflowEvent::NodeStarted {
-            execution_id: id.into(),
-            node_execution_id: format!("{id}-main"),
-            node_name: "main".into(),
-            kind: NodeKindName::Command,
-            attempt: 1,
-            parent: None,
-            worktree: None,
-            timestamp: started,
-        });
+        let start = root_start(id, &format!("{id}-main"), workspace, definition, started);
+        let completed_fact = recorded(&start.meta, NodeFact::ExecutionCompleted, 10.0);
+        let mut facts = vec![start];
         if completed {
-            events.push(WorkflowEvent::ExecutionCompleted {
-                execution_id: id.into(),
-                total_token_usage: Default::default(),
-                timestamp: 10.0,
-            });
+            facts.push(completed_fact);
         }
-        append_facts_for_events(&store, &events).await.unwrap();
+        append_canonical_events(&store, &facts).await.unwrap();
     }
     // When
     let all = query.execution_records(None, None).await.unwrap();
@@ -2999,13 +2860,16 @@ pub async fn test_workflow一覧_fact_storeから項目と順序と絞り込み�
         .all(|record| record.workflow_name == "listed" && record.worktree_path == "/repo"));
 
     // When
-    append_facts_for_events(
+    let records = releashd::test_support::integration::workflow::read_tree_records(&store, "a")
+        .await
+        .unwrap();
+    append_canonical_events(
         &store,
-        &[WorkflowEvent::ExecutionCompleted {
-            execution_id: "a".into(),
-            total_token_usage: Default::default(),
-            timestamp: 20.0,
-        }],
+        &[recorded(
+            &records[0].meta,
+            NodeFact::ExecutionCompleted,
+            20.0,
+        )],
     )
     .await
     .unwrap();

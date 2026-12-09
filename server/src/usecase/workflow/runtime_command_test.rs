@@ -1,6 +1,5 @@
 pub(crate) mod tests {
     use super::super::*;
-    use crate::domain::workflow::WorkflowDefinitionContent;
     use std::sync::Mutex;
 
     mod runtime_command_tests {
@@ -18,23 +17,23 @@ pub(crate) mod tests {
         #[tokio::test]
         async fn test_workflow診断失敗_stopと起動登録を拒否する() {
             // Given
-            let gateway = Arc::new(FakeRuntimeGateway {
+            let gateway = Arc::new(TestTrees {
                 failure: Some(WorkflowError::Diagnostics(Vec::new())),
                 ..Default::default()
             });
-            let usecase = WorkflowRuntimeUsecase::new(
+            let usecase = runtime(
                 gateway,
-                Arc::new(crate::usecase::workflow::NoopArchiveRepository),
+                crate::test_support::state_subscription::test_subscriptions(),
             );
             // When / Then
             assert_eq!(ProviderExecutionTreeStopTransaction::commit_provider_stop(
                 &usecase, ProviderExecutionTreeStopCommand {
-                    tree_id: "tree".into(), node_execution_id: "node".into(),
+                    tree_id: TREE.into(), node_execution_id: "node".into(),
                     agent_session_id: "session".into(), binding_id: "binding".into(),
                 }, Vec::new(),
             ).await.err().unwrap(), crate::usecase::provider_lifecycle::ProviderLifecycleIngressUsecaseError::InvalidInput);
             assert_eq!(
-                StartedExecutionTreeRegistrar::register_started_execution_tree(&usecase, "tree")
+                StartedExecutionTreeRegistrar::register_started_execution_tree(&usecase, TREE)
                     .await
                     .unwrap_err(),
                 StartedExecutionTreeRegistrationError::Corrupt
@@ -45,12 +44,8 @@ pub(crate) mod tests {
         async fn test_workflow失敗_stopと起動登録で元の分類を保持する() {
             // Given
             for error in [
-                WorkflowError::Technical(
-                    crate::common::operation_context::OperationStopped::Expired.into(),
-                ),
-                WorkflowError::Technical(
-                    crate::common::operation_context::OperationStopped::Cancelled.into(),
-                ),
+                WorkflowError::from(crate::common::operation_context::OperationStopped::Expired),
+                WorkflowError::from(crate::common::operation_context::OperationStopped::Cancelled),
                 WorkflowError::technical("internal"),
                 WorkflowError::Editor(crate::domain::external_editor::EditorError::Launch(
                     "launch".into(),
@@ -83,26 +78,28 @@ pub(crate) mod tests {
                     ) => failure.clone(),
                     error => StorageFailure {
                         nature: match error {
-                            WorkflowError::Technical(failure) => failure.nature,
+                            WorkflowError::Technical(
+                                crate::domain::workflow::WorkflowTechnicalFailure::Failure(failure),
+                            ) => failure.nature,
                             _ => TechnicalFailureNature::Other,
                         },
                         source: StorageFailureSource::Workflow(Box::new(error.clone())),
                         context: None,
                     },
                 };
-                let gateway = Arc::new(FakeRuntimeGateway {
+                let gateway = Arc::new(TestTrees {
                     failure: Some(error),
                     ..Default::default()
                 });
-                let usecase = WorkflowRuntimeUsecase::new(
+                let usecase = runtime(
                     gateway,
-                    Arc::new(crate::usecase::workflow::NoopArchiveRepository),
+                    crate::test_support::state_subscription::test_subscriptions(),
                 );
                 // When / Then
                 let stop = ProviderExecutionTreeStopTransaction::commit_provider_stop(
                     &usecase,
                     ProviderExecutionTreeStopCommand {
-                        tree_id: "tree".into(),
+                        tree_id: TREE.into(),
                         node_execution_id: "node".into(),
                         agent_session_id: "session".into(),
                         binding_id: "binding".into(),
@@ -125,7 +122,7 @@ pub(crate) mod tests {
                 }
                 assert_eq!(
                     match StartedExecutionTreeRegistrar::register_started_execution_tree(
-                        &usecase, "tree"
+                        &usecase, TREE
                     )
                     .await
                     .unwrap_err()
@@ -139,192 +136,131 @@ pub(crate) mod tests {
         }
     }
 
+    const TREE: &str = "00000000-0000-4000-8000-000000000001";
+    use crate::domain::workflow::entities::workflow_execution::ExecutionTree;
+    use crate::domain::workflow::{
+        ExecutionTreeId, ExecutionTreeRepository, ExecutionTreeRevision, NodeExecutionId,
+        PendingNodeFact,
+    };
     #[derive(Default)]
-    pub(crate) struct FakeRuntimeGateway {
+    pub(crate) struct TestTrees {
         calls: Mutex<Vec<&'static str>>,
         failure: Option<WorkflowError>,
-        advance_failure: Option<WorkflowError>,
-        execution: Option<crate::domain::workflow::entities::workflow_execution::ExecutionTree>,
+        execution: Option<ExecutionTree>,
     }
-
     #[async_trait::async_trait]
-    impl WorkflowStartExecutionGateway for FakeRuntimeGateway {
-        async fn resolve_start_execution_worktree(
-            &self,
-            worktree_path: String,
-        ) -> Result<String, WorkflowError> {
-            self.calls.lock().unwrap().push("resolve_worktree");
-            Ok(worktree_path)
+    impl ExecutionTreeRepository for TestTrees {
+        fn next_id(&self) -> ExecutionTreeId {
+            ExecutionTreeId::new(TREE).unwrap()
         }
-
-        async fn resolve_start_execution_workflow(
-            &self,
-            _workflow_name: &str,
-        ) -> Result<WorkflowDefinitionContent, WorkflowError> {
-            self.calls.lock().unwrap().push("resolve_workflow");
-            Ok(WorkflowDefinitionContent::default())
-        }
-
-        async fn start_resolved_execution(
-            &self,
-            _command: ResolvedStartExecutionCommand,
-        ) -> Result<String, WorkflowError> {
+        async fn append_start(&self, facts: &[PendingNodeFact]) -> Result<(), WorkflowError> {
+            assert!(facts
+                .iter()
+                .any(|f| matches!(f.fact, crate::domain::workflow::NodeFact::Started(_))));
             self.calls.lock().unwrap().push("start");
-            Ok("00000000-0000-0000-0000-000000000001".to_string())
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl WorkflowControlPlaneGateway for FakeRuntimeGateway {
-        fn node_process_presence(
-            &self,
-            _execution: &crate::domain::workflow::entities::workflow_execution::ExecutionTree,
-            _id: &str,
-        ) -> Result<
-            crate::domain::workflow::NodeProcessPresence,
-            crate::domain::workflow::WorkflowError,
-        > {
-            Ok(crate::domain::workflow::NodeProcessPresence::ConfirmedAbsent)
-        }
-        fn worktree_exists(
-            &self,
-            _path: &str,
-        ) -> Result<bool, crate::domain::workflow::WorkflowError> {
-            Ok(true)
-        }
-        async fn session_conversation_exists(
-            &self,
-            _session_id: &str,
-        ) -> Result<bool, crate::domain::workflow::WorkflowError> {
-            Ok(true)
-        }
-        async fn resume_session_process(
-            &self,
-            _execution_id: &str,
-            _node_id: &str,
-            _session_id: &str,
-        ) -> Result<(), crate::domain::workflow::WorkflowError> {
             Ok(())
         }
-
-        fn current_timestamp(&self) -> f64 {
-            100.0
-        }
-
-        fn new_node_execution_id(&self) -> String {
-            "node-execution-test".to_string()
-        }
-
-        async fn resolve_workflow_execution_id(
+        async fn find(
             &self,
-            _node_execution_id: &str,
-        ) -> Result<Option<String>, WorkflowError> {
-            Err(WorkflowError::technical(
-                "control plane is not used by this test",
-            ))
-        }
-
-        async fn load_active_execution(
-            &self,
-            _execution_id: &str,
-        ) -> Result<
-            Option<crate::domain::workflow::entities::workflow_execution::ExecutionTree>,
-            WorkflowError,
-        > {
+            _: &ExecutionTreeId,
+        ) -> Result<Option<(ExecutionTree, ExecutionTreeRevision)>, WorkflowError> {
             self.calls.lock().unwrap().push("load_active");
             if let Some(error) = &self.failure {
                 return Err(error.clone());
             }
-            Ok(self.execution.clone())
+            Ok(self
+                .execution
+                .clone()
+                .map(|tree| (tree, ExecutionTreeRevision::new(1))))
         }
-
-        async fn register_started_execution_tree(
+        async fn find_tree_id_of_node(
             &self,
-            _tree_id: &str,
-        ) -> Result<(), WorkflowError> {
-            if let Some(error) = &self.failure {
-                return Err(error.clone());
-            }
-            Err(WorkflowError::technical(
-                "control plane is not used by this test",
-            ))
-        }
-
-        async fn approval_persisted(
-            &self,
-            _execution_id: &str,
-            _node_name: &str,
-            _node_execution_id: Option<&str>,
-        ) -> Result<bool, WorkflowError> {
-            Err(WorkflowError::technical(
-                "control plane is not used by this test",
-            ))
-        }
-
-        fn configured_secret_values(&self) -> Vec<String> {
-            Vec::new()
-        }
-
-        async fn commit_control_plane(
-            &self,
-            commit: crate::usecase::workflow::control_plane::WorkflowControlPlaneCommit,
-        ) -> Result<crate::usecase::workflow::runtime_snapshot::RuntimeCommitSnapshot, WorkflowError>
-        {
-            self.calls.lock().unwrap().push("commit");
-            Ok(
-                crate::usecase::workflow::runtime_snapshot::RuntimeCommitSnapshot::from_execution(
-                    &commit.after,
-                )
-                .unwrap(),
-            )
-        }
-
-        async fn finish_control_plane_commit(
-            &self,
-            _worktree_path: &str,
-            _snapshot: &crate::usecase::workflow::runtime_snapshot::RuntimeCommitSnapshot,
-            _outcome: Option<
-                crate::domain::workflow::entities::workflow_execution::ExecutionAdvanceDecision,
-            >,
-        ) -> Result<(), WorkflowError> {
-            self.calls.lock().unwrap().push("advance");
-            match &self.advance_failure {
-                Some(error) => Err(error.clone()),
-                None => Ok(()),
-            }
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl crate::usecase::workflow::ports::ExecutionTreeProcessGateway for FakeRuntimeGateway {
-        async fn continue_execution_tree(&self, _: &str) -> Result<(), WorkflowError> {
-            unreachable!("restore is not used by this fixture")
-        }
-
-        async fn stop_execution_tree_processes(&self, _: &str) -> Result<(), WorkflowError> {
-            unreachable!("process cleanup is not used by this fixture")
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl WorkflowRuntimeStateGateway for FakeRuntimeGateway {
-        #[cfg(test)]
-        async fn get_state_by_execution_id(
-            &self,
-            _execution_id: &str,
-        ) -> Result<Option<WorkflowRuntimeSnapshot>, WorkflowError> {
-            self.calls.lock().unwrap().push("state_by_execution");
+            _: &NodeExecutionId,
+        ) -> Result<Option<ExecutionTreeId>, WorkflowError> {
+            self.calls.lock().unwrap().push("find_tree");
             Ok(None)
         }
-    }
-
-    #[async_trait::async_trait]
-    impl WorkflowRuntimeShutdownGateway for FakeRuntimeGateway {
-        async fn shutdown_active_commands(&self) {
-            self.calls.lock().unwrap().push("shutdown_active_commands");
+        async fn append(
+            &self,
+            _: &ExecutionTreeId,
+            revision: ExecutionTreeRevision,
+            facts: &[PendingNodeFact],
+        ) -> Result<ExecutionTreeRevision, WorkflowError> {
+            assert!(facts
+                .iter()
+                .any(|f| matches!(f.fact, crate::domain::workflow::NodeFact::StopReceived(_))));
+            self.calls.lock().unwrap().push("commit");
+            Ok(ExecutionTreeRevision::new(
+                revision.get() + facts.len() as i64,
+            ))
         }
     }
 
+    pub(crate) fn runtime(
+        trees: Arc<TestTrees>,
+        subscriptions: crate::usecase::state_subscription::StateSubscriptionUsecase,
+    ) -> WorkflowRuntimeUsecase {
+        use crate::usecase::workflow::test_helpers::{
+            definition, test_progress, FakeDefinitionRepository, FakeFacetRepository,
+            NoopArchiveRepository,
+        };
+        let definitions = Arc::new(FakeDefinitionRepository::default());
+        use crate::domain::workflow::{
+            ChildEntry, CommandSpec, FanoutSpec, ItemsSource, NodeDefinition, NodeKind,
+            WorkflowDefinitionContent,
+        };
+        let workflow = WorkflowDefinitionContent {
+            name: "wf".into(),
+            description: "test".into(),
+            nodes: vec![
+                NodeDefinition {
+                    name: "main".into(),
+                    kind: NodeKind::Fanout(FanoutSpec {
+                        children: vec![ChildEntry::reference("leaf")],
+                        items: Some(ItemsSource::Literal(vec![])),
+                    }),
+                    ..Default::default()
+                },
+                NodeDefinition {
+                    name: "leaf".into(),
+                    kind: NodeKind::Command(CommandSpec {
+                        command: "true".into(),
+                        env: Default::default(),
+                    }),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        definitions.insert("wf", definition(workflow));
+        WorkflowRuntimeUsecase::new_with_worktree_operations(
+            crate::test_support::retry::test_retrying(),
+            test_progress(
+                trees,
+                subscriptions,
+                Arc::new(crate::usecase::workflow::test_helpers::TestWorkflowServices),
+            ),
+            crate::test_support::terminal_config(""),
+            Arc::new(NoopArchiveRepository),
+            Default::default(),
+            crate::usecase::workspace_state::test_support::test_session_tabs(),
+            Arc::new(
+                crate::usecase::agent_session::test_helpers::FixedAvailability {
+                    available: true,
+                    checks: Default::default(),
+                },
+            ),
+            Arc::new(FakeFacetRepository::default()),
+            definitions,
+            Arc::new(crate::usecase::workflow::test_helpers::TestWorkflowServices),
+        )
+    }
+    pub(crate) fn test_runtime() -> WorkflowRuntimeUsecase {
+        runtime(
+            Default::default(),
+            crate::test_support::state_subscription::test_subscriptions(),
+        )
+    }
     #[tokio::test]
     async fn test_provider停止_記録では進めず返した処理で実行木を進める() {
         use crate::domain::workflow::entities::workflow_execution::{
@@ -333,49 +269,43 @@ pub(crate) mod tests {
         use crate::domain::workflow::NodeKindName;
         use crate::usecase::provider_lifecycle::{
             ProviderExecutionTreeStopCommand, ProviderExecutionTreeStopTransaction,
-            ProviderLifecycleIngressUsecaseError,
         };
         // Given
-        let mut execution = ExecutionTree::restore_runtime(ExecutionTreeRestore {
-            id: "tree".into(),
-            workflow: serde_saphyr::from_str(
-                "name: test\ndescription: test\nnodes:\n  main: {session: {provider: codex}}\n",
-            )
-            .unwrap(),
-            ..Default::default()
-        });
+        use crate::domain::workflow::{
+            NodeDefinition, NodeKind, SessionSpec, WorkflowDefinitionContent,
+        };
+        let definition = WorkflowDefinitionContent { name: "test".into(), description: "test".into(), nodes: vec![NodeDefinition { name: "main".into(), kind: NodeKind::Session(SessionSpec { provider: crate::domain::provider_lifecycle::ProviderKind::Codex, ..Default::default() }),  ..Default::default() }],  ..Default::default() }.load(&mut crate::domain::workflow::entities::workflow_execution::test_helpers::definition_id_source()).unwrap();
+        let entry = definition.entry().clone();
+        let mut execution =
+            ExecutionTree::restore_runtime(ExecutionTreeRestore::started(TREE.into(), definition));
+        let id = NodeExecutionId::new("node".into()).unwrap();
         execution
             .begin_node_attempt(
+                entry,
                 "main".into(),
                 NodeKindName::Session,
                 1,
                 None,
-                "node".into(),
+                id.clone(),
                 1.0,
             )
             .unwrap();
-        execution.attach_node_session("node", "session".into(), 2.0);
-        for (advance_failure, expected) in [
-            (None, Ok(())),
-            (
-                Some(WorkflowError::InvalidState("advance".into())),
-                Err(ProviderLifecycleIngressUsecaseError::InvalidInput),
-            ),
-        ] {
-            let gateway = Arc::new(FakeRuntimeGateway {
-                execution: Some(execution.clone()),
-                advance_failure,
+        execution
+            .attach_node_session(&id, "session".into(), 2.0)
+            .unwrap();
+        {
+            let gateway = Arc::new(TestTrees {
+                execution: Some(execution),
                 ..Default::default()
             });
-            let usecase = WorkflowRuntimeUsecase::new(
-                gateway.clone(),
-                Arc::new(crate::usecase::workflow::NoopArchiveRepository),
-            );
+            let subscriptions = crate::test_support::state_subscription::test_subscriptions();
+            let mut changes = crate::test_support::state_subscription::changes(&subscriptions);
+            let usecase = runtime(gateway.clone(), subscriptions);
             // When
             let follow_up = usecase
                 .commit_provider_stop(
                     ProviderExecutionTreeStopCommand {
-                        tree_id: "tree".into(),
+                        tree_id: TREE.into(),
                         node_execution_id: "node".into(),
                         agent_session_id: "session".into(),
                         binding_id: "binding".into(),
@@ -389,11 +319,9 @@ pub(crate) mod tests {
                 *gateway.calls.lock().unwrap(),
                 vec!["load_active", "commit"]
             );
-            assert_eq!(follow_up.await, expected);
-            assert_eq!(
-                *gateway.calls.lock().unwrap(),
-                vec!["load_active", "commit", "advance"]
-            );
+            assert!(changes.try_recv().is_err());
+            follow_up.await.unwrap();
+            assert!(changes.try_recv().is_ok());
         }
     }
 
@@ -403,19 +331,18 @@ pub(crate) mod tests {
             ProviderExecutionTreeStopCommand, ProviderExecutionTreeStopTransaction,
         };
         // Given
-        let gateway = Arc::new(FakeRuntimeGateway {
-            advance_failure: Some(WorkflowError::InvalidState("must not advance".into())),
+        let gateway = Arc::new(TestTrees {
             ..Default::default()
         });
-        let usecase = WorkflowRuntimeUsecase::new(
+        let usecase = runtime(
             gateway.clone(),
-            Arc::new(crate::usecase::workflow::NoopArchiveRepository),
+            crate::test_support::state_subscription::test_subscriptions(),
         );
         // When
         let follow_up = usecase
             .commit_provider_stop(
                 ProviderExecutionTreeStopCommand {
-                    tree_id: "missing".into(),
+                    tree_id: TREE.into(),
                     node_execution_id: "node".into(),
                     agent_session_id: "session".into(),
                     binding_id: "binding".into(),
@@ -432,57 +359,32 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn runtime_usecase_delegates_runtime_commands() {
-        let gateway = Arc::new(FakeRuntimeGateway::default());
-        let usecase = WorkflowRuntimeUsecase::new(
+        let gateway = Arc::new(TestTrees::default());
+        let usecase = runtime(
             gateway.clone(),
-            Arc::new(crate::usecase::workflow::NoopArchiveRepository),
+            crate::test_support::state_subscription::test_subscriptions(),
         );
 
-        let _ = usecase
+        let repo = tempfile::tempdir().unwrap();
+        git2::Repository::init(repo.path()).unwrap();
+        let id = usecase
             .start_execution(StartExecutionCommand {
-                workflow_name: "wf".to_string(),
-                worktree_path: "/tmp/wt".to_string(),
+                workflow_name: "wf".into(),
+                worktree_path: repo.path().to_str().unwrap().into(),
                 request: None,
             })
             .await
             .unwrap();
-        let _ = usecase
-            .get_state_by_execution_id("00000000-0000-0000-0000-000000000001")
-            .await
-            .unwrap();
-        assert_eq!(
-            gateway.calls.lock().unwrap().as_slice(),
-            [
-                "resolve_worktree",
-                "resolve_workflow",
-                "start",
-                "state_by_execution"
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn runtime_usecase_delegates_active_command_shutdown() {
-        let gateway = Arc::new(FakeRuntimeGateway::default());
-        let usecase = WorkflowRuntimeUsecase::new(
-            gateway.clone(),
-            Arc::new(crate::usecase::workflow::NoopArchiveRepository),
-        );
-
-        usecase.shutdown_active_commands().await;
-
-        assert_eq!(
-            gateway.calls.lock().unwrap().as_slice(),
-            ["shutdown_active_commands"]
-        );
+        assert_eq!(id, TREE);
+        assert_eq!(*gateway.calls.lock().unwrap(), ["start"]);
     }
 
     #[tokio::test]
     async fn start_execution_rejects_invalid_workflow_name_before_gateway() {
-        let gateway = Arc::new(FakeRuntimeGateway::default());
-        let usecase = WorkflowRuntimeUsecase::new(
+        let gateway = Arc::new(TestTrees::default());
+        let usecase = runtime(
             gateway.clone(),
-            Arc::new(crate::usecase::workflow::NoopArchiveRepository),
+            crate::test_support::state_subscription::test_subscriptions(),
         );
 
         let err = usecase
@@ -500,10 +402,10 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn runtime_preflight_rejects_invalid_mutations_before_gateway() {
-        let gateway = Arc::new(FakeRuntimeGateway::default());
-        let usecase = WorkflowRuntimeUsecase::new(
+        let gateway = Arc::new(TestTrees::default());
+        let usecase = runtime(
             gateway.clone(),
-            Arc::new(crate::usecase::workflow::NoopArchiveRepository),
+            crate::test_support::state_subscription::test_subscriptions(),
         );
 
         let approval_err = usecase
@@ -522,29 +424,12 @@ pub(crate) mod tests {
                 node_execution_id: "node-execution-1".to_string(),
                 artifact: Some(crate::usecase::workflow::command::SubmitOutputArtifact {
                     contract: " ".to_string(),
-                    value: serde_json::json!({}),
+                    value: crate::domain::workflow::WorkflowValue::Object(Default::default()),
                 }),
             })
             .await
             .unwrap_err();
         assert!(matches!(submit_err, WorkflowError::Validation(_)));
-
-        assert!(gateway.calls.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn runtime_preflight_rejects_invalid_queries_before_gateway() {
-        let gateway = Arc::new(FakeRuntimeGateway::default());
-        let usecase = WorkflowRuntimeUsecase::new(
-            gateway.clone(),
-            Arc::new(crate::usecase::workflow::NoopArchiveRepository),
-        );
-
-        let execution_err = usecase
-            .get_state_by_execution_id("not-a-uuid")
-            .await
-            .unwrap_err();
-        assert!(matches!(execution_err, WorkflowError::Validation(_)));
 
         assert!(gateway.calls.lock().unwrap().is_empty());
     }

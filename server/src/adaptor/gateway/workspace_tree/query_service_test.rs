@@ -139,7 +139,8 @@ fn execution_summary_rejects_non_finite_timestamp() {
 #[test]
 fn test_隔離node詳細_実行中と成果物なし終端でもbranchとpathを公開する() {
     // Given
-    let expected = crate::domain::workflow::IsolatedWorktree::for_attempt("/repo", "isolated", 2);
+    let id = crate::domain::workflow::NodeExecutionId::new("isolated".into()).unwrap();
+    let expected = crate::domain::workflow::IsolatedWorktree::for_attempt("/repo", &id, 2);
     for status in [WorkspaceNodeStatus::Running, WorkspaceNodeStatus::Completed] {
         let mut node = child_node(
             "isolated",

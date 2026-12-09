@@ -2,6 +2,7 @@ use releashd::test_support::integration::process::spawn_shell_command;
 use releashd::test_support::integration::process::OutputLimit;
 use releashd::test_support::integration::workflow::render_parameter_references;
 use releashd::test_support::integration::workflow::WorkflowDefinitionContent;
+use releashd::test_support::integration::workflow::WorkflowValue;
 use serde_json::json;
 use serde_json::Value;
 use tempfile::TempDir;
@@ -18,16 +19,22 @@ pub async fn test_fanout集約command_fixtureのjqがmapの全slotのlgtmを判�
     let command = workflow.node_by_name("judge").unwrap().command().unwrap();
     let cwd = TempDir::new().unwrap();
 
-    for (reviews, expected) in [
-        (
-            json!({"review-a": {"lgtm": true}, "review-b": {"lgtm": true}}),
-            true,
-        ),
-        (
-            json!({"review-a": {"lgtm": true}, "review-b": {"lgtm": false}}),
-            false,
-        ),
-    ] {
+    for expected in [true, false] {
+        let reviews = WorkflowValue::Object(
+            [
+                (
+                    "review-a".into(),
+                    WorkflowValue::Object([("lgtm".into(), WorkflowValue::Boolean(true))].into()),
+                ),
+                (
+                    "review-b".into(),
+                    WorkflowValue::Object(
+                        [("lgtm".into(), WorkflowValue::Boolean(expected))].into(),
+                    ),
+                ),
+            ]
+            .into(),
+        );
         let bindings = [("reviews".to_string(), reviews)];
 
         // When

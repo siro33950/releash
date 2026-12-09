@@ -1285,26 +1285,42 @@ pub fn test_completion_delegate_無名sessionの自己artifactを正準名で配
                 .inputs[0]
                 .1 = InputSourceRef::node_artifact(source.replace("work", "main#0"));
             assert_eq!(workflow, expected_workflow);
-            let restored: WorkflowDefinitionContent =
-                serde_json::from_str(&serde_json::to_string(&workflow).unwrap()).unwrap();
-            releashd::test_support::integration::workflow::validate(&restored).unwrap();
-            let bindings = releashd::test_support::integration::workflow::resolve_entry_bindings(
-                Some(
-                    &restored
-                        .node_by_name(&owner.name)
-                        .unwrap()
-                        .completion
-                        .delegate
-                        .as_ref()
-                        .unwrap()
-                        .child_entry(),
-                ),
+            use releashd::test_support::integration::workflow as wf;
+            let encoded = serde_json::to_string(&wf::definition_yaml(&workflow)).unwrap();
+            let restored = serde_json::from_str::<wf::WorkflowDefinitionYaml>(&encoded)
+                .unwrap()
+                .into_content();
+            wf::validate(&restored).unwrap();
+            let resolved = restored.load(&mut wf::new_definition_id).unwrap();
+            let owner_id = resolved.ids_by_display_name(&owner.name).pop().unwrap();
+            let delegate = resolved
+                .node(&owner_id)
+                .unwrap()
+                .completion
+                .delegate
+                .as_ref()
+                .unwrap();
+            let entry = wf::ResolvedChildEntry {
+                node: delegate.child.clone(),
+                name: resolved.node(&delegate.child).unwrap().name.clone(),
+                inputs: delegate.inputs.clone(),
+                rules: Vec::new(),
+            };
+            let bindings = wf::resolve_entry_bindings(
+                Some(&entry),
+                &wf::WorkflowValue::Null,
+                &HashMap::new(),
                 &HashMap::from([(
-                    owner.name.clone(),
-                    serde_json::json!({"done": true, "task": "task", "child": {"detail": {"clean": true}}}),
+                    owner_id,
+                    wf::workflow_value_from_json(
+                        serde_json::json!({"done": true, "task": "task", "child": {"detail": {"clean": true}}}),
+                    ),
                 )]),
             );
-            assert_eq!(bindings, vec![("result".into(), expected)]);
+            assert_eq!(
+                bindings,
+                vec![("result".into(), wf::workflow_value_from_json(expected))]
+            );
         }
     }
 }
@@ -1941,14 +1957,26 @@ return r.workflow{ name = "wiring", description = "wiring", main = r.sequence{ c
             releashd::test_support::integration::workflow::validate_all(&loaded.workflow);
         let sequence = loaded.workflow.entry_node().unwrap().sequence().unwrap();
         let target_entry = &sequence.children[1];
+        use releashd::test_support::integration::workflow as wf;
+        let definition = loaded.workflow.load(&mut wf::new_definition_id).unwrap();
+        let source = definition.ids_by_display_name("source").pop().unwrap();
         let artifacts = HashMap::from([(
-            "source".to_string(),
-            serde_json::json!({"payload": {"nested": {"title": "resolved"}}}),
+            source,
+            wf::workflow_value_from_json(
+                serde_json::json!({"payload": {"nested": {"title": "resolved"}}}),
+            ),
         )]);
-
-        // When
-        let bindings = releashd::test_support::integration::workflow::resolve_entry_bindings(
-            Some(target_entry),
+        let bindings = wf::resolve_entry_bindings(
+            Some(
+                &definition
+                    .entry_node()
+                    .unwrap()
+                    .sequence()
+                    .unwrap()
+                    .children[1],
+            ),
+            &wf::WorkflowValue::Null,
+            &HashMap::new(),
             &artifacts,
         );
 
@@ -1960,7 +1988,10 @@ return r.workflow{ name = "wiring", description = "wiring", main = r.sequence{ c
         );
         assert_eq!(
             bindings,
-            vec![("title".to_string(), serde_json::json!("resolved"))]
+            vec![(
+                "title".to_string(),
+                wf::WorkflowValue::String("resolved".into())
+            )]
         );
     }
 
@@ -2244,26 +2275,38 @@ nodes:
 
         assert_eq!(loaded.workflow, yaml);
 
+        use releashd::test_support::integration::workflow as wf;
         use releashd::test_support::integration::workflow::workflow_execution_ExecutionTree as ExecutionTree;
         use releashd::test_support::integration::workflow::ExecutionTreeRestore;
-        let mut lua_execution = ExecutionTree::restore_runtime(ExecutionTreeRestore {
-            id: "execution".to_string(),
-            workflow: loaded.workflow,
-            ..ExecutionTreeRestore::default()
-        });
-        let mut yaml_execution = ExecutionTree::restore_runtime(ExecutionTreeRestore {
-            id: "execution".to_string(),
-            workflow: yaml,
-            ..ExecutionTreeRestore::default()
-        });
+        let definition_ids = || {
+            let mut id = 0;
+            move || {
+                id += 1;
+                wf::NodeDefinitionId::new(format!("00000000-0000-4000-8000-{id:012x}")).unwrap()
+            }
+        };
+        let mut lua_ids = definition_ids();
+        let mut yaml_ids = definition_ids();
+        let mut lua_execution = ExecutionTree::restore_runtime(ExecutionTreeRestore::started(
+            "execution".into(),
+            loaded.workflow.load(&mut lua_ids).unwrap(),
+        ));
+        let mut yaml_execution = ExecutionTree::restore_runtime(ExecutionTreeRestore::started(
+            "execution".into(),
+            yaml.load(&mut yaml_ids).unwrap(),
+        ));
         let mut lua_index = 0_u32;
         let mut yaml_index = 0_u32;
         let lua_started = lua_execution
             .start_root(
                 &mut || {
                     lua_index += 1;
-                    format!("node-{lua_index}")
+                    releashd::test_support::integration::workflow::NodeExecutionId::new(format!(
+                        "node-{lua_index}"
+                    ))
+                    .unwrap()
                 },
+                &mut lua_ids,
                 1.0,
             )
             .unwrap();
@@ -2271,8 +2314,12 @@ nodes:
             .start_root(
                 &mut || {
                     yaml_index += 1;
-                    format!("node-{yaml_index}")
+                    releashd::test_support::integration::workflow::NodeExecutionId::new(format!(
+                        "node-{yaml_index}"
+                    ))
+                    .unwrap()
                 },
+                &mut yaml_ids,
                 1.0,
             )
             .unwrap();

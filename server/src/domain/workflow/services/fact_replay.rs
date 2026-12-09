@@ -557,6 +557,7 @@ pub(super) fn apply_record(
         NodeFact::Started(started) => {
             aggregate.replay_started_fact(&record.meta, started, timestamp)
         }
+        NodeFact::ItemDefinitionsCreated(_) if aggregate.workflow.is_none() => Ok(()),
         NodeFact::ItemDefinitionsCreated(records) => aggregate
             .replay_item_definitions_created(id, records)
             .map_err(|e| e.to_string()),

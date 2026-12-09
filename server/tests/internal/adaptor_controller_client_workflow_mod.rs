@@ -560,14 +560,17 @@ pub(crate) mod tests {
         )
     }
 
-    #[test]
-    fn test_managed_worktree同期解決_repositoryの登録を削除するとworktreeを拒否する() {
+    #[tokio::test]
+    async fn test_managed_worktree解決_repositoryの登録を削除するとworktreeを拒否する() {
         // Given
         let (app, _data_dir, _store, worktree_path, repo_parent, _worktree_parent) =
             make_read_only_app_with_managed_worktree();
         let workflow = &app.client.app_state.as_ref().unwrap().workflow_usecase;
         assert_eq!(
-            workflow.resolve_worktree_path(&worktree_path).unwrap(),
+            workflow
+                .resolve_worktree_path(&worktree_path)
+                .await
+                .unwrap(),
             worktree_path
         );
         let config_repository = app.client.config_repository.as_ref().unwrap();
@@ -576,7 +579,7 @@ pub(crate) mod tests {
         config_repository.save(config).unwrap();
 
         // When
-        let result = workflow.resolve_worktree_path(&worktree_path);
+        let result = workflow.resolve_worktree_path(&worktree_path).await;
 
         // Then
         assert!(matches!(
@@ -597,8 +600,8 @@ pub(crate) mod tests {
             make_read_only_app_with_managed_worktree();
         let execution_id = uuid::Uuid::from_bytes([5; 16]).to_string();
         use releashd::test_support::integration::workflow::{
-            append_canonical_events, new_definition_id, ExecutionTreeLaunch, NodeExecutionId, NodeFact,
-            NodeFactMeta, PendingNodeFact, StartedFact, TreeRootFact,
+            append_canonical_events, new_definition_id, ExecutionTreeLaunch, NodeExecutionId,
+            NodeFact, NodeFactMeta, PendingNodeFact, StartedFact, TreeRootFact,
         };
         let definition = make_test_workflow("adapter-boundary")
             .load(&mut new_definition_id)

@@ -38,54 +38,6 @@ fn test_inputパラメータ参照_パラメータと多段fieldを受理する(
 }
 
 #[test]
-fn test_command_env_空mapを省略し既存snapshotを空mapとして読む() {
-    let snapshot = r#"{
-            "name":"wf",
-            "description":"",
-            "nodes":{"main":{"command":"true"}}
-        }"#;
-
-    let workflow = serde_json::from_str::<WorkflowDefinitionContent>(snapshot).unwrap();
-    let command = workflow.nodes[0].command_spec().unwrap();
-    assert!(command.env.is_empty());
-
-    let serialized = serde_json::to_value(&workflow).unwrap();
-    assert_eq!(serialized["nodes"]["main"]["command"], "true");
-    assert!(serialized["nodes"]["main"].get("env").is_none());
-}
-
-#[test]
-fn test_command_env_宣言をdefinition_snapshotで往復する() {
-    let workflow = crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(
-        r#"name: wf
-description: test
-nodes:
-  main:
-    command: printf
-    env:
-      DOC: document.body
-    input:
-      - document
-"#,
-    )
-    .unwrap();
-
-    let serialized = serde_json::to_string(&workflow).unwrap();
-    let restored = serde_json::from_str::<WorkflowDefinitionContent>(&serialized).unwrap();
-
-    assert_eq!(restored, workflow);
-    assert_eq!(
-        restored.nodes[0]
-            .command_spec()
-            .unwrap()
-            .env
-            .get(&EnvironmentVariableName::new("DOC").unwrap())
-            .map(InputParameterRef::as_string),
-        Some("document.body".to_string())
-    );
-}
-
-#[test]
 fn test_fanout_items_多段artifact参照を直列化表記で往復する() {
     // Given
     let source = "plan.payload.targets";
@@ -299,18 +251,18 @@ fn test_fanoutキー_itemsなしではエントリ名で相互解決する() {
 
     for (child_index, name) in ["a", "b"].into_iter().enumerate() {
         // When
-        let key = spec.artifact_key(FanoutSlot {
+        let key = spec.artifact_keys().key(FanoutSlot {
             item_index: None,
             child_index,
         });
-        let entry = spec.child_entry_for_artifact_key(name);
+        let entry = spec.artifact_keys().child_index(name);
 
         // Then
         assert_eq!(key.as_deref(), Some(name));
-        assert_eq!(entry, spec.children.get(child_index));
+        assert_eq!(entry, Some(child_index));
     }
-    assert_eq!(spec.child_entry_for_artifact_key("unknown"), None);
-    assert_eq!(spec.child_entry_for_artifact_key("0"), None);
+    assert_eq!(spec.artifact_keys().child_index("unknown"), None);
+    assert_eq!(spec.artifact_keys().child_index("0"), None);
 }
 
 #[test]
@@ -325,19 +277,20 @@ fn test_fanoutキー_itemsありでは単一と複数childrenをフラットな�
             for child_index in 0..spec.children.len() {
                 // When
                 let key = spec
-                    .artifact_key(FanoutSlot {
+                    .artifact_keys()
+                    .key(FanoutSlot {
                         item_index: Some(item_index),
                         child_index,
                     })
                     .unwrap();
-                let entry = spec.child_entry_for_artifact_key(&key);
+                let entry = spec.artifact_keys().child_index(&key);
 
                 // Then
                 assert_eq!(
                     key,
                     (item_index * spec.children.len() + child_index).to_string()
                 );
-                assert_eq!(entry, spec.children.get(child_index));
+                assert_eq!(entry, Some(child_index));
             }
         }
     }
@@ -363,7 +316,7 @@ fn test_fanoutキー_非正準な添字は解決しない() {
         "18446744073709551616",
     ] {
         // When
-        let entry = spec.child_entry_for_artifact_key(key);
+        let entry = spec.artifact_keys().child_index(key);
 
         // Then
         assert_eq!(entry, None, "{key}");
@@ -381,13 +334,13 @@ fn test_fanoutキー_空childrenと不正な座標は解決しない() {
 
         // When / Then
         assert_eq!(
-            spec.artifact_key(FanoutSlot {
+            spec.artifact_keys().key(FanoutSlot {
                 item_index: Some(0),
                 child_index: 0
             }),
             None
         );
-        assert_eq!(spec.child_entry_for_artifact_key("0"), None);
+        assert_eq!(spec.artifact_keys().child_index("0"), None);
     }
     let spec = FanoutSpec {
         children: vec![ChildEntry::reference("a"), ChildEntry::reference("b")],
@@ -408,7 +361,7 @@ fn test_fanoutキー_空childrenと不正な座標は解決しない() {
         },
     ] {
         // When / Then
-        assert_eq!(spec.artifact_key(slot), None);
+        assert_eq!(spec.artifact_keys().key(slot), None);
     }
 }
 
@@ -434,30 +387,6 @@ fn test_述語定義の保存_単一参照と合成とネストの構造と遷�
 }
 
 #[test]
-fn test_述語定義の保存_workflow全体の現在形式を再読込できる() {
-    // Given
-    let source =
-        include_str!("../../../adaptor/gateway/workflow/fixtures/valid/predicate-routing.yml");
-    for on in [
-        "passed",
-        "{and: [passed, details.passed]}",
-        "{or: [clean, skipped]}",
-        "{and: [passed, {or: [clean, skipped]}]}",
-    ] {
-        let workflow: WorkflowDefinitionContent =
-            crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(
-                &source.replace("{and: [passed, {or: [clean, skipped]}]}", on),
-            )
-            .unwrap();
-        // When
-        let serialized = serde_json::to_string(&workflow).unwrap();
-        let restored: WorkflowDefinitionContent = serde_json::from_str(&serialized).unwrap();
-        // Then
-        assert_eq!(restored, workflow);
-    }
-}
-
-#[test]
 fn test_completion要求_省略時は要求なしで承認要求だけが完了を保留する() {
     // Given
     for (completion, requires_approval) in [
@@ -470,7 +399,7 @@ fn test_completion要求_省略時は要求なしで承認要求だけが完了�
         };
         // When / Then
         assert_eq!(completion.is_empty(), !requires_approval);
-        assert_eq!(node.requires_approval_completion(), requires_approval);
+        assert_eq!(node.completion.requires_approval(), requires_approval);
     }
 }
 

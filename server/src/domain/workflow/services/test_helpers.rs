@@ -1,7 +1,7 @@
 use crate::domain::workflow::{
     NodeDefinitionId, NodeExecutionId, ResolvedWorkflowDefinition, WorkflowDefinitionContent,
 };
-fn execution_id(value: impl Into<String>) -> NodeExecutionId {
+pub(crate) fn execution_id(value: impl Into<String>) -> NodeExecutionId {
     NodeExecutionId::new(value.into()).unwrap()
 }
 fn load_definition(content: &WorkflowDefinitionContent) -> ResolvedWorkflowDefinition {
@@ -1332,11 +1332,96 @@ pub fn completed_fanout() -> crate::domain::workflow::NodeExecution {
             contract: None,
             value: WorkflowValue::String("old".into()),
             produced_at: 2.0,
+            request_id: None,
+            submitted_at: None,
         }),
         token_usage: None,
         parent: None,
         completion_signals: Default::default(),
         started_at: 1.0,
         completed_at: Some(2.0),
+    }
+}
+
+use crate::domain::workflow::{
+    ChildEntry, ExecutionParentRef, ExecutionTreeLaunch, NodeDefinition, NodeFactMeta, NodeKind,
+    NodeKindName, PendingNodeFact, SequenceSpec, StartedFact, TreeRootFact,
+};
+pub const TREE: &str = "00000000-0000-4000-8000-00000000e001";
+pub fn definition() -> WorkflowDefinitionContent {
+    WorkflowDefinitionContent {
+        name: "wf".to_string(),
+        description: String::new(),
+        schemas: Default::default(),
+        nodes: vec![
+            NodeDefinition {
+                name: "a".to_string(),
+                ..NodeDefinition::default()
+            },
+            NodeDefinition {
+                name: "run".to_string(),
+                kind: NodeKind::Command(crate::domain::workflow::CommandSpec {
+                    command: "true".to_string(),
+                    env: [(
+                        crate::domain::workflow::EnvironmentVariableName::new("DOC").unwrap(),
+                        crate::domain::workflow::InputParameterRef::new("document").unwrap(),
+                    )]
+                    .into_iter()
+                    .collect(),
+                }),
+                input: vec![crate::domain::workflow::InputParam {
+                    name: "document".to_string(),
+                    contract: None,
+                }],
+                ..NodeDefinition::default()
+            },
+            NodeDefinition {
+                name: "main".to_string(),
+                kind: NodeKind::Sequence(SequenceSpec {
+                    entry: None,
+                    children: vec![ChildEntry::reference("a"), ChildEntry::reference("run")],
+                }),
+                ..NodeDefinition::default()
+            },
+        ],
+        entry: "main".to_string(),
+    }
+}
+pub fn node_started(
+    node_execution_id: &str,
+    node_name: &str,
+    kind: NodeKindName,
+    parent: Option<ExecutionParentRef>,
+    timestamp: f64,
+) -> PendingNodeFact {
+    let workflow = load_definition(&definition());
+    let definition_id = workflow.ids_by_display_name(node_name).pop().unwrap();
+    let root = parent.is_none().then(|| {
+        Box::new(TreeRootFact {
+            repository_root: None,
+            workspace_identity: "/repo".into(),
+            worktree_path: "/repo".into(),
+            request: "please".into(),
+            workflow_name: workflow.name().into(),
+            definition: Some(workflow),
+            launched_as: ExecutionTreeLaunch::Workflow,
+        })
+    });
+    PendingNodeFact {
+        meta: NodeFactMeta {
+            tree_id: TREE.into(),
+            node_execution_id: NodeExecutionId::new(node_execution_id.into()).unwrap(),
+            node_name: node_name.into(),
+            kind,
+            attempt: 1,
+            parent_id: parent.as_ref().map(|parent| parent.parent_id.clone()),
+        },
+        timestamp,
+        fact: NodeFact::Started(StartedFact {
+            definition_id,
+            worktree: None,
+            parent,
+            root,
+        }),
     }
 }

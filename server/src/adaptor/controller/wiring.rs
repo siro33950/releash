@@ -327,10 +327,32 @@ pub fn build_workflow_runtime_usecase(
     ),
     crate::domain::workflow::WorkflowError,
 > {
+    let worktrees = Arc::new(
+        crate::adaptor::gateway::workflow::runtime_resolver::AppConfigManagedWorktreeResolver::new(
+            deps.git_usecase.clone(),
+            deps.app_config.clone(),
+        ),
+    );
+    build_workflow_runtime_with_worktrees(retrying, app, deps, daemon, workflows_dir, worktrees)
+}
+
+pub(crate) fn build_workflow_runtime_with_worktrees(
+    retrying: Arc<crate::usecase::retry::Retrying>,
+    app: crate::adaptor::gateway::workflow::workflow_host::WorkflowRuntimeDependencies,
+    deps: WorkflowRuntimeCommandGatewayDeps,
+    daemon: Arc<crate::adaptor::gateway::daemon::InMemoryDaemonRepository>,
+    workflows_dir: std::path::PathBuf,
+    worktrees: Arc<dyn ManagedWorktreeService>,
+) -> Result<
+    (
+        WorkflowRuntimeUsecase,
+        Option<Arc<crate::usecase::workflow::startup::WorkflowStartupUsecase>>,
+    ),
+    crate::domain::workflow::WorkflowError,
+> {
     use crate::adaptor::gateway::workflow::{
         node_session_boundary::ProviderWorkflowAgentSessionPort,
         runtime_command_gateway::{NodeDefinitionIds, NodeExecutionIds},
-        runtime_resolver::AppConfigManagedWorktreeResolver,
         startup_repository::StoredWorkflowStartupRepository,
     };
     use crate::usecase::workflow::execution_progress::{
@@ -344,10 +366,6 @@ pub fn build_workflow_runtime_usecase(
     let definitions = Arc::new(WorkflowDefinitionFileRepository::new(
         workflows_dir,
         facets_base_dir,
-    ));
-    let worktrees = Arc::new(AppConfigManagedWorktreeResolver::new(
-        deps.git_usecase,
-        deps.app_config.clone(),
     ));
     let store = app.store.clone().ok_or_else(|| {
         crate::domain::workflow::WorkflowError::technical("fact store unavailable")

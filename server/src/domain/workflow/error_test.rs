@@ -106,18 +106,6 @@ fn test_版競合_業務上の競合だけを返す() {
     // When / Then
     assert!(conflict.is_version_conflict());
     assert!(!WorkflowError::is_version_conflict(&storage));
-    for source in [
-        crate::domain::failure::StorageFailure::from(conflict.clone()),
-        crate::domain::failure::StorageFailure::from(
-            crate::domain::local_event::CommitBatchError::TreeHeadConflict,
-        ),
-    ] {
-        let error = crate::adaptor::gateway::shared::storage_failure::workflow_storage_error(
-            source,
-            "creation failed",
-        );
-        assert!(error.is_version_conflict());
-    }
 }
 
 #[test]

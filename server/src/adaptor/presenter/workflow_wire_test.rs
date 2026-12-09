@@ -16,7 +16,7 @@ pub(crate) mod tests {
             artifacts: vec![ArtifactView {
                 node_name: "request".to_string(),
                 contract: None,
-                value: serde_json::Value::String("review".to_string()),
+                value: crate::domain::workflow::WorkflowValue::String("review".to_string()),
                 produced_at: 1.0,
             }],
             fanouts: Vec::new(),
@@ -26,7 +26,12 @@ pub(crate) mod tests {
 
     #[test]
     fn workflow_execution_uses_canonical_camel_case_boundary() {
-        let value = serde_json::to_value(execution()).unwrap();
+        let value = crate::adaptor::presenter::client::from_message(
+            "releash.client.v1.WorkflowExecutionView",
+            &crate::adaptor::presenter::client::WorkflowExecutionView::try_from(execution())
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(value["id"], "execution-1");
         assert_eq!(value["status"], "running");
         assert_eq!(value["artifacts"][0]["nodeName"], "request");

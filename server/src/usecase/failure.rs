@@ -6,8 +6,12 @@ pub use crate::domain::failure::{BusinessFailure, Failure, FailureKey, WorkFailu
 pub const ATTEMPT_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 pub fn attempt_expired() -> WorkFailure {
-    WorkFailure {
-        kind: Failure::Technical(TechnicalFailureNature::TimedOut),
+    attempt_timeout().into()
+}
+
+pub(crate) fn attempt_timeout() -> crate::domain::failure::TechnicalFailure {
+    crate::domain::failure::TechnicalFailure {
+        nature: TechnicalFailureNature::TimedOut,
         message: "試行の期限（20秒）を超えました".into(),
     }
 }

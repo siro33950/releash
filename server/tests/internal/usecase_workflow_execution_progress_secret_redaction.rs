@@ -1,16 +1,18 @@
-use crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture;
-use releashd::test_support::integration::process::CommandRunOutput;
+use crate::usecase_workflow_execution_progress_test_helpers::Fixture;
 use releashd::test_support::integration::providers::ProviderExecutionTreeStopCommand;
 use releashd::test_support::integration::repository::ConfigSecretRepository;
 use releashd::test_support::integration::settings::AppConfig;
-use releashd::test_support::integration::workflow::build_command_artifact;
+use releashd::test_support::integration::workflow::command_artifact;
 use releashd::test_support::integration::workflow::ApprovalCommand;
+use releashd::test_support::integration::workflow::CommandOutput;
 use releashd::test_support::integration::workflow::NodeFact;
 
+use releashd::test_support::integration::providers::ProviderExecutionTreeStopTransaction;
 use releashd::test_support::integration::workflow::SubmitOutputArtifact;
 use releashd::test_support::integration::workflow::SubmitOutputCommand;
-use releashd::test_support::integration::workflow::WorkflowControlPlaneUsecase;
-use releashd::test_support::integration::workflow::WorkflowRuntimeCommandGateway;
+use releashd::test_support::integration::workflow::{
+    workflow_value_from_json, workflow_value_to_json,
+};
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -31,6 +33,7 @@ pub async fn test_workflowの秘匿_設定取得失敗でも表示とartifactと
                 .unwrap();
         let config: Arc<dyn ConfigSecretRepository> = Arc::new(AppConfig::new(config, path));
         fixture.app.secrets = Some(config.clone());
+        fixture.host = fixture.restarted_host();
         let token = "notion-value-1234";
 
         // When
@@ -42,10 +45,11 @@ pub async fn test_workflowの秘匿_設定取得失敗でも表示とartifactと
             &format!("echo {token}"),
             &secrets,
         );
-        let artifact = build_command_artifact(
+        let artifact = command_artifact(
             &BTreeMap::new(),
             None,
-            CommandRunOutput {
+            &CommandOutput {
+                stdout_value: None,
                 exit_code: 0,
                 stdout: token.into(),
                 stderr: token.into(),
@@ -56,8 +60,14 @@ pub async fn test_workflowの秘匿_設定取得失敗でも表示とartifactと
 
         // Then
         assert_eq!(display_command, "echo [REDACTED]");
-        assert_eq!(artifact.test_value()["stdout"], "[REDACTED]");
-        assert_eq!(artifact.test_value()["stderr"], "[REDACTED]");
+        assert_eq!(
+            artifact.value.as_object().unwrap()["stdout"].as_str(),
+            Some("[REDACTED]")
+        );
+        assert_eq!(
+            artifact.value.as_object().unwrap()["stderr"].as_str(),
+            Some("[REDACTED]")
+        );
         assert!(config
             .configured_secret_values()
             .unwrap()
@@ -80,7 +90,8 @@ schemas:
             .await;
         let snapshot = fixture
             .host
-            .get_state_by_execution_id(&fixture.app, &execution_id)
+            .progress
+            .test_load_execution(&execution_id)
             .await
             .unwrap();
         let node = snapshot
@@ -88,38 +99,32 @@ schemas:
             .iter()
             .find(|node| node.node_name == "main")
             .unwrap();
-        let control = WorkflowControlPlaneUsecase::new(
-            releashd::test_support::integration::platform::shared().clone(),
-            Arc::new(WorkflowRuntimeCommandGateway::new_with_driver(
-                fixture.app.clone(),
-                Arc::new(fixture.host.clone()),
-            )),
-        );
+        let control = &fixture.host.runtime;
 
         // When
         control
             .submit_output(SubmitOutputCommand {
-                node_execution_id: node.id.clone(),
+                node_execution_id: node.id.to_string(),
                 artifact: Some(SubmitOutputArtifact {
                     contract: "result".into(),
-                    value: serde_json::json!({"value": token}),
+                    value: workflow_value_from_json(serde_json::json!({"value": token})),
                 }),
             })
             .await
             .unwrap();
         let recorded = control
-            .record_provider_stop(
+            .commit_provider_stop(
                 ProviderExecutionTreeStopCommand {
                     agent_session_id: node.session_id.clone().unwrap(),
                     tree_id: execution_id.clone(),
-                    node_execution_id: node.id.clone(),
+                    node_execution_id: node.id.to_string(),
                     binding_id: "binding-redaction-test".into(),
                 },
                 Vec::new(),
             )
             .await
             .unwrap();
-        control.advance_after_provider_stop(recorded).await.unwrap();
+        recorded.await.unwrap();
         control
             .resolve_approval(ApprovalCommand {
                 execution_id: execution_id.clone(),
@@ -144,7 +149,10 @@ schemas:
                 _ => None,
             })
             .unwrap();
-        assert_eq!(artifact, &serde_json::json!({"value": "[REDACTED]"}));
+        assert_eq!(
+            workflow_value_to_json(artifact),
+            serde_json::json!({"value": "[REDACTED]"})
+        );
         let comment = records
             .iter()
             .find_map(|record| match &record.fact {

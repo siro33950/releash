@@ -631,10 +631,7 @@ fn test_workflow失敗_session経由でも非storeの原因表示と分類を保
             W::IncompatibleStoredEvent("version".into()),
             connectrpc::ErrorCode::FailedPrecondition,
         ),
-        (
-            W::External("external".into()),
-            connectrpc::ErrorCode::Internal,
-        ),
+        (W::technical("external"), connectrpc::ErrorCode::Internal),
     ] {
         let expected_message = source.to_string();
         // When

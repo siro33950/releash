@@ -1,5 +1,7 @@
+use crate::domain::workflow::services::test_helpers::execution_id as test_execution_id;
 pub(crate) mod tests {
     use super::super::*;
+    use super::test_execution_id;
 
     #[test]
     fn test_archiveで停止するのはプロセス不在が未確認のleafだけ() {
@@ -33,7 +35,7 @@ pub(crate) mod tests {
 
     #[test]
     fn sequence_child_has_no_fanout_slot() {
-        let parent = ExecutionParentRef::sequence_child("seq-1");
+        let parent = ExecutionParentRef::sequence_child(test_execution_id("seq-1"));
         assert_eq!(parent.parent_id, "seq-1");
         assert_eq!(parent.fanout_slot(), None);
         assert!(!parent.is_fanout_child());
@@ -41,7 +43,7 @@ pub(crate) mod tests {
 
     #[test]
     fn fanout_child_carries_its_expansion_coordinates() {
-        let parent = ExecutionParentRef::fanout_child("fan-1", Some(2), 1);
+        let parent = ExecutionParentRef::fanout_child(test_execution_id("fan-1"), Some(2), 1);
         assert_eq!(parent.parent_id, "fan-1");
         assert_eq!(
             parent.fanout_slot(),
@@ -52,7 +54,7 @@ pub(crate) mod tests {
         );
         assert!(parent.is_fanout_child());
 
-        let static_child = ExecutionParentRef::fanout_child("fan-1", None, 0);
+        let static_child = ExecutionParentRef::fanout_child(test_execution_id("fan-1"), None, 0);
         assert!(static_child.is_fanout_child());
         assert_eq!(
             static_child.fanout_slot(),
@@ -114,7 +116,8 @@ fn test_完了は置き換えられていない成果を区別する() {
     let mut node = completed_fanout();
     // When / Then
     assert!(node.completed_with_result());
-    node.superseded_by = Some("next".into());
+    node.superseded_by =
+        Some(crate::domain::workflow::services::test_helpers::execution_id("next"));
     assert!(!node.completed_with_result());
     node.superseded_by = None;
     node.status = NodeExecutionStatus::Running;

@@ -29,7 +29,6 @@ impl From<&crate::usecase::repository_error::UsecaseError> for Failure {
             E::Workflow(error) => Failure::from(error),
             E::Session(error) => Failure::from(error),
             E::Repository(error) => Failure::from(error),
-            E::Rule(_) => Failure::Business(BusinessFailure::Other),
             E::AfterCommit(error) => Failure::from(error.as_ref()),
         }
     }
@@ -87,7 +86,6 @@ impl From<&crate::domain::code::error::CodeError> for Failure {
             E::Technical(error) => Failure::from(error),
             E::External(_) => Failure::Technical(TechnicalFailureNature::Other),
             E::Rule(_) => Failure::Business(BusinessFailure::Other),
-            E::StaleReviewGroupTarget { .. } => Failure::Business(BusinessFailure::VersionConflict),
         }
     }
 }
@@ -153,7 +151,9 @@ impl From<&crate::domain::workflow::error::WorkflowError> for Failure {
             E::IncompatibleStoredEvent(_) | E::InvalidState(_) | E::AgentSessionRejected(_) => {
                 Failure::Business(BusinessFailure::Other)
             }
-            E::Validation(_) | E::Diagnostics(_) => Failure::Business(BusinessFailure::Other),
+            E::Validation(_) | E::NoNodes | E::Diagnostics(_) => {
+                Failure::Business(BusinessFailure::Other)
+            }
             E::Conflict(_) => Failure::Business(BusinessFailure::VersionConflict),
             E::NotFound(_) => Failure::Business(BusinessFailure::Other),
             E::UnauthorizedApprovalTarget(_) => Failure::Business(BusinessFailure::Other),

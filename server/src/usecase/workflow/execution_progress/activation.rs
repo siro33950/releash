@@ -14,6 +14,11 @@ pub struct RuntimeActivationGate {
 }
 
 impl RuntimeActivationGate {
+    #[cfg(feature = "test-support")]
+    pub fn test_lock(&self) -> &Mutex<()> {
+        &self.lock
+    }
+
     pub fn new() -> Self {
         Self {
             lock: Mutex::new(()),

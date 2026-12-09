@@ -242,3 +242,163 @@ fn execution_not_found(execution_id: &str) -> WorkflowError {
         "No workflow execution found for session '{execution_id}'"
     ))
 }
+
+#[cfg(feature = "test-support")]
+pub use activation::RuntimeActivationGate as TestActivationGate;
+#[cfg(feature = "test-support")]
+pub use delegate::DelegateInjectionOrigin as TestDelegateInjectionOrigin;
+
+#[cfg(feature = "test-support")]
+impl ExecutionProgressUsecase {
+    pub fn test_with_trees(&self, trees: Arc<dyn ExecutionTreeRepository>) -> Self {
+        Self {
+            trees,
+            ..self.clone()
+        }
+    }
+
+    pub async fn test_stop_tree(&self, id: &str) -> Result<(), WorkflowError> {
+        self.stop_execution_tree_processes(id).await
+    }
+
+    pub async fn test_hold_command_admission(&self) -> RwLockReadGuard<'_, ()> {
+        self.command_admission.read().await
+    }
+
+    pub async fn test_load_execution(&self, tree: &str) -> Result<ExecutionTree, WorkflowError> {
+        self.load_execution(tree).await
+    }
+
+    pub async fn test_resume_session_process(
+        &self,
+        tree: &str,
+        node: &NodeExecutionId,
+        session: &str,
+    ) -> Result<(), WorkflowError> {
+        self.resume_session_process(tree, node, session).await
+    }
+
+    pub async fn test_inject_delegate(
+        &self,
+        tree: &str,
+        injection: &crate::domain::workflow::entities::workflow_execution::DelegateInjection,
+        origin: TestDelegateInjectionOrigin,
+    ) -> Result<(), WorkflowError> {
+        self.inject_delegate(tree, injection, origin).await
+    }
+
+    pub async fn test_start_nodes(
+        &self,
+        tree: &str,
+        root: &str,
+        starts: Vec<crate::domain::workflow::entities::workflow_execution::NodeStart>,
+    ) -> Result<(), WorkflowError> {
+        self.start_nodes(tree, root, starts).await
+    }
+
+    pub async fn test_settle_runtime_failure_for_node(
+        &self,
+        tree: &str,
+        node: &NodeExecutionId,
+        error: &WorkflowError,
+    ) -> Result<(), WorkflowError> {
+        self.settle_runtime_failure_for_node(tree, node, error)
+            .await
+    }
+
+    pub async fn test_has_startup_retries(&self) -> bool {
+        !self.startup_retries.lock().await.is_empty()
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl ExecutionProgressUsecase {
+    pub async fn test_load_execution_at(
+        &self,
+        id: &str,
+    ) -> Result<(ExecutionTree, ExecutionTreeRevision), WorkflowError> {
+        self.load_execution_at(id).await
+    }
+
+    pub async fn test_commit_transition(
+        &self,
+        id: &str,
+        revision: ExecutionTreeRevision,
+        before: &ExecutionTree,
+        after: &ExecutionTree,
+        facts: &[crate::domain::workflow::PendingNodeFact],
+    ) -> Result<String, WorkflowError> {
+        use crate::domain::workflow::entities::workflow_execution::TransitionOutcome;
+        self.commit(&super::control_plane::WorkflowControlPlaneCommit {
+            execution_id: id.into(),
+            revision,
+            before: before.clone(),
+            after: after.clone(),
+            transition_outcome: TransitionOutcome::Applied,
+            facts: facts.to_vec(),
+        })
+        .await
+    }
+
+    pub async fn test_activation_gate(&self, id: &str) -> Arc<TestActivationGate> {
+        self.activation_gate(id).await
+    }
+
+    pub fn test_activation_gates(&self) -> &Mutex<HashMap<String, Weak<TestActivationGate>>> {
+        &self.activation_gates
+    }
+
+    pub fn test_commit_locks(&self) -> &Mutex<HashMap<String, Weak<Mutex<()>>>> {
+        &self.commit_locks
+    }
+
+    pub async fn test_commit_lock(&self, tree: &str) -> Arc<Mutex<()>> {
+        self.commit_lock(tree).await
+    }
+
+    pub async fn test_startup_retry_count(&self) -> usize {
+        self.startup_retries.lock().await.len()
+    }
+
+    pub fn test_broadcast_state(&self, path: &str) {
+        self.broadcast_state(path);
+    }
+
+    pub async fn test_continue_execution_tree(&self, id: &str) -> Result<(), WorkflowError> {
+        self.continue_execution_tree(id).await
+    }
+
+    pub async fn test_register_started_execution_tree(
+        &self,
+        id: &str,
+    ) -> Result<(), WorkflowError> {
+        self.register_started_execution_tree(id).await
+    }
+
+    pub async fn test_record_node_start_failure(
+        &self,
+        id: &str,
+        node: &NodeExecutionId,
+        error: &WorkflowError,
+        failed: &mut Vec<super::node_startup::FailedNodeStart>,
+    ) -> Result<(), WorkflowError> {
+        self.record_node_start_failure(id, node, error, failed)
+            .await
+    }
+}
+
+#[cfg(feature = "test-support")]
+pub use command::test_support::TestCommand;
+
+#[cfg(feature = "test-support")]
+impl ExecutionProgressUsecase {
+    pub fn test_command_completion_observers(
+        &self,
+    ) -> &Mutex<HashMap<NodeExecutionId, tokio::task::JoinHandle<()>>> {
+        &self.command_completion_observers
+    }
+
+    pub fn test_active_command_executions(&self) -> &Mutex<HashMap<NodeExecutionId, String>> {
+        &self.active_command_executions
+    }
+}

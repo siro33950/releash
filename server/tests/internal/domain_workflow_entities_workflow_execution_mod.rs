@@ -1,8 +1,8 @@
 use releashd::test_support::integration::fixtures::fixtures_domain_workflow_entities_workflow_execution_mod_execution_id_of as execution_id_of;
 use releashd::test_support::integration::fixtures::fixtures_domain_workflow_entities_workflow_execution_mod_id_source as id_source;
 use releashd::test_support::integration::fixtures::fixtures_domain_workflow_entities_workflow_execution_mod_started_names as started_names;
+use releashd::test_support::integration::workflow as wf;
 use releashd::test_support::integration::workflow::workflow_execution_ExecutionTree as ExecutionTree;
-use releashd::test_support::integration::workflow::AppliedNodeCompletionHandshake;
 use releashd::test_support::integration::workflow::ExecutionAdvanceDecision;
 use releashd::test_support::integration::workflow::ExecutionParentRef;
 use releashd::test_support::integration::workflow::ExecutionTreeRestore;
@@ -20,37 +20,42 @@ pub fn test_正本サンプル_fanout内の隔離sessionがdelegateを発火し�
     let source = std::fs::read_to_string(source_path).unwrap();
     let workflow: WorkflowDefinitionContent =
         releashd::test_support::integration::workflow::parse_workflow_yaml(&source).unwrap();
-    let mut execution = ExecutionTree::restore_runtime(ExecutionTreeRestore {
-        id: "canonical-example-execution".to_string(),
-        repository_root: Some("/repo".into()),
-        worktree_path: "/repo".into(),
-        workflow,
-        ..ExecutionTreeRestore::default()
-    });
-
-    execution
-        .replay_node_started("main", "main", NodeKindName::Sequence, 1, None, 1.0)
-        .unwrap();
-    execution
-        .replay_node_started(
+    let definition = workflow.load(&mut wf::new_definition_id).unwrap();
+    let mut restored =
+        ExecutionTreeRestore::started("canonical-example-execution".into(), definition.clone());
+    restored.repository_root = Some("/repo".into());
+    restored.worktree_path = "/repo".into();
+    let mut execution = ExecutionTree::restore_runtime(restored);
+    let node_id = |value: &str| wf::NodeExecutionId::new(value.into()).unwrap();
+    for (id, name, kind, parent, timestamp) in [
+        ("main", "main", NodeKindName::Sequence, None, 1.0),
+        (
             "implementation",
             "implementation",
             NodeKindName::Sequence,
-            1,
-            Some(ExecutionParentRef::sequence_child("main")),
+            Some("main"),
             2.0,
-        )
-        .unwrap();
-    execution
-        .replay_node_started(
+        ),
+        (
             "create-detailed-design",
             "create_detailed_design",
             NodeKindName::Session,
-            1,
-            Some(ExecutionParentRef::sequence_child("implementation")),
+            Some("implementation"),
             3.0,
-        )
-        .unwrap();
+        ),
+    ] {
+        execution
+            .replay_node_started(
+                &node_id(id),
+                &definition.ids_by_display_name(name)[0],
+                name,
+                kind,
+                1,
+                parent.map(|id| ExecutionParentRef::sequence_child(node_id(id))),
+                timestamp,
+            )
+            .unwrap();
+    }
 
     let tasks = serde_json::json!({
         "tasks": [
@@ -76,9 +81,12 @@ pub fn test_正本サンプル_fanout内の隔離sessionがdelegateを発火し�
     });
     assert_eq!(
         execution.record_pending_result(
-            "create-detailed-design",
+            &releashd::test_support::integration::workflow::NodeExecutionId::new(
+                "create-detailed-design".into()
+            )
+            .unwrap(),
             Some("created two tasks".to_string()),
-            Some(tasks),
+            Some(releashd::test_support::integration::workflow::workflow_value_from_json(tasks)),
             Some("implement-tasks".to_string()),
             None,
             4.0,
@@ -90,8 +98,8 @@ pub fn test_正本サンプル_fanout内の隔離sessionがdelegateを発火し�
     // When
     let applied = settle_session_leaf(&mut execution, "create-detailed-design", &mut new_id, 5.0);
     assert_eq!(
-        started_names(&applied.events),
-        ["implement_all", "implement_task", "implement_task",]
+        started_names(&applied.facts),
+        ["implement_all", "implement_task#0", "implement_task#1",]
     );
     let Some(ExecutionAdvanceDecision::StartNodes(implement_leaves)) = applied.advance else {
         panic!("canonical example must start one implementation leaf per task");
@@ -105,18 +113,42 @@ pub fn test_正本サンプル_fanout内の隔離sessionがdelegateを発火し�
     let mut verify_leaves = Vec::new();
     for (index, leaf) in implement_leaves.iter().enumerate() {
         let id = leaf.node_execution_id();
-        execution.apply_submitted_output(
-            "implement_task".into(),
-            id,
-            1,
-            None,
+        let timestamp = 6.0 + index as f64;
+        execution
+            .attach_node_session(id, id.to_string(), timestamp)
+            .unwrap();
+        let node = execution.node_execution(id).unwrap();
+        let output = wf::SubmittedOutput::validate(
+            execution.workflow_definition().unwrap(), &node.definition_id,
             "implement-task-result".into(),
-            serde_json::json!({"task_id": format!("task-{}", index + 1), "summary": "implemented"}),
-            None,
-            6.0 + index as f64,
-        );
-        let applied = settle_session_leaf(&mut execution, id, &mut new_id, 6.0 + index as f64);
-        let Some(ExecutionAdvanceDecision::StartNodes(leaves)) = applied.advance else {
+            wf::workflow_value_from_json(serde_json::json!({"task_id": format!("task-{}", index + 1), "summary": "implemented"})),
+            &[],
+        ).unwrap();
+        let submitted = execution
+            .accept_submission(
+                id,
+                node.node_name.clone(),
+                node.attempt,
+                node.session_id.clone(),
+                Some(output),
+                &mut new_id,
+                &mut wf::new_definition_id,
+                timestamp,
+            )
+            .unwrap()
+            .unwrap();
+        let stopped = execution
+            .record_provider_stop(
+                id,
+                id.as_str(),
+                &mut new_id,
+                &mut wf::new_definition_id,
+                timestamp,
+            )
+            .unwrap();
+        let Some(ExecutionAdvanceDecision::StartNodes(leaves)) =
+            submitted.advance.or(stopped.advance)
+        else {
             panic!("implement_task must advance from implement_task to verify_task");
         };
         assert_eq!(
@@ -124,7 +156,7 @@ pub fn test_正本サンプル_fanout内の隔離sessionがdelegateを発火し�
                 .iter()
                 .map(|leaf| leaf.node_name())
                 .collect::<Vec<_>>(),
-            ["verify_task"]
+            [format!("verify_task#{index}")]
         );
         verify_leaves.extend(leaves);
     }
@@ -135,11 +167,15 @@ pub fn test_正本サンプル_fanout内の隔離sessionがdelegateを発火し�
             execution.record_pending_result(
                 leaf.node_execution_id(),
                 Some("verified".to_string()),
-                Some(serde_json::json!({
-                    "task_id": format!("task-{}", index + 1),
-                    "complete": true,
-                    "reason": "ok"
-                })),
+                Some(
+                    releashd::test_support::integration::workflow::workflow_value_from_json(
+                        serde_json::json!({
+                            "task_id": format!("task-{}", index + 1),
+                            "complete": true,
+                            "reason": "ok"
+                        })
+                    )
+                ),
                 Some("implement-task-check-result".to_string()),
                 None,
                 8.0 + index as f64,
@@ -148,11 +184,11 @@ pub fn test_正本サンプル_fanout内の隔離sessionがdelegateを発火し�
         );
         let applied = settle_session_leaf(
             &mut execution,
-            leaf.node_execution_id(),
+            leaf.node_execution_id().as_str(),
             &mut new_id,
             10.0 + index as f64,
         );
-        final_started.extend(started_names(&applied.events));
+        final_started.extend(started_names(&applied.facts));
     }
 
     // Then
@@ -160,7 +196,12 @@ pub fn test_正本サンプル_fanout内の隔離sessionがdelegateを発火し�
     let worktrees = execution
         .node_executions
         .iter()
-        .filter(|node| node.node_name == "implement_task")
+        .filter(|node| {
+            matches!(
+                node.node_name.as_str(),
+                "implement_task#0" | "implement_task#1"
+            )
+        })
         .map(|node| node.worktree.as_ref().unwrap())
         .collect::<Vec<_>>();
     let expected_results = serde_json::json!({
@@ -175,13 +216,16 @@ pub fn test_正本サンプル_fanout内の隔離sessionがdelegateを発火し�
             .iter()
             .find(|(name, _)| name == "results")
             .map(|(_, value)| value),
-        Some(&expected_results)
+        Some(&wf::workflow_value_from_json(expected_results))
     );
     assert_eq!(
         execution
             .node_executions()
             .iter()
-            .filter(|node| node.node_name == "implement_task")
+            .filter(|node| matches!(
+                node.node_name.as_str(),
+                "implement_task#0" | "implement_task#1"
+            ))
             .map(|node| node.status)
             .collect::<Vec<_>>(),
         [
@@ -200,29 +244,29 @@ pub fn test_正本サンプル_fanout内の隔離sessionがdelegateを発火し�
     );
 }
 
-pub(crate) fn settle_session_leaf(
+fn settle_session_leaf(
     execution: &mut ExecutionTree,
     node_execution_id: &str,
-    new_id: &mut dyn FnMut() -> String,
+    new_id: &mut dyn FnMut() -> wf::NodeExecutionId,
     timestamp: f64,
-) -> AppliedNodeCompletionHandshake {
-    assert_eq!(
-        execution.record_node_completion_signal(
-            node_execution_id,
-            NodeCompletionSignal::Submit,
-            timestamp,
-        ),
-        TransitionOutcome::Applied
-    );
-    assert_eq!(
-        execution.record_node_completion_signal(
-            node_execution_id,
-            NodeCompletionSignal::Stop,
-            timestamp,
-        ),
-        TransitionOutcome::Applied
-    );
+) -> wf::ProviderStopAccepted {
+    let node = wf::NodeExecutionId::new(node_execution_id.into()).unwrap();
     execution
-        .apply_node_completion_handshake(node_execution_id, new_id, timestamp)
-        .unwrap()
+        .attach_node_session(&node, node_execution_id.into(), timestamp)
+        .unwrap();
+    assert_eq!(
+        execution.record_node_completion_signal(&node, NodeCompletionSignal::Submit, timestamp),
+        TransitionOutcome::Applied
+    );
+    let stopped = execution
+        .record_provider_stop(
+            &node,
+            node_execution_id,
+            new_id,
+            &mut wf::new_definition_id,
+            timestamp,
+        )
+        .unwrap();
+    assert_eq!(stopped.node_signal, TransitionOutcome::Applied);
+    stopped
 }

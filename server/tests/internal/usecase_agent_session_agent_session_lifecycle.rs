@@ -2785,7 +2785,6 @@ pub async fn test_workflowのprovider回復_同じnodeを繰り返し再開し�
             input.clone(),
         )),
         context.lifecycle,
-        Arc::new(AlwaysProviderAvailable),
     );
     assert!(port
         .has_recoverable_conversation("workflow-agent")
@@ -2900,7 +2899,7 @@ pub async fn test_workflow_session準備_入口から期限と取消の分類を
     use releashd::test_support::integration::workflow::WorkflowSessionLaunchConfig;
 
     use releashd::test_support::integration::platform::OperationStopped;
-    use releashd::test_support::integration::workflow::WorkflowRuntimeError;
+    use releashd::test_support::integration::workflow::{WorkflowError, WorkflowTechnicalFailure};
     for stopped in [OperationStopped::Expired, OperationStopped::Cancelled] {
         // Given
         let context = setup();
@@ -2932,7 +2931,6 @@ pub async fn test_workflow_session準備_入口から期限と取消の分類を
                 Arc::new(RecordingContinuationInput::default()),
             )),
             context.lifecycle.clone(),
-            Arc::new(AlwaysProviderAvailable),
         );
         // When
         let result = port
@@ -2955,7 +2953,7 @@ pub async fn test_workflow_session準備_入口から期限と取消の分類を
             Ok(_) => panic!("prepare must stop"),
         };
         let source = releashd::test_support::integration::platform::TechnicalFailure::from(stopped);
-        let WorkflowRuntimeError::Technical(actual) = error else {
+        let WorkflowError::Technical(WorkflowTechnicalFailure::Failure(actual)) = error else {
             panic!("prepare must return a technical failure");
         };
         assert_eq!(
@@ -3109,7 +3107,7 @@ pub async fn test_session選択_restoreは欠落とrepositoryの失敗の性質�
         };
         cases.push((
             Some(LocalEventQueryError::Technical(failure.clone())),
-            AgentSessionLifecycleUsecaseError::Workflow(WorkflowError::Technical(failure)),
+            AgentSessionLifecycleUsecaseError::Workflow(WorkflowError::Technical(failure.into())),
         ));
     }
     for (error, expected) in cases {
@@ -3186,7 +3184,7 @@ async fn archive_running_session(
     lifecycle
         .stop_for_terminal_execution_tree_node_preserving_checkpoint(
             session_id,
-            &meta.node_execution_id,
+            meta.node_execution_id.as_str(),
             "archive-stop",
         )
         .await

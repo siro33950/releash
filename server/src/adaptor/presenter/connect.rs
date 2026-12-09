@@ -68,7 +68,6 @@ impl ConnectFailure for crate::usecase::repository_error::UsecaseError {
             Self::Workflow(error) => error.connect_code(),
             Self::Session(error) => error.connect_code(),
             Self::Repository(error) => error.connect_code(),
-            Self::Rule(_) => connectrpc::ErrorCode::FailedPrecondition,
             Self::AfterCommit(error) => error.connect_code(),
         }
     }
@@ -221,7 +220,6 @@ impl ConnectFailure for crate::domain::code::error::CodeError {
             Self::Technical(error) => ConnectFailure::connect_code(error),
             Self::External(_) => connectrpc::ErrorCode::Internal,
             Self::Rule(_) => connectrpc::ErrorCode::FailedPrecondition,
-            Self::StaleReviewGroupTarget { .. } => connectrpc::ErrorCode::Aborted,
         }
     }
 }
@@ -293,7 +291,9 @@ impl ConnectFailure for crate::domain::workflow::error::WorkflowError {
             Self::IncompatibleStoredEvent(_)
             | Self::InvalidState(_)
             | Self::AgentSessionRejected(_) => connectrpc::ErrorCode::FailedPrecondition,
-            Self::Validation(_) | Self::Diagnostics(_) => connectrpc::ErrorCode::InvalidArgument,
+            Self::NoNodes | Self::Validation(_) | Self::Diagnostics(_) => {
+                connectrpc::ErrorCode::InvalidArgument
+            }
             Self::Conflict(_) => connectrpc::ErrorCode::Aborted,
             Self::NotFound(_) => connectrpc::ErrorCode::NotFound,
             Self::UnauthorizedApprovalTarget(_) => connectrpc::ErrorCode::PermissionDenied,

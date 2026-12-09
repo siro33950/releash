@@ -46,3 +46,7 @@ impl WorkflowRuntimeCommandPreflight {
         Ok(node_execution_id)
     }
 }
+
+#[cfg(test)]
+#[path = "preflight_test.rs"]
+mod preflight_tests;

@@ -445,7 +445,7 @@ pub(crate) mod canonical_runtime_owner_snapshot_tests {
                 worktree: None,
                 root: Some(root),
                 ..
-            }) => root.definition.as_ref().unwrap().entry.as_str(),
+            }) => root.definition.as_ref().unwrap().entry().as_str(),
             _ => panic!("root fact must contain a definition"),
         };
         connection
@@ -510,7 +510,25 @@ pub(crate) mod canonical_runtime_owner_snapshot_tests {
     }
 
     fn workflow_root(worktree_path: &str) -> NodeFact {
+        let definition = WorkflowDefinitionContent {
+            name: "wf".to_string(),
+            description: String::new(),
+            schemas: Default::default(),
+            nodes: vec![NodeDefinition {
+                name: "main".to_string(),
+                kind: NodeKind::Session(SessionSpec::default()),
+                artifact: None,
+                input: Vec::new(),
+                completion: NodeCompletion::default(),
+                worktree: None,
+            }],
+            entry: "main".to_string(),
+        }
+        .load(&mut releashd::test_support::integration::workflow::new_definition_id)
+        .unwrap();
+        let root_id = definition.entry().clone();
         NodeFact::Started(StartedFact {
+            definition_id: root_id.clone(),
             worktree: None,
             parent: None,
             root: Some(Box::new(TreeRootFact {
@@ -519,20 +537,7 @@ pub(crate) mod canonical_runtime_owner_snapshot_tests {
                 worktree_path: worktree_path.to_string(),
                 request: String::new(),
                 workflow_name: "wf".to_string(),
-                definition: Some(WorkflowDefinitionContent {
-                    name: "wf".to_string(),
-                    description: String::new(),
-                    schemas: Default::default(),
-                    nodes: vec![NodeDefinition {
-                        name: "main".to_string(),
-                        kind: NodeKind::Session(SessionSpec::default()),
-                        artifact: None,
-                        input: Vec::new(),
-                        completion: NodeCompletion::default(),
-                        worktree: None,
-                    }],
-                    entry: "main".to_string(),
-                }),
+                definition: Some(definition),
                 launched_as: ExecutionTreeLaunch::Workflow,
             })),
         })
@@ -621,8 +626,12 @@ pub(crate) mod canonical_runtime_owner_snapshot_tests {
                 &releashd::test_support::integration::workflow::encode_detail(&fact).unwrap(),
             )
             .unwrap();
-            detail["root"]["definition"]["nodes"]["main"]["completion"] =
-                serde_json::json!("approval");
+            detail["root"]["definition"]["nodes"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|node| node["name"] == "main")
+                .unwrap()["completion"] = serde_json::json!("approval");
             assert!(releashd::test_support::integration::workflow::decode(
                 "started",
                 &detail.to_string()

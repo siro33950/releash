@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecution;
+use crate::domain::workflow::entities::workflow_execution::{ExecutionTree, RuntimeNodeExecution};
 use crate::domain::workflow::{
     Artifact, NodeDefinitionId, NodeFactRecord, ResolvedFanoutSpec, ResolvedNodeDefinition,
     ResolvedWorkflowDefinition, TreeRootFact, WorkflowError,
@@ -64,26 +64,156 @@ struct ArtifactQuery<'a> {
 /// 表示名を定義の ID に解決し、その定義を実行した NodeExecution が出した最後の Artifact を返す。
 /// 定義はあるが Artifact がまだ無いときは None を返す。
 /// `records` は、実行木 `tree_id` の事実を記録された順に並べたものである。
+///
+/// 最後とは、提出が最も新しいものである。
+/// 専用の worktree で実行された Node の Artifact には、その worktree の情報を加える。
+/// 提出の事実から決めた Artifact には、提出した request の ID と提出の時刻を持たせる。
+///
+/// 終わった実行木で、最初の事実から workflow 定義を読めないときは、定義を使わずに
+/// `latest_artifact_without_definition` の規則で返す。
+///
+/// 最初の事実が無いときは `WorkflowError::NotFound`、その表示名を持つ定義が 1 つも無いときは
+/// `WorkflowError::validation` の失敗を返す。上の場合を除いて、最初の事実から workflow 定義を
+/// 読めないときは `WorkflowError::IncompatibleStoredEvent`、事実から Artifact を導けないときは
+/// `WorkflowError::CorruptStoredState` で失敗する。
 pub fn latest_artifact_by_display_name(
     tree_id: &str,
     records: &[NodeFactRecord],
     display_name: &str,
 ) -> Result<Option<Artifact>, WorkflowError> {
-    let definitions = definitions_by_display_name(tree_id, records, display_name)?;
-    derive_node_artifact(tree_id, records, &definitions)
+    if finished_without_definition(records) {
+        return latest_artifact_without_definition(tree_id, records, display_name);
+    }
+    let workflow = recorded_workflow(tree_id, records)?;
+    let definitions = matching_definitions(tree_id, &workflow, display_name)?;
+    derive_artifact(
+        ArtifactQuery::new(tree_id, records, workflow)?,
+        &definitions,
+    )
 }
 
-/// 実行木の定義と item ごとの定義の記録から、その表示名を持つ定義の ID を作られた順に返す。
+/// 実行木が終わっていて、最初の事実が workflow 定義を持たないかを返す。
+fn finished_without_definition(records: &[NodeFactRecord]) -> bool {
+    let without_definition = records.first().is_some_and(|first| {
+        matches!(&first.fact, NodeFact::Started(started)
+            if started.root.as_ref().is_some_and(|root| root.definition.is_none()))
+    });
+    without_definition
+        && records
+            .iter()
+            .any(|record| record.fact.terminal_state().is_some())
+}
+
+/// 終わった実行木で workflow 定義を読めないときに、表示名を指定して、Node が最後に出した Artifact を引く。
 ///
-/// 最初の事実が無いときは `WorkflowError::NotFound`、最初の事実から workflow 定義を読めないときは
-/// `WorkflowError::IncompatibleStoredEvent`、その表示名を持つ定義が 1 つも無いときは
-/// `WorkflowError::validation` の失敗を返す。
-pub fn definitions_by_display_name(
+/// 定義を使わない。事実に記録された Node 名が `display_name` と同じ NodeExecution を対象にする。
+/// NodeExecution の Artifact は、その NodeExecution とその下の NodeExecution の事実と、
+/// 実行木が終わった事実から導く。実行木が終わった事実より後の事実は使わない。
+/// 最後の決め方と、専用の worktree の情報、提出した request の ID、提出の時刻の持たせ方は、
+/// `latest_artifact_by_display_name` と同じである。contract は、`ArtifactProduced` の事実が持つものを使う。
+/// その Node 名の NodeExecution が無いときと、Artifact がまだ無いときは None を返す。
+/// 事実から Artifact を導けないときは `WorkflowError::CorruptStoredState` で失敗する。
+fn latest_artifact_without_definition(
     tree_id: &str,
     records: &[NodeFactRecord],
     display_name: &str,
+) -> Result<Option<Artifact>, WorkflowError> {
+    let NodeFact::Started(first) = &records[0].fact else {
+        return Err(WorkflowError::CorruptStoredState(
+            "missing root start".into(),
+        ));
+    };
+    let root = first
+        .root
+        .as_deref()
+        .ok_or_else(|| WorkflowError::CorruptStoredState("missing root".into()))?;
+    let end = records
+        .iter()
+        .position(|r| r.fact.terminal_state().is_some())
+        .ok_or_else(|| WorkflowError::CorruptStoredState("missing terminal fact".into()))?;
+    let records = &records[..=end];
+    if let Some(other) = records.iter().find(|record| record.meta.tree_id != tree_id) {
+        return Err(WorkflowError::CorruptStoredState(format!(
+            "node fact belongs to tree {} instead of {tree_id}",
+            other.meta.tree_id
+        )));
+    }
+    let mut selected = None;
+    for (index, start) in records
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.meta.node_name == display_name && matches!(r.fact, NodeFact::Started(_)))
+    {
+        let id = &start.meta.node_execution_id;
+        let mut scope = HashSet::from([id]);
+        let mut aggregate = ExecutionTree::restore_without_definition(
+            tree_id,
+            root,
+            start.timestamp_ms as f64 / 1000.0,
+        );
+        let mut events = Vec::new();
+        let mut settled_seq = start.seq;
+        for (i, record) in records.iter().enumerate().skip(index) {
+            if matches!(record.fact, NodeFact::Started(_))
+                && record
+                    .meta
+                    .parent_id
+                    .as_ref()
+                    .is_some_and(|p| scope.contains(p))
+            {
+                scope.insert(&record.meta.node_execution_id);
+            }
+            if !scope.contains(&record.meta.node_execution_id) && i != end {
+                continue;
+            }
+            if record.meta.node_execution_id == *id {
+                events.push(record);
+            }
+            if matches!(record.fact, NodeFact::ItemDefinitionsCreated(_)) {
+                continue;
+            }
+            let previous = aggregate
+                .node_execution(id)
+                .map(|n| (n.status, n.completed_at));
+            let defer = records
+                .get(i + 1)
+                .is_some_and(|next| fact_replay::is_submitted_artifact_pair(record, next));
+            fact_replay::apply_record(&mut aggregate, record, defer)
+                .map_err(WorkflowError::CorruptStoredState)?;
+            if i > index && fact_replay::is_submitted_artifact_pair(&records[i - 1], record) {
+                aggregate
+                    .derive_session_settlement(
+                        &record.meta.node_execution_id,
+                        record.timestamp_ms as f64 / 1000.0,
+                    )
+                    .map_err(WorkflowError::CorruptStoredState)?;
+            }
+            if aggregate
+                .node_execution(id)
+                .map(|n| (n.status, n.completed_at))
+                != previous
+            {
+                settled_seq = record.seq;
+            }
+        }
+        if let Some(node) = aggregate.node_execution(id).cloned() {
+            select_artifact(
+                &mut selected,
+                NodeArtifact { node, settled_seq },
+                &events,
+                None,
+            )?;
+        }
+    }
+    Ok(selected.map(|(_, artifact)| artifact))
+}
+
+fn matching_definitions(
+    tree_id: &str,
+    workflow: &ResolvedWorkflowDefinition,
+    display_name: &str,
 ) -> Result<Vec<NodeDefinitionId>, WorkflowError> {
-    let ids = recorded_workflow(tree_id, records)?.ids_by_display_name(display_name);
+    let ids = workflow.ids_by_display_name(display_name);
     if ids.is_empty() {
         return Err(WorkflowError::validation(format!(
             "node '{display_name}' is not defined in workflow execution '{tree_id}'"
@@ -92,18 +222,11 @@ pub fn definitions_by_display_name(
     Ok(ids)
 }
 
-/// 渡した定義のどれかを実行した NodeExecution が出した、最後の Artifact を決める。
-///
-/// 最後とは、提出が最も新しいものである。
-/// 専用の worktree で実行された Node の Artifact には、その worktree の情報を加える。
-/// 提出の事実から決めた Artifact には、提出した request の ID と提出の時刻を持たせる。
-/// 事実から Artifact を導けないときは `WorkflowError::CorruptStoredState` で失敗する。
-pub fn derive_node_artifact(
-    tree_id: &str,
-    records: &[NodeFactRecord],
+fn derive_artifact(
+    query: Option<ArtifactQuery>,
     definitions: &[NodeDefinitionId],
 ) -> Result<Option<Artifact>, WorkflowError> {
-    let Some(query) = ArtifactQuery::new(tree_id, records)? else {
+    let Some(query) = query else {
         return Ok(None);
     };
     let mut selected = None;
@@ -114,50 +237,86 @@ pub fn derive_node_artifact(
         let Some(output) = query.node_artifact(start, i64::MAX)? else {
             continue;
         };
-        let Some(value) = output.node.artifact else {
-            continue;
-        };
         let events = &query.by_node[start.meta.node_execution_id.as_str()];
-        let submitted = events.iter().rev().find(|r| {
-            matches!(
-                r.fact,
-                NodeFact::ArtifactProduced(_) | NodeFact::SubmitReceived(_)
-            )
-        });
-        let seq = submitted.map_or(output.settled_seq, |r| r.seq);
-        if selected
-            .as_ref()
-            .is_some_and(|(previous, _)| *previous > seq)
-        {
-            continue;
-        }
-        let produced_at = output.node.completed_at.unwrap_or(output.node.started_at);
-        let contract = events
-            .iter()
-            .rev()
-            .find_map(|r| match &r.fact {
-                NodeFact::ArtifactProduced(a) => a.contract.clone(),
-                _ => None,
-            })
-            .or_else(|| query.workflow.node(id)?.artifact.clone());
-        let request_id = events.iter().rev().find_map(|r| match &r.fact {
-            NodeFact::ArtifactProduced(a) => a.request_id.clone(),
-            NodeFact::SubmitReceived(a) => a.request_id.clone(),
-            _ => None,
-        });
-        selected = Some((
-            seq,
-            Artifact {
-                node_name: output.node.node_name,
-                contract,
-                value,
-                produced_at,
-                submitted_at: submitted.map(|r| r.timestamp_ms as f64 / 1000.0),
-                request_id,
-            },
-        ));
+        select_artifact(&mut selected, output, events, query.workflow.node(id))?;
     }
     Ok(selected.map(|(_, a)| a))
+}
+
+fn select_artifact(
+    selected: &mut Option<(i64, Artifact)>,
+    output: NodeArtifact,
+    events: &[&NodeFactRecord],
+    definition: Option<&ResolvedNodeDefinition>,
+) -> Result<(), WorkflowError> {
+    let produced = events.iter().rev().find_map(|record| match &record.fact {
+        NodeFact::ArtifactProduced(fact)
+            if fact.contract.is_some()
+                || record.meta.kind == crate::domain::workflow::NodeKindName::Command =>
+        {
+            Some((*record, fact))
+        }
+        _ => None,
+    });
+    let value = if let Some((_, fact)) = produced {
+        match &output.node.worktree {
+            Some(worktree) if matches!(fact.value, WorkflowValue::Object(_)) => {
+                worktree.with_artifact(Some(fact.value.clone()))
+            }
+            Some(_) => {
+                return Err(WorkflowError::CorruptStoredState(
+                    "isolated artifact must be an object".into(),
+                ))
+            }
+            None => fact.value.clone(),
+        }
+    } else if let Some(value) = output.node.artifact {
+        value
+    } else {
+        return Ok(());
+    };
+    let submitted = events.iter().rev().find(|r| {
+        matches!(
+            r.fact,
+            NodeFact::ArtifactProduced(_) | NodeFact::SubmitReceived(_)
+        )
+    });
+    let seq = submitted.map_or(output.settled_seq, |r| r.seq);
+    if selected
+        .as_ref()
+        .is_some_and(|(previous, _)| *previous > seq)
+    {
+        return Ok(());
+    }
+    let produced_at = produced.map_or_else(
+        || output.node.completed_at.unwrap_or(output.node.started_at),
+        |(record, _)| record.timestamp_ms as f64 / 1000.0,
+    );
+    let contract = events
+        .iter()
+        .rev()
+        .find_map(|r| match &r.fact {
+            NodeFact::ArtifactProduced(a) => a.contract.clone(),
+            _ => None,
+        })
+        .or_else(|| definition.and_then(|d| d.artifact.clone()));
+    let request_id = events.iter().rev().find_map(|r| match &r.fact {
+        NodeFact::ArtifactProduced(a) => a.request_id.clone(),
+        NodeFact::SubmitReceived(a) => a.request_id.clone(),
+        _ => None,
+    });
+    *selected = Some((
+        seq,
+        Artifact {
+            node_name: output.node.node_name,
+            contract,
+            value,
+            produced_at,
+            submitted_at: submitted.map(|r| r.timestamp_ms as f64 / 1000.0),
+            request_id,
+        },
+    ));
+    Ok(())
 }
 
 impl<'a> ArtifactQuery<'a> {
@@ -167,7 +326,11 @@ impl<'a> ArtifactQuery<'a> {
     /// 親スコープが子を持つ定義かは、親の started が持つ定義の ID で引いて確かめる。
     /// 最初の事実が無いときは None を返す。事実を索引できないときは、その理由を文言に持つ
     /// `WorkflowError::CorruptStoredState` で失敗する。
-    fn new(tree_id: &str, records: &'a [NodeFactRecord]) -> Result<Option<Self>, WorkflowError> {
+    fn new(
+        tree_id: &str,
+        records: &'a [NodeFactRecord],
+        workflow: ResolvedWorkflowDefinition,
+    ) -> Result<Option<Self>, WorkflowError> {
         let Some(first) = records.first() else {
             return Ok(None);
         };
@@ -185,7 +348,7 @@ impl<'a> ArtifactQuery<'a> {
             .iter()
             .find(|record| record.fact.terminal_state().is_some());
         let mut query = Self {
-            workflow: recorded_workflow(tree_id, records)?,
+            workflow,
             root,
             terminal,
             archive_records: Vec::new(),
@@ -205,7 +368,10 @@ impl<'a> ArtifactQuery<'a> {
                     record.meta.tree_id
                 )));
             }
-            if terminal.is_some_and(|terminal| record.seq > terminal.seq) {
+            if query
+                .terminal
+                .is_some_and(|terminal| record.seq > terminal.seq)
+            {
                 continue;
             }
             if record.meta.parent_id.is_none()

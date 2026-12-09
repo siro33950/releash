@@ -1,15 +1,4 @@
-#[cfg(any(test, feature = "test-support"))]
-use std::collections::HashMap;
-
-#[cfg(any(test, feature = "test-support"))]
-use super::definition::WorkflowDefinitionContent;
-#[cfg(any(test, feature = "test-support"))]
-#[cfg(any(test, feature = "test-support"))]
-use super::node_execution::NodeExecution;
 use super::runtime_projection::{NODE_STATUS_COMPLETED, NODE_STATUS_RUNNING};
-
-#[cfg(any(test, feature = "test-support"))]
-use super::runtime_projection::{NodeHistoryEntry, RuntimeArtifact, TokenUsage};
 
 /// Private runtime transition state. Public lifecycle state is `ExecutionStatus`.
 #[derive(Debug, Clone, PartialEq)]
@@ -34,28 +23,6 @@ impl RuntimeExecutionState {
     pub fn is_active(&self) -> bool {
         matches!(self, Self::Running)
     }
-}
-
-/// Internal transition snapshot used by the runtime and restore path.
-///
-/// This is deliberately separate from the public `ExecutionTree` read model.
-#[derive(Debug, Clone, PartialEq)]
-#[cfg(any(test, feature = "test-support"))]
-pub struct WorkflowRuntimeSnapshot {
-    pub execution_id: String,
-    pub workflow_name: String,
-    pub worktree_path: String,
-    pub request: String,
-    pub state: RuntimeExecutionState,
-    pub current_node_name: Option<String>,
-    pub current_session_id: Option<String>,
-    pub node_history: Vec<NodeHistoryEntry>,
-    pub workflow_definition: WorkflowDefinitionContent,
-    pub total_token_usage: TokenUsage,
-    pub artifacts: HashMap<String, RuntimeArtifact>,
-    pub node_executions: Vec<NodeExecution>,
-    pub started_at: f64,
-    pub updated_at: f64,
 }
 
 #[cfg(test)]

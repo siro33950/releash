@@ -1,6 +1,12 @@
 use self::tests::{execution, node, EXECUTION_ID};
+use crate::domain::workflow::NodeDefinitionId;
+
+fn test_definition_id() -> NodeDefinitionId {
+    NodeDefinitionId::new("00000000-0000-4000-8000-000000000001").unwrap()
+}
 use super::*;
 use crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecutionStatus;
+use crate::domain::workflow::services::test_helpers::execution_id as test_execution_id;
 use crate::domain::workflow::{NodeCompletionSignalState, NodeKindName, WorkflowDefinitionContent};
 use crate::domain::workspace_tree::{WorkspaceNodeStatus, WorkspaceNodeStatusClassification};
 
@@ -13,13 +19,16 @@ fn test_未紐づけsession_プロセス不在判定でも青になる() {
     runtime.display_command = None;
     // When
     let nodes = runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
-        process_presences: &[("leaf".into(), NodeProcessPresence::ConfirmedAbsent)]
-            .into_iter()
-            .collect(),
+        process_presences: &[(
+            test_execution_id("leaf"),
+            NodeProcessPresence::ConfirmedAbsent,
+        )]
+        .into_iter()
+        .collect(),
         execution_id: EXECUTION_ID,
         workflow_name: "workflow",
         workspace_identity: "/repo",
-        workflow_definition: Some(&WorkflowDefinitionContent::default()),
+        workflow_definition: None,
         node_executions: &[runtime],
         delegate_waiting_node_ids: &Default::default(),
         execution_active: true,
@@ -60,7 +69,7 @@ fn test_完了済みworkflow_session_プロセス消失後も緑になる() {
     runtime.session_id = Some("session".into());
     runtime.display_command = None;
     let activities = [(
-        "workflow-session".into(),
+        test_execution_id("workflow-session"),
         crate::domain::workflow::AgentSessionActivity::Working,
     )]
     .into_iter()
@@ -71,13 +80,13 @@ fn test_完了済みworkflow_session_プロセス消失後も緑になる() {
     ] {
         // When
         let nodes = runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
-            process_presences: &[("workflow-session".into(), presence)]
+            process_presences: &[(test_execution_id("workflow-session"), presence)]
                 .into_iter()
                 .collect(),
             execution_id: EXECUTION_ID,
             workflow_name: "session",
             workspace_identity: "/repo",
-            workflow_definition: Some(&WorkflowDefinitionContent::default()),
+            workflow_definition: None,
             node_executions: std::slice::from_ref(&runtime),
             delegate_waiting_node_ids: &Default::default(),
             execution_active: true,
@@ -117,7 +126,7 @@ fn test_delegate親_子のactivityを集約する() {
     child.session_id = Some("child-session".into());
     child.display_command = None;
     child.parent = Some(crate::domain::workflow::ExecutionParentRef::delegate_child(
-        "parent",
+        test_execution_id("parent"),
     ));
     let nodes = [parent, child];
     for (activity, expected) in [
@@ -131,15 +140,17 @@ fn test_delegate親_子のactivityを集約する() {
         ),
     ] {
         // When
-        let session_activities = [("child".into(), activity)].into_iter().collect();
+        let session_activities = [(test_execution_id("child"), activity)]
+            .into_iter()
+            .collect();
         let projected = runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
             process_presences: &Default::default(),
             execution_id: EXECUTION_ID,
             workflow_name: "workflow",
             workspace_identity: "/repo",
-            workflow_definition: Some(&WorkflowDefinitionContent::default()),
+            workflow_definition: None,
             node_executions: &nodes,
-            delegate_waiting_node_ids: &["parent".into()].into_iter().collect(),
+            delegate_waiting_node_ids: &[test_execution_id("parent")].into_iter().collect(),
             execution_active: true,
             started_at: 1.0,
             updated_at: 2.0,
@@ -159,10 +170,12 @@ fn test_delegate親_子のactivityを集約する() {
 }
 pub(crate) mod tests {
     use super::super::*;
+    use super::{test_definition_id, test_execution_id};
     use crate::domain::local_event::WorkflowExecutionMetadataRecord;
     use crate::domain::workflow::entities::workflow_execution::{
         RuntimeNodeExecution, RuntimeNodeExecutionStatus,
     };
+    use crate::domain::workflow::WorkflowValue;
     use crate::domain::workflow::{
         ExecutionStatus, NodeCompletionSignalState, NodeDefinition, NodeKindName, TokenUsage,
         WorkflowDefinitionContent,
@@ -183,7 +196,8 @@ pub(crate) mod tests {
         RuntimeNodeExecution {
             superseded_by: None,
             worktree: None,
-            id: id.to_string(),
+            id: test_execution_id(id),
+            definition_id: test_definition_id(),
             execution_id: execution_id.to_string(),
             node_name: "test".to_string(),
             kind: NodeKindName::Command,
@@ -225,7 +239,7 @@ pub(crate) mod tests {
             execution_id: EXECUTION_ID,
             workflow_name: "workflow",
             workspace_identity: "/repo",
-            workflow_definition: Some(&WorkflowDefinitionContent::default()),
+            workflow_definition: None,
             node_executions: &[runtime],
             delegate_waiting_node_ids: &Default::default(),
             execution_active: true,
@@ -238,15 +252,18 @@ pub(crate) mod tests {
         })
         .unwrap()
         .into_iter()
-        .find(|node| node.node_execution_id.as_deref() == Some(&node_execution_id))
+        .find(|node| node.node_execution_id.as_deref() == Some(node_execution_id.as_str()))
         .unwrap()
     }
 
     #[test]
     fn test_隔離worktree投影_実行中と成果物なし終端でもbranchとpathを保持する() {
         // Given
-        let expected =
-            crate::domain::workflow::IsolatedWorktree::for_attempt("/repo", "isolated", 2);
+        let expected = crate::domain::workflow::IsolatedWorktree::for_attempt(
+            "/repo",
+            &test_execution_id("isolated"),
+            2,
+        );
         for status in [
             RuntimeNodeExecutionStatus::Running,
             RuntimeNodeExecutionStatus::Completed,
@@ -269,13 +286,14 @@ pub(crate) mod tests {
         }
     }
 
-    fn command_shaped_artifact() -> serde_json::Value {
-        serde_json::json!({
-            "exit_code": -1,
-            "duration": 123,
-            "stdout": "output",
-            "stderr": "error"
-        })
+    fn command_shaped_artifact() -> std::collections::BTreeMap<String, WorkflowValue> {
+        [
+            ("exit_code".into(), WorkflowValue::Integer((-1_i64).into())),
+            ("duration".into(), WorkflowValue::Integer(123_i64.into())),
+            ("stdout".into(), WorkflowValue::String("output".into())),
+            ("stderr".into(), WorkflowValue::String("error".into())),
+        ]
+        .into()
     }
 
     #[test]
@@ -286,7 +304,7 @@ pub(crate) mod tests {
             EXECUTION_ID,
             RuntimeNodeExecutionStatus::Completed,
         );
-        runtime.artifact = Some(command_shaped_artifact());
+        runtime.artifact = Some(WorkflowValue::Object(command_shaped_artifact()));
         runtime.completed_at = Some(3.0);
 
         // When
@@ -310,13 +328,13 @@ pub(crate) mod tests {
         for missing_field in ["exit_code", "duration", "stdout", "stderr"] {
             // Given
             let mut artifact = command_shaped_artifact();
-            artifact.as_object_mut().unwrap().remove(missing_field);
+            artifact.remove(missing_field);
             let mut runtime = node(
                 "command",
                 EXECUTION_ID,
                 RuntimeNodeExecutionStatus::Completed,
             );
-            runtime.artifact = Some(artifact);
+            runtime.artifact = Some(WorkflowValue::Object(artifact));
             runtime.completed_at = Some(3.0);
 
             // When
@@ -346,7 +364,7 @@ pub(crate) mod tests {
             if kind == NodeKindName::Session {
                 runtime.session_id = Some("agent-session".to_string());
             }
-            runtime.artifact = Some(command_shaped_artifact());
+            runtime.artifact = Some(WorkflowValue::Object(command_shaped_artifact()));
             runtime.completed_at = Some(3.0);
 
             // When
@@ -372,7 +390,9 @@ pub(crate) mod tests {
     fn runtime_snapshot_nodes_uses_bounded_defaults_and_filters_other_executions() {
         // Given
         let mut failed = node("failed", EXECUTION_ID, RuntimeNodeExecutionStatus::Running);
-        failed.artifact = Some(serde_json::json!({"unexpected": true}));
+        failed.artifact = Some(WorkflowValue::Object(
+            [("unexpected".into(), WorkflowValue::Boolean(true))].into(),
+        ));
         let completed = node(
             "completed",
             EXECUTION_ID,
@@ -385,6 +405,7 @@ pub(crate) mod tests {
         );
         let definition = WorkflowDefinitionContent {
             name: "workflow".to_string(),
+            entry: "test".into(),
             nodes: vec![NodeDefinition {
                 name: "test".to_string(),
                 ..NodeDefinition::default()
@@ -399,7 +420,7 @@ pub(crate) mod tests {
             execution_id: EXECUTION_ID,
             workflow_name: "workflow",
             workspace_identity: "/repo",
-            workflow_definition: Some(&definition),
+            workflow_definition: Some(&definition.load(&mut test_definition_id).unwrap()),
             node_executions: &node_executions,
             delegate_waiting_node_ids: &Default::default(),
             execution_active: true,
@@ -448,7 +469,7 @@ pub(crate) mod tests {
         session.display_command = None;
         let execution = execution();
         let display_names = std::collections::HashMap::from([(
-            EXECUTION_ID.to_string(),
+            test_execution_id(EXECUTION_ID),
             SessionDisplayNameInputs {
                 manual_name: Some("Manual name".to_string()),
                 provider_session_title: Some("Provider title".to_string()),
@@ -460,7 +481,7 @@ pub(crate) mod tests {
             execution_id: EXECUTION_ID,
             workflow_name: "session",
             workspace_identity: "/repo",
-            workflow_definition: Some(&WorkflowDefinitionContent::default()),
+            workflow_definition: None,
             node_executions: &[session],
             delegate_waiting_node_ids: &Default::default(),
             execution_active: true,
@@ -492,9 +513,12 @@ pub(crate) mod tests {
         waiting.session_id = Some("agent-session".to_string());
         waiting.display_command = None;
         waiting.completion_signals = NodeCompletionSignalState::SubmitReceived;
-        waiting.artifact = Some(serde_json::json!({"result": "ready"}));
+        waiting.artifact = Some(WorkflowValue::Object(
+            [("result".into(), WorkflowValue::String("ready".into()))].into(),
+        ));
         let definition = WorkflowDefinitionContent {
             name: "workflow".to_string(),
+            entry: "test".into(),
             nodes: vec![NodeDefinition {
                 name: "test".to_string(),
                 ..NodeDefinition::default()
@@ -508,7 +532,7 @@ pub(crate) mod tests {
             execution_id: EXECUTION_ID,
             workflow_name: "workflow",
             workspace_identity: "/repo",
-            workflow_definition: Some(&definition),
+            workflow_definition: Some(&definition.load(&mut test_definition_id).unwrap()),
             node_executions: &[waiting.clone()],
             delegate_waiting_node_ids: &Default::default(),
             execution_active: true,
@@ -538,7 +562,7 @@ pub(crate) mod tests {
             execution_id: EXECUTION_ID,
             workflow_name: "session",
             workspace_identity: "/repo",
-            workflow_definition: Some(&definition),
+            workflow_definition: Some(&definition.load(&mut test_definition_id).unwrap()),
             node_executions: &[waiting.clone()],
             delegate_waiting_node_ids: &Default::default(),
             execution_active: false,
@@ -587,7 +611,7 @@ pub(crate) mod tests {
             execution_id: EXECUTION_ID,
             workflow_name: "workflow",
             workspace_identity: "/repo",
-            workflow_definition: Some(&WorkflowDefinitionContent::default()),
+            workflow_definition: None,
             node_executions: &[first, second, latest, loop_visit],
             delegate_waiting_node_ids: &Default::default(),
             execution_active: true,
@@ -652,7 +676,7 @@ pub(crate) mod tests {
             execution_id: EXECUTION_ID,
             workflow_name: "workflow",
             workspace_identity: "/repo",
-            workflow_definition: Some(&WorkflowDefinitionContent::default()),
+            workflow_definition: None,
             node_executions: &runtime_nodes,
             delegate_waiting_node_ids: &Default::default(),
             execution_active: true,
@@ -701,7 +725,7 @@ pub(crate) mod tests {
             execution_id: EXECUTION_ID,
             workflow_name: "workflow",
             workspace_identity: "/repo",
-            workflow_definition: Some(&WorkflowDefinitionContent::default()),
+            workflow_definition: None,
             node_executions: &runtime_nodes,
             delegate_waiting_node_ids: &Default::default(),
             execution_active: true,
@@ -745,13 +769,13 @@ pub(crate) mod tests {
         stopped_child.session_id = Some("agent-session".to_string());
         stopped_child.display_command = None;
         stopped_child.parent = Some(crate::domain::workflow::ExecutionParentRef::sequence_child(
-            "sequence",
+            test_execution_id("sequence"),
         ));
         stopped_child.completion_signals = NodeCompletionSignalState::StopReceived;
         let execution = execution();
         let runtime_nodes = [sequence, stopped_child];
         let session_activities = std::collections::HashMap::from([(
-            "stopped-child".to_string(),
+            test_execution_id("stopped-child"),
             crate::domain::workflow::AgentSessionActivity::AwaitingInstruction,
         )]);
 
@@ -761,7 +785,7 @@ pub(crate) mod tests {
             execution_id: EXECUTION_ID,
             workflow_name: "workflow",
             workspace_identity: "/repo",
-            workflow_definition: Some(&WorkflowDefinitionContent::default()),
+            workflow_definition: None,
             node_executions: &runtime_nodes,
             delegate_waiting_node_ids: &Default::default(),
             execution_active: true,
@@ -814,7 +838,7 @@ pub(crate) mod tests {
         waiting.display_command = None;
         let execution = execution();
         let session_activities = std::collections::HashMap::from([(
-            "waiting-session".to_string(),
+            test_execution_id("waiting-session"),
             crate::domain::workflow::AgentSessionActivity::Working,
         )]);
 
@@ -824,7 +848,7 @@ pub(crate) mod tests {
             execution_id: EXECUTION_ID,
             workflow_name: "workflow",
             workspace_identity: "/repo",
-            workflow_definition: Some(&WorkflowDefinitionContent::default()),
+            workflow_definition: None,
             node_executions: &[waiting],
             delegate_waiting_node_ids: &Default::default(),
             execution_active: true,
@@ -876,7 +900,7 @@ pub(crate) mod tests {
             session.display_command = None;
             session.completion_signals = completion_signals;
             let runtime_nodes = [session];
-            let definition = WorkflowDefinitionContent::default();
+
             let execution = execution();
 
             // When: Node 状態を固定して3つの活動状態を投影する
@@ -886,14 +910,16 @@ pub(crate) mod tests {
                 crate::domain::workflow::AgentSessionActivity::AwaitingInstruction,
             ]
             .map(|activity| {
-                let session_activities =
-                    std::collections::HashMap::from([(node_execution_id.to_string(), activity)]);
+                let session_activities = std::collections::HashMap::from([(
+                    test_execution_id(node_execution_id),
+                    activity,
+                )]);
                 runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
                     process_presences: &std::collections::HashMap::new(),
                     execution_id: EXECUTION_ID,
                     workflow_name: "workflow",
                     workspace_identity: "/repo",
-                    workflow_definition: Some(&definition),
+                    workflow_definition: None,
                     node_executions: &runtime_nodes,
                     delegate_waiting_node_ids: &Default::default(),
                     execution_active: true,
@@ -944,11 +970,13 @@ pub(crate) mod tests {
             runtime.completed_at = Some(2.0);
             // When
             let nodes = runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
-                process_presences: &[("leaf".into(), P::ConfirmedAbsent)].into_iter().collect(),
+                process_presences: &[(test_execution_id("leaf"), P::ConfirmedAbsent)]
+                    .into_iter()
+                    .collect(),
                 execution_id: EXECUTION_ID,
                 workflow_name: "workflow",
                 workspace_identity: "/repo",
-                workflow_definition: Some(&WorkflowDefinitionContent::default()),
+                workflow_definition: None,
                 node_executions: &[runtime],
                 delegate_waiting_node_ids: &Default::default(),
                 execution_active: false,
@@ -988,11 +1016,13 @@ pub(crate) mod tests {
                     runtime.session_id = (kind == NodeKindName::Session).then(|| "session".into());
                     runtime.completion_signals = signals;
                     let nodes = runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
-                        process_presences: &[("leaf".into(), presence)].into_iter().collect(),
+                        process_presences: &[(test_execution_id("leaf"), presence)]
+                            .into_iter()
+                            .collect(),
                         execution_id: EXECUTION_ID,
                         workflow_name: "workflow",
                         workspace_identity: "/repo",
-                        workflow_definition: Some(&WorkflowDefinitionContent::default()),
+                        workflow_definition: None,
                         node_executions: &[runtime],
                         delegate_waiting_node_ids: &Default::default(),
                         execution_active: true,
@@ -1030,13 +1060,31 @@ pub(crate) mod tests {
     }
 }
 
+fn session_kind(model: Option<&str>) -> crate::domain::workflow::NodeKind {
+    crate::domain::workflow::NodeKind::Session(crate::domain::workflow::SessionSpec {
+        provider: crate::domain::provider_lifecycle::ProviderKind::Codex,
+        model: model.map(str::to_owned),
+        ..Default::default()
+    })
+}
+
+fn single_node_workflow(kind: crate::domain::workflow::NodeKind) -> WorkflowDefinitionContent {
+    WorkflowDefinitionContent {
+        name: "test".into(),
+        description: "test".into(),
+        nodes: vec![crate::domain::workflow::NodeDefinition {
+            name: "main".into(),
+            kind,
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
 #[test]
 fn test_sessionノード_providerとmodelを定義から配る() {
     // Given
-    let definition: WorkflowDefinitionContent = crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(
-        "name: test\ndescription: test\nnodes:\n  test: {session: {provider: codex, model: test-model}}\n",
-    )
-    .unwrap();
+    let definition = single_node_workflow(session_kind(Some("test-model")));
     let mut runtime = node("session", EXECUTION_ID, RuntimeNodeExecutionStatus::Running);
     runtime.kind = NodeKindName::Session;
     runtime.display_command = None;
@@ -1046,7 +1094,7 @@ fn test_sessionノード_providerとmodelを定義から配る() {
         execution_id: EXECUTION_ID,
         workflow_name: "test",
         workspace_identity: "/repo",
-        workflow_definition: Some(&definition),
+        workflow_definition: Some(&definition.load(&mut test_definition_id).unwrap()),
         node_executions: &[runtime],
         delegate_waiting_node_ids: &Default::default(),
         execution_active: true,
@@ -1073,15 +1121,15 @@ fn test_sessionノード_providerとmodelを定義から配る() {
 #[test]
 fn test_model配信_指定のないsessionとcommandは空欄になる() {
     // Given
-    for (source, kind) in [
-        ("session: {provider: codex}", NodeKindName::Session),
-        ("command: 'true'", NodeKindName::Command),
+    for node_kind in [
+        session_kind(None),
+        crate::domain::workflow::NodeKind::Command(crate::domain::workflow::CommandSpec {
+            command: "true".into(),
+            env: Default::default(),
+        }),
     ] {
-        let definition: WorkflowDefinitionContent =
-            crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(&format!(
-                "name: test\ndescription: test\nnodes:\n  test: {{{source}}}\n"
-            ))
-            .unwrap();
+        let kind = node_kind.name();
+        let definition = single_node_workflow(node_kind);
         let mut runtime = node("current", EXECUTION_ID, RuntimeNodeExecutionStatus::Running);
         runtime.kind = kind;
         if kind == NodeKindName::Session {
@@ -1093,7 +1141,7 @@ fn test_model配信_指定のないsessionとcommandは空欄になる() {
             execution_id: EXECUTION_ID,
             workflow_name: "test",
             workspace_identity: "/repo",
-            workflow_definition: Some(&definition),
+            workflow_definition: Some(&definition.load(&mut test_definition_id).unwrap()),
             node_executions: &[runtime],
             delegate_waiting_node_ids: &Default::default(),
             execution_active: true,
@@ -1129,7 +1177,7 @@ fn test_session起動失敗理由_session未紐づけなら行に載り紐づけ
             execution_id: EXECUTION_ID,
             workflow_name: "workflow",
             workspace_identity: "/repo",
-            workflow_definition: Some(&WorkflowDefinitionContent::default()),
+            workflow_definition: None,
             node_executions: &[runtime],
             delegate_waiting_node_ids: &Default::default(),
             execution_active: true,
@@ -1138,7 +1186,7 @@ fn test_session起動失敗理由_session未紐づけなら行に載り紐づけ
             execution: &execution(),
             session_activities: &Default::default(),
             session_display_names: &Default::default(),
-            runtime_failure_reasons: &[("session".into(), "activation failed".into())]
+            runtime_failure_reasons: &[(test_execution_id("session"), "activation failed".into())]
                 .into_iter()
                 .collect(),
         })

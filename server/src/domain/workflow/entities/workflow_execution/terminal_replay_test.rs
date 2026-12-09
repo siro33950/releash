@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::workflow::services::test_helpers::execution_id as test_execution_id;
 use crate::domain::workflow::TreeRootFact;
 
 fn execution() -> ExecutionTree {
@@ -22,29 +23,37 @@ fn test_終端復元_完了したfanoutで置換前のattemptを除いてusage�
     // Given
     for succeeded in [false, true] {
         let mut execution = execution();
+        let work_definition = super::test_helpers::new_definition_id();
         execution
             .begin_node_attempt(
+                super::test_helpers::new_definition_id(),
                 "fan".into(),
                 NodeKindName::Fanout,
                 1,
                 None,
-                "fan".into(),
+                test_execution_id("fan"),
                 1.0,
             )
             .unwrap();
         for (id, attempt, usage) in [("old", 1, 100), ("new", 2, 3)] {
+            let id = test_execution_id(id);
             execution
                 .begin_node_attempt(
+                    work_definition.clone(),
                     "work".into(),
                     NodeKindName::Session,
                     attempt,
-                    Some(ExecutionParentRef::fanout_child("fan", None, 0)),
-                    id.into(),
+                    Some(ExecutionParentRef::fanout_child(
+                        test_execution_id("fan"),
+                        None,
+                        0,
+                    )),
+                    id.clone(),
                     2.0,
                 )
                 .unwrap();
             execution.record_pending_result(
-                id,
+                &id,
                 None,
                 None,
                 None,
@@ -55,12 +64,12 @@ fn test_終端復元_完了したfanoutで置換前のattemptを除いてusage�
                 3.0,
             );
             if id == "old" {
-                execution.supersede_node_execution(id, "new", 4.0);
+                execution.supersede_node_execution(&id, &test_execution_id("new"), 4.0);
             } else {
-                execution.record_node_completion_signal(id, NodeCompletionSignal::Submit, 4.0);
-                execution.record_node_completion_signal(id, NodeCompletionSignal::Stop, 5.0);
+                execution.record_node_completion_signal(&id, NodeCompletionSignal::Submit, 4.0);
+                execution.record_node_completion_signal(&id, NodeCompletionSignal::Stop, 5.0);
                 execution.complete_node_execution(
-                    id,
+                    &id,
                     None,
                     Some(TokenUsage {
                         input_tokens: usage,
@@ -71,7 +80,7 @@ fn test_終端復元_完了したfanoutで置換前のattemptを除いてusage�
             }
         }
         if succeeded {
-            execution.complete_node_execution("fan", None, None, 6.0);
+            execution.complete_node_execution(&test_execution_id("fan"), None, None, 6.0);
         }
 
         // When
@@ -79,11 +88,17 @@ fn test_終端復元_完了したfanoutで置換前のattemptを除いてusage�
 
         // Then
         assert_eq!(
-            execution.node_execution("old").unwrap().status,
+            execution
+                .node_execution(&test_execution_id("old"))
+                .unwrap()
+                .status,
             RuntimeNodeExecutionStatus::Completed
         );
         assert_eq!(
-            execution.node_execution("fan").unwrap().token_usage,
+            execution
+                .node_execution(&test_execution_id("fan"))
+                .unwrap()
+                .token_usage,
             Some(TokenUsage {
                 input_tokens: 3,
                 output_tokens: 6,

@@ -32,7 +32,11 @@ fn workflow_definition_yaml_preserves_facet_refs_without_runtime_contents() {
             name: "implement".to_string(),
             kind: domain::NodeKind::Session(domain::SessionSpec {
                 facets: domain::FacetRefs {
-                    knowledge: vec!["knowledge-a".to_string(), "knowledge-b".to_string()],
+                    knowledge: vec![
+                        "knowledge-a".to_string(),
+                        "knowledge-b".to_string(),
+                        "knowledge-a".to_string(),
+                    ],
                     instruction: Some("inst".to_string()),
                     ..Default::default()
                 },
@@ -46,7 +50,7 @@ fn workflow_definition_yaml_preserves_facet_refs_without_runtime_contents() {
 
     assert_eq!(
         mapped.nodes[0].session().unwrap().facets.knowledge,
-        vec!["knowledge-a", "knowledge-b"]
+        vec!["knowledge-a", "knowledge-b", "knowledge-a"]
     );
     assert_eq!(
         mapped.nodes[0]
@@ -98,4 +102,158 @@ fn workflow_definition_yaml_preserves_fanout_child_and_items() {
             field_path: domain::FieldPath::new(["targets"]),
         })
     );
+}
+
+#[test]
+fn test_workflow定義の変換_loop_guardとfanoutのitemと子を往復する() {
+    // Given
+    let source = serde_json::json!({
+        "name": "wf", "description": "",
+        "nodes": {
+            "main": {"sequence":{"children":[{"fix":{"rules":[{"loop_guard":{"max_iterations":2,"on_exhausted":"done"}}]}}]}},
+            "fix": {"fanout":{"children":["worker"],"items":[{"path":"src/lib.rs"}]}},
+            "worker": {"command":"true"},
+            "done": {"command":"true"}
+        }
+    });
+    // When
+    let definition: super::WorkflowDefinitionYaml = serde_json::from_value(source.clone()).unwrap();
+    let encoded = serde_json::to_value(&definition).unwrap();
+    // Then
+    assert_eq!(encoded, source);
+    let content = definition.into_content();
+    let rules = content
+        .node_by_name("main")
+        .unwrap()
+        .sequence()
+        .unwrap()
+        .children[0]
+        .rules
+        .as_ref()
+        .unwrap();
+    assert!(
+        matches!(rules.as_slice(), [domain::Rule::LoopGuard {max_iterations: 2,on_exhausted}] if on_exhausted == "done")
+    );
+    let fanout = content.node_by_name("fix").unwrap().fanout().unwrap();
+    assert_eq!(
+        fanout.children,
+        vec![domain::ChildEntry::reference("worker")]
+    );
+    assert_eq!(
+        fanout.items,
+        Some(domain::ItemsSource::Literal(vec![
+            domain::WorkflowValue::Object(
+                [(
+                    "path".into(),
+                    domain::WorkflowValue::String("src/lib.rs".into())
+                )]
+                .into()
+            )
+        ]))
+    );
+}
+
+#[test]
+fn test_workflow定義の変換_contract付き入力とfacetを既存の形式で保存する() {
+    // Given
+    let source = serde_json::json!({"name":"wf","description":"desc","schemas":{"plan":{"type":"object"}},"nodes":{"implement":{"session":{"provider":"claude","facets":{"instruction":"inst"}},"artifact":"plan","input":[{"item":"plan"}]}}});
+    // When
+    let definition: super::WorkflowDefinitionYaml = serde_json::from_value(source.clone()).unwrap();
+    // Then
+    assert_eq!(serde_json::to_value(definition).unwrap(), source);
+}
+
+#[test]
+fn test_command_env_空mapを省略し既存snapshotを空mapとして読む() {
+    let snapshot = r#"{
+            "name":"wf",
+            "description":"",
+            "nodes":{"main":{"command":"true"}}
+        }"#;
+
+    let workflow = serde_json::from_str::<super::WorkflowDefinitionYaml>(snapshot)
+        .unwrap()
+        .into_content();
+    let command = workflow.nodes[0].command_spec().unwrap();
+    assert!(command.env.is_empty());
+
+    let serialized = serde_json::to_value(super::WorkflowDefinitionYaml {
+        name: workflow.name.clone(),
+        description: workflow.description.clone(),
+        schemas: workflow.schemas.clone(),
+        nodes: workflow.nodes.clone(),
+    })
+    .unwrap();
+    assert_eq!(serialized["nodes"]["main"]["command"], "true");
+    assert!(serialized["nodes"]["main"].get("env").is_none());
+}
+
+#[test]
+fn test_command_env_宣言をdefinition_snapshotで往復する() {
+    let workflow = crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(
+        r#"name: wf
+description: test
+nodes:
+  main:
+    command: printf
+    env:
+      DOC: document.body
+    input:
+      - document
+"#,
+    )
+    .unwrap();
+
+    let serialized = serde_json::to_string(&super::WorkflowDefinitionYaml {
+        name: workflow.name.clone(),
+        description: workflow.description.clone(),
+        schemas: workflow.schemas.clone(),
+        nodes: workflow.nodes.clone(),
+    })
+    .unwrap();
+    let restored = serde_json::from_str::<super::WorkflowDefinitionYaml>(&serialized)
+        .unwrap()
+        .into_content();
+
+    assert_eq!(restored, workflow);
+    assert_eq!(
+        restored.nodes[0]
+            .command_spec()
+            .unwrap()
+            .env
+            .get(&domain::EnvironmentVariableName::new("DOC").unwrap())
+            .map(domain::InputParameterRef::as_string),
+        Some("document.body".to_string())
+    );
+}
+
+#[test]
+fn test_述語定義の保存_workflow全体の現在形式を再読込できる() {
+    // Given
+    let source = include_str!("fixtures/valid/predicate-routing.yml");
+    for on in [
+        "passed",
+        "{and: [passed, details.passed]}",
+        "{or: [clean, skipped]}",
+        "{and: [passed, {or: [clean, skipped]}]}",
+    ] {
+        let workflow: domain::WorkflowDefinitionContent =
+            crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(
+                &source.replace("{and: [passed, {or: [clean, skipped]}]}", on),
+            )
+            .unwrap();
+        // When
+        let serialized = serde_json::to_string(&super::WorkflowDefinitionYaml {
+            name: workflow.name.clone(),
+            description: workflow.description.clone(),
+            schemas: workflow.schemas.clone(),
+            nodes: workflow.nodes.clone(),
+        })
+        .unwrap();
+        let restored = serde_json::from_str::<super::WorkflowDefinitionYaml>(&serialized)
+            .unwrap()
+            .into_content();
+        // Then
+        assert_eq!(restored, workflow);
+    }
 }

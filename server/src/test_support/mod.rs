@@ -171,11 +171,22 @@ pub mod terminal_surface {
 }
 
 #[cfg(test)]
+pub(crate) fn panic_in_test_task() -> ! {
+    let panic = {
+        let _guard = lock_crash_telemetry();
+        std::panic::catch_unwind(|| panic!("test panic")).unwrap_err()
+    };
+    std::panic::resume_unwind(panic)
+}
+
+#[cfg(test)]
 pub(crate) fn lock_crash_telemetry() -> std::sync::MutexGuard<'static, ()> {
     crate::infrastructure::telemetry::test_helpers::TEST_LOCK
         .lock()
         .unwrap()
 }
+
+pub(crate) mod daemon;
 
 pub fn terminal_config(
     command: &str,

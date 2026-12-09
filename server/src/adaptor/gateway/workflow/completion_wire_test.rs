@@ -1,5 +1,6 @@
 use super::*;
-use crate::domain::workflow::{NodeDefinition, NodeKind, WorkflowDefinitionContent};
+use crate::adaptor::gateway::workflow::schema::WorkflowDefinitionYaml;
+use crate::domain::workflow::{NodeDefinition, NodeKind};
 use serde_json::json;
 
 #[test]
@@ -37,7 +38,7 @@ fn test_completion保存形式_要求をmapにし要求なしはnodeから省略
             json!({"command": "true", "completion": {"require": "approval"}}),
         ),
     ] {
-        let workflow = WorkflowDefinitionContent {
+        let workflow = WorkflowDefinitionYaml {
             name: "completion".into(),
             nodes: vec![NodeDefinition {
                 name: "main".into(),
@@ -48,16 +49,15 @@ fn test_completion保存形式_要求をmapにし要求なしはnodeから省略
                 completion,
                 ..Default::default()
             }],
-            entry: "main".into(),
-            ..Default::default()
+            description: String::new(),
+            schemas: Default::default(),
         };
         // When
         let serialized = serde_json::to_value(&workflow).unwrap();
-        let restored: WorkflowDefinitionContent =
-            serde_json::from_value(serialized.clone()).unwrap();
+        let restored: WorkflowDefinitionYaml = serde_json::from_value(serialized.clone()).unwrap();
         // Then
         assert_eq!(serialized["nodes"]["main"], expected);
-        assert_eq!(restored, workflow);
+        assert_eq!(restored.into_content(), workflow.into_content());
     }
 }
 
@@ -119,12 +119,11 @@ fn test_delegate配線_childrenと同じ宣言順で読み保存復元後も保�
     // Given
     let source = "name: ordered\ndescription: test\nnodes:\n  main:\n    sequence:\n      children:\n        - parent: {inputs: {zebra: request, apple: request, middle: request}}\n  parent:\n    session: {provider: codex}\n    artifact: result\n    completion:\n      delegate:\n        child: check\n        inputs: {zebra: request, apple: request, middle: request}\n        when: child.ok\n        max_iterations: 2\n  check: {command: check}\n";
     // When
-    let definition: WorkflowDefinitionContent =
-        crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(source).unwrap();
+    let definition: WorkflowDefinitionYaml = serde_saphyr::from_str(source).unwrap();
     let serialized = serde_json::to_string(&definition).unwrap();
-    let restored: WorkflowDefinitionContent = serde_json::from_str(&serialized).unwrap();
+    let restored: WorkflowDefinitionYaml = serde_json::from_str(&serialized).unwrap();
     // Then
-    for definition in [&definition, &restored] {
+    for definition in [definition.into_content(), restored.into_content()] {
         let children_inputs = &definition
             .node_by_name("main")
             .unwrap()
@@ -141,22 +140,27 @@ fn test_delegate配線_childrenと同じ宣言順で読み保存復元後も保�
             .unwrap()
             .inputs;
         assert_eq!(delegate_inputs, children_inputs);
+        let resolved = definition
+            .load(&mut crate::domain::workflow::entities::workflow_execution::test_helpers::new_definition_id)
+            .unwrap();
+        let parent_entry = &resolved.entry_node().unwrap().sequence().unwrap().children[0];
+        let delegate = resolved
+            .node(&parent_entry.node)
+            .unwrap()
+            .completion
+            .delegate
+            .as_ref()
+            .unwrap();
+        assert_eq!(delegate.inputs, parent_entry.inputs);
         let bindings = crate::domain::workflow::services::reference::resolve_entry_bindings(
-            Some(
-                &definition
-                    .node_by_name("parent")
-                    .unwrap()
-                    .completion
-                    .delegate
-                    .as_ref()
-                    .unwrap()
-                    .child_entry(),
-            ),
-            &std::collections::HashMap::from([("request".into(), json!("requested"))]),
+            Some(parent_entry),
+            &crate::domain::workflow::WorkflowValue::String("requested".into()),
+            &Default::default(),
+            &Default::default(),
         );
-        let prompt = super::super::workflow_host::prompt_rendering::inject_input_parameters(
+        let prompt = crate::domain::workflow::services::prompt_composition::inject_input_parameters(
             "check",
-            definition.node_by_name("check").unwrap(),
+            resolved.node(&delegate.child).unwrap(),
             &bindings,
         );
         assert!(prompt.find("## input: zebra").unwrap() < prompt.find("## input: apple").unwrap());

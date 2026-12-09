@@ -132,8 +132,8 @@ pub async fn test_agent_session_repository_単独session作成をnode_eventsへ�
         .definition
         .as_ref()
         .unwrap()
-        .node_by_name("session")
-        .and_then(releashd::test_support::integration::workflow::NodeDefinition::session)
+        .node(&started.definition_id)
+        .and_then(|node| node.session())
         .unwrap();
     assert_eq!(session.provider, ProviderKind::Codex);
     assert!(matches!(
@@ -1152,7 +1152,12 @@ pub async fn test_agent_session_repository_異常終了したsession起動木を
     assert_eq!(
         failed
             .aggregate
-            .node_execution("agent-session-abnormal-resume")
+            .node_execution(
+                &releashd::test_support::integration::workflow::NodeExecutionId::new(
+                    "agent-session-abnormal-resume".into()
+                )
+                .unwrap()
+            )
             .unwrap()
             .status,
         releashd::test_support::integration::workflow::NodeExecutionStatus::Completed
@@ -1179,7 +1184,12 @@ pub async fn test_agent_session_repository_異常終了したsession起動木を
     assert_eq!(
         resumed
             .aggregate
-            .node_execution("agent-session-abnormal-resume")
+            .node_execution(
+                &releashd::test_support::integration::workflow::NodeExecutionId::new(
+                    "agent-session-abnormal-resume".into()
+                )
+                .unwrap()
+            )
             .unwrap()
             .status,
         releashd::test_support::integration::workflow::NodeExecutionStatus::Completed
@@ -2119,45 +2129,52 @@ pub async fn test_agent_session_repository_workflow子sessionの事実は元node
     let repository = new_repository(&store);
     let meta = releashd::test_support::integration::workflow::NodeFactMeta {
         tree_id: "workflow-attempt".to_string(),
-        node_execution_id: "session-attempt-3".to_string(),
+        node_execution_id: releashd::test_support::integration::workflow::NodeExecutionId::new(
+            "session-attempt-3".to_string(),
+        )
+        .unwrap(),
         parent_id: None,
         node_name: "session".to_string(),
         kind: NodeKindName::Session,
         attempt: 3,
     };
-    let root =
-        NodeFact::Started(releashd::test_support::integration::workflow::StartedFact {
-            worktree: None,
-            parent: None,
-            root: Some(Box::new(TreeRootFact {
-                repository_root: None,
-                workspace_identity: "/repo".to_string(),
-                worktree_path: "/repo".to_string(),
-                request: String::new(),
-                workflow_name: "workflow".to_string(),
-                definition: Some(
-                    releashd::test_support::integration::workflow::WorkflowDefinitionContent {
-                        name: "workflow".to_string(),
-                        description: String::new(),
-                        schemas: Default::default(),
-                        nodes: vec![releashd::test_support::integration::workflow::NodeDefinition {
-                    name: "session".to_string(),
-                    kind: releashd::test_support::integration::workflow::NodeKind::Session(
-                        releashd::test_support::integration::workflow::SessionSpec {
-                            provider: ProviderKind::Codex,
-                            model: None,
-                            permission: None,
-                            facets: Default::default(),
-                        },
-                    ),
-                    ..Default::default()
-                }],
-                        entry: "session".to_string(),
+    let definition = releashd::test_support::integration::workflow::WorkflowDefinitionContent {
+        name: "workflow".to_string(),
+        description: String::new(),
+        schemas: Default::default(),
+        nodes: vec![
+            releashd::test_support::integration::workflow::NodeDefinition {
+                name: "session".to_string(),
+                kind: releashd::test_support::integration::workflow::NodeKind::Session(
+                    releashd::test_support::integration::workflow::SessionSpec {
+                        provider: ProviderKind::Codex,
+                        model: None,
+                        permission: None,
+                        facets: Default::default(),
                     },
                 ),
-                launched_as: ExecutionTreeLaunch::Workflow,
-            })),
-        });
+                ..Default::default()
+            },
+        ],
+        entry: "session".to_string(),
+    }
+    .load(&mut releashd::test_support::integration::workflow::new_definition_id)
+    .unwrap();
+    let root_id = definition.entry().clone();
+    let root = NodeFact::Started(releashd::test_support::integration::workflow::StartedFact {
+        definition_id: root_id.clone(),
+        worktree: None,
+        parent: None,
+        root: Some(Box::new(TreeRootFact {
+            repository_root: None,
+            workspace_identity: "/repo".to_string(),
+            worktree_path: "/repo".to_string(),
+            request: String::new(),
+            workflow_name: "workflow".to_string(),
+            definition: Some(definition),
+            launched_as: ExecutionTreeLaunch::Workflow,
+        })),
+    });
     releashd::test_support::integration::workflow::append_single_fact(&store, &meta, &root, 1)
         .await
         .unwrap();

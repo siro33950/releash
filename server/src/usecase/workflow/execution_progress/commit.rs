@@ -27,6 +27,8 @@ pub(super) struct RequiredEventCommit<'a> {
     pub(super) snapshot_before: &'a ExecutionTree,
     pub(super) candidate: &'a ExecutionTree,
     pub(super) required_facts: &'a [PendingNodeFact],
+    /// 追記が技術的な失敗で終わったときに、失敗の文言の先頭に足す、操作を示す文言。
+    pub(super) append_error_context: &'a str,
 }
 
 impl ExecutionProgressUsecase {
@@ -145,23 +147,13 @@ impl ExecutionProgressUsecase {
         if stops.is_empty() {
             return;
         }
-        let sessions = self.sessions.clone();
-        tokio::spawn(async move {
-            for NewlyTerminalSession {
-                node_execution_id,
-                agent_session_id,
-            } in stops
-            {
-                if let Err(error) = sessions.stop(&agent_session_id, &node_execution_id).await {
-                    log::warn!(
-                        "workflow NodeExecution '{node_execution_id}': failed to stop AgentSession '{agent_session_id}' after durable terminal transition: {error}"
-                    );
-                }
-            }
-        });
+        tokio::spawn(stop_sessions(self.sessions.clone(), stops));
     }
 
     /// 読んだときの版を指定して必須事実を追記し、実行木の worktree の path を返す。
+    ///
+    /// 技術的な失敗は、文言を `<append_error_context>: <元の文言>` にして返す。失敗の種類は変えない。
+    /// そのほかの失敗は、そのまま返す。
     pub(super) async fn commit_required_events(
         &self,
         commit: RequiredEventCommit<'_>,
@@ -172,6 +164,7 @@ impl ExecutionProgressUsecase {
             snapshot_before,
             candidate,
             required_facts,
+            append_error_context,
         } = commit;
         self.commit_candidate(CommitCandidate {
             execution_id,
@@ -182,5 +175,32 @@ impl ExecutionProgressUsecase {
             facts: required_facts,
         })
         .await
+        .map_err(|error| match error {
+            WorkflowError::Technical(failure) => {
+                WorkflowError::Technical(failure.with_context(append_error_context))
+            }
+            other => other,
+        })
     }
 }
+
+async fn stop_sessions(
+    sessions: std::sync::Arc<dyn crate::domain::workflow::NodeSessionService>,
+    stops: Vec<NewlyTerminalSession>,
+) {
+    for NewlyTerminalSession {
+        node_execution_id,
+        agent_session_id,
+    } in stops
+    {
+        if let Err(error) = sessions.stop(&agent_session_id, &node_execution_id).await {
+            log::warn!(
+                        "workflow NodeExecution '{node_execution_id}': failed to stop AgentSession '{agent_session_id}' after durable terminal transition: {error}"
+                    );
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "commit_test.rs"]
+mod commit_tests;

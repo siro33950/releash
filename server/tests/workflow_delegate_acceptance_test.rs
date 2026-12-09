@@ -23,9 +23,11 @@ async fn test_delegate配下のレビュー_cwdと開始終了通知を解決し
   inner_check: {sequence: {children: [inner_review, inner_adjudicate]}}
   inner_review: {fanout: {items: [1, 2, 3], children: [reviewer_claude, reviewer_codex]}}
   reviewer_claude:
+    input: [item]
     session: {provider: claude, facets: {instruction: policy-confirmation}}
     artifact: result
   reviewer_codex:
+    input: [item]
     session: {provider: codex, facets: {instruction: policy-confirmation}}
     artifact: result
   inner_adjudicate:

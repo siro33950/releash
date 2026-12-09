@@ -3,8 +3,8 @@ use std::sync::Arc;
 use crate::domain::app_config::AppConfigRepository;
 use crate::domain::provider_lifecycle::ScopedProviderLifecycleEvent;
 use crate::domain::workflow::entities::workflow_execution::{
-    ExecutionAdvanceDecision, ExecutionTree as DomainExecutionTree, NodeStart, SessionResumeAction,
-    SubmittedOutput, TransitionOutcome,
+    AppliedSubmission, ExecutionAdvanceDecision, ExecutionTree as DomainExecutionTree, NodeStart,
+    SessionResumeAction, SubmittedOutput, TransitionOutcome,
 };
 use crate::domain::workflow::services::secret_masker as workflow_secret_masker;
 use crate::domain::workflow::{
@@ -283,7 +283,10 @@ impl WorkflowControlPlaneUsecase {
         let mut candidate = current.clone();
         let mut new_id = self.node_execution_id_source();
         let mut new_definition_id = self.definition_id_source();
-        let Some(applied) = candidate.accept_submission(
+        let Some(AppliedSubmission {
+            advance: outcome,
+            facts,
+        }) = candidate.accept_submission(
             node_execution_id,
             target.node_name,
             target.attempt,
@@ -296,8 +299,6 @@ impl WorkflowControlPlaneUsecase {
         else {
             return Ok(());
         };
-        let outcome = applied.advance;
-        let facts = applied.facts;
         let worktree_path = current.worktree_path.clone();
         let commit = WorkflowControlPlaneCommit {
             execution_id,
@@ -537,3 +538,7 @@ impl WorkflowControlPlaneUsecase {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "control_plane_test.rs"]
+mod control_plane_tests;

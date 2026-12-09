@@ -1,7 +1,8 @@
 use super::*;
 use crate::domain::failure::{StorageFailureSource, TechnicalFailureNature};
 use crate::domain::workflow::repository::WorkflowStartupRepository;
-use crate::usecase::workflow::startup::WorkflowStartupGateway;
+use crate::usecase::failure::{attempt_expired, ATTEMPT_LIMIT};
+use crate::usecase::workflow::test_helpers::startup::{progress, RecoveryRead, FIRST, SECOND};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -30,17 +31,13 @@ impl WorkflowStartupRepository for Trees {
         if self.block_list {
             std::future::pending::<()>().await;
         }
-        Ok(["first", "second"].map(String::from).into())
+        Ok([FIRST, SECOND].map(String::from).into())
     }
 }
 
 #[async_trait::async_trait]
-impl WorkflowStartupGateway for Trees {
-    fn current_timestamp(&self) -> f64 {
-        1.0
-    }
-
-    async fn reconcile_tree(&self, tree_id: &str, _: f64) -> Result<(), WorkflowError> {
+impl RecoveryRead for Trees {
+    async fn read(&self, tree_id: &str) -> Result<(), WorkflowError> {
         if self.block_tree == Some(tree_id) {
             std::future::pending::<()>().await;
         }
@@ -61,8 +58,8 @@ fn trees(list_failures: usize, block_list: bool, block_tree: Option<&'static str
 #[tokio::test(start_paused = true)]
 async fn test_起動時の再開_実行木ごとの試行に期限を掛け他の実行木を止めない() {
     // Given
-    let trees = trees(0, false, Some("first"));
-    let usecase = WorkflowStartupUsecase::new(trees.clone(), trees.clone());
+    let trees = trees(0, false, Some(FIRST));
+    let usecase = WorkflowStartupUsecase::new(trees.clone(), progress(trees.clone()));
     let (retrying, store) = crate::test_support::retry::test_retrying_with_store();
     let started = tokio::time::Instant::now();
     // When
@@ -75,18 +72,18 @@ async fn test_起動時の再開_実行木ごとの試行に期限を掛け他�
     };
     assert_eq!(failure.nature, TechnicalFailureNature::TimedOut);
     assert_eq!(started.elapsed(), ATTEMPT_LIMIT);
-    assert_eq!(*trees.reconciled.lock().unwrap(), ["second"]);
-    let records = store.records("first");
+    assert_eq!(*trees.reconciled.lock().unwrap(), [SECOND]);
+    let records = store.records(FIRST);
     assert_eq!(records.len(), 1);
     assert!(records[0].requires_attention);
-    assert!(store.records("second").is_empty());
+    assert!(store.records(SECOND).is_empty());
 }
 
 #[tokio::test(start_paused = true)]
 async fn test_起動時の再開_一覧の一時的な失敗をやり直し期限切れを直前の失敗で上書きしない() {
     // Given
     let trees = trees(1, true, None);
-    let usecase = WorkflowStartupUsecase::new(trees.clone(), trees.clone());
+    let usecase = WorkflowStartupUsecase::new(trees.clone(), progress(trees.clone()));
     let (retrying, store) = crate::test_support::retry::test_retrying_with_store();
     // When
     let error = recover(&retrying, &usecase).await.unwrap_err();
@@ -121,16 +118,20 @@ mod recovery_scenarios {
             conflict: false,
             temporary: false,
         });
-        let usecase = WorkflowStartupUsecase::new(startup.clone(), startup.clone());
+        let usecase = WorkflowStartupUsecase::new(startup.clone(), progress(startup.clone()));
 
         // When
         execute(&usecase).await.unwrap();
 
         // Then
-        let pass = ["list", "reconcile:first", "reconcile:second"];
+        let pass = [
+            "list".to_owned(),
+            format!("reconcile:{FIRST}"),
+            format!("reconcile:{SECOND}"),
+        ];
         let calls = startup.calls.lock().unwrap();
         assert_eq!(calls.first().unwrap(), "list");
-        for tree in ["first", "second"] {
+        for tree in [FIRST, SECOND] {
             assert_eq!(
                 calls
                     .iter()
@@ -149,7 +150,7 @@ mod recovery_scenarios {
     async fn test_起動時復旧_前進失敗後も後続を処理し競合なら再試行する() {
         for conflict in [false, true] {
             {
-                let failure = "reconcile:first";
+                let failure = "reconcile:00000000-0000-4000-8000-000000000001";
                 // Given
                 let startup = Arc::new(Startup {
                     calls: Mutex::new(Vec::new()),
@@ -157,7 +158,8 @@ mod recovery_scenarios {
                     conflict,
                     temporary: false,
                 });
-                let usecase = WorkflowStartupUsecase::new(startup.clone(), startup.clone());
+                let usecase =
+                    WorkflowStartupUsecase::new(startup.clone(), progress(startup.clone()));
 
                 // When
                 let result = execute(&usecase).await;
@@ -169,11 +171,12 @@ mod recovery_scenarios {
                     assert!(result.unwrap_err().to_string().contains(failure));
                 }
                 let calls = startup.calls.lock().unwrap();
-                assert!(calls.contains(&"reconcile:second".into()));
+                assert!(calls.contains(&"reconcile:00000000-0000-4000-8000-000000000002".into()));
                 assert_eq!(
                     calls
                         .iter()
-                        .filter(|call| call.as_str() == "reconcile:first")
+                        .filter(|call| call.as_str()
+                            == "reconcile:00000000-0000-4000-8000-000000000001")
                         .count(),
                     if conflict { 2 } else { 1 }
                 );
@@ -190,7 +193,7 @@ mod recovery_scenarios {
             conflict: false,
             temporary: false,
         });
-        let usecase = WorkflowStartupUsecase::new(startup.clone(), startup.clone());
+        let usecase = WorkflowStartupUsecase::new(startup.clone(), progress(startup.clone()));
         // When / Then
         assert!(execute(&usecase)
             .await
@@ -209,7 +212,8 @@ mod recovery_scenarios {
                 conflicts,
                 calls: Default::default(),
             });
-            let usecase = WorkflowStartupUsecase::new(repository.clone(), runtime.clone());
+            let usecase =
+                WorkflowStartupUsecase::new(repository.clone(), progress(runtime.clone()));
             // When
             execute(&usecase).await.unwrap();
             // Then
@@ -226,7 +230,8 @@ mod recovery_scenarios {
             // Given
             let repository = Arc::new(Repository);
             let runtime = Arc::new(FailedStartup::default());
-            let usecase = WorkflowStartupUsecase::new(repository.clone(), runtime.clone());
+            let usecase =
+                WorkflowStartupUsecase::new(repository.clone(), progress(runtime.clone()));
 
             // When
             let (retrying, store) = crate::test_support::retry::test_retrying_with_store();
@@ -235,7 +240,7 @@ mod recovery_scenarios {
                 matches!(error, WorkflowError::Technical(message) if message.to_string() == "advancement failed")
             );
             assert_eq!(runtime.0.load(std::sync::atomic::Ordering::SeqCst), 1);
-            let observations = store.records("tree");
+            let observations = store.records(FIRST);
             assert_eq!(observations.len(), 1);
             assert!(observations[0].requires_attention);
         }
@@ -249,11 +254,11 @@ mod recovery_scenarios {
             conflict: false,
             temporary: true,
         });
-        let usecase = WorkflowStartupUsecase::new(startup.clone(), startup.clone());
+        let usecase = WorkflowStartupUsecase::new(startup.clone(), progress(startup.clone()));
         execute(&usecase).await.unwrap();
         let calls = startup.calls.lock().unwrap();
         assert_eq!(&calls[..2], &["list", "list"]);
-        for tree in ["first", "second"] {
+        for tree in [FIRST, SECOND] {
             assert_eq!(
                 calls
                     .iter()
@@ -281,12 +286,12 @@ mod recovery_scenarios {
                 Arc::new(FailingStartupList(WorkflowError::Technical(
                     crate::domain::workflow::WorkflowTechnicalFailure::Store(source.clone()),
                 ))),
-                Arc::new(Startup {
+                progress(Arc::new(Startup {
                     calls: Default::default(),
                     failure: None,
                     conflict: false,
                     temporary: false,
-                }),
+                })),
             );
             // When
             let error = execute(&startup).await.unwrap_err();

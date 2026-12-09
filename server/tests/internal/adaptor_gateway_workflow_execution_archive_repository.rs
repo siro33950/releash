@@ -531,9 +531,7 @@ pub async fn test_archive候補_repo補完の期限と取消を保持し次のpa
         } else {
             OperationStopped::Cancelled
         };
-        assert!(
-            matches!(error, WorkflowError::Technical(ref stopped) if *stopped == expected.into())
-        );
+        assert!(error == WorkflowError::from(expected));
         assert_eq!(
             error.connect_code(),
             releashd::test_support::integration::platform::TechnicalFailure::from(expected)

@@ -219,7 +219,7 @@ async fn test_review文脈_sessionとworktreeの技術的失敗の分類と理�
         );
         let context = ReviewContextUsecase::new(
             Arc::new(FailedSessions(AgentSessionRepositoryError::Unavailable)),
-            Arc::new(FailedWorktrees(WorkflowError::Technical(failure))),
+            Arc::new(FailedWorktrees(WorkflowError::Technical(failure.into()))),
         );
         assert_eq!(
             technical(context.worktree("/workspace").await.unwrap_err()),

@@ -252,25 +252,42 @@ pub async fn seed_unavailable_definition(
 ) {
     use crate::adaptor::gateway::local_event_store::node_events::NewNodeEventRow;
     use crate::domain::workflow::*;
-    let mut definition = serde_json::json!({
-        "name": "stored workflow", "description": "", "entry": "main",
-        "nodes": {
-            "main": { "sequence": { "children": ["command", "session"] } },
-            "command": { "command": "printf kept" },
-            "session": { "session": { "provider": "codex" } },
-            "unused": { "command": "true" }
-        }
+    let content = super::test_helpers::parse_workflow_yaml(
+        "name: stored-workflow\ndescription: test\nnodes:\n  main: {sequence: {children: [command, session]}}\n  command: {command: printf kept}\n  session: {session: {provider: codex}}\n  unused: {command: 'true'}",
+    ).unwrap();
+    let mut next = 0;
+    let definition = content
+        .load(&mut || {
+            next += 1;
+            NodeDefinitionId::new(format!("00000000-0000-4000-8000-{next:012x}")).unwrap()
+        })
+        .unwrap();
+    let command_id = definition.ids_by_display_name("command").pop().unwrap();
+    let session_id = definition.ids_by_display_name("session").pop().unwrap();
+    let unavailable_id = definition.ids_by_display_name(unavailable).pop().unwrap();
+    let fact = NodeFact::Started(StartedFact {
+        definition_id: definition.entry().clone(),
+        parent: None,
+        worktree: None,
+        root: Some(Box::new(TreeRootFact {
+            repository_root: None,
+            workspace_identity: workspace.into(),
+            worktree_path: workspace.into(),
+            request: "work".into(),
+            launched_as: ExecutionTreeLaunch::Workflow,
+            workflow_name: definition.name().into(),
+            definition: Some(definition),
+        })),
     });
-    if unavailable == "main" {
-        definition["nodes"]["main"]["sequence"]["output"] = serde_json::json!("session");
-    } else {
-        definition["nodes"][unavailable]["unrecognized_field"] = serde_json::json!(true);
-    }
-    let root = serde_json::json!({"root": {
-        "workspaceIdentity": workspace, "worktreePath": workspace,
-        "request": "work", "launchedAs": "workflow",
-        "definition": definition
-    }});
+    let mut root: serde_json::Value =
+        serde_json::from_str(&super::fact_codec::encode_detail(&fact).unwrap()).unwrap();
+    let node = root["root"]["definition"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|node| node["id"] == unavailable_id.as_str())
+        .unwrap();
+    node["completion"] = serde_json::json!("unsupported");
     store
         .append_node_event(
             NewNodeEventRow {
@@ -304,7 +321,7 @@ pub async fn seed_unavailable_definition(
     };
     let started = |id| {
         NodeFact::Started(StartedFact {
-            definition_id: NodeDefinitionId::new(id).unwrap(),
+            definition_id: id,
             worktree: None,
             root: None,
             parent: Some(ExecutionParentRef::sequence_child(
@@ -313,10 +330,7 @@ pub async fn seed_unavailable_definition(
         })
     };
     for (index, (meta, fact)) in [
-        (
-            command.clone(),
-            started("00000000-0000-4000-8000-000000000002"),
-        ),
+        (command.clone(), started(command_id)),
         (
             command.clone(),
             NodeFact::CommandSpawned(CommandSpawnedFact {
@@ -344,10 +358,7 @@ pub async fn seed_unavailable_definition(
                 failure_kind: None,
             }),
         ),
-        (
-            session.clone(),
-            started("00000000-0000-4000-8000-000000000003"),
-        ),
+        (session.clone(), started(session_id)),
         (
             session,
             NodeFact::SessionAttached(SessionAttachedFact {

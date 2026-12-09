@@ -1,3 +1,4 @@
+use crate::domain::workflow::entities::workflow_execution::test_helpers::definition_fixture as fixture;
 pub(crate) mod tests {
     use super::super::*;
 
@@ -30,14 +31,29 @@ pub(crate) mod tests {
     }
 }
 
-use super::super::{test_helpers::execution, RuntimeNodeExecutionStatus as S};
+use super::super::{
+    test_helpers::execution_from_definition as execution, RuntimeNodeExecutionStatus as S,
+};
 use super::*;
 use crate::domain::workflow::{ExecutionParentRef, NodeKindName};
 
 #[test]
 fn test_合成子の成果_再試行前の子を除き開始順と最新成果を保つ() {
     // Given
-    let mut aggregate = execution("name: scope-test\ndescription: test\nnodes:\n  main: {sequence: {children: [a, b]}}\n  a: {session: {provider: codex}}\n  b: {session: {provider: codex}}");
+    let mut aggregate = execution({
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "scope-test",
+            vec![
+                fixture::sequence(
+                    "main",
+                    vec![ChildEntry::reference("a"), ChildEntry::reference("b")],
+                ),
+                fixture::codex_session("a"),
+                fixture::codex_session("b"),
+            ],
+        )
+    });
     let workflow = aggregate.workflow.clone().unwrap();
     let execution_id = |id: &str| NodeExecutionId::new(id.to_owned()).unwrap();
     let scope_id = execution_id("scope");

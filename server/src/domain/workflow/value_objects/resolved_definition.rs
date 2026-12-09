@@ -2,12 +2,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::domain::provider_lifecycle::ProviderKind;
-use crate::domain::workflow::WorkflowError;
+use crate::domain::workflow::{FanoutArtifactKeys, WorkflowError};
 
 use super::{
-    CommandSpec, CompletionRequirement, FanoutArtifactKeys, FieldPath, InputParam,
-    NodeDefinitionId, NodeKindName, Predicate, SchemaDef, SessionSpec, WorkflowDefinitionContent,
-    WorktreeMode,
+    CommandSpec, CompletionRequirement, FieldPath, InputParam, NodeDefinitionId, NodeKindName,
+    Predicate, SchemaDef, SessionSpec, WorkflowDefinitionContent, WorktreeMode,
 };
 
 /// 実行が従う workflow 定義。
@@ -382,13 +381,14 @@ impl ResolvedWorkflowDefinition {
     ///
     /// Node の定義は共有するので、複製しない。`entry` の定義が無いときは失敗する。
     pub fn with_entry(&self, entry: &NodeDefinitionId) -> Result<Self, WorkflowError> {
-        self.node(entry).ok_or_else(|| {
-            WorkflowError::validation(format!("unknown entry definition {entry}"))
-        })?;
-        Ok(Self {
+        let definition = Self {
             entry: entry.clone(),
             ..self.clone()
-        })
+        };
+        definition.entry_node().ok_or_else(|| {
+            WorkflowError::validation(format!("unknown entry definition {entry}"))
+        })?;
+        Ok(definition)
     }
 
     /// 読み込みで作った定義のうち、定義 `id` の元になったものを返す。

@@ -66,6 +66,12 @@ pub async fn execution_worktree_path(
                             "invalid worktree execution ancestry".into(),
                         ));
                     }
+                    if node.parent_id.is_none() {
+                        let entry = root.definition["entry"].as_str().ok_or_else(|| {
+                            WorktreeContextReadError::Corrupt("root definition is missing".into())
+                        })?;
+                        return root_execution_worktree_path(&node, &root, entry);
+                    }
                     let definition_id = stored_definition::source_definition_id(
                         connection,
                         tree_id,
@@ -77,9 +83,6 @@ pub async fn execution_worktree_path(
                             "worktree node definition is missing".into(),
                         )
                     })?;
-                    if node.parent_id.is_none() {
-                        return root_execution_worktree_path(&node, &root, &definition_id);
-                    }
                     if let Some(path) =
                         isolated_execution_worktree_path(&node, &root, &definition_id)?
                     {

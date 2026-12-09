@@ -159,3 +159,17 @@ impl ExecutionProgressUsecase {
         Ok(())
     }
 }
+
+#[cfg(feature = "test-support")]
+impl ExecutionProgressUsecase {
+    pub(crate) async fn test_reconcile_tree(
+        mut self,
+        id: &str,
+        now: f64,
+        ids: std::sync::Arc<dyn crate::domain::workflow::NodeExecutionIdSource>,
+    ) -> Result<Option<(ExecutionTree, Vec<NodeStart>)>, WorkflowError> {
+        self.node_execution_ids = ids;
+        self.reconcile_tree_pass(&ExecutionTreeId::new(id)?, now)
+            .await
+    }
+}

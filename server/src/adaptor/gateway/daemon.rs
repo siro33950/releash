@@ -85,10 +85,6 @@ pub fn acquire_startup_lock(
     }
 }
 
-#[cfg(test)]
-#[path = "daemon_test.rs"]
-pub(crate) mod daemon_tests;
-
 impl From<crate::adaptor::gateway::local_event_store::store::LocalEventStoreOpenError>
     for crate::domain::daemon::StartupFailureKind
 {

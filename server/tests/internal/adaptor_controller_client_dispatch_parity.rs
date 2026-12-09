@@ -22,7 +22,7 @@ fn parity_app_with_runtime(
     let runtime = runtime.unwrap_or_else(|| {
         let gateway =
             crate::adaptor_controller_api_mod::test_support::RecordingRuntimeGateway::default();
-        Arc::new(releashd::test_support::integration::workflow::WorkflowRuntimeUsecase::new(
+        Arc::new(crate::adaptor_controller_api_mod::test_support::runtime(
             Arc::new(gateway),
             Arc::new(
                 releashd::test_support::integration::workflow::ExecutionTreeArchiveFactRepository::new(
@@ -139,8 +139,7 @@ pub async fn test_クライアントrpc_期限切れで処理を止め要求枠�
         data.path(),
         "client",
         Some(releashd::test_support::integration::transport::client_api_deps(Arc::new(dispatch))),
-    )
-    .0;
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
@@ -222,12 +221,10 @@ pub async fn test_操作command_connectの実行結果とエラーがdispatchと
     let gateway = Arc::new(
         crate::adaptor_controller_api_mod::test_support::RecordingRuntimeGateway::default(),
     );
-    let runtime = Arc::new(
-        releashd::test_support::integration::workflow::WorkflowRuntimeUsecase::new(
-            gateway.clone(),
-            Arc::new(releashd::test_support::integration::workflow::NoopArchiveRepository),
-        ),
-    );
+    let runtime = Arc::new(crate::adaptor_controller_api_mod::test_support::runtime(
+        gateway.clone(),
+        Arc::new(releashd::test_support::integration::workflow::NoopArchiveRepository),
+    ));
     let (mut app, _, _store) = make_client_dependencies();
     app.client.workflow_runtime_usecase = Some(runtime.clone());
     app.client.review_comment_usecase = Some(Arc::new(
@@ -250,8 +247,7 @@ pub async fn test_操作command_connectの実行結果とエラーがdispatchと
         data.path(),
         "client",
         Some(releashd::test_support::integration::transport::client_api_deps(dispatch)),
-    )
-    .0;
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
@@ -474,17 +470,23 @@ pub async fn test_staging変更_protoは複数pathとusecaseエラーを保持�
 pub async fn test_workflow変更_protoは実引数とruntime結果を保持する() {
     // Given
     use crate::adaptor_controller_api_mod::test_support::RecordingRuntimeGateway;
-    use releashd::test_support::integration::workflow::WorkflowRuntimeUsecase;
+    let directory = tempfile::tempdir().unwrap();
+    let worktree = directory
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("workspace with space");
+    std::fs::create_dir(&worktree).unwrap();
+    let worktree_path = worktree.to_str().unwrap();
     let gateway = Arc::new(RecordingRuntimeGateway::default());
-    let runtime = Arc::new(WorkflowRuntimeUsecase::new(
+    let runtime = Arc::new(crate::adaptor_controller_api_mod::test_support::runtime(
         gateway.clone(),
         Arc::new(releashd::test_support::integration::workflow::NoopArchiveRepository),
     ));
     let (app, dispatch) = parity_app_with_runtime(Some(runtime));
     for failure in [false, true] {
         if failure {
-            let mut errors = gateway.errors.lock().unwrap();
-            errors.start = Some(
+            *gateway.start_error.lock().unwrap() = Some(
                 releashd::test_support::integration::workflow::WorkflowError::technical(
                     "start failed",
                 ),
@@ -492,18 +494,18 @@ pub async fn test_workflow変更_protoは実引数とruntime結果を保持す�
         }
         // When / Then
         let expected = outcome(
-            invoke_dispatch(&app, "start_workflow", json!({"workflowName": "workflow-name","worktreePath": "/workspace with space","request": Some("日本語の依頼")}))
+            invoke_dispatch(&app, "start_workflow", json!({"workflowName": "workflow-name","worktreePath": worktree_path,"request": Some("日本語の依頼")}))
             .await,
         );
-        assert_eq!(expected.is_err(), failure);
-        assert_parity(&dispatch, "start_workflow", json!({"workflowName":"workflow-name","worktreePath":"/workspace with space","request":"日本語の依頼"}), expected).await;
+        assert_eq!(expected.is_err(), failure, "{expected:?}");
+        assert_parity(&dispatch, "start_workflow", json!({"workflowName":"workflow-name","worktreePath":worktree_path,"request":"日本語の依頼"}), expected).await;
     }
-    let commands = gateway.commands.lock().unwrap();
-    assert_eq!(commands.starts.len(), 2);
-    assert_eq!(commands.starts[0], commands.starts[1]);
-    assert_eq!(commands.starts[0].workflow_name, "workflow-name");
-    assert_eq!(commands.starts[0].worktree_path, "/workspace with space");
-    assert_eq!(commands.starts[0].request.as_deref(), Some("日本語の依頼"));
+    let starts = gateway.starts.lock().unwrap();
+    assert_eq!(starts.len(), 2);
+    assert_eq!(starts[0], starts[1]);
+    assert_eq!(starts[0].workflow_name, "workflow-name");
+    assert_eq!(starts[0].worktree_path, worktree_path);
+    assert_eq!(starts[0].request.as_deref(), Some("日本語の依頼"));
 }
 
 fn outcome<T: serde::Serialize, E: serde::Serialize>(result: Result<T, E>) -> Result<Value, Value> {
@@ -558,8 +560,7 @@ pub async fn test_workspace保存_connectで保存した項目を再起動後に
         data.path(),
         "client",
         Some(releashd::test_support::integration::transport::client_api_deps(Arc::new(dispatch))),
-    )
-    .0;
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (shutdown_sender, shutdown_receiver) = tokio::sync::oneshot::channel();

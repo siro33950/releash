@@ -1,20 +1,28 @@
 use super::*;
+use crate::domain::workflow::entities::workflow_execution::test_helpers::definition_fixture as fixture;
 
 #[test]
 fn test_参照schema集約_配線の既存診断messageを維持する() {
     // Given
-    let workflow: WorkflowDefinitionContent =
-        crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(
-            r#"
-name: wiring-message
-description: test
-schemas: {text: string}
-nodes:
-  main: {command: check, artifact: text}
-  source: {session: {provider: codex}, artifact: unknown}
-"#,
-        )
-        .unwrap();
+    let workflow: WorkflowDefinitionContent = {
+        use crate::domain::workflow::*;
+        WorkflowDefinitionContent {
+            schemas: [("text".into(), SchemaDef::String { r#enum: None })].into(),
+            ..fixture::workflow(
+                "wiring-message",
+                vec![
+                    NodeDefinition {
+                        artifact: Some("text".into()),
+                        ..fixture::command("main", "check")
+                    },
+                    NodeDefinition {
+                        artifact: Some("unknown".into()),
+                        ..fixture::codex_session("source")
+                    },
+                ],
+            )
+        }
+    };
     let path = FieldPath::from_dotted("passed").unwrap();
 
     // When / Then
@@ -38,26 +46,45 @@ nodes:
 #[test]
 fn test_参照検証_非object契約と合成子経由の配線の原因段を両方収集する() {
     // Given
-    let mut workflow: WorkflowDefinitionContent =
-        crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(
-            r#"
-name: nonobject-leaf
-description: test
-schemas: {text: string}
-nodes:
-  outer:
-    sequence:
-      children:
-        - main
-        - consume:
-            inputs: {value: main.part.bad.ok}
-  main: {sequence: {children: [part]}}
-  part: {sequence: {children: [bad]}}
-  bad: {command: check, artifact: text}
-  consume: {command: consume, input: [value]}
-"#,
-        )
-        .unwrap();
+    let mut workflow: WorkflowDefinitionContent = {
+        use crate::domain::workflow::*;
+        WorkflowDefinitionContent {
+            schemas: [("text".into(), SchemaDef::String { r#enum: None })].into(),
+            ..fixture::workflow(
+                "nonobject-leaf",
+                vec![
+                    fixture::sequence(
+                        "outer",
+                        vec![
+                            ChildEntry::reference("main"),
+                            ChildEntry {
+                                inputs: vec![(
+                                    "value".into(),
+                                    crate::domain::workflow::value_objects::InputSourceRef::new(
+                                        "main.part.bad.ok",
+                                    ),
+                                )],
+                                ..ChildEntry::reference("consume")
+                            },
+                        ],
+                    ),
+                    fixture::sequence("main", vec![ChildEntry::reference("part")]),
+                    fixture::sequence("part", vec![ChildEntry::reference("bad")]),
+                    NodeDefinition {
+                        artifact: Some("text".into()),
+                        ..fixture::command("bad", "check")
+                    },
+                    NodeDefinition {
+                        input: vec![InputParam {
+                            name: "value".into(),
+                            contract: None,
+                        }],
+                        ..fixture::command("consume", "consume")
+                    },
+                ],
+            )
+        }
+    };
     workflow.entry = "outer".to_string();
 
     // When
@@ -83,14 +110,143 @@ nodes:
 #[test]
 fn test_fanout参照検証_配線とitemsの失敗位置とmap終端のmessageを維持する() {
     // Given
-    let workflow: WorkflowDefinitionContent =
-        crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(include_str!(
-            concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/src/adaptor/gateway/workflow/fixtures/valid/fanout-map-references.yml"
-            )
-        ))
-        .unwrap();
+    let workflow: WorkflowDefinitionContent = {
+        use crate::domain::workflow::*;
+        WorkflowDefinitionContent {
+            name: "fanout-map-references".into(),
+            description:
+                "Fanout slot maps support named, indexed and nested input and items references"
+                    .into(),
+            nodes: vec![
+                fixture::sequence(
+                    "main",
+                    vec![
+                        ChildEntry::reference("fan"),
+                        ChildEntry::reference("indexed"),
+                        ChildEntry::reference("seq"),
+                        ChildEntry {
+                            inputs: vec![
+                                (
+                                    "all".into(),
+                                    crate::domain::workflow::value_objects::InputSourceRef::new(
+                                        "fan",
+                                    ),
+                                ),
+                                (
+                                    "slot".into(),
+                                    crate::domain::workflow::value_objects::InputSourceRef::new(
+                                        "fan.a",
+                                    ),
+                                ),
+                                (
+                                    "named".into(),
+                                    crate::domain::workflow::value_objects::InputSourceRef::new(
+                                        "fan.a.passed",
+                                    ),
+                                ),
+                                (
+                                    "indexed".into(),
+                                    crate::domain::workflow::value_objects::InputSourceRef::new(
+                                        "indexed.0.passed",
+                                    ),
+                                ),
+                                (
+                                    "nested".into(),
+                                    crate::domain::workflow::value_objects::InputSourceRef::new(
+                                        "seq.nested_fan.nested_a.passed",
+                                    ),
+                                ),
+                            ],
+                            ..ChildEntry::reference("consume")
+                        },
+                        ChildEntry::reference("expand"),
+                    ],
+                ),
+                fixture::fanout("fan", vec![ChildEntry::reference("a")], None),
+                NodeDefinition {
+                    artifact: Some("result".into()),
+                    ..fixture::command("a", "collect")
+                },
+                fixture::fanout(
+                    "indexed",
+                    vec![ChildEntry::reference("indexed_worker")],
+                    Some(ItemsSource::artifact_field("fan.a.tasks").unwrap()),
+                ),
+                NodeDefinition {
+                    input: vec![InputParam {
+                        name: "item".into(),
+                        contract: None,
+                    }],
+                    artifact: Some("result".into()),
+                    ..fixture::command("indexed_worker", "work")
+                },
+                fixture::sequence("seq", vec![ChildEntry::reference("nested_fan")]),
+                fixture::fanout("nested_fan", vec![ChildEntry::reference("nested_a")], None),
+                NodeDefinition {
+                    artifact: Some("result".into()),
+                    ..fixture::command("nested_a", "collect")
+                },
+                NodeDefinition {
+                    input: vec![
+                        InputParam {
+                            name: "all".into(),
+                            contract: None,
+                        },
+                        InputParam {
+                            name: "slot".into(),
+                            contract: None,
+                        },
+                        InputParam {
+                            name: "named".into(),
+                            contract: None,
+                        },
+                        InputParam {
+                            name: "indexed".into(),
+                            contract: None,
+                        },
+                        InputParam {
+                            name: "nested".into(),
+                            contract: None,
+                        },
+                    ],
+                    ..fixture::command("consume", "consume")
+                },
+                fixture::fanout(
+                    "expand",
+                    vec![ChildEntry::reference("worker")],
+                    Some(ItemsSource::artifact_field("seq.nested_fan.nested_a.tasks").unwrap()),
+                ),
+                NodeDefinition {
+                    input: vec![InputParam {
+                        name: "item".into(),
+                        contract: None,
+                    }],
+                    ..fixture::command("worker", "work")
+                },
+            ],
+            schemas: [
+                ("text".into(), SchemaDef::String { r#enum: None }),
+                (
+                    "result".into(),
+                    SchemaDef::Object {
+                        properties: [
+                            ("passed".into(), SchemaDef::Boolean),
+                            (
+                                "tasks".into(),
+                                SchemaDef::Array {
+                                    items: "text".into(),
+                                },
+                            ),
+                        ]
+                        .into(),
+                        required: ["passed".into(), "tasks".into()].into(),
+                    },
+                ),
+            ]
+            .into(),
+            ..Default::default()
+        }
+    };
     for (path, suffix) in [
         (
             "nested_fan.unknown.passed",
@@ -145,22 +301,37 @@ fn test_fanout参照検証_配線とitemsの失敗位置とmap終端のmessage�
 #[test]
 fn test_fanout参照検証_items供給元の直接child参照と既存エラーを維持する() {
     // Given
-    let workflow: WorkflowDefinitionContent =
-        crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(
-            r#"
-name: items-errors
-description: test
-schemas: {text: string}
-nodes:
-  main: {sequence: {children: [fan, invalid, silent, missing]}}
-  fan: {fanout: {children: [a]}}
-  a: {command: collect}
-  invalid: {command: collect, artifact: text}
-  silent: {session: {provider: codex}}
-  missing: {session: {provider: codex}, artifact: unknown}
-"#,
-        )
-        .unwrap();
+    let workflow: WorkflowDefinitionContent = {
+        use crate::domain::workflow::*;
+        WorkflowDefinitionContent {
+            schemas: [("text".into(), SchemaDef::String { r#enum: None })].into(),
+            ..fixture::workflow(
+                "items-errors",
+                vec![
+                    fixture::sequence(
+                        "main",
+                        vec![
+                            ChildEntry::reference("fan"),
+                            ChildEntry::reference("invalid"),
+                            ChildEntry::reference("silent"),
+                            ChildEntry::reference("missing"),
+                        ],
+                    ),
+                    fixture::fanout("fan", vec![ChildEntry::reference("a")], None),
+                    fixture::command("a", "collect"),
+                    NodeDefinition {
+                        artifact: Some("text".into()),
+                        ..fixture::command("invalid", "collect")
+                    },
+                    fixture::codex_session("silent"),
+                    NodeDefinition {
+                        artifact: Some("unknown".into()),
+                        ..fixture::codex_session("missing")
+                    },
+                ],
+            )
+        }
+    };
     for (name, expected) in [
         (
             "a",
@@ -609,7 +780,9 @@ pub(crate) mod tests {
             fanout_node(
                 "fan",
                 vec![entry("fanout-consumer", vec![("value", "items.field")])],
-                Some(ItemsSource::Literal(vec![serde_json::json!(1)])),
+                Some(ItemsSource::Literal(vec![
+                    crate::domain::workflow::WorkflowValue::Integer(1_i64.into()),
+                ])),
             ),
             fanout_consumer,
         ]);
@@ -1146,7 +1319,9 @@ pub(crate) mod tests {
             fanout_node(
                 "fan",
                 vec![ChildEntry::reference("worker")],
-                Some(ItemsSource::Literal(vec![serde_json::json!("a")])),
+                Some(ItemsSource::Literal(vec![
+                    crate::domain::workflow::WorkflowValue::String("a".into()),
+                ])),
             ),
             worker,
         ]);
@@ -1270,4 +1445,10 @@ pub(crate) mod tests {
         assert!(validate(&wf).is_ok(), "{:?}", validate(&wf));
         assert!(validate_all(&wf).is_empty(), "{:?}", validate_all(&wf));
     }
+}
+
+#[test]
+fn test_workflow開始_nodeがなければ従来の拒否理由を返す() {
+    let error = validate_workflow_shape(&WorkflowDefinitionContent::default()).unwrap_err();
+    assert_eq!(error.to_string(), "Workflow has no nodes");
 }

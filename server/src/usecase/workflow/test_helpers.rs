@@ -51,23 +51,16 @@ impl ExecutionTreeArchiveRepository for NoopArchiveRepository {
     }
 }
 
-#[cfg(test)]
-use crate::domain::workflow::ExecutionTreeId;
-#[cfg(test)]
-use crate::usecase::workflow::ports::{WorkflowEventDraft, WorkflowEventRepository};
-#[cfg(test)]
 use crate::usecase::workflow::*;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-#[cfg(test)]
 #[derive(Default)]
 pub struct FakeFacetRepository {
     pub facets: Mutex<HashMap<(FacetKind, String), String>>,
     pub builtin_keys: Mutex<std::collections::HashSet<(FacetKind, String)>>,
 }
 
-#[cfg(test)]
 impl FakeFacetRepository {
     pub fn get_saved(&self, kind: FacetKind, key: &str) -> Option<String> {
         self.facets
@@ -78,7 +71,6 @@ impl FakeFacetRepository {
     }
 }
 
-#[cfg(test)]
 impl FacetRepository for FakeFacetRepository {
     fn get(
         &self,
@@ -106,7 +98,6 @@ impl FacetRepository for FakeFacetRepository {
     }
 }
 
-#[cfg(test)]
 pub(crate) fn facet(kind: FacetKind, key: &str, content: String) -> crate::domain::workflow::Facet {
     use crate::domain::workflow::{Facet, FacetKey, WorkflowSource};
     Facet::restore(
@@ -123,49 +114,71 @@ pub(crate) fn facet(kind: FacetKind, key: &str, content: String) -> crate::domai
 }
 
 #[cfg(test)]
-#[derive(Default)]
-pub struct FakeEventRepository {
-    pub events: Mutex<Vec<WorkflowEventDraft>>,
-    pub reads: std::sync::atomic::AtomicUsize,
-}
-
-#[cfg(test)]
-impl FakeEventRepository {
-    #[cfg(test)]
-    pub(crate) fn seed(&self, event: WorkflowEventDraft) {
-        self.events.lock().unwrap().push(event);
-    }
-}
-
-#[cfg(test)]
-#[async_trait::async_trait]
-impl WorkflowEventRepository for FakeEventRepository {
-    #[cfg(test)]
-    fn append(&self, event: &WorkflowEventDraft) -> Result<(), WorkflowError> {
-        self.events.lock().unwrap().push(event.clone());
-        Ok(())
-    }
-
-    async fn read(
-        &self,
-        _execution_id: &ExecutionTreeId,
-    ) -> Result<Vec<WorkflowEventDraft>, WorkflowError> {
-        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(self.events.lock().unwrap().clone())
-    }
-}
-
-#[cfg(test)]
 pub(crate) mod startup {
+    use crate::domain::workflow::entities::workflow_execution::ExecutionTree;
     use crate::domain::workflow::repository::WorkflowStartupRepository;
     use crate::domain::workflow::WorkflowError;
-    use crate::usecase::workflow::startup::*;
+    use crate::domain::workflow::{
+        ExecutionTreeId, ExecutionTreeRepository, ExecutionTreeRevision, NodeExecutionId,
+        PendingNodeFact,
+    };
+    use crate::usecase::workflow::execution_progress::ExecutionProgressUsecase;
+    use std::sync::Arc;
+    pub(crate) const FIRST: &str = "00000000-0000-4000-8000-000000000001";
+    pub(crate) const SECOND: &str = "00000000-0000-4000-8000-000000000002";
+
+    #[async_trait::async_trait]
+    pub(crate) trait RecoveryRead: Send + Sync {
+        async fn read(&self, tree: &str) -> Result<(), WorkflowError>;
+    }
+
+    struct RecoveryTrees<T>(Arc<T>);
+
+    #[async_trait::async_trait]
+    impl<T: RecoveryRead> ExecutionTreeRepository for RecoveryTrees<T> {
+        fn next_id(&self) -> ExecutionTreeId {
+            unreachable!()
+        }
+        async fn append_start(&self, _: &[PendingNodeFact]) -> Result<(), WorkflowError> {
+            unreachable!()
+        }
+        async fn find(
+            &self,
+            id: &ExecutionTreeId,
+        ) -> Result<Option<(ExecutionTree, ExecutionTreeRevision)>, WorkflowError> {
+            self.0.read(id.as_str()).await?;
+            Ok(None)
+        }
+        async fn find_tree_id_of_node(
+            &self,
+            _: &NodeExecutionId,
+        ) -> Result<Option<ExecutionTreeId>, WorkflowError> {
+            unreachable!()
+        }
+        async fn append(
+            &self,
+            _: &ExecutionTreeId,
+            _: ExecutionTreeRevision,
+            _: &[PendingNodeFact],
+        ) -> Result<ExecutionTreeRevision, WorkflowError> {
+            unreachable!()
+        }
+    }
+
+    pub(crate) fn progress<T: RecoveryRead + 'static>(reads: Arc<T>) -> ExecutionProgressUsecase {
+        super::test_progress(
+            Arc::new(RecoveryTrees(reads)),
+            crate::test_support::state_subscription::test_subscriptions(),
+            Arc::new(crate::usecase::workflow::test_helpers::TestWorkflowServices),
+        )
+    }
+
     use std::sync::Mutex;
     pub(crate) struct Repository;
     #[async_trait::async_trait]
     impl WorkflowStartupRepository for Repository {
         async fn list_tree_ids(&self) -> Result<Vec<String>, WorkflowError> {
-            Ok(vec!["tree".into()])
+            Ok(vec![FIRST.into()])
         }
     }
 
@@ -206,18 +219,13 @@ pub(crate) mod startup {
     impl WorkflowStartupRepository for Startup {
         async fn list_tree_ids(&self) -> Result<Vec<String>, WorkflowError> {
             self.record("list".into())?;
-            Ok(["first", "second"].map(String::from).into())
+            Ok([FIRST, SECOND].map(String::from).into())
         }
     }
 
     #[async_trait::async_trait]
-    impl WorkflowStartupGateway for Startup {
-        fn current_timestamp(&self) -> f64 {
-            3.0
-        }
-
-        async fn reconcile_tree(&self, tree_id: &str, timestamp: f64) -> Result<(), WorkflowError> {
-            assert_eq!(timestamp, 3.0);
+    impl RecoveryRead for Startup {
+        async fn read(&self, tree_id: &str) -> Result<(), WorkflowError> {
             tokio::task::yield_now().await;
             self.record(format!("reconcile:{tree_id}"))
         }
@@ -229,16 +237,8 @@ pub(crate) mod startup {
     }
 
     #[async_trait::async_trait]
-    impl WorkflowStartupGateway for ConflictingStartup {
-        fn current_timestamp(&self) -> f64 {
-            3.0
-        }
-
-        async fn reconcile_tree(
-            &self,
-            _tree_id: &str,
-            _timestamp: f64,
-        ) -> Result<(), WorkflowError> {
+    impl RecoveryRead for ConflictingStartup {
+        async fn read(&self, _tree_id: &str) -> Result<(), WorkflowError> {
             if self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < self.conflicts {
                 Err(WorkflowError::Conflict("head advanced".into()))
             } else {
@@ -251,12 +251,8 @@ pub(crate) mod startup {
     pub(crate) struct FailedStartup(pub(crate) std::sync::atomic::AtomicUsize);
 
     #[async_trait::async_trait]
-    impl WorkflowStartupGateway for FailedStartup {
-        fn current_timestamp(&self) -> f64 {
-            3.0
-        }
-
-        async fn reconcile_tree(&self, _: &str, _: f64) -> Result<(), WorkflowError> {
+    impl RecoveryRead for FailedStartup {
+        async fn read(&self, _: &str) -> Result<(), WorkflowError> {
             self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Err(WorkflowError::technical("advancement failed"))
         }
@@ -342,7 +338,6 @@ impl FakeDefinitionRepository {
     }
 }
 
-#[cfg(test)]
 pub(crate) fn definition(
     content: crate::domain::workflow::WorkflowDefinitionContent,
 ) -> WorkflowDefinition {
@@ -354,4 +349,185 @@ pub(crate) fn definition(
         crate::domain::workflow::WorkflowSourceFormat::Yaml,
         Ok(content),
     )
+}
+
+pub(crate) fn test_progress(
+    trees: std::sync::Arc<dyn crate::domain::workflow::ExecutionTreeRepository>,
+    state_changes: crate::usecase::state_subscription::StateSubscriptionUsecase,
+    isolated_worktrees: std::sync::Arc<dyn crate::domain::workflow::IsolatedWorktreeService>,
+) -> crate::usecase::workflow::execution_progress::ExecutionProgressUsecase {
+    use crate::usecase::workflow::execution_progress::{
+        ExecutionProgressDependencies, ExecutionProgressUsecase,
+    };
+    use std::sync::Arc;
+    let retrying = crate::test_support::retry::test_retrying();
+
+    let services = Arc::new(TestWorkflowServices);
+    ExecutionProgressUsecase::new(ExecutionProgressDependencies {
+        retrying,
+        trees,
+        sessions: Arc::new(UnusedSessions),
+        commands: services.clone(),
+        processes: services.clone(),
+        isolated_worktrees,
+        facets: Arc::new(FakeFacetRepository::default()),
+        clock: services.clone(),
+        secrets: services.clone(),
+        node_execution_ids: services.clone(),
+        definition_ids: services.clone(),
+        provider_events: services,
+        daemon: crate::test_support::daemon::serving(),
+        state_changes,
+    })
+}
+struct UnusedSessions;
+#[async_trait::async_trait]
+impl crate::domain::workflow::NodeSessionService for UnusedSessions {
+    async fn prepare(
+        &self,
+        _: &crate::domain::workflow::NodeSessionLaunch,
+    ) -> Result<String, WorkflowError> {
+        unreachable!()
+    }
+
+    async fn activate(
+        &self,
+        _: &str,
+        _: &crate::domain::workflow::NodeExecutionId,
+    ) -> Result<(), WorkflowError> {
+        unreachable!()
+    }
+
+    async fn rollback(
+        &self,
+        _: &str,
+        _: &crate::domain::workflow::NodeExecutionId,
+    ) -> Result<(), WorkflowError> {
+        unreachable!()
+    }
+
+    async fn resume(
+        &self,
+        _: &str,
+        _: &crate::domain::workflow::NodeExecutionId,
+    ) -> Result<(), WorkflowError> {
+        unreachable!()
+    }
+
+    async fn dispatch_continuation(
+        &self,
+        _: &str,
+        _: &crate::domain::workflow::NodeExecutionId,
+        _: &str,
+    ) -> Result<(), WorkflowError> {
+        unreachable!()
+    }
+
+    async fn has_recoverable_conversation(&self, _: &str) -> Result<bool, WorkflowError> {
+        unreachable!()
+    }
+
+    async fn stop(
+        &self,
+        _: &str,
+        _: &crate::domain::workflow::NodeExecutionId,
+    ) -> Result<(), WorkflowError> {
+        unreachable!()
+    }
+}
+
+use crate::domain::workflow as wf;
+pub(crate) struct TestWorkflowServices;
+
+impl wf::NodeDefinitionIdSource for TestWorkflowServices {
+    fn next_id(&self) -> wf::NodeDefinitionId {
+        wf::NodeDefinitionId::new(uuid::Uuid::new_v4().to_string()).unwrap()
+    }
+}
+
+impl wf::NodeExecutionIdSource for TestWorkflowServices {
+    fn next_id(&self) -> wf::NodeExecutionId {
+        wf::NodeExecutionId::new(uuid::Uuid::new_v4().to_string()).unwrap()
+    }
+}
+
+impl wf::WorkflowClock for TestWorkflowServices {
+    fn now(&self) -> f64 {
+        1.0
+    }
+}
+
+impl wf::SecretValueSource for TestWorkflowServices {
+    fn secret_values(&self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+#[async_trait::async_trait]
+impl wf::IsolatedWorktreeService for TestWorkflowServices {
+    async fn repository_root(&self, path: &str) -> Result<String, WorkflowError> {
+        Ok(path.into())
+    }
+    async fn exists(&self, _: &str) -> Result<bool, WorkflowError> {
+        Ok(true)
+    }
+    async fn ensure_created(&self, _: &str, _: &wf::IsolatedWorktree) -> Result<(), WorkflowError> {
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl wf::ManagedWorktreeService for TestWorkflowServices {
+    async fn resolve(&self, path: &str) -> Result<String, WorkflowError> {
+        Ok(path.into())
+    }
+}
+
+impl wf::NodeProcessReader for TestWorkflowServices {
+    fn presence(
+        &self,
+        _: &str,
+        _: &wf::NodeExecutionId,
+        _: wf::NodeKindName,
+        _: Option<&str>,
+    ) -> Result<wf::NodeProcessPresence, WorkflowError> {
+        Ok(wf::NodeProcessPresence::ConfirmedAbsent)
+    }
+}
+
+#[async_trait::async_trait]
+impl wf::CommandProcessService for TestWorkflowServices {
+    fn start(&self, _: &wf::CommandLaunch) -> Result<wf::SpawnedCommand, WorkflowError> {
+        unreachable!()
+    }
+    async fn wait_exit(&self, _: &wf::NodeExecutionId) -> wf::CommandExit {
+        unreachable!()
+    }
+    fn stop(&self, _: &wf::NodeExecutionId) {
+        unreachable!()
+    }
+    fn abort(&self, _: &wf::NodeExecutionId) {
+        unreachable!()
+    }
+}
+
+use crate::domain::provider_lifecycle::{
+    ProviderLifecycleEventRepository, ProviderLifecycleRepositoryError, ProviderLifecycleScope,
+    ScopedProviderLifecycleEvent,
+};
+
+#[async_trait::async_trait]
+impl ProviderLifecycleEventRepository for TestWorkflowServices {
+    async fn append(
+        &self,
+        _: Vec<ScopedProviderLifecycleEvent>,
+    ) -> Result<(), ProviderLifecycleRepositoryError> {
+        Ok(())
+    }
+    async fn load_scope(
+        &self,
+        _: &ProviderLifecycleScope,
+    ) -> Result<Vec<ScopedProviderLifecycleEvent>, ProviderLifecycleRepositoryError> {
+        Ok(Vec::new())
+    }
 }

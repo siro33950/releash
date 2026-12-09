@@ -194,6 +194,7 @@ fn provider_stop_error(
 ) -> crate::usecase::provider_lifecycle::ProviderLifecycleIngressUsecaseError {
     match error {
         WorkflowError::Validation(_)
+        | WorkflowError::NoNodes
         | WorkflowError::Diagnostics(_)
         | WorkflowError::InvalidState(_)
         | WorkflowError::NotFound(_)
@@ -264,6 +265,7 @@ fn map_started_execution_tree_error(
             )
         }
         WorkflowError::Validation(_)
+        | WorkflowError::NoNodes
         | WorkflowError::Diagnostics(_)
         | WorkflowError::InvalidState(_)
         | WorkflowError::NotFound(_)

@@ -325,7 +325,7 @@ pub async fn test_workspaceツリー_背景失敗の対象と理由を表示し�
         )
     };
     let before = usecase
-        .retained_workspace_trees(&[usecase.resolve_worktree_path(&worktree).unwrap()])
+        .retained_workspace_trees(&[usecase.resolve_worktree_path(&worktree).await.unwrap()])
         .await
         .pop()
         .unwrap()
@@ -346,7 +346,10 @@ pub async fn test_workspaceツリー_背景失敗の対象と理由を表示し�
         );
         assert_eq!(
             usecase
-                .retained_workspace_trees(&[usecase.resolve_worktree_path(&worktree).unwrap()])
+                .retained_workspace_trees(&[usecase
+                    .resolve_worktree_path(&worktree)
+                    .await
+                    .unwrap()])
                 .await
                 .pop()
                 .unwrap()
@@ -362,7 +365,7 @@ pub async fn test_workspaceツリー_背景失敗の対象と理由を表示し�
             },
         );
         let failed = usecase
-            .retained_workspace_trees(&[usecase.resolve_worktree_path(&worktree).unwrap()])
+            .retained_workspace_trees(&[usecase.resolve_worktree_path(&worktree).await.unwrap()])
             .await
             .pop()
             .unwrap()
@@ -375,7 +378,10 @@ pub async fn test_workspaceツリー_背景失敗の対象と理由を表示し�
         failures.resolve(&key);
         assert_eq!(
             usecase
-                .retained_workspace_trees(&[usecase.resolve_worktree_path(&worktree).unwrap()])
+                .retained_workspace_trees(&[usecase
+                    .resolve_worktree_path(&worktree)
+                    .await
+                    .unwrap()])
                 .await
                 .pop()
                 .unwrap()

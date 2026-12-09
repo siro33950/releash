@@ -16,11 +16,6 @@ pub enum UsecaseError {
     Workflow(#[from] crate::domain::workflow::WorkflowError),
     #[error(transparent)]
     Repository(#[from] GitError),
-    /// ユースケースの業務ルール違反（削除拒否ポリシー等）。
-    /// `#[error("{0}")]` によりメッセージ文字列をそのまま serialize し、
-    /// 移行前（gateway が返していた `GitError::rule`）と等価に保つ。
-    #[error("{0}")]
-    Rule(String),
     /// commit を作った後の Push か Sync が失敗した。commit は残っている。中身は、その Push か Sync の失敗である。
     #[error("{0}")]
     AfterCommit(Box<UsecaseError>),

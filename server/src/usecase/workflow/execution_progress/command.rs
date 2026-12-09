@@ -571,3 +571,11 @@ impl ExecutionProgressUsecase {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "command_test.rs"]
+mod command_tests;
+
+#[cfg(feature = "test-support")]
+#[path = "command_test_support.rs"]
+pub(super) mod test_support;

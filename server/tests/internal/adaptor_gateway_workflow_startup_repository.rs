@@ -57,7 +57,10 @@ pub async fn test_起動時判定_終端の前に壊れた事実がある木は�
         .await
         .unwrap();
     let retried_root = NodeFactMeta {
-        node_execution_id: "retried-root".into(),
+        node_execution_id: releashd::test_support::integration::workflow::NodeExecutionId::new(
+            "retried-root".into(),
+        )
+        .unwrap(),
         attempt: 2,
         ..root.meta.clone()
     };

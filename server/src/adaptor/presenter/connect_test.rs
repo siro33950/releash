@@ -263,27 +263,11 @@ mod connect_mapping_tests {
                 ),
                 (
                     crate::usecase::repository_state::error::RepositoryStateError::Repository(
-                        crate::usecase::repository_error::UsecaseError::Rule("state".into()),
-                    ),
-                    F::FailedPrecondition,
-                ),
-                (
-                    crate::usecase::repository_state::error::RepositoryStateError::Repository(
                         crate::usecase::repository_error::UsecaseError::Repository(
                             crate::domain::git::GitError::External("io".into()),
                         ),
                     ),
                     F::Internal,
-                ),
-                (
-                    crate::usecase::repository_state::error::RepositoryStateError::Code(
-                        crate::usecase::code_error::CodeUsecaseError::Code(
-                            crate::domain::code::CodeError::StaleReviewGroupTarget {
-                                group_id: "g".into(),
-                            },
-                        ),
-                    ),
-                    F::Aborted,
                 ),
                 (
                     crate::usecase::repository_state::error::RepositoryStateError::Code(
@@ -1803,22 +1787,6 @@ mod connect_mapping_tests {
                     ),
                     F::FailedPrecondition,
                 ),
-                (
-                    crate::usecase::code_error::CodeUsecaseError::Code(
-                        crate::domain::code::CodeError::StaleReviewGroupTarget {
-                            group_id: "g".into(),
-                        },
-                    ),
-                    F::Aborted,
-                ),
-                (
-                    crate::usecase::code_error::CodeUsecaseError::Code(
-                        crate::domain::code::CodeError::StaleReviewGroupTarget {
-                            group_id: "id".into(),
-                        },
-                    ),
-                    F::Aborted,
-                ),
             ];
             for (error, expected) in cases {
                 // When / Then
@@ -1844,10 +1812,6 @@ mod connect_mapping_tests {
                     crate::usecase::repository_error::UsecaseError::Repository(
                         crate::domain::git::GitError::Rule("state".into()),
                     ),
-                    F::FailedPrecondition,
-                ),
-                (
-                    crate::usecase::repository_error::UsecaseError::Rule("state".into()),
                     F::FailedPrecondition,
                 ),
             ];
@@ -2052,6 +2016,10 @@ mod connect_mapping_tests {
                 (
                     crate::domain::workflow::error::WorkflowError::InvalidState("reason".into()),
                     F::FailedPrecondition,
+                ),
+                (
+                    crate::domain::workflow::error::WorkflowError::NoNodes,
+                    F::InvalidArgument,
                 ),
                 (
                     crate::domain::workflow::error::WorkflowError::Validation("reason".into()),
@@ -2365,18 +2333,6 @@ mod connect_mapping_tests {
                 (
                     crate::domain::code::error::CodeError::Rule("rule".into()),
                     F::FailedPrecondition,
-                ),
-                (
-                    crate::domain::code::error::CodeError::StaleReviewGroupTarget {
-                        group_id: "g".into(),
-                    },
-                    F::Aborted,
-                ),
-                (
-                    crate::domain::code::error::CodeError::StaleReviewGroupTarget {
-                        group_id: "group".into(),
-                    },
-                    F::Aborted,
                 ),
             ];
             for (error, expected) in cases {

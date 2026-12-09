@@ -47,9 +47,12 @@ mod client_tests {
     #[test]
     fn test_workflow値_整数境界と浮動小数を区別して保持する() {
         let value = json!({"integers": [i64::MIN, u64::MAX, 3], "numbers": [3.0, 0.25]});
-        let wire = WorkflowValue::try_from(value.clone()).unwrap();
+        use crate::adaptor::gateway::workflow::fact_codec::{
+            workflow_value_from_json, workflow_value_to_json,
+        };
+        let wire = WorkflowValue::try_from(workflow_value_from_json(value.clone())).unwrap();
         let decoded = WorkflowValue::decode(wire.encode_to_vec().as_slice()).unwrap();
-        assert_eq!(Json::try_from(decoded).unwrap(), value);
+        assert_eq!(workflow_value_to_json(&decoded.try_into().unwrap()), value);
     }
 
     #[test]
@@ -78,16 +81,37 @@ mod client_tests {
     #[test]
     fn test_workflow応答_connectの詳細と一覧は三状態の値を保ち削除項目を含まない() {
         // Given / When / Then
-        for status in ["running", "completed", "unreadable"] {
+        use crate::adaptor::presenter::workflow_wire as view;
+        for (status, expected) in [
+            (view::ExecutionStatusView::Running, "running"),
+            (view::ExecutionStatusView::Completed, "completed"),
+            (view::ExecutionStatusView::Unreadable, "unreadable"),
+        ] {
             let value = json!({
-                "id": "execution-1", "workflowName": "review", "status": status,
+                "id": "execution-1", "workflowName": "review", "status": expected,
                 "currentNode": "review", "worktreePath": "/repo",
                 "startedAt": 1.0, "updatedAt": 2.0, "completedAt": null,
                 "totalTokenUsage": {"inputTokens": 13, "outputTokens": 8},
                 "nodeExecutions": [], "artifacts": [], "fanouts": [], "approvalTarget": null
             });
-            let view: crate::adaptor::presenter::workflow_wire::WorkflowExecutionView =
-                serde_json::from_value(value.clone()).unwrap();
+            let view = view::WorkflowExecutionView {
+                id: "execution-1".into(),
+                workflow_name: "review".into(),
+                status,
+                current_node: Some("review".into()),
+                worktree_path: "/repo".into(),
+                started_at: 1.0,
+                updated_at: 2.0,
+                completed_at: None,
+                total_token_usage: view::TokenUsageView {
+                    input_tokens: 13,
+                    output_tokens: 8,
+                },
+                node_executions: vec![],
+                artifacts: vec![],
+                fanouts: vec![],
+                approval_target: None,
+            };
             let wire = WorkflowExecutionView::try_from(view).unwrap();
             let decoded = WorkflowExecutionView::decode(wire.encode_to_vec().as_slice()).unwrap();
             assert_eq!(

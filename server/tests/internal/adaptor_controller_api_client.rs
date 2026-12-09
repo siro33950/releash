@@ -632,7 +632,7 @@ pub async fn test_terminal購読_connectの後段配線と流量停止中の応�
         );
     let mut dependencies = app.client;
     dependencies.workflow_runtime_usecase = Some(Arc::new(
-        releashd::test_support::integration::workflow::WorkflowRuntimeUsecase::new(
+        crate::adaptor_controller_api_mod::test_support::runtime(
             Arc::new(
                 crate::adaptor_controller_api_mod::test_support::RecordingRuntimeGateway::default(),
             ),

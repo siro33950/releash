@@ -225,3 +225,7 @@ pub(crate) fn workflow_storage_error(
         None => WorkflowError::Technical(failure.into()),
     }
 }
+
+#[cfg(test)]
+#[path = "storage_failure_test.rs"]
+mod storage_failure_tests;

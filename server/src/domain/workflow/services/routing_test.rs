@@ -1,52 +1,40 @@
 use super::*;
+use crate::domain::workflow::entities::workflow_execution::test_helpers::definition_fixture as fixture;
+use crate::domain::workflow::entities::workflow_execution::test_helpers::new_definition_id;
+use crate::domain::workflow::ResolvedRule;
+use crate::domain::workflow::WorkflowValue;
 
-#[test]
-fn test_review_scanの辺_正本サンプルの統合mapで既存の遷移先を維持する() {
-    // Given
-    let workflow: WorkflowDefinitionContent =
-        crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(include_str!(
-            concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../workflows/examples/full-cycle-development.yml"
-            )
-        ))
-        .unwrap();
-    let sequence = workflow.node_by_name("review").unwrap().sequence().unwrap();
-
-    // When / Then
-    assert!(validate_rules(&workflow).is_empty());
-    for (has_open_threads, target) in [(true, "fix_round"), (false, "implementation_confirmation")]
-    {
-        let decision = route_in_scope(
-            &workflow,
-            sequence,
-            "review_scan",
-            Some(&serde_json::json!({
-                "check_full_review_threads": {"ok": true, "has_open_threads": has_open_threads}
-            })),
-            &HashMap::new(),
-        )
-        .unwrap();
-        assert_eq!(decision, RouteDecision::TransitionTo(target.to_string()));
-    }
+fn definition_id(workflow: &ResolvedWorkflowDefinition, name: &str) -> NodeDefinitionId {
+    workflow
+        .ids_by_display_name(name)
+        .into_iter()
+        .next()
+        .unwrap()
 }
 
 #[test]
 fn test_参照schema集約_辺の既存診断messageを維持する() {
     // Given
-    let workflow: WorkflowDefinitionContent =
-        crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(
-            r#"
-name: routing-message
-description: test
-schemas: {text: string}
-nodes:
-  main: {command: check, artifact: text}
-  missing: {session: {provider: codex}, artifact: unknown}
-  silent: {session: {provider: codex}}
-"#,
-        )
-        .unwrap();
+    let workflow: WorkflowDefinitionContent = {
+        use crate::domain::workflow::*;
+        WorkflowDefinitionContent {
+            schemas: [("text".into(), SchemaDef::String { r#enum: None })].into(),
+            ..fixture::workflow(
+                "routing-message",
+                vec![
+                    NodeDefinition {
+                        artifact: Some("text".into()),
+                        ..fixture::command("main", "check")
+                    },
+                    NodeDefinition {
+                        artifact: Some("unknown".into()),
+                        ..fixture::codex_session("missing")
+                    },
+                    fixture::codex_session("silent"),
+                ],
+            )
+        }
+    };
 
     // When / Then
     for (name, expected) in [
@@ -73,189 +61,30 @@ nodes:
 }
 
 #[test]
-fn test_fanoutの辺_名前と添字とsequence経由の値に従って遷移する() {
-    // Given
-    let workflow: WorkflowDefinitionContent =
-        crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(include_str!(
-            concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/src/adaptor/gateway/workflow/fixtures/valid/fanout-map-routing.yml"
-            )
-        ))
-        .unwrap();
-    let sequence = workflow.node_by_name("main").unwrap().sequence().unwrap();
-    assert!(validate_rules(&workflow).is_empty());
-    for (node, artifact, target) in [
-        ("fan", serde_json::json!({"a": {"passed": true}}), "indexed"),
-        (
-            "fan",
-            serde_json::json!({"a": {"passed": false}}),
-            "finished",
-        ),
-        ("fan", serde_json::json!({}), "finished"),
-        (
-            "indexed",
-            serde_json::json!({"0": {"verdict": "READY"}}),
-            "classifier",
-        ),
-        (
-            "indexed",
-            serde_json::json!({"0": {"verdict": "HOLD"}}),
-            "finished",
-        ),
-        (
-            "classifier",
-            serde_json::json!({"classify": {"verdict": "READY"}}),
-            "seq",
-        ),
-        (
-            "classifier",
-            serde_json::json!({"classify": {"verdict": "HOLD"}}),
-            "finished",
-        ),
-        (
-            "seq",
-            serde_json::json!({"nested_fan": {"nested_a": {"passed": true}}}),
-            "ready",
-        ),
-        (
-            "seq",
-            serde_json::json!({"nested_fan": {"nested_a": {"passed": false}}}),
-            "finished",
-        ),
-        ("seq", serde_json::json!({"nested_fan": {}}), "finished"),
-    ] {
-        // When
-        let decision =
-            route_in_scope(&workflow, sequence, node, Some(&artifact), &HashMap::new()).unwrap();
-
-        // Then
-        assert_eq!(
-            decision,
-            RouteDecision::TransitionTo(target.to_string()),
-            "{node}: {artifact}"
-        );
-    }
-}
-
-#[test]
-fn test_fanoutの辺_switchのslot欠番は網羅ならエラーで非網羅ならnextへ遷移する() {
-    // Given
-    let workflow: WorkflowDefinitionContent =
-        crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(include_str!(
-            concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/src/adaptor/gateway/workflow/fixtures/valid/fanout-map-routing.yml"
-            )
-        ))
-        .unwrap();
-    let sequence = workflow.node_by_name("main").unwrap().sequence().unwrap();
-    let artifact = serde_json::json!({});
-    assert!(validate_rules(&workflow).is_empty());
-    for node in ["indexed", "classifier"] {
-        // When
-        let decision = route_in_scope(&workflow, sequence, node, Some(&artifact), &HashMap::new());
-
-        // Then
-        assert_eq!(
-            decision,
-            Err(ScopeRoutingError::Rule(WorkflowError::validation(format!(
-                "No matching switch case for node '{node}' and no next catch-all"
-            )))),
-            "{node}"
-        );
-    }
-
-    // When
-    let decision = route_in_scope(
-        &workflow,
-        sequence,
-        "partial_classifier",
-        Some(&artifact),
-        &HashMap::new(),
-    );
-
-    // Then
-    assert_eq!(
-        decision,
-        Ok(RouteDecision::TransitionTo("finished".to_string()))
-    );
-}
-
-#[test]
-fn test_fanoutの辺_未知段と非objectとmap終端の診断messageを維持する() {
-    // Given
-    let workflow: WorkflowDefinitionContent =
-        crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(include_str!(
-            concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/src/adaptor/gateway/workflow/fixtures/valid/fanout-map-routing.yml"
-            )
-        ))
-        .unwrap();
-    for (field, reason) in [
-        ("nested_fan.missing", "routing field 'nested_fan.missing' has undeclared segment 2 ('missing')"),
-        ("nested_fan.nested_a.passed.field", "routing field 'nested_fan.nested_a.passed.field' cannot resolve segment 4 ('field') from a non-object value"),
-        ("nested_fan", "routing field 'nested_fan' must be boolean or string enum"),
-    ] {
-        // When
-        let result = validate_routing_field(&workflow, workflow.node_by_name("seq").unwrap(), field, RoutingFieldKind::Boolean);
-
-        // Then
-        assert_eq!(result, Err(reason.to_string()));
-    }
-}
-
-#[test]
-fn test_正本サンプルのfanout集約後の辺_整合確認の判断で既存の遷移先を維持する() {
-    // Given
-    let workflow: WorkflowDefinitionContent =
-        crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(include_str!(
-            concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../workflows/examples/full-cycle-development.yml"
-            )
-        ))
-        .unwrap();
-    let sequence = workflow
-        .node_by_name("implementation")
-        .unwrap()
-        .sequence()
-        .unwrap();
-    for (complete, target) in [(true, "implementation_report"), (false, "fix_integration")] {
-        // When
-        let decision = route_in_scope(
-            &workflow,
-            sequence,
-            "check_integration",
-            Some(&serde_json::json!({"complete": complete})),
-            &HashMap::new(),
-        )
-        .unwrap();
-
-        // Then
-        assert_eq!(decision, RouteDecision::TransitionTo(target.to_string()));
-    }
-}
-
-#[test]
 fn test_述語の辺_真理値と欠損と非boolean値から遷移を決める() {
     use crate::domain::workflow::Predicate::{And, Or, Ref};
     // Given
     let reference = |name: &str| Ref(name.to_string());
     for passed in [
         None,
-        Some(Value::Bool(false)),
-        Some(Value::Bool(true)),
-        Some(Value::String("true".into())),
+        Some(WorkflowValue::Boolean(false)),
+        Some(WorkflowValue::Boolean(true)),
+        Some(WorkflowValue::String("true".into())),
     ] {
         for clean in [false, true] {
             for skipped in [false, true] {
-                let mut artifact = serde_json::json!({"clean": clean, "skipped": skipped});
+                let mut fields = BTreeMap::from([
+                    ("clean".into(), WorkflowValue::Boolean(clean)),
+                    ("skipped".into(), WorkflowValue::Boolean(skipped)),
+                ]);
                 if let Some(value) = &passed {
-                    artifact["passed"] = value.clone();
+                    fields.insert("passed".into(), value.clone());
                 }
-                let p = passed.as_ref().and_then(Value::as_bool).unwrap_or(false);
+                let artifact = WorkflowValue::Object(fields);
+                let p = passed
+                    .as_ref()
+                    .and_then(WorkflowValue::as_bool)
+                    .unwrap_or(false);
                 for (on, expected) in [
                     (reference("passed"), p),
                     (
@@ -274,22 +103,24 @@ fn test_述語の辺_真理値と欠損と非boolean値から遷移を決める(
                         p && (clean || skipped),
                     ),
                 ] {
-                    let rules = [Rule::When {
+                    let done = new_definition_id();
+                    let fix = new_definition_id();
+                    let rules = [ResolvedRule::When {
                         on,
-                        then: "done".into(),
-                        next: "fix".into(),
+                        then: done.clone(),
+                        next: fix.clone(),
                     }];
                     // When
                     let target = raw_target("judge", &rules, Some(&artifact)).unwrap();
                     // Then
                     assert_eq!(
-                        target.as_deref(),
-                        Some(if expected { "done" } else { "fix" }),
-                        "{artifact}: {rules:?}"
+                        target.as_ref(),
+                        Some(if expected { &done } else { &fix }),
+                        "{artifact:?}: {rules:?}"
                     );
                     assert_eq!(
-                        raw_target("judge", &rules, None).unwrap().as_deref(),
-                        Some("fix")
+                        raw_target("judge", &rules, None).unwrap().as_ref(),
+                        Some(&fix)
                     );
                 }
             }
@@ -301,82 +132,68 @@ fn test_述語の辺_真理値と欠損と非boolean値から遷移を決める(
 fn test_述語の辺_多段objectの途中と末端の欠損は葉単位でfalseになる() {
     // Given
     for artifact in [
-        serde_json::json!({}),
-        serde_json::json!({"details": {}}),
-        serde_json::json!({"details": false}),
-        serde_json::json!({"details": {"passed": 1}}),
-        serde_json::json!({"details": {"passed": true}}),
+        WorkflowValue::empty_object(),
+        WorkflowValue::Object([("details".into(), WorkflowValue::empty_object())].into()),
+        WorkflowValue::Object([("details".into(), WorkflowValue::Boolean(false))].into()),
+        WorkflowValue::Object(
+            [(
+                "details".into(),
+                WorkflowValue::Object(
+                    [("passed".into(), WorkflowValue::Integer(1_i64.into()))].into(),
+                ),
+            )]
+            .into(),
+        ),
+        WorkflowValue::Object(
+            [(
+                "details".into(),
+                WorkflowValue::Object([("passed".into(), WorkflowValue::Boolean(true))].into()),
+            )]
+            .into(),
+        ),
     ] {
         for operator in ["and", "or"] {
-            let rule: Rule = serde_json::from_value(serde_json::json!({"when": {"on": {operator: ["details.passed", "ok"]}, "then": "done"}, "next": "fix"})).unwrap();
-            let mut artifact = artifact.clone();
-            artifact["ok"] = Value::Bool(true);
+            let done = new_definition_id();
+            let fix = new_definition_id();
+            let rule = ResolvedRule::When {
+                on: {
+                    use crate::domain::workflow::Predicate;
+                    let refs = vec![
+                        Predicate::Ref("details.passed".into()),
+                        Predicate::Ref("ok".into()),
+                    ];
+                    if operator == "and" {
+                        Predicate::And(refs)
+                    } else {
+                        Predicate::Or(refs)
+                    }
+                },
+                then: done.clone(),
+                next: fix.clone(),
+            };
+            let artifact = artifact
+                .with_field("ok", WorkflowValue::Boolean(true))
+                .unwrap();
             // When
             let target = raw_target("judge", &[rule], Some(&artifact)).unwrap();
             // Then
             let expected = operator == "or"
-                || artifact.pointer("/details/passed").and_then(Value::as_bool) == Some(true);
-            assert_eq!(
-                target.as_deref(),
-                Some(if expected { "done" } else { "fix" })
-            );
+                || artifact
+                    .get("details")
+                    .and_then(|details| details.get("passed"))
+                    .and_then(WorkflowValue::as_bool)
+                    == Some(true);
+            assert_eq!(target.as_ref(), Some(if expected { &done } else { &fix }));
         }
     }
 }
 
-#[test]
-fn test_述語の辺_合成子のmapを経由して単一参照と同じ値を読む() {
-    // Given
-    for (source, field, node, artifact, target, fallback) in [
-        (
-            include_str!(
-                "../../../adaptor/gateway/workflow/fixtures/valid/sequence-merged-references.yml"
-            ),
-            "check_full_review_threads.has_open_threads",
-            "review_scan",
-            serde_json::json!({"check_full_review_threads": {"has_open_threads": true}}),
-            "consume",
-            "finished",
-        ),
-        (
-            include_str!("../../../adaptor/gateway/workflow/fixtures/valid/fanout-map-routing.yml"),
-            "a.passed",
-            "fan",
-            serde_json::json!({"a": {"passed": true}}),
-            "indexed",
-            "finished",
-        ),
-        (
-            include_str!("../../../adaptor/gateway/workflow/fixtures/valid/fanout-map-routing.yml"),
-            "nested_fan.nested_a.passed",
-            "seq",
-            serde_json::json!({"nested_fan": {"nested_a": {"passed": true}}}),
-            "ready",
-            "finished",
-        ),
-    ] {
-        let source = source.replace(
-            &format!("on: {field}"),
-            &format!("on: {{and: [{field}, {{or: [{field}]}}]}}"),
-        );
-        let workflow: WorkflowDefinitionContent =
-            crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(&source).unwrap();
-        let sequence = workflow.entry_node().unwrap().sequence().unwrap();
-        // When / Then
-        assert!(validate_rules(&workflow).is_empty());
-        for (artifact, expected) in [(Some(&artifact), target), (None, fallback)] {
-            assert_eq!(
-                route_in_scope(&workflow, sequence, node, artifact, &HashMap::new()).unwrap(),
-                RouteDecision::TransitionTo(expected.to_string())
-            );
-        }
-    }
-}
 pub(crate) mod routing_tests {
     use super::super::*;
     use crate::domain::workflow::value_objects::{
         CommandSpec, FanoutSpec, InputSourceRef, NodeKind, SequenceSpec,
     };
+    use crate::domain::workflow::WorkflowValue;
 
     fn command_node(name: &str) -> NodeDefinition {
         NodeDefinition {
@@ -436,26 +253,21 @@ pub(crate) mod routing_tests {
         }
     }
 
-    fn node_index(workflow: &WorkflowDefinitionContent, name: &str) -> usize {
-        workflow
-            .nodes
-            .iter()
-            .position(|node| node.name == name)
-            .expect("node exists")
-    }
-
     fn route_from(
         workflow: &WorkflowDefinitionContent,
         name: &str,
-        artifact: Option<&Value>,
-    ) -> RouteDecision {
-        route(
-            workflow,
-            node_index(workflow, name),
-            artifact,
-            &HashMap::new(),
-        )
-        .expect("route succeeds")
+        artifact: Option<&WorkflowValue>,
+    ) -> Option<String> {
+        let resolved = workflow.load(&mut super::new_definition_id).unwrap();
+        let sequence = resolved.entry_node()?.sequence()?;
+        let id = super::definition_id(&resolved, name);
+        match route_in_scope(&resolved, sequence, &id, artifact, &HashMap::new()) {
+            Ok(RouteDecision::TransitionTo(target)) => {
+                Some(resolved.node(&target).unwrap().name.clone())
+            }
+            Ok(RouteDecision::Completed) => None,
+            Err(error) => panic!("{error:?}"),
+        }
     }
 
     fn nested_schema(field: &str, schema: SchemaDef, required: bool) -> SchemaDef {
@@ -510,17 +322,25 @@ pub(crate) mod routing_tests {
 
         // When
         let errors = validate_rules(&wf);
-        let when_true = route_from(&wf, "work", Some(&serde_json::json!({"legacy flag": true})));
+        let when_true = route_from(
+            &wf,
+            "work",
+            Some(&WorkflowValue::Object(
+                [("legacy flag".into(), WorkflowValue::Boolean(true))].into(),
+            )),
+        );
         let when_false = route_from(
             &wf,
             "work",
-            Some(&serde_json::json!({"legacy flag": false})),
+            Some(&WorkflowValue::Object(
+                [("legacy flag".into(), WorkflowValue::Boolean(false))].into(),
+            )),
         );
 
         // Then
         assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(when_true, RouteDecision::TransitionTo("yes".to_string()));
-        assert_eq!(when_false, RouteDecision::TransitionTo("no".to_string()));
+        assert_eq!(when_true, Some("yes".to_string()));
+        assert_eq!(when_false, Some("no".to_string()));
     }
 
     #[test]
@@ -568,11 +388,17 @@ pub(crate) mod routing_tests {
 
         // When
         let errors = validate_rules(&wf);
-        let decision = route_from(&wf, "work", Some(&serde_json::json!({"legacy kind": "B"})));
+        let decision = route_from(
+            &wf,
+            "work",
+            Some(&WorkflowValue::Object(
+                [("legacy kind".into(), WorkflowValue::String("B".into()))].into(),
+            )),
+        );
 
         // Then
         assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(decision, RouteDecision::TransitionTo("b".to_string()));
+        assert_eq!(decision, Some("b".to_string()));
 
         // When
         let NodeKind::Sequence(sequence) = &mut wf.nodes[0].kind else {
@@ -649,12 +475,20 @@ pub(crate) mod routing_tests {
         let decision = route_from(
             &wf,
             "work",
-            Some(&serde_json::json!({"legacy flag": {"enabled": true}})),
+            Some(&WorkflowValue::Object(
+                [(
+                    "legacy flag".into(),
+                    WorkflowValue::Object(
+                        [("enabled".into(), WorkflowValue::Boolean(true))].into(),
+                    ),
+                )]
+                .into(),
+            )),
         );
 
         // Then
         assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(decision, RouteDecision::TransitionTo("yes".to_string()));
+        assert_eq!(decision, Some("yes".to_string()));
     }
 
     #[test]
@@ -708,18 +542,30 @@ pub(crate) mod routing_tests {
         let when_true = route_from(
             &wf,
             "work",
-            Some(&serde_json::json!({"outer": {"flag": true}})),
+            Some(&WorkflowValue::Object(
+                [(
+                    "outer".into(),
+                    WorkflowValue::Object([("flag".into(), WorkflowValue::Boolean(true))].into()),
+                )]
+                .into(),
+            )),
         );
         let when_false = route_from(
             &wf,
             "work",
-            Some(&serde_json::json!({"outer": {"flag": false}})),
+            Some(&WorkflowValue::Object(
+                [(
+                    "outer".into(),
+                    WorkflowValue::Object([("flag".into(), WorkflowValue::Boolean(false))].into()),
+                )]
+                .into(),
+            )),
         );
 
         // Then
         assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(when_true, RouteDecision::TransitionTo("yes".to_string()));
-        assert_eq!(when_false, RouteDecision::TransitionTo("no".to_string()));
+        assert_eq!(when_true, Some("yes".to_string()));
+        assert_eq!(when_false, Some("no".to_string()));
     }
 
     #[test]
@@ -769,12 +615,20 @@ pub(crate) mod routing_tests {
         let decision = route_from(
             &wf,
             "work",
-            Some(&serde_json::json!({"outer": {"verdict": "B"}})),
+            Some(&WorkflowValue::Object(
+                [(
+                    "outer".into(),
+                    WorkflowValue::Object(
+                        [("verdict".into(), WorkflowValue::String("B".into()))].into(),
+                    ),
+                )]
+                .into(),
+            )),
         );
 
         // Then
         assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(decision, RouteDecision::TransitionTo("b".to_string()));
+        assert_eq!(decision, Some("b".to_string()));
 
         // When
         let NodeKind::Sequence(sequence) = &mut wf.nodes[0].kind else {
@@ -900,11 +754,8 @@ pub(crate) mod routing_tests {
             command_node("second"),
         ]);
 
-        assert_eq!(
-            route_from(&wf, "first", None),
-            RouteDecision::TransitionTo("second".to_string())
-        );
-        assert_eq!(route_from(&wf, "second", None), RouteDecision::Completed);
+        assert_eq!(route_from(&wf, "first", None), Some("second".to_string()));
+        assert_eq!(route_from(&wf, "second", None), None);
     }
 
     #[test]
@@ -921,7 +772,7 @@ pub(crate) mod routing_tests {
             command_node("second"),
         ]);
 
-        assert_eq!(route_from(&wf, "first", None), RouteDecision::Completed);
+        assert_eq!(route_from(&wf, "first", None), None);
     }
 
     #[test]
@@ -940,18 +791,15 @@ pub(crate) mod routing_tests {
 
         assert_eq!(
             route_from(&wf, "first", None),
-            RouteDecision::TransitionTo("target_only".to_string())
+            Some("target_only".to_string())
         );
-        assert_eq!(
-            route_from(&wf, "target_only", None),
-            RouteDecision::Completed
-        );
+        assert_eq!(route_from(&wf, "target_only", None), None);
     }
 
     #[test]
     fn test_単独実行_rootがleafなら完了する() {
         let wf = workflow(vec![command_node("main")]);
-        assert_eq!(route_from(&wf, "main", None), RouteDecision::Completed);
+        assert_eq!(route_from(&wf, "main", None), None);
     }
 
     #[test]
@@ -979,14 +827,17 @@ pub(crate) mod routing_tests {
             command_node("done"),
         ]);
 
+        let resolved = wf.load(&mut super::new_definition_id).unwrap();
+        let sequence = resolved.entry_node().unwrap().sequence().unwrap();
+        let id = |name| super::definition_id(&resolved, name);
         let mut counts = HashMap::new();
-        counts.insert("retry".to_string(), 1u32);
-        let decision = route(&wf, node_index(&wf, "work"), None, &counts).unwrap();
-        assert_eq!(decision, RouteDecision::TransitionTo("retry".to_string()));
+        counts.insert(id("retry"), 1u32);
+        let decision = route_in_scope(&resolved, sequence, &id("work"), None, &counts).unwrap();
+        assert_eq!(decision, RouteDecision::TransitionTo(id("retry")));
 
-        counts.insert("retry".to_string(), 2u32);
-        let decision = route(&wf, node_index(&wf, "work"), None, &counts).unwrap();
-        assert_eq!(decision, RouteDecision::TransitionTo("done".to_string()));
+        counts.insert(id("retry"), 2u32);
+        let decision = route_in_scope(&resolved, sequence, &id("work"), None, &counts).unwrap();
+        assert_eq!(decision, RouteDecision::TransitionTo(id("done")));
     }
 
     #[test]

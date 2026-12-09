@@ -30,7 +30,20 @@ struct StartupRetry<'a> {
     cancelled: tokio::sync::watch::Receiver<bool>,
 }
 
-impl StartupRetry<'_> {
+#[async_trait::async_trait]
+trait StartupAttempts: Sync {
+    async fn start(&self, starts: Vec<NodeStart>) -> Result<Vec<FailedNodeStart>, WorkflowError>;
+    async fn restart(
+        &self,
+        id: &NodeExecutionId,
+        action: AttemptProgress,
+    ) -> Result<Option<NodeStart>, WorkflowError>;
+    async fn cancelled(&self);
+    fn stopped(&self) -> bool;
+}
+
+#[async_trait::async_trait]
+impl StartupAttempts for StartupRetry<'_> {
     async fn start(&self, starts: Vec<NodeStart>) -> Result<Vec<FailedNodeStart>, WorkflowError> {
         if *self.cancelled.borrow() {
             return Ok(Vec::new());
@@ -76,7 +89,7 @@ impl StartupRetry<'_> {
 }
 
 async fn retry_failed_nodes(
-    retry: &StartupRetry<'_>,
+    retry: &impl StartupAttempts,
     failed: Vec<FailedNodeStart>,
     retrying: &Retrying,
 ) -> Result<(), FailedStartupRetry> {
@@ -114,7 +127,7 @@ fn retrying_startup(failure: &FailedNodeStart) -> FailedStartupRetry {
 }
 
 async fn retry_node(
-    retry: &StartupRetry<'_>,
+    retry: &impl StartupAttempts,
     failure: FailedNodeStart,
     retrying: &Retrying,
 ) -> Result<Vec<FailedNodeStart>, FailedStartupRetry> {
@@ -234,6 +247,62 @@ impl ExecutionProgressUsecase {
         })
     }
 
+    #[cfg(feature = "test-support")]
+    pub async fn test_restart_attempt(
+        &self,
+        tree: &str,
+        node: &NodeExecutionId,
+    ) -> Result<Option<NodeStart>, WorkflowError> {
+        self.restart_node_attempt(tree, node).await
+    }
+
+    #[cfg(feature = "test-support")]
+    pub async fn test_restart_for_startup_retry(
+        &self,
+        execution_id: &str,
+        worktree_path: &str,
+        id: &NodeExecutionId,
+        action: AttemptProgress,
+    ) -> Result<Option<NodeStart>, WorkflowError> {
+        let (_sender, cancelled) = tokio::sync::watch::channel(false);
+        StartupRetry {
+            usecase: self,
+            execution_id,
+            worktree_path,
+            cancelled,
+        }
+        .restart(id, action)
+        .await
+    }
+
+    #[cfg(feature = "test-support")]
+    pub async fn test_schedule_startup_retries(
+        &self,
+        execution_id: &str,
+        worktree_path: &str,
+        failed: Vec<FailedNodeStart>,
+    ) {
+        self.schedule_startup_retries(execution_id, worktree_path, failed)
+            .await;
+    }
+
+    #[cfg(feature = "test-support")]
+    pub async fn test_wait_startup_retries(&self) {
+        loop {
+            let completion = self
+                .startup_retries
+                .lock()
+                .await
+                .values()
+                .next()
+                .map(|task| task.cancel.subscribe());
+            let Some(mut completion) = completion else {
+                break;
+            };
+            let _ = completion.changed().await;
+        }
+    }
+
     pub(super) async fn cancel_startup_retries(&self, execution_id: &str) {
         for task in self.startup_retries.lock().await.values() {
             if task.execution_id == execution_id {
@@ -307,3 +376,7 @@ impl ExecutionProgressUsecase {
         .await
     }
 }
+
+#[cfg(test)]
+#[path = "startup_retry_test.rs"]
+mod startup_retry_tests;

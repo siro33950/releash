@@ -256,6 +256,9 @@ fn seed_workflow(
 ) -> std::io::Result<()> {
     std::fs::write(
         dir.join(format!("{}.yml", workflow.name)),
-        serde_saphyr::to_string(workflow).unwrap(),
+        serde_saphyr::to_string(
+            &releashd::test_support::integration::workflow::definition_yaml(workflow),
+        )
+        .unwrap(),
     )
 }

@@ -103,7 +103,7 @@ impl ReferenceIndex {
             if *head == held.seq {
                 continue;
             }
-            for row in node_events::reference_starts_after(connection, tree, held.seq)? {
+            for row in node_events::reference_identity_facts_after(connection, tree, held.seq)? {
                 let result = fact_log::record_from_row(&row).and_then(|record| {
                     if let Some(record) = record {
                         if let crate::domain::workflow::NodeFact::Started(started) = &record.fact {

@@ -10,14 +10,14 @@ async fn test_実行木の再開_呼び出しごとに対象の木を再開す�
         conflict: false,
         temporary: false,
     });
-    let usecase = WorkflowStartupUsecase::new(startup.clone(), startup.clone());
+    let usecase = WorkflowStartupUsecase::new(startup.clone(), progress(startup.clone()));
     // When
-    usecase.recover_tree("first").await.unwrap();
-    usecase.recover_tree("first").await.unwrap();
-    usecase.recover_tree("first").await.unwrap();
+    usecase.recover_tree(FIRST).await.unwrap();
+    usecase.recover_tree(FIRST).await.unwrap();
+    usecase.recover_tree(FIRST).await.unwrap();
     // Then
     assert_eq!(
         *startup.calls.lock().unwrap(),
-        ["reconcile:first", "reconcile:first", "reconcile:first",]
+        vec![format!("reconcile:{FIRST}"); 3]
     );
 }

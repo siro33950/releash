@@ -1,6 +1,36 @@
+use super::test_helpers::execution_from_definition as execution;
 use super::test_helpers::*;
 use super::*;
-use serde_json::{json, Value};
+use crate::domain::workflow::entities::workflow_execution::test_helpers::definition_fixture as fixture;
+use crate::domain::workflow::{NodeDefinition, NodeKind, WorkflowDefinitionContent};
+
+use crate::domain::workflow::services::test_helpers::execution_id as test_execution_id;
+
+fn restored_tree(state: RuntimeExecutionState) -> ExecutionTree {
+    let mut tree = execution(fixture::workflow(
+        "workflow",
+        vec![fixture::codex_session("main")],
+    ));
+    match state {
+        RuntimeExecutionState::Running => {}
+        RuntimeExecutionState::Completed => {
+            tree.replay_terminal_fact(&NodeFact::ExecutionCompleted, 1.0)
+        }
+        RuntimeExecutionState::Unreadable(reason) => {
+            let root = crate::domain::workflow::TreeRootFact {
+                repository_root: None,
+                worktree_path: "/repo".into(),
+                workspace_identity: "/repo".into(),
+                workflow_name: "workflow".into(),
+                request: String::new(),
+                definition: None,
+                launched_as: ExecutionTreeLaunch::Workflow,
+            };
+            return ExecutionTree::restore_unreadable("execution", &root, 1.0, reason);
+        }
+    }
+    tree
+}
 
 #[test]
 
@@ -13,13 +43,7 @@ fn test_workflow状態復元_三状態をそのまま復元する() {
         ),
     ] {
         // Given
-        let restore = ExecutionTreeRestore {
-            state: state.clone(),
-            ..Default::default()
-        };
-
-        // When
-        let execution = ExecutionTree::restore_runtime(restore);
+        let execution = restored_tree(state.clone());
 
         // Then
         assert_eq!(execution.state(), &state);
@@ -30,78 +54,118 @@ fn test_workflow状態復元_三状態をそのまま復元する() {
 
 fn test_単独session_node完了事実はworkflowの木で拒否される() {
     // Given
-    let mut tree = execution(
-        "name: session\ndescription: test\nnodes:\n  main: {session: {provider: codex}}\n",
-    );
+    let mut tree = execution(fixture::workflow(
+        "session",
+        vec![fixture::codex_session("main")],
+    ));
     tree.begin_node_attempt(
+        tree.workflow_definition()
+            .unwrap()
+            .ids_by_display_name("main")
+            .pop()
+            .unwrap(),
         "main".into(),
         NodeKindName::Session,
         1,
         None,
-        "root".into(),
+        NodeExecutionId::new("root".into()).unwrap(),
         1.0,
     )
     .unwrap();
-    let root_before = tree.node_execution("root").unwrap().clone();
+    let root_before = tree
+        .node_execution(&test_execution_id("root"))
+        .unwrap()
+        .clone();
 
     // When
     assert_eq!(
-        tree.complete_standalone_session_node("root", 2.0),
+        tree.complete_standalone_session_node(&test_execution_id("root"), 2.0),
         TransitionOutcome::NotApplicable
     );
     // Then
-    assert_eq!(tree.node_execution("root").unwrap(), &root_before);
+    assert_eq!(
+        tree.node_execution(&test_execution_id("root")).unwrap(),
+        &root_before
+    );
 }
 
 #[test]
 
 fn test_単独session_node完了事実は子nodeで拒否される() {
     // Given
-    let mut tree = execution(
-        "name: session\ndescription: test\nnodes:\n  main: {session: {provider: codex}}\n  child: {session: {provider: codex}}\n",
-    );
+    let mut tree = execution(fixture::workflow(
+        "session",
+        vec![
+            fixture::codex_session("main"),
+            fixture::codex_session("child"),
+        ],
+    ));
     tree.begin_node_attempt(
+        tree.workflow_definition()
+            .unwrap()
+            .ids_by_display_name("main")
+            .pop()
+            .unwrap(),
         "main".into(),
         NodeKindName::Session,
         1,
         None,
-        "root".into(),
+        NodeExecutionId::new("root".into()).unwrap(),
         1.0,
     )
     .unwrap();
     tree.begin_node_attempt(
+        tree.workflow_definition()
+            .unwrap()
+            .ids_by_display_name("child")
+            .pop()
+            .unwrap(),
         "child".into(),
         NodeKindName::Session,
         1,
-        Some(ExecutionParentRef::delegate_child("root")),
-        "child".into(),
+        Some(ExecutionParentRef::delegate_child(test_execution_id(
+            "root",
+        ))),
+        NodeExecutionId::new("child".into()).unwrap(),
         1.0,
     )
     .unwrap();
     tree.runtime.launched_as = ExecutionTreeLaunch::Session;
-    let child_before = tree.node_execution("child").unwrap().clone();
+    let child_before = tree
+        .node_execution(&test_execution_id("child"))
+        .unwrap()
+        .clone();
     // When
     assert_eq!(
-        tree.complete_standalone_session_node("child", 2.0),
+        tree.complete_standalone_session_node(&test_execution_id("child"), 2.0),
         TransitionOutcome::NotApplicable
     );
     // Then
-    assert_eq!(tree.node_execution("child").unwrap(), &child_before);
+    assert_eq!(
+        tree.node_execution(&test_execution_id("child")).unwrap(),
+        &child_before
+    );
 }
 
 #[test]
 
 fn test_単独session_node完了事実は存在しないnodeで拒否される() {
     // Given
-    let mut tree = execution(
-        "name: session\ndescription: test\nnodes:\n  main: {session: {provider: codex}}\n",
-    );
+    let mut tree = execution(fixture::workflow(
+        "session",
+        vec![fixture::codex_session("main")],
+    ));
     tree.begin_node_attempt(
+        tree.workflow_definition()
+            .unwrap()
+            .ids_by_display_name("main")
+            .pop()
+            .unwrap(),
         "main".into(),
         NodeKindName::Session,
         1,
         None,
-        "root".into(),
+        NodeExecutionId::new("root".into()).unwrap(),
         1.0,
     )
     .unwrap();
@@ -109,7 +173,7 @@ fn test_単独session_node完了事実は存在しないnodeで拒否される()
     let nodes_before = tree.node_executions().to_vec();
     // When
     assert_eq!(
-        tree.complete_standalone_session_node("missing", 2.0),
+        tree.complete_standalone_session_node(&test_execution_id("missing"), 2.0),
         TransitionOutcome::NotApplicable
     );
     // Then
@@ -120,113 +184,169 @@ fn test_単独session_node完了事実は存在しないnodeで拒否される()
 
 fn test_単独session_node完了事実はrootを一度だけ完了する() {
     // Given
-    let mut tree = execution(
-        "name: session\ndescription: test\nnodes:\n  main: {session: {provider: codex}}\n",
-    );
+    let mut tree = execution(fixture::workflow(
+        "session",
+        vec![fixture::codex_session("main")],
+    ));
     tree.begin_node_attempt(
+        tree.workflow_definition()
+            .unwrap()
+            .ids_by_display_name("main")
+            .pop()
+            .unwrap(),
         "main".into(),
         NodeKindName::Session,
         1,
         None,
-        "root".into(),
+        NodeExecutionId::new("root".into()).unwrap(),
         1.0,
     )
     .unwrap();
     tree.runtime.launched_as = ExecutionTreeLaunch::Session;
     // When
-    let outcome = tree.complete_standalone_session_node("root", 2.0);
+    let outcome = tree.complete_standalone_session_node(&test_execution_id("root"), 2.0);
     // Then
     assert_eq!(outcome, TransitionOutcome::Applied);
     assert_eq!(
-        tree.node_execution("root").unwrap().status,
+        tree.node_execution(&test_execution_id("root"))
+            .unwrap()
+            .status,
         RuntimeNodeExecutionStatus::Completed
     );
-    assert_eq!(tree.node_execution("root").unwrap().completed_at, Some(2.0));
+    assert_eq!(
+        tree.node_execution(&test_execution_id("root"))
+            .unwrap()
+            .completed_at,
+        Some(2.0)
+    );
 
     // When
-    let repeated = tree.complete_standalone_session_node("root", 3.0);
+    let repeated = tree.complete_standalone_session_node(&test_execution_id("root"), 3.0);
     // Then
     assert_eq!(repeated, TransitionOutcome::AlreadyApplied);
     assert_eq!(
-        tree.node_execution("root").unwrap().status,
+        tree.node_execution(&test_execution_id("root"))
+            .unwrap()
+            .status,
         RuntimeNodeExecutionStatus::Completed
     );
-    assert_eq!(tree.node_execution("root").unwrap().completed_at, Some(2.0));
+    assert_eq!(
+        tree.node_execution(&test_execution_id("root"))
+            .unwrap()
+            .completed_at,
+        Some(2.0)
+    );
 }
 
 #[test]
 
 fn test_provider停止_完了済みsessionではstopを受理しnodeの完了シグナルは適用しない() {
     // Given
-    let mut tree = execution(
-        "name: session\ndescription: test\nnodes:\n  main: {session: {provider: codex}}\n",
-    );
+    let mut tree = execution(fixture::workflow(
+        "session",
+        vec![fixture::codex_session("main")],
+    ));
     tree.begin_node_attempt(
+        tree.workflow_definition()
+            .unwrap()
+            .ids_by_display_name("main")
+            .pop()
+            .unwrap(),
         "main".into(),
         NodeKindName::Session,
         1,
         None,
-        "root".into(),
+        NodeExecutionId::new("root".into()).unwrap(),
         1.0,
     )
     .unwrap();
     tree.runtime.launched_as = ExecutionTreeLaunch::Session;
-    tree.attach_node_session("root", "agent".into(), 2.0);
+    tree.attach_node_session(&test_execution_id("root"), "agent".into(), 2.0);
     assert_eq!(
-        tree.complete_standalone_session_node("root", 3.0),
+        tree.complete_standalone_session_node(&test_execution_id("root"), 3.0),
         TransitionOutcome::Applied
     );
-    let node_before = tree.node_execution("root").unwrap().clone();
+    let node_before = tree
+        .node_execution(&test_execution_id("root"))
+        .unwrap()
+        .clone();
     // When
-    let outcome = tree.record_provider_stop("root", "agent", 4.0);
+    let outcome = tree.record_provider_stop(
+        &test_execution_id("root"),
+        "agent",
+        &mut id_source(),
+        &mut new_definition_id,
+        4.0,
+    );
     // Then
     assert_eq!(
-        outcome,
-        Ok(ProviderStopAccepted {
-            node_signal: TransitionOutcome::NotApplicable
-        })
+        outcome.map(|accepted| accepted.node_signal),
+        Ok(TransitionOutcome::NotApplicable)
     );
-    assert_eq!(tree.node_execution("root").unwrap(), &node_before);
+    assert_eq!(
+        tree.node_execution(&test_execution_id("root")).unwrap(),
+        &node_before
+    );
 }
 
 #[test]
 
 fn test_provider停止_置換済みsessionではstopを受理しnodeの完了シグナルは適用しない() {
     // Given
-    let mut tree = execution(
-        "name: session\ndescription: test\nnodes:\n  main: {session: {provider: codex}}\n",
-    );
+    let mut tree = execution(fixture::workflow(
+        "session",
+        vec![fixture::codex_session("main")],
+    ));
     tree.begin_node_attempt(
+        tree.workflow_definition()
+            .unwrap()
+            .ids_by_display_name("main")
+            .pop()
+            .unwrap(),
         "main".into(),
         NodeKindName::Session,
         1,
         None,
-        "root".into(),
+        NodeExecutionId::new("root".into()).unwrap(),
         1.0,
     )
     .unwrap();
-    tree.attach_node_session("root", "agent".into(), 2.0);
-    tree.supersede_node_execution("root", "successor", 3.0);
-    let node_before = tree.node_execution("root").unwrap().clone();
+    tree.attach_node_session(&test_execution_id("root"), "agent".into(), 2.0);
+    tree.supersede_node_execution(
+        &test_execution_id("root"),
+        &test_execution_id("successor"),
+        3.0,
+    );
+    let node_before = tree
+        .node_execution(&test_execution_id("root"))
+        .unwrap()
+        .clone();
 
     // When
-    let outcome = tree.record_provider_stop("root", "agent", 4.0);
+    let outcome = tree.record_provider_stop(
+        &test_execution_id("root"),
+        "agent",
+        &mut id_source(),
+        &mut new_definition_id,
+        4.0,
+    );
 
     // Then
     assert_eq!(
-        outcome,
-        Ok(ProviderStopAccepted {
-            node_signal: TransitionOutcome::NotApplicable
-        })
+        outcome.map(|accepted| accepted.node_signal),
+        Ok(TransitionOutcome::NotApplicable)
     );
-    assert_eq!(tree.node_execution("root").unwrap(), &node_before);
+    assert_eq!(
+        tree.node_execution(&test_execution_id("root")).unwrap(),
+        &node_before
+    );
 }
 
-fn finish_leaf(
+pub(crate) fn finish_leaf(
     execution: &mut ExecutionTree,
     leaf: &LeafStart,
-    artifact: Option<Value>,
-    new_id: &mut dyn FnMut() -> String,
+    artifact: Option<WorkflowValue>,
+    new_id: &mut dyn FnMut() -> NodeExecutionId,
 ) -> AppliedAdvance {
     assert_eq!(
         execution.record_pending_result(
@@ -247,19 +367,24 @@ fn finish_leaf(
             );
         }
         let applied = execution
-            .apply_node_completion_handshake(&leaf.node_execution_id, new_id, 3.0)
+            .apply_node_completion_handshake(
+                &leaf.node_execution_id,
+                new_id,
+                &mut new_definition_id,
+                3.0,
+            )
             .unwrap();
         return AppliedAdvance {
             decision: applied.advance.expect("session must advance"),
-            events: applied.events,
+            facts: applied.facts,
         };
     }
     execution
-        .complete_leaf_and_advance(&leaf.node_execution_id, new_id, 3.0)
+        .complete_test_leaf(&leaf.node_execution_id, new_id, 3.0)
         .unwrap()
 }
 
-fn next_leaf(decision: ExecutionAdvanceDecision) -> LeafStart {
+pub(crate) fn next_leaf(decision: ExecutionAdvanceDecision) -> LeafStart {
     let ExecutionAdvanceDecision::StartNodes(mut leaves) = decision else {
         panic!("expected a leaf start, got {decision:?}");
     };
@@ -273,11 +398,8 @@ fn next_leaf(decision: ExecutionAdvanceDecision) -> LeafStart {
 #[test]
 
 fn test_node起動_起動済みのleafと終了したleafは再起動しない() {
-    for kind in ["session: {provider: codex}", "command: true"] {
-        // Given
-        let mut execution = execution(&format!(
-            "name: launch\ndescription: test\nnodes:\n  main: {{{kind}}}"
-        ));
+    for kind in [codex_session(), test_command("true")] {
+        let mut execution = execution(test_workflow("launch", vec![named_node("main", kind)]));
         let leaf = next_leaf(
             execution
                 .start_root(&mut id_source(), &mut definition_id_source(), 1.0)
@@ -326,7 +448,7 @@ fn test_node起動_起動済みのleafと終了したleafは再起動しない()
             assert!(!node.can_start_process());
         }
         node.status = RuntimeNodeExecutionStatus::Running;
-        node.supersede("new", 12.0);
+        node.supersede(&test_execution_id("new"), 12.0);
         assert!(!node.can_start_process());
         node.status = RuntimeNodeExecutionStatus::Running;
         node.superseded_by = None;
@@ -341,33 +463,49 @@ fn test_node起動_起動済みのleafと終了したleafは再起動しない()
 
 fn test_sequenceの成果_通って成果を産出した子だけをmapに統合する() {
     // Given
-    let mut execution = execution(
-        r#"
-name: merged-artifact
-description: test
-nodes:
-  main:
-    sequence:
-      children: [part, report]
-  part:
-    sequence:
-      entry: a
-      children:
-        - z:
-            rules:
-              - when: {on: visit_skipped, then: skipped}
-                next: silent
-        - a:
-            rules: [{next: z}]
-        - skipped
-        - silent
-  z: {session: {provider: codex}}
-  a: {session: {provider: codex}}
-  skipped: {session: {provider: codex}}
-  silent: {session: {provider: codex}}
-  report: {session: {provider: codex}}
-"#,
-    );
+    let mut execution = execution({
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "merged-artifact",
+            vec![
+                fixture::sequence(
+                    "main",
+                    vec![
+                        ChildEntry::reference("part"),
+                        ChildEntry::reference("report"),
+                    ],
+                ),
+                NodeDefinition {
+                    name: "part".into(),
+                    kind: NodeKind::Sequence(SequenceSpec {
+                        children: vec![
+                            ChildEntry {
+                                rules: Some(vec![Rule::When {
+                                    on: Predicate::Ref("visit_skipped".into()),
+                                    then: "skipped".into(),
+                                    next: "silent".into(),
+                                }]),
+                                ..ChildEntry::reference("z")
+                            },
+                            ChildEntry {
+                                rules: Some(vec![Rule::Next("z".into())]),
+                                ..ChildEntry::reference("a")
+                            },
+                            ChildEntry::reference("skipped"),
+                            ChildEntry::reference("silent"),
+                        ],
+                        entry: Some("a".into()),
+                    }),
+                    ..Default::default()
+                },
+                fixture::codex_session("z"),
+                fixture::codex_session("a"),
+                fixture::codex_session("skipped"),
+                fixture::codex_session("silent"),
+                fixture::codex_session("report"),
+            ],
+        )
+    });
     let mut new_id = id_source();
     let leaf = next_leaf(
         execution
@@ -382,7 +520,9 @@ nodes:
         finish_leaf(
             &mut execution,
             &leaf,
-            Some(json!({"value": 42})),
+            Some(WorkflowValue::Object(
+                [("value".into(), WorkflowValue::Integer(42_i64.into()))].into(),
+            )),
             &mut new_id,
         )
         .decision,
@@ -392,7 +532,9 @@ nodes:
         finish_leaf(
             &mut execution,
             &leaf,
-            Some(json!({"visit_skipped": false})),
+            Some(WorkflowValue::Object(
+                [("visit_skipped".into(), WorkflowValue::Boolean(false))].into(),
+            )),
             &mut new_id,
         )
         .decision,
@@ -407,7 +549,23 @@ nodes:
         .iter()
         .find(|node| node.node_name == "part")
         .unwrap();
-    let expected = json!({"z": {"visit_skipped": false}, "a": {"value": 42}});
+    let expected = WorkflowValue::Object(
+        [
+            (
+                "z".into(),
+                WorkflowValue::Object(
+                    [("visit_skipped".into(), WorkflowValue::Boolean(false))].into(),
+                ),
+            ),
+            (
+                "a".into(),
+                WorkflowValue::Object(
+                    [("value".into(), WorkflowValue::Integer(42_i64.into()))].into(),
+                ),
+            ),
+        ]
+        .into(),
+    );
     assert_eq!(part.artifact, Some(expected.clone()));
     assert_eq!(
         part.artifact
@@ -427,25 +585,23 @@ nodes:
     assert_eq!(artifact.contract, None);
     assert_eq!(artifact.result, None);
     assert_eq!(artifact.token_usage, None);
-    assert!(completed.events.iter().any(|event| matches!(event,
-        WorkflowEvent::ArtifactProduced { node_name, contract: None, value, .. }
-            if node_name == "part" && value == &expected
-    )));
+    assert_eq!(artifact.artifact, Some(expected));
 }
 
 #[test]
 
 fn test_sequenceの成果_成果を持たない子だけなら空mapで完了する() {
     // Given
-    let mut execution = execution(
-        r#"
-name: empty-artifact
-description: test
-nodes:
-  main: {sequence: {children: [silent]}}
-  silent: {session: {provider: codex}}
-"#,
-    );
+    let mut execution = execution({
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "empty-artifact",
+            vec![
+                fixture::sequence("main", vec![ChildEntry::reference("silent")]),
+                fixture::codex_session("silent"),
+            ],
+        )
+    });
     let mut new_id = id_source();
     let leaf = next_leaf(
         execution
@@ -459,34 +615,49 @@ nodes:
 
     // Then
     assert_eq!(*execution.state(), RuntimeExecutionState::Completed);
-    assert_eq!(execution.node_executions()[0].artifact, Some(json!({})));
-    assert!(!completed
-        .events
-        .iter()
-        .any(|event| matches!(event, WorkflowEvent::NodeFailed { .. })));
+    assert_eq!(
+        execution.node_executions()[0].artifact,
+        Some(WorkflowValue::empty_object())
+    );
+    assert!(!completed.facts.iter().any(|event| matches!(
+        event,
+        PendingNodeFact {
+            fact: NodeFact::RuntimeFailureObserved(_),
+            ..
+        }
+    )));
 }
 
 #[test]
 
 fn test_sequenceの成果_後方辺で再訪した子は最後の成果だけを残す() {
     // Given
-    let mut execution = execution(
-        r#"
-name: loop-artifact
-description: test
-nodes:
-  main:
-    sequence:
-      children:
-        - repeat:
-            rules:
-              - loop_guard: {max_iterations: 2, on_exhausted: silent}
-              - next: repeat
-        - silent
-  repeat: {session: {provider: codex}}
-  silent: {session: {provider: codex}}
-"#,
-    );
+    let mut execution = execution({
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "loop-artifact",
+            vec![
+                fixture::sequence(
+                    "main",
+                    vec![
+                        ChildEntry {
+                            rules: Some(vec![
+                                Rule::LoopGuard {
+                                    max_iterations: 2,
+                                    on_exhausted: "silent".into(),
+                                },
+                                Rule::Next("repeat".into()),
+                            ]),
+                            ..ChildEntry::reference("repeat")
+                        },
+                        ChildEntry::reference("silent"),
+                    ],
+                ),
+                fixture::codex_session("repeat"),
+                fixture::codex_session("silent"),
+            ],
+        )
+    });
     let mut new_id = id_source();
     let leaf = next_leaf(
         execution
@@ -500,7 +671,9 @@ nodes:
         finish_leaf(
             &mut execution,
             &leaf,
-            Some(json!({"attempt": 1})),
+            Some(WorkflowValue::Object(
+                [("attempt".into(), WorkflowValue::Integer(1_i64.into()))].into(),
+            )),
             &mut new_id,
         )
         .decision,
@@ -510,7 +683,9 @@ nodes:
         finish_leaf(
             &mut execution,
             &leaf,
-            Some(json!({"attempt": 2})),
+            Some(WorkflowValue::Object(
+                [("attempt".into(), WorkflowValue::Integer(2_i64.into()))].into(),
+            )),
             &mut new_id,
         )
         .decision,
@@ -522,98 +697,81 @@ nodes:
     assert_eq!(*execution.state(), RuntimeExecutionState::Completed);
     assert_eq!(
         execution.node_executions()[0].artifact,
-        Some(json!({"repeat": {"attempt": 2}}))
+        Some(WorkflowValue::Object(
+            [(
+                "repeat".into(),
+                WorkflowValue::Object(
+                    [("attempt".into(), WorkflowValue::Integer(2_i64.into()))].into()
+                )
+            )]
+            .into()
+        ))
     );
 }
 
-#[test]
-
-fn test_sequenceの多段参照_配線と辺とfanout展開へ統合mapの値を渡す() {
-    // Given
-    let source = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/src/adaptor/gateway/workflow/fixtures/valid/sequence-merged-references.yml"
-    ));
-    for (has_open_threads, status) in [(false, "READY"), (true, "HOLD"), (true, "READY")] {
-        let mut execution = execution(source);
-        crate::domain::workflow::services::validation::validate(
-            execution.workflow_definition().unwrap(),
-        )
-        .unwrap();
-        let mut new_id = id_source();
-        let leaf = next_leaf(
-            execution
-                .start_root(&mut new_id, &mut definition_id_source(), 1.0)
-                .unwrap()
-                .decision,
-        );
-        let scan = json!({"ok": true, "has_open_threads": has_open_threads, "status": status, "tasks": ["first", "second"]});
-
-        // When
-        let leaf =
-            next_leaf(finish_leaf(&mut execution, &leaf, Some(scan.clone()), &mut new_id).decision);
-
-        // Then
-        if !has_open_threads {
-            assert_eq!(leaf.node_name, "finished");
-            continue;
-        }
-        assert_eq!(leaf.node_name, "consume");
-        assert_eq!(
-            leaf.bindings,
-            vec![
-                (
-                    "all".to_string(),
-                    json!({"check_full_review_threads": scan.clone()})
-                ),
-                ("scan".to_string(), scan.clone()),
-                ("flag".to_string(), json!(true)),
-            ]
-        );
-        let leaf = next_leaf(finish_leaf(&mut execution, &leaf, None, &mut new_id).decision);
-        assert_eq!(leaf.node_name, "classify");
-        let completed = finish_leaf(&mut execution, &leaf, Some(scan), &mut new_id);
-        if status == "HOLD" {
-            assert_eq!(next_leaf(completed.decision).node_name, "finished");
-            continue;
-        }
-        let ExecutionAdvanceDecision::StartNodes(leaves) = completed.decision else {
-            panic!("fanout must expand");
-        };
-        assert_eq!(leaves.len(), 2);
-        for (leaf, item) in leaves.iter().zip(["first", "second"]) {
-            assert_eq!(leaf.node_name(), "worker");
-            assert_eq!(
-                expect_leaf(leaf).bindings,
-                vec![("item".to_string(), json!(item))]
-            );
-            assert_eq!(expect_leaf(leaf).item, Some(json!(item)));
-        }
+fn test_workflow(name: &str, nodes: Vec<NodeDefinition>) -> WorkflowDefinitionContent {
+    WorkflowDefinitionContent {
+        name: name.into(),
+        description: "test".into(),
+        nodes,
+        ..Default::default()
     }
 }
-
-fn fanout_execution(children: &str, items: &str) -> ExecutionTree {
-    execution(&format!(
-        r#"
-name: fanout-map
-description: test
-nodes:
-  main:
-    fanout:
-      children: {children}
-      {items}
-  a: {{command: 'echo a'}}
-  b: {{command: 'echo b'}}
-"#
+fn named_node(name: &str, kind: NodeKind) -> NodeDefinition {
+    NodeDefinition {
+        name: name.into(),
+        kind,
+        ..Default::default()
+    }
+}
+fn codex_session() -> NodeKind {
+    NodeKind::Session(crate::domain::workflow::SessionSpec {
+        provider: crate::domain::provider_lifecycle::ProviderKind::Codex,
+        ..Default::default()
+    })
+}
+fn test_command(command: &str) -> NodeKind {
+    NodeKind::Command(crate::domain::workflow::CommandSpec {
+        command: command.into(),
+        env: Default::default(),
+    })
+}
+fn fanout_execution(children: &[&str], items: Option<&[&str]>) -> ExecutionTree {
+    use crate::domain::workflow::*;
+    execution(test_workflow(
+        "fanout-map",
+        vec![
+            named_node(
+                "main",
+                NodeKind::Fanout(FanoutSpec {
+                    children: children
+                        .iter()
+                        .map(|name| ChildEntry::reference(*name))
+                        .collect(),
+                    items: items.map(|values| {
+                        ItemsSource::Literal(
+                            values
+                                .iter()
+                                .map(|v| WorkflowValue::String((*v).into()))
+                                .collect(),
+                        )
+                    }),
+                }),
+            ),
+            named_node("a", test_command("echo a")),
+            named_node("b", test_command("echo b")),
+        ],
     ))
 }
 
-fn start_fanout(
+pub(crate) fn start_fanout(
     execution: &mut ExecutionTree,
-    new_id: &mut dyn FnMut() -> String,
+    new_id: &mut dyn FnMut() -> NodeExecutionId,
 ) -> Vec<LeafStart> {
-    let ExecutionAdvanceDecision::StartNodes(leaves) =
-        execution.start_root(new_id, 1.0).unwrap().decision
+    let ExecutionAdvanceDecision::StartNodes(leaves) = execution
+        .start_root(new_id, &mut new_definition_id, 1.0)
+        .unwrap()
+        .decision
     else {
         panic!("expected fanout leaves");
     };
@@ -631,25 +789,89 @@ fn start_fanout(
 fn test_fanoutの成果_itemsの有無と複数childrenでキーが決まり空なら空mapになる() {
     // Given
     for (children, items, expected) in [
-        ("[a, b]", "", json!({"a": {"slot": 0}, "b": {"slot": 1}})),
         (
-            "[a]",
-            "items: [x, y]",
-            json!({"0": {"slot": 0}, "1": {"slot": 1}}),
+            &["a", "b"][..],
+            None,
+            WorkflowValue::Object(
+                [
+                    (
+                        "a".into(),
+                        WorkflowValue::Object(
+                            [("slot".into(), WorkflowValue::Integer(0_i64.into()))].into(),
+                        ),
+                    ),
+                    (
+                        "b".into(),
+                        WorkflowValue::Object(
+                            [("slot".into(), WorkflowValue::Integer(1_i64.into()))].into(),
+                        ),
+                    ),
+                ]
+                .into(),
+            ),
         ),
         (
-            "[a, b]",
-            "items: [x, y]",
-            json!({"0": {"slot": 0}, "1": {"slot": 1}, "2": {"slot": 2}, "3": {"slot": 3}}),
+            &["a"][..],
+            Some(&["x", "y"][..]),
+            WorkflowValue::Object(
+                [
+                    (
+                        "0".into(),
+                        WorkflowValue::Object(
+                            [("slot".into(), WorkflowValue::Integer(0_i64.into()))].into(),
+                        ),
+                    ),
+                    (
+                        "1".into(),
+                        WorkflowValue::Object(
+                            [("slot".into(), WorkflowValue::Integer(1_i64.into()))].into(),
+                        ),
+                    ),
+                ]
+                .into(),
+            ),
         ),
-        ("[a]", "items: []", json!({})),
+        (
+            &["a", "b"][..],
+            Some(&["x", "y"][..]),
+            WorkflowValue::Object(
+                [
+                    (
+                        "0".into(),
+                        WorkflowValue::Object(
+                            [("slot".into(), WorkflowValue::Integer(0_i64.into()))].into(),
+                        ),
+                    ),
+                    (
+                        "1".into(),
+                        WorkflowValue::Object(
+                            [("slot".into(), WorkflowValue::Integer(1_i64.into()))].into(),
+                        ),
+                    ),
+                    (
+                        "2".into(),
+                        WorkflowValue::Object(
+                            [("slot".into(), WorkflowValue::Integer(2_i64.into()))].into(),
+                        ),
+                    ),
+                    (
+                        "3".into(),
+                        WorkflowValue::Object(
+                            [("slot".into(), WorkflowValue::Integer(3_i64.into()))].into(),
+                        ),
+                    ),
+                ]
+                .into(),
+            ),
+        ),
+        (&["a"][..], Some(&[][..]), WorkflowValue::empty_object()),
     ] {
         let mut execution = fanout_execution(children, items);
         let mut new_id = id_source();
         let started = execution
             .start_root(&mut new_id, &mut definition_id_source(), 1.0)
             .unwrap();
-        let mut events = started.events;
+        let mut events = started.facts;
 
         // When
         if let ExecutionAdvanceDecision::StartNodes(leaves) = started.decision {
@@ -657,7 +879,9 @@ fn test_fanoutの成果_itemsの有無と複数childrenでキーが決まり空�
                 execution.record_pending_result(
                     leaf.node_execution_id(),
                     None,
-                    Some(json!({"slot": index})),
+                    Some(WorkflowValue::Object(
+                        [("slot".into(), WorkflowValue::Integer((index as u64).into()))].into(),
+                    )),
                     None,
                     Some(TokenUsage {
                         input_tokens: 2,
@@ -667,9 +891,9 @@ fn test_fanoutの成果_itemsの有無と複数childrenでキーが決まり空�
                 );
                 events.extend(
                     execution
-                        .complete_leaf_and_advance(leaf.node_execution_id(), &mut new_id, 3.0)
+                        .complete_test_leaf(leaf.node_execution_id(), &mut new_id, 3.0)
                         .unwrap()
-                        .events,
+                        .facts,
                 );
             }
         }
@@ -681,15 +905,18 @@ fn test_fanoutの成果_itemsの有無と複数childrenでキーが決まり空�
             execution.node_executions()[0].artifact,
             Some(expected.clone())
         );
-        assert!(events.iter().any(|event| matches!(event,
-            WorkflowEvent::ArtifactProduced { node_name, contract: None, value, .. }
-                if node_name == "main" && value == &expected
-        )));
-        assert!(events.iter().any(|event| matches!(event,
-            WorkflowEvent::NodeCompleted { node_name, result_summary: Some(summary), token_usage: Some(usage), .. }
-                if node_name == "main" && summary == "complete"
-                    && usage == &TokenUsage { input_tokens: slot_count * 2, output_tokens: slot_count * 3 }
-        )));
+        let root = &execution.node_executions()[0];
+        assert_eq!(root.result_summary.as_deref(), Some("complete"));
+        assert_eq!(
+            root.token_usage,
+            Some(TokenUsage {
+                input_tokens: slot_count * 2,
+                output_tokens: slot_count * 3
+            })
+        );
+        assert!(events
+            .iter()
+            .any(|record| matches!(record.fact, NodeFact::ExecutionCompleted)));
     }
 }
 
@@ -697,30 +924,49 @@ fn test_fanoutの成果_itemsの有無と複数childrenでキーが決まり空�
 
 fn test_fanoutの成果_artifact未宣言の完了slotをnullで残す() {
     // Given
-    let mut execution = execution(
-        r#"
-name: null-slots
-description: test
-nodes:
-  main: {fanout: {children: [silent, failed]}}
-  silent: {session: {provider: codex}}
-  failed: {command: 'exit 1'}
-"#,
-    );
+    let mut execution = execution({
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "null-slots",
+            vec![
+                fixture::fanout(
+                    "main",
+                    vec![
+                        ChildEntry::reference("silent"),
+                        ChildEntry::reference("failed"),
+                    ],
+                    None,
+                ),
+                fixture::codex_session("silent"),
+                fixture::command("failed", "exit 1"),
+            ],
+        )
+    });
     let mut new_id = id_source();
     let leaves = start_fanout(&mut execution, &mut new_id);
     finish_leaf(&mut execution, &leaves[0], None, &mut new_id);
     finish_leaf(
         &mut execution,
         &leaves[1],
-        Some(json!({"ok": false})),
+        Some(WorkflowValue::Object(
+            [("ok".into(), WorkflowValue::Boolean(false))].into(),
+        )),
         &mut new_id,
     );
 
     // Then
     assert_eq!(
         execution.node_executions()[0].artifact,
-        Some(json!({"silent": null, "failed": {"ok": false}}))
+        Some(WorkflowValue::Object(
+            [
+                ("silent".into(), WorkflowValue::Null),
+                (
+                    "failed".into(),
+                    WorkflowValue::Object([("ok".into(), WorkflowValue::Boolean(false))].into())
+                )
+            ]
+            .into()
+        ))
     );
 }
 
@@ -728,9 +974,20 @@ nodes:
 
 fn test_fanoutの成果_replayのpush順が異なっても展開座標から同じキーを作る() {
     // Given
-    let mut execution = fanout_execution("[a, b]", "items: [x, y]");
+    let mut execution = fanout_execution(&["a", "b"][..], Some(&["x", "y"][..]));
     execution
-        .replay_node_started("main-id", "main", NodeKindName::Fanout, 1, None, 1.0)
+        .replay_node_started(
+            &test_execution_id("main-id"),
+            &execution
+                .workflow_definition()
+                .unwrap()
+                .ids_by_display_name("main")[0],
+            "main",
+            NodeKindName::Fanout,
+            1,
+            None,
+            1.0,
+        )
         .unwrap();
     for (index, name, item_index, child_index) in [
         (3, "b", 1, 1),
@@ -740,12 +997,16 @@ fn test_fanoutの成果_replayのpush順が異なっても展開座標から同�
     ] {
         execution
             .replay_node_started(
-                &format!("slot-{index}"),
+                &test_execution_id(format!("slot-{index}")),
+                &execution
+                    .workflow_definition()
+                    .unwrap()
+                    .ids_by_display_name(name)[0],
                 name,
                 NodeKindName::Command,
                 1,
                 Some(ExecutionParentRef::fanout_child(
-                    "main-id",
+                    test_execution_id("main-id"),
                     Some(item_index),
                     child_index,
                 )),
@@ -757,19 +1018,54 @@ fn test_fanoutの成果_replayのpush順が異なっても展開座標から同�
 
     // When
     for index in [0, 1, 2, 3] {
-        let leaf = execution.leaf_start_for(&format!("slot-{index}")).unwrap();
+        let leaf = execution
+            .leaf_start_for(&test_execution_id(format!("slot-{index}")))
+            .unwrap();
         finish_leaf(
             &mut execution,
             &leaf,
-            Some(json!({"slot": index})),
+            Some(WorkflowValue::Object(
+                [("slot".into(), WorkflowValue::Integer((index as u64).into()))].into(),
+            )),
             &mut new_id,
         );
     }
 
     // Then
     assert_eq!(
-        execution.node_execution("main-id").unwrap().artifact,
-        Some(json!({"0": {"slot": 0}, "1": {"slot": 1}, "2": {"slot": 2}, "3": {"slot": 3}}))
+        execution
+            .node_execution(&test_execution_id("main-id"))
+            .unwrap()
+            .artifact,
+        Some(WorkflowValue::Object(
+            [
+                (
+                    "0".into(),
+                    WorkflowValue::Object(
+                        [("slot".into(), WorkflowValue::Integer(0_i64.into()))].into()
+                    )
+                ),
+                (
+                    "1".into(),
+                    WorkflowValue::Object(
+                        [("slot".into(), WorkflowValue::Integer(1_i64.into()))].into()
+                    )
+                ),
+                (
+                    "2".into(),
+                    WorkflowValue::Object(
+                        [("slot".into(), WorkflowValue::Integer(2_i64.into()))].into()
+                    )
+                ),
+                (
+                    "3".into(),
+                    WorkflowValue::Object(
+                        [("slot".into(), WorkflowValue::Integer(3_i64.into()))].into()
+                    )
+                )
+            ]
+            .into()
+        ))
     );
 }
 
@@ -777,7 +1073,7 @@ fn test_fanoutの成果_replayのpush順が異なっても展開座標から同�
 
 fn test_fanoutの成果_解決不能な展開座標は集約エラーになる() {
     // Given
-    let mut execution = fanout_execution("[a]", "");
+    let mut execution = fanout_execution(&["a"][..], None);
     let mut new_id = id_source();
     let leaves = start_fanout(&mut execution, &mut new_id);
     let parent = execution
@@ -808,236 +1104,12 @@ fn test_fanoutの成果_解決不能な展開座標は集約エラーになる()
 
 #[test]
 
-fn test_fanoutの多段参照_名前と添字とsequence経由で入力束縛とitems展開へ値を渡す() {
-    // Given
-    let mut execution = execution(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/src/adaptor/gateway/workflow/fixtures/valid/fanout-map-references.yml"
-    )));
-    crate::domain::workflow::services::validation::validate(
-        execution.workflow_definition().unwrap(),
-    )
-    .unwrap();
-    let mut new_id = id_source();
-    let leaf = next_leaf(
-        execution
-            .start_root(&mut new_id, &mut definition_id_source(), 1.0)
-            .unwrap()
-            .decision,
-    );
-    let named = json!({"passed": true, "tasks": ["first", "second"]});
-    let indexed = json!({"passed": false, "tasks": []});
-    let nested = json!({"passed": true, "tasks": ["third", "fourth"]});
-
-    // When
-    let completed = finish_leaf(&mut execution, &leaf, Some(named.clone()), &mut new_id);
-    let ExecutionAdvanceDecision::StartNodes(leaves) = completed.decision else {
-        panic!("expected items expansion");
-    };
-
-    // Then
-    assert_eq!(leaves.len(), 2);
-    for (leaf, item) in leaves.iter().zip(["first", "second"]) {
-        assert_eq!(
-            expect_leaf(leaf).bindings,
-            vec![("item".to_string(), json!(item))]
-        );
-    }
-    finish_leaf(
-        &mut execution,
-        expect_leaf(&leaves[0]),
-        Some(indexed.clone()),
-        &mut new_id,
-    );
-    let leaf = next_leaf(
-        finish_leaf(
-            &mut execution,
-            expect_leaf(&leaves[1]),
-            Some(indexed),
-            &mut new_id,
-        )
-        .decision,
-    );
-    assert_eq!(leaf.node_name, "nested_a");
-    let leaf = next_leaf(finish_leaf(&mut execution, &leaf, Some(nested), &mut new_id).decision);
-    assert_eq!(leaf.node_name, "consume");
-    assert_eq!(
-        leaf.bindings,
-        vec![
-            ("all".to_string(), json!({"a": named.clone()})),
-            ("slot".to_string(), named),
-            ("named".to_string(), json!(true)),
-            ("indexed".to_string(), json!(false)),
-            ("nested".to_string(), json!(true)),
-        ]
-    );
-    let completed = finish_leaf(&mut execution, &leaf, None, &mut new_id);
-    let ExecutionAdvanceDecision::StartNodes(leaves) = completed.decision else {
-        panic!("expected nested items expansion");
-    };
-    assert_eq!(leaves.len(), 2);
-    for (leaf, item) in leaves.iter().zip(["third", "fourth"]) {
-        assert_eq!(leaf.node_name(), "worker");
-        assert_eq!(
-            expect_leaf(leaf).bindings,
-            vec![("item".to_string(), json!(item))]
-        );
-    }
-}
-
-#[test]
-
-fn test_fanoutの辺_確定したmapのwhenとswitchとsequence経由で次のleafを起動する() {
-    // Given
-    for (passed, verdict, nested_passed, target) in [
-        (false, "READY", true, "finished"),
-        (true, "HOLD", true, "finished"),
-        (true, "READY", false, "finished"),
-        (true, "READY", true, "ready"),
-    ] {
-        let mut execution = execution(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/src/adaptor/gateway/workflow/fixtures/valid/fanout-map-routing.yml"
-        )));
-        crate::domain::workflow::services::validation::validate(
-            execution.workflow_definition().unwrap(),
-        )
-        .unwrap();
-        let mut new_id = id_source();
-        let mut leaf = next_leaf(
-            execution
-                .start_root(&mut new_id, &mut definition_id_source(), 1.0)
-                .unwrap()
-                .decision,
-        );
-
-        // When
-        assert_eq!(leaf.node_name, "a");
-        leaf = next_leaf(
-            finish_leaf(
-                &mut execution,
-                &leaf,
-                Some(json!({"passed": passed, "verdict": verdict})),
-                &mut new_id,
-            )
-            .decision,
-        );
-        if passed {
-            assert_eq!(leaf.node_name, "indexed_worker");
-            leaf = next_leaf(
-                finish_leaf(
-                    &mut execution,
-                    &leaf,
-                    Some(json!({"passed": true, "verdict": "READY"})),
-                    &mut new_id,
-                )
-                .decision,
-            );
-            assert_eq!(leaf.node_name, "classify");
-            leaf = next_leaf(
-                finish_leaf(
-                    &mut execution,
-                    &leaf,
-                    Some(json!({"passed": true, "verdict": verdict})),
-                    &mut new_id,
-                )
-                .decision,
-            );
-            if verdict == "READY" {
-                assert_eq!(leaf.node_name, "nested_a");
-                leaf = next_leaf(
-                    finish_leaf(
-                        &mut execution,
-                        &leaf,
-                        Some(json!({"passed": nested_passed, "verdict": verdict})),
-                        &mut new_id,
-                    )
-                    .decision,
-                );
-            }
-        }
-
-        // Then
-        assert_eq!(leaf.node_name, target);
-    }
-}
-
-#[test]
-
-fn test_fanout集約node_commandとsessionが同じslot集合のmapを型なしinputで受ける() {
-    // Given
-    for source in [
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/src/adaptor/gateway/workflow/fixtures/valid/fanout-command-reducer.yml"
-        )),
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/src/adaptor/gateway/workflow/fixtures/valid/fanout-session-reducer.yml"
-        )),
-    ] {
-        for all_lgtm in [true, false] {
-            let mut execution = execution(source);
-            crate::domain::workflow::services::validation::validate(
-                execution.workflow_definition().unwrap(),
-            )
-            .unwrap();
-            let mut new_id = id_source();
-            let leaves = start_fanout(&mut execution, &mut new_id);
-            let review_a = json!({"lgtm": true});
-            let review_b = json!({"lgtm": all_lgtm});
-
-            // When
-            finish_leaf(
-                &mut execution,
-                &leaves[0],
-                Some(review_a.clone()),
-                &mut new_id,
-            );
-            let judge = next_leaf(
-                finish_leaf(
-                    &mut execution,
-                    &leaves[1],
-                    Some(review_b.clone()),
-                    &mut new_id,
-                )
-                .decision,
-            );
-
-            // Then
-            assert_eq!(judge.node_name, "judge");
-            assert_eq!(
-                judge.bindings,
-                vec![(
-                    "reviews".to_string(),
-                    json!({"review-a": review_a, "review-b": review_b})
-                )]
-            );
-            let judgment = if judge.kind == LeafKind::Command {
-                json!({"ok": true, "all_lgtm": all_lgtm})
-            } else {
-                json!({"verdict": if all_lgtm {"READY"} else {"NEEDS_FIX"}})
-            };
-            let target = next_leaf(
-                finish_leaf(&mut execution, &judge, Some(judgment), &mut new_id).decision,
-            );
-            assert_eq!(target.node_name, if all_lgtm { "ready" } else { "fix" });
-        }
-    }
-}
-
-#[test]
-
 fn test_承認対象検証_承認要求未宣言ならrequire形式で不足を示す() {
     // Given
-    let mut execution = execution(
-        r#"
-name: missing-approval-requirement
-description: test
-nodes:
-  main: {session: {provider: codex}}
-"#,
-    );
+    let mut execution = execution(fixture::workflow(
+        "missing-approval-requirement",
+        vec![fixture::codex_session("main")],
+    ));
     let mut new_id = id_source();
     let leaf = next_leaf(
         execution
@@ -1068,22 +1140,27 @@ nodes:
 
 fn test_completion要求_全node種別で本来の完了条件後に承認を待ち省略時は自動完了する() {
     // Given
+    use crate::domain::workflow::*;
     for kind in [
-        "session: {provider: claude}",
-        "command: 'true'",
-        "fanout: {children: [{leaf: {command: 'true'}}]}",
-        "sequence: {children: [{leaf: {command: 'true'}}]}",
+        NodeKind::Session(SessionSpec::default()),
+        test_command("true"),
+        NodeKind::Fanout(FanoutSpec {
+            children: vec![ChildEntry::reference("leaf")],
+            items: None,
+        }),
+        NodeKind::Sequence(SequenceSpec {
+            children: vec![ChildEntry::reference("leaf")],
+            entry: None,
+        }),
     ] {
         for require_approval in [false, true] {
-            let completion = if require_approval {
-                "\n    completion: {require: approval}"
-            } else {
-                ""
-            };
-            let source = format!(
-                "name: completion\ndescription: test\nnodes:\n  main:\n    {kind}{completion}\n"
-            );
-            let mut execution = execution(&source);
+            let mut root = named_node("main", kind.clone());
+            root.completion.require = require_approval.then_some(CompletionRequirement::Approval);
+            let mut nodes = vec![root];
+            if kind.name().is_composite_kind() {
+                nodes.push(named_node("leaf", test_command("true")));
+            }
+            let mut execution = execution(test_workflow("completion", nodes));
             let mut new_id = id_source();
             // When
             let leaf = next_leaf(
@@ -1092,7 +1169,7 @@ fn test_completion要求_全node種別で本来の完了条件後に承認を待
                     .unwrap()
                     .decision,
             );
-            let completed_events = if leaf.kind == LeafKind::Session {
+            if leaf.kind == LeafKind::Session {
                 execution.record_node_completion_signal(
                     &leaf.node_execution_id,
                     NodeCompletionSignal::Submit,
@@ -1121,18 +1198,18 @@ fn test_completion要求_全node種別で本来の完了条件後に承認を待
                     expected
                 );
                 let applied = execution
-                    .apply_node_completion_handshake(&leaf.node_execution_id, &mut new_id, 3.0)
+                    .apply_node_completion_handshake(
+                        &leaf.node_execution_id,
+                        &mut new_id,
+                        &mut new_definition_id,
+                        3.0,
+                    )
                     .unwrap();
                 assert_eq!(applied.advance.is_none(), require_approval);
-                applied.events
+                applied.facts
             } else if leaf.node_name == "main" {
                 let disposition = workflow_transition::decide_completion_disposition(
-                    execution
-                        .workflow
-                        .as_ref()
-                        .unwrap()
-                        .node_by_name("main")
-                        .unwrap(),
+                    execution.workflow.as_ref().unwrap().entry_node().unwrap(),
                 );
                 if require_approval {
                     assert_eq!(
@@ -1143,7 +1220,9 @@ fn test_completion要求_全node種別で本来の完了条件後に承認を待
                         execution.record_pending_result(
                             &leaf.node_execution_id,
                             Some("process exited".into()),
-                            Some(json!({"ok": true})),
+                            Some(WorkflowValue::Object(
+                                [("ok".into(), WorkflowValue::Boolean(true))].into()
+                            )),
                             None,
                             None,
                             3.0
@@ -1160,10 +1239,10 @@ fn test_completion要求_全node種別で本来の完了条件後に承認を待
                         disposition,
                         workflow_transition::CompletionDisposition::Complete
                     );
-                    finish_leaf(&mut execution, &leaf, None, &mut new_id).events
+                    finish_leaf(&mut execution, &leaf, None, &mut new_id).facts
                 }
             } else {
-                finish_leaf(&mut execution, &leaf, None, &mut new_id).events
+                finish_leaf(&mut execution, &leaf, None, &mut new_id).facts
             };
             let root = execution
                 .node_executions()
@@ -1176,26 +1255,23 @@ fn test_completion要求_全node種別で本来の完了条件後に承認を待
                 assert_eq!(
                     root.status,
                     RuntimeNodeExecutionStatus::WaitingApproval,
-                    "{kind}"
+                    "{kind:?}"
                 );
-                if root.kind != NodeKindName::Command {
-                    assert!(completed_events.iter().any(|event| matches!(event,
-                        WorkflowEvent::ApprovalRequested { node_execution_id, .. } if node_execution_id == &root_id
-                    )));
-                }
+                assert!(execution
+                    .approval_target("main", Some(&root_id))
+                    .unwrap()
+                    .is_some());
                 assert_ne!(*execution.state(), RuntimeExecutionState::Completed);
                 execution
-                    .apply_approval(&root_id, &mut new_id, 4.0)
+                    .apply_approval(&root_id, None, &mut new_id, &mut new_definition_id, 4.0)
                     .unwrap();
             } else {
-                assert!(!completed_events
-                    .iter()
-                    .any(|event| matches!(event, WorkflowEvent::ApprovalRequested { .. })));
+                assert_ne!(root.status, RuntimeNodeExecutionStatus::WaitingApproval);
             }
             assert_eq!(
                 *execution.state(),
                 RuntimeExecutionState::Completed,
-                "{kind}"
+                "{kind:?}"
             );
             assert!(execution
                 .node_executions()
@@ -1214,7 +1290,7 @@ fn test_実行木archive遷移_状態を保ちarchiveとrestoreを冪等に受�
         RuntimeExecutionState::Running,
         RuntimeExecutionState::Completed,
     ] {
-        let mut execution = ExecutionTree::restore(state.clone());
+        let mut execution = restored_tree(state.clone());
         // When / Then
         assert_eq!(
             execution.archive(3.125),
@@ -1243,7 +1319,7 @@ fn test_attempt置換_古い実行だけが進行対象から外れる() {
     let (mut tree, leaf) = session_tree();
     let id = leaf.node_execution_id.as_str();
     assert_eq!(
-        predecessors_by_successor(tree.node_executions()).get("next"),
+        predecessors_by_successor(tree.node_executions()).get(&test_execution_id("next")),
         None
     );
     let node = tree
@@ -1252,17 +1328,23 @@ fn test_attempt置換_古い実行だけが進行対象から外れる() {
         .iter_mut()
         .find(|node| node.id == id)
         .unwrap();
-    node.artifact = Some(serde_json::json!("pending"));
+    node.artifact = Some(WorkflowValue::String("pending".into()));
     let name = node.node_name.clone();
     assert!(node.is_active());
     // When / Then
-    assert_eq!(node.supersede("next", 20.0), TransitionOutcome::Applied);
+    assert_eq!(
+        node.supersede(&test_execution_id("next"), 20.0),
+        TransitionOutcome::Applied
+    );
     assert!(!node.is_active());
     assert_eq!(node.status, RuntimeNodeExecutionStatus::Completed);
     assert_eq!(node.completed_at, Some(20.0));
-    assert_eq!(node.superseded_by.as_deref(), Some("next"));
     assert_eq!(
-        node.supersede("other", 21.0),
+        node.superseded_by.as_ref().map(|id| id.as_str()),
+        Some("next")
+    );
+    assert_eq!(
+        node.supersede(&test_execution_id("other"), 21.0),
         TransitionOutcome::NotApplicable
     );
     assert!(!tree.flattened_artifacts().contains_key(&name));
@@ -1272,7 +1354,10 @@ fn test_attempt置換_古い実行だけが進行対象から外れる() {
 
 fn test_command反映判定_実行木とnodeとattemptが一致するrunningだけを受理する() {
     // Given
-    let mut tree = execution("name: wf\ndescription: test\nnodes:\n  main:\n    command: true\n");
+    let mut tree = execution(fixture::workflow(
+        "wf",
+        vec![fixture::command("main", "true")],
+    ));
     let leaf = next_leaf(
         tree.start_root(&mut id_source(), &mut definition_id_source(), 1.0)
             .unwrap()
@@ -1281,7 +1366,9 @@ fn test_command反映判定_実行木とnodeとattemptが一致するrunningだ�
     let id = &leaf.node_execution_id;
     // When / Then
     assert!(tree.validate_command_attempt(id, "main", 1).is_ok());
-    assert!(tree.validate_command_attempt("missing", "main", 1).is_err());
+    assert!(tree
+        .validate_command_attempt(&test_execution_id("missing"), "main", 1)
+        .is_err());
     assert!(tree.validate_command_attempt(id, "other", 1).is_err());
     assert!(tree.validate_command_attempt(id, "main", 2).is_err());
     tree.mark_node_waiting_approval(id, 2.0);
@@ -1297,18 +1384,22 @@ fn test_command反映判定_実行木とnodeとattemptが一致するrunningだ�
 }
 
 fn session_tree() -> (ExecutionTree, LeafStart) {
-    let mut tree = execution(
-        "name: wf\ndescription: test\nnodes:\n  main:\n    session:\n      provider: claude\n",
-    );
+    let mut tree = execution(fixture::workflow(
+        "wf",
+        vec![fixture::session(
+            "main",
+            crate::domain::provider_lifecycle::ProviderKind::Claude,
+        )],
+    ));
     let leaf = next_leaf(
         tree.start_root(&mut id_source(), &mut definition_id_source(), 1.0)
             .unwrap()
             .decision,
     );
-    assert_eq!(
-        tree.attach_node_session(&leaf.node_execution_id, "session-1".to_string(), 1.5),
-        TransitionOutcome::Applied
-    );
+    assert!(tree
+        .attach_node_session(&leaf.node_execution_id, "session-1".to_string(), 1.5)
+        .unwrap()
+        .is_some());
     (tree, leaf)
 }
 
@@ -1351,18 +1442,18 @@ fn test_session再開_終わったnodeも会話が残れば再開し無ければ
     archived.archive(2.0);
     for (tree, id) in [
         (&tree, id.as_str()),
-        (&archived, &archived_leaf.node_execution_id),
+        (&archived, archived_leaf.node_execution_id.as_str()),
     ] {
         // When / Then
         assert_eq!(
-            tree.session_resume_action(id, P::ConfirmedAbsent, true, true),
+            tree.session_resume_action(&test_execution_id(id), P::ConfirmedAbsent, true, true),
             Ok(SessionResumeAction::ResumeConversation {
                 session_id: "session-1".to_string(),
                 injection: None,
             })
         );
         assert_eq!(
-            tree.session_resume_action(id, P::ConfirmedAbsent, false, true),
+            tree.session_resume_action(&test_execution_id(id), P::ConfirmedAbsent, false, true),
             Err(SessionResumeRejection::Unrecoverable)
         );
     }
@@ -1374,8 +1465,10 @@ fn test_session再開_プロセスが居るか不明なnodeとsession以外と�
     use crate::domain::workflow::NodeProcessPresence as P;
     // Given
     let (tree, leaf) = session_tree();
-    let mut command =
-        execution("name: wf\ndescription: test\nnodes:\n  main:\n    command: 'true'\n");
+    let mut command = execution(fixture::workflow(
+        "wf",
+        vec![fixture::command("main", "true")],
+    ));
     let command_leaf = next_leaf(
         command
             .start_root(&mut id_source(), &mut definition_id_source(), 1.0)
@@ -1399,7 +1492,12 @@ fn test_session再開_プロセスが居るか不明なnodeとsession以外と�
         Err(SessionResumeRejection::NotSession)
     );
     assert_eq!(
-        tree.session_resume_action("missing", P::ConfirmedAbsent, true, true),
+        tree.session_resume_action(
+            &test_execution_id("missing"),
+            P::ConfirmedAbsent,
+            true,
+            true
+        ),
         Err(SessionResumeRejection::NodeExecutionNotFound)
     );
 }
@@ -1407,29 +1505,50 @@ pub(crate) mod tests {
     use super::*;
 
     fn aggregate(state: RuntimeExecutionState) -> ExecutionTree {
-        ExecutionTree::restore(state)
+        restored_tree(state)
     }
 
     #[test]
 
     fn test_fanout_items実行時解決_多段の終端配列で展開する() {
         // Given
+        let producer = new_definition_id();
         let parent_scope = ScopeRuntime {
-            node_execution_id: "main-execution".to_string(),
-            node_name: "main".to_string(),
+            node_execution_id: test_execution_id("main-execution"),
+            definition_id: new_definition_id(),
             parent_scope_id: None,
             parameters: Vec::new(),
             kind: ScopeRuntimeKind::Sequence(SequenceScopeRuntime {
                 artifacts: HashMap::from([(
-                    "producer".to_string(),
+                    producer.clone(),
                     RuntimeArtifact {
-                        node_name: "producer".to_string(),
+                        definition_id: producer.clone(),
                         attempt: 1,
                         session_id: None,
                         result: None,
-                        artifact: Some(serde_json::json!({
-                            "payload": {"groups": {"items": [1, 2, 3]}}
-                        })),
+                        artifact: Some(WorkflowValue::Object(
+                            [(
+                                "payload".into(),
+                                WorkflowValue::Object(
+                                    [(
+                                        "groups".into(),
+                                        WorkflowValue::Object(
+                                            [(
+                                                "items".into(),
+                                                WorkflowValue::List(vec![
+                                                    WorkflowValue::Integer(1_i64.into()),
+                                                    WorkflowValue::Integer(2_i64.into()),
+                                                    WorkflowValue::Integer(3_i64.into()),
+                                                ]),
+                                            )]
+                                            .into(),
+                                        ),
+                                    )]
+                                    .into(),
+                                ),
+                            )]
+                            .into(),
+                        )),
                         contract: Some("result".to_string()),
                         token_usage: None,
                         completed_at: 1.0,
@@ -1439,36 +1558,43 @@ pub(crate) mod tests {
             }),
         };
         let fanout_scope = ScopeRuntime {
-            node_execution_id: "fan-execution".to_string(),
-            node_name: "fan".to_string(),
-            parent_scope_id: Some("main-execution".to_string()),
+            node_execution_id: test_execution_id("fan-execution"),
+            definition_id: new_definition_id(),
+            parent_scope_id: Some(test_execution_id("main-execution")),
             parameters: Vec::new(),
             kind: ScopeRuntimeKind::Fanout(FanoutScopeRuntime::default()),
         };
-        let execution = ExecutionTree::restore_runtime(ExecutionTreeRestore {
-            scopes: vec![parent_scope, fanout_scope],
-            ..Default::default()
-        });
-        let spec = crate::domain::workflow::value_objects::FanoutSpec {
+        let mut execution = restored_tree(RuntimeExecutionState::Running);
+        execution.runtime.scopes = vec![parent_scope, fanout_scope];
+        let spec = crate::domain::workflow::value_objects::ResolvedFanoutSpec {
             children: Vec::new(),
-            items: Some(crate::domain::workflow::ItemsSource::ArtifactField {
-                node: "producer".to_string(),
-                field_path: crate::domain::workflow::FieldPath::new(["payload", "groups", "items"]),
-            }),
+            items: Some(
+                crate::domain::workflow::ResolvedItemsSource::ArtifactField {
+                    node: producer,
+                    field_path: crate::domain::workflow::FieldPath::new([
+                        "payload", "groups", "items",
+                    ]),
+                },
+            ),
         };
 
         // When
         let items = execution
-            .resolve_fanout_items_in_scope(execution.scope("fan-execution").unwrap(), &spec)
+            .resolve_fanout_items_in_scope(
+                execution
+                    .scope(&test_execution_id("fan-execution"))
+                    .unwrap(),
+                &spec,
+            )
             .unwrap();
 
         // Then
         assert_eq!(
             items,
             Some(vec![
-                serde_json::json!(1),
-                serde_json::json!(2),
-                serde_json::json!(3)
+                WorkflowValue::Integer(1_i64.into()),
+                WorkflowValue::Integer(2_i64.into()),
+                WorkflowValue::Integer(3_i64.into())
             ])
         );
     }
@@ -1506,20 +1632,25 @@ pub(crate) mod tests {
     }
 
     fn restored_execution(state: RuntimeExecutionState) -> ExecutionTree {
-        ExecutionTree::restore_runtime(ExecutionTreeRestore {
-            id: "execution-1".to_string(),
-            workflow: WorkflowDefinitionContent {
-                name: "workflow".to_string(),
-                nodes: vec![crate::domain::workflow::NodeDefinition {
-                    name: "implement".to_string(),
-                    ..Default::default()
-                }],
-                entry: "implement".to_string(),
+        let mut tree = restored_tree(state);
+        tree.runtime.id = "execution-1".into();
+        tree.runtime.workflow = Some(
+            WorkflowDefinitionContent {
+                name: "workflow".into(),
+                entry: "implement".into(),
+                nodes: vec![
+                    NodeDefinition {
+                        name: "implement".into(),
+                        ..Default::default()
+                    },
+                    tree_command_node("command"),
+                ],
                 ..Default::default()
-            },
-            state,
-            ..ExecutionTreeRestore::default()
-        })
+            }
+            .load(&mut new_definition_id)
+            .unwrap(),
+        );
+        tree
     }
 
     #[test]
@@ -1534,19 +1665,29 @@ pub(crate) mod tests {
                 let mut before = restored_execution(RuntimeExecutionState::Running);
                 before
                     .begin_node_attempt(
+                        before
+                            .workflow_definition()
+                            .unwrap()
+                            .ids_by_display_name("implement")
+                            .pop()
+                            .unwrap(),
                         "implement".to_string(),
                         NodeKindName::Session,
                         1,
                         None,
-                        "node-execution-1".to_string(),
+                        NodeExecutionId::new("node-execution-1".to_string()).unwrap(),
                         10.0,
                     )
                     .unwrap();
-                before.attach_node_session("node-execution-1", "agent-session-1".to_string(), 11.0);
+                before.attach_node_session(
+                    &test_execution_id("node-execution-1"),
+                    "agent-session-1".to_string(),
+                    11.0,
+                );
                 before.node_executions[0].status = active;
                 let mut after = before.clone();
                 if replaced {
-                    after.node_executions[0].supersede("new", 12.0);
+                    after.node_executions[0].supersede(&test_execution_id("new"), 12.0);
                 } else {
                     after.node_executions[0].status = RuntimeNodeExecutionStatus::Completed;
                 }
@@ -1555,7 +1696,7 @@ pub(crate) mod tests {
                 assert_eq!(
                     after.newly_terminal_sessions_since(&before),
                     vec![NewlyTerminalSession {
-                        node_execution_id: "node-execution-1".to_string(),
+                        node_execution_id: test_execution_id("node-execution-1"),
                         agent_session_id: "agent-session-1".to_string(),
                     }],
                     "{active:?}, replaced={replaced}"
@@ -1601,11 +1742,29 @@ pub(crate) mod tests {
                 RuntimeNodeExecutionStatus::Running,
             ),
         ] {
+            let name = if kind == NodeKindName::Command {
+                "command"
+            } else {
+                "implement"
+            };
             before
-                .begin_node_attempt("implement".to_string(), kind, 1, None, id.to_string(), 10.0)
+                .begin_node_attempt(
+                    before
+                        .workflow_definition()
+                        .unwrap()
+                        .ids_by_display_name(name)
+                        .pop()
+                        .unwrap(),
+                    name.to_string(),
+                    kind,
+                    1,
+                    None,
+                    NodeExecutionId::new(id.to_string()).unwrap(),
+                    10.0,
+                )
                 .unwrap();
             if let Some(session_id) = session_id {
-                before.attach_node_session(id, session_id.to_string(), 11.0);
+                before.attach_node_session(&test_execution_id(id), session_id.to_string(), 11.0);
             }
             before
                 .node_executions
@@ -1636,20 +1795,28 @@ pub(crate) mod tests {
         let mut execution = restored_execution(RuntimeExecutionState::Running);
         execution
             .begin_node_attempt(
+                execution
+                    .workflow_definition()
+                    .unwrap()
+                    .ids_by_display_name("implement")
+                    .pop()
+                    .unwrap(),
                 "implement".to_string(),
                 NodeKindName::Session,
                 1,
                 None,
-                "node-execution-1".to_string(),
+                NodeExecutionId::new("node-execution-1".to_string()).unwrap(),
                 10.0,
             )
             .unwrap();
 
-        let target = execution.admit_node_submit("node-execution-1").unwrap();
+        let target = execution
+            .admit_node_submit(&test_execution_id("node-execution-1"))
+            .unwrap();
         assert_eq!(target.node_name, "implement");
         assert_eq!(target.attempt, 1);
         assert_eq!(
-            execution.admit_node_submit("missing"),
+            execution.admit_node_submit(&test_execution_id("missing")),
             Err(NodeSubmitRejection::NodeExecutionNotFound)
         );
     }
@@ -1661,27 +1828,38 @@ pub(crate) mod tests {
         let mut execution = restored_execution(RuntimeExecutionState::Running);
         let node_execution_id = execution
             .begin_node_attempt(
+                execution
+                    .workflow_definition()
+                    .unwrap()
+                    .ids_by_display_name("implement")
+                    .pop()
+                    .unwrap(),
                 "implement".to_string(),
                 NodeKindName::Session,
                 1,
                 None,
-                "node-execution-1".to_string(),
+                NodeExecutionId::new("node-execution-1".to_string()).unwrap(),
                 10.0,
             )
             .unwrap();
 
         // When / Then
         assert_eq!(
-            execution.decide_node_completion_handshake(&node_execution_id),
+            execution
+                .decide_node_completion_handshake(&test_execution_id(node_execution_id.as_str())),
             NodeCompletionHandshakeDecision::AwaitingSignal
         );
-        assert_eq!(
-            execution.attach_node_session(&node_execution_id, "session-1".to_string(), 11.0),
-            TransitionOutcome::Applied
-        );
+        assert!(execution
+            .attach_node_session(
+                &test_execution_id(node_execution_id.as_str()),
+                "session-1".to_string(),
+                11.0
+            )
+            .unwrap()
+            .is_some());
         assert_eq!(
             execution.record_node_completion_signal(
-                &node_execution_id,
+                &test_execution_id(node_execution_id.as_str()),
                 NodeCompletionSignal::Submit,
                 11.5,
             ),
@@ -1689,7 +1867,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             execution.record_node_completion_signal(
-                &node_execution_id,
+                &test_execution_id(node_execution_id.as_str()),
                 NodeCompletionSignal::Stop,
                 11.75,
             ),
@@ -1697,8 +1875,10 @@ pub(crate) mod tests {
         );
         assert_eq!(
             execution.complete_node_execution(
-                &node_execution_id,
-                Some(serde_json::json!({"ok": true})),
+                &test_execution_id(node_execution_id.as_str()),
+                Some(WorkflowValue::Object(
+                    [("ok".into(), WorkflowValue::Boolean(true))].into()
+                )),
                 Some(TokenUsage {
                     input_tokens: 2,
                     output_tokens: 3,
@@ -1713,10 +1893,17 @@ pub(crate) mod tests {
         assert_eq!(node.session_id.as_deref(), Some("session-1"));
         assert_eq!(
             node.artifact.as_ref(),
-            Some(&serde_json::json!({"ok": true}))
+            Some(&WorkflowValue::Object(
+                [("ok".into(), WorkflowValue::Boolean(true))].into()
+            ))
         );
         assert_eq!(
-            execution.complete_node_execution(&node_execution_id, None, None, 13.0),
+            execution.complete_node_execution(
+                &test_execution_id(node_execution_id.as_str()),
+                None,
+                None,
+                13.0
+            ),
             TransitionOutcome::AlreadyApplied
         );
     }
@@ -1727,84 +1914,137 @@ pub(crate) mod tests {
         let mut execution = restored_execution(RuntimeExecutionState::Running);
         let node_execution_id = execution
             .begin_node_attempt(
+                execution
+                    .workflow_definition()
+                    .unwrap()
+                    .ids_by_display_name("implement")
+                    .pop()
+                    .unwrap(),
                 "implement".to_string(),
                 NodeKindName::Session,
                 1,
                 None,
-                "node-execution-1".to_string(),
+                NodeExecutionId::new("node-execution-1".to_string()).unwrap(),
                 10.0,
             )
             .unwrap();
-        execution.attach_node_session(&node_execution_id, "session-1".to_string(), 11.0);
+        execution.attach_node_session(
+            &test_execution_id(node_execution_id.as_str()),
+            "session-1".to_string(),
+            11.0,
+        );
 
         assert_eq!(
-            execution.record_provider_stop(&node_execution_id, "session-2", 12.0),
+            execution.record_provider_stop(
+                &test_execution_id(&node_execution_id),
+                "session-2",
+                &mut id_source(),
+                &mut new_definition_id,
+                12.0
+            ),
             Err(ProviderStopRejection::SessionDoesNotOwnAttempt)
         );
         assert_eq!(
-            execution.record_provider_stop(&node_execution_id, "session-1", 13.0),
-            Ok(ProviderStopAccepted {
-                node_signal: TransitionOutcome::Applied
-            })
+            execution
+                .record_provider_stop(
+                    &test_execution_id(&node_execution_id),
+                    "session-1",
+                    &mut id_source(),
+                    &mut new_definition_id,
+                    13.0
+                )
+                .map(|accepted| accepted.node_signal),
+            Ok(TransitionOutcome::Applied)
         );
         assert_eq!(
-            execution.record_provider_stop(&node_execution_id, "session-1", 14.0),
-            Ok(ProviderStopAccepted {
-                node_signal: TransitionOutcome::AlreadyApplied
-            })
+            execution
+                .record_provider_stop(
+                    &test_execution_id(&node_execution_id),
+                    "session-1",
+                    &mut id_source(),
+                    &mut new_definition_id,
+                    14.0
+                )
+                .map(|accepted| accepted.node_signal),
+            Ok(TransitionOutcome::AlreadyApplied)
         );
     }
 
     #[test]
 
     fn routing_failure_surfaces_an_error_without_workflow_terminal_transition() {
-        let mut execution = restored_execution(RuntimeExecutionState::Running);
-        execution.runtime.workflow.as_mut().unwrap().nodes.push(
-            crate::domain::workflow::NodeDefinition {
-                name: "main".to_string(),
-                kind: crate::domain::workflow::NodeKind::Sequence(
-                    crate::domain::workflow::SequenceSpec {
-                        entry: None,
-                        children: vec![crate::domain::workflow::ChildEntry {
-                            name: "implement".to_string(),
-                            inputs: Vec::new(),
-                            rules: Some(vec![crate::domain::workflow::Rule::Next(
-                                "missing-node".to_string(),
-                            )]),
-                        }],
-                    },
-                ),
-                ..Default::default()
-            },
-        );
-        execution.runtime.workflow.as_mut().unwrap().entry = "main".to_string();
+        let mut execution = execution({
+            use crate::domain::workflow::*;
+            fixture::workflow(
+                "workflow",
+                vec![
+                    fixture::sequence(
+                        "main",
+                        vec![
+                            ChildEntry {
+                                rules: Some(vec![Rule::Switch {
+                                    on: "verdict".into(),
+                                    cases: [("ready".into(), "done".into())].into(),
+                                    next: None,
+                                }]),
+                                ..ChildEntry::reference("implement")
+                            },
+                            ChildEntry::reference("done"),
+                        ],
+                    ),
+                    fixture::codex_session("implement"),
+                    fixture::command("done", "true"),
+                ],
+            )
+        });
         execution
-            .replay_node_started("main-1", "main", NodeKindName::Sequence, 1, None, 9.0)
+            .replay_node_started(
+                &test_execution_id("main-1"),
+                &execution
+                    .workflow_definition()
+                    .unwrap()
+                    .ids_by_display_name("main")[0],
+                "main",
+                NodeKindName::Sequence,
+                1,
+                None,
+                9.0,
+            )
             .unwrap();
         execution
             .replay_node_started(
-                "node-execution-1",
+                &test_execution_id("node-execution-1"),
+                &execution
+                    .workflow_definition()
+                    .unwrap()
+                    .ids_by_display_name("implement")[0],
                 "implement",
                 NodeKindName::Session,
                 1,
-                Some(ExecutionParentRef::sequence_child("main-1")),
+                Some(ExecutionParentRef::sequence_child(test_execution_id(
+                    "main-1",
+                ))),
                 10.0,
             )
             .unwrap();
         execution.record_node_completion_signal(
-            "node-execution-1",
+            &test_execution_id("node-execution-1"),
             NodeCompletionSignal::Submit,
             10.5,
         );
         execution.record_node_completion_signal(
-            "node-execution-1",
+            &test_execution_id("node-execution-1"),
             NodeCompletionSignal::Stop,
             10.75,
         );
 
-        let mut new_id = || "next-node".to_string();
-        let result =
-            execution.apply_node_completion_handshake("node-execution-1", &mut new_id, 11.0);
+        let mut new_id = || test_execution_id("next-node".to_string());
+        let result = execution.apply_node_completion_handshake(
+            &test_execution_id("node-execution-1"),
+            &mut new_id,
+            &mut new_definition_id,
+            11.0,
+        );
 
         assert!(result.is_err());
         assert_ne!(execution.state(), &RuntimeExecutionState::Completed);
@@ -1816,17 +2056,28 @@ pub(crate) mod tests {
         let mut execution = restored_execution(RuntimeExecutionState::Running);
         let node_execution_id = execution
             .begin_node_attempt(
+                execution
+                    .workflow_definition()
+                    .unwrap()
+                    .ids_by_display_name("implement")
+                    .pop()
+                    .unwrap(),
                 "implement".to_string(),
                 NodeKindName::Session,
                 1,
                 None,
-                "node-execution-1".to_string(),
+                NodeExecutionId::new("node-execution-1".to_string()).unwrap(),
                 10.0,
             )
             .unwrap();
 
         assert_eq!(
-            execution.complete_node_execution(&node_execution_id, None, None, 11.0),
+            execution.complete_node_execution(
+                &test_execution_id(node_execution_id.as_str()),
+                None,
+                None,
+                11.0
+            ),
             TransitionOutcome::NotApplicable
         );
         assert_eq!(
@@ -1835,7 +2086,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             execution.record_node_completion_signal(
-                &node_execution_id,
+                &test_execution_id(node_execution_id.as_str()),
                 NodeCompletionSignal::Stop,
                 12.0,
             ),
@@ -1846,16 +2097,22 @@ pub(crate) mod tests {
             NodeCompletionSignalState::StopReceived
         );
         assert_eq!(
-            execution.decide_node_completion_handshake(&node_execution_id),
+            execution
+                .decide_node_completion_handshake(&test_execution_id(node_execution_id.as_str())),
             NodeCompletionHandshakeDecision::AwaitingSignal
         );
         assert_eq!(
-            execution.complete_node_execution(&node_execution_id, None, None, 13.0),
+            execution.complete_node_execution(
+                &test_execution_id(node_execution_id.as_str()),
+                None,
+                None,
+                13.0
+            ),
             TransitionOutcome::NotApplicable
         );
         assert_eq!(
             execution.record_node_completion_signal(
-                &node_execution_id,
+                &test_execution_id(node_execution_id.as_str()),
                 NodeCompletionSignal::Stop,
                 14.0,
             ),
@@ -1863,7 +2120,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             execution.record_node_completion_signal(
-                &node_execution_id,
+                &test_execution_id(node_execution_id.as_str()),
                 NodeCompletionSignal::Submit,
                 15.0,
             ),
@@ -1874,15 +2131,22 @@ pub(crate) mod tests {
             NodeCompletionSignalState::Ready
         );
         assert_eq!(
-            execution.decide_node_completion_handshake(&node_execution_id),
+            execution
+                .decide_node_completion_handshake(&test_execution_id(node_execution_id.as_str())),
             NodeCompletionHandshakeDecision::CompleteAuto
         );
         assert_eq!(
-            execution.complete_node_execution(&node_execution_id, None, None, 16.0),
+            execution.complete_node_execution(
+                &test_execution_id(node_execution_id.as_str()),
+                None,
+                None,
+                16.0
+            ),
             TransitionOutcome::Applied
         );
         assert_eq!(
-            execution.decide_node_completion_handshake(&node_execution_id),
+            execution
+                .decide_node_completion_handshake(&test_execution_id(node_execution_id.as_str())),
             NodeCompletionHandshakeDecision::AlreadySettled
         );
     }
@@ -1890,28 +2154,41 @@ pub(crate) mod tests {
     #[test]
 
     fn test_fanout親_completion承認はauto子の完了経路でも承認待ちになる() {
-        let mut execution = restored_execution(RuntimeExecutionState::Running);
-        execution.runtime.workflow.as_mut().unwrap().nodes = vec![
-            crate::domain::workflow::NodeDefinition {
-                name: "fanout".to_string(),
-                kind: crate::domain::workflow::NodeKind::Fanout(
-                    crate::domain::workflow::FanoutSpec {
-                        children: vec![crate::domain::workflow::ChildEntry::reference("worker")],
-                        items: None,
+        let mut execution = ExecutionTree::restore_runtime(ExecutionTreeRestore::started(
+            "execution-1".into(),
+            WorkflowDefinitionContent {
+                entry: "fanout".into(),
+                nodes: vec![
+                    crate::domain::workflow::NodeDefinition {
+                        name: "fanout".to_string(),
+                        kind: crate::domain::workflow::NodeKind::Fanout(
+                            crate::domain::workflow::FanoutSpec {
+                                children: vec![crate::domain::workflow::ChildEntry::reference(
+                                    "worker",
+                                )],
+                                items: None,
+                            },
+                        ),
+                        completion: crate::domain::workflow::NodeCompletion::require_approval(),
+                        ..Default::default()
                     },
-                ),
-                completion: crate::domain::workflow::NodeCompletion::require_approval(),
+                    crate::domain::workflow::NodeDefinition {
+                        name: "worker".to_string(),
+                        ..Default::default()
+                    },
+                ],
                 ..Default::default()
-            },
-            crate::domain::workflow::NodeDefinition {
-                name: "worker".to_string(),
-                ..Default::default()
-            },
-        ];
-        execution.runtime.workflow.as_mut().unwrap().entry = "fanout".to_string();
+            }
+            .load(&mut new_definition_id)
+            .unwrap(),
+        ));
         execution
             .replay_node_started(
-                "parent-execution-1",
+                &test_execution_id("parent-execution-1"),
+                &execution
+                    .workflow_definition()
+                    .unwrap()
+                    .ids_by_display_name("fanout")[0],
                 "fanout",
                 NodeKindName::Fanout,
                 1,
@@ -1921,12 +2198,16 @@ pub(crate) mod tests {
             .unwrap();
         execution
             .replay_node_started(
-                "child-execution-1",
+                &test_execution_id("child-execution-1"),
+                &execution
+                    .workflow_definition()
+                    .unwrap()
+                    .ids_by_display_name("worker")[0],
                 "worker",
                 NodeKindName::Session,
                 1,
                 Some(ExecutionParentRef::fanout_child(
-                    "parent-execution-1",
+                    test_execution_id("parent-execution-1"),
                     None,
                     0,
                 )),
@@ -1934,19 +2215,24 @@ pub(crate) mod tests {
             )
             .unwrap();
         execution.record_node_completion_signal(
-            "child-execution-1",
+            &test_execution_id("child-execution-1"),
             NodeCompletionSignal::Submit,
             11.0,
         );
         execution.record_node_completion_signal(
-            "child-execution-1",
+            &test_execution_id("child-execution-1"),
             NodeCompletionSignal::Stop,
             12.0,
         );
 
-        let mut new_id = || "node-execution-next".to_string();
+        let mut new_id = || test_execution_id("node-execution-next".to_string());
         let result = execution
-            .apply_node_completion_handshake("child-execution-1", &mut new_id, 13.0)
+            .apply_node_completion_handshake(
+                &test_execution_id("child-execution-1"),
+                &mut new_id,
+                &mut new_definition_id,
+                13.0,
+            )
             .unwrap();
 
         assert_eq!(
@@ -1954,15 +2240,10 @@ pub(crate) mod tests {
             Some(ExecutionAdvanceDecision::Persist),
             "承認まで次 node へ進まない"
         );
-        assert!(
-            result.events.iter().any(|event| matches!(
-                event,
-                WorkflowEvent::ApprovalRequested { node_execution_id, node_name, .. }
-                    if node_execution_id == "parent-execution-1" && node_name == "fanout"
-            )),
-            "親の ApprovalRequested が発行される: {:?}",
-            result.events
-        );
+        assert!(execution
+            .approval_target("fanout", Some(&test_execution_id("parent-execution-1")))
+            .unwrap()
+            .is_some());
         let parent = execution
             .node_executions()
             .iter()
@@ -1974,7 +2255,9 @@ pub(crate) mod tests {
             "親は承認待ちで完了しない"
         );
         assert!(
-            execution.scope("parent-execution-1").is_some(),
+            execution
+                .scope(&test_execution_id("parent-execution-1"))
+                .is_some(),
             "承認時の artifact 集約のため fanout スコープは保持される"
         );
     }
@@ -1982,69 +2265,79 @@ pub(crate) mod tests {
     #[test]
 
     fn completion_handshake_applies_the_domain_transition_and_uses_the_supplied_next_id() {
-        let mut execution = restored_execution(RuntimeExecutionState::Running);
-        execution.runtime.workflow.as_mut().unwrap().nodes.push(
-            crate::domain::workflow::NodeDefinition {
-                name: "verify".to_string(),
-                kind: crate::domain::workflow::NodeKind::Command(
-                    crate::domain::workflow::CommandSpec {
-                        command: "true".to_string(),
-                        env: Default::default(),
-                    },
-                ),
-                ..Default::default()
-            },
-        );
-        execution.runtime.workflow.as_mut().unwrap().nodes.push(
-            crate::domain::workflow::NodeDefinition {
-                name: "main".to_string(),
-                kind: crate::domain::workflow::NodeKind::Sequence(
-                    crate::domain::workflow::SequenceSpec {
-                        entry: None,
-                        children: vec![
-                            crate::domain::workflow::ChildEntry::reference("implement"),
-                            crate::domain::workflow::ChildEntry::reference("verify"),
+        let mut execution = execution({
+            use crate::domain::workflow::*;
+            fixture::workflow(
+                "workflow",
+                vec![
+                    fixture::sequence(
+                        "main",
+                        vec![
+                            ChildEntry::reference("implement"),
+                            ChildEntry::reference("verify"),
                         ],
-                    },
-                ),
-                ..Default::default()
-            },
-        );
-        execution.runtime.workflow.as_mut().unwrap().entry = "main".to_string();
+                    ),
+                    fixture::codex_session("implement"),
+                    fixture::command("verify", "true"),
+                ],
+            )
+        });
         execution
-            .replay_node_started("main-1", "main", NodeKindName::Sequence, 1, None, 9.0)
+            .replay_node_started(
+                &test_execution_id("main-1"),
+                &execution
+                    .workflow_definition()
+                    .unwrap()
+                    .ids_by_display_name("main")[0],
+                "main",
+                NodeKindName::Sequence,
+                1,
+                None,
+                9.0,
+            )
             .unwrap();
         execution
             .replay_node_started(
-                "node-execution-1",
+                &test_execution_id("node-execution-1"),
+                &execution
+                    .workflow_definition()
+                    .unwrap()
+                    .ids_by_display_name("implement")[0],
                 "implement",
                 NodeKindName::Session,
                 1,
-                Some(ExecutionParentRef::sequence_child("main-1")),
+                Some(ExecutionParentRef::sequence_child(test_execution_id(
+                    "main-1",
+                ))),
                 10.0,
             )
             .unwrap();
         execution.record_node_completion_signal(
-            "node-execution-1",
+            &test_execution_id("node-execution-1"),
             NodeCompletionSignal::Submit,
             11.0,
         );
         execution.record_node_completion_signal(
-            "node-execution-1",
+            &test_execution_id("node-execution-1"),
             NodeCompletionSignal::Stop,
             12.0,
         );
 
-        let mut new_id = || "node-execution-2".to_string();
+        let mut new_id = || test_execution_id("node-execution-2".to_string());
         let result = execution
-            .apply_node_completion_handshake("node-execution-1", &mut new_id, 13.0)
+            .apply_node_completion_handshake(
+                &test_execution_id("node-execution-1"),
+                &mut new_id,
+                &mut new_definition_id,
+                13.0,
+            )
             .unwrap();
 
         assert_eq!(
             result.advance,
             Some(ExecutionAdvanceDecision::StartNodes(vec![NodeStart::Leaf(
                 LeafStart {
-                    node_execution_id: "node-execution-2".to_string(),
+                    node_execution_id: test_execution_id("node-execution-2"),
                     node_name: "verify".to_string(),
                     kind: LeafKind::Command,
                     bindings: Vec::new(),
@@ -2056,46 +2349,55 @@ pub(crate) mod tests {
             execution.node_executions().last().unwrap().id,
             "node-execution-2"
         );
-        assert!(result.events.iter().any(|event| matches!(
-            event,
-            WorkflowEvent::NodeStarted { node_execution_id, node_name, .. }
-                if node_execution_id == "node-execution-2" && node_name == "verify"
-        )));
+        assert!(result
+            .facts
+            .iter()
+            .any(|event| matches!(event.fact, NodeFact::Started(_))
+                && event.meta.node_execution_id.as_str() == "node-execution-2"
+                && event.meta.node_name == "verify"));
     }
 
     #[test]
 
     fn approval_target_requires_an_exact_attempt_when_fanout_names_are_ambiguous() {
-        let mut execution = restored_execution(RuntimeExecutionState::Running);
-        execution.runtime.workflow.as_mut().unwrap().nodes[0].completion =
-            crate::domain::workflow::NodeCompletion::require_approval();
+        let mut execution = tree_execution(vec![NodeDefinition {
+            name: "main".into(),
+            completion: crate::domain::workflow::NodeCompletion::require_approval(),
+            ..Default::default()
+        }]);
         for (id, child_index) in [("child-1", 0), ("child-2", 1)] {
             execution
                 .begin_node_attempt(
-                    "implement".to_string(),
+                    execution
+                        .workflow_definition()
+                        .unwrap()
+                        .ids_by_display_name("main")
+                        .pop()
+                        .unwrap(),
+                    "main".to_string(),
                     NodeKindName::Session,
                     1,
                     Some(ExecutionParentRef::fanout_child(
-                        "parent-execution-1",
+                        test_execution_id("parent-execution-1"),
                         None,
                         child_index,
                     )),
-                    id.to_string(),
+                    NodeExecutionId::new(id.to_string()).unwrap(),
                     10.0,
                 )
                 .unwrap();
             assert_eq!(
-                execution.mark_node_waiting_approval(id, 11.0),
+                execution.mark_node_waiting_approval(&test_execution_id(id), 11.0),
                 TransitionOutcome::Applied
             );
         }
 
         assert!(matches!(
-            execution.resolve_approval_attempt_target("implement", None),
+            execution.resolve_approval_attempt_target("main", None),
             Err(crate::domain::workflow::WorkflowError::InvalidState(_))
         ));
         let target = execution
-            .resolve_approval_attempt_target("implement", Some("child-2"))
+            .resolve_approval_attempt_target("main", Some(&test_execution_id("child-2")))
             .unwrap();
         assert_eq!(target.node_execution_id, "child-2");
         assert_eq!(target.parent.unwrap().fanout_slot().unwrap().child_index, 1);
@@ -2108,46 +2410,64 @@ pub(crate) mod tests {
         let mut execution = restored_execution(RuntimeExecutionState::Running);
         let previous_id = execution
             .begin_node_attempt(
+                execution
+                    .workflow_definition()
+                    .unwrap()
+                    .ids_by_display_name("implement")
+                    .pop()
+                    .unwrap(),
                 "implement".to_string(),
                 NodeKindName::Session,
                 1,
                 None,
-                "node-execution-1".to_string(),
+                NodeExecutionId::new("node-execution-1".to_string()).unwrap(),
                 10.0,
             )
             .unwrap();
         // When / Then
-        assert_eq!(
-            execution.attach_node_session(&previous_id, "session-1".to_string(), 11.0),
-            TransitionOutcome::Applied
-        );
+        assert!(execution
+            .attach_node_session(
+                &test_execution_id(previous_id.as_str()),
+                "session-1".to_string(),
+                11.0
+            )
+            .unwrap()
+            .is_some());
         assert_eq!(
             execution.record_node_completion_signal(
-                &previous_id,
+                &test_execution_id(previous_id.as_str()),
                 NodeCompletionSignal::Submit,
                 12.0,
             ),
             TransitionOutcome::Applied
         );
-        assert_eq!(
-            execution.apply_submitted_output(
+        execution
+            .apply_submitted_output(
                 "implement".to_string(),
-                &previous_id,
+                &test_execution_id(&previous_id),
                 1,
                 Some("session-1".to_string()),
                 "result".to_string(),
-                serde_json::json!({"attempt": 1}),
+                WorkflowValue::Object(
+                    [("attempt".into(), WorkflowValue::Integer(1_i64.into()))].into(),
+                ),
                 Some("first".to_string()),
                 13.0,
-            ),
-            TransitionOutcome::Applied
-        );
+            )
+            .unwrap();
 
-        execution.restart_node_attempt_at(&previous_id, "node-execution-2".to_string(), 20.0);
+        execution
+            .restart_node_attempt_at(
+                &test_execution_id(&previous_id),
+                test_execution_id("node-execution-2"),
+                20.0,
+            )
+            .unwrap()
+            .unwrap();
 
         assert_eq!(execution.node_executions().len(), 2);
         let previous = &execution.node_executions()[0];
-        assert_eq!(previous.id, previous_id);
+        assert_eq!(previous.id.as_str(), previous_id);
         assert_eq!(previous.status, RuntimeNodeExecutionStatus::Completed);
         assert_eq!(
             previous.completion_signals,
@@ -2156,7 +2476,9 @@ pub(crate) mod tests {
         assert_eq!(previous.session_id.as_deref(), Some("session-1"));
         assert_eq!(
             previous.artifact.as_ref(),
-            Some(&serde_json::json!({"attempt": 1}))
+            Some(&WorkflowValue::Object(
+                [("attempt".into(), WorkflowValue::Integer(1_i64.into()))].into()
+            ))
         );
 
         let current = &execution.node_executions()[1];
@@ -2165,8 +2487,8 @@ pub(crate) mod tests {
         assert_eq!(current.status, RuntimeNodeExecutionStatus::Running);
         assert_eq!(
             predecessors_by_successor(execution.node_executions())
-                .get("node-execution-2")
-                .copied(),
+                .get(&test_execution_id("node-execution-2"))
+                .map(|id| id.as_str()),
             Some(previous_id.as_str())
         );
         assert_eq!(
@@ -2177,8 +2499,11 @@ pub(crate) mod tests {
         assert!(current.artifact.is_none());
 
         assert_eq!(
-            execution
-                .record_node_completion_signal(&previous_id, NodeCompletionSignal::Stop, 21.0,),
+            execution.record_node_completion_signal(
+                &test_execution_id(previous_id.as_str()),
+                NodeCompletionSignal::Stop,
+                21.0,
+            ),
             TransitionOutcome::NotApplicable
         );
         assert_eq!(
@@ -2195,35 +2520,42 @@ pub(crate) mod tests {
         execution.launched_as = ExecutionTreeLaunch::Session;
         let node_execution_id = execution
             .begin_node_attempt(
+                execution
+                    .workflow_definition()
+                    .unwrap()
+                    .ids_by_display_name("implement")
+                    .pop()
+                    .unwrap(),
                 "implement".to_string(),
                 NodeKindName::Session,
                 1,
                 None,
-                "session-root".to_string(),
+                NodeExecutionId::new("session-root".to_string()).unwrap(),
                 10.0,
             )
             .unwrap();
         execution.record_node_completion_signal(
-            &node_execution_id,
+            &test_execution_id(node_execution_id.as_str()),
             NodeCompletionSignal::Stop,
             11.0,
         );
 
         let restarted = execution.restart_node_attempt_at(
-            &node_execution_id,
-            "retry-attempt".to_string(),
+            &test_execution_id(&node_execution_id),
+            test_execution_id("retry-attempt"),
             12.0,
         );
 
-        let restarted = restarted.unwrap();
+        let restarted = restarted.unwrap().unwrap();
         // When / Then
         assert_eq!(restarted.attempt.attempt, 2);
         assert_eq!(
             execution
-                .node_execution(&node_execution_id)
+                .node_execution(&test_execution_id(node_execution_id.as_str()))
                 .unwrap()
                 .superseded_by
-                .as_deref(),
+                .as_ref()
+                .map(|id| id.as_str()),
             Some("retry-attempt")
         );
         assert_eq!(
@@ -2239,59 +2571,94 @@ pub(crate) mod tests {
         let mut execution = restored_execution(RuntimeExecutionState::Running);
         let first_id = execution
             .begin_node_attempt(
+                execution
+                    .workflow_definition()
+                    .unwrap()
+                    .ids_by_display_name("implement")
+                    .pop()
+                    .unwrap(),
                 "implement".to_string(),
                 NodeKindName::Session,
                 1,
                 None,
-                "node-execution-1".to_string(),
+                NodeExecutionId::new("node-execution-1".to_string()).unwrap(),
                 10.0,
             )
             .unwrap();
         // When / Then
         assert_eq!(
-            execution.mark_node_waiting_approval(&first_id, 11.0),
+            execution.mark_node_waiting_approval(&test_execution_id(first_id.as_str()), 11.0),
             TransitionOutcome::Applied
         );
         assert_eq!(
-            execution.mark_node_waiting_approval(&first_id, 11.5),
+            execution.mark_node_waiting_approval(&test_execution_id(first_id.as_str()), 11.5),
             TransitionOutcome::AlreadyApplied
         );
         assert_eq!(
-            execution.mark_node_running(&first_id, 12.0),
+            execution.mark_node_running(&test_execution_id(first_id.as_str()), 12.0),
             TransitionOutcome::Applied
         );
         assert_eq!(
             execution
                 .node_executions
                 .iter_mut()
-                .find(|node| node.id == first_id)
+                .find(|node| node.id.as_str() == first_id)
                 .unwrap()
-                .supersede("node-execution-2", 13.0),
+                .supersede(&test_execution_id("node-execution-2"), 13.0),
             TransitionOutcome::Applied
         );
         assert_eq!(
-            execution.complete_node_execution(&first_id, None, None, 15.0),
+            execution.complete_node_execution(
+                &test_execution_id(first_id.as_str()),
+                None,
+                None,
+                15.0
+            ),
             TransitionOutcome::NotApplicable
         );
 
         let second_id = execution
             .begin_node_attempt(
+                execution
+                    .workflow_definition()
+                    .unwrap()
+                    .ids_by_display_name("implement")
+                    .pop()
+                    .unwrap(),
                 "implement".to_string(),
                 NodeKindName::Session,
                 2,
                 None,
-                "node-execution-2".to_string(),
+                NodeExecutionId::new("node-execution-2".to_string()).unwrap(),
                 16.0,
             )
             .unwrap();
-        execution.record_node_completion_signal(&second_id, NodeCompletionSignal::Submit, 16.5);
-        execution.record_node_completion_signal(&second_id, NodeCompletionSignal::Stop, 17.0);
+        execution.record_node_completion_signal(
+            &test_execution_id(second_id.as_str()),
+            NodeCompletionSignal::Submit,
+            16.5,
+        );
+        execution.record_node_completion_signal(
+            &test_execution_id(second_id.as_str()),
+            NodeCompletionSignal::Stop,
+            17.0,
+        );
         assert_eq!(
-            execution.complete_node_execution(&second_id, None, None, 17.0),
+            execution.complete_node_execution(
+                &test_execution_id(second_id.as_str()),
+                None,
+                None,
+                17.0
+            ),
             TransitionOutcome::Applied
         );
         assert_eq!(
-            execution.complete_node_execution(&second_id, None, None, 18.0),
+            execution.complete_node_execution(
+                &test_execution_id(second_id.as_str()),
+                None,
+                None,
+                18.0
+            ),
             TransitionOutcome::AlreadyApplied
         );
         assert_eq!(execution.node_executions.len(), 2);
@@ -2301,34 +2668,45 @@ pub(crate) mod tests {
 
     fn fanout_child_completion_updates_slot_and_node_as_one_transition() {
         // Given
-        let mut execution = restored_execution(RuntimeExecutionState::Running);
-        execution.runtime.workflow.as_mut().unwrap().nodes = vec![
-            crate::domain::workflow::NodeDefinition {
-                name: "fanout".to_string(),
-                kind: crate::domain::workflow::NodeKind::Fanout(
-                    crate::domain::workflow::FanoutSpec {
-                        children: vec![
-                            crate::domain::workflow::ChildEntry::reference("implement"),
-                            crate::domain::workflow::ChildEntry::reference("verify"),
-                        ],
-                        items: None,
+        let mut execution = ExecutionTree::restore_runtime(ExecutionTreeRestore::started(
+            "execution-1".into(),
+            WorkflowDefinitionContent {
+                entry: "fanout".into(),
+                nodes: vec![
+                    crate::domain::workflow::NodeDefinition {
+                        name: "fanout".to_string(),
+                        kind: crate::domain::workflow::NodeKind::Fanout(
+                            crate::domain::workflow::FanoutSpec {
+                                children: vec![
+                                    crate::domain::workflow::ChildEntry::reference("implement"),
+                                    crate::domain::workflow::ChildEntry::reference("verify"),
+                                ],
+                                items: None,
+                            },
+                        ),
+                        ..Default::default()
                     },
-                ),
+                    crate::domain::workflow::NodeDefinition {
+                        name: "implement".to_string(),
+                        ..Default::default()
+                    },
+                    crate::domain::workflow::NodeDefinition {
+                        name: "verify".to_string(),
+                        ..Default::default()
+                    },
+                ],
                 ..Default::default()
-            },
-            crate::domain::workflow::NodeDefinition {
-                name: "implement".to_string(),
-                ..Default::default()
-            },
-            crate::domain::workflow::NodeDefinition {
-                name: "verify".to_string(),
-                ..Default::default()
-            },
-        ];
-        execution.runtime.workflow.as_mut().unwrap().entry = "fanout".to_string();
+            }
+            .load(&mut new_definition_id)
+            .unwrap(),
+        ));
         execution
             .replay_node_started(
-                "parent-execution-1",
+                &test_execution_id("parent-execution-1"),
+                &execution
+                    .workflow_definition()
+                    .unwrap()
+                    .ids_by_display_name("fanout")[0],
                 "fanout",
                 NodeKindName::Fanout,
                 1,
@@ -2339,12 +2717,16 @@ pub(crate) mod tests {
         for (id, name, child_index) in [("child-1", "implement", 0), ("child-2", "verify", 1)] {
             execution
                 .replay_node_started(
-                    id,
+                    &test_execution_id(id),
+                    &execution
+                        .workflow_definition()
+                        .unwrap()
+                        .ids_by_display_name(name)[0],
                     name,
                     NodeKindName::Session,
                     1,
                     Some(ExecutionParentRef::fanout_child(
-                        "parent-execution-1",
+                        test_execution_id("parent-execution-1"),
                         None,
                         child_index,
                     )),
@@ -2352,33 +2734,45 @@ pub(crate) mod tests {
                 )
                 .unwrap();
         }
-        execution.record_node_completion_signal("child-1", NodeCompletionSignal::Submit, 11.25);
-        execution.record_node_completion_signal("child-1", NodeCompletionSignal::Stop, 11.5);
+        execution.record_node_completion_signal(
+            &test_execution_id("child-1"),
+            NodeCompletionSignal::Submit,
+            11.25,
+        );
+        execution.record_node_completion_signal(
+            &test_execution_id("child-1"),
+            NodeCompletionSignal::Stop,
+            11.5,
+        );
         execution.record_pending_result(
-            "child-1",
+            &test_execution_id("child-1"),
             Some("done".to_string()),
-            Some(serde_json::json!({"ok": true})),
+            Some(WorkflowValue::Object(
+                [("ok".into(), WorkflowValue::Boolean(true))].into(),
+            )),
             Some("result".to_string()),
             None,
             11.9,
         );
 
-        let mut new_id = || "unused".to_string();
+        let mut new_id = || test_execution_id("unused".to_string());
         let applied = execution
-            .complete_leaf_and_advance("child-1", &mut new_id, 12.0)
+            .complete_test_leaf(&test_execution_id("child-1"), &mut new_id, 12.0)
             .unwrap();
 
         // When / Then
         assert_eq!(applied.decision, ExecutionAdvanceDecision::Persist);
         let fanout = execution
-            .scope("parent-execution-1")
+            .scope(&test_execution_id("parent-execution-1"))
             .unwrap()
             .fanout()
             .unwrap();
         assert_eq!(fanout.children[0].state, FanoutChildRuntimeState::Completed);
         assert_eq!(
             fanout.children[0].artifact,
-            Some(serde_json::json!({"ok": true}))
+            Some(WorkflowValue::Object(
+                [("ok".into(), WorkflowValue::Boolean(true))].into()
+            ))
         );
         assert_eq!(fanout.children[1].state, FanoutChildRuntimeState::Running);
         assert_eq!(
@@ -2397,27 +2791,40 @@ pub(crate) mod tests {
 
     fn fanout_child_retry_replaces_only_the_current_logical_child_attempt() {
         // Given
-        let mut execution = restored_execution(RuntimeExecutionState::Running);
-        execution.runtime.workflow.as_mut().unwrap().nodes = vec![
-            crate::domain::workflow::NodeDefinition {
-                name: "fanout".to_string(),
-                kind: crate::domain::workflow::NodeKind::Fanout(
-                    crate::domain::workflow::FanoutSpec {
-                        children: vec![crate::domain::workflow::ChildEntry::reference("implement")],
-                        items: None,
+        let mut execution = ExecutionTree::restore_runtime(ExecutionTreeRestore::started(
+            "execution-1".into(),
+            WorkflowDefinitionContent {
+                entry: "fanout".into(),
+                nodes: vec![
+                    crate::domain::workflow::NodeDefinition {
+                        name: "fanout".to_string(),
+                        kind: crate::domain::workflow::NodeKind::Fanout(
+                            crate::domain::workflow::FanoutSpec {
+                                children: vec![crate::domain::workflow::ChildEntry::reference(
+                                    "implement",
+                                )],
+                                items: None,
+                            },
+                        ),
+                        ..Default::default()
                     },
-                ),
+                    crate::domain::workflow::NodeDefinition {
+                        name: "implement".to_string(),
+                        ..Default::default()
+                    },
+                ],
                 ..Default::default()
-            },
-            crate::domain::workflow::NodeDefinition {
-                name: "implement".to_string(),
-                ..Default::default()
-            },
-        ];
-        execution.runtime.workflow.as_mut().unwrap().entry = "fanout".to_string();
+            }
+            .load(&mut new_definition_id)
+            .unwrap(),
+        ));
         execution
             .replay_node_started(
-                "parent-execution-1",
+                &test_execution_id("parent-execution-1"),
+                &execution
+                    .workflow_definition()
+                    .unwrap()
+                    .ids_by_display_name("fanout")[0],
                 "fanout",
                 NodeKindName::Fanout,
                 1,
@@ -2427,12 +2834,16 @@ pub(crate) mod tests {
             .unwrap();
         execution
             .replay_node_started(
-                "child-execution-1",
+                &test_execution_id("child-execution-1"),
+                &execution
+                    .workflow_definition()
+                    .unwrap()
+                    .ids_by_display_name("implement")[0],
                 "implement",
                 NodeKindName::Session,
                 1,
                 Some(ExecutionParentRef::fanout_child(
-                    "parent-execution-1",
+                    test_execution_id("parent-execution-1"),
                     Some(0),
                     0,
                 )),
@@ -2440,13 +2851,18 @@ pub(crate) mod tests {
             )
             .unwrap();
         execution.record_node_completion_signal(
-            "child-execution-1",
+            &test_execution_id("child-execution-1"),
             NodeCompletionSignal::Stop,
             12.0,
         );
 
         let restarted = execution
-            .restart_node_attempt_at("child-execution-1", "child-execution-2".to_string(), 13.0)
+            .restart_node_attempt_at(
+                &test_execution_id("child-execution-1"),
+                test_execution_id("child-execution-2"),
+                13.0,
+            )
+            .unwrap()
             .unwrap();
 
         // When / Then
@@ -2457,7 +2873,10 @@ pub(crate) mod tests {
             .iter()
             .find(|node| node.id == "child-execution-1")
             .unwrap();
-        assert_eq!(old.superseded_by.as_deref(), Some("child-execution-2"));
+        assert_eq!(
+            old.superseded_by.as_ref().map(|id| id.as_str()),
+            Some("child-execution-2")
+        );
         assert_eq!(
             old.completion_signals,
             NodeCompletionSignalState::StopReceived
@@ -2473,7 +2892,7 @@ pub(crate) mod tests {
             NodeCompletionSignalState::Pending
         );
         let fanout = execution
-            .scope("parent-execution-1")
+            .scope(&test_execution_id("parent-execution-1"))
             .unwrap()
             .fanout()
             .unwrap();
@@ -2513,23 +2932,24 @@ pub(crate) mod tests {
     }
 
     fn tree_execution(nodes: Vec<NodeDefinition>) -> ExecutionTree {
-        ExecutionTree::restore_runtime(ExecutionTreeRestore {
-            id: "execution-1".to_string(),
-            workflow: WorkflowDefinitionContent {
-                name: "tree".to_string(),
-                entry: "main".to_string(),
+        ExecutionTree::restore_runtime(ExecutionTreeRestore::started(
+            "execution-1".into(),
+            WorkflowDefinitionContent {
+                name: "tree".into(),
+                entry: "main".into(),
                 nodes,
                 ..Default::default()
-            },
-            ..ExecutionTreeRestore::default()
-        })
+            }
+            .load(&mut new_definition_id)
+            .unwrap(),
+        ))
     }
 
-    fn tree_id_source() -> impl FnMut() -> String {
+    fn tree_id_source() -> impl FnMut() -> NodeExecutionId {
         let mut counter = 0;
         move || {
             counter += 1;
-            format!("id-{counter}")
+            NodeExecutionId::new(format!("id-{counter}")).unwrap()
         }
     }
 
@@ -2567,13 +2987,14 @@ pub(crate) mod tests {
         let original = leaves[0].node_execution_id();
 
         let restarted = execution
-            .restart_node_attempt_at(original, "resumed-command".to_string(), 3.0)
+            .restart_node_attempt_at(original, test_execution_id("resumed-command"), 3.0)
+            .unwrap()
             .unwrap();
 
         assert_eq!(restarted.leaf.bindings, expect_leaf(&leaves[0]).bindings);
         let command = execution
-            .node_definition("run")
-            .and_then(NodeDefinition::command_spec)
+            .node_definition(&execution.node_execution(original).unwrap().definition_id)
+            .and_then(|node| node.command_spec())
             .unwrap();
         assert_eq!(
             crate::domain::workflow::services::reference::resolve_command_environment(
@@ -2590,7 +3011,7 @@ pub(crate) mod tests {
     fn drive_leaves_to_end(
         execution: &mut ExecutionTree,
         initial: Vec<NodeStart>,
-        new_id: &mut dyn FnMut() -> String,
+        new_id: &mut dyn FnMut() -> NodeExecutionId,
     ) -> Vec<(String, String)> {
         let mut queue: std::collections::VecDeque<NodeStart> = initial.into();
         let mut completed = Vec::new();
@@ -2598,7 +3019,7 @@ pub(crate) mod tests {
         while let Some(leaf) = queue.pop_front() {
             now += 1.0;
             let applied = execution
-                .complete_leaf_and_advance(leaf.node_execution_id(), new_id, now)
+                .complete_test_leaf(leaf.node_execution_id(), new_id, now)
                 .unwrap();
             completed.push((
                 leaf.node_name().to_string(),
@@ -2669,7 +3090,7 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(
             s1.parent,
-            Some(ExecutionParentRef::sequence_child(&part_id))
+            Some(ExecutionParentRef::sequence_child(part_id.clone()))
         );
         let part = execution
             .node_executions()
@@ -2686,7 +3107,7 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(
             fan.parent,
-            Some(ExecutionParentRef::sequence_child(&main_id))
+            Some(ExecutionParentRef::sequence_child(main_id.clone()))
         );
 
         let completed = drive_leaves_to_end(&mut execution, leaves, &mut new_id);
@@ -2741,16 +3162,15 @@ pub(crate) mod tests {
         };
         let part_id = execution_id_of(&execution, "part");
         let applied = execution
-            .complete_leaf_and_advance(leaves[0].node_execution_id(), &mut new_id, 2.0)
+            .complete_test_leaf(leaves[0].node_execution_id(), &mut new_id, 2.0)
             .unwrap();
 
         // ネスト内で承認待ち停止: part は WaitingApproval、前進しない。
         // When / Then
-        assert!(applied.events.iter().any(|event| matches!(
-            event,
-            WorkflowEvent::ApprovalRequested { node_execution_id, .. }
-                if node_execution_id == &part_id
-        )));
+        assert!(execution
+            .approval_target("part", Some(&part_id))
+            .unwrap()
+            .is_some());
         assert_eq!(applied.decision, ExecutionAdvanceDecision::Persist);
         assert_eq!(
             execution
@@ -2764,19 +3184,22 @@ pub(crate) mod tests {
 
         // 承認でネスト位置から再開し、親 sequence が report へ前進する。
         let applied = execution
-            .apply_approval(&part_id, &mut new_id, 3.0)
+            .apply_approval(&part_id, None, &mut new_id, &mut new_definition_id, 3.0)
             .unwrap();
         let ExecutionAdvanceDecision::StartNodes(leaves) = applied.decision else {
             panic!("approval must resume the parent sequence");
         };
         assert_eq!(leaves[0].node_name(), "report");
         let applied = execution
-            .complete_leaf_and_advance(leaves[0].node_execution_id(), &mut new_id, 4.0)
+            .complete_test_leaf(leaves[0].node_execution_id(), &mut new_id, 4.0)
             .unwrap();
-        assert!(applied
-            .events
-            .iter()
-            .any(|event| matches!(event, WorkflowEvent::ExecutionCompleted { .. })));
+        assert!(applied.facts.iter().any(|event| matches!(
+            event,
+            PendingNodeFact {
+                fact: NodeFact::ExecutionCompleted,
+                ..
+            }
+        )));
         assert_eq!(*execution.state(), RuntimeExecutionState::Completed);
     }
 
@@ -2803,7 +3226,8 @@ pub(crate) mod tests {
             tree_command_node("inner-b"),
             tree_command_node("report"),
         ];
-        let mut live = tree_execution(nodes.clone());
+        let mut live = tree_execution(nodes);
+        let mut replayed = live.clone();
         let mut new_id = tree_id_source();
         let applied = live
             .start_root(&mut new_id, &mut definition_id_source(), 1.0)
@@ -2812,39 +3236,19 @@ pub(crate) mod tests {
             panic!("start must yield the inner-a leaf");
         };
         let advanced = live
-            .complete_leaf_and_advance(leaves[0].node_execution_id(), &mut new_id, 2.0)
+            .complete_test_leaf(leaves[0].node_execution_id(), &mut new_id, 2.0)
             .unwrap();
-        let mut events = applied.events;
-        events.extend(advanced.events);
+        let mut events = applied.facts;
+        events.extend(advanced.facts);
 
         // 事実列だけからスコープ木を再構築する（inner-b 実行中の位置）。
-        let mut replayed = tree_execution(nodes);
-        for event in &events {
-            match event {
-                WorkflowEvent::NodeStarted {
-                    node_execution_id,
-                    node_name,
-                    kind,
-                    attempt,
-                    parent,
-                    timestamp,
-                    ..
-                } => replayed
-                    .replay_node_started(
-                        node_execution_id,
-                        node_name,
-                        *kind,
-                        *attempt,
-                        parent.clone(),
-                        *timestamp,
-                    )
+        for record in &events {
+            match &record.fact {
+                NodeFact::Started(started) => replayed
+                    .replay_started_fact(&record.meta, started, record.timestamp)
                     .unwrap(),
-                WorkflowEvent::NodeCompleted {
-                    node_execution_id,
-                    timestamp,
-                    ..
-                } => replayed
-                    .derive_session_settlement(node_execution_id, *timestamp)
+                NodeFact::ProcessExited(exit) if exit.exit_code == Some(0) => replayed
+                    .derive_leaf_completed(&record.meta.node_execution_id, record.timestamp)
                     .unwrap(),
                 _ => {}
             }
@@ -2861,7 +3265,13 @@ pub(crate) mod tests {
                 .scope(&part_id)
                 .and_then(ScopeRuntime::sequence)
                 .and_then(|sequence| sequence.current_child.clone()),
-            Some("inner-b".to_string())
+            Some(
+                replayed
+                    .node_execution(&inner_b_id)
+                    .unwrap()
+                    .definition_id
+                    .clone()
+            )
         );
         let leaf = replayed
             .leaf_start_for(&inner_b_id)
@@ -2874,7 +3284,7 @@ pub(crate) mod tests {
                 .find(|node| node.id == inner_b_id)
                 .unwrap()
                 .parent,
-            Some(ExecutionParentRef::sequence_child(&part_id))
+            Some(ExecutionParentRef::sequence_child(part_id.clone()))
         );
     }
 
@@ -2891,8 +3301,8 @@ pub(crate) mod tests {
                 kind: NodeKind::Fanout(FanoutSpec {
                     children: vec![ChildEntry::reference("part")],
                     items: Some(crate::domain::workflow::ItemsSource::Literal(vec![
-                        serde_json::json!("a"),
-                        serde_json::json!("b"),
+                        WorkflowValue::String("a".into()),
+                        WorkflowValue::String("b".into()),
                     ])),
                 }),
                 ..Default::default()
@@ -2930,9 +3340,9 @@ pub(crate) mod tests {
                 .iter()
                 .map(|leaf| leaf.node_name())
                 .collect::<Vec<_>>(),
-            ["fix", "fix"]
+            ["fix#0", "fix#1"]
         );
-        let lane_parts: Vec<String> = leaves
+        let lane_parts: Vec<NodeExecutionId> = leaves
             .iter()
             .map(|leaf| {
                 execution
@@ -2951,28 +3361,28 @@ pub(crate) mod tests {
 
         // lane 0 が fix の予算 2 回を使い切り exit へ抜ける。
         let applied = execution
-            .complete_leaf_and_advance(leaves[0].node_execution_id(), &mut new_id, 2.0)
+            .complete_test_leaf(leaves[0].node_execution_id(), &mut new_id, 2.0)
             .unwrap();
         let ExecutionAdvanceDecision::StartNodes(lane0_second) = applied.decision else {
             panic!("lane 0 must revisit fix");
         };
-        assert_eq!(lane0_second[0].node_name(), "fix");
+        assert_eq!(lane0_second[0].node_name(), "fix#0");
         let applied = execution
-            .complete_leaf_and_advance(lane0_second[0].node_execution_id(), &mut new_id, 3.0)
+            .complete_test_leaf(lane0_second[0].node_execution_id(), &mut new_id, 3.0)
             .unwrap();
         let ExecutionAdvanceDecision::StartNodes(lane0_exit) = applied.decision else {
             panic!("lane 0 must exhaust into exit");
         };
-        assert_eq!(lane0_exit[0].node_name(), "exit");
+        assert_eq!(lane0_exit[0].node_name(), "exit#0");
 
         // lane 1 の fix はカウント独立: lane 0 が 2 回消費済みでも 2 回目に入れる。
         let applied = execution
-            .complete_leaf_and_advance(leaves[1].node_execution_id(), &mut new_id, 4.0)
+            .complete_test_leaf(leaves[1].node_execution_id(), &mut new_id, 4.0)
             .unwrap();
         let ExecutionAdvanceDecision::StartNodes(lane1_second) = applied.decision else {
             panic!("lane 1 must revisit fix with its own budget");
         };
-        assert_eq!(lane1_second[0].node_name(), "fix");
+        assert_eq!(lane1_second[0].node_name(), "fix#1");
         assert_eq!(
             execution
                 .node_executions()
@@ -2991,7 +3401,7 @@ pub(crate) mod tests {
         while let Some(leaf) = queue.pop() {
             now += 1.0;
             let applied = execution
-                .complete_leaf_and_advance(leaf.node_execution_id(), &mut new_id, now)
+                .complete_test_leaf(leaf.node_execution_id(), &mut new_id, now)
                 .unwrap();
             if let ExecutionAdvanceDecision::StartNodes(next) = applied.decision {
                 queue.extend(next);
@@ -3002,7 +3412,7 @@ pub(crate) mod tests {
             execution
                 .node_executions()
                 .iter()
-                .filter(|node| node.node_name == "fix")
+                .filter(|node| matches!(node.node_name.as_str(), "fix#0" | "fix#1"))
                 .count(),
             4,
             "each lane must have run fix twice"
@@ -3057,7 +3467,9 @@ pub(crate) mod tests {
         let ExecutionAdvanceDecision::StartNodes(leaves) = applied.decision else {
             panic!("start must yield the prepare leaf");
         };
-        let prepared_value = serde_json::json!({"path": "src/lib.rs"});
+        let prepared_value = WorkflowValue::Object(
+            [("path".into(), WorkflowValue::String("src/lib.rs".into()))].into(),
+        );
         assert_eq!(
             execution.record_pending_result(
                 leaves[0].node_execution_id(),
@@ -3070,7 +3482,7 @@ pub(crate) mod tests {
             TransitionOutcome::Applied
         );
         let applied = execution
-            .complete_leaf_and_advance(leaves[0].node_execution_id(), &mut new_id, 3.0)
+            .complete_test_leaf(leaves[0].node_execution_id(), &mut new_id, 3.0)
             .unwrap();
 
         // part スコープは input `target` を prepare の Artifact で束縛し、
@@ -3104,8 +3516,8 @@ pub(crate) mod tests {
                 kind: NodeKind::Fanout(FanoutSpec {
                     children: vec![ChildEntry::reference("worker")],
                     items: Some(crate::domain::workflow::ItemsSource::Literal(vec![
-                        serde_json::json!("a"),
-                        serde_json::json!("b"),
+                        WorkflowValue::String("a".into()),
+                        WorkflowValue::String("b".into()),
                     ])),
                 }),
                 ..Default::default()
@@ -3136,7 +3548,12 @@ pub(crate) mod tests {
         // lane 0 を失敗させて retry すると、その lane だけ attempt 2 になる。
         let lane0 = leaves[0].node_execution_id().to_string();
         let restarted = execution
-            .restart_node_attempt_at(&lane0, "retry-1".to_string(), 3.0)
+            .restart_node_attempt_at(
+                &test_execution_id(&lane0),
+                test_execution_id("retry-1"),
+                3.0,
+            )
+            .unwrap()
             .expect("a failed lane leaf must be retryable");
         assert_eq!(restarted.attempt.attempt, 2);
         // lane 1 は attempt 1 のまま。
@@ -3231,54 +3648,75 @@ pub(crate) mod tests {
 #[test]
 fn test_command準備_実行環境を記録し終了済みattemptには上書きしない() {
     // Given
-    let mut tree = execution("name: check\ndescription: test\nnodes:\n  main: {command: 'true'}\n");
+    let mut tree = execution(fixture::workflow(
+        "check",
+        vec![fixture::command("main", "true")],
+    ));
     tree.begin_node_attempt(
+        tree.workflow_definition()
+            .unwrap()
+            .ids_by_display_name("main")
+            .pop()
+            .unwrap(),
         "main".into(),
         NodeKindName::Command,
         1,
         None,
-        "root".into(),
+        NodeExecutionId::new("root".into()).unwrap(),
         1.0,
     )
     .unwrap();
     // When
-    assert_eq!(
+    assert!(matches!(
         tree.record_node_display_command(
-            "root",
+            &test_execution_id("root"),
             "true".into(),
             Some("/bin/sh".into()),
             Some("/repo".into()),
             2.0
-        ),
-        TransitionOutcome::Applied
-    );
+        )
+        .unwrap()
+        .fact,
+        NodeFact::CommandSpawned(_)
+    ));
     // Then
-    let node = tree.node_execution("root").unwrap();
+    let node = tree.node_execution(&test_execution_id("root")).unwrap();
     assert_eq!(node.shell.as_deref(), Some("/bin/sh"));
     assert_eq!(node.cwd.as_deref(), Some("/repo"));
-    assert_eq!(
+    assert!(matches!(
         tree.record_node_display_command(
-            "root",
+            &test_execution_id("root"),
             "true".into(),
             Some("/bin/sh".into()),
             Some("/repo".into()),
             3.0
-        ),
-        TransitionOutcome::AlreadyApplied
+        )
+        .unwrap()
+        .fact,
+        NodeFact::CommandSpawned(_)
+    ));
+    tree.supersede_node_execution(
+        &test_execution_id("root"),
+        &test_execution_id("successor"),
+        3.0,
     );
-    tree.supersede_node_execution("root", "successor", 3.0);
-    assert_eq!(
+    assert!(matches!(
         tree.record_node_display_command(
-            "root",
+            &test_execution_id("root"),
             "other".into(),
             Some("other".into()),
             Some("other".into()),
             5.0
-        ),
-        TransitionOutcome::NotApplicable
-    );
+        )
+        .unwrap()
+        .fact,
+        NodeFact::CommandSpawned(_)
+    ));
     assert_eq!(
-        tree.node_execution("root").unwrap().cwd.as_deref(),
+        tree.node_execution(&test_execution_id("root"))
+            .unwrap()
+            .cwd
+            .as_deref(),
         Some("/repo")
     );
 }
@@ -3286,7 +3724,23 @@ fn test_command準備_実行環境を記録し終了済みattemptには上書き
 #[test]
 fn test_順序合成の成果_children外への遷移は完了でき統合成果に含めない() {
     // Given
-    let mut execution = execution("name: test\ndescription: test\nnodes:\n  main:\n    sequence:\n      children:\n        - first:\n            rules: [{next: target_only}]\n  first: {session: {provider: codex}}\n  target_only: {session: {provider: codex}}\n");
+    let mut execution = execution({
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "test",
+            vec![
+                fixture::sequence(
+                    "main",
+                    vec![ChildEntry {
+                        rules: Some(vec![Rule::Next("target_only".into())]),
+                        ..ChildEntry::reference("first")
+                    }],
+                ),
+                fixture::codex_session("first"),
+                fixture::codex_session("target_only"),
+            ],
+        )
+    });
     let mut new_id = id_source();
     let first = next_leaf(
         execution
@@ -3300,7 +3754,9 @@ fn test_順序合成の成果_children外への遷移は完了でき統合成果
         finish_leaf(
             &mut execution,
             &first,
-            Some(json!({"first": true})),
+            Some(WorkflowValue::Object(
+                [("first".into(), WorkflowValue::Boolean(true))].into(),
+            )),
             &mut new_id,
         )
         .decision,
@@ -3309,7 +3765,9 @@ fn test_順序合成の成果_children外への遷移は完了でき統合成果
     finish_leaf(
         &mut execution,
         &target,
-        Some(json!({"target": true})),
+        Some(WorkflowValue::Object(
+            [("target".into(), WorkflowValue::Boolean(true))].into(),
+        )),
         &mut new_id,
     );
     let root = execution
@@ -3318,14 +3776,25 @@ fn test_順序合成の成果_children外への遷移は完了でき統合成果
         .find(|node| node.node_name == "main")
         .unwrap();
     assert_eq!(root.status, RuntimeNodeExecutionStatus::Completed);
-    assert_eq!(root.artifact, Some(json!({"first": {"first": true}})));
+    assert_eq!(
+        root.artifact,
+        Some(WorkflowValue::Object(
+            [(
+                "first".into(),
+                WorkflowValue::Object([("first".into(), WorkflowValue::Boolean(true))].into())
+            )]
+            .into()
+        ))
+    );
 }
 
 #[test]
 fn test_archive後の起動と接続とstopは実行木を進めない() {
     // Given
-    let mut tree =
-        execution("name: wf\ndescription: test\nnodes:\n  main: {session: {provider: codex}}");
+    let mut tree = execution(fixture::workflow(
+        "wf",
+        vec![fixture::codex_session("main")],
+    ));
     let leaf = next_leaf(
         tree.start_root(&mut id_source(), &mut definition_id_source(), 1.0)
             .unwrap()
@@ -3336,18 +3805,20 @@ fn test_archive後の起動と接続とstopは実行木を進めない() {
     // When / Then
     tree.archive(2.0);
     assert!(!tree.can_start_node_process(id));
-    assert_eq!(
-        tree.attach_node_session(id, "session".into(), 3.0),
-        TransitionOutcome::NotApplicable
-    );
+    assert!(tree
+        .attach_node_session(id, "session".into(), 3.0)
+        .unwrap()
+        .is_none());
     tree.restore_archive();
-    assert_eq!(
-        tree.attach_node_session(id, "session".into(), 4.0),
-        TransitionOutcome::Applied
-    );
+    assert!(tree
+        .attach_node_session(id, "session".into(), 4.0)
+        .unwrap()
+        .is_some());
     tree.record_node_completion_signal(id, NodeCompletionSignal::Submit, 5.0);
     tree.archive(6.0);
-    let accepted = tree.record_provider_stop(id, "session", 7.0).unwrap();
+    let accepted = tree
+        .record_provider_stop(id, "session", &mut id_source(), &mut new_definition_id, 7.0)
+        .unwrap();
     assert_eq!(accepted.node_signal, TransitionOutcome::NotApplicable);
     assert_eq!(
         tree.node_execution(id).unwrap().completion_signals,
@@ -3367,7 +3838,7 @@ fn test_runtimeの完了は置き換えられていない成果を区別する()
     assert!(!node.completed_with_result());
     node.status = RuntimeNodeExecutionStatus::Completed;
     assert!(node.completed_with_result());
-    node.superseded_by = Some("next".into());
+    node.superseded_by = Some(test_execution_id("next"));
     assert!(!node.completed_with_result());
 }
 
@@ -3377,7 +3848,7 @@ fn test_単独session_node完了_置き換え済みなら状態を保つ() {
     let (mut tree, leaf) = session_tree();
     tree.runtime.launched_as = ExecutionTreeLaunch::Session;
     let id = &leaf.node_execution_id;
-    tree.supersede_node_execution(id, "next", 2.0);
+    tree.supersede_node_execution(id, &test_execution_id("next"), 2.0);
     let before = tree.node_execution(id).unwrap().clone();
     // When
     let handshake = tree.decide_node_completion_handshake(id);

@@ -38,7 +38,7 @@ fn test_タブ保存エラー_workflowの分類と技術的失敗を保持する
         );
         assert_eq!(
             workflow_error(WorkspaceStateError::Technical(failure.clone())),
-            WorkflowError::Technical(failure)
+            WorkflowError::Technical(failure.into())
         );
     }
 }

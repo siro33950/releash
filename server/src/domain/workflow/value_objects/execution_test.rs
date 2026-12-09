@@ -1,5 +1,6 @@
 pub(crate) mod tests {
     use super::super::*;
+    use crate::domain::workflow::services::test_helpers::execution_id;
 
     #[test]
     fn test_workflow状態_実行中と完了と読み込めない状態の語彙と操作可否を保つ() {
@@ -19,9 +20,9 @@ pub(crate) mod tests {
     fn retryable_node_ids_only_include_the_latest_current_attempt() {
         // Given
         let node = |id: &str, node_name: &str, attempt: u32| NodeExecution {
-            superseded_by: (id == "review-1").then(|| "review-2".to_owned()),
+            superseded_by: (id == "review-1").then(|| execution_id("review-2")),
             worktree: None,
-            id: id.to_string(),
+            id: execution_id(id),
             execution_id: "execution-1".to_string(),
             node_name: node_name.to_string(),
             kind: crate::domain::workflow::NodeKindName::Command,
@@ -67,7 +68,7 @@ pub(crate) mod tests {
         // When / Then
         assert_eq!(
             execution.retryable_node_execution_ids(),
-            std::collections::HashSet::from(["review-2".to_string(), "other-1".to_string()])
+            std::collections::HashSet::from([execution_id("review-2"), execution_id("other-1")])
         );
     }
 }

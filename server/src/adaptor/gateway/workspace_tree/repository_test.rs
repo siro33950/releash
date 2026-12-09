@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::workflow::services::test_helpers::execution_id as test_execution_id;
 
 #[test]
 fn test_workspace復元失敗_本番の変換でqueryとcodecの分類を保持する() {
@@ -34,9 +35,10 @@ fn test_workspace復元失敗_本番の変換でqueryとcodecの分類を保持�
 fn test_session実行文脈_保存行からproviderと隔離先を復元し不正な値を拒否する() {
     use crate::domain::provider_lifecycle::ProviderKind;
     // Given
+    let definition_id = uuid::Uuid::new_v4().to_string();
     let detail = serde_json::json!({"root": {
         "repositoryRoot": "/repo", "workspaceIdentity": "/workspace", "worktreePath": "/workspace",
-        "launchedAs": "session", "definition": {"nodes": {"session": {"session": {"provider": "codex"}}}}
+        "launchedAs": "session", "definition": {"entry": definition_id, "nodes": [{"id": definition_id, "kind": {"session": {"provider": "codex"}}}]}
     }});
     let mut row = NodeEventRow {
         tree_id: "session".into(),
@@ -56,19 +58,24 @@ fn test_session実行文脈_保存行からproviderと隔離先を復元し不�
     assert_eq!(root.1.provider, ProviderKind::Codex);
     assert_eq!(root.1.worktree_path, "/workspace");
     let mut isolated = detail.clone();
-    isolated["root"]["definition"]["nodes"]["session"]["worktree"] = serde_json::json!("isolated");
+    isolated["root"]["definition"]["nodes"][0]["worktree"] = serde_json::json!("isolated");
     row.detail = isolated.to_string();
     let root = session_root_from_row(&row).unwrap();
     assert_eq!(
         root.1.worktree_path,
-        crate::domain::workflow::IsolatedWorktree::for_attempt("/repo", "session", 1).path
+        crate::domain::workflow::IsolatedWorktree::for_attempt(
+            "/repo",
+            &test_execution_id("session"),
+            1
+        )
+        .path
     );
     for invalid in [
         serde_json::json!({}),
         serde_json::json!({"root": null}),
         {
             let mut invalid = detail.clone();
-            invalid["root"]["definition"]["nodes"]["session"]["session"]["provider"] =
+            invalid["root"]["definition"]["nodes"][0]["kind"]["session"]["provider"] =
                 serde_json::json!("unsupported");
             invalid
         },
@@ -79,7 +86,7 @@ fn test_session実行文脈_保存行からproviderと隔離先を復元し不�
         },
         {
             let mut invalid = detail.clone();
-            invalid["root"]["definition"]["nodes"]["session"]["worktree"] =
+            invalid["root"]["definition"]["nodes"][0]["worktree"] =
                 serde_json::json!("unsupported");
             invalid
         },

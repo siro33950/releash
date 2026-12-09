@@ -2,7 +2,9 @@
 
 use super::activation::run_runtime_activation;
 use super::ExecutionProgressUsecase;
-use crate::domain::workflow::entities::workflow_execution::{DelegateInjection, TransitionOutcome};
+use crate::domain::workflow::entities::workflow_execution::{
+    DelegateContinuation, DelegateInjection, TransitionOutcome,
+};
 use crate::domain::workflow::WorkflowError;
 use crate::usecase::workflow::control_plane::WorkflowControlPlaneCommit;
 
@@ -56,7 +58,10 @@ impl ExecutionProgressUsecase {
         execution_id: &str,
         injection: &DelegateInjection,
     ) -> Result<Option<String>, WorkflowError> {
-        let Some(continuation) = self
+        let Some(DelegateContinuation {
+            session_id,
+            instruction,
+        }) = self
             .load_execution(execution_id)
             .await?
             .delegate_continuation(injection)?
@@ -64,14 +69,10 @@ impl ExecutionProgressUsecase {
             return Ok(None);
         };
         self.sessions
-            .resume(&continuation.session_id, &injection.node_execution_id)
+            .resume(&session_id, &injection.node_execution_id)
             .await?;
         self.sessions
-            .dispatch_continuation(
-                &continuation.session_id,
-                &injection.child_execution_id,
-                &continuation.instruction,
-            )
+            .dispatch_continuation(&session_id, &injection.child_execution_id, &instruction)
             .await?;
         self.retrying
             .restart(
@@ -108,3 +109,7 @@ impl ExecutionProgressUsecase {
         .map(Some)
     }
 }
+
+#[cfg(test)]
+#[path = "delegate_test.rs"]
+mod delegate_tests;

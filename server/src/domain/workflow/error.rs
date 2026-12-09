@@ -16,6 +16,8 @@ pub enum WorkflowError {
     CorruptStoredState(String),
     IncompatibleStoredEvent(String),
     Validation(String),
+    /// workflow 定義に Node が 1 つも無い。
+    NoNodes,
     /// 定義の検証で検出された診断による失敗。
     Diagnostics(Vec<crate::domain::workflow::value_objects::diagnostic::DiagnosticItem>),
     Conflict(String),
@@ -51,6 +53,22 @@ impl WorkflowTechnicalFailure {
             message: message.into(),
         })
     }
+
+    /// 文言の先頭に、失敗した操作を示す `context` を足す。失敗しない。
+    ///
+    /// 文言は `<context>: <元の文言>` になる。失敗の種類は変えない。
+    pub fn with_context(self, context: &str) -> Self {
+        match self {
+            Self::Failure(mut failure) => {
+                failure.message = format!("{context}: {}", failure.message);
+                Self::Failure(failure)
+            }
+            Self::Store(failure) => {
+                let message = format!("{context}: {failure}");
+                Self::Store(failure.with_message(message))
+            }
+        }
+    }
 }
 
 impl std::fmt::Display for WorkflowTechnicalFailure {
@@ -75,6 +93,7 @@ impl std::fmt::Display for WorkflowError {
                 write!(f, "incompatible_stored_event: {message}")
             }
             Self::Validation(msg) => write!(f, "validation_error: {msg}"),
+            Self::NoNodes => f.write_str("Workflow has no nodes"),
             Self::Diagnostics(items) => {
                 let messages = items
                     .iter()

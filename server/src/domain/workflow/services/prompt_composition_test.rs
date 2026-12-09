@@ -1,3 +1,4 @@
+use crate::domain::workflow::entities::workflow_execution::test_helpers::definition_fixture as fixture;
 pub(crate) mod tests {
     use super::super::*;
 
@@ -31,7 +32,49 @@ use crate::domain::workflow::{NodeDefinition, WorkflowDefinitionContent};
 #[test]
 fn test_delegate_起動指示は同一sessionでの再提出とturn終了と予約キーを説明する() {
     // Given
-    let workflow = serde_saphyr::from_str::<crate::adaptor::gateway::workflow::schema::WorkflowDefinitionYaml>("name: test\ndescription: test\nnodes:\n  main: {session: {provider: codex, facets: {instruction: implement}}, artifact: result, completion: {delegate: {child: check, when: child.ok, max_iterations: 2}}}\n  check: {command: check}\nschemas:\n  result: {type: object, properties: {done: {type: boolean}}, required: [done]}").unwrap().into_content().load(&mut definition_id_source()).unwrap();
+    let workflow = {
+        use crate::domain::workflow::*;
+        WorkflowDefinitionContent {
+            schemas: [(
+                "result".into(),
+                SchemaDef::Object {
+                    properties: [("done".into(), SchemaDef::Boolean)].into(),
+                    required: ["done".into()].into(),
+                },
+            )]
+            .into(),
+            ..fixture::workflow(
+                "test",
+                vec![
+                    NodeDefinition {
+                        name: "main".into(),
+                        kind: NodeKind::Session(SessionSpec {
+                            provider: crate::domain::provider_lifecycle::ProviderKind::Codex,
+                            facets: FacetRefs {
+                                instruction: Some("implement".into()),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        }),
+                        artifact: Some("result".into()),
+                        completion: NodeCompletion {
+                            delegate: Some(SessionDelegate {
+                                child: "check".into(),
+                                inputs: vec![],
+                                when: Predicate::Ref("child.ok".into()),
+                                max_iterations: 2,
+                            }),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                    fixture::command("check", "check"),
+                ],
+            )
+        }
+    }
+    .load(&mut definition_id_source())
+    .unwrap();
     let facets = crate::domain::workflow::FacetContents {
         instruction: Some("implement".into()),
         ..Default::default()

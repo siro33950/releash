@@ -1,7 +1,7 @@
 use crate::common::retry::{bounded, RetryBackoff};
 use crate::domain::workflow::repository::WorkflowStartupRepository;
 use crate::domain::workflow::WorkflowError;
-use crate::usecase::failure::{attempt_expired, FailureKey, ATTEMPT_LIMIT};
+use crate::usecase::failure::{attempt_timeout, FailureKey, ATTEMPT_LIMIT};
 use crate::usecase::retry::Retrying;
 use crate::usecase::workflow::execution_progress::ExecutionProgressUsecase;
 use std::sync::Arc;
@@ -62,7 +62,7 @@ impl WorkflowStartupUsecase {
 }
 
 fn expired() -> WorkflowError {
-    crate::usecase::workflow::work_failure_error(attempt_expired())
+    WorkflowError::Technical(crate::domain::failure::StorageFailure::from(attempt_timeout()).into())
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 use super::*;
+use crate::domain::workflow::contract as workflow_contract;
 use crate::domain::workflow::services::prompt_composition::delegate_continuation_instruction;
-use crate::domain::workflow::services::{contract as workflow_contract, secret_masker};
+use crate::domain::workflow::services::secret_masker;
 use crate::domain::workflow::services::{prompt_composition, reference};
 use crate::domain::workflow::{
     ContractValidationResult, IsolatedWorktree, NodeExecutionFailureKind, NodeExecutionId,
@@ -19,6 +20,10 @@ pub struct DelegateContinuation {
 
 /// 起動の再試行で、失敗した NodeExecution をどう起動し直すか。
 #[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "再試行の結果はスタブが定める値の型で返す"
+)]
 pub enum StartupRetryRestart {
     /// 起動し直さない。
     NotRestarted,
@@ -771,3 +776,7 @@ impl ExecutionTree {
             .map(ReconciliationStep::Applied)
     }
 }
+
+#[cfg(test)]
+#[path = "progress_test.rs"]
+mod progress_tests;

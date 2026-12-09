@@ -16,7 +16,3 @@ pub(crate) struct FailedStartupRetry {
     pub node_execution_id: Option<crate::domain::workflow::NodeExecutionId>,
     pub error: WorkflowError,
 }
-
-#[cfg(test)]
-#[path = "node_startup_test.rs"]
-mod node_startup_tests;

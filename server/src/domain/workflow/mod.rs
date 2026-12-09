@@ -52,10 +52,4 @@ pub use value_objects::{
     NODE_STATUS_COMPLETED,
 };
 
-#[cfg(any(test, feature = "test-support"))]
-pub use value_objects::WorkflowRuntimeSnapshot;
-
-#[cfg(any(test, feature = "test-support"))]
-pub use value_objects::{NodeHistoryEntry, RuntimeArtifact};
-
 pub use value_objects::{DiagnosticsDirectory, WorkflowDirectory, WorkflowSource};

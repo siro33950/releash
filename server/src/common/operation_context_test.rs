@@ -81,7 +81,7 @@ async fn test_実行task_dropで内部taskを中止しpanicを返す() {
     tokio::time::timeout(Duration::from_secs(1), token.cancelled())
         .await
         .unwrap();
-    assert!(spawned(async { panic!("test panic") })
+    assert!(spawned(async { crate::test_support::panic_in_test_task() })
         .await
         .unwrap_err()
         .is_panic());
@@ -276,10 +276,12 @@ async fn test_所有task_期限を超えても完了を待ち期限切れとpani
     // Then
     completion.await.unwrap();
     assert_eq!(call.await.unwrap().unwrap(), Err(OperationStopped::Expired));
-    assert!(owned(None, async { panic!("test panic") })
-        .await
-        .unwrap_err()
-        .is_panic());
+    assert!(
+        owned(None, async { crate::test_support::panic_in_test_task() })
+            .await
+            .unwrap_err()
+            .is_panic()
+    );
     assert_eq!(
         owned(Some(Instant::now()), async {
             panic!("期限切れの処理は開始しない")

@@ -58,9 +58,10 @@ pub(crate) fn source_definition_id(
             SELECT json_extract(item.value, '$.source')
             FROM sources JOIN node_events ON tree_id = ?1 AND event_type = 'item_definitions_created'
             JOIN json_each(node_events.detail) item ON json_extract(item.value, '$.id') = sources.id
-        ) SELECT id FROM sources WHERE id IN (
-            SELECT json_extract(node.value, '$.id') FROM node_events, json_each(detail, '$.root.definition.nodes') node
-            WHERE tree_id = ?1 AND parent_id IS NULL AND event_type = 'started'
+        ) SELECT id FROM sources WHERE NOT EXISTS (
+            SELECT 1 FROM node_events, json_each(detail) item
+            WHERE tree_id = ?1 AND event_type = 'item_definitions_created'
+              AND json_extract(item.value, '$.id') = sources.id
         ) LIMIT 1",
         [tree, node],
         |row| row.get(0),

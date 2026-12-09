@@ -1,7 +1,6 @@
-use super::super::test_helpers::TREE;
 use super::*;
-use crate::adaptor::gateway::workflow::fact_codec;
 use crate::domain::workflow::services::fact_replay::fold_execution_tree;
+use crate::domain::workflow::services::test_helpers::TREE;
 
 #[test]
 fn test_アーカイブ復元_日時欠損は記録時刻を使い保存済み日時は保持する() {
@@ -198,4 +197,40 @@ fn test_成果の事実変換_所有者と親とattemptと順序を保持し破�
     ] {
         assert!(records_from_tree_rows(&[invalid]).is_err());
     }
+}
+
+#[test]
+fn test_成果の保存行_木と提出先と時刻と契約と依頼idを保持する() {
+    use crate::domain::workflow::{ArtifactProducedFact, NodeExecutionId};
+    // Given
+    let pending = PendingNodeFact {
+        meta: NodeFactMeta {
+            tree_id: "execution-1".into(),
+            node_execution_id: NodeExecutionId::new("node-execution-1".into()).unwrap(),
+            parent_id: None,
+            node_name: "review".into(),
+            kind: NodeKindName::Session,
+            attempt: 1,
+        },
+        timestamp: 20.0,
+        fact: NodeFact::ArtifactProduced(ArtifactProducedFact {
+            contract: Some("review-verdict".into()),
+            value: crate::adaptor::gateway::workflow::fact_codec::workflow_value_from_json(
+                serde_json::json!({"verdict": "LGTM"}),
+            ),
+            request_id: Some("request-1".into()),
+        }),
+    };
+    // When
+    let row = pending_row(&pending).unwrap();
+    // Then
+    assert_eq!(row.row.tree_id, "execution-1");
+    assert_eq!(row.row.node_execution_id, "node-execution-1");
+    assert_eq!(row.row.node_name, "review");
+    assert_eq!(row.timestamp_ms, 20_000);
+    assert_eq!(row.row.event_type, "artifact_produced");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&row.row.detail).unwrap(),
+        serde_json::json!({"contract": "review-verdict", "value": {"verdict": "LGTM"}, "requestId": "request-1"})
+    );
 }

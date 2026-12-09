@@ -238,36 +238,40 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
             Default::default(),
             data_dir.join("config.json"),
         ));
-        let (runtime, _) = crate::adaptor::controller::wiring::build_workflow_runtime_usecase(
-            work.retrying.clone(),
-            crate::adaptor::gateway::workflow::workflow_host::WorkflowRuntimeDependencies {
-                store: Some(store.clone()),
-                secrets: None,
-                state_changes: subscriptions.clone(),
-            },
-            WorkflowRuntimeCommandGatewayDeps {
-                session_tabs,
-                node_processes: Arc::new(
-                    crate::adaptor::gateway::workflow::node_process::WorkflowNodeProcesses::new(
-                        terminal.application(),
+        let (runtime, _) =
+            crate::adaptor::controller::wiring::build_workflow_runtime_with_worktrees(
+                work.retrying.clone(),
+                crate::adaptor::gateway::workflow::workflow_host::WorkflowRuntimeDependencies {
+                    store: Some(store.clone()),
+                    secrets: None,
+                    state_changes: subscriptions.clone(),
+                },
+                WorkflowRuntimeCommandGatewayDeps {
+                    session_tabs,
+                    node_processes: Arc::new(
+                        crate::adaptor::gateway::workflow::node_process::WorkflowNodeProcesses::new(
+                            terminal.application(),
+                        ),
                     ),
+                    isolated_worktrees: Arc::new(
+                        crate::adaptor::gateway::workflow::RepositoryIsolatedWorktreeGateway,
+                    ),
+                    git_usecase: Arc::new(
+                        crate::adaptor::controller::wiring::build_repository_usecase(),
+                    ),
+                    app_config,
+                    agent_session_launch: composition.launch.clone(),
+                    agent_session_initial_instruction: composition.initial_instruction.clone(),
+                    agent_session_lifecycle: composition.lifecycle.clone(),
+                    provider_availability: composition.availability_reader.clone(),
+                },
+                crate::adaptor::gateway::daemon::serving(),
+                data_dir.join("acceptance-workflows"),
+                Arc::new(
+                    crate::workflow_control_plane_acceptance::AcceptanceManagedWorktreeResolver,
                 ),
-                isolated_worktrees: Arc::new(
-                    crate::adaptor::gateway::workflow::RepositoryIsolatedWorktreeGateway,
-                ),
-                git_usecase: Arc::new(
-                    crate::adaptor::controller::wiring::build_repository_usecase(),
-                ),
-                app_config,
-                agent_session_launch: composition.launch.clone(),
-                agent_session_initial_instruction: composition.initial_instruction.clone(),
-                agent_session_lifecycle: composition.lifecycle.clone(),
-                provider_availability: composition.availability_reader.clone(),
-            },
-            crate::adaptor::gateway::daemon::serving(),
-            data_dir.join("acceptance-workflows"),
-        )
-        .map_err(|error| error.to_string())?;
+            )
+            .map_err(|error| error.to_string())?;
         let runtime = Arc::new(runtime);
         composition.execution_tree_stops.bind(runtime.clone());
         composition

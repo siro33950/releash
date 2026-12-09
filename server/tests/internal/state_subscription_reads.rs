@@ -1,4 +1,4 @@
-use crate::adaptor_gateway_workflow_workflow_host_test_helpers::archive_fixture;
+use crate::usecase_workflow_execution_progress_test_helpers::archive_fixture;
 use releashd::test_support::integration::platform::FailureRecordStore;
 use releashd::test_support::integration::platform::{
     ActionsJobId, NewPullRequest, PrCommentText, PullRequest,
@@ -1121,9 +1121,9 @@ pub async fn test_sessionタブ購読_子の背景失敗の発生と解消を親
 
     // When / Then
     for failed_target in [
-        &child.node_execution_id,
-        &parent.node_execution_id,
-        &parent.tree_id,
+        child.node_execution_id.as_str(),
+        parent.node_execution_id.as_str(),
+        parent.tree_id.as_str(),
     ] {
         let key = FailureKey::new("workflow_delegate_injection", failed_target);
         for expected_classification in ["attention", "idle"] {
@@ -1147,6 +1147,7 @@ pub async fn test_sessionタブ購読_子の背景失敗の発生と解消を親
                 .retained_workspace_trees(&[reads
                     .workflow
                     .resolve_worktree_path(&fixture.path)
+                    .await
                     .unwrap()])
                 .await
                 .pop()
@@ -1156,7 +1157,9 @@ pub async fn test_sessionタブ購読_子の背景失敗の発生と解消を親
             let listed = list
                 .nodes()
                 .iter()
-                .find(|node| node.node_execution_id.as_deref() == Some(&parent.node_execution_id))
+                .find(|node| {
+                    node.node_execution_id.as_deref() == Some(parent.node_execution_id.as_str())
+                })
                 .unwrap();
             assert_eq!(
                 listed.status_classification.as_public_str(),
@@ -1489,14 +1492,20 @@ pub async fn test_保存済み会話タブの購読_旧参照を解決し一部�
     let public = "00000000-0000-4000-8000-000000002090";
     let first = NodeFactMeta {
         tree_id: public.into(),
-        node_execution_id: "00000000-0000-4000-8000-000000002091".into(),
+        node_execution_id: releashd::test_support::integration::workflow::NodeExecutionId::new(
+            "00000000-0000-4000-8000-000000002091".into(),
+        )
+        .unwrap(),
         node_name: "main".into(),
         kind: NodeKindName::Session,
         parent_id: None,
         attempt: 1,
     };
     let next = NodeFactMeta {
-        node_execution_id: "00000000-0000-4000-8000-000000002092".into(),
+        node_execution_id: releashd::test_support::integration::workflow::NodeExecutionId::new(
+            "00000000-0000-4000-8000-000000002092".into(),
+        )
+        .unwrap(),
         attempt: 2,
         ..first.clone()
     };
@@ -1508,24 +1517,29 @@ pub async fn test_保存済み会話タブの購読_旧参照を解決し一部�
             initial_instruction_admitted: false,
         })
     };
+    let definition = WorkflowDefinitionContent {
+        entry: "main".into(),
+        nodes: vec![NodeDefinition {
+            name: "main".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+    .load(&mut releashd::test_support::integration::workflow::new_definition_id)
+    .unwrap();
+    let root_id = definition.entry().clone();
     for (meta, fact) in [
         (
             &first,
             NodeFact::Started(StartedFact {
+                definition_id: root_id.clone(),
                 root: Some(Box::new(TreeRootFact {
                     repository_root: None,
                     workspace_identity: fixture.path.clone(),
                     worktree_path: fixture.path.clone(),
                     request: String::new(),
                     workflow_name: "main".into(),
-                    definition: Some(WorkflowDefinitionContent {
-                        entry: "main".into(),
-                        nodes: vec![NodeDefinition {
-                            name: "main".into(),
-                            ..Default::default()
-                        }],
-                        ..Default::default()
-                    }),
+                    definition: Some(definition),
                     launched_as: ExecutionTreeLaunch::Workflow,
                 })),
                 parent: None,
@@ -1537,6 +1551,7 @@ pub async fn test_保存済み会話タブの購読_旧参照を解決し一部�
         (
             &next,
             NodeFact::Started(StartedFact {
+                definition_id: root_id,
                 root: None,
                 parent: None,
                 worktree: None,
@@ -1636,7 +1651,7 @@ pub async fn test_保存済み会話タブの購読_旧参照を解決し一部�
         &[
             (ready_node.clone(), "ready".into()),
             (public.into(), "next-agent".into()),
-            (first.node_execution_id.clone(), "first-agent".into()),
+            (first.node_execution_id.to_string(), "first-agent".into()),
         ]
         .into(),
     );

@@ -78,7 +78,6 @@ pub async fn test_worktree削除一覧_本番runtime配線で受理した削除�
         retrying.clone(),
         WorkflowRuntimeDependencies {
             store: Some(store),
-            config: Some(config.clone()),
             secrets: Some(config.clone()),
             state_changes: publisher.clone(),
         },
@@ -232,7 +231,7 @@ pub(crate) mod tests {
             None,
         );
         let tree = workflow
-            .retained_workspace_trees(&[workflow.resolve_worktree_path(&workspace).unwrap()])
+            .retained_workspace_trees(&[workflow.resolve_worktree_path(&workspace).await.unwrap()])
             .await
             .pop()
             .unwrap()
@@ -341,7 +340,6 @@ async fn test_workflow開始_本番runtime配線で隔離したfacet本文をses
         retrying.clone(),
         WorkflowRuntimeDependencies {
             store: Some(store),
-            config: Some(config.clone()),
             secrets: Some(config.clone()),
             state_changes: publisher.clone(),
         },

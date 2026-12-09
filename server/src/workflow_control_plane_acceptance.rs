@@ -358,7 +358,7 @@ impl WorkflowDefinitionRepository for AcceptanceWorkflowDefinitionResolver {
     }
 }
 
-struct AcceptanceManagedWorktreeResolver;
+pub(crate) struct AcceptanceManagedWorktreeResolver;
 
 struct AcceptanceWorkspaceNodeActionResolver(Arc<LocalEventStore>);
 

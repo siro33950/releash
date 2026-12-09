@@ -1,4 +1,4 @@
-use crate::adaptor_gateway_workflow_workflow_host_test_helpers::tree_status;
+use crate::usecase_workflow_execution_progress_test_helpers::tree_status;
 pub(crate) mod tests {
 
     use std::path::Path;
@@ -257,16 +257,38 @@ pub(crate) mod tests {
         use releashd::test_support::integration::workflow::StartedFact;
         use releashd::test_support::integration::workflow::TreeRootFact;
         use releashd::test_support::integration::workflow::WorkflowDefinitionContent;
+        let definition = WorkflowDefinitionContent {
+            name: "wf".to_string(),
+            description: String::new(),
+            schemas: Default::default(),
+            nodes: vec![NodeDefinition {
+                name: "main".to_string(),
+                kind: NodeKind::Session(SessionSpec::default()),
+                artifact: None,
+                input: Vec::new(),
+                completion: NodeCompletion::default(),
+                worktree: None,
+            }],
+            entry: "main".to_string(),
+        }
+        .load(&mut releashd::test_support::integration::workflow::new_definition_id)
+        .unwrap();
+        let root_id = definition.entry().clone();
         vec![(
             NodeFactMeta {
                 tree_id: execution_id.to_string(),
-                node_execution_id: execution_id.to_string(),
+                node_execution_id:
+                    releashd::test_support::integration::workflow::NodeExecutionId::new(
+                        execution_id.to_string(),
+                    )
+                    .unwrap(),
                 parent_id: None,
                 node_name: "main".to_string(),
                 kind: NodeKindName::Session,
                 attempt: 1,
             },
             NodeFact::Started(StartedFact {
+                definition_id: root_id.clone(),
                 worktree: None,
                 parent: None,
                 root: Some(Box::new(TreeRootFact {
@@ -275,20 +297,7 @@ pub(crate) mod tests {
                     worktree_path: worktree_path.to_string(),
                     request: String::new(),
                     workflow_name: "wf".to_string(),
-                    definition: Some(WorkflowDefinitionContent {
-                        name: "wf".to_string(),
-                        description: String::new(),
-                        schemas: Default::default(),
-                        nodes: vec![NodeDefinition {
-                            name: "main".to_string(),
-                            kind: NodeKind::Session(SessionSpec::default()),
-                            artifact: None,
-                            input: Vec::new(),
-                            completion: NodeCompletion::default(),
-                            worktree: None,
-                        }],
-                        entry: "main".to_string(),
-                    }),
+                    definition: Some(definition),
                     launched_as: ExecutionTreeLaunch::Workflow,
                 })),
             }),
@@ -816,7 +825,7 @@ use std::sync::Arc;
 
 #[tokio::test]
 pub async fn test_startup_gc結線_消失候補の未終了実行木をabortしてarchiveする() {
-    use crate::adaptor_gateway_workflow_workflow_host_test_helpers::archive_fixture;
+    use crate::usecase_workflow_execution_progress_test_helpers::archive_fixture;
     use releashd::test_support::integration::workflow::ExecutionStatus;
     use releashd::test_support::integration::workflow::NodeFact;
     use releashd::test_support::integration::workflow::SessionExecutionTreeRootFacts;

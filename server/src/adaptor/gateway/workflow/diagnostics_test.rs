@@ -1,6 +1,5 @@
 use super::*;
 use crate::adaptor::gateway::workflow::test_helpers::*;
-use crate::domain::workflow::Rule;
 
 const MERGED_REFERENCES: &str = include_str!("fixtures/valid/sequence-merged-references.yml");
 
@@ -392,11 +391,16 @@ fn test_述語の回帰_builtinと正本サンプルの全18辺は単一参照�
             "{:?}",
             diagnosis.diagnostics
         );
-        let workflow = diagnosis.workflow.unwrap();
-        for sequence in workflow.nodes.iter().filter_map(|node| node.sequence()) {
+        let workflow = diagnosis.workflow.unwrap().load(&mut crate::domain::workflow::entities::workflow_execution::test_helpers::new_definition_id).unwrap();
+        for sequence in workflow
+            .nodes()
+            .into_iter()
+            .filter_map(|node| node.sequence())
+        {
             for child in &sequence.children {
-                for rule in child.rules.iter().flatten() {
-                    let Rule::When { on, then, next } = rule else {
+                for rule in &child.rules {
+                    let crate::domain::workflow::ResolvedRule::When { on, then, next } = rule
+                    else {
                         continue;
                     };
                     let Predicate::Ref(field) = on else {
@@ -411,8 +415,8 @@ fn test_述語の回帰_builtinと正本サンプルの全18辺は単一参照�
                         let decision = route_in_scope(
                             &workflow,
                             sequence,
-                            &child.name,
-                            Some(&artifact),
+                            &child.node,
+                            Some(&crate::adaptor::gateway::workflow::fact_codec::workflow_value_from_json(artifact)),
                             &HashMap::new(),
                         )
                         .unwrap();
@@ -421,7 +425,7 @@ fn test_述語の回帰_builtinと正本サンプルの全18辺は単一参照�
                             decision,
                             RouteDecision::TransitionTo(target.clone()),
                             "{}: {}",
-                            workflow.name,
+                            workflow.name(),
                             child.name
                         );
                     }
@@ -480,7 +484,7 @@ fn test_completion移行_builtin8本と正本サンプルが診断なしで既�
         let mut required = workflow
             .nodes
             .iter()
-            .filter(|node| node.requires_approval_completion())
+            .filter(|node| node.completion.requires_approval())
             .map(|node| node.name.as_str())
             .collect::<Vec<_>>();
         required.sort_unstable();
@@ -1036,14 +1040,24 @@ mod delegate_diagnostics_tests {
                 diagnosis.diagnostics
             );
             let workflow = diagnosis.workflow.unwrap();
-            let restored: WorkflowDefinitionYaml =
-                serde_json::from_value(serde_json::to_value(&workflow).unwrap()).unwrap();
+            let restored: WorkflowDefinitionYaml = serde_json::from_value(
+                serde_json::to_value(WorkflowDefinitionYaml {
+                    name: workflow.name.clone(),
+                    description: workflow.description.clone(),
+                    nodes: workflow.nodes.clone(),
+                    schemas: workflow.schemas.clone(),
+                })
+                .unwrap(),
+            )
+            .unwrap();
+            let restored = restored.into_content();
             assert_eq!(restored, workflow);
             assert_eq!(
                 restored
                     .node_by_name("main")
                     .unwrap()
-                    .requires_approval_completion(),
+                    .completion
+                    .requires_approval(),
                 approval
             );
         }
@@ -1602,13 +1616,20 @@ mod delegate_diagnostics_tests {
         );
         let workflow = diagnosis.workflow.unwrap();
         // When
-        let serialized = serde_json::to_value(&workflow).unwrap();
+        let serialized = serde_json::to_value(WorkflowDefinitionYaml {
+            name: workflow.name.clone(),
+            description: workflow.description.clone(),
+            nodes: workflow.nodes.clone(),
+            schemas: workflow.schemas.clone(),
+        })
+        .unwrap();
         let restored: WorkflowDefinitionYaml = serde_json::from_value(serialized.clone()).unwrap();
         // Then
         assert_eq!(
             serialized["nodes"]["main"]["completion"]["delegate"]["inputs"],
             inputs
         );
+        let restored = restored.into_content();
         assert_eq!(restored, workflow);
     }
 }

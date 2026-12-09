@@ -1,0 +1,233 @@
+use super::*;
+use crate::domain::workflow::{NodeExecutionId, NodeSessionLaunch, NodeSessionService};
+use std::sync::{Arc, Mutex};
+
+#[derive(Default)]
+struct Sessions {
+    stopped: Mutex<Vec<(String, String)>>,
+    notification: tokio::sync::Notify,
+}
+
+#[async_trait::async_trait]
+impl NodeSessionService for Sessions {
+    async fn prepare(&self, _: &NodeSessionLaunch) -> Result<String, WorkflowError> {
+        unreachable!()
+    }
+    async fn activate(&self, _: &str, _: &NodeExecutionId) -> Result<(), WorkflowError> {
+        unreachable!()
+    }
+    async fn rollback(&self, _: &str, _: &NodeExecutionId) -> Result<(), WorkflowError> {
+        unreachable!()
+    }
+    async fn resume(&self, _: &str, _: &NodeExecutionId) -> Result<(), WorkflowError> {
+        unreachable!()
+    }
+    async fn dispatch_continuation(
+        &self,
+        _: &str,
+        _: &NodeExecutionId,
+        _: &str,
+    ) -> Result<(), WorkflowError> {
+        unreachable!()
+    }
+    async fn has_recoverable_conversation(&self, _: &str) -> Result<bool, WorkflowError> {
+        unreachable!()
+    }
+    async fn stop(&self, session: &str, node: &NodeExecutionId) -> Result<(), WorkflowError> {
+        self.stopped
+            .lock()
+            .unwrap()
+            .push((node.to_string(), session.into()));
+        self.notification.notify_one();
+        if session == "agent-session-1" {
+            return Err(WorkflowError::technical("stop failed"));
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn test_停止失敗後も残りのagent_sessionを停止する() {
+    let sessions = Arc::new(Sessions::default());
+    let expected = [
+        ("node-1".to_string(), "agent-session-1".to_string()),
+        ("node-2".to_string(), "agent-session-2".to_string()),
+    ];
+    let stops = expected
+        .iter()
+        .map(|(node, session)| NewlyTerminalSession {
+            node_execution_id: NodeExecutionId::new(node.clone()).unwrap(),
+            agent_session_id: session.clone(),
+        })
+        .collect();
+
+    stop_sessions(sessions.clone(), stops).await;
+
+    assert_eq!(sessions.stopped.lock().unwrap().as_slice(), expected);
+}
+
+#[derive(Default)]
+struct RecordedFacts {
+    saved: Mutex<Vec<PendingNodeFact>>,
+    failure: Option<WorkflowError>,
+}
+
+#[async_trait::async_trait]
+impl crate::domain::workflow::ExecutionTreeRepository for RecordedFacts {
+    fn next_id(&self) -> ExecutionTreeId {
+        unreachable!()
+    }
+    async fn append_start(&self, _: &[PendingNodeFact]) -> Result<(), WorkflowError> {
+        unreachable!()
+    }
+    async fn find(
+        &self,
+        _: &ExecutionTreeId,
+    ) -> Result<Option<(ExecutionTree, ExecutionTreeRevision)>, WorkflowError> {
+        unreachable!()
+    }
+    async fn find_tree_id_of_node(
+        &self,
+        _: &NodeExecutionId,
+    ) -> Result<Option<ExecutionTreeId>, WorkflowError> {
+        unreachable!()
+    }
+    async fn append(
+        &self,
+        _: &ExecutionTreeId,
+        revision: ExecutionTreeRevision,
+        facts: &[PendingNodeFact],
+    ) -> Result<ExecutionTreeRevision, WorkflowError> {
+        if revision != ExecutionTreeRevision::new(1) {
+            return Err(WorkflowError::Conflict("stale".into()));
+        }
+        if let Some(error) = &self.failure {
+            return Err(error.clone());
+        }
+        self.saved.lock().unwrap().extend_from_slice(facts);
+        Ok(ExecutionTreeRevision::new(1 + facts.len() as i64))
+    }
+}
+
+#[tokio::test]
+async fn test_実行木の記録_保存成功後だけ終端sessionを停止し競合と失敗なら保存しない() {
+    use crate::domain::workflow::entities::workflow_execution::test_helpers::{
+        definition_fixture::{codex_session, workflow},
+        execution_from_definition, id_source, new_definition_id,
+    };
+    use crate::domain::workflow::{NodeCompletionSignal, NodeFact};
+    use crate::usecase::workflow::test_helpers::test_progress;
+
+    for (revision, failure) in [
+        (1, None),
+        (1, Some(WorkflowError::technical("disk"))),
+        (0, None),
+    ] {
+        // Given
+        let repository = Arc::new(RecordedFacts {
+            failure: failure.clone(),
+            ..Default::default()
+        });
+        let sessions = Arc::new(Sessions::default());
+        let mut progress = test_progress(
+            repository.clone(),
+            crate::test_support::state_subscription::test_subscriptions(),
+            Arc::new(crate::usecase::workflow::test_helpers::TestWorkflowServices),
+        );
+        progress.sessions = sessions.clone();
+        let mut before = execution_from_definition(workflow("wf", vec![codex_session("main")]));
+        let started = before
+            .start_root(&mut id_source(), &mut new_definition_id, 1.0)
+            .unwrap();
+        let meta = started.facts[0].meta.clone();
+        let node = &meta.node_execution_id;
+        before
+            .attach_node_session(node, "agent".into(), 1.0)
+            .unwrap();
+        let mut after = before.clone();
+        for signal in [NodeCompletionSignal::Submit, NodeCompletionSignal::Stop] {
+            after.record_node_completion_signal(node, signal, 2.0);
+        }
+        let outcome = after.complete_node_execution(node, None, None, 2.0);
+        let facts = [PendingNodeFact {
+            meta: meta.clone(),
+            fact: NodeFact::ExecutionCompleted,
+            timestamp: 2.0,
+        }];
+        // When
+        let result = progress
+            .commit_candidate_locked(CommitCandidate {
+                execution_id: "00000000-0000-4000-8000-000000000001",
+                revision: ExecutionTreeRevision::new(revision),
+                snapshot_before: &before,
+                candidate: &after,
+                transition_outcome: outcome,
+                facts: &facts,
+            })
+            .await;
+        // Then
+        assert!(before.node_execution(node).unwrap().status.is_active());
+        if revision == 1 && failure.is_none() {
+            result.unwrap();
+            tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                sessions.notification.notified(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(repository.saved.lock().unwrap().as_slice(), facts);
+            assert_eq!(
+                sessions.stopped.lock().unwrap().as_slice(),
+                [(node.to_string(), "agent".to_string())]
+            );
+        } else {
+            assert_eq!(
+                result.unwrap_err(),
+                failure.unwrap_or_else(|| WorkflowError::Conflict("stale".into()))
+            );
+            assert!(repository.saved.lock().unwrap().is_empty());
+            assert!(sessions.stopped.lock().unwrap().is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_実行木の記録_適用済みの観測事実も集約を変えずに保存する() {
+    use crate::domain::workflow::entities::workflow_execution::test_helpers::{
+        definition_fixture::{command, workflow},
+        execution_from_definition, id_source, new_definition_id,
+    };
+    use crate::domain::workflow::NodeFact;
+    let repository = Arc::new(RecordedFacts::default());
+    let progress = crate::usecase::workflow::test_helpers::test_progress(
+        repository.clone(),
+        crate::test_support::state_subscription::test_subscriptions(),
+        Arc::new(crate::usecase::workflow::test_helpers::TestWorkflowServices),
+    );
+    let mut tree = execution_from_definition(workflow("wf", vec![command("main", "true")]));
+    let started = tree
+        .start_root(&mut id_source(), &mut new_definition_id, 1.0)
+        .unwrap();
+    tree.complete();
+    let before = tree.clone();
+    let facts = [PendingNodeFact {
+        meta: started.facts[0].meta.clone(),
+        timestamp: 2.0,
+        fact: NodeFact::ExecutionCompleted,
+    }];
+    let outcome = tree.complete();
+    assert_eq!(outcome, TransitionOutcome::AlreadyApplied);
+    progress
+        .commit_candidate_locked(CommitCandidate {
+            execution_id: "00000000-0000-4000-8000-000000000001",
+            revision: ExecutionTreeRevision::new(1),
+            snapshot_before: &before,
+            candidate: &tree,
+            transition_outcome: outcome,
+            facts: &facts,
+        })
+        .await
+        .unwrap();
+    assert_eq!(tree, before);
+    assert_eq!(repository.saved.lock().unwrap().as_slice(), facts);
+}

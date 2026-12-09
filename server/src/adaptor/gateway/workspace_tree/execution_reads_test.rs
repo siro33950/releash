@@ -117,6 +117,8 @@ fn test_store問い合わせエラー_停止の分類を保持する() {
             error.connect_code(),
             crate::domain::failure::TechnicalFailure::from(stopped).connect_code()
         );
-        assert!(matches!(error, WorkflowError::Technical(value) if value == stopped.into()));
+        assert!(
+            matches!(error, WorkflowError::Technical(value) if value == crate::domain::failure::TechnicalFailure::from(stopped).into())
+        );
     }
 }

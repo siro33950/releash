@@ -159,6 +159,7 @@ impl ExecutionProgressUsecase {
                             snapshot_before: &snapshot_before,
                             candidate: &candidate,
                             required_facts: &facts,
+                            append_error_context: "session attachment event append failed",
                         })
                         .await
                     },
@@ -373,11 +374,36 @@ impl ExecutionProgressUsecase {
                         snapshot_before: &before,
                         candidate: &candidate,
                         required_facts: &applied.facts,
+                        append_error_context: "isolated composite child start append failed",
                     })
                     .await?;
                 Ok(Some((worktree_path, applied.decision)))
             },
         )
         .await
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl ExecutionProgressUsecase {
+    pub async fn test_prepare_isolated_starts(
+        &self,
+        id: &str,
+        path: &str,
+        starts: Vec<NodePreparation>,
+    ) -> Result<usize, WorkflowError> {
+        Ok(self
+            .prepare_isolated_starts(id, path, starts)
+            .await?
+            .leaves
+            .len())
+    }
+
+    pub async fn test_commit_prepared_composite(
+        &self,
+        id: &str,
+        node: &NodeExecutionId,
+    ) -> Result<Option<(String, ExecutionAdvanceDecision)>, WorkflowError> {
+        self.commit_prepared_composite(id, node).await
     }
 }

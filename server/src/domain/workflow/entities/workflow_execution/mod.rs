@@ -33,9 +33,9 @@ use crate::domain::workflow::value_objects::{
     ExecutionParentRef, ExecutionTreeLaunch, ItemDefinitionRecord, NodeCompletionSignal,
     NodeCompletionSignalState, NodeDefinitionId, NodeExecutionId, NodeHistoryEntry, NodeKindName,
     ResolvedFanoutSpec, ResolvedNodeDefinition, ResolvedWorkflowDefinition, RuntimeArtifact,
-    RuntimeExecutionState, TokenUsage,
+    TokenUsage,
 };
-use crate::domain::workflow::{NodeFact, PendingNodeFact, WorkflowValue};
+use crate::domain::workflow::{NodeFact, PendingNodeFact, RuntimeExecutionState, WorkflowValue};
 
 pub use crate::domain::workflow::NodeExecutionStatus as RuntimeNodeExecutionStatus;
 
@@ -1002,6 +1002,7 @@ impl ExecutionTree {
     /// 合成子なら配下の開始まで再帰し、leaf なら起動対象として starts へ積む。
     ///
     /// sequence の子なら、スコープのカーソルと開始回数を定義の ID で進める。
+    #[allow(clippy::too_many_arguments)]
     fn start_node_instance(
         &mut self,
         parent_scope_id: Option<&NodeExecutionId>,
@@ -1635,28 +1636,6 @@ impl ExecutionTree {
         }
     }
 
-    /// スコープの供給元解決空間: `request` + 束縛済みパラメータ + 兄弟 Artifact。
-    ///
-    /// 兄弟 Artifact はスコープに定義の ID をキーにして記録されている。
-    fn scope_resolution_space(&self, scope: &ScopeRuntime) -> HashMap<String, WorkflowValue> {
-        let mut values = HashMap::new();
-        values.insert(
-            workflow_reference::REQUEST_ARTIFACT.to_string(),
-            WorkflowValue::String(self.runtime.request.clone().unwrap_or_default()),
-        );
-        for (name, value) in &scope.parameters {
-            values.insert(name.clone(), value.clone());
-        }
-        if let Some(sequence) = scope.sequence() {
-            for (name, artifact) in &sequence.artifacts {
-                if let Some(value) = &artifact.artifact {
-                    values.insert(name.to_string(), value.clone());
-                }
-            }
-        }
-        values
-    }
-
     /// fanout の items をスコープ文脈で解決する。ArtifactField 参照の供給元は
     /// fanout の親 sequence スコープの兄弟 Artifact。
     fn resolve_fanout_items_in_scope(
@@ -1834,6 +1813,14 @@ impl ExecutionTree {
             execution.status == RuntimeNodeExecutionStatus::WaitingApproval
         }) {
             let _ = self.mark_node_running(scope_id, timestamp);
+        }
+        if let Some(node) = self
+            .runtime
+            .node_executions
+            .iter_mut()
+            .find(|node| node.id == *scope_id)
+        {
+            node.result_summary = result.clone();
         }
         let _ = self.complete_node_execution(
             scope_id,
@@ -2447,6 +2434,7 @@ impl ExecutionTree {
     /// `node_name` は定義の表示名、`kind` は定義の種別である。
     /// 実行木が定義を持つときは、渡された表示名と種別が定義のものと違えば `DefinitionMismatch` で拒否する。
     /// 定義を読めない終わった実行木の再生では、記録の表示名と種別をそのまま使う。
+    #[allow(clippy::too_many_arguments)]
     pub fn begin_node_attempt(
         &mut self,
         definition_id: NodeDefinitionId,
@@ -3756,6 +3744,7 @@ impl ExecutionTree {
     /// replay: 定義 `definition_id` の NodeExecution の開始を適用する。
     ///
     /// `node_name` は記録の表示名である。定義が読めるときは、NodeExecution の表示名に定義の表示名を使う。
+    #[allow(clippy::too_many_arguments)]
     pub fn replay_node_started(
         &mut self,
         node_execution_id: &NodeExecutionId,
@@ -3915,8 +3904,9 @@ impl ExecutionTree {
             self.supersede_node_execution(&predecessor, node_execution_id, timestamp);
         }
         // 合成子ならスコープを生やす。
-        if node.is_some()
-            && kind.is_composite_kind()
+        if node
+            .as_ref()
+            .is_some_and(|definition| definition.is_composite())
             && !matches!(replay_scope, artifact_replay::ReplayScope::ArtifactChild)
         {
             let parent_scope_id = parent.as_ref().map(|parent| parent.parent_id.clone());

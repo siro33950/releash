@@ -19,10 +19,13 @@ mod error_tests {
                 )
                 .with_message("repair"),
             )),
-            WorkflowError::Technical(crate::domain::failure::TechnicalFailure {
-                nature: crate::domain::failure::TechnicalFailureNature::Cancelled,
-                message: "query cancelled".into(),
-            }),
+            WorkflowError::Technical(
+                crate::domain::failure::TechnicalFailure {
+                    nature: crate::domain::failure::TechnicalFailureNature::Cancelled,
+                    message: "query cancelled".into(),
+                }
+                .into(),
+            ),
             WorkflowError::technical("internal"),
             WorkflowError::IncompatibleStoredEvent("version".into()),
             WorkflowError::CorruptStoredState("corrupt".into()),

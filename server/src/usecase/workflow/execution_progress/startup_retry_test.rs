@@ -7,7 +7,7 @@ use std::sync::Mutex;
 async fn retry_failed_nodes(
     gateway: &FakeStartup,
     failed: Vec<FailedNodeStart>,
-) -> Result<(), NodeStartupError> {
+) -> Result<(), FailedStartupRetry> {
     super::retry_failed_nodes(
         gateway,
         failed,
@@ -16,14 +16,21 @@ async fn retry_failed_nodes(
     .await
 }
 
+fn failed(id: &str) -> FailedNodeStart {
+    FailedNodeStart {
+        id: NodeExecutionId::new(id.into()).unwrap(),
+        kind: Failure::Business(BusinessFailure::VersionConflict),
+    }
+}
+
 struct FakeStartup {
     origin: tokio::time::Instant,
     failures_left: Mutex<usize>,
     starts: Mutex<Vec<Vec<String>>>,
     restarts: Mutex<Vec<String>>,
     waits: Mutex<Vec<std::time::Duration>>,
-    restart_error: Mutex<Option<WorkflowRuntimeError>>,
-    start_error: Mutex<Option<WorkflowRuntimeError>>,
+    restart_error: Mutex<Option<WorkflowError>>,
+    start_error: Mutex<Option<WorkflowError>>,
     cancelled: bool,
     wait_cancelled: bool,
     pending_restart: bool,
@@ -50,7 +57,7 @@ impl FakeStartup {
 
 fn leaf(id: &str, kind: LeafKind) -> NodeStart {
     NodeStart::Leaf(LeafStart {
-        node_execution_id: id.into(),
+        node_execution_id: NodeExecutionId::new(id.into()).unwrap(),
         node_name: "work".into(),
         kind,
         bindings: Vec::new(),
@@ -59,12 +66,14 @@ fn leaf(id: &str, kind: LeafKind) -> NodeStart {
 }
 
 #[async_trait::async_trait]
-impl NodeStartupGateway for FakeStartup {
-    async fn start(
-        &self,
-        starts: Vec<NodeStart>,
-    ) -> Result<Vec<FailedNodeStart>, WorkflowRuntimeError> {
-        if self.pending_start && starts[0].node_execution_id().starts_with("blocked") {
+impl StartupAttempts for FakeStartup {
+    async fn start(&self, starts: Vec<NodeStart>) -> Result<Vec<FailedNodeStart>, WorkflowError> {
+        if self.pending_start
+            && starts[0]
+                .node_execution_id()
+                .as_str()
+                .starts_with("blocked")
+        {
             return std::future::pending().await;
         }
         if let Some(error) = self.start_error.lock().unwrap().take() {
@@ -81,17 +90,19 @@ impl NodeStartupGateway for FakeStartup {
         }
         *remaining -= 1;
         Ok(vec![FailedNodeStart {
-            id: ids[0].clone(),
+            id: NodeExecutionId::new(ids[0].clone()).unwrap(),
             kind: Failure::Business(BusinessFailure::VersionConflict),
         }])
     }
 
     async fn restart(
         &self,
-        id: &str,
+        id: &NodeExecutionId,
         action: AttemptProgress,
-    ) -> Result<Option<NodeStart>, WorkflowRuntimeError> {
-        self.restarts.lock().unwrap().push(id.into());
+    ) -> Result<Option<NodeStart>, WorkflowError> {
+        self.restarts.lock().unwrap().push(id.to_string());
+        self.waits.lock().unwrap().push(self.origin.elapsed());
+        let id = id.as_str();
         if id == "blocked" {
             if self.pending_restart {
                 return std::future::pending().await;
@@ -121,17 +132,12 @@ impl NodeStartupGateway for FakeStartup {
         }
     }
 
-    async fn wait(&self, duration: std::time::Duration) -> bool {
-        assert_eq!(duration, std::time::Duration::ZERO);
-        self.waits.lock().unwrap().push(self.origin.elapsed());
-        !self.wait_cancelled
+    fn stopped(&self) -> bool {
+        self.wait_cancelled
     }
 }
 
-async fn start_nodes(
-    gateway: &FakeStartup,
-    starts: Vec<NodeStart>,
-) -> Result<(), WorkflowRuntimeError> {
+async fn start_nodes(gateway: &FakeStartup, starts: Vec<NodeStart>) -> Result<(), WorkflowError> {
     let failed = gateway.start(starts).await?;
     retry_failed_nodes(gateway, failed)
         .await
@@ -195,7 +201,7 @@ async fn startup_does_not_launch_an_attempt_cancelled_during_backoff() {
 async fn test_自動再試行_待機の取消後は新attemptを作らない() {
     let mut gateway = FakeStartup::new(usize::MAX);
     gateway.wait_cancelled = true;
-    retry_failed_nodes(&gateway, vec!["first".into()])
+    retry_failed_nodes(&gateway, vec![failed("first")])
         .await
         .unwrap();
     assert!(gateway.restarts.lock().unwrap().is_empty());
@@ -208,18 +214,22 @@ async fn test_自動再試行_restartエラーを分類し後続nodeも処理す
     for retryable in [true, false] {
         let gateway = FakeStartup::new(5);
         *gateway.restart_error.lock().unwrap() = Some(if retryable {
-            WorkflowRuntimeError::Conflict("advanced".into())
+            WorkflowError::Conflict("advanced".into())
         } else {
-            WorkflowRuntimeError::SessionStore("broken".into())
+            WorkflowError::technical("broken")
         });
         // When
-        let result = retry_failed_nodes(&gateway, vec!["first".into(), "second".into()]).await;
+        let result = retry_failed_nodes(&gateway, vec![failed("first"), failed("second")]).await;
         // Then
         if retryable {
             result.unwrap();
         } else {
             assert_eq!(
-                result.unwrap_err().node_execution_id.as_deref(),
+                result
+                    .unwrap_err()
+                    .node_execution_id
+                    .as_ref()
+                    .map(NodeExecutionId::as_str),
                 Some("first")
             );
         }
@@ -232,10 +242,9 @@ async fn test_自動再試行_restartエラーを分類し後続nodeも処理す
 async fn test_自動再試行_後続nodeがなくても競合を再試行する() {
     // Given
     let gateway = FakeStartup::new(0);
-    *gateway.restart_error.lock().unwrap() =
-        Some(WorkflowRuntimeError::Conflict("advanced".into()));
+    *gateway.restart_error.lock().unwrap() = Some(WorkflowError::Conflict("advanced".into()));
     // When
-    retry_failed_nodes(&gateway, vec!["first".into()])
+    retry_failed_nodes(&gateway, vec![failed("first")])
         .await
         .unwrap();
     // Then
@@ -248,17 +257,16 @@ async fn test_自動再試行_startエラーにrestartの発生元を割り当�
     // Given
     let gateway = FakeStartup::new(0);
     *gateway.restart_error.lock().unwrap() =
-        Some(WorkflowRuntimeError::InvalidState("restart failed".into()));
-    *gateway.start_error.lock().unwrap() =
-        Some(WorkflowRuntimeError::SessionStore("start failed".into()));
+        Some(WorkflowError::InvalidState("restart failed".into()));
+    *gateway.start_error.lock().unwrap() = Some(WorkflowError::technical("start failed"));
     // When
-    let failure = retry_failed_nodes(&gateway, vec!["first".into(), "second".into()])
+    let failure = retry_failed_nodes(&gateway, vec![failed("first"), failed("second")])
         .await
         .unwrap_err();
     // Then
     assert!(failure.node_execution_id.is_none());
     assert!(
-        matches!(failure.error, WorkflowRuntimeError::SessionStore(reason) if reason == "start failed")
+        matches!(failure.error, WorkflowError::Technical(reason) if reason.to_string() == "start failed")
     );
 }
 
@@ -270,7 +278,7 @@ async fn test_自動再試行_一時失敗は同じattemptを起動する() {
     retry_failed_nodes(
         &gateway,
         vec![FailedNodeStart {
-            id: "first".into(),
+            id: NodeExecutionId::new("first".into()).unwrap(),
             kind: Failure::Technical(TechnicalFailureNature::Transient),
         }],
     )
@@ -292,7 +300,7 @@ async fn test_node起動再試行_restartとstartに共通の20秒期限を適�
         // When
         let failure = tokio::time::timeout(
             std::time::Duration::from_secs(21),
-            super::retry_failed_nodes(&gateway, vec!["blocked".into(), "other".into()], &queue),
+            super::retry_failed_nodes(&gateway, vec![failed("blocked"), failed("other")], &queue),
         )
         .await
         .expect("node attempt must end at its 20 second deadline")
@@ -307,7 +315,13 @@ async fn test_node起動再試行_restartとstartに共通の20秒期限を適�
         } else {
             "blocked-next"
         };
-        assert_eq!(failure.node_execution_id.as_deref(), Some(target));
+        assert_eq!(
+            failure
+                .node_execution_id
+                .as_ref()
+                .map(NodeExecutionId::as_str),
+            Some(target)
+        );
         assert_eq!(started.elapsed(), std::time::Duration::from_millis(20_010));
         assert_eq!(*gateway.restarts.lock().unwrap(), ["blocked", "other"]);
         assert_eq!(*gateway.starts.lock().unwrap(), [vec!["other-next"]]);

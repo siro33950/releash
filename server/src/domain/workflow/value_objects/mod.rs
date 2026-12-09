@@ -73,9 +73,6 @@ pub use worktree_origin::{
     isolated_worktree_owner, IsolatedWorktree, WorktreeInheritance, WorktreeInventoryEntry,
 };
 
-#[cfg(any(test, feature = "test-support"))]
-pub use state::WorkflowRuntimeSnapshot;
-
 pub use diagnostic::DiagnosticsDirectory;
 pub use directory::WorkflowDirectory;
 pub use source::WorkflowSource;

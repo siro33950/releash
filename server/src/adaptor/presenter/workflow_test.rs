@@ -1,5 +1,7 @@
+use crate::domain::workflow::services::test_helpers::execution_id as test_execution_id;
 pub(crate) mod tests {
     use super::super::*;
+    use super::test_execution_id;
 
     #[test]
     fn test_定義概要_転送型に各項目を保持する() {
@@ -49,7 +51,11 @@ pub(crate) mod tests {
         workflow::Artifact {
             node_name: node_name.to_string(),
             contract: Some("result".to_string()),
-            value: serde_json::json!({"ok": true}),
+            value: crate::adaptor::gateway::workflow::fact_codec::workflow_value_from_json(
+                serde_json::json!({"ok": true}),
+            ),
+            request_id: None,
+            submitted_at: None,
             produced_at: 2.0,
         }
     }
@@ -59,7 +65,7 @@ pub(crate) mod tests {
             superseded_by: None,
             process_presence: Default::default(),
             worktree: None,
-            id: "node-1".to_string(),
+            id: test_execution_id("node-1"),
             execution_id: "execution-1".to_string(),
             node_name: "review".to_string(),
             kind: workflow::NodeKindName::Session,
@@ -107,13 +113,20 @@ pub(crate) mod tests {
                 artifact: Some(artifact("review")),
             }],
             approval_target: Some(workflow::ApprovalTarget {
-                node_execution_id: "node-1".to_string(),
+                node_execution_id: test_execution_id("node-1"),
                 node_name: "review".to_string(),
                 session_id: Some("session-1".to_string()),
             }),
         };
 
-        let value = serde_json::to_value(workflow_execution_to_view(execution)).unwrap();
+        let value = crate::adaptor::presenter::client::from_message(
+            "releash.client.v1.WorkflowExecutionView",
+            &crate::adaptor::presenter::client::WorkflowExecutionView::try_from(
+                workflow_execution_to_view(execution),
+            )
+            .unwrap(),
+        )
+        .unwrap();
         assert_eq!(value["id"], "execution-1");
         assert_eq!(value["currentNode"], "review");
         assert_eq!(value["nodeExecutions"][0]["artifact"]["nodeName"], "review");
@@ -134,8 +147,14 @@ pub(crate) mod tests {
         command.session_id = None;
         command.display_command = Some("printf '[REDACTED]'".to_string());
 
-        let value =
-            serde_json::to_value(node_execution_to_view_with_retry(command, false)).unwrap();
+        let value = crate::adaptor::presenter::client::from_message(
+            "releash.client.v1.NodeExecutionView",
+            &crate::adaptor::presenter::client::NodeExecutionView::try_from(
+                node_execution_to_view_with_retry(command, false),
+            )
+            .unwrap(),
+        )
+        .unwrap();
 
         assert_eq!(value["displayCommand"], "printf '[REDACTED]'");
         assert!(value.get("display_command").is_none());

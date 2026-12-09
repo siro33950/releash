@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::workflow::services::test_helpers::execution_id as test_execution_id;
 use crate::domain::workflow::WorktreeMode;
 
 #[test]
@@ -6,7 +7,9 @@ fn test_worktree継承_省略とsharedは親を継承しisolatedは自身のatte
     // Given
     let root = "/repo";
     let parent_rule = WorktreeInheritance::new(Some(WorktreeMode::Isolated));
-    let parent = parent_rule.for_attempt(Some(root), "parent", 1).unwrap();
+    let parent = parent_rule
+        .for_attempt(Some(root), &test_execution_id("parent"), 1)
+        .unwrap();
     for mode in [
         None,
         Some(WorktreeMode::Shared),
@@ -14,7 +17,9 @@ fn test_worktree継承_省略とsharedは親を継承しisolatedは自身のatte
     ] {
         let rule = WorktreeInheritance::new(mode);
         // When
-        let own = rule.for_attempt(Some(root), "child", 2).unwrap();
+        let own = rule
+            .for_attempt(Some(root), &test_execution_id("child"), 2)
+            .unwrap();
         let path = WorktreeInheritance::effective_path(
             root,
             [(rule, own.as_ref()), (parent_rule, parent.as_ref())],
@@ -23,43 +28,72 @@ fn test_worktree継承_省略とsharedは親を継承しisolatedは自身のatte
         assert_eq!(rule.is_isolated(), mode == Some(WorktreeMode::Isolated));
         assert_eq!(path, own.as_ref().or(parent.as_ref()).unwrap().path);
         if mode != Some(WorktreeMode::Isolated) {
-            assert_eq!(rule.for_attempt(None, "child", 2).unwrap(), None);
+            assert_eq!(
+                rule.for_attempt(None, &test_execution_id("child"), 2)
+                    .unwrap(),
+                None
+            );
             assert_eq!(
                 WorktreeInheritance::effective_path(root, [(rule, None)]),
                 root
             );
         }
     }
-    assert!(parent_rule.for_attempt(None, "parent", 1).is_err());
+    assert!(parent_rule
+        .for_attempt(None, &test_execution_id("parent"), 1)
+        .is_err());
 }
 
 #[test]
 fn test_隔離成果_提出値の有無によらず所有attemptのworktreeを合成する() {
     // Given
-    let worktree = IsolatedWorktree::for_attempt("/repo", "owner", 2);
-    // When / Then
-    assert_eq!(
-        worktree.with_artifact(None),
-        serde_json::json!({"worktree": {"branch": worktree.branch, "path": worktree.path}})
+    let worktree = IsolatedWorktree::for_attempt("/repo", &test_execution_id("owner"), 2);
+    let owner = WorkflowValue::Object(
+        [
+            ("path".into(), WorkflowValue::String(worktree.path.clone())),
+            (
+                "branch".into(),
+                WorkflowValue::String(worktree.branch.clone()),
+            ),
+        ]
+        .into(),
+    );
+    let wrong =
+        WorkflowValue::Object([("path".into(), WorkflowValue::String("wrong".into()))].into());
+    let artifact = WorkflowValue::Object(
+        [
+            ("result".into(), WorkflowValue::Boolean(true)),
+            ("worktree".into(), wrong),
+        ]
+        .into(),
     );
     assert_eq!(
-        worktree.with_artifact(Some(
-            serde_json::json!({"result": true, "worktree": {"path": "wrong"}})
-        )),
-        serde_json::json!({"result": true, "worktree": {"branch": worktree.branch, "path": worktree.path}})
+        worktree.with_artifact(None),
+        WorkflowValue::Object([("worktree".into(), owner.clone())].into())
+    );
+    assert_eq!(
+        worktree.with_artifact(Some(artifact)),
+        WorkflowValue::Object(
+            [
+                ("result".into(), WorkflowValue::Boolean(true)),
+                ("worktree".into(), owner)
+            ]
+            .into()
+        )
     );
 }
 pub(crate) mod tests {
     use super::super::*;
+    use super::test_execution_id;
 
     #[test]
     fn canonical_identity_uses_sibling_isolated_directory_and_branch() {
         assert_eq!(
-            isolated_worktree_path("/projects/repo", "node-1", 2),
+            isolated_worktree_path("/projects/repo", &test_execution_id("node-1"), 2),
             "/projects/repo-worktrees/.releash-isolated/node-1-a2"
         );
         assert_eq!(
-            isolated_worktree_branch("node-1", 2),
+            isolated_worktree_branch(&test_execution_id("node-1"), 2),
             "releash/isolated/node-1-a2"
         );
     }

@@ -561,7 +561,8 @@ mod workspace_state_gc_tests {
                     crate::domain::failure::TechnicalFailure {
                         nature: crate::domain::failure::TechnicalFailureNature::Transient,
                         message: "next page failed".into(),
-                    },
+                    }
+                    .into(),
                 ));
             }
             Ok(if after.is_some() {
@@ -709,7 +710,7 @@ mod workspace_state_gc_tests {
         .await;
         // Then
         assert!(
-            matches!(&failure.stopped, Some(GcStopCause::ExecutionTrees(crate::domain::workflow::WorkflowError::Technical(error))) if error.message == "next page failed" && error.nature == crate::domain::failure::TechnicalFailureNature::Transient)
+            matches!(&failure.stopped, Some(GcStopCause::ExecutionTrees(crate::domain::workflow::WorkflowError::Technical(crate::domain::workflow::WorkflowTechnicalFailure::Failure(error)))) if error.message == "next page failed" && error.nature == crate::domain::failure::TechnicalFailureNature::Transient)
         );
         assert_eq!(failure.report.errors, 2);
         assert!(
