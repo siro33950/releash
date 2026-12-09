@@ -257,3 +257,106 @@ fn test_述語定義の保存_workflow全体の現在形式を再読込できる
         assert_eq!(restored, workflow);
     }
 }
+
+#[test]
+fn test_fanout_items_多段artifact参照を直列化表記で往復する() {
+    // Given
+    let source = "plan.payload.targets";
+
+    // When
+    let items = serde_json::from_value::<domain::ItemsSource>(serde_json::Value::String(
+        source.to_string(),
+    ))
+    .unwrap();
+    let serialized = serde_json::to_value(&items).unwrap();
+
+    // Then
+    assert_eq!(
+        items,
+        domain::ItemsSource::ArtifactField {
+            node: "plan".to_string(),
+            field_path: domain::FieldPath::new(["payload", "targets"]),
+        }
+    );
+    assert_eq!(serialized, serde_json::Value::String(source.to_string()));
+}
+
+#[test]
+fn test_session_permission_4値はserdeで同じ値を往復する() {
+    let cases = [
+        ("manual", domain::SessionPermission::Manual),
+        ("auto", domain::SessionPermission::Auto),
+        ("bypass", domain::SessionPermission::Bypass),
+        ("read-only", domain::SessionPermission::ReadOnly),
+    ];
+
+    for (serialized, expected) in cases {
+        assert_eq!(
+            serde_json::to_string(&expected).unwrap(),
+            format!("\"{serialized}\"")
+        );
+        assert_eq!(
+            serde_json::from_str::<domain::SessionPermission>(&format!("\"{serialized}\""))
+                .unwrap(),
+            expected
+        );
+        assert_eq!(
+            serde_saphyr::from_str::<domain::SessionPermission>(serialized).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn test_session_permission_未知値とprovider固有値はserdeで拒否する() {
+    for invalid in [
+        "unknown",
+        "acceptEdits",
+        "danger-full-access",
+        "workspace-write",
+        "bypassPermissions",
+        "plan",
+    ] {
+        assert!(
+            serde_json::from_str::<domain::SessionPermission>(&format!("\"{invalid}\"")).is_err()
+        );
+        assert!(serde_saphyr::from_str::<domain::SessionPermission>(invalid).is_err());
+    }
+}
+
+#[test]
+fn test_述語定義の保存_単一参照と合成とネストの構造と遷移先を保持する() {
+    // Given
+    for on in [
+        serde_json::json!("passed"),
+        serde_json::json!({"and": ["passed", "details.passed"]}),
+        serde_json::json!({"or": ["passed"]}),
+        serde_json::json!({"and": ["passed", {"or": ["clean", "skipped"]}]}),
+    ] {
+        let value = serde_json::json!({"when": {"on": on, "then": "done"}, "next": "fix"});
+        let rule: domain::Rule = serde_json::from_value(value.clone()).unwrap();
+        // When
+        let encoded = serde_json::to_value(&rule).unwrap();
+        let decoded: domain::Rule =
+            serde_saphyr::from_str(&serde_saphyr::to_string(&rule).unwrap()).unwrap();
+        // Then
+        assert_eq!(encoded, value);
+        assert_eq!(decoded, rule);
+    }
+}
+
+#[test]
+fn test_delegateの保存_不正な生成node参照snapshotを拒否する() {
+    // Given
+    for source in [
+        serde_json::json!({"node_artifact": "work.done"}),
+        serde_json::json!({"node_artifact": "main#0..done"}),
+        serde_json::json!({"node_artifact": "main#0", "extra": true}),
+        serde_json::json!({"node_artifact": 1}),
+        serde_json::json!({"unknown": "main#0"}),
+    ] {
+        let snapshot = serde_json::json!({"child": "check", "inputs": {"result": source}, "when": "done", "max_iterations": 3});
+        // When / Then
+        assert!(serde_json::from_value::<domain::SessionDelegate>(snapshot).is_err());
+    }
+}

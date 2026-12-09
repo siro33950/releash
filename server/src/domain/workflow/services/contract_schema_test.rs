@@ -2,10 +2,6 @@ mod contract_schema_tests {
     use super::super::*;
     use std::collections::BTreeSet;
 
-    fn workflow_value(json: serde_json::Value) -> WorkflowValue {
-        serde_json::from_value(json).unwrap()
-    }
-
     fn object(properties: BTreeMap<String, SchemaDef>, required: &[&str]) -> SchemaDef {
         SchemaDef::Object {
             properties,
@@ -28,13 +24,25 @@ mod contract_schema_tests {
             &["ok", "verdict"],
         );
         assert!(validate(
-            &workflow_value(serde_json::json!({"ok": true, "verdict": "SHIP"})),
+            &WorkflowValue::Object(
+                [
+                    ("ok".into(), WorkflowValue::Boolean(true)),
+                    ("verdict".into(), WorkflowValue::String("SHIP".into()))
+                ]
+                .into()
+            ),
             &schema,
             &BTreeMap::new(),
         )
         .is_ok());
         let violations = validate(
-            &workflow_value(serde_json::json!({"ok": "yes", "extra": 1})),
+            &WorkflowValue::Object(
+                [
+                    ("ok".into(), WorkflowValue::String("yes".into())),
+                    ("extra".into(), WorkflowValue::Integer(1_i64.into())),
+                ]
+                .into(),
+            ),
             &schema,
             &BTreeMap::new(),
         )
@@ -52,11 +60,25 @@ mod contract_schema_tests {
         );
 
         assert!(validate(
-            &workflow_value(serde_json::json!({
-                "spec_dir": "docs/specs/issues-1469",
-                "spec_id": "issues-1469",
-                "metadata": {"source": "agent"}
-            })),
+            &WorkflowValue::Object(
+                [
+                    (
+                        "spec_dir".into(),
+                        WorkflowValue::String("docs/specs/issues-1469".into())
+                    ),
+                    (
+                        "spec_id".into(),
+                        WorkflowValue::String("issues-1469".into())
+                    ),
+                    (
+                        "metadata".into(),
+                        WorkflowValue::Object(
+                            [("source".into(), WorkflowValue::String("agent".into()))].into()
+                        )
+                    )
+                ]
+                .into()
+            ),
             &schema,
             &BTreeMap::new(),
         )
@@ -74,12 +96,19 @@ mod contract_schema_tests {
             items: "thread".to_string(),
         };
         assert!(validate(
-            &workflow_value(serde_json::json!([{"thread_id": "1"}])),
+            &WorkflowValue::List(vec![WorkflowValue::Object(
+                [("thread_id".into(), WorkflowValue::String("1".into()))].into()
+            )]),
             &schema,
             &schemas,
         )
         .is_ok());
-        assert!(validate(&workflow_value(serde_json::json!([{}])), &schema, &schemas).is_err());
+        assert!(validate(
+            &WorkflowValue::List(vec![WorkflowValue::empty_object()]),
+            &schema,
+            &schemas
+        )
+        .is_err());
     }
 
     #[test]
@@ -97,7 +126,9 @@ mod contract_schema_tests {
         ] {
             assert!(
                 validate(
-                    &workflow_value(serde_json::json!({"spec_dir": value})),
+                    &WorkflowValue::Object(
+                        [("spec_dir".into(), WorkflowValue::String(value.into()))].into()
+                    ),
                     &schema,
                     &BTreeMap::new(),
                 )

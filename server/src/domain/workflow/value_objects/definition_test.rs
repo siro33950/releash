@@ -38,29 +38,7 @@ fn test_inputパラメータ参照_パラメータと多段fieldを受理する(
 }
 
 #[test]
-fn test_fanout_items_多段artifact参照を直列化表記で往復する() {
-    // Given
-    let source = "plan.payload.targets";
-
-    // When
-    let items =
-        serde_json::from_value::<ItemsSource>(serde_json::Value::String(source.to_string()))
-            .unwrap();
-    let serialized = serde_json::to_value(&items).unwrap();
-
-    // Then
-    assert_eq!(
-        items,
-        ItemsSource::ArtifactField {
-            node: "plan".to_string(),
-            field_path: FieldPath::new(["payload", "targets"]),
-        }
-    );
-    assert_eq!(serialized, serde_json::Value::String(source.to_string()));
-}
-
-#[test]
-fn test_session_permission_4値は文字列構築とserdeで同じ値を往復する() {
+fn test_session_permission_4値は文字列構築で同じ値を往復する() {
     let cases = [
         ("manual", SessionPermission::Manual),
         ("auto", SessionPermission::Auto),
@@ -71,23 +49,11 @@ fn test_session_permission_4値は文字列構築とserdeで同じ値を往復�
     for (serialized, expected) in cases {
         assert_eq!(serialized.parse::<SessionPermission>().unwrap(), expected);
         assert_eq!(expected.as_str(), serialized);
-        assert_eq!(
-            serde_json::to_string(&expected).unwrap(),
-            format!("\"{serialized}\"")
-        );
-        assert_eq!(
-            serde_json::from_str::<SessionPermission>(&format!("\"{serialized}\"")).unwrap(),
-            expected
-        );
-        assert_eq!(
-            serde_saphyr::from_str::<SessionPermission>(serialized).unwrap(),
-            expected
-        );
     }
 }
 
 #[test]
-fn test_session_permission_未知値とprovider固有値は文字列構築とserdeで拒否する() {
+fn test_session_permission_未知値とprovider固有値は文字列構築で拒否する() {
     for invalid in [
         "unknown",
         "acceptEdits",
@@ -97,8 +63,6 @@ fn test_session_permission_未知値とprovider固有値は文字列構築とser
         "plan",
     ] {
         assert!(invalid.parse::<SessionPermission>().is_err());
-        assert!(serde_json::from_str::<SessionPermission>(&format!("\"{invalid}\"")).is_err());
-        assert!(serde_saphyr::from_str::<SessionPermission>(invalid).is_err());
     }
 }
 
@@ -366,27 +330,6 @@ fn test_fanoutキー_空childrenと不正な座標は解決しない() {
 }
 
 #[test]
-fn test_述語定義の保存_単一参照と合成とネストの構造と遷移先を保持する() {
-    // Given
-    for on in [
-        serde_json::json!("passed"),
-        serde_json::json!({"and": ["passed", "details.passed"]}),
-        serde_json::json!({"or": ["passed"]}),
-        serde_json::json!({"and": ["passed", {"or": ["clean", "skipped"]}]}),
-    ] {
-        let value = serde_json::json!({"when": {"on": on, "then": "done"}, "next": "fix"});
-        let rule: Rule = serde_json::from_value(value.clone()).unwrap();
-        // When
-        let encoded = serde_json::to_value(&rule).unwrap();
-        let decoded: Rule =
-            serde_saphyr::from_str(&serde_saphyr::to_string(&rule).unwrap()).unwrap();
-        // Then
-        assert_eq!(encoded, value);
-        assert_eq!(decoded, rule);
-    }
-}
-
-#[test]
 fn test_completion要求_省略時は要求なしで承認要求だけが完了を保留する() {
     // Given
     for (completion, requires_approval) in [
@@ -481,22 +424,6 @@ fn test_生成nodeのartifact参照_文字列参照と区別してfieldを検証
         InputSourceRef::node_artifact("work.done"),
         InputSourceRef::new("work.done")
     );
-}
-
-#[test]
-fn test_delegateの保存_不正な生成node参照snapshotを拒否する() {
-    // Given
-    for source in [
-        serde_json::json!({"node_artifact": "work.done"}),
-        serde_json::json!({"node_artifact": "main#0..done"}),
-        serde_json::json!({"node_artifact": "main#0", "extra": true}),
-        serde_json::json!({"node_artifact": 1}),
-        serde_json::json!({"unknown": "main#0"}),
-    ] {
-        let snapshot = serde_json::json!({"child": "check", "inputs": {"result": source}, "when": "done", "max_iterations": 3});
-        // When / Then
-        assert!(serde_json::from_value::<SessionDelegate>(snapshot).is_err());
-    }
 }
 
 #[test]

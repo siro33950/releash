@@ -105,7 +105,7 @@ fn test_commandテンプレート_既存のparameterとfield展開を維持す�
         ),
         (
             "metadata".to_string(),
-            serde_json::from_value(serde_json::json!({"count": 2})).unwrap(),
+            WorkflowValue::Object([("count".into(), WorkflowValue::Integer(2_i64.into()))].into()),
         ),
     ];
 
@@ -133,8 +133,21 @@ fn test_commandテンプレート_多段fieldを終端値へ展開する() {
     // Given
     let bindings = vec![(
         "document".to_string(),
-        serde_json::from_value(serde_json::json!({"outer": {"inner": {"text": "rendered"}}}))
-            .unwrap(),
+        WorkflowValue::Object(
+            [(
+                "outer".into(),
+                WorkflowValue::Object(
+                    [(
+                        "inner".into(),
+                        WorkflowValue::Object(
+                            [("text".into(), WorkflowValue::String("rendered".into()))].into(),
+                        ),
+                    )]
+                    .into(),
+                ),
+            )]
+            .into(),
+        ),
     )];
 
     // When
@@ -170,7 +183,15 @@ fn test_sessionファセット_システムとユーザー本文の多段field�
     };
     let bindings = vec![(
         "context".to_string(),
-        serde_json::from_value(serde_json::json!({"outer": {"value": "nested"}})).unwrap(),
+        WorkflowValue::Object(
+            [(
+                "outer".into(),
+                WorkflowValue::Object(
+                    [("value".into(), WorkflowValue::String("nested".into()))].into(),
+                ),
+            )]
+            .into(),
+        ),
     )];
 
     // When
