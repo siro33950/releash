@@ -1,6 +1,9 @@
 use super::*;
 use crate::adaptor::gateway::workflow::fact_codec;
 use crate::domain::provider_lifecycle::ProviderKind;
+use crate::domain::workflow::entities::workflow_execution::test_helpers::{
+    definition_id_source, new_definition_id,
+};
 
 fn round_trip(fact: NodeFact) -> NodeFact {
     let event_type = fact_codec::event_type(&fact);
@@ -15,6 +18,7 @@ mod vocabulary_tests {
     fn test_事実語彙_event_typeが固定文字列である() {
         let facts: Vec<NodeFact> = vec![
             NodeFact::Started(StartedFact {
+                definition_id: new_definition_id(),
                 worktree: None,
                 parent: None,
                 root: None,
@@ -57,11 +61,11 @@ mod vocabulary_tests {
             }),
             NodeFact::ArtifactProduced(ArtifactProducedFact {
                 contract: None,
-                value: serde_json::json!(null),
+                value: WorkflowValue::Null,
                 request_id: None,
             }),
             NodeFact::ApprovalGranted(ApprovalGrantedFact { comment: None }),
-            NodeFact::DelegateResultInjected("child-1".into()),
+            NodeFact::DelegateResultInjected(NodeExecutionId::new("child-1".into()).unwrap()),
             NodeFact::SessionContinuationAdmitted(SessionContinuationAdmittedFact {
                 session_id: "session-1".into(),
                 request_id: "workflow-delegate-continuation-child-1".into(),
@@ -214,14 +218,25 @@ mod vocabulary_tests {
 
 mod detail_round_trip_tests {
     use super::*;
-    use crate::domain::workflow::{
-        ExecutionTreeLaunch, NodeDefinition, NodeKind, WorkflowDefinitionContent,
-    };
+    use crate::domain::workflow::{ExecutionTreeLaunch, NodeDefinition, WorkflowDefinitionContent};
 
     #[test]
     fn test_rootのstarted_workflow構成が定義snapshotごと往復する() {
         // Given: workflow 木の root started
+        let workflow = WorkflowDefinitionContent {
+            name: "review".to_string(),
+            description: String::new(),
+            schemas: Default::default(),
+            nodes: vec![NodeDefinition {
+                name: "main".to_string(),
+                ..NodeDefinition::default()
+            }],
+            entry: "main".to_string(),
+        }
+        .load(&mut definition_id_source())
+        .unwrap();
         let fact = NodeFact::Started(StartedFact {
+            definition_id: workflow.entry().clone(),
             worktree: None,
             parent: None,
             root: Some(Box::new(TreeRootFact {
@@ -230,16 +245,7 @@ mod detail_round_trip_tests {
                 worktree_path: "/repo".to_string(),
                 request: "please review".to_string(),
                 workflow_name: "review".to_string(),
-                definition: Some(WorkflowDefinitionContent {
-                    name: "review".to_string(),
-                    description: String::new(),
-                    schemas: Default::default(),
-                    nodes: vec![NodeDefinition {
-                        name: "main".to_string(),
-                        ..NodeDefinition::default()
-                    }],
-                    entry: "main".to_string(),
-                }),
+                definition: Some(workflow),
                 launched_as: ExecutionTreeLaunch::Workflow,
             })),
         });
@@ -252,6 +258,7 @@ mod detail_round_trip_tests {
     fn test_rootのstarted_単独session構成が往復する() {
         let fact = SessionExecutionTreeRootFacts::new(
             "session-1",
+            new_definition_id(),
             "/repo",
             "/repo",
             ProviderKind::Codex,
@@ -260,11 +267,12 @@ mod detail_round_trip_tests {
         .unwrap()
         .started;
         let detail = fact_codec::encode_detail(&fact).unwrap();
+        let encoded: serde_json::Value = serde_json::from_str(&detail).unwrap();
         assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&detail).unwrap()["root"]["definition"]
-                ["entry"],
-            "session"
+            encoded["root"]["definition"]["entry"],
+            encoded["definitionId"]
         );
+        assert_eq!(encoded["root"]["definition"]["nodes"][0]["name"], "session");
         assert_eq!(round_trip(fact.clone()), fact);
     }
 
@@ -273,6 +281,7 @@ mod detail_round_trip_tests {
         // Given
         let fact = SessionExecutionTreeRootFacts::new(
             "session-1",
+            new_definition_id(),
             "/repo",
             "/repo",
             ProviderKind::Codex,
@@ -302,8 +311,9 @@ mod detail_round_trip_tests {
 
     #[test]
     fn test_rootのstarted_provider固有permission値はdetail不一致として拒否する() {
-        let mut fact = SessionExecutionTreeRootFacts::new(
+        let fact = SessionExecutionTreeRootFacts::new(
             "session-1",
+            new_definition_id(),
             "/repo",
             "/repo",
             ProviderKind::Codex,
@@ -311,23 +321,11 @@ mod detail_round_trip_tests {
         )
         .unwrap()
         .started;
-        let NodeFact::Started(StartedFact {
-            worktree: None,
-            root: Some(root),
-            ..
-        }) = &mut fact
-        else {
-            unreachable!();
-        };
-        let NodeKind::Session(spec) = &mut root.definition.as_mut().unwrap().nodes[0].kind else {
-            unreachable!();
-        };
-        spec.permission = Some(crate::domain::workflow::SessionPermission::Auto);
-        let legacy_detail = fact_codec::encode_detail(&fact)
-            .unwrap()
-            .replace(r#""permission":"auto""#, r#""permission":"acceptEdits""#);
-
-        let error = fact_codec::decode("started", &legacy_detail).unwrap_err();
+        let mut detail: serde_json::Value =
+            serde_json::from_str(&fact_codec::encode_detail(&fact).unwrap()).unwrap();
+        detail["root"]["definition"]["nodes"][0]["kind"]["session"]["permission"] =
+            "acceptEdits".into();
+        let error = fact_codec::decode("started", &detail.to_string()).unwrap_err();
 
         assert!(matches!(
             error,
@@ -340,8 +338,13 @@ mod detail_round_trip_tests {
     #[test]
     fn test_子のstarted_fanout座標つき親参照が往復する() {
         let fact = NodeFact::Started(StartedFact {
+            definition_id: new_definition_id(),
             worktree: None,
-            parent: Some(ExecutionParentRef::fanout_child("parent-exec", Some(2), 1)),
+            parent: Some(ExecutionParentRef::fanout_child(
+                NodeExecutionId::new("parent-exec".into()).unwrap(),
+                Some(2),
+                1,
+            )),
             root: None,
         });
         assert_eq!(round_trip(fact.clone()), fact);
@@ -383,7 +386,10 @@ fn test_delegate注入事実_未知fieldの型を問わずchildを復元する()
         // When
         let fact = fact_codec::decode("delegate_result_injected", &detail.to_string()).unwrap();
         // Then
-        assert_eq!(fact, NodeFact::DelegateResultInjected("child-1".into()));
+        assert_eq!(
+            fact,
+            NodeFact::DelegateResultInjected(NodeExecutionId::new("child-1".into()).unwrap())
+        );
     }
 }
 
@@ -480,5 +486,24 @@ fn test_command起動事実_実行環境を往復し旧記録も読める() {
             shell: None,
             cwd: None
         })
+    );
+}
+
+#[test]
+fn item_definition_fact_preserves_source_id_and_index() {
+    let fact = NodeFact::ItemDefinitionsCreated(vec![ItemDefinitionRecord {
+        id: NodeDefinitionId::new("00000000-0000-4000-8000-000000000001").unwrap(),
+        source: NodeDefinitionId::new("00000000-0000-4000-8000-000000000002").unwrap(),
+        item_index: 3,
+    }]);
+    assert_eq!(round_trip(fact.clone()), fact);
+}
+
+#[test]
+fn workflow_value_json_round_trip_preserves_numeric_boundaries() {
+    let value = serde_json::json!({"values":[i64::MIN,u64::MAX,0.5,null,true,"日本語"]});
+    assert_eq!(
+        workflow_value_to_json(&workflow_value_from_json(value.clone())),
+        value
     );
 }

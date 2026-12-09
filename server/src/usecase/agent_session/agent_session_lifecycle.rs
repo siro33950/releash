@@ -190,11 +190,9 @@ impl AgentSessionLifecycleUsecase {
             AgentSessionOpenAction::RemainPaused => Ok(AgentSessionOpenOutcome::Paused),
             AgentSessionOpenAction::RemainArchived => Ok(AgentSessionOpenOutcome::Archived),
             AgentSessionOpenAction::GarbageCollect => {
-                let tree_id = session.session().tree_location().tree_id().to_string();
                 self.remove_gc(
                     session.session().terminal_surface_owner(),
                     agent_session_id,
-                    &tree_id,
                     caller_request_id,
                 )
                 .await?;
@@ -393,7 +391,7 @@ impl AgentSessionLifecycleUsecase {
             .map_err(|error| match error {
                 crate::domain::local_event::LocalEventQueryError::Technical(error) => {
                     AgentSessionLifecycleUsecaseError::Workflow(
-                        crate::domain::workflow::WorkflowError::Technical(error),
+                        crate::domain::workflow::WorkflowError::Technical(error.into()),
                     )
                 }
                 error => AgentSessionLifecycleUsecaseError::Store(error.into()),
@@ -460,12 +458,11 @@ impl AgentSessionLifecycleUsecase {
             .map_err(map_session_error)?;
         let session = self.required(agent_session_id).await?;
         let owner = session.session().terminal_surface_owner();
-        let tree_id = session.session().tree_location().tree_id().to_string();
         session
             .session()
             .authorize_delete()
             .map_err(|_| AgentSessionLifecycleUsecaseError::InvalidOperation)?;
-        self.remove_explicit(owner, agent_session_id, &tree_id, caller_request_id)
+        self.remove_explicit(owner, agent_session_id, caller_request_id)
             .await
     }
 
@@ -543,7 +540,6 @@ impl AgentSessionLifecycleUsecase {
         }
         let session = self.required(agent_session_id).await?;
         let owner = session.session().terminal_surface_owner();
-        let tree_id = session.session().tree_location().tree_id().to_string();
         let presence = self
             .terminal
             .presence(&owner)
@@ -551,7 +547,7 @@ impl AgentSessionLifecycleUsecase {
         if presence != ManagedPtyPresence::ConfirmedAbsent {
             return Err(AgentSessionLifecycleUsecaseError::InvalidOperation);
         }
-        self.remove_gc(owner, agent_session_id, &tree_id, caller_request_id)
+        self.remove_gc(owner, agent_session_id, caller_request_id)
             .await
     }
 
@@ -573,7 +569,6 @@ impl AgentSessionLifecycleUsecase {
             .map_err(map_session_error)?;
         let session = self.required(agent_session_id).await?;
         let owner = session.session().terminal_surface_owner();
-        let tree_id = session.session().tree_location().tree_id().to_string();
         let presence = self
             .terminal
             .presence(&owner)
@@ -581,7 +576,7 @@ impl AgentSessionLifecycleUsecase {
         if session.session().authorize_gc(presence).is_err() {
             return Ok(AgentSessionGarbageCollectionOutcome::Retained);
         }
-        self.remove_gc(owner, agent_session_id, &tree_id, caller_request_id)
+        self.remove_gc(owner, agent_session_id, caller_request_id)
             .await?;
         Ok(AgentSessionGarbageCollectionOutcome::GarbageCollected)
     }
@@ -678,7 +673,6 @@ impl AgentSessionLifecycleUsecase {
         &self,
         owner: TerminalSurfaceOwner,
         agent_session_id: &str,
-        tree_id: &str,
         caller_request_id: &str,
     ) -> Result<(), AgentSessionLifecycleUsecaseError> {
         self.terminal
@@ -693,7 +687,6 @@ impl AgentSessionLifecycleUsecase {
             .await
             .map_err(map_session_error)?;
         self.notify_worktree(owner.workspace_identity().as_str());
-        self.release_deleted_execution_tree(tree_id).await;
         Ok(())
     }
 
@@ -733,7 +726,6 @@ impl AgentSessionLifecycleUsecase {
         &self,
         owner: TerminalSurfaceOwner,
         agent_session_id: &str,
-        tree_id: &str,
         caller_request_id: &str,
     ) -> Result<(), AgentSessionLifecycleUsecaseError> {
         self.terminal
@@ -752,18 +744,7 @@ impl AgentSessionLifecycleUsecase {
             .await
             .map_err(map_session_error)?;
         self.notify_worktree(owner.workspace_identity().as_str());
-        self.release_deleted_execution_tree(tree_id).await;
         Ok(())
-    }
-
-    async fn release_deleted_execution_tree(&self, tree_id: &str) {
-        if let Err(error) = self
-            .execution_trees
-            .release_deleted_execution_tree(tree_id)
-            .await
-        {
-            log::warn!("failed to release deleted execution tree from runtime cache: {error:?}");
-        }
     }
 
     fn notify_worktree(&self, workspace_path: &str) {
@@ -853,7 +834,9 @@ fn map_workflow_error(
         WorkflowError::InvalidState(_) => AgentSessionLifecycleUsecaseError::InvalidOperation,
         WorkflowError::NotFound(_) => AgentSessionLifecycleUsecaseError::NotFound,
         WorkflowError::CorruptStoredState(_) => AgentSessionLifecycleUsecaseError::Corrupt,
-        WorkflowError::Store(kind) => AgentSessionLifecycleUsecaseError::Store(kind),
+        WorkflowError::Technical(crate::domain::workflow::WorkflowTechnicalFailure::Store(
+            kind,
+        )) => AgentSessionLifecycleUsecaseError::Store(kind),
         error => AgentSessionLifecycleUsecaseError::Workflow(error),
     }
 }

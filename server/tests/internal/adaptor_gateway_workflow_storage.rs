@@ -429,7 +429,7 @@ nodes:
     std::fs::write(&file_path, yaml).unwrap();
     let wf = load_workflow(&file_path, dir).unwrap();
     let resolved = resolve_and_validate_workflow_facets(&wf, dir).unwrap();
-    let contents = resolved.for_node("main").unwrap();
+    let contents = &resolved.iter().find(|(name, _)| name == "main").unwrap().1;
     assert_eq!(contents.policy.as_deref(), Some("POLICY_BODY"));
     assert_eq!(contents.instruction.as_deref(), Some("INSTRUCTION_BODY"));
 }
@@ -499,7 +499,7 @@ nodes:
     let wf = load_workflow(&file_path, dir).unwrap();
     let resolved = resolve_and_validate_workflow_facets(&wf, dir).unwrap();
 
-    let lead_contents = resolved.for_node("lead").unwrap();
+    let lead_contents = &resolved.iter().find(|(name, _)| name == "lead").unwrap().1;
     assert_eq!(lead_contents.policy.as_deref(), Some("POLICY"));
     assert_eq!(
         lead_contents.knowledge,
@@ -508,7 +508,11 @@ nodes:
     assert_eq!(lead_contents.instruction.as_deref(), Some("INSTRUCTION"));
 
     for child_name in ["c1", "c2"] {
-        let child_contents = resolved.for_node(child_name).unwrap();
+        let child_contents = &resolved
+            .iter()
+            .find(|(name, _)| name == child_name)
+            .unwrap()
+            .1;
         assert_eq!(child_contents.policy.as_deref(), Some("CHILD_POLICY"));
         assert_eq!(
             child_contents.knowledge,
@@ -792,7 +796,10 @@ pub fn test_定義一覧と診断_名前の集合が一致し同名の両形式�
     };
     fs::write(
         dir.join("valid-yaml.yml"),
-        serde_saphyr::to_string(&valid).unwrap(),
+        serde_saphyr::to_string(
+            &releashd::test_support::integration::workflow::definition_yaml(&valid),
+        )
+        .unwrap(),
     )
     .unwrap();
     fs::write(
@@ -805,9 +812,11 @@ pub fn test_定義一覧と診断_名前の集合が一致し同名の両形式�
     let mismatch = sample_workflow("body-name", false);
     fs::write(
         dir.join("file-stem.yml"),
-        serde_saphyr::to_string(&mismatch)
-            .unwrap()
-            .replace("review-acceptance", "missing-instruction"),
+        serde_saphyr::to_string(
+            &releashd::test_support::integration::workflow::definition_yaml(&mismatch),
+        )
+        .unwrap()
+        .replace("review-acceptance", "missing-instruction"),
     )
     .unwrap();
     fs::write(dir.join("broken.yml"), "[broken").unwrap();
@@ -820,7 +829,10 @@ pub fn test_定義一覧と診断_名前の集合が一致し同名の両形式�
     valid.name = builtin.clone();
     fs::write(
         dir.join(format!("{builtin}.yml")),
-        serde_saphyr::to_string(&valid).unwrap(),
+        serde_saphyr::to_string(
+            &releashd::test_support::integration::workflow::definition_yaml(&valid),
+        )
+        .unwrap(),
     )
     .unwrap();
     // When
@@ -914,6 +926,9 @@ fn seed_workflow(
 ) -> std::io::Result<()> {
     std::fs::write(
         dir.join(format!("{}.yml", workflow.name)),
-        serde_saphyr::to_string(workflow).unwrap(),
+        serde_saphyr::to_string(
+            &releashd::test_support::integration::workflow::definition_yaml(workflow),
+        )
+        .unwrap(),
     )
 }

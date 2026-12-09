@@ -2,6 +2,7 @@ use super::*;
 use wire::command_request::Command as C;
 use wire::command_result::Command as R;
 
+const BEFORE_DEFINITION_IDS: &str = "00000000-0000-4000-8000-000000000007";
 const UNKNOWN: &str = "00000000-0000-4000-8000-000000000001";
 const DELETE_UNKNOWN: &str = "00000000-0000-4000-8000-000000000006";
 const SHAPE: &str = "00000000-0000-4000-8000-000000000002";
@@ -143,6 +144,17 @@ async fn test_読めない実行木と同じworktreeで一覧と詳細と開始�
     .await;
     quit(&mut daemon, &mut socket).await;
     let db = rusqlite::Connection::open(root.join("local-event-store.sqlite3")).unwrap();
+    let old_start = serde_json::json!({"root": {
+        "repositoryRoot": repo, "workspaceIdentity": path, "worktreePath": path,
+        "request": "", "workflowName": "before-ids", "launchedAs": "workflow",
+        "definition": {"name": "before-ids", "description": "legacy", "entry": "main",
+                       "nodes": {"main": {"command": "printf ok"}}}
+    }});
+    db.execute(
+        "INSERT INTO node_events (tree_id, seq, node_execution_id, node_name, kind, attempt, event_type, detail, timestamp)
+         VALUES (?1, 1, ?1, 'main', 'command', 1, 'started', ?2, 1)",
+        [BEFORE_DEFINITION_IDS, &old_start.to_string()],
+    ).unwrap();
     for id in [UNKNOWN, DELETE_UNKNOWN, SHAPE, DEFINITION, UNOWNED, STATE] {
         assert_eq!(db.execute("INSERT INTO node_events SELECT ?2,seq,?2,NULL,node_name,kind,attempt,event_type,session_id,detail,timestamp FROM node_events WHERE tree_id=?1 AND seq=1", [&healthy[..],id]).unwrap(),1);
     }
@@ -164,7 +176,12 @@ async fn test_読めない実行木と同じworktreeで一覧と詳細と開始�
     ] {
         db.execute("INSERT INTO node_events SELECT tree_id,(SELECT max(seq)+1 FROM node_events WHERE tree_id=?1),node_execution_id,parent_id,node_name,kind,attempt,?2,NULL,?3,timestamp FROM node_events WHERE tree_id=?1 AND seq=1",[id,kind,detail]).unwrap();
     }
-    db.execute("INSERT INTO node_events SELECT tree_id,2,'absent-child',node_execution_id,'missing',kind,attempt,'started',NULL,'{}',timestamp FROM node_events WHERE tree_id=?1 AND seq=1",[STATE]).unwrap();
+    let missing_definition = uuid::Uuid::new_v4().to_string();
+    db.execute(
+        "INSERT INTO node_events SELECT tree_id,2,'absent-child',node_execution_id,'missing',kind,attempt,'started',NULL,json_object('definitionId',?2),timestamp FROM node_events WHERE tree_id=?1 AND seq=1",
+        [STATE, &missing_definition],
+    )
+    .unwrap();
     assert!(db.execute("DELETE FROM node_events WHERE tree_id=?1 AND seq >= (SELECT min(seq) FROM node_events WHERE tree_id=?1 AND node_name='second' AND event_type='started')",[&recovery]).unwrap()>0);
     drop(db);
     // When
@@ -182,6 +199,10 @@ async fn test_読めない実行木と同じworktreeで一覧と詳細と開始�
         .executions
         .iter()
         .any(|e| e.id == healthy && e.status == "attention"));
+    assert!(tree
+        .unreadable_executions
+        .iter()
+        .any(|row| row.execution_id == BEFORE_DEFINITION_IDS));
     let attention = wire::workspace_status_classification::Value::Attention as i32;
     assert!(tree
         .snapshot

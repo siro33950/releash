@@ -358,6 +358,8 @@ impl LocalEventStoreConfig {
 
 /// The permanent SQLite local event store.
 pub struct LocalEventStore {
+    #[cfg(feature = "test-support")]
+    query_count: std::sync::atomic::AtomicUsize,
     registry: Arc<EventCodecRegistry>,
     fault: Arc<FaultInjector>,
     clock: Arc<dyn StoreClock>,
@@ -682,6 +684,8 @@ impl LocalEventStore {
             queue,
             readers,
             query_context,
+            #[cfg(feature = "test-support")]
+            query_count: Default::default(),
             installation_id,
             writer_worker,
             reader_workers,
@@ -878,11 +882,19 @@ impl LocalEventStore {
         }
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn query_count(&self) -> usize {
+        self.query_count.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub async fn submit_query<T, F>(&self, run: F) -> Result<T, LocalEventQueryError>
     where
         T: Send + 'static,
         F: FnOnce(&rusqlite::Connection) -> Result<T, LocalEventQueryError> + Send + 'static,
     {
+        #[cfg(feature = "test-support")]
+        self.query_count
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.readers.submit(run).await
     }
 

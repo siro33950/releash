@@ -3,8 +3,8 @@ use super::*;
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(super) struct DelegateRuntime {
     pub(super) iterations: u32,
-    pub(super) last_child: Option<String>,
-    pub(super) previous_child: Option<String>,
+    pub(super) last_child: Option<NodeExecutionId>,
+    pub(super) previous_child: Option<NodeExecutionId>,
     pub(super) phase: DelegatePhase,
 }
 
@@ -27,21 +27,19 @@ impl DelegateRuntime {
 
     pub(super) fn prepare_artifact(
         &mut self,
-        delegate: &crate::domain::workflow::SessionDelegate,
-        mut value: serde_json::Value,
-        last_child_artifact: Option<&serde_json::Value>,
-    ) -> Option<serde_json::Value> {
+        delegate: &crate::domain::workflow::ResolvedSessionDelegate,
+        value: WorkflowValue,
+        last_child_artifact: Option<&WorkflowValue>,
+    ) -> Option<WorkflowValue> {
         if self.phase != DelegatePhase::AcceptingSubmission {
             return None;
         }
         let child = if self.iterations >= delegate.max_iterations {
-            last_child_artifact
-                .cloned()
-                .unwrap_or(serde_json::Value::Null)
+            last_child_artifact.cloned().unwrap_or(WorkflowValue::Null)
         } else {
-            serde_json::Value::Null
+            WorkflowValue::Null
         };
-        value.as_object_mut()?.insert("child".into(), child);
+        let value = value.with_field("child", child)?;
         self.phase = if self.iterations >= delegate.max_iterations {
             DelegatePhase::Complete
         } else {
@@ -52,50 +50,51 @@ impl DelegateRuntime {
 
     pub(super) fn inherit_pending_result(
         &self,
-        artifact: Option<&serde_json::Value>,
+        artifact: Option<&WorkflowValue>,
         signals: NodeCompletionSignalState,
-    ) -> Option<(Self, Option<serde_json::Value>, NodeCompletionSignalState)> {
+    ) -> Option<(Self, Option<WorkflowValue>, NodeCompletionSignalState)> {
         self.has_pending_result()
             .then(|| (self.clone(), artifact.cloned(), signals))
     }
 
     pub(super) fn settle_child(
         &mut self,
-        delegate: &crate::domain::workflow::SessionDelegate,
-        child_id: &str,
-        parent: Option<&serde_json::Value>,
-        child: Option<&serde_json::Value>,
-    ) -> Result<Option<serde_json::Value>, crate::domain::workflow::WorkflowError> {
-        if self.last_child.as_deref() != Some(child_id) {
+        delegate: &crate::domain::workflow::ResolvedSessionDelegate,
+        child_id: &NodeExecutionId,
+        parent: Option<&WorkflowValue>,
+        child: Option<&WorkflowValue>,
+    ) -> Result<Option<WorkflowValue>, crate::domain::workflow::WorkflowError> {
+        if self.last_child.as_ref() != Some(child_id) {
             return Ok(None);
         }
         let child = child.ok_or_else(|| {
             crate::domain::workflow::WorkflowError::invalid_state("delegate child has no Artifact")
         })?;
-        let mut artifact = parent.cloned().ok_or_else(|| {
-            crate::domain::workflow::WorkflowError::invalid_state("delegate parent has no Artifact")
-        })?;
-        artifact
-            .as_object_mut()
+        let artifact = parent
+            .ok_or_else(|| {
+                crate::domain::workflow::WorkflowError::invalid_state(
+                    "delegate parent has no Artifact",
+                )
+            })?
+            .with_field("child", child.clone())
             .ok_or_else(|| {
                 crate::domain::workflow::WorkflowError::invalid_state(
                     "delegate Artifact is not an object",
                 )
-            })?
-            .insert("child".into(), child.clone());
+            })?;
         self.child_completed(delegate_predicate(delegate, Some(&artifact)));
         Ok(Some(artifact))
     }
 
-    pub(super) fn child_started(&mut self, child: &str) {
+    pub(super) fn child_started(&mut self, child: &NodeExecutionId) {
         self.iterations += 1;
         self.previous_child = self.last_child.take();
-        self.last_child = Some(child.to_string());
+        self.last_child = Some(child.clone());
         self.phase = DelegatePhase::WaitingChild;
     }
 
-    pub(super) fn child_restarted(&mut self, child: &str) {
-        self.last_child = Some(child.to_string());
+    pub(super) fn child_restarted(&mut self, child: &NodeExecutionId) {
+        self.last_child = Some(child.clone());
         self.phase = DelegatePhase::WaitingChild;
     }
 
@@ -118,17 +117,17 @@ impl DelegateRuntime {
         &self,
         status: RuntimeNodeExecutionStatus,
         signals: NodeCompletionSignalState,
-    ) -> Option<&str> {
+    ) -> Option<&NodeExecutionId> {
         (self.phase == DelegatePhase::InjectResult
             && signals.is_ready()
             && status == RuntimeNodeExecutionStatus::Running)
-            .then_some(self.last_child.as_deref())
+            .then_some(self.last_child.as_ref())
             .flatten()
     }
 
     pub(super) fn inject_result(
         &mut self,
-        child: &str,
+        child: &NodeExecutionId,
         status: RuntimeNodeExecutionStatus,
         signals: &mut NodeCompletionSignalState,
     ) -> bool {
@@ -162,9 +161,9 @@ impl DelegateRuntime {
 }
 
 fn delegate_continuation<'a>(
-    parent: &'a str,
-    nodes: impl Iterator<Item = (&'a str, Option<&'a str>)>,
-) -> &'a str {
+    parent: &'a NodeExecutionId,
+    nodes: impl Iterator<Item = (&'a NodeExecutionId, Option<&'a NodeExecutionId>)>,
+) -> &'a NodeExecutionId {
     let mut continuations = DelegateContinuations::default();
     for (id, predecessor) in nodes {
         continuations.record(id, predecessor);
@@ -211,43 +210,43 @@ impl<T: Clone + Eq + std::hash::Hash> DelegateContinuations<T> {
 }
 
 fn delegate_predicate(
-    delegate: &crate::domain::workflow::SessionDelegate,
-    artifact: Option<&serde_json::Value>,
+    delegate: &crate::domain::workflow::ResolvedSessionDelegate,
+    artifact: Option<&WorkflowValue>,
 ) -> bool {
     delegate.when.evaluate(&mut |field| {
         crate::domain::workflow::FieldPath::from_dotted(field)
             .ok()
             .and_then(|path| workflow_reference::resolve_value_at_path(artifact?, &path))
-            .and_then(serde_json::Value::as_bool)
+            .and_then(WorkflowValue::as_bool)
             .unwrap_or(false)
     })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DelegateInjection {
-    pub node_execution_id: String,
-    pub child_execution_id: String,
+    pub node_execution_id: NodeExecutionId,
+    pub child_execution_id: NodeExecutionId,
 }
 
 impl ExecutionTree {
-    pub fn is_delegate_parent(&self, id: &str) -> bool {
+    pub fn is_delegate_parent(&self, id: &NodeExecutionId) -> bool {
         self.node_execution(id)
-            .and_then(|execution| self.node_definition(&execution.node_name))
+            .and_then(|execution| self.node_definition(&execution.definition_id))
             .is_some_and(|node| node.completion.delegate.is_some())
     }
 
-    pub fn delegate_waits_for_child(&self, id: &str) -> bool {
+    pub fn delegate_waits_for_child(&self, id: &NodeExecutionId) -> bool {
         self.delegates
             .get(id)
             .is_some_and(DelegateRuntime::waits_for_child)
     }
 
-    fn delegate_predicate(&self, id: &str) -> bool {
+    fn delegate_predicate(&self, id: &NodeExecutionId) -> bool {
         let Some(execution) = self.node_execution(id) else {
             return false;
         };
         let Some(delegate) = self
-            .node_definition(&execution.node_name)
+            .node_definition(&execution.definition_id)
             .and_then(|node| node.completion.delegate.as_ref())
         else {
             return false;
@@ -257,9 +256,9 @@ impl ExecutionTree {
 
     pub(super) fn accept_submitted_artifact(
         &mut self,
-        id: &str,
+        id: &NodeExecutionId,
         result: Option<String>,
-        value: serde_json::Value,
+        value: WorkflowValue,
         contract: Option<String>,
         timestamp: f64,
     ) -> Option<TransitionOutcome> {
@@ -272,98 +271,124 @@ impl ExecutionTree {
 
     fn prepare_delegate_submission(
         &mut self,
-        id: &str,
-        value: serde_json::Value,
-    ) -> Option<serde_json::Value> {
+        id: &NodeExecutionId,
+        value: WorkflowValue,
+    ) -> Option<WorkflowValue> {
         if !self.is_delegate_parent(id) {
             return Some(value);
         }
         let node = self.node_execution(id)?;
         let delegate = self
-            .node_definition(&node.node_name)?
+            .node_definition(&node.definition_id)?
             .completion
             .delegate
             .as_ref()?;
         let mut state = self.delegates.get(id).cloned().unwrap_or_default();
         let last = state
             .last_child
-            .as_deref()
+            .as_ref()
             .and_then(|id| self.node_execution(id))
             .and_then(|node| node.artifact.as_ref());
         let value = state.prepare_artifact(delegate, value, last)?;
-        self.delegates.insert(id.to_string(), state);
+        self.delegates.insert(id.clone(), state);
         Some(value)
     }
 
-    fn evaluate_delegate_submission(&mut self, id: &str) {
+    fn evaluate_delegate_submission(&mut self, id: &NodeExecutionId) {
         let predicate = self.delegate_predicate(id);
         if let Some(state) = self.delegates.get_mut(id) {
             state.submitted(predicate);
         }
     }
 
-    pub(super) fn delegate_child_started(&mut self, parent: &str, child: &str) {
+    pub(super) fn delegate_child_started(
+        &mut self,
+        parent: &NodeExecutionId,
+        child: &NodeExecutionId,
+    ) {
         self.delegates
-            .entry(parent.to_string())
+            .entry(parent.clone())
             .or_default()
             .child_started(child);
     }
 
-    pub(super) fn delegate_bindings(&self, parent_id: &str) -> Vec<(String, serde_json::Value)> {
+    /// delegate の child を始めるときの入力束縛を決める。
+    ///
+    /// 供給元は、親 Session の入力束縛、`request`、親 Session の Artifact（直前の child の
+    /// Artifact を `child` に含む）である。親の Artifact は親の定義を指す供給元で解決する。
+    pub(super) fn delegate_bindings(
+        &self,
+        parent_id: &NodeExecutionId,
+    ) -> Vec<(String, WorkflowValue)> {
         let Some(parent) = self.node_execution(parent_id) else {
             return Vec::new();
         };
-        let Some(node) = self.node_definition(&parent.node_name) else {
+        let Some(node) = self.node_definition(&parent.definition_id) else {
             return Vec::new();
         };
         let Some(delegate) = &node.completion.delegate else {
             return Vec::new();
         };
-        let mut values: HashMap<_, _> = self
+        let bindings: HashMap<_, _> = self
             .leaf_start_for(parent_id)
             .map(|leaf| leaf.bindings.into_iter().collect())
             .unwrap_or_default();
-        values.insert(
-            "request".into(),
-            serde_json::Value::String(self.request.clone().unwrap_or_default()),
-        );
-        if let Some(mut artifact) = parent.artifact.clone() {
-            if let Some(last) = self
-                .delegates
-                .get(parent_id)
-                .and_then(|state| {
-                    if state.phase == DelegatePhase::StartChild {
-                        state.last_child.as_deref()
-                    } else {
-                        state.previous_child.as_deref()
-                    }
-                })
-                .and_then(|id| self.node_execution(id))
-                .and_then(|child| child.artifact.clone())
-            {
-                if let Some(object) = artifact.as_object_mut() {
-                    object.insert("child".into(), last);
+        let request = WorkflowValue::String(self.request.clone().unwrap_or_default());
+        let child = self
+            .delegates
+            .get(parent_id)
+            .and_then(|state| {
+                if state.phase == DelegatePhase::StartChild {
+                    state.last_child.as_ref()
+                } else {
+                    state.previous_child.as_ref()
                 }
-            }
-            values.insert(node.name.clone(), artifact);
-        }
-        workflow_reference::resolve_entry_bindings(Some(&delegate.child_entry()), &values)
+            })
+            .and_then(|id| self.node_execution(id))
+            .and_then(|child| child.artifact.as_ref());
+        let artifact = parent.artifact.as_ref().map(|value| {
+            child
+                .and_then(|child| value.with_field("child", child.clone()))
+                .unwrap_or_else(|| value.clone())
+        });
+        delegate
+            .inputs
+            .iter()
+            .filter_map(|(name, source)| {
+                use crate::domain::workflow::ResolvedInputSource as Source;
+                let (value, path) = match source {
+                    Source::Request { field_path } => (&request, field_path),
+                    Source::ParentParameter {
+                        parameter,
+                        field_path,
+                    } => (bindings.get(parameter)?, field_path),
+                    Source::NodeArtifact { node, field_path } if node == &parent.definition_id => {
+                        (artifact.as_ref()?, field_path)
+                    }
+                    _ => return None,
+                };
+                Some((
+                    name.clone(),
+                    workflow_reference::resolve_value_at_path(value, path)?.clone(),
+                ))
+            })
+            .collect()
     }
 
     pub(super) fn settle_delegate_child(
         &mut self,
-        parent_id: &str,
-        child_id: &str,
+        parent_id: &NodeExecutionId,
+        child_id: &NodeExecutionId,
         effects: &mut AdvanceEffects<'_>,
         timestamp: f64,
     ) -> Result<(), crate::domain::workflow::WorkflowError> {
-        let parent_id = self.delegate_continuation_parent(parent_id).to_string();
-        let parent_id = parent_id.as_str();
+        let parent_id = self.delegate_continuation_parent(parent_id).clone();
+        let parent_id = &parent_id;
         let parent = self.node_execution(parent_id).ok_or_else(|| {
             crate::domain::workflow::WorkflowError::invalid_state("delegate parent is missing")
         })?;
         let delegate = self
-            .node_definition(&parent.node_name)
+            .node_definition(&parent.definition_id)
             .and_then(|node| node.completion.delegate.as_ref())
             .ok_or_else(|| {
                 crate::domain::workflow::WorkflowError::invalid_state(
@@ -382,19 +407,24 @@ impl ExecutionTree {
             return Ok(());
         };
         self.record_pending_result(parent_id, None, Some(artifact), None, None, timestamp);
-        self.delegates.insert(parent_id.to_string(), state);
+        self.delegates.insert(parent_id.clone(), state);
         match effects {
             AdvanceEffects::Derive => self
                 .derive_session_settlement(parent_id, timestamp)
                 .map_err(crate::domain::workflow::WorkflowError::invalid_state),
             AdvanceEffects::Live {
                 new_id,
-                events,
+                new_definition_id,
+                facts,
                 starts,
             } => {
-                let applied =
-                    self.apply_node_completion_handshake(parent_id, *new_id, timestamp)?;
-                events.extend(applied.events);
+                let applied = self.apply_node_completion_handshake(
+                    parent_id,
+                    *new_id,
+                    *new_definition_id,
+                    timestamp,
+                )?;
+                facts.extend(applied.facts);
                 if let Some(ExecutionAdvanceDecision::StartNodes(next)) = applied.advance {
                     starts.extend(next);
                 }
@@ -403,20 +433,25 @@ impl ExecutionTree {
         }
     }
 
-    pub(super) fn delegate_continuation_parent<'a>(&'a self, parent_id: &'a str) -> &'a str {
+    pub(super) fn delegate_continuation_parent<'a>(
+        &'a self,
+        parent_id: &'a NodeExecutionId,
+    ) -> &'a NodeExecutionId {
         let predecessors = predecessors_by_successor(&self.runtime.node_executions);
         delegate_continuation(
             parent_id,
-            self.runtime.node_executions.iter().map(|node| {
-                (
-                    node.id.as_str(),
-                    predecessors.get(node.id.as_str()).copied(),
-                )
-            }),
+            self.runtime
+                .node_executions
+                .iter()
+                .map(|node| (&node.id, predecessors.get(&node.id).copied())),
         )
     }
 
-    pub(super) fn inherit_pending_delegate_result(&mut self, previous_id: &str, next_id: &str) {
+    pub(super) fn inherit_pending_delegate_result(
+        &mut self,
+        previous_id: &NodeExecutionId,
+        next_id: &NodeExecutionId,
+    ) {
         let Some(previous) = self.node_execution(previous_id) else {
             return;
         };
@@ -437,10 +472,13 @@ impl ExecutionTree {
             .unwrap();
         next.artifact = artifact;
         next.completion_signals = completion_signals;
-        self.delegates.insert(next_id.to_string(), state);
+        self.delegates.insert(next_id.clone(), state);
     }
 
-    pub fn pending_delegate_injection(&self, parent_id: &str) -> Option<DelegateInjection> {
+    pub fn pending_delegate_injection(
+        &self,
+        parent_id: &NodeExecutionId,
+    ) -> Option<DelegateInjection> {
         if !self.is_active() {
             return None;
         }
@@ -448,8 +486,8 @@ impl ExecutionTree {
         let parent = self.node_execution(parent_id)?;
         let child = state.pending_injection(parent.status, parent.completion_signals)?;
         Some(DelegateInjection {
-            node_execution_id: parent_id.to_string(),
-            child_execution_id: child.to_string(),
+            node_execution_id: parent_id.clone(),
+            child_execution_id: child.clone(),
         })
     }
 
@@ -461,17 +499,21 @@ impl ExecutionTree {
             .collect()
     }
 
+    /// delegate の子の結果を、親の Session へ渡したことを受け付ける。
+    ///
+    /// 記録する事実として、結果を渡した事実（`DelegateResultInjected`）を返す。
+    /// 渡す結果が保留されていないときは None を返す。
     pub fn record_delegate_injected(
         &mut self,
         injection: &DelegateInjection,
         timestamp: f64,
-    ) -> TransitionOutcome {
+    ) -> Result<Option<PendingNodeFact>, crate::domain::workflow::WorkflowError> {
         if self
             .pending_delegate_injection(&injection.node_execution_id)
             .as_ref()
             != Some(injection)
         {
-            return TransitionOutcome::NotApplicable;
+            return Ok(None);
         }
         let parent = self
             .runtime
@@ -488,7 +530,12 @@ impl ExecutionTree {
                 &mut parent.completion_signals,
             );
         self.runtime.updated_at = timestamp;
-        TransitionOutcome::Applied
+        self.node_fact(
+            &injection.node_execution_id,
+            NodeFact::DelegateResultInjected(injection.child_execution_id.clone()),
+            timestamp,
+        )
+        .map(Some)
     }
 }
 

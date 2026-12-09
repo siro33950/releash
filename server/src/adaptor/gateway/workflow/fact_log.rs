@@ -1,13 +1,11 @@
 //! 統一 Node 事実ログ（node_events）への gateway。
 //!
-//! 書き込み: エンジンが発するイベント列から純粋事実のみを行へ写像して
-//! append する。実行木の完了は同じイベント列の事実と原子的に記録し、
-//! Node の承認要求や合成子の導出成果は永続化しない。
+//! 書き込み: domain が作った事実を行へ写して append する。実行木の完了は、
+//! 同じ列の事実と原子的に記録する。
 //! 読み出し: tree 単位の行列を [`NodeFactRecord`] へ復元し、状態導出は
 //! domain の fold（`fact_replay`）に委ねる。
 
 use crate::adaptor::gateway::workflow::fact_codec;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::adaptor::gateway::local_event_store::node_events::{
@@ -17,12 +15,8 @@ use crate::adaptor::gateway::local_event_store::read_only::LocalEventReadStore;
 use crate::adaptor::gateway::local_event_store::LocalEventStore;
 use crate::domain::local_event::LocalEventQueryError;
 use crate::domain::workflow::{
-    ApprovalGrantedFact, ArtifactProducedFact, CommandSpawnedFact, ExecutionTreeLaunch, NodeFact,
-    NodeFactMeta, NodeFactRecord, NodeKindName, ProcessExitedFact, RuntimeFailureObservedFact,
-    SessionAttachedFact, StartedFact, StopReceivedFact, SubmitReceivedFact, TreeRootFact,
-    WorkflowEvent,
+    NodeFact, NodeFactMeta, NodeFactRecord, NodeKindName, PendingNodeFact,
 };
-use crate::domain::workspace_tree::WorkspaceIdentity;
 
 #[derive(Debug, thiserror::Error)]
 pub enum FactReadError {
@@ -51,13 +45,13 @@ impl From<FactReadError> for LocalEventQueryError {
 impl From<FactReadError> for crate::domain::workflow::WorkflowError {
     fn from(error: FactReadError) -> Self {
         match error {
-            FactReadError::Query(error) => Self::Store(error.into()),
+            FactReadError::Query(error) => {
+                Self::Technical(crate::domain::failure::StorageFailure::from(error).into())
+            }
             FactReadError::Corrupt(message) => Self::CorruptStoredState(message),
         }
     }
 }
-
-const MAX_RECONCILIATION_ADVANCE_ROUNDS: usize = 4_096;
 
 fn kind_column(kind: NodeKindName) -> &'static str {
     match kind {
@@ -150,12 +144,12 @@ pub async fn resolve_unknown_append(
         .await
 }
 
-fn pending_row(
-    meta: &FactRowMeta,
-    tree_id: &str,
-    fact: &NodeFact,
-    timestamp: f64,
-) -> Result<PendingFactRow, String> {
+fn pending_row(pending: &PendingNodeFact) -> Result<PendingFactRow, String> {
+    let PendingNodeFact {
+        meta,
+        timestamp,
+        fact,
+    } = pending;
     let session_id = match fact {
         NodeFact::SessionAttached(fact) => Some(fact.session_id.clone()),
         _ => None,
@@ -164,9 +158,9 @@ fn pending_row(
         .map_err(|error| format!("node fact encode failed: {error}"))?;
     Ok(PendingFactRow {
         row: NewNodeEventRow {
-            tree_id: tree_id.to_string(),
-            node_execution_id: meta.node_execution_id.clone(),
-            parent_id: meta.parent_id.clone(),
+            tree_id: meta.tree_id.clone(),
+            node_execution_id: meta.node_execution_id.to_string(),
+            parent_id: meta.parent_id.as_ref().map(ToString::to_string),
             node_name: meta.node_name.clone(),
             kind: kind_column(meta.kind).to_string(),
             attempt: i64::from(meta.attempt),
@@ -178,299 +172,23 @@ fn pending_row(
     })
 }
 
-/// 行の同定カラム（イベントが運ばない分は既存行から補完する）。
-#[derive(Debug, Clone)]
-struct FactRowMeta {
-    node_execution_id: String,
-    parent_id: Option<String>,
-    node_name: String,
-    kind: NodeKindName,
-    attempt: u32,
+/// 保存された NodeExecution の ID `value` を読む。空か空白だけなら、読めない記録として失敗する。
+fn stored_node_execution_id(
+    value: &str,
+) -> Result<crate::domain::workflow::NodeExecutionId, String> {
+    crate::domain::workflow::NodeExecutionId::new(value.to_string())
+        .map_err(|_| format!("stored node_execution_id '{value}' is invalid"))
 }
 
-/// イベント列から事実行への写像。
-///
-/// - 事実でないイベント（遷移・観測の導出・合成子の導出成果）は行にしない。
-/// - command の完了は process_exited、runtime が確定した NodeFailed は
-///   runtime_failure_observed として写像する。
-/// - meta をイベントが運ばない事実は、同一バッチ内の started か、既存の
-///   node_events 行（`lookup`）から同定カラムを補完する。
-fn fact_rows_for_events(
-    events: &[WorkflowEvent],
-    mut lookup: impl FnMut(&str) -> Result<Option<FactRowMeta>, FactReadError>,
-    mut root_lookup: impl FnMut(&str) -> Result<Option<FactRowMeta>, FactReadError>,
-) -> Result<Vec<PendingFactRow>, FactReadError> {
-    let mut rows: Vec<PendingFactRow> = Vec::new();
-    let mut batch_meta: HashMap<String, FactRowMeta> = HashMap::new();
-    let mut pending_root: Option<TreeRootFact> = None;
-    let mut batch_roots: HashMap<String, FactRowMeta> = HashMap::new();
-
-    let mut resolve = |batch_meta: &HashMap<String, FactRowMeta>,
-                       node_execution_id: &str|
-     -> Result<FactRowMeta, FactReadError> {
-        if let Some(meta) = batch_meta.get(node_execution_id) {
-            return Ok(meta.clone());
-        }
-        lookup(node_execution_id)?.ok_or_else(|| {
-            FactReadError::Corrupt(format!(
-                "node fact references unknown node_execution_id {node_execution_id}"
-            ))
-        })
-    };
-
-    for event in events {
-        let tree_id = event.execution_id();
-        let timestamp = event.timestamp();
-        match event {
-            WorkflowEvent::ExecutionStarted {
-                repository_root,
-                worktree_path,
-                request,
-                definition,
-                ..
-            } => {
-                pending_root = Some(TreeRootFact {
-                    repository_root: repository_root.clone(),
-                    workspace_identity: WorkspaceIdentity::new(worktree_path).as_str().to_string(),
-                    worktree_path: worktree_path.clone(),
-                    request: request.clone(),
-                    workflow_name: definition.name.clone(),
-                    definition: Some(definition.clone()),
-                    launched_as: ExecutionTreeLaunch::Workflow,
-                });
-            }
-            WorkflowEvent::NodeStarted {
-                worktree,
-                node_execution_id,
-                node_name,
-                kind,
-                attempt,
-                parent,
-                ..
-            } => {
-                let meta = FactRowMeta {
-                    node_execution_id: node_execution_id.clone(),
-                    parent_id: parent.as_ref().map(|parent| parent.parent_id.clone()),
-                    node_name: node_name.clone(),
-                    kind: *kind,
-                    attempt: *attempt,
-                };
-                let root = if parent.is_none() {
-                    batch_roots
-                        .entry(tree_id.to_string())
-                        .or_insert_with(|| meta.clone());
-                    pending_root.take().map(Box::new)
-                } else {
-                    None
-                };
-                let fact = NodeFact::Started(StartedFact {
-                    worktree: worktree.clone(),
-                    parent: parent.clone(),
-                    root,
-                });
-                rows.push(pending_row(&meta, tree_id, &fact, timestamp)?);
-                batch_meta.insert(node_execution_id.clone(), meta);
-            }
-            WorkflowEvent::SessionAttached {
-                node_execution_id,
-                session_id,
-                ..
-            } => {
-                let meta = resolve(&batch_meta, node_execution_id)?;
-                // engine 経由の attach は spawn 時に node の初期指示を配送する
-                // （prepare が常に指示を渡す）ため、配送済みとして記録する。
-                let fact = NodeFact::SessionAttached(SessionAttachedFact {
-                    session_id: session_id.clone(),
-                    provider_session_id: None,
-                    transcript_ref: None,
-                    initial_instruction_admitted: true,
-                });
-                rows.push(pending_row(&meta, tree_id, &fact, timestamp)?);
-            }
-            WorkflowEvent::DelegateResultInjected {
-                node_execution_id,
-                child_execution_id,
-                ..
-            } => {
-                let meta = resolve(&batch_meta, node_execution_id)?;
-                rows.push(pending_row(
-                    &meta,
-                    tree_id,
-                    &NodeFact::DelegateResultInjected(child_execution_id.clone()),
-                    timestamp,
-                )?);
-            }
-            WorkflowEvent::NodeSubmitReceived {
-                node_execution_id, ..
-            } => {
-                let meta = resolve(&batch_meta, node_execution_id)?;
-                let fact = NodeFact::SubmitReceived(SubmitReceivedFact { request_id: None });
-                rows.push(pending_row(&meta, tree_id, &fact, timestamp)?);
-            }
-            WorkflowEvent::NodeStopReceived {
-                node_execution_id, ..
-            } => {
-                let meta = resolve(&batch_meta, node_execution_id)?;
-                let fact = NodeFact::StopReceived(StopReceivedFact {
-                    result_summary: None,
-                    token_usage: None,
-                });
-                rows.push(pending_row(&meta, tree_id, &fact, timestamp)?);
-            }
-            WorkflowEvent::NodeRetryRequested {
-                node_execution_id, ..
-            } => {
-                let meta = resolve(&batch_meta, node_execution_id)?;
-                rows.push(pending_row(
-                    &meta,
-                    tree_id,
-                    &NodeFact::RetryRequested,
-                    timestamp,
-                )?);
-            }
-            WorkflowEvent::CommandSpawned {
-                node_execution_id,
-                display_command,
-                shell,
-                cwd,
-                ..
-            } => {
-                let meta = resolve(&batch_meta, node_execution_id)?;
-                let fact = NodeFact::CommandSpawned(CommandSpawnedFact {
-                    display_command: display_command.clone(),
-                    shell: shell.clone(),
-                    cwd: cwd.clone(),
-                });
-                rows.push(pending_row(&meta, tree_id, &fact, timestamp)?);
-            }
-            WorkflowEvent::ArtifactProduced {
-                node_execution_id,
-                contract,
-                value,
-                request_id,
-                ..
-            } => {
-                let meta = resolve(&batch_meta, node_execution_id)?;
-                // 合成子の成果（fanout 集約 / sequence 統合 map）は導出であり
-                // 記録しない。外部入力の Artifact（leaf への提出物）のみが事実。
-                if meta.kind.is_composite_kind() {
-                    continue;
-                }
-                let fact = NodeFact::ArtifactProduced(ArtifactProducedFact {
-                    contract: contract.clone(),
-                    value: value.clone(),
-                    request_id: request_id.clone(),
-                });
-                rows.push(pending_row(&meta, tree_id, &fact, timestamp)?);
-            }
-            WorkflowEvent::NodeCompleted {
-                node_execution_id,
-                result_summary,
-                token_usage,
-                ..
-            } => {
-                let meta = resolve(&batch_meta, node_execution_id)?;
-                // command の完了はプロセス終了の事実。session / 合成子の完了は
-                // 導出（記録しない）。
-                if meta.kind == NodeKindName::Command {
-                    let fact = NodeFact::ProcessExited(ProcessExitedFact {
-                        failure_kind: None,
-                        exit_code: Some(0),
-                        result_summary: result_summary.clone(),
-                        failure_reason: None,
-                    });
-                    rows.push(pending_row(&meta, tree_id, &fact, timestamp)?);
-                } else if meta.kind == NodeKindName::Session {
-                    // session の完了は導出だが、settle 時の result_summary /
-                    // token_usage は事実として stop_received の detail が担う。
-                    // 同一バッチ（stop 受理 → 完了決着）の stop 行へ充填する。
-                    if let Some(pending) = rows.iter_mut().rev().find(|pending| {
-                        pending.row.node_execution_id == *node_execution_id
-                            && pending.row.event_type == "stop_received"
-                    }) {
-                        let mut stop: StopReceivedFact = serde_json::from_str(&pending.row.detail)
-                            .map_err(|error| {
-                                format!("stop_received detail re-read failed: {error}")
-                            })?;
-                        if stop.result_summary.is_none() {
-                            stop.result_summary = result_summary.clone();
-                        }
-                        if stop.token_usage.is_none() {
-                            stop.token_usage = token_usage.clone();
-                        }
-                        pending.row.detail = fact_codec::encode_detail(&NodeFact::StopReceived(
-                            stop,
-                        ))
-                        .map_err(|error| format!("stop_received re-encode failed: {error}"))?;
-                    }
-                }
-            }
-            WorkflowEvent::NodeFailed {
-                node_execution_id,
-                reason,
-                failure_kind,
-                ..
-            } => {
-                let meta = resolve(&batch_meta, node_execution_id)?;
-                let fact = NodeFact::RuntimeFailureObserved(RuntimeFailureObservedFact {
-                    reason: reason.clone(),
-                    failure_kind: *failure_kind,
-                });
-                rows.push(pending_row(&meta, tree_id, &fact, timestamp)?);
-            }
-            WorkflowEvent::ApprovalResolved {
-                node_execution_id,
-                comment,
-                ..
-            } => {
-                let meta = resolve(&batch_meta, node_execution_id)?;
-                let fact = NodeFact::ApprovalGranted(ApprovalGrantedFact {
-                    comment: comment.clone(),
-                });
-                rows.push(pending_row(&meta, tree_id, &fact, timestamp)?);
-            }
-            WorkflowEvent::ExecutionCompleted { .. } => {
-                let meta = match batch_roots.get(tree_id) {
-                    Some(meta) => meta.clone(),
-                    None => root_lookup(tree_id)?.ok_or_else(|| {
-                        format!(
-                            "terminal fact references tree {tree_id} without a root started fact"
-                        )
-                    })?,
-                };
-                rows.push(pending_row(
-                    &meta,
-                    tree_id,
-                    &NodeFact::ExecutionCompleted,
-                    timestamp,
-                )?);
-            }
-            WorkflowEvent::ApprovalRequested {
-                node_execution_id,
-                result_summary,
-                ..
-            } => {
-                let meta = resolve(&batch_meta, node_execution_id)?;
-                // command の承認待ち入りはプロセス終了の事実。承認待ちは導出。
-                if meta.kind == NodeKindName::Command {
-                    let fact = NodeFact::ProcessExited(ProcessExitedFact {
-                        failure_kind: None,
-                        exit_code: Some(0),
-                        result_summary: result_summary.clone(),
-                        failure_reason: None,
-                    });
-                    rows.push(pending_row(&meta, tree_id, &fact, timestamp)?);
-                }
-            } // 遷移・観測の導出はログに書かない。
-        }
-    }
-    Ok(rows)
-}
-
-fn meta_from_row(row: &NodeEventRow) -> Result<FactRowMeta, String> {
-    Ok(FactRowMeta {
-        node_execution_id: row.node_execution_id.clone(),
-        parent_id: row.parent_id.clone(),
+pub fn node_meta_from_row(row: &NodeEventRow) -> Result<NodeFactMeta, String> {
+    Ok(NodeFactMeta {
+        tree_id: row.tree_id.clone(),
+        node_execution_id: stored_node_execution_id(&row.node_execution_id)?,
+        parent_id: row
+            .parent_id
+            .as_deref()
+            .map(stored_node_execution_id)
+            .transpose()?,
         node_name: row.node_name.clone(),
         kind: kind_from_column(&row.kind)?,
         attempt: u32::try_from(row.attempt)
@@ -478,67 +196,29 @@ fn meta_from_row(row: &NodeEventRow) -> Result<FactRowMeta, String> {
     })
 }
 
-pub fn node_meta_from_row(row: &NodeEventRow) -> Result<NodeFactMeta, String> {
-    let meta = meta_from_row(row)?;
-    Ok(NodeFactMeta {
-        tree_id: row.tree_id.clone(),
-        node_execution_id: meta.node_execution_id,
-        parent_id: meta.parent_id,
-        node_name: meta.node_name,
-        kind: meta.kind,
-        attempt: meta.attempt,
-    })
-}
-
-/// イベント列を事実行へ写像して node_events に追記する。
-pub async fn append_facts_for_events(
+/// 事実の列を node_events に追記する。
+pub async fn append_facts(
     store: &Arc<LocalEventStore>,
-    events: &[WorkflowEvent],
+    facts: &[PendingNodeFact],
 ) -> Result<(), crate::domain::workflow::WorkflowError> {
-    if events.is_empty() {
+    if facts.is_empty() {
         return Ok(());
     }
     append_pending_rows(
         store,
-        pending_rows_for_events(store, events)
-            .await
-            .map_err(crate::domain::workflow::WorkflowError::from)?,
+        pending_rows(facts).map_err(crate::domain::workflow::WorkflowError::from)?,
     )
     .await
 }
 
-pub(crate) async fn pending_rows_for_events(
-    store: &Arc<LocalEventStore>,
-    events: &[WorkflowEvent],
+/// 事実の列を、追記する行の列に写す。
+pub(crate) fn pending_rows(
+    facts: &[PendingNodeFact],
 ) -> Result<Vec<PendingFactRow>, FactReadError> {
-    let events = events.to_vec();
-    store
-        .submit_query(move |connection| {
-            Ok(fact_rows_for_events(
-                &events,
-                |node_execution_id| {
-                    node_events::latest_row_for_node(connection, node_execution_id)
-                        .map_err(|error| {
-                            crate::adaptor::gateway::local_event_store::reader::storage_unavailable(
-                                &error,
-                            )
-                        })?
-                        .map(|row| meta_from_row(&row).map_err(FactReadError::Corrupt))
-                        .transpose()
-                },
-                |tree_id| {
-                    node_events::first_row_of_tree(connection, tree_id)
-                        .map_err(|error| {
-                            crate::adaptor::gateway::local_event_store::reader::storage_unavailable(
-                                &error,
-                            )
-                        })?
-                        .map(|row| meta_from_row(&row).map_err(FactReadError::Corrupt))
-                        .transpose()
-                },
-            ))
-        })
-        .await?
+    facts
+        .iter()
+        .map(|fact| pending_row(fact).map_err(FactReadError::Corrupt))
+        .collect()
 }
 
 /// 完了事実を含む行列は原子的に、それ以外は単一行ずつ append する。
@@ -809,7 +489,6 @@ pub(crate) fn unreadable_tree(
     Some(FoldedTree {
         aggregate,
         root,
-        artifact_contracts: Default::default(),
         runtime_failure_reasons: Default::default(),
         session_activities: Default::default(),
         session_display_names: Default::default(),
@@ -983,6 +662,7 @@ pub(crate) async fn read_latest_record_for_node_with_event_types(
 }
 
 /// 1 tree 分の事実行列を読み出して domain の record へ復元する（writer store）。
+#[cfg(any(test, feature = "test-support"))]
 pub async fn read_tree_records(
     store: &Arc<LocalEventStore>,
     tree_id: &str,
@@ -1030,8 +710,12 @@ pub fn record_from_row(row: &NodeEventRow) -> Result<Option<NodeFactRecord>, Str
     Ok(Some(NodeFactRecord {
         meta: NodeFactMeta {
             tree_id: row.tree_id.clone(),
-            node_execution_id: row.node_execution_id.clone(),
-            parent_id: row.parent_id.clone(),
+            node_execution_id: stored_node_execution_id(&row.node_execution_id)?,
+            parent_id: row
+                .parent_id
+                .as_deref()
+                .map(stored_node_execution_id)
+                .transpose()?,
             node_name: row.node_name.clone(),
             kind,
             attempt,
@@ -1052,7 +736,7 @@ pub async fn append_single_fact(
     append_pending_rows(
         store,
         vec![pending_single_fact(meta, fact, timestamp_ms)
-            .map_err(crate::domain::workflow::WorkflowError::external)?],
+            .map_err(crate::domain::workflow::WorkflowError::technical)?],
     )
     .await
 }
@@ -1066,8 +750,8 @@ pub fn pending_single_fact(
         .map_err(|error| format!("node fact encode failed: {error}"))?;
     let row = NewNodeEventRow {
         tree_id: meta.tree_id.clone(),
-        node_execution_id: meta.node_execution_id.clone(),
-        parent_id: meta.parent_id.clone(),
+        node_execution_id: meta.node_execution_id.to_string(),
+        parent_id: meta.parent_id.as_ref().map(ToString::to_string),
         node_name: meta.node_name.clone(),
         kind: kind_column(meta.kind).to_string(),
         attempt: i64::from(meta.attempt),
@@ -1079,197 +763,6 @@ pub fn pending_single_fact(
         detail,
     };
     Ok(PendingFactRow { row, timestamp_ms })
-}
-
-/// 1 tree に対する reconciliation パスの結果。
-pub struct TreeReconciliation {
-    pub folded: crate::domain::workflow::services::fact_replay::FoldedTree,
-    /// 前進の実行で必要になった合成子の準備と葉 runtime の起動。
-    pub starts: Vec<crate::domain::workflow::entities::workflow_execution::NodeStart>,
-}
-
-/// 1 tree の冪等 reconciliation パス:
-/// 導出された状態を見て途切れた前進を実行し、その事実を追記する。
-///
-/// 既に事実が揃っている行動は導出の差分に現れないため、同じパスを何度
-/// 実行しても新しい行は生まれない（冪等）。
-pub async fn reconcile_tree_pass(
-    store: &Arc<LocalEventStore>,
-    tree_id: &str,
-    now: f64,
-    new_id: &mut (dyn FnMut() -> String + Send),
-) -> Result<Option<TreeReconciliation>, crate::domain::workflow::WorkflowError> {
-    use crate::domain::local_event::CommitBatchError;
-    use crate::domain::workflow::entities::workflow_execution::{
-        ExecutionAdvanceDecision, RuntimeNodeExecutionStatus,
-    };
-    use crate::domain::workflow::{NodeCompletionSignalState, WorkflowError};
-
-    let backend = FactLogReadBackend::Live(Arc::clone(store));
-    let requested = tree_id.to_string();
-    let rows = backend
-        .run_indexed(move |connection| {
-            node_events::read_tree(connection, &requested).map_err(|error| {
-                crate::adaptor::gateway::local_event_store::reader::storage_unavailable(&error)
-            })
-        })
-        .await
-        .map_err(FactReadError::Query)?;
-    let mut head = rows.last().map_or(0, |row| row.seq);
-    let records = match records_from_tree_rows(&rows) {
-        Ok(records) => records,
-        Err(error) => {
-            return unreadable_tree(&rows)
-                .map(|folded| {
-                    Some(TreeReconciliation {
-                        folded,
-                        starts: Vec::new(),
-                    })
-                })
-                .ok_or_else(|| FactReadError::Corrupt(error).into())
-        }
-    };
-    drop(rows);
-    let Some(folded) =
-        crate::domain::workflow::services::fact_replay::fold_execution_tree(tree_id, &records)
-            .map_err(FactReadError::Corrupt)?
-    else {
-        return Ok(None);
-    };
-    if !folded.aggregate.is_active() {
-        return Ok(Some(TreeReconciliation {
-            folded,
-            starts: Vec::new(),
-        }));
-    }
-    let activated = records
-        .iter()
-        .filter_map(|record| match record.fact {
-            NodeFact::SessionAttached(_) | NodeFact::CommandSpawned(_) => {
-                Some(record.meta.node_execution_id.as_str())
-            }
-            _ => None,
-        })
-        .collect::<std::collections::HashSet<_>>();
-    let failed = records
-        .iter()
-        .filter(|record| matches!(record.fact, NodeFact::RuntimeFailureObserved(_)))
-        .map(|record| record.meta.node_execution_id.as_str())
-        .collect::<std::collections::HashSet<_>>();
-    let mut exited = std::collections::HashSet::new();
-    for record in &records {
-        match &record.fact {
-            NodeFact::ProcessExited(_) => {
-                exited.insert(record.meta.node_execution_id.as_str());
-            }
-            NodeFact::SessionAttached(_)
-            | NodeFact::CommandSpawned(_)
-            | NodeFact::ResumeRequested => {
-                exited.remove(record.meta.node_execution_id.as_str());
-            }
-            _ => {}
-        }
-    }
-    let mut pending_leaf_ids = Vec::new();
-
-    for node in &folded.aggregate.node_executions {
-        if matches!(node.kind, NodeKindName::Session | NodeKindName::Command)
-            && node.status == RuntimeNodeExecutionStatus::Running
-            && node.completion_signals != NodeCompletionSignalState::StopReceived
-            && !exited.contains(node.id.as_str())
-            && !activated.contains(node.id.as_str())
-            && !failed.contains(node.id.as_str())
-        {
-            pending_leaf_ids.push(node.id.clone());
-        }
-    }
-    let mut folded = folded;
-    let mut leaves = pending_leaf_ids
-        .into_iter()
-        .map(|node_execution_id| {
-            folded
-                .aggregate
-                .leaf_start_for(&node_execution_id)
-                .map(crate::domain::workflow::entities::workflow_execution::NodeStart::Leaf)
-                .map_err(|error| WorkflowError::external(error.to_string()))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut advance_rounds = 0;
-    loop {
-        let advances = folded.aggregate.derive_pending_advances().into_iter().filter(|advance| {
-            let scope_id = match advance {
-                crate::domain::workflow::entities::workflow_execution::PendingAdvance::Delegate { node_execution_id } => node_execution_id,
-                crate::domain::workflow::entities::workflow_execution::PendingAdvance::StartEntry { scope_id }
-                | crate::domain::workflow::entities::workflow_execution::PendingAdvance::ExpandFanout { scope_id }
-                | crate::domain::workflow::entities::workflow_execution::PendingAdvance::AfterChild { scope_id, .. } => scope_id,
-            };
-            !leaves.iter().any(|leaf| leaf.node_execution_id() == scope_id)
-        }).collect::<Vec<_>>();
-        if advances.is_empty() {
-            break;
-        }
-        if advance_rounds == MAX_RECONCILIATION_ADVANCE_ROUNDS {
-            return Err(WorkflowError::external(format!(
-                "workflow tree {tree_id} reconciliation exceeded {MAX_RECONCILIATION_ADVANCE_ROUNDS} advance rounds"
-            )));
-        }
-        advance_rounds += 1;
-        for advance in advances {
-            let scope_id = match &advance {
-                crate::domain::workflow::entities::workflow_execution::PendingAdvance::Delegate { node_execution_id } => node_execution_id,
-                crate::domain::workflow::entities::workflow_execution::PendingAdvance::StartEntry { scope_id }
-                | crate::domain::workflow::entities::workflow_execution::PendingAdvance::ExpandFanout { scope_id }
-                | crate::domain::workflow::entities::workflow_execution::PendingAdvance::AfterChild { scope_id, .. } => scope_id,
-            };
-            if let Some(start) = folded.aggregate.isolated_composite_start(scope_id) {
-                leaves.push(crate::domain::workflow::entities::workflow_execution::NodeStart::PrepareComposite(start));
-                continue;
-            }
-            let applied = folded
-                .aggregate
-                .apply_pending_advance(&advance, new_id, now)
-                .map_err(|error| WorkflowError::external(error.to_string()))?;
-            let rows = pending_rows_for_events(store, &applied.events)
-                .await
-                .map_err(WorkflowError::from)?;
-            let sequences = match store
-                .append_node_events_at_head(
-                    rows.iter()
-                        .map(|row| (row.row.clone(), Some(row.timestamp_ms)))
-                        .collect(),
-                    Some((tree_id.into(), head)),
-                )
-                .await
-            {
-                Err(CommitBatchError::AppendOutcomeUnknown) => {
-                    resolve_unknown_append(store, rows, Some(head))
-                        .await
-                        .map_err(|error: LocalEventQueryError| {
-                            let message = error.to_string();
-                            WorkflowError::storage(error, message)
-                        })?
-                }
-                result => result,
-            }
-            .map_err(|error| match error {
-                CommitBatchError::TreeHeadConflict => WorkflowError::Conflict(format!(
-                    "workflow tree {tree_id} changed before startup advancement commit"
-                )),
-                error => {
-                    let message = format!("startup advancement commit failed: {error}");
-                    WorkflowError::storage(error, message)
-                }
-            })?;
-            head = sequences.last().copied().unwrap_or(head);
-            if let ExecutionAdvanceDecision::StartNodes(applied_leaves) = applied.decision {
-                leaves.extend(applied_leaves);
-            }
-        }
-    }
-    Ok(Some(TreeReconciliation {
-        folded,
-        starts: leaves,
-    }))
 }
 
 /// worktree に root を植えた木の識別子と root 事実（root started の追記順）。
@@ -1310,6 +803,7 @@ pub async fn list_tree_ids(
 }
 
 /// 1 tree の fold（読み出し + 導出）。
+#[cfg(any(test, feature = "test-support"))]
 pub async fn fold_tree_from(
     backend: &FactLogReadBackend,
     tree_id: &str,
@@ -1360,7 +854,14 @@ pub(crate) async fn find_session_attachment(
 ) -> Result<Option<(String, String)>, FactReadError> {
     find_session_attachment_record(backend, session_id)
         .await
-        .map(|record| record.map(|record| (record.meta.tree_id, record.meta.node_execution_id)))
+        .map(|record| {
+            record.map(|record| {
+                (
+                    record.meta.tree_id,
+                    record.meta.node_execution_id.to_string(),
+                )
+            })
+        })
 }
 
 pub(crate) async fn find_session_attachment_record(

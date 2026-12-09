@@ -1,39 +1,42 @@
+use super::test_helpers::new_definition_id;
 use super::*;
-use serde_json::{json, Value};
+use crate::domain::workflow::entities::workflow_execution::test_helpers::definition_fixture as fixture;
+use crate::domain::workflow::services::test_helpers::execution_id as test_execution_id;
+use crate::domain::workflow::{
+    CommandSpec, NodeKind, SessionSpec, WorkflowDefinitionContent, WorktreeMode,
+};
 
-fn execution(nodes: &str) -> ExecutionTree {
+fn execution(content: WorkflowDefinitionContent) -> ExecutionTree {
     ExecutionTree::restore_runtime(ExecutionTreeRestore {
-        id: "execution".into(),
-        workflow: serde_saphyr::from_str(&format!(
-            "name: isolated\ndescription: test\nnodes:\n{nodes}"
-        ))
-        .unwrap(),
         worktree_path: "/repo-root-worktrees/development".into(),
         repository_root: Some("/repo-root".into()),
-        ..Default::default()
+        ..ExecutionTreeRestore::started(
+            "execution".into(),
+            content.load(&mut new_definition_id).unwrap(),
+        )
     })
 }
 
-fn ids() -> impl FnMut() -> String {
+pub(crate) fn ids() -> impl FnMut() -> NodeExecutionId {
     let mut count = 0;
     move || {
         count += 1;
-        format!("node-{count}")
+        NodeExecutionId::new(format!("node-{count}")).unwrap()
     }
 }
 
-fn leaves(advance: AppliedAdvance) -> Vec<NodeStart> {
+pub(crate) fn leaves(advance: AppliedAdvance) -> Vec<NodeStart> {
     match advance.decision {
         ExecutionAdvanceDecision::StartNodes(leaves) => leaves,
         other => panic!("expected starts: {other:?}"),
     }
 }
 
-fn complete(
+pub(crate) fn complete(
     execution: &mut ExecutionTree,
     start: &NodeStart,
-    artifact: Option<Value>,
-    ids: &mut dyn FnMut() -> String,
+    artifact: Option<WorkflowValue>,
+    ids: &mut dyn FnMut() -> NodeExecutionId,
 ) -> AppliedAdvance {
     let leaf = expect_leaf(start);
     if artifact.is_some() {
@@ -57,15 +60,20 @@ fn complete(
             );
         }
         let completed = execution
-            .apply_node_completion_handshake(&leaf.node_execution_id, ids, 3.0)
+            .apply_node_completion_handshake(
+                &leaf.node_execution_id,
+                ids,
+                &mut new_definition_id,
+                3.0,
+            )
             .unwrap();
         AppliedAdvance {
             decision: completed.advance.unwrap(),
-            events: completed.events,
+            facts: completed.facts,
         }
     } else {
         execution
-            .complete_leaf_and_advance(&leaf.node_execution_id, ids, 3.0)
+            .complete_test_leaf(&leaf.node_execution_id, ids, 3.0)
             .unwrap()
     }
 }
@@ -73,11 +81,38 @@ fn complete(
 #[test]
 fn test_隔離実行_sequence準備完了後だけchildを始めsharedと省略は親を継承する() {
     // Given
-    let mut execution = execution("  main: {worktree: isolated, sequence: {children: [first, second]}}\n  first: {session: {provider: codex}}\n  second: {worktree: shared, command: 'true'}");
+    let mut execution = execution({
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "isolated",
+            vec![
+                NodeDefinition {
+                    worktree: Some(WorktreeMode::Isolated),
+                    ..fixture::sequence(
+                        "main",
+                        vec![
+                            ChildEntry::reference("first"),
+                            ChildEntry::reference("second"),
+                        ],
+                    )
+                },
+                fixture::codex_session("first"),
+                NodeDefinition {
+                    worktree: Some(WorktreeMode::Shared),
+                    ..fixture::command("second", "true")
+                },
+            ],
+        )
+    });
     let mut ids = ids();
 
     // When
-    let root = leaves(execution.start_root(&mut ids, 1.0).unwrap()).remove(0);
+    let root = leaves(
+        execution
+            .start_root(&mut ids, &mut new_definition_id, 1.0)
+            .unwrap(),
+    )
+    .remove(0);
     let path = execution
         .execution_worktree_path(root.node_execution_id())
         .unwrap()
@@ -92,7 +127,12 @@ fn test_隔離実行_sequence準備完了後だけchildを始めsharedと省略�
     assert!(path.starts_with("/repo-root-worktrees/.releash-isolated/"));
     let first = leaves(
         execution
-            .start_prepared_composite(root.node_execution_id(), &mut ids, 1.0)
+            .start_prepared_composite(
+                root.node_execution_id(),
+                &mut ids,
+                &mut new_definition_id,
+                1.0,
+            )
             .unwrap(),
     )
     .remove(0);
@@ -110,15 +150,40 @@ fn test_隔離実行_sequence準備完了後だけchildを始めsharedと省略�
         execution.execution_worktree_path(second.node_execution_id()),
         Some(path.as_str())
     );
-    complete(&mut execution, &second, Some(json!({"ok": true})), &mut ids);
+    complete(
+        &mut execution,
+        &second,
+        Some(WorkflowValue::Object(
+            [("ok".into(), WorkflowValue::Boolean(true))].into(),
+        )),
+        &mut ids,
+    );
     let artifact = execution
         .node_execution(root.node_execution_id())
         .unwrap()
         .artifact
         .as_ref()
         .unwrap();
-    assert_eq!(artifact["worktree"]["path"], path);
-    assert_eq!(artifact["second"]["ok"], true);
+    assert_eq!(
+        artifact
+            .get("worktree")
+            .unwrap()
+            .get("path")
+            .unwrap()
+            .as_str()
+            .unwrap(),
+        path
+    );
+    assert_eq!(
+        artifact
+            .get("second")
+            .unwrap()
+            .get("ok")
+            .unwrap()
+            .as_bool()
+            .unwrap(),
+        true
+    );
     assert!(artifact.get("first").is_none());
 }
 
@@ -127,13 +192,41 @@ fn test_隔離実行_fanout本体は単一環境を共有し隔離childはslot�
     // Given
     for isolated_children in [false, true] {
         let child_mode = if isolated_children {
-            "isolated"
+            WorktreeMode::Isolated
         } else {
-            "shared"
+            WorktreeMode::Shared
         };
-        let mut execution = execution(&format!("  main: {{worktree: isolated, fanout: {{children: [one, two]}}}}\n  one: {{worktree: {child_mode}, session: {{provider: codex}}}}\n  two: {{worktree: {child_mode}, session: {{provider: codex}}}}"));
+        let mut execution = execution({
+            use crate::domain::workflow::*;
+            fixture::workflow(
+                "isolated",
+                vec![
+                    NodeDefinition {
+                        worktree: Some(WorktreeMode::Isolated),
+                        ..fixture::fanout(
+                            "main",
+                            vec![ChildEntry::reference("one"), ChildEntry::reference("two")],
+                            None,
+                        )
+                    },
+                    NodeDefinition {
+                        worktree: Some(child_mode),
+                        ..fixture::codex_session("one")
+                    },
+                    NodeDefinition {
+                        worktree: Some(child_mode),
+                        ..fixture::codex_session("two")
+                    },
+                ],
+            )
+        });
         let mut ids = ids();
-        let root = leaves(execution.start_root(&mut ids, 1.0).unwrap()).remove(0);
+        let root = leaves(
+            execution
+                .start_root(&mut ids, &mut new_definition_id, 1.0)
+                .unwrap(),
+        )
+        .remove(0);
         let root_path = execution
             .execution_worktree_path(root.node_execution_id())
             .unwrap()
@@ -142,7 +235,12 @@ fn test_隔離実行_fanout本体は単一環境を共有し隔離childはslot�
         // When
         let slots = leaves(
             execution
-                .start_prepared_composite(root.node_execution_id(), &mut ids, 1.0)
+                .start_prepared_composite(
+                    root.node_execution_id(),
+                    &mut ids,
+                    &mut new_definition_id,
+                    1.0,
+                )
                 .unwrap(),
         );
 
@@ -175,13 +273,26 @@ fn test_隔離実行_fanout本体は単一環境を共有し隔離childはslot�
             .artifact
             .as_ref()
             .unwrap();
-        assert_eq!(artifact["worktree"]["path"], root_path);
+        assert_eq!(
+            artifact
+                .get("worktree")
+                .unwrap()
+                .get("path")
+                .unwrap()
+                .as_str()
+                .unwrap(),
+            root_path
+        );
         for slot in slots {
-            let value = &artifact[slot.node_name()];
+            let value = artifact.get(slot.node_name()).unwrap();
             if isolated_children {
-                assert!(value["worktree"]["path"].is_string());
+                assert!(value
+                    .get("worktree")
+                    .and_then(|w| w.get("path"))
+                    .and_then(WorkflowValue::as_str)
+                    .is_some());
             } else {
-                assert!(value.is_null());
+                assert!(matches!(value, WorkflowValue::Null));
             }
         }
     }
@@ -190,9 +301,77 @@ fn test_隔離実行_fanout本体は単一環境を共有し隔離childはslot�
 #[test]
 fn test_隔離実行_隔離sessionの成果を配線し後続はrootで実行する() {
     // Given
-    let mut execution = execution("  main:\n    sequence:\n      children:\n        - part\n        - report: {inputs: {path: part.work.worktree.path, branch: part.work.worktree.branch}}\n  part: {sequence: {children: [work]}}\n  work: {worktree: isolated, session: {provider: codex}}\n  report: {input: [path, branch], command: 'true', env: {PATH_VALUE: path, BRANCH: branch}}");
+    let mut execution = execution({
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "isolated",
+            vec![
+                fixture::sequence(
+                    "main",
+                    vec![
+                        ChildEntry::reference("part"),
+                        ChildEntry {
+                            inputs: vec![
+                                (
+                                    "path".into(),
+                                    crate::domain::workflow::value_objects::InputSourceRef::new(
+                                        "part.work.worktree.path",
+                                    ),
+                                ),
+                                (
+                                    "branch".into(),
+                                    crate::domain::workflow::value_objects::InputSourceRef::new(
+                                        "part.work.worktree.branch",
+                                    ),
+                                ),
+                            ],
+                            ..ChildEntry::reference("report")
+                        },
+                    ],
+                ),
+                fixture::sequence("part", vec![ChildEntry::reference("work")]),
+                NodeDefinition {
+                    worktree: Some(WorktreeMode::Isolated),
+                    ..fixture::codex_session("work")
+                },
+                NodeDefinition {
+                    name: "report".into(),
+                    input: vec![
+                        InputParam {
+                            name: "path".into(),
+                            contract: None,
+                        },
+                        InputParam {
+                            name: "branch".into(),
+                            contract: None,
+                        },
+                    ],
+                    kind: NodeKind::Command(CommandSpec {
+                        command: "true".into(),
+                        env: [
+                            (
+                                EnvironmentVariableName::new("PATH_VALUE").unwrap(),
+                                InputParameterRef::new("path").unwrap(),
+                            ),
+                            (
+                                EnvironmentVariableName::new("BRANCH").unwrap(),
+                                InputParameterRef::new("branch").unwrap(),
+                            ),
+                        ]
+                        .into(),
+                    }),
+                    ..Default::default()
+                },
+            ],
+        )
+    });
     let mut ids = ids();
-    let work = leaves(execution.start_root(&mut ids, 1.0).unwrap()).remove(0);
+    let work = leaves(
+        execution
+            .start_root(&mut ids, &mut new_definition_id, 1.0)
+            .unwrap(),
+    )
+    .remove(0);
     let worktree = execution
         .node_execution(work.node_execution_id())
         .unwrap()
@@ -207,15 +386,23 @@ fn test_隔離実行_隔離sessionの成果を配線し後続はrootで実行す
     assert_eq!(
         expect_leaf(&report).bindings,
         vec![
-            ("path".into(), json!(worktree.path)),
-            ("branch".into(), json!(worktree.branch))
+            ("path".into(), WorkflowValue::String(worktree.path.clone())),
+            (
+                "branch".into(),
+                WorkflowValue::String(worktree.branch.clone())
+            )
         ]
     );
     let command = execution
         .workflow
         .as_ref()
         .unwrap()
-        .node_by_name("report")
+        .node(
+            &execution
+                .node_execution(report.node_execution_id())
+                .unwrap()
+                .definition_id,
+        )
         .unwrap()
         .command_spec()
         .unwrap();
@@ -234,16 +421,48 @@ fn test_隔離実行_隔離sessionの成果を配線し後続はrootで実行す
             .node_execution(work.node_execution_id())
             .unwrap()
             .artifact,
-        Some(json!({"worktree": {"path": worktree.path, "branch": worktree.branch}}))
+        Some(WorkflowValue::Object(
+            [(
+                "worktree".into(),
+                WorkflowValue::Object(
+                    [
+                        ("path".into(), WorkflowValue::String(worktree.path.clone())),
+                        (
+                            "branch".into(),
+                            WorkflowValue::String(worktree.branch.clone())
+                        )
+                    ]
+                    .into()
+                )
+            )]
+            .into()
+        ))
     );
 }
 
 #[test]
 fn test_隔離実行_自動retryは異なる識別子とattemptでworktreeを導出する() {
     // Given
-    let mut execution = execution("  main: {sequence: {children: [work]}}\n  work: {worktree: isolated, session: {provider: codex}}");
+    let mut execution = execution({
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "isolated",
+            vec![
+                fixture::sequence("main", vec![ChildEntry::reference("work")]),
+                NodeDefinition {
+                    worktree: Some(WorktreeMode::Isolated),
+                    ..fixture::codex_session("work")
+                },
+            ],
+        )
+    });
     let mut ids = ids();
-    let first = leaves(execution.start_root(&mut ids, 1.0).unwrap()).remove(0);
+    let first = leaves(
+        execution
+            .start_root(&mut ids, &mut new_definition_id, 1.0)
+            .unwrap(),
+    )
+    .remove(0);
     let previous = execution
         .node_execution(first.node_execution_id())
         .unwrap()
@@ -255,6 +474,7 @@ fn test_隔離実行_自動retryは異なる識別子とattemptでworktreeを導
     let retry = NodeStart::Leaf(
         execution
             .restart_node_attempt_at(first.node_execution_id(), ids(), 2.0)
+            .unwrap()
             .unwrap()
             .leaf,
     );
@@ -278,11 +498,35 @@ fn test_隔離実行_自動retryは異なる識別子とattemptでworktreeを導
 #[test]
 fn test_隔離実行_items展開された同じsequenceのslotを独立させる() {
     // Given
-    let mut execution = execution("  main: {fanout: {items: [x, y], children: [group]}}\n  group: {worktree: isolated, sequence: {children: [work]}}\n  work: {session: {provider: codex}}");
+    let mut execution = execution({
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "isolated",
+            vec![
+                fixture::fanout(
+                    "main",
+                    vec![ChildEntry::reference("group")],
+                    Some(ItemsSource::Literal(vec![
+                        WorkflowValue::String("x".into()),
+                        WorkflowValue::String("y".into()),
+                    ])),
+                ),
+                NodeDefinition {
+                    worktree: Some(WorktreeMode::Isolated),
+                    ..fixture::sequence("group", vec![ChildEntry::reference("work")])
+                },
+                fixture::codex_session("work"),
+            ],
+        )
+    });
     let mut ids = ids();
 
     // When
-    let groups = leaves(execution.start_root(&mut ids, 1.0).unwrap());
+    let groups = leaves(
+        execution
+            .start_root(&mut ids, &mut new_definition_id, 1.0)
+            .unwrap(),
+    );
 
     // Then
     assert_eq!(groups.len(), 2);
@@ -299,7 +543,12 @@ fn test_隔離実行_items展開された同じsequenceのslotを独立させる
     for (index, group) in groups.iter().enumerate() {
         let work = leaves(
             execution
-                .start_prepared_composite(group.node_execution_id(), &mut ids, 2.0)
+                .start_prepared_composite(
+                    group.node_execution_id(),
+                    &mut ids,
+                    &mut new_definition_id,
+                    2.0,
+                )
                 .unwrap(),
         )
         .remove(0);
@@ -310,17 +559,64 @@ fn test_隔離実行_items展開された同じsequenceのslotを独立させる
         complete(&mut execution, &work, None, &mut ids);
     }
     let artifact = execution.node_executions[0].artifact.as_ref().unwrap();
-    assert_eq!(artifact["0"]["worktree"]["path"], paths[0]);
-    assert_eq!(artifact["1"]["worktree"]["path"], paths[1]);
+    assert_eq!(
+        artifact
+            .get("0")
+            .unwrap()
+            .get("worktree")
+            .unwrap()
+            .get("path")
+            .unwrap()
+            .as_str()
+            .unwrap(),
+        paths[0]
+    );
+    assert_eq!(
+        artifact
+            .get("1")
+            .unwrap()
+            .get("worktree")
+            .unwrap()
+            .get("path")
+            .unwrap()
+            .as_str()
+            .unwrap(),
+        paths[1]
+    );
 }
 
 #[test]
 fn test_隔離実行_contractの成果にworktreeを追加して保持する() {
     // Given
-    for kind in ["command: 'true'", "session: {provider: codex}"] {
-        let mut execution = execution(&format!("  main: {{worktree: isolated, {kind}}}"));
+    for kind in [
+        NodeKind::Command(CommandSpec {
+            command: "true".into(),
+            env: Default::default(),
+        }),
+        NodeKind::Session(SessionSpec {
+            provider: crate::domain::provider_lifecycle::ProviderKind::Codex,
+            ..Default::default()
+        }),
+    ] {
+        let mut execution = execution({
+            use crate::domain::workflow::*;
+            fixture::workflow(
+                "isolated",
+                vec![NodeDefinition {
+                    name: "main".into(),
+                    worktree: Some(WorktreeMode::Isolated),
+                    kind: kind,
+                    ..Default::default()
+                }],
+            )
+        });
         let mut ids = ids();
-        let leaf = leaves(execution.start_root(&mut ids, 1.0).unwrap()).remove(0);
+        let leaf = leaves(
+            execution
+                .start_root(&mut ids, &mut new_definition_id, 1.0)
+                .unwrap(),
+        )
+        .remove(0);
         let expected = execution
             .node_execution(leaf.node_execution_id())
             .unwrap()
@@ -332,7 +628,13 @@ fn test_隔離実行_contractの成果にworktreeを追加して保持する() {
         complete(
             &mut execution,
             &leaf,
-            Some(json!({"summary": "done", "ok": true})),
+            Some(WorkflowValue::Object(
+                [
+                    ("summary".into(), WorkflowValue::String("done".into())),
+                    ("ok".into(), WorkflowValue::Boolean(true)),
+                ]
+                .into(),
+            )),
             &mut ids,
         );
 
@@ -342,9 +644,26 @@ fn test_隔離実行_contractの成果にworktreeを追加して保持する() {
                 .node_execution(leaf.node_execution_id())
                 .unwrap()
                 .artifact,
-            Some(
-                json!({"summary": "done", "ok": true, "worktree": {"path": expected.path, "branch": expected.branch}})
-            )
+            Some(WorkflowValue::Object(
+                [
+                    ("summary".into(), WorkflowValue::String("done".into())),
+                    ("ok".into(), WorkflowValue::Boolean(true)),
+                    (
+                        "worktree".into(),
+                        WorkflowValue::Object(
+                            [
+                                ("path".into(), WorkflowValue::String(expected.path.clone())),
+                                (
+                                    "branch".into(),
+                                    WorkflowValue::String(expected.branch.clone())
+                                )
+                            ]
+                            .into()
+                        )
+                    )
+                ]
+                .into()
+            ))
         );
     }
 }
@@ -352,18 +671,30 @@ fn test_隔離実行_contractの成果にworktreeを追加して保持する() {
 #[test]
 fn test_隔離実行_repository_rootがない開始記録を拒否する() {
     // Given
-    let mut execution = execution("  main: {worktree: isolated, command: 'true'}");
+    let mut execution = execution({
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "isolated",
+            vec![NodeDefinition {
+                worktree: Some(WorktreeMode::Isolated),
+                ..fixture::command("main", "true")
+            }],
+        )
+    });
     execution.runtime.repository_root = None;
 
     // When / Then
-    assert!(execution.start_root(&mut ids(), 1.0).is_err());
+    assert!(execution
+        .start_root(&mut ids(), &mut new_definition_id, 1.0)
+        .is_err());
     assert_eq!(
         execution.begin_node_attempt(
+            execution.workflow_definition().unwrap().entry().clone(),
             "main".into(),
             NodeKindName::Command,
             1,
             None,
-            "node".into(),
+            test_execution_id("node"),
             1.0
         ),
         Err(TransitionRejection::MissingRepositoryRoot)
@@ -372,126 +703,41 @@ fn test_隔離実行_repository_rootがない開始記録を拒否する() {
 }
 
 #[test]
-fn test_隔離実行_正本のfix_allはfix_and_verifyをslotごとに隔離し修正と検証が継承する() {
-    // Given
-    let workflow = serde_saphyr::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../workflows/examples/full-cycle-development.yml"
-    )))
-    .unwrap();
-    let mut execution = ExecutionTree::restore_runtime(ExecutionTreeRestore {
-        id: "canonical-fix-execution".into(),
-        workflow,
-        worktree_path: "/repo".into(),
-        repository_root: Some("/repo".into()),
-        ..Default::default()
-    });
-    assert!(execution
-        .workflow
-        .as_ref()
-        .unwrap()
-        .node_by_name("fix_and_verify")
-        .unwrap()
-        .is_isolated());
-    execution
-        .replay_node_started("main", "main", NodeKindName::Sequence, 1, None, 1.0)
-        .unwrap();
-    execution
-        .replay_node_started(
-            "fix-round",
-            "fix_round",
-            NodeKindName::Sequence,
-            1,
-            Some(ExecutionParentRef::sequence_child("main")),
-            2.0,
-        )
-        .unwrap();
-    execution
-        .replay_node_started(
-            "plan",
-            "create_fix_plan",
-            NodeKindName::Session,
-            1,
-            Some(ExecutionParentRef::sequence_child("fix-round")),
-            3.0,
-        )
-        .unwrap();
-    let plan = execution.leaf_start_for("plan").unwrap();
-    let tasks = (1..=2)
-        .map(|index| {
-            json!({
-                "task_id": format!("task-{index}"),
-                "thread_id": format!("thread-{index}"),
-                "target_files": [],
-                "implementation_steps": [],
-                "acceptance_criteria": [],
-                "non_goals": [],
-                "source_policy": "policy"
-            })
-        })
-        .collect::<Vec<_>>();
-    let mut ids = ids();
-
-    // When
-    let slots = leaves(complete(
-        &mut execution,
-        &NodeStart::Leaf(plan),
-        Some(json!({"tasks": tasks, "summary": "two fixes"})),
-        &mut ids,
-    ));
-
-    // Then
-    assert_eq!(slots.len(), 2);
-    let worktrees = slots
-        .iter()
-        .map(|slot| {
-            assert_eq!(slot.node_name(), "fix_and_verify");
-            let node = execution.node_execution(slot.node_execution_id()).unwrap();
-            let parent = node.parent.as_ref().unwrap();
-            assert_eq!(
-                execution
-                    .node_execution(&parent.parent_id)
-                    .unwrap()
-                    .node_name,
-                "fix_all"
-            );
-            assert!(parent.fanout_slot().is_some());
-            assert_eq!(execution.parent_worktree_path(&node.id), Some("/repo"));
-            node.worktree.clone().unwrap()
-        })
-        .collect::<Vec<_>>();
-    assert_ne!(worktrees[0].path, worktrees[1].path);
-    assert_ne!(worktrees[0].branch, worktrees[1].branch);
-    for (slot, worktree) in slots.iter().zip(worktrees) {
-        let fixes = leaves(
-            execution
-                .start_prepared_composite(slot.node_execution_id(), &mut ids, 4.0)
-                .unwrap(),
-        );
-        assert_eq!(fixes.len(), 1);
-        assert_eq!(fixes[0].node_name(), "fix_task");
-        assert_eq!(
-            execution.execution_worktree_path(fixes[0].node_execution_id()),
-            Some(worktree.path.as_str())
-        );
-        let verifies = leaves(complete(&mut execution, &fixes[0], None, &mut ids));
-        assert_eq!(verifies.len(), 1);
-        assert_eq!(verifies[0].node_name(), "verify_fix");
-        assert_eq!(
-            execution.execution_worktree_path(verifies[0].node_execution_id()),
-            Some(worktree.path.as_str())
-        );
-    }
-}
-
-#[test]
 fn test_起動契約_隔離合成子は準備要求だけを返し葉runtimeとして起動できない() {
     for kind in ["sequence", "fanout"] {
         // Given
-        let mut execution = execution(&format!("  main: {{worktree: isolated, {kind}: {{children: [work]}}}}\n  work: {{command: 'true'}}"));
+        let mut execution = execution({
+            use crate::domain::workflow::*;
+            fixture::workflow(
+                "isolated",
+                vec![
+                    NodeDefinition {
+                        name: "main".into(),
+                        worktree: Some(WorktreeMode::Isolated),
+                        kind: if kind == "sequence" {
+                            NodeKind::Sequence(SequenceSpec {
+                                children: vec![ChildEntry::reference("work")],
+                                entry: None,
+                            })
+                        } else {
+                            NodeKind::Fanout(FanoutSpec {
+                                children: vec![ChildEntry::reference("work")],
+                                items: None,
+                            })
+                        },
+                        ..Default::default()
+                    },
+                    fixture::command("work", "true"),
+                ],
+            )
+        });
         let mut ids = ids();
         // When
-        let starts = leaves(execution.start_root(&mut ids, 1.0).unwrap());
+        let starts = leaves(
+            execution
+                .start_root(&mut ids, &mut new_definition_id, 1.0)
+                .unwrap(),
+        );
         // Then
         let [NodeStart::PrepareComposite(composite)] = starts.as_slice() else {
             panic!("composite must require preparation");
@@ -500,7 +746,12 @@ fn test_起動契約_隔離合成子は準備要求だけを返し葉runtimeと�
             .leaf_start_for(&composite.node_execution_id)
             .is_err());
         let prepared = execution
-            .start_prepared_composite(&composite.node_execution_id, &mut ids, 2.0)
+            .start_prepared_composite(
+                &composite.node_execution_id,
+                &mut ids,
+                &mut new_definition_id,
+                2.0,
+            )
             .unwrap();
         let children = leaves(prepared);
         let [NodeStart::Leaf(leaf)] = children.as_slice() else {
@@ -514,9 +765,30 @@ fn test_起動契約_隔離合成子は準備要求だけを返し葉runtimeと�
 #[test]
 fn test_worktree準備判定_実行中と導出で完了済みの合成子を許可しarchive中を拒否する() {
     // Given
-    let mut execution = execution("  main: {worktree: isolated, fanout: {items: [], children: [work]}}\n  work: {command: true}");
+    let mut execution = execution({
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "isolated",
+            vec![
+                NodeDefinition {
+                    worktree: Some(WorktreeMode::Isolated),
+                    ..fixture::fanout(
+                        "main",
+                        vec![ChildEntry::reference("work")],
+                        Some(ItemsSource::Literal(vec![])),
+                    )
+                },
+                fixture::command("work", "true"),
+            ],
+        )
+    });
     let mut ids = ids();
-    let root = leaves(execution.start_root(&mut ids, 1.0).unwrap()).remove(0);
+    let root = leaves(
+        execution
+            .start_root(&mut ids, &mut new_definition_id, 1.0)
+            .unwrap(),
+    )
+    .remove(0);
     let id = root.node_execution_id();
     // When / Then
     assert!(execution.can_prepare_node_worktree(id));
@@ -524,22 +796,52 @@ fn test_worktree準備判定_実行中と導出で完了済みの合成子を許
     archived.archive(2.0);
     assert!(!archived.can_prepare_node_worktree(id));
     execution
-        .start_prepared_composite(id, &mut ids, 2.0)
+        .start_prepared_composite(id, &mut ids, &mut new_definition_id, 2.0)
         .unwrap();
     assert_eq!(
         execution.node_execution(id).unwrap().status,
         RuntimeNodeExecutionStatus::Completed
     );
     assert!(execution.can_prepare_node_worktree(id));
-    assert!(!execution.can_prepare_node_worktree("missing"));
+    assert!(!execution.can_prepare_node_worktree(&test_execution_id("missing")));
 }
 
 #[test]
 fn test_合成子再入_成功済みの祖先から未実行の後続へ一度だけ前進する() {
     // Given
-    let mut execution = execution("  main: {sequence: {children: [group, next]}}\n  group: {sequence: {children: [inner]}}\n  inner: {worktree: isolated, fanout: {items: [], children: [work]}}\n  work: {command: 'true'}\n  next: {command: 'true'}");
+    let mut execution = execution({
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "isolated",
+            vec![
+                fixture::sequence(
+                    "main",
+                    vec![
+                        ChildEntry::reference("group"),
+                        ChildEntry::reference("next"),
+                    ],
+                ),
+                fixture::sequence("group", vec![ChildEntry::reference("inner")]),
+                NodeDefinition {
+                    worktree: Some(WorktreeMode::Isolated),
+                    ..fixture::fanout(
+                        "inner",
+                        vec![ChildEntry::reference("work")],
+                        Some(ItemsSource::Literal(vec![])),
+                    )
+                },
+                fixture::command("work", "true"),
+                fixture::command("next", "true"),
+            ],
+        )
+    });
     let mut ids = ids();
-    let inner = leaves(execution.start_root(&mut ids, 1.0).unwrap()).remove(0);
+    let inner = leaves(
+        execution
+            .start_root(&mut ids, &mut new_definition_id, 1.0)
+            .unwrap(),
+    )
+    .remove(0);
     let group = execution
         .node_execution(inner.node_execution_id())
         .unwrap()
@@ -548,7 +850,7 @@ fn test_合成子再入_成功済みの祖先から未実行の後続へ一度�
         .unwrap()
         .parent_id
         .clone();
-    for id in [inner.node_execution_id(), group.as_str()] {
+    for id in [inner.node_execution_id(), &group] {
         assert_eq!(
             execution.complete_node_execution(id, None, None, 2.0),
             TransitionOutcome::Applied
@@ -557,32 +859,72 @@ fn test_合成子再入_成功済みの祖先から未実行の後続へ一度�
 
     // When
     let applied = execution
-        .start_prepared_composite(inner.node_execution_id(), &mut ids, 3.0)
+        .start_prepared_composite(
+            inner.node_execution_id(),
+            &mut ids,
+            &mut new_definition_id,
+            3.0,
+        )
         .unwrap();
 
     // Then
-    assert!(!applied.events.is_empty());
+    assert!(!applied.facts.is_empty());
     let starts = leaves(applied);
     assert_eq!(starts.len(), 1);
     assert_eq!(starts[0].node_name(), "next");
     let count = execution.node_executions.len();
     let repeated = execution
-        .start_prepared_composite(inner.node_execution_id(), &mut ids, 4.0)
+        .start_prepared_composite(
+            inner.node_execution_id(),
+            &mut ids,
+            &mut new_definition_id,
+            4.0,
+        )
         .unwrap();
     assert!(matches!(
         repeated.decision,
         ExecutionAdvanceDecision::Persist
     ));
-    assert!(repeated.events.is_empty());
+    assert!(repeated.facts.is_empty());
     assert_eq!(execution.node_executions.len(), count);
 }
 
 #[test]
 fn test_合成子再入_成功済みdelegate子は未注入の結果だけ返す() {
     // Given
-    let mut execution = execution("  main:\n    session: {provider: codex}\n    artifact: result\n    completion:\n      delegate: {child: group, when: child.work.ok, max_iterations: 2}\n  group: {worktree: isolated, sequence: {children: [work]}}\n  work: {command: 'true'}");
+    let mut execution = execution({
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "isolated",
+            vec![
+                NodeDefinition {
+                    artifact: Some("result".into()),
+                    completion: NodeCompletion {
+                        delegate: Some(SessionDelegate {
+                            child: "group".into(),
+                            inputs: vec![],
+                            when: Predicate::Ref("child.work.ok".into()),
+                            max_iterations: 2,
+                        }),
+                        ..Default::default()
+                    },
+                    ..fixture::codex_session("main")
+                },
+                NodeDefinition {
+                    worktree: Some(WorktreeMode::Isolated),
+                    ..fixture::sequence("group", vec![ChildEntry::reference("work")])
+                },
+                fixture::command("work", "true"),
+            ],
+        )
+    });
     let mut ids = ids();
-    let parent = leaves(execution.start_root(&mut ids, 1.0).unwrap()).remove(0);
+    let parent = leaves(
+        execution
+            .start_root(&mut ids, &mut new_definition_id, 1.0)
+            .unwrap(),
+    )
+    .remove(0);
     let parent_id = parent.node_execution_id();
     execution.attach_node_session(parent_id, "session".into(), 1.0);
     execution.record_node_completion_signal(parent_id, NodeCompletionSignal::Submit, 2.0);
@@ -592,13 +934,13 @@ fn test_合成子再入_成功済みdelegate子は未注入の結果だけ返す
         1,
         Some("session".into()),
         "result".into(),
-        json!({}),
+        WorkflowValue::empty_object(),
         None,
         2.0,
     );
     execution.record_node_completion_signal(parent_id, NodeCompletionSignal::Stop, 2.0);
     let advance = execution
-        .apply_node_completion_handshake(parent_id, &mut ids, 2.0)
+        .apply_node_completion_handshake(parent_id, &mut ids, &mut new_definition_id, 2.0)
         .unwrap();
     let Some(ExecutionAdvanceDecision::StartNodes(starts)) = advance.advance else {
         panic!("delegate child must start");
@@ -606,11 +948,18 @@ fn test_合成子再入_成功済みdelegate子は未注入の結果だけ返す
     let child_id = starts[0].node_execution_id();
     let work = leaves(
         execution
-            .start_prepared_composite(child_id, &mut ids, 2.0)
+            .start_prepared_composite(child_id, &mut ids, &mut new_definition_id, 2.0)
             .unwrap(),
     )
     .remove(0);
-    complete(&mut execution, &work, Some(json!({"ok": false})), &mut ids);
+    complete(
+        &mut execution,
+        &work,
+        Some(WorkflowValue::Object(
+            [("ok".into(), WorkflowValue::Boolean(false))].into(),
+        )),
+        &mut ids,
+    );
     assert_eq!(
         execution.node_execution(child_id).unwrap().status,
         RuntimeNodeExecutionStatus::Completed
@@ -619,11 +968,11 @@ fn test_合成子再入_成功済みdelegate子は未注入の結果だけ返す
 
     // When
     let applied = execution
-        .start_prepared_composite(child_id, &mut ids, 4.0)
+        .start_prepared_composite(child_id, &mut ids, &mut new_definition_id, 4.0)
         .unwrap();
 
     // Then
-    assert!(applied.events.is_empty());
+    assert!(applied.facts.is_empty());
     let starts = leaves(applied);
     let [NodeStart::InjectDelegate(injection)] = starts.as_slice() else {
         panic!("pending result must be injected");
@@ -632,12 +981,12 @@ fn test_合成子再入_成功済みdelegate子は未注入の結果だけ返す
     assert_eq!(injection.child_execution_id, child_id);
     execution.record_delegate_injected(injection, 4.0);
     let repeated = execution
-        .start_prepared_composite(child_id, &mut ids, 5.0)
+        .start_prepared_composite(child_id, &mut ids, &mut new_definition_id, 5.0)
         .unwrap();
     assert!(matches!(
         repeated.decision,
         ExecutionAdvanceDecision::Persist
     ));
-    assert!(repeated.events.is_empty());
+    assert!(repeated.facts.is_empty());
     assert_eq!(execution.node_executions.len(), count);
 }

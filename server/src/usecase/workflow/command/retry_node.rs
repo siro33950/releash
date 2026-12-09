@@ -1,9 +1,5 @@
-use std::sync::Arc;
-
-use crate::domain::workflow::{ExecutionTreeId, WorkflowError};
-use crate::usecase::workflow::control_plane::{
-    WorkflowControlPlaneGateway, WorkflowControlPlaneUsecase,
-};
+use crate::domain::workflow::WorkflowError;
+use crate::usecase::workflow::control_plane::WorkflowControlPlaneUsecase;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetryNodeCommand {
@@ -23,22 +19,11 @@ pub(crate) struct WorkflowRetryNodeUsecase {
 }
 
 impl WorkflowRetryNodeUsecase {
-    pub(crate) fn new(
-        retrying: std::sync::Arc<crate::usecase::retry::Retrying>,
-        runtime: Arc<dyn WorkflowControlPlaneGateway>,
-    ) -> Self {
-        Self {
-            control_plane: WorkflowControlPlaneUsecase::new(retrying, runtime),
-        }
+    pub(crate) fn new(control_plane: WorkflowControlPlaneUsecase) -> Self {
+        Self { control_plane }
     }
 
     pub(crate) async fn execute(&self, command: RetryNodeCommand) -> Result<(), WorkflowError> {
-        ExecutionTreeId::new(command.execution_id.clone())?;
-        if command.node_execution_id.trim().is_empty() {
-            return Err(WorkflowError::validation(
-                "node_execution_id must not be empty",
-            ));
-        }
         self.control_plane.retry_node(command).await
     }
 }

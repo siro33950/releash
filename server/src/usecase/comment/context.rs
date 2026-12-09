@@ -70,9 +70,6 @@ impl ReviewContextUsecase {
                     crate::domain::workflow::WorkflowError::Validation(reason) => {
                         Error::InvalidInput(reason)
                     }
-                    crate::domain::workflow::WorkflowError::Technical(failure) => {
-                        Error::Technical(failure)
-                    }
                     error => technical_error(error),
                 })?;
         Ok((path, Author::human()))

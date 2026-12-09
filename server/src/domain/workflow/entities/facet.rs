@@ -30,6 +30,11 @@ impl Facet {
         }
     }
 
+    /// Facet の本文を返す。
+    pub fn content(&self) -> &str {
+        &self.content
+    }
+
     /// 取得元から利用者ファイルの場所を返し、組み込みの Facet を拒否する。
     pub fn file_path(&self) -> Result<&Path, WorkflowError> {
         match &self.source {

@@ -78,7 +78,7 @@ fn agent_session_item_from_facts(
         records,
         context,
         &location.tree_id,
-        &location.node_execution_id,
+        location.node_execution_id.as_str(),
         session_id,
     )
     .map_err(|_| AgentSessionQueryError::Corrupt)?;

@@ -1151,39 +1151,25 @@ impl TryFrom<&str> for wire::NodeProcessPresence {
     }
 }
 
-use serde_json::Value;
-
-impl TryFrom<Value> for wire::WorkflowValue {
+/// domain の値を、通信の値にする。
+impl TryFrom<crate::domain::workflow::WorkflowValue> for wire::WorkflowValue {
     type Error = String;
-    fn try_from(value: Value) -> Result<Self, String> {
+    fn try_from(value: crate::domain::workflow::WorkflowValue) -> Result<Self, String> {
+        use crate::domain::workflow::WorkflowValue as V;
         use wire::workflow_value::Variant;
         let variant = match value {
-            Value::Null => Variant::NullValue(wire::Unit {}),
-            Value::Bool(value) => Variant::BooleanValue(wire::ResultBool { value: Some(value) }),
-            Value::Number(value) => {
-                if let Some(value) = value.as_i64() {
-                    Variant::SignedInteger(wire::WorkflowInteger { value: Some(value) })
-                } else if let Some(value) = value.as_u64() {
-                    Variant::UnsignedInteger(wire::ResultUint64 { value: Some(value) })
-                } else {
-                    Variant::NumberValue(wire::WorkflowNumber {
-                        value: Some(value.as_f64().ok_or("Invalid workflow number")?),
-                    })
-                }
-            }
-            Value::String(value) => Variant::StringValue(wire::ResultString { value: Some(value) }),
-            Value::Array(value) => Variant::ListValue(wire::WorkflowValueList {
-                items: value
-                    .into_iter()
-                    .map(TryInto::try_into)
-                    .collect::<Result<_, _>>()?,
+            V::Null => Variant::NullValue(wire::Unit {}),
+            V::String(value) => Variant::StringValue(wire::ResultString { value: Some(value) }),
+            V::Boolean(value) => Variant::BooleanValue(wire::ResultBool { value: Some(value) }),
+            V::Integer(n) => match n.as_i64() {
+                Some(value) => Variant::SignedInteger(wire::WorkflowInteger { value: Some(value) }),
+                None => Variant::UnsignedInteger(wire::ResultUint64 { value: n.as_u64() }),
+            },
+            V::Number(n) => Variant::NumberValue(wire::WorkflowNumber {
+                value: Some(n.get()),
             }),
-            Value::Object(value) => Variant::ObjectValue(wire::WorkflowValueObject {
-                entries: value
-                    .into_iter()
-                    .map(|(key, value)| Ok((key, value.try_into()?)))
-                    .collect::<Result<_, String>>()?,
-            }),
+            V::List(v) => Variant::ListValue(cv(v)?),
+            V::Object(v) => Variant::ObjectValue(cv(v)?),
         };
         Ok(Self {
             variant: Some(variant),
@@ -1191,36 +1177,23 @@ impl TryFrom<Value> for wire::WorkflowValue {
     }
 }
 
-impl TryFrom<wire::WorkflowValue> for Value {
+/// 通信の値を、domain の値にする。
+impl TryFrom<wire::WorkflowValue> for crate::domain::workflow::WorkflowValue {
     type Error = String;
     fn try_from(value: wire::WorkflowValue) -> Result<Self, String> {
         use wire::workflow_value::Variant;
-        Ok(match value.variant.ok_or("Missing workflow value")? {
-            Variant::NullValue(_) => Value::Null,
-            Variant::BooleanValue(value) => value.value.ok_or("Missing boolean")?.into(),
-            Variant::SignedInteger(value) => value.value.ok_or("Missing signed integer")?.into(),
-            Variant::UnsignedInteger(value) => {
-                value.value.ok_or("Missing unsigned integer")?.into()
-            }
-            Variant::NumberValue(value) => Value::Number(
-                serde_json::Number::from_f64(value.value.ok_or("Missing number")?)
-                    .ok_or("Nonfinite workflow number")?,
+        Ok(match req(value.variant, "WorkflowValue.variant")? {
+            Variant::NullValue(_) => Self::Null,
+            Variant::StringValue(v) => Self::String(req(v.value, "string value")?),
+            Variant::BooleanValue(v) => Self::Boolean(req(v.value, "boolean value")?),
+            Variant::SignedInteger(v) => Self::Integer(req(v.value, "signed integer")?.into()),
+            Variant::UnsignedInteger(v) => Self::Integer(req(v.value, "unsigned integer")?.into()),
+            Variant::NumberValue(v) => Self::Number(
+                crate::domain::workflow::FiniteNumber::new(req(v.value, "number")?)
+                    .ok_or("non-finite workflow number")?,
             ),
-            Variant::StringValue(value) => value.value.ok_or("Missing string")?.into(),
-            Variant::ListValue(value) => Value::Array(
-                value
-                    .items
-                    .into_iter()
-                    .map(TryInto::try_into)
-                    .collect::<Result<_, _>>()?,
-            ),
-            Variant::ObjectValue(value) => Value::Object(
-                value
-                    .entries
-                    .into_iter()
-                    .map(|(key, value)| Ok((key, value.try_into()?)))
-                    .collect::<Result<_, String>>()?,
-            ),
+            Variant::ListValue(v) => Self::List(cv(v)?),
+            Variant::ObjectValue(v) => Self::Object(cv(v)?),
         })
     }
 }

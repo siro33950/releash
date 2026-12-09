@@ -1,5 +1,8 @@
 //! Workflow history entry construction rules.
 
+use crate::domain::workflow::NodeDefinitionId;
+use crate::domain::workflow::NodeExecutionId;
+
 #[cfg(test)]
 #[path = "history_test.rs"]
 mod history_tests;
@@ -41,34 +44,37 @@ pub(crate) fn retry_history_chains<'a>(
     chains
 }
 
+/// 前に止めた実行と、これから始める実行が、同じ親スコープで同じ定義を実行するかを決める。
 pub(crate) fn same_retry_target(
-    previous_name: &str,
-    previous_parent: Option<&str>,
-    name: &str,
-    parent: Option<&str>,
+    previous_definition: &NodeDefinitionId,
+    previous_parent: Option<&NodeExecutionId>,
+    definition: &NodeDefinitionId,
+    parent: Option<&NodeExecutionId>,
 ) -> bool {
-    previous_name == name && previous_parent == parent
+    previous_definition == definition && previous_parent == parent
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PendingRestart {
-    pub node_execution_id: String,
-    pub node_name: String,
-    pub parent_scope_id: Option<String>,
+    pub node_execution_id: NodeExecutionId,
+    /// 再実行する Node の定義。
+    pub definition_id: NodeDefinitionId,
+    pub parent_scope_id: Option<NodeExecutionId>,
 }
 
+/// 待っている再実行が、これから始める定義と親スコープに当たれば取り出し、置き換える実行の id を返す。
 pub(crate) fn consume_restart(
     pending: &mut Option<PendingRestart>,
-    name: &str,
-    parent: Option<&str>,
-) -> Option<String> {
+    definition: &NodeDefinitionId,
+    parent: Option<&NodeExecutionId>,
+) -> Option<NodeExecutionId> {
     pending
         .take()
         .filter(|previous| {
             same_retry_target(
-                &previous.node_name,
-                previous.parent_scope_id.as_deref(),
-                name,
+                &previous.definition_id,
+                previous.parent_scope_id.as_ref(),
+                definition,
                 parent,
             )
         })

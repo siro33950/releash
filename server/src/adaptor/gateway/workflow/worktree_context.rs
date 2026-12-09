@@ -12,16 +12,17 @@ pub enum WorktreeContextReadError {
 fn isolated_execution_worktree_path(
     node: &NodeFactMeta,
     root: &stored_definition::TreeRootContext,
+    definition_id: &str,
 ) -> Result<Option<String>, WorktreeContextReadError> {
-    let definition = root.definition["nodes"]
-        .get(&node.node_name)
+    let definition = root
+        .node(definition_id)
         .and_then(serde_json::Value::as_object)
         .ok_or_else(|| {
             WorktreeContextReadError::Corrupt(
                 "worktree node definition is missing or invalid".into(),
             )
         })?;
-    let mode = definition.get("worktree");
+    let mode = definition.get("worktree").filter(|value| !value.is_null());
     let mode: Option<WorktreeMode> = mode
         .cloned()
         .map(serde_json::from_value)
@@ -41,8 +42,9 @@ fn isolated_execution_worktree_path(
 pub(crate) fn root_execution_worktree_path(
     node: &NodeFactMeta,
     root: &stored_definition::TreeRootContext,
+    definition_id: &str,
 ) -> Result<String, WorktreeContextReadError> {
-    Ok(isolated_execution_worktree_path(node, root)?
+    Ok(isolated_execution_worktree_path(node, root, definition_id)?
         .unwrap_or_else(|| root.header.worktree_path.clone()))
 }
 
@@ -65,16 +67,32 @@ pub async fn execution_worktree_path(
                         ));
                     }
                     if node.parent_id.is_none() {
-                        return root_execution_worktree_path(&node, &root);
+                        let entry = root.definition["entry"].as_str().ok_or_else(|| {
+                            WorktreeContextReadError::Corrupt("root definition is missing".into())
+                        })?;
+                        return root_execution_worktree_path(&node, &root, entry);
                     }
-                    if let Some(path) = isolated_execution_worktree_path(&node, &root)? {
+                    let definition_id = stored_definition::source_definition_id(
+                        connection,
+                        tree_id,
+                        node.node_execution_id.as_str(),
+                    )
+                    .map_err(|error| WorktreeContextReadError::Read(storage_unavailable(&error)))?
+                    .ok_or_else(|| {
+                        WorktreeContextReadError::Corrupt(
+                            "worktree node definition is missing".into(),
+                        )
+                    })?;
+                    if let Some(path) =
+                        isolated_execution_worktree_path(&node, &root, &definition_id)?
+                    {
                         return Ok(path);
                     }
                     let parent_id = node.parent_id.as_ref().expect("non-root node has a parent");
                     if parent_id == root_id {
                         node = root_meta.clone();
                     } else {
-                        let row = node_events::latest_row_for_node(connection, parent_id)
+                        let row = node_events::latest_row_for_node(connection, parent_id.as_str())
                             .map_err(|error| {
                                 WorktreeContextReadError::Read(storage_unavailable(&error))
                             })?
@@ -121,7 +139,7 @@ impl crate::usecase::workspace_tree::WorkspaceWorktreePathQuery
                 self.limiter.clone(),
             )
             .map(FactLogReadBackend::ReadOnly)
-            .map_err(crate::domain::workflow::WorkflowError::external)
+            .map_err(crate::domain::workflow::WorkflowError::technical)
         })
         .await
     }
@@ -137,7 +155,7 @@ pub async fn workspace_worktree_path_with(
     let requested_path = path.to_string();
     backend()?
         .run_indexed(move |connection| {
-            let node = node_events::latest_row_for_node(connection, &node_id)
+            let node = node_events::latest_row_for_node(connection, node_id.as_str())
                 .map_err(|error| storage_unavailable(&error))?;
             let Some(node) = node else {
                 return Ok(Err("isolated worktree owner is missing".to_string()));

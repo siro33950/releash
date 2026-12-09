@@ -1,3 +1,21 @@
+use crate::domain::workflow::{
+    NodeDefinitionId, NodeExecutionId, ResolvedWorkflowDefinition, WorkflowDefinitionContent,
+};
+pub(crate) fn execution_id(value: impl Into<String>) -> NodeExecutionId {
+    NodeExecutionId::new(value.into()).unwrap()
+}
+fn load_definition(content: &WorkflowDefinitionContent) -> ResolvedWorkflowDefinition {
+    let mut index = 0;
+    content
+        .load(&mut || {
+            index += 1;
+            NodeDefinitionId::new(format!("00000000-0000-4000-8000-{index:012x}")).unwrap()
+        })
+        .unwrap()
+}
+fn definition_id(workflow: &ResolvedWorkflowDefinition, name: &str) -> NodeDefinitionId {
+    workflow.ids_by_display_name(name).pop().unwrap()
+}
 use crate::domain::workflow::{NodeFact, SessionAttachedFact};
 
 pub fn session_attached(session_id: &str) -> NodeFact {
@@ -9,8 +27,37 @@ pub fn session_attached(session_id: &str) -> NodeFact {
     })
 }
 
+fn retried_delegate_parent_definition() -> WorkflowDefinitionContent {
+    use crate::domain::workflow::*;
+    WorkflowDefinitionContent {
+        entry: "main".into(),
+        nodes: vec![
+            NodeDefinition {
+                name: "main".into(),
+                completion: NodeCompletion {
+                    delegate: Some(SessionDelegate {
+                        child: "judge".into(),
+                        inputs: Vec::new(),
+                        when: Predicate::Ref("child.passed".into()),
+                        max_iterations: 2,
+                    }),
+                    ..NodeCompletion::require_approval()
+                },
+                ..Default::default()
+            },
+            NodeDefinition {
+                name: "judge".into(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    }
+}
+
 pub fn retried_delegate_parent_facts() -> Vec<crate::domain::workflow::NodeFactRecord> {
     use crate::domain::workflow::*;
+    let definition = retried_delegate_parent_definition();
+    let resolved = load_definition(&definition);
     let root = TreeRootFact {
         repository_root: None,
         workspace_identity: "/repo".into(),
@@ -18,29 +65,7 @@ pub fn retried_delegate_parent_facts() -> Vec<crate::domain::workflow::NodeFactR
         request: String::new(),
         workflow_name: "retry-parent".into(),
         launched_as: ExecutionTreeLaunch::Workflow,
-        definition: Some(WorkflowDefinitionContent {
-            entry: "main".into(),
-            nodes: vec![
-                NodeDefinition {
-                    name: "main".into(),
-                    completion: NodeCompletion {
-                        delegate: Some(SessionDelegate {
-                            child: "judge".into(),
-                            inputs: Vec::new(),
-                            when: Predicate::Ref("child.passed".into()),
-                            max_iterations: 2,
-                        }),
-                        ..NodeCompletion::require_approval()
-                    },
-                    ..Default::default()
-                },
-                NodeDefinition {
-                    name: "judge".into(),
-                    ..Default::default()
-                },
-            ],
-            ..Default::default()
-        }),
+        definition: Some(resolved.clone()),
     };
     let tree = "00000000-0000-4000-8000-000000206300";
     let parent = "00000000-0000-4000-8000-000000206301";
@@ -52,9 +77,9 @@ pub fn retried_delegate_parent_facts() -> Vec<crate::domain::workflow::NodeFactR
         records.push(NodeFactRecord {
             meta: NodeFactMeta {
                 tree_id: tree.into(),
-                node_execution_id: id.into(),
+                node_execution_id: execution_id(id),
                 node_name: name.into(),
-                parent_id: parent.map(str::to_string),
+                parent_id: parent.map(execution_id),
                 kind: NodeKindName::Session,
                 attempt,
             },
@@ -69,6 +94,7 @@ pub fn retried_delegate_parent_facts() -> Vec<crate::domain::workflow::NodeFactR
         None,
         1,
         NodeFact::Started(StartedFact {
+            definition_id: definition_id(&resolved, "main"),
             root: Some(Box::new(root)),
             parent: None,
             worktree: None,
@@ -89,7 +115,13 @@ pub fn retried_delegate_parent_facts() -> Vec<crate::domain::workflow::NodeFactR
         1,
         NodeFact::ArtifactProduced(ArtifactProducedFact {
             contract: None,
-            value: serde_json::json!({"round":1,"body":"private"}),
+            value: WorkflowValue::Object(
+                [
+                    ("round".into(), WorkflowValue::Integer(1_i64.into())),
+                    ("body".into(), WorkflowValue::String("private".into())),
+                ]
+                .into(),
+            ),
             request_id: None,
         }),
     );
@@ -109,8 +141,9 @@ pub fn retried_delegate_parent_facts() -> Vec<crate::domain::workflow::NodeFactR
         Some(parent),
         1,
         NodeFact::Started(StartedFact {
+            definition_id: definition_id(&resolved, "judge"),
             root: None,
-            parent: Some(ExecutionParentRef::delegate_child(parent)),
+            parent: Some(ExecutionParentRef::delegate_child(execution_id(parent))),
             worktree: None,
         }),
     );
@@ -137,6 +170,7 @@ pub fn retried_delegate_parent_facts() -> Vec<crate::domain::workflow::NodeFactR
         None,
         2,
         NodeFact::Started(StartedFact {
+            definition_id: definition_id(&resolved, "main"),
             root: None,
             parent: None,
             worktree: None,
@@ -157,7 +191,13 @@ pub fn retried_delegate_parent_facts() -> Vec<crate::domain::workflow::NodeFactR
         1,
         NodeFact::ArtifactProduced(ArtifactProducedFact {
             contract: None,
-            value: serde_json::json!({"passed":true,"body":"private"}),
+            value: WorkflowValue::Object(
+                [
+                    ("passed".into(), WorkflowValue::Boolean(true)),
+                    ("body".into(), WorkflowValue::String("private".into())),
+                ]
+                .into(),
+            ),
             request_id: None,
         }),
     );
@@ -174,9 +214,9 @@ pub fn retried_delegate_parent_facts() -> Vec<crate::domain::workflow::NodeFactR
     records
 }
 
-pub fn scoped_dynamic_fanout_facts() -> Vec<crate::domain::workflow::NodeFactRecord> {
+fn scoped_dynamic_fanout_definition() -> WorkflowDefinitionContent {
     use crate::domain::workflow::*;
-    let definition = WorkflowDefinitionContent {
+    WorkflowDefinitionContent {
         entry: "main".into(),
         nodes: vec![
             NodeDefinition {
@@ -197,8 +237,8 @@ pub fn scoped_dynamic_fanout_facts() -> Vec<crate::domain::workflow::NodeFactRec
                 kind: NodeKind::Fanout(FanoutSpec {
                     children: vec![ChildEntry::reference("group")],
                     items: Some(ItemsSource::Literal(vec![
-                        serde_json::json!(0),
-                        serde_json::json!(1),
+                        WorkflowValue::Integer(0_i64.into()),
+                        WorkflowValue::Integer(1_i64.into()),
                     ])),
                 }),
                 ..Default::default()
@@ -236,7 +276,82 @@ pub fn scoped_dynamic_fanout_facts() -> Vec<crate::domain::workflow::NodeFactRec
             },
         ],
         ..Default::default()
+    }
+}
+
+fn with_item_records(
+    records: Vec<crate::domain::workflow::NodeFactRecord>,
+) -> Vec<crate::domain::workflow::NodeFactRecord> {
+    use crate::domain::workflow::*;
+    use std::collections::HashMap;
+    let NodeFact::Started(root) = &records[0].fact else {
+        unreachable!()
     };
+    let mut workflow = root.root.as_ref().unwrap().definition.clone().unwrap();
+    let mut counts = HashMap::<NodeExecutionId, usize>::new();
+    for record in &records {
+        if let NodeFact::Started(started) = &record.fact {
+            if let Some(parent) = &started.parent {
+                if let Some(index) = parent.fanout_slot().and_then(|slot| slot.item_index) {
+                    let count = counts.entry(parent.parent_id.clone()).or_default();
+                    *count = (*count).max(index + 1);
+                }
+            }
+        }
+    }
+    let mut suffixes = HashMap::<NodeExecutionId, String>::new();
+    let mut next_id = 0;
+    let mut output = Vec::new();
+    for mut record in records {
+        if let NodeFact::Started(started) = &mut record.fact {
+            let mut suffix = String::new();
+            if let Some(parent) = &started.parent {
+                suffix = suffixes[&parent.parent_id].clone();
+                if let Some(index) = parent.fanout_slot().and_then(|slot| slot.item_index) {
+                    suffix.push_str(&format!("#{index}"));
+                }
+            }
+            started.definition_id =
+                definition_id(&workflow, &format!("{}{suffix}", record.meta.node_name));
+            suffixes.insert(record.meta.node_execution_id.clone(), suffix);
+        }
+        record
+            .meta
+            .node_name
+            .push_str(&suffixes[&record.meta.node_execution_id]);
+        record.seq = output.len() as i64 + 1;
+        let expansion = match &record.fact {
+            NodeFact::Started(start) => counts.get(&record.meta.node_execution_id).map(|count| {
+                let (expanded, items) = workflow
+                    .with_item_definitions(&start.definition_id, *count, &mut || {
+                        next_id += 1;
+                        NodeDefinitionId::new(format!("11111111-0000-4000-8000-{next_id:012x}"))
+                            .unwrap()
+                    })
+                    .unwrap();
+                workflow = expanded;
+                NodeFactRecord {
+                    seq: record.seq + 1,
+                    fact: NodeFact::ItemDefinitionsCreated(items),
+                    ..record.clone()
+                }
+            }),
+            _ => None,
+        };
+        output.push(record);
+        output.extend(expansion);
+    }
+    output
+}
+
+pub fn scoped_dynamic_fanout_facts() -> Vec<crate::domain::workflow::NodeFactRecord> {
+    with_item_records(scoped_dynamic_fanout_records())
+}
+
+fn scoped_dynamic_fanout_records() -> Vec<crate::domain::workflow::NodeFactRecord> {
+    use crate::domain::workflow::*;
+    let definition = scoped_dynamic_fanout_definition();
+    let resolved = load_definition(&definition);
     let root = TreeRootFact {
         repository_root: None,
         workspace_identity: "/repo".into(),
@@ -244,7 +359,7 @@ pub fn scoped_dynamic_fanout_facts() -> Vec<crate::domain::workflow::NodeFactRec
         request: String::new(),
         workflow_name: "dynamic-scopes".into(),
         launched_as: ExecutionTreeLaunch::Workflow,
-        definition: Some(definition.clone()),
+        definition: Some(resolved.clone()),
     };
     let id = |index| format!("00000000-0000-4000-8000-{index:012}");
     let mut records = Vec::new();
@@ -253,7 +368,7 @@ pub fn scoped_dynamic_fanout_facts() -> Vec<crate::domain::workflow::NodeFactRec
         records.push(NodeFactRecord {
             meta: NodeFactMeta {
                 tree_id: id(206400),
-                node_execution_id: id(index),
+                node_execution_id: execution_id(id(index)),
                 node_name: name.into(),
                 parent_id: parent.as_ref().map(|parent| parent.parent_id.clone()),
                 kind: definition.node_by_name(name).unwrap().kind_name(),
@@ -269,6 +384,7 @@ pub fn scoped_dynamic_fanout_facts() -> Vec<crate::domain::workflow::NodeFactRec
         "main",
         None,
         NodeFact::Started(StartedFact {
+            definition_id: definition_id(&resolved, "main"),
             root: Some(Box::new(root)),
             parent: None,
             worktree: None,
@@ -292,7 +408,9 @@ pub fn scoped_dynamic_fanout_facts() -> Vec<crate::domain::workflow::NodeFactRec
         None,
         NodeFact::ArtifactProduced(ArtifactProducedFact {
             contract: None,
-            value: serde_json::json!({"body":"private"}),
+            value: WorkflowValue::Object(
+                [("body".into(), WorkflowValue::String("private".into()))].into(),
+            ),
             request_id: None,
         }),
     );
@@ -305,12 +423,13 @@ pub fn scoped_dynamic_fanout_facts() -> Vec<crate::domain::workflow::NodeFactRec
             token_usage: None,
         }),
     );
-    let parent = ExecutionParentRef::delegate_child(id(206401));
+    let parent = ExecutionParentRef::delegate_child(execution_id(id(206401)));
     push(
         206402,
         "groups",
         Some(parent.clone()),
         NodeFact::Started(StartedFact {
+            definition_id: definition_id(&resolved, "groups"),
             root: None,
             parent: Some(parent),
             worktree: None,
@@ -318,23 +437,26 @@ pub fn scoped_dynamic_fanout_facts() -> Vec<crate::domain::workflow::NodeFactRec
     );
     for (index, count) in [(0, 2), (1, 1)] {
         let group = 206410 + index;
-        let parent = ExecutionParentRef::fanout_child(id(206402), Some(index as usize), 0);
+        let parent =
+            ExecutionParentRef::fanout_child(execution_id(id(206402)), Some(index as usize), 0);
         push(
             group,
             "group",
             Some(parent.clone()),
             NodeFact::Started(StartedFact {
+                definition_id: definition_id(&resolved, "group"),
                 root: None,
                 parent: Some(parent),
                 worktree: None,
             }),
         );
-        let parent = ExecutionParentRef::sequence_child(id(group));
+        let parent = ExecutionParentRef::sequence_child(execution_id(id(group)));
         push(
             206420 + index,
             "producer",
             Some(parent.clone()),
             NodeFact::Started(StartedFact {
+                definition_id: definition_id(&resolved, "producer"),
                 root: None,
                 parent: Some(parent.clone()),
                 worktree: None,
@@ -344,7 +466,20 @@ pub fn scoped_dynamic_fanout_facts() -> Vec<crate::domain::workflow::NodeFactRec
             NodeFact::SubmitReceived(SubmitReceivedFact { request_id: None }),
             NodeFact::ArtifactProduced(ArtifactProducedFact {
                 contract: None,
-                value: serde_json::json!({"items": (0..count).collect::<Vec<_>>(), "body":"private"}),
+                value: WorkflowValue::Object(
+                    [
+                        (
+                            "items".into(),
+                            WorkflowValue::List(
+                                (0..count)
+                                    .map(|n| WorkflowValue::Integer(i64::from(n).into()))
+                                    .collect(),
+                            ),
+                        ),
+                        ("body".into(), WorkflowValue::String("private".into())),
+                    ]
+                    .into(),
+                ),
                 request_id: None,
             }),
             NodeFact::StopReceived(StopReceivedFact {
@@ -355,24 +490,27 @@ pub fn scoped_dynamic_fanout_facts() -> Vec<crate::domain::workflow::NodeFactRec
             push(206420 + index, "producer", Some(parent.clone()), fact);
         }
     }
-    let parent = ExecutionParentRef::sequence_child(id(206410));
+    let parent = ExecutionParentRef::sequence_child(execution_id(id(206410)));
     push(
         206430,
         "inner",
         Some(parent.clone()),
         NodeFact::Started(StartedFact {
+            definition_id: definition_id(&resolved, "inner"),
             root: None,
             parent: Some(parent),
             worktree: None,
         }),
     );
     for index in 0..2 {
-        let parent = ExecutionParentRef::fanout_child(id(206430), Some(index as usize), 0);
+        let parent =
+            ExecutionParentRef::fanout_child(execution_id(id(206430)), Some(index as usize), 0);
         push(
             206440 + index,
             "judge",
             Some(parent.clone()),
             NodeFact::Started(StartedFact {
+                definition_id: definition_id(&resolved, "judge"),
                 root: None,
                 parent: Some(parent.clone()),
                 worktree: None,
@@ -382,7 +520,13 @@ pub fn scoped_dynamic_fanout_facts() -> Vec<crate::domain::workflow::NodeFactRec
             NodeFact::SubmitReceived(SubmitReceivedFact { request_id: None }),
             NodeFact::ArtifactProduced(ArtifactProducedFact {
                 contract: None,
-                value: serde_json::json!({"passed":true,"body":"private"}),
+                value: WorkflowValue::Object(
+                    [
+                        ("passed".into(), WorkflowValue::Boolean(true)),
+                        ("body".into(), WorkflowValue::String("private".into())),
+                    ]
+                    .into(),
+                ),
                 request_id: None,
             }),
             NodeFact::StopReceived(StopReceivedFact {
@@ -396,13 +540,9 @@ pub fn scoped_dynamic_fanout_facts() -> Vec<crate::domain::workflow::NodeFactRec
     records
 }
 
-pub fn composite_dynamic_fanout_facts() -> Vec<crate::domain::workflow::NodeFactRecord> {
+fn composite_dynamic_fanout_definition() -> WorkflowDefinitionContent {
     use crate::domain::workflow::*;
-    let mut records = scoped_dynamic_fanout_facts();
-    let NodeFact::Started(started) = &mut records[0].fact else {
-        unreachable!()
-    };
-    let definition = started.root.as_mut().unwrap().definition.as_mut().unwrap();
+    let mut definition = scoped_dynamic_fanout_definition();
     definition
         .nodes
         .iter_mut()
@@ -429,19 +569,35 @@ pub fn composite_dynamic_fanout_facts() -> Vec<crate::domain::workflow::NodeFact
         node: "producer".into(),
         field_path: FieldPath::from_dotted("maker.items").unwrap(),
     });
+    definition
+}
+
+pub fn composite_dynamic_fanout_facts() -> Vec<crate::domain::workflow::NodeFactRecord> {
+    with_item_records(composite_dynamic_fanout_records())
+}
+
+fn composite_dynamic_fanout_records() -> Vec<crate::domain::workflow::NodeFactRecord> {
+    use crate::domain::workflow::*;
+    let mut records = scoped_dynamic_fanout_records();
+    let NodeFact::Started(started) = &mut records[0].fact else {
+        unreachable!()
+    };
+    let resolved = load_definition(&composite_dynamic_fanout_definition());
+    started.root.as_mut().unwrap().definition = Some(resolved.clone());
     let mut expanded = Vec::new();
     for mut record in records {
         if record.meta.node_name == "producer" {
-            let parent = ExecutionParentRef::sequence_child(&record.meta.node_execution_id);
+            let parent = ExecutionParentRef::sequence_child(record.meta.node_execution_id.clone());
             let mut maker = record.meta.clone();
             maker.node_name = "maker".into();
-            maker.node_execution_id = format!("{}-maker", maker.node_execution_id);
+            maker.node_execution_id = execution_id(format!("{}-maker", maker.node_execution_id));
             maker.parent_id = Some(parent.parent_id.clone());
             if matches!(record.fact, NodeFact::Started(_)) {
                 record.meta.kind = NodeKindName::Sequence;
                 expanded.push(record.clone());
                 record.meta = maker;
                 record.fact = NodeFact::Started(StartedFact {
+                    definition_id: definition_id(&resolved, "maker"),
                     root: None,
                     parent: Some(parent),
                     worktree: None,
@@ -459,16 +615,9 @@ pub fn composite_dynamic_fanout_facts() -> Vec<crate::domain::workflow::NodeFact
     expanded
 }
 
-pub fn composite_routing_facts(
-    fanout: bool,
-    switch: bool,
-) -> Vec<crate::domain::workflow::NodeFactRecord> {
+fn composite_routing_definition(fanout: bool, switch: bool) -> WorkflowDefinitionContent {
     use crate::domain::workflow::*;
-    let mut records = composite_dynamic_fanout_facts();
-    let NodeFact::Started(started) = &mut records[0].fact else {
-        unreachable!()
-    };
-    let definition = started.root.as_mut().unwrap().definition.as_mut().unwrap();
+    let mut definition = composite_dynamic_fanout_definition();
     let NodeKind::Sequence(group) = &mut definition
         .nodes
         .iter_mut()
@@ -506,20 +655,48 @@ pub fn composite_routing_facts(
             children: vec![ChildEntry::reference("maker")],
         });
     }
+    definition.nodes.push(NodeDefinition {
+        name: "finished".into(),
+        ..Default::default()
+    });
+    definition
+}
+
+pub fn composite_routing_facts(
+    fanout: bool,
+    switch: bool,
+) -> Vec<crate::domain::workflow::NodeFactRecord> {
+    with_item_records(composite_routing_records(fanout, switch))
+}
+
+fn composite_routing_records(
+    fanout: bool,
+    switch: bool,
+) -> Vec<crate::domain::workflow::NodeFactRecord> {
+    use crate::domain::workflow::*;
+    let mut records = composite_dynamic_fanout_records();
+    let NodeFact::Started(started) = &mut records[0].fact else {
+        unreachable!()
+    };
+    let resolved = load_definition(&composite_routing_definition(fanout, switch));
+    started.root.as_mut().unwrap().definition = Some(resolved.clone());
     for record in &mut records {
         if record.meta.node_name == "maker" {
             if fanout {
                 if let NodeFact::Started(started) = &mut record.fact {
                     started.parent = Some(ExecutionParentRef::fanout_child(
-                        record.meta.parent_id.as_ref().unwrap(),
+                        record.meta.parent_id.clone().unwrap(),
                         None,
                         0,
                     ));
                 }
             }
             if let NodeFact::ArtifactProduced(artifact) = &mut record.fact {
-                artifact.value["verdict"] = serde_json::json!("READY");
-                artifact.value["passed"] = serde_json::json!(true);
+                let WorkflowValue::Object(fields) = &mut artifact.value else {
+                    unreachable!()
+                };
+                fields.insert("verdict".into(), WorkflowValue::String("READY".into()));
+                fields.insert("passed".into(), WorkflowValue::Boolean(true));
             }
         } else if fanout && record.meta.node_name == "producer" {
             record.meta.kind = NodeKindName::Fanout;
@@ -528,13 +705,9 @@ pub fn composite_routing_facts(
     records
 }
 
-pub fn delegated_routing_facts(switch: bool) -> Vec<crate::domain::workflow::NodeFactRecord> {
+fn delegated_routing_definition(switch: bool) -> WorkflowDefinitionContent {
     use crate::domain::workflow::*;
-    let mut records = composite_routing_facts(false, switch);
-    let NodeFact::Started(started) = &mut records[0].fact else {
-        unreachable!()
-    };
-    let definition = started.root.as_mut().unwrap().definition.as_mut().unwrap();
+    let mut definition = composite_routing_definition(false, switch);
     let group = definition
         .nodes
         .iter_mut()
@@ -572,6 +745,21 @@ pub fn delegated_routing_facts(switch: bool) -> Vec<crate::domain::workflow::Nod
         node: "producer".into(),
         field_path: FieldPath::from_dotted("child.items").unwrap(),
     });
+    definition
+}
+
+pub fn delegated_routing_facts(switch: bool) -> Vec<crate::domain::workflow::NodeFactRecord> {
+    with_item_records(delegated_routing_records(switch))
+}
+
+fn delegated_routing_records(switch: bool) -> Vec<crate::domain::workflow::NodeFactRecord> {
+    use crate::domain::workflow::*;
+    let mut records = composite_routing_records(false, switch);
+    let NodeFact::Started(started) = &mut records[0].fact else {
+        unreachable!()
+    };
+    let resolved = load_definition(&delegated_routing_definition(switch));
+    started.root.as_mut().unwrap().definition = Some(resolved.clone());
     let mut expanded = Vec::new();
     for mut record in records {
         if record.meta.node_name == "producer" && matches!(record.fact, NodeFact::Started(_)) {
@@ -580,7 +768,13 @@ pub fn delegated_routing_facts(switch: bool) -> Vec<crate::domain::workflow::Nod
             for fact in [
                 NodeFact::SubmitReceived(SubmitReceivedFact { request_id: None }),
                 NodeFact::ArtifactProduced(ArtifactProducedFact {
-                    value: serde_json::json!({"body":"private-worker"}),
+                    value: WorkflowValue::Object(
+                        [(
+                            "body".into(),
+                            WorkflowValue::String("private-worker".into()),
+                        )]
+                        .into(),
+                    ),
                     contract: None,
                     request_id: None,
                 }),
@@ -598,7 +792,7 @@ pub fn delegated_routing_facts(switch: bool) -> Vec<crate::domain::workflow::Nod
         if record.meta.node_name == "maker" {
             if let NodeFact::Started(started) = &mut record.fact {
                 started.parent = Some(ExecutionParentRef::delegate_child(
-                    record.meta.parent_id.as_ref().unwrap(),
+                    record.meta.parent_id.clone().unwrap(),
                 ));
             }
         }
@@ -622,7 +816,7 @@ pub fn stop_first_delegate_facts() -> Vec<crate::domain::workflow::NodeFactRecor
     records
 }
 
-pub fn session_timestamp_facts() -> Vec<crate::domain::workflow::NodeFactRecord> {
+fn session_timestamp_definition() -> WorkflowDefinitionContent {
     use crate::domain::workflow::*;
     let command = || {
         NodeKind::Command(CommandSpec {
@@ -630,7 +824,7 @@ pub fn session_timestamp_facts() -> Vec<crate::domain::workflow::NodeFactRecord>
             env: Default::default(),
         })
     };
-    let definition = WorkflowDefinitionContent {
+    WorkflowDefinitionContent {
         entry: "outer".into(),
         nodes: vec![
             NodeDefinition {
@@ -666,12 +860,18 @@ pub fn session_timestamp_facts() -> Vec<crate::domain::workflow::NodeFactRecord>
             },
         ],
         ..Default::default()
-    };
+    }
+}
+
+pub fn session_timestamp_facts() -> Vec<crate::domain::workflow::NodeFactRecord> {
+    use crate::domain::workflow::*;
+    let definition = session_timestamp_definition();
     let tree = "00000000-0000-4000-8000-000000206500";
-    let id = |name: &str| format!("node-{name}");
+    let id = |name: &str| execution_id(format!("node-{name}"));
     let outer = ExecutionParentRef::fanout_child(id("outer"), None, 0);
     let side = ExecutionParentRef::fanout_child(id("outer"), None, 1);
     let delegate = ExecutionParentRef::delegate_child(id("main"));
+    let resolved = load_definition(&definition);
     let root = TreeRootFact {
         repository_root: None,
         workspace_identity: "/repo".into(),
@@ -679,10 +879,11 @@ pub fn session_timestamp_facts() -> Vec<crate::domain::workflow::NodeFactRecord>
         request: String::new(),
         workflow_name: "timestamp".into(),
         launched_as: ExecutionTreeLaunch::Workflow,
-        definition: Some(definition.clone()),
+        definition: Some(resolved.clone()),
     };
-    let start = |parent| {
+    let start = |name, parent| {
         NodeFact::Started(StartedFact {
+            definition_id: definition_id(&resolved, name),
             parent,
             root: None,
             worktree: None,
@@ -709,12 +910,17 @@ pub fn session_timestamp_facts() -> Vec<crate::domain::workflow::NodeFactRecord>
             "outer",
             None,
             NodeFact::Started(StartedFact {
+                definition_id: definition_id(&resolved, "outer"),
                 root: Some(Box::new(root)),
                 parent: None,
                 worktree: None,
             }),
         ),
-        ("main", Some(outer.clone()), start(Some(outer.clone()))),
+        (
+            "main",
+            Some(outer.clone()),
+            start("main", Some(outer.clone())),
+        ),
         ("main", Some(outer.clone()), session_attached("main-agent")),
         (
             "main",
@@ -724,7 +930,9 @@ pub fn session_timestamp_facts() -> Vec<crate::domain::workflow::NodeFactRecord>
         (
             "main",
             Some(outer.clone()),
-            artifact(serde_json::json!({"body":"private-main"})),
+            artifact(WorkflowValue::Object(
+                [("body".into(), WorkflowValue::String("private-main".into()))].into(),
+            )),
         ),
         (
             "main",
@@ -737,31 +945,59 @@ pub fn session_timestamp_facts() -> Vec<crate::domain::workflow::NodeFactRecord>
         (
             "verify",
             Some(delegate.clone()),
-            start(Some(delegate.clone())),
-        ),
-        ("side", Some(side.clone()), start(Some(side.clone()))),
-        (
-            "side",
-            Some(side.clone()),
-            artifact(serde_json::from_str(r#"{"body":"private-first","a":1,"b":2}"#).unwrap()),
+            start("verify", Some(delegate.clone())),
         ),
         (
             "side",
             Some(side.clone()),
-            artifact(serde_json::from_str(r#"{"b":2,"a":1,"body":"private-first"}"#).unwrap()),
+            start("side", Some(side.clone())),
         ),
         (
             "side",
             Some(side.clone()),
-            artifact(serde_json::json!({"body":"private-next"})),
+            artifact(WorkflowValue::Object(
+                [
+                    ("body".into(), WorkflowValue::String("private-first".into())),
+                    ("a".into(), WorkflowValue::Integer(1_i64.into())),
+                    ("b".into(), WorkflowValue::Integer(2_i64.into())),
+                ]
+                .into(),
+            )),
         ),
         (
             "side",
             Some(side.clone()),
-            artifact(serde_json::json!(true)),
+            artifact(WorkflowValue::Object(
+                [
+                    ("b".into(), WorkflowValue::Integer(2_i64.into())),
+                    ("a".into(), WorkflowValue::Integer(1_i64.into())),
+                    ("body".into(), WorkflowValue::String("private-first".into())),
+                ]
+                .into(),
+            )),
         ),
-        ("side", Some(side.clone()), artifact(serde_json::json!(1))),
-        ("side", Some(side.clone()), artifact(serde_json::json!(1.0))),
+        (
+            "side",
+            Some(side.clone()),
+            artifact(WorkflowValue::Object(
+                [("body".into(), WorkflowValue::String("private-next".into()))].into(),
+            )),
+        ),
+        (
+            "side",
+            Some(side.clone()),
+            artifact(WorkflowValue::Boolean(true)),
+        ),
+        (
+            "side",
+            Some(side.clone()),
+            artifact(WorkflowValue::Integer(1_i64.into())),
+        ),
+        (
+            "side",
+            Some(side.clone()),
+            artifact(WorkflowValue::Number(FiniteNumber::new(1.0).unwrap())),
+        ),
         ("verify", Some(delegate.clone()), exit(1)),
         ("main", Some(outer.clone()), approval()),
         ("side", Some(side.clone()), exit(1)),
@@ -769,7 +1005,13 @@ pub fn session_timestamp_facts() -> Vec<crate::domain::workflow::NodeFactRecord>
         (
             "verify",
             Some(delegate.clone()),
-            artifact(serde_json::json!({"done":true,"body":"private-child"})),
+            artifact(WorkflowValue::Object(
+                [
+                    ("done".into(), WorkflowValue::Boolean(true)),
+                    ("body".into(), WorkflowValue::String("private-child".into())),
+                ]
+                .into(),
+            )),
         ),
         ("verify", Some(delegate.clone()), exit(0)),
         ("main", Some(outer.clone()), approval()),
@@ -797,14 +1039,9 @@ pub fn session_timestamp_facts() -> Vec<crate::domain::workflow::NodeFactRecord>
         .collect()
 }
 
-pub fn sibling_sequence_timestamp_facts() -> Vec<crate::domain::workflow::NodeFactRecord> {
+fn sibling_sequence_timestamp_definition() -> WorkflowDefinitionContent {
     use crate::domain::workflow::*;
-    let mut records = session_timestamp_facts();
-    records.truncate(14);
-    let NodeFact::Started(started) = &mut records[0].fact else {
-        unreachable!()
-    };
-    let definition = started.root.as_mut().unwrap().definition.as_mut().unwrap();
+    let mut definition = session_timestamp_definition();
     let mut leaf = definition
         .nodes
         .iter()
@@ -823,9 +1060,21 @@ pub fn sibling_sequence_timestamp_facts() -> Vec<crate::domain::workflow::NodeFa
         children: vec![ChildEntry::reference("side-leaf")],
     });
     side.completion = NodeCompletion::require_approval();
+    definition
+}
+
+pub fn sibling_sequence_timestamp_facts() -> Vec<crate::domain::workflow::NodeFactRecord> {
+    use crate::domain::workflow::*;
+    let mut records = session_timestamp_facts();
+    records.truncate(14);
+    let NodeFact::Started(started) = &mut records[0].fact else {
+        unreachable!()
+    };
+    let resolved = load_definition(&sibling_sequence_timestamp_definition());
+    started.root.as_mut().unwrap().definition = Some(resolved.clone());
     let mut expanded = Vec::new();
     let mut side_meta = None;
-    let parent = ExecutionParentRef::sequence_child("node-side");
+    let parent = ExecutionParentRef::sequence_child(execution_id("node-side"));
     for mut record in records {
         if record.meta.node_name == "side" {
             if matches!(record.fact, NodeFact::Started(_)) {
@@ -833,6 +1082,7 @@ pub fn sibling_sequence_timestamp_facts() -> Vec<crate::domain::workflow::NodeFa
                 side_meta = Some(record.meta.clone());
                 expanded.push(record.clone());
                 record.fact = NodeFact::Started(StartedFact {
+                    definition_id: definition_id(&resolved, "side-leaf"),
                     root: None,
                     parent: Some(parent.clone()),
                     worktree: None,
@@ -840,16 +1090,16 @@ pub fn sibling_sequence_timestamp_facts() -> Vec<crate::domain::workflow::NodeFa
             }
             record.meta.kind = NodeKindName::Command;
             record.meta.node_name = "side-leaf".into();
-            record.meta.node_execution_id = "node-side-leaf".into();
-            record.meta.parent_id = Some("node-side".into());
+            record.meta.node_execution_id = execution_id("node-side-leaf");
+            record.meta.parent_id = Some(execution_id("node-side"));
         }
         expanded.push(record);
     }
     let side = side_meta.unwrap();
     let mut leaf = side.clone();
-    leaf.node_execution_id = "node-side-leaf".into();
+    leaf.node_execution_id = execution_id("node-side-leaf");
     leaf.node_name = "side-leaf".into();
-    leaf.parent_id = Some("node-side".into());
+    leaf.parent_id = Some(execution_id("node-side"));
     leaf.kind = NodeKindName::Command;
     expanded.extend([
         NodeFactRecord {
@@ -877,13 +1127,38 @@ pub fn sibling_sequence_timestamp_facts() -> Vec<crate::domain::workflow::NodeFa
     expanded
 }
 
+fn isolated_session_timestamp_definition() -> WorkflowDefinitionContent {
+    use crate::domain::workflow::*;
+    WorkflowDefinitionContent {
+        entry: "session".into(),
+        nodes: vec![NodeDefinition {
+            name: "session".into(),
+            worktree: Some(WorktreeMode::Isolated),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
 pub fn isolated_session_timestamp_facts() -> Vec<crate::domain::workflow::NodeFactRecord> {
     use crate::domain::workflow::*;
     let tree = "00000000-0000-4000-8000-000000206600";
     let node = "00000000-0000-4000-8000-000000206601";
-    let worktree = IsolatedWorktree::for_attempt("/repo", node, 1);
-    let first = serde_json::json!({"body": "private-first", "verdict": "READY"});
-    let changed = serde_json::json!({"body": "private-next", "verdict": "READY"});
+    let worktree = IsolatedWorktree::for_attempt("/repo", &execution_id(node), 1);
+    let first = WorkflowValue::Object(
+        [
+            ("body".into(), WorkflowValue::String("private-first".into())),
+            ("verdict".into(), WorkflowValue::String("READY".into())),
+        ]
+        .into(),
+    );
+    let changed = WorkflowValue::Object(
+        [
+            ("body".into(), WorkflowValue::String("private-next".into())),
+            ("verdict".into(), WorkflowValue::String("READY".into())),
+        ]
+        .into(),
+    );
     let accepted = worktree.with_artifact(Some(changed.clone()));
     let artifact = |value| {
         NodeFact::ArtifactProduced(ArtifactProducedFact {
@@ -892,6 +1167,8 @@ pub fn isolated_session_timestamp_facts() -> Vec<crate::domain::workflow::NodeFa
             request_id: None,
         })
     };
+    let definition = isolated_session_timestamp_definition();
+    let resolved = load_definition(&definition);
     let root = TreeRootFact {
         repository_root: Some("/repo".into()),
         workspace_identity: "/repo".into(),
@@ -899,18 +1176,11 @@ pub fn isolated_session_timestamp_facts() -> Vec<crate::domain::workflow::NodeFa
         request: String::new(),
         workflow_name: "isolated-time".into(),
         launched_as: ExecutionTreeLaunch::Workflow,
-        definition: Some(WorkflowDefinitionContent {
-            entry: "session".into(),
-            nodes: vec![NodeDefinition {
-                name: "session".into(),
-                worktree: Some(WorktreeMode::Isolated),
-                ..Default::default()
-            }],
-            ..Default::default()
-        }),
+        definition: Some(resolved.clone()),
     };
     [
         NodeFact::Started(StartedFact {
+            definition_id: definition_id(&resolved, "session"),
             root: Some(Box::new(root)),
             parent: None,
             worktree: Some(worktree),
@@ -938,7 +1208,7 @@ pub fn isolated_session_timestamp_facts() -> Vec<crate::domain::workflow::NodeFa
             fact,
             meta: NodeFactMeta {
                 tree_id: tree.into(),
-                node_execution_id: node.into(),
+                node_execution_id: execution_id(node),
                 node_name: "session".into(),
                 kind: NodeKindName::Session,
                 parent_id: None,
@@ -949,22 +1219,9 @@ pub fn isolated_session_timestamp_facts() -> Vec<crate::domain::workflow::NodeFa
     .collect()
 }
 
-pub fn isolated_delegate_facts(submitted: bool) -> Vec<crate::domain::workflow::NodeFactRecord> {
+fn isolated_delegate_definition(submitted: bool) -> WorkflowDefinitionContent {
     use crate::domain::workflow::*;
-    let mut records = retried_delegate_parent_facts();
-    records.retain(|record| {
-        record.meta.attempt == 1
-            && !matches!(record.fact, NodeFact::RetryRequested)
-            && (submitted
-                || record.meta.node_name != "judge"
-                || !matches!(record.fact, NodeFact::ArtifactProduced(_)))
-    });
-    let NodeFact::Started(started) = &mut records[0].fact else {
-        unreachable!()
-    };
-    let root = started.root.as_mut().unwrap();
-    root.repository_root = Some("/repo".into());
-    let definition = root.definition.as_mut().unwrap();
+    let mut definition = retried_delegate_parent_definition();
     let main = definition
         .nodes
         .iter_mut()
@@ -1010,10 +1267,31 @@ pub fn isolated_delegate_facts(submitted: bool) -> Vec<crate::domain::workflow::
             },
         );
     }
+    definition
+}
+
+pub fn isolated_delegate_facts(submitted: bool) -> Vec<crate::domain::workflow::NodeFactRecord> {
+    use crate::domain::workflow::*;
+    let mut records = retried_delegate_parent_facts();
+    records.retain(|record| {
+        record.meta.attempt == 1
+            && !matches!(record.fact, NodeFact::RetryRequested)
+            && (submitted
+                || record.meta.node_name != "judge"
+                || !matches!(record.fact, NodeFact::ArtifactProduced(_)))
+    });
+    let NodeFact::Started(started) = &mut records[0].fact else {
+        unreachable!()
+    };
+    let root = started.root.as_mut().unwrap();
+    root.repository_root = Some("/repo".into());
+    let resolved = load_definition(&isolated_delegate_definition(submitted));
+    started.root.as_mut().unwrap().definition = Some(resolved.clone());
     for (index, record) in records.iter_mut().enumerate() {
         if let NodeFact::ArtifactProduced(artifact) = &mut record.fact {
             if record.meta.node_name == "main" {
-                artifact.value = serde_json::json!({"done": false});
+                artifact.value =
+                    WorkflowValue::Object([("done".into(), WorkflowValue::Boolean(false))].into());
             }
         }
         if record.meta.node_name == "judge" {
@@ -1036,7 +1314,7 @@ pub fn completed_fanout() -> crate::domain::workflow::NodeExecution {
     use crate::domain::workflow::*;
     NodeExecution {
         worktree: None,
-        id: "old".into(),
+        id: execution_id("old"),
         execution_id: "tree".into(),
         node_name: "fan".into(),
         kind: NodeKindName::Fanout,
@@ -1052,13 +1330,98 @@ pub fn completed_fanout() -> crate::domain::workflow::NodeExecution {
         artifact: Some(Artifact {
             node_name: "fan".into(),
             contract: None,
-            value: serde_json::json!("old"),
+            value: WorkflowValue::String("old".into()),
             produced_at: 2.0,
+            request_id: None,
+            submitted_at: None,
         }),
         token_usage: None,
         parent: None,
         completion_signals: Default::default(),
         started_at: 1.0,
         completed_at: Some(2.0),
+    }
+}
+
+use crate::domain::workflow::{
+    ChildEntry, ExecutionParentRef, ExecutionTreeLaunch, NodeDefinition, NodeFactMeta, NodeKind,
+    NodeKindName, PendingNodeFact, SequenceSpec, StartedFact, TreeRootFact,
+};
+pub const TREE: &str = "00000000-0000-4000-8000-00000000e001";
+pub fn definition() -> WorkflowDefinitionContent {
+    WorkflowDefinitionContent {
+        name: "wf".to_string(),
+        description: String::new(),
+        schemas: Default::default(),
+        nodes: vec![
+            NodeDefinition {
+                name: "a".to_string(),
+                ..NodeDefinition::default()
+            },
+            NodeDefinition {
+                name: "run".to_string(),
+                kind: NodeKind::Command(crate::domain::workflow::CommandSpec {
+                    command: "true".to_string(),
+                    env: [(
+                        crate::domain::workflow::EnvironmentVariableName::new("DOC").unwrap(),
+                        crate::domain::workflow::InputParameterRef::new("document").unwrap(),
+                    )]
+                    .into_iter()
+                    .collect(),
+                }),
+                input: vec![crate::domain::workflow::InputParam {
+                    name: "document".to_string(),
+                    contract: None,
+                }],
+                ..NodeDefinition::default()
+            },
+            NodeDefinition {
+                name: "main".to_string(),
+                kind: NodeKind::Sequence(SequenceSpec {
+                    entry: None,
+                    children: vec![ChildEntry::reference("a"), ChildEntry::reference("run")],
+                }),
+                ..NodeDefinition::default()
+            },
+        ],
+        entry: "main".to_string(),
+    }
+}
+pub fn node_started(
+    node_execution_id: &str,
+    node_name: &str,
+    kind: NodeKindName,
+    parent: Option<ExecutionParentRef>,
+    timestamp: f64,
+) -> PendingNodeFact {
+    let workflow = load_definition(&definition());
+    let definition_id = workflow.ids_by_display_name(node_name).pop().unwrap();
+    let root = parent.is_none().then(|| {
+        Box::new(TreeRootFact {
+            repository_root: None,
+            workspace_identity: "/repo".into(),
+            worktree_path: "/repo".into(),
+            request: "please".into(),
+            workflow_name: workflow.name().into(),
+            definition: Some(workflow),
+            launched_as: ExecutionTreeLaunch::Workflow,
+        })
+    });
+    PendingNodeFact {
+        meta: NodeFactMeta {
+            tree_id: TREE.into(),
+            node_execution_id: NodeExecutionId::new(node_execution_id.into()).unwrap(),
+            node_name: node_name.into(),
+            kind,
+            attempt: 1,
+            parent_id: parent.as_ref().map(|parent| parent.parent_id.clone()),
+        },
+        timestamp,
+        fact: NodeFact::Started(StartedFact {
+            definition_id,
+            worktree: None,
+            parent,
+            root,
+        }),
     }
 }

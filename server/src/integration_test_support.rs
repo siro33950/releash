@@ -18,6 +18,17 @@ pub mod code {
     pub use crate::domain::code::value_objects::hunk::Hunk;
 }
 pub mod daemon {
+    pub async fn stop_daemon_shared(
+        daemon: &DaemonUsecase,
+        sender: &tokio::sync::mpsc::Sender<i32>,
+    ) -> Result<(), String> {
+        crate::adaptor::controller::client::application_lifecycle::stop_daemon_shared(
+            daemon, sender,
+        )
+        .await
+        .map_err(|error| error.to_string())
+    }
+
     pub use crate::adaptor::controller::daemon::client_priority_interceptor;
     pub use crate::adaptor::controller::daemon::compose;
     pub use crate::adaptor::controller::daemon::default_timeout;
@@ -26,6 +37,7 @@ pub mod daemon {
     pub use crate::adaptor::gateway::daemon::acquire_startup_lock;
     pub use crate::adaptor::gateway::daemon::serving;
     pub use crate::adaptor::gateway::daemon::InMemoryDaemonRepository;
+    pub use crate::domain::daemon::DaemonRepository;
     pub use crate::domain::daemon::DaemonRequest;
     pub use crate::domain::daemon::StartupFailureKind;
     pub use crate::domain::daemon::StopAcceptance;
@@ -189,8 +201,6 @@ pub mod platform {
     pub use crate::adaptor::controller::wiring::build_workflow_usecase;
     pub use crate::adaptor::controller::wiring::build_workflow_usecase_and_store;
     pub use crate::adaptor::controller::wiring::build_workspace_list_usecase;
-    pub use crate::adaptor::controller::wiring::wire_delegate_continuation;
-    pub use crate::adaptor::controller::wiring::wire_workflow_startup;
     pub use crate::adaptor::controller::workflow_startup::recover;
     pub use crate::adaptor::gateway::application_lifecycle::DaemonShutdownGateway;
     pub use crate::adaptor::gateway::comment::acquire_worktree_file_lock;
@@ -675,8 +685,6 @@ pub mod sessions {
     pub use crate::usecase::agent_session::agent_session_launch::AgentSessionLaunchRequest;
     pub use crate::usecase::agent_session::agent_session_launch::AgentSessionLaunchUsecase;
     pub use crate::usecase::agent_session::agent_session_launch::AgentSessionLaunchUsecaseError;
-    pub use crate::usecase::agent_session::agent_session_launch::ExecutionTreeCache;
-    pub use crate::usecase::agent_session::agent_session_launch::ExecutionTreeCacheReleaseError;
     pub use crate::usecase::agent_session::agent_session_launch::ProviderAgentRuntime;
     pub use crate::usecase::agent_session::agent_session_launch::StartedExecutionTreeRegistrar;
     pub use crate::usecase::agent_session::agent_session_launch::StartedExecutionTreeRegistrationError;
@@ -848,24 +856,182 @@ pub mod workflow {
     pub use crate::adaptor::controller::client::workflow::shared::register_shared;
     pub use crate::adaptor::gateway::workflow::directory_service::WorkflowDirectoryFileService;
     pub use crate::adaptor::gateway::workflow::stored_definition::decode_started;
-    pub use crate::adaptor::gateway::workflow::test_helpers::definition;
-    pub use crate::adaptor::gateway::workflow::test_helpers::node_started;
-    pub use crate::adaptor::gateway::workflow::test_helpers::started_event;
-    pub use crate::adaptor::gateway::workflow::test_helpers::TREE;
-    pub use crate::adaptor::gateway::workflow::workflow_host::isolated_worktree::NodePreparation;
+    pub use crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml;
     pub use crate::domain::workflow::entities::workflow_execution::LeafKind;
-    pub use crate::domain::workflow::services::fact_replay::derive_node_artifact;
     pub use crate::domain::workflow::services::secret_masker::mask_sensitive_artifact;
+    pub use crate::domain::workflow::services::test_helpers::definition;
+    pub use crate::domain::workflow::services::test_helpers::node_started;
+    pub use crate::domain::workflow::services::test_helpers::TREE;
     pub use crate::domain::workflow::validation::validate_all;
     pub use crate::domain::workflow::validation::validate_name;
     pub use crate::domain::workflow::value_objects::definition::EnvironmentVariableName;
     pub use crate::domain::workflow::value_objects::definition::InputParameterRef;
     pub use crate::domain::workflow::value_objects::field_path::FieldPath;
     pub use crate::domain::workflow::ApprovalGrantedFact;
+    pub use crate::domain::workflow::{ExecutionTreeRepository, ExecutionTreeRevision};
     pub use crate::domain::workflow::{
         WorkflowDirectory, WorkflowDirectoryService, WorkflowSource,
     };
-    pub use crate::usecase::workflow::node_startup::NodeStartupGateway;
+
+    pub async fn persist_started_workflow(
+        store: &std::sync::Arc<crate::adaptor::gateway::local_event_store::LocalEventStore>,
+        workflow: WorkflowDefinitionContent,
+        worktree: &str,
+        repository_root: String,
+    ) -> workflow_execution_ExecutionTree {
+        use crate::adaptor::gateway::workflow::runtime_command_gateway::{
+            ExecutionTreeFactRepository, NodeDefinitionIds, NodeExecutionIds,
+        };
+        use crate::domain::workflow::{NodeDefinitionIdSource, NodeExecutionIdSource};
+
+        let trees = ExecutionTreeFactRepository::new(Some(store.clone()));
+        let mut definition_id = || NodeDefinitionIds.next_id();
+        let workflow = workflow.load(&mut definition_id).unwrap();
+        let now = current_timestamp();
+        let mut tree = workflow_execution_ExecutionTree::create(
+            trees.next_id(),
+            workflow,
+            worktree.into(),
+            repository_root,
+            None,
+            now,
+        );
+        let started = tree
+            .start_root(&mut || NodeExecutionIds.next_id(), &mut definition_id, now)
+            .unwrap();
+        trees.append_start(&started.facts).await.unwrap();
+        tree
+    }
+
+    pub async fn reconcile_stored_tree_for_test(
+        store: &std::sync::Arc<crate::adaptor::gateway::local_event_store::LocalEventStore>,
+        id: &str,
+        now: f64,
+        generate_id: impl FnMut() -> String + Send + 'static,
+    ) -> Result<Option<(workflow_execution_ExecutionTree, Vec<NodeStart>)>, WorkflowError> {
+        use crate::adaptor::gateway::workflow::runtime_command_gateway::ExecutionTreeFactRepository;
+        use crate::domain::workflow::NodeExecutionIdSource;
+        use std::sync::{Arc, Mutex};
+
+        struct Ids<F>(Mutex<F>);
+        impl<F: FnMut() -> String + Send> NodeExecutionIdSource for Ids<F> {
+            fn next_id(&self) -> NodeExecutionId {
+                NodeExecutionId::new(self.0.lock().unwrap()()).unwrap()
+            }
+        }
+
+        let progress = crate::usecase::workflow::test_helpers::test_progress(
+            Arc::new(ExecutionTreeFactRepository::new(Some(store.clone()))),
+            crate::test_support::state_subscription::test_subscriptions(),
+            Arc::new(crate::adaptor::gateway::workflow::RepositoryIsolatedWorktreeGateway),
+        );
+        progress
+            .test_reconcile_tree(id, now, Arc::new(Ids(Mutex::new(generate_id))))
+            .await
+    }
+    pub use crate::domain::workflow::entities::workflow_execution::{
+        NodePreparation, ReconciliationStep, SubmittedOutput,
+    };
+
+    pub use crate::adaptor::gateway::workflow::runtime_command_gateway::{
+        ExecutionTreeFactRepository, NodeDefinitionIds, NodeExecutionIds,
+    };
+    pub use crate::usecase::workflow::execution_progress::{
+        ExecutionProgressDependencies, ExecutionProgressUsecase, TestActivationGate,
+    };
+
+    pub fn runtime_for_progress(
+        progress: ExecutionProgressUsecase,
+        tabs: crate::usecase::workspace_state::session_tabs::SessionTabsUsecase,
+        archives: std::sync::Arc<dyn ExecutionTreeArchiveRepository>,
+        facets: std::sync::Arc<dyn crate::domain::workflow::FacetRepository>,
+        definitions: std::sync::Arc<dyn crate::domain::workflow::WorkflowDefinitionRepository>,
+        worktrees: std::sync::Arc<dyn ManagedWorktreeService>,
+    ) -> WorkflowRuntimeUsecase {
+        use std::sync::Arc;
+        WorkflowRuntimeUsecase::new_with_worktree_operations(
+            crate::test_support::retry::shared().clone(),
+            progress,
+            crate::test_support::terminal_config(""),
+            archives,
+            Default::default(),
+            tabs,
+            Arc::new(
+                crate::usecase::agent_session::test_helpers::FixedAvailability {
+                    available: true,
+                    checks: Default::default(),
+                },
+            ),
+            facets,
+            definitions,
+            worktrees,
+        )
+    }
+
+    pub use crate::adaptor::gateway::workflow::schema::WorkflowDefinitionYaml;
+    pub use crate::domain::workflow::entities::workflow_execution::ProviderStopAccepted;
+    pub use crate::domain::workflow::ResolvedChildEntry;
+    pub fn definition_yaml(content: &WorkflowDefinitionContent) -> WorkflowDefinitionYaml {
+        WorkflowDefinitionYaml {
+            name: content.name.clone(),
+            description: content.description.clone(),
+            schemas: content.schemas.clone(),
+            nodes: content.nodes.clone(),
+        }
+    }
+
+    pub fn register_test_workflow(
+        definitions: &FakeDefinitionRepository,
+        workflow: WorkflowDefinitionContent,
+    ) {
+        definitions.insert(
+            &workflow.name.clone(),
+            crate::usecase::workflow::test_helpers::definition(workflow),
+        );
+    }
+
+    pub use crate::usecase::workflow::execution_progress::TestDelegateInjectionOrigin as DelegateInjectionOrigin;
+
+    pub use crate::adaptor::gateway::workflow::workflow_host::command_env;
+    pub use crate::domain::workflow::{CommandExit, CommandLaunch, CommandProcessService};
+    pub use crate::usecase::workflow::execution_progress::TestCommand;
+    pub fn process_output(
+        output: crate::infrastructure::process::command_runner::CommandRunOutput,
+    ) -> CommandOutput {
+        crate::adaptor::gateway::workflow::node_process::command_output(output)
+    }
+
+    pub fn workflow_value_from_json(value: serde_json::Value) -> WorkflowValue {
+        crate::adaptor::gateway::workflow::fact_codec::workflow_value_from_json(value)
+    }
+
+    pub fn workflow_value_to_json(value: &WorkflowValue) -> serde_json::Value {
+        crate::adaptor::gateway::workflow::fact_codec::workflow_value_to_json(value)
+    }
+
+    pub fn recording_runtime(
+        trees: std::sync::Arc<dyn ExecutionTreeRepository>,
+        archives: std::sync::Arc<dyn ExecutionTreeArchiveRepository>,
+        isolated_worktrees: std::sync::Arc<dyn IsolatedWorktreeService>,
+    ) -> WorkflowRuntimeUsecase {
+        use crate::usecase::workflow::test_helpers;
+        use std::sync::Arc;
+        let definitions = Arc::new(FakeDefinitionRepository::default());
+        let workflow = parse_workflow_yaml("name: workflow-name\ndescription: test\nnodes:\n  main: {fanout: {items: [], children: [leaf]}}\n  leaf: {command: true}").unwrap();
+        definitions.insert("workflow-name", test_helpers::definition(workflow));
+        let progress = test_helpers::test_progress(
+            trees,
+            crate::test_support::state_subscription::test_subscriptions(),
+            isolated_worktrees,
+        );
+        WorkflowRuntimeUsecase::new_with_worktree_operations(
+            crate::test_support::retry::test_retrying(), progress, crate::test_support::terminal_config(""),
+            archives, Default::default(), crate::usecase::workspace_state::test_support::test_session_tabs(),
+            Arc::new(crate::usecase::agent_session::test_helpers::FixedAvailability { available: true, checks: Default::default() }),
+            Arc::new(test_helpers::FakeFacetRepository::default()), definitions,
+            Arc::new(crate::adaptor::gateway::workflow::worktree_gateway::PassthroughManagedWorktreeGateway),
+        )
+    }
     pub use crate::usecase::workflow::test_helpers::FakeDefinitionRepository;
     pub use crate::usecase::workflow::test_helpers::NoopArchiveRepository;
     pub use crate::usecase::workflow::test_support::{
@@ -889,7 +1055,6 @@ pub mod workflow {
     pub use crate::adaptor::gateway::workflow::diagnostics::WorkflowSourceDiagnostics;
     pub use crate::adaptor::gateway::workflow::diagnostics_gateway::WorkflowDiagnosticsFileGateway;
 
-    pub use crate::adaptor::gateway::workflow::event_repository::WorkflowEventLogRepository;
     pub use crate::adaptor::gateway::workflow::execution_archive_repository::ExecutionTreeArchiveFactRepository;
     pub use crate::adaptor::gateway::workflow::execution_projection_repository::WorkflowExecutionProjectionLogRepository;
     pub use crate::adaptor::gateway::workflow::facet::delete_facet;
@@ -905,7 +1070,6 @@ pub mod workflow {
     pub use crate::adaptor::gateway::workflow::fact_codec::encode_detail;
     pub use crate::adaptor::gateway::workflow::fact_codec::event_type;
     pub use crate::adaptor::gateway::workflow::fact_log::append_fact_batch_for_seed;
-    pub use crate::adaptor::gateway::workflow::fact_log::append_facts_for_events;
     pub use crate::adaptor::gateway::workflow::fact_log::append_pending_rows;
     pub use crate::adaptor::gateway::workflow::fact_log::append_single_fact;
     pub use crate::adaptor::gateway::workflow::fact_log::fold_tree_from;
@@ -915,7 +1079,6 @@ pub mod workflow {
     pub use crate::adaptor::gateway::workflow::fact_log::read_records_for_event_types;
     pub use crate::adaptor::gateway::workflow::fact_log::read_tree_records;
     pub use crate::adaptor::gateway::workflow::fact_log::read_tree_records_from;
-    pub use crate::adaptor::gateway::workflow::fact_log::reconcile_tree_pass;
     pub use crate::adaptor::gateway::workflow::fact_log::resolve_unknown_append;
     pub use crate::adaptor::gateway::workflow::fact_log::FactLogReadBackend;
     pub use crate::adaptor::gateway::workflow::fact_log::FactReadError;
@@ -944,8 +1107,6 @@ pub mod workflow {
     pub use crate::adaptor::gateway::workflow::lua::HANDLE_RULE;
     pub use crate::adaptor::gateway::workflow::lua::HANDLE_SOURCE;
     pub use crate::adaptor::gateway::workflow::lua::MAX_HOST_ARENA_ENTRIES;
-    pub use crate::adaptor::gateway::workflow::mapper::event_draft_to_event;
-    pub use crate::adaptor::gateway::workflow::mapper::schema_workflow_to_domain;
     pub use crate::adaptor::gateway::workflow::node_process::WorkflowNodeProcesses;
     pub use crate::adaptor::gateway::workflow::node_session_boundary::NodeSessionInfo;
     pub use crate::adaptor::gateway::workflow::node_session_boundary::ProviderWorkflowAgentSessionPort;
@@ -955,10 +1116,8 @@ pub mod workflow {
     pub use crate::adaptor::gateway::workflow::runtime_command_gateway::WorkflowRuntimeCommandGatewayDeps;
     pub use crate::adaptor::gateway::workflow::runtime_resolver::resolve_workflow_by_name;
     pub use crate::adaptor::gateway::workflow::runtime_resolver::AppConfigManagedWorktreeResolver;
-    pub use crate::adaptor::gateway::workflow::runtime_resolver::DefaultWorkflowDefinitionResolver;
     pub use crate::adaptor::gateway::workflow::secret_source::collect_configured_secret_values;
     pub use crate::adaptor::gateway::workflow::span_map::YamlSpanMap;
-    pub use crate::adaptor::gateway::workflow::startup_repository::HostWorkflowStartup;
     pub use crate::adaptor::gateway::workflow::startup_repository::StoredWorkflowStartupRepository;
     pub use crate::adaptor::gateway::workflow::storage::diagnose_workflow_file;
     pub use crate::adaptor::gateway::workflow::storage::load_workflow;
@@ -973,24 +1132,12 @@ pub mod workflow {
     pub use crate::adaptor::gateway::workflow::test_support::seed_unavailable_definition;
     pub use crate::adaptor::gateway::workflow::test_support::seed_workflow_session_facts;
     pub use crate::adaptor::gateway::workflow::test_support::WorkflowSessionFactSeed;
-    pub use crate::adaptor::gateway::workflow::workflow_host::activation::RuntimeActivationGate;
-    pub use crate::adaptor::gateway::workflow::workflow_host::build_command_artifact;
-    pub use crate::adaptor::gateway::workflow::workflow_host::command_env;
-    pub use crate::adaptor::gateway::workflow::workflow_host::command_preparation::CommandExecutionInput;
     pub use crate::adaptor::gateway::workflow::workflow_host::current_timestamp;
-    pub use crate::adaptor::gateway::workflow::workflow_host::delegate::DelegateInjectionOrigin;
-    pub use crate::adaptor::gateway::workflow::workflow_host::delegate::HostDelegateContinuation;
-    pub use crate::adaptor::gateway::workflow::workflow_host::node_startup::HostNodeStartup;
     pub use crate::adaptor::gateway::workflow::workflow_host::output_limit::MAX_OUTPUT_SIZE;
     pub use crate::adaptor::gateway::workflow::workflow_host::output_limit::TRUNCATION_MARKER;
-    pub use crate::adaptor::gateway::workflow::workflow_host::prompt_rendering::render_parameter_references;
 
     pub use crate::adaptor::gateway::workflow::test_helpers::ConfiguredWorktreeGateway;
-    pub use crate::adaptor::gateway::workflow::workflow_host::runtime_session::broadcast_state;
-    pub use crate::adaptor::gateway::workflow::workflow_host::ControlPlaneCommitCandidate;
-    pub use crate::adaptor::gateway::workflow::workflow_host::WorkflowExecutionInsert;
     pub use crate::adaptor::gateway::workflow::workflow_host::WorkflowRuntimeDependencies;
-    pub use crate::adaptor::gateway::workflow::workflow_host::WorkflowRuntimeHost;
     pub use crate::adaptor::gateway::workflow::worktree_context::execution_worktree_path;
     pub use crate::adaptor::gateway::workflow::worktree_context::workspace_worktree_path_with;
     pub use crate::adaptor::gateway::workflow::worktree_context::StoredWorkspaceWorktreePathQuery;
@@ -1010,9 +1157,8 @@ pub mod workflow {
     pub use crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecution;
     pub use crate::domain::workflow::entities::workflow_execution::TransitionOutcome;
     pub use crate::domain::workflow::entities::workflow_execution::WorkflowDefaults;
-    pub use crate::domain::workflow::error::WorkflowError;
-    pub use crate::domain::workflow::gateway::IsolatedWorktreeGateway;
-    pub use crate::domain::workflow::gateway::ManagedWorktreeGateway;
+    pub use crate::domain::workflow::error::{WorkflowError, WorkflowTechnicalFailure};
+    pub use crate::domain::workflow::gateway::ManagedWorktreeService;
     pub use crate::domain::workflow::gateway::NodeProcessReader;
     pub use crate::domain::workflow::repository::ExecutionTreeArchiveCandidate;
     pub use crate::domain::workflow::repository::ExecutionTreeArchiveRecord;
@@ -1020,11 +1166,12 @@ pub mod workflow {
     pub use crate::domain::workflow::repository::FacetRepository;
     pub use crate::domain::workflow::repository::WorkflowDefinitionRepository;
     pub use crate::domain::workflow::repository::WorkflowStartupRepository;
-    pub use crate::domain::workflow::services::fact_replay::derive_read_model;
+    pub use crate::domain::workflow::services::command_output::command_artifact;
     pub use crate::domain::workflow::services::fact_replay::derive_session_facts;
     pub use crate::domain::workflow::services::fact_replay::fold_execution_tree;
     pub use crate::domain::workflow::services::fact_replay::tree_fold_count;
     pub use crate::domain::workflow::services::fact_replay::without_tree_fold;
+    pub use crate::domain::workflow::services::prompt_composition::render_parameter_references;
     pub use crate::domain::workflow::services::reference::resolve_command_environment;
     pub use crate::domain::workflow::services::reference::resolve_entry_bindings;
     pub use crate::domain::workflow::services::routing::route_in_scope;
@@ -1065,8 +1212,17 @@ pub mod workflow {
     pub use crate::domain::workflow::value_objects::execution_metadata::ExecutionStatusFilter;
     pub use crate::domain::workflow::value_objects::execution_metadata::WorkflowExecutionSummary;
     pub use crate::domain::workflow::value_objects::facet::FacetKind as facet_FacetKind;
-    pub use crate::domain::workflow::WorkflowDefinitionContent;
+    pub use crate::domain::workflow::{CommandOutput, WorkflowValue};
+    pub use crate::domain::workflow::{
+        IsolatedWorktreeService, NodeSessionLaunch, NodeSessionService,
+    };
+    pub fn new_definition_id() -> crate::domain::workflow::NodeDefinitionId {
+        crate::domain::workflow::NodeDefinitionIdSource::next_id(
+            &crate::adaptor::gateway::workflow::runtime_command_gateway::NodeDefinitionIds,
+        )
+    }
     pub use crate::domain::workflow::{Facet, WorkflowDefinition};
+    pub use crate::domain::workflow::{WorkflowDefinitionContent, WorkflowDefinitionName};
 
     pub use crate::domain::workflow::value_objects::failure::NodeExecutionFailureKind;
     pub use crate::domain::workflow::value_objects::ids::ExecutionTreeId;
@@ -1093,51 +1249,34 @@ pub mod workflow {
     pub use crate::domain::workflow::value_objects::node_fact::SubmitReceivedFact;
     pub use crate::domain::workflow::value_objects::node_fact::TreeRootFact;
     pub use crate::domain::workflow::value_objects::predicate::Predicate;
-    pub use crate::domain::workflow::value_objects::runtime_event::WorkflowEvent;
     pub use crate::domain::workflow::value_objects::runtime_projection::TokenUsage;
     pub use crate::domain::workflow::value_objects::state::RuntimeExecutionState;
     pub use crate::domain::workflow::value_objects::worktree_origin::IsolatedWorktree;
+    pub use crate::domain::workflow::{
+        NodeDefinitionId, NodeExecutionId, PendingNodeFact, ResolvedWorkflowDefinition,
+    };
     pub use crate::usecase::workflow::command::approval::ApprovalCommand;
     pub use crate::usecase::workflow::command::retry_node::ResumeSessionNodeCommand;
     pub use crate::usecase::workflow::command::retry_node::RetryNodeCommand;
-    pub use crate::usecase::workflow::command::start_execution::ResolvedStartExecutionCommand;
     pub use crate::usecase::workflow::command::start_execution::StartExecutionCommand;
     pub use crate::usecase::workflow::command::submit_output::SubmitOutputArtifact;
     pub use crate::usecase::workflow::command::submit_output::SubmitOutputCommand;
     pub use crate::usecase::workflow::control_plane::WorkflowControlPlaneCommit;
-    pub use crate::usecase::workflow::control_plane::WorkflowControlPlaneGateway;
     pub use crate::usecase::workflow::control_plane::WorkflowControlPlaneUsecase;
-    pub use crate::usecase::workflow::delegate::DelegateContinuationGateway;
-    pub use crate::usecase::workflow::delegate::DelegateContinuationUsecase;
     pub use crate::usecase::workflow::diagnostic_dto::DiagnosticReport;
     pub use crate::usecase::workflow::diagnostic_dto::DiagnosticSpan;
     pub use crate::usecase::workflow::diagnostic_dto::DiagnosticStage;
     pub use crate::usecase::workflow::diagnostic_dto::Severity;
     pub use crate::usecase::workflow::WorkflowUsecase;
 
+    pub use crate::domain::workflow::DiagnosticsDirectory;
     pub use crate::usecase::workflow::node_startup::FailedNodeStart;
     pub use crate::usecase::workflow::output::WorkflowOutputUsecase;
-    pub use crate::usecase::workflow::ports::ExecutionTreeProcessGateway;
-    pub use crate::usecase::workflow::ports::WorkflowDiagnosticsGateway;
-    pub use crate::usecase::workflow::ports::WorkflowDiagnosticsTarget;
-    pub use crate::usecase::workflow::ports::WorkflowEventDraft;
-    pub use crate::usecase::workflow::ports::WorkflowEventRepository;
-    pub use crate::usecase::workflow::ports::WorkflowExecutionProjectionRepository;
-    pub use crate::usecase::workflow::ports::WorkflowRuntimeShutdownGateway;
-    pub use crate::usecase::workflow::ports::WorkflowRuntimeStateGateway;
-    pub use crate::usecase::workflow::ports::WorkflowStartExecutionGateway;
-    pub use crate::usecase::workflow::query_service::WorkflowGetOutputResult;
-    pub use crate::usecase::workflow::query_service::WorkflowQueryService;
     pub use crate::usecase::workflow::runtime_command::WorkflowRuntimeUsecase;
-    pub use crate::usecase::workflow::runtime_driver::NodeOutcome;
+    pub use crate::usecase::workflow::WorkflowDiagnosticsQueryService;
+    pub use crate::usecase::workflow::WorkflowDiagnosticsTarget;
 
-    pub use crate::usecase::workflow::runtime_error::WorkflowRuntimeError;
-    pub use crate::usecase::workflow::runtime_resolver::ManagedWorktreeResolver;
-    pub use crate::usecase::workflow::runtime_resolver::ManagedWorktreeResolverError;
-    pub use crate::usecase::workflow::runtime_resolver::WorkflowDefinitionResolver;
-    pub use crate::usecase::workflow::runtime_resolver::WorkflowDefinitionResolverError;
-    pub use crate::usecase::workflow::runtime_snapshot::RuntimeCommitSnapshot;
-    pub use crate::usecase::workflow::startup::WorkflowStartupGateway;
+    pub use crate::adaptor::gateway::workflow::runtime_resolver::WorkflowDefinitionResolverError;
     pub use crate::usecase::workflow::startup::WorkflowStartupUsecase;
     pub use crate::usecase::workflow::workspace_tree::WorkspaceNodeContentDto;
 }

@@ -91,7 +91,7 @@ impl From<GitOperationError> for crate::domain::workflow::WorkflowError {
     fn from(error: GitOperationError) -> Self {
         match error {
             GitOperationError::Stopped(error) => error.into(),
-            GitOperationError::Git(error) => Self::external(error.to_string()),
+            GitOperationError::Git(error) => Self::technical(error.to_string()),
         }
     }
 }

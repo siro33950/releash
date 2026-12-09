@@ -55,7 +55,7 @@ impl From<OperationStopped> for crate::domain::local_event::LocalEventQueryError
 }
 impl From<OperationStopped> for crate::domain::workflow::WorkflowError {
     fn from(error: OperationStopped) -> Self {
-        Self::Technical(error.into())
+        Self::Technical(crate::domain::failure::TechnicalFailure::from(error).into())
     }
 }
 impl From<OperationStopped> for crate::domain::git_host::GitHostError {

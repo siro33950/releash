@@ -4,7 +4,6 @@ use crate::domain::daemon::{
 };
 pub struct InMemoryDaemonRepository {
     daemon: parking_lot::Mutex<Daemon>,
-    commands: tokio::sync::RwLock<()>,
 }
 impl InMemoryDaemonRepository {
     pub(crate) fn new(
@@ -23,34 +22,7 @@ impl InMemoryDaemonRepository {
                 protocol,
                 cli_installation.map_err(|error| error.to_string()),
             )),
-            commands: tokio::sync::RwLock::new(()),
         }
-    }
-    pub(crate) async fn drain_commands(&self) {
-        let _commands = self.commands.write().await;
-    }
-    pub async fn admission(&self) -> DaemonAdmissionGuard<'_> {
-        DaemonAdmissionGuard {
-            _commands: self.commands.read().await,
-            repository: self,
-        }
-    }
-}
-pub struct DaemonAdmissionGuard<'a> {
-    _commands: tokio::sync::RwLockReadGuard<'a, ()>,
-    repository: &'a InMemoryDaemonRepository,
-}
-impl DaemonAdmissionGuard<'_> {
-    pub(crate) fn if_admitted<T>(
-        &self,
-        request: DaemonRequest,
-        operation: impl FnOnce() -> T,
-    ) -> Option<T> {
-        let daemon = self.repository.daemon.lock();
-        daemon.admits(request).then(operation)
-    }
-    pub fn admits(&self, request: DaemonRequest) -> bool {
-        self.repository.daemon.lock().admits(request)
     }
 }
 #[async_trait::async_trait]
@@ -112,10 +84,6 @@ pub fn acquire_startup_lock(
         Err(error) => Err(unavailable(error)),
     }
 }
-
-#[cfg(test)]
-#[path = "daemon_test.rs"]
-pub(crate) mod daemon_tests;
 
 impl From<crate::adaptor::gateway::local_event_store::store::LocalEventStoreOpenError>
     for crate::domain::daemon::StartupFailureKind

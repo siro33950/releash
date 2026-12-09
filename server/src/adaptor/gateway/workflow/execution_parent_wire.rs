@@ -14,7 +14,7 @@ struct ExecutionParentWire {
 impl Serialize for ExecutionParentRef {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         ExecutionParentWire {
-            parent_id: self.parent_id.clone(),
+            parent_id: self.parent_id.to_string(),
             delegate: self.is_delegate_child(),
             fanout_slot: self.fanout_slot(),
         }
@@ -25,14 +25,16 @@ impl Serialize for ExecutionParentRef {
 impl<'de> Deserialize<'de> for ExecutionParentRef {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let wire = ExecutionParentWire::deserialize(deserializer)?;
+        let parent_id = crate::domain::workflow::NodeExecutionId::new(wire.parent_id)
+            .map_err(|_| serde::de::Error::custom("parent reference must have a parent_id"))?;
         match (wire.delegate, wire.fanout_slot) {
-            (false, None) => Ok(Self::sequence_child(wire.parent_id)),
+            (false, None) => Ok(Self::sequence_child(parent_id)),
             (false, Some(slot)) => Ok(Self::fanout_child(
-                wire.parent_id,
+                parent_id,
                 slot.item_index,
                 slot.child_index,
             )),
-            (true, None) => Ok(Self::delegate_child(wire.parent_id)),
+            (true, None) => Ok(Self::delegate_child(parent_id)),
             (true, Some(_)) => Err(serde::de::Error::custom(
                 "delegate parent reference cannot have a fanout slot",
             )),

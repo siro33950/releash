@@ -1,11 +1,7 @@
+use crate::domain::workflow::services::test_helpers::execution_id as test_execution_id;
 mod workspace_tree_tests {
     use super::super::*;
-    use crate::domain::provider_lifecycle::ProviderKind;
-    use crate::domain::workflow::WorkflowDefinitionContent;
-    use crate::domain::workflow::{
-        FacetRefs, FanoutSpec, ItemsSource, NodeCompletion, NodeDefinition, NodeKind, SequenceSpec,
-        SessionSpec,
-    };
+    use super::test_execution_id;
     use crate::domain::workspace_tree::{WorkspaceCommandResult, WorkspaceTreeVisibilityPolicy};
 
     #[test]
@@ -35,10 +31,11 @@ mod workspace_tree_tests {
                             execution_id: execution_id.to_string(),
                             workflow_name: "review".to_string(),
                             worktree_path: "/repo".to_string(),
-                            dynamic_fanout_names: definition().dynamic_fanout_names(),
+
                             timestamp: 1.0,
                         },
                         WorkspaceStructureFact::NodeStarted {
+                            dynamic_fanout: false,
                             execution_id: execution_id.to_string(),
                             node_execution_id: "artifact-node".to_string(),
                             node_name: "plan".to_string(),
@@ -88,33 +85,11 @@ mod workspace_tree_tests {
         }
     }
 
-    fn definition() -> WorkflowDefinitionContent {
-        WorkflowDefinitionContent {
-            name: "review".to_string(),
-            description: String::new(),
-            schemas: BTreeMap::new(),
-            nodes: vec![NodeDefinition {
-                name: "plan".to_string(),
-                kind: NodeKind::Session(SessionSpec {
-                    provider: ProviderKind::Claude,
-                    model: None,
-                    permission: None,
-                    facets: FacetRefs::default(),
-                }),
-                artifact: None,
-                input: Vec::new(),
-                completion: NodeCompletion::default(),
-                worktree: None,
-            }],
-            entry: "plan".to_string(),
-        }
-    }
-
     fn parent_ref(kind: NodeKindName, parent_id: &str, child_index: usize) -> ExecutionParentRef {
         if kind == NodeKindName::Fanout {
-            ExecutionParentRef::fanout_child(parent_id, None, child_index)
+            ExecutionParentRef::fanout_child(test_execution_id(parent_id), None, child_index)
         } else {
-            ExecutionParentRef::sequence_child(parent_id)
+            ExecutionParentRef::sequence_child(test_execution_id(parent_id))
         }
     }
 
@@ -150,10 +125,11 @@ mod workspace_tree_tests {
                 execution_id: execution_id.to_string(),
                 workflow_name: "classification".to_string(),
                 worktree_path: "/repo".to_string(),
-                dynamic_fanout_names: definition().dynamic_fanout_names(),
+
                 timestamp: 1.0,
             },
             WorkspaceStructureFact::NodeStarted {
+                dynamic_fanout: false,
                 execution_id: execution_id.to_string(),
                 node_execution_id: "branch".to_string(),
                 node_name: "branch".to_string(),
@@ -166,6 +142,7 @@ mod workspace_tree_tests {
         for (index, status) in child_statuses.iter().copied().enumerate() {
             let node_execution_id = format!("child-{index}");
             facts.push(WorkspaceStructureFact::NodeStarted {
+                dynamic_fanout: false,
                 execution_id: execution_id.to_string(),
                 node_execution_id: node_execution_id.clone(),
                 node_name: node_execution_id.clone(),
@@ -242,10 +219,11 @@ mod workspace_tree_tests {
                 execution_id: execution_id.to_string(),
                 workflow_name: "classification".to_string(),
                 worktree_path: "/repo".to_string(),
-                dynamic_fanout_names: definition().dynamic_fanout_names(),
+
                 timestamp: 1.0,
             },
             WorkspaceStructureFact::NodeStarted {
+                dynamic_fanout: false,
                 execution_id: execution_id.to_string(),
                 node_execution_id: "outer-sequence".to_string(),
                 node_name: "outer".to_string(),
@@ -255,21 +233,29 @@ mod workspace_tree_tests {
                 timestamp: 2.0,
             },
             WorkspaceStructureFact::NodeStarted {
+                dynamic_fanout: false,
                 execution_id: execution_id.to_string(),
                 node_execution_id: "inner-fanout".to_string(),
                 node_name: "inner".to_string(),
                 kind: NodeKindName::Fanout,
                 attempt: 1,
-                parent: Some(ExecutionParentRef::sequence_child("outer-sequence")),
+                parent: Some(ExecutionParentRef::sequence_child(test_execution_id(
+                    "outer-sequence",
+                ))),
                 timestamp: 3.0,
             },
             WorkspaceStructureFact::NodeStarted {
+                dynamic_fanout: false,
                 execution_id: execution_id.to_string(),
                 node_execution_id: "failed-leaf".to_string(),
                 node_name: "leaf".to_string(),
                 kind: NodeKindName::Command,
                 attempt: 1,
-                parent: Some(ExecutionParentRef::fanout_child("inner-fanout", None, 0)),
+                parent: Some(ExecutionParentRef::fanout_child(
+                    test_execution_id("inner-fanout"),
+                    None,
+                    0,
+                )),
                 timestamp: 4.0,
             },
             WorkspaceStructureFact::NodeCompleted {
@@ -314,10 +300,11 @@ mod workspace_tree_tests {
                         execution_id: execution_id.to_string(),
                         workflow_name: "review".to_string(),
                         worktree_path: "/repo".to_string(),
-                        dynamic_fanout_names: definition().dynamic_fanout_names(),
+
                         timestamp: 1.0,
                     },
                     WorkspaceStructureFact::NodeStarted {
+                        dynamic_fanout: false,
                         execution_id: execution_id.to_string(),
                         node_execution_id: node_execution_id.to_string(),
                         node_name: "main".to_string(),
@@ -355,10 +342,11 @@ mod workspace_tree_tests {
                     execution_id: execution_id.to_string(),
                     workflow_name: "review".to_string(),
                     worktree_path: "/repo".to_string(),
-                    dynamic_fanout_names: definition().dynamic_fanout_names(),
+
                     timestamp: 1.0,
                 },
                 WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
                     execution_id: execution_id.to_string(),
                     node_execution_id: "seq-main".to_string(),
                     node_name: "main".to_string(),
@@ -368,12 +356,15 @@ mod workspace_tree_tests {
                     timestamp: 2.0,
                 },
                 WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
                     execution_id: execution_id.to_string(),
                     node_execution_id: "leaf-1".to_string(),
                     node_name: "plan".to_string(),
                     kind: NodeKindName::Session,
                     attempt: 1,
-                    parent: Some(ExecutionParentRef::sequence_child("seq-main")),
+                    parent: Some(ExecutionParentRef::sequence_child(test_execution_id(
+                        "seq-main",
+                    ))),
                     timestamp: 9.0,
                 },
             ],
@@ -406,10 +397,11 @@ mod workspace_tree_tests {
                     execution_id: execution_id.to_string(),
                     workflow_name: "review".to_string(),
                     worktree_path: "/repo".to_string(),
-                    dynamic_fanout_names: definition().dynamic_fanout_names(),
+
                     timestamp: 1.0,
                 },
                 WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
                     execution_id: execution_id.to_string(),
                     node_execution_id: "n-1".to_string(),
                     node_name: "plan".to_string(),
@@ -419,6 +411,7 @@ mod workspace_tree_tests {
                     timestamp: 2.0,
                 },
                 WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
                     execution_id: execution_id.to_string(),
                     node_execution_id: "n-2".to_string(),
                     node_name: "plan".to_string(),
@@ -453,10 +446,11 @@ mod workspace_tree_tests {
                     execution_id: execution_id.to_string(),
                     workflow_name: "review".to_string(),
                     worktree_path: "/repo".to_string(),
-                    dynamic_fanout_names: definition().dynamic_fanout_names(),
+
                     timestamp: 1.0,
                 },
                 WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
                     execution_id: execution_id.to_string(),
                     node_execution_id: "node-a".to_string(),
                     node_name: "plan".to_string(),
@@ -466,6 +460,7 @@ mod workspace_tree_tests {
                     timestamp: 2.0,
                 },
                 WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
                     execution_id: execution_id.to_string(),
                     node_execution_id: "node-b".to_string(),
                     node_name: "plan".to_string(),
@@ -507,10 +502,11 @@ mod workspace_tree_tests {
                     execution_id: "00000000-0000-4000-8000-0000000000a1".to_string(),
                     workflow_name: "review".to_string(),
                     worktree_path: "/repo".to_string(),
-                    dynamic_fanout_names: definition().dynamic_fanout_names(),
+
                     timestamp: 1.0,
                 },
                 WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
                     execution_id: "00000000-0000-4000-8000-0000000000a1".to_string(),
                     node_execution_id: "node-a".to_string(),
                     node_name: "plan".to_string(),
@@ -523,10 +519,11 @@ mod workspace_tree_tests {
                     execution_id: "00000000-0000-4000-8000-0000000000b1".to_string(),
                     workflow_name: "review".to_string(),
                     worktree_path: "/repo".to_string(),
-                    dynamic_fanout_names: definition().dynamic_fanout_names(),
+
                     timestamp: 3.0,
                 },
                 WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
                     execution_id: "00000000-0000-4000-8000-0000000000b1".to_string(),
                     node_execution_id: "node-b".to_string(),
                     node_name: "plan".to_string(),
@@ -648,10 +645,11 @@ mod workspace_tree_tests {
                     execution_id: execution_id.to_string(),
                     workflow_name: "review".to_string(),
                     worktree_path: "/repo".to_string(),
-                    dynamic_fanout_names: definition().dynamic_fanout_names(),
+
                     timestamp: 1.0,
                 },
                 WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
                     execution_id: execution_id.to_string(),
                     node_execution_id: "node-execution".to_string(),
                     node_name: "plan".to_string(),
@@ -689,7 +687,7 @@ mod workspace_tree_tests {
                 execution_id: execution_id.to_string(),
                 workflow_name: "review".to_string(),
                 worktree_path: "/repo".to_string(),
-                dynamic_fanout_names: definition().dynamic_fanout_names(),
+
                 timestamp: 1.0,
             }],
         )
@@ -711,35 +709,20 @@ mod workspace_tree_tests {
         );
     }
 
-    fn looping_fanout_facts(execution_id: &str, items: ItemsSource) -> Vec<WorkspaceStructureFact> {
-        let mut workflow = definition();
-        workflow.nodes.extend([
-            NodeDefinition {
-                name: "review-cycle".to_string(),
-                kind: NodeKind::Sequence(SequenceSpec {
-                    children: vec![crate::domain::workflow::ChildEntry::reference("reviews")],
-                    ..SequenceSpec::default()
-                }),
-                ..NodeDefinition::default()
-            },
-            NodeDefinition {
-                name: "reviews".to_string(),
-                kind: NodeKind::Fanout(FanoutSpec {
-                    children: vec![crate::domain::workflow::ChildEntry::reference("plan")],
-                    items: Some(items),
-                }),
-                ..NodeDefinition::default()
-            },
-        ]);
+    fn looping_fanout_facts(
+        execution_id: &str,
+        dynamic_fanout: bool,
+    ) -> Vec<WorkspaceStructureFact> {
         vec![
             WorkspaceStructureFact::WorkflowStarted {
                 execution_id: execution_id.to_string(),
                 workflow_name: "review".to_string(),
                 worktree_path: "/repo".to_string(),
-                dynamic_fanout_names: workflow.dynamic_fanout_names(),
+
                 timestamp: 1.0,
             },
             WorkspaceStructureFact::NodeStarted {
+                dynamic_fanout: false,
                 execution_id: execution_id.to_string(),
                 node_execution_id: "review-cycle-1".to_string(),
                 node_name: "review-cycle".to_string(),
@@ -749,24 +732,33 @@ mod workspace_tree_tests {
                 timestamp: 2.0,
             },
             WorkspaceStructureFact::NodeStarted {
+                dynamic_fanout,
                 execution_id: execution_id.to_string(),
                 node_execution_id: "reviews-1".to_string(),
                 node_name: "reviews".to_string(),
                 kind: NodeKindName::Fanout,
                 attempt: 1,
-                parent: Some(ExecutionParentRef::sequence_child("review-cycle-1")),
+                parent: Some(ExecutionParentRef::sequence_child(test_execution_id(
+                    "review-cycle-1",
+                ))),
                 timestamp: 3.0,
             },
             WorkspaceStructureFact::NodeStarted {
+                dynamic_fanout: false,
                 execution_id: execution_id.to_string(),
                 node_execution_id: "plan-1".to_string(),
                 node_name: "plan".to_string(),
                 kind: NodeKindName::Session,
                 attempt: 1,
-                parent: Some(ExecutionParentRef::fanout_child("reviews-1", Some(0), 0)),
+                parent: Some(ExecutionParentRef::fanout_child(
+                    test_execution_id("reviews-1"),
+                    Some(0),
+                    0,
+                )),
                 timestamp: 4.0,
             },
             WorkspaceStructureFact::NodeStarted {
+                dynamic_fanout: false,
                 execution_id: execution_id.to_string(),
                 node_execution_id: "review-cycle-2".to_string(),
                 node_name: "review-cycle".to_string(),
@@ -776,21 +768,29 @@ mod workspace_tree_tests {
                 timestamp: 5.0,
             },
             WorkspaceStructureFact::NodeStarted {
+                dynamic_fanout,
                 execution_id: execution_id.to_string(),
                 node_execution_id: "reviews-2".to_string(),
                 node_name: "reviews".to_string(),
                 kind: NodeKindName::Fanout,
                 attempt: 2,
-                parent: Some(ExecutionParentRef::sequence_child("review-cycle-2")),
+                parent: Some(ExecutionParentRef::sequence_child(test_execution_id(
+                    "review-cycle-2",
+                ))),
                 timestamp: 6.0,
             },
             WorkspaceStructureFact::NodeStarted {
+                dynamic_fanout: false,
                 execution_id: execution_id.to_string(),
                 node_execution_id: "plan-2".to_string(),
                 node_name: "plan".to_string(),
                 kind: NodeKindName::Session,
                 attempt: 2,
-                parent: Some(ExecutionParentRef::fanout_child("reviews-2", Some(0), 0)),
+                parent: Some(ExecutionParentRef::fanout_child(
+                    test_execution_id("reviews-2"),
+                    Some(0),
+                    0,
+                )),
                 timestamp: 7.0,
             },
         ]
@@ -857,10 +857,7 @@ mod workspace_tree_tests {
     fn test_静的fanout子projection_後方辺の周回ごとに独立して再現可能になる() {
         // Given
         let execution_id = "00000000-0000-4000-8000-000000000154";
-        let facts = looping_fanout_facts(
-            execution_id,
-            ItemsSource::Literal(vec![serde_json::json!("only")]),
-        );
+        let facts = looping_fanout_facts(execution_id, false);
 
         // When
         let mut first = WorkspaceTree::empty("/repo");
@@ -889,13 +886,7 @@ mod workspace_tree_tests {
     fn test_動的fanout子projection_後方辺の周回ごとに独立する() {
         // Given
         let execution_id = "00000000-0000-4000-8000-000000000155";
-        let facts = looping_fanout_facts(
-            execution_id,
-            ItemsSource::ArtifactField {
-                node: "source".to_string(),
-                field_path: crate::domain::workflow::FieldPath::new(["items"]),
-            },
-        );
+        let facts = looping_fanout_facts(execution_id, true);
 
         // When
         let mut tree = WorkspaceTree::empty("/repo");
@@ -926,18 +917,6 @@ mod workspace_tree_tests {
     #[test]
     fn literal_fanout_projects_only_started_children_in_event_order() {
         let execution_id = "00000000-0000-4000-8000-000000000149";
-        let mut definition = definition();
-        definition.nodes.push(NodeDefinition {
-            name: "fanout".to_string(),
-            kind: NodeKind::Fanout(FanoutSpec {
-                children: vec![
-                    crate::domain::workflow::ChildEntry::reference("child-a"),
-                    crate::domain::workflow::ChildEntry::reference("child-b"),
-                ],
-                items: Some(ItemsSource::Literal(vec![serde_json::json!("only")])),
-            }),
-            ..NodeDefinition::default()
-        });
         let mut tree = WorkspaceTree::empty("/repo");
 
         WorkspaceTreeProjector::project(
@@ -947,10 +926,11 @@ mod workspace_tree_tests {
                     execution_id: execution_id.to_string(),
                     workflow_name: "review".to_string(),
                     worktree_path: "/repo".to_string(),
-                    dynamic_fanout_names: definition.dynamic_fanout_names(),
+
                     timestamp: 1.0,
                 },
                 WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
                     execution_id: execution_id.to_string(),
                     node_execution_id: "fanout-execution".to_string(),
                     node_name: "fanout".to_string(),
@@ -960,26 +940,28 @@ mod workspace_tree_tests {
                     timestamp: 2.0,
                 },
                 WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
                     execution_id: execution_id.to_string(),
                     node_execution_id: "child-b-execution".to_string(),
                     node_name: "child-b".to_string(),
                     kind: NodeKindName::Session,
                     attempt: 1,
                     parent: Some(ExecutionParentRef::fanout_child(
-                        "fanout-execution",
+                        test_execution_id("fanout-execution"),
                         Some(0),
                         1,
                     )),
                     timestamp: 3.0,
                 },
                 WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
                     execution_id: execution_id.to_string(),
                     node_execution_id: "child-a-execution".to_string(),
                     node_name: "child-a".to_string(),
                     kind: NodeKindName::Session,
                     attempt: 1,
                     parent: Some(ExecutionParentRef::fanout_child(
-                        "fanout-execution",
+                        test_execution_id("fanout-execution"),
                         Some(0),
                         0,
                     )),
@@ -992,7 +974,7 @@ mod workspace_tree_tests {
         let fanout = tree
             .nodes()
             .iter()
-            .find(|node| node.kind == WorkspaceNodeKind::Fanout && !node.is_internal_rule_record())
+            .find(|node| node.kind == WorkspaceNodeKind::Fanout)
             .unwrap();
         let mut children = tree
             .nodes()
@@ -1012,18 +994,6 @@ mod workspace_tree_tests {
     #[test]
     fn artifact_item_fanout_without_started_children_has_an_empty_branch() {
         let execution_id = "00000000-0000-4000-8000-000000000151";
-        let mut workflow = definition();
-        workflow.nodes.push(NodeDefinition {
-            name: "matrix".to_string(),
-            kind: NodeKind::Fanout(FanoutSpec {
-                children: vec![crate::domain::workflow::ChildEntry::reference("plan")],
-                items: Some(ItemsSource::ArtifactField {
-                    node: "source".to_string(),
-                    field_path: crate::domain::workflow::FieldPath::new(["items"]),
-                }),
-            }),
-            ..NodeDefinition::default()
-        });
         let mut tree = WorkspaceTree::empty("/repo");
         WorkspaceTreeProjector::project(
             &mut tree,
@@ -1032,10 +1002,11 @@ mod workspace_tree_tests {
                     execution_id: execution_id.to_string(),
                     workflow_name: "review".to_string(),
                     worktree_path: "/repo".to_string(),
-                    dynamic_fanout_names: workflow.dynamic_fanout_names(),
+
                     timestamp: 1.0,
                 },
                 WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: true,
                     execution_id: execution_id.to_string(),
                     node_execution_id: "matrix-parent".to_string(),
                     node_name: "matrix".to_string(),
@@ -1051,7 +1022,7 @@ mod workspace_tree_tests {
         let fanout = tree
             .nodes()
             .iter()
-            .find(|node| node.kind == WorkspaceNodeKind::Fanout && !node.is_internal_rule_record())
+            .find(|node| node.kind == WorkspaceNodeKind::Fanout)
             .unwrap();
         let fanout_id = fanout.id.clone();
         assert!(!tree
@@ -1063,26 +1034,28 @@ mod workspace_tree_tests {
             &mut tree,
             [
                 WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
                     execution_id: execution_id.to_string(),
                     node_execution_id: "matrix-child-1".to_string(),
                     node_name: "plan".to_string(),
                     kind: NodeKindName::Session,
                     attempt: 1,
                     parent: Some(ExecutionParentRef::fanout_child(
-                        "matrix-parent",
+                        test_execution_id("matrix-parent"),
                         Some(0),
                         0,
                     )),
                     timestamp: 3.0,
                 },
                 WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
                     execution_id: execution_id.to_string(),
                     node_execution_id: "matrix-child-2".to_string(),
                     node_name: "plan".to_string(),
                     kind: NodeKindName::Session,
                     attempt: 1,
                     parent: Some(ExecutionParentRef::fanout_child(
-                        "matrix-parent",
+                        test_execution_id("matrix-parent"),
                         Some(1),
                         0,
                     )),
@@ -1103,15 +1076,6 @@ mod workspace_tree_tests {
     #[test]
     fn fanout_occurrences_are_distinct_and_children_stay_nested_in_event_order() {
         let execution_id = "00000000-0000-4000-8000-000000000152";
-        let mut workflow = definition();
-        workflow.nodes.push(NodeDefinition {
-            name: "reviews".to_string(),
-            kind: NodeKind::Fanout(FanoutSpec {
-                children: vec![crate::domain::workflow::ChildEntry::reference("plan")],
-                items: None,
-            }),
-            ..NodeDefinition::default()
-        });
         let mut tree = WorkspaceTree::empty("/repo");
         WorkspaceTreeProjector::project(
             &mut tree,
@@ -1120,10 +1084,11 @@ mod workspace_tree_tests {
                     execution_id: execution_id.to_string(),
                     workflow_name: "review".to_string(),
                     worktree_path: "/repo".to_string(),
-                    dynamic_fanout_names: workflow.dynamic_fanout_names(),
+
                     timestamp: 1.0,
                 },
                 WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
                     execution_id: execution_id.to_string(),
                     node_execution_id: "fanout-1".to_string(),
                     node_name: "reviews".to_string(),
@@ -1133,24 +1098,35 @@ mod workspace_tree_tests {
                     timestamp: 2.0,
                 },
                 WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
                     execution_id: execution_id.to_string(),
                     node_execution_id: "fanout-1-child-1".to_string(),
                     node_name: "plan".to_string(),
                     kind: NodeKindName::Session,
                     attempt: 1,
-                    parent: Some(ExecutionParentRef::fanout_child("fanout-1", None, 0)),
+                    parent: Some(ExecutionParentRef::fanout_child(
+                        test_execution_id("fanout-1"),
+                        None,
+                        0,
+                    )),
                     timestamp: 3.0,
                 },
                 WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
                     execution_id: execution_id.to_string(),
                     node_execution_id: "fanout-1-child-2".to_string(),
                     node_name: "plan".to_string(),
                     kind: NodeKindName::Session,
                     attempt: 2,
-                    parent: Some(ExecutionParentRef::fanout_child("fanout-1", None, 0)),
+                    parent: Some(ExecutionParentRef::fanout_child(
+                        test_execution_id("fanout-1"),
+                        None,
+                        0,
+                    )),
                     timestamp: 4.0,
                 },
                 WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
                     execution_id: execution_id.to_string(),
                     node_execution_id: "fanout-2".to_string(),
                     node_name: "reviews".to_string(),
@@ -1160,12 +1136,17 @@ mod workspace_tree_tests {
                     timestamp: 5.0,
                 },
                 WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
                     execution_id: execution_id.to_string(),
                     node_execution_id: "fanout-2-child".to_string(),
                     node_name: "plan".to_string(),
                     kind: NodeKindName::Session,
                     attempt: 3,
-                    parent: Some(ExecutionParentRef::fanout_child("fanout-2", None, 0)),
+                    parent: Some(ExecutionParentRef::fanout_child(
+                        test_execution_id("fanout-2"),
+                        None,
+                        0,
+                    )),
                     timestamp: 6.0,
                 },
             ],
@@ -1175,9 +1156,7 @@ mod workspace_tree_tests {
         let mut fanouts = tree
             .nodes()
             .iter()
-            .filter(|node| {
-                node.kind == WorkspaceNodeKind::Fanout && !node.is_internal_rule_record()
-            })
+            .filter(|node| node.kind == WorkspaceNodeKind::Fanout)
             .collect::<Vec<_>>();
         fanouts.sort_by_key(|node| node.sibling_order);
         assert_eq!(fanouts.len(), 2);
@@ -1199,28 +1178,6 @@ mod workspace_tree_tests {
     fn branch_status_capabilities_and_session_activity_are_backend_aggregated() {
         // Given
         let execution_id = "00000000-0000-4000-8000-000000000153";
-        let mut workflow = definition();
-        workflow.nodes.extend([
-            NodeDefinition {
-                name: "checks".to_string(),
-                kind: NodeKind::Fanout(FanoutSpec {
-                    children: vec![
-                        crate::domain::workflow::ChildEntry::reference("lint"),
-                        crate::domain::workflow::ChildEntry::reference("test"),
-                    ],
-                    items: None,
-                }),
-                ..NodeDefinition::default()
-            },
-            NodeDefinition {
-                name: "lint".to_string(),
-                ..NodeDefinition::default()
-            },
-            NodeDefinition {
-                name: "test".to_string(),
-                ..NodeDefinition::default()
-            },
-        ]);
         let mut tree = WorkspaceTree::empty("/repo");
         WorkspaceTreeProjector::project(
             &mut tree,
@@ -1229,10 +1186,11 @@ mod workspace_tree_tests {
                     execution_id: execution_id.to_string(),
                     workflow_name: "review".to_string(),
                     worktree_path: "/repo".to_string(),
-                    dynamic_fanout_names: workflow.dynamic_fanout_names(),
+
                     timestamp: 1.0,
                 },
                 WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
                     execution_id: execution_id.to_string(),
                     node_execution_id: "plan".to_string(),
                     node_name: "plan".to_string(),
@@ -1253,6 +1211,7 @@ mod workspace_tree_tests {
                     timestamp: 3.0,
                 },
                 WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
                     execution_id: execution_id.to_string(),
                     node_execution_id: "checks".to_string(),
                     node_name: "checks".to_string(),
@@ -1267,21 +1226,31 @@ mod workspace_tree_tests {
                     timestamp: 5.0,
                 },
                 WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
                     execution_id: execution_id.to_string(),
                     node_execution_id: "lint".to_string(),
                     node_name: "lint".to_string(),
                     kind: NodeKindName::Command,
                     attempt: 1,
-                    parent: Some(ExecutionParentRef::fanout_child("checks", None, 0)),
+                    parent: Some(ExecutionParentRef::fanout_child(
+                        test_execution_id("checks"),
+                        None,
+                        0,
+                    )),
                     timestamp: 6.0,
                 },
                 WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
                     execution_id: execution_id.to_string(),
                     node_execution_id: "test".to_string(),
                     node_name: "test".to_string(),
                     kind: NodeKindName::Command,
                     attempt: 1,
-                    parent: Some(ExecutionParentRef::fanout_child("checks", None, 1)),
+                    parent: Some(ExecutionParentRef::fanout_child(
+                        test_execution_id("checks"),
+                        None,
+                        1,
+                    )),
                     timestamp: 8.0,
                 },
                 WorkspaceStructureFact::NodeApprovalRequested {
@@ -1338,18 +1307,6 @@ mod workspace_tree_tests {
     #[test]
     fn terminal_workflows_hide_every_unstarted_leaf_and_branch() {
         let execution_id = "00000000-0000-4000-8000-000000000150";
-        let mut workflow = definition();
-        workflow.nodes.push(NodeDefinition {
-            name: "dynamic".to_string(),
-            kind: NodeKind::Fanout(FanoutSpec {
-                children: vec![crate::domain::workflow::ChildEntry::reference("plan")],
-                items: Some(ItemsSource::ArtifactField {
-                    node: "source".to_string(),
-                    field_path: crate::domain::workflow::FieldPath::new(["items"]),
-                }),
-            }),
-            ..NodeDefinition::default()
-        });
         let mut tree = WorkspaceTree::empty("/repo");
 
         WorkspaceTreeProjector::project(
@@ -1359,7 +1316,7 @@ mod workspace_tree_tests {
                     execution_id: execution_id.to_string(),
                     workflow_name: "review".to_string(),
                     worktree_path: "/repo".to_string(),
-                    dynamic_fanout_names: workflow.dynamic_fanout_names(),
+
                     timestamp: 1.0,
                 },
                 WorkspaceStructureFact::WorkflowSummaryProjected {
@@ -1372,11 +1329,7 @@ mod workspace_tree_tests {
         )
         .unwrap();
 
-        let public_nodes = tree
-            .nodes()
-            .iter()
-            .filter(|node| !node.is_internal_rule_record())
-            .collect::<Vec<_>>();
+        let public_nodes = tree.nodes().iter().collect::<Vec<_>>();
         assert_eq!(public_nodes.len(), 1);
         assert_eq!(public_nodes[0].kind, WorkspaceNodeKind::Workflow);
         assert_eq!(public_nodes[0].status, WorkspaceNodeStatus::Completed);
@@ -1393,14 +1346,14 @@ mod workspace_tree_tests {
                     execution_id: "00000000-0000-4000-8000-000000000002".to_string(),
                     workflow_name: "zeta".to_string(),
                     worktree_path: "/repo".to_string(),
-                    dynamic_fanout_names: definition().dynamic_fanout_names(),
+
                     timestamp: 1.0,
                 },
                 WorkspaceStructureFact::WorkflowStarted {
                     execution_id: "00000000-0000-4000-8000-000000000001".to_string(),
                     workflow_name: "Echo".to_string(),
                     worktree_path: "/repo".to_string(),
-                    dynamic_fanout_names: definition().dynamic_fanout_names(),
+
                     timestamp: 2.0,
                 },
             ],
@@ -1435,10 +1388,11 @@ mod workspace_tree_tests {
                     execution_id: execution_id.to_string(),
                     workflow_name: "review".to_string(),
                     worktree_path: "/repo".to_string(),
-                    dynamic_fanout_names: definition().dynamic_fanout_names(),
+
                     timestamp: 1.0,
                 },
                 WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
                     execution_id: execution_id.to_string(),
                     node_execution_id: "occurrence-1".to_string(),
                     node_name: "plan".to_string(),
@@ -1461,6 +1415,7 @@ mod workspace_tree_tests {
                     timestamp: 4.0,
                 },
                 WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
                     execution_id: execution_id.to_string(),
                     node_execution_id: "occurrence-2".to_string(),
                     node_name: "plan".to_string(),
@@ -1538,10 +1493,11 @@ mod workspace_tree_tests {
                     execution_id: execution_id.to_string(),
                     workflow_name: "review".to_string(),
                     worktree_path: "/repo".to_string(),
-                    dynamic_fanout_names: definition().dynamic_fanout_names(),
+
                     timestamp: 1.0,
                 },
                 WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
                     execution_id: execution_id.to_string(),
                     node_execution_id: "session-occurrence-1".to_string(),
                     node_name: "plan".to_string(),
@@ -1562,6 +1518,7 @@ mod workspace_tree_tests {
                     timestamp: 3.0,
                 },
                 WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
                     execution_id: execution_id.to_string(),
                     node_execution_id: "session-occurrence-2".to_string(),
                     node_name: "plan".to_string(),
@@ -1601,10 +1558,11 @@ mod workspace_tree_tests {
                     execution_id: standalone_id.to_string(),
                     workflow_name: "session".to_string(),
                     worktree_path: "/repo".to_string(),
-                    dynamic_fanout_names: definition().dynamic_fanout_names(),
+
                     timestamp: 1.0,
                 },
                 WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
                     execution_id: standalone_id.to_string(),
                     node_execution_id: standalone_id.to_string(),
                     node_name: "session".to_string(),
@@ -1623,10 +1581,11 @@ mod workspace_tree_tests {
                     execution_id: workflow_id.to_string(),
                     workflow_name: "review".to_string(),
                     worktree_path: "/repo".to_string(),
-                    dynamic_fanout_names: definition().dynamic_fanout_names(),
+
                     timestamp: 3.0,
                 },
                 WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
                     execution_id: workflow_id.to_string(),
                     node_execution_id: "workflow-session".to_string(),
                     node_name: "plan".to_string(),
@@ -1688,10 +1647,11 @@ mod workspace_tree_tests {
                     execution_id: execution_id.to_string(),
                     workflow_name: "review".to_string(),
                     worktree_path: "/repo".to_string(),
-                    dynamic_fanout_names: definition().dynamic_fanout_names(),
+
                     timestamp: 1.0,
                 },
                 WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
                     execution_id: execution_id.to_string(),
                     node_execution_id: "sequence".to_string(),
                     node_name: "main".to_string(),
@@ -1701,12 +1661,15 @@ mod workspace_tree_tests {
                     timestamp: 2.0,
                 },
                 WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
                     execution_id: execution_id.to_string(),
                     node_execution_id: execution_id.to_string(),
                     node_name: "nested-session".to_string(),
                     kind: NodeKindName::Session,
                     attempt: 1,
-                    parent: Some(ExecutionParentRef::sequence_child("sequence")),
+                    parent: Some(ExecutionParentRef::sequence_child(test_execution_id(
+                        "sequence",
+                    ))),
                     timestamp: 3.0,
                 },
                 WorkspaceStructureFact::NodeSessionDisplayNameProjected {
@@ -1740,10 +1703,11 @@ mod workspace_tree_tests {
                     execution_id: execution_id.to_string(),
                     workflow_name: "review".to_string(),
                     worktree_path: "/repo".to_string(),
-                    dynamic_fanout_names: definition().dynamic_fanout_names(),
+
                     timestamp: 1.0,
                 },
                 WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
                     execution_id: execution_id.to_string(),
                     node_execution_id: "sequence".to_string(),
                     node_name: "main".to_string(),
@@ -1753,12 +1717,15 @@ mod workspace_tree_tests {
                     timestamp: 2.0,
                 },
                 WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
                     execution_id: execution_id.to_string(),
                     node_execution_id: "session-node".to_string(),
                     node_name: "plan".to_string(),
                     kind: NodeKindName::Session,
                     attempt: 1,
-                    parent: Some(ExecutionParentRef::sequence_child("sequence")),
+                    parent: Some(ExecutionParentRef::sequence_child(test_execution_id(
+                        "sequence",
+                    ))),
                     timestamp: 3.0,
                 },
             ],
@@ -1811,10 +1778,11 @@ mod workspace_tree_tests {
                         execution_id: execution_id.clone(),
                         workflow_name: "workflow".to_string(),
                         worktree_path: "/repo".to_string(),
-                        dynamic_fanout_names: definition().dynamic_fanout_names(),
+
                         timestamp: 1.0,
                     },
                     WorkspaceStructureFact::NodeStarted {
+                        dynamic_fanout: false,
                         execution_id: execution_id.clone(),
                         node_execution_id: "branch".to_string(),
                         node_name: "branch".to_string(),
@@ -1824,6 +1792,7 @@ mod workspace_tree_tests {
                         timestamp: 2.0,
                     },
                     WorkspaceStructureFact::NodeStarted {
+                        dynamic_fanout: false,
                         execution_id: execution_id.clone(),
                         node_execution_id: "unbound-session".to_string(),
                         node_name: "session".to_string(),
@@ -1849,6 +1818,7 @@ mod workspace_tree_tests {
             WorkspaceTreeProjector::project(
                 &mut tree,
                 [WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
                     execution_id: execution_id.clone(),
                     node_execution_id: "command".to_string(),
                     node_name: "command".to_string(),
@@ -1883,10 +1853,11 @@ mod workspace_tree_tests {
                     execution_id: execution_id.to_string(),
                     workflow_name: "review".to_string(),
                     worktree_path: "/repo".to_string(),
-                    dynamic_fanout_names: definition().dynamic_fanout_names(),
+
                     timestamp: 1.0,
                 },
                 WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
                     execution_id: execution_id.to_string(),
                     node_execution_id: "missing-session".to_string(),
                     node_name: "plan".to_string(),
@@ -1916,7 +1887,7 @@ mod workspace_tree_tests {
                 execution_id: "00000000-0000-4000-8000-000000000743".into(),
                 workflow_name: "review".into(),
                 worktree_path: "/repo".into(),
-                dynamic_fanout_names: definition().dynamic_fanout_names(),
+
                 timestamp: 1.0,
             }],
         )
@@ -1940,10 +1911,11 @@ mod workspace_tree_tests {
                 execution_id: execution_id.to_string(),
                 workflow_name: "classification".to_string(),
                 worktree_path: "/repo".to_string(),
-                dynamic_fanout_names: definition().dynamic_fanout_names(),
+
                 timestamp: 1.0,
             },
             WorkspaceStructureFact::NodeStarted {
+                dynamic_fanout: false,
                 execution_id: execution_id.to_string(),
                 node_execution_id: "outer-sequence".to_string(),
                 node_name: "outer".to_string(),
@@ -1953,30 +1925,43 @@ mod workspace_tree_tests {
                 timestamp: 2.0,
             },
             WorkspaceStructureFact::NodeStarted {
+                dynamic_fanout: false,
                 execution_id: execution_id.to_string(),
                 node_execution_id: "inner-fanout".to_string(),
                 node_name: "inner".to_string(),
                 kind: NodeKindName::Fanout,
                 attempt: 1,
-                parent: Some(ExecutionParentRef::sequence_child("outer-sequence")),
+                parent: Some(ExecutionParentRef::sequence_child(test_execution_id(
+                    "outer-sequence",
+                ))),
                 timestamp: 3.0,
             },
             WorkspaceStructureFact::NodeStarted {
+                dynamic_fanout: false,
                 execution_id: execution_id.to_string(),
                 node_execution_id: "failed-leaf".to_string(),
                 node_name: "leaf".to_string(),
                 kind: NodeKindName::Command,
                 attempt: 1,
-                parent: Some(ExecutionParentRef::fanout_child("inner-fanout", None, 0)),
+                parent: Some(ExecutionParentRef::fanout_child(
+                    test_execution_id("inner-fanout"),
+                    None,
+                    0,
+                )),
                 timestamp: 4.0,
             },
             WorkspaceStructureFact::NodeStarted {
+                dynamic_fanout: false,
                 execution_id: execution_id.to_string(),
                 node_execution_id: "sibling".into(),
                 node_name: "sibling".into(),
                 kind: NodeKindName::Command,
                 attempt: 1,
-                parent: Some(ExecutionParentRef::fanout_child("inner-fanout", None, 1)),
+                parent: Some(ExecutionParentRef::fanout_child(
+                    test_execution_id("inner-fanout"),
+                    None,
+                    1,
+                )),
                 timestamp: 4.0,
             },
         ];
@@ -2035,14 +2020,14 @@ fn test_単独会話の旧参照_開始の同定情報だけで自身の別名�
     // Given
     let meta = NodeFactMeta {
         tree_id: "session".into(),
-        node_execution_id: "session".into(),
+        node_execution_id: test_execution_id("session"),
         parent_id: None,
         node_name: "session".into(),
         kind: NodeKindName::Session,
         attempt: 1,
     };
     let mut index = NodeIdentityIndex::default();
-    index.record_start_identity(&meta, None).unwrap();
+    index.record_start_identity(&meta, None, false).unwrap();
     let alias = &index.identities["session"];
     // When / Then
     assert!(is_standalone_reference(alias));

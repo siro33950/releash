@@ -212,14 +212,14 @@ impl WorkspaceStateReads {
                     .workflow
                     .get_workspace_node_artifact(id)
                     .await
-                    .map(|output| StateValue::WorkflowOutput(Some(output)))
+                    .map(StateValue::WorkflowOutput)
                     .map_err(error);
             }
             T::WorkflowOutput(id, node) => {
                 return match self.workflow.get_output(id, node).await {
-                    Ok(output) => Ok(StateValue::WorkflowOutput(Some(output))),
+                    Ok(artifact) => Ok(StateValue::WorkflowOutput(artifact)),
                     Err(crate::domain::workflow::WorkflowError::NotFound(_)) => {
-                        Ok(StateValue::WorkflowOutput(None))
+                        Ok(StateValue::WorkflowOutputTreeNotFound)
                     }
                     Err(failure) => Err(error(failure)),
                 };
@@ -388,9 +388,19 @@ impl WorkspaceStateReads {
                     .map(Into::into)
                     .collect(),
             ),
-            T::Directory(path, directory) => StateValue::Directory(self.review.directory_entries(path, directory).map_err(error)?),
-            T::FilteredFiles(path, filter) => StateValue::FilteredFiles(self.review.filtered_files(path, filter).map_err(error)?),
-            T::FileTab(path, file, base) => StateValue::FileTab(self.review.get_file_tab_view(path, file, base.as_str()).map_err(error)?),
+            T::Directory(path, directory) => StateValue::Directory(
+                self.review
+                    .directory_entries(path, directory)
+                    .map_err(error)?,
+            ),
+            T::FilteredFiles(path, filter) => {
+                StateValue::FilteredFiles(self.review.filtered_files(path, filter).map_err(error)?)
+            }
+            T::FileTab(path, file, base) => StateValue::FileTab(
+                self.review
+                    .get_file_tab_view(path, file, base.as_str())
+                    .map_err(error)?,
+            ),
             T::SourceControl(path, search) => {
                 let scan = self.review.status_scan(path).map_err(error)?;
                 StateValue::SourceControl(
@@ -402,7 +412,18 @@ impl WorkspaceStateReads {
                 )
             }
             T::FileThreads(path, file) => {
-                let threads = self.comments.list_threads(&self.data_dir, path, Some(crate::domain::comment::ReviewThreadFilter { file: Some(file.clone()), ..Default::default() }), crate::domain::comment::Author::human()).map_err(error)?;
+                let threads = self
+                    .comments
+                    .list_threads(
+                        &self.data_dir,
+                        path,
+                        Some(crate::domain::comment::ReviewThreadFilter {
+                            file: Some(file.clone()),
+                            ..Default::default()
+                        }),
+                        crate::domain::comment::Author::human(),
+                    )
+                    .map_err(error)?;
                 StateValue::FileThreads(threads)
             }
             T::ReviewThreads(name, base, requested) => {
@@ -415,26 +436,37 @@ impl WorkspaceStateReads {
                         crate::domain::comment::Author::human(),
                     )
                     .map_err(error)?;
-                StateValue::ThreadExcerpts(self.review.threads_with_excerpts(
-                    name, *base, threads, requested,
-                ))
+                StateValue::ThreadExcerpts(
+                    self.review
+                        .threads_with_excerpts(name, *base, threads, requested),
+                )
             }
             T::Workflow(name) => {
                 StateValue::Workflow(self.workflow.get_workflow(name).map_err(error)?)
             }
-            T::Facets(kind) => StateValue::Facets(self.workflow.list_facet_summaries(*kind).map_err(error)?),
+            T::Facets(kind) => {
+                StateValue::Facets(self.workflow.list_facet_summaries(*kind).map_err(error)?)
+            }
             T::Diagnostics => StateValue::Diagnostics(
                 self.workflow
                     .diagnose_all(
-                        crate::usecase::workflow::ports::WorkflowDiagnosticsTarget::AppliedConfigDirectory,
+                        crate::usecase::workflow::WorkflowDiagnosticsTarget::AppliedConfigDirectory,
                     )
                     .map_err(error)?,
             ),
             T::DesktopSettings => {
                 StateValue::DesktopSettings(self.app_config.desktop_settings().map_err(error)?)
             }
-            T::NotionTasks(request) => StateValue::NotionTasks(self.notion.cached_tasks(request).ok_or_else(|| error(super::SubscriptionError::UnknownTarget))?),
-            T::NotionLabelOptions(path) => StateValue::NotionLabelOptions(self.notion.cached_label_options(path).ok_or_else(|| error(super::SubscriptionError::UnknownTarget))?),
+            T::NotionTasks(request) => StateValue::NotionTasks(
+                self.notion
+                    .cached_tasks(request)
+                    .ok_or_else(|| error(super::SubscriptionError::UnknownTarget))?,
+            ),
+            T::NotionLabelOptions(path) => StateValue::NotionLabelOptions(
+                self.notion
+                    .cached_label_options(path)
+                    .ok_or_else(|| error(super::SubscriptionError::UnknownTarget))?,
+            ),
             T::NotionConfig(p) => {
                 StateValue::NotionConfig(self.notion.get_config(p).map_err(error)?)
             }
@@ -456,27 +488,54 @@ impl WorkspaceStateReads {
                 },
             ),
             T::AvailableBranches(path, search) => StateValue::BranchStatus(
-                self.repository.list_branches_with_worktree(path).map_err(error)?.into_iter()
+                self.repository
+                    .list_branches_with_worktree(path)
+                    .map_err(error)?
+                    .into_iter()
                     .filter(|(branch, has_worktree)| branch.can_create_worktree(*has_worktree))
-                    .filter(|(branch, _)| search.as_ref().is_none_or(|term| term.matches(&branch.name)))
-                    .collect()
+                    .filter(|(branch, _)| {
+                        search
+                            .as_ref()
+                            .is_none_or(|term| term.matches(&branch.name))
+                    })
+                    .collect(),
             ),
             T::WorktreeBases(path) => {
-                let (branches, default_branch) = self.repository.worktree_bases(path).map_err(error)?;
+                let (branches, default_branch) =
+                    self.repository.worktree_bases(path).map_err(error)?;
                 StateValue::WorktreeBases(branches, default_branch)
             }
             T::ReleashBase(p) => {
                 StateValue::ReleashBase(self.repository_config.get_releash_base(p).map_err(error)?)
             }
-            T::TerminalStartupCommand => StateValue::TerminalStartupCommand(self.app_config.terminal_startup_command().map_err(error)?),
+            T::TerminalStartupCommand => StateValue::TerminalStartupCommand(
+                self.app_config.terminal_startup_command().map_err(error)?,
+            ),
             T::WorkflowConfig => {
                 StateValue::WorkflowConfig(self.app_config.get_workflow_config().map_err(error)?)
             }
-            T::PullRequest(path) => StateValue::PullRequest(self.pull_request.read(path).map_err(|e| error(crate::usecase::repository_error::UsecaseError::from(e)))?),
-            T::PullRequestBases(path) => StateValue::PullRequestBases(self.pull_request.bases(path).map_err(|e| error(crate::usecase::repository_error::UsecaseError::from(e)))?),
+            T::PullRequest(path) => StateValue::PullRequest(
+                self.pull_request
+                    .read(path)
+                    .map_err(|e| error(crate::usecase::repository_error::UsecaseError::from(e)))?,
+            ),
+            T::PullRequestBases(path) => StateValue::PullRequestBases(
+                self.pull_request
+                    .bases(path)
+                    .map_err(|e| error(crate::usecase::repository_error::UsecaseError::from(e)))?,
+            ),
             T::CheckLog(..) => unreachable!("async reads handled above"),
-            T::ExecutionOverview | T::DaemonInfo | T::WorkflowExecution(_) | T::WorkflowOutput(..) | T::NodeArtifact(_) | T::ReviewSessionThreads(..) | T::ReviewWorktreeThreads(..)
-            | T::ReviewSessionThread(..) | T::ReviewSessionThreadHistory(..) | T::Issues(_) | T::FilteredIssues(..)
+            T::ExecutionOverview
+            | T::DaemonInfo
+            | T::WorkflowExecution(_)
+            | T::WorkflowOutput(..)
+            | T::NodeArtifact(_)
+            | T::ReviewSessionThreads(..)
+            | T::ReviewWorktreeThreads(..)
+            | T::ReviewSessionThread(..)
+            | T::ReviewSessionThreadHistory(..)
+            | T::Issues(_)
+            | T::FilteredIssues(..)
             | T::Terminal(_)
             | T::Workspaces
             | T::Workflows
@@ -484,7 +543,10 @@ impl WorkspaceStateReads {
             | T::SessionHistory(..)
             | T::ArchivedHistory(..)
             | T::NodeDetail(_, _)
-            | T::ProviderUsage | T::ProviderHookHealth | T::WorkspaceState(..) | T::RepositoryGroupState(_) => {
+            | T::ProviderUsage
+            | T::ProviderHookHealth
+            | T::WorkspaceState(..)
+            | T::RepositoryGroupState(_) => {
                 unreachable!("async reads handled above")
             }
         })

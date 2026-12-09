@@ -83,7 +83,7 @@ fn node_execution_to_view_with_retry(
                 path: worktree.path,
             }),
 
-        id: node.id,
+        id: node.id.to_string(),
         execution_id: node.execution_id,
         node_name: node.node_name,
         kind: node_kind_to_view(node.kind),
@@ -105,7 +105,7 @@ fn node_execution_to_view_with_retry(
             .map(|parent| workflow_wire::ExecutionParentRefView {
                 item_index: parent.fanout_slot().and_then(|slot| slot.item_index),
                 child_index: parent.fanout_slot().map(|slot| slot.child_index),
-                parent_id: parent.parent_id,
+                parent_id: parent.parent_id.to_string(),
             }),
         started_at: node.started_at,
         completed_at: node.completed_at,
@@ -114,7 +114,7 @@ fn node_execution_to_view_with_retry(
 
 fn fanout_to_view(
     fanout: workflow::Fanout,
-    retryable_node_ids: &HashSet<String>,
+    retryable_node_ids: &HashSet<workflow::NodeExecutionId>,
 ) -> workflow_wire::FanoutView {
     workflow_wire::FanoutView {
         parent: {
@@ -154,7 +154,7 @@ fn completion_signal_view(
 
 fn approval_target_to_view(target: workflow::ApprovalTarget) -> workflow_wire::ApprovalTargetView {
     workflow_wire::ApprovalTargetView {
-        node_execution_id: target.node_execution_id,
+        node_execution_id: target.node_execution_id.to_string(),
         node_name: target.node_name,
         session_id: target.session_id,
     }

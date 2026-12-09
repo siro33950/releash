@@ -15,10 +15,6 @@ pub enum CodeError {
     /// ドメインルール／前提条件の違反（bare repository・未ステージ・unborn branch 等）。
     /// 移行前の `GitError::Custom` が表していたメッセージと等価に保つ。
     Rule(String),
-    /// review group action の stable id が現在の snapshot 上で解決できない。
-    StaleReviewGroupTarget {
-        group_id: String,
-    },
 }
 
 impl std::fmt::Display for CodeError {
@@ -26,9 +22,6 @@ impl std::fmt::Display for CodeError {
         match self {
             Self::Technical(error) => std::fmt::Display::fmt(error, f),
             Self::External(msg) | Self::Rule(msg) => f.write_str(msg),
-            Self::StaleReviewGroupTarget { group_id } => {
-                write!(f, "review group target stale: {group_id}")
-            }
         }
     }
 }

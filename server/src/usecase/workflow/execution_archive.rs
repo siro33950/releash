@@ -39,8 +39,8 @@ impl WorkflowRuntimeUsecase {
         &self,
         tree_id: &str,
     ) -> Result<Vec<crate::usecase::worktree_operation::WorktreeMutationGuard>, WorkflowError> {
-        ExecutionTreeId::new(tree_id)?;
-        let location = self.execution_archives.location(tree_id).await?;
+        let tree_id = ExecutionTreeId::new(tree_id)?;
+        let location = self.execution_archives.location(tree_id.as_str()).await?;
         Ok(vec![
             self.begin_worktree_mutation(&location.workspace_identity)?,
             self.begin_worktree_mutation(&location.worktree_path)?,
@@ -55,7 +55,7 @@ impl WorkflowRuntimeUsecase {
             let mut locks = self
                 .archive_locks
                 .lock()
-                .map_err(|_| WorkflowError::external("execution tree operation lock poisoned"))?;
+                .map_err(|_| WorkflowError::technical("execution tree operation lock poisoned"))?;
             locks.retain(|_, lock| lock.strong_count() > 0);
             match locks.get(tree_id).and_then(std::sync::Weak::upgrade) {
                 Some(lock) => lock,
@@ -77,12 +77,8 @@ impl WorkflowRuntimeUsecase {
     pub async fn archive_execution_tree(&self, execution_id: &str) -> Result<(), WorkflowError> {
         let _mutation = self.begin_execution_tree_mutation(execution_id).await?;
         let repository = self.execution_archives.clone();
-        self.archive_execution_tree_at(
-            repository.as_ref(),
-            execution_id,
-            self.runtime.current_timestamp(),
-        )
-        .await
+        self.archive_execution_tree_at(repository.as_ref(), execution_id, self.progress.clock.now())
+            .await
     }
 
     async fn archive_execution_tree_at(
@@ -96,7 +92,7 @@ impl WorkflowRuntimeUsecase {
         let location = repository.location(execution_id).await?;
         repository.archive(&id, archived_at).await?;
         let stopped = self
-            .runtime
+            .progress
             .stop_execution_tree_processes(execution_id)
             .await;
         let tabs = self
@@ -126,7 +122,7 @@ impl WorkflowRuntimeUsecase {
                 self.archive_execution_tree_at(
                     repository.as_ref(),
                     &target.execution_id,
-                    self.runtime.current_timestamp(),
+                    self.progress.clock.now(),
                 )
                 .await?;
             }
@@ -151,17 +147,13 @@ impl WorkflowRuntimeUsecase {
         let id = ExecutionTreeId::new(execution_id.to_string())?;
         let repository = self.execution_archives.clone();
         let location = repository.location(execution_id).await?;
-        self.runtime
-            .resolve_start_execution_worktree(location.worktree_path.clone())
-            .await?;
-        repository
-            .restore(&id, self.runtime.current_timestamp())
-            .await?;
+        self.worktrees.resolve(&location.worktree_path).await?;
+        repository.restore(&id, self.progress.clock.now()).await?;
         let tabs = self
             .session_tabs
             .restore_execution(&location.workspace_identity, execution_id)
             .await;
-        let continued = self.runtime.continue_execution_tree(execution_id).await;
+        let continued = self.progress.continue_execution_tree(execution_id).await;
         if let Some(publisher) = &self.state_publisher {
             publisher.notify(
                 crate::usecase::state_subscription::StateChangeSource::Worktree(
@@ -212,14 +204,14 @@ impl crate::usecase::app_data_gc::ExecutionTreeGc for WorkflowRuntimeUsecase {
         root: &str,
     ) -> Result<(), WorkflowError> {
         self.execution_archives
-            .record_repository_root(execution_id, root, self.runtime.current_timestamp())
+            .record_repository_root(execution_id, root, self.progress.clock.now())
             .await
     }
     async fn archive_removed_tree(&self, execution_id: &str) -> Result<(), WorkflowError> {
         self.archive_execution_tree_at(
             self.execution_archives.as_ref(),
             execution_id,
-            self.runtime.current_timestamp(),
+            self.progress.clock.now(),
         )
         .await
     }
@@ -229,9 +221,13 @@ fn map_worktree_operation_error(error: crate::domain::git::GitError) -> Workflow
     match error {
         crate::domain::git::GitError::Technical(error) => {
             let message = error.to_string();
-            WorkflowError::storage(error, message)
+            WorkflowError::Technical(
+                crate::domain::failure::StorageFailure::from(error)
+                    .with_message(message)
+                    .into(),
+            )
         }
         crate::domain::git::GitError::Rule(message) => WorkflowError::Conflict(message),
-        crate::domain::git::GitError::External(message) => WorkflowError::external(message),
+        crate::domain::git::GitError::External(message) => WorkflowError::technical(message),
     }
 }

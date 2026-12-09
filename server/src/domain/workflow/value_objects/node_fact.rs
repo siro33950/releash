@@ -7,33 +7,42 @@
 use crate::domain::provider_lifecycle::ProviderKind;
 
 use super::{
-    ExecutionParentRef, NodeCompletion, NodeDefinition, NodeExecutionFailureKind, NodeKind,
-    NodeKindName, SessionSpec, TokenUsage, WorkflowDefinitionContent,
+    ExecutionParentRef, ItemDefinitionRecord, NodeDefinitionId, NodeExecutionFailureKind,
+    NodeExecutionId, NodeKindName, ResolvedWorkflowDefinition, TokenUsage,
 };
 
 #[cfg(test)]
 #[path = "node_fact_test.rs"]
 mod node_fact_tests;
 
-/// node_events 行の同定カラム（tree / node / kind / attempt の絞り込み用）。
+/// 事実が、どの実行木の、どの NodeExecution の、何回目の attempt のものかを表す。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeFactMeta {
     pub tree_id: String,
-    pub node_execution_id: String,
+    pub node_execution_id: NodeExecutionId,
     /// 親（合成子インスタンス）の node_execution_id。root は None。
-    pub parent_id: Option<String>,
+    pub parent_id: Option<NodeExecutionId>,
     pub node_name: String,
     pub kind: NodeKindName,
     pub attempt: u32,
 }
 
-/// 永続化された1事実 = node_events 1行。
+/// 記録された事実 1 件。実行木の中で記録された順 `seq` を持つ。
 #[derive(Debug, Clone, PartialEq)]
 pub struct NodeFactRecord {
     pub meta: NodeFactMeta,
-    /// tree 内の追記順（store が払い出す）。
+    /// 実行木の中で記録された順。
     pub seq: i64,
     pub timestamp_ms: i64,
+    pub fact: NodeFact,
+}
+
+/// まだ記録していない事実。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingNodeFact {
+    pub meta: NodeFactMeta,
+    /// 事実が起きた時刻（秒）。
+    pub timestamp: f64,
     pub fact: NodeFact,
 }
 
@@ -42,6 +51,8 @@ pub struct NodeFactRecord {
 pub enum NodeFact {
     /// 副作用: node 実行（attempt）を開始した。
     Started(StartedFact),
+    /// `items` のある Fanout の実行が、item ごとの定義を作った。Fanout の NodeExecution に付く。
+    ItemDefinitionsCreated(Vec<ItemDefinitionRecord>),
     RepositoryRootObserved(String),
     /// 副作用: provider session を起動して node に attach した。
     SessionAttached(SessionAttachedFact),
@@ -59,7 +70,7 @@ pub enum NodeFact {
     ProviderSessionTitleObserved(ProviderSessionTitleObservedFact),
     /// 外部入力: 受理された Submit。
     SubmitReceived(SubmitReceivedFact),
-    DelegateResultInjected(String),
+    DelegateResultInjected(NodeExecutionId),
     /// 副作用: 親 Session が delegate child の結果の続行指示を受理した。
     SessionContinuationAdmitted(SessionContinuationAdmittedFact),
     /// 副作用: Contract 違反として Submit を拒否した。
@@ -88,6 +99,8 @@ pub struct ArchiveRequestedFact {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct StartedFact {
+    /// この NodeExecution が実行する Node の定義。
+    pub definition_id: NodeDefinitionId,
     pub worktree: Option<super::IsolatedWorktree>,
     /// 実行木上の親参照。root の started のみ None。
     pub parent: Option<ExecutionParentRef>,
@@ -113,7 +126,8 @@ pub struct TreeRootFact {
     pub worktree_path: String,
     pub request: String,
     pub workflow_name: String,
-    pub definition: Option<WorkflowDefinitionContent>,
+    /// 実行が従う workflow 定義。Node の定義の ID を含む。
+    pub definition: Option<ResolvedWorkflowDefinition>,
     pub launched_as: ExecutionTreeLaunch,
 }
 
@@ -151,8 +165,12 @@ pub struct SessionExecutionTreeRootFacts {
 }
 
 impl SessionExecutionTreeRootFacts {
+    /// 単独の Session の実行木を始める事実を作る。
+    ///
+    /// `definition_id` は、この Session の定義に振る ID である。
     pub fn new(
         session_id: impl Into<String>,
+        definition_id: NodeDefinitionId,
         workspace_identity: impl Into<String>,
         worktree_path: impl Into<String>,
         provider: ProviderKind,
@@ -160,9 +178,8 @@ impl SessionExecutionTreeRootFacts {
     ) -> Result<Self, SessionExecutionTreeRootFactsError> {
         let session_id = session_id.into();
         let session_id = session_id.trim();
-        if session_id.is_empty() {
-            return Err(SessionExecutionTreeRootFactsError::SessionId);
-        }
+        let node_execution_id = NodeExecutionId::new(session_id.to_string())
+            .map_err(|_| SessionExecutionTreeRootFactsError::SessionId)?;
         let workspace_identity = workspace_identity.into();
         if workspace_identity.trim().is_empty() {
             return Err(SessionExecutionTreeRootFactsError::WorkspaceIdentity);
@@ -174,7 +191,7 @@ impl SessionExecutionTreeRootFacts {
         let node_name = "session".to_string();
         let meta = NodeFactMeta {
             tree_id: session_id.to_string(),
-            node_execution_id: session_id.to_string(),
+            node_execution_id,
             parent_id: None,
             node_name: node_name.clone(),
             kind: NodeKindName::Session,
@@ -183,6 +200,7 @@ impl SessionExecutionTreeRootFacts {
         Ok(Self {
             meta,
             started: NodeFact::Started(StartedFact {
+                definition_id: definition_id.clone(),
                 worktree: None,
                 parent: None,
                 root: Some(Box::new(TreeRootFact {
@@ -191,26 +209,10 @@ impl SessionExecutionTreeRootFacts {
                     worktree_path,
                     request: String::new(),
                     workflow_name: node_name.clone(),
-                    definition: Some(WorkflowDefinitionContent {
-                        name: node_name.clone(),
-                        description: String::new(),
-
-                        schemas: Default::default(),
-                        nodes: vec![NodeDefinition {
-                            name: node_name.clone(),
-                            kind: NodeKind::Session(SessionSpec {
-                                provider,
-                                model: None,
-                                permission: None,
-                                facets: Default::default(),
-                            }),
-                            artifact: None,
-                            input: Vec::new(),
-                            completion: NodeCompletion::default(),
-                            worktree: None,
-                        }],
-                        entry: node_name,
-                    }),
+                    definition: Some(ResolvedWorkflowDefinition::single_session(
+                        definition_id,
+                        provider,
+                    )),
                     launched_as: ExecutionTreeLaunch::Session,
                 })),
             }),
@@ -262,7 +264,7 @@ pub struct CommandSpawnedFact {
 pub struct ProcessExitedFact {
     /// OS の exit code。reconciliation の突合で喪失を発見した場合は None。
     pub exit_code: Option<i32>,
-    /// 正常終了した command の結果 summary（出力本体は store が所有）。
+    /// 正常終了した command の結果 summary。出力本体はこの事実に含めない。
     pub result_summary: Option<String>,
     pub failure_reason: Option<String>,
     pub failure_kind: Option<NodeExecutionFailureKind>,
@@ -329,13 +331,24 @@ pub struct StopReceivedFact {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ArtifactProducedFact {
     pub contract: Option<String>,
-    pub value: serde_json::Value,
+    pub value: super::WorkflowValue,
     pub request_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovalGrantedFact {
     pub comment: Option<String>,
+}
+
+impl PendingNodeFact {
+    /// 事実の列 `facts` が、NodeExecution の新しい attempt を始めるかを決める。
+    ///
+    /// 再実行の指示（`RetryRequested`）を含むときに始める。失敗しない。
+    pub fn starts_new_attempt(facts: &[Self]) -> bool {
+        facts
+            .iter()
+            .any(|fact| matches!(fact.fact, NodeFact::RetryRequested))
+    }
 }
 
 impl NodeFact {

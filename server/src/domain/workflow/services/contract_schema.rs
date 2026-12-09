@@ -1,8 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::Value;
-
-use crate::domain::workflow::{FieldPath, SchemaDef};
+use crate::domain::workflow::{FieldPath, SchemaDef, WorkflowValue};
 
 pub const COMMAND_RESERVED_FIELDS: &[&str] = &["ok", "exit_code", "stdout", "stderr", "duration"];
 
@@ -111,135 +109,8 @@ pub fn command_reference_schema(
     })
 }
 
-pub fn schema_def_from_json(value: &Value) -> Result<SchemaDef, String> {
-    if let Some(scalar) = value.as_str() {
-        if scalar == "string" {
-            return Ok(SchemaDef::String { r#enum: None });
-        }
-        return Err(format!(
-            "scalar schema supports only 'string', got '{scalar}'"
-        ));
-    }
-
-    let object = value
-        .as_object()
-        .ok_or_else(|| "schema must be an object or scalar 'string'".to_string())?;
-    let schema_type = object
-        .get("type")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "schema.type must be a string".to_string())?;
-
-    match schema_type {
-        "object" => {
-            reject_schema_keywords(
-                object.keys().map(String::as_str),
-                &["type", "properties", "required"],
-                "object schema supports only properties and required",
-            )?;
-            let properties = match object.get("properties") {
-                Some(value) => value
-                    .as_object()
-                    .ok_or_else(|| "properties must be an object".to_string())?
-                    .iter()
-                    .map(|(field, schema)| {
-                        schema_def_from_json(schema)
-                            .map(|schema| (field.clone(), schema))
-                            .map_err(|reason| format!("properties.{field}: {reason}"))
-                    })
-                    .collect::<Result<BTreeMap<_, _>, _>>()?,
-                None => BTreeMap::new(),
-            };
-            let required = match object.get("required") {
-                Some(value) => parse_string_array(value, "required")?.into_iter().collect(),
-                None => BTreeSet::new(),
-            };
-            Ok(SchemaDef::Object {
-                properties,
-                required,
-            })
-        }
-        "array" => {
-            reject_schema_keywords(
-                object.keys().map(String::as_str),
-                &["type", "items"],
-                "array schema supports only items",
-            )?;
-            let items = object
-                .get("items")
-                .and_then(Value::as_str)
-                .filter(|value| !value.trim().is_empty())
-                .ok_or_else(|| "array.items must be a non-empty Contract name".to_string())?;
-            Ok(SchemaDef::Array {
-                items: items.to_string(),
-            })
-        }
-        "string" => {
-            reject_schema_keywords(
-                object.keys().map(String::as_str),
-                &["type", "enum"],
-                "string schema supports only enum",
-            )?;
-            let r#enum = object
-                .get("enum")
-                .map(|value| parse_string_array(value, "enum"))
-                .transpose()?;
-            Ok(SchemaDef::String { r#enum })
-        }
-        "boolean" => scalar_schema_from_json(object, SchemaDef::Boolean),
-        "integer" => scalar_schema_from_json(object, SchemaDef::Integer),
-        "number" => scalar_schema_from_json(object, SchemaDef::Number),
-        other => Err(format!("unsupported schema type '{other}'")),
-    }
-}
-
-pub fn schema_def_to_json_value(schema: &SchemaDef) -> Value {
-    match schema {
-        SchemaDef::Object {
-            properties,
-            required,
-        } => {
-            let mut object = serde_json::Map::new();
-            object.insert("type".to_string(), Value::String("object".to_string()));
-            if !properties.is_empty() {
-                object.insert(
-                    "properties".to_string(),
-                    Value::Object(
-                        properties
-                            .iter()
-                            .map(|(field, schema)| {
-                                (field.clone(), schema_def_to_json_value(schema))
-                            })
-                            .collect(),
-                    ),
-                );
-            }
-            if !required.is_empty() {
-                object.insert(
-                    "required".to_string(),
-                    Value::Array(required.iter().cloned().map(Value::String).collect()),
-                );
-            }
-            Value::Object(object)
-        }
-        SchemaDef::Array { items } => serde_json::json!({
-            "type": "array",
-            "items": items,
-        }),
-        SchemaDef::String { r#enum: None } => Value::String("string".to_string()),
-        SchemaDef::String {
-            r#enum: Some(values),
-        } => serde_json::json!({
-            "type": "string",
-            "enum": values,
-        }),
-        SchemaDef::Boolean => serde_json::json!({ "type": "boolean" }),
-        SchemaDef::Integer => serde_json::json!({ "type": "integer" }),
-        SchemaDef::Number => serde_json::json!({ "type": "number" }),
-    }
-}
-
 pub fn validate(
-    value: &Value,
+    value: &WorkflowValue,
     schema: &SchemaDef,
     schemas: &BTreeMap<String, SchemaDef>,
 ) -> Result<(), Vec<SchemaViolation>> {
@@ -293,7 +164,7 @@ pub fn is_safe_identifier(value: &str) -> bool {
 }
 
 fn validate_at(
-    value: &Value,
+    value: &WorkflowValue,
     schema: &SchemaDef,
     schemas: &BTreeMap<String, SchemaDef>,
     path: &str,
@@ -330,7 +201,7 @@ fn validate_at(
             }
         }
         SchemaDef::Array { items } => {
-            let Some(array) = value.as_array() else {
+            let Some(array) = value.as_list() else {
                 push(violations, path, "expected array");
                 return;
             };
@@ -368,12 +239,12 @@ fn validate_at(
             }
         }
         SchemaDef::Boolean => {
-            if !value.is_boolean() {
+            if value.as_bool().is_none() {
                 push(violations, path, "expected boolean");
             }
         }
         SchemaDef::Integer => {
-            if !(value.is_i64() || value.is_u64()) {
+            if !value.is_integer() {
                 push(violations, path, "expected integer");
             }
         }
@@ -390,43 +261,6 @@ fn push(violations: &mut Vec<SchemaViolation>, path: &str, reason: impl Into<Str
         path: path.to_string(),
         reason: reason.into(),
     });
-}
-
-fn reject_schema_keywords<'a>(
-    keys: impl Iterator<Item = &'a str>,
-    allowed: &[&str],
-    message: &str,
-) -> Result<(), String> {
-    if keys.into_iter().any(|key| !allowed.contains(&key)) {
-        return Err(message.to_string());
-    }
-    Ok(())
-}
-
-fn scalar_schema_from_json(
-    object: &serde_json::Map<String, Value>,
-    schema: SchemaDef,
-) -> Result<SchemaDef, String> {
-    reject_schema_keywords(
-        object.keys().map(String::as_str),
-        &["type"],
-        "boolean, integer, and number schemas do not support extra keywords",
-    )?;
-    Ok(schema)
-}
-
-fn parse_string_array(value: &Value, field: &str) -> Result<Vec<String>, String> {
-    value
-        .as_array()
-        .ok_or_else(|| format!("{field} must be an array"))?
-        .iter()
-        .map(|value| {
-            value
-                .as_str()
-                .map(ToOwned::to_owned)
-                .ok_or_else(|| format!("{field} entries must be strings"))
-        })
-        .collect()
 }
 
 #[cfg(test)]

@@ -22,6 +22,7 @@ fn test_表示失敗_cause設定でstatusと文言を保ち二重に包まない
 }
 pub(crate) mod code_error_tests {
     use super::super::*;
+    use crate::domain::code::CodeError;
 
     #[test]
     fn code由来のdisplayが変換チェーンを通じて保持される() {
@@ -42,30 +43,6 @@ pub(crate) mod code_error_tests {
         let app_err = AppError::from(usecase_err);
         assert_eq!(app_err.to_string(), "git2 boom");
         assert_eq!(serde_json::to_string(&app_err).unwrap(), "\"git2 boom\"");
-    }
-
-    #[test]
-    fn test_review_group操作_staleな対象はcodeと利用者向けmessageを持つerrorとして返す() {
-        // Given
-        let internal_group_id = "g:old:0";
-        let usecase_err = CodeUsecaseError::Code(CodeError::StaleReviewGroupTarget {
-            group_id: internal_group_id.to_string(),
-        });
-
-        // When
-        let app_err = AppError::from(usecase_err);
-
-        // Then
-        assert_eq!(app_err.to_string(), STALE_REVIEW_GROUP_TARGET_ERROR_MESSAGE);
-        assert_eq!(
-            serde_json::to_value(&app_err).unwrap(),
-            serde_json::json!({
-                "code": STALE_REVIEW_GROUP_TARGET_ERROR_CODE,
-                "message": STALE_REVIEW_GROUP_TARGET_ERROR_MESSAGE
-            })
-        );
-        assert!(!app_err.to_string().contains(internal_group_id));
-        assert!(!app_err.to_string().contains("review group target stale"));
     }
 }
 pub(crate) mod tests {
@@ -106,17 +83,6 @@ mod repository_error_tests {
     use crate::usecase::repository_error::UsecaseError;
 
     #[test]
-    fn rule違反のdisplayが変換チェーンを通じて保持される() {
-        let usecase_err = UsecaseError::Rule("既定ブランチは削除できません".to_string());
-        let app_err = AppError::from(usecase_err);
-        assert_eq!(app_err.to_string(), "既定ブランチは削除できません");
-        assert_eq!(
-            serde_json::to_string(&app_err).unwrap(),
-            "\"既定ブランチは削除できません\""
-        );
-    }
-
-    #[test]
     fn repository_external由来のdisplayが変換チェーンを通じて保持される() {
         let usecase_err = UsecaseError::Repository(GitError::External("git2 boom".to_string()));
         let app_err = AppError::from(usecase_err);
@@ -129,7 +95,7 @@ mod repository_error_tests {
         use crate::adaptor::presenter::connect::ConnectFailure;
         // Given
         for error in [
-            UsecaseError::Rule("rule failed".into()),
+            UsecaseError::Repository(GitError::rule("rule failed")),
             UsecaseError::Repository(GitError::External("push failed".into())),
         ] {
             let kind = error.connect_code();

@@ -5,11 +5,7 @@ fn test_workflow起動_停止分類をgateway境界で保持する() {
     // Given
     for stopped in [OperationStopped::Expired, OperationStopped::Cancelled] {
         // When
-        let error = super::workflow_runtime_error_to_workflow_error(
-            crate::usecase::workflow::runtime_error::WorkflowRuntimeError::Technical(
-                stopped.into(),
-            ),
-        );
+        let error = crate::domain::workflow::WorkflowError::from(stopped);
         // Then
         assert_eq!(
             error.connect_code(),
@@ -20,54 +16,6 @@ fn test_workflow起動_停止分類をgateway境界で保持する() {
 pub(crate) mod tests {
     use super::super::*;
 
-    #[test]
-    fn workflow_name_resolution_diagnostics_remain_validation_errors() {
-        let error =
-            workflow_runtime_error_to_workflow_error(WorkflowRuntimeError::InvalidWorkflow(
-                "workflow_diagnostics: WFS006: duplicate workflow name".to_string(),
-            ));
-
-        assert!(matches!(
-            error,
-            WorkflowError::Validation(message)
-                if message.contains("WFS006") && message.contains("duplicate workflow name")
-        ));
-    }
-
-    #[test]
-    fn runtime_command_error_mapping_preserves_domain_variants() {
-        assert!(matches!(
-            workflow_runtime_error_to_workflow_error(WorkflowRuntimeError::ExecutionNotFound(
-                "missing".to_string()
-            )),
-            WorkflowError::NotFound(message)
-                if message == "No workflow execution found for session 'missing'"
-        ));
-        assert!(matches!(
-            workflow_runtime_error_to_workflow_error(WorkflowRuntimeError::InvalidState(
-                "terminal".to_string()
-            )),
-            WorkflowError::InvalidState(message) if message == "terminal"
-        ));
-        assert!(matches!(
-            workflow_runtime_error_to_workflow_error(
-                WorkflowRuntimeError::UnauthorizedApprovalTarget("wrong target".to_string())
-            ),
-            WorkflowError::UnauthorizedApprovalTarget(message) if message == "wrong target"
-        ));
-        assert!(matches!(
-            workflow_runtime_error_to_workflow_error(WorkflowRuntimeError::ValidationError(
-                "bad output".to_string()
-            )),
-            WorkflowError::Validation(message) if message == "bad output"
-        ));
-        assert!(matches!(
-            workflow_runtime_error_to_workflow_error(WorkflowRuntimeError::SessionStore(
-                "io".to_string()
-            )),
-            WorkflowError::External(message) if message == "io"
-        ));
-    }
     #[test]
     fn test_node事実追記_runtimeからconnectまで分類を保持する() {
         use crate::adaptor::presenter::connect::ConnectFailure;
@@ -98,9 +46,7 @@ pub(crate) mod tests {
             ),
         ] {
             let failure: crate::domain::failure::StorageFailure = failure;
-            let error = workflow_runtime_error_to_workflow_error(WorkflowRuntimeError::Store(
-                failure.with_message("node append failed"),
-            ));
+            let error = workflow_storage_error(failure, "node append failed");
             // Then
             assert_eq!(error.connect_code(), code);
             assert_eq!(

@@ -17,7 +17,7 @@ impl WorkspaceWorktreePathQuery for Worktrees {
             "/invalid" => Err(crate::domain::workflow::WorkflowError::Validation(
                 "invalid path".into(),
             )),
-            "/failure" => Err(crate::domain::workflow::WorkflowError::external(
+            "/failure" => Err(crate::domain::workflow::WorkflowError::technical(
                 "unavailable",
             )),
             "/missing" => Err(crate::domain::workflow::WorkflowError::NotFound(
@@ -200,7 +200,9 @@ async fn test_review文脈_sessionとworktreeの技術的失敗の分類と理�
             Arc::new(FailedSessions(AgentSessionRepositoryError::Store(
                 storage.clone(),
             ))),
-            Arc::new(FailedWorktrees(WorkflowError::Store(storage))),
+            Arc::new(FailedWorktrees(WorkflowError::Technical(
+                crate::domain::workflow::WorkflowTechnicalFailure::Store(storage),
+            ))),
         );
         // When / Then
         assert_eq!(
@@ -217,7 +219,7 @@ async fn test_review文脈_sessionとworktreeの技術的失敗の分類と理�
         );
         let context = ReviewContextUsecase::new(
             Arc::new(FailedSessions(AgentSessionRepositoryError::Unavailable)),
-            Arc::new(FailedWorktrees(WorkflowError::Technical(failure))),
+            Arc::new(FailedWorktrees(WorkflowError::Technical(failure.into()))),
         );
         assert_eq!(
             technical(context.worktree("/workspace").await.unwrap_err()),

@@ -315,8 +315,21 @@ nodes:
             crate::adaptor::gateway::workflow::diagnostics::diagnose_workflow_source(&yaml, None);
         assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
         let workflow = loaded.workflow.unwrap();
-        let restored: WorkflowDefinitionContent =
-            serde_json::from_str(&serde_json::to_string(&workflow).unwrap()).unwrap();
+        let restored: WorkflowDefinitionContent = serde_json::from_str::<
+            crate::adaptor::gateway::workflow::schema::WorkflowDefinitionYaml,
+        >(
+            &serde_json::to_string(
+                &crate::adaptor::gateway::workflow::schema::WorkflowDefinitionYaml {
+                    name: workflow.name.clone(),
+                    description: workflow.description.clone(),
+                    schemas: workflow.schemas.clone(),
+                    nodes: workflow.nodes.clone(),
+                },
+            )
+            .unwrap(),
+        )
+        .unwrap()
+        .into_content();
         // Then
         for definition in [&workflow, &restored] {
             let work = definition.node_by_name("work").unwrap();

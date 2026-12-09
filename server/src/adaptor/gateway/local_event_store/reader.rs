@@ -330,7 +330,7 @@ pub fn canonical_runtime_owner_snapshot(
             Some(tree_root) if tree_root.launched_as == ExecutionTreeLaunch::Session => {
                 let Some(session_id) = records.iter().find_map(|record| match &record.fact {
                     NodeFact::SessionAttached(attached)
-                        if record.meta.node_execution_id == root.node_execution_id =>
+                        if record.meta.node_execution_id == root.node_execution_id.as_str() =>
                     {
                         Some(attached.session_id.as_str())
                     }
@@ -338,9 +338,14 @@ pub fn canonical_runtime_owner_snapshot(
                 }) else {
                     continue;
                 };
+                let Ok(root_node_execution_id) =
+                    crate::domain::workflow::NodeExecutionId::new(root.node_execution_id.clone())
+                else {
+                    continue;
+                };
                 let view = fact_replay::derive_session_facts(
                     &records,
-                    &root.node_execution_id,
+                    &root_node_execution_id,
                     session_id,
                 );
                 if view.is_open() {

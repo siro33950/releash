@@ -670,7 +670,7 @@ pub fn validate_name(name: &str) -> Result<(), ValidationError> {
 
 pub fn validate_workflow_shape(workflow: &WorkflowDefinitionContent) -> Result<(), WorkflowError> {
     if workflow.nodes.is_empty() {
-        return Err(WorkflowError::validation("workflow has no nodes"));
+        return Err(WorkflowError::NoNodes);
     }
     Ok(())
 }
@@ -699,7 +699,7 @@ fn collect_fanout_items_errors(workflow: &WorkflowDefinitionContent) -> Vec<Vali
 
         enum ElementShape<'a> {
             Contract(String),
-            Literals(&'a [serde_json::Value]),
+            Literals(&'a [crate::domain::workflow::WorkflowValue]),
         }
 
         let element_shape = match items {
@@ -1227,7 +1227,7 @@ fn collect_sequence_artifact_errors(workflow: &WorkflowDefinitionContent) -> Vec
     workflow
         .nodes
         .iter()
-        .filter(|node| node.artifact.is_some() && node.sequence().is_some())
+        .filter(|node| node.artifact.is_some() && node.is_sequence())
         .map(|node| ValidationError::SequenceArtifactDeclaration {
             node: node.name.clone(),
         })

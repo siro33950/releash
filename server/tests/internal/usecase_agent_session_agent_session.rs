@@ -23,7 +23,6 @@ use releashd::test_support::integration::sessions::AgentSessionProcessExitOutcom
 use releashd::test_support::integration::sessions::AgentSessionRecoveryResult;
 use releashd::test_support::integration::sessions::AgentSessionUsecase;
 use releashd::test_support::integration::sessions::AgentSessionUsecaseError;
-use releashd::test_support::integration::sessions::ExecutionTreeCacheReleaseError;
 use releashd::test_support::integration::sessions::ManagedPtyPresence;
 use releashd::test_support::integration::sessions::ProviderAgentTerminalGatewayError;
 use releashd::test_support::integration::sessions::ProviderSessionLaunch;
@@ -108,10 +107,7 @@ tokio::sync::mpsc::unbounded_channel().0, releashd::test_support::integration::w
     assert_eq!(error, AgentSessionLaunchUsecaseError::StorageUnavailable);
     let expected_id = execution_trees.tree_ids.lock().unwrap()[0].clone();
     assert!(sessions.find(&expected_id).await.unwrap().is_none());
-    assert_eq!(
-        execution_trees.releases.lock().unwrap().as_slice(),
-        std::slice::from_ref(&expected_id)
-    );
+
     assert!(launch_gateway.launches.lock().unwrap().is_empty());
     assert!(launch_gateway.cleanups.lock().unwrap().is_empty());
     assert!(terminal.spawns.lock().unwrap().is_empty());
@@ -913,10 +909,7 @@ tokio::sync::mpsc::unbounded_channel().0, releashd::test_support::integration::w
         launch_gateway.cleanups.lock().unwrap().as_slice(),
         std::slice::from_ref(&expected_id)
     );
-    assert_eq!(
-        execution_trees.releases.lock().unwrap().as_slice(),
-        std::slice::from_ref(&expected_id)
-    );
+
     let record = captured_terminal_spawn_failure(&expected_id).unwrap();
     assert!(record.ends_with("openpty failed"));
 }
@@ -947,8 +940,6 @@ pub async fn test_agent_session_launch_prepare失敗時のrollbackのterminal削
     let terminal = Arc::new(RecordingTerminal::default());
     *terminal.fail_delete.lock().unwrap() = true;
     let execution_trees = started_execution_trees();
-    *execution_trees.release_failure.lock().unwrap() =
-        Some(ExecutionTreeCacheReleaseError::Unavailable);
     let usecase = AgentSessionLaunchUsecase::new(
 std::sync::Arc::new(releashd::test_support::integration::telemetry::TelemetryGateway),
 sessions.clone(),
@@ -1003,10 +994,7 @@ tokio::sync::mpsc::unbounded_channel().0, releashd::test_support::integration::w
         launch_gateway.cleanups.lock().unwrap().as_slice(),
         std::slice::from_ref(&expected_id)
     );
-    assert_eq!(
-        execution_trees.releases.lock().unwrap().as_slice(),
-        std::slice::from_ref(&expected_id)
-    );
+
     assert!(sessions.find(&expected_id).await.unwrap().is_none());
 }
 
@@ -1041,8 +1029,6 @@ pub async fn test_agent_session_launch_spawn失敗時のrollbackのterminal削�
     ));
     *terminal.fail_delete.lock().unwrap() = true;
     let execution_trees = started_execution_trees();
-    *execution_trees.release_failure.lock().unwrap() =
-        Some(ExecutionTreeCacheReleaseError::Corrupt);
     let usecase = AgentSessionLaunchUsecase::new(
 std::sync::Arc::new(releashd::test_support::integration::telemetry::TelemetryGateway),
 sessions.clone(),
@@ -1096,10 +1082,7 @@ tokio::sync::mpsc::unbounded_channel().0, releashd::test_support::integration::w
         launch_gateway.cleanups.lock().unwrap().as_slice(),
         std::slice::from_ref(&expected_id)
     );
-    assert_eq!(
-        execution_trees.releases.lock().unwrap().as_slice(),
-        std::slice::from_ref(&expected_id)
-    );
+
     assert!(sessions.find(&expected_id).await.unwrap().is_none());
 }
 

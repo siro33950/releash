@@ -29,43 +29,7 @@ async fn test_daemon操作_同じ集約を読み取り遷移させる() {
     assert_eq!(usecase.info().await.serving_status, ServingStatus::Stopped);
 }
 
-struct FakeDaemon(parking_lot::Mutex<crate::domain::daemon::Daemon>);
-fn serving() -> std::sync::Arc<FakeDaemon> {
-    use crate::domain::daemon::{Daemon, DaemonIdentity};
-    let mut daemon = Daemon::new(
-        DaemonIdentity {
-            daemon_id: "test".into(),
-            pid: 1,
-            process_started_at: 1,
-        },
-        "test".into(),
-        1,
-        Ok(crate::domain::installation::CliInstallation::Allowed),
-    );
-    daemon.serve();
-    std::sync::Arc::new(FakeDaemon(parking_lot::Mutex::new(daemon)))
-}
-#[async_trait::async_trait]
-impl crate::domain::daemon::DaemonRepository for FakeDaemon {
-    async fn info(&self) -> crate::domain::daemon::DaemonInfo {
-        self.0.lock().info()
-    }
-    async fn admits(&self, request: DaemonRequest) -> bool {
-        self.0.lock().admits(request)
-    }
-    async fn serve(&self) {
-        self.0.lock().serve();
-    }
-    async fn fail(&self, failure: StartupFailure) {
-        self.0.lock().fail(failure);
-    }
-    async fn stop(&self, request: StopRequest) -> StopAcceptance {
-        self.0.lock().stop(request)
-    }
-    async fn stopped(&self) {
-        self.0.lock().stopped();
-    }
-}
+use crate::test_support::daemon::serving;
 
 #[tokio::test]
 async fn test_daemon状態配信_停止受理で通知し重複要求では通知しない() {

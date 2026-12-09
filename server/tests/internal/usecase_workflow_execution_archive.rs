@@ -1,8 +1,8 @@
-use crate::adaptor_gateway_workflow_workflow_host_test_helpers::archive_fixture;
-use crate::adaptor_gateway_workflow_workflow_host_test_helpers::archive_fixture_with_resolver;
-use crate::adaptor_gateway_workflow_workflow_host_test_helpers::archive_workflow;
-use crate::adaptor_gateway_workflow_workflow_host_test_helpers::tree_status;
-use crate::adaptor_gateway_workflow_workflow_host_test_helpers::ArchiveFixture;
+use crate::usecase_workflow_execution_progress_test_helpers::archive_fixture;
+use crate::usecase_workflow_execution_progress_test_helpers::archive_fixture_with_resolver;
+use crate::usecase_workflow_execution_progress_test_helpers::archive_workflow;
+use crate::usecase_workflow_execution_progress_test_helpers::tree_status;
+use crate::usecase_workflow_execution_progress_test_helpers::ArchiveFixture;
 use releashd::test_support::integration::platform::{
     StreamVersion, TechnicalFailure, TechnicalFailureNature, WorkspaceState, WorkspaceStateError,
 };
@@ -10,8 +10,7 @@ use releashd::test_support::integration::repository::WorkspaceStateRepository;
 use releashd::test_support::integration::subscriptions::StateChangeSource;
 use releashd::test_support::integration::workflow::ExecutionStatus;
 use releashd::test_support::integration::workflow::ExecutionTreeArchiveRepository;
-use releashd::test_support::integration::workflow::ManagedWorktreeResolver;
-use releashd::test_support::integration::workflow::ManagedWorktreeResolverError;
+use releashd::test_support::integration::workflow::ManagedWorktreeService;
 use releashd::test_support::integration::workflow::NodeFact;
 use releashd::test_support::integration::workflow::SessionExecutionTreeRootFacts;
 use releashd::test_support::integration::workflow::WorkflowError;
@@ -74,7 +73,7 @@ pub async fn test_実行木変更の受理_削除との競合と排他記録の�
     std::fs::write(directory.path().join("worktree-operations"), "unavailable").unwrap();
     assert!(matches!(
         fixture.runtime.begin_worktree_mutation("/repo"),
-        Err(WorkflowError::External(_))
+        Err(WorkflowError::Technical(_))
     ));
 }
 
@@ -91,6 +90,7 @@ pub async fn test_実行木archive_同じworktreeのworkflowと複数sessionを�
     for id in ids {
         let facts = SessionExecutionTreeRootFacts::new(
             id,
+            releashd::test_support::integration::workflow::new_definition_id(),
             "/missing/worktree",
             "/missing/worktree",
             releashd::test_support::integration::providers::ProviderKind::Codex,
@@ -129,17 +129,20 @@ pub async fn test_実行木archive_同じworktreeのworkflowと複数sessionを�
 
 #[tokio::test]
 pub async fn test_実行木restore_所属worktreeが利用不可なら事実を追記しない() {
-    struct UnavailableWorktree;
+    struct UnavailableWorktree(std::sync::atomic::AtomicBool);
     #[async_trait::async_trait]
-    impl ManagedWorktreeResolver for UnavailableWorktree {
-        async fn resolve(&self, _: String) -> Result<String, ManagedWorktreeResolverError> {
-            Err(ManagedWorktreeResolverError::Validation(
-                "worktree unavailable".into(),
-            ))
+    impl ManagedWorktreeService for UnavailableWorktree {
+        async fn resolve(&self, path: &str) -> Result<String, WorkflowError> {
+            if self.0.load(std::sync::atomic::Ordering::SeqCst) {
+                Err(WorkflowError::Validation("worktree unavailable".into()))
+            } else {
+                Ok(path.into())
+            }
         }
     }
     // Given
-    let fixture = archive_fixture_with_resolver(Arc::new(UnavailableWorktree));
+    let resolver = Arc::new(UnavailableWorktree(Default::default()));
+    let fixture = archive_fixture_with_resolver(resolver.clone());
     let id = archive_workflow(&fixture).await;
     fixture.runtime.archive_execution_tree(&id).await.unwrap();
     let before =
@@ -147,6 +150,7 @@ pub async fn test_実行木restore_所属worktreeが利用不可なら事実を�
             .await
             .unwrap();
     // When
+    resolver.0.store(true, std::sync::atomic::Ordering::SeqCst);
     assert!(fixture.runtime.restore_execution_tree(&id).await.is_err());
     // Then
     assert_eq!(
@@ -209,6 +213,7 @@ pub async fn test_実行木archiveとrestore_workspace識別子と異なるworkt
     let id = "agent-session-00000000000040008000000000000113";
     let facts = SessionExecutionTreeRootFacts::new(
         id,
+        releashd::test_support::integration::workflow::new_definition_id(),
         "/workspace",
         "/missing/worktree",
         releashd::test_support::integration::providers::ProviderKind::Codex,
@@ -384,7 +389,7 @@ async fn test_実行木archive_session停止とタブ保存が失敗すると停
     let archived = fixture.runtime.archive_execution_tree(&execution_id).await;
     // Then
     assert!(
-        matches!(archived, Err(WorkflowError::External(ref message)) if message == "stop failed")
+        matches!(archived, Err(WorkflowError::Technical(ref message)) if message.to_string() == "stop failed")
     );
     assert!(fixture.workspace_states.next_save_error.lock().is_none());
 }

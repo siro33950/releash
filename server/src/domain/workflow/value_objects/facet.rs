@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use crate::domain::workflow::WorkflowError;
+use crate::domain::workflow::{NodeDefinitionId, ResolvedWorkflowDefinition, WorkflowError};
 
 /// Session の prompt を構成する Facet の種類。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -83,24 +83,27 @@ impl FacetContents {
     }
 }
 
+/// 実行する workflow の、Session の定義ごとの facet の中身。定義は ID で指す。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WorkflowFacetContents {
-    nodes: BTreeMap<String, FacetContents>,
+    nodes: BTreeMap<NodeDefinitionId, FacetContents>,
 }
 
 impl WorkflowFacetContents {
-    pub fn for_node(&self, node_name: &str) -> Option<&FacetContents> {
-        self.nodes.get(node_name)
+    /// 定義 `definition` の facet の中身を返す。
+    ///
+    /// item ごとの定義では、`ResolvedWorkflowDefinition::loaded_node` で引いた元の定義の中身を返す。
+    pub fn for_node(
+        &self,
+        workflow: &ResolvedWorkflowDefinition,
+        definition: &NodeDefinitionId,
+    ) -> Option<&FacetContents> {
+        self.nodes.get(&workflow.loaded_node(definition)?.id)
     }
 
-    pub fn insert_node(&mut self, node_name: String, contents: FacetContents) {
-        self.nodes.insert(node_name, contents);
-    }
-
-    pub fn iter_node_contents(&self) -> impl Iterator<Item = (&str, &FacetContents)> {
-        self.nodes
-            .iter()
-            .map(|(node_name, contents)| (node_name.as_str(), contents))
+    /// Session の定義ごとの facet の中身から作る。
+    pub fn new(nodes: BTreeMap<NodeDefinitionId, FacetContents>) -> Self {
+        Self { nodes }
     }
 }
 

@@ -5,7 +5,6 @@ use releashd::test_support::integration::platform::WorktreeExecutionArchiver;
 use releashd::test_support::integration::transport::admit;
 use releashd::test_support::integration::wire;
 use releashd::test_support::integration::workflow::ExecutionTreeArchiveFactRepository;
-use releashd::test_support::integration::workflow::WorkflowRuntimeUsecase;
 use std::sync::Arc;
 
 #[tokio::test]
@@ -16,7 +15,7 @@ pub async fn test_複数作成admission_後方の削除で拒否し先行guard�
         Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
     ))
     .unwrap();
-    let runtime = WorkflowRuntimeUsecase::new(
+    let runtime = crate::adaptor_controller_api_mod::test_support::runtime(
         Arc::new(RecordingRuntimeGateway::default()),
         Arc::new(ExecutionTreeArchiveFactRepository::new(store)),
     );
@@ -52,7 +51,7 @@ pub async fn test_複数作成admission_全対象の削除を待たせ成功と�
         Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
     ))
     .unwrap();
-    let runtime = WorkflowRuntimeUsecase::new(
+    let runtime = crate::adaptor_controller_api_mod::test_support::runtime(
         Arc::new(RecordingRuntimeGateway::default()),
         Arc::new(ExecutionTreeArchiveFactRepository::new(store)),
     );
@@ -103,7 +102,7 @@ pub async fn test_worktree削除中_変更対象を共通境界で拒否して�
         std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
     ))
     .unwrap();
-    let runtime = WorkflowRuntimeUsecase::new(
+    let runtime = crate::adaptor_controller_api_mod::test_support::runtime(
         Arc::new(RecordingRuntimeGateway::default()),
         Arc::new(ExecutionTreeArchiveFactRepository::new(store)),
     );

@@ -3,14 +3,14 @@ use releashd::test_support::integration::persistence::LocalEventStore;
 use releashd::test_support::integration::persistence::NewNodeEventRow;
 use releashd::test_support::integration::platform::FailureRecordStore;
 use releashd::test_support::integration::platform::LocalEventQueryError;
+use releashd::test_support::integration::workflow::append_canonical_events;
 use releashd::test_support::integration::workflow::append_fact_batch_for_seed;
-use releashd::test_support::integration::workflow::append_facts_for_events;
 use releashd::test_support::integration::workflow::append_pending_rows;
 use releashd::test_support::integration::workflow::append_single_fact;
 use releashd::test_support::integration::workflow::fold_tree_from;
 use releashd::test_support::integration::workflow::pending_single_fact;
 use releashd::test_support::integration::workflow::read_tree_records;
-use releashd::test_support::integration::workflow::reconcile_tree_pass;
+use releashd::test_support::integration::workflow::reconcile_stored_tree_for_test;
 use releashd::test_support::integration::workflow::resolve_unknown_append;
 use releashd::test_support::integration::workflow::ArtifactProducedFact;
 use releashd::test_support::integration::workflow::ExecutionTreeLaunch;
@@ -26,18 +26,40 @@ use releashd::test_support::integration::workflow::StartedFact;
 use releashd::test_support::integration::workflow::StopReceivedFact;
 use releashd::test_support::integration::workflow::SubmitReceivedFact;
 use releashd::test_support::integration::workflow::TreeRootFact;
-use releashd::test_support::integration::workflow::WorkflowEvent;
+use releashd::test_support::integration::workflow::{
+    CommandSpawnedFact, NodeExecutionFailureKind, NodeExecutionId, PendingNodeFact,
+    RuntimeFailureObservedFact,
+};
 use std::sync::Arc;
 
 use releashd::test_support::integration::persistence::LocalEventStoreConfig;
 use releashd::test_support::integration::workflow::fold_execution_tree;
 use releashd::test_support::integration::workflow::ExecutionParentRef;
-use releashd::test_support::integration::workflow::NodeDefinition;
 use releashd::test_support::integration::workflow::RuntimeExecutionState;
 use releashd::test_support::integration::workflow::SessionExecutionTreeRootFacts;
 use releashd::test_support::integration::workflow::WorkflowDefinitionContent;
+use releashd::test_support::integration::workflow::{
+    new_definition_id, ReconciliationStep, WorkflowValue,
+};
 
-use releashd::test_support::integration::workflow::{node_started, started_event, TREE};
+use releashd::test_support::integration::workflow::{node_started, TREE};
+
+fn node_id(value: &str) -> NodeExecutionId {
+    NodeExecutionId::new(value.into()).unwrap()
+}
+
+fn sequence_fact(
+    id: &str,
+    name: &str,
+    kind: NodeKindName,
+    timestamp: f64,
+    fact: NodeFact,
+) -> PendingNodeFact {
+    let parent = (name != "main").then(|| ExecutionParentRef::sequence_child(node_id("main-exec")));
+    let mut pending = node_started(id, name, kind, parent, timestamp);
+    pending.fact = fact;
+    pending
+}
 
 fn open_fd_count() -> usize {
     std::fs::read_dir("/dev/fd").unwrap().count()
@@ -46,7 +68,10 @@ fn open_fd_count() -> usize {
 fn test_fact_meta(tree_id: &str, node_execution_id: &str) -> NodeFactMeta {
     NodeFactMeta {
         tree_id: tree_id.to_string(),
-        node_execution_id: node_execution_id.to_string(),
+        node_execution_id: releashd::test_support::integration::workflow::NodeExecutionId::new(
+            node_execution_id.into(),
+        )
+        .unwrap(),
         parent_id: None,
         node_name: "main".to_string(),
         kind: NodeKindName::Session,
@@ -359,8 +384,8 @@ pub(crate) mod append_contract_tests {
         .unwrap();
         let meta = NodeFactMeta {
             tree_id: "ordering-tree".to_string(),
-            node_execution_id: "ordering-node".to_string(),
-            parent_id: Some("ordering-parent".to_string()),
+            node_execution_id: node_id("ordering-node"),
+            parent_id: Some(node_id("ordering-parent")),
             node_name: "worker".to_string(),
             kind: NodeKindName::Session,
             attempt: 2,
@@ -424,12 +449,10 @@ pub(crate) mod append_contract_tests {
         // Then: 失敗が握りつぶされず呼び出し元へ返り、行は記録されない
         assert_eq!(
             error,
-            releashd::test_support::integration::workflow::WorkflowError::Store(
-                releashd::test_support::integration::platform::StorageFailure::from(
+            releashd::test_support::integration::workflow::WorkflowError::Technical(releashd::test_support::integration::workflow::WorkflowTechnicalFailure::Store(releashd::test_support::integration::platform::StorageFailure::from(
                     releashd::test_support::integration::platform::CommitBatchError::AppendOutcomeUnknown
                 )
-                .with_message("node fact append failed: node event write outcome is unknown")
-            )
+                .with_message("node fact append failed: node event write outcome is unknown")))
         );
         assert!(read_raw_rows(&store, "unavailable-tree").await.is_empty());
     }
@@ -470,12 +493,10 @@ pub(crate) mod append_contract_tests {
         // Then: 容量拒否が返り、成功済みの1行だけが durable のまま残る
         assert_eq!(
             error,
-            releashd::test_support::integration::workflow::WorkflowError::Store(
-                releashd::test_support::integration::platform::StorageFailure::from(
+            releashd::test_support::integration::workflow::WorkflowError::Technical(releashd::test_support::integration::workflow::WorkflowTechnicalFailure::Store(releashd::test_support::integration::platform::StorageFailure::from(
                     releashd::test_support::integration::platform::CommitBatchError::CapacityExceeded
                 )
-                .with_message("node fact append failed: batch capacity exceeded")
-            )
+                .with_message("node fact append failed: batch capacity exceeded")))
         );
         let stored = read_raw_rows(&store, "partial-tree").await;
         assert_eq!(stored.len(), 1);
@@ -519,45 +540,42 @@ pub(crate) mod reconciliation_tests {
     pub async fn test_復旧_起動失敗済みleafは再起動せず起動済みprocessの喪失も記録しない() {
         // Given
         let (_root, store) = open_store();
-        append_facts_for_events(
+        append_canonical_events(
             &store,
             &[
-                started_event(),
                 node_started("main-exec", "main", NodeKindName::Sequence, None, 1.0),
                 node_started(
                     "a-exec",
                     "a",
                     NodeKindName::Session,
-                    Some(ExecutionParentRef::sequence_child("main-exec")),
+                    Some(ExecutionParentRef::sequence_child(node_id("main-exec"))),
                     1.0,
                 ),
-                WorkflowEvent::NodeFailed {
-                    execution_id: TREE.into(),
-                    node_execution_id: "a-exec".into(),
-                    node_name: "a".into(),
-                    attempt: 1,
-                    reason: "prepare failed".into(),
-                    retry_count: None,
-                    failure_kind:
-                        releashd::test_support::integration::workflow::NodeExecutionFailureKind::InfrastructureCrash,
-                    timestamp: 2.0,
-                },
+                sequence_fact(
+                    "a-exec",
+                    "a",
+                    NodeKindName::Session,
+                    2.0,
+                    NodeFact::RuntimeFailureObserved(RuntimeFailureObservedFact {
+                        reason: "prepare failed".into(),
+                        failure_kind: NodeExecutionFailureKind::InfrastructureCrash,
+                    }),
+                ),
             ],
         )
         .await
         .unwrap();
         // When
-        let recovered = reconcile_tree_pass(&store, TREE, 3.0, &mut test_id_source())
+        let recovered = reconcile_stored_tree_for_test(&store, TREE, 3.0, test_id_source())
             .await
             .unwrap()
             .unwrap();
         // Then
-        assert!(recovered.starts.is_empty());
+        assert!(recovered.1.is_empty());
         assert_eq!(
             recovered
-                .folded
-                .aggregate
-                .node_execution("a-exec")
+                .0
+                .node_execution(&node_id("a-exec"))
                 .unwrap()
                 .status,
             RuntimeNodeExecutionStatus::Running
@@ -568,24 +586,30 @@ pub(crate) mod reconciliation_tests {
             .iter()
             .any(|record| matches!(record.fact, NodeFact::ProcessExited(_))));
         // Given
-        append_facts_for_events(
+        append_canonical_events(
             &store,
-            &[WorkflowEvent::SessionAttached {
-                execution_id: TREE.into(),
-                node_execution_id: "a-exec".into(),
-                session_id: "agent".into(),
-                timestamp: 4.0,
-            }],
+            &[sequence_fact(
+                "a-exec",
+                "a",
+                NodeKindName::Session,
+                4.0,
+                NodeFact::SessionAttached(SessionAttachedFact {
+                    session_id: "agent".into(),
+                    provider_session_id: None,
+                    transcript_ref: None,
+                    initial_instruction_admitted: false,
+                }),
+            )],
         )
         .await
         .unwrap();
         // When
-        let recovered = reconcile_tree_pass(&store, TREE, 5.0, &mut test_id_source())
+        let recovered = reconcile_stored_tree_for_test(&store, TREE, 5.0, test_id_source())
             .await
             .unwrap()
             .unwrap();
         // Then
-        assert!(recovered.starts.is_empty());
+        assert!(recovered.1.is_empty());
         let records = read_tree_records(&store, TREE).await.unwrap();
         assert_eq!(
             records
@@ -606,20 +630,23 @@ pub(crate) mod reconciliation_tests {
         use releashd::test_support::integration::workflow::PendingAdvance;
         // Given
         let (_directory, store) = open_store();
-        let definition: WorkflowDefinitionContent = serde_saphyr::from_str("name: delegate\ndescription: test\nnodes:\n  main: {session: {provider: codex}, artifact: result, completion: {delegate: {child: verify, when: child.ok, max_iterations: 2}}}\n  verify: {command: check}\nschemas:\n  result: {type: object, properties: {}, required: []}").unwrap();
+        let definition: WorkflowDefinitionContent = releashd::test_support::integration::workflow::parse_workflow_yaml("name: delegate\ndescription: test\nnodes:\n  main: {session: {provider: codex}, artifact: result, completion: {delegate: {child: verify, when: child.ok, max_iterations: 2}}}\n  verify: {command: check}\nschemas:\n  result: {type: object, properties: {}, required: []}").unwrap();
+        let definition = definition.load(&mut new_definition_id).unwrap();
+        let definition_id = definition.entry().clone();
         let parent_meta = test_fact_meta(TREE, "parent");
         let root = TreeRootFact {
             repository_root: None,
             workspace_identity: "/repo".into(),
             worktree_path: "/repo".into(),
             request: "please".into(),
-            workflow_name: definition.name.clone(),
+            workflow_name: definition.name().into(),
             definition: Some(definition),
 
             launched_as: ExecutionTreeLaunch::Workflow,
         };
         for (index, fact) in [
             NodeFact::Started(StartedFact {
+                definition_id,
                 worktree: None,
                 parent: None,
                 root: Some(Box::new(root)),
@@ -633,7 +660,7 @@ pub(crate) mod reconciliation_tests {
             NodeFact::SubmitReceived(SubmitReceivedFact { request_id: None }),
             NodeFact::ArtifactProduced(ArtifactProducedFact {
                 contract: Some("result".into()),
-                value: serde_json::json!({}),
+                value: WorkflowValue::Object(Default::default()),
                 request_id: None,
             }),
         ]
@@ -649,18 +676,26 @@ pub(crate) mod reconciliation_tests {
             .unwrap()
             .unwrap();
         let advance = PendingAdvance::Delegate {
-            node_execution_id: "parent".into(),
+            node_execution_id: node_id("parent"),
         };
         assert_eq!(
-            folded.aggregate.derive_pending_advances().as_slice(),
+            folded.aggregate.advances_to_apply(&[]).as_slice(),
             std::slice::from_ref(&advance)
         );
         // When
-        let applied = folded
+        let ReconciliationStep::Applied(applied) = folded
             .aggregate
-            .apply_pending_advance(&advance, &mut || "child".into(), 5.0)
-            .unwrap();
-        append_facts_for_events(&store, &applied.events)
+            .apply_reconciliation_advance(
+                &advance,
+                &mut || node_id("child"),
+                &mut new_definition_id,
+                5.0,
+            )
+            .unwrap()
+        else {
+            panic!("expected delegate child start")
+        };
+        append_canonical_events(&store, &applied.facts)
             .await
             .unwrap();
         let restored = fold_tree_from(&FactLogReadBackend::Live(store.clone()), TREE)
@@ -672,8 +707,8 @@ pub(crate) mod reconciliation_tests {
             panic!()
         };
         assert_eq!(starts.len(), 1);
-        assert_eq!(starts[0].node_execution_id(), "child");
-        assert!(restored.aggregate.derive_pending_advances().is_empty());
+        assert_eq!(starts[0].node_execution_id().as_str(), "child");
+        assert!(restored.aggregate.advances_to_apply(&[]).is_empty());
         assert_eq!(
             restored.aggregate.node_executions,
             folded.aggregate.node_executions
@@ -694,7 +729,7 @@ pub(crate) mod reconciliation_tests {
     pub async fn test_session起動由来の完了済みnodeはstop事実後のreconcileでもidleを維持する() {
         // Given
         let (_root, store) = open_store();
-        let session_id = "agent-session-restart";
+        let session_id = "agent-session-00000000000000000000000000000001";
         LocalAgentSessionRepository::new(store.clone())
             .create(
                 AgentSession::create(
@@ -709,12 +744,17 @@ pub(crate) mod reconciliation_tests {
             )
             .await
             .unwrap();
-        append_facts_for_events(
+        append_canonical_events(
             &store,
-            &[WorkflowEvent::NodeStopReceived {
-                execution_id: session_id.to_string(),
-                node_execution_id: session_id.to_string(),
+            &[PendingNodeFact {
+                meta: read_tree_records(&store, session_id).await.unwrap()[0]
+                    .meta
+                    .clone(),
                 timestamp: 2.0,
+                fact: NodeFact::StopReceived(StopReceivedFact {
+                    result_summary: None,
+                    token_usage: None,
+                }),
             }],
         )
         .await
@@ -725,20 +765,19 @@ pub(crate) mod reconciliation_tests {
             .iter()
             .any(|record| matches!(record.fact, NodeFact::ProcessExited(_))));
 
-        let mut new_id = test_id_source();
+        let new_id = test_id_source();
         // When
-        let reconciliation = reconcile_tree_pass(&store, session_id, 10.0, &mut new_id)
+        let reconciliation = reconcile_stored_tree_for_test(&store, session_id, 10.0, new_id)
             .await
             .unwrap()
             .unwrap();
 
         // Then
-        assert!(reconciliation.starts.is_empty());
+        assert!(reconciliation.1.is_empty());
         assert_eq!(
             reconciliation
-                .folded
-                .aggregate
-                .node_execution(session_id)
+                .0
+                .node_execution(&node_id(session_id))
                 .unwrap()
                 .completion_signals,
             releashd::test_support::integration::workflow::NodeCompletionSignalState::Pending
@@ -769,28 +808,34 @@ pub(crate) mod reconciliation_tests {
     pub async fn test_再入_完了と次の開始の間でkillされた前進を検出して継続する() {
         let (_root, store) = open_store();
         // Given: a の完了二信号まで（次の run の started が無い = kill 点）
-        append_facts_for_events(
+        append_canonical_events(
             &store,
             &[
-                started_event(),
                 node_started("main-exec", "main", NodeKindName::Sequence, None, 1.0),
                 node_started(
                     "a-exec",
                     "a",
                     NodeKindName::Session,
-                    Some(ExecutionParentRef::sequence_child("main-exec")),
+                    Some(ExecutionParentRef::sequence_child(node_id("main-exec"))),
                     1.0,
                 ),
-                WorkflowEvent::NodeSubmitReceived {
-                    execution_id: TREE.to_string(),
-                    node_execution_id: "a-exec".to_string(),
-                    timestamp: 2.0,
-                },
-                WorkflowEvent::NodeStopReceived {
-                    execution_id: TREE.to_string(),
-                    node_execution_id: "a-exec".to_string(),
-                    timestamp: 3.0,
-                },
+                sequence_fact(
+                    "a-exec",
+                    "a",
+                    NodeKindName::Session,
+                    2.0,
+                    NodeFact::SubmitReceived(SubmitReceivedFact { request_id: None }),
+                ),
+                sequence_fact(
+                    "a-exec",
+                    "a",
+                    NodeKindName::Session,
+                    3.0,
+                    NodeFact::StopReceived(StopReceivedFact {
+                        result_summary: None,
+                        token_usage: None,
+                    }),
+                ),
             ],
         )
         .await
@@ -798,15 +843,15 @@ pub(crate) mod reconciliation_tests {
         let before = row_count(&store).await;
 
         // When: reconciliation パスを実行する
-        let mut new_id = test_id_source();
-        let outcome = reconcile_tree_pass(&store, TREE, 10.0, &mut new_id)
+        let new_id = test_id_source();
+        let outcome = reconcile_stored_tree_for_test(&store, TREE, 10.0, new_id)
             .await
             .unwrap()
             .unwrap();
 
         // Then: 次の子（run command）の started が追記され、起動対象として返る
-        assert_eq!(outcome.starts.len(), 1);
-        assert_eq!(outcome.starts[0].node_name(), "run");
+        assert_eq!(outcome.1.len(), 1);
+        assert_eq!(outcome.1[0].node_name(), "run");
         let records = read_tree_records(&store, TREE).await.unwrap();
         assert_eq!(records.len(), before + 1);
         let last = records.last().unwrap();
@@ -818,12 +863,12 @@ pub(crate) mod reconciliation_tests {
 
         // Then: started だけが永続化された kill 点では同じ leaf を再び起動対象に返し、
         // started を重複して追記しない。
-        let mut new_id = test_id_source();
-        let second = reconcile_tree_pass(&store, TREE, 11.0, &mut new_id)
+        let new_id = test_id_source();
+        let second = reconcile_stored_tree_for_test(&store, TREE, 11.0, new_id)
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(second.starts, outcome.starts);
+        assert_eq!(second.1, outcome.1);
         let started_rows =
             |records: &[releashd::test_support::integration::workflow::NodeFactRecord]| {
                 records
@@ -839,25 +884,28 @@ pub(crate) mod reconciliation_tests {
         assert_eq!(started_rows(&after_second), started_rows(&records));
 
         // spawn 済みなら、次回起動でも喪失を追記せず再起動しない。
-        append_facts_for_events(
+        append_canonical_events(
             &store,
-            &[WorkflowEvent::CommandSpawned {
-                execution_id: TREE.to_string(),
-                node_execution_id: outcome.starts[0].node_execution_id().to_string(),
-                display_command: "true".to_string(),
-                shell: None,
-                cwd: None,
-                timestamp: 11.5,
-            }],
+            &[sequence_fact(
+                outcome.1[0].node_execution_id().as_str(),
+                "run",
+                NodeKindName::Command,
+                11.5,
+                NodeFact::CommandSpawned(CommandSpawnedFact {
+                    display_command: "true".into(),
+                    shell: None,
+                    cwd: None,
+                }),
+            )],
         )
         .await
         .unwrap();
-        let mut new_id = test_id_source();
-        let third = reconcile_tree_pass(&store, TREE, 12.0, &mut new_id)
+        let new_id = test_id_source();
+        let third = reconcile_stored_tree_for_test(&store, TREE, 12.0, new_id)
             .await
             .unwrap()
             .unwrap();
-        assert!(third.starts.is_empty());
+        assert!(third.1.is_empty());
         let after_third = read_tree_records(&store, TREE).await.unwrap();
         assert_eq!(
             releashd::test_support::integration::workflow::event_type(
@@ -868,8 +916,8 @@ pub(crate) mod reconciliation_tests {
 
         // 以後の読み取りでも記録は変わらない。
         let count_after_third = after_third.len();
-        let mut new_id = test_id_source();
-        reconcile_tree_pass(&store, TREE, 13.0, &mut new_id)
+        let new_id = test_id_source();
+        reconcile_stored_tree_for_test(&store, TREE, 13.0, new_id)
             .await
             .unwrap()
             .unwrap();
@@ -880,25 +928,28 @@ pub(crate) mod reconciliation_tests {
     #[tokio::test]
     pub async fn test_再入_entry未開始のsequenceに実効entryの開始を補完する() {
         let (_root, store) = open_store();
-        append_facts_for_events(
+        append_canonical_events(
             &store,
-            &[
-                started_event(),
-                node_started("main-exec", "main", NodeKindName::Sequence, None, 1.0),
-            ],
+            &[node_started(
+                "main-exec",
+                "main",
+                NodeKindName::Sequence,
+                None,
+                1.0,
+            )],
         )
         .await
         .unwrap();
 
-        let mut new_id = test_id_source();
-        let outcome = reconcile_tree_pass(&store, TREE, 10.0, &mut new_id)
+        let new_id = test_id_source();
+        let outcome = reconcile_stored_tree_for_test(&store, TREE, 10.0, new_id)
             .await
             .unwrap()
             .unwrap();
 
         // Then: entry の子 a が開始される
-        assert_eq!(outcome.starts.len(), 1);
-        assert_eq!(outcome.starts[0].node_name(), "a");
+        assert_eq!(outcome.1.len(), 1);
+        assert_eq!(outcome.1[0].node_name(), "a");
         let records = read_tree_records(&store, TREE).await.unwrap();
         assert_eq!(records.last().unwrap().meta.node_name, "a");
 
@@ -912,12 +963,12 @@ pub(crate) mod reconciliation_tests {
                 releashd::test_support::integration::workflow::event_type(&record.fact) == "started"
             })
             .count();
-        let mut new_id = test_id_source();
-        let second = reconcile_tree_pass(&store, TREE, 11.0, &mut new_id)
+        let new_id = test_id_source();
+        let second = reconcile_stored_tree_for_test(&store, TREE, 11.0, new_id)
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(second.starts, outcome.starts);
+        assert_eq!(second.1, outcome.1);
         let after_second = read_tree_records(&store, TREE).await.unwrap();
         assert_eq!(after_second.len(), expected_record_count);
         assert_eq!(
@@ -932,23 +983,29 @@ pub(crate) mod reconciliation_tests {
             started_count
         );
 
-        append_facts_for_events(
+        append_canonical_events(
             &store,
-            &[WorkflowEvent::SessionAttached {
-                execution_id: TREE.to_string(),
-                node_execution_id: outcome.starts[0].node_execution_id().to_string(),
-                session_id: "session-1".to_string(),
-                timestamp: 11.5,
-            }],
+            &[sequence_fact(
+                outcome.1[0].node_execution_id().as_str(),
+                "a",
+                NodeKindName::Session,
+                11.5,
+                NodeFact::SessionAttached(SessionAttachedFact {
+                    session_id: "session-1".to_string(),
+                    provider_session_id: None,
+                    transcript_ref: None,
+                    initial_instruction_admitted: false,
+                }),
+            )],
         )
         .await
         .unwrap();
-        let mut new_id = test_id_source();
-        let third = reconcile_tree_pass(&store, TREE, 12.0, &mut new_id)
+        let new_id = test_id_source();
+        let third = reconcile_stored_tree_for_test(&store, TREE, 12.0, new_id)
             .await
             .unwrap()
             .unwrap();
-        assert!(third.starts.is_empty());
+        assert!(third.1.is_empty());
         let after_third = read_tree_records(&store, TREE).await.unwrap();
         assert_eq!(
             releashd::test_support::integration::workflow::event_type(
@@ -958,8 +1015,8 @@ pub(crate) mod reconciliation_tests {
         );
 
         let count_after_third = after_third.len();
-        let mut new_id = test_id_source();
-        reconcile_tree_pass(&store, TREE, 13.0, &mut new_id)
+        let new_id = test_id_source();
+        reconcile_stored_tree_for_test(&store, TREE, 13.0, new_id)
             .await
             .unwrap()
             .unwrap();
@@ -970,37 +1027,42 @@ pub(crate) mod reconciliation_tests {
     #[tokio::test]
     pub async fn test_再入_実行中プロセスの喪失を追記せずrunningを維持する() {
         let (_root, store) = open_store();
-        append_facts_for_events(
+        append_canonical_events(
             &store,
             &[
-                started_event(),
                 node_started("main-exec", "main", NodeKindName::Sequence, None, 1.0),
                 node_started(
                     "a-exec",
                     "a",
                     NodeKindName::Session,
-                    Some(ExecutionParentRef::sequence_child("main-exec")),
+                    Some(ExecutionParentRef::sequence_child(node_id("main-exec"))),
                     1.0,
                 ),
-                WorkflowEvent::SessionAttached {
-                    execution_id: TREE.to_string(),
-                    node_execution_id: "a-exec".to_string(),
-                    session_id: "session-1".to_string(),
-                    timestamp: 2.0,
-                },
+                sequence_fact(
+                    "a-exec",
+                    "a",
+                    NodeKindName::Session,
+                    2.0,
+                    NodeFact::SessionAttached(SessionAttachedFact {
+                        session_id: "session-1".to_string(),
+                        provider_session_id: None,
+                        transcript_ref: None,
+                        initial_instruction_admitted: false,
+                    }),
+                ),
             ],
         )
         .await
         .unwrap();
 
-        let mut new_id = test_id_source();
-        let outcome = reconcile_tree_pass(&store, TREE, 10.0, &mut new_id)
+        let new_id = test_id_source();
+        let outcome = reconcile_stored_tree_for_test(&store, TREE, 10.0, new_id)
             .await
             .unwrap()
             .unwrap();
 
         // Then: 起動時にはプロセス喪失を記録せず、node と木は Running
-        assert!(outcome.starts.is_empty());
+        assert!(outcome.1.is_empty());
         let records = read_tree_records(&store, TREE).await.unwrap();
         assert_eq!(
             releashd::test_support::integration::workflow::event_type(
@@ -1010,21 +1072,17 @@ pub(crate) mod reconciliation_tests {
         );
         assert_eq!(
             outcome
-                .folded
-                .aggregate
-                .node_execution("a-exec")
+                .0
+                .node_execution(&node_id("a-exec"))
                 .map(|node| node.status),
             Some(RuntimeNodeExecutionStatus::Running)
         );
-        assert_eq!(
-            *outcome.folded.aggregate.state(),
-            RuntimeExecutionState::Running
-        );
+        assert_eq!(*outcome.0.state(), RuntimeExecutionState::Running);
 
         // 冪等: 2周目にも追記しない
         let count = row_count(&store).await;
-        let mut new_id = test_id_source();
-        reconcile_tree_pass(&store, TREE, 11.0, &mut new_id)
+        let new_id = test_id_source();
+        reconcile_stored_tree_for_test(&store, TREE, 11.0, new_id)
             .await
             .unwrap()
             .unwrap();
@@ -1049,6 +1107,7 @@ pub(crate) mod round_trip_tests {
         let session_id = "agent-session-seed-atomic";
         let facts = SessionExecutionTreeRootFacts::new(
             session_id,
+            releashd::test_support::integration::workflow::new_definition_id(),
             "workspace-1",
             "/repo/.worktrees/feature",
             releashd::test_support::integration::providers::ProviderKind::Codex,
@@ -1096,82 +1155,93 @@ pub(crate) mod round_trip_tests {
         .unwrap();
 
         // Given: 起動 → a(session) 完了 → run(command) 完了 の live イベント列
-        let batches: Vec<Vec<WorkflowEvent>> = vec![
+        let batches: Vec<Vec<PendingNodeFact>> = vec![
             vec![
-                started_event(),
                 node_started("main-exec", "main", NodeKindName::Sequence, None, 1.0),
                 node_started(
                     "a-exec",
                     "a",
                     NodeKindName::Session,
-                    Some(ExecutionParentRef::sequence_child("main-exec")),
+                    Some(ExecutionParentRef::sequence_child(node_id("main-exec"))),
                     1.0,
                 ),
             ],
-            vec![WorkflowEvent::SessionAttached {
-                execution_id: TREE.to_string(),
-                node_execution_id: "a-exec".to_string(),
-                session_id: "session-1".to_string(),
-                timestamp: 2.0,
-            }],
-            vec![WorkflowEvent::NodeSubmitReceived {
-                execution_id: TREE.to_string(),
-                node_execution_id: "a-exec".to_string(),
-                timestamp: 3.0,
-            }],
+            vec![sequence_fact(
+                "a-exec",
+                "a",
+                NodeKindName::Session,
+                2.0,
+                NodeFact::SessionAttached(SessionAttachedFact {
+                    session_id: "session-1".to_string(),
+                    provider_session_id: None,
+                    transcript_ref: None,
+                    initial_instruction_admitted: false,
+                }),
+            )],
+            vec![sequence_fact(
+                "a-exec",
+                "a",
+                NodeKindName::Session,
+                3.0,
+                NodeFact::SubmitReceived(SubmitReceivedFact { request_id: None }),
+            )],
             vec![
-                WorkflowEvent::NodeStopReceived {
-                    execution_id: TREE.to_string(),
-                    node_execution_id: "a-exec".to_string(),
-                    timestamp: 4.0,
-                },
+                sequence_fact(
+                    "a-exec",
+                    "a",
+                    NodeKindName::Session,
+                    4.0,
+                    NodeFact::StopReceived(StopReceivedFact {
+                        result_summary: None,
+                        token_usage: None,
+                    }),
+                ),
                 // 完了と次 node の開始（engine の advance が出す形）
-                WorkflowEvent::NodeCompleted {
-                    execution_id: TREE.to_string(),
-                    node_execution_id: "a-exec".to_string(),
-                    node_name: "a".to_string(),
-                    attempt: 1,
-                    result_summary: None,
-                    token_usage: None,
-                    timestamp: 4.0,
-                },
                 node_started(
                     "run-exec",
                     "run",
                     NodeKindName::Command,
-                    Some(ExecutionParentRef::sequence_child("main-exec")),
+                    Some(ExecutionParentRef::sequence_child(node_id("main-exec"))),
                     4.0,
                 ),
             ],
-            vec![WorkflowEvent::CommandSpawned {
-                execution_id: TREE.to_string(),
-                node_execution_id: "run-exec".to_string(),
-                display_command: "true".to_string(),
-                shell: None,
-                cwd: None,
-                timestamp: 5.0,
-            }],
+            vec![sequence_fact(
+                "run-exec",
+                "run",
+                NodeKindName::Command,
+                5.0,
+                NodeFact::CommandSpawned(CommandSpawnedFact {
+                    display_command: "true".into(),
+                    shell: None,
+                    cwd: None,
+                }),
+            )],
             vec![
-                WorkflowEvent::NodeCompleted {
-                    execution_id: TREE.to_string(),
-                    node_execution_id: "run-exec".to_string(),
-                    node_name: "run".to_string(),
-                    attempt: 1,
-                    result_summary: Some("ok".to_string()),
-                    token_usage: None,
-                    timestamp: 6.0,
-                },
-                WorkflowEvent::ExecutionCompleted {
-                    execution_id: TREE.to_string(),
-                    total_token_usage: Default::default(),
-                    timestamp: 6.0,
-                },
+                sequence_fact(
+                    "run-exec",
+                    "run",
+                    NodeKindName::Command,
+                    6.0,
+                    NodeFact::ProcessExited(ProcessExitedFact {
+                        exit_code: Some(0),
+                        result_summary: Some("ok".into()),
+                        failure_reason: None,
+                        failure_kind: None,
+                    }),
+                ),
+                sequence_fact(
+                    "main-exec",
+                    "main",
+                    NodeKindName::Sequence,
+                    6.0,
+                    NodeFact::ExecutionCompleted,
+                ),
             ],
         ];
 
         // When: バッチごとに写像して append し、fold する
         for batch in &batches {
-            append_facts_for_events(&store, batch).await.unwrap();
+            append_canonical_events(&store, batch).await.unwrap();
         }
         let records = read_tree_records(&store, TREE).await.unwrap();
         let tree = fold_execution_tree(TREE, &records).unwrap().unwrap();
@@ -1180,13 +1250,13 @@ pub(crate) mod round_trip_tests {
         assert_eq!(*tree.aggregate.state(), RuntimeExecutionState::Completed);
         assert_eq!(
             tree.aggregate
-                .node_execution("a-exec")
+                .node_execution(&node_id("a-exec"))
                 .map(|node| node.status),
             Some(RuntimeNodeExecutionStatus::Completed)
         );
         assert_eq!(
             tree.aggregate
-                .node_execution("run-exec")
+                .node_execution(&node_id("run-exec"))
                 .map(|node| node.status),
             Some(RuntimeNodeExecutionStatus::Completed)
         );
@@ -1200,11 +1270,10 @@ pub(crate) mod round_trip_tests {
         };
         let root = started.root.unwrap();
         assert_eq!(
-            root.definition
-                .as_ref()
-                .unwrap()
-                .node_by_name("run")
-                .and_then(NodeDefinition::command_spec)
+            root.definition.as_ref().and_then(|workflow| {
+                let id = workflow.ids_by_display_name("run").pop()?;
+                workflow.node(&id)?.command_spec()
+            })
                 .and_then(|command| {
                     command
                         .env
@@ -1215,7 +1284,7 @@ pub(crate) mod round_trip_tests {
         );
         assert_eq!(
             tree.aggregate
-                .node_execution("run-exec")
+                .node_execution(&node_id("run-exec"))
                 .and_then(|node| node.display_command.clone()),
             Some("true".to_string())
         );
@@ -1251,6 +1320,25 @@ pub(crate) mod terminal_fact_tests {
     use releashd::test_support::integration::persistence::StoreLayout;
     use releashd::test_support::integration::workflow::ExecutionStatus;
 
+    fn started_root(source: &str, kind: NodeKindName) -> (NodeFactMeta, NodeFact) {
+        use releashd::test_support::integration::workflow::{
+            new_definition_id, parse_workflow_yaml,
+        };
+        let definition = parse_workflow_yaml(source)
+            .unwrap()
+            .load(&mut new_definition_id)
+            .unwrap();
+        let mut pending = node_started("root", "main", kind, None, 1.0);
+        let NodeFact::Started(started) = &mut pending.fact else {
+            unreachable!()
+        };
+        started.definition_id = definition.entry().clone();
+        let root = started.root.as_mut().unwrap();
+        root.workflow_name = definition.name().into();
+        root.definition = Some(definition);
+        (pending.meta, pending.fact)
+    }
+
     #[tokio::test]
     pub async fn test_完了記録_終端行の保存失敗で完了信号も巻き戻り再試行で両方が残る() {
         // Given
@@ -1260,30 +1348,29 @@ pub(crate) mod terminal_fact_tests {
             std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
         ))
         .unwrap();
-        let mut started = started_event();
-        if let WorkflowEvent::ExecutionStarted { definition, .. } = &mut started {
-            *definition = serde_saphyr::from_str(
-                "name: command\ndescription: test\nnodes:\n  main: {command: 'true'}\n",
-            )
-            .unwrap();
-        }
-        append_facts_for_events(
-            &store,
-            &[
-                started,
-                node_started("root", "main", NodeKindName::Command, None, 1.0),
-            ],
-        )
-        .await
-        .unwrap();
-        let mut folded = fold_tree_from(&FactLogReadBackend::Live(store.clone()), TREE)
-            .await
-            .unwrap()
-            .unwrap();
-        let completed = folded
-            .aggregate
-            .complete_leaf_and_advance("root", &mut || panic!("must not start"), 2.0)
-            .unwrap();
+        let root = started_root(
+            "name: command\ndescription: test\nnodes:\n  main: {command: 'true'}\n",
+            NodeKindName::Command,
+        );
+        append_fact_batch_for_seed(&store, &[root], 1000, "start-root").unwrap();
+
+        let meta = read_tree_records(&store, TREE).await.unwrap()[0]
+            .meta
+            .clone();
+        let completed = [
+            NodeFact::ProcessExited(ProcessExitedFact {
+                exit_code: Some(0),
+                result_summary: None,
+                failure_reason: None,
+                failure_kind: None,
+            }),
+            NodeFact::ExecutionCompleted,
+        ]
+        .map(|fact| PendingNodeFact {
+            meta: meta.clone(),
+            fact,
+            timestamp: 2.0,
+        });
         let before = read_raw_rows(&store, TREE).await;
         let connection =
             rusqlite::Connection::open(StoreLayout::new(dir.path()).database_path()).unwrap();
@@ -1296,9 +1383,7 @@ pub(crate) mod terminal_fact_tests {
             .unwrap();
 
         // When
-        assert!(append_facts_for_events(&store, &completed.events)
-            .await
-            .is_err());
+        assert!(append_canonical_events(&store, &completed).await.is_err());
         assert_eq!(read_raw_rows(&store, TREE).await, before);
         drop(store);
         let store = LocalEventStore::open(LocalEventStoreConfig::production(
@@ -1316,9 +1401,7 @@ pub(crate) mod terminal_fact_tests {
         connection
             .execute_batch("DROP TRIGGER fail_completion;")
             .unwrap();
-        append_facts_for_events(&store, &completed.events)
-            .await
-            .unwrap();
+        append_canonical_events(&store, &completed).await.unwrap();
         drop(store);
         let store = LocalEventStore::open(LocalEventStoreConfig::production(
             dir.path().into(),
@@ -1331,14 +1414,12 @@ pub(crate) mod terminal_fact_tests {
         assert_eq!(rows[before.len() + 1].event_type, "execution_completed");
         assert_eq!(rows[before.len()].timestamp_ms, 2_000);
         assert_eq!(rows[before.len() + 1].timestamp_ms, 2_000);
-        let recovered = reconcile_tree_pass(&store, TREE, 3.0, &mut || panic!("must not start"))
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            recovered.folded.aggregate.state(),
-            &RuntimeExecutionState::Completed
-        );
+        let recovered =
+            reconcile_stored_tree_for_test(&store, TREE, 3.0, || panic!("must not start"))
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(recovered.0.state(), &RuntimeExecutionState::Completed);
         assert_eq!(read_raw_rows(&store, TREE).await, rows);
     }
 
@@ -1400,21 +1481,9 @@ pub(crate) mod terminal_fact_tests {
             std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
         ))
         .unwrap();
-        let mut started = started_event();
-        if let WorkflowEvent::ExecutionStarted { definition, .. } = &mut started {
-            *definition = serde_saphyr::from_str(
-                "name: wf\ndescription: test\nnodes:\n  main:\n    session: {provider: codex}\n    completion: {require: approval}\n",
-            ).unwrap();
-        }
-        append_facts_for_events(
-            &store,
-            &[
-                started,
-                node_started("root", "main", NodeKindName::Session, None, 1.0),
-            ],
-        )
-        .await
-        .unwrap();
+        let root = started_root("name: wf\ndescription: test\nnodes:\n  main:\n    session: {provider: codex}\n    completion: {require: approval}\n", NodeKindName::Session);
+        append_fact_batch_for_seed(&store, &[root], 1000, "start-root").unwrap();
+
         let root = read_tree_records(&store, TREE).await.unwrap()[0]
             .meta
             .clone();
@@ -1440,13 +1509,17 @@ pub(crate) mod terminal_fact_tests {
             .unwrap()
             .unwrap();
         assert_eq!(
-            expected.aggregate.node_execution("root").unwrap().status,
+            expected
+                .aggregate
+                .node_execution(&node_id("root"))
+                .unwrap()
+                .status,
             releashd::test_support::integration::workflow::NodeExecutionStatus::WaitingApproval
         );
         expected
             .aggregate
             .replay_terminal_fact(&NodeFact::ExecutionCompleted, 4.0);
-        let expected = releashd::test_support::integration::workflow::derive_read_model(&expected);
+        let expected = expected.aggregate.read_model();
         append_single_fact(&store, &root, &NodeFact::ExecutionCompleted, 4_000)
             .await
             .unwrap();
@@ -1464,10 +1537,7 @@ pub(crate) mod terminal_fact_tests {
         ] {
             let tree = fold_tree_from(&backend, TREE).await.unwrap().unwrap();
             assert!(tree.root.definition.is_some());
-            assert_eq!(
-                releashd::test_support::integration::workflow::derive_read_model(&tree),
-                expected
-            );
+            assert_eq!(tree.aggregate.read_model(), expected);
         }
         assert_eq!(read_raw_rows(&store, TREE).await, before);
     }
@@ -1475,7 +1545,7 @@ pub(crate) mod terminal_fact_tests {
     async fn legacy_tree(store: &Arc<LocalEventStore>, completed_signals: bool) -> NodeFactMeta {
         let meta = NodeFactMeta {
             tree_id: TREE.into(),
-            node_execution_id: TREE.into(),
+            node_execution_id: node_id(TREE),
             parent_id: None,
             node_name: "main".into(),
             kind: NodeKindName::Command,
@@ -1492,7 +1562,7 @@ pub(crate) mod terminal_fact_tests {
                     attempt: 1,
                     event_type: "started".into(),
                     session_id: None,
-                    detail: serde_json::json!({"root": {
+                    detail: serde_json::json!({"definitionId": new_definition_id().as_str(), "root": {
                         "workspaceIdentity": "/repo", "worktreePath": "/repo",
                         "request": "", "launchedAs": "workflow",
                         "definition": {"name": "old", "description": "", "entry": "main", "nodes": {
@@ -1538,17 +1608,17 @@ pub(crate) mod terminal_fact_tests {
         connection.execute_batch("CREATE TRIGGER fail_startup_abort BEFORE INSERT ON node_events WHEN NEW.event_type = 'abort_requested' BEGIN SELECT RAISE(ABORT, 'injected abort failure'); END;").unwrap();
         let before = read_raw_rows(&store, TREE).await;
         for _ in 0..2 {
-            let result = reconcile_tree_pass(&store, TREE, 3.0, &mut || "unused".into())
+            let result = reconcile_stored_tree_for_test(&store, TREE, 3.0, || "unused".into())
                 .await
                 .unwrap()
                 .unwrap();
             assert_eq!(
-                result.folded.aggregate.unreadable_reason(),
+                result.0.unreadable_reason(),
                 Some(&UnreadableReason::DefinitionUnreadable {
                     fact_type: "started".into()
                 })
             );
-            assert!(result.starts.is_empty());
+            assert!(result.1.is_empty());
             assert_eq!(read_raw_rows(&store, TREE).await, before);
         }
     }
@@ -1569,11 +1639,11 @@ pub(crate) mod terminal_fact_tests {
             let backend = FactLogReadBackend::Live(store.clone());
             let before = read_raw_rows(&store, TREE).await;
             for _ in 0..2 {
-                let result = reconcile_tree_pass(&store, TREE, 3.0, &mut || "unused".into())
+                let result = reconcile_stored_tree_for_test(&store, TREE, 3.0, || "unused".into())
                     .await
                     .unwrap()
                     .unwrap();
-                assert!(result.starts.is_empty());
+                assert!(result.1.is_empty());
                 assert_eq!(
                     fold_tree_from(&backend, TREE)
                         .await
@@ -1629,14 +1699,11 @@ pub(crate) mod terminal_fact_tests {
                 assert_eq!(folded.aggregate.updated_at, 3.0);
             }
             let recovered =
-                reconcile_tree_pass(&store, TREE, 4.0, &mut || panic!("must not start"))
+                reconcile_stored_tree_for_test(&store, TREE, 4.0, || panic!("must not start"))
                     .await
                     .unwrap()
                     .unwrap();
-            assert_eq!(
-                recovered.folded.aggregate.state(),
-                &terminal.terminal_state().unwrap()
-            );
+            assert_eq!(recovered.0.state(), &terminal.terminal_state().unwrap());
             assert_eq!(read_raw_rows(&store, TREE).await.len(), before);
         }
     }
@@ -1650,17 +1717,20 @@ pub(crate) mod terminal_fact_tests {
             std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
         ))
         .unwrap();
-        let mut events = vec![
-            started_event(),
-            node_started("root", "renamed", NodeKindName::Command, None, 1.0),
-        ];
-        events.push(WorkflowEvent::ExecutionCompleted {
-            execution_id: TREE.into(),
-            total_token_usage: Default::default(),
-            timestamp: 2.0,
-        });
+        let (mut meta, mut fact) = started_root(
+            "name: wf\ndescription: test\nnodes:\n  main: {command: true}",
+            NodeKindName::Command,
+        );
+        meta.node_name = "renamed".into();
+        let NodeFact::Started(started) = &mut fact else {
+            unreachable!()
+        };
+        started.definition_id = releashd::test_support::integration::workflow::new_definition_id();
         // When
-        append_facts_for_events(&store, &events).await.unwrap();
+        append_fact_batch_for_seed(&store, &[(meta.clone(), fact)], 1000, "start-root").unwrap();
+        append_single_fact(&store, &meta, &NodeFact::ExecutionCompleted, 2000)
+            .await
+            .unwrap();
         let folded = fold_tree_from(&FactLogReadBackend::Live(store.clone()), TREE)
             .await
             .unwrap()
@@ -1672,7 +1742,11 @@ pub(crate) mod terminal_fact_tests {
             "execution_completed"
         );
         assert_eq!(
-            folded.aggregate.node_execution("root").unwrap().status,
+            folded
+                .aggregate
+                .node_execution(&node_id("root"))
+                .unwrap()
+                .status,
             releashd::test_support::integration::workflow::NodeExecutionStatus::Completed
         );
     }
@@ -1688,12 +1762,15 @@ pub async fn test_起動時前進_head競合を失敗と区別し最新記録か
             std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
         ))
         .unwrap();
-        append_facts_for_events(
+        append_canonical_events(
             &store,
-            &[
-                started_event(),
-                node_started("main-exec", "main", NodeKindName::Sequence, None, 1.0),
-            ],
+            &[node_started(
+                "main-exec",
+                "main",
+                NodeKindName::Sequence,
+                None,
+                1.0,
+            )],
         )
         .await
         .unwrap();
@@ -1701,8 +1778,10 @@ pub async fn test_起動時前進_head競合を失敗と区別し最新記録か
             .meta
             .clone();
         let mut injected = false;
+        let concurrent_store = store.clone();
         // When
-        let result = reconcile_tree_pass(&store, TREE, 2.0, &mut || {
+        let result = reconcile_stored_tree_for_test(&store, TREE, 2.0, move || {
+            let store = &concurrent_store;
             assert!(!injected);
             injected = true;
             let runtime = tokio::runtime::Handle::current();
@@ -1743,12 +1822,12 @@ pub async fn test_起動時前進_head競合を失敗と区別し最新記録か
             .unwrap()
             .iter()
             .any(|record| record.meta.node_execution_id == "conflicting-child"));
-        let recovered = reconcile_tree_pass(&store, TREE, 3.0, &mut || "fresh-child".into())
+        let recovered = reconcile_stored_tree_for_test(&store, TREE, 3.0, || "fresh-child".into())
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(recovered.starts.len(), usize::from(!abort));
-        assert_eq!(recovered.folded.aggregate.is_active(), !abort);
+        assert_eq!(recovered.1.len(), usize::from(!abort));
+        assert_eq!(recovered.0.is_active(), !abort);
     }
 }
 
@@ -1764,6 +1843,7 @@ pub async fn test_追記結果確認_全行一致と競合と未保存を共通�
     .unwrap();
     let root = SessionExecutionTreeRootFacts::new(
         "tree",
+        releashd::test_support::integration::workflow::new_definition_id(),
         "/repo",
         "/repo",
         releashd::test_support::integration::providers::ProviderKind::Codex,
@@ -1870,7 +1950,7 @@ pub async fn test_fact読み出し_liveとread_onlyでsql失敗をdomainへ分�
             let workflow = releashd::test_support::integration::workflow::WorkflowError::from(fact);
             // Then
             assert!(
-                matches!(workflow, releashd::test_support::integration::workflow::WorkflowError::Store(failure)
+                matches!(workflow, releashd::test_support::integration::workflow::WorkflowError::Technical(releashd::test_support::integration::workflow::WorkflowTechnicalFailure::Store(failure))
                 if matches!(&failure.source, releashd::test_support::integration::platform::StorageFailureSource::Query(value) if value == &error))
             );
         }
@@ -1896,7 +1976,8 @@ pub async fn test_reconciliation読取_復元不能な事実列はdata_lossに�
     .unwrap();
 
     // When
-    let result = reconcile_tree_pass(&store, TREE, 2.0, &mut || panic!("must not start")).await;
+    let result =
+        reconcile_stored_tree_for_test(&store, TREE, 2.0, || panic!("must not start")).await;
     let error = match result {
         Err(error) => error,
         Ok(_) => panic!("invalid stored facts must fail reconciliation"),

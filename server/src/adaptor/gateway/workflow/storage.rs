@@ -1,9 +1,7 @@
 use super::diagnostics;
-use super::domain_mapping::workflow_definition_to_domain;
 use super::facet;
-use super::schema::WorkflowDefinitionYaml;
 use crate::domain::workflow::validation::{self, ValidationError};
-use crate::domain::workflow::WorkflowSourceFormat;
+use crate::domain::workflow::{WorkflowDefinitionContent, WorkflowSourceFormat};
 use crate::usecase::workflow::diagnostic_dto::{DiagnosticItem, DiagnosticStage, Severity};
 use serde::Serialize;
 use std::fmt;
@@ -42,16 +40,8 @@ impl fmt::Display for StorageError {
 impl From<StorageError> for crate::domain::workflow::WorkflowError {
     fn from(error: StorageError) -> Self {
         match error {
-            StorageError::Io(error) => Self::Technical(crate::domain::failure::TechnicalFailure {
-                nature: crate::domain::failure::TechnicalFailureNature::Other,
-                message: error.to_string(),
-            }),
-            StorageError::YamlSerialize(error) => {
-                Self::Technical(crate::domain::failure::TechnicalFailure {
-                    nature: crate::domain::failure::TechnicalFailureNature::Other,
-                    message: error.to_string(),
-                })
-            }
+            StorageError::Io(error) => Self::technical(error.to_string()),
+            StorageError::YamlSerialize(error) => Self::technical(error.to_string()),
             StorageError::NotFound { name } => Self::NotFound(name),
             StorageError::Diagnostics(items) => Self::Diagnostics(items),
             error @ (StorageError::YamlDeserialize(_)
@@ -214,7 +204,7 @@ pub fn diagnose_workflow_file(
 pub fn load_workflow(
     path: &Path,
     facets_base_dir: &Path,
-) -> Result<WorkflowDefinitionYaml, StorageError> {
+) -> Result<WorkflowDefinitionContent, StorageError> {
     let content = fs::read_to_string(path)?;
     let diagnosis = diagnose_workflow_file(
         path,
@@ -247,9 +237,9 @@ pub fn workflow_files(dir: &Path) -> Result<Vec<(String, std::path::PathBuf)>, S
 }
 
 pub fn resolve_and_validate_workflow_facets(
-    workflow: &WorkflowDefinitionYaml,
+    workflow: &WorkflowDefinitionContent,
     facets_base_dir: &Path,
-) -> Result<facet::WorkflowFacetContents, StorageError> {
+) -> Result<Vec<(String, facet::FacetContents)>, StorageError> {
     let reference_diagnostics =
         diagnostics::diagnose_workflow_facet_references(workflow, facets_base_dir)?;
     if reference_diagnostics
@@ -264,11 +254,11 @@ pub fn resolve_and_validate_workflow_facets(
 }
 
 fn validate_resolved_facet_references(
-    workflow: &WorkflowDefinitionYaml,
-    facet_contents: &facet::WorkflowFacetContents,
+    workflow: &WorkflowDefinitionContent,
+    facet_contents: &[(String, facet::FacetContents)],
 ) -> Result<(), ValidationError> {
-    let domain_workflow = workflow_definition_to_domain(workflow);
-    for (node_name, contents) in facet_contents.iter_node_contents() {
+    let domain_workflow = workflow;
+    for (node_name, contents) in facet_contents {
         let Some(node) = domain_workflow.node_by_name(node_name) else {
             continue;
         };
@@ -279,7 +269,7 @@ fn validate_resolved_facet_references(
             .chain(contents.instruction.iter())
         {
             if let Some(err) =
-                validation::validate_template_references_for_node(&domain_workflow, node, content)
+                validation::validate_template_references_for_node(domain_workflow, node, content)
                     .into_iter()
                     .next()
             {
@@ -327,7 +317,7 @@ pub(crate) fn workflow_source_format(path: &Path) -> Option<WorkflowSourceFormat
 
 pub(super) fn diagnosed_workflow(
     diagnosis: diagnostics::WorkflowSourceDiagnostics,
-) -> Result<WorkflowDefinitionYaml, StorageError> {
+) -> Result<WorkflowDefinitionContent, StorageError> {
     if diagnosis.has_errors() {
         return Err(StorageError::Diagnostics(diagnosis.diagnostics));
     }

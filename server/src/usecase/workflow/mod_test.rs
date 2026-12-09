@@ -1,23 +1,24 @@
+use crate::domain::workflow::entities::workflow_execution::ExecutionTree;
 use crate::domain::workflow::error::WorkflowError;
-use crate::domain::workflow::gateway::ManagedWorktreeGateway;
+use crate::domain::workflow::gateway::ManagedWorktreeService;
 use crate::domain::workflow::value_objects::definition::WorkflowDefinitionContent;
 use crate::domain::workflow::value_objects::execution::ExecutionStatus;
-use crate::domain::workflow::value_objects::execution::ExecutionTree;
 use crate::domain::workflow::value_objects::execution_metadata::WorkflowExecutionSummary;
 use crate::domain::workflow::value_objects::facet::FacetKind;
 
-use crate::usecase::workflow::ports::WorkflowDiagnosticsGateway;
-use crate::usecase::workflow::ports::WorkflowDiagnosticsTarget;
-use crate::usecase::workflow::query_service::WorkflowQueryService;
+use crate::domain::workflow::{
+    Artifact, ExecutionTreeRepository, ExecutionTreeRevision, NodeArtifactRepository,
+    NodeExecutionId, PendingNodeFact,
+};
 use crate::usecase::workflow::test_helpers::FakeDefinitionRepository;
+use crate::usecase::workflow::test_helpers::FakeFacetRepository;
 use crate::usecase::workflow::test_helpers::NoopArchiveRepository;
-use crate::usecase::workflow::test_helpers::{FakeEventRepository, FakeFacetRepository};
+use crate::usecase::workflow::WorkflowDiagnosticsQueryService;
+use crate::usecase::workflow::WorkflowDiagnosticsTarget;
 use crate::usecase::workflow::WorkflowUsecase;
 
 use crate::domain::workflow::value_objects::ids::ExecutionTreeId;
 
-use crate::usecase::workflow::ports::WorkflowEventDraft;
-use crate::usecase::workflow::ports::WorkflowExecutionProjectionRepository;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -58,7 +59,7 @@ impl FakeDiagnosticsGateway {
     }
 }
 
-impl WorkflowDiagnosticsGateway for FakeDiagnosticsGateway {
+impl WorkflowDiagnosticsQueryService for FakeDiagnosticsGateway {
     fn diagnose_all(
         &self,
         target: WorkflowDiagnosticsTarget,
@@ -73,34 +74,70 @@ impl WorkflowDiagnosticsGateway for FakeDiagnosticsGateway {
     }
 }
 
-struct NoopExecutionProjectionRepository;
+#[derive(Default)]
+struct TestExecutionRepository(Mutex<Option<ExecutionTree>>);
 
 #[async_trait::async_trait]
-impl WorkflowExecutionProjectionRepository for NoopExecutionProjectionRepository {
-    fn get_node_artifact_from_events(
-        &self,
-        _execution_id: &ExecutionTreeId,
-        _node_name: &str,
-        _events: &[WorkflowEventDraft],
-    ) -> Result<Option<crate::domain::workflow::value_objects::execution::Artifact>, WorkflowError>
-    {
-        Ok(None)
+impl ExecutionTreeRepository for TestExecutionRepository {
+    fn next_id(&self) -> ExecutionTreeId {
+        unreachable!()
     }
-
-    async fn get_execution(
+    async fn append_start(&self, _: &[PendingNodeFact]) -> Result<(), WorkflowError> {
+        unreachable!()
+    }
+    async fn find(
         &self,
-        _execution_id: &ExecutionTreeId,
-    ) -> Result<Option<ExecutionTree>, WorkflowError> {
-        Ok(None)
+        id: &ExecutionTreeId,
+    ) -> Result<Option<(ExecutionTree, ExecutionTreeRevision)>, WorkflowError> {
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|tree| tree.id == id.as_str())
+            .cloned()
+            .map(|tree| (tree, ExecutionTreeRevision::new(1))))
+    }
+    async fn find_tree_id_of_node(
+        &self,
+        _: &NodeExecutionId,
+    ) -> Result<Option<ExecutionTreeId>, WorkflowError> {
+        unreachable!()
+    }
+    async fn append(
+        &self,
+        _: &ExecutionTreeId,
+        _: ExecutionTreeRevision,
+        _: &[PendingNodeFact],
+    ) -> Result<ExecutionTreeRevision, WorkflowError> {
+        unreachable!()
     }
 }
 
-struct FakeManagedWorktreeGateway;
+#[async_trait::async_trait]
+impl NodeArtifactRepository for TestExecutionRepository {
+    async fn latest_by_display_name(
+        &self,
+        _: &ExecutionTreeId,
+        _: &str,
+    ) -> Result<Option<Artifact>, WorkflowError> {
+        unreachable!()
+    }
+    async fn latest_by_node_execution(
+        &self,
+        _: &NodeExecutionId,
+    ) -> Result<Option<Artifact>, WorkflowError> {
+        unreachable!()
+    }
+}
 
-impl ManagedWorktreeGateway for FakeManagedWorktreeGateway {
-    fn resolve(&self, worktree_path: &str) -> Result<String, WorkflowError> {
+struct FakeManagedWorktreeService;
+
+#[async_trait::async_trait]
+impl ManagedWorktreeService for FakeManagedWorktreeService {
+    async fn resolve(&self, worktree_path: &str) -> Result<String, WorkflowError> {
         if worktree_path == "reject" {
-            return Err(WorkflowError::external("not managed"));
+            return Err(WorkflowError::technical("not managed"));
         }
         Ok(format!("/canonical/{worktree_path}"))
     }
@@ -115,6 +152,7 @@ impl crate::domain::external_editor::EditorSettingsGateway for SelectedEditor {
 
 struct Fixture {
     usecase: WorkflowUsecase,
+    trees: Arc<TestExecutionRepository>,
     editors: Arc<FakeEditorLauncher>,
     facets: Arc<FakeFacetRepository>,
     definitions: Arc<FakeDefinitionRepository>,
@@ -130,7 +168,6 @@ impl Fixture {
     fn with_executions(executions: Vec<WorkflowExecutionSummary>) -> Self {
         let definitions = Arc::new(FakeDefinitionRepository::default());
         let facets = Arc::new(FakeFacetRepository::default());
-        let events = Arc::new(FakeEventRepository::default());
         let editors = Arc::new(FakeEditorLauncher::default());
         let diagnostics = Arc::new(FakeDiagnosticsGateway::default());
         let workspace_nodes =
@@ -139,19 +176,16 @@ impl Fixture {
             crate::usecase::workspace_tree::test_support::TestWorkspaceQueryService::new(
                 executions,
             );
-        let query = WorkflowQueryService::new(
-            definitions.clone(),
-            events.clone(),
-            Arc::new(NoopExecutionProjectionRepository),
-        );
         let summaries = Arc::new(FakeSummaryQuery::default());
+        let trees = Arc::new(TestExecutionRepository::default());
         let usecase = WorkflowUsecase::new(
-            query,
+            trees.clone(),
+            None,
             summaries.clone(),
             summaries.clone(),
             definitions.clone(),
             facets.clone(),
-            Arc::new(FakeManagedWorktreeGateway),
+            Arc::new(FakeManagedWorktreeService),
             Arc::new(SelectedEditor),
             editors.clone(),
             Arc::new(crate::usecase::workflow::test_support::NoopDirectoryService),
@@ -159,8 +193,10 @@ impl Fixture {
             Arc::new(NoopArchiveRepository),
             workspace_nodes.clone(),
             workspace_query,
+            trees.clone(),
         );
         Self {
+            trees,
             usecase,
             editors,
             facets,
@@ -179,15 +215,19 @@ fn workflow_definition(name: &str) -> crate::domain::workflow::WorkflowDefinitio
     })
 }
 
-#[test]
-pub fn resolve_worktree_path_delegates_to_managed_worktree_gateway() {
+#[tokio::test]
+async fn resolve_worktree_path_delegates_to_managed_worktree_service() {
     let fixture = Fixture::new();
 
     assert_eq!(
-        fixture.usecase.resolve_worktree_path("repo").unwrap(),
+        fixture.usecase.resolve_worktree_path("repo").await.unwrap(),
         "/canonical/repo"
     );
-    assert!(fixture.usecase.resolve_worktree_path("reject").is_err());
+    assert!(fixture
+        .usecase
+        .resolve_worktree_path("reject")
+        .await
+        .is_err());
 }
 
 #[tokio::test]
@@ -248,7 +288,7 @@ pub fn test_workflow読取_定義読取失敗を不在と区別する() {
     let result = fixture.usecase.get_workflow("missing");
     // Then
     assert!(
-        matches!(result, Err(WorkflowError::External(message)) if message == "definition unreadable")
+        matches!(result, Err(WorkflowError::Technical(message)) if message.to_string() == "definition unreadable")
     );
 }
 
@@ -264,7 +304,7 @@ pub fn test_workflow読取_解釈失敗を既定内容に置き換えない() {
                 path: "/workflows/present.lua".into(),
             },
             crate::domain::workflow::WorkflowSourceFormat::Lua,
-            Err(WorkflowError::external("parse failed")),
+            Err(WorkflowError::technical("parse failed")),
         ),
     );
     // When
@@ -275,7 +315,7 @@ pub fn test_workflow読取_解釈失敗を既定内容に置き換えない() {
         crate::domain::workflow::WorkflowSourceFormat::Lua
     );
     assert!(
-        matches!(definition.content(), Err(WorkflowError::External(message)) if message == "parse failed")
+        matches!(definition.content(), Err(WorkflowError::Technical(message)) if message.to_string() == "parse failed")
     );
 }
 
@@ -334,7 +374,8 @@ pub fn editor_commands_delegate_to_external_editor_gateway() {
 pub fn test_診断usecase_指定directoryをgatewayへ渡す() {
     // Given
     let fixture = Fixture::new();
-    let path = std::path::PathBuf::from("/tmp/custom-workflows");
+    let path =
+        crate::domain::workflow::DiagnosticsDirectory::new("/tmp/custom-workflows".into()).unwrap();
 
     // When
     let report = fixture
@@ -466,4 +507,102 @@ fn test_facet一覧_指定した種類でqueryのdtoを返す() {
 
 pub(crate) fn empty_usecase() -> WorkflowUsecase {
     Fixture::new().usecase
+}
+
+#[tokio::test]
+async fn test_実行状態取得_不正な実行木idを読み取り前に拒否する() {
+    // Given
+    let fixture = Fixture::new();
+    // When
+    let result = fixture.usecase.get_execution_state("not-a-uuid").await;
+    // Then
+    assert!(matches!(result, Err(WorkflowError::Validation(_))));
+}
+
+#[test]
+fn test_定義取得_luaの形式と本文を保持する() {
+    use crate::domain::workflow::{WorkflowDefinition, WorkflowSource, WorkflowSourceFormat};
+    let fixture = Fixture::new();
+    let content = WorkflowDefinitionContent {
+        name: "wf".into(),
+        ..Default::default()
+    };
+    fixture.definitions.insert(
+        "wf",
+        WorkflowDefinition::restore(
+            "/workflows".into(),
+            WorkflowSource::File {
+                path: "/workflows/wf.lua".into(),
+            },
+            WorkflowSourceFormat::Lua,
+            Ok(content.clone()),
+        ),
+    );
+    let definition = fixture.usecase.get_workflow("wf").unwrap().unwrap();
+    assert_eq!(definition.format(), WorkflowSourceFormat::Lua);
+    assert_eq!(definition.content(), Ok(&content));
+}
+
+#[test]
+fn test_定義取得_不正な名前を読取前に拒否する() {
+    let fixture = Fixture::new();
+    *fixture.definitions.read_error.lock().unwrap() = Some("must not read".into());
+    assert!(matches!(
+        fixture.usecase.get_workflow("../escape"),
+        Err(WorkflowError::Validation(_))
+    ));
+}
+
+#[tokio::test]
+async fn test_実行状態取得_workflowと単独sessionの実行idで対応する木を返す() {
+    use crate::domain::workflow::entities::workflow_execution::{
+        test_helpers::new_definition_id, ExecutionTreeRestore,
+    };
+    let fixture = Fixture::new();
+    for id in [
+        "00000000-0000-4000-8000-000000000001",
+        "agent-session-00000000000040008000000000000001",
+    ] {
+        use crate::domain::workflow::{NodeDefinition, NodeKind, SessionSpec};
+        let content = WorkflowDefinitionContent {
+            name: "wf".into(),
+            description: "test".into(),
+            nodes: vec![NodeDefinition {
+                name: "review".into(),
+                kind: NodeKind::Session(SessionSpec {
+                    provider: crate::domain::provider_lifecycle::ProviderKind::Codex,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }],
+            entry: "review".into(),
+            ..Default::default()
+        };
+        let workflow = content.load(&mut new_definition_id).unwrap();
+        let mut tree =
+            ExecutionTree::restore_runtime(ExecutionTreeRestore::started(id.into(), workflow));
+        tree.start_root(
+            &mut || NodeExecutionId::new("ne-review-1".into()).unwrap(),
+            &mut new_definition_id,
+            1.0,
+        )
+        .unwrap();
+        *fixture.trees.0.lock().unwrap() = Some(tree);
+        let state = fixture
+            .usecase
+            .get_execution_state(id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(state.id, id);
+        assert_eq!(state.workflow_name, "wf");
+        assert_eq!(state.node_executions[0].id, "ne-review-1");
+        assert_eq!(state.node_executions[0].node_name, "review");
+    }
+    for id in ["not-a-uuid", "agent-session-invalid"] {
+        assert!(matches!(
+            fixture.usecase.get_execution_state(id).await,
+            Err(WorkflowError::Validation(_))
+        ));
+    }
 }

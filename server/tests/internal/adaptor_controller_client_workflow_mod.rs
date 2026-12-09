@@ -1,6 +1,6 @@
 pub(crate) mod tests {
     use releashd::test_support::integration::workflow::{
-        FacetFileQueryService, FacetQueryService, NodeKindName, WorkflowEvent,
+        FacetFileQueryService, FacetQueryService, NodeKindName,
     };
 
     use std::str::FromStr;
@@ -560,14 +560,17 @@ pub(crate) mod tests {
         )
     }
 
-    #[test]
-    fn test_managed_worktree同期解決_repositoryの登録を削除するとworktreeを拒否する() {
+    #[tokio::test]
+    async fn test_managed_worktree解決_repositoryの登録を削除するとworktreeを拒否する() {
         // Given
         let (app, _data_dir, _store, worktree_path, repo_parent, _worktree_parent) =
             make_read_only_app_with_managed_worktree();
         let workflow = &app.client.app_state.as_ref().unwrap().workflow_usecase;
         assert_eq!(
-            workflow.resolve_worktree_path(&worktree_path).unwrap(),
+            workflow
+                .resolve_worktree_path(&worktree_path)
+                .await
+                .unwrap(),
             worktree_path
         );
         let config_repository = app.client.config_repository.as_ref().unwrap();
@@ -576,13 +579,13 @@ pub(crate) mod tests {
         config_repository.save(config).unwrap();
 
         // When
-        let result = workflow.resolve_worktree_path(&worktree_path);
+        let result = workflow.resolve_worktree_path(&worktree_path).await;
 
         // Then
         assert!(matches!(
             result,
-            Err(releashd::test_support::integration::workflow::WorkflowError::External(message))
-                if message.contains("not a configured git worktree")
+            Err(releashd::test_support::integration::workflow::WorkflowError::Technical(message))
+                if message.to_string().contains("not a configured git worktree")
         ));
         assert!(std::path::Path::new(&worktree_path).exists());
     }
@@ -596,32 +599,41 @@ pub(crate) mod tests {
         let (app, _data_dir, local_event_store, worktree_path, _r, _w) =
             make_read_only_app_with_managed_worktree();
         let execution_id = uuid::Uuid::from_bytes([5; 16]).to_string();
-        releashd::test_support::integration::workflow::append_canonical_events(
-            &local_event_store,
-            &[
-                WorkflowEvent::ExecutionStarted {
+        use releashd::test_support::integration::workflow::{
+            append_canonical_events, new_definition_id, ExecutionTreeLaunch, NodeExecutionId,
+            NodeFact, NodeFactMeta, PendingNodeFact, StartedFact, TreeRootFact,
+        };
+        let definition = make_test_workflow("adapter-boundary")
+            .load(&mut new_definition_id)
+            .unwrap();
+        let fact = PendingNodeFact {
+            meta: NodeFactMeta {
+                tree_id: execution_id.clone(),
+                node_execution_id: NodeExecutionId::new("ne-main-1".into()).unwrap(),
+                parent_id: None,
+                node_name: "main".into(),
+                kind: NodeKindName::Session,
+                attempt: 1,
+            },
+            timestamp: 500.0,
+            fact: NodeFact::Started(StartedFact {
+                definition_id: definition.entry().clone(),
+                worktree: None,
+                parent: None,
+                root: Some(Box::new(TreeRootFact {
                     repository_root: None,
-                    execution_id: execution_id.clone(),
-                    workflow_name: "adapter-boundary".to_string(),
-                    worktree_path: worktree_path.clone(),
+                    workspace_identity: worktree_path.clone(),
+                    worktree_path,
                     request: String::new(),
-                    definition: make_test_workflow("adapter-boundary"),
-                    timestamp: 500.0,
-                },
-                WorkflowEvent::NodeStarted {
-                    worktree: None,
-                    execution_id: execution_id.clone(),
-                    node_execution_id: "ne-main-1".to_string(),
-                    node_name: "main".to_string(),
-                    kind: NodeKindName::Session,
-                    attempt: 1,
-                    parent: None,
-                    timestamp: 500.0,
-                },
-            ],
-        )
-        .await
-        .unwrap();
+                    workflow_name: definition.name().into(),
+                    definition: Some(definition),
+                    launched_as: ExecutionTreeLaunch::Workflow,
+                })),
+            }),
+        };
+        append_canonical_events(&local_event_store, &[fact])
+            .await
+            .unwrap();
 
         let read = app
             .client

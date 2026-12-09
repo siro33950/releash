@@ -125,9 +125,10 @@ pub fn payload(value: &StateValue) -> Result<wire::StatePayload, connectrpc::Con
             StateValue::WorkflowExecution(value) => wire::state_payload::Value::WorkflowExecution(wire::NullableWorkflowExecutionView {
                 value: value.as_ref().map(|tree| crate::adaptor::presenter::client::value(crate::adaptor::presenter::workflow::workflow_execution_to_view(tree.clone()))).transpose().map_err(crate::adaptor::presenter::connect::command_error)?,
             }),
-            StateValue::WorkflowOutput(value) => wire::state_payload::Value::WorkflowOutput(wire::NullableWorkflowOutputView {
-                value: value.clone().map(|output| crate::adaptor::presenter::client::value(crate::adaptor::presenter::workflow_wire::WorkflowGetOutputResponse::from(output))).transpose().map_err(crate::adaptor::presenter::connect::command_error)?,
+            StateValue::WorkflowOutput(artifact) => wire::state_payload::Value::WorkflowOutput(wire::NullableWorkflowOutputView {
+                value: Some(crate::adaptor::presenter::client::value(crate::adaptor::presenter::workflow_wire::WorkflowGetOutputResponse::from(artifact.clone())).map_err(crate::adaptor::presenter::connect::command_error)?),
             }),
+            StateValue::WorkflowOutputTreeNotFound => wire::state_payload::Value::WorkflowOutput(wire::NullableWorkflowOutputView { value: None }),
             StateValue::ReviewSessionThreads(value) => wire::state_payload::Value::ReviewSessionThreads(wire::NullableListReviewThreadDto {
                 value: value.clone().map(crate::adaptor::presenter::client::value).transpose().map_err(crate::adaptor::presenter::connect::command_error)?,
             }),

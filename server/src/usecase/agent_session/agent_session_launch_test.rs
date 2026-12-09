@@ -583,10 +583,7 @@ mod memory_tests {
         assert!(repository.stored.lock().unwrap().is_none());
         assert_eq!(repository.atomic_create_calls.load(Ordering::SeqCst), 1);
         let expected_id = execution_trees.tree_ids.lock().unwrap()[0].clone();
-        assert_eq!(
-            execution_trees.releases.lock().unwrap().as_slice(),
-            std::slice::from_ref(&expected_id)
-        );
+
         assert_eq!(
             launch_gateway.cleanups.lock().unwrap().as_slice(),
             std::slice::from_ref(&expected_id)
@@ -686,10 +683,7 @@ mod memory_tests {
         assert!(repository.stored.lock().unwrap().is_none());
         assert_eq!(repository.atomic_create_calls.load(Ordering::SeqCst), 1);
         let expected_id = execution_trees.tree_ids.lock().unwrap()[0].clone();
-        assert_eq!(
-            execution_trees.releases.lock().unwrap().as_slice(),
-            std::slice::from_ref(&expected_id)
-        );
+
         assert_eq!(
             launch_gateway.cleanups.lock().unwrap().as_slice(),
             std::slice::from_ref(&expected_id)
@@ -1211,7 +1205,6 @@ mod memory_tests {
         )
     );
         assert!(repository.stored.lock().unwrap().is_some());
-        assert!(execution_trees.releases.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

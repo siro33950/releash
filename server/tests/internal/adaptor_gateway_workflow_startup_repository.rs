@@ -22,9 +22,15 @@ pub async fn test_起動時判定_終端の前に壊れた事実がある木は�
         std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
     ))
     .unwrap();
-    let root =
-        SessionExecutionTreeRootFacts::new("tree", "/repo", "/repo", ProviderKind::Codex, None)
-            .unwrap();
+    let root = SessionExecutionTreeRootFacts::new(
+        "tree",
+        releashd::test_support::integration::workflow::new_definition_id(),
+        "/repo",
+        "/repo",
+        ProviderKind::Codex,
+        None,
+    )
+    .unwrap();
     releashd::test_support::integration::workflow::append_single_fact(
         &store,
         &root.meta,
@@ -51,7 +57,10 @@ pub async fn test_起動時判定_終端の前に壊れた事実がある木は�
         .await
         .unwrap();
     let retried_root = NodeFactMeta {
-        node_execution_id: "retried-root".into(),
+        node_execution_id: releashd::test_support::integration::workflow::NodeExecutionId::new(
+            "retried-root".into(),
+        )
+        .unwrap(),
         attempt: 2,
         ..root.meta.clone()
     };
@@ -105,9 +114,15 @@ pub async fn test_起動時判定_壊れた終端を読み込めない状態と�
         std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
     ))
     .unwrap();
-    let root =
-        SessionExecutionTreeRootFacts::new("tree", "/repo", "/repo", ProviderKind::Codex, None)
-            .unwrap();
+    let root = SessionExecutionTreeRootFacts::new(
+        "tree",
+        releashd::test_support::integration::workflow::new_definition_id(),
+        "/repo",
+        "/repo",
+        ProviderKind::Codex,
+        None,
+    )
+    .unwrap();
     releashd::test_support::integration::workflow::append_single_fact(
         &store,
         &root.meta,
@@ -162,9 +177,15 @@ pub async fn test_起動時判定_読取後に追記された最新の終端状�
             std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
         ))
         .unwrap();
-        let root =
-            SessionExecutionTreeRootFacts::new("tree", "/repo", "/repo", ProviderKind::Codex, None)
-                .unwrap();
+        let root = SessionExecutionTreeRootFacts::new(
+            "tree",
+            releashd::test_support::integration::workflow::new_definition_id(),
+            "/repo",
+            "/repo",
+            ProviderKind::Codex,
+            None,
+        )
+        .unwrap();
         releashd::test_support::integration::workflow::append_single_fact(
             &store,
             &root.meta,
@@ -222,9 +243,15 @@ pub async fn test_起動時判定_書込口を閉じても保存済み終端を�
         std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
     ))
     .unwrap();
-    let root =
-        SessionExecutionTreeRootFacts::new("tree", "/repo", "/repo", ProviderKind::Codex, None)
-            .unwrap();
+    let root = SessionExecutionTreeRootFacts::new(
+        "tree",
+        releashd::test_support::integration::workflow::new_definition_id(),
+        "/repo",
+        "/repo",
+        ProviderKind::Codex,
+        None,
+    )
+    .unwrap();
     releashd::test_support::integration::workflow::append_single_fact(
         &store,
         &root.meta,
@@ -278,9 +305,15 @@ pub async fn test_起動時判定_書込口を閉じても未終端と異なる�
             std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
         ))
         .unwrap();
-        let root =
-            SessionExecutionTreeRootFacts::new("tree", "/repo", "/repo", ProviderKind::Codex, None)
-                .unwrap();
+        let root = SessionExecutionTreeRootFacts::new(
+            "tree",
+            releashd::test_support::integration::workflow::new_definition_id(),
+            "/repo",
+            "/repo",
+            ProviderKind::Codex,
+            None,
+        )
+        .unwrap();
         releashd::test_support::integration::workflow::append_single_fact(
             &store,
             &root.meta,

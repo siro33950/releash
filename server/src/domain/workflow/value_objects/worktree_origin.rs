@@ -1,3 +1,7 @@
+use crate::domain::workflow::NodeExecutionId;
+use std::collections::BTreeMap;
+
+use super::WorkflowValue;
 use crate::domain::git::{normalize_repo_path, worktree_dir};
 
 const ISOLATED_BRANCH_PREFIX: &str = "releash/isolated/";
@@ -10,19 +14,27 @@ pub struct IsolatedWorktree {
 }
 
 impl IsolatedWorktree {
-    pub fn with_artifact(&self, artifact: Option<serde_json::Value>) -> serde_json::Value {
-        let mut artifact = artifact.unwrap_or_else(|| serde_json::json!({}));
+    pub fn with_artifact(&self, artifact: Option<WorkflowValue>) -> WorkflowValue {
         artifact
-            .as_object_mut()
+            .unwrap_or_else(WorkflowValue::empty_object)
+            .with_field(
+                "worktree",
+                WorkflowValue::Object(BTreeMap::from([
+                    (
+                        "branch".to_string(),
+                        WorkflowValue::String(self.branch.clone()),
+                    ),
+                    ("path".to_string(), WorkflowValue::String(self.path.clone())),
+                ])),
+            )
             .expect("Artifact is an object")
-            .insert(
-                "worktree".to_string(),
-                serde_json::json!({"branch": self.branch, "path": self.path}),
-            );
-        artifact
     }
 
-    pub fn for_attempt(repository_root: &str, node_execution_id: &str, attempt: u32) -> Self {
+    pub fn for_attempt(
+        repository_root: &str,
+        node_execution_id: &NodeExecutionId,
+        attempt: u32,
+    ) -> Self {
         Self {
             branch: isolated_worktree_branch(node_execution_id, attempt),
             path: isolated_worktree_path(repository_root, node_execution_id, attempt),
@@ -49,7 +61,7 @@ impl WorktreeInheritance {
     pub fn for_attempt(
         self,
         repository_root: Option<&str>,
-        node_execution_id: &str,
+        node_execution_id: &NodeExecutionId,
         attempt: u32,
     ) -> Result<Option<IsolatedWorktree>, &'static str> {
         if !self.is_isolated() {
@@ -108,19 +120,22 @@ impl WorktreeInventoryEntry {
         let Some((node_execution_id, attempt)) = parse_identity_token(token) else {
             return false;
         };
-        self.branch == isolated_worktree_branch(node_execution_id, attempt)
+        self.branch == isolated_worktree_branch(&node_execution_id, attempt)
             && self.worktree_path
-                == isolated_worktree_path(&self.repository_root, node_execution_id, attempt)
+                == isolated_worktree_path(&self.repository_root, &node_execution_id, attempt)
     }
 }
 
-pub fn isolated_worktree_identity_token(node_execution_id: &str, attempt: u32) -> String {
+pub fn isolated_worktree_identity_token(
+    node_execution_id: &NodeExecutionId,
+    attempt: u32,
+) -> String {
     format!("{node_execution_id}-a{attempt}")
 }
 
 pub fn isolated_worktree_path(
     repository_root: &str,
-    node_execution_id: &str,
+    node_execution_id: &NodeExecutionId,
     attempt: u32,
 ) -> String {
     isolated_worktree_path_for_token(
@@ -129,7 +144,7 @@ pub fn isolated_worktree_path(
     )
 }
 
-pub fn isolated_worktree_branch(node_execution_id: &str, attempt: u32) -> String {
+pub fn isolated_worktree_branch(node_execution_id: &NodeExecutionId, attempt: u32) -> String {
     format!(
         "{ISOLATED_BRANCH_PREFIX}{}",
         isolated_worktree_identity_token(node_execution_id, attempt)
@@ -143,7 +158,7 @@ fn isolated_worktree_path_for_token(repository_root: &str, token: &str) -> Strin
     ))
 }
 
-pub fn isolated_worktree_owner(path: &str) -> Option<(String, u32)> {
+pub fn isolated_worktree_owner(path: &str) -> Option<(NodeExecutionId, u32)> {
     let path = normalize_repo_path(path);
     let (directory, token) = path.rsplit_once('/')?;
     let (_, isolated_directory) = directory.rsplit_once('/')?;
@@ -151,15 +166,13 @@ pub fn isolated_worktree_owner(path: &str) -> Option<(String, u32)> {
         return None;
     }
     let (node_execution_id, attempt) = parse_identity_token(token)?;
-    (token == isolated_worktree_identity_token(node_execution_id, attempt))
-        .then(|| (node_execution_id.to_string(), attempt))
+    (token == isolated_worktree_identity_token(&node_execution_id, attempt))
+        .then_some((node_execution_id, attempt))
 }
 
-fn parse_identity_token(token: &str) -> Option<(&str, u32)> {
+fn parse_identity_token(token: &str) -> Option<(NodeExecutionId, u32)> {
     let (node_execution_id, attempt) = token.rsplit_once("-a")?;
-    if node_execution_id.is_empty() {
-        return None;
-    }
+    let node_execution_id = NodeExecutionId::new(node_execution_id.to_string()).ok()?;
     let attempt = attempt.parse().ok()?;
     Some((node_execution_id, attempt))
 }

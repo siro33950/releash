@@ -23,7 +23,7 @@ impl FacetRepository for WorkflowFacetFileRepository {
             gateway_facet::load_facet_with_source(kind, key.as_str(), &self.base_dir).map_err(
                 |error| match error {
                     gateway_facet::FacetError::NotFound { key, .. } => WorkflowError::NotFound(key),
-                    error => WorkflowError::external(error.to_string()),
+                    error => WorkflowError::technical(error.to_string()),
                 },
             )?;
         Ok(Facet::restore(

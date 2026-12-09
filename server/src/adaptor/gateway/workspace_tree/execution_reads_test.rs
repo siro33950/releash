@@ -88,12 +88,17 @@ fn test_実行木読取失敗_書込権限不足とstorageへのアクセス要�
     });
     let writer = execution_read_error(LocalEventQueryError::CanonicalWriterRequired);
     // Then
-    assert!(matches!(access, WorkflowError::Store(_)));
+    assert!(matches!(
+        access,
+        WorkflowError::Technical(crate::domain::workflow::WorkflowTechnicalFailure::Store(_))
+    ));
     assert_eq!(
         access,
-        WorkflowError::Store(LocalEventQueryError::StorageAccessRequired { failure }.into())
+        WorkflowError::Technical(crate::domain::workflow::WorkflowTechnicalFailure::Store(
+            LocalEventQueryError::StorageAccessRequired { failure }.into()
+        ))
     );
-    assert!(matches!(writer, WorkflowError::External(_)));
+    assert!(matches!(writer, WorkflowError::Technical(_)));
     assert_eq!(writer.connect_code(), connectrpc::ErrorCode::Internal);
 }
 
@@ -112,6 +117,8 @@ fn test_store問い合わせエラー_停止の分類を保持する() {
             error.connect_code(),
             crate::domain::failure::TechnicalFailure::from(stopped).connect_code()
         );
-        assert!(matches!(error, WorkflowError::Technical(value) if value == stopped.into()));
+        assert!(
+            matches!(error, WorkflowError::Technical(value) if value == crate::domain::failure::TechnicalFailure::from(stopped).into())
+        );
     }
 }

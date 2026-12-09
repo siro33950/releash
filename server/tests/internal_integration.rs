@@ -142,8 +142,6 @@ mod adaptor_gateway_workflow_lua_field_span;
 mod adaptor_gateway_workflow_lua_mod;
 #[path = "internal/adaptor_gateway_workflow_lua_stubs.rs"]
 mod adaptor_gateway_workflow_lua_stubs;
-#[path = "internal/adaptor_gateway_workflow_runtime_command_gateway.rs"]
-mod adaptor_gateway_workflow_runtime_command_gateway;
 #[path = "internal/adaptor_gateway_workflow_runtime_resolver.rs"]
 mod adaptor_gateway_workflow_runtime_resolver;
 #[path = "internal/adaptor_gateway_workflow_secret_source_gateway.rs"]
@@ -154,22 +152,6 @@ mod adaptor_gateway_workflow_startup_repository;
 mod adaptor_gateway_workflow_storage;
 #[path = "internal/adaptor_gateway_workflow_summary_query.rs"]
 mod adaptor_gateway_workflow_summary_query;
-#[path = "internal/adaptor_gateway_workflow_workflow_host.rs"]
-mod adaptor_gateway_workflow_workflow_host;
-#[path = "internal/adaptor_gateway_workflow_workflow_host_delegate.rs"]
-mod adaptor_gateway_workflow_workflow_host_delegate;
-#[path = "internal/adaptor_gateway_workflow_workflow_host_isolated_worktree.rs"]
-mod adaptor_gateway_workflow_workflow_host_isolated_worktree;
-#[path = "internal/adaptor_gateway_workflow_workflow_host_node_startup.rs"]
-mod adaptor_gateway_workflow_workflow_host_node_startup;
-#[path = "internal/adaptor_gateway_workflow_workflow_host_prompt_rendering.rs"]
-mod adaptor_gateway_workflow_workflow_host_prompt_rendering;
-#[path = "internal/adaptor_gateway_workflow_workflow_host_secret_redaction.rs"]
-mod adaptor_gateway_workflow_workflow_host_secret_redaction;
-#[path = "internal/adaptor_gateway_workflow_workflow_host_shutdown.rs"]
-mod adaptor_gateway_workflow_workflow_host_shutdown;
-#[path = "internal/adaptor_gateway_workflow_workflow_host_test_helpers.rs"]
-mod adaptor_gateway_workflow_workflow_host_test_helpers;
 #[path = "internal/adaptor_gateway_workflow_worktree_context.rs"]
 mod adaptor_gateway_workflow_worktree_context;
 #[path = "internal/adaptor_gateway_workflow_worktree_gateway.rs"]
@@ -188,6 +170,8 @@ mod agent_tui_fixture;
 mod domain_external_editor_services;
 #[path = "internal/domain_workflow_entities_workflow_execution_mod.rs"]
 mod domain_workflow_entities_workflow_execution_mod;
+#[path = "internal/domain_workflow_prompt_composition.rs"]
+mod domain_workflow_prompt_composition;
 #[path = "internal/domain_workspace_state_services.rs"]
 mod domain_workspace_state_services;
 #[path = "internal/infrastructure_file_lock.rs"]
@@ -246,6 +230,20 @@ mod usecase_state_subscription;
 mod usecase_watcher;
 #[path = "internal/usecase_workflow_execution_archive.rs"]
 mod usecase_workflow_execution_archive;
+#[path = "internal/usecase_workflow_execution_progress.rs"]
+mod usecase_workflow_execution_progress;
+#[path = "internal/usecase_workflow_execution_progress_delegate.rs"]
+mod usecase_workflow_execution_progress_delegate;
+#[path = "internal/usecase_workflow_execution_progress_isolated_worktree.rs"]
+mod usecase_workflow_execution_progress_isolated_worktree;
+#[path = "internal/usecase_workflow_execution_progress_node_startup.rs"]
+mod usecase_workflow_execution_progress_node_startup;
+#[path = "internal/usecase_workflow_execution_progress_secret_redaction.rs"]
+mod usecase_workflow_execution_progress_secret_redaction;
+#[path = "internal/usecase_workflow_execution_progress_shutdown.rs"]
+mod usecase_workflow_execution_progress_shutdown;
+#[path = "internal/usecase_workflow_execution_progress_test_helpers.rs"]
+mod usecase_workflow_execution_progress_test_helpers;
 #[path = "internal/usecase_workflow_workspace_tree.rs"]
 mod usecase_workflow_workspace_tree;
 #[path = "internal/usecase_workspace_tree_list.rs"]
@@ -255,3 +253,8 @@ mod usecase_workspace_tree_list;
 mod adaptor_gateway_agent_session_provider_usage;
 #[path = "internal/infrastructure_reverse_lines.rs"]
 mod infrastructure_reverse_lines;
+
+#[path = "internal/workflow_execution_progress_fixture.rs"]
+mod workflow_execution_progress_fixture;
+#[path = "internal/workflow_execution_test_services.rs"]
+mod workflow_execution_test_services;

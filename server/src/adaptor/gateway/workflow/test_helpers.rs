@@ -1,81 +1,7 @@
 use crate::adaptor::gateway::workflow::node_session_boundary::WorkflowAgentSessionPort;
 use crate::adaptor::gateway::workflow::node_session_boundary::WorkflowSessionLaunchConfig;
-use crate::domain::workflow::{
-    ChildEntry, ExecutionParentRef, NodeDefinition, NodeKind, NodeKindName, SequenceSpec,
-    WorkflowDefinitionContent, WorkflowEvent,
-};
-use crate::usecase::workflow::runtime_error::WorkflowRuntimeError;
+use crate::domain::workflow::{WorkflowDefinitionContent, WorkflowError};
 use std::sync::Arc;
-pub const TREE: &str = "00000000-0000-4000-8000-00000000e001";
-pub fn definition() -> WorkflowDefinitionContent {
-    WorkflowDefinitionContent {
-        name: "wf".to_string(),
-        description: String::new(),
-        schemas: Default::default(),
-        nodes: vec![
-            NodeDefinition {
-                name: "a".to_string(),
-                ..NodeDefinition::default()
-            },
-            NodeDefinition {
-                name: "run".to_string(),
-                kind: NodeKind::Command(crate::domain::workflow::CommandSpec {
-                    command: "true".to_string(),
-                    env: [(
-                        crate::domain::workflow::EnvironmentVariableName::new("DOC").unwrap(),
-                        crate::domain::workflow::InputParameterRef::new("document").unwrap(),
-                    )]
-                    .into_iter()
-                    .collect(),
-                }),
-                input: vec![crate::domain::workflow::InputParam {
-                    name: "document".to_string(),
-                    contract: None,
-                }],
-                ..NodeDefinition::default()
-            },
-            NodeDefinition {
-                name: "main".to_string(),
-                kind: NodeKind::Sequence(SequenceSpec {
-                    entry: None,
-                    children: vec![ChildEntry::reference("a"), ChildEntry::reference("run")],
-                }),
-                ..NodeDefinition::default()
-            },
-        ],
-        entry: "main".to_string(),
-    }
-}
-pub fn started_event() -> WorkflowEvent {
-    WorkflowEvent::ExecutionStarted {
-        repository_root: None,
-        execution_id: TREE.to_string(),
-        workflow_name: "wf".to_string(),
-        worktree_path: "/repo".to_string(),
-        request: "please".to_string(),
-        definition: definition(),
-        timestamp: 1.0,
-    }
-}
-pub fn node_started(
-    node_execution_id: &str,
-    node_name: &str,
-    kind: NodeKindName,
-    parent: Option<ExecutionParentRef>,
-    timestamp: f64,
-) -> WorkflowEvent {
-    WorkflowEvent::NodeStarted {
-        worktree: None,
-        execution_id: TREE.to_string(),
-        node_execution_id: node_execution_id.to_string(),
-        node_name: node_name.to_string(),
-        kind,
-        attempt: 1,
-        parent,
-        timestamp,
-    }
-}
-
 pub const PREDICATE_ROUTING: &str = include_str!("fixtures/valid/predicate-routing.yml");
 pub const NESTED_PREDICATE: &str = "{and: [passed, {or: [clean, skipped]}]}";
 pub fn predicate_yaml(on: &str) -> String {
@@ -83,7 +9,6 @@ pub fn predicate_yaml(on: &str) -> String {
 }
 
 use crate::adaptor::gateway::workflow::node_session_boundary::NodeSessionInfo;
-use crate::domain::provider_lifecycle::ProviderKind;
 pub const EFFECT_AGENT_SESSION_ID: &str = "agent-session-effect-test";
 
 pub struct RecordingWorkflowAgentSessions {
@@ -96,12 +21,8 @@ pub struct RecordingWorkflowAgentSessions {
 
 #[async_trait::async_trait]
 impl WorkflowAgentSessionPort for RecordingWorkflowAgentSessions {
-    async fn has_recoverable_conversation(&self, _id: &str) -> Result<bool, WorkflowRuntimeError> {
+    async fn has_recoverable_conversation(&self, _id: &str) -> Result<bool, WorkflowError> {
         Ok(true)
-    }
-
-    fn is_provider_available(&self, _provider: ProviderKind) -> bool {
-        true
     }
 
     async fn prepare_workflow_agent_session(
@@ -112,7 +33,7 @@ impl WorkflowAgentSessionPort for RecordingWorkflowAgentSessions {
         workflow_execution_id: &str,
         node_execution_id: &str,
         _initial_instruction: &str,
-    ) -> Result<NodeSessionInfo, WorkflowRuntimeError> {
+    ) -> Result<NodeSessionInfo, WorkflowError> {
         self.prepare_calls.lock().unwrap().push((
             workflow_execution_id.to_string(),
             node_execution_id.to_string(),
@@ -127,14 +48,14 @@ impl WorkflowAgentSessionPort for RecordingWorkflowAgentSessions {
         &self,
         _node_session_id: &str,
         _node_execution_id: &str,
-    ) -> Result<(), WorkflowRuntimeError> {
+    ) -> Result<(), WorkflowError> {
         Ok(())
     }
 
     async fn confirm_workflow_agent_session_attachment(
         &self,
         _node_session_id: &str,
-    ) -> Result<(), WorkflowRuntimeError> {
+    ) -> Result<(), WorkflowError> {
         Ok(())
     }
 
@@ -143,7 +64,7 @@ impl WorkflowAgentSessionPort for RecordingWorkflowAgentSessions {
         _node_session_id: &str,
         _child_execution_id: &str,
         _instruction: &str,
-    ) -> Result<(), WorkflowRuntimeError> {
+    ) -> Result<(), WorkflowError> {
         panic!("unexpected delegate continuation")
     }
 
@@ -151,7 +72,7 @@ impl WorkflowAgentSessionPort for RecordingWorkflowAgentSessions {
         &self,
         node_session_id: &str,
         node_execution_id: &str,
-    ) -> Result<(), WorkflowRuntimeError> {
+    ) -> Result<(), WorkflowError> {
         self.provider_running_checks
             .lock()
             .unwrap()
@@ -160,7 +81,7 @@ impl WorkflowAgentSessionPort for RecordingWorkflowAgentSessions {
             .recovery_fails
             .load(std::sync::atomic::Ordering::SeqCst)
         {
-            return Err(WorkflowRuntimeError::AgentSession(
+            return Err(WorkflowError::AgentSessionRejected(
                 "intentional provider recovery failure".to_string(),
             ));
         }
@@ -171,13 +92,13 @@ impl WorkflowAgentSessionPort for RecordingWorkflowAgentSessions {
         &self,
         node_session_id: &str,
         node_execution_id: &str,
-    ) -> Result<(), WorkflowRuntimeError> {
+    ) -> Result<(), WorkflowError> {
         self.stop_calls
             .lock()
             .unwrap()
             .push((node_execution_id.to_string(), node_session_id.to_string()));
         if node_session_id == self.failing_agent_session_id {
-            return Err(WorkflowRuntimeError::AgentSession(
+            return Err(WorkflowError::AgentSessionRejected(
                 "intentional stop failure".to_string(),
             ));
         }
@@ -188,7 +109,7 @@ impl WorkflowAgentSessionPort for RecordingWorkflowAgentSessions {
         &self,
         _node_session_id: &str,
         _node_execution_id: &str,
-    ) -> Result<(), WorkflowRuntimeError> {
+    ) -> Result<(), WorkflowError> {
         Ok(())
     }
 }
@@ -211,8 +132,9 @@ impl ConfiguredWorktreeGateway {
     }
 }
 
-impl crate::domain::workflow::ManagedWorktreeGateway for ConfiguredWorktreeGateway {
-    fn resolve(
+#[async_trait::async_trait]
+impl crate::domain::workflow::ManagedWorktreeService for ConfiguredWorktreeGateway {
+    async fn resolve(
         &self,
         worktree_path: &str,
     ) -> Result<String, crate::domain::workflow::WorkflowError> {
@@ -222,4 +144,9 @@ impl crate::domain::workflow::ManagedWorktreeGateway for ConfiguredWorktreeGatew
             worktree_path.to_string(),
         )
     }
+}
+
+pub fn parse_workflow_yaml(source: &str) -> Result<WorkflowDefinitionContent, serde_saphyr::Error> {
+    serde_saphyr::from_str::<super::schema::WorkflowDefinitionYaml>(source)
+        .map(super::schema::WorkflowDefinitionYaml::into_content)
 }

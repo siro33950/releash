@@ -141,36 +141,14 @@ impl Serialize for AppError {
     }
 }
 
-use crate::domain::code::CodeError;
 use crate::usecase::code_error::CodeUsecaseError;
-const STALE_REVIEW_GROUP_TARGET_ERROR_CODE: &str = "STALE_REVIEW_GROUP_TARGET";
-const STALE_REVIEW_GROUP_TARGET_ERROR_MESSAGE: &str =
-    "The review changed before the operation completed. Reload the review and try again.";
 
 /// ユースケースエラー → アプリエラーの集約変換（adaptor 層が担う）。
 /// `#[error(transparent)]` な `CodeUsecaseError` の `Display` を保持するため、
 /// 通常エラーの serialize 表現は移行前（`GitError` のプレーン文字列）と等価に保たれる。
-/// frontend が回復判断を必要とする stale review group だけ機械可読 code を付ける。
 impl From<CodeUsecaseError> for AppError {
     fn from(e: CodeUsecaseError) -> Self {
-        let kind = e.connect_code();
-        let message = e.to_string();
-        let result = match &e {
-            CodeUsecaseError::Code(CodeError::StaleReviewGroupTarget { group_id }) => {
-                log::warn!(
-                    "code command failed: code={} group_id={}",
-                    STALE_REVIEW_GROUP_TARGET_ERROR_CODE,
-                    group_id
-                );
-                AppError::coded(
-                    STALE_REVIEW_GROUP_TARGET_ERROR_CODE,
-                    STALE_REVIEW_GROUP_TARGET_ERROR_MESSAGE,
-                    kind,
-                )
-            }
-            _ => AppError::Internal(message),
-        };
-        result.with_status(kind)
+        Self::from_failure(e)
     }
 }
 

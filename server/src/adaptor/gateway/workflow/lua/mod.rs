@@ -2158,7 +2158,12 @@ impl WorkflowGraphBuilder {
         items: FanoutItemsDraft,
     ) -> Result<ItemsSource, LuaWorkflowError> {
         match items {
-            FanoutItemsDraft::Literal(values) => Ok(ItemsSource::Literal(values)),
+            FanoutItemsDraft::Literal(values) => Ok(ItemsSource::Literal(
+                values
+                    .into_iter()
+                    .map(crate::adaptor::gateway::workflow::fact_codec::workflow_value_from_json)
+                    .collect(),
+            )),
             FanoutItemsDraft::Source(source) => match self.host.sources.get(source) {
                 Some(SourceDraft::Node { node, path, .. })
                     if !self.host.source_paths.is_root(*path) =>

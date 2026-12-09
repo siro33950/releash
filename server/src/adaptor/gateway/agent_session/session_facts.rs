@@ -79,18 +79,34 @@ async fn session_context_from_stored_row(
     location: &SessionLocation,
 ) -> Result<SessionExecutionContext, SessionContextReadError> {
     let root_meta = fact_log::node_meta_from_row(row).map_err(SessionContextReadError::Corrupt)?;
-    let mut context = session_context_from_row(row, location)?;
-    if location.parent_id.is_some() {
-        let root = session_root_context(row)?;
-        context.worktree_path =
-            crate::adaptor::gateway::workflow::worktree_context::execution_worktree_path(
-                backend,
-                location.meta(),
-                root_meta,
-                root,
-            )
-            .await?;
+    if location.parent_id.is_none() {
+        return session_context_from_row(row, location);
     }
+    let root = session_root_context(row)?;
+    let meta = location.meta();
+    let definition_id = backend
+        .run_indexed(move |connection| {
+            crate::adaptor::gateway::workflow::stored_definition::source_definition_id(
+                connection,
+                &meta.tree_id,
+                meta.node_execution_id.as_str(),
+            )
+            .map_err(|error| {
+                crate::adaptor::gateway::local_event_store::reader::storage_unavailable(&error)
+            })
+        })
+        .await
+        .map_err(SessionContextReadError::Read)?
+        .ok_or_else(|| SessionContextReadError::Corrupt("session definition is missing".into()))?;
+    let mut context = session_context(&root, location, &definition_id)?;
+    context.worktree_path =
+        crate::adaptor::gateway::workflow::worktree_context::execution_worktree_path(
+            backend,
+            location.meta(),
+            root_meta,
+            root,
+        )
+        .await?;
     Ok(context)
 }
 
@@ -112,10 +128,24 @@ pub(crate) fn session_context_from_row(
     location: &SessionLocation,
 ) -> Result<SessionExecutionContext, SessionContextReadError> {
     let root = session_root_context(row)?;
-    let provider = root
+    let definition_id = root
         .definition
-        .get("nodes")
-        .and_then(|nodes| nodes.get(&location.node_name))
+        .get("entry")
+        .and_then(|id| id.as_str())
+        .ok_or_else(|| {
+            SessionContextReadError::Corrupt("session root definition is missing".into())
+        })?;
+    session_context(&root, location, definition_id)
+}
+
+fn session_context(
+    root: &crate::adaptor::gateway::workflow::stored_definition::TreeRootContext,
+    location: &SessionLocation,
+    definition_id: &str,
+) -> Result<SessionExecutionContext, SessionContextReadError> {
+    let provider = root
+        .node(definition_id)
+        .and_then(|node| node.get("kind"))
         .and_then(|node| node.get("session"))
         .and_then(|session| session.get("provider"))
         .ok_or_else(|| {
@@ -133,11 +163,12 @@ pub(crate) fn session_context_from_row(
     let worktree_path =
         crate::adaptor::gateway::workflow::worktree_context::root_execution_worktree_path(
             &location.meta(),
-            &root,
+            root,
+            definition_id,
         )?;
     Ok(SessionExecutionContext {
-        workspace_identity: root.header.workspace_identity,
-        workspace_worktree_path: root.header.worktree_path,
+        workspace_identity: root.header.workspace_identity.clone(),
+        workspace_worktree_path: root.header.worktree_path.clone(),
         worktree_path,
         launched_as: root.header.launched_as,
         provider,
@@ -149,7 +180,7 @@ pub async fn read_session_records(
     location: &SessionLocation,
 ) -> Result<Vec<NodeFactRecord>, fact_log::FactReadError> {
     let tree_id = location.tree_id.clone();
-    let node_id = location.node_execution_id.clone();
+    let node_id = location.node_execution_id.to_string();
     let rows = backend
         .run_indexed(move |connection| {
             crate::adaptor::gateway::local_event_store::node_events::read_node(
@@ -176,8 +207,8 @@ pub async fn read_session_records(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionLocation {
     pub tree_id: String,
-    pub node_execution_id: String,
-    pub parent_id: Option<String>,
+    pub node_execution_id: crate::domain::workflow::NodeExecutionId,
+    pub parent_id: Option<crate::domain::workflow::NodeExecutionId>,
     pub node_name: String,
     pub attempt: u32,
 }

@@ -4,7 +4,6 @@ use serde_json::Value;
 
 use crate::domain::workflow::{
     ExecutionParentRef, ExecutionTreeLaunch, NodeFact, StartedFact, TreeRootFact,
-    WorkflowDefinitionContent,
 };
 
 #[derive(Debug, Deserialize)]
@@ -35,6 +34,40 @@ pub struct TreeRootContext {
     pub definition: Value,
 }
 
+impl TreeRootContext {
+    pub(crate) fn node(&self, id: &str) -> Option<&Value> {
+        self.definition
+            .get("nodes")?
+            .as_array()?
+            .iter()
+            .find(|node| node["id"].as_str() == Some(id))
+    }
+}
+
+pub(crate) fn source_definition_id(
+    connection: &rusqlite::Connection,
+    tree: &str,
+    node: &str,
+) -> rusqlite::Result<Option<String>> {
+    use rusqlite::OptionalExtension;
+    connection.query_row(
+        "WITH RECURSIVE sources(id) AS (
+            SELECT json_extract(detail, '$.definitionId') FROM node_events
+            WHERE tree_id = ?1 AND node_execution_id = ?2 AND event_type = 'started'
+            UNION
+            SELECT json_extract(item.value, '$.source')
+            FROM sources JOIN node_events ON tree_id = ?1 AND event_type = 'item_definitions_created'
+            JOIN json_each(node_events.detail) item ON json_extract(item.value, '$.id') = sources.id
+        ) SELECT id FROM sources WHERE NOT EXISTS (
+            SELECT 1 FROM node_events, json_each(detail) item
+            WHERE tree_id = ?1 AND event_type = 'item_definitions_created'
+              AND json_extract(item.value, '$.id') = sources.id
+        ) LIMIT 1",
+        [tree, node],
+        |row| row.get(0),
+    ).optional()
+}
+
 pub fn read_tree_context(detail: &str) -> Result<Option<TreeRootContext>, String> {
     #[derive(Deserialize)]
     struct Record {
@@ -47,6 +80,8 @@ pub fn read_tree_context(detail: &str) -> Result<Option<TreeRootContext>, String
 
 #[derive(Deserialize)]
 struct StartedRecord {
+    #[serde(rename = "definitionId")]
+    definition_id: String,
     worktree: Option<crate::domain::workflow::IsolatedWorktree>,
     parent: Option<ExecutionParentRef>,
     root: Option<RootRecord>,
@@ -75,16 +110,12 @@ pub(crate) fn definition_error(detail: &str) -> Result<Option<String>, String> {
     record
         .root
         .map(|root| {
-            #[derive(Deserialize)]
-            struct Snapshot {
-                #[serde(rename = "entry")]
-                _entry: String,
-                #[serde(flatten)]
-                _definition: WorkflowDefinitionContent,
-            }
-            Ok(serde_json::from_str::<Snapshot>(root.definition.get())
-                .err()
-                .map(|error| format!("Workflow definition is unavailable: {error}")))
+            let mut deserializer = serde_json::Deserializer::from_str(root.definition.get());
+            Ok(
+                fact_codec::workflow_definition_snapshot_serde::deserialize(&mut deserializer)
+                    .err()
+                    .map(|error| format!("Workflow definition is unavailable: {error}")),
+            )
         })
         .transpose()
         .map(Option::flatten)
@@ -107,6 +138,8 @@ pub(crate) fn decode_terminal_started(detail: &str) -> Result<NodeFact, String> 
         })
         .transpose()?;
     Ok(NodeFact::Started(StartedFact {
+        definition_id: crate::domain::workflow::NodeDefinitionId::new(record.definition_id)
+            .map_err(|error| error.to_string())?,
         worktree: record.worktree,
         parent: record.parent,
         root,

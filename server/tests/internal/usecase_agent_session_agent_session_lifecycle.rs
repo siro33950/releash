@@ -41,7 +41,6 @@ use releashd::test_support::integration::sessions::AgentSessionOpenOutcome;
 use releashd::test_support::integration::sessions::AgentSessionRepository;
 use releashd::test_support::integration::sessions::AgentSessionRepositoryError;
 use releashd::test_support::integration::sessions::AgentSessionUsecase;
-use releashd::test_support::integration::sessions::ExecutionTreeCacheReleaseError;
 use releashd::test_support::integration::sessions::LocalAgentSessionRepository;
 use releashd::test_support::integration::sessions::ManagedPtyPresence;
 use releashd::test_support::integration::sessions::PreparedProviderLaunch;
@@ -90,8 +89,6 @@ struct RecordingExecutionTrees {
     restore_error: Mutex<Option<releashd::test_support::integration::workflow::WorkflowError>>,
     store: Option<Arc<LocalEventStore>>,
     lifecycle: Mutex<std::sync::Weak<AgentSessionLifecycleUsecase>>,
-    releases: Mutex<Vec<String>>,
-    release_error: Mutex<Option<ExecutionTreeCacheReleaseError>>,
 }
 
 impl releashd::test_support::integration::sessions::WorktreeMutationAdmission
@@ -112,22 +109,6 @@ impl releashd::test_support::integration::sessions::WorktreeMutationAdmission
                 error.to_string(),
             )
         })
-    }
-}
-
-#[async_trait::async_trait]
-impl releashd::test_support::integration::sessions::ExecutionTreeCache for RecordingExecutionTrees {
-    async fn release_deleted_execution_tree(
-        &self,
-        tree_id: &str,
-    ) -> Result<(), ExecutionTreeCacheReleaseError> {
-        self.releases.lock().unwrap().push(tree_id.to_string());
-        self.release_error
-            .lock()
-            .unwrap()
-            .as_ref()
-            .cloned()
-            .map_or(Ok(()), Err)
     }
 }
 
@@ -1527,7 +1508,7 @@ pub async fn test_agent_session_lifecycle_exit_resume_archive_restore_deleteを�
     );
 
     archive_running_session(&store, &lifecycle, "agent-1").await;
-    assert!(execution_trees.releases.lock().unwrap().is_empty());
+
     assert_eq!(terminal.stops.lock().unwrap().len(), 1);
     assert_eq!(
         launches.cleanups.lock().unwrap().as_slice(),
@@ -1586,15 +1567,12 @@ pub async fn test_agent_session_lifecycle_exit_resume_archive_restore_deleteを�
             .unwrap(),
         AgentSessionOpenOutcome::Resumed
     );
-    assert!(execution_trees.releases.lock().unwrap().is_empty());
+
     archive_running_session(&store, &lifecycle, "agent-1").await;
     lifecycle.delete("agent-1", "delete-1").await.unwrap();
     assert!(sessions.find("agent-1").await.unwrap().is_none());
     assert_eq!(terminal.deletes.lock().unwrap().len(), 1);
-    assert_eq!(
-        execution_trees.releases.lock().unwrap().as_slice(),
-        &["agent-1"]
-    );
+
     assert_eq!(
         launches.cleanups.lock().unwrap().as_slice(),
         &["agent-1", "agent-1", "agent-1", "agent-1", "agent-1"]
@@ -1854,94 +1832,6 @@ pub async fn test_agent_session_gc再照合は確定不在かつunknown_idだけ
         releashd::test_support::integration::sessions::AgentSessionGarbageCollectionOutcome::GarbageCollected
     );
     assert!(sessions.find("agent-reconcile").await.unwrap().is_none());
-    assert_eq!(
-        execution_trees.releases.lock().unwrap().as_slice(),
-        &["agent-reconcile"]
-    );
-}
-
-#[tokio::test]
-pub async fn test_agent_session_delete_execution_cache解放失敗でも削除を完了する() {
-    let LifecycleTestContext {
-        _directory,
-        store,
-        sessions,
-        lifecycle,
-        execution_trees,
-        ..
-    } = setup();
-    sessions
-        .create(
-            "agent-delete-release-failure",
-            WorkspaceIdentity::new("/repo"),
-            "/repo/worktree",
-            ProviderKind::Claude,
-            session_location("agent-delete-release-failure"),
-            "create-delete-release-failure",
-        )
-        .await
-        .unwrap();
-    sessions
-        .associate_provider_session(
-            "agent-delete-release-failure",
-            "provider-delete-release-failure",
-            None,
-            "associate-delete-release-failure",
-        )
-        .await
-        .unwrap();
-    archive_session(&store, "agent-delete-release-failure").await;
-    *execution_trees.release_error.lock().unwrap() =
-        Some(ExecutionTreeCacheReleaseError::Unavailable);
-
-    lifecycle
-        .delete("agent-delete-release-failure", "delete-release-failure")
-        .await
-        .unwrap();
-
-    assert!(sessions
-        .find("agent-delete-release-failure")
-        .await
-        .unwrap()
-        .is_none());
-}
-
-#[tokio::test]
-pub async fn test_agent_session_gc_execution_cache解放失敗でも削除を完了する() {
-    let LifecycleTestContext {
-        _directory,
-        sessions,
-        lifecycle,
-        terminal,
-        execution_trees,
-        ..
-    } = setup();
-    sessions
-        .create(
-            "agent-gc-release-failure",
-            WorkspaceIdentity::new("/repo"),
-            "/repo/worktree",
-            ProviderKind::Claude,
-            session_location("agent-gc-release-failure"),
-            "create-gc-release-failure",
-        )
-        .await
-        .unwrap();
-    *terminal.presence.lock().unwrap() = ManagedPtyPresence::ConfirmedAbsent;
-    *execution_trees.release_error.lock().unwrap() = Some(ExecutionTreeCacheReleaseError::Corrupt);
-
-    assert_eq!(
-        lifecycle
-            .reconcile_garbage_collection("agent-gc-release-failure", "gc-release-failure",)
-            .await
-            .unwrap(),
-        releashd::test_support::integration::sessions::AgentSessionGarbageCollectionOutcome::GarbageCollected
-    );
-    assert!(sessions
-        .find("agent-gc-release-failure")
-        .await
-        .unwrap()
-        .is_none());
 }
 
 #[tokio::test]
@@ -2895,7 +2785,6 @@ pub async fn test_workflowのprovider回復_同じnodeを繰り返し再開し�
             input.clone(),
         )),
         context.lifecycle,
-        Arc::new(AlwaysProviderAvailable),
     );
     assert!(port
         .has_recoverable_conversation("workflow-agent")
@@ -3010,7 +2899,7 @@ pub async fn test_workflow_session準備_入口から期限と取消の分類を
     use releashd::test_support::integration::workflow::WorkflowSessionLaunchConfig;
 
     use releashd::test_support::integration::platform::OperationStopped;
-    use releashd::test_support::integration::workflow::WorkflowRuntimeError;
+    use releashd::test_support::integration::workflow::{WorkflowError, WorkflowTechnicalFailure};
     for stopped in [OperationStopped::Expired, OperationStopped::Cancelled] {
         // Given
         let context = setup();
@@ -3042,7 +2931,6 @@ pub async fn test_workflow_session準備_入口から期限と取消の分類を
                 Arc::new(RecordingContinuationInput::default()),
             )),
             context.lifecycle.clone(),
-            Arc::new(AlwaysProviderAvailable),
         );
         // When
         let result = port
@@ -3065,7 +2953,7 @@ pub async fn test_workflow_session準備_入口から期限と取消の分類を
             Ok(_) => panic!("prepare must stop"),
         };
         let source = releashd::test_support::integration::platform::TechnicalFailure::from(stopped);
-        let WorkflowRuntimeError::Technical(actual) = error else {
+        let WorkflowError::Technical(WorkflowTechnicalFailure::Failure(actual)) = error else {
             panic!("prepare must return a technical failure");
         };
         assert_eq!(
@@ -3219,7 +3107,7 @@ pub async fn test_session選択_restoreは欠落とrepositoryの失敗の性質�
         };
         cases.push((
             Some(LocalEventQueryError::Technical(failure.clone())),
-            AgentSessionLifecycleUsecaseError::Workflow(WorkflowError::Technical(failure)),
+            AgentSessionLifecycleUsecaseError::Workflow(WorkflowError::Technical(failure.into())),
         ));
     }
     for (error, expected) in cases {
@@ -3296,7 +3184,7 @@ async fn archive_running_session(
     lifecycle
         .stop_for_terminal_execution_tree_node_preserving_checkpoint(
             session_id,
-            &meta.node_execution_id,
+            meta.node_execution_id.as_str(),
             "archive-stop",
         )
         .await

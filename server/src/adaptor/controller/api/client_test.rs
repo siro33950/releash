@@ -169,10 +169,9 @@ mod restored_memory_tests {
         };
         use tower::ServiceExt;
         // Given
-        let runtime = Arc::new(crate::usecase::workflow::WorkflowRuntimeUsecase::new(
-        Arc::new(crate::usecase::workflow::runtime_command::runtime_command_tests::tests::FakeRuntimeGateway::default()),
-        Arc::new(crate::usecase::workflow::NoopArchiveRepository),
-    ));
+        let runtime = Arc::new(
+            crate::usecase::workflow::runtime_command::runtime_command_tests::tests::test_runtime(),
+        );
         let started = Arc::new(tokio::sync::Notify::new());
         let signal = started.clone();
         let (finish, receiver) = std::sync::mpsc::channel();
@@ -436,7 +435,7 @@ mod restored_memory_tests {
         let error = task_error(task.await.unwrap_err());
         // Then
         assert_eq!(error.code, connectrpc::ErrorCode::Canceled);
-        let task = tokio::spawn(async { panic!("test panic") });
+        let task = tokio::spawn(async { crate::test_support::panic_in_test_task() });
         assert_eq!(
             task_error(task.await.unwrap_err()).code,
             connectrpc::ErrorCode::Internal
@@ -463,10 +462,9 @@ mod restored_memory_tests {
     pub async fn test_単発rpc_変更処理の取り消しでhandlerとworktreeの枠を解放する() {
         use crate::usecase::git_usecase::WorktreeExecutionArchiver;
         // Given
-        let runtime = Arc::new(crate::usecase::workflow::WorkflowRuntimeUsecase::new(
-        Arc::new(crate::usecase::workflow::runtime_command::runtime_command_tests::tests::FakeRuntimeGateway::default()),
-        Arc::new(crate::usecase::workflow::NoopArchiveRepository),
-    ));
+        let runtime = Arc::new(
+            crate::usecase::workflow::runtime_command::runtime_command_tests::tests::test_runtime(),
+        );
         let started = Arc::new(tokio::sync::Notify::new());
         let start_signal = started.clone();
         let stopped = tokio_util::sync::CancellationToken::new();

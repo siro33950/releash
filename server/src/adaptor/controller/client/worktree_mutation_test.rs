@@ -1,17 +1,13 @@
 mod restored_memory_cases {
     use super::super::*;
     use crate::usecase::git_usecase::WorktreeExecutionArchiver;
-    use crate::usecase::workflow::WorkflowRuntimeUsecase;
     use std::sync::Arc;
 
     #[tokio::test]
     pub async fn test_同期変更_scope破棄後も完了またはpanicまで削除を待機する() {
         for panic in [false, true] {
             // Given
-            let runtime = WorkflowRuntimeUsecase::new(
-            Arc::new(crate::usecase::workflow::runtime_command::runtime_command_tests::tests::FakeRuntimeGateway::default()),
-            Arc::new(crate::usecase::workflow::test_helpers::NoopArchiveRepository),
-        );
+            let runtime = crate::usecase::workflow::runtime_command::runtime_command_tests::tests::test_runtime();
             let guard = runtime.begin_worktree_mutation("/repo").unwrap();
             let started = Arc::new(tokio::sync::Notify::new());
             let signal = started.clone();
@@ -44,10 +40,8 @@ async fn test_複数worktree作成_リポジトリと各作成先を一度ずつ
     use super::*;
     use crate::usecase::git_usecase::WorktreeExecutionArchiver;
     use std::sync::Arc;
-    let runtime = WorkflowRuntimeUsecase::new(
-        Arc::new(crate::usecase::workflow::runtime_command::runtime_command_tests::tests::FakeRuntimeGateway::default()),
-        Arc::new(crate::usecase::workflow::test_helpers::NoopArchiveRepository),
-    );
+    let runtime =
+        crate::usecase::workflow::runtime_command::runtime_command_tests::tests::test_runtime();
     let command = wire::command_request::Command::CreateWorktrees(wire::CreateWorktreesRequest {
         repo_path: "/repo".into(),
         branches: vec!["feature/a".into(), "bugfix/a".into()],
@@ -81,10 +75,8 @@ async fn test_ui状態保存_絶対pathキーの保存が終わるまでworktree
     use super::*;
     use crate::usecase::git_usecase::WorktreeExecutionArchiver;
     use std::sync::Arc;
-    let runtime = WorkflowRuntimeUsecase::new(
-        Arc::new(crate::usecase::workflow::runtime_command::runtime_command_tests::tests::FakeRuntimeGateway::default()),
-        Arc::new(crate::usecase::workflow::test_helpers::NoopArchiveRepository),
-    );
+    let runtime =
+        crate::usecase::workflow::runtime_command::runtime_command_tests::tests::test_runtime();
     let guard = runtime
         .begin_workspace_state_mutation("/repo-worktrees/feature/a")
         .unwrap();
@@ -104,10 +96,8 @@ async fn test_複数worktree作成_handler破棄後もblocking作成が終わる
     use crate::usecase::test_helpers::{usecase, FakeRepo};
     use std::sync::Arc;
     // Given
-    let runtime = WorkflowRuntimeUsecase::new(
-        Arc::new(crate::usecase::workflow::runtime_command::runtime_command_tests::tests::FakeRuntimeGateway::default()),
-        Arc::new(crate::usecase::workflow::test_helpers::NoopArchiveRepository),
-    );
+    let runtime =
+        crate::usecase::workflow::runtime_command::runtime_command_tests::tests::test_runtime();
     let command = wire::command_request::Command::CreateWorktrees(wire::CreateWorktreesRequest {
         repo_path: "/repo".into(),
         branches: vec!["a".into(), "b".into()],

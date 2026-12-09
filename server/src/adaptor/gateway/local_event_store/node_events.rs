@@ -119,13 +119,13 @@ pub fn read_tree_after(
     rows.collect()
 }
 
-pub(crate) fn reference_starts_after(
+pub(crate) fn reference_identity_facts_after(
     connection: &Connection,
     tree_id: &str,
     seq: i64,
 ) -> Result<Vec<NodeEventRow>, rusqlite::Error> {
     let mut statement = connection.prepare(&format!(
-        "SELECT {ROW_COLUMNS} FROM node_events WHERE tree_id = ?1 AND seq > ?2 AND event_type = 'started' ORDER BY seq"
+        "SELECT {ROW_COLUMNS} FROM node_events WHERE tree_id = ?1 AND seq > ?2 AND event_type IN ('started', 'item_definitions_created') ORDER BY seq"
     ))?;
     let rows = statement.query_map(rusqlite::params![tree_id, seq], row_from_sql)?;
     rows.collect()

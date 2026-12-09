@@ -7,21 +7,12 @@
 pub(crate) mod command;
 pub(crate) mod control_plane;
 mod definition;
-pub(crate) mod delegate;
-pub(crate) mod event_draft;
 pub(crate) mod execution_archive;
+pub(crate) mod execution_progress;
 pub(crate) mod facet;
 pub(crate) mod node_startup;
 pub(crate) mod output;
-pub(crate) mod output_submission;
-pub(crate) mod ports;
-pub(crate) mod query_service;
 pub(crate) mod runtime_command;
-pub(crate) mod runtime_driver;
-pub(crate) mod runtime_error;
-pub(crate) mod runtime_resolver;
-pub(crate) mod runtime_snapshot;
-pub(crate) mod runtime_start_guard;
 pub(crate) mod startup;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod test_support;
@@ -29,24 +20,24 @@ mod workspace_node_command;
 pub(crate) mod workspace_tree;
 
 pub mod diagnostic_dto;
+pub mod diagnostics_query;
 pub mod summary_query;
+pub use diagnostics_query::{WorkflowDiagnosticsQueryService, WorkflowDiagnosticsTarget};
 pub use summary_query::{
     FacetQueryService, FacetSummaryDto, WorkflowDefinitionQueryService, WorkflowSummaryDto,
 };
 
 use crate::domain::external_editor::{EditorLauncherGateway, EditorSettingsGateway};
 use crate::domain::workflow::{
-    ExecutionStatusFilter, ExecutionTree, ExecutionTreeArchiveRepository, FacetKind,
-    FacetRepository, ManagedWorktreeGateway, WorkflowDefinition, WorkflowDefinitionRepository,
+    ExecutionStatusFilter, ExecutionTree, ExecutionTreeArchiveRepository, ExecutionTreeId,
+    ExecutionTreeRepository, FacetKind, FacetRepository, ManagedWorktreeService, NodeProcessReader,
+    WorkflowDefinition, WorkflowDefinitionName, WorkflowDefinitionRepository,
     WorkflowDirectoryService, WorkflowError,
 };
-use crate::usecase::workflow::ports::{WorkflowDiagnosticsGateway, WorkflowDiagnosticsTarget};
 
 use definition::WorkflowDefinitionUsecase;
 use facet::WorkflowFacetUsecase;
 pub(crate) use output::WorkflowOutputUsecase;
-pub use query_service::WorkflowGetOutputResult;
-use query_service::WorkflowQueryService;
 pub use runtime_command::WorkflowRuntimeUsecase;
 pub(crate) use workspace_node_command::{
     ApproveWorkspaceNodeCommand, RenameWorkspaceSessionNodeCommand,
@@ -62,11 +53,13 @@ pub(crate) use workspace_tree::{
 /// 定義と Facet の操作、および workflow の読み取りの入口。
 #[derive(Clone)]
 pub struct WorkflowUsecase {
-    query: WorkflowQueryService,
+    definitions: std::sync::Arc<dyn WorkflowDefinitionRepository>,
+    trees: std::sync::Arc<dyn ExecutionTreeRepository>,
+    processes: Option<std::sync::Arc<dyn NodeProcessReader>>,
     definition_commands: WorkflowDefinitionUsecase,
     facet_commands: WorkflowFacetUsecase,
     output: WorkflowOutputUsecase,
-    worktrees: std::sync::Arc<dyn ManagedWorktreeGateway>,
+    worktrees: std::sync::Arc<dyn ManagedWorktreeService>,
     execution_archives: std::sync::Arc<dyn ExecutionTreeArchiveRepository>,
     workspace_nodes: std::sync::Arc<dyn crate::domain::workspace_tree::WorkspaceTreeRepository>,
     workspace_query: std::sync::Arc<dyn crate::usecase::workspace_tree::WorkspaceQueryService>,
@@ -79,7 +72,7 @@ pub struct WorkflowUsecase {
             >,
         >,
     >,
-    diagnostics: std::sync::Arc<dyn WorkflowDiagnosticsGateway>,
+    diagnostics: std::sync::Arc<dyn WorkflowDiagnosticsQueryService>,
     definition_query: std::sync::Arc<dyn WorkflowDefinitionQueryService>,
     facet_query: std::sync::Arc<dyn FacetQueryService>,
 }
@@ -88,19 +81,21 @@ impl WorkflowUsecase {
     /// 操作と読み取りに使う依存先を受け取る。
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        query: WorkflowQueryService,
+        trees: std::sync::Arc<dyn ExecutionTreeRepository>,
+        processes: Option<std::sync::Arc<dyn NodeProcessReader>>,
         definition_query: std::sync::Arc<dyn WorkflowDefinitionQueryService>,
         facet_query: std::sync::Arc<dyn FacetQueryService>,
         definitions: std::sync::Arc<dyn WorkflowDefinitionRepository>,
         facets: std::sync::Arc<dyn FacetRepository>,
-        worktrees: std::sync::Arc<dyn ManagedWorktreeGateway>,
+        worktrees: std::sync::Arc<dyn ManagedWorktreeService>,
         editor_settings: std::sync::Arc<dyn EditorSettingsGateway>,
         editor_launcher: std::sync::Arc<dyn EditorLauncherGateway>,
         directory_service: std::sync::Arc<dyn WorkflowDirectoryService>,
-        diagnostics: std::sync::Arc<dyn WorkflowDiagnosticsGateway>,
+        diagnostics: std::sync::Arc<dyn WorkflowDiagnosticsQueryService>,
         execution_archives: std::sync::Arc<dyn ExecutionTreeArchiveRepository>,
         workspace_nodes: std::sync::Arc<dyn crate::domain::workspace_tree::WorkspaceTreeRepository>,
         workspace_query: std::sync::Arc<dyn crate::usecase::workspace_tree::WorkspaceQueryService>,
+        node_artifacts: std::sync::Arc<dyn crate::domain::workflow::NodeArtifactRepository>,
     ) -> Self {
         let definition_commands = WorkflowDefinitionUsecase::new(
             definitions.clone(),
@@ -110,9 +105,11 @@ impl WorkflowUsecase {
         );
         let facet_commands =
             WorkflowFacetUsecase::new(facets.clone(), editor_settings, editor_launcher);
-        let output = WorkflowOutputUsecase::new(query.clone());
+        let output = WorkflowOutputUsecase::new(node_artifacts);
         Self {
-            query,
+            definitions,
+            trees,
+            processes,
             definition_commands,
             facet_commands,
             output,
@@ -141,11 +138,32 @@ impl WorkflowUsecase {
         &self,
         execution_id: &str,
     ) -> Result<Option<ExecutionTree>, WorkflowError> {
-        self.query.get_execution_state(execution_id).await
+        let execution_id = ExecutionTreeId::new(execution_id.to_string())?;
+        let Some((tree, _)) = self.trees.find(&execution_id).await? else {
+            return Ok(None);
+        };
+        let presences = match self.processes.as_deref() {
+            Some(processes) => Some(
+                tree.node_executions
+                    .iter()
+                    .map(|node| {
+                        read_process_presence(processes, &tree, Some(node))
+                            .map(|presence| (node.id.clone(), presence))
+                    })
+                    .collect::<Result<std::collections::HashMap<_, _>, WorkflowError>>()?,
+            ),
+            None => None,
+        };
+        Ok(Some(
+            tree.read_model_with_process_presence(presences.as_ref()),
+        ))
     }
 
-    pub fn resolve_worktree_path(&self, worktree_path: &str) -> Result<String, WorkflowError> {
-        self.worktrees.resolve(worktree_path)
+    pub async fn resolve_worktree_path(
+        &self,
+        worktree_path: &str,
+    ) -> Result<String, WorkflowError> {
+        self.worktrees.resolve(worktree_path).await
     }
 
     /// 定義を取得し、存在しない場合は空を返す。
@@ -153,7 +171,8 @@ impl WorkflowUsecase {
         &self,
         file_stem: &str,
     ) -> Result<Option<WorkflowDefinition>, WorkflowError> {
-        self.query.get_workflow(file_stem)
+        let name = WorkflowDefinitionName::new(file_stem.to_string())?;
+        self.definitions.find(Some(name.as_str()))
     }
 
     /// 指定した種類の Facet 一覧を取得する。
@@ -189,9 +208,52 @@ impl WorkflowUsecase {
         &self,
         execution_id: &str,
         node_name: &str,
-    ) -> Result<WorkflowGetOutputResult, WorkflowError> {
+    ) -> Result<Option<crate::domain::workflow::Artifact>, WorkflowError> {
         self.output.get_output(execution_id, node_name).await
     }
+}
+
+/// 実行木 `tree` の NodeExecution `node` の process の有無を、`processes` から読む。
+///
+/// NodeExecution が無いときは、process は無いものとして既定の値を返す。
+/// 読めないときは `processes` の失敗をそのまま返す。
+pub(crate) fn read_process_presence(
+    processes: &dyn NodeProcessReader,
+    tree: &crate::domain::workflow::entities::workflow_execution::ExecutionTree,
+    node: Option<&crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecution>,
+) -> Result<crate::domain::workflow::NodeProcessPresence, WorkflowError> {
+    let Some(node) = node else {
+        return Ok(crate::domain::workflow::NodeProcessPresence::default());
+    };
+    processes.presence(
+        &tree.workspace_identity,
+        &node.id,
+        node.kind,
+        node.session_id.as_deref(),
+    )
+}
+
+/// 再試行の判断に使った失敗 `failure` を、同じ文言の workflow の失敗にする。
+///
+/// 版の競合は `WorkflowError::Conflict` にする。それ以外は `failure` の種類を持つ技術的な失敗にし、
+/// 版の競合でない業務の失敗は、種類を分けない技術的な失敗にする。
+pub(crate) fn work_failure_error(failure: crate::usecase::failure::WorkFailure) -> WorkflowError {
+    use crate::domain::failure::{TechnicalFailure, TechnicalFailureNature};
+    use crate::usecase::failure::{BusinessFailure, Failure};
+    let nature = match failure.kind {
+        Failure::Business(BusinessFailure::VersionConflict) => {
+            return WorkflowError::Conflict(failure.message)
+        }
+        Failure::Business(BusinessFailure::Other) => TechnicalFailureNature::Other,
+        Failure::Technical(nature) => nature,
+    };
+    WorkflowError::Technical(
+        TechnicalFailure {
+            nature,
+            message: failure.message,
+        }
+        .into(),
+    )
 }
 
 #[cfg(feature = "test-support")]
@@ -203,7 +265,7 @@ pub(crate) use workspace_node_command::{
 impl WorkflowUsecase {
     pub fn test_replace_managed_worktree_gateway(
         &mut self,
-        worktrees: std::sync::Arc<dyn ManagedWorktreeGateway>,
+        worktrees: std::sync::Arc<dyn ManagedWorktreeService>,
     ) {
         self.worktrees = worktrees;
     }

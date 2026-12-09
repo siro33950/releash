@@ -103,7 +103,7 @@ mod execution_tree_gc_tests {
         async fn record_repository_root(&self, id: &str, root: &str) -> Result<(), WorkflowError> {
             self.owners.lock().unwrap().push((id.into(), root.into()));
             if id == "6-record-fail" {
-                return Err(WorkflowError::external("repository record failed"));
+                return Err(WorkflowError::technical("repository record failed"));
             }
             Ok(())
         }
@@ -123,7 +123,7 @@ mod execution_tree_gc_tests {
         async fn archive_removed_tree(&self, id: &str) -> Result<(), WorkflowError> {
             self.archives.lock().unwrap().push(id.into());
             if id == "2-fail" {
-                return Err(WorkflowError::external("archive failed"));
+                return Err(WorkflowError::technical("archive failed"));
             }
             Ok(())
         }
@@ -561,7 +561,8 @@ mod workspace_state_gc_tests {
                     crate::domain::failure::TechnicalFailure {
                         nature: crate::domain::failure::TechnicalFailureNature::Transient,
                         message: "next page failed".into(),
-                    },
+                    }
+                    .into(),
                 ));
             }
             Ok(if after.is_some() {
@@ -587,7 +588,7 @@ mod workspace_state_gc_tests {
             _: &str,
         ) -> Result<(), crate::domain::workflow::WorkflowError> {
             if id == "record-fail" {
-                Err(crate::domain::workflow::WorkflowError::external(
+                Err(crate::domain::workflow::WorkflowError::technical(
                     "record failed",
                 ))
             } else {
@@ -600,7 +601,7 @@ mod workspace_state_gc_tests {
         ) -> Result<(), crate::domain::workflow::WorkflowError> {
             self.archived.lock().unwrap().push(id.into());
             if id == "fail" {
-                Err(crate::domain::workflow::WorkflowError::external(
+                Err(crate::domain::workflow::WorkflowError::technical(
                     "archive failed",
                 ))
             } else {
@@ -709,7 +710,7 @@ mod workspace_state_gc_tests {
         .await;
         // Then
         assert!(
-            matches!(&failure.stopped, Some(GcStopCause::ExecutionTrees(crate::domain::workflow::WorkflowError::Technical(error))) if error.message == "next page failed" && error.nature == crate::domain::failure::TechnicalFailureNature::Transient)
+            matches!(&failure.stopped, Some(GcStopCause::ExecutionTrees(crate::domain::workflow::WorkflowError::Technical(crate::domain::workflow::WorkflowTechnicalFailure::Failure(error)))) if error.message == "next page failed" && error.nature == crate::domain::failure::TechnicalFailureNature::Transient)
         );
         assert_eq!(failure.report.errors, 2);
         assert!(

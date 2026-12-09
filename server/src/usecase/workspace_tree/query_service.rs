@@ -19,11 +19,6 @@ pub trait WorkspaceQueryService: Send + Sync {
         node_id: &str,
     ) -> Result<Option<WorkspaceNodeDetailDto>, WorkflowError>;
 
-    async fn node_artifact(
-        &self,
-        node_execution_id: &str,
-    ) -> Result<crate::usecase::workflow::WorkflowGetOutputResult, WorkflowError>;
-
     /// workflow として起動した実行木の要約を読む。
     ///
     /// 読み込めない実行木があっても、読み取りは成功する。読み込めない実行木は、状態が

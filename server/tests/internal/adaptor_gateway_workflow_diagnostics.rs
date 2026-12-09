@@ -581,20 +581,22 @@ pub fn test_述語の表面間同値性_受理と全真理値の遷移が一致�
                     };
                     let value = serde_json::json!({"passed": passed, "clean": clean, "skipped": skipped, "details": {"passed": passed}, "legacy flag": passed});
                     for diagnosis in [&yaml, &lua] {
-                        let workflow = diagnosis.workflow.as_ref().unwrap();
+                        let workflow = diagnosis.workflow.as_ref().unwrap().load(&mut releashd::test_support::integration::workflow::new_definition_id).unwrap();
                         let sequence = workflow.entry_node().unwrap().sequence().unwrap();
                         let target = route_in_scope(
-                            workflow,
+                            &workflow,
                             sequence,
-                            "judge",
-                            Some(&value),
+                            &workflow.ids_by_display_name("judge")[0],
+                            Some(&releashd::test_support::integration::workflow::workflow_value_from_json(value.clone())),
                             &HashMap::new(),
                         )
                         .unwrap();
                         assert_eq!(
                             target,
                             RouteDecision::TransitionTo(
-                                if expected { "done" } else { "fix" }.to_string()
+                                workflow.ids_by_display_name(if expected { "done" } else { "fix" })
+                                    [0]
+                                .clone()
                             ),
                             "{yaml_on}: {value}"
                         );
@@ -768,7 +770,7 @@ pub fn test_述語の表面間同値性_sequenceとfanoutの異なるslotを合�
             let path = directory.path().join(format!("predicate-routing.{extension}"));
             std::fs::write(&path, source).unwrap();
             // When
-            let workflow = releashd::test_support::integration::workflow::load_workflow(&path, directory.path()).unwrap();
+            let workflow = releashd::test_support::integration::workflow::load_workflow(&path, directory.path()).unwrap().load(&mut releashd::test_support::integration::workflow::new_definition_id).unwrap();
             let sequence = workflow.entry_node().unwrap().sequence().unwrap();
             // Then
             for first in [false, true] {
@@ -783,8 +785,8 @@ pub fn test_述語の表面間同値性_sequenceとfanoutの異なるslotを合�
                         }
                         cursor[parts[parts.len()-1]] = serde_json::json!(value);
                     }
-                    let decision = route_in_scope(&workflow, sequence, "judge", Some(&artifact), &HashMap::new()).unwrap();
-                    assert_eq!(decision, RouteDecision::TransitionTo(if first && second {"done"} else {"fix"}.to_string()), "{extension}: {artifact}");
+                    let decision = route_in_scope(&workflow, sequence, &workflow.ids_by_display_name("judge")[0], Some(&releashd::test_support::integration::workflow::workflow_value_from_json(artifact.clone())), &HashMap::new()).unwrap();
+                    assert_eq!(decision, RouteDecision::TransitionTo(workflow.ids_by_display_name(if first && second {"done"} else {"fix"})[0].clone()), "{extension}: {artifact}");
                 }
             }
         }
@@ -965,8 +967,8 @@ pub fn test_completion診断_全node種別でyamlとluaが同じ要求の有無�
             assert!(lua.diagnostics.is_empty(), "{:?}", lua.diagnostics);
             let yaml_workflow = yaml.workflow.unwrap();
             let lua_workflow = lua.workflow.unwrap();
-            assert_eq!(serde_json::to_value(&yaml_workflow).unwrap(), serde_json::to_value(&lua_workflow).unwrap());
-            assert_eq!(yaml_workflow.node_by_name("main").unwrap().requires_approval_completion(), required);
+            assert_eq!(yaml_workflow, lua_workflow);
+            assert_eq!(yaml_workflow.load(&mut releashd::test_support::integration::workflow::new_definition_id).unwrap().entry_node().unwrap().requires_approval_completion(), required);
         }
     }
 }
@@ -1446,7 +1448,10 @@ return r.workflow{{
 
     fn save_workflow_yaml(dir: &Path, wf: &WorkflowDefinitionYaml) {
         fs::create_dir_all(dir).unwrap();
-        let content = serde_saphyr::to_string(wf).unwrap();
+        let content = serde_saphyr::to_string(
+            &releashd::test_support::integration::workflow::definition_yaml(wf),
+        )
+        .unwrap();
         fs::write(dir.join(format!("{}.yml", wf.name)), content).unwrap();
     }
 
@@ -3029,7 +3034,10 @@ nodes:
             schemas: Default::default(),
             nodes: vec![make_node("main", Some("impl"))],
         };
-        let content = serde_saphyr::to_string(&wf).unwrap();
+        let content = serde_saphyr::to_string(
+            &releashd::test_support::integration::workflow::definition_yaml(&wf),
+        )
+        .unwrap();
         fs::write(wf_dir.join("bad workflow.yml"), content).unwrap();
 
         // When
@@ -3206,9 +3214,13 @@ nodes:
         let NodeKind::Fanout(fanout_spec) = &mut fanout.kind else {
             unreachable!();
         };
-        fanout_spec.items = Some(ItemsSource::Literal(vec![serde_json::json!({
-            "path": "src/lib.rs"
-        })]));
+        fanout_spec.items = Some(ItemsSource::Literal(vec![
+            releashd::test_support::integration::workflow::workflow_value_from_json(
+                serde_json::json!({
+                    "path": "src/lib.rs"
+                }),
+            ),
+        ]));
         let wf = WorkflowDefinitionYaml {
             name: "par-item".to_string(),
             description: "test".to_string(),

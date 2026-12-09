@@ -1,5 +1,4 @@
 use super::schema::*;
-use crate::domain::workflow::services::contract_schema;
 use serde_json::Value;
 
 #[cfg(test)]

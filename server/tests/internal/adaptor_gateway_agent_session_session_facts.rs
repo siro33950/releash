@@ -65,8 +65,14 @@ pub async fn test_session読取_root欠落と対象provider欠落は接続情報
     let backend = FactLogReadBackend::Live(store.clone());
     let location = SessionLocation {
         tree_id: "tree".into(),
-        node_execution_id: "tree-session".into(),
-        parent_id: Some("tree".into()),
+        node_execution_id: releashd::test_support::integration::workflow::NodeExecutionId::new(
+            "tree-session".into(),
+        )
+        .unwrap(),
+        parent_id: Some(
+            releashd::test_support::integration::workflow::NodeExecutionId::new("tree".into())
+                .unwrap(),
+        ),
         node_name: "session".into(),
         attempt: 1,
     };
@@ -78,11 +84,11 @@ pub async fn test_session読取_root欠落と対象provider欠落は接続情報
         .to_string()
         .contains("root is missing"));
     seed_unavailable_definition(&store, "tree", "/repo", "unused").await;
-    let missing = SessionLocation {
-        node_name: "missing".into(),
-        ..location
-    };
-    assert!(read_session_context(&backend, &missing)
+    rusqlite::Connection::open(directory.path().join("local-event-store.sqlite3")).unwrap().execute(
+        "UPDATE node_events SET detail = json_remove(detail, (SELECT '$.root.definition.nodes[' || n.key || '].kind.session.provider' FROM json_each(detail, '$.root.definition.nodes') n WHERE json_extract(n.value, '$.name') = 'session')) WHERE tree_id = 'tree' AND parent_id IS NULL AND event_type = 'started'",
+        [],
+    ).unwrap();
+    assert!(read_session_context(&backend, &location)
         .await
         .unwrap_err()
         .to_string()
@@ -101,7 +107,10 @@ pub async fn test_session読取_sql障害とroot欠損を区別する() {
     let backend = FactLogReadBackend::Live(store);
     let location = SessionLocation {
         tree_id: "missing".into(),
-        node_execution_id: "missing".into(),
+        node_execution_id: releashd::test_support::integration::workflow::NodeExecutionId::new(
+            "missing".into(),
+        )
+        .unwrap(),
         parent_id: None,
         node_name: "session".into(),
         attempt: 1,
@@ -156,7 +165,10 @@ pub async fn test_session読取_子sessionにもrootのarchiveとrestoreを反�
         .unwrap();
     let root = NodeFactMeta {
         tree_id: "tree".into(),
-        node_execution_id: "tree".into(),
+        node_execution_id: releashd::test_support::integration::workflow::NodeExecutionId::new(
+            "tree".into(),
+        )
+        .unwrap(),
         parent_id: None,
         node_name: "main".into(),
         kind: NodeKindName::Sequence,

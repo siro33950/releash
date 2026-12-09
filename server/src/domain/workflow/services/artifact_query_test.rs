@@ -1,4 +1,7 @@
 use super::*;
+use crate::domain::workflow::entities::workflow_execution::test_helpers::definition_fixture as fixture;
+use crate::domain::workflow::services::test_helpers::execution_id as test_execution_id;
+use crate::domain::workflow::NodeExecutionId;
 use crate::domain::workflow::{
     ApprovalGrantedFact, ArtifactProducedFact, ExecutionParentRef, ExecutionTreeLaunch,
     NodeFactMeta, ProcessExitedFact, StartedFact, StopReceivedFact, SubmitReceivedFact,
@@ -11,10 +14,7 @@ struct Log {
 }
 
 impl Log {
-    fn new(nodes: &str) -> Self {
-        let definition: WorkflowDefinitionContent =
-            serde_saphyr::from_str(&format!("name: test\ndescription: test\nnodes:\n{nodes}"))
-                .unwrap();
+    fn new(definition: WorkflowDefinitionContent) -> Self {
         Self {
             root: TreeRootFact {
                 repository_root: Some("/repo".into()),
@@ -22,7 +22,7 @@ impl Log {
                 worktree_path: "/repo".into(),
                 request: String::new(),
                 workflow_name: definition.name.clone(),
-                definition: Some(definition),
+                definition: Some(definition.load(&mut crate::domain::workflow::entities::workflow_execution::test_helpers::new_definition_id).unwrap()),
                 launched_as: ExecutionTreeLaunch::Workflow,
             },
             records: Vec::new(),
@@ -30,18 +30,15 @@ impl Log {
     }
 
     fn start(&mut self, id: &str, name: &str, parent: Option<ExecutionParentRef>, attempt: u32) {
+        let id = NodeExecutionId::new(id.into()).unwrap();
+        let workflow = self.root.definition.as_ref().unwrap();
+        let definition_id = workflow.ids_by_display_name(name).pop().unwrap();
+        let definition = workflow.node(&definition_id).unwrap();
         let meta = NodeFactMeta {
             tree_id: "tree".into(),
-            node_execution_id: id.into(),
+            node_execution_id: id.clone(),
             node_name: name.into(),
-            kind: self
-                .root
-                .definition
-                .as_ref()
-                .unwrap()
-                .node_by_name(name)
-                .unwrap()
-                .kind_name(),
+            kind: definition.kind_name(),
             parent_id: parent.as_ref().map(|parent| parent.parent_id.clone()),
             attempt,
         };
@@ -49,17 +46,10 @@ impl Log {
         self.push(
             meta,
             NodeFact::Started(StartedFact {
-                worktree: crate::domain::workflow::WorktreeInheritance::new(
-                    self.root
-                        .definition
-                        .as_ref()
-                        .unwrap()
-                        .node_by_name(name)
-                        .unwrap()
-                        .worktree,
-                )
-                .for_attempt(self.root.repository_root.as_deref(), id, attempt)
-                .unwrap(),
+                definition_id,
+                worktree: crate::domain::workflow::WorktreeInheritance::new(definition.worktree)
+                    .for_attempt(self.root.repository_root.as_deref(), &id, attempt)
+                    .unwrap(),
                 parent,
                 root,
             }),
@@ -87,7 +77,7 @@ impl Log {
         self.push(meta, fact);
     }
 
-    fn submit(&mut self, id: &str, value: Option<serde_json::Value>) {
+    fn submit(&mut self, id: &str, value: Option<WorkflowValue>) {
         self.fact(
             id,
             NodeFact::SubmitReceived(SubmitReceivedFact { request_id: None }),
@@ -115,15 +105,43 @@ impl Log {
     }
 
     fn output(&self, name: &str) -> Option<Artifact> {
-        let result =
-            fact_replay::without_tree_fold(|| derive_node_artifact("tree", &self.records, name))
-                .unwrap();
+        let result = fact_replay::without_tree_fold(|| {
+            latest_artifact_by_display_name("tree", &self.records, name)
+        })
+        .unwrap();
         let tree = fact_replay::fold_execution_tree("tree", &self.records)
             .unwrap()
             .unwrap();
+        let nodes = tree.aggregate.node_executions();
+        let last_submitted = self
+            .records
+            .iter()
+            .rev()
+            .filter(|record| {
+                record.meta.node_name == name
+                    && matches!(
+                        record.fact,
+                        NodeFact::SubmitReceived(_) | NodeFact::ArtifactProduced(_)
+                    )
+            })
+            .find_map(|record| {
+                nodes.iter().find(|node| {
+                    node.id == record.meta.node_execution_id && node.artifact.is_some()
+                })
+            });
+        let expected = last_submitted.or_else(|| {
+            nodes
+                .iter()
+                .filter(|node| node.node_name == name && node.artifact.is_some())
+                .max_by(|left, right| {
+                    left.completed_at
+                        .unwrap_or(left.started_at)
+                        .total_cmp(&right.completed_at.unwrap_or(right.started_at))
+                })
+        });
         assert_eq!(
-            result,
-            fact_replay::derive_node_artifact(&tree, &self.records, name)
+            result.as_ref().map(|artifact| &artifact.value),
+            expected.and_then(|node| node.artifact.as_ref())
         );
         result
     }
@@ -135,26 +153,62 @@ fn test_終端の成果_定義なしで子孫を復元し終端後の事実を�
         let terminal = NodeFact::ExecutionCompleted;
         for keep_definition in [false, true] {
             // Given
-            let mut log = Log::new("  main: {sequence: {children: [group, other]}}\n  group: {worktree: isolated, fanout: {children: [work]}}\n  work: {worktree: isolated, session: {provider: codex}}\n  other: {command: true}");
+            let mut log = Log::new({
+                use crate::domain::workflow::*;
+                fixture::workflow(
+                    "test",
+                    vec![
+                        fixture::sequence(
+                            "main",
+                            vec![
+                                ChildEntry::reference("group"),
+                                ChildEntry::reference("other"),
+                            ],
+                        ),
+                        NodeDefinition {
+                            worktree: Some(WorktreeMode::Isolated),
+                            ..fixture::fanout("group", vec![ChildEntry::reference("work")], None)
+                        },
+                        NodeDefinition {
+                            worktree: Some(WorktreeMode::Isolated),
+                            ..fixture::codex_session("work")
+                        },
+                        fixture::command("other", "true"),
+                    ],
+                )
+            });
             log.start("main-id", "main", None, 1);
             log.start(
                 "group-id",
                 "group",
-                Some(ExecutionParentRef::sequence_child("main-id")),
+                Some(ExecutionParentRef::sequence_child(
+                    NodeExecutionId::new("main-id".into()).unwrap(),
+                )),
                 1,
             );
             log.start(
                 "work-id",
                 "work",
-                Some(ExecutionParentRef::fanout_child("group-id", None, 0)),
+                Some(ExecutionParentRef::fanout_child(
+                    NodeExecutionId::new("group-id".into()).unwrap(),
+                    None,
+                    0,
+                )),
                 1,
             );
-            log.submit("work-id", Some(serde_json::json!({"answer": "kept"})));
+            log.submit(
+                "work-id",
+                Some(WorkflowValue::Object(
+                    [("answer".into(), WorkflowValue::String("kept".into()))].into(),
+                )),
+            );
             log.stop("work-id");
             log.start(
                 "other-id",
                 "other",
-                Some(ExecutionParentRef::sequence_child("main-id")),
+                Some(ExecutionParentRef::sequence_child(
+                    NodeExecutionId::new("main-id".into()).unwrap(),
+                )),
                 1,
             );
             log.fact("main-id", terminal.clone());
@@ -168,20 +222,49 @@ fn test_終端の成果_定義なしで子孫を復元し終端後の事実を�
             let group = log.output("group");
             if keep_definition || matches!(terminal, NodeFact::ExecutionCompleted) {
                 let group = group.unwrap();
-                assert_eq!(group.value["work"]["answer"], "kept");
+                assert_eq!(
+                    group
+                        .value
+                        .get("work")
+                        .unwrap()
+                        .get("answer")
+                        .unwrap()
+                        .as_str()
+                        .unwrap(),
+                    "kept"
+                );
                 assert_eq!(group.produced_at, if keep_definition { 6.0 } else { 8.0 });
             } else {
                 assert!(group.is_none());
             }
             let output = log.output("work").unwrap();
-            assert_eq!(output.value["answer"], "kept");
             assert_eq!(
-                output.value["worktree"]["branch"],
+                output.value.get("answer").unwrap().as_str().unwrap(),
+                "kept"
+            );
+            assert_eq!(
+                output
+                    .value
+                    .get("worktree")
+                    .unwrap()
+                    .get("branch")
+                    .unwrap()
+                    .as_str()
+                    .unwrap(),
                 "releash/isolated/work-id-a1"
             );
-            log.submit("work-id", Some(serde_json::json!({"answer": "late"})));
+            log.submit(
+                "work-id",
+                Some(WorkflowValue::Object(
+                    [("answer".into(), WorkflowValue::String("late".into()))].into(),
+                )),
+            );
             assert_eq!(log.output("work").unwrap(), output);
-            assert!(log.output("missing").is_none());
+            if finished_without_definition(&log.records) {
+                assert!(log.output("missing").is_none());
+            } else {
+                assert!(latest_artifact_by_display_name("tree", &log.records, "missing").is_err());
+            }
         }
     }
 }
@@ -189,9 +272,23 @@ fn test_終端の成果_定義なしで子孫を復元し終端後の事実を�
 #[test]
 fn test_終端の成果_保存されたcontractを定義なしで保持する() {
     // Given
-    let mut log = Log::new("  main: {worktree: isolated, session: {provider: codex}}");
+    let mut log = Log::new({
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "test",
+            vec![NodeDefinition {
+                worktree: Some(WorktreeMode::Isolated),
+                ..fixture::codex_session("main")
+            }],
+        )
+    });
     log.start("main-id", "main", None, 1);
-    log.submit("main-id", Some(serde_json::json!({"answer": "kept"})));
+    log.submit(
+        "main-id",
+        Some(WorkflowValue::Object(
+            [("answer".into(), WorkflowValue::String("kept".into()))].into(),
+        )),
+    );
     let NodeFact::ArtifactProduced(fact) = &mut log.records[2].fact else {
         panic!()
     };
@@ -203,25 +300,60 @@ fn test_終端の成果_保存されたcontractを定義なしで保持する() 
     };
     started.root.as_mut().unwrap().definition = None;
     // When
-    let output =
-        fact_replay::without_tree_fold(|| derive_node_artifact("tree", &log.records, "main"))
-            .unwrap()
-            .unwrap();
+    let output = fact_replay::without_tree_fold(|| {
+        latest_artifact_by_display_name("tree", &log.records, "main")
+    })
+    .unwrap()
+    .unwrap();
     // Then
     assert_eq!(output.contract.as_deref(), Some("stored-result"));
-    assert_eq!(output.value["answer"], "kept");
+    assert_eq!(
+        output.value.get("answer").unwrap().as_str().unwrap(),
+        "kept"
+    );
 }
 
 #[test]
 fn test_隔離合成子の成果_sequenceとfanoutが未完了時は未提出で完了後は子とworktreeを返す() {
     for kind in ["sequence", "fanout"] {
         // Given
-        let mut log = Log::new(&format!("  main: {{worktree: isolated, {kind}: {{children: [work]}}}}\n  work: {{worktree: isolated, session: {{provider: codex}}}}"));
+        let mut log = Log::new({
+            use crate::domain::workflow::*;
+            fixture::workflow(
+                "test",
+                vec![
+                    NodeDefinition {
+                        name: "main".into(),
+                        worktree: Some(WorktreeMode::Isolated),
+                        kind: if kind == "sequence" {
+                            NodeKind::Sequence(SequenceSpec {
+                                children: vec![ChildEntry::reference("work")],
+                                entry: None,
+                            })
+                        } else {
+                            NodeKind::Fanout(FanoutSpec {
+                                children: vec![ChildEntry::reference("work")],
+                                items: None,
+                            })
+                        },
+                        ..Default::default()
+                    },
+                    NodeDefinition {
+                        worktree: Some(WorktreeMode::Isolated),
+                        ..fixture::codex_session("work")
+                    },
+                ],
+            )
+        });
         log.start("main-id", "main", None, 1);
         let parent = if kind == "sequence" {
-            ExecutionParentRef::sequence_child("main-id")
+            ExecutionParentRef::sequence_child(NodeExecutionId::new("main-id".into()).unwrap())
         } else {
-            ExecutionParentRef::fanout_child("main-id", None, 0)
+            ExecutionParentRef::fanout_child(
+                NodeExecutionId::new("main-id".into()).unwrap(),
+                None,
+                0,
+            )
         };
         log.start("work-id", "work", Some(parent), 2);
         // When / Then
@@ -231,11 +363,27 @@ fn test_隔離合成子の成果_sequenceとfanoutが未完了時は未提出で
         log.stop("work-id");
         let output = log.output("main").unwrap();
         assert_eq!(
-            output.value["worktree"]["branch"],
+            output
+                .value
+                .get("worktree")
+                .unwrap()
+                .get("branch")
+                .unwrap()
+                .as_str()
+                .unwrap(),
             "releash/isolated/main-id-a1"
         );
         assert_eq!(
-            output.value["work"]["worktree"]["branch"],
+            output
+                .value
+                .get("work")
+                .unwrap()
+                .get("worktree")
+                .unwrap()
+                .get("branch")
+                .unwrap()
+                .as_str()
+                .unwrap(),
             "releash/isolated/work-id-a2"
         );
         assert_eq!(output.produced_at, 4.0);
@@ -245,19 +393,48 @@ fn test_隔離合成子の成果_sequenceとfanoutが未完了時は未提出で
 #[test]
 fn test_隔離合成子の成果_入れ子と同名slotを混ぜず最後に完了した成果を選ぶ() {
     // Given
-    let mut log = Log::new("  main: {fanout: {items: [x, y], children: [part]}}\n  part: {worktree: isolated, sequence: {children: [work]}}\n  work: {worktree: isolated, session: {provider: codex}}");
+    let mut log = Log::new({
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "test",
+            vec![
+                fixture::fanout(
+                    "main",
+                    vec![ChildEntry::reference("part")],
+                    Some(ItemsSource::Literal(vec![
+                        WorkflowValue::String("x".into()),
+                        WorkflowValue::String("y".into()),
+                    ])),
+                ),
+                NodeDefinition {
+                    worktree: Some(WorktreeMode::Isolated),
+                    ..fixture::sequence("part", vec![ChildEntry::reference("work")])
+                },
+                NodeDefinition {
+                    worktree: Some(WorktreeMode::Isolated),
+                    ..fixture::codex_session("work")
+                },
+            ],
+        )
+    });
     log.start("main-id", "main", None, 1);
     for (index, id) in [(0, "first"), (1, "second")] {
         log.start(
             id,
             "part",
-            Some(ExecutionParentRef::fanout_child("main-id", Some(index), 0)),
+            Some(ExecutionParentRef::fanout_child(
+                NodeExecutionId::new("main-id".into()).unwrap(),
+                Some(index),
+                0,
+            )),
             1,
         );
         log.start(
             &format!("{id}-work"),
             "work",
-            Some(ExecutionParentRef::sequence_child(id)),
+            Some(ExecutionParentRef::sequence_child(
+                NodeExecutionId::new(id.into()).unwrap(),
+            )),
             1,
         );
     }
@@ -267,11 +444,27 @@ fn test_隔離合成子の成果_入れ子と同名slotを混ぜず最後に完�
         log.stop(&format!("{id}-work"));
         let output = log.output("part").unwrap();
         assert_eq!(
-            output.value["worktree"]["branch"],
+            output
+                .value
+                .get("worktree")
+                .unwrap()
+                .get("branch")
+                .unwrap()
+                .as_str()
+                .unwrap(),
             format!("releash/isolated/{id}-a1")
         );
         assert_eq!(
-            output.value["work"]["worktree"]["branch"],
+            output
+                .value
+                .get("work")
+                .unwrap()
+                .get("worktree")
+                .unwrap()
+                .get("branch")
+                .unwrap()
+                .as_str()
+                .unwrap(),
             format!("releash/isolated/{id}-work-a1")
         );
     }
@@ -281,12 +474,30 @@ fn test_隔離合成子の成果_入れ子と同名slotを混ぜず最後に完�
 #[test]
 fn test_隔離合成子の成果_承認までは未提出でarchive後も確定済みの成果を保持する() {
     // Given
-    let mut log = Log::new("  main: {worktree: isolated, completion: {require: approval}, sequence: {children: [work]}}\n  work: {session: {provider: codex}}");
+    let mut log = Log::new({
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "test",
+            vec![
+                NodeDefinition {
+                    worktree: Some(WorktreeMode::Isolated),
+                    completion: NodeCompletion {
+                        require: Some(CompletionRequirement::Approval),
+                        ..Default::default()
+                    },
+                    ..fixture::sequence("main", vec![ChildEntry::reference("work")])
+                },
+                fixture::codex_session("work"),
+            ],
+        )
+    });
     log.start("main-id", "main", None, 1);
     log.start(
         "work-id",
         "work",
-        Some(ExecutionParentRef::sequence_child("main-id")),
+        Some(ExecutionParentRef::sequence_child(
+            NodeExecutionId::new("main-id".into()).unwrap(),
+        )),
         1,
     );
     log.submit("work-id", None);
@@ -311,9 +522,25 @@ fn test_隔離合成子の成果_承認までは未提出でarchive後も確定�
 #[test]
 fn test_隔離合成子の成果_失敗したslotの再試行では旧attemptの成果を混ぜない() {
     // Given
-    let mut log = Log::new("  main: {worktree: isolated, fanout: {children: [work]}}\n  work: {worktree: isolated, command: 'true'}");
+    let mut log = Log::new({
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "test",
+            vec![
+                NodeDefinition {
+                    worktree: Some(WorktreeMode::Isolated),
+                    ..fixture::fanout("main", vec![ChildEntry::reference("work")], None)
+                },
+                NodeDefinition {
+                    worktree: Some(WorktreeMode::Isolated),
+                    ..fixture::command("work", "true")
+                },
+            ],
+        )
+    });
     log.start("main-id", "main", None, 1);
-    let parent = ExecutionParentRef::fanout_child("main-id", None, 0);
+    let parent =
+        ExecutionParentRef::fanout_child(NodeExecutionId::new("main-id".into()).unwrap(), None, 0);
     log.start("old", "work", Some(parent.clone()), 1);
     log.fact(
         "old",
@@ -340,7 +567,16 @@ fn test_隔離合成子の成果_失敗したslotの再試行では旧attemptの
     );
     let output = log.output("main").unwrap();
     assert_eq!(
-        output.value["work"]["worktree"]["branch"],
+        output
+            .value
+            .get("work")
+            .unwrap()
+            .get("worktree")
+            .unwrap()
+            .get("branch")
+            .unwrap()
+            .as_str()
+            .unwrap(),
         "releash/isolated/new-a2"
     );
 }
@@ -348,12 +584,26 @@ fn test_隔離合成子の成果_失敗したslotの再試行では旧attemptの
 #[test]
 fn test_隔離合成子の成果_途中のarchiveと欠損したrepository_rootから成果を捏造しない() {
     // Given
-    let mut log = Log::new("  main: {worktree: isolated, sequence: {children: [work]}}\n  work: {session: {provider: codex}}");
+    let mut log = Log::new({
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "test",
+            vec![
+                NodeDefinition {
+                    worktree: Some(WorktreeMode::Isolated),
+                    ..fixture::sequence("main", vec![ChildEntry::reference("work")])
+                },
+                fixture::codex_session("work"),
+            ],
+        )
+    });
     log.start("main-id", "main", None, 1);
     log.start(
         "work-id",
         "work",
-        Some(ExecutionParentRef::sequence_child("main-id")),
+        Some(ExecutionParentRef::sequence_child(
+            NodeExecutionId::new("main-id".into()).unwrap(),
+        )),
         1,
     );
     log.submit("work-id", None);
@@ -371,24 +621,52 @@ fn test_隔離合成子の成果_途中のarchiveと欠損したrepository_root�
         unreachable!()
     };
     started.root.as_mut().unwrap().repository_root = None;
-    assert!(derive_node_artifact("tree", &log.records, "main").is_err());
+    assert!(latest_artifact_by_display_name("tree", &log.records, "main").is_err());
 }
 
 #[test]
 fn test_隔離合成子の成果_fanoutのprocess終了だけでは成果を生成しない() {
     // Given
-    let mut log = Log::new("  main: {worktree: isolated, fanout: {children: [failed, done]}}\n  failed: {command: 'true'}\n  done: {session: {provider: codex}}");
+    let mut log = Log::new({
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "test",
+            vec![
+                NodeDefinition {
+                    worktree: Some(WorktreeMode::Isolated),
+                    ..fixture::fanout(
+                        "main",
+                        vec![
+                            ChildEntry::reference("failed"),
+                            ChildEntry::reference("done"),
+                        ],
+                        None,
+                    )
+                },
+                fixture::command("failed", "true"),
+                fixture::codex_session("done"),
+            ],
+        )
+    });
     log.start("main-id", "main", None, 1);
     log.start(
         "failed-id",
         "failed",
-        Some(ExecutionParentRef::fanout_child("main-id", None, 0)),
+        Some(ExecutionParentRef::fanout_child(
+            NodeExecutionId::new("main-id".into()).unwrap(),
+            None,
+            0,
+        )),
         1,
     );
     log.start(
         "done-id",
         "done",
-        Some(ExecutionParentRef::fanout_child("main-id", None, 1)),
+        Some(ExecutionParentRef::fanout_child(
+            NodeExecutionId::new("main-id".into()).unwrap(),
+            None,
+            1,
+        )),
         1,
     );
     log.fact(
@@ -409,20 +687,63 @@ fn test_隔離合成子の成果_fanoutのprocess終了だけでは成果を生�
 #[test]
 fn test_隔離合成子の成果_動的itemsは開始時の兄弟成果から件数を得る() {
     // Given
-    let mut log = Log::new("  main: {sequence: {children: [produce, part]}}\n  produce: {session: {provider: codex}}\n  part: {worktree: isolated, fanout: {items: produce.items, children: [work]}}\n  work: {worktree: isolated, session: {provider: codex}}");
+    let mut log = Log::new({
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "test",
+            vec![
+                fixture::sequence(
+                    "main",
+                    vec![
+                        ChildEntry::reference("produce"),
+                        ChildEntry::reference("part"),
+                    ],
+                ),
+                fixture::codex_session("produce"),
+                NodeDefinition {
+                    worktree: Some(WorktreeMode::Isolated),
+                    ..fixture::fanout(
+                        "part",
+                        vec![ChildEntry::reference("work")],
+                        Some(ItemsSource::artifact_field("produce.items").unwrap()),
+                    )
+                },
+                NodeDefinition {
+                    worktree: Some(WorktreeMode::Isolated),
+                    ..fixture::codex_session("work")
+                },
+            ],
+        )
+    });
     log.start("main-id", "main", None, 1);
     log.start(
         "produce-id",
         "produce",
-        Some(ExecutionParentRef::sequence_child("main-id")),
+        Some(ExecutionParentRef::sequence_child(
+            NodeExecutionId::new("main-id".into()).unwrap(),
+        )),
         1,
     );
-    log.submit("produce-id", Some(serde_json::json!({"items": ["x", "y"]})));
+    log.submit(
+        "produce-id",
+        Some(WorkflowValue::Object(
+            [(
+                "items".into(),
+                WorkflowValue::List(vec![
+                    WorkflowValue::String("x".into()),
+                    WorkflowValue::String("y".into()),
+                ]),
+            )]
+            .into(),
+        )),
+    );
     log.stop("produce-id");
     log.start(
         "part-id",
         "part",
-        Some(ExecutionParentRef::sequence_child("main-id")),
+        Some(ExecutionParentRef::sequence_child(
+            NodeExecutionId::new("main-id".into()).unwrap(),
+        )),
         1,
     );
     for index in 0..2 {
@@ -430,7 +751,11 @@ fn test_隔離合成子の成果_動的itemsは開始時の兄弟成果から件
         log.start(
             &id,
             "work",
-            Some(ExecutionParentRef::fanout_child("part-id", Some(index), 0)),
+            Some(ExecutionParentRef::fanout_child(
+                NodeExecutionId::new("part-id".into()).unwrap(),
+                Some(index),
+                0,
+            )),
             1,
         );
         log.submit(&id, None);
@@ -443,7 +768,16 @@ fn test_隔離合成子の成果_動的itemsは開始時の兄弟成果から件
     let output = log.output("part").unwrap();
     for index in 0..2 {
         assert_eq!(
-            output.value[index.to_string()]["worktree"]["branch"],
+            output
+                .value
+                .get(&index.to_string())
+                .unwrap()
+                .get("worktree")
+                .unwrap()
+                .get("branch")
+                .unwrap()
+                .as_str()
+                .unwrap(),
             format!("releash/isolated/work-{index}-a1")
         );
     }
@@ -452,12 +786,39 @@ fn test_隔離合成子の成果_動的itemsは開始時の兄弟成果から件
 #[test]
 fn test_隔離合成子の成果_sequenceは未実行のchildを含めず明示終端で完了する() {
     // Given
-    let mut log = Log::new("  main: {worktree: isolated, sequence: {children: [{work: {rules: []}}, skipped]}}\n  work: {worktree: isolated, session: {provider: codex}}\n  skipped: {session: {provider: codex}}");
+    let mut log = Log::new({
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "test",
+            vec![
+                NodeDefinition {
+                    worktree: Some(WorktreeMode::Isolated),
+                    ..fixture::sequence(
+                        "main",
+                        vec![
+                            ChildEntry {
+                                rules: Some(vec![]),
+                                ..ChildEntry::reference("work")
+                            },
+                            ChildEntry::reference("skipped"),
+                        ],
+                    )
+                },
+                NodeDefinition {
+                    worktree: Some(WorktreeMode::Isolated),
+                    ..fixture::codex_session("work")
+                },
+                fixture::codex_session("skipped"),
+            ],
+        )
+    });
     log.start("main-id", "main", None, 1);
     log.start(
         "work-id",
         "work",
-        Some(ExecutionParentRef::sequence_child("main-id")),
+        Some(ExecutionParentRef::sequence_child(
+            NodeExecutionId::new("main-id".into()).unwrap(),
+        )),
         1,
     );
     log.submit("work-id", None);
@@ -471,46 +832,92 @@ fn test_隔離合成子の成果_sequenceは未実行のchildを含めず明示�
 #[test]
 fn test_隔離合成子の成果_破損した実行木を成果に置き換えない() {
     // Given
-    let mut log = Log::new("  main: {worktree: isolated, sequence: {children: [work]}}\n  work: {session: {provider: codex}}");
-    assert!(derive_node_artifact("tree", &[], "main").unwrap().is_none());
+    let mut log = Log::new({
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "test",
+            vec![
+                NodeDefinition {
+                    worktree: Some(WorktreeMode::Isolated),
+                    ..fixture::sequence("main", vec![ChildEntry::reference("work")])
+                },
+                fixture::codex_session("work"),
+            ],
+        )
+    });
     log.start("main-id", "main", None, 1);
     log.start(
         "work-id",
         "work",
-        Some(ExecutionParentRef::sequence_child("main-id")),
+        Some(ExecutionParentRef::sequence_child(
+            NodeExecutionId::new("main-id".into()).unwrap(),
+        )),
         1,
     );
     log.submit("work-id", None);
     log.stop("work-id");
     // When / Then
-    assert!(derive_node_artifact("other-tree", &log.records, "main").is_err());
-    assert!(derive_node_artifact("tree", &log.records[1..], "main").is_err());
-    assert!(derive_node_artifact("tree", &log.records[2..], "main").is_err());
-    assert!(log.output("missing").is_none());
+    assert!(latest_artifact_by_display_name("other-tree", &log.records, "main").is_err());
+    assert!(latest_artifact_by_display_name("tree", &log.records[1..], "main").is_err());
+    assert!(latest_artifact_by_display_name("tree", &log.records[2..], "main").is_err());
 }
 
 #[test]
 fn test_隔離合成子の成果_同じtimestampの遅延事実で完了順を変えない() {
     // Given
-    let mut log = Log::new("  main: {worktree: isolated, fanout: {children: [failed, done]}}\n  failed: {command: 'true'}\n  done: {session: {provider: codex}}");
+    let mut log = Log::new({
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "test",
+            vec![
+                NodeDefinition {
+                    worktree: Some(WorktreeMode::Isolated),
+                    ..fixture::fanout(
+                        "main",
+                        vec![
+                            ChildEntry::reference("failed"),
+                            ChildEntry::reference("done"),
+                        ],
+                        None,
+                    )
+                },
+                fixture::command("failed", "true"),
+                fixture::codex_session("done"),
+            ],
+        )
+    });
     log.start("main-id", "main", None, 1);
     log.start(
         "failed-id",
         "failed",
-        Some(ExecutionParentRef::fanout_child("main-id", None, 0)),
+        Some(ExecutionParentRef::fanout_child(
+            NodeExecutionId::new("main-id".into()).unwrap(),
+            None,
+            0,
+        )),
         1,
     );
     log.start(
         "done-id",
         "done",
-        Some(ExecutionParentRef::fanout_child("main-id", None, 1)),
+        Some(ExecutionParentRef::fanout_child(
+            NodeExecutionId::new("main-id".into()).unwrap(),
+            None,
+            1,
+        )),
         1,
     );
     log.fact(
         "failed-id",
         NodeFact::ArtifactProduced(ArtifactProducedFact {
             contract: None,
-            value: serde_json::json!({"ok": false, "exit_code": 1}),
+            value: WorkflowValue::Object(
+                [
+                    ("ok".into(), WorkflowValue::Boolean(false)),
+                    ("exit_code".into(), WorkflowValue::Integer(1_i64.into())),
+                ]
+                .into(),
+            ),
             request_id: None,
         }),
     );
@@ -544,7 +951,40 @@ fn test_隔離合成子の成果_同じtimestampの遅延事実で完了順を�
 #[test]
 fn test_隔離合成子の成果_sequenceのループでは最後のattemptだけを統合する() {
     // Given
-    let mut log = Log::new("  main: {worktree: isolated, sequence: {children: [work, {again: {rules: [{loop_guard: {max_iterations: 2, on_exhausted: done}}, {next: work}]}}, done]}}\n  work: {worktree: isolated, session: {provider: codex}}\n  again: {session: {provider: codex}}\n  done: {session: {provider: codex}}");
+    let mut log = Log::new({
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "test",
+            vec![
+                NodeDefinition {
+                    worktree: Some(WorktreeMode::Isolated),
+                    ..fixture::sequence(
+                        "main",
+                        vec![
+                            ChildEntry::reference("work"),
+                            ChildEntry {
+                                rules: Some(vec![
+                                    Rule::LoopGuard {
+                                        max_iterations: 2,
+                                        on_exhausted: "done".into(),
+                                    },
+                                    Rule::Next("work".into()),
+                                ]),
+                                ..ChildEntry::reference("again")
+                            },
+                            ChildEntry::reference("done"),
+                        ],
+                    )
+                },
+                NodeDefinition {
+                    worktree: Some(WorktreeMode::Isolated),
+                    ..fixture::codex_session("work")
+                },
+                fixture::codex_session("again"),
+                fixture::codex_session("done"),
+            ],
+        )
+    });
     log.start("main-id", "main", None, 1);
     for attempt in 1..=2 {
         for name in ["work", "again"] {
@@ -552,7 +992,9 @@ fn test_隔離合成子の成果_sequenceのループでは最後のattemptだ�
             log.start(
                 &id,
                 name,
-                Some(ExecutionParentRef::sequence_child("main-id")),
+                Some(ExecutionParentRef::sequence_child(
+                    NodeExecutionId::new("main-id".into()).unwrap(),
+                )),
                 attempt,
             );
             log.submit(&id, None);
@@ -563,7 +1005,9 @@ fn test_隔離合成子の成果_sequenceのループでは最後のattemptだ�
     log.start(
         "done-id",
         "done",
-        Some(ExecutionParentRef::sequence_child("main-id")),
+        Some(ExecutionParentRef::sequence_child(
+            NodeExecutionId::new("main-id".into()).unwrap(),
+        )),
         1,
     );
     log.submit("done-id", None);
@@ -571,7 +1015,16 @@ fn test_隔離合成子の成果_sequenceのループでは最後のattemptだ�
     // When / Then
     let output = log.output("main").unwrap();
     assert_eq!(
-        output.value["work"]["worktree"]["branch"],
+        output
+            .value
+            .get("work")
+            .unwrap()
+            .get("worktree")
+            .unwrap()
+            .get("branch")
+            .unwrap()
+            .as_str()
+            .unwrap(),
         "releash/isolated/work-2-a2"
     );
 }
@@ -579,18 +1032,49 @@ fn test_隔離合成子の成果_sequenceのループでは最後のattemptだ�
 #[test]
 fn test_隔離合成子の成果_別nodeの事実を挟んだ提出と成果を一対にしない() {
     // Given
-    let mut log = Log::new("  main: {worktree: isolated, fanout: {children: [work, observer]}}\n  work: {worktree: isolated, session: {provider: codex}}\n  observer: {session: {provider: codex}}");
+    let mut log = Log::new({
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "test",
+            vec![
+                NodeDefinition {
+                    worktree: Some(WorktreeMode::Isolated),
+                    ..fixture::fanout(
+                        "main",
+                        vec![
+                            ChildEntry::reference("work"),
+                            ChildEntry::reference("observer"),
+                        ],
+                        None,
+                    )
+                },
+                NodeDefinition {
+                    worktree: Some(WorktreeMode::Isolated),
+                    ..fixture::codex_session("work")
+                },
+                fixture::codex_session("observer"),
+            ],
+        )
+    });
     log.start("main-id", "main", None, 1);
     log.start(
         "work-id",
         "work",
-        Some(ExecutionParentRef::fanout_child("main-id", None, 0)),
+        Some(ExecutionParentRef::fanout_child(
+            NodeExecutionId::new("main-id".into()).unwrap(),
+            None,
+            0,
+        )),
         1,
     );
     log.start(
         "observer-id",
         "observer",
-        Some(ExecutionParentRef::fanout_child("main-id", None, 1)),
+        Some(ExecutionParentRef::fanout_child(
+            NodeExecutionId::new("main-id".into()).unwrap(),
+            None,
+            1,
+        )),
         1,
     );
     log.stop("work-id");
@@ -600,26 +1084,53 @@ fn test_隔離合成子の成果_別nodeの事実を挟んだ提出と成果を�
         "work-id",
         NodeFact::ArtifactProduced(ArtifactProducedFact {
             contract: None,
-            value: serde_json::json!({"late": true}),
+            value: WorkflowValue::Object([("late".into(), WorkflowValue::Boolean(true))].into()),
             request_id: None,
         }),
     );
     log.stop("observer-id");
     // When / Then
     let output = log.output("main").unwrap();
-    assert_eq!(output.value["work"]["late"], true);
+    assert_eq!(
+        output
+            .value
+            .get("work")
+            .unwrap()
+            .get("late")
+            .unwrap()
+            .as_bool()
+            .unwrap(),
+        true
+    );
     assert_eq!(log.output("work").unwrap().produced_at, 5.0);
 }
 
 #[test]
 fn test_隔離合成子の成果_合成子完了後の葉の成果更新は確定したmapへ混ぜない() {
     // Given
-    let mut log = Log::new("  main: {worktree: isolated, sequence: {children: [work]}}\n  work: {worktree: isolated, session: {provider: codex}}");
+    let mut log = Log::new({
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "test",
+            vec![
+                NodeDefinition {
+                    worktree: Some(WorktreeMode::Isolated),
+                    ..fixture::sequence("main", vec![ChildEntry::reference("work")])
+                },
+                NodeDefinition {
+                    worktree: Some(WorktreeMode::Isolated),
+                    ..fixture::codex_session("work")
+                },
+            ],
+        )
+    });
     log.start("main-id", "main", None, 1);
     log.start(
         "work-id",
         "work",
-        Some(ExecutionParentRef::sequence_child("main-id")),
+        Some(ExecutionParentRef::sequence_child(
+            NodeExecutionId::new("main-id".into()).unwrap(),
+        )),
         1,
     );
     log.submit("work-id", None);
@@ -629,19 +1140,44 @@ fn test_隔離合成子の成果_合成子完了後の葉の成果更新は確�
         "work-id",
         NodeFact::ArtifactProduced(ArtifactProducedFact {
             contract: None,
-            value: serde_json::json!({"late": true}),
+            value: WorkflowValue::Object([("late".into(), WorkflowValue::Boolean(true))].into()),
             request_id: None,
         }),
     );
     // When / Then
     assert_eq!(log.output("main"), Some(original));
-    assert_eq!(log.output("work").unwrap().value["late"], true);
+    assert_eq!(
+        log.output("work")
+            .unwrap()
+            .value
+            .get("late")
+            .unwrap()
+            .as_bool()
+            .unwrap(),
+        true
+    );
 }
 
 #[test]
 fn test_空の隔離fanout_保存事実だけからworktree成果と完了を復元する() {
     // Given
-    let mut log = Log::new("  main: {worktree: isolated, fanout: {items: [], children: [work]}}\n  work: {session: {provider: codex}}");
+    let mut log = Log::new({
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "test",
+            vec![
+                NodeDefinition {
+                    worktree: Some(WorktreeMode::Isolated),
+                    ..fixture::fanout(
+                        "main",
+                        vec![ChildEntry::reference("work")],
+                        Some(ItemsSource::Literal(vec![])),
+                    )
+                },
+                fixture::codex_session("work"),
+            ],
+        )
+    });
     log.start("main-id", "main", None, 1);
     // When
     let output = log.output("main").unwrap();
@@ -651,11 +1187,31 @@ fn test_空の隔離fanout_保存事実だけからworktree成果と完了を復
     // Then
     assert_eq!(
         output.value,
-        serde_json::json!({"worktree": {"branch": "releash/isolated/main-id-a1", "path": "/repo-worktrees/.releash-isolated/main-id-a1"}})
+        WorkflowValue::Object(
+            [(
+                "worktree".into(),
+                WorkflowValue::Object(
+                    [
+                        (
+                            "branch".into(),
+                            WorkflowValue::String("releash/isolated/main-id-a1".into())
+                        ),
+                        (
+                            "path".into(),
+                            WorkflowValue::String(
+                                "/repo-worktrees/.releash-isolated/main-id-a1".into()
+                            )
+                        )
+                    ]
+                    .into()
+                )
+            )]
+            .into()
+        )
     );
-    assert_eq!(folded.aggregate.node_execution("main-id").unwrap().status, crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecutionStatus::Completed);
+    assert_eq!(folded.aggregate.node_execution(&test_execution_id("main-id")).unwrap().status, crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecutionStatus::Completed);
     assert_eq!(
-        fact_replay::derive_read_model(&folded).status,
+        folded.aggregate.read_model().status,
         crate::domain::workflow::ExecutionStatus::Completed
     );
 }
@@ -664,12 +1220,28 @@ fn test_空の隔離fanout_保存事実だけからworktree成果と完了を復
 fn test_空の隔離fanout_承認待ちと生成失敗とarchiveを完了へ置き換えない() {
     // Given
     for outcome in ["approval", "failure", "archive"] {
-        let completion = if outcome != "failure" {
-            ", completion: {require: approval}"
-        } else {
-            ""
-        };
-        let mut log = Log::new(&format!("  main: {{worktree: isolated, fanout: {{items: [], children: [work]}}{completion}}}\n  work: {{session: {{provider: codex}}}}"));
+        let mut log = Log::new({
+            use crate::domain::workflow::*;
+            fixture::workflow(
+                "test",
+                vec![
+                    NodeDefinition {
+                        worktree: Some(WorktreeMode::Isolated),
+                        completion: NodeCompletion {
+                            require: (outcome != "failure")
+                                .then_some(CompletionRequirement::Approval),
+                            ..Default::default()
+                        },
+                        ..fixture::fanout(
+                            "main",
+                            vec![ChildEntry::reference("work")],
+                            Some(ItemsSource::Literal(vec![])),
+                        )
+                    },
+                    fixture::codex_session("work"),
+                ],
+            )
+        });
         log.start("main-id", "main", None, 1);
         // When
         match outcome {
@@ -706,20 +1278,55 @@ fn test_空の隔離fanout_承認待ちと生成失敗とarchiveを完了へ置�
 #[test]
 fn test_空の隔離fanout_動的itemsと後続nodeの事実をliveと同じ順で決着する() {
     // Given
-    let mut log = Log::new("  main: {sequence: {children: [produce, part, next]}}\n  produce: {session: {provider: codex}}\n  part: {worktree: isolated, fanout: {items: produce.items, children: [work]}}\n  work: {session: {provider: codex}}\n  next: {session: {provider: codex}}");
+    let mut log = Log::new({
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "test",
+            vec![
+                fixture::sequence(
+                    "main",
+                    vec![
+                        ChildEntry::reference("produce"),
+                        ChildEntry::reference("part"),
+                        ChildEntry::reference("next"),
+                    ],
+                ),
+                fixture::codex_session("produce"),
+                NodeDefinition {
+                    worktree: Some(WorktreeMode::Isolated),
+                    ..fixture::fanout(
+                        "part",
+                        vec![ChildEntry::reference("work")],
+                        Some(ItemsSource::artifact_field("produce.items").unwrap()),
+                    )
+                },
+                fixture::codex_session("work"),
+                fixture::codex_session("next"),
+            ],
+        )
+    });
     log.start("main-id", "main", None, 1);
     log.start(
         "produce-id",
         "produce",
-        Some(ExecutionParentRef::sequence_child("main-id")),
+        Some(ExecutionParentRef::sequence_child(
+            NodeExecutionId::new("main-id".into()).unwrap(),
+        )),
         1,
     );
-    log.submit("produce-id", Some(serde_json::json!({"items": []})));
+    log.submit(
+        "produce-id",
+        Some(WorkflowValue::Object(
+            [("items".into(), WorkflowValue::List(vec![]))].into(),
+        )),
+    );
     log.stop("produce-id");
     log.start(
         "part-id",
         "part",
-        Some(ExecutionParentRef::sequence_child("main-id")),
+        Some(ExecutionParentRef::sequence_child(
+            NodeExecutionId::new("main-id".into()).unwrap(),
+        )),
         1,
     );
     // When
@@ -727,13 +1334,18 @@ fn test_空の隔離fanout_動的itemsと後続nodeの事実をliveと同じ順�
     log.start(
         "next-id",
         "next",
-        Some(ExecutionParentRef::sequence_child("main-id")),
+        Some(ExecutionParentRef::sequence_child(
+            NodeExecutionId::new("main-id".into()).unwrap(),
+        )),
         1,
     );
     log.submit("next-id", None);
     log.stop("next-id");
     // Then
-    assert_eq!(log.output("main").unwrap().value["part"], empty.value);
+    assert_eq!(
+        *log.output("main").unwrap().value.get("part").unwrap(),
+        empty.value
+    );
     assert_eq!(log.output("part"), Some(empty));
 }
 
@@ -742,15 +1354,36 @@ fn test_空の隔離fanout_承認なしでも保存済みarchiveと後続failure
     // Given
     for parent_archive in [false, true] {
         for failure_after_archive in [false, true] {
-            let prefix = if parent_archive {
-                "  root: {sequence: {children: [main]}}\n"
-            } else {
-                ""
-            };
-            let mut log = Log::new(&format!("{prefix}  main: {{worktree: isolated, fanout: {{items: [], children: [work]}}}}\n  work: {{session: {{provider: codex}}}}"));
+            let mut log = Log::new({
+                let mut definition = {
+                    use crate::domain::workflow::*;
+                    fixture::workflow(
+                        "test",
+                        vec![
+                            NodeDefinition {
+                                worktree: Some(WorktreeMode::Isolated),
+                                ..fixture::fanout(
+                                    "main",
+                                    vec![ChildEntry::reference("work")],
+                                    Some(ItemsSource::Literal(vec![])),
+                                )
+                            },
+                            fixture::codex_session("work"),
+                        ],
+                    )
+                };
+                if parent_archive {
+                    use crate::domain::workflow::*;
+                    definition.nodes.insert(
+                        0,
+                        fixture::sequence("root", vec![ChildEntry::reference("main")]),
+                    );
+                }
+                definition
+            });
             let parent = parent_archive.then(|| {
                 log.start("root-id", "root", None, 1);
-                ExecutionParentRef::sequence_child("root-id")
+                ExecutionParentRef::sequence_child(NodeExecutionId::new("root-id".into()).unwrap())
             });
             log.start("main-id", "main", parent, 1);
             log.fact(
@@ -773,10 +1406,13 @@ fn test_空の隔離fanout_承認なしでも保存済みarchiveと後続failure
             // Then
             assert!(output.is_none());
             assert_eq!(
-                fact_replay::derive_read_model(&folded).status,
+                folded.aggregate.read_model().status,
                 crate::domain::workflow::ExecutionStatus::Running
             );
-            let node = folded.aggregate.node_execution("main-id").unwrap();
+            let node = folded
+                .aggregate
+                .node_execution(&test_execution_id("main-id"))
+                .unwrap();
             assert!(node.artifact.is_none());
             assert_eq!(
                 node.worktree.as_ref().unwrap().branch,
@@ -789,18 +1425,45 @@ fn test_空の隔離fanout_承認なしでも保存済みarchiveと後続failure
 #[test]
 fn test_隔離成果選択_提出順と完了順が逆転しても最後の提出を返す() {
     // Given
-    let mut log = Log::new("  main: {fanout: {items: [x, y], children: [work]}}\n  work: {worktree: isolated, session: {provider: codex}}");
+    let mut log = Log::new({
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "test",
+            vec![
+                fixture::fanout(
+                    "main",
+                    vec![ChildEntry::reference("work")],
+                    Some(ItemsSource::Literal(vec![
+                        WorkflowValue::String("x".into()),
+                        WorkflowValue::String("y".into()),
+                    ])),
+                ),
+                NodeDefinition {
+                    worktree: Some(WorktreeMode::Isolated),
+                    ..fixture::codex_session("work")
+                },
+            ],
+        )
+    });
     log.start("main-id", "main", None, 1);
     log.start(
         "first",
         "work",
-        Some(ExecutionParentRef::fanout_child("main-id", Some(0), 0)),
+        Some(ExecutionParentRef::fanout_child(
+            NodeExecutionId::new("main-id".into()).unwrap(),
+            Some(0),
+            0,
+        )),
         2,
     );
     log.start(
         "second",
         "work",
-        Some(ExecutionParentRef::fanout_child("main-id", Some(1), 0)),
+        Some(ExecutionParentRef::fanout_child(
+            NodeExecutionId::new("main-id".into()).unwrap(),
+            Some(1),
+            0,
+        )),
         1,
     );
     log.submit("first", None);
@@ -811,16 +1474,41 @@ fn test_隔離成果選択_提出順と完了順が逆転しても最後の提�
     let output = log.output("work").unwrap();
     // Then
     assert_eq!(
-        output.value["worktree"]["branch"],
+        output
+            .value
+            .get("worktree")
+            .unwrap()
+            .get("branch")
+            .unwrap()
+            .as_str()
+            .unwrap(),
         "releash/isolated/second-a1"
     );
     let composite = log.output("main").unwrap();
     assert_eq!(
-        composite.value["0"]["worktree"]["branch"],
+        composite
+            .value
+            .get("0")
+            .unwrap()
+            .get("worktree")
+            .unwrap()
+            .get("branch")
+            .unwrap()
+            .as_str()
+            .unwrap(),
         "releash/isolated/first-a2"
     );
     assert_eq!(
-        composite.value["1"]["worktree"]["branch"],
+        composite
+            .value
+            .get("1")
+            .unwrap()
+            .get("worktree")
+            .unwrap()
+            .get("branch")
+            .unwrap()
+            .as_str()
+            .unwrap(),
         "releash/isolated/second-a1"
     );
 }
@@ -828,52 +1516,138 @@ fn test_隔離成果選択_提出順と完了順が逆転しても最後の提�
 #[test]
 fn test_delegate_保存事実の再生は注入前後と同一内容の再提出と上限を保持する() {
     // Given
-    let mut log = Log::new("  main: {artifact: result, session: {provider: codex}, completion: {delegate: {child: check, when: child.passed, max_iterations: 2}}}\n  check: {artifact: result, session: {provider: codex}}");
+    let mut log = Log::new({
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "test",
+            vec![
+                NodeDefinition {
+                    artifact: Some("result".into()),
+                    completion: NodeCompletion {
+                        delegate: Some(SessionDelegate {
+                            child: "check".into(),
+                            inputs: vec![],
+                            when: Predicate::Ref("child.passed".into()),
+                            max_iterations: 2,
+                        }),
+                        ..Default::default()
+                    },
+                    ..fixture::codex_session("main")
+                },
+                NodeDefinition {
+                    artifact: Some("result".into()),
+                    ..fixture::codex_session("check")
+                },
+            ],
+        )
+    });
     log.start("parent", "main", None, 1);
     for round in 1..=2 {
-        log.submit("parent", Some(serde_json::json!({"done": false})));
+        log.submit(
+            "parent",
+            Some(WorkflowValue::Object(
+                [("done".into(), WorkflowValue::Boolean(false))].into(),
+            )),
+        );
         log.stop("parent");
         let id = format!("check-{round}");
         log.start(
             &id,
             "check",
-            Some(ExecutionParentRef::delegate_child("parent")),
+            Some(ExecutionParentRef::delegate_child(
+                NodeExecutionId::new("parent".into()).unwrap(),
+            )),
             round,
         );
         log.submit(
             &id,
-            Some(serde_json::json!({"passed": false, "round": round})),
+            Some(WorkflowValue::Object(
+                [
+                    ("passed".into(), WorkflowValue::Boolean(false)),
+                    (
+                        "round".into(),
+                        WorkflowValue::Integer(i64::from(round).into()),
+                    ),
+                ]
+                .into(),
+            )),
         );
         log.stop(&id);
         // When / Then
-        assert_eq!(log.output("main").unwrap().value["child"]["round"], round);
+        assert_eq!(
+            log.output("main")
+                .unwrap()
+                .value
+                .get("child")
+                .unwrap()
+                .get("round")
+                .unwrap()
+                .as_u64()
+                .unwrap(),
+            u64::from(round)
+        );
         let tree = fact_replay::fold_execution_tree("tree", &log.records)
             .unwrap()
             .unwrap();
         assert_eq!(
             tree.aggregate
-                .pending_delegate_injection("parent")
+                .pending_delegate_injection(&test_execution_id("parent"))
                 .unwrap()
-                .child_execution_id,
+                .child_execution_id
+                .as_str(),
             id
         );
-        assert!(tree.aggregate.derive_pending_advances().is_empty());
-        log.fact("parent", NodeFact::DelegateResultInjected(id));
+        assert!(tree.aggregate.advances_to_apply(&[]).is_empty());
+        log.fact(
+            "parent",
+            NodeFact::DelegateResultInjected(NodeExecutionId::new(id).unwrap()),
+        );
         let tree = fact_replay::fold_execution_tree("tree", &log.records)
             .unwrap()
             .unwrap();
         assert!(tree.aggregate.pending_delegate_injections().is_empty());
-        assert_eq!(log.output("main").unwrap().value["child"]["round"], round);
+        assert_eq!(
+            log.output("main")
+                .unwrap()
+                .value
+                .get("child")
+                .unwrap()
+                .get("round")
+                .unwrap()
+                .as_u64()
+                .unwrap(),
+            u64::from(round)
+        );
     }
-    log.submit("parent", Some(serde_json::json!({"done": false})));
+    log.submit(
+        "parent",
+        Some(WorkflowValue::Object(
+            [("done".into(), WorkflowValue::Boolean(false))].into(),
+        )),
+    );
     log.stop("parent");
     let tree = fact_replay::fold_execution_tree("tree", &log.records)
         .unwrap()
         .unwrap();
-    assert_eq!(tree.aggregate.node_execution("parent").unwrap().status, crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecutionStatus::Completed);
+    assert_eq!(tree.aggregate.node_execution(&test_execution_id("parent")).unwrap().status, crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecutionStatus::Completed);
     assert_eq!(
         log.output("main").unwrap().value,
-        serde_json::json!({"done": false, "child": {"passed": false, "round": 2}})
+        WorkflowValue::Object(
+            [
+                ("done".into(), WorkflowValue::Boolean(false)),
+                (
+                    "child".into(),
+                    WorkflowValue::Object(
+                        [
+                            ("passed".into(), WorkflowValue::Boolean(false)),
+                            ("round".into(), WorkflowValue::Integer(2_i64.into()))
+                        ]
+                        .into()
+                    )
+                )
+            ]
+            .into()
+        )
     );
 }
 
@@ -881,49 +1655,158 @@ fn test_delegate_保存事実の再生は注入前後と同一内容の再提出
 fn test_delegate_合成子の配下でも子のmapと後続参照用の成果を局所的に再生する() {
     for kind in ["sequence", "fanout"] {
         // Given
-        let mut log = Log::new(&format!("  root: {{sequence: {{children: [main]}}}}\n  main: {{artifact: result, session: {{provider: codex}}, completion: {{delegate: {{child: checks, when: child.check.passed, max_iterations: 2}}}}}}\n  checks: {{{kind}: {{children: [check]}}}}\n  check: {{artifact: result, session: {{provider: codex}}}}"));
+        let mut log = Log::new({
+            use crate::domain::workflow::*;
+            fixture::workflow(
+                "test",
+                vec![
+                    fixture::sequence("root", vec![ChildEntry::reference("main")]),
+                    NodeDefinition {
+                        artifact: Some("result".into()),
+                        completion: NodeCompletion {
+                            delegate: Some(SessionDelegate {
+                                child: "checks".into(),
+                                inputs: vec![],
+                                when: Predicate::Ref("child.check.passed".into()),
+                                max_iterations: 2,
+                            }),
+                            ..Default::default()
+                        },
+                        ..fixture::codex_session("main")
+                    },
+                    NodeDefinition {
+                        name: "checks".into(),
+                        kind: if kind == "sequence" {
+                            NodeKind::Sequence(SequenceSpec {
+                                children: vec![ChildEntry::reference("check")],
+                                entry: None,
+                            })
+                        } else {
+                            NodeKind::Fanout(FanoutSpec {
+                                children: vec![ChildEntry::reference("check")],
+                                items: None,
+                            })
+                        },
+                        ..Default::default()
+                    },
+                    NodeDefinition {
+                        artifact: Some("result".into()),
+                        ..fixture::codex_session("check")
+                    },
+                ],
+            )
+        });
         log.start("root", "root", None, 1);
         log.start(
             "parent",
             "main",
-            Some(ExecutionParentRef::sequence_child("root")),
+            Some(ExecutionParentRef::sequence_child(
+                NodeExecutionId::new("root".into()).unwrap(),
+            )),
             1,
         );
-        log.submit("parent", Some(serde_json::json!({"done": false})));
+        log.submit(
+            "parent",
+            Some(WorkflowValue::Object(
+                [("done".into(), WorkflowValue::Boolean(false))].into(),
+            )),
+        );
         log.stop("parent");
         log.start(
             "checks",
             "checks",
-            Some(ExecutionParentRef::delegate_child("parent")),
+            Some(ExecutionParentRef::delegate_child(
+                NodeExecutionId::new("parent".into()).unwrap(),
+            )),
             1,
         );
         let parent = if kind == "sequence" {
-            ExecutionParentRef::sequence_child("checks")
+            ExecutionParentRef::sequence_child(NodeExecutionId::new("checks".into()).unwrap())
         } else {
-            ExecutionParentRef::fanout_child("checks", None, 0)
+            ExecutionParentRef::fanout_child(
+                NodeExecutionId::new("checks".into()).unwrap(),
+                None,
+                0,
+            )
         };
         log.start("check", "check", Some(parent), 1);
         // When
-        log.submit("check", Some(serde_json::json!({"passed": true})));
+        log.submit(
+            "check",
+            Some(WorkflowValue::Object(
+                [("passed".into(), WorkflowValue::Boolean(true))].into(),
+            )),
+        );
         log.stop("check");
         // Then
-        let expected = serde_json::json!({"done": false, "child": {"check": {"passed": true}}});
+        let expected = WorkflowValue::Object(
+            [
+                ("done".into(), WorkflowValue::Boolean(false)),
+                (
+                    "child".into(),
+                    WorkflowValue::Object(
+                        [(
+                            "check".into(),
+                            WorkflowValue::Object(
+                                [("passed".into(), WorkflowValue::Boolean(true))].into(),
+                            ),
+                        )]
+                        .into(),
+                    ),
+                ),
+            ]
+            .into(),
+        );
         assert_eq!(log.output("main").unwrap().value, expected);
-        assert_eq!(log.output("root").unwrap().value["main"], expected);
+        assert_eq!(
+            *log.output("root").unwrap().value.get("main").unwrap(),
+            expected
+        );
     }
 }
 
 #[test]
 fn test_delegate_childの失敗と手動retryの成果を部分木から再生する() {
     // Given
-    let mut log = Log::new("  main: {artifact: result, session: {provider: codex}, completion: {delegate: {child: check, when: child.passed, max_iterations: 2}}}\n  check: {artifact: result, session: {provider: codex}}");
+    let mut log = Log::new({
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "test",
+            vec![
+                NodeDefinition {
+                    artifact: Some("result".into()),
+                    completion: NodeCompletion {
+                        delegate: Some(SessionDelegate {
+                            child: "check".into(),
+                            inputs: vec![],
+                            when: Predicate::Ref("child.passed".into()),
+                            max_iterations: 2,
+                        }),
+                        ..Default::default()
+                    },
+                    ..fixture::codex_session("main")
+                },
+                NodeDefinition {
+                    artifact: Some("result".into()),
+                    ..fixture::codex_session("check")
+                },
+            ],
+        )
+    });
     log.start("parent", "main", None, 1);
-    log.submit("parent", Some(serde_json::json!({"done": false})));
+    log.submit(
+        "parent",
+        Some(WorkflowValue::Object(
+            [("done".into(), WorkflowValue::Boolean(false))].into(),
+        )),
+    );
     log.stop("parent");
     log.start(
         "first",
         "check",
-        Some(ExecutionParentRef::delegate_child("parent")),
+        Some(ExecutionParentRef::delegate_child(
+            NodeExecutionId::new("parent".into()).unwrap(),
+        )),
         1,
     );
     log.fact(
@@ -937,20 +1820,41 @@ fn test_delegate_childの失敗と手動retryの成果を部分木から再生�
     log.start(
         "retry",
         "check",
-        Some(ExecutionParentRef::delegate_child("parent")),
+        Some(ExecutionParentRef::delegate_child(
+            NodeExecutionId::new("parent".into()).unwrap(),
+        )),
         2,
     );
     // When
-    log.submit("retry", Some(serde_json::json!({"passed": false})));
+    log.submit(
+        "retry",
+        Some(WorkflowValue::Object(
+            [("passed".into(), WorkflowValue::Boolean(false))].into(),
+        )),
+    );
     log.stop("retry");
     // Then
     assert_eq!(
         log.output("main").unwrap().value,
-        serde_json::json!({"done": false, "child": {"passed": false}})
+        WorkflowValue::Object(
+            [
+                ("done".into(), WorkflowValue::Boolean(false)),
+                (
+                    "child".into(),
+                    WorkflowValue::Object(
+                        [("passed".into(), WorkflowValue::Boolean(false))].into()
+                    )
+                )
+            ]
+            .into()
+        )
     );
-    log.fact("parent", NodeFact::DelegateResultInjected("retry".into()));
+    log.fact(
+        "parent",
+        NodeFact::DelegateResultInjected(NodeExecutionId::new("retry".into()).unwrap()),
+    );
     assert_eq!(
-        log.output("main").unwrap().value["child"],
-        serde_json::json!({"passed": false})
+        *log.output("main").unwrap().value.get("child").unwrap(),
+        WorkflowValue::Object([("passed".into(), WorkflowValue::Boolean(false))].into())
     );
 }

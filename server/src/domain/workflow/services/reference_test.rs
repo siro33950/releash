@@ -1,36 +1,100 @@
 use super::*;
+use crate::domain::workflow::entities::workflow_execution::test_helpers::definition_fixture as fixture;
+
+use crate::domain::workflow::entities::workflow_execution::test_helpers::new_definition_id;
+use crate::domain::workflow::{ChildEntry, ResolvedInputSource, ResolvedNodeDefinition};
+
+fn resolved_node(node: NodeDefinition) -> ResolvedNodeDefinition {
+    let name = node.name.clone();
+    let definition = WorkflowDefinitionContent {
+        entry: name,
+        nodes: vec![node],
+        ..Default::default()
+    };
+    definition
+        .load(&mut new_definition_id)
+        .unwrap()
+        .entry_node()
+        .unwrap()
+        .clone()
+}
 
 fn composite_workflow() -> WorkflowDefinitionContent {
-    serde_saphyr::from_str(
-        r#"
-name: composite-reference
-description: test
-schemas:
-  result:
-    type: object
-    properties:
-      passed: {type: boolean}
-      optional: {type: boolean}
-      outer:
-        type: object
-        properties:
-          passed: {type: boolean}
-          scalar: string
-        required: [passed]
-      tasks: {type: array, items: text}
-    required: [passed, tasks]
-  text: string
-nodes:
-  main: {sequence: {children: [nested, silent, fan, indexed, command_leaf]}}
-  nested: {sequence: {children: [fan]}}
-  fan: {fanout: {children: [writer, silent]}}
-  indexed: {fanout: {children: [writer, command_leaf], items: []}}
-  writer: {session: {provider: codex}, artifact: result}
-  silent: {session: {provider: codex}}
-  command_leaf: {command: check}
-"#,
-    )
-    .unwrap()
+    {
+        use crate::domain::workflow::*;
+        WorkflowDefinitionContent {
+            schemas: [
+                (
+                    "result".into(),
+                    SchemaDef::Object {
+                        properties: [
+                            ("passed".into(), SchemaDef::Boolean),
+                            ("optional".into(), SchemaDef::Boolean),
+                            (
+                                "outer".into(),
+                                SchemaDef::Object {
+                                    properties: [
+                                        ("passed".into(), SchemaDef::Boolean),
+                                        ("scalar".into(), SchemaDef::String { r#enum: None }),
+                                    ]
+                                    .into(),
+                                    required: ["passed".into()].into(),
+                                },
+                            ),
+                            (
+                                "tasks".into(),
+                                SchemaDef::Array {
+                                    items: "text".into(),
+                                },
+                            ),
+                        ]
+                        .into(),
+                        required: ["passed".into(), "tasks".into()].into(),
+                    },
+                ),
+                ("text".into(), SchemaDef::String { r#enum: None }),
+            ]
+            .into(),
+            ..fixture::workflow(
+                "composite-reference",
+                vec![
+                    fixture::sequence(
+                        "main",
+                        vec![
+                            ChildEntry::reference("nested"),
+                            ChildEntry::reference("silent"),
+                            ChildEntry::reference("fan"),
+                            ChildEntry::reference("indexed"),
+                            ChildEntry::reference("command_leaf"),
+                        ],
+                    ),
+                    fixture::sequence("nested", vec![ChildEntry::reference("fan")]),
+                    fixture::fanout(
+                        "fan",
+                        vec![
+                            ChildEntry::reference("writer"),
+                            ChildEntry::reference("silent"),
+                        ],
+                        None,
+                    ),
+                    fixture::fanout(
+                        "indexed",
+                        vec![
+                            ChildEntry::reference("writer"),
+                            ChildEntry::reference("command_leaf"),
+                        ],
+                        Some(ItemsSource::Literal(vec![])),
+                    ),
+                    NodeDefinition {
+                        artifact: Some("result".into()),
+                        ..fixture::codex_session("writer")
+                    },
+                    fixture::codex_session("silent"),
+                    fixture::command("command_leaf", "check"),
+                ],
+            )
+        }
+    }
 }
 
 #[test]
@@ -163,16 +227,16 @@ fn test_node参照解決_未知キーと成果のない子と非objectを絶対�
 #[test]
 fn test_node参照解決_包含cycleへの再訪をその段で打ち切る() {
     // Given
-    let workflow: WorkflowDefinitionContent = serde_saphyr::from_str(
-        r#"
-name: cycle-schema
-description: test
-nodes:
-  main: {sequence: {children: [part]}}
-  part: {fanout: {children: [main]}}
-"#,
-    )
-    .unwrap();
+    let workflow: WorkflowDefinitionContent = {
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "cycle-schema",
+            vec![
+                fixture::sequence("main", vec![ChildEntry::reference("part")]),
+                fixture::fanout("part", vec![ChildEntry::reference("main")], None),
+            ],
+        )
+    };
 
     // When
     let result = resolve_node_field_path(
@@ -190,18 +254,26 @@ nodes:
 #[test]
 fn test_node参照解決_非objectのcommand契約と参照不能な成果を区別する() {
     // Given
-    let workflow: WorkflowDefinitionContent = serde_saphyr::from_str(
-        r#"
-name: invalid-schema
-description: test
-schemas: {text: string}
-nodes:
-  main: {command: check, artifact: text}
-  silent: {session: {provider: codex}}
-  missing: {session: {provider: codex}, artifact: missing}
-"#,
-    )
-    .unwrap();
+    let workflow: WorkflowDefinitionContent = {
+        use crate::domain::workflow::*;
+        WorkflowDefinitionContent {
+            schemas: [("text".into(), SchemaDef::String { r#enum: None })].into(),
+            ..fixture::workflow(
+                "invalid-schema",
+                vec![
+                    NodeDefinition {
+                        artifact: Some("text".into()),
+                        ..fixture::command("main", "check")
+                    },
+                    fixture::codex_session("silent"),
+                    NodeDefinition {
+                        artifact: Some("missing".into()),
+                        ..fixture::codex_session("missing")
+                    },
+                ],
+            )
+        }
+    };
 
     // When / Then
     assert_eq!(
@@ -227,18 +299,23 @@ nodes:
 #[test]
 fn test_node参照解決_合成子経由の非object契約をleafの直前段に帰属させる() {
     // Given
-    let workflow: WorkflowDefinitionContent = serde_saphyr::from_str(
-        r#"
-name: nonobject-leaf
-description: test
-schemas: {text: string}
-nodes:
-  main: {sequence: {children: [part]}}
-  part: {sequence: {children: [bad]}}
-  bad: {command: check, artifact: text}
-"#,
-    )
-    .unwrap();
+    let workflow: WorkflowDefinitionContent = {
+        use crate::domain::workflow::*;
+        WorkflowDefinitionContent {
+            schemas: [("text".into(), SchemaDef::String { r#enum: None })].into(),
+            ..fixture::workflow(
+                "nonobject-leaf",
+                vec![
+                    fixture::sequence("main", vec![ChildEntry::reference("part")]),
+                    fixture::sequence("part", vec![ChildEntry::reference("bad")]),
+                    NodeDefinition {
+                        artifact: Some("text".into()),
+                        ..fixture::command("bad", "check")
+                    },
+                ],
+            )
+        }
+    };
     for (name, path, expected) in [
         (
             "main",
@@ -275,18 +352,24 @@ nodes:
 #[test]
 fn test_node参照解決_訪問済み集合は要求されたpathごとに閉じる() {
     // Given
-    let workflow: WorkflowDefinitionContent = serde_saphyr::from_str(
-        r#"
-name: shared-schema
-description: test
-nodes:
-  main: {sequence: {children: [left, right]}}
-  left: {sequence: {children: [shared]}}
-  right: {sequence: {children: [shared]}}
-  shared: {command: check}
-"#,
-    )
-    .unwrap();
+    let workflow: WorkflowDefinitionContent = {
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "shared-schema",
+            vec![
+                fixture::sequence(
+                    "main",
+                    vec![
+                        ChildEntry::reference("left"),
+                        ChildEntry::reference("right"),
+                    ],
+                ),
+                fixture::sequence("left", vec![ChildEntry::reference("shared")]),
+                fixture::sequence("right", vec![ChildEntry::reference("shared")]),
+                fixture::command("shared", "check"),
+            ],
+        )
+    };
     for side in ["left", "right"] {
         // When
         let result = resolve_node_field_path(
@@ -309,19 +392,33 @@ nodes:
 #[test]
 fn test_node参照解決_fanout内のsequenceとfanoutを経由してleafへ届く() {
     // Given
-    let workflow: WorkflowDefinitionContent = serde_saphyr::from_str(
-        r#"
-name: nested-fanout
-description: test
-nodes:
-  main: {fanout: {children: [seq], items: []}}
-  seq: {sequence: {children: [fan]}}
-  fan: {fanout: {children: [leaf, missing]}}
-  leaf: {command: check}
-  missing: {session: {provider: codex}, artifact: unknown}
-"#,
-    )
-    .unwrap();
+    let workflow: WorkflowDefinitionContent = {
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "nested-fanout",
+            vec![
+                fixture::fanout(
+                    "main",
+                    vec![ChildEntry::reference("seq")],
+                    Some(ItemsSource::Literal(vec![])),
+                ),
+                fixture::sequence("seq", vec![ChildEntry::reference("fan")]),
+                fixture::fanout(
+                    "fan",
+                    vec![
+                        ChildEntry::reference("leaf"),
+                        ChildEntry::reference("missing"),
+                    ],
+                    None,
+                ),
+                fixture::command("leaf", "check"),
+                NodeDefinition {
+                    artifact: Some("unknown".into()),
+                    ..fixture::codex_session("missing")
+                },
+            ],
+        )
+    };
     let node = workflow.node_by_name("main").unwrap();
 
     // When
@@ -345,7 +442,7 @@ nodes:
 }
 pub(crate) mod tests {
     use super::super::*;
-    use crate::domain::workflow::value_objects::InputSourceRef;
+    use super::{new_definition_id, resolved_node, ResolvedInputSource};
     use crate::domain::workflow::{CommandSpec, InputParam, NodeKind};
 
     fn command_node_with_params(
@@ -420,11 +517,17 @@ pub(crate) mod tests {
         let bindings = vec![
             (
                 "document".to_string(),
-                Value::String("{{ untouched }}; `still data`\n$HOME".to_string()),
+                WorkflowValue::String("{{ untouched }}; `still data`\n$HOME".to_string()),
             ),
             (
                 "metadata".to_string(),
-                serde_json::json!({"count": 2, "ready": true}),
+                WorkflowValue::Object(
+                    [
+                        ("count".into(), WorkflowValue::Integer(2_i64.into())),
+                        ("ready".into(), WorkflowValue::Boolean(true)),
+                    ]
+                    .into(),
+                ),
             ),
         ];
 
@@ -450,7 +553,10 @@ pub(crate) mod tests {
         ));
 
         let missing_field = command_env(&[("DOC", "document.body")]);
-        let bindings = vec![("document".to_string(), serde_json::json!({"title": "x"}))];
+        let bindings = vec![(
+            "document".to_string(),
+            WorkflowValue::Object([("title".into(), WorkflowValue::String("x".into()))].into()),
+        )];
         assert!(matches!(
             resolve_command_environment(&missing_field, &bindings),
             Err(CommandEnvironmentResolutionError::MissingField { .. })
@@ -501,31 +607,49 @@ pub(crate) mod tests {
 
     #[test]
     fn test_束縛解決_sequenceは兄弟とrequestを解決する() {
-        let entry = ChildEntry {
+        let producer = new_definition_id();
+        let entry = ResolvedChildEntry {
+            node: new_definition_id(),
             name: "consume".to_string(),
             inputs: vec![
-                ("spec".to_string(), InputSourceRef::new("collect.spec_dir")),
-                ("goal".to_string(), InputSourceRef::new("request")),
+                (
+                    "spec".to_string(),
+                    ResolvedInputSource::NodeArtifact {
+                        node: producer.clone(),
+                        field_path: FieldPath::new(["spec_dir"]),
+                    },
+                ),
+                (
+                    "goal".to_string(),
+                    ResolvedInputSource::Request {
+                        field_path: FieldPath::default(),
+                    },
+                ),
             ],
-            rules: None,
+            rules: Vec::new(),
         };
         let mut artifacts = HashMap::new();
         artifacts.insert(
-            "collect".to_string(),
-            serde_json::json!({"spec_dir": "specs/x"}),
+            producer,
+            WorkflowValue::Object(
+                [("spec_dir".into(), WorkflowValue::String("specs/x".into()))].into(),
+            ),
         );
-        artifacts.insert(
-            REQUEST_ARTIFACT.to_string(),
-            Value::String("build it".to_string()),
-        );
+        let request = WorkflowValue::String("build it".to_string());
 
-        let bindings = resolve_entry_bindings(Some(&entry), &artifacts);
+        let bindings = resolve_entry_bindings(Some(&entry), &request, &HashMap::new(), &artifacts);
 
         assert_eq!(
             bindings,
             vec![
-                ("spec".to_string(), Value::String("specs/x".to_string())),
-                ("goal".to_string(), Value::String("build it".to_string())),
+                (
+                    "spec".to_string(),
+                    WorkflowValue::String("specs/x".to_string())
+                ),
+                (
+                    "goal".to_string(),
+                    WorkflowValue::String("build it".to_string())
+                ),
             ]
         );
     }
@@ -537,26 +661,47 @@ pub(crate) mod tests {
             "echo",
             vec![untyped("thread"), untyped("spec"), untyped("goal")],
         );
-        let entry = ChildEntry {
+        let entry = ResolvedChildEntry {
+            node: new_definition_id(),
             name: "worker".to_string(),
             inputs: vec![
-                ("thread".to_string(), InputSourceRef::new("items")),
-                ("spec".to_string(), InputSourceRef::new("context.spec_dir")),
-                ("goal".to_string(), InputSourceRef::new("request")),
+                (
+                    "thread".to_string(),
+                    ResolvedInputSource::Item {
+                        field_path: FieldPath::default(),
+                    },
+                ),
+                (
+                    "spec".to_string(),
+                    ResolvedInputSource::ParentParameter {
+                        parameter: "context".into(),
+                        field_path: FieldPath::new(["spec_dir"]),
+                    },
+                ),
+                (
+                    "goal".to_string(),
+                    ResolvedInputSource::Request {
+                        field_path: FieldPath::default(),
+                    },
+                ),
             ],
-            rules: None,
+            rules: Vec::new(),
         };
         let mut parent_parameters = HashMap::new();
         parent_parameters.insert(
             "context".to_string(),
-            serde_json::json!({"spec_dir": "specs/x"}),
+            WorkflowValue::Object(
+                [("spec_dir".into(), WorkflowValue::String("specs/x".into()))].into(),
+            ),
         );
-        let request = Value::String("build it".to_string());
-        let item = serde_json::json!({"thread_id": "t-1"});
+        let request = WorkflowValue::String("build it".to_string());
+        let item = WorkflowValue::Object(
+            [("thread_id".into(), WorkflowValue::String("t-1".into()))].into(),
+        );
 
         let bindings = resolve_fanout_child_bindings(
             Some(&entry),
-            &node,
+            &resolved_node(node),
             &parent_parameters,
             Some(&request),
             Some(&item),
@@ -566,8 +711,14 @@ pub(crate) mod tests {
             bindings,
             vec![
                 ("thread".to_string(), item.clone()),
-                ("spec".to_string(), Value::String("specs/x".to_string())),
-                ("goal".to_string(), Value::String("build it".to_string())),
+                (
+                    "spec".to_string(),
+                    WorkflowValue::String("specs/x".to_string())
+                ),
+                (
+                    "goal".to_string(),
+                    WorkflowValue::String("build it".to_string())
+                ),
             ]
         );
     }
@@ -575,14 +726,27 @@ pub(crate) mod tests {
     #[test]
     fn test_束縛解決_fanout子は兄弟nodeを直接参照できない() {
         let node = command_node_with_params("worker", "echo", vec![untyped("spec")]);
-        let entry = ChildEntry {
+        let producer = new_definition_id();
+        let entry = ResolvedChildEntry {
+            node: new_definition_id(),
             name: "worker".to_string(),
-            inputs: vec![("spec".to_string(), InputSourceRef::new("collect"))],
-            rules: None,
+            inputs: vec![(
+                "spec".to_string(),
+                ResolvedInputSource::NodeArtifact {
+                    node: producer.clone(),
+                    field_path: FieldPath::default(),
+                },
+            )],
+            rules: Vec::new(),
         };
 
-        let bindings =
-            resolve_fanout_child_bindings(Some(&entry), &node, &HashMap::new(), None, None);
+        let bindings = resolve_fanout_child_bindings(
+            Some(&entry),
+            &resolved_node(node),
+            &HashMap::new(),
+            None,
+            None,
+        );
 
         assert!(bindings.is_empty());
     }
@@ -590,23 +754,41 @@ pub(crate) mod tests {
     #[test]
     fn test_束縛解決_単一パラメータへのitems自動束縛() {
         let node = command_node_with_params("worker", "echo", vec![untyped("task")]);
-        let item = serde_json::json!({"task_id": "T1"});
+        let item =
+            WorkflowValue::Object([("task_id".into(), WorkflowValue::String("T1".into()))].into());
 
-        let bindings =
-            resolve_fanout_child_bindings(None, &node, &HashMap::new(), None, Some(&item));
+        let bindings = resolve_fanout_child_bindings(
+            None,
+            &resolved_node(node),
+            &HashMap::new(),
+            None,
+            Some(&item),
+        );
 
         assert_eq!(bindings, vec![("task".to_string(), item)]);
     }
 
     #[test]
     fn test_束縛解決_解決できない供給元は束縛から除かれる() {
-        let entry = ChildEntry {
+        let entry = ResolvedChildEntry {
+            node: new_definition_id(),
             name: "consume".to_string(),
-            inputs: vec![("spec".to_string(), InputSourceRef::new("missing_node"))],
-            rules: None,
+            inputs: vec![(
+                "spec".to_string(),
+                ResolvedInputSource::NodeArtifact {
+                    node: new_definition_id(),
+                    field_path: FieldPath::default(),
+                },
+            )],
+            rules: Vec::new(),
         };
 
-        let bindings = resolve_entry_bindings(Some(&entry), &HashMap::new());
+        let bindings = resolve_entry_bindings(
+            Some(&entry),
+            &WorkflowValue::Null,
+            &HashMap::new(),
+            &HashMap::new(),
+        );
 
         assert!(bindings.is_empty());
     }
@@ -614,6 +796,7 @@ pub(crate) mod tests {
 
 mod reference_path_test {
     use super::super::*;
+    use super::{new_definition_id, resolved_node, ResolvedInputSource};
 
     fn path(reference: &str) -> FieldPath {
         FieldPath::from_reference(reference).unwrap().1
@@ -622,19 +805,39 @@ mod reference_path_test {
     #[test]
     fn test_実行時path解決_多段の終端値を返す() {
         // Given
-        let value = serde_json::json!({"outer": {"inner": {"leaf": 42}}});
+        let value = WorkflowValue::Object(
+            [(
+                "outer".into(),
+                WorkflowValue::Object(
+                    [(
+                        "inner".into(),
+                        WorkflowValue::Object(
+                            [("leaf".into(), WorkflowValue::Integer(42_i64.into()))].into(),
+                        ),
+                    )]
+                    .into(),
+                ),
+            )]
+            .into(),
+        );
 
         // When
         let resolved = resolve_value_at_path(&value, &path("root.outer.inner.leaf"));
 
         // Then
-        assert_eq!(resolved, Some(&serde_json::json!(42)));
+        assert_eq!(resolved, Some(&WorkflowValue::Integer(42_i64.into())));
     }
 
     #[test]
     fn test_実行時path解決_非objectと存在しないkeyは未解決になる() {
         // Given
-        let value = serde_json::json!({"scalar": "text", "object": {}});
+        let value = WorkflowValue::Object(
+            [
+                ("scalar".into(), WorkflowValue::String("text".into())),
+                ("object".into(), WorkflowValue::empty_object()),
+            ]
+            .into(),
+        );
 
         // When / Then
         assert_eq!(
@@ -650,7 +853,7 @@ mod reference_path_test {
     #[test]
     fn test_実行時path解決_段0個と1段の値を従来通り返す() {
         // Given
-        let value = serde_json::json!({"leaf": true});
+        let value = WorkflowValue::Object([("leaf".into(), WorkflowValue::Boolean(true))].into());
 
         // When / Then
         assert_eq!(
@@ -659,24 +862,37 @@ mod reference_path_test {
         );
         assert_eq!(
             resolve_value_at_path(&value, &path("root.leaf")),
-            Some(&serde_json::json!(true))
+            Some(&WorkflowValue::Boolean(true))
         );
     }
 
     #[test]
     fn test_実行時path解決_多段の配線とenvを解決する() {
         // Given
-        let entry = ChildEntry {
+        let producer = new_definition_id();
+        let entry = ResolvedChildEntry {
+            node: new_definition_id(),
             name: "consume".to_string(),
             inputs: vec![(
                 "value".to_string(),
-                crate::domain::workflow::value_objects::InputSourceRef::new("produce.outer.leaf"),
+                ResolvedInputSource::NodeArtifact {
+                    node: producer.clone(),
+                    field_path: FieldPath::new(["outer", "leaf"]),
+                },
             )],
-            rules: None,
+            rules: Vec::new(),
         };
         let artifacts = HashMap::from([(
-            "produce".to_string(),
-            serde_json::json!({"outer": {"leaf": "wired"}}),
+            producer,
+            WorkflowValue::Object(
+                [(
+                    "outer".into(),
+                    WorkflowValue::Object(
+                        [("leaf".into(), WorkflowValue::String("wired".into()))].into(),
+                    ),
+                )]
+                .into(),
+            ),
         )]);
         let env = BTreeMap::from([(
             EnvironmentVariableName::new("VALUE").unwrap(),
@@ -684,17 +900,36 @@ mod reference_path_test {
         )]);
         let bindings = vec![(
             "input".to_string(),
-            serde_json::json!({"outer": {"leaf": {"ok": true}}}),
+            WorkflowValue::Object(
+                [(
+                    "outer".into(),
+                    WorkflowValue::Object(
+                        [(
+                            "leaf".into(),
+                            WorkflowValue::Object(
+                                [("ok".into(), WorkflowValue::Boolean(true))].into(),
+                            ),
+                        )]
+                        .into(),
+                    ),
+                )]
+                .into(),
+            ),
         )];
 
         // When
-        let wired = resolve_entry_bindings(Some(&entry), &artifacts);
+        let wired = resolve_entry_bindings(
+            Some(&entry),
+            &WorkflowValue::Null,
+            &HashMap::new(),
+            &artifacts,
+        );
         let environment = resolve_command_environment(&env, &bindings).unwrap();
 
         // Then
         assert_eq!(
             wired,
-            vec![("value".to_string(), serde_json::json!("wired"))]
+            vec![("value".to_string(), WorkflowValue::String("wired".into()))]
         );
         assert_eq!(
             environment,
@@ -705,20 +940,31 @@ mod reference_path_test {
     #[test]
     fn test_実行時path解決_多段の未解決配線は束縛から除く() {
         // Given
-        let entry = ChildEntry {
+        let producer = new_definition_id();
+        let entry = ResolvedChildEntry {
+            node: new_definition_id(),
             name: "consume".to_string(),
             inputs: vec![(
                 "value".to_string(),
-                crate::domain::workflow::value_objects::InputSourceRef::new(
-                    "produce.outer.missing",
-                ),
+                ResolvedInputSource::NodeArtifact {
+                    node: producer.clone(),
+                    field_path: FieldPath::new(["outer", "missing"]),
+                },
             )],
-            rules: None,
+            rules: Vec::new(),
         };
-        let artifacts = HashMap::from([("produce".to_string(), serde_json::json!({"outer": {}}))]);
+        let artifacts = HashMap::from([(
+            producer,
+            WorkflowValue::Object([("outer".into(), WorkflowValue::empty_object())].into()),
+        )]);
 
         // When
-        let wired = resolve_entry_bindings(Some(&entry), &artifacts);
+        let wired = resolve_entry_bindings(
+            Some(&entry),
+            &WorkflowValue::Null,
+            &HashMap::new(),
+            &artifacts,
+        );
 
         // Then
         assert!(wired.is_empty());
@@ -735,29 +981,50 @@ mod reference_path_test {
             }],
             ..Default::default()
         };
-        let entry = ChildEntry {
+        let entry = ResolvedChildEntry {
+            node: new_definition_id(),
             name: "worker".to_string(),
             inputs: vec![(
                 "value".to_string(),
-                crate::domain::workflow::value_objects::InputSourceRef::new("context.outer.leaf"),
+                ResolvedInputSource::ParentParameter {
+                    parameter: "context".into(),
+                    field_path: FieldPath::new(["outer", "leaf"]),
+                },
             )],
-            rules: None,
+            rules: Vec::new(),
         };
         let parameters = HashMap::from([(
             "context".to_string(),
-            serde_json::json!({"outer": {"leaf": "resolved"}}),
+            WorkflowValue::Object(
+                [(
+                    "outer".into(),
+                    WorkflowValue::Object(
+                        [("leaf".into(), WorkflowValue::String("resolved".into()))].into(),
+                    ),
+                )]
+                .into(),
+            ),
         )]);
 
         // When
-        let bindings = resolve_fanout_child_bindings(Some(&entry), &node, &parameters, None, None);
+        let bindings = resolve_fanout_child_bindings(
+            Some(&entry),
+            &resolved_node(node),
+            &parameters,
+            None,
+            None,
+        );
         let template = resolve_template_value("context", &path("root.outer.leaf"), &parameters);
 
         // Then
         assert_eq!(
             bindings,
-            vec![("value".to_string(), serde_json::json!("resolved"))]
+            vec![(
+                "value".to_string(),
+                WorkflowValue::String("resolved".into())
+            )]
         );
-        assert_eq!(template, Some(&serde_json::json!("resolved")));
+        assert_eq!(template, Some(&WorkflowValue::String("resolved".into())));
         assert_eq!(
             resolve_template_value("context", &path("root.outer.missing"), &parameters),
             None
@@ -936,81 +1203,60 @@ mod reference_path_test {
         // Then
         assert!(errors.is_empty(), "{errors:?}");
     }
-
-    #[test]
-    fn test_正本サンプルのfanout配線_統合と整合確認と修正統合へ同じslot集合を渡す() {
-        // Given
-        let workflow: WorkflowDefinitionContent = serde_saphyr::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../workflows/examples/full-cycle-development.yml"
-        )))
-        .unwrap();
-        let implementations = serde_json::json!({"0": {"verify_task": {"task_id": "one", "complete": true}}, "1": {"verify_task": {"task_id": "two", "complete": false}}});
-        let fixes = serde_json::json!({"0": {"verify_fix": {"complete": true}}, "2": {"verify_fix": {"complete": false}}});
-        let artifacts = HashMap::from([
-            ("implement_all".to_string(), implementations.clone()),
-            ("fix_all".to_string(), fixes.clone()),
-        ]);
-        for (scope, target, expected) in [
-            ("implementation", "merge_implementations", &implementations),
-            ("implementation", "check_integration", &implementations),
-            ("fix_round", "merge_fixes", &fixes),
-        ] {
-            let sequence = workflow.node_by_name(scope).unwrap().sequence().unwrap();
-            let entry = sequence.child_entry(target).unwrap();
-
-            // When
-            let bindings = resolve_entry_bindings(Some(entry), &artifacts);
-
-            // Then
-            assert_eq!(
-                workflow
-                    .node_by_name(target)
-                    .unwrap()
-                    .input_parameter("results")
-                    .unwrap()
-                    .contract,
-                None
-            );
-            assert_eq!(
-                bindings
-                    .iter()
-                    .find(|(name, _)| name == "results")
-                    .map(|(_, value)| value),
-                Some(expected)
-            );
-        }
-    }
 }
 
 #[test]
 fn test_node参照解決_委任先の成果と隔離worktreeを正しいnodeから解決する() {
     // Given
-    let workflow: WorkflowDefinitionContent = serde_saphyr::from_str(
-        r#"
-name: delegated-reference
-description: test
-schemas:
-  result:
-    type: object
-    properties: {passed: {type: boolean}}
-    required: [passed]
-nodes:
-  main:
-    session: {provider: codex}
-    worktree: isolated
-    completion:
-      delegate: {child: group, when: child.worker.passed, max_iterations: 1}
-  group: {sequence: {children: [worker]}}
-  worker:
-    session: {provider: codex}
-    artifact: result
-    completion:
-      delegate: {child: isolated, when: passed, max_iterations: 1}
-  isolated: {session: {provider: codex}, worktree: isolated}
-"#,
-    )
-    .unwrap();
+    let workflow: WorkflowDefinitionContent = {
+        use crate::domain::workflow::*;
+        WorkflowDefinitionContent {
+            schemas: [(
+                "result".into(),
+                SchemaDef::Object {
+                    properties: [("passed".into(), SchemaDef::Boolean)].into(),
+                    required: ["passed".into()].into(),
+                },
+            )]
+            .into(),
+            ..fixture::workflow(
+                "delegated-reference",
+                vec![
+                    NodeDefinition {
+                        worktree: Some(WorktreeMode::Isolated),
+                        completion: NodeCompletion {
+                            delegate: Some(SessionDelegate {
+                                child: "group".into(),
+                                inputs: vec![],
+                                when: Predicate::Ref("child.worker.passed".into()),
+                                max_iterations: 1,
+                            }),
+                            ..Default::default()
+                        },
+                        ..fixture::codex_session("main")
+                    },
+                    fixture::sequence("group", vec![ChildEntry::reference("worker")]),
+                    NodeDefinition {
+                        artifact: Some("result".into()),
+                        completion: NodeCompletion {
+                            delegate: Some(SessionDelegate {
+                                child: "isolated".into(),
+                                inputs: vec![],
+                                when: Predicate::Ref("passed".into()),
+                                max_iterations: 1,
+                            }),
+                            ..Default::default()
+                        },
+                        ..fixture::codex_session("worker")
+                    },
+                    NodeDefinition {
+                        worktree: Some(WorktreeMode::Isolated),
+                        ..fixture::codex_session("isolated")
+                    },
+                ],
+            )
+        }
+    };
     for (name, path, schema) in [
         ("main", "child.worker.passed", SchemaDef::Boolean),
         ("main", "worktree.path", SchemaDef::String { r#enum: None }),

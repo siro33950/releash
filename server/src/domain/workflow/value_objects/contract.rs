@@ -13,10 +13,10 @@ impl ContractType {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ContractValidationResult {
     Valid {
-        artifact: serde_json::Value,
+        artifact: super::WorkflowValue,
         result: Option<String>,
     },
     Invalid(ContractViolation),
@@ -26,6 +26,15 @@ pub enum ContractValidationResult {
 pub struct ContractViolation {
     pub reason: String,
     pub details: String,
+}
+
+impl From<ContractViolation> for crate::domain::workflow::WorkflowError {
+    fn from(violation: ContractViolation) -> Self {
+        Self::validation(format!(
+            "artifact schema validation failed ({}): {}",
+            violation.reason, violation.details
+        ))
+    }
 }
 
 #[cfg(test)]

@@ -24,13 +24,25 @@ mod contract_schema_tests {
             &["ok", "verdict"],
         );
         assert!(validate(
-            &serde_json::json!({"ok": true, "verdict": "SHIP"}),
+            &WorkflowValue::Object(
+                [
+                    ("ok".into(), WorkflowValue::Boolean(true)),
+                    ("verdict".into(), WorkflowValue::String("SHIP".into()))
+                ]
+                .into()
+            ),
             &schema,
             &BTreeMap::new(),
         )
         .is_ok());
         let violations = validate(
-            &serde_json::json!({"ok": "yes", "extra": 1}),
+            &WorkflowValue::Object(
+                [
+                    ("ok".into(), WorkflowValue::String("yes".into())),
+                    ("extra".into(), WorkflowValue::Integer(1_i64.into())),
+                ]
+                .into(),
+            ),
             &schema,
             &BTreeMap::new(),
         )
@@ -48,11 +60,25 @@ mod contract_schema_tests {
         );
 
         assert!(validate(
-            &serde_json::json!({
-                "spec_dir": "docs/specs/issues-1469",
-                "spec_id": "issues-1469",
-                "metadata": {"source": "agent"}
-            }),
+            &WorkflowValue::Object(
+                [
+                    (
+                        "spec_dir".into(),
+                        WorkflowValue::String("docs/specs/issues-1469".into())
+                    ),
+                    (
+                        "spec_id".into(),
+                        WorkflowValue::String("issues-1469".into())
+                    ),
+                    (
+                        "metadata".into(),
+                        WorkflowValue::Object(
+                            [("source".into(), WorkflowValue::String("agent".into()))].into()
+                        )
+                    )
+                ]
+                .into()
+            ),
             &schema,
             &BTreeMap::new(),
         )
@@ -69,8 +95,20 @@ mod contract_schema_tests {
         let schema = SchemaDef::Array {
             items: "thread".to_string(),
         };
-        assert!(validate(&serde_json::json!([{"thread_id": "1"}]), &schema, &schemas,).is_ok());
-        assert!(validate(&serde_json::json!([{}]), &schema, &schemas).is_err());
+        assert!(validate(
+            &WorkflowValue::List(vec![WorkflowValue::Object(
+                [("thread_id".into(), WorkflowValue::String("1".into()))].into()
+            )]),
+            &schema,
+            &schemas,
+        )
+        .is_ok());
+        assert!(validate(
+            &WorkflowValue::List(vec![WorkflowValue::empty_object()]),
+            &schema,
+            &schemas
+        )
+        .is_err());
     }
 
     #[test]
@@ -88,7 +126,9 @@ mod contract_schema_tests {
         ] {
             assert!(
                 validate(
-                    &serde_json::json!({"spec_dir": value}),
+                    &WorkflowValue::Object(
+                        [("spec_dir".into(), WorkflowValue::String(value.into()))].into()
+                    ),
                     &schema,
                     &BTreeMap::new(),
                 )
@@ -96,131 +136,6 @@ mod contract_schema_tests {
                 "generic schema engine must not infer path constraints from field name for {value}"
             );
         }
-    }
-
-    #[test]
-    fn test_schema_def_from_jsonは全type分岐を構築する() {
-        assert_eq!(
-            schema_def_from_json(&serde_json::json!("string")).unwrap(),
-            SchemaDef::String { r#enum: None }
-        );
-        assert_eq!(
-            schema_def_from_json(&serde_json::json!({"type": "boolean"})).unwrap(),
-            SchemaDef::Boolean
-        );
-        assert_eq!(
-            schema_def_from_json(&serde_json::json!({"type": "integer"})).unwrap(),
-            SchemaDef::Integer
-        );
-        assert_eq!(
-            schema_def_from_json(&serde_json::json!({"type": "number"})).unwrap(),
-            SchemaDef::Number
-        );
-        assert_eq!(
-            schema_def_from_json(&serde_json::json!({"type": "array", "items": "thread"})).unwrap(),
-            SchemaDef::Array {
-                items: "thread".to_string()
-            }
-        );
-        assert_eq!(
-            schema_def_from_json(&serde_json::json!({
-                "type": "string",
-                "enum": ["LGTM", "NEEDS_FIX"]
-            }))
-            .unwrap(),
-            SchemaDef::String {
-                r#enum: Some(vec!["LGTM".to_string(), "NEEDS_FIX".to_string()])
-            }
-        );
-
-        let object_schema = schema_def_from_json(&serde_json::json!({
-            "type": "object",
-            "properties": {"verdict": {"type": "string", "enum": ["LGTM"]}},
-            "required": ["verdict"]
-        }))
-        .unwrap();
-        assert!(matches!(object_schema, SchemaDef::Object { .. }));
-    }
-
-    #[test]
-    fn test_schema_def_from_jsonは不正構文を固定する() {
-        for (value, expected) in [
-            (
-                serde_json::json!(true),
-                "schema must be an object or scalar 'string'",
-            ),
-            (
-                serde_json::json!("number"),
-                "scalar schema supports only 'string', got 'number'",
-            ),
-            (
-                serde_json::json!({"type": "array", "items": ""}),
-                "array.items must be a non-empty Contract name",
-            ),
-            (
-                serde_json::json!({"type": "string", "enum": "LGTM"}),
-                "enum must be an array",
-            ),
-            (
-                serde_json::json!({"type": "object", "items": "x"}),
-                "object schema supports only properties and required",
-            ),
-            (
-                serde_json::json!({"type": "object", "future_keyword": false}),
-                "object schema supports only properties and required",
-            ),
-            (
-                serde_json::json!({"type": "boolean", "enum": ["yes"]}),
-                "boolean, integer, and number schemas do not support extra keywords",
-            ),
-            (
-                serde_json::json!({"type": "unknown"}),
-                "unsupported schema type 'unknown'",
-            ),
-        ] {
-            assert_eq!(schema_def_from_json(&value).unwrap_err(), expected);
-        }
-    }
-
-    #[test]
-    fn test_schema_def_from_jsonは全型の未知keywordを拒否する() {
-        for value in [
-            serde_json::json!({"type": "object", "properties": {}, "future_keyword": "x"}),
-            serde_json::json!({"type": "array", "items": "review", "future_keyword": "x"}),
-            serde_json::json!({"type": "string", "enum": ["LGTM"], "future_keyword": "x"}),
-            serde_json::json!({"type": "boolean", "future_keyword": "x"}),
-            serde_json::json!({"type": "integer", "future_keyword": "x"}),
-            serde_json::json!({"type": "number", "future_keyword": "x"}),
-        ] {
-            assert!(
-                schema_def_from_json(&value).is_err(),
-                "unknown keyword must be rejected: {value}"
-            );
-        }
-    }
-
-    #[test]
-    fn test_schema_def_to_json_valueは単一renderを行う() {
-        let schema = object(
-            BTreeMap::from([(
-                "verdict".to_string(),
-                SchemaDef::String {
-                    r#enum: Some(vec!["LGTM".to_string()]),
-                },
-            )]),
-            &["verdict"],
-        );
-
-        assert_eq!(
-            schema_def_to_json_value(&schema),
-            serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "verdict": {"type": "string", "enum": ["LGTM"]}
-                },
-                "required": ["verdict"]
-            })
-        );
     }
 
     #[test]

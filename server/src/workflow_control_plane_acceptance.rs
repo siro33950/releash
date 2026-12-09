@@ -7,14 +7,17 @@ use crate::adaptor::controller::agent_session_wiring::{
     compose_agent_sessions, AgentSessionCompositionInput,
 };
 use crate::adaptor::gateway::local_event_store::{LocalEventStore, LocalEventStoreConfig};
-use crate::adaptor::gateway::workflow::workflow_host::WorkflowRuntimeHost;
 use crate::adaptor::gateway::workflow::WorkflowRuntimeCommandGateway;
 use crate::domain::agent_session::aggregates::AgentSessionLifecycle;
 use crate::domain::provider_lifecycle::{ProviderKind, ProviderLifecycleScope};
 use crate::domain::workflow::{
-    ChildEntry, FacetRefs, FanoutSpec, NodeCompletion, NodeCompletionSignalState, NodeDefinition,
-    NodeExecutionStatus, NodeKind, NodeKindName, RuntimeExecutionState, SchemaDef, SequenceSpec,
-    SessionSpec, WorkflowDefinitionContent, WorkflowError, WorkflowRuntimeSnapshot,
+    ChildEntry, ExecutionStatus, FacetRefs, FanoutSpec, NodeCompletion, NodeCompletionSignalState,
+    NodeDefinition, NodeExecutionStatus, NodeKind, NodeKindName, SchemaDef, SequenceSpec,
+    SessionSpec, WorkflowDefinitionContent, WorkflowError,
+};
+use crate::domain::workflow::{
+    ManagedWorktreeService, WorkflowDefinition, WorkflowDefinitionName,
+    WorkflowDefinitionRepository,
 };
 use crate::domain::workspace_tree::WorkspaceIdentity;
 use crate::domain::workspace_tree::{WorkspaceNodeStatusClassification, WorkspaceTreeRepository};
@@ -23,10 +26,6 @@ use crate::terminal_subscription_acceptance::TerminalSubscriptionHarness as Term
 use crate::usecase::agent_session::{
     AgentSessionLaunchRequest, AgentSessionLaunchUsecase, AgentSessionLifecycleUsecase,
     AgentSessionUsecase,
-};
-use crate::usecase::workflow::runtime_resolver::{
-    ManagedWorktreeResolver, ManagedWorktreeResolverError, WorkflowDefinitionResolver,
-    WorkflowDefinitionResolverError,
 };
 use crate::usecase::workflow::{
     WorkflowRuntimeUsecase, WorkspaceNodeActionResolver, WorkspaceNodeApprovalTarget,
@@ -185,11 +184,20 @@ fn acceptance_session_node(
 }
 
 #[async_trait::async_trait]
-impl WorkflowDefinitionResolver for AcceptanceWorkflowDefinitionResolver {
-    async fn resolve(
+impl WorkflowDefinitionRepository for AcceptanceWorkflowDefinitionResolver {
+    fn get(&self, key: &str) -> Result<WorkflowDefinition, WorkflowError> {
+        Err(WorkflowError::NotFound(key.into()))
+    }
+
+    fn find(&self, _: Option<&str>) -> Result<Option<WorkflowDefinition>, WorkflowError> {
+        Ok(None)
+    }
+
+    async fn get_content_by_name(
         &self,
-        workflow_name: &str,
-    ) -> Result<WorkflowDefinitionContent, WorkflowDefinitionResolverError> {
+        name: &WorkflowDefinitionName,
+    ) -> Result<WorkflowDefinitionContent, WorkflowError> {
+        let workflow_name = name.as_str();
         if workflow_name == DEFAULT_CAP_FANOUT_CLAUDE_WORKFLOW {
             let child_names = (0..DEFAULT_CAP_FANOUT_CHILDREN)
                 .map(|index| format!("review-{index:02}"))
@@ -311,7 +319,7 @@ impl WorkflowDefinitionResolver for AcceptanceWorkflowDefinitionResolver {
                 false,
             ),
             _ => {
-                return Err(WorkflowDefinitionResolverError::InvalidWorkflow(format!(
+                return Err(WorkflowError::Validation(format!(
                     "unknown acceptance workflow '{workflow_name}'"
                 )));
             }
@@ -350,7 +358,7 @@ impl WorkflowDefinitionResolver for AcceptanceWorkflowDefinitionResolver {
     }
 }
 
-struct AcceptanceManagedWorktreeResolver;
+pub(crate) struct AcceptanceManagedWorktreeResolver;
 
 struct AcceptanceWorkspaceNodeActionResolver(Arc<LocalEventStore>);
 
@@ -431,9 +439,9 @@ impl WorkspaceNodeActionResolver for AcceptanceWorkspaceNodeActionResolver {
 }
 
 #[async_trait::async_trait]
-impl ManagedWorktreeResolver for AcceptanceManagedWorktreeResolver {
-    async fn resolve(&self, worktree_path: String) -> Result<String, ManagedWorktreeResolverError> {
-        Ok(worktree_path)
+impl ManagedWorktreeService for AcceptanceManagedWorktreeResolver {
+    async fn resolve(&self, worktree_path: &str) -> Result<String, WorkflowError> {
+        Ok(worktree_path.into())
     }
 }
 
@@ -452,7 +460,6 @@ pub struct WorkflowControlPlaneAcceptanceHost {
     provider_launch: Arc<AgentSessionLaunchUsecase>,
     provider_launch_bindings: Arc<crate::usecase::provider_lifecycle::ProviderLifecycleUsecase>,
     provider_lifecycle: Arc<AgentSessionLifecycleUsecase>,
-    runtime_driver: Arc<WorkflowRuntimeHost>,
     _runtime: Arc<WorkflowRuntimeUsecase>,
     local_api: Arc<LocalApiServer>,
     local_api_base_url: String,
@@ -524,54 +531,69 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
 		.map_err(|error| format!("Provider availability初期化失敗: {error:?}"))?;
 
         let workflows_dir = config.data_dir.join("acceptance-workflows");
-        let mut driver = WorkflowRuntimeHost::new_canonical(
-            workflows_dir.clone(),
-            work.retrying.clone(),
-            Arc::new(AcceptanceWorkflowDefinitionResolver),
-            Arc::new(AcceptanceManagedWorktreeResolver),
-            composition.launch.clone(),
-            composition.initial_instruction.clone(),
-            composition.lifecycle.clone(),
-            composition.availability_reader.clone(),
-            Arc::new(crate::adaptor::gateway::workflow::RepositoryIsolatedWorktreeGateway),
-            crate::adaptor::gateway::daemon::serving(),
-        );
         let node_processes = Arc::new(
             crate::adaptor::gateway::workflow::node_process::WorkflowNodeProcesses::new(
                 terminal.application(),
             ),
         );
-        driver.node_processes = node_processes.clone();
         let dependencies =
             crate::adaptor::gateway::workflow::workflow_host::WorkflowRuntimeDependencies {
                 store: Some(store.clone()),
-                config: None,
                 secrets: None,
                 state_changes: crate::acceptance_test_support::state_subscriptions(),
             };
-        let driver = Arc::new(driver);
-        let startup = crate::adaptor::controller::wiring::wire_workflow_startup(
+        use crate::adaptor::gateway::workflow::{
+            facet_repository::WorkflowFacetFileRepository,
+            node_session_boundary::ProviderWorkflowAgentSessionPort,
+            runtime_command_gateway::{
+                ExecutionTreeFactRepository, NodeDefinitionIds, NodeExecutionIds,
+            },
+            startup_repository::StoredWorkflowStartupRepository,
+        };
+        use crate::usecase::workflow::execution_progress::{
+            ExecutionProgressDependencies, ExecutionProgressUsecase,
+        };
+        let facets = Arc::new(WorkflowFacetFileRepository::new(workflows_dir.clone()));
+        let gateway = Arc::new(WorkflowRuntimeCommandGateway::new(
             dependencies.clone(),
-            driver.clone(),
-        );
-        let gateway = Arc::new(WorkflowRuntimeCommandGateway::new_with_driver(
-            dependencies,
-            driver.clone(),
+            work.retrying.clone(),
         ));
-        let runtime = Arc::new(
-            WorkflowRuntimeUsecase::new_with_worktree_operations(work.retrying.clone(),
-                gateway,
-                Arc::new(
-                    crate::adaptor::gateway::workflow::ExecutionTreeArchiveFactRepository::new(
-                        store.clone(),
-                    ),
-                ),
-                Arc::new(crate::usecase::worktree_operation::WorktreeOperations::new(Arc::new(
-                    crate::adaptor::gateway::repository::worktree_operation::FileWorktreeOperationLocks::new(&config.data_dir),
-                ))),
-                session_tabs,
+        let isolated =
+            Arc::new(crate::adaptor::gateway::workflow::RepositoryIsolatedWorktreeGateway);
+        let progress = ExecutionProgressUsecase::new(ExecutionProgressDependencies {
+            retrying: work.retrying.clone(),
+            trees: Arc::new(ExecutionTreeFactRepository::new(Some(store.clone()))),
+            sessions: Arc::new(ProviderWorkflowAgentSessionPort::new(
+                composition.launch.clone(),
+                composition.initial_instruction.clone(),
+                composition.lifecycle.clone(),
+            )),
+            commands: node_processes.clone(),
+            processes: node_processes,
+            isolated_worktrees: isolated.clone(),
+            facets: facets.clone(),
+            clock: gateway.clone(),
+            secrets: gateway.clone(),
+            node_execution_ids: Arc::new(NodeExecutionIds),
+            definition_ids: Arc::new(NodeDefinitionIds),
+            provider_events: gateway,
+            daemon: crate::adaptor::gateway::daemon::serving(),
+            state_changes: dependencies.state_changes,
+        });
+        let startup = Some(Arc::new(
+            crate::usecase::workflow::startup::WorkflowStartupUsecase::new(
+                Arc::new(StoredWorkflowStartupRepository(store.clone())),
+                progress.clone(),
             ),
-        );
+        ));
+        let runtime = Arc::new(WorkflowRuntimeUsecase::new_with_worktree_operations(
+            work.retrying.clone(), progress,
+            Arc::new(crate::adaptor::gateway::app_config::AppConfig::new(Default::default(), config.data_dir.clone())),
+            Arc::new(crate::adaptor::gateway::workflow::ExecutionTreeArchiveFactRepository::new(store.clone())),
+            Arc::new(crate::usecase::worktree_operation::WorktreeOperations::new(Arc::new(crate::adaptor::gateway::repository::worktree_operation::FileWorktreeOperationLocks::new(&config.data_dir)))),
+            session_tabs, composition.availability_reader.clone(), facets,
+            Arc::new(AcceptanceWorkflowDefinitionResolver), Arc::new(AcceptanceManagedWorktreeResolver)
+        ));
         let workspace_node_commands = Arc::new(WorkspaceNodeCommandUsecase::new(
             Arc::new(AcceptanceWorkspaceNodeActionResolver(store.clone())),
             runtime.clone(),
@@ -659,7 +681,6 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
             provider_launch: composition.launch,
             provider_launch_bindings: composition.provider_lifecycle,
             provider_lifecycle: composition.lifecycle,
-            runtime_driver: driver,
             _runtime: runtime,
             local_api,
             local_api_base_url: format!("http://127.0.0.1:{port}"),
@@ -797,46 +818,47 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
     }
 
     pub async fn workflow_log(&self, execution_id: &str) -> Result<Vec<serde_json::Value>, String> {
-        use crate::usecase::workflow::ports::WorkflowEventRepository;
-        let execution_id = crate::domain::workflow::ExecutionTreeId::new(execution_id.to_string())
+        use crate::adaptor::gateway::local_event_store::{node_events, reader};
+        use crate::adaptor::gateway::workflow::fact_log::FactLogReadBackend;
+        let id = crate::domain::workflow::ExecutionTreeId::new(execution_id)
             .map_err(|error| error.to_string())?;
-        Ok(
-            crate::adaptor::gateway::workflow::WorkflowEventLogRepository::with_store(
-                self.store.clone(),
-            )
-            .read(&execution_id)
-            .await
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .map(|event| {
-                let mut object = match event.payload {
-                    serde_json::Value::Object(object) => object,
-                    other => serde_json::Map::from_iter([("payload".to_string(), other)]),
-                };
-                object.insert("event".to_string(), event.event_kind.into());
-                serde_json::Value::Object(object)
+        let rows = FactLogReadBackend::Live(self.store.clone())
+            .run_indexed(move |connection| {
+                node_events::read_tree(connection, id.as_str())
+                    .map_err(|error| reader::storage_unavailable(&error))
             })
-            .collect(),
-        )
+            .await
+            .map_err(|error| error.to_string())?;
+        rows.into_iter()
+            .map(|row| {
+                let mut payload: serde_json::Map<String, serde_json::Value> =
+                    serde_json::from_str(&row.detail).map_err(|error| error.to_string())?;
+                payload.insert("nodeExecutionId".into(), row.node_execution_id.into());
+                payload.insert("nodeName".into(), row.node_name.into());
+                payload.insert("kind".into(), row.kind.into());
+                payload.insert("attempt".into(), row.attempt.into());
+                payload.insert("event".into(), row.event_type.into());
+                Ok(serde_json::Value::Object(payload))
+            })
+            .collect()
     }
 
     pub async fn execution_direct(
         &self,
         execution_id: &str,
     ) -> Result<Option<AcceptanceWorkflowExecution>, String> {
-        self.runtime_driver
-            .acceptance_state_by_execution_id(
-                &crate::adaptor::gateway::workflow::workflow_host::WorkflowRuntimeDependencies {
-                    store: Some(self.store.clone()),
-                    config: None,
-                    secrets: None,
-                    state_changes: crate::acceptance_test_support::state_subscriptions(),
-                },
-                execution_id,
-            )
+        use crate::adaptor::gateway::workflow::runtime_command_gateway::ExecutionTreeFactRepository;
+        use crate::domain::workflow::{ExecutionTreeId, ExecutionTreeRepository};
+        let id =
+            ExecutionTreeId::new(execution_id.to_owned()).map_err(|error| error.to_string())?;
+        let repository = ExecutionTreeFactRepository::new(Some(self.store.clone()));
+        let tree = repository
+            .find(&id)
             .await
-            .map(|snapshot| snapshot.map(acceptance_execution_from_runtime))
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        Ok(tree
+            .filter(|(tree, _)| tree.is_active())
+            .map(|(tree, _)| acceptance_execution_from_runtime(tree.read_model())))
     }
 
     pub async fn submit(&self, node_execution_id: &str) -> Result<(), String> {
@@ -1113,7 +1135,6 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
             provider_launch,
             provider_launch_bindings,
             provider_lifecycle,
-            runtime_driver,
             _runtime,
             local_api,
             local_api_base_url: _,
@@ -1139,7 +1160,6 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
             provider_launch,
             provider_launch_bindings,
             provider_lifecycle,
-            runtime_driver,
             terminal,
             store,
             execution_reads,
@@ -1166,14 +1186,14 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
 }
 
 fn acceptance_execution_from_runtime(
-    snapshot: WorkflowRuntimeSnapshot,
+    snapshot: crate::domain::workflow::ExecutionTree,
 ) -> AcceptanceWorkflowExecution {
     AcceptanceWorkflowExecution {
-        id: snapshot.execution_id,
-        status: match snapshot.state {
-            RuntimeExecutionState::Running => AcceptanceWorkflowExecutionStatus::Running,
-            RuntimeExecutionState::Completed => AcceptanceWorkflowExecutionStatus::Completed,
-            RuntimeExecutionState::Unreadable(_) => AcceptanceWorkflowExecutionStatus::Unreadable,
+        id: snapshot.id,
+        status: match snapshot.status {
+            ExecutionStatus::Running => AcceptanceWorkflowExecutionStatus::Running,
+            ExecutionStatus::Completed => AcceptanceWorkflowExecutionStatus::Completed,
+            ExecutionStatus::Unreadable => AcceptanceWorkflowExecutionStatus::Unreadable,
         },
         node_executions: snapshot
             .node_executions
@@ -1181,7 +1201,7 @@ fn acceptance_execution_from_runtime(
             .map(|node| {
                 let can_retry = node.can_retry();
                 AcceptanceNodeExecution {
-                    id: node.id,
+                    id: node.id.to_string(),
                     node_name: node.node_name,
                     kind: match node.kind {
                         NodeKindName::Command => AcceptanceNodeKind::Command,
@@ -1210,7 +1230,9 @@ fn acceptance_execution_from_runtime(
                     can_approve: node.status == NodeExecutionStatus::WaitingApproval,
                     can_retry,
                     has_artifact: node.artifact.is_some(),
-                    artifact: node.artifact.map(|artifact| artifact.value),
+                    artifact: node
+                        .artifact
+                        .map(|artifact| fact_codec::workflow_value_to_json(&artifact.value)),
                 }
             })
             .collect(),

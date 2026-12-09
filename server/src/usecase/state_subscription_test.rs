@@ -1692,7 +1692,7 @@ async fn test_実行概要購読_部分失敗も定期再取得し全件回復�
             let failures = if self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
                 vec![(
                     "broken".into(),
-                    crate::domain::workflow::WorkflowError::External("read failed".into()),
+                    crate::domain::workflow::WorkflowError::technical("read failed"),
                 )]
             } else {
                 vec![]

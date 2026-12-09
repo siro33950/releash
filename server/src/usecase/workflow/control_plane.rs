@@ -1,29 +1,31 @@
 use std::sync::Arc;
 
+use crate::domain::app_config::AppConfigRepository;
 use crate::domain::provider_lifecycle::ScopedProviderLifecycleEvent;
 use crate::domain::workflow::entities::workflow_execution::{
-    ExecutionTree as DomainExecutionTree, ProviderStopRejection, SessionResumeAction,
-    TransitionOutcome,
+    AppliedSubmission, ExecutionAdvanceDecision, ExecutionTree as DomainExecutionTree, NodeStart,
+    SessionResumeAction, SubmittedOutput, TransitionOutcome,
 };
 use crate::domain::workflow::services::secret_masker as workflow_secret_masker;
-use crate::domain::workflow::{NodeCompletionSignal, WorkflowError, WorkflowEvent};
+use crate::domain::workflow::{
+    ExecutionTreeId, ExecutionTreeRevision, NodeExecutionId, PendingNodeFact, WorkflowError,
+};
 
 use super::command::{
-    ApprovalCommand, ResumeSessionNodeCommand, RetryNodeCommand, SubmitOutputCommand,
+    ApprovalCommand, ResumeSessionNodeCommand, RetryNodeCommand, SubmitOutputArtifact,
 };
-use super::output_submission as submission;
-use super::runtime_driver::{self, NodeOutcome};
-use super::runtime_error::WorkflowRuntimeError;
-use super::runtime_snapshot::RuntimeCommitSnapshot;
+use super::execution_progress::ExecutionProgressUsecase;
 
 #[derive(Clone)]
 pub struct WorkflowControlPlaneCommit {
     pub(crate) execution_id: String,
+    /// `before` を読んだときの実行木の版。
+    pub(crate) revision: ExecutionTreeRevision,
     pub(crate) before: DomainExecutionTree,
     pub after: DomainExecutionTree,
     pub(crate) transition_outcome: TransitionOutcome,
-    pub workflow_events: Vec<WorkflowEvent>,
-    pub(crate) provider_events: Vec<ScopedProviderLifecycleEvent>,
+    /// 記録する事実（発生順）。
+    pub facts: Vec<PendingNodeFact>,
 }
 
 /// 実行木への記録を終えた provider の Stop。
@@ -34,89 +36,37 @@ pub struct RecordedProviderStop {
 }
 
 struct CommittedProviderStop {
+    execution_id: String,
     worktree_path: String,
-    snapshot: RuntimeCommitSnapshot,
-    outcome: Option<NodeOutcome>,
+    outcome: Option<ExecutionAdvanceDecision>,
+    auto_approval: Option<ApprovalCommand>,
 }
 
-#[async_trait::async_trait]
-pub trait WorkflowControlPlaneGateway: Send + Sync {
-    fn current_timestamp(&self) -> f64;
-
-    fn new_node_execution_id(&self) -> String;
-
-    async fn resolve_workflow_execution_id(
-        &self,
-        node_execution_id: &str,
-    ) -> Result<Option<String>, WorkflowError>;
-
-    async fn load_active_execution(
-        &self,
-        execution_id: &str,
-    ) -> Result<Option<DomainExecutionTree>, WorkflowError>;
-
-    fn node_process_presence(
-        &self,
-        execution: &DomainExecutionTree,
-        node_execution_id: &str,
-    ) -> Result<crate::domain::workflow::NodeProcessPresence, WorkflowError>;
-
-    fn worktree_exists(&self, worktree_path: &str) -> Result<bool, WorkflowError>;
-
-    async fn session_conversation_exists(&self, session_id: &str) -> Result<bool, WorkflowError>;
-
-    async fn resume_session_process(
-        &self,
-        execution_id: &str,
-        node_execution_id: &str,
-        session_id: &str,
-    ) -> Result<(), WorkflowError>;
-
-    async fn register_started_execution_tree(&self, tree_id: &str) -> Result<(), WorkflowError>;
-
-    async fn release_deleted_execution_tree(&self, tree_id: &str) -> Result<(), WorkflowError> {
-        let _ = tree_id;
-        Ok(())
-    }
-
-    /// 対象 node への承認が既に事実として永続化されているか（approval の冪等判定）。
-    async fn approval_persisted(
-        &self,
-        execution_id: &str,
-        node_name: &str,
-        node_execution_id: Option<&str>,
-    ) -> Result<bool, WorkflowError>;
-
-    fn configured_secret_values(&self) -> Vec<String>;
-
-    fn approval_auto_approve_enabled(&self) -> bool {
-        false
-    }
-
-    async fn commit_control_plane(
-        &self,
-        commit: WorkflowControlPlaneCommit,
-    ) -> Result<RuntimeCommitSnapshot, WorkflowError>;
-
-    async fn finish_control_plane_commit(
-        &self,
-        worktree_path: &str,
-        snapshot: &RuntimeCommitSnapshot,
-        outcome: Option<NodeOutcome>,
-    ) -> Result<(), WorkflowError>;
+/// 記録した後の実行木 `after` で、自動承認するなら、その承認の指示を返す。
+fn auto_approval_request(after: &DomainExecutionTree) -> Option<ApprovalCommand> {
+    let target = crate::domain::workflow::services::approval_rules::auto_approval_target(
+        &after.node_executions,
+    )?;
+    Some(ApprovalCommand {
+        execution_id: after.id.clone(),
+        node_name: target.node_name.clone(),
+        node_execution_id: Some(target.id.clone()),
+        comment: None,
+    })
 }
 
 #[derive(Clone)]
 pub struct WorkflowControlPlaneUsecase {
     retrying: std::sync::Arc<crate::usecase::retry::Retrying>,
-    runtime: Arc<dyn WorkflowControlPlaneGateway>,
+    progress: ExecutionProgressUsecase,
+    config: Arc<dyn AppConfigRepository>,
 }
 
 impl WorkflowControlPlaneUsecase {
     async fn commit_control_plane(
         &self,
-        commit: WorkflowControlPlaneCommit,
-    ) -> Result<RuntimeCommitSnapshot, WorkflowError> {
+        commit: &WorkflowControlPlaneCommit,
+    ) -> Result<(), WorkflowError> {
         self.retrying
             .stage(
                 crate::usecase::failure::FailureKey::new(
@@ -124,344 +74,280 @@ impl WorkflowControlPlaneUsecase {
                     &commit.execution_id,
                 ),
                 crate::common::retry::RetryBackoff::CONFLICT,
-                |_| self.runtime.commit_control_plane(commit.clone()),
+                |_| self.progress.commit(commit),
             )
             .await
+            .map(|_| ())
     }
 
     async fn finish_control_plane_commit(
         &self,
         worktree: &str,
-        snapshot: &RuntimeCommitSnapshot,
-        outcome: Option<NodeOutcome>,
+        execution_id: &str,
+        outcome: Option<ExecutionAdvanceDecision>,
     ) -> Result<(), WorkflowError> {
         self.retrying
             .stage(
-                crate::usecase::failure::FailureKey::new(
-                    "workflow_control_plane",
-                    &snapshot.execution_id,
-                ),
+                crate::usecase::failure::FailureKey::new("workflow_control_plane", execution_id),
                 crate::common::retry::RetryBackoff::CONFLICT,
                 |_| {
-                    self.runtime
-                        .finish_control_plane_commit(worktree, snapshot, outcome.clone())
+                    self.progress.finish_control_plane_commit(
+                        worktree,
+                        execution_id,
+                        outcome.clone(),
+                    )
                 },
             )
             .await
     }
 
-    fn node_execution_id_source(&self) -> impl FnMut() -> String {
-        let runtime = Arc::clone(&self.runtime);
-        move || runtime.new_node_execution_id()
+    fn node_execution_id_source(&self) -> impl FnMut() -> NodeExecutionId {
+        let ids = Arc::clone(&self.progress.node_execution_ids);
+        move || ids.next_id()
+    }
+
+    fn definition_id_source(&self) -> impl FnMut() -> crate::domain::workflow::NodeDefinitionId {
+        let definition_ids = Arc::clone(&self.progress.definition_ids);
+        move || definition_ids.next_id()
     }
 
     pub fn new(
         retrying: std::sync::Arc<crate::usecase::retry::Retrying>,
-        runtime: Arc<dyn WorkflowControlPlaneGateway>,
+        progress: ExecutionProgressUsecase,
+        config: Arc<dyn AppConfigRepository>,
     ) -> Self {
-        Self { retrying, runtime }
+        Self {
+            retrying,
+            progress,
+            config,
+        }
+    }
+
+    async fn load_active_execution(
+        &self,
+        execution_id: &str,
+    ) -> Result<Option<(DomainExecutionTree, ExecutionTreeRevision)>, WorkflowError> {
+        self.progress.load_execution_revision(execution_id).await
+    }
+
+    fn node_process_presence(
+        &self,
+        execution: &DomainExecutionTree,
+        node_execution_id: &NodeExecutionId,
+    ) -> Result<crate::domain::workflow::NodeProcessPresence, WorkflowError> {
+        let node = execution
+            .node_execution(node_execution_id)
+            .ok_or_else(|| WorkflowError::NotFound(node_execution_id.to_string()))?;
+        super::read_process_presence(self.progress.processes.as_ref(), execution, Some(node))
+    }
+
+    fn approval_auto_approve_enabled(&self) -> bool {
+        self.config
+            .load()
+            .is_ok_and(|config| config.workflow().approval_auto_approve)
+    }
+
+    /// NodeExecution が属する実行木の ID を返す。見つからないときは None。
+    pub(crate) async fn resolve_workflow_execution_id(
+        &self,
+        node_execution_id: &NodeExecutionId,
+    ) -> Result<Option<String>, WorkflowError> {
+        Ok(self
+            .progress
+            .trees
+            .find_tree_id_of_node(node_execution_id)
+            .await?
+            .map(|id| id.to_string()))
     }
 
     pub async fn resolve_approval(&self, command: ApprovalCommand) -> Result<(), WorkflowError> {
-        super::command::WorkflowRuntimeCommandPreflight.validate_approval(&command)?;
-        super::command::retry_control_plane_conflicts(&self.retrying, &command.execution_id, || {
-            self.resolve_approval_once(command.clone())
+        let tree_id =
+            super::command::WorkflowRuntimeCommandPreflight.validate_approval(&command)?;
+        super::command::retry_control_plane_conflicts(&self.retrying, tree_id.as_str(), || {
+            self.resolve_approval_once(&tree_id, command.clone())
         })
         .await
     }
 
-    async fn resolve_approval_once(&self, command: ApprovalCommand) -> Result<(), WorkflowError> {
-        let current = self
-            .runtime
-            .load_active_execution(&command.execution_id)
+    async fn resolve_approval_once(
+        &self,
+        tree_id: &ExecutionTreeId,
+        command: ApprovalCommand,
+    ) -> Result<(), WorkflowError> {
+        let (current, revision) = self
+            .load_active_execution(tree_id.as_str())
             .await?
             .ok_or_else(|| {
-                WorkflowError::NotFound(format!(
-                    "Workflow execution not found: {}",
-                    command.execution_id
-                ))
+                WorkflowError::NotFound(format!("Workflow execution not found: {tree_id}"))
             })?;
-        let target = match current.resolve_approval_attempt_target(
-            &command.node_name,
-            command.node_execution_id.as_deref(),
-        ) {
-            Ok(target) => target,
-            Err(error) => {
-                if self
-                    .runtime
-                    .approval_persisted(
-                        &command.execution_id,
-                        &command.node_name,
-                        command.node_execution_id.as_deref(),
-                    )
-                    .await?
-                {
-                    return Ok(());
-                }
-                return Err(error);
-            }
+        let Some(target) =
+            current.approval_target(&command.node_name, command.node_execution_id.as_ref())?
+        else {
+            return Ok(());
         };
-        let timestamp = self.runtime.current_timestamp();
+        let timestamp = self.progress.clock.now();
         let event_comment = command.comment.map(|comment| {
             workflow_secret_masker::mask_sensitive_text(
                 &comment,
-                &self.runtime.configured_secret_values(),
+                &self.progress.secrets.secret_values(),
             )
         });
         let mut candidate = current.clone();
         let mut new_id = self.node_execution_id_source();
-        let applied =
-            candidate.apply_approval(&target.node_execution_id, &mut new_id, timestamp)?;
-        let mut workflow_events = vec![WorkflowEvent::ApprovalResolved {
-            execution_id: candidate.id.clone(),
-            node_execution_id: target.node_execution_id.clone(),
-            node_name: target.node_name.clone(),
-            comment: event_comment,
+        let mut new_definition_id = self.definition_id_source();
+        let applied = candidate.apply_approval(
+            &target.node_execution_id,
+            event_comment,
+            &mut new_id,
+            &mut new_definition_id,
             timestamp,
-        }];
-        workflow_events.extend(applied.events);
-        let outcome = runtime_driver::node_outcome_from_advance(&candidate, applied.decision)
-            .map_err(runtime_error_to_workflow_error)?;
+        )?;
+        let outcome = applied.decision;
         let worktree_path = current.worktree_path.clone();
-        let snapshot = self
-            .commit_control_plane(WorkflowControlPlaneCommit {
-                execution_id: command.execution_id,
-                before: current,
-                after: candidate,
-                transition_outcome: TransitionOutcome::Applied,
-                workflow_events,
-                provider_events: Vec::new(),
-            })
+        let commit = WorkflowControlPlaneCommit {
+            execution_id: tree_id.to_string(),
+            revision,
+            before: current,
+            after: candidate,
+            transition_outcome: TransitionOutcome::Applied,
+            facts: applied.facts,
+        };
+        self.commit_control_plane(&commit).await?;
+        self.finish_control_plane_commit(&worktree_path, &commit.after.id, Some(outcome))
             .await?;
-        self.finish_control_plane_commit(&worktree_path, &snapshot, Some(outcome))
-            .await?;
-        self.auto_approve_if_needed(&snapshot).await
+        self.auto_approve_if_needed(auto_approval_request(&commit.after))
+            .await
     }
 
     async fn auto_approve_if_needed(
         &self,
-        snapshot: &RuntimeCommitSnapshot,
+        request: Option<ApprovalCommand>,
     ) -> Result<(), WorkflowError> {
-        if !self.runtime.approval_auto_approve_enabled() {
+        if !self.approval_auto_approve_enabled() {
             return Ok(());
         }
-        let Some(target) = snapshot
-			.node_executions
-			.iter()
-			.find(|attempt| {
-				attempt.status
-					== crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecutionStatus::WaitingApproval
-			})
-		else {
-			return Ok(());
-		};
-        Box::pin(self.resolve_approval(ApprovalCommand {
-            execution_id: snapshot.execution_id.clone(),
-            node_name: target.node_name.clone(),
-            node_execution_id: Some(target.id.clone()),
-            comment: None,
-        }))
-        .await
+        let Some(request) = request else {
+            return Ok(());
+        };
+        Box::pin(self.resolve_approval(request)).await
     }
 
-    pub async fn submit_output(&self, command: SubmitOutputCommand) -> Result<(), WorkflowError> {
+    /// NodeExecution `node_execution_id` への Submit と成果 `artifact` を受け付けて記録し、実行木を進める。
+    pub(crate) async fn submit_output(
+        &self,
+        node_execution_id: NodeExecutionId,
+        artifact: Option<SubmitOutputArtifact>,
+    ) -> Result<(), WorkflowError> {
         super::command::retry_control_plane_conflicts(
             &self.retrying,
-            &command.node_execution_id,
-            || self.submit_output_once(command.clone()),
+            node_execution_id.as_str(),
+            || self.submit_output_once(&node_execution_id, artifact.clone()),
         )
         .await
     }
 
-    async fn submit_output_once(&self, command: SubmitOutputCommand) -> Result<(), WorkflowError> {
-        submission::validate_submit_output_request(&command.node_execution_id)
-            .map_err(runtime_error_to_workflow_error)?;
-
+    async fn submit_output_once(
+        &self,
+        node_execution_id: &NodeExecutionId,
+        artifact: Option<SubmitOutputArtifact>,
+    ) -> Result<(), WorkflowError> {
         let execution_id = self
-            .runtime
-            .resolve_workflow_execution_id(&command.node_execution_id)
+            .resolve_workflow_execution_id(node_execution_id)
             .await?
             .ok_or_else(|| {
-                WorkflowError::NotFound(format!(
-                    "Node execution not found: {}",
-                    command.node_execution_id
-                ))
+                WorkflowError::NotFound(format!("Node execution not found: {node_execution_id}"))
             })?;
 
-        let current = self
-            .runtime
+        let (current, revision) = self
             .load_active_execution(&execution_id)
             .await?
             .ok_or_else(|| {
                 WorkflowError::NotFound(format!(
-                    "Active node execution not found: {}",
-                    command.node_execution_id
+                    "Active node execution not found: {node_execution_id}"
                 ))
             })?;
 
-        let target = submission::validate_submit_target_context(
-            &current,
-            &execution_id,
-            &command.node_execution_id,
-        )
-        .map_err(runtime_error_to_workflow_error)?;
-        let validated_artifact = if let Some(artifact) = command.artifact {
-            submission::validate_artifact_contract_for_workflow(
-                current.workflow_definition()?,
-                &target.node_name,
-                &artifact.contract,
-            )
-            .map_err(runtime_error_to_workflow_error)?;
-            let validated = submission::validate_submission_output_with_secrets(
-                current.workflow_definition()?,
-                &artifact.contract,
-                artifact.value,
-                &self.runtime.configured_secret_values(),
-            )
-            .map_err(runtime_error_to_workflow_error)?;
-            Some((artifact.contract, validated))
-        } else {
-            None
-        };
-        let timestamp = self.runtime.current_timestamp();
-        let mut candidate = current.clone();
-        let submit_signal_applied = match candidate.record_node_completion_signal(
-            &command.node_execution_id,
-            NodeCompletionSignal::Submit,
-            timestamp,
-        ) {
-            TransitionOutcome::Applied => true,
-            TransitionOutcome::AlreadyApplied => false,
-            _ => {
-                return Err(WorkflowError::invalid_state(format!(
-                    "node execution '{}' cannot accept Submit",
-                    command.node_execution_id
-                )))
-            }
-        };
-        if !submit_signal_applied && validated_artifact.is_none() {
-            return Ok(());
-        }
-        let mut events = Vec::new();
-        if submit_signal_applied {
-            events.push(WorkflowEvent::NodeSubmitReceived {
-                execution_id: execution_id.clone(),
-                node_execution_id: command.node_execution_id.clone(),
-                timestamp,
-            });
-        }
-        if let Some((contract, validated)) = validated_artifact {
-            let artifact_outcome = candidate.apply_submitted_output(
-                target.node_name.clone(),
-                &command.node_execution_id,
-                target.attempt,
-                target.session_id,
-                contract.clone(),
-                validated.artifact.clone(),
-                validated.result,
-                timestamp,
-            );
-            match artifact_outcome {
-                TransitionOutcome::Applied => {}
-                TransitionOutcome::NotApplicable => {
-                    return Err(WorkflowError::invalid_state(format!(
-                        "node execution '{}' disappeared during Submit",
-                        command.node_execution_id
-                    )));
-                }
-                _ => {
-                    return Err(WorkflowError::invalid_state(format!(
-                        "node execution '{}' cannot accept Artifact in its current state",
-                        command.node_execution_id
-                    )));
-                }
-            }
-            events.push(submission::artifact_produced_event(
-                &execution_id,
-                &command.node_execution_id,
-                &target.node_name,
-                contract,
-                validated.artifact,
-                None,
-                None,
-                timestamp,
-            ));
-        }
-        let outcome =
-            if submit_signal_applied || candidate.is_delegate_parent(&command.node_execution_id) {
-                let mut new_id = self.node_execution_id_source();
-                let (outcome, handshake_events) = apply_completion_handshake(
-                    &mut candidate,
-                    &command.node_execution_id,
-                    &mut new_id,
-                    timestamp,
-                )?;
-                events.extend(handshake_events);
-                outcome
-            } else {
-                None
-            };
-        let worktree_path = current.worktree_path.clone();
-        let snapshot = self
-            .commit_control_plane(WorkflowControlPlaneCommit {
-                execution_id,
-                before: current,
-                after: candidate,
-                transition_outcome: TransitionOutcome::Applied,
-                workflow_events: events,
-                provider_events: Vec::new(),
+        let target = current.submit_target(node_execution_id)?;
+        let output = artifact
+            .map(|artifact| {
+                SubmittedOutput::validate(
+                    current.workflow_definition()?,
+                    &target.definition_id,
+                    artifact.contract,
+                    artifact.value,
+                    &self.progress.secrets.secret_values(),
+                )
             })
+            .transpose()?;
+        let timestamp = self.progress.clock.now();
+        let mut candidate = current.clone();
+        let mut new_id = self.node_execution_id_source();
+        let mut new_definition_id = self.definition_id_source();
+        let Some(AppliedSubmission {
+            advance: outcome,
+            facts,
+        }) = candidate.accept_submission(
+            node_execution_id,
+            target.node_name,
+            target.attempt,
+            target.session_id,
+            output,
+            &mut new_id,
+            &mut new_definition_id,
+            timestamp,
+        )?
+        else {
+            return Ok(());
+        };
+        let worktree_path = current.worktree_path.clone();
+        let commit = WorkflowControlPlaneCommit {
+            execution_id,
+            revision,
+            before: current,
+            after: candidate,
+            transition_outcome: TransitionOutcome::Applied,
+            facts,
+        };
+        self.commit_control_plane(&commit).await?;
+        self.finish_control_plane_commit(&worktree_path, &commit.after.id, outcome)
             .await?;
-        self.finish_control_plane_commit(&worktree_path, &snapshot, outcome)
-            .await?;
-        self.auto_approve_if_needed(&snapshot).await
+        self.auto_approve_if_needed(auto_approval_request(&commit.after))
+            .await
     }
 
+    /// 利用者による NodeExecution の再実行を受け付けて、新しい attempt を起動する。
+    ///
+    /// 実行木の ID、NodeExecution の ID の順に確かめ、形が正しくなければ `WorkflowError::Validation` で失敗する。
     pub async fn retry_node(&self, command: RetryNodeCommand) -> Result<(), WorkflowError> {
+        let tree_id = ExecutionTreeId::new(command.execution_id)?;
+        let node_execution_id = NodeExecutionId::new(command.node_execution_id)?;
         super::command::retry_control_plane_conflicts(
             &self.retrying,
-            &command.node_execution_id,
-            || self.retry_node_once(command.clone()),
+            node_execution_id.as_str(),
+            || self.retry_node_once(&tree_id, &node_execution_id),
         )
         .await
     }
 
-    async fn retry_node_once(&self, command: RetryNodeCommand) -> Result<(), WorkflowError> {
-        let current = self
-            .runtime
-            .load_active_execution(&command.execution_id)
+    async fn retry_node_once(
+        &self,
+        tree_id: &ExecutionTreeId,
+        node_execution_id: &NodeExecutionId,
+    ) -> Result<(), WorkflowError> {
+        let (current, revision) = self
+            .load_active_execution(tree_id.as_str())
             .await?
             .ok_or_else(|| {
-                WorkflowError::NotFound(format!(
-                    "Workflow execution not found: {}",
-                    command.execution_id
-                ))
+                WorkflowError::NotFound(format!("Workflow execution not found: {tree_id}"))
             })?;
-        let node = current
-            .node_execution(&command.node_execution_id)
-            .ok_or_else(|| {
-                WorkflowError::NotFound(format!(
-                    "Node execution not found: {}",
-                    command.node_execution_id
-                ))
-            })?;
-        let presence = self
-            .runtime
-            .node_process_presence(&current, &command.node_execution_id)?;
-        if !node.can_retry(presence) {
-            return Err(WorkflowError::invalid_state(
-                "Only an unfinished Command without a process can be retried",
-            ));
-        }
-        let path = current
-            .execution_worktree_path(&command.node_execution_id)
-            .ok_or_else(|| WorkflowError::invalid_state("execution worktree is unavailable"))?;
-        if !self.runtime.worktree_exists(path)? {
-            return Err(WorkflowError::invalid_state(
-                "execution worktree does not exist",
-            ));
-        }
-        self.restart_node_attempt(current, command.execution_id, command.node_execution_id)
+        let node = current.node_execution(node_execution_id).ok_or_else(|| {
+            WorkflowError::NotFound(format!("Node execution not found: {node_execution_id}"))
+        })?;
+        let presence = self.node_process_presence(&current, &node.id)?;
+        let path = current.retry_worktree_path(node_execution_id, presence)?;
+        let worktree_exists = self.progress.isolated_worktrees.exists(path).await?;
+        current.admit_retry(node_execution_id, presence, worktree_exists)?;
+        self.restart_node_attempt(current, revision, tree_id.to_string(), node_execution_id)
             .await
     }
 
@@ -469,73 +355,57 @@ impl WorkflowControlPlaneUsecase {
         &self,
         command: ResumeSessionNodeCommand,
     ) -> Result<(), WorkflowError> {
-        crate::domain::workflow::ExecutionTreeId::new(command.execution_id.clone())?;
-        if command.node_execution_id.trim().is_empty() {
-            return Err(WorkflowError::validation(
-                "node_execution_id must not be empty",
-            ));
-        }
+        let tree_id = ExecutionTreeId::new(command.execution_id)?;
+        let node_execution_id = NodeExecutionId::new(command.node_execution_id)?;
         super::command::retry_control_plane_conflicts(
             &self.retrying,
-            &command.node_execution_id,
-            || self.resume_session_node_once(command.clone()),
+            node_execution_id.as_str(),
+            || self.resume_session_node_once(&tree_id, &node_execution_id),
         )
         .await
     }
 
     async fn resume_session_node_once(
         &self,
-        command: ResumeSessionNodeCommand,
+        tree_id: &ExecutionTreeId,
+        node_execution_id: &NodeExecutionId,
     ) -> Result<(), WorkflowError> {
-        let current = self
-            .runtime
-            .load_active_execution(&command.execution_id)
+        let (current, revision) = self
+            .load_active_execution(tree_id.as_str())
             .await?
             .ok_or_else(|| {
-                WorkflowError::NotFound(format!(
-                    "Workflow execution not found: {}",
-                    command.execution_id
-                ))
+                WorkflowError::NotFound(format!("Workflow execution not found: {tree_id}"))
             })?;
-        let node = current
-            .node_execution(&command.node_execution_id)
-            .ok_or_else(|| {
-                WorkflowError::NotFound(format!(
-                    "Node execution not found: {}",
-                    command.node_execution_id
-                ))
-            })?;
-        let presence = self
-            .runtime
-            .node_process_presence(&current, &command.node_execution_id)?;
+        let node = current.node_execution(node_execution_id).ok_or_else(|| {
+            WorkflowError::NotFound(format!("Node execution not found: {node_execution_id}"))
+        })?;
+        let presence = self.node_process_presence(&current, node_execution_id)?;
         let path = current
-            .execution_worktree_path(&command.node_execution_id)
+            .execution_worktree_path(node_execution_id)
             .ok_or_else(|| WorkflowError::invalid_state("execution worktree is unavailable"))?;
-        let worktree_exists = self.runtime.worktree_exists(path)?;
+        let worktree_exists = self.progress.isolated_worktrees.exists(path).await?;
         let conversation_recoverable = match node.session_id.as_deref() {
-            Some(id) => self.runtime.session_conversation_exists(id).await?,
+            Some(id) => {
+                self.progress
+                    .sessions
+                    .has_recoverable_conversation(id)
+                    .await?
+            }
             None => false,
         };
-        match current
-            .session_resume_action(
-                &command.node_execution_id,
-                presence,
-                conversation_recoverable,
-                worktree_exists,
-            )
-            .map_err(|rejection| WorkflowError::invalid_state(rejection.to_string()))?
-        {
+        match current.session_resume_action(
+            node_execution_id,
+            presence,
+            conversation_recoverable,
+            worktree_exists,
+        )? {
             SessionResumeAction::RestartAttempt => {
-                self.restart_node_attempt(current, command.execution_id, command.node_execution_id)
+                self.restart_node_attempt(current, revision, tree_id.to_string(), node_execution_id)
                     .await
             }
             SessionResumeAction::ResumeConversation { session_id, .. } => {
-                self.runtime
-                    .resume_session_process(
-                        &command.execution_id,
-                        &command.node_execution_id,
-                        &session_id,
-                    )
+                self.progress
+                    .resume_session_process(tree_id.as_str(), node_execution_id, &session_id)
                     .await
             }
         }
@@ -544,77 +414,51 @@ impl WorkflowControlPlaneUsecase {
     async fn restart_node_attempt(
         &self,
         current: DomainExecutionTree,
+        revision: ExecutionTreeRevision,
         execution_id: String,
-        node_execution_id: String,
+        node_execution_id: &NodeExecutionId,
     ) -> Result<(), WorkflowError> {
-        let timestamp = self.runtime.current_timestamp();
+        let timestamp = self.progress.clock.now();
         let mut candidate = current.clone();
-        let restarted = candidate
-            .restart_node_attempt_at(
-                &node_execution_id,
-                self.runtime.new_node_execution_id(),
-                timestamp,
-            )
-            .ok_or_else(|| {
-                WorkflowError::invalid_state(format!(
-                    "node execution '{}' is not retryable",
-                    node_execution_id
-                ))
-            })?;
-        let events = vec![
-            WorkflowEvent::NodeRetryRequested {
-                execution_id: execution_id.clone(),
-                node_execution_id,
-                timestamp,
-            },
-            WorkflowEvent::NodeStarted {
-                worktree: restarted.attempt.worktree.clone(),
-                execution_id: execution_id.clone(),
-                node_execution_id: restarted.attempt.id.clone(),
-                node_name: restarted.attempt.node_name.clone(),
-                kind: restarted.attempt.kind,
-                attempt: restarted.attempt.attempt,
-                parent: restarted.attempt.parent.clone(),
-                timestamp,
-            },
-        ];
+        let restarted = candidate.restart_attempt(
+            node_execution_id,
+            self.progress.node_execution_ids.next_id(),
+            timestamp,
+        )?;
         let worktree_path = current.worktree_path.clone();
-        let snapshot = self
-            .commit_control_plane(WorkflowControlPlaneCommit {
-                execution_id,
-                before: current,
-                after: candidate,
-                transition_outcome: TransitionOutcome::Applied,
-                workflow_events: events,
-                provider_events: Vec::new(),
-            })
-            .await?;
+        let commit = WorkflowControlPlaneCommit {
+            execution_id,
+            revision,
+            before: current,
+            after: candidate,
+            transition_outcome: TransitionOutcome::Applied,
+            facts: restarted.facts,
+        };
+        self.commit_control_plane(&commit).await?;
         self.finish_control_plane_commit(
             &worktree_path,
-            &snapshot,
-            Some(NodeOutcome::StartNodes(
-                Box::new(snapshot.clone()),
-                vec![
-                    crate::domain::workflow::entities::workflow_execution::NodeStart::Leaf(
-                        restarted.leaf,
-                    ),
-                ],
-            )),
+            &commit.after.id,
+            Some(ExecutionAdvanceDecision::StartNodes(vec![NodeStart::Leaf(
+                restarted.leaf,
+            )])),
         )
         .await?;
         Ok(())
     }
 
-    /// provider の Stop を実行木に記録する。実行木を先へ進める処理は行わない。
+    /// provider の Stop を実行木に記録する。実行木を先へ進める処理と、provider lifecycle の event の記録は行わない。
+    ///
+    /// 実行木が見つからないとき、`lifecycle_events` が空なら何も記録せずに成功し、
+    /// 空でなければ `WorkflowError::NotFound` で失敗する。
     pub async fn record_provider_stop(
         &self,
         command: crate::usecase::provider_lifecycle::ProviderExecutionTreeStopCommand,
-        lifecycle_events: Vec<ScopedProviderLifecycleEvent>,
+        lifecycle_events: &[ScopedProviderLifecycleEvent],
     ) -> Result<RecordedProviderStop, WorkflowError> {
         super::command::retry_control_plane_conflicts(
             &self.retrying,
             &command.node_execution_id,
-            || self.record_provider_stop_once(command.clone(), lifecycle_events.clone()),
+            || self.record_provider_stop_once(command.clone(), lifecycle_events),
         )
         .await
     }
@@ -631,20 +475,20 @@ impl WorkflowControlPlaneUsecase {
         };
         self.finish_control_plane_commit(
             &committed.worktree_path,
-            &committed.snapshot,
+            &committed.execution_id,
             committed.outcome,
         )
         .await?;
-        self.auto_approve_if_needed(&committed.snapshot).await
+        self.auto_approve_if_needed(committed.auto_approval).await
     }
 
     async fn record_provider_stop_once(
         &self,
         command: crate::usecase::provider_lifecycle::ProviderExecutionTreeStopCommand,
-        lifecycle_events: Vec<ScopedProviderLifecycleEvent>,
+        lifecycle_events: &[ScopedProviderLifecycleEvent],
     ) -> Result<RecordedProviderStop, WorkflowError> {
-        let active = self.runtime.load_active_execution(&command.tree_id).await?;
-        let Some(current) = active else {
+        let active = self.load_active_execution(&command.tree_id).await?;
+        let Some((current, revision)) = active else {
             if lifecycle_events.is_empty() {
                 return Ok(RecordedProviderStop { committed: None });
             }
@@ -653,98 +497,45 @@ impl WorkflowControlPlaneUsecase {
                 command.tree_id
             )));
         };
-        let timestamp = self.runtime.current_timestamp();
+        let node_execution_id = NodeExecutionId::new(command.node_execution_id.clone())?;
+        let timestamp = self.progress.clock.now();
         let mut candidate = current.clone();
-        let provider_stop_outcome = match candidate.record_provider_stop(
-            &command.node_execution_id,
-            &command.agent_session_id,
-            timestamp,
-        ) {
-            Ok(accepted) => accepted.node_signal,
-            Err(ProviderStopRejection::NodeExecutionNotFound) => {
-                return Err(WorkflowError::invalid_state(format!(
-                    "node execution '{}' is not part of workflow '{}'",
-                    command.node_execution_id, command.tree_id
-                )))
-            }
-            Err(ProviderStopRejection::SessionDoesNotOwnAttempt) => {
-                return Err(WorkflowError::invalid_state(format!(
-                    "AgentSession '{}' does not own node execution '{}'",
-                    command.agent_session_id, command.node_execution_id
-                )))
-            }
-        };
-        let mut workflow_events = vec![WorkflowEvent::NodeStopReceived {
-            execution_id: command.tree_id.clone(),
-            node_execution_id: command.node_execution_id.clone(),
-            timestamp,
-        }];
-        let outcome = if provider_stop_outcome == TransitionOutcome::Applied {
-            let mut new_id = self.node_execution_id_source();
-            let (outcome, events) = apply_completion_handshake(
-                &mut candidate,
-                &command.node_execution_id,
+        let mut new_id = self.node_execution_id_source();
+        let mut new_definition_id = self.definition_id_source();
+        let accepted = candidate
+            .record_provider_stop(
+                &node_execution_id,
+                &command.agent_session_id,
                 &mut new_id,
+                &mut new_definition_id,
                 timestamp,
-            )?;
-            workflow_events.extend(events);
-            outcome
-        } else {
-            None
-        };
+            )
+            .map_err(|rejection| {
+                rejection.into_workflow_error(
+                    &command.tree_id,
+                    &node_execution_id,
+                    &command.agent_session_id,
+                )
+            })?;
+        let outcome = accepted.advance;
         let worktree_path = current.worktree_path.clone();
-        let snapshot = self
-            .commit_control_plane(WorkflowControlPlaneCommit {
-                execution_id: command.tree_id,
-                before: current,
-                after: candidate,
-                transition_outcome: provider_stop_outcome,
-                workflow_events,
-                provider_events: lifecycle_events,
-            })
-            .await?;
+        let commit = WorkflowControlPlaneCommit {
+            execution_id: command.tree_id,
+            revision,
+            before: current,
+            after: candidate,
+            transition_outcome: accepted.node_signal,
+            facts: accepted.facts,
+        };
+        self.commit_control_plane(&commit).await?;
         Ok(RecordedProviderStop {
             committed: Some(CommittedProviderStop {
+                execution_id: commit.after.id.clone(),
                 worktree_path,
-                snapshot,
                 outcome,
+                auto_approval: auto_approval_request(&commit.after),
             }),
         })
-    }
-}
-
-fn apply_completion_handshake(
-    execution: &mut DomainExecutionTree,
-    node_execution_id: &str,
-    new_id: &mut dyn FnMut() -> String,
-    timestamp: f64,
-) -> Result<(Option<NodeOutcome>, Vec<WorkflowEvent>), WorkflowError> {
-    let applied =
-        execution.apply_node_completion_handshake(node_execution_id, new_id, timestamp)?;
-    let outcome = applied
-        .advance
-        .map(|advance| runtime_driver::node_outcome_from_advance(execution, advance))
-        .transpose()
-        .map_err(runtime_error_to_workflow_error)?;
-    Ok((outcome, applied.events))
-}
-
-fn runtime_error_to_workflow_error(error: WorkflowRuntimeError) -> WorkflowError {
-    match error {
-        WorkflowRuntimeError::InvalidWorkflow(message)
-        | WorkflowRuntimeError::ValidationError(message) => WorkflowError::validation(message),
-        WorkflowRuntimeError::Store(kind) => WorkflowError::Store(kind),
-        WorkflowRuntimeError::Technical(stopped) => WorkflowError::Technical(stopped),
-        WorkflowRuntimeError::ExecutionNotFound(message)
-        | WorkflowRuntimeError::SessionNotFound(message) => WorkflowError::NotFound(message),
-        WorkflowRuntimeError::InvalidState(message) => WorkflowError::InvalidState(message),
-        WorkflowRuntimeError::Conflict(message) => WorkflowError::Conflict(message),
-        WorkflowRuntimeError::UnauthorizedWorktree(message) => WorkflowError::validation(message),
-        WorkflowRuntimeError::UnauthorizedApprovalTarget(message) => {
-            WorkflowError::UnauthorizedApprovalTarget(message)
-        }
-        WorkflowRuntimeError::SessionStore(message)
-        | WorkflowRuntimeError::AgentSession(message) => WorkflowError::external(message),
     }
 }
 

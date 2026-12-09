@@ -25,7 +25,7 @@ fn validate_execution_id_table_accepts_uuid_and_rejects_invalid_inputs() {
     for input in accepted {
         // When / Then
         assert!(
-            crate::domain::workflow::WorkflowExecutionId::new(input).is_ok(),
+            crate::domain::workflow::ExecutionTreeId::new(input).is_ok(),
             "valid UUID must be accepted: {input}"
         );
     }
@@ -46,7 +46,7 @@ fn validate_execution_id_table_accepts_uuid_and_rejects_invalid_inputs() {
     ];
     for input in rejected {
         assert!(
-            crate::domain::workflow::WorkflowExecutionId::new(input).is_err(),
+            crate::domain::workflow::ExecutionTreeId::new(input).is_err(),
             "invalid execution_id must be rejected: {input:?}"
         );
     }

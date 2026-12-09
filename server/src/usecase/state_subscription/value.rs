@@ -79,7 +79,10 @@ pub enum StateValue {
         )>,
     ),
     WorkflowExecution(Option<crate::domain::workflow::ExecutionTree>),
-    WorkflowOutput(Option<crate::usecase::workflow::WorkflowGetOutputResult>),
+    /// Node が最後に出した Artifact。Artifact がまだ無いときは None。
+    WorkflowOutput(Option<crate::domain::workflow::Artifact>),
+    /// Artifact を読もうとした実行木が無い。
+    WorkflowOutputTreeNotFound,
     ReviewSessionThreads(Option<Vec<crate::domain::comment::Thread>>),
     ReviewSessionThread(Option<crate::domain::comment::Thread>),
     ReviewSessionThreadHistory(Option<Vec<crate::domain::comment::ReviewHistoryEntry>>),

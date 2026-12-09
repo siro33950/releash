@@ -14,20 +14,28 @@ use delegate::{DelegatePhase, DelegateRuntime};
 pub mod scope;
 
 mod artifact_replay;
+mod progress;
+pub use progress::{
+    AppliedSubmission, DelegateContinuation, LeafLaunch, NodePreparation, NodeWorktreePreparation,
+    ReconciliationStep, StartupRetryRestart, SubmittedOutput,
+};
+mod replayed_facts;
+mod runtime_failure;
 mod terminal_replay;
 pub(crate) mod worktree;
 
 use std::collections::HashMap;
 
 use crate::domain::workflow::services::{
-    reference as workflow_reference, routing as workflow_routing, transition as workflow_transition,
+    reference as workflow_reference, transition as workflow_transition,
 };
 use crate::domain::workflow::value_objects::{
-    ExecutionParentRef, ExecutionTreeLaunch, NodeCompletionSignal, NodeCompletionSignalState,
-    NodeDefinition, NodeHistoryEntry, NodeKindName, RuntimeArtifact, RuntimeExecutionState,
-    TokenUsage, WorkflowDefinitionContent,
+    ExecutionParentRef, ExecutionTreeLaunch, ItemDefinitionRecord, NodeCompletionSignal,
+    NodeCompletionSignalState, NodeDefinitionId, NodeExecutionId, NodeHistoryEntry, NodeKindName,
+    ResolvedFanoutSpec, ResolvedNodeDefinition, ResolvedWorkflowDefinition, RuntimeArtifact,
+    TokenUsage,
 };
-use crate::domain::workflow::WorkflowEvent;
+use crate::domain::workflow::{NodeFact, PendingNodeFact, RuntimeExecutionState, WorkflowValue};
 
 pub use crate::domain::workflow::NodeExecutionStatus as RuntimeNodeExecutionStatus;
 
@@ -35,25 +43,26 @@ pub use scope::{FanoutScopeRuntime, ScopeRuntime, ScopeRuntimeKind, SequenceScop
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FanoutChildRuntime {
-    pub node_execution_id: String,
-    pub node_name: String,
+    pub node_execution_id: NodeExecutionId,
+    /// この slot が実行する Node の定義。`items` のある Fanout では item ごとの定義である。
+    pub definition_id: NodeDefinitionId,
     pub session_id: String,
     pub state: FanoutChildRuntimeState,
     pub result: Option<String>,
-    pub artifact: Option<serde_json::Value>,
+    pub artifact: Option<WorkflowValue>,
     pub contract: Option<String>,
     pub token_usage: TokenUsage,
     pub attempt: u32,
     pub completed_at: Option<f64>,
     /// この slot へ供給された items 要素（retry 時の再束縛に使う）。
-    pub item: Option<serde_json::Value>,
+    pub item: Option<WorkflowValue>,
 }
 
 impl FanoutChildRuntime {
     pub fn complete(
         &mut self,
         result: Option<String>,
-        artifact: Option<serde_json::Value>,
+        artifact: Option<WorkflowValue>,
         contract: Option<String>,
         token_usage: TokenUsage,
         completed_at: f64,
@@ -98,19 +107,19 @@ pub struct WorkflowDefaults;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewlyTerminalSession {
-    pub node_execution_id: String,
+    pub node_execution_id: NodeExecutionId,
     pub agent_session_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ApprovalAttemptTarget {
-    pub node_execution_id: String,
+    pub node_execution_id: NodeExecutionId,
     pub node_name: String,
     pub kind: NodeKindName,
     pub session_id: Option<String>,
     pub attempt: u32,
     pub parent: Option<ExecutionParentRef>,
-    pub artifact: Option<serde_json::Value>,
+    pub artifact: Option<WorkflowValue>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,12 +152,21 @@ impl std::fmt::Display for SessionResumeRejection {
     }
 }
 
+impl From<SessionResumeRejection> for crate::domain::workflow::WorkflowError {
+    fn from(rejection: SessionResumeRejection) -> Self {
+        Self::invalid_state(rejection.to_string())
+    }
+}
+
 /// One node attempt held inside the execution aggregate.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RuntimeNodeExecution {
     pub worktree: Option<crate::domain::workflow::IsolatedWorktree>,
-    pub id: String,
+    pub id: NodeExecutionId,
     pub execution_id: String,
+    /// この NodeExecution が実行する Node の定義。
+    pub definition_id: NodeDefinitionId,
+    /// 定義の表示名。
     pub node_name: String,
     pub kind: NodeKindName,
     pub attempt: u32,
@@ -158,12 +176,12 @@ pub struct RuntimeNodeExecution {
     ///
     /// 置き換えられた実行の `status` は `Completed` である。
     /// 成果を出して完了した実行と区別するときは、この値を見る。
-    pub superseded_by: Option<String>,
+    pub superseded_by: Option<NodeExecutionId>,
     pub session_id: Option<String>,
     pub display_command: Option<String>,
     pub shell: Option<String>,
     pub cwd: Option<String>,
-    pub artifact: Option<serde_json::Value>,
+    pub artifact: Option<WorkflowValue>,
     /// 完了前に記録された結果 summary（親スコープを持たない root leaf でも
     /// 保持されるよう node 自身が持つ）。
     pub result_summary: Option<String>,
@@ -175,10 +193,12 @@ pub struct RuntimeNodeExecution {
 }
 
 /// 新しい attempt の実行の ID から、それが置き換えた古い実行の ID への対応。
-pub fn predecessors_by_successor(executions: &[RuntimeNodeExecution]) -> HashMap<&str, &str> {
+pub fn predecessors_by_successor(
+    executions: &[RuntimeNodeExecution],
+) -> HashMap<&NodeExecutionId, &NodeExecutionId> {
     executions
         .iter()
-        .filter_map(|node| Some((node.superseded_by.as_deref()?, node.id.as_str())))
+        .filter_map(|node| Some((node.superseded_by.as_ref()?, &node.id)))
         .collect()
 }
 
@@ -195,11 +215,15 @@ impl RuntimeNodeExecution {
     ///
     /// 進む実行だけを置き換えられる。完了した実行と、既に置き換えられた実行には適用しない。
     /// `status` を `Completed` にし、完了の時刻を `timestamp` にする。
-    pub fn supersede(&mut self, successor_id: &str, timestamp: f64) -> TransitionOutcome {
+    pub fn supersede(
+        &mut self,
+        successor_id: &NodeExecutionId,
+        timestamp: f64,
+    ) -> TransitionOutcome {
         if !self.is_active() {
             return TransitionOutcome::NotApplicable;
         }
-        self.superseded_by = Some(successor_id.to_owned());
+        self.superseded_by = Some(successor_id.clone());
         self.status = RuntimeNodeExecutionStatus::Completed;
         self.completed_at = Some(timestamp);
         TransitionOutcome::Applied
@@ -208,7 +232,7 @@ impl RuntimeNodeExecution {
     /// 成果を出して完了した実行か。新しい attempt に置き換えられた実行は含まない。
     pub fn completed_with_result(&self) -> bool {
         self.status
-            .completed_with_result(self.superseded_by.as_deref())
+            .completed_with_result(self.superseded_by.as_ref())
     }
 
     pub fn can_start_process(&self) -> bool {
@@ -323,7 +347,7 @@ impl RuntimeNodeExecution {
 
     pub fn complete(
         &mut self,
-        artifact: Option<serde_json::Value>,
+        artifact: Option<WorkflowValue>,
         token_usage: Option<TokenUsage>,
         completed_at: f64,
     ) -> TransitionOutcome {
@@ -363,16 +387,14 @@ impl RuntimeNodeExecution {
     }
 }
 
-/// Function-scoped restore input for the aggregate.
+/// 開始した直後の実行木を作る入力。
 ///
-/// Gateways may construct this DTO from durable events or snapshots, but must
-/// not retain it as mutable execution state.
+/// NodeExecution とスコープは持たない。開始の操作と事実の再生だけが、実行木に
+/// NodeExecution とスコープを足す。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExecutionTreeRestore {
     pub id: String,
-    pub workflow: WorkflowDefinitionContent,
-    pub state: RuntimeExecutionState,
-    pub node_history: Vec<NodeHistoryEntry>,
+    pub workflow: ResolvedWorkflowDefinition,
     pub workflow_defaults: WorkflowDefaults,
     pub worktree_path: String,
     pub workspace_identity: String,
@@ -380,19 +402,15 @@ pub struct ExecutionTreeRestore {
     pub launched_as: ExecutionTreeLaunch,
     pub started_at: f64,
     pub updated_at: f64,
-    pub current_session_id: Option<String>,
-    pub scopes: Vec<ScopeRuntime>,
-    pub node_executions: Vec<RuntimeNodeExecution>,
     pub request: Option<String>,
 }
 
-impl Default for ExecutionTreeRestore {
-    fn default() -> Self {
+impl ExecutionTreeRestore {
+    /// 定義 `workflow` に従う実行木を作る入力。
+    pub fn started(id: String, workflow: ResolvedWorkflowDefinition) -> Self {
         Self {
-            id: String::new(),
-            workflow: WorkflowDefinitionContent::default(),
-            state: RuntimeExecutionState::Running,
-            node_history: Vec::new(),
+            id,
+            workflow,
             workflow_defaults: WorkflowDefaults,
             worktree_path: String::new(),
             workspace_identity: String::new(),
@@ -400,9 +418,6 @@ impl Default for ExecutionTreeRestore {
             launched_as: ExecutionTreeLaunch::Workflow,
             started_at: 0.0,
             updated_at: 0.0,
-            current_session_id: None,
-            scopes: Vec::new(),
-            node_executions: Vec::new(),
             request: None,
         }
     }
@@ -430,11 +445,16 @@ pub enum NodeCompletionHandshakeDecision {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppliedNodeCompletionHandshake {
     pub advance: Option<ExecutionAdvanceDecision>,
-    pub events: Vec<WorkflowEvent>,
+    /// 記録する事実（発生順）。
+    pub facts: Vec<PendingNodeFact>,
+    /// この握手で NodeExecution が完了したか。
+    pub completed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeSubmitTarget {
+    /// 提出先の NodeExecution が実行する Node の定義。
+    pub definition_id: NodeDefinitionId,
     pub node_name: String,
     pub session_id: Option<String>,
     pub attempt: u32,
@@ -446,6 +466,50 @@ pub struct RestartedNodeAttempt {
     pub fanout_child: bool,
     /// 再起動対象の leaf 起動情報（束縛は再解決済み）。
     pub leaf: LeafStart,
+    /// 記録する事実。再実行の指示（`RetryRequested`）、新しい attempt の開始の順に並ぶ。
+    pub facts: Vec<PendingNodeFact>,
+}
+
+/// Command の実行結果を受け付けられなかった理由。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandOutputRejection {
+    /// 定義が承認を求めているが、NodeExecution `node_execution_id` を承認待ちにできない。
+    CannotWaitForApproval { node_execution_id: NodeExecutionId },
+    /// 成果の事実の作成か、実行木の前進が失敗した。
+    Workflow(crate::domain::workflow::WorkflowError),
+}
+
+impl std::fmt::Display for CommandOutputRejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::CannotWaitForApproval { node_execution_id } => write!(
+                f,
+                "command NodeExecution '{node_execution_id}' cannot wait for approval"
+            ),
+            Self::Workflow(error) => error.fmt(f),
+        }
+    }
+}
+
+impl From<CommandOutputRejection> for crate::domain::workflow::WorkflowError {
+    /// 承認待ちにできないときは `InvalidState`、それ以外は元の失敗をそのまま返す。
+    fn from(rejection: CommandOutputRejection) -> Self {
+        match rejection {
+            CommandOutputRejection::CannotWaitForApproval { .. } => {
+                Self::invalid_state(rejection.to_string())
+            }
+            CommandOutputRejection::Workflow(error) => error,
+        }
+    }
+}
+
+/// Command の実行結果を受け付けた結果。
+#[derive(Debug, Clone, PartialEq)]
+pub struct AppliedCommandOutput {
+    /// 実行木の前進。承認待ちに入ったときは持たない。
+    pub advance: Option<ExecutionAdvanceDecision>,
+    /// 記録する事実。成果（`ArtifactProduced`）を先頭に、発生順に並ぶ。
+    pub facts: Vec<PendingNodeFact>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -455,17 +519,23 @@ pub enum NodeSubmitRejection {
     AttemptNotCurrent,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderStopRejection {
     NodeExecutionNotFound,
     SessionDoesNotOwnAttempt,
+    /// Stop に続く完了の握手か、Stop の事実の作成が失敗した。
+    Workflow(crate::domain::workflow::WorkflowError),
 }
 
 /// agent の Stop を受理した結果。Stop は Node の状態に関係なく agent の事実として記録し、
 /// `node_signal` は Node の完了シグナルとしての結果を表す。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ProviderStopAccepted {
     pub node_signal: TransitionOutcome,
+    /// Stop で完了の握手を進めたときの、実行木の前進。
+    pub advance: Option<ExecutionAdvanceDecision>,
+    /// 記録する事実。Stop の事実（`StopReceived`）を先頭に、握手に伴う事実が続く。
+    pub facts: Vec<PendingNodeFact>,
 }
 
 /// Stable rejection reasons returned by aggregate admission methods.
@@ -474,6 +544,8 @@ pub enum TransitionRejection {
     MissingRepositoryRoot,
     NotActive,
     ArtifactNotAccepted,
+    /// 渡された表示名か種別が、定義のものと違う。
+    DefinitionMismatch,
 }
 
 /// Replay outcomes distinguish valid application, idempotency, and contradiction.
@@ -485,22 +557,23 @@ pub enum ReplayOutcome {
 
 /// 完了伝播の出力先。
 ///
-/// live 経路は追記イベントと Node 起動要求を収集し、fold（事実からの導出）は
+/// live 経路は記録する事実と Node 起動要求を収集し、fold（事実からの導出）は
 /// 状態効果のみを適用する。導出では前進（次 leaf の起動）を行わない —
 /// 実際に起きた起動は事実列自身が started として語る。
 enum AdvanceEffects<'a> {
     Live {
-        new_id: &'a mut dyn FnMut() -> String,
-        events: &'a mut Vec<WorkflowEvent>,
+        new_id: &'a mut dyn FnMut() -> NodeExecutionId,
+        new_definition_id: &'a mut dyn FnMut() -> crate::domain::workflow::NodeDefinitionId,
+        facts: &'a mut Vec<PendingNodeFact>,
         starts: &'a mut Vec<NodeStart>,
     },
     Derive,
 }
 
 impl AdvanceEffects<'_> {
-    fn emit(&mut self, event: WorkflowEvent) {
-        if let Self::Live { events, .. } = self {
-            events.push(event);
+    fn emit(&mut self, fact: PendingNodeFact) {
+        if let Self::Live { facts, .. } = self {
+            facts.push(fact);
         }
     }
 }
@@ -527,7 +600,10 @@ impl TryFrom<NodeKindName> for LeafKind {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompositePreparation {
-    pub node_execution_id: String,
+    pub node_execution_id: NodeExecutionId,
+    /// 準備する合成子の定義。
+    pub definition_id: NodeDefinitionId,
+    /// 定義の表示名。
     pub node_name: String,
 }
 
@@ -539,7 +615,7 @@ pub enum NodeStart {
 }
 
 impl NodeStart {
-    pub fn node_execution_id(&self) -> &str {
+    pub fn node_execution_id(&self) -> &NodeExecutionId {
         match self {
             Self::Leaf(leaf) => &leaf.node_execution_id,
             Self::PrepareComposite(composite) => &composite.node_execution_id,
@@ -568,15 +644,18 @@ fn expect_leaf(start: &NodeStart) -> &LeafStart {
 }
 
 /// 起動すべき leaf（Session / Command）実行。束縛は起動時に確定した値。
+///
+/// 起動する Node の定義は、NodeExecution `node_execution_id` が持つ定義である。
 #[derive(Debug, Clone, PartialEq)]
 pub struct LeafStart {
-    pub node_execution_id: String,
+    pub node_execution_id: NodeExecutionId,
+    /// 定義の表示名。
     pub node_name: String,
     pub kind: LeafKind,
     /// 起動時に解決された入力パラメータ束縛（宣言順）。
-    pub bindings: Vec<(String, serde_json::Value)>,
+    pub bindings: Vec<(String, WorkflowValue)>,
     /// fanout 展開の子なら、その items 要素。
-    pub item: Option<serde_json::Value>,
+    pub item: Option<WorkflowValue>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -587,32 +666,45 @@ pub enum ExecutionAdvanceDecision {
     StartNodes(Vec<NodeStart>),
 }
 
-/// 前進の適用結果: 起動対象と、追記すべきイベント列（発生順）。
+/// 前進の適用結果: 起動対象と、記録する事実（発生順）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppliedAdvance {
     pub decision: ExecutionAdvanceDecision,
-    pub events: Vec<WorkflowEvent>,
+    pub facts: Vec<PendingNodeFact>,
 }
 
 /// 導出状態にあるが、まだ実行されていない前進（reconciliation の検出結果）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PendingAdvance {
     Delegate {
-        node_execution_id: String,
+        node_execution_id: NodeExecutionId,
     },
     /// 完了済みの子からの前進（次の子の started が無い）。
     AfterChild {
-        scope_id: String,
-        child_name: String,
+        scope_id: NodeExecutionId,
+        /// 完了した子の定義。
+        child: NodeDefinitionId,
     },
     /// 合成子は開始済みだが実効 entry の子が未開始。
     StartEntry {
-        scope_id: String,
+        scope_id: NodeExecutionId,
     },
     /// fanout の展開が途中で途切れている（欠けている展開座標がある）。
     ExpandFanout {
-        scope_id: String,
+        scope_id: NodeExecutionId,
     },
+}
+
+impl PendingAdvance {
+    /// 前進が進める NodeExecution かスコープの ID。
+    pub fn scope_id(&self) -> &NodeExecutionId {
+        match self {
+            PendingAdvance::Delegate { node_execution_id } => node_execution_id,
+            PendingAdvance::StartEntry { scope_id }
+            | PendingAdvance::ExpandFanout { scope_id }
+            | PendingAdvance::AfterChild { scope_id, .. } => scope_id,
+        }
+    }
 }
 
 use crate::domain::workflow::services::history::PendingRestart;
@@ -624,8 +716,9 @@ pub struct ExecutionTree {
     runtime: ExecutionTreeView,
     archive: Option<crate::domain::workflow::ArchiveRequestedFact>,
     pending_restart: Option<PendingRestart>,
-    delegates: HashMap<String, DelegateRuntime>,
-    pending_empty_fanout: Option<String>,
+    delegates: HashMap<NodeExecutionId, DelegateRuntime>,
+    pending_empty_fanout: Option<NodeExecutionId>,
+    replayed: replayed_facts::ReplayedFacts,
 }
 
 /// Read-only runtime view exposed by the aggregate.
@@ -637,7 +730,8 @@ pub struct ExecutionTree {
 pub struct ExecutionTreeView {
     pub id: String,
     pub workflow_name: String,
-    pub workflow: Option<WorkflowDefinitionContent>,
+    /// 実行が従う workflow 定義。`items` のある Fanout が作った item ごとの定義を含む。
+    pub workflow: Option<ResolvedWorkflowDefinition>,
     pub node_history: Vec<NodeHistoryEntry>,
     pub workflow_defaults: WorkflowDefaults,
     pub worktree_path: String,
@@ -672,7 +766,7 @@ impl std::ops::DerefMut for ExecutionTree {
 impl ExecutionTree {
     pub fn validate_command_attempt(
         &self,
-        node_execution_id: &str,
+        node_execution_id: &NodeExecutionId,
         node_name: &str,
         attempt: u32,
     ) -> Result<(), &'static str> {
@@ -696,7 +790,7 @@ impl ExecutionTree {
 
     pub fn workflow_definition(
         &self,
-    ) -> Result<&WorkflowDefinitionContent, crate::domain::workflow::WorkflowError> {
+    ) -> Result<&ResolvedWorkflowDefinition, crate::domain::workflow::WorkflowError> {
         self.runtime.workflow.as_ref().ok_or_else(|| {
             crate::domain::workflow::WorkflowError::invalid_state(
                 "terminal execution has no workflow definition",
@@ -704,32 +798,53 @@ impl ExecutionTree {
         })
     }
 
-    pub fn node_definition(&self, name: &str) -> Option<&NodeDefinition> {
-        self.runtime.workflow.as_ref()?.node_by_name(name)
+    /// ID で Node の定義を引く。item ごとの定義も引ける。
+    pub fn node_definition(&self, id: &NodeDefinitionId) -> Option<&ResolvedNodeDefinition> {
+        self.runtime.workflow.as_ref()?.node(id)
     }
 
-    /// Restores a lifecycle snapshot before replaying subsequent durable facts.
-    #[cfg(test)]
-    pub fn restore(state: RuntimeExecutionState) -> Self {
+    /// 新しい実行木を作る。NodeExecution はまだ無い。
+    ///
+    /// workspace の同定には worktree の path を使う。開始時刻と更新時刻は `started_at` にする。
+    pub fn create(
+        id: crate::domain::workflow::ExecutionTreeId,
+        workflow: ResolvedWorkflowDefinition,
+        worktree_path: String,
+        repository_root: String,
+        request: Option<String>,
+        started_at: f64,
+    ) -> Self {
         Self::restore_runtime(ExecutionTreeRestore {
-            state,
-            ..ExecutionTreeRestore::default()
+            id: id.as_str().into(),
+            workflow,
+            workflow_defaults: WorkflowDefaults,
+            workspace_identity: worktree_path.clone(),
+            worktree_path,
+            repository_root: Some(repository_root),
+            request,
+            started_at,
+            updated_at: started_at,
+            launched_as: ExecutionTreeLaunch::Workflow,
         })
     }
 
-    /// Restores the entire execution aggregate from a durable projection.
+    /// 開始した直後の実行木を作る。
+    ///
+    /// 状態は実行中で、NodeExecution とスコープは無い。続きの状態は、開始の操作
+    /// （`start_root`）か、事実の再生で作る。
     pub fn restore_runtime(restore: ExecutionTreeRestore) -> Self {
         Self {
-            state: restore.state,
+            state: RuntimeExecutionState::Running,
             archive: None,
             pending_restart: None,
             delegates: HashMap::new(),
             pending_empty_fanout: None,
+            replayed: Default::default(),
             runtime: ExecutionTreeView {
                 id: restore.id,
-                workflow_name: restore.workflow.name.clone(),
+                workflow_name: restore.workflow.name().to_string(),
                 workflow: Some(restore.workflow),
-                node_history: restore.node_history,
+                node_history: Vec::new(),
                 workflow_defaults: restore.workflow_defaults,
                 worktree_path: restore.worktree_path,
                 workspace_identity: restore.workspace_identity,
@@ -737,9 +852,9 @@ impl ExecutionTree {
                 launched_as: restore.launched_as,
                 started_at: restore.started_at,
                 updated_at: restore.updated_at,
-                current_session_id: restore.current_session_id,
-                scopes: restore.scopes,
-                node_executions: restore.node_executions,
+                current_session_id: None,
+                scopes: Vec::new(),
+                node_executions: Vec::new(),
                 request: restore.request,
             },
         }
@@ -797,21 +912,24 @@ impl ExecutionTree {
         &self.runtime.node_executions
     }
 
-    pub fn scope(&self, scope_id: &str) -> Option<&ScopeRuntime> {
+    pub fn scope(&self, scope_id: &NodeExecutionId) -> Option<&ScopeRuntime> {
         self.runtime
             .scopes
             .iter()
             .find(|scope| scope.node_execution_id == scope_id)
     }
 
-    fn scope_mut(&mut self, scope_id: &str) -> Option<&mut ScopeRuntime> {
+    fn scope_mut(&mut self, scope_id: &NodeExecutionId) -> Option<&mut ScopeRuntime> {
         self.runtime
             .scopes
             .iter_mut()
             .find(|scope| scope.node_execution_id == scope_id)
     }
 
-    pub fn node_execution(&self, node_execution_id: &str) -> Option<&RuntimeNodeExecution> {
+    pub fn node_execution(
+        &self,
+        node_execution_id: &NodeExecutionId,
+    ) -> Option<&RuntimeNodeExecution> {
         self.runtime
             .node_executions
             .iter()
@@ -850,21 +968,23 @@ impl ExecutionTree {
     /// root node の実行を開始する（起動カスケード）。
     ///
     /// root が合成子なら、そのインスタンスと配下の実効 entry の子を leaf に
-    /// 到達するまで再帰的に開始する。events には NodeStarted が開始順で並ぶ。
+    /// 到達するまで再帰的に開始する。facts には開始の事実が開始順で並ぶ。
     pub fn start_root(
         &mut self,
-        new_id: &mut dyn FnMut() -> String,
+        new_id: &mut dyn FnMut() -> NodeExecutionId,
+        new_definition_id: &mut dyn FnMut() -> crate::domain::workflow::NodeDefinitionId,
         timestamp: f64,
     ) -> Result<AppliedAdvance, crate::domain::workflow::WorkflowError> {
-        let root_name = self.workflow_definition()?.entry.clone();
-        let mut events = Vec::new();
+        let root_name = self.workflow_definition()?.entry().clone();
+        let mut facts = Vec::new();
         let mut starts = Vec::new();
         self.start_node_instance(
             None,
             &root_name,
             new_id,
+            new_definition_id,
             timestamp,
-            &mut events,
+            &mut facts,
             &mut starts,
         )?;
         self.runtime.updated_at = timestamp;
@@ -874,26 +994,33 @@ impl ExecutionTree {
             } else {
                 ExecutionAdvanceDecision::StartNodes(starts)
             },
-            events,
+            facts,
         })
     }
 
-    /// スコープ（または root）に node の新しい実行インスタンスを生やす。
+    /// スコープ（または root）に、定義 `definition_id` の新しい実行インスタンスを生やす。
     /// 合成子なら配下の開始まで再帰し、leaf なら起動対象として starts へ積む。
+    ///
+    /// sequence の子なら、スコープのカーソルと開始回数を定義の ID で進める。
+    #[allow(clippy::too_many_arguments)]
     fn start_node_instance(
         &mut self,
-        parent_scope_id: Option<&str>,
-        node_name: &str,
-        new_id: &mut dyn FnMut() -> String,
+        parent_scope_id: Option<&NodeExecutionId>,
+        definition_id: &NodeDefinitionId,
+        new_id: &mut dyn FnMut() -> NodeExecutionId,
+        new_definition_id: &mut dyn FnMut() -> crate::domain::workflow::NodeDefinitionId,
         timestamp: f64,
-        events: &mut Vec<WorkflowEvent>,
+        facts: &mut Vec<PendingNodeFact>,
         starts: &mut Vec<NodeStart>,
     ) -> Result<(), crate::domain::workflow::WorkflowError> {
-        let node = self.node_definition(node_name).cloned().ok_or_else(|| {
-            crate::domain::workflow::WorkflowError::invalid_state(format!(
-                "node '{node_name}' is undefined"
-            ))
-        })?;
+        let node = self
+            .node_definition(definition_id)
+            .cloned()
+            .ok_or_else(|| {
+                crate::domain::workflow::WorkflowError::invalid_state(format!(
+                    "node '{definition_id}' is undefined"
+                ))
+            })?;
         let delegate_parent = parent_scope_id.filter(|id| self.is_delegate_parent(id));
         let attempt = match parent_scope_id {
             Some(id) if delegate_parent.is_some() => {
@@ -920,32 +1047,25 @@ impl ExecutionTree {
                             "sequence scope '{scope_id}' is not active"
                         ))
                     })?;
-                sequence.current_child = Some(node_name.to_string());
-                sequence.artifacts.remove(node_name);
-                sequence.record_child_start(node_name)
+                sequence.current_child = Some(definition_id.clone());
+                sequence.artifacts.remove(definition_id);
+                sequence.record_child_start(definition_id)
             }
             None => 1,
         };
         let id = new_id();
         let parent = parent_scope_id.map(|id| {
             if delegate_parent.is_some() {
-                ExecutionParentRef::delegate_child(id)
+                ExecutionParentRef::delegate_child(id.clone())
             } else {
-                ExecutionParentRef::sequence_child(id)
+                ExecutionParentRef::sequence_child(id.clone())
             }
         });
-        self.push_started_node(
-            &node,
-            attempt,
-            parent.clone(),
-            id.clone(),
-            timestamp,
-            events,
-        )?;
+        self.push_started_node(&node, attempt, parent.clone(), id.clone(), timestamp, facts)?;
         if let Some(parent_id) = delegate_parent {
             self.delegate_child_started(parent_id, &id);
         }
-        let bindings = self.resolve_child_bindings(parent_scope_id, &node, None);
+        let bindings = self.resolve_child_bindings(parent_scope_id, &node, None, None);
         match node.kind_name() {
             NodeKindName::Command | NodeKindName::Session => {
                 starts.push(NodeStart::Leaf(LeafStart {
@@ -960,8 +1080,8 @@ impl ExecutionTree {
                 let parameters = bindings;
                 self.runtime.scopes.push(ScopeRuntime {
                     node_execution_id: id.clone(),
-                    node_name: node.name.clone(),
-                    parent_scope_id: parent_scope_id.map(str::to_string),
+                    definition_id: node.id.clone(),
+                    parent_scope_id: parent_scope_id.cloned(),
                     parameters,
                     kind: ScopeRuntimeKind::Sequence(SequenceScopeRuntime::default()),
                 });
@@ -974,8 +1094,7 @@ impl ExecutionTree {
                 }
                 let entry_child = node
                     .sequence()
-                    .and_then(|sequence| sequence.entry_child_name())
-                    .map(str::to_string)
+                    .map(|sequence| sequence.entry.clone())
                     .ok_or_else(|| {
                         crate::domain::workflow::WorkflowError::invalid_state(format!(
                             "sequence '{}' has no children",
@@ -986,8 +1105,9 @@ impl ExecutionTree {
                     Some(&id),
                     &entry_child,
                     new_id,
+                    new_definition_id,
                     timestamp,
-                    events,
+                    facts,
                     starts,
                 )?;
             }
@@ -995,8 +1115,8 @@ impl ExecutionTree {
                 let parameters = bindings;
                 self.runtime.scopes.push(ScopeRuntime {
                     node_execution_id: id.clone(),
-                    node_name: node.name.clone(),
-                    parent_scope_id: parent_scope_id.map(str::to_string),
+                    definition_id: node.id.clone(),
+                    parent_scope_id: parent_scope_id.cloned(),
                     parameters,
                     kind: ScopeRuntimeKind::Fanout(FanoutScopeRuntime::default()),
                 });
@@ -1007,7 +1127,7 @@ impl ExecutionTree {
                     ));
                     return Ok(());
                 }
-                self.expand_fanout_scope(&id, new_id, timestamp, events, starts)?;
+                self.expand_fanout_scope(&id, new_id, new_definition_id, timestamp, facts, starts)?;
             }
         }
         Ok(())
@@ -1015,12 +1135,19 @@ impl ExecutionTree {
 
     /// fanout スコープを items × children で展開し、各子を開始する。
     /// 子が空（空 items）なら fanout は即座に完了する。
+    ///
+    /// `items` のある Fanout では、`ResolvedWorkflowDefinition::with_item_definitions` で
+    /// item ごとの定義を加えた定義を作り、実行木の定義をそれに替える。
+    /// item ごとの定義の ID は `new_definition_id` で振る。
+    /// `NodeFact::ItemDefinitionsCreated` を Fanout の NodeExecution に付けて facts に積む。
+    /// 子は item ごとの定義で開始する。
     fn expand_fanout_scope(
         &mut self,
-        scope_id: &str,
-        new_id: &mut dyn FnMut() -> String,
+        scope_id: &NodeExecutionId,
+        new_id: &mut dyn FnMut() -> NodeExecutionId,
+        new_definition_id: &mut dyn FnMut() -> crate::domain::workflow::NodeDefinitionId,
         timestamp: f64,
-        events: &mut Vec<WorkflowEvent>,
+        facts: &mut Vec<PendingNodeFact>,
         starts: &mut Vec<NodeStart>,
     ) -> Result<(), crate::domain::workflow::WorkflowError> {
         let scope = self.scope(scope_id).ok_or_else(|| {
@@ -1029,12 +1156,12 @@ impl ExecutionTree {
             ))
         })?;
         let node = self
-            .node_definition(&scope.node_name)
+            .node_definition(&scope.definition_id)
             .cloned()
             .ok_or_else(|| {
                 crate::domain::workflow::WorkflowError::invalid_state(format!(
                     "fanout node '{}' is undefined",
-                    scope.node_name
+                    scope.definition_id
                 ))
             })?;
         let spec = node.fanout().ok_or_else(|| {
@@ -1048,39 +1175,50 @@ impl ExecutionTree {
         if let Some(fanout) = self.scope_mut(scope_id).and_then(ScopeRuntime::fanout_mut) {
             fanout.items = items.clone();
         }
-        let coordinates: Vec<(String, Option<serde_json::Value>, Option<usize>, usize)> =
-            match items {
-                Some(items) => items
-                    .into_iter()
-                    .enumerate()
-                    .flat_map(|(item_index, item)| {
-                        spec.children
-                            .iter()
-                            .enumerate()
-                            .map(move |(child_index, entry)| {
-                                (
-                                    entry.name.clone(),
-                                    Some(item.clone()),
-                                    Some(item_index),
-                                    child_index,
-                                )
-                            })
-                    })
-                    .collect(),
-                None => spec
-                    .children
+        let mut coordinates = Vec::new();
+        match items {
+            Some(items) => {
+                let (workflow, records) = self.workflow_definition()?.with_item_definitions(
+                    &node.id,
+                    items.len(),
+                    new_definition_id,
+                )?;
+                let ids: HashMap<_, _> = records
+                    .iter()
+                    .map(|r| ((r.item_index, r.source.clone()), r.id.clone()))
+                    .collect();
+                self.runtime.workflow = Some(workflow);
+                facts.push(self.node_fact(
+                    scope_id,
+                    NodeFact::ItemDefinitionsCreated(records),
+                    timestamp,
+                )?);
+                for (item_index, item) in items.into_iter().enumerate() {
+                    for (child_index, entry) in spec.children.iter().enumerate() {
+                        coordinates.push((
+                            ids[&(item_index, entry.node.clone())].clone(),
+                            Some(item.clone()),
+                            Some(item_index),
+                            child_index,
+                        ));
+                    }
+                }
+            }
+            None => coordinates.extend(
+                spec.children
                     .iter()
                     .enumerate()
-                    .map(|(child_index, entry)| (entry.name.clone(), None, None, child_index))
-                    .collect(),
-            };
+                    .map(|(i, entry)| (entry.node.clone(), None, None, i)),
+            ),
+        }
         if coordinates.is_empty() {
             return self.complete_scope(
                 scope_id,
                 false,
                 &mut AdvanceEffects::Live {
                     new_id,
-                    events,
+                    new_definition_id,
+                    facts,
                     starts,
                 },
                 timestamp,
@@ -1112,31 +1250,35 @@ impl ExecutionTree {
                 item_index,
                 child_index,
                 new_id,
+                new_definition_id,
                 timestamp,
-                events,
+                facts,
                 starts,
             )?;
         }
         Ok(())
     }
 
-    /// fanout スコープに 1 slot を生やして子を開始する。
+    /// fanout スコープに 1 slot を生やし、定義 `child` の子を開始する。
+    ///
+    /// `items` のある Fanout では、`child` は item ごとの定義である。
     #[allow(clippy::too_many_arguments)]
     fn start_fanout_child_instance(
         &mut self,
-        scope_id: &str,
-        child_name: &str,
-        item: Option<serde_json::Value>,
+        scope_id: &NodeExecutionId,
+        child: &NodeDefinitionId,
+        item: Option<WorkflowValue>,
         item_index: Option<usize>,
         child_index: usize,
-        new_id: &mut dyn FnMut() -> String,
+        new_id: &mut dyn FnMut() -> NodeExecutionId,
+        new_definition_id: &mut dyn FnMut() -> crate::domain::workflow::NodeDefinitionId,
         timestamp: f64,
-        events: &mut Vec<WorkflowEvent>,
+        facts: &mut Vec<PendingNodeFact>,
         starts: &mut Vec<NodeStart>,
     ) -> Result<String, crate::domain::workflow::WorkflowError> {
-        let node = self.node_definition(child_name).cloned().ok_or_else(|| {
+        let node = self.node_definition(child).cloned().ok_or_else(|| {
             crate::domain::workflow::WorkflowError::invalid_state(format!(
-                "fanout child node '{child_name}' is undefined"
+                "fanout child node '{child}' is undefined"
             ))
         })?;
         let scope = self.scope_mut(scope_id).ok_or_else(|| {
@@ -1154,7 +1296,7 @@ impl ExecutionTree {
         })?;
         fanout.children.push(FanoutChildRuntime {
             node_execution_id: id.clone(),
-            node_name: child_name.to_string(),
+            definition_id: child.clone(),
             session_id: String::new(),
             state: FanoutChildRuntimeState::Running,
             result: None,
@@ -1166,14 +1308,22 @@ impl ExecutionTree {
             item: item.clone(),
         });
         let parent = Some(ExecutionParentRef::fanout_child(
-            scope_id,
+            scope_id.clone(),
             item_index,
             child_index,
         ));
-        self.push_started_node(&node, attempt, parent, id.clone(), timestamp, events)?;
+        self.push_started_node(&node, attempt, parent, id.clone(), timestamp, facts)?;
         match node.kind_name() {
             NodeKindName::Command | NodeKindName::Session => {
-                let bindings = self.resolve_child_bindings(Some(scope_id), &node, item.as_ref());
+                let bindings = self.resolve_child_bindings(
+                    Some(scope_id),
+                    &node,
+                    Some(crate::domain::workflow::FanoutSlot {
+                        item_index,
+                        child_index,
+                    }),
+                    item.as_ref(),
+                );
                 starts.push(NodeStart::Leaf(LeafStart {
                     node_execution_id: id.clone(),
                     node_name: node.name.clone(),
@@ -1183,11 +1333,19 @@ impl ExecutionTree {
                 }));
             }
             NodeKindName::Sequence => {
-                let parameters = self.resolve_child_bindings(Some(scope_id), &node, item.as_ref());
+                let parameters = self.resolve_child_bindings(
+                    Some(scope_id),
+                    &node,
+                    Some(crate::domain::workflow::FanoutSlot {
+                        item_index,
+                        child_index,
+                    }),
+                    item.as_ref(),
+                );
                 self.runtime.scopes.push(ScopeRuntime {
                     node_execution_id: id.clone(),
-                    node_name: node.name.clone(),
-                    parent_scope_id: Some(scope_id.to_string()),
+                    definition_id: node.id.clone(),
+                    parent_scope_id: Some(scope_id.clone()),
                     parameters,
                     kind: ScopeRuntimeKind::Sequence(SequenceScopeRuntime::default()),
                 });
@@ -1196,12 +1354,11 @@ impl ExecutionTree {
                         self.isolated_composite_start(&id)
                             .expect("started isolated composite"),
                     ));
-                    return Ok(id);
+                    return Ok(id.to_string());
                 }
                 let entry_child = node
                     .sequence()
-                    .and_then(|sequence| sequence.entry_child_name())
-                    .map(str::to_string)
+                    .map(|sequence| sequence.entry.clone())
                     .ok_or_else(|| {
                         crate::domain::workflow::WorkflowError::invalid_state(format!(
                             "sequence '{}' has no children",
@@ -1212,17 +1369,26 @@ impl ExecutionTree {
                     Some(&id),
                     &entry_child,
                     new_id,
+                    new_definition_id,
                     timestamp,
-                    events,
+                    facts,
                     starts,
                 )?;
             }
             NodeKindName::Fanout => {
-                let parameters = self.resolve_child_bindings(Some(scope_id), &node, item.as_ref());
+                let parameters = self.resolve_child_bindings(
+                    Some(scope_id),
+                    &node,
+                    Some(crate::domain::workflow::FanoutSlot {
+                        item_index,
+                        child_index,
+                    }),
+                    item.as_ref(),
+                );
                 self.runtime.scopes.push(ScopeRuntime {
                     node_execution_id: id.clone(),
-                    node_name: node.name.clone(),
-                    parent_scope_id: Some(scope_id.to_string()),
+                    definition_id: node.id.clone(),
+                    parent_scope_id: Some(scope_id.clone()),
                     parameters,
                     kind: ScopeRuntimeKind::Fanout(FanoutScopeRuntime::default()),
                 });
@@ -1231,22 +1397,156 @@ impl ExecutionTree {
                         self.isolated_composite_start(&id)
                             .expect("started isolated composite"),
                     ));
-                    return Ok(id);
+                    return Ok(id.to_string());
                 }
-                self.expand_fanout_scope(&id, new_id, timestamp, events, starts)?;
+                self.expand_fanout_scope(&id, new_id, new_definition_id, timestamp, facts, starts)?;
             }
         }
-        Ok(id)
+        Ok(id.to_string())
     }
 
+    /// 観測した事実を、NodeExecution に付ける形にする。
+    ///
+    /// 集約の操作が、状態を進めない観測（Session の接続、Command の起動、実行基盤の失敗など）の事実を
+    /// 作るときに使う。状態を進める操作の事実は、その操作が自分で作って返す。
+    /// 事実の同定の値（親、表示名、種類、attempt）は、NodeExecution から取る。
+    /// NodeExecution が無ければ失敗する。
+    fn node_fact(
+        &self,
+        node_execution_id: &NodeExecutionId,
+        fact: NodeFact,
+        timestamp: f64,
+    ) -> Result<PendingNodeFact, crate::domain::workflow::WorkflowError> {
+        let node = self.node_execution(node_execution_id).ok_or_else(|| {
+            crate::domain::workflow::WorkflowError::invalid_state(format!(
+                "node execution '{node_execution_id}' not found"
+            ))
+        })?;
+        Ok(PendingNodeFact {
+            meta: crate::domain::workflow::NodeFactMeta {
+                tree_id: self.id.clone(),
+                node_execution_id: node.id.clone(),
+                parent_id: node.parent.as_ref().map(|p| p.parent_id.clone()),
+                node_name: node.node_name.clone(),
+                kind: node.kind,
+                attempt: node.attempt,
+            },
+            timestamp,
+            fact,
+        })
+    }
+
+    /// NodeExecution の開始の事実を作る。
+    ///
+    /// 実行木の最初の NodeExecution（親が無く、attempt が 1）の事実には、実行木の構成
+    /// （`TreeRootFact`）を持たせる。それ以外の事実には持たせない。
+    fn started_fact(
+        &self,
+        node_execution_id: &NodeExecutionId,
+        timestamp: f64,
+    ) -> Result<PendingNodeFact, crate::domain::workflow::WorkflowError> {
+        let node = self.node_execution(node_execution_id).ok_or_else(|| {
+            crate::domain::workflow::WorkflowError::invalid_state(format!(
+                "node execution '{node_execution_id}' not found"
+            ))
+        })?;
+        let root = (node.parent.is_none() && node.attempt == 1).then(|| {
+            Box::new(crate::domain::workflow::TreeRootFact {
+                repository_root: self.repository_root.clone(),
+                workspace_identity: self.workspace_identity.clone(),
+                worktree_path: self.worktree_path.clone(),
+                request: self.request.clone().unwrap_or_default(),
+                workflow_name: self.workflow_name.clone(),
+                definition: self.workflow.clone(),
+                launched_as: self.launched_as,
+            })
+        });
+        self.node_fact(
+            node_execution_id,
+            NodeFact::Started(crate::domain::workflow::StartedFact {
+                definition_id: node.definition_id.clone(),
+                worktree: node.worktree.clone(),
+                parent: node.parent.clone(),
+                root,
+            }),
+            timestamp,
+        )
+    }
+
+    /// 葉の NodeExecution が完了した、または承認待ちに入ったときに記録する事実を返す。
+    ///
+    /// Command では、プロセスの正常終了（`ProcessExited`、exit code 0、`result_summary`）を返す。
+    /// Session と合成子では何も返さない。完了と承認待ちは、ほかの事実から導出する。
+    fn settled_leaf_facts(
+        &self,
+        node_execution_id: &NodeExecutionId,
+        result_summary: Option<String>,
+        timestamp: f64,
+    ) -> Vec<PendingNodeFact> {
+        if self
+            .node_execution(node_execution_id)
+            .is_some_and(|node| node.kind == NodeKindName::Command)
+        {
+            vec![self
+                .node_fact(
+                    node_execution_id,
+                    NodeFact::ProcessExited(crate::domain::workflow::ProcessExitedFact {
+                        exit_code: Some(0),
+                        result_summary,
+                        failure_reason: None,
+                        failure_kind: None,
+                    }),
+                    timestamp,
+                )
+                .expect("settled command exists")]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// 実行木が完了した事実を作る。実行木の最初の NodeExecution に付ける。
+    fn execution_completed_fact(&self, timestamp: f64) -> PendingNodeFact {
+        let root = self
+            .node_executions
+            .first()
+            .expect("completed execution has a root node");
+        self.node_fact(&root.id, NodeFact::ExecutionCompleted, timestamp)
+            .expect("root belongs to this execution")
+    }
+
+    /// provider の Stop を受けた事実を作る。
+    ///
+    /// `handshake` は、この Stop の後に進めた完了の握手の結果である。握手が NodeExecution を
+    /// 完了させていたら、完了時の result_summary と token_usage を事実に持たせる。
+    /// 握手を進めていないとき（None）と、握手が完了させていないときは、どちらも持たせない。
+    fn stop_received_fact(
+        &self,
+        node_execution_id: &NodeExecutionId,
+        handshake: Option<&AppliedNodeCompletionHandshake>,
+        timestamp: f64,
+    ) -> Result<PendingNodeFact, crate::domain::workflow::WorkflowError> {
+        let completed = handshake
+            .filter(|h| h.completed)
+            .and_then(|_| self.node_execution(node_execution_id));
+        self.node_fact(
+            node_execution_id,
+            NodeFact::StopReceived(crate::domain::workflow::StopReceivedFact {
+                result_summary: completed.and_then(|n| n.result_summary.clone()),
+                token_usage: completed.and_then(|n| n.token_usage.clone()),
+            }),
+            timestamp,
+        )
+    }
+
+    /// 定義 `node` の NodeExecution を開始し、`started_fact` が作る開始の事実を facts に積む。
     fn push_started_node(
         &mut self,
-        node: &NodeDefinition,
+        node: &ResolvedNodeDefinition,
         attempt: u32,
         parent: Option<ExecutionParentRef>,
-        node_execution_id: String,
+        node_execution_id: NodeExecutionId,
         timestamp: f64,
-        events: &mut Vec<WorkflowEvent>,
+        facts: &mut Vec<PendingNodeFact>,
     ) -> Result<(), crate::domain::workflow::WorkflowError> {
         let worktree = crate::domain::workflow::WorktreeInheritance::new(node.worktree)
             .for_attempt(
@@ -1259,6 +1559,7 @@ impl ExecutionTree {
             worktree: worktree.clone(),
             id: node_execution_id.clone(),
             execution_id: self.runtime.id.clone(),
+            definition_id: node.id.clone(),
             node_name: node.name.clone(),
             kind: node.kind_name(),
             attempt,
@@ -1276,16 +1577,7 @@ impl ExecutionTree {
             started_at: timestamp,
             completed_at: None,
         });
-        events.push(WorkflowEvent::NodeStarted {
-            worktree,
-            execution_id: self.runtime.id.clone(),
-            node_execution_id,
-            node_name: node.name.clone(),
-            kind: node.kind_name(),
-            attempt,
-            parent,
-            timestamp,
-        });
+        facts.push(self.started_fact(&node_execution_id, timestamp)?);
         self.runtime.updated_at = timestamp;
         Ok(())
     }
@@ -1293,40 +1585,46 @@ impl ExecutionTree {
     /// 親スコープの解決空間から children エントリの inputs を束縛する。
     /// 供給元スコープの規則: sequence の子 = 兄弟 Artifact / 親パラメータ /
     /// `request`、fanout の子 = 親パラメータ / `request` / `items`。
+    ///
+    /// children エントリは、親スコープの合成子の定義から引く。
+    /// Sequence の子は、子の定義の ID で引く。
+    /// Fanout の子は、slot の `child_index` で引く。`items` のある Fanout の子は item ごとの定義で
+    /// 実行するので、その ID では親の children エントリを引けない。
     fn resolve_child_bindings(
         &self,
-        parent_scope_id: Option<&str>,
-        node: &NodeDefinition,
-        item: Option<&serde_json::Value>,
-    ) -> Vec<(String, serde_json::Value)> {
-        let Some(scope_id) = parent_scope_id else {
+        parent_scope_id: Option<&NodeExecutionId>,
+        node: &ResolvedNodeDefinition,
+        slot: Option<crate::domain::workflow::FanoutSlot>,
+        item: Option<&WorkflowValue>,
+    ) -> Vec<(String, WorkflowValue)> {
+        let Some(id) = parent_scope_id else {
             return Vec::new();
         };
-        if self.is_delegate_parent(scope_id) {
-            return self.delegate_bindings(scope_id);
+        if self.is_delegate_parent(id) {
+            return self.delegate_bindings(id);
         }
-        let Some(scope) = self.scope(scope_id) else {
+        let Some(scope) = self.scope(id) else {
             return Vec::new();
         };
-        let Some(parent_node) = self.node_definition(&scope.node_name) else {
+        let Some(parent) = self.node_definition(&scope.definition_id) else {
             return Vec::new();
         };
+        let request = WorkflowValue::String(self.request.clone().unwrap_or_default());
+        let parameters = scope.parameters.iter().cloned().collect();
         match &scope.kind {
-            ScopeRuntimeKind::Sequence(_) => {
-                let entry = parent_node
-                    .sequence()
-                    .and_then(|sequence| sequence.child_entry(&node.name));
-                let values = self.scope_resolution_space(scope);
-                workflow_reference::resolve_entry_bindings(entry, &values)
+            ScopeRuntimeKind::Sequence(sequence) => {
+                let entry = parent.sequence().and_then(|seq| seq.child_entry(&node.id));
+                let artifacts = sequence
+                    .artifacts
+                    .iter()
+                    .filter_map(|(id, a)| Some((id.clone(), a.artifact.clone()?)))
+                    .collect();
+                workflow_reference::resolve_entry_bindings(entry, &request, &parameters, &artifacts)
             }
             ScopeRuntimeKind::Fanout(_) => {
-                let entry = parent_node.fanout().and_then(|fanout| {
-                    fanout.children.iter().find(|child| child.name == node.name)
-                });
-                let parameters: HashMap<String, serde_json::Value> =
-                    scope.parameters.iter().cloned().collect();
-                let request =
-                    serde_json::Value::String(self.runtime.request.clone().unwrap_or_default());
+                let entry = parent
+                    .fanout()
+                    .and_then(|f| f.children.get(slot?.child_index));
                 workflow_reference::resolve_fanout_child_bindings(
                     entry,
                     node,
@@ -1338,45 +1636,29 @@ impl ExecutionTree {
         }
     }
 
-    /// スコープの供給元解決空間: `request` + 束縛済みパラメータ + 兄弟 Artifact。
-    fn scope_resolution_space(&self, scope: &ScopeRuntime) -> HashMap<String, serde_json::Value> {
-        let mut values = HashMap::new();
-        values.insert(
-            workflow_reference::REQUEST_ARTIFACT.to_string(),
-            serde_json::Value::String(self.runtime.request.clone().unwrap_or_default()),
-        );
-        for (name, value) in &scope.parameters {
-            values.insert(name.clone(), value.clone());
-        }
-        if let Some(sequence) = scope.sequence() {
-            for (name, artifact) in &sequence.artifacts {
-                if let Some(value) = &artifact.artifact {
-                    values.insert(name.clone(), value.clone());
-                }
-            }
-        }
-        values
-    }
-
     /// fanout の items をスコープ文脈で解決する。ArtifactField 参照の供給元は
     /// fanout の親 sequence スコープの兄弟 Artifact。
     fn resolve_fanout_items_in_scope(
         &self,
         fanout_scope: &ScopeRuntime,
-        spec: &crate::domain::workflow::value_objects::FanoutSpec,
-    ) -> Result<Option<Vec<serde_json::Value>>, crate::domain::workflow::WorkflowError> {
-        self.resolve_fanout_items_for_parent(fanout_scope.parent_scope_id.as_deref(), spec)
+        spec: &ResolvedFanoutSpec,
+    ) -> Result<Option<Vec<WorkflowValue>>, crate::domain::workflow::WorkflowError> {
+        self.resolve_fanout_items_for_parent(fanout_scope.parent_scope_id.as_ref(), spec)
     }
 
+    /// fanout の items を親スコープの文脈で解決する。
+    ///
+    /// `items` が Artifact の field なら、親 sequence スコープに供給元の定義の ID で
+    /// 記録された Artifact から取る。
     fn resolve_fanout_items_for_parent(
         &self,
-        parent_scope_id: Option<&str>,
-        spec: &crate::domain::workflow::value_objects::FanoutSpec,
-    ) -> Result<Option<Vec<serde_json::Value>>, crate::domain::workflow::WorkflowError> {
-        use crate::domain::workflow::value_objects::ItemsSource;
+        parent_scope_id: Option<&NodeExecutionId>,
+        spec: &ResolvedFanoutSpec,
+    ) -> Result<Option<Vec<WorkflowValue>>, crate::domain::workflow::WorkflowError> {
+        use crate::domain::workflow::value_objects::ResolvedItemsSource as ItemsSource;
         match &spec.items {
             None => Ok(None),
-            Some(ItemsSource::Literal(items)) => Ok(Some(items.clone())),
+            Some(ItemsSource::Literal(items)) => Ok(Some(items.to_vec())),
             Some(ItemsSource::ArtifactField { node, field_path }) => {
                 let value = parent_scope_id
                     .and_then(|id| self.scope(id))
@@ -1388,22 +1670,24 @@ impl ExecutionTree {
                             field_path.as_string()
                         ))
                     })?;
-                let items = value.as_array().ok_or_else(|| {
+                let items = value.as_list().ok_or_else(|| {
                     crate::domain::workflow::WorkflowError::invalid_state(format!(
                         "fanout items source '{node}.{}' is not an array",
                         field_path.as_string()
                     ))
                 })?;
-                Ok(Some(items.clone()))
+                Ok(Some(items.to_vec()))
             }
         }
     }
 
-    /// 子の完了を受けてスコープを前進させる（実行木の前進の中核）。
+    /// 子の定義 `completed_child` の完了を受けてスコープを前進させる（実行木の前進の中核）。
+    ///
+    /// スコープの合成子の定義はスコープの `definition_id` で引き、行き先は定義の ID である。
     fn advance_scope_after_child(
         &mut self,
-        scope_id: &str,
-        completed_child: &str,
+        scope_id: &NodeExecutionId,
+        completed_child: &NodeDefinitionId,
         effects: &mut AdvanceEffects<'_>,
         timestamp: f64,
     ) -> Result<(), crate::domain::workflow::WorkflowError> {
@@ -1412,10 +1696,10 @@ impl ExecutionTree {
             return Ok(());
         };
         let workflow = self.workflow_definition()?;
-        let node = self.node_definition(&scope.node_name).ok_or_else(|| {
+        let node = self.node_definition(&scope.definition_id).ok_or_else(|| {
             crate::domain::workflow::WorkflowError::invalid_state(format!(
                 "composite node '{}' is undefined",
-                scope.node_name
+                scope.definition_id
             ))
         })?;
         let counts = scope
@@ -1435,10 +1719,11 @@ impl ExecutionTree {
             item_count,
         )?;
         match route {
-            Some(workflow_routing::RouteDecision::TransitionTo(next)) => {
+            Some(crate::domain::workflow::services::routing::RouteDecision::TransitionTo(next)) => {
                 if let AdvanceEffects::Live {
                     new_id,
-                    events,
+                    new_definition_id,
+                    facts,
                     starts,
                 } = effects
                 {
@@ -1446,13 +1731,14 @@ impl ExecutionTree {
                         Some(scope_id),
                         &next,
                         &mut **new_id,
+                        &mut **new_definition_id,
                         timestamp,
-                        events,
+                        facts,
                         starts,
                     )?;
                 }
             }
-            Some(workflow_routing::RouteDecision::Completed) => {
+            Some(crate::domain::workflow::services::routing::RouteDecision::Completed) => {
                 self.complete_scope(scope_id, false, effects, timestamp)?
             }
             None => {}
@@ -1464,9 +1750,11 @@ impl ExecutionTree {
     ///
     /// `completion.require: approval` なら承認待ちで停止し（`approved = true` で承認後の
     /// 続きを実行）、それ以外は成果を確定して親スコープへ前進を伝播する。
+    /// 合成子の定義はスコープの `definition_id` で引き、イベントの `node_name` は定義の表示名、
+    /// 親スコープへ渡す成果と前進は定義の ID で扱う。
     fn complete_scope(
         &mut self,
-        scope_id: &str,
+        scope_id: &NodeExecutionId,
         approved: bool,
         effects: &mut AdvanceEffects<'_>,
         timestamp: f64,
@@ -1477,12 +1765,12 @@ impl ExecutionTree {
             ))
         })?;
         let node = self
-            .node_definition(&scope.node_name)
+            .node_definition(&scope.definition_id)
             .cloned()
             .ok_or_else(|| {
                 crate::domain::workflow::WorkflowError::invalid_state(format!(
                     "composite node '{}' is undefined",
-                    scope.node_name
+                    scope.definition_id
                 ))
             })?;
         let item_count = scope
@@ -1502,15 +1790,7 @@ impl ExecutionTree {
             return Ok(());
         };
         if status == RuntimeNodeExecutionStatus::WaitingApproval {
-            if self.mark_node_waiting_approval(scope_id, timestamp) == TransitionOutcome::Applied {
-                effects.emit(WorkflowEvent::ApprovalRequested {
-                    execution_id: self.runtime.id.clone(),
-                    node_execution_id: scope_id.to_string(),
-                    node_name: scope.node_name.clone(),
-                    result_summary: None,
-                    timestamp,
-                });
-            }
+            self.mark_node_waiting_approval(scope_id, timestamp);
             return Ok(());
         }
 
@@ -1529,22 +1809,18 @@ impl ExecutionTree {
             .node_execution(scope_id)
             .map(|execution| execution.attempt)
             .unwrap_or(1);
-        if let Some(value) = &artifact_value {
-            effects.emit(WorkflowEvent::ArtifactProduced {
-                execution_id: self.runtime.id.clone(),
-                node_execution_id: scope_id.to_string(),
-                node_name: scope.node_name.clone(),
-                contract: contract.clone(),
-                value: value.clone(),
-                request_id: None,
-                submitted_at: None,
-                timestamp,
-            });
-        }
         if self.node_execution(scope_id).is_some_and(|execution| {
             execution.status == RuntimeNodeExecutionStatus::WaitingApproval
         }) {
             let _ = self.mark_node_running(scope_id, timestamp);
+        }
+        if let Some(node) = self
+            .runtime
+            .node_executions
+            .iter_mut()
+            .find(|node| node.id == *scope_id)
+        {
+            node.result_summary = result.clone();
         }
         let _ = self.complete_node_execution(
             scope_id,
@@ -1552,33 +1828,17 @@ impl ExecutionTree {
             token_usage.clone(),
             timestamp,
         );
-        effects.emit(WorkflowEvent::NodeCompleted {
-            execution_id: self.runtime.id.clone(),
-            node_execution_id: scope_id.to_string(),
-            node_name: scope.node_name.clone(),
-            attempt: scope_attempt,
-            result_summary: result.clone(),
-            token_usage: token_usage.clone(),
-            timestamp,
-        });
         self.runtime
             .scopes
             .retain(|active| active.node_execution_id != scope_id);
 
-        match self.completion_parent(scope.parent_scope_id.as_deref()) {
+        match self.completion_parent(scope.parent_scope_id.as_ref()) {
             scope::CompletionParent::Delegate(parent_id) => {
                 return self.settle_delegate_child(parent_id, scope_id, effects, timestamp)
             }
             scope::CompletionParent::Root => {
                 let _ = self.complete();
-                effects.emit(WorkflowEvent::ExecutionCompleted {
-                    execution_id: self.runtime.id.clone(),
-                    total_token_usage:
-                        crate::domain::workflow::services::projection::total_token_usage(
-                            &self.runtime.node_history,
-                        ),
-                    timestamp,
-                });
+                effects.emit(self.execution_completed_fact(timestamp));
                 self.runtime.updated_at = timestamp;
             }
             scope::CompletionParent::Scope(parent_scope_id) => {
@@ -1586,7 +1846,7 @@ impl ExecutionTree {
                     parent_scope_id,
                     scope_id,
                     RuntimeArtifact {
-                        node_name: scope.node_name.clone(),
+                        definition_id: scope.definition_id.clone(),
                         attempt: scope_attempt,
                         session_id: None,
                         result,
@@ -1597,10 +1857,10 @@ impl ExecutionTree {
                     },
                     timestamp,
                 );
-                let parent_scope_id = parent_scope_id.to_string();
+                let parent_scope_id = parent_scope_id.clone();
                 self.advance_scope_after_child(
                     &parent_scope_id,
-                    &scope.node_name,
+                    &scope.definition_id,
                     effects,
                     timestamp,
                 )?;
@@ -1612,8 +1872,8 @@ impl ExecutionTree {
     /// 子（leaf または合成子インスタンス）の成果を親スコープへ記録する。
     fn record_child_result_in_scope(
         &mut self,
-        scope_id: &str,
-        child_execution_id: &str,
+        scope_id: &NodeExecutionId,
+        child_execution_id: &NodeExecutionId,
         artifact: RuntimeArtifact,
         timestamp: f64,
     ) {
@@ -1646,7 +1906,7 @@ impl ExecutionTree {
     /// leaf の完了確定と、そこからの前進の伝播。
     fn apply_leaf_completion(
         &mut self,
-        node_execution_id: &str,
+        node_execution_id: &NodeExecutionId,
         effects: &mut AdvanceEffects<'_>,
         timestamp: f64,
     ) -> Result<(), crate::domain::workflow::WorkflowError> {
@@ -1661,7 +1921,7 @@ impl ExecutionTree {
         let parent_scope_id = node.parent.as_ref().map(|parent| parent.parent_id.clone());
         // submit 済みの成果（スコープ / slot に記録済み）を完了値として読む。
         let (artifact, contract, result, token_usage) =
-            self.pending_leaf_result(&node, parent_scope_id.as_deref());
+            self.pending_leaf_result(&node, parent_scope_id.as_ref());
         let artifact = self.with_worktree_artifact(node_execution_id, artifact);
         if self
             .node_execution(node_execution_id)
@@ -1685,15 +1945,9 @@ impl ExecutionTree {
         if self.runtime.workflow.is_none() {
             return Ok(());
         }
-        effects.emit(WorkflowEvent::NodeCompleted {
-            execution_id: self.runtime.id.clone(),
-            node_execution_id: node_execution_id.to_string(),
-            node_name: node.node_name.clone(),
-            attempt: node.attempt,
-            result_summary: result.clone(),
-            token_usage: token_usage.clone(),
-            timestamp,
-        });
+        for fact in self.settled_leaf_facts(node_execution_id, result.clone(), timestamp) {
+            effects.emit(fact);
+        }
         self.runtime.node_history.push(NodeHistoryEntry {
             node_name: node.node_name.clone(),
             completed_at: timestamp,
@@ -1705,21 +1959,14 @@ impl ExecutionTree {
             fanout_children: None,
             state: crate::domain::workflow::NODE_STATUS_COMPLETED.to_string(),
         });
-        match self.completion_parent(parent_scope_id.as_deref()) {
+        match self.completion_parent(parent_scope_id.as_ref()) {
             scope::CompletionParent::Delegate(parent_id) => {
                 return self.settle_delegate_child(parent_id, node_execution_id, effects, timestamp)
             }
             scope::CompletionParent::Root => {
                 // 単独実行の root leaf: workflow 完了。
                 let _ = self.complete();
-                effects.emit(WorkflowEvent::ExecutionCompleted {
-                    execution_id: self.runtime.id.clone(),
-                    total_token_usage:
-                        crate::domain::workflow::services::projection::total_token_usage(
-                            &self.runtime.node_history,
-                        ),
-                    timestamp,
-                });
+                effects.emit(self.execution_completed_fact(timestamp));
                 self.runtime.updated_at = timestamp;
             }
             scope::CompletionParent::Scope(scope_id) => {
@@ -1727,7 +1974,7 @@ impl ExecutionTree {
                     scope_id,
                     node_execution_id,
                     RuntimeArtifact {
-                        node_name: node.node_name.clone(),
+                        definition_id: node.definition_id.clone(),
                         attempt: node.attempt,
                         session_id: node.session_id.clone(),
                         result,
@@ -1738,8 +1985,8 @@ impl ExecutionTree {
                     },
                     timestamp,
                 );
-                let scope_id = scope_id.to_string();
-                self.advance_scope_after_child(&scope_id, &node.node_name, effects, timestamp)?;
+                let scope_id = scope_id.clone();
+                self.advance_scope_after_child(&scope_id, &node.definition_id, effects, timestamp)?;
             }
         }
         Ok(())
@@ -1749,9 +1996,9 @@ impl ExecutionTree {
     fn pending_leaf_result(
         &self,
         node: &RuntimeNodeExecution,
-        parent_scope_id: Option<&str>,
+        parent_scope_id: Option<&NodeExecutionId>,
     ) -> (
-        Option<serde_json::Value>,
+        Option<WorkflowValue>,
         Option<String>,
         Option<String>,
         Option<TokenUsage>,
@@ -1780,7 +2027,7 @@ impl ExecutionTree {
                 )),
             Some(ScopeRuntimeKind::Sequence(sequence)) => sequence
                 .artifacts
-                .get(&node.node_name)
+                .get(&node.definition_id)
                 .filter(|output| output.attempt == node.attempt)
                 .map(|output| {
                     (
@@ -1814,7 +2061,7 @@ impl ExecutionTree {
     /// leaf の入力束縛を現在のスコープ状態から解決し直す（再起動 / 復旧用）。
     pub fn leaf_start_for(
         &self,
-        node_execution_id: &str,
+        node_execution_id: &NodeExecutionId,
     ) -> Result<LeafStart, crate::domain::workflow::WorkflowError> {
         let node_execution = self.node_execution(node_execution_id).ok_or_else(|| {
             crate::domain::workflow::WorkflowError::invalid_state(format!(
@@ -1822,7 +2069,7 @@ impl ExecutionTree {
             ))
         })?;
         let node = self
-            .node_definition(&node_execution.node_name)
+            .node_definition(&node_execution.definition_id)
             .cloned()
             .ok_or_else(|| {
                 crate::domain::workflow::WorkflowError::invalid_state(format!(
@@ -1835,7 +2082,7 @@ impl ExecutionTree {
             .as_ref()
             .map(|parent| parent.parent_id.clone());
         let item = parent_scope_id
-            .as_deref()
+            .as_ref()
             .and_then(|scope_id| self.scope(scope_id))
             .and_then(ScopeRuntime::fanout)
             .and_then(|fanout| {
@@ -1845,10 +2092,17 @@ impl ExecutionTree {
                     .find(|slot| slot.node_execution_id == node_execution_id)
             })
             .and_then(|slot| slot.item.clone());
-        let bindings =
-            self.resolve_child_bindings(parent_scope_id.as_deref(), &node, item.as_ref());
+        let bindings = self.resolve_child_bindings(
+            parent_scope_id.as_ref(),
+            &node,
+            node_execution
+                .parent
+                .as_ref()
+                .and_then(ExecutionParentRef::fanout_slot),
+            item.as_ref(),
+        );
         Ok(LeafStart {
-            node_execution_id: node_execution_id.to_string(),
+            node_execution_id: node_execution_id.clone(),
             node_name: node.name.clone(),
             kind: LeafKind::try_from(node.kind_name())?,
             bindings,
@@ -1859,7 +2113,7 @@ impl ExecutionTree {
     /// Session の Resume が何をするかを、Node の状態ではなく事実から決める。
     pub fn session_resume_action(
         &self,
-        node_execution_id: &str,
+        node_execution_id: &NodeExecutionId,
         presence: crate::domain::workflow::NodeProcessPresence,
         conversation_recoverable: bool,
         worktree_exists: bool,
@@ -1888,10 +2142,32 @@ impl ExecutionTree {
     }
 
     /// leaf attempt の再実行。
+    ///
+    /// 記録する事実として、再実行の指示（`RetryRequested`）と新しい attempt の開始の事実を返す。
+    /// 再実行できないときは None を返す。再実行の指示の事実を作れないときは失敗する。
     pub fn restart_node_attempt_at(
         &mut self,
-        node_execution_id: &str,
-        new_node_execution_id: String,
+        node_execution_id: &NodeExecutionId,
+        new_node_execution_id: NodeExecutionId,
+        timestamp: f64,
+    ) -> Result<Option<RestartedNodeAttempt>, crate::domain::workflow::WorkflowError> {
+        let Some(mut restarted) =
+            self.restart_leaf_attempt_at(node_execution_id, new_node_execution_id, timestamp)
+        else {
+            return Ok(None);
+        };
+        restarted.facts.insert(
+            0,
+            self.node_fact(node_execution_id, NodeFact::RetryRequested, timestamp)?,
+        );
+        Ok(Some(restarted))
+    }
+
+    /// leaf attempt を新しい attempt に置き換え、新しい attempt の開始の事実を持たせて返す。
+    fn restart_leaf_attempt_at(
+        &mut self,
+        node_execution_id: &NodeExecutionId,
+        new_node_execution_id: NodeExecutionId,
         timestamp: f64,
     ) -> Option<RestartedNodeAttempt> {
         if !self.is_active() {
@@ -1919,10 +2195,10 @@ impl ExecutionTree {
             .parent
             .as_ref()
             .map(|parent| parent.parent_id.clone());
-        let new_attempt = match parent_scope_id.as_deref() {
+        let new_attempt = match parent_scope_id.as_ref() {
             Some(scope_id) if self.is_delegate_parent(scope_id) => target.attempt.saturating_add(1),
             Some(scope_id) => match self.scope_mut(scope_id)?.sequence_mut() {
-                Some(sequence) => sequence.record_child_start(&target.node_name),
+                Some(sequence) => sequence.record_child_start(&target.definition_id),
                 // fanout: attempt は slot（lane）が所有する。
                 None => target.attempt.saturating_add(1),
             },
@@ -1932,7 +2208,7 @@ impl ExecutionTree {
         // fanout slot は新しい attempt の slot へ差し替える。
         if fanout_child {
             if let Some(fanout) = parent_scope_id
-                .as_deref()
+                .as_ref()
                 .and_then(|scope_id| self.scope_mut(scope_id))
                 .and_then(ScopeRuntime::fanout_mut)
             {
@@ -1952,23 +2228,23 @@ impl ExecutionTree {
                 }
             }
         }
-        let node_def = self.node_definition(&target.node_name).cloned()?;
-        let mut events = Vec::new();
+        let node_def = self.node_definition(&target.definition_id).cloned()?;
+        let mut facts = Vec::new();
         self.push_started_node(
             &node_def,
             new_attempt,
             target.parent.clone(),
             new_node_execution_id.clone(),
             timestamp,
-            &mut events,
+            &mut facts,
         )
         .ok()?;
         self.supersede_node_execution(node_execution_id, &new_node_execution_id, timestamp);
         if let Some(parent_id) = parent_scope_id
-            .as_deref()
+            .as_ref()
             .filter(|id| self.is_delegate_parent(id))
         {
-            let parent_id = self.delegate_continuation_parent(parent_id).to_string();
+            let parent_id = self.delegate_continuation_parent(parent_id).clone();
             let state = self.delegates.get_mut(&parent_id)?;
             state.last_child = Some(new_node_execution_id.clone());
             state.phase = DelegatePhase::WaitingChild;
@@ -1980,15 +2256,32 @@ impl ExecutionTree {
             attempt,
             fanout_child,
             leaf,
+            facts,
         })
+    }
+
+    /// Node `node_name` への承認の対象を決める。
+    ///
+    /// 既に承認が記録されているときは None を返す（することが無い）。
+    /// 承認の対象が無く、承認も記録されていないときは、承認対象の解決の失敗をそのまま返す。
+    pub fn approval_target(
+        &self,
+        node_name: &str,
+        node_execution_id: Option<&NodeExecutionId>,
+    ) -> Result<Option<ApprovalAttemptTarget>, crate::domain::workflow::WorkflowError> {
+        match self.resolve_approval_attempt_target(node_name, node_execution_id) {
+            Ok(target) => Ok(Some(target)),
+            Err(_) if self.approval_recorded(node_name, node_execution_id) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// 承認対象の解決。WaitingApproval のアクティブな NodeExecution を、
     /// 実行木上の位置に関係なく承認対象にできる。
-    pub fn resolve_approval_attempt_target(
+    fn resolve_approval_attempt_target(
         &self,
         node_name: &str,
-        node_execution_id: Option<&str>,
+        node_execution_id: Option<&NodeExecutionId>,
     ) -> Result<ApprovalAttemptTarget, crate::domain::workflow::WorkflowError> {
         if !self.is_active() {
             return Err(crate::domain::workflow::WorkflowError::invalid_state(
@@ -2041,7 +2334,7 @@ impl ExecutionTree {
                 )),
             );
         }
-        let node = self.node_definition(node_name).ok_or_else(|| {
+        let node = self.node_definition(&target.definition_id).ok_or_else(|| {
             crate::domain::workflow::WorkflowError::validation(format!(
                 "Node '{node_name}' not found in workflow"
             ))
@@ -2065,11 +2358,14 @@ impl ExecutionTree {
     }
 
     /// 承認の適用: 対象の完了を確定し、実行木を前進させる。
-    /// ApprovalResolved イベント自体は（comment を持つため）呼び出し側が積む。
+    ///
+    /// 記録する事実は、`comment` を持つ承認の事実（`ApprovalGranted`）を先頭に、前進に伴う事実が続く。
     pub fn apply_approval(
         &mut self,
-        target_node_execution_id: &str,
-        new_id: &mut dyn FnMut() -> String,
+        target_node_execution_id: &NodeExecutionId,
+        comment: Option<String>,
+        new_id: &mut dyn FnMut() -> NodeExecutionId,
+        new_definition_id: &mut dyn FnMut() -> crate::domain::workflow::NodeDefinitionId,
         timestamp: f64,
     ) -> Result<AppliedAdvance, crate::domain::workflow::WorkflowError> {
         let target = self
@@ -2085,7 +2381,7 @@ impl ExecutionTree {
                 format!("NodeExecution '{target_node_execution_id}' is not waiting for approval"),
             ));
         }
-        let mut events = Vec::new();
+        let mut facts = Vec::new();
         let mut starts = Vec::new();
         match target.kind {
             NodeKindName::Command | NodeKindName::Session => {
@@ -2093,7 +2389,8 @@ impl ExecutionTree {
                     target_node_execution_id,
                     &mut AdvanceEffects::Live {
                         new_id,
-                        events: &mut events,
+                        new_definition_id,
+                        facts: &mut facts,
                         starts: &mut starts,
                     },
                     timestamp,
@@ -2105,7 +2402,8 @@ impl ExecutionTree {
                     true,
                     &mut AdvanceEffects::Live {
                         new_id,
-                        events: &mut events,
+                        new_definition_id,
+                        facts: &mut facts,
                         starts: &mut starts,
                     },
                     timestamp,
@@ -2113,27 +2411,48 @@ impl ExecutionTree {
             }
         }
         self.runtime.updated_at = timestamp;
+        facts.insert(
+            0,
+            self.node_fact(
+                target_node_execution_id,
+                NodeFact::ApprovalGranted(crate::domain::workflow::ApprovalGrantedFact { comment }),
+                timestamp,
+            )?,
+        );
         Ok(AppliedAdvance {
             decision: if starts.is_empty() {
                 ExecutionAdvanceDecision::Persist
             } else {
                 ExecutionAdvanceDecision::StartNodes(starts)
             },
-            events,
+            facts,
         })
     }
 
+    /// 定義 `definition_id` の NodeExecution を開始する。
+    ///
+    /// `node_name` は定義の表示名、`kind` は定義の種別である。
+    /// 実行木が定義を持つときは、渡された表示名と種別が定義のものと違えば `DefinitionMismatch` で拒否する。
+    /// 定義を読めない終わった実行木の再生では、記録の表示名と種別をそのまま使う。
+    #[allow(clippy::too_many_arguments)]
     pub fn begin_node_attempt(
         &mut self,
+        definition_id: NodeDefinitionId,
         node_name: String,
         kind: NodeKindName,
         attempt: u32,
         parent: Option<ExecutionParentRef>,
-        node_execution_id: String,
+        node_execution_id: NodeExecutionId,
         timestamp: f64,
     ) -> Result<String, TransitionRejection> {
         if !self.is_active() {
             return Err(TransitionRejection::NotActive);
+        }
+        if self.runtime.workflow.as_ref().is_some_and(|w| {
+            w.node(&definition_id)
+                .is_none_or(|n| n.name != node_name || n.kind_name() != kind)
+        }) {
+            return Err(TransitionRejection::DefinitionMismatch);
         }
         let id = node_execution_id;
         if self
@@ -2141,10 +2460,10 @@ impl ExecutionTree {
             .iter()
             .any(|execution| execution.id == id)
         {
-            return Ok(id);
+            return Ok(id.to_string());
         }
         let mode = self
-            .node_definition(&node_name)
+            .node_definition(&definition_id)
             .and_then(|node| node.worktree);
         let worktree = crate::domain::workflow::WorktreeInheritance::new(mode)
             .for_attempt(self.runtime.repository_root.as_deref(), &id, attempt)
@@ -2153,6 +2472,7 @@ impl ExecutionTree {
             worktree,
             id: id.clone(),
             execution_id: self.runtime.id.clone(),
+            definition_id,
             node_name,
             kind,
             attempt,
@@ -2171,17 +2491,22 @@ impl ExecutionTree {
             completed_at: None,
         });
         self.runtime.updated_at = timestamp;
-        Ok(id)
+        Ok(id.to_string())
     }
 
+    /// NodeExecution に AgentSession を接続する。
+    ///
+    /// 接続したときは、記録する事実として接続の事実（`SessionAttached`）を返す。
+    /// 事実は初回の指示を受け付けた接続として作り、provider の Session と transcript は持たせない。
+    /// 接続を受け付けないときは None を返す。
     pub fn attach_node_session(
         &mut self,
-        node_execution_id: &str,
+        node_execution_id: &NodeExecutionId,
         session_id: String,
         timestamp: f64,
-    ) -> TransitionOutcome {
+    ) -> Result<Option<PendingNodeFact>, crate::domain::workflow::WorkflowError> {
         if !self.is_active() {
-            return TransitionOutcome::NotApplicable;
+            return Ok(None);
         }
         let Some(execution) = self
             .runtime
@@ -2189,7 +2514,7 @@ impl ExecutionTree {
             .iter_mut()
             .find(|execution| execution.id == node_execution_id)
         else {
-            return TransitionOutcome::NotApplicable;
+            return Ok(None);
         };
         let fanout_child = execution.is_fanout_child();
         let parent_scope_id = execution
@@ -2204,12 +2529,12 @@ impl ExecutionTree {
             fanout_child,
         );
         if outcome != TransitionOutcome::Applied {
-            return outcome;
+            return Ok(None);
         }
         execution.session_id = Some(session_id.clone());
         if fanout_child {
             if let Some(slot) = parent_scope_id
-                .as_deref()
+                .as_ref()
                 .and_then(|scope_id| self.scope_mut(scope_id))
                 .and_then(ScopeRuntime::fanout_mut)
                 .and_then(|fanout| {
@@ -2219,36 +2544,58 @@ impl ExecutionTree {
                         .find(|slot| slot.node_execution_id == node_execution_id)
                 })
             {
-                slot.session_id = session_id;
+                slot.session_id = session_id.clone();
             }
         } else {
-            self.runtime.current_session_id = Some(session_id);
+            self.runtime.current_session_id = Some(session_id.clone());
         }
         self.runtime.updated_at = timestamp;
-        TransitionOutcome::Applied
+        self.node_fact(
+            node_execution_id,
+            NodeFact::SessionAttached(crate::domain::workflow::SessionAttachedFact {
+                session_id,
+                provider_session_id: None,
+                transcript_ref: None,
+                initial_instruction_admitted: true,
+            }),
+            timestamp,
+        )
+        .map(Some)
     }
 
+    /// Command の起動を NodeExecution に記録する。
+    ///
+    /// 記録する事実として、起動の事実（`CommandSpawned`）を返す。
+    /// 表示用のコマンドを既に持っていて書き換えなかったときも、事実は返す。
     pub fn record_node_display_command(
         &mut self,
-        node_execution_id: &str,
+        node_execution_id: &NodeExecutionId,
         display_command: String,
         shell: Option<String>,
         cwd: Option<String>,
         timestamp: f64,
-    ) -> TransitionOutcome {
-        let Some(execution) = self
+    ) -> Result<PendingNodeFact, crate::domain::workflow::WorkflowError> {
+        if let Some(execution) = self
             .runtime
             .node_executions
             .iter_mut()
             .find(|execution| execution.id == node_execution_id)
-        else {
-            return TransitionOutcome::NotApplicable;
-        };
-        let outcome = execution.prepare_command(display_command, shell, cwd);
-        if outcome == TransitionOutcome::Applied {
-            self.runtime.updated_at = timestamp;
+        {
+            if execution.prepare_command(display_command.clone(), shell.clone(), cwd.clone())
+                == TransitionOutcome::Applied
+            {
+                self.runtime.updated_at = timestamp;
+            }
         }
-        outcome
+        self.node_fact(
+            node_execution_id,
+            NodeFact::CommandSpawned(crate::domain::workflow::CommandSpawnedFact {
+                display_command,
+                shell,
+                cwd,
+            }),
+            timestamp,
+        )
     }
 
     /// 完了を保留したまま node の成果を記録する（submit / command 出力）。
@@ -2259,9 +2606,9 @@ impl ExecutionTree {
     #[allow(clippy::too_many_arguments)]
     pub fn record_pending_result(
         &mut self,
-        node_execution_id: &str,
+        node_execution_id: &NodeExecutionId,
         result: Option<String>,
-        artifact: Option<serde_json::Value>,
+        artifact: Option<WorkflowValue>,
         contract: Option<String>,
         token_usage: Option<TokenUsage>,
         timestamp: f64,
@@ -2287,7 +2634,7 @@ impl ExecutionTree {
         if let Some(usage) = &token_usage {
             execution.token_usage = Some(usage.clone());
         }
-        let node_name = execution.node_name.clone();
+        let definition_id = execution.definition_id.clone();
         let attempt = execution.attempt;
         let session_id = execution.session_id.clone();
         let parent_scope_id = execution
@@ -2330,10 +2677,10 @@ impl ExecutionTree {
             ScopeRuntimeKind::Sequence(sequence) => {
                 let existing = sequence
                     .artifacts
-                    .get(&node_name)
+                    .get(&definition_id)
                     .filter(|entry| entry.attempt == attempt);
                 let merged = RuntimeArtifact {
-                    node_name: node_name.clone(),
+                    definition_id: definition_id.clone(),
                     attempt,
                     session_id,
                     result: result.or_else(|| existing.and_then(|entry| entry.result.clone())),
@@ -2345,7 +2692,7 @@ impl ExecutionTree {
                         .or_else(|| existing.and_then(|entry| entry.token_usage.clone())),
                     completed_at: timestamp,
                 };
-                sequence.artifacts.insert(node_name, merged);
+                sequence.artifacts.insert(definition_id, merged);
             }
         }
         self.runtime.updated_at = timestamp;
@@ -2354,10 +2701,10 @@ impl ExecutionTree {
 
     pub fn replay_artifact_produced(
         &mut self,
-        node_execution_id: &str,
+        node_execution_id: &NodeExecutionId,
         node_name: &str,
         contract: Option<String>,
-        value: serde_json::Value,
+        value: WorkflowValue,
         timestamp: f64,
     ) -> TransitionOutcome {
         let Some(execution) = self
@@ -2394,38 +2741,101 @@ impl ExecutionTree {
             .unwrap_or(TransitionOutcome::NotApplicable)
     }
 
+    /// 提出された成果を NodeExecution に受け付ける。
+    ///
+    /// 記録する事実として、成果の事実（`ArtifactProduced`）を返す。
+    /// NodeExecution が無いか動いていないとき、成果を受け付けられないときは失敗する。
     #[allow(clippy::too_many_arguments)]
-    pub fn apply_submitted_output(
+    fn apply_submitted_output(
         &mut self,
         _node_name: String,
-        node_execution_id: &str,
+        node_execution_id: &NodeExecutionId,
         _attempt: u32,
         _session_id: Option<String>,
         contract: String,
-        output: serde_json::Value,
+        output: WorkflowValue,
         result: Option<String>,
         timestamp: f64,
-    ) -> TransitionOutcome {
-        let Some(execution) = self
+    ) -> Result<PendingNodeFact, crate::domain::workflow::WorkflowError> {
+        let outcome = match self
             .runtime
             .node_executions
             .iter()
             .find(|execution| execution.id == node_execution_id)
-        else {
-            return TransitionOutcome::NotApplicable;
+        {
+            Some(execution) if execution.is_active() => self
+                .accept_submitted_artifact(
+                    node_execution_id,
+                    result,
+                    output.clone(),
+                    Some(contract.clone()),
+                    timestamp,
+                )
+                .unwrap_or(TransitionOutcome::Rejected(
+                    TransitionRejection::ArtifactNotAccepted,
+                )),
+            _ => TransitionOutcome::NotApplicable,
         };
-        if !execution.is_active() {
-            return TransitionOutcome::NotApplicable;
+        match outcome {
+            TransitionOutcome::Applied => {}
+            TransitionOutcome::NotApplicable => {
+                return Err(crate::domain::workflow::WorkflowError::invalid_state(
+                    format!("node execution '{node_execution_id}' disappeared during Submit"),
+                ));
+            }
+            _ => {
+                return Err(crate::domain::workflow::WorkflowError::invalid_state(
+                    format!(
+                        "node execution '{node_execution_id}' cannot accept Artifact in its current state"
+                    ),
+                ));
+            }
         }
-        self.accept_submitted_artifact(node_execution_id, result, output, Some(contract), timestamp)
-            .unwrap_or(TransitionOutcome::Rejected(
-                TransitionRejection::ArtifactNotAccepted,
-            ))
+        self.node_fact(
+            node_execution_id,
+            NodeFact::ArtifactProduced(crate::domain::workflow::ArtifactProducedFact {
+                contract: Some(contract),
+                value: output,
+                request_id: None,
+            }),
+            timestamp,
+        )
+    }
+
+    /// NodeExecution の完了シグナル Submit を受け付ける。
+    ///
+    /// Submit を初めて受けたときは、記録する事実として Submit の事実（`SubmitReceived`）を返す。
+    /// 既に受けていたときは事実を返さない。Submit を受け付けられないときは、
+    /// `InvalidState("node execution '<id>' cannot accept Submit")` で失敗する。
+    fn record_node_submit(
+        &mut self,
+        node_execution_id: &NodeExecutionId,
+        timestamp: f64,
+    ) -> Result<Option<PendingNodeFact>, crate::domain::workflow::WorkflowError> {
+        match self.record_node_completion_signal(
+            node_execution_id,
+            NodeCompletionSignal::Submit,
+            timestamp,
+        ) {
+            TransitionOutcome::Applied => self
+                .node_fact(
+                    node_execution_id,
+                    NodeFact::SubmitReceived(crate::domain::workflow::SubmitReceivedFact {
+                        request_id: None,
+                    }),
+                    timestamp,
+                )
+                .map(Some),
+            TransitionOutcome::AlreadyApplied => Ok(None),
+            _ => Err(crate::domain::workflow::WorkflowError::invalid_state(
+                format!("node execution '{node_execution_id}' cannot accept Submit"),
+            )),
+        }
     }
 
     pub fn mark_node_waiting_approval(
         &mut self,
-        node_execution_id: &str,
+        node_execution_id: &NodeExecutionId,
         timestamp: f64,
     ) -> TransitionOutcome {
         let Some(execution) = self
@@ -2445,7 +2855,7 @@ impl ExecutionTree {
 
     pub fn mark_node_running(
         &mut self,
-        node_execution_id: &str,
+        node_execution_id: &NodeExecutionId,
         timestamp: f64,
     ) -> TransitionOutcome {
         let Some(execution) = self
@@ -2466,8 +2876,8 @@ impl ExecutionTree {
     /// 古い実行 `predecessor_id` を、新しい attempt `successor_id` に置き換えられた実行にする。
     fn supersede_node_execution(
         &mut self,
-        predecessor_id: &str,
-        successor_id: &str,
+        predecessor_id: &NodeExecutionId,
+        successor_id: &NodeExecutionId,
         timestamp: f64,
     ) {
         if let Some(predecessor) = self
@@ -2486,7 +2896,7 @@ impl ExecutionTree {
     /// 古い実行を置き換えられた実行にするのは、新しい attempt の開始を再生するときである。
     pub fn request_node_retry(
         &mut self,
-        node_execution_id: &str,
+        node_execution_id: &NodeExecutionId,
         timestamp: f64,
     ) -> TransitionOutcome {
         // replay 用の restart 対応付け: 直後の NodeStarted を fresh visit ではなく
@@ -2496,7 +2906,7 @@ impl ExecutionTree {
             self.node_execution(node_execution_id)
                 .map(|target| PendingRestart {
                     node_execution_id: target.id.clone(),
-                    node_name: target.node_name.clone(),
+                    definition_id: target.definition_id.clone(),
                     parent_scope_id: target
                         .parent
                         .as_ref()
@@ -2518,7 +2928,7 @@ impl ExecutionTree {
 
     fn request_node_restart_with(
         &mut self,
-        node_execution_id: &str,
+        node_execution_id: &NodeExecutionId,
         timestamp: f64,
         admission: fn(&RuntimeNodeExecution) -> bool,
     ) -> TransitionOutcome {
@@ -2534,7 +2944,7 @@ impl ExecutionTree {
             return TransitionOutcome::NotApplicable;
         }
         let target_is_active = target.is_active();
-        let target_node_name = target.node_name.clone();
+        let target_definition_id = target.definition_id.clone();
         let parent_scope_id = target
             .parent
             .as_ref()
@@ -2542,7 +2952,7 @@ impl ExecutionTree {
         let target_is_fanout_child = target.is_fanout_child();
         if target_is_active && target_is_fanout_child {
             if let Some(slot) = parent_scope_id
-                .as_deref()
+                .as_ref()
                 .and_then(|scope_id| self.scope_mut(scope_id))
                 .and_then(ScopeRuntime::fanout_mut)
                 .and_then(|fanout| {
@@ -2557,11 +2967,11 @@ impl ExecutionTree {
         }
         // 同スコープに残る古い成果を消す（新しい attempt が上書きする前提を保つ）。
         if let Some(sequence) = parent_scope_id
-            .as_deref()
+            .as_ref()
             .and_then(|scope_id| self.scope_mut(scope_id))
             .and_then(ScopeRuntime::sequence_mut)
         {
-            sequence.artifacts.remove(&target_node_name);
+            sequence.artifacts.remove(&target_definition_id);
         }
         if !target_is_fanout_child {
             self.runtime.current_session_id = None;
@@ -2572,8 +2982,8 @@ impl ExecutionTree {
 
     pub fn complete_node_execution(
         &mut self,
-        node_execution_id: &str,
-        artifact: Option<serde_json::Value>,
+        node_execution_id: &NodeExecutionId,
+        artifact: Option<WorkflowValue>,
         token_usage: Option<TokenUsage>,
         timestamp: f64,
     ) -> TransitionOutcome {
@@ -2594,7 +3004,7 @@ impl ExecutionTree {
 
     pub fn complete_standalone_session_node(
         &mut self,
-        node_execution_id: &str,
+        node_execution_id: &NodeExecutionId,
         timestamp: f64,
     ) -> TransitionOutcome {
         if self.runtime.launched_as != ExecutionTreeLaunch::Session {
@@ -2625,7 +3035,7 @@ impl ExecutionTree {
 
     pub fn record_node_completion_signal(
         &mut self,
-        node_execution_id: &str,
+        node_execution_id: &NodeExecutionId,
         signal: NodeCompletionSignal,
         timestamp: f64,
     ) -> TransitionOutcome {
@@ -2644,10 +3054,16 @@ impl ExecutionTree {
         outcome
     }
 
+    /// provider の Stop を受け付ける。
+    ///
+    /// Stop が NodeExecution の完了シグナルとして新しく適用されたときは、続けて完了の握手を進める。
+    /// 記録する事実は、Stop の事実（`StopReceived`）を先頭に、握手に伴う事実が続く。
     pub fn record_provider_stop(
         &mut self,
-        node_execution_id: &str,
+        node_execution_id: &NodeExecutionId,
         agent_session_id: &str,
+        new_id: &mut dyn FnMut() -> NodeExecutionId,
+        new_definition_id: &mut dyn FnMut() -> crate::domain::workflow::NodeDefinitionId,
         timestamp: f64,
     ) -> Result<ProviderStopAccepted, ProviderStopRejection> {
         let execution = self
@@ -2659,23 +3075,45 @@ impl ExecutionTree {
         if execution.session_id.as_deref() != Some(agent_session_id) {
             return Err(ProviderStopRejection::SessionDoesNotOwnAttempt);
         }
-        if !self.is_active() {
-            return Ok(ProviderStopAccepted {
-                node_signal: TransitionOutcome::NotApplicable,
-            });
-        }
-        Ok(ProviderStopAccepted {
-            node_signal: self.record_node_completion_signal(
+        let node_signal = if self.is_active() {
+            self.record_node_completion_signal(
                 node_execution_id,
                 NodeCompletionSignal::Stop,
                 timestamp,
-            ),
+            )
+        } else {
+            TransitionOutcome::NotApplicable
+        };
+        let handshake = if node_signal == TransitionOutcome::Applied {
+            Some(
+                self.apply_node_completion_handshake(
+                    node_execution_id,
+                    new_id,
+                    new_definition_id,
+                    timestamp,
+                )
+                .map_err(ProviderStopRejection::Workflow)?,
+            )
+        } else {
+            None
+        };
+        let mut facts = vec![self
+            .stop_received_fact(node_execution_id, handshake.as_ref(), timestamp)
+            .map_err(ProviderStopRejection::Workflow)?];
+        let advance = handshake.and_then(|applied| {
+            facts.extend(applied.facts);
+            applied.advance
+        });
+        Ok(ProviderStopAccepted {
+            node_signal,
+            advance,
+            facts,
         })
     }
 
     pub fn admit_node_submit(
         &self,
-        node_execution_id: &str,
+        node_execution_id: &NodeExecutionId,
     ) -> Result<NodeSubmitTarget, NodeSubmitRejection> {
         if !self.is_active() {
             return Err(NodeSubmitRejection::ExecutionNotActive);
@@ -2690,15 +3128,42 @@ impl ExecutionTree {
             return Err(NodeSubmitRejection::AttemptNotCurrent);
         }
         Ok(NodeSubmitTarget {
+            definition_id: execution.definition_id.clone(),
             node_name: execution.node_name.clone(),
             session_id: execution.session_id.clone(),
             attempt: execution.attempt,
         })
     }
 
+    /// NodeExecution `node_execution_id` への Submit を受け付けるかを確かめ、受け付ける対象を返す。
+    ///
+    /// 実行木が進んでいないとき、attempt が今のものでないときは `WorkflowError::InvalidState`、
+    /// NodeExecution が無いときは `WorkflowError::Validation` で失敗する。
+    pub fn submit_target(
+        &self,
+        node_execution_id: &crate::domain::workflow::NodeExecutionId,
+    ) -> Result<NodeSubmitTarget, crate::domain::workflow::WorkflowError> {
+        use crate::domain::workflow::WorkflowError;
+        self.admit_node_submit(node_execution_id)
+            .map_err(|rejection| match rejection {
+                NodeSubmitRejection::ExecutionNotActive => WorkflowError::invalid_state(format!(
+                    "execution {} is not accepting node submit (state: {})",
+                    self.id,
+                    self.state().as_str()
+                )),
+                NodeSubmitRejection::NodeExecutionNotFound => WorkflowError::validation(format!(
+                    "node execution '{node_execution_id}' was not found in execution '{}'",
+                    self.id
+                )),
+                NodeSubmitRejection::AttemptNotCurrent => WorkflowError::invalid_state(format!(
+                    "active node execution '{node_execution_id}' was not found"
+                )),
+            })
+    }
+
     pub fn decide_node_completion_handshake(
         &self,
-        node_execution_id: &str,
+        node_execution_id: &NodeExecutionId,
     ) -> NodeCompletionHandshakeDecision {
         let Some(execution) = self
             .runtime
@@ -2737,7 +3202,7 @@ impl ExecutionTree {
             return NodeCompletionHandshakeDecision::CompleteAuto;
         }
         match self
-            .node_definition(&execution.node_name)
+            .node_definition(&execution.definition_id)
             .filter(|node| node.is_session())
             .map(workflow_transition::decide_completion_disposition)
         {
@@ -2751,10 +3216,11 @@ impl ExecutionTree {
         }
     }
 
-    pub fn apply_node_completion_handshake(
+    fn apply_node_completion_handshake(
         &mut self,
-        node_execution_id: &str,
-        new_id: &mut dyn FnMut() -> String,
+        node_execution_id: &NodeExecutionId,
+        new_id: &mut dyn FnMut() -> NodeExecutionId,
+        new_definition_id: &mut dyn FnMut() -> crate::domain::workflow::NodeDefinitionId,
         timestamp: f64,
     ) -> Result<AppliedNodeCompletionHandshake, crate::domain::workflow::WorkflowError> {
         match self.decide_node_completion_handshake(node_execution_id) {
@@ -2762,11 +3228,12 @@ impl ExecutionTree {
             | NodeCompletionHandshakeDecision::AlreadySettled => {
                 Ok(AppliedNodeCompletionHandshake {
                     advance: None,
-                    events: Vec::new(),
+                    facts: Vec::new(),
+                    completed: false,
                 })
             }
             NodeCompletionHandshakeDecision::Delegate => {
-                let mut events = Vec::new();
+                let mut facts = Vec::new();
                 let mut starts = Vec::new();
                 if let Some(injection) = self.pending_delegate_injection(node_execution_id) {
                     starts.push(NodeStart::InjectDelegate(injection));
@@ -2777,7 +3244,7 @@ impl ExecutionTree {
                 {
                     let child = self
                         .node_execution(node_execution_id)
-                        .and_then(|parent| self.node_definition(&parent.node_name))
+                        .and_then(|parent| self.node_definition(&parent.definition_id))
                         .and_then(|node| node.completion.delegate.as_ref())
                         .unwrap()
                         .child
@@ -2786,14 +3253,16 @@ impl ExecutionTree {
                         Some(node_execution_id),
                         &child,
                         new_id,
+                        new_definition_id,
                         timestamp,
-                        &mut events,
+                        &mut facts,
                         &mut starts,
                     )?;
                 }
                 Ok(AppliedNodeCompletionHandshake {
                     advance: Some(ExecutionAdvanceDecision::StartNodes(starts)),
-                    events,
+                    facts,
+                    completed: false,
                 })
             }
             NodeCompletionHandshakeDecision::NotApplicable => Err(
@@ -2819,23 +3288,19 @@ impl ExecutionTree {
                 }
                 Ok(AppliedNodeCompletionHandshake {
                     advance: None,
-                    events: vec![WorkflowEvent::ApprovalRequested {
-                        execution_id: self.id.clone(),
-                        node_execution_id: node.id,
-                        node_name: node.node_name,
-                        result_summary: None,
-                        timestamp,
-                    }],
+                    facts: self.settled_leaf_facts(&node.id, None, timestamp),
+                    completed: false,
                 })
             }
             NodeCompletionHandshakeDecision::CompleteAuto => {
-                let mut events = Vec::new();
+                let mut facts = Vec::new();
                 let mut starts = Vec::new();
                 self.apply_leaf_completion(
                     node_execution_id,
                     &mut AdvanceEffects::Live {
                         new_id,
-                        events: &mut events,
+                        new_definition_id,
+                        facts: &mut facts,
                         starts: &mut starts,
                     },
                     timestamp,
@@ -2846,39 +3311,91 @@ impl ExecutionTree {
                     } else {
                         ExecutionAdvanceDecision::StartNodes(starts)
                     }),
-                    events,
+                    facts,
+                    completed: true,
                 })
             }
         }
     }
 
-    /// command など「二信号を持たない leaf」の完了確定と前進。
-    /// 成果は事前に `record_pending_result` で記録しておく。
-    pub fn complete_leaf_and_advance(
+    /// Command の実行結果を受け付け、NodeExecution を完了させて実行木を前進させる。
+    ///
+    /// 定義が `completion.require: approval` のときは、完了させずに承認待ちにする。
+    /// 記録する事実は、成果の事実（`ArtifactProduced`）を先頭に、承認待ちなら葉の決着の事実、
+    /// 完了なら前進に伴う事実が続く。
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_command_output(
         &mut self,
-        node_execution_id: &str,
-        new_id: &mut dyn FnMut() -> String,
+        node_execution_id: &NodeExecutionId,
+        result_summary: String,
+        artifact: WorkflowValue,
+        contract: Option<String>,
+        new_id: &mut dyn FnMut() -> NodeExecutionId,
+        new_definition_id: &mut dyn FnMut() -> crate::domain::workflow::NodeDefinitionId,
         timestamp: f64,
-    ) -> Result<AppliedAdvance, crate::domain::workflow::WorkflowError> {
-        let mut events = Vec::new();
+    ) -> Result<AppliedCommandOutput, CommandOutputRejection> {
+        let requires_approval = self
+            .node_execution(node_execution_id)
+            .and_then(|node| self.node_definition(&node.definition_id))
+            .map(workflow_transition::decide_completion_disposition)
+            == Some(workflow_transition::CompletionDisposition::RequestApproval);
+        let _ = self.record_pending_result(
+            node_execution_id,
+            Some(result_summary.clone()),
+            Some(artifact.clone()),
+            contract.clone(),
+            None,
+            timestamp,
+        );
+        let mut facts = vec![self
+            .node_fact(
+                node_execution_id,
+                NodeFact::ArtifactProduced(crate::domain::workflow::ArtifactProducedFact {
+                    contract,
+                    value: artifact,
+                    request_id: None,
+                }),
+                timestamp,
+            )
+            .map_err(CommandOutputRejection::Workflow)?];
+        if requires_approval {
+            if self.mark_node_waiting_approval(node_execution_id, timestamp)
+                != TransitionOutcome::Applied
+            {
+                return Err(CommandOutputRejection::CannotWaitForApproval {
+                    node_execution_id: node_execution_id.clone(),
+                });
+            }
+            facts.extend(self.settled_leaf_facts(
+                node_execution_id,
+                Some(result_summary),
+                timestamp,
+            ));
+            return Ok(AppliedCommandOutput {
+                advance: None,
+                facts,
+            });
+        }
         let mut starts = Vec::new();
         self.apply_leaf_completion(
             node_execution_id,
             &mut AdvanceEffects::Live {
                 new_id,
-                events: &mut events,
+                new_definition_id,
+                facts: &mut facts,
                 starts: &mut starts,
             },
             timestamp,
-        )?;
+        )
+        .map_err(CommandOutputRejection::Workflow)?;
         self.runtime.updated_at = timestamp;
-        Ok(AppliedAdvance {
-            decision: if starts.is_empty() {
+        Ok(AppliedCommandOutput {
+            advance: Some(if starts.is_empty() {
                 ExecutionAdvanceDecision::Persist
             } else {
                 ExecutionAdvanceDecision::StartNodes(starts)
-            },
-            events,
+            }),
+            facts,
         })
     }
 
@@ -2890,7 +3407,7 @@ impl ExecutionTree {
     /// 事実列自身が started として語るため行わない。
     pub fn derive_session_settlement(
         &mut self,
-        node_execution_id: &str,
+        node_execution_id: &NodeExecutionId,
         timestamp: f64,
     ) -> Result<(), String> {
         match self.decide_node_completion_handshake(node_execution_id) {
@@ -2912,7 +3429,7 @@ impl ExecutionTree {
     /// 何もしない。
     pub fn derive_leaf_completed(
         &mut self,
-        node_execution_id: &str,
+        node_execution_id: &NodeExecutionId,
         timestamp: f64,
     ) -> Result<(), String> {
         if self.runtime.workflow.is_none()
@@ -2933,7 +3450,7 @@ impl ExecutionTree {
     /// fold: human 承認による完了の導出。
     pub fn derive_approval_completion(
         &mut self,
-        node_execution_id: &str,
+        node_execution_id: &NodeExecutionId,
         timestamp: f64,
     ) -> Result<(), String> {
         let Some(target) = self.node_execution(node_execution_id).cloned() else {
@@ -2976,7 +3493,9 @@ impl ExecutionTree {
     /// 「進むべきなのにアクティブな子が居ないスコープ」を残す。このメソッドは
     /// その差分を列挙し、engine の冪等 reconciliation ループが
     /// `apply_pending_advance` で実行する。
-    pub fn derive_pending_advances(&self) -> Vec<PendingAdvance> {
+    ///
+    /// sequence のカーソルが指す子は、定義の ID で NodeExecution と突き合わせる。
+    fn derive_pending_advances(&self) -> Vec<PendingAdvance> {
         if !self.is_active() {
             return Vec::new();
         }
@@ -2999,7 +3518,7 @@ impl ExecutionTree {
                         node.parent
                             .as_ref()
                             .is_some_and(|parent| parent.parent_id == *scope_id)
-                            && sequence.current_child.as_deref() == Some(node.node_name.as_str())
+                            && sequence.current_child.as_ref() == Some(&node.definition_id)
                     })
                     .max_by_key(|node| node.attempt)
                     .is_some_and(|node| node.is_active()),
@@ -3018,13 +3537,13 @@ impl ExecutionTree {
                     None => pending.push(PendingAdvance::StartEntry {
                         scope_id: scope_id.clone(),
                     }),
-                    Some(child_name) => {
+                    Some(child) => {
                         let latest_settled = self
                             .runtime
                             .node_executions
                             .iter()
                             .filter(|node| {
-                                node.node_name == *child_name
+                                node.definition_id == *child
                                     && node
                                         .parent
                                         .as_ref()
@@ -3036,7 +3555,7 @@ impl ExecutionTree {
                         if latest_settled == Some(RuntimeNodeExecutionStatus::Completed) {
                             pending.push(PendingAdvance::AfterChild {
                                 scope_id: scope_id.clone(),
-                                child_name: child_name.clone(),
+                                child: child.clone(),
                             });
                         }
                     }
@@ -3045,7 +3564,7 @@ impl ExecutionTree {
                     // 展開途中（宣言された座標より slot が少ない）は展開の続き。
                     // 全 slot 決着で未完のケースは fold が畳んでいるため残らない
                     let Some(expected) = self
-                        .node_definition(&scope.node_name)
+                        .node_definition(&scope.definition_id)
                         .and_then(|node| node.fanout())
                         .map(|spec| {
                             fanout
@@ -3080,34 +3599,39 @@ impl ExecutionTree {
     }
 
     /// reconciliation: 検出された未実行の前進を live 経路と同じ機構で実行する。
-    /// 返り値の events は追記すべき事実、starts は Node 起動要求。
-    pub fn apply_pending_advance(
+    /// 返り値の facts は記録する事実、starts は Node 起動要求。
+    ///
+    /// sequence の実効 entry は、スコープの合成子の定義が ID で指す定義である。
+    fn apply_pending_advance(
         &mut self,
         advance: &PendingAdvance,
-        new_id: &mut dyn FnMut() -> String,
+        new_id: &mut dyn FnMut() -> NodeExecutionId,
+        new_definition_id: &mut dyn FnMut() -> crate::domain::workflow::NodeDefinitionId,
         timestamp: f64,
     ) -> Result<AppliedAdvance, crate::domain::workflow::WorkflowError> {
-        let mut events = Vec::new();
+        let mut facts = Vec::new();
         let mut starts = Vec::new();
         match advance {
             PendingAdvance::Delegate { node_execution_id } => {
-                let applied =
-                    self.apply_node_completion_handshake(node_execution_id, new_id, timestamp)?;
+                let applied = self.apply_node_completion_handshake(
+                    node_execution_id,
+                    new_id,
+                    new_definition_id,
+                    timestamp,
+                )?;
                 return Ok(AppliedAdvance {
                     decision: applied.advance.unwrap_or(ExecutionAdvanceDecision::Persist),
-                    events: applied.events,
+                    facts: applied.facts,
                 });
             }
-            PendingAdvance::AfterChild {
-                scope_id,
-                child_name,
-            } => {
+            PendingAdvance::AfterChild { scope_id, child } => {
                 self.advance_scope_after_child(
                     scope_id,
-                    child_name,
+                    child,
                     &mut AdvanceEffects::Live {
                         new_id,
-                        events: &mut events,
+                        new_definition_id,
+                        facts: &mut facts,
                         starts: &mut starts,
                     },
                     timestamp,
@@ -3116,10 +3640,9 @@ impl ExecutionTree {
             PendingAdvance::StartEntry { scope_id } => {
                 let entry_child = self
                     .scope(scope_id)
-                    .and_then(|scope| self.node_definition(&scope.node_name))
+                    .and_then(|scope| self.node_definition(&scope.definition_id))
                     .and_then(|node| node.sequence())
-                    .and_then(|sequence| sequence.entry_child_name())
-                    .map(str::to_string)
+                    .map(|seq| seq.entry.clone())
                     .ok_or_else(|| {
                         crate::domain::workflow::WorkflowError::invalid_state(format!(
                             "sequence scope '{scope_id}' has no effective entry"
@@ -3129,13 +3652,21 @@ impl ExecutionTree {
                     Some(scope_id),
                     &entry_child,
                     new_id,
+                    new_definition_id,
                     timestamp,
-                    &mut events,
+                    &mut facts,
                     &mut starts,
                 )?;
             }
             PendingAdvance::ExpandFanout { scope_id } => {
-                self.expand_fanout_scope(scope_id, new_id, timestamp, &mut events, &mut starts)?;
+                self.expand_fanout_scope(
+                    scope_id,
+                    new_id,
+                    new_definition_id,
+                    timestamp,
+                    &mut facts,
+                    &mut starts,
+                )?;
             }
         }
         self.runtime.updated_at = timestamp;
@@ -3145,7 +3676,7 @@ impl ExecutionTree {
             } else {
                 ExecutionAdvanceDecision::StartNodes(starts)
             },
-            events,
+            facts,
         })
     }
 
@@ -3161,6 +3692,7 @@ impl ExecutionTree {
     ) -> Result<(), String> {
         self.replay_node_started(
             &meta.node_execution_id,
+            &started.definition_id,
             &meta.node_name,
             meta.kind,
             meta.attempt,
@@ -3180,9 +3712,43 @@ impl ExecutionTree {
         Ok(())
     }
 
+    /// replay: `items` のある Fanout の実行が作った item ごとの定義を適用する。
+    ///
+    /// `ResolvedWorkflowDefinition::with_restored_item_definitions` で、記録から item ごとの
+    /// 定義を作り直して加えた定義を作り、実行木の定義をそれに替える。
+    ///
+    /// 記録が指す元の定義が無いときは、`with_restored_item_definitions` の失敗をそのまま返す。
+    /// 実行木に定義が無いとき、`node_execution_id` の Fanout スコープが無いときは
+    /// `WorkflowError::InvalidState` で失敗する。
+    pub fn replay_item_definitions_created(
+        &mut self,
+        node_execution_id: &NodeExecutionId,
+        definitions: &[ItemDefinitionRecord],
+    ) -> Result<(), crate::domain::workflow::WorkflowError> {
+        if self
+            .scope(node_execution_id)
+            .and_then(ScopeRuntime::fanout)
+            .is_none()
+        {
+            return Err(crate::domain::workflow::WorkflowError::invalid_state(
+                "fanout scope not found",
+            ));
+        }
+        self.runtime.workflow = Some(
+            self.workflow_definition()?
+                .with_restored_item_definitions(definitions)?,
+        );
+        Ok(())
+    }
+
+    /// replay: 定義 `definition_id` の NodeExecution の開始を適用する。
+    ///
+    /// `node_name` は記録の表示名である。定義が読めるときは、NodeExecution の表示名に定義の表示名を使う。
+    #[allow(clippy::too_many_arguments)]
     pub fn replay_node_started(
         &mut self,
-        node_execution_id: &str,
+        node_execution_id: &NodeExecutionId,
+        definition_id: &NodeDefinitionId,
         node_name: &str,
         kind: NodeKindName,
         attempt: u32,
@@ -3192,6 +3758,7 @@ impl ExecutionTree {
         self.replay_node_start(
             artifact_replay::ReplayedNodeStart {
                 node_execution_id,
+                definition_id,
                 node_name,
                 kind,
                 attempt,
@@ -3209,13 +3776,14 @@ impl ExecutionTree {
     ) -> Result<(), String> {
         let artifact_replay::ReplayedNodeStart {
             node_execution_id,
+            definition_id,
             node_name,
             kind,
             attempt,
             parent,
             timestamp,
         } = start;
-        let node = self.node_definition(node_name).cloned();
+        let node = self.node_definition(definition_id).cloned();
         if self.runtime.workflow.is_some()
             && node.as_ref().is_none_or(|node| node.kind_name() != kind)
         {
@@ -3226,8 +3794,8 @@ impl ExecutionTree {
         // 直前の NodeRetryRequested に対応する restart の start か。
         let retry_predecessor = crate::domain::workflow::services::history::consume_restart(
             &mut self.pending_restart,
-            node_name,
-            parent.as_ref().map(|parent| parent.parent_id.as_str()),
+            definition_id,
+            parent.as_ref().map(|parent| &parent.parent_id),
         );
         let is_restart = retry_predecessor.is_some();
         // 親スコープの進行を再現する。
@@ -3236,7 +3804,7 @@ impl ExecutionTree {
                 if is_restart {
                     let parent_id = self
                         .delegate_continuation_parent(&parent_ref.parent_id)
-                        .to_string();
+                        .clone();
                     let state = self.delegates.entry(parent_id).or_default();
                     state.child_restarted(node_execution_id);
                 } else {
@@ -3254,7 +3822,10 @@ impl ExecutionTree {
                 });
                 // retry の replay で旧 slot を差し替えるため、slot の展開座標を
                 // node_executions の親参照から引けるようにしておく。
-                let slot_coordinates: HashMap<String, crate::domain::workflow::FanoutSlot> = self
+                let slot_coordinates: HashMap<
+                    NodeExecutionId,
+                    crate::domain::workflow::FanoutSlot,
+                > = self
                     .runtime
                     .node_executions
                     .iter()
@@ -3272,7 +3843,7 @@ impl ExecutionTree {
                     .ok_or_else(|| format!("parent scope '{scope_id}' is not active"))?;
                 match (&mut scope.kind, parent_ref.fanout_slot()) {
                     (ScopeRuntimeKind::Sequence(sequence), _) => {
-                        sequence.replay_child_start(node_name, attempt);
+                        sequence.replay_child_start(definition_id, attempt);
                     }
                     (ScopeRuntimeKind::Fanout(fanout), slot_ref) => {
                         // retry の replay では同じ展開座標の旧 slot を新しい attempt へ
@@ -3287,7 +3858,7 @@ impl ExecutionTree {
                         });
                         match existing {
                             Some(slot) => {
-                                slot.node_execution_id = node_execution_id.to_string();
+                                slot.node_execution_id = node_execution_id.clone();
                                 slot.session_id = String::new();
                                 slot.state = FanoutChildRuntimeState::Running;
                                 slot.result = None;
@@ -3298,8 +3869,8 @@ impl ExecutionTree {
                             }
                             None => {
                                 fanout.children.push(FanoutChildRuntime {
-                                    node_execution_id: node_execution_id.to_string(),
-                                    node_name: node_name.to_string(),
+                                    node_execution_id: node_execution_id.clone(),
+                                    definition_id: definition_id.clone(),
                                     session_id: String::new(),
                                     state: FanoutChildRuntimeState::Running,
                                     result: None,
@@ -3317,11 +3888,14 @@ impl ExecutionTree {
             }
         }
         self.begin_node_attempt(
-            node_name.to_string(),
+            definition_id.clone(),
+            node.as_ref()
+                .map_or(node_name, |node| node.name.as_str())
+                .to_string(),
             kind,
             attempt,
             parent.clone(),
-            node_execution_id.to_string(),
+            node_execution_id.clone(),
             timestamp,
         )
         .map_err(|reason| format!("node_started was rejected: {reason:?}"))?;
@@ -3330,8 +3904,9 @@ impl ExecutionTree {
             self.supersede_node_execution(&predecessor, node_execution_id, timestamp);
         }
         // 合成子ならスコープを生やす。
-        if node.is_some()
-            && kind.is_composite_kind()
+        if node
+            .as_ref()
+            .is_some_and(|definition| definition.is_composite())
             && !matches!(replay_scope, artifact_replay::ReplayScope::ArtifactChild)
         {
             let parent_scope_id = parent.as_ref().map(|parent| parent.parent_id.clone());
@@ -3341,7 +3916,7 @@ impl ExecutionTree {
                 .and_then(|slot| slot.item_index)
                 .and_then(|index| {
                     parent_scope_id
-                        .as_deref()
+                        .as_ref()
                         .and_then(|scope_id| self.scope(scope_id))
                         .and_then(ScopeRuntime::fanout)
                         .and_then(|fanout| fanout.items.as_ref())
@@ -3351,8 +3926,9 @@ impl ExecutionTree {
                 .as_ref()
                 .map(|node| {
                     self.resolve_child_bindings(
-                        parent_scope_id.as_deref(),
+                        parent_scope_id.as_ref(),
                         node,
+                        parent.as_ref().and_then(ExecutionParentRef::fanout_slot),
                         slot_item.as_ref(),
                     )
                 })
@@ -3365,8 +3941,8 @@ impl ExecutionTree {
                 _ => unreachable!("composite kinds are sequence and fanout"),
             };
             self.runtime.scopes.push(ScopeRuntime {
-                node_execution_id: node_execution_id.to_string(),
-                node_name: node_name.to_string(),
+                node_execution_id: node_execution_id.clone(),
+                definition_id: definition_id.clone(),
                 parent_scope_id,
                 parameters,
                 kind: scope_kind,
@@ -3393,7 +3969,7 @@ impl ExecutionTree {
                         .node_execution(node_execution_id)
                         .is_some_and(|node| node.worktree.is_some())
                 {
-                    self.pending_empty_fanout = Some(node_execution_id.to_string());
+                    self.pending_empty_fanout = Some(node_execution_id.clone());
                 }
                 if let Some(fanout) = self
                     .scope_mut(node_execution_id)
@@ -3413,25 +3989,12 @@ impl ExecutionTree {
     #[cfg(any(test, feature = "test-support"))]
     pub fn flattened_artifacts(&self) -> HashMap<String, RuntimeArtifact> {
         let mut artifacts = HashMap::new();
-        if let Some(request) = &self.runtime.request {
-            artifacts.insert(
-                workflow_reference::REQUEST_ARTIFACT.to_string(),
-                RuntimeArtifact {
-                    node_name: workflow_reference::REQUEST_ARTIFACT.to_string(),
-                    attempt: 0,
-                    session_id: None,
-                    result: None,
-                    artifact: Some(serde_json::Value::String(request.clone())),
-                    contract: Some("string".to_string()),
-                    token_usage: None,
-                    completed_at: self.runtime.started_at,
-                },
-            );
-        }
         for scope in &self.runtime.scopes {
             if let Some(sequence) = scope.sequence() {
-                for (name, artifact) in &sequence.artifacts {
-                    artifacts.insert(name.clone(), artifact.clone());
+                for (id, artifact) in &sequence.artifacts {
+                    if let Some(node) = self.node_definition(id) {
+                        artifacts.insert(node.name.clone(), artifact.clone());
+                    }
                 }
             }
         }
@@ -3442,7 +4005,7 @@ impl ExecutionTree {
                     artifacts
                         .entry(execution.node_name.clone())
                         .or_insert_with(|| RuntimeArtifact {
-                            node_name: execution.node_name.clone(),
+                            definition_id: execution.definition_id.clone(),
                             attempt: execution.attempt,
                             session_id: execution.session_id.clone(),
                             result: None,
@@ -3474,7 +4037,7 @@ impl ExecutionTree {
 
     /// `node_execution_id` の Node のプロセスを起動してよいか。
     /// 進まない実行木では、どの Node も起動しない。
-    pub fn can_start_node_process(&self, node_execution_id: &str) -> bool {
+    pub fn can_start_node_process(&self, node_execution_id: &NodeExecutionId) -> bool {
         self.is_active()
             && self
                 .node_execution(node_execution_id)
@@ -3487,6 +4050,30 @@ impl ExecutionTree {
             RuntimeExecutionState::Unreadable(reason) => Some(reason),
             _ => None,
         }
+    }
+
+    /// 記録された事実をすべて読み戻せた実行木か確かめる。進める操作の前に使う。
+    ///
+    /// 読み込めない理由が `UnknownFactType`、`FactShapeMismatch`、`DefinitionUnreadable` の
+    /// 実行木は、その理由を文言に持つ `WorkflowError::CorruptStoredState` で失敗する。
+    /// 理由が `StateUnderivable` の実行木と、読み込めた実行木は成功する。
+    pub fn ensure_facts_readable(&self) -> Result<(), crate::domain::workflow::WorkflowError> {
+        use crate::domain::workflow::UnreadableReason;
+        let message = match self.unreadable_reason() {
+            None | Some(UnreadableReason::StateUnderivable) => return Ok(()),
+            Some(UnreadableReason::UnknownFactType { fact_type }) => {
+                format!("unknown fact type '{fact_type}'")
+            }
+            Some(UnreadableReason::FactShapeMismatch { fact_type }) => {
+                format!("fact '{fact_type}' does not match the current shape")
+            }
+            Some(UnreadableReason::DefinitionUnreadable { fact_type }) => {
+                format!("workflow definition in fact '{fact_type}' is unreadable")
+            }
+        };
+        Err(crate::domain::workflow::WorkflowError::CorruptStoredState(
+            format!("execution '{}' is unreadable: {message}", self.id),
+        ))
     }
 
     pub fn complete(&mut self) -> TransitionOutcome {

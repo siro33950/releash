@@ -34,7 +34,7 @@ impl WorkspaceTree {
     pub(super) fn visible_children(&self) -> HashMap<Option<&str>, Vec<&WorkspaceTreeNode>> {
         let mut children: HashMap<Option<&str>, Vec<&WorkspaceTreeNode>> = HashMap::new();
         for node in self.nodes() {
-            if !node.is_internal_rule_record() && !node.is_retry_history {
+            if !node.is_retry_history {
                 children
                     .entry(node.parent_id.as_deref())
                     .or_default()

@@ -338,7 +338,8 @@ pub struct OpenSessionTitleCandidate {
 pub fn open_session_title_candidates(
     lifecycle_records: Vec<NodeFactRecord>,
 ) -> BTreeMap<String, OpenSessionTitleCandidate> {
-    let mut records_by_node = BTreeMap::<String, Vec<NodeFactRecord>>::new();
+    let mut records_by_node =
+        BTreeMap::<crate::domain::workflow::NodeExecutionId, Vec<NodeFactRecord>>::new();
     for record in lifecycle_records {
         records_by_node
             .entry(record.meta.node_execution_id.clone())
@@ -517,6 +518,9 @@ impl AgentSessionRepository for LocalAgentSessionRepository {
         if session.tree_location().launched_as() == ExecutionTreeLaunch::Session {
             let root_facts = SessionExecutionTreeRootFacts::new(
                 session.id(),
+                crate::domain::workflow::NodeDefinitionIdSource::next_id(
+                    &crate::adaptor::gateway::workflow::runtime_command_gateway::NodeDefinitionIds,
+                ),
                 session.workspace().as_str(),
                 session.worktree_path(),
                 session.provider(),
@@ -584,10 +588,12 @@ impl AgentSessionRepository for LocalAgentSessionRepository {
             return Ok(None);
         };
         let location = SessionLocation::from_meta(&attachment.meta);
-        let activity =
-            fact_log::read_latest_activity_record_for_node(&backend, &location.node_execution_id)
-                .await
-                .map_err(AgentSessionRepositoryError::from)?;
+        let activity = fact_log::read_latest_activity_record_for_node(
+            &backend,
+            location.node_execution_id.as_str(),
+        )
+        .await
+        .map_err(AgentSessionRepositoryError::from)?;
         let mut records = vec![attachment];
         records.extend(activity);
         records.sort_by_key(|record| record.seq);
@@ -612,7 +618,7 @@ impl AgentSessionRepository for LocalAgentSessionRepository {
             let mut records = candidate.records;
             if let Some(title) = fact_log::read_latest_record_for_node_with_event_types(
                 &backend,
-                &candidate.location.node_execution_id,
+                candidate.location.node_execution_id.as_str(),
                 &["provider_session_title_observed"],
             )
             .await
@@ -954,7 +960,7 @@ fn derive_session(
         records,
         context,
         &location.tree_id,
-        &location.node_execution_id,
+        location.node_execution_id.as_str(),
         session_id,
     )
     .map_err(|_| AgentSessionRepositoryError::Corrupt)?;

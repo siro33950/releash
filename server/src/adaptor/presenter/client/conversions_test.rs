@@ -459,7 +459,7 @@ mod workflow_definition {
     #[test]
     fn test_delegate表示dto_配線と述語と上限を含むcompletionを保持する() {
         // Given
-        let workflow: domain::WorkflowDefinitionContent = serde_saphyr::from_str("name: test\ndescription: test\nnodes:\n  main: {session: {provider: codex}, artifact: result, completion: {require: approval, delegate: {child: check, inputs: {task: main.task, zebra: main, apple: request}, when: child.ok, max_iterations: 2}}}\n  check: {command: check}").unwrap();
+        let workflow = crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml("name: test\ndescription: test\nnodes:\n  main: {session: {provider: codex}, artifact: result, completion: {require: approval, delegate: {child: check, inputs: {task: main.task, zebra: main, apple: request}, when: child.ok, max_iterations: 2}}}\n  check: {command: check}").unwrap();
         // When
         let dto = wire::NodeDefinitionDto::try_from(workflow.node_by_name("main").unwrap().clone())
             .unwrap();
@@ -492,7 +492,7 @@ mod workflow_definition {
     #[test]
     fn test_workflow出力_既存の転送形式で直列化する() {
         // Given
-        let workflow: domain::WorkflowDefinitionContent = serde_saphyr::from_str(
+        let workflow = crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(
             r#"
 name: wf
 description: desc
@@ -544,10 +544,17 @@ nodes:
         let value = workflow_json(&workflow, domain::WorkflowSourceFormat::Lua);
 
         assert_eq!(value["sourceFormat"], "lua");
-        assert!(serde_json::to_value(workflow)
-            .unwrap()
-            .get("sourceFormat")
-            .is_none());
+        assert!(serde_json::to_value(
+            crate::adaptor::gateway::workflow::schema::WorkflowDefinitionYaml {
+                name: workflow.name.clone(),
+                description: workflow.description.clone(),
+                schemas: workflow.schemas.clone(),
+                nodes: workflow.nodes.clone()
+            }
+        )
+        .unwrap()
+        .get("sourceFormat")
+        .is_none());
     }
 
     #[test]
@@ -599,7 +606,9 @@ nodes:
                 rules: None,
             }],
             items: Some(domain::ItemsSource::Literal(vec![
-                serde_json::json!({"thread_id":"thread-1"}),
+                crate::adaptor::gateway::workflow::fact_codec::workflow_value_from_json(
+                    serde_json::json!({"thread_id":"thread-1"}),
+                ),
             ])),
         };
         assert_eq!(

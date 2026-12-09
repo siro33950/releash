@@ -103,7 +103,7 @@ impl ReferenceIndex {
             if *head == held.seq {
                 continue;
             }
-            for row in node_events::reference_starts_after(connection, tree, held.seq)? {
+            for row in node_events::reference_identity_facts_after(connection, tree, held.seq)? {
                 let result = fact_log::record_from_row(&row).and_then(|record| {
                     if let Some(record) = record {
                         if let crate::domain::workflow::NodeFact::Started(started) = &record.fact {
@@ -167,7 +167,7 @@ impl ReferenceIndex {
                         }
                         if let Err(reason) = fact_log::node_meta_from_row(&row).and_then(|meta| {
                             held.ids
-                                .record_start_identity(&meta, None)
+                                .record_start_identity(&meta, None, false)
                                 .map_err(|error| error.to_string())
                         }) {
                             held.errors.insert(
@@ -530,34 +530,6 @@ impl WorkspaceQueryService for SqliteWorkspaceQueryService {
             return Ok(Some(detail));
         }
         Ok(None)
-    }
-
-    async fn node_artifact(
-        &self,
-        node_execution_id: &str,
-    ) -> Result<crate::usecase::workflow::WorkflowGetOutputResult, WorkflowError> {
-        use crate::domain::workflow::NodeFact;
-        use crate::usecase::workflow::WorkflowGetOutputResult;
-        let record = crate::adaptor::gateway::workflow::fact_log::read_latest_record_for_node_with_event_types(
-            &self.backend, node_execution_id, &["artifact_produced"],
-        ).await.map_err(WorkflowError::from)?;
-        Ok(match record {
-            Some(record) => match record.fact {
-                NodeFact::ArtifactProduced(artifact) => WorkflowGetOutputResult::Submitted {
-                    contract: artifact.contract,
-                    structured_output: artifact.value,
-                    submitted_at: Some(record.timestamp_ms as f64 / 1000.0),
-                    request_id: artifact.request_id,
-                    timestamp: record.timestamp_ms as f64 / 1000.0,
-                },
-                _ => {
-                    return Err(WorkflowError::CorruptStoredState(
-                        "Expected ArtifactProduced fact".into(),
-                    ))
-                }
-            },
-            None => WorkflowGetOutputResult::NotSubmitted,
-        })
     }
 
     async fn execution_summaries(

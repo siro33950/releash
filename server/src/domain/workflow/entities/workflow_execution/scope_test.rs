@@ -1,5 +1,8 @@
+use crate::domain::workflow::entities::workflow_execution::test_helpers::definition_fixture as fixture;
 pub(crate) mod tests {
     use super::super::*;
+
+    use crate::domain::workflow::entities::workflow_execution::test_helpers::new_definition_id;
 
     fn sequence_scope() -> SequenceScopeRuntime {
         SequenceScopeRuntime::default()
@@ -8,34 +11,52 @@ pub(crate) mod tests {
     #[test]
     fn record_child_start_counts_from_one_and_increases_monotonically() {
         let mut scope = sequence_scope();
+        let fix = new_definition_id();
 
-        assert_eq!(scope.record_child_start("fix"), 1);
-        assert_eq!(scope.record_child_start("fix"), 2);
-        assert_eq!(scope.record_child_start("exit"), 1);
-        assert_eq!(scope.record_child_start("fix"), 3);
+        assert_eq!(scope.record_child_start(&fix), 1);
+        assert_eq!(scope.record_child_start(&fix), 2);
+        assert_eq!(scope.record_child_start(&new_definition_id()), 1);
+        assert_eq!(scope.record_child_start(&fix), 3);
     }
 
     #[test]
     fn raise_child_count_to_never_lowers_the_count() {
         let mut scope = sequence_scope();
-        scope.raise_child_count_to("fix", 3);
-        assert_eq!(scope.record_child_start("fix"), 4);
+        let fix = new_definition_id();
+        scope.raise_child_count_to(&fix, 3);
+        assert_eq!(scope.record_child_start(&fix), 4);
 
-        scope.raise_child_count_to("fix", 2);
-        assert_eq!(scope.record_child_start("fix"), 5);
+        scope.raise_child_count_to(&fix, 2);
+        assert_eq!(scope.record_child_start(&fix), 5);
     }
 }
 
-use super::super::{ExecutionTreeRestore, RuntimeNodeExecutionStatus as S};
-use super::*;
-use crate::domain::workflow::{
-    ChildEntry, ExecutionParentRef, NodeKind, NodeKindName, SequenceSpec,
+use super::super::{
+    test_helpers::execution_from_definition as execution, RuntimeNodeExecutionStatus as S,
 };
+use super::*;
+use crate::domain::workflow::{ExecutionParentRef, NodeKindName};
 
 #[test]
 fn test_合成子の成果_再試行前の子を除き開始順と最新成果を保つ() {
     // Given
-    let mut aggregate = ExecutionTree::restore_runtime(ExecutionTreeRestore::default());
+    let mut aggregate = execution({
+        use crate::domain::workflow::*;
+        fixture::workflow(
+            "scope-test",
+            vec![
+                fixture::sequence(
+                    "main",
+                    vec![ChildEntry::reference("a"), ChildEntry::reference("b")],
+                ),
+                fixture::codex_session("a"),
+                fixture::codex_session("b"),
+            ],
+        )
+    });
+    let workflow = aggregate.workflow.clone().unwrap();
+    let execution_id = |id: &str| NodeExecutionId::new(id.to_owned()).unwrap();
+    let scope_id = execution_id("scope");
     for (id, name, status, value) in [
         ("old", "a", S::Completed, "old"),
         ("other", "b", S::Completed, "other"),
@@ -45,9 +66,10 @@ fn test_合成子の成果_再試行前の子を除き開始順と最新成果�
             .runtime
             .node_executions
             .push(RuntimeNodeExecution {
-                superseded_by: (id == "old").then(|| "new".into()),
+                superseded_by: (id == "old").then(|| execution_id("new")),
                 worktree: None,
-                id: id.into(),
+                id: execution_id(id),
+                definition_id: workflow.ids_by_display_name(name).pop().unwrap(),
                 execution_id: "tree".into(),
                 node_name: name.into(),
                 kind: NodeKindName::Session,
@@ -57,27 +79,20 @@ fn test_合成子の成果_再試行前の子を除き開始順と最新成果�
                 display_command: None,
                 shell: None,
                 cwd: None,
-                artifact: Some(serde_json::json!(value)),
+                artifact: Some(WorkflowValue::String(value.into())),
                 result_summary: None,
                 token_usage: None,
-                parent: Some(ExecutionParentRef::sequence_child("scope")),
+                parent: Some(ExecutionParentRef::sequence_child(scope_id.clone())),
                 completion_signals: Default::default(),
                 started_at: 0.0,
                 completed_at: Some(2.0),
             });
     }
-    let node = NodeDefinition {
-        name: "scope".into(),
-        kind: NodeKind::Sequence(SequenceSpec {
-            entry: None,
-            children: vec![ChildEntry::reference("a"), ChildEntry::reference("b")],
-        }),
-        ..Default::default()
-    };
+    let node = workflow.entry_node().unwrap();
     // When / Then
     assert_eq!(
         aggregate
-            .scope_children("scope")
+            .scope_children(&scope_id)
             .iter()
             .map(|node| node.id.as_str())
             .collect::<Vec<_>>(),
@@ -85,11 +100,17 @@ fn test_合成子の成果_再試行前の子を除き開始順と最新成果�
     );
     assert_eq!(
         aggregate
-            .finish_composite("scope", &node, S::Running, false, None)
+            .finish_composite(&scope_id, node, S::Running, false, None)
             .unwrap(),
         Some((
             S::Completed,
-            Some(serde_json::json!({"a":"new", "b":"other"}))
+            Some(WorkflowValue::Object(
+                [
+                    ("a".into(), WorkflowValue::String("new".into())),
+                    ("b".into(), WorkflowValue::String("other".into()))
+                ]
+                .into()
+            ))
         ))
     );
 }

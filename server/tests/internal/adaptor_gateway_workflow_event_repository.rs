@@ -2,8 +2,11 @@ pub(crate) mod tests {
 
     use releashd::test_support::integration::persistence::LocalEventStore;
     use releashd::test_support::integration::workflow::ExecutionTreeId;
-    use releashd::test_support::integration::workflow::WorkflowEventLogRepository;
-    use releashd::test_support::integration::workflow::WorkflowEventRepository;
+    use releashd::test_support::integration::workflow::{
+        append_fact_batch_for_seed, append_single_fact, new_definition_id, read_tree_records,
+        ExecutionTreeLaunch, NodeExecutionId, NodeFact, NodeFactMeta, StartedFact, TreeRootFact,
+        WorkflowError,
+    };
 
     use tempfile::TempDir;
 
@@ -14,7 +17,6 @@ pub(crate) mod tests {
     use releashd::test_support::integration::workflow::NodeKindName;
     use releashd::test_support::integration::workflow::SessionSpec;
     use releashd::test_support::integration::workflow::WorkflowDefinitionContent;
-    use releashd::test_support::integration::workflow::WorkflowEvent;
 
     fn definition() -> WorkflowDefinitionContent {
         WorkflowDefinitionContent {
@@ -33,28 +35,35 @@ pub(crate) mod tests {
         }
     }
 
-    fn started_events(execution_id: &str) -> Vec<WorkflowEvent> {
-        vec![
-            WorkflowEvent::ExecutionStarted {
+    fn seed_root(
+        store: &std::sync::Arc<LocalEventStore>,
+        execution_id: &ExecutionTreeId,
+    ) -> NodeFactMeta {
+        let definition = definition().load(&mut new_definition_id).unwrap();
+        let meta = NodeFactMeta {
+            tree_id: execution_id.to_string(),
+            node_execution_id: NodeExecutionId::new(format!("{execution_id}-root")).unwrap(),
+            node_name: "main".into(),
+            kind: NodeKindName::Session,
+            attempt: 1,
+            parent_id: None,
+        };
+        let fact = NodeFact::Started(StartedFact {
+            definition_id: definition.entry().clone(),
+            parent: None,
+            worktree: None,
+            root: Some(Box::new(TreeRootFact {
                 repository_root: None,
-                execution_id: execution_id.to_string(),
-                workflow_name: "wf".to_string(),
-                worktree_path: "/repo".to_string(),
-                request: "ship it".to_string(),
-                definition: definition(),
-                timestamp: 1.0,
-            },
-            WorkflowEvent::NodeStarted {
-                worktree: None,
-                execution_id: execution_id.to_string(),
-                node_execution_id: format!("{execution_id}-root"),
-                node_name: "main".to_string(),
-                kind: NodeKindName::Session,
-                attempt: 1,
-                parent: None,
-                timestamp: 1.0,
-            },
-        ]
+                workspace_identity: "/repo".into(),
+                worktree_path: "/repo".into(),
+                workflow_name: "wf".into(),
+                request: "ship it".into(),
+                definition: Some(definition),
+                launched_as: ExecutionTreeLaunch::Workflow,
+            })),
+        });
+        append_fact_batch_for_seed(store, &[(meta.clone(), fact)], 1000, "root").unwrap();
+        meta
     }
 
     #[tokio::test]
@@ -69,13 +78,15 @@ pub(crate) mod tests {
         ))
         .unwrap();
         let id = ExecutionTreeId::new("00000000-0000-4000-8000-000000000001").unwrap();
-        let repository = WorkflowEventLogRepository::with_store(store.clone());
         for (failure, expected) in ReadFailure::cases() {
             store.fail_next_read(failure.clone());
             // When
-            let result = repository.read(&id).await;
+            let result = read_tree_records(&store, id.as_str()).await;
             // Then
-            assert_eq!(classified_error(result.unwrap_err()).code, expected);
+            assert_eq!(
+                classified_error(WorkflowError::from(result.unwrap_err())).code,
+                expected
+            );
         }
     }
 
@@ -88,20 +99,17 @@ pub(crate) mod tests {
         ))
         .unwrap();
         let execution_id = ExecutionTreeId::new("00000000-0000-4000-8000-000000000001").unwrap();
-        releashd::test_support::integration::workflow::append_canonical_events(
-            &store,
-            &started_events(execution_id.as_str()),
-        )
-        .await
-        .unwrap();
-        let repo = WorkflowEventLogRepository::with_store(store);
-
-        let events = repo.read(&execution_id).await.unwrap();
-
-        assert_eq!(events[0].event_kind, "started");
-        assert_eq!(events[0].payload["root"]["definition"]["name"], "wf");
-        assert_eq!(events[0].payload["root"]["launchedAs"], "workflow");
-        assert_eq!(events[0].payload["root"]["request"], "ship it");
+        seed_root(&store, &execution_id);
+        let events = read_tree_records(&store, execution_id.as_str())
+            .await
+            .unwrap();
+        let NodeFact::Started(started) = &events[0].fact else {
+            panic!("expected started")
+        };
+        let root = started.root.as_ref().unwrap();
+        assert_eq!(root.definition.as_ref().unwrap().name(), "wf");
+        assert_eq!(root.launched_as, ExecutionTreeLaunch::Workflow);
+        assert_eq!(root.request, "ship it");
     }
 
     #[tokio::test]
@@ -114,36 +122,22 @@ pub(crate) mod tests {
         ))
         .unwrap();
         let execution_id = ExecutionTreeId::new("00000000-0000-4000-8000-000000000002").unwrap();
-        releashd::test_support::integration::workflow::append_canonical_events(
-            &store,
-            &started_events(execution_id.as_str()),
-        )
-        .await
-        .unwrap();
-        let repo = WorkflowEventLogRepository::with_store(store.clone());
-
-        // ExecutionStarted と root の NodeStarted は 1 つの root started 行に融合される。
-        let first = repo.read(&execution_id).await.unwrap();
-        // When / Then
+        let meta = seed_root(&store, &execution_id);
+        let first = read_tree_records(&store, execution_id.as_str())
+            .await
+            .unwrap();
         assert_eq!(first.len(), 1);
-        assert_eq!(first[0].event_kind, "started");
-
-        releashd::test_support::integration::workflow::append_canonical_events(
-            &store,
-            &[WorkflowEvent::ExecutionCompleted {
-                execution_id: execution_id.to_string(),
-                total_token_usage: Default::default(),
-                timestamp: 2.0,
-            }],
-        )
-        .await
-        .unwrap();
-
-        let second = repo.read(&execution_id).await.unwrap();
+        assert!(matches!(first[0].fact, NodeFact::Started(_)));
+        append_single_fact(&store, &meta, &NodeFact::ExecutionCompleted, 2000)
+            .await
+            .unwrap();
+        let second = read_tree_records(&store, execution_id.as_str())
+            .await
+            .unwrap();
         assert_eq!(second.len(), 2);
         assert_eq!(second[0], first[0]);
-        assert_eq!(second[1].event_kind, "execution_completed");
-        assert_eq!(second[1].timestamp, 2.0);
+        assert_eq!(second[1].fact, NodeFact::ExecutionCompleted);
+        assert_eq!(second[1].timestamp_ms, 2000);
     }
 
     #[tokio::test]
@@ -156,21 +150,48 @@ pub(crate) mod tests {
         ))
         .unwrap();
         let id = ExecutionTreeId::new("00000000-0000-4000-8000-000000001744").unwrap();
-        releashd::test_support::integration::workflow::seed_unavailable_definition(
-            &store,
-            id.as_str(),
-            "/repo",
-            "main",
-        )
-        .await;
-        let repository = WorkflowEventLogRepository::with_store(store);
-
-        // When
-        let records = repository.read(&id).await.unwrap();
-
-        // Then
+        let definition = serde_json::json!({
+            "name": "stored workflow", "description": "", "entry": "main",
+            "nodes": {
+                "main": { "sequence": { "children": ["session"], "output": "session" } },
+                "session": { "session": { "provider": "codex" } }
+            }
+        });
+        let detail = serde_json::json!({
+            "definitionId": "00000000-0000-4000-8000-000000000001",
+            "root": { "workspaceIdentity": "/repo", "worktreePath": "/repo",
+                "request": "work", "launchedAs": "workflow", "definition": definition }
+        });
+        store
+            .append_node_event(
+                releashd::test_support::integration::persistence::NewNodeEventRow {
+                    tree_id: id.as_str().into(),
+                    node_execution_id: id.as_str().into(),
+                    parent_id: None,
+                    node_name: "main".into(),
+                    kind: "sequence".into(),
+                    attempt: 1,
+                    event_type: "started".into(),
+                    session_id: None,
+                    detail: detail.to_string(),
+                },
+                Some(1),
+            )
+            .await
+            .unwrap();
+        let records = store
+            .submit_query(move |connection| {
+                Ok(releashd::test_support::integration::persistence::read_tree(
+                    connection,
+                    id.as_str(),
+                )
+                .unwrap())
+            })
+            .await
+            .unwrap();
+        let detail: serde_json::Value = serde_json::from_str(&records[0].detail).unwrap();
         assert_eq!(
-            records[0].payload["root"]["definition"]["nodes"]["main"]["sequence"]["output"],
+            detail["root"]["definition"]["nodes"]["main"]["sequence"]["output"],
             "session"
         );
     }

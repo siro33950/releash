@@ -23,9 +23,11 @@ async fn test_delegate配下のレビュー_cwdと開始終了通知を解決し
   inner_check: {sequence: {children: [inner_review, inner_adjudicate]}}
   inner_review: {fanout: {items: [1, 2, 3], children: [reviewer_claude, reviewer_codex]}}
   reviewer_claude:
+    input: [item]
     session: {provider: claude, facets: {instruction: policy-confirmation}}
     artifact: result
   reviewer_codex:
+    input: [item]
     session: {provider: codex, facets: {instruction: policy-confirmation}}
     artifact: result
   inner_adjudicate:
@@ -46,7 +48,7 @@ schemas:
             .into_iter()
             .find(|node| node.node_name == "implement")
             .unwrap();
-        host.submit(&parent.id, serde_json::json!({"passed": false}))
+        host.submit(parent.id.as_str(), serde_json::json!({"passed": false}))
             .await;
         host.stop_parent(&tree, &parent).await;
         let reviewers: Vec<_> = host
@@ -81,7 +83,7 @@ schemas:
                 associated_provider_session.as_deref(),
                 Some(provider_session_id.as_str())
             );
-            assert_eq!(worktree_path, host.launched_cwd(&reviewer.id));
+            assert_eq!(worktree_path, host.launched_cwd(reviewer.id.as_str()));
             assert_eq!(
                 worktree_path,
                 parent
@@ -89,7 +91,7 @@ schemas:
                     .as_ref()
                     .map_or(workspace, |worktree| worktree.path.as_str())
             );
-            host.submit(&reviewer.id, serde_json::json!({"passed": true}))
+            host.submit(reviewer.id.as_str(), serde_json::json!({"passed": true}))
                 .await;
             launches.push((launch, provider_session_id));
         }
@@ -116,7 +118,7 @@ schemas:
             );
 
             // Then
-            let (provider_sessions, stops) = host.session_facts(&tree, &reviewer.id).await;
+            let (provider_sessions, stops) = host.session_facts(&tree, reviewer.id.as_str()).await;
             assert!(provider_sessions.contains(&provider_session_id));
             assert_eq!(stops, 1);
             assert_eq!(
@@ -138,6 +140,6 @@ schemas:
             .unwrap();
         assert_eq!(adjudicate.status, NodeExecutionStatus::Running);
         assert!(adjudicate.session_id.is_some());
-        assert!(host.is_activated(&adjudicate.id));
+        assert!(host.is_activated(adjudicate.id.as_str()));
     }
 }

@@ -27,6 +27,18 @@ use releashd::test_support::integration::workflow::TreeRootFact;
 
 use std::sync::Arc;
 
+use releashd::test_support::integration::workflow::{
+    new_definition_id, NodeDefinitionId, NodeExecutionId, WorkflowValue,
+};
+
+fn id(value: &str) -> NodeExecutionId {
+    NodeExecutionId::new(value.into()).unwrap()
+}
+
+fn json(value: &WorkflowValue) -> serde_json::Value {
+    serde_json::from_str(&value.to_compact_json_text()).unwrap()
+}
+
 const TREE: &str = "00000000-0000-4000-8000-000000001733";
 const ROOT: &str = "/repo-worktrees/development";
 
@@ -36,6 +48,8 @@ struct Fixture {
     backend: FactLogReadBackend,
     root: NodeFactMeta,
     child: NodeFactMeta,
+    root_definition: NodeDefinitionId,
+    second_definition: Option<NodeDefinitionId>,
 }
 
 impl Fixture {
@@ -54,10 +68,10 @@ impl Fixture {
             std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
         ))
         .unwrap();
-        let mut definition: WorkflowDefinitionContent = serde_saphyr::from_str(&format!("name: context\ndescription: test\nnodes:\n  main: {{worktree: isolated, sequence: {{children: [child]}}}}\n  child: {{worktree: {}, session: {{provider: codex, facets: {{instruction: policy-confirmation}}}}}}", if isolated_child {"isolated"} else {"shared"})).unwrap();
+        let mut definition: WorkflowDefinitionContent = releashd::test_support::integration::workflow::parse_workflow_yaml(&format!("name: context\ndescription: test\nnodes:\n  main: {{worktree: isolated, sequence: {{children: [child]}}}}\n  child: {{worktree: {}, session: {{provider: codex, facets: {{instruction: policy-confirmation}}}}}}", if isolated_child {"isolated"} else {"shared"})).unwrap();
         if fanout {
             definition.nodes.iter_mut().find(|node| node.name == "main").unwrap().kind =
-                serde_saphyr::from_str::<WorkflowDefinitionContent>("name: test\ndescription: test\nnodes:\n  main: {fanout: {items: [x, y], children: [child]}}\n  child: {session: {provider: codex}}")
+                releashd::test_support::integration::workflow::parse_workflow_yaml("name: test\ndescription: test\nnodes:\n  main: {fanout: {items: [x, y], children: [child]}}\n  child: {session: {provider: codex}}")
                     .unwrap().node_by_name("main").unwrap().kind.clone();
         }
         if contract {
@@ -75,9 +89,27 @@ impl Fixture {
                 .unwrap()
                 .artifact = Some("result".into());
         }
+        let definition = definition.load(&mut new_definition_id).unwrap();
+        let root_definition = definition.entry().clone();
+        let (child_definition, second_definition, items) = if fanout {
+            let (expanded, items) = definition
+                .with_item_definitions(&root_definition, 2, &mut new_definition_id)
+                .unwrap();
+            (
+                expanded.ids_by_display_name("child#0")[0].clone(),
+                Some(expanded.ids_by_display_name("child#1")[0].clone()),
+                items,
+            )
+        } else {
+            (
+                definition.ids_by_display_name("child")[0].clone(),
+                None,
+                vec![],
+            )
+        };
         let root = NodeFactMeta {
             tree_id: TREE.into(),
-            node_execution_id: TREE.into(),
+            node_execution_id: id(TREE),
             parent_id: None,
             node_name: "main".into(),
             kind: if fanout {
@@ -91,14 +123,15 @@ impl Fixture {
             &store,
             &root,
             &NodeFact::Started(StartedFact {
-                worktree: Some(IsolatedWorktree::for_attempt("/repo", TREE, 1)),
+                definition_id: root_definition.clone(),
+                worktree: Some(IsolatedWorktree::for_attempt("/repo", &id(TREE), 1)),
                 parent: None,
                 root: Some(Box::new(TreeRootFact {
                     repository_root: Some("/repo".into()),
                     workspace_identity: ROOT.into(),
                     worktree_path: ROOT.into(),
                     request: String::new(),
-                    workflow_name: definition.name.clone(),
+                    workflow_name: definition.name().into(),
                     definition: Some(definition),
                     launched_as: ExecutionTreeLaunch::Workflow,
                 })),
@@ -107,10 +140,20 @@ impl Fixture {
         )
         .await
         .unwrap();
+        if !items.is_empty() {
+            releashd::test_support::integration::workflow::append_single_fact(
+                &store,
+                &root,
+                &NodeFact::ItemDefinitionsCreated(items),
+                1,
+            )
+            .await
+            .unwrap();
+        }
         let child = NodeFactMeta {
             tree_id: TREE.into(),
-            node_execution_id: "child-attempt".into(),
-            parent_id: Some(TREE.into()),
+            node_execution_id: id("child-attempt"),
+            parent_id: Some(id(TREE)),
             node_name: "child".into(),
             kind: NodeKindName::Session,
             attempt: 2,
@@ -119,12 +162,13 @@ impl Fixture {
             &store,
             &child,
             &NodeFact::Started(StartedFact {
+                definition_id: child_definition,
                 worktree: isolated_child
                     .then(|| IsolatedWorktree::for_attempt("/repo", &child.node_execution_id, 2)),
                 parent: Some(if fanout {
-                    ExecutionParentRef::fanout_child(TREE, Some(0), 0)
+                    ExecutionParentRef::fanout_child(id(TREE), Some(0), 0)
                 } else {
-                    ExecutionParentRef::sequence_child(TREE)
+                    ExecutionParentRef::sequence_child(id(TREE))
                 }),
                 root: None,
             }),
@@ -137,6 +181,8 @@ impl Fixture {
             directory,
             store,
             backend,
+            root_definition,
+            second_definition,
             root,
             child,
         }
@@ -238,15 +284,15 @@ pub async fn test_隔離読み取り_実体なしでも実行中と失敗後とa
         // Then
         assert_eq!(node.worktree.as_ref(), Some(&expected));
         assert!(node.artifact.is_none());
-        let value = serde_json::to_value(dto).unwrap();
-        let nodes = value["nodeExecutions"].as_array().unwrap();
-        let node = nodes
+        let node = dto
+            .node_executions
             .iter()
-            .find(|node| node["id"] == fixture.child.node_execution_id)
+            .find(|node| node.id == fixture.child.node_execution_id.as_str())
             .unwrap();
-        assert_eq!(node["attempt"], fixture.child.attempt);
-        assert_eq!(node["worktree"]["branch"], expected.branch);
-        assert_eq!(node["worktree"]["path"], expected.path);
+        assert_eq!(node.attempt, fixture.child.attempt);
+        let worktree = node.worktree.as_ref().unwrap();
+        assert_eq!(worktree.branch, expected.branch);
+        assert_eq!(worktree.path, expected.path);
     }
 }
 
@@ -273,28 +319,16 @@ pub async fn test_隔離出力_再構築後もcontractなしsessionと合成子�
     let composite = read.get_output(TREE, "main").await.unwrap();
 
     // Then
-    let releashd::test_support::integration::workflow::WorkflowGetOutputResult::Submitted {
-        structured_output: child,
-        ..
-    } = child
-    else {
-        panic!("child output is missing");
-    };
+    let child = json(&child.unwrap().value);
     assert_eq!(
         child,
         serde_json::json!({"worktree": {"branch": expected.branch, "path": expected.path}})
     );
-    let releashd::test_support::integration::workflow::WorkflowGetOutputResult::Submitted {
-        structured_output: composite,
-        ..
-    } = composite
-    else {
-        panic!("composite output is missing");
-    };
+    let composite = json(&composite.unwrap().value);
     assert_eq!(composite["child"], child);
     assert_eq!(
         composite["worktree"]["path"],
-        IsolatedWorktree::for_attempt("/repo", TREE, 1).path
+        IsolatedWorktree::for_attempt("/repo", &id(TREE), 1).path
     );
 }
 
@@ -306,7 +340,7 @@ pub async fn test_隔離読み取り_所有者やattemptや配置が一致しな
 
     // When / Then
     for path in [
-        IsolatedWorktree::for_attempt("/repo", "unknown", 2).path,
+        IsolatedWorktree::for_attempt("/repo", &id("unknown"), 2).path,
         IsolatedWorktree::for_attempt("/repo", &fixture.child.node_execution_id, 3).path,
         owned.path.replace("/repo-worktrees", "/another-worktrees"),
     ] {
@@ -332,7 +366,9 @@ pub async fn test_隔離出力_contractの提出情報を保ちworktreeを合成
     fixture
         .append_child(NodeFact::ArtifactProduced(ArtifactProducedFact {
             contract: Some("result".into()),
-            value: serde_json::json!({"summary": "done"}),
+            value: WorkflowValue::Object(
+                [("summary".into(), WorkflowValue::String("done".into()))].into(),
+            ),
             request_id: Some("request-1".into()),
         }))
         .await;
@@ -350,21 +386,14 @@ pub async fn test_隔離出力_contractの提出情報を保ちworktreeを合成
     // When
     let output = fixture.read().get_output(TREE, "child").await.unwrap();
     // Then
-    let releashd::test_support::integration::workflow::WorkflowGetOutputResult::Submitted {
-        structured_output,
-        contract,
-        request_id,
-        ..
-    } = output
-    else {
-        panic!("output is missing");
-    };
-    assert_eq!(contract.as_deref(), Some("result"));
-    assert_eq!(request_id.as_deref(), Some("request-1"));
+    let output = output.unwrap();
+    let structured_output = json(&output.value);
+    assert_eq!(output.contract.as_deref(), Some("result"));
+    assert_eq!(output.request_id.as_deref(), Some("request-1"));
     assert_eq!(structured_output["summary"], "done");
     assert_eq!(
         structured_output["worktree"]["path"],
-        IsolatedWorktree::for_attempt("/repo", "child-attempt", 2).path
+        IsolatedWorktree::for_attempt("/repo", &id("child-attempt"), 2).path
     );
 }
 
@@ -373,7 +402,7 @@ pub async fn test_隔離出力_同名slotの開始順と提出順が異なって
     // Given
     let fixture = Fixture::with_slots(true, true, true).await;
     let second = NodeFactMeta {
-        node_execution_id: "second-slot".into(),
+        node_execution_id: id("second-slot"),
         attempt: 1,
         ..fixture.child.clone()
     };
@@ -381,8 +410,9 @@ pub async fn test_隔離出力_同名slotの開始順と提出順が異なって
         &fixture.store,
         &second,
         &NodeFact::Started(StartedFact {
+            definition_id: fixture.second_definition.clone().unwrap(),
             worktree: None,
-            parent: Some(ExecutionParentRef::fanout_child(TREE, Some(1), 0)),
+            parent: Some(ExecutionParentRef::fanout_child(id(TREE), Some(1), 0)),
             root: None,
         }),
         3,
@@ -397,9 +427,21 @@ pub async fn test_隔離出力_同名slotの開始順と提出順が異なって
         releashd::test_support::integration::workflow::append_single_fact(
             &fixture.store,
             meta,
+            &NodeFact::SubmitReceived(SubmitReceivedFact {
+                request_id: Some(request.into()),
+            }),
+            timestamp,
+        )
+        .await
+        .unwrap();
+        releashd::test_support::integration::workflow::append_single_fact(
+            &fixture.store,
+            meta,
             &NodeFact::ArtifactProduced(ArtifactProducedFact {
                 contract: Some("result".into()),
-                value: serde_json::json!({"summary": request}),
+                value: WorkflowValue::Object(
+                    [("summary".into(), WorkflowValue::String(request.into()))].into(),
+                ),
                 request_id: Some(request.into()),
             }),
             timestamp,
@@ -407,20 +449,24 @@ pub async fn test_隔離出力_同名slotの開始順と提出順が異なって
         .await
         .unwrap();
         // When
-        let output = fixture.read().get_output(TREE, "child").await.unwrap();
+        let name = if meta == &fixture.child {
+            "child#0"
+        } else {
+            "child#1"
+        };
+        let output = fixture.read().get_output(TREE, name).await.unwrap();
         // Then
         let expected =
             IsolatedWorktree::for_attempt("/repo", &meta.node_execution_id, meta.attempt);
+        let output = output.unwrap();
+        assert_eq!(output.contract.as_deref(), Some("result"));
         assert_eq!(
-            output,
-            releashd::test_support::integration::workflow::WorkflowGetOutputResult::Submitted {
-                contract: Some("result".into()),
-                structured_output: serde_json::json!({"summary": request, "worktree": {"branch": expected.branch, "path": expected.path}}),
-                request_id: Some(request.into()),
-                submitted_at: Some(timestamp as f64 / 1000.0),
-                timestamp: timestamp as f64 / 1000.0,
-            }
+            json(&output.value),
+            serde_json::json!({"summary": request, "worktree": {"branch": expected.branch, "path": expected.path}})
         );
+        assert_eq!(output.request_id.as_deref(), Some(request));
+        assert_eq!(output.submitted_at, Some(timestamp as f64 / 1000.0));
+        assert_eq!(output.produced_at, timestamp as f64 / 1000.0);
     }
 }
 
@@ -429,7 +475,7 @@ pub async fn test_隔離出力_contractなしslotも最後に提出した所有�
     // Given
     let fixture = Fixture::with_slots(true, false, true).await;
     let second = NodeFactMeta {
-        node_execution_id: "second-slot".into(),
+        node_execution_id: id("second-slot"),
         attempt: 1,
         ..fixture.child.clone()
     };
@@ -437,8 +483,9 @@ pub async fn test_隔離出力_contractなしslotも最後に提出した所有�
         &fixture.store,
         &second,
         &NodeFact::Started(StartedFact {
+            definition_id: fixture.second_definition.clone().unwrap(),
             worktree: None,
-            parent: Some(ExecutionParentRef::fanout_child(TREE, Some(1), 0)),
+            parent: Some(ExecutionParentRef::fanout_child(id(TREE), Some(1), 0)),
             root: None,
         }),
         3,
@@ -450,7 +497,7 @@ pub async fn test_隔離出力_contractなしslotも最後に提出した所有�
             &fixture.store,
             meta,
             &NodeFact::SubmitReceived(SubmitReceivedFact {
-                request_id: Some(meta.node_execution_id.clone()),
+                request_id: Some(meta.node_execution_id.to_string()),
             }),
             timestamp,
         )
@@ -468,15 +515,14 @@ pub async fn test_隔離出力_contractなしslotも最後に提出した所有�
         .await
         .unwrap();
         // When
-        let output = fixture.read().get_output(TREE, "child").await.unwrap();
-        // Then
-        let releashd::test_support::integration::workflow::WorkflowGetOutputResult::Submitted {
-            structured_output,
-            ..
-        } = output
-        else {
-            panic!("submitted slot must have output");
+        let name = if meta == &fixture.child {
+            "child#0"
+        } else {
+            "child#1"
         };
+        let output = fixture.read().get_output(TREE, name).await.unwrap();
+        // Then
+        let structured_output = json(&output.unwrap().value);
         let expected =
             IsolatedWorktree::for_attempt("/repo", &meta.node_execution_id, meta.attempt);
         assert_eq!(
@@ -488,20 +534,11 @@ pub async fn test_隔離出力_contractなしslotも最後に提出した所有�
                 .await
                 .unwrap()
                 .unwrap();
-        let records = releashd::test_support::integration::workflow::read_tree_records_from(
-            &fixture.backend,
-            TREE,
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            releashd::test_support::integration::workflow::derive_node_artifact(
-                &folded, &records, "child"
-            )
-            .unwrap()
-            .value,
-            structured_output
-        );
+        let node = folded
+            .aggregate
+            .node_execution(&meta.node_execution_id)
+            .unwrap();
+        assert_eq!(json(node.artifact.as_ref().unwrap()), structured_output);
     }
 }
 
@@ -539,7 +576,10 @@ pub async fn test_隔離context_取得済みrootだけで隔離cwdを導出しro
         .await
         .unwrap();
     // Then
-    assert_eq!(path, IsolatedWorktree::for_attempt("/repo", TREE, 1).path);
+    assert_eq!(
+        path,
+        IsolatedWorktree::for_attempt("/repo", &id(TREE), 1).path
+    );
 }
 
 #[tokio::test]
@@ -564,21 +604,21 @@ pub async fn test_実効cwd_自身か直近の隔離祖先で確定したら上�
             releashd::test_support::integration::workflow::read_tree_context(&row.detail)
                 .unwrap()
                 .unwrap();
-        let mut root_meta =
+        let root_meta =
             releashd::test_support::integration::workflow::node_meta_from_row(&row).unwrap();
-        root_meta.node_name = "unread-root".into();
-        root.definition["nodes"]["unread-root"] = serde_json::json!({"worktree": 123});
+        root.definition["entry"] = serde_json::json!("unread-root");
         let ancestor = NodeFactMeta {
-            node_execution_id: "nearest".into(),
-            parent_id: Some("missing-parent".into()),
+            node_execution_id: id("nearest"),
+            parent_id: Some(id("missing-parent")),
             ..fixture.root.clone()
         };
         releashd::test_support::integration::workflow::append_single_fact(
             &fixture.store,
             &ancestor,
             &NodeFact::Started(StartedFact {
+                definition_id: fixture.root_definition.clone(),
                 worktree: None,
-                parent: Some(ExecutionParentRef::sequence_child("missing-parent")),
+                parent: Some(ExecutionParentRef::sequence_child(id("missing-parent"))),
                 root: None,
             }),
             4,
@@ -586,14 +626,11 @@ pub async fn test_実効cwd_自身か直近の隔離祖先で確定したら上�
         .await
         .unwrap();
         let mut child = fixture.child;
-        child.parent_id = Some(
-            if isolated_child {
-                "missing-parent"
-            } else {
-                "nearest"
-            }
-            .into(),
-        );
+        child.parent_id = Some(id(if isolated_child {
+            "missing-parent"
+        } else {
+            "nearest"
+        }));
         let owner = if isolated_child { &child } else { &ancestor };
         let expected =
             IsolatedWorktree::for_attempt("/repo", &owner.node_execution_id, owner.attempt);
@@ -638,11 +675,18 @@ pub async fn test_実効cwd_祖先の欠落と循環と別木と不正定義はc
             releashd::test_support::integration::workflow::node_meta_from_row(&row).unwrap();
         let mut child = fixture.child;
         match invalid {
-            "missing" => child.parent_id = Some("missing".into()),
+            "missing" => child.parent_id = Some(id("missing")),
             "cycle" => child.parent_id = Some(child.node_execution_id.clone()),
             "other-tree" => root_meta.tree_id = "another".into(),
-            "missing-definition" => root_meta.node_name = "missing".into(),
-            "definition" => root.definition["nodes"]["main"]["worktree"] = serde_json::json!(123),
+            "missing-definition" => root.definition["entry"] = serde_json::json!("missing"),
+            "definition" => {
+                root.definition["nodes"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|node| node["id"] == fixture.root_definition.as_str())
+                    .unwrap()["worktree"] = serde_json::json!(123)
+            }
             _ => unreachable!(),
         }
         // When / Then
@@ -676,7 +720,7 @@ pub async fn test_実効cwd_祖先sql読み取り障害はinternalへ伝わる()
     let root_meta =
         releashd::test_support::integration::workflow::node_meta_from_row(&row).unwrap();
     let mut child = fixture.child;
-    child.parent_id = Some("ancestor".into());
+    child.parent_id = Some(id("ancestor"));
     rusqlite::Connection::open(fixture.directory.path().join("local-event-store.sqlite3"))
         .unwrap()
         .execute("DROP TABLE node_events", [])
@@ -756,12 +800,17 @@ pub async fn test_実効cwd_rootのretryで初回rootとidが変わってもwork
     let mut root = releashd::test_support::integration::workflow::read_tree_context(&row.detail)
         .unwrap()
         .unwrap();
-    root.definition["nodes"]["main"] = serde_json::json!({"session": {"provider": "codex"}});
+    root.definition["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|node| node["id"] == fixture.root_definition.as_str())
+        .unwrap()["worktree"] = serde_json::Value::Null;
     let mut root_meta =
         releashd::test_support::integration::workflow::node_meta_from_row(&row).unwrap();
     root_meta.kind = NodeKindName::Session;
     let current = NodeFactMeta {
-        node_execution_id: "retried-root".into(),
+        node_execution_id: id("retried-root"),
         attempt: 2,
         ..root_meta.clone()
     };
@@ -779,7 +828,7 @@ pub async fn test_workspace所在地読取_実経路で失敗分類を保持す�
     use releashd::test_support::integration::transport::classified_error;
     // Given
     let fixture = Fixture::new(false).await;
-    let isolated = IsolatedWorktree::for_attempt("/repo", TREE, 1);
+    let isolated = IsolatedWorktree::for_attempt("/repo", &id(TREE), 1);
     for (failure, expected) in ReadFailure::cases() {
         fixture.store.fail_next_read(failure);
         // When
@@ -795,7 +844,7 @@ pub async fn test_workspace所在地読取_実経路で失敗分類を保持す�
 pub async fn test_workspace所在地読取_保存されたrootの破損をdata_lossとして返す() {
     // Given
     let fixture = Fixture::new(false).await;
-    let isolated = IsolatedWorktree::for_attempt("/repo", TREE, 1);
+    let isolated = IsolatedWorktree::for_attempt("/repo", &id(TREE), 1);
     rusqlite::Connection::open(fixture.directory.path().join("local-event-store.sqlite3"))
         .unwrap()
         .execute(

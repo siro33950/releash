@@ -1,3 +1,4 @@
+use crate::domain::workflow::entities::workflow_execution::test_helpers::new_definition_id;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -14,7 +15,7 @@ use crate::domain::agent_session::{
 };
 use crate::domain::local_event::WorkflowExecutionMetadataRecord;
 use crate::domain::provider_lifecycle::{ProviderKind, ScopedProviderLifecycleEvent};
-use crate::domain::workflow::services::fact_replay::{derive_read_model, fold_execution_tree};
+use crate::domain::workflow::services::fact_replay::fold_execution_tree;
 use crate::domain::workflow::{
     NodeFact, NodeFactRecord, ProviderSessionTitleObservedFact, SessionExecutionTreeRootFacts,
 };
@@ -248,7 +249,7 @@ pub(crate) fn session(
 
 fn standalone_session_title(tree_id: &str, records: &[NodeFactRecord]) -> String {
     let folded = fold_execution_tree(tree_id, records).unwrap().unwrap();
-    let model = derive_read_model(&folded);
+    let model = folded.aggregate.read_model();
     let execution = WorkflowExecutionMetadataRecord {
         execution_id: model.id,
         workflow_name: model.workflow_name,
@@ -431,6 +432,7 @@ async fn test_provider_session_title_ingestion_タイトル事実から単独ses
     );
     let root = SessionExecutionTreeRootFacts::new(
         session_id,
+        new_definition_id(),
         "workspace",
         format!("/repo/{session_id}"),
         ProviderKind::Claude,

@@ -7,7 +7,7 @@ use crate::adaptor::gateway::local_event_store::{
 };
 use crate::adaptor::gateway::workflow::fact_log::{self, FactLogReadBackend};
 use crate::domain::local_event::{LocalEventQueryError, WorkflowExecutionMetadataRecord};
-use crate::domain::workflow::services::fact_replay::{self, FoldedTree, TreeFold};
+use crate::domain::workflow::services::fact_replay::{FoldedTree, TreeFold};
 use crate::domain::workflow::{ExecutionTreeLaunch, WorkflowError};
 /// 1 tree の fold 済みの結果と、そこから導出した metadata。
 pub(super) type FoldedExecution = Arc<(FoldedTree, WorkflowExecutionMetadataRecord)>;
@@ -482,7 +482,7 @@ fn ordered_roots(held: &BTreeMap<String, HeldTree>) -> Vec<(String, TreeRoot)> {
 }
 
 fn folded_execution(folded: FoldedTree) -> FoldedExecution {
-    let model = fact_replay::derive_read_model(&folded);
+    let model = folded.aggregate.read_model();
     let record = fact_log::metadata_record_from_read_model(&model);
     Arc::new((folded, record))
 }
@@ -511,13 +511,13 @@ pub(super) fn fold_query_error(error: fact_log::FactReadError) -> LocalEventQuer
 pub(super) fn execution_read_error(error: LocalEventQueryError) -> WorkflowError {
     match error {
         error @ LocalEventQueryError::StorageAccessRequired { .. } => {
-            WorkflowError::Store(error.into())
+            WorkflowError::Technical(crate::domain::failure::StorageFailure::from(error).into())
         }
-        LocalEventQueryError::Technical(stopped) => WorkflowError::Technical(stopped),
+        LocalEventQueryError::Technical(stopped) => WorkflowError::Technical(stopped.into()),
         error @ (LocalEventQueryError::StorageUnavailable { .. }
         | LocalEventQueryError::QueryBusy) => {
             let message = error.to_string();
-            WorkflowError::storage(error, message)
+            crate::adaptor::gateway::shared::storage_failure::workflow_storage_error(error, message)
         }
         error @ LocalEventQueryError::Corrupt { .. } => {
             WorkflowError::CorruptStoredState(error.to_string())
@@ -525,7 +525,7 @@ pub(super) fn execution_read_error(error: LocalEventQueryError) -> WorkflowError
         error @ LocalEventQueryError::IncompatibleStoredEvent { .. } => {
             WorkflowError::IncompatibleStoredEvent(error.to_string())
         }
-        error => WorkflowError::external(error.to_string()),
+        error => WorkflowError::technical(error.to_string()),
     }
 }
 

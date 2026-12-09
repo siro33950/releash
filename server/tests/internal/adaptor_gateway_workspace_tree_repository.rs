@@ -36,7 +36,9 @@ use releashd::test_support::integration::workflow::SchemaDef;
 use releashd::test_support::integration::workflow::SequenceSpec;
 use releashd::test_support::integration::workflow::SessionSpec;
 use releashd::test_support::integration::workflow::WorkflowDefinitionContent;
-use releashd::test_support::integration::workflow::WorkflowEvent;
+use releashd::test_support::integration::workflow::{
+    self as wf, NodeExecutionId, NodeFactMeta, PendingNodeFact,
+};
 use releashd::test_support::integration::workspace::WorkspaceNodeStatus;
 
 const REPORTED_MAIN_ID: &str = "00000000-0000-4000-8000-000000000710";
@@ -144,307 +146,336 @@ fn reported_fanout_definition() -> WorkflowDefinitionContent {
     }
 }
 
-fn reported_fanout_events(execution_id: &str, workspace: &str) -> Vec<WorkflowEvent> {
-    let review_result = serde_json::json!("open");
-    let review_fanout_result = serde_json::json!(["open"]);
-    let fix_result = serde_json::json!("fixed");
-    vec![
-        WorkflowEvent::ExecutionStarted {
+fn node_id(value: impl Into<String>) -> NodeExecutionId {
+    NodeExecutionId::new(value.into()).unwrap()
+}
+
+struct TreeFacts {
+    root: wf::TreeRootFact,
+    definition: wf::ResolvedWorkflowDefinition,
+    records: Vec<PendingNodeFact>,
+    tree_id: String,
+}
+
+impl TreeFacts {
+    fn new(
+        tree_id: &str,
+        workspace: &str,
+        request: &str,
+        source: WorkflowDefinitionContent,
+    ) -> Self {
+        let definition = source.load(&mut wf::new_definition_id).unwrap();
+        let root = wf::TreeRootFact {
             repository_root: None,
-            execution_id: execution_id.to_string(),
-            workflow_name: "dev-cycle".to_string(),
-            worktree_path: workspace.to_string(),
-            request: "https://github.com/siro33950/releash/issues/1696".to_string(),
-            definition: reported_fanout_definition(),
-            timestamp: 1.0,
-        },
-        WorkflowEvent::NodeStarted {
-            worktree: None,
-            execution_id: execution_id.to_string(),
-            node_execution_id: REPORTED_MAIN_ID.to_string(),
-            node_name: "main".to_string(),
-            kind: NodeKindName::Sequence,
-            attempt: 1,
-            parent: None,
-            timestamp: 2.0,
-        },
-        WorkflowEvent::NodeStarted {
-            worktree: None,
-            execution_id: execution_id.to_string(),
-            node_execution_id: REPORTED_REVIEW_ID.to_string(),
-            node_name: "review".to_string(),
-            kind: NodeKindName::Sequence,
-            attempt: 1,
-            parent: Some(ExecutionParentRef::sequence_child(REPORTED_MAIN_ID)),
-            timestamp: 2.0,
-        },
-        WorkflowEvent::NodeStarted {
-            worktree: None,
-            execution_id: execution_id.to_string(),
-            node_execution_id: REPORTED_REVIEW_SCAN_1_ID.to_string(),
-            node_name: "review_scan".to_string(),
-            kind: NodeKindName::Sequence,
-            attempt: 1,
-            parent: Some(ExecutionParentRef::sequence_child(REPORTED_REVIEW_ID)),
-            timestamp: 2.0,
-        },
-        WorkflowEvent::NodeStarted {
-            worktree: None,
-            execution_id: execution_id.to_string(),
-            node_execution_id: REPORTED_FANOUT_1_ID.to_string(),
-            node_name: "review_fanout".to_string(),
-            kind: NodeKindName::Fanout,
-            attempt: 1,
-            parent: Some(ExecutionParentRef::sequence_child(
-                REPORTED_REVIEW_SCAN_1_ID,
-            )),
-            timestamp: 2.0,
-        },
-        WorkflowEvent::NodeStarted {
-            worktree: None,
-            execution_id: execution_id.to_string(),
-            node_execution_id: REPORTED_FANOUT_CHILD_1_ID.to_string(),
-            node_name: "review_acceptance_opus".to_string(),
-            kind: NodeKindName::Session,
-            attempt: 1,
-            parent: Some(ExecutionParentRef::fanout_child(
-                REPORTED_FANOUT_1_ID,
-                None,
-                0,
-            )),
-            timestamp: 2.0,
-        },
-        WorkflowEvent::SessionAttached {
-            execution_id: execution_id.to_string(),
-            node_execution_id: REPORTED_FANOUT_CHILD_1_ID.to_string(),
+            workspace_identity: workspace.into(),
+            worktree_path: workspace.into(),
+            request: request.into(),
+            workflow_name: source.name,
+            definition: Some(definition.clone()),
+            launched_as: wf::ExecutionTreeLaunch::Workflow,
+        };
+        Self {
+            root,
+            definition,
+            records: Vec::new(),
+            tree_id: tree_id.into(),
+        }
+    }
+
+    fn start(
+        &mut self,
+        id: &str,
+        name: &str,
+        kind: NodeKindName,
+        attempt: u32,
+        parent: Option<ExecutionParentRef>,
+        timestamp: f64,
+    ) {
+        let name = match parent
+            .as_ref()
+            .and_then(|parent| parent.fanout_slot())
+            .and_then(|slot| slot.item_index)
+        {
+            Some(index) => format!("{name}#{index}"),
+            None => name.into(),
+        };
+        let definition_id = self.definition.ids_by_display_name(&name).pop().unwrap();
+        let root = parent.is_none().then(|| Box::new(self.root.clone()));
+        let meta = NodeFactMeta {
+            tree_id: self.tree_id.clone(),
+            node_execution_id: node_id(id),
+            parent_id: parent.as_ref().map(|parent| parent.parent_id.clone()),
+            node_name: name,
+            kind,
+            attempt,
+        };
+        self.records.push(PendingNodeFact {
+            meta,
+            timestamp,
+            fact: NodeFact::Started(wf::StartedFact {
+                definition_id,
+                root,
+                parent,
+                worktree: None,
+            }),
+        });
+    }
+
+    fn append(&mut self, id: &str, fact: NodeFact, timestamp: f64) {
+        let meta = self
+            .records
+            .iter()
+            .rev()
+            .find(|record| record.meta.node_execution_id.as_str() == id)
+            .unwrap()
+            .meta
+            .clone();
+        self.records.push(PendingNodeFact {
+            meta,
+            timestamp,
+            fact,
+        });
+    }
+
+    fn expand(&mut self, id: &str, timestamp: f64) {
+        let started = self
+            .records
+            .iter()
+            .rev()
+            .find(|record| record.meta.node_execution_id.as_str() == id)
+            .unwrap();
+        let NodeFact::Started(start) = &started.fact else {
+            panic!("expected fanout start")
+        };
+        let (definition, items) = self
+            .definition
+            .with_item_definitions(&start.definition_id, 1, &mut wf::new_definition_id)
+            .unwrap();
+        self.definition = definition;
+        self.append(id, NodeFact::ItemDefinitionsCreated(items), timestamp);
+    }
+}
+
+fn reported_fanout_events(execution_id: &str, workspace: &str) -> Vec<PendingNodeFact> {
+    let mut facts = TreeFacts::new(
+        execution_id,
+        workspace,
+        "https://github.com/siro33950/releash/issues/1696",
+        reported_fanout_definition(),
+    );
+    facts.start(
+        REPORTED_MAIN_ID,
+        "main",
+        NodeKindName::Sequence,
+        1,
+        None,
+        2.0,
+    );
+    facts.start(
+        REPORTED_REVIEW_ID,
+        "review",
+        NodeKindName::Sequence,
+        1,
+        Some(ExecutionParentRef::sequence_child(node_id(
+            REPORTED_MAIN_ID,
+        ))),
+        2.0,
+    );
+    facts.start(
+        REPORTED_REVIEW_SCAN_1_ID,
+        "review_scan",
+        NodeKindName::Sequence,
+        1,
+        Some(ExecutionParentRef::sequence_child(node_id(
+            REPORTED_REVIEW_ID,
+        ))),
+        2.0,
+    );
+    facts.start(
+        REPORTED_FANOUT_1_ID,
+        "review_fanout",
+        NodeKindName::Fanout,
+        1,
+        Some(ExecutionParentRef::sequence_child(node_id(
+            REPORTED_REVIEW_SCAN_1_ID,
+        ))),
+        2.0,
+    );
+    facts.start(
+        REPORTED_FANOUT_CHILD_1_ID,
+        "review_acceptance_opus",
+        NodeKindName::Session,
+        1,
+        Some(ExecutionParentRef::fanout_child(
+            node_id(REPORTED_FANOUT_1_ID),
+            None,
+            0,
+        )),
+        2.0,
+    );
+    facts.append(
+        REPORTED_FANOUT_CHILD_1_ID,
+        NodeFact::SessionAttached(wf::SessionAttachedFact {
             session_id: REPORTED_SESSION_1_ID.to_string(),
-            timestamp: 3.0,
-        },
-        WorkflowEvent::NodeSubmitReceived {
-            execution_id: execution_id.to_string(),
-            node_execution_id: REPORTED_FANOUT_CHILD_1_ID.to_string(),
-            timestamp: 4.0,
-        },
-        WorkflowEvent::ArtifactProduced {
-            execution_id: execution_id.to_string(),
-            node_execution_id: REPORTED_FANOUT_CHILD_1_ID.to_string(),
-            node_name: "review_acceptance_opus".to_string(),
+            provider_session_id: None,
+            transcript_ref: None,
+            initial_instruction_admitted: false,
+        }),
+        3.0,
+    );
+    facts.append(
+        REPORTED_FANOUT_CHILD_1_ID,
+        NodeFact::SubmitReceived(wf::SubmitReceivedFact { request_id: None }),
+        4.0,
+    );
+    facts.append(
+        REPORTED_FANOUT_CHILD_1_ID,
+        NodeFact::ArtifactProduced(wf::ArtifactProducedFact {
             contract: Some("review-result".to_string()),
-            value: review_result.clone(),
+            value: wf::WorkflowValue::String("open".into()),
             request_id: None,
-            submitted_at: None,
-            timestamp: 4.0,
-        },
-        WorkflowEvent::NodeStopReceived {
-            execution_id: execution_id.to_string(),
-            node_execution_id: REPORTED_FANOUT_CHILD_1_ID.to_string(),
-            timestamp: 5.0,
-        },
-        WorkflowEvent::ApprovalRequested {
-            execution_id: execution_id.to_string(),
-            node_execution_id: REPORTED_FANOUT_CHILD_1_ID.to_string(),
-            node_name: "review_acceptance_opus".to_string(),
+        }),
+        4.0,
+    );
+    facts.append(
+        REPORTED_FANOUT_CHILD_1_ID,
+        NodeFact::StopReceived(wf::StopReceivedFact {
             result_summary: None,
-            timestamp: 5.0,
-        },
-        WorkflowEvent::ApprovalResolved {
-            execution_id: execution_id.to_string(),
-            node_execution_id: REPORTED_FANOUT_CHILD_1_ID.to_string(),
-            node_name: "review_acceptance_opus".to_string(),
-            comment: None,
-            timestamp: 6.0,
-        },
-        WorkflowEvent::NodeCompleted {
-            execution_id: execution_id.to_string(),
-            node_execution_id: REPORTED_FANOUT_CHILD_1_ID.to_string(),
-            node_name: "review_acceptance_opus".to_string(),
-            attempt: 1,
-            result_summary: Some("open".to_string()),
             token_usage: None,
-            timestamp: 6.0,
-        },
-        WorkflowEvent::ArtifactProduced {
-            execution_id: execution_id.to_string(),
-            node_execution_id: REPORTED_FANOUT_1_ID.to_string(),
-            node_name: "review_fanout".to_string(),
-            contract: None,
-            value: review_fanout_result.clone(),
-            request_id: None,
-            submitted_at: None,
-            timestamp: 6.0,
-        },
-        WorkflowEvent::NodeCompleted {
-            execution_id: execution_id.to_string(),
-            node_execution_id: REPORTED_FANOUT_1_ID.to_string(),
-            node_name: "review_fanout".to_string(),
-            attempt: 1,
-            result_summary: Some("complete".to_string()),
-            token_usage: Some(Default::default()),
-            timestamp: 6.0,
-        },
-        WorkflowEvent::ArtifactProduced {
-            execution_id: execution_id.to_string(),
-            node_execution_id: REPORTED_REVIEW_SCAN_1_ID.to_string(),
-            node_name: "review_scan".to_string(),
-            contract: None,
-            value: review_fanout_result,
-            request_id: None,
-            submitted_at: None,
-            timestamp: 6.0,
-        },
-        WorkflowEvent::NodeCompleted {
-            execution_id: execution_id.to_string(),
-            node_execution_id: REPORTED_REVIEW_SCAN_1_ID.to_string(),
-            node_name: "review_scan".to_string(),
-            attempt: 1,
-            result_summary: Some("complete".to_string()),
-            token_usage: None,
-            timestamp: 6.0,
-        },
-        WorkflowEvent::NodeStarted {
-            worktree: None,
-            execution_id: execution_id.to_string(),
-            node_execution_id: REPORTED_FIX_ROUND_ID.to_string(),
-            node_name: "fix_round".to_string(),
-            kind: NodeKindName::Sequence,
-            attempt: 1,
-            parent: Some(ExecutionParentRef::sequence_child(REPORTED_REVIEW_ID)),
-            timestamp: 6.0,
-        },
-        WorkflowEvent::NodeStarted {
-            worktree: None,
-            execution_id: execution_id.to_string(),
-            node_execution_id: REPORTED_FIX_STEP_ID.to_string(),
-            node_name: "fix_step".to_string(),
-            kind: NodeKindName::Session,
-            attempt: 1,
-            parent: Some(ExecutionParentRef::sequence_child(REPORTED_FIX_ROUND_ID)),
-            timestamp: 6.0,
-        },
-        WorkflowEvent::SessionAttached {
-            execution_id: execution_id.to_string(),
-            node_execution_id: REPORTED_FIX_STEP_ID.to_string(),
+        }),
+        5.0,
+    );
+    facts.append(
+        REPORTED_FANOUT_CHILD_1_ID,
+        NodeFact::ApprovalGranted(wf::ApprovalGrantedFact { comment: None }),
+        6.0,
+    );
+    facts.start(
+        REPORTED_FIX_ROUND_ID,
+        "fix_round",
+        NodeKindName::Sequence,
+        1,
+        Some(ExecutionParentRef::sequence_child(node_id(
+            REPORTED_REVIEW_ID,
+        ))),
+        6.0,
+    );
+    facts.start(
+        REPORTED_FIX_STEP_ID,
+        "fix_step",
+        NodeKindName::Session,
+        1,
+        Some(ExecutionParentRef::sequence_child(node_id(
+            REPORTED_FIX_ROUND_ID,
+        ))),
+        6.0,
+    );
+    facts.append(
+        REPORTED_FIX_STEP_ID,
+        NodeFact::SessionAttached(wf::SessionAttachedFact {
             session_id: REPORTED_FIX_SESSION_ID.to_string(),
-            timestamp: 7.0,
-        },
-        WorkflowEvent::NodeSubmitReceived {
-            execution_id: execution_id.to_string(),
-            node_execution_id: REPORTED_FIX_STEP_ID.to_string(),
-            timestamp: 8.0,
-        },
-        WorkflowEvent::ArtifactProduced {
-            execution_id: execution_id.to_string(),
-            node_execution_id: REPORTED_FIX_STEP_ID.to_string(),
-            node_name: "fix_step".to_string(),
+            provider_session_id: None,
+            transcript_ref: None,
+            initial_instruction_admitted: false,
+        }),
+        7.0,
+    );
+    facts.append(
+        REPORTED_FIX_STEP_ID,
+        NodeFact::SubmitReceived(wf::SubmitReceivedFact { request_id: None }),
+        8.0,
+    );
+    facts.append(
+        REPORTED_FIX_STEP_ID,
+        NodeFact::ArtifactProduced(wf::ArtifactProducedFact {
             contract: Some("fix-result".to_string()),
-            value: fix_result.clone(),
+            value: wf::WorkflowValue::String("fixed".into()),
             request_id: None,
-            submitted_at: None,
-            timestamp: 8.0,
-        },
-        WorkflowEvent::NodeStopReceived {
-            execution_id: execution_id.to_string(),
-            node_execution_id: REPORTED_FIX_STEP_ID.to_string(),
-            timestamp: 9.0,
-        },
-        WorkflowEvent::NodeCompleted {
-            execution_id: execution_id.to_string(),
-            node_execution_id: REPORTED_FIX_STEP_ID.to_string(),
-            node_name: "fix_step".to_string(),
-            attempt: 1,
-            result_summary: Some("fixed".to_string()),
-            token_usage: None,
-            timestamp: 9.0,
-        },
-        WorkflowEvent::ArtifactProduced {
-            execution_id: execution_id.to_string(),
-            node_execution_id: REPORTED_FIX_ROUND_ID.to_string(),
-            node_name: "fix_round".to_string(),
-            contract: Some("fix-result".to_string()),
-            value: fix_result,
-            request_id: None,
-            submitted_at: None,
-            timestamp: 9.0,
-        },
-        WorkflowEvent::NodeCompleted {
-            execution_id: execution_id.to_string(),
-            node_execution_id: REPORTED_FIX_ROUND_ID.to_string(),
-            node_name: "fix_round".to_string(),
-            attempt: 1,
-            result_summary: Some("fixed".to_string()),
-            token_usage: None,
-            timestamp: 9.0,
-        },
-        WorkflowEvent::NodeStarted {
-            worktree: None,
-            execution_id: execution_id.to_string(),
-            node_execution_id: REPORTED_REVIEW_SCAN_2_ID.to_string(),
-            node_name: "review_scan".to_string(),
-            kind: NodeKindName::Sequence,
-            attempt: 2,
-            parent: Some(ExecutionParentRef::sequence_child(REPORTED_REVIEW_ID)),
-            timestamp: 9.0,
-        },
-        WorkflowEvent::NodeStarted {
-            worktree: None,
-            execution_id: execution_id.to_string(),
-            node_execution_id: REPORTED_FANOUT_2_ID.to_string(),
-            node_name: "review_fanout".to_string(),
-            kind: NodeKindName::Fanout,
-            attempt: 1,
-            parent: Some(ExecutionParentRef::sequence_child(
-                REPORTED_REVIEW_SCAN_2_ID,
-            )),
-            timestamp: 9.0,
-        },
-        WorkflowEvent::NodeStarted {
-            worktree: None,
-            execution_id: execution_id.to_string(),
-            node_execution_id: REPORTED_FANOUT_CHILD_2_ID.to_string(),
-            node_name: "review_acceptance_opus".to_string(),
-            kind: NodeKindName::Session,
-            attempt: 1,
-            parent: Some(ExecutionParentRef::fanout_child(
-                REPORTED_FANOUT_2_ID,
-                None,
-                0,
-            )),
-            timestamp: 9.0,
-        },
-        WorkflowEvent::SessionAttached {
-            execution_id: execution_id.to_string(),
-            node_execution_id: REPORTED_FANOUT_CHILD_2_ID.to_string(),
-            session_id: REPORTED_SESSION_2_ID.to_string(),
-            timestamp: 10.0,
-        },
-        WorkflowEvent::NodeSubmitReceived {
-            execution_id: execution_id.to_string(),
-            node_execution_id: REPORTED_FANOUT_CHILD_2_ID.to_string(),
-            timestamp: 11.0,
-        },
-        WorkflowEvent::ArtifactProduced {
-            execution_id: execution_id.to_string(),
-            node_execution_id: REPORTED_FANOUT_CHILD_2_ID.to_string(),
-            node_name: "review_acceptance_opus".to_string(),
-            contract: Some("review-result".to_string()),
-            value: review_result,
-            request_id: None,
-            submitted_at: None,
-            timestamp: 11.0,
-        },
-        WorkflowEvent::NodeStopReceived {
-            execution_id: execution_id.to_string(),
-            node_execution_id: REPORTED_FANOUT_CHILD_2_ID.to_string(),
-            timestamp: 12.0,
-        },
-        WorkflowEvent::ApprovalRequested {
-            execution_id: execution_id.to_string(),
-            node_execution_id: REPORTED_FANOUT_CHILD_2_ID.to_string(),
-            node_name: "review_acceptance_opus".to_string(),
+        }),
+        8.0,
+    );
+    facts.append(
+        REPORTED_FIX_STEP_ID,
+        NodeFact::StopReceived(wf::StopReceivedFact {
             result_summary: None,
-            timestamp: 12.0,
-        },
-    ]
+            token_usage: None,
+        }),
+        9.0,
+    );
+    facts.append(
+        REPORTED_FIX_ROUND_ID,
+        NodeFact::ArtifactProduced(wf::ArtifactProducedFact {
+            contract: Some("fix-result".to_string()),
+            value: wf::WorkflowValue::String("fixed".into()),
+            request_id: None,
+        }),
+        9.0,
+    );
+    facts.start(
+        REPORTED_REVIEW_SCAN_2_ID,
+        "review_scan",
+        NodeKindName::Sequence,
+        2,
+        Some(ExecutionParentRef::sequence_child(node_id(
+            REPORTED_REVIEW_ID,
+        ))),
+        9.0,
+    );
+    facts.start(
+        REPORTED_FANOUT_2_ID,
+        "review_fanout",
+        NodeKindName::Fanout,
+        1,
+        Some(ExecutionParentRef::sequence_child(node_id(
+            REPORTED_REVIEW_SCAN_2_ID,
+        ))),
+        9.0,
+    );
+    facts.start(
+        REPORTED_FANOUT_CHILD_2_ID,
+        "review_acceptance_opus",
+        NodeKindName::Session,
+        1,
+        Some(ExecutionParentRef::fanout_child(
+            node_id(REPORTED_FANOUT_2_ID),
+            None,
+            0,
+        )),
+        9.0,
+    );
+    facts.append(
+        REPORTED_FANOUT_CHILD_2_ID,
+        NodeFact::SessionAttached(wf::SessionAttachedFact {
+            session_id: REPORTED_SESSION_2_ID.to_string(),
+            provider_session_id: None,
+            transcript_ref: None,
+            initial_instruction_admitted: false,
+        }),
+        10.0,
+    );
+    facts.append(
+        REPORTED_FANOUT_CHILD_2_ID,
+        NodeFact::SubmitReceived(wf::SubmitReceivedFact { request_id: None }),
+        11.0,
+    );
+    facts.append(
+        REPORTED_FANOUT_CHILD_2_ID,
+        NodeFact::ArtifactProduced(wf::ArtifactProducedFact {
+            contract: Some("review-result".to_string()),
+            value: wf::WorkflowValue::String("open".into()),
+            request_id: None,
+        }),
+        11.0,
+    );
+    facts.append(
+        REPORTED_FANOUT_CHILD_2_ID,
+        NodeFact::StopReceived(wf::StopReceivedFact {
+            result_summary: None,
+            token_usage: None,
+        }),
+        12.0,
+    );
+    facts.records
 }
 fn fanout_with_sequence_child_definition() -> WorkflowDefinitionContent {
     WorkflowDefinitionContent {
@@ -456,13 +487,22 @@ fn fanout_with_sequence_child_definition() -> WorkflowDefinitionContent {
                 name: "reviews".to_string(),
                 kind: NodeKind::Fanout(FanoutSpec {
                     children: vec![ChildEntry::reference("review-sequence")],
-                    items: Some(ItemsSource::Literal(vec![serde_json::json!("only")])),
+                    items: Some(ItemsSource::Literal(vec![wf::WorkflowValue::String(
+                        "only".into(),
+                    )])),
                 }),
                 ..NodeDefinition::default()
             },
             NodeDefinition {
+                name: "step".into(),
+                ..Default::default()
+            },
+            NodeDefinition {
                 name: "review-sequence".to_string(),
-                kind: NodeKind::Sequence(SequenceSpec::default()),
+                kind: NodeKind::Sequence(SequenceSpec {
+                    children: vec![ChildEntry::reference("step")],
+                    ..Default::default()
+                }),
                 ..NodeDefinition::default()
             },
         ],
@@ -470,7 +510,7 @@ fn fanout_with_sequence_child_definition() -> WorkflowDefinitionContent {
     }
 }
 
-fn duplicate_session_binding_events(execution_id: &str, workspace: &str) -> Vec<WorkflowEvent> {
+fn duplicate_session_binding_events(execution_id: &str, workspace: &str) -> Vec<PendingNodeFact> {
     let definition = WorkflowDefinitionContent {
         name: "duplicate-session-binding".to_string(),
         description: String::new(),
@@ -501,101 +541,92 @@ fn duplicate_session_binding_events(execution_id: &str, workspace: &str) -> Vec<
         entry: "steps".to_string(),
     };
     let duplicate_session_id = format!("{execution_id}-session");
-    vec![
-        WorkflowEvent::ExecutionStarted {
-            repository_root: None,
-            execution_id: execution_id.to_string(),
-            workflow_name: "duplicate-session-binding".to_string(),
-            worktree_path: workspace.to_string(),
-            request: "duplicate Session binding".to_string(),
-            definition,
-            timestamp: 1.0,
-        },
-        WorkflowEvent::NodeStarted {
-            worktree: None,
-            execution_id: execution_id.to_string(),
-            node_execution_id: format!("{execution_id}-steps"),
-            node_name: "steps".to_string(),
-            kind: NodeKindName::Sequence,
-            attempt: 1,
-            parent: None,
-            timestamp: 2.0,
-        },
-        WorkflowEvent::NodeStarted {
-            worktree: None,
-            execution_id: execution_id.to_string(),
-            node_execution_id: format!("{execution_id}-plan"),
-            node_name: "plan".to_string(),
-            kind: NodeKindName::Session,
-            attempt: 1,
-            parent: Some(ExecutionParentRef::sequence_child(format!(
-                "{execution_id}-steps"
-            ))),
-            timestamp: 3.0,
-        },
-        WorkflowEvent::SessionAttached {
-            execution_id: execution_id.to_string(),
-            node_execution_id: format!("{execution_id}-plan"),
+    let mut facts = TreeFacts::new(
+        execution_id,
+        workspace,
+        "duplicate Session binding",
+        definition,
+    );
+    facts.start(
+        &format!("{execution_id}-steps"),
+        "steps",
+        NodeKindName::Sequence,
+        1,
+        None,
+        2.0,
+    );
+    facts.start(
+        &format!("{execution_id}-plan"),
+        "plan",
+        NodeKindName::Session,
+        1,
+        Some(ExecutionParentRef::sequence_child(node_id(format!(
+            "{execution_id}-steps"
+        )))),
+        3.0,
+    );
+    facts.append(
+        &format!("{execution_id}-plan"),
+        NodeFact::SessionAttached(wf::SessionAttachedFact {
             session_id: duplicate_session_id.clone(),
-            timestamp: 4.0,
-        },
-        WorkflowEvent::NodeStarted {
-            worktree: None,
-            execution_id: execution_id.to_string(),
-            node_execution_id: format!("{execution_id}-implement"),
-            node_name: "implement".to_string(),
-            kind: NodeKindName::Session,
-            attempt: 1,
-            parent: Some(ExecutionParentRef::sequence_child(format!(
-                "{execution_id}-steps"
-            ))),
-            timestamp: 5.0,
-        },
-        WorkflowEvent::SessionAttached {
-            execution_id: execution_id.to_string(),
-            node_execution_id: format!("{execution_id}-implement"),
+            provider_session_id: None,
+            transcript_ref: None,
+            initial_instruction_admitted: false,
+        }),
+        4.0,
+    );
+    facts.start(
+        &format!("{execution_id}-implement"),
+        "implement",
+        NodeKindName::Session,
+        1,
+        Some(ExecutionParentRef::sequence_child(node_id(format!(
+            "{execution_id}-steps"
+        )))),
+        5.0,
+    );
+    facts.append(
+        &format!("{execution_id}-implement"),
+        NodeFact::SessionAttached(wf::SessionAttachedFact {
             session_id: duplicate_session_id,
-            timestamp: 6.0,
-        },
-    ]
+            provider_session_id: None,
+            transcript_ref: None,
+            initial_instruction_admitted: false,
+        }),
+        6.0,
+    );
+    facts.records
 }
 
-fn fanout_with_sequence_child_events(execution_id: &str, workspace: &str) -> Vec<WorkflowEvent> {
-    vec![
-        WorkflowEvent::ExecutionStarted {
-            repository_root: None,
-            execution_id: execution_id.to_string(),
-            workflow_name: "multi-execution".to_string(),
-            worktree_path: workspace.to_string(),
-            request: "review".to_string(),
-            definition: fanout_with_sequence_child_definition(),
-            timestamp: 1.0,
-        },
-        WorkflowEvent::NodeStarted {
-            worktree: None,
-            execution_id: execution_id.to_string(),
-            node_execution_id: format!("{execution_id}-reviews"),
-            node_name: "reviews".to_string(),
-            kind: NodeKindName::Fanout,
-            attempt: 1,
-            parent: None,
-            timestamp: 2.0,
-        },
-        WorkflowEvent::NodeStarted {
-            worktree: None,
-            execution_id: execution_id.to_string(),
-            node_execution_id: format!("{execution_id}-review-sequence"),
-            node_name: "review-sequence".to_string(),
-            kind: NodeKindName::Sequence,
-            attempt: 1,
-            parent: Some(ExecutionParentRef::fanout_child(
-                format!("{execution_id}-reviews"),
-                Some(0),
-                0,
-            )),
-            timestamp: 3.0,
-        },
-    ]
+fn fanout_with_sequence_child_events(execution_id: &str, workspace: &str) -> Vec<PendingNodeFact> {
+    let mut facts = TreeFacts::new(
+        execution_id,
+        workspace,
+        "review",
+        fanout_with_sequence_child_definition(),
+    );
+    facts.start(
+        &format!("{execution_id}-reviews"),
+        "reviews",
+        NodeKindName::Fanout,
+        1,
+        None,
+        2.0,
+    );
+    facts.expand(&format!("{execution_id}-reviews"), 3.0);
+    facts.start(
+        &format!("{execution_id}-review-sequence"),
+        "review-sequence",
+        NodeKindName::Sequence,
+        1,
+        Some(ExecutionParentRef::fanout_child(
+            node_id(format!("{execution_id}-reviews")),
+            Some(0),
+            0,
+        )),
+        3.0,
+    );
+    facts.records
 }
 
 fn dynamic_fanout_with_sequence_child_definition() -> WorkflowDefinitionContent {
@@ -634,8 +665,15 @@ fn dynamic_fanout_with_sequence_child_definition() -> WorkflowDefinitionContent 
                 ..NodeDefinition::default()
             },
             NodeDefinition {
+                name: "step".into(),
+                ..Default::default()
+            },
+            NodeDefinition {
                 name: "review-sequence".to_string(),
-                kind: NodeKind::Sequence(SequenceSpec::default()),
+                kind: NodeKind::Sequence(SequenceSpec {
+                    children: vec![ChildEntry::reference("step")],
+                    ..Default::default()
+                }),
                 ..NodeDefinition::default()
             },
         ],
@@ -646,85 +684,83 @@ fn dynamic_fanout_with_sequence_child_definition() -> WorkflowDefinitionContent 
 fn dynamic_fanout_with_sequence_child_events(
     execution_id: &str,
     workspace: &str,
-) -> Vec<WorkflowEvent> {
-    vec![
-        WorkflowEvent::ExecutionStarted {
-            repository_root: None,
-            execution_id: execution_id.to_string(),
-            workflow_name: "dynamic-multi-execution".to_string(),
-            worktree_path: workspace.to_string(),
-            request: "review".to_string(),
-            definition: dynamic_fanout_with_sequence_child_definition(),
-            timestamp: 1.0,
-        },
-        WorkflowEvent::NodeStarted {
-            worktree: None,
-            execution_id: execution_id.to_string(),
-            node_execution_id: format!("{execution_id}-main"),
-            node_name: "main".to_string(),
-            kind: NodeKindName::Sequence,
-            attempt: 1,
-            parent: None,
-            timestamp: 2.0,
-        },
-        WorkflowEvent::NodeStarted {
-            worktree: None,
-            execution_id: execution_id.to_string(),
-            node_execution_id: format!("{execution_id}-source"),
-            node_name: "source".to_string(),
-            kind: NodeKindName::Session,
-            attempt: 1,
-            parent: Some(ExecutionParentRef::sequence_child(format!(
-                "{execution_id}-main"
-            ))),
-            timestamp: 3.0,
-        },
-        WorkflowEvent::ArtifactProduced {
-            execution_id: execution_id.to_string(),
-            node_execution_id: format!("{execution_id}-source"),
-            node_name: "source".to_string(),
+) -> Vec<PendingNodeFact> {
+    let mut facts = TreeFacts::new(
+        execution_id,
+        workspace,
+        "review",
+        dynamic_fanout_with_sequence_child_definition(),
+    );
+    facts.start(
+        &format!("{execution_id}-main"),
+        "main",
+        NodeKindName::Sequence,
+        1,
+        None,
+        2.0,
+    );
+    facts.start(
+        &format!("{execution_id}-source"),
+        "source",
+        NodeKindName::Session,
+        1,
+        Some(ExecutionParentRef::sequence_child(node_id(format!(
+            "{execution_id}-main"
+        )))),
+        3.0,
+    );
+    facts.append(
+        &format!("{execution_id}-source"),
+        NodeFact::ArtifactProduced(wf::ArtifactProducedFact {
             contract: None,
-            value: serde_json::json!({"items": ["only"]}),
+            value: wf::WorkflowValue::Object(
+                [(
+                    "items".into(),
+                    wf::WorkflowValue::List(vec![wf::WorkflowValue::String("only".into())]),
+                )]
+                .into(),
+            ),
             request_id: None,
-            submitted_at: None,
-            timestamp: 4.0,
-        },
-        WorkflowEvent::NodeCompleted {
-            execution_id: execution_id.to_string(),
-            node_execution_id: format!("{execution_id}-source"),
-            node_name: "source".to_string(),
-            attempt: 1,
+        }),
+        4.0,
+    );
+    facts.append(
+        &format!("{execution_id}-source"),
+        NodeFact::SubmitReceived(wf::SubmitReceivedFact { request_id: None }),
+        4.0,
+    );
+    facts.append(
+        &format!("{execution_id}-source"),
+        NodeFact::StopReceived(wf::StopReceivedFact {
             result_summary: None,
             token_usage: None,
-            timestamp: 4.0,
-        },
-        WorkflowEvent::NodeStarted {
-            worktree: None,
-            execution_id: execution_id.to_string(),
-            node_execution_id: format!("{execution_id}-reviews"),
-            node_name: "reviews".to_string(),
-            kind: NodeKindName::Fanout,
-            attempt: 1,
-            parent: Some(ExecutionParentRef::sequence_child(format!(
-                "{execution_id}-main"
-            ))),
-            timestamp: 4.0,
-        },
-        WorkflowEvent::NodeStarted {
-            worktree: None,
-            execution_id: execution_id.to_string(),
-            node_execution_id: format!("{execution_id}-review-sequence"),
-            node_name: "review-sequence".to_string(),
-            kind: NodeKindName::Sequence,
-            attempt: 1,
-            parent: Some(ExecutionParentRef::fanout_child(
-                format!("{execution_id}-reviews"),
-                Some(0),
-                0,
-            )),
-            timestamp: 4.0,
-        },
-    ]
+        }),
+        4.0,
+    );
+    facts.start(
+        &format!("{execution_id}-reviews"),
+        "reviews",
+        NodeKindName::Fanout,
+        1,
+        Some(ExecutionParentRef::sequence_child(node_id(format!(
+            "{execution_id}-main"
+        )))),
+        4.0,
+    );
+    facts.expand(&format!("{execution_id}-reviews"), 4.0);
+    facts.start(
+        &format!("{execution_id}-review-sequence"),
+        "review-sequence",
+        NodeKindName::Sequence,
+        1,
+        Some(ExecutionParentRef::fanout_child(
+            node_id(format!("{execution_id}-reviews")),
+            Some(0),
+            0,
+        )),
+        4.0,
+    );
+    facts.records
 }
 
 #[tokio::test]
@@ -887,62 +923,66 @@ pub async fn test_ツリー読み出し_command形のsession成果物を含む�
     releashd::test_support::integration::workflow::validate(&definition).unwrap();
     for execution_id in execution_ids {
         let node_execution_id = format!("{execution_id}-report");
-        let mut events = vec![
-            WorkflowEvent::ExecutionStarted {
-                repository_root: None,
-                execution_id: execution_id.to_string(),
-                workflow_name: definition.name.clone(),
-                worktree_path: workspace.as_str().to_string(),
-                request: "report".to_string(),
-                definition: definition.clone(),
-                timestamp: 1.0,
-            },
-            WorkflowEvent::NodeStarted {
-                worktree: None,
-                execution_id: execution_id.to_string(),
-                node_execution_id: node_execution_id.clone(),
-                node_name: "report".to_string(),
-                kind: NodeKindName::Session,
-                attempt: 1,
-                parent: None,
-                timestamp: 2.0,
-            },
-            WorkflowEvent::SessionAttached {
-                execution_id: execution_id.to_string(),
-                node_execution_id: node_execution_id.clone(),
+        let mut facts = TreeFacts::new(
+            execution_id,
+            workspace.as_str(),
+            "report",
+            definition.clone(),
+        );
+        facts.start(
+            &node_execution_id,
+            "report",
+            NodeKindName::Session,
+            1,
+            None,
+            2.0,
+        );
+        facts.append(
+            &node_execution_id,
+            NodeFact::SessionAttached(wf::SessionAttachedFact {
                 session_id: format!("{execution_id}-session"),
-                timestamp: 3.0,
-            },
-        ];
+                provider_session_id: None,
+                transcript_ref: None,
+                initial_instruction_admitted: false,
+            }),
+            3.0,
+        );
         if execution_id == execution_ids[0] {
-            events.extend([
-                WorkflowEvent::NodeSubmitReceived {
-                    execution_id: execution_id.to_string(),
-                    node_execution_id: node_execution_id.clone(),
-                    timestamp: 4.0,
-                },
-                WorkflowEvent::ArtifactProduced {
-                    execution_id: execution_id.to_string(),
-                    node_execution_id: node_execution_id.clone(),
-                    node_name: "report".to_string(),
+            facts.append(
+                &node_execution_id,
+                NodeFact::SubmitReceived(wf::SubmitReceivedFact { request_id: None }),
+                4.0,
+            );
+            facts.append(
+                &node_execution_id,
+                NodeFact::ArtifactProduced(wf::ArtifactProducedFact {
                     contract: Some("report-result".to_string()),
-                    value: serde_json::json!({
-                        "exit_code": 0,
-                        "duration": 123,
-                        "stdout": "output",
-                        "stderr": ""
-                    }),
+                    value: wf::WorkflowValue::Object(
+                        [
+                            ("exit_code".into(), wf::WorkflowValue::Integer(0_i64.into())),
+                            (
+                                "duration".into(),
+                                wf::WorkflowValue::Integer(123_i64.into()),
+                            ),
+                            ("stdout".into(), wf::WorkflowValue::String("output".into())),
+                            ("stderr".into(), wf::WorkflowValue::String(String::new())),
+                        ]
+                        .into(),
+                    ),
                     request_id: None,
-                    submitted_at: None,
-                    timestamp: 4.0,
-                },
-                WorkflowEvent::NodeStopReceived {
-                    execution_id: execution_id.to_string(),
-                    node_execution_id,
-                    timestamp: 5.0,
-                },
-            ]);
+                }),
+                4.0,
+            );
+            facts.append(
+                &node_execution_id,
+                NodeFact::StopReceived(wf::StopReceivedFact {
+                    result_summary: None,
+                    token_usage: None,
+                }),
+                5.0,
+            );
         }
+        let events = facts.records;
         releashd::test_support::integration::workflow::append_canonical_events(&store, &events)
             .await
             .unwrap();
@@ -1446,9 +1486,16 @@ pub(super) async fn delegate_fixture(
         ],
         ..Default::default()
     };
+    use releashd::test_support::integration::workflow::{
+        NodeDefinitionId, NodeExecutionId, WorkflowValue,
+    };
+    let definition = definition
+        .load(&mut || NodeDefinitionId::new(uuid::Uuid::new_v4().to_string()).unwrap())
+        .unwrap();
+    let child_definition = definition.ids_by_display_name("verify").pop().unwrap();
     let parent = NodeFactMeta {
         tree_id: TREE.into(),
-        node_execution_id: ROOT.into(),
+        node_execution_id: NodeExecutionId::new(ROOT.into()).unwrap(),
         parent_id: None,
         node_name: "main".into(),
         kind: NodeKindName::Session,
@@ -1456,8 +1503,8 @@ pub(super) async fn delegate_fixture(
     };
     let child = NodeFactMeta {
         tree_id: TREE.into(),
-        node_execution_id: CHILD.into(),
-        parent_id: Some(ROOT.into()),
+        node_execution_id: NodeExecutionId::new(CHILD.into()).unwrap(),
+        parent_id: Some(parent.node_execution_id.clone()),
         node_name: "verify".into(),
         kind: NodeKindName::Session,
         attempt: 1,
@@ -1466,6 +1513,7 @@ pub(super) async fn delegate_fixture(
         (
             parent.clone(),
             NodeFact::Started(StartedFact {
+                definition_id: definition.entry().clone(),
                 worktree: None,
                 parent: None,
                 root: Some(Box::new(TreeRootFact {
@@ -1497,7 +1545,9 @@ pub(super) async fn delegate_fixture(
             parent.clone(),
             NodeFact::ArtifactProduced(ArtifactProducedFact {
                 contract: Some("result".into()),
-                value: serde_json::json!({"done": false}),
+                value: WorkflowValue::Object(
+                    [("done".into(), WorkflowValue::Boolean(false))].into(),
+                ),
                 request_id: None,
             }),
         ),
@@ -1512,7 +1562,10 @@ pub(super) async fn delegate_fixture(
             child.clone(),
             NodeFact::Started(StartedFact {
                 worktree: None,
-                parent: Some(ExecutionParentRef::delegate_child(ROOT)),
+                definition_id: child_definition,
+                parent: Some(ExecutionParentRef::delegate_child(
+                    parent.node_execution_id.clone(),
+                )),
                 root: None,
             }),
         ),
@@ -1567,7 +1620,7 @@ async fn delegate_parent_status_from_store(
     let node = releashd::test_support::integration::workspace::node_for_execution(
         &*repository,
         &releashd::test_support::integration::workspace::WorkspaceIdentity::new("/repo"),
-        &parent.node_execution_id,
+        parent.node_execution_id.as_str(),
     )
     .await
     .unwrap()
@@ -1577,7 +1630,7 @@ async fn delegate_parent_status_from_store(
         &*repository,
         &WorkspaceIdentity::new("/repo"),
         &parent.tree_id,
-        &parent.node_execution_id,
+        parent.node_execution_id.as_str(),
     )
     .await
     .unwrap()
@@ -1729,7 +1782,10 @@ fn standalone_session_meta(
 ) -> releashd::test_support::integration::workflow::NodeFactMeta {
     releashd::test_support::integration::workflow::NodeFactMeta {
         tree_id: session_id.into(),
-        node_execution_id: session_id.into(),
+        node_execution_id: releashd::test_support::integration::workflow::NodeExecutionId::new(
+            session_id.into(),
+        )
+        .unwrap(),
         parent_id: None,
         node_name: session_id.into(),
         kind: NodeKindName::Session,
@@ -2087,7 +2143,7 @@ pub async fn test_sessionタブ分類_delegateの次周回は前の子を保持�
                     child.clone(),
                     NodeFact::ArtifactProduced(ArtifactProducedFact {
                         contract: None,
-                        value: serde_json::json!({"done": false}),
+                        value: releashd::test_support::integration::workflow::workflow_value_from_json(serde_json::json!({"done": false})),
                         request_id: None,
                     }),
                 ),
@@ -2113,7 +2169,7 @@ pub async fn test_sessionタブ分類_delegateの次周回は前の子を保持�
                     parent.clone(),
                     NodeFact::ArtifactProduced(ArtifactProducedFact {
                         contract: Some("result".into()),
-                        value: serde_json::json!({"done": false}),
+                        value: releashd::test_support::integration::workflow::workflow_value_from_json(serde_json::json!({"done": false})),
                         request_id: None,
                     }),
                 ),
@@ -2126,11 +2182,31 @@ pub async fn test_sessionタブ分類_delegateの次周回は前の子を保持�
                 ),
             ]
         };
+        let previous = releashd::test_support::integration::workflow::read_tree_records(
+            &store,
+            &child.tree_id,
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .find_map(|record| match record.fact {
+            NodeFact::Started(start)
+                if record.meta.node_execution_id == child.node_execution_id =>
+            {
+                Some(start.definition_id)
+            }
+            _ => None,
+        })
+        .unwrap();
         let mut next = child.clone();
-        next.node_execution_id = "00000000-0000-4000-8000-000000001960".into();
+        next.node_execution_id =
+            releashd::test_support::integration::workflow::NodeExecutionId::new(
+                "00000000-0000-4000-8000-000000001960".into(),
+            )
+            .unwrap();
         next.attempt = 2;
         facts.extend([
-            (next.clone(), NodeFact::Started(StartedFact { worktree: None, parent: Some(ExecutionParentRef::delegate_child(&parent.node_execution_id)), root: None })),
+            (next.clone(), NodeFact::Started(StartedFact { definition_id: previous, worktree: None, parent: Some(ExecutionParentRef::delegate_child(parent.node_execution_id.clone())), root: None })),
             (next.clone(), releashd::test_support::integration::fixtures::session_attached("next-session")),
             (next, NodeFact::AgentActivityObserved(AgentActivityObservedFact { activity: releashd::test_support::integration::workflow::AgentSessionActivity::Working })),
         ]);
@@ -2147,7 +2223,7 @@ pub async fn test_sessionタブ分類_delegateの次周回は前の子を保持�
         let listed = releashd::test_support::integration::workspace::node_for_execution(
             &*repository,
             &WorkspaceIdentity::new("/repo"),
-            &parent.node_execution_id,
+            parent.node_execution_id.as_str(),
         )
         .await
         .unwrap()
@@ -2156,7 +2232,7 @@ pub async fn test_sessionタブ分類_delegateの次周回は前の子を保持�
             &*repository,
             &WorkspaceIdentity::new("/repo"),
             &parent.tree_id,
-            &parent.node_execution_id,
+            parent.node_execution_id.as_str(),
         )
         .await
         .unwrap()
@@ -2224,7 +2300,7 @@ pub async fn test_会話詳細の合成子_保存事実から部分完了と承�
                                 None
                             } else {
                                 Some(ItemsSource::Literal(
-                                    (0..count).map(|index| serde_json::json!(index)).collect(),
+                                    (0..count).map(|index| releashd::test_support::integration::workflow::WorkflowValue::Integer((index as u64).into())).collect(),
                                 ))
                             },
                         })
@@ -2251,9 +2327,29 @@ pub async fn test_会話詳細の合成子_保存事実から部分完了と承�
             ],
             ..Default::default()
         };
+        let definition = definition
+            .load(&mut releashd::test_support::integration::workflow::new_definition_id)
+            .unwrap();
+        let scope_definition = definition.ids_by_display_name("scope").pop().unwrap();
+        let judge = definition.ids_by_display_name("judge").pop().unwrap();
+        let items = if count == 2 {
+            definition
+                .with_item_definitions(
+                    &scope_definition,
+                    count,
+                    &mut releashd::test_support::integration::workflow::new_definition_id,
+                )
+                .unwrap()
+                .1
+        } else {
+            Vec::new()
+        };
         let meta = NodeFactMeta {
             tree_id: tree.into(),
-            node_execution_id: parent.into(),
+            node_execution_id: releashd::test_support::integration::workflow::NodeExecutionId::new(
+                parent.into(),
+            )
+            .unwrap(),
             node_name: "main".into(),
             kind: NodeKindName::Session,
             attempt: 1,
@@ -2263,6 +2359,7 @@ pub async fn test_会話詳細の合成子_保存事実から部分完了と承�
             (
                 meta.clone(),
                 NodeFact::Started(StartedFact {
+                    definition_id: definition.entry().clone(),
                     root: Some(Box::new(TreeRootFact {
                         repository_root: Some("/repo".into()),
                         workspace_identity: "/repo".into(),
@@ -2293,7 +2390,9 @@ pub async fn test_会話詳細の合成子_保存事実から部分完了と承�
                 meta.clone(),
                 NodeFact::ArtifactProduced(ArtifactProducedFact {
                     contract: None,
-                    value: serde_json::json!({"body":"private"}),
+                    value: releashd::test_support::integration::workflow::workflow_value_from_json(
+                        serde_json::json!({"body":"private"}),
+                    ),
                     request_id: None,
                 }),
             ),
@@ -2305,21 +2404,34 @@ pub async fn test_会話詳細の合成子_保存事実から部分完了と承�
                 }),
             ),
         ];
-        let scope_parent = ExecutionParentRef::delegate_child(parent);
+        let scope_parent = ExecutionParentRef::delegate_child(
+            releashd::test_support::integration::workflow::NodeExecutionId::new(parent.into())
+                .unwrap(),
+        );
         facts.push((
             NodeFactMeta {
-                node_execution_id: scope.into(),
+                node_execution_id:
+                    releashd::test_support::integration::workflow::NodeExecutionId::new(
+                        scope.into(),
+                    )
+                    .unwrap(),
                 node_name: "scope".into(),
                 kind: if fanout {
                     NodeKindName::Fanout
                 } else {
                     NodeKindName::Sequence
                 },
-                parent_id: Some(parent.into()),
+                parent_id: Some(
+                    releashd::test_support::integration::workflow::NodeExecutionId::new(
+                        parent.into(),
+                    )
+                    .unwrap(),
+                ),
                 ..meta.clone()
             },
             NodeFact::Started(StartedFact {
                 root: None,
+                definition_id: scope_definition,
                 parent: Some(scope_parent),
                 worktree: (count == 0).then(|| IsolatedWorktree {
                     branch: "isolated".into(),
@@ -2327,6 +2439,12 @@ pub async fn test_会話詳細の合成子_保存事実から部分完了と承�
                 }),
             }),
         ));
+        if count != 1 && fanout {
+            facts.push((
+                facts.last().unwrap().0.clone(),
+                NodeFact::ItemDefinitionsCreated(items.clone()),
+            ));
+        }
         for (seq, (meta, fact)) in facts.iter().enumerate() {
             append_single_fact(&store, meta, fact, seq as i64 * 1000)
                 .await
@@ -2340,27 +2458,59 @@ pub async fn test_会話詳細の合成子_保存事実から部分完了と承�
         for index in 0..count.max(1) {
             if count > 0 {
                 let child_parent = if fanout {
-                    ExecutionParentRef::fanout_child(scope, (count == 2).then_some(index), 0)
+                    ExecutionParentRef::fanout_child(
+                        releashd::test_support::integration::workflow::NodeExecutionId::new(
+                            scope.into(),
+                        )
+                        .unwrap(),
+                        (count == 2).then_some(index),
+                        0,
+                    )
                 } else {
-                    ExecutionParentRef::sequence_child(scope)
+                    ExecutionParentRef::sequence_child(
+                        releashd::test_support::integration::workflow::NodeExecutionId::new(
+                            scope.into(),
+                        )
+                        .unwrap(),
+                    )
                 };
                 let child = NodeFactMeta {
-                    node_execution_id: format!("00000000-0000-4000-8000-{:012}", 2070 + index),
-                    node_name: "judge".into(),
-                    parent_id: Some(scope.into()),
+                    node_execution_id:
+                        releashd::test_support::integration::workflow::NodeExecutionId::new(
+                            format!("00000000-0000-4000-8000-{:012}", 2070 + index),
+                        )
+                        .unwrap(),
+                    node_name: if count == 2 {
+                        format!("judge#{index}")
+                    } else {
+                        "judge".into()
+                    },
+                    parent_id: Some(
+                        releashd::test_support::integration::workflow::NodeExecutionId::new(
+                            scope.into(),
+                        )
+                        .unwrap(),
+                    ),
                     ..meta.clone()
                 };
                 // When
                 for fact in [
                     NodeFact::Started(StartedFact {
                         root: None,
+                        definition_id: items
+                            .get(index)
+                            .map(|item| item.id.clone())
+                            .unwrap_or_else(|| judge.clone()),
                         parent: Some(child_parent),
                         worktree: None,
                     }),
                     NodeFact::SubmitReceived(SubmitReceivedFact { request_id: None }),
                     NodeFact::ArtifactProduced(ArtifactProducedFact {
                         contract: None,
-                        value: serde_json::json!({"passed":true,"body":"private"}),
+                        value:
+                            releashd::test_support::integration::workflow::workflow_value_from_json(
+                                serde_json::json!({"passed":true,"body":"private"}),
+                            ),
                         request_id: None,
                     }),
                     NodeFact::StopReceived(StopReceivedFact {
@@ -2764,7 +2914,7 @@ pub async fn test_repository読取_実行木と子nodeの背景失敗が併存�
         expected
             .nodes()
             .iter()
-            .find(|node| node.node_execution_id.as_deref() == Some(&child.node_execution_id))
+            .find(|node| node.node_execution_id.as_deref() == Some(child.node_execution_id.as_str()))
             .unwrap()
             .error_reason
             .as_deref(),
@@ -2869,11 +3019,15 @@ pub async fn test_session文脈復元_全件と単木でproviderと隔離先が�
                 .unwrap();
             let mut detail: serde_json::Value = serde_json::from_str(&detail).unwrap();
             detail["root"]["repositoryRoot"] = serde_json::json!("/repo");
-            detail["root"]["definition"]["nodes"][&node_name]["session"]["provider"] =
-                serde_json::json!(provider_name);
+            let node = detail["root"]["definition"]["nodes"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|node| node["name"] == node_name)
+                .unwrap();
+            node["kind"]["session"]["provider"] = serde_json::json!(provider_name);
             if isolated {
-                detail["root"]["definition"]["nodes"][&node_name]["worktree"] =
-                    serde_json::json!("isolated");
+                node["worktree"] = serde_json::json!("isolated");
             }
             connection
                 .execute(
@@ -2899,7 +3053,15 @@ pub async fn test_session文脈復元_全件と単木でproviderと隔離先が�
             let session = all.executions()[0].session.as_ref().unwrap();
             assert_eq!(session.provider(), provider);
             let expected = if isolated {
-                IsolatedWorktree::for_attempt("/repo", "session", 1).path
+                IsolatedWorktree::for_attempt(
+                    "/repo",
+                    &releashd::test_support::integration::workflow::NodeExecutionId::new(
+                        "session".into(),
+                    )
+                    .unwrap(),
+                    1,
+                )
+                .path
             } else {
                 "/repo".into()
             };
@@ -2911,19 +3073,20 @@ pub async fn test_session文脈復元_全件と単木でproviderと隔離先が�
 #[tokio::test]
 pub async fn test_全実行木読取_同じworkspaceの破損木と正常木を分離して修復後に回復する() {
     use releashd::test_support::integration::workflow::{
-        AgentSessionActivity, NodeProcessPresence, NodeProcessReader, WorkflowError,
+        AgentSessionActivity, NodeExecutionId, NodeProcessPresence, NodeProcessReader,
+        WorkflowError,
     };
     struct Processes;
     impl NodeProcessReader for Processes {
         fn presence(
             &self,
             _: &str,
-            id: &str,
+            id: &NodeExecutionId,
             _: NodeKindName,
             _: Option<&str>,
         ) -> Result<NodeProcessPresence, WorkflowError> {
-            if id == "broken" {
-                Err(WorkflowError::External("process read failed".into()))
+            if id.as_str() == "broken" {
+                Err(WorkflowError::technical("process read failed"))
             } else {
                 Ok(NodeProcessPresence::Unknown)
             }

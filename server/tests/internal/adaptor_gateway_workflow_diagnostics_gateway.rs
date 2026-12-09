@@ -3,7 +3,7 @@ pub(crate) mod tests {
     use releashd::test_support::integration::client_protocol::wire;
     use releashd::test_support::integration::workflow::Severity;
     use releashd::test_support::integration::workflow::WorkflowDiagnosticsFileGateway;
-    use releashd::test_support::integration::workflow::WorkflowDiagnosticsGateway;
+    use releashd::test_support::integration::workflow::WorkflowDiagnosticsQueryService;
     use releashd::test_support::integration::workflow::WorkflowDiagnosticsTarget;
     use releashd::test_support::integration::workflow::WorkflowError;
     use tempfile::TempDir;
@@ -18,7 +18,10 @@ pub(crate) mod tests {
         // When
         let report = WorkflowDiagnosticsFileGateway::new(configured.path(), configured.path())
             .diagnose_all(WorkflowDiagnosticsTarget::Directory(
-                requested.path().to_path_buf(),
+                releashd::test_support::integration::workflow::DiagnosticsDirectory::new(
+                    requested.path().to_path_buf(),
+                )
+                .unwrap(),
             ))
             .unwrap();
 
@@ -57,7 +60,12 @@ pub(crate) mod tests {
 
         // When
         let error = WorkflowDiagnosticsFileGateway::new(configured.path(), configured.path())
-            .diagnose_all(WorkflowDiagnosticsTarget::Directory(missing.clone()))
+            .diagnose_all(WorkflowDiagnosticsTarget::Directory(
+                releashd::test_support::integration::workflow::DiagnosticsDirectory::new(
+                    missing.clone(),
+                )
+                .unwrap(),
+            ))
             .unwrap_err();
 
         // Then
@@ -78,11 +86,14 @@ pub(crate) mod tests {
 
         // When
         let error = WorkflowDiagnosticsFileGateway::new(configured.path(), configured.path())
-            .diagnose_all(WorkflowDiagnosticsTarget::Directory(file))
+            .diagnose_all(WorkflowDiagnosticsTarget::Directory(
+                releashd::test_support::integration::workflow::DiagnosticsDirectory::new(file)
+                    .unwrap(),
+            ))
             .unwrap_err();
 
         // Then
-        assert!(matches!(error, WorkflowError::External(_)));
+        assert!(matches!(error, WorkflowError::Technical(_)));
     }
 
     #[cfg(unix)]
@@ -105,12 +116,17 @@ pub(crate) mod tests {
 
         // When
         let result = WorkflowDiagnosticsFileGateway::new(configured.path(), configured.path())
-            .diagnose_all(WorkflowDiagnosticsTarget::Directory(unreadable.clone()));
+            .diagnose_all(WorkflowDiagnosticsTarget::Directory(
+                releashd::test_support::integration::workflow::DiagnosticsDirectory::new(
+                    unreadable.clone(),
+                )
+                .unwrap(),
+            ));
         std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o700)).unwrap();
         let error = result.unwrap_err();
 
         // Then
-        assert!(matches!(error, WorkflowError::External(_)));
+        assert!(matches!(error, WorkflowError::Technical(_)));
     }
 
     const VALID_WORKFLOW: &str = r#"name: valid-fixture
@@ -225,7 +241,10 @@ nodes:
             // When
             let report = WorkflowDiagnosticsFileGateway::new(configured.path(), configured.path())
                 .diagnose_all(WorkflowDiagnosticsTarget::Directory(
-                    requested.path().to_path_buf(),
+                    releashd::test_support::integration::workflow::DiagnosticsDirectory::new(
+                        requested.path().to_path_buf(),
+                    )
+                    .unwrap(),
                 ))
                 .unwrap();
 

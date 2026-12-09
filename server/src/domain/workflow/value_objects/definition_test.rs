@@ -38,75 +38,7 @@ fn test_inputパラメータ参照_パラメータと多段fieldを受理する(
 }
 
 #[test]
-fn test_command_env_空mapを省略し既存snapshotを空mapとして読む() {
-    let snapshot = r#"{
-            "name":"wf",
-            "description":"",
-            "nodes":{"main":{"command":"true"}}
-        }"#;
-
-    let workflow = serde_json::from_str::<WorkflowDefinitionContent>(snapshot).unwrap();
-    let command = workflow.nodes[0].command_spec().unwrap();
-    assert!(command.env.is_empty());
-
-    let serialized = serde_json::to_value(&workflow).unwrap();
-    assert_eq!(serialized["nodes"]["main"]["command"], "true");
-    assert!(serialized["nodes"]["main"].get("env").is_none());
-}
-
-#[test]
-fn test_command_env_宣言をdefinition_snapshotで往復する() {
-    let workflow = serde_saphyr::from_str::<WorkflowDefinitionContent>(
-        r#"name: wf
-description: test
-nodes:
-  main:
-    command: printf
-    env:
-      DOC: document.body
-    input:
-      - document
-"#,
-    )
-    .unwrap();
-
-    let serialized = serde_json::to_string(&workflow).unwrap();
-    let restored = serde_json::from_str::<WorkflowDefinitionContent>(&serialized).unwrap();
-
-    assert_eq!(restored, workflow);
-    assert_eq!(
-        restored.nodes[0]
-            .command_spec()
-            .unwrap()
-            .env
-            .get(&EnvironmentVariableName::new("DOC").unwrap())
-            .map(InputParameterRef::as_string),
-        Some("document.body".to_string())
-    );
-}
-
-#[test]
-fn test_fanout_items_多段artifact参照を直列化表記で往復する() {
-    // Given
-    let source = "plan.payload.targets";
-
-    // When
-    let items = serde_json::from_value::<ItemsSource>(Value::String(source.to_string())).unwrap();
-    let serialized = serde_json::to_value(&items).unwrap();
-
-    // Then
-    assert_eq!(
-        items,
-        ItemsSource::ArtifactField {
-            node: "plan".to_string(),
-            field_path: FieldPath::new(["payload", "targets"]),
-        }
-    );
-    assert_eq!(serialized, Value::String(source.to_string()));
-}
-
-#[test]
-fn test_session_permission_4値は文字列構築とserdeで同じ値を往復する() {
+fn test_session_permission_4値は文字列構築で同じ値を往復する() {
     let cases = [
         ("manual", SessionPermission::Manual),
         ("auto", SessionPermission::Auto),
@@ -117,23 +49,11 @@ fn test_session_permission_4値は文字列構築とserdeで同じ値を往復�
     for (serialized, expected) in cases {
         assert_eq!(serialized.parse::<SessionPermission>().unwrap(), expected);
         assert_eq!(expected.as_str(), serialized);
-        assert_eq!(
-            serde_json::to_string(&expected).unwrap(),
-            format!("\"{serialized}\"")
-        );
-        assert_eq!(
-            serde_json::from_str::<SessionPermission>(&format!("\"{serialized}\"")).unwrap(),
-            expected
-        );
-        assert_eq!(
-            serde_saphyr::from_str::<SessionPermission>(serialized).unwrap(),
-            expected
-        );
     }
 }
 
 #[test]
-fn test_session_permission_未知値とprovider固有値は文字列構築とserdeで拒否する() {
+fn test_session_permission_未知値とprovider固有値は文字列構築で拒否する() {
     for invalid in [
         "unknown",
         "acceptEdits",
@@ -143,30 +63,7 @@ fn test_session_permission_未知値とprovider固有値は文字列構築とser
         "plan",
     ] {
         assert!(invalid.parse::<SessionPermission>().is_err());
-        assert!(serde_json::from_str::<SessionPermission>(&format!("\"{invalid}\"")).is_err());
-        assert!(serde_saphyr::from_str::<SessionPermission>(invalid).is_err());
     }
-}
-
-// serde_json の直接デシリアライズ（イベント payload 復元経路）は上流に
-// 重複キー拒否が無いため、children エントリ本体の全フィールドが
-// 自前の重複検出で守られていることを検証する。
-#[test]
-fn test_子エントリ本体は重複completionキーを拒否する() {
-    let error = serde_json::from_str::<RawChildBody>(
-        r#"{"command":"echo hi","completion":{"require":"approval"},"completion":{"require":"approval"}}"#,
-    )
-    .unwrap_err();
-    assert!(error.to_string().contains("duplicate field `completion`"));
-}
-
-#[test]
-fn test_子エントリ本体は空リスト後の重複inputキーを拒否する() {
-    let error = serde_json::from_str::<RawChildBody>(
-        r#"{"command":"echo hi","input":[],"input":["spec"]}"#,
-    )
-    .unwrap_err();
-    assert!(error.to_string().contains("duplicate field `input`"));
 }
 
 #[test]
@@ -318,18 +215,18 @@ fn test_fanoutキー_itemsなしではエントリ名で相互解決する() {
 
     for (child_index, name) in ["a", "b"].into_iter().enumerate() {
         // When
-        let key = spec.artifact_key(FanoutSlot {
+        let key = spec.artifact_keys().key(FanoutSlot {
             item_index: None,
             child_index,
         });
-        let entry = spec.child_entry_for_artifact_key(name);
+        let entry = spec.artifact_keys().child_index(name);
 
         // Then
         assert_eq!(key.as_deref(), Some(name));
-        assert_eq!(entry, spec.children.get(child_index));
+        assert_eq!(entry, Some(child_index));
     }
-    assert_eq!(spec.child_entry_for_artifact_key("unknown"), None);
-    assert_eq!(spec.child_entry_for_artifact_key("0"), None);
+    assert_eq!(spec.artifact_keys().child_index("unknown"), None);
+    assert_eq!(spec.artifact_keys().child_index("0"), None);
 }
 
 #[test]
@@ -344,19 +241,20 @@ fn test_fanoutキー_itemsありでは単一と複数childrenをフラットな�
             for child_index in 0..spec.children.len() {
                 // When
                 let key = spec
-                    .artifact_key(FanoutSlot {
+                    .artifact_keys()
+                    .key(FanoutSlot {
                         item_index: Some(item_index),
                         child_index,
                     })
                     .unwrap();
-                let entry = spec.child_entry_for_artifact_key(&key);
+                let entry = spec.artifact_keys().child_index(&key);
 
                 // Then
                 assert_eq!(
                     key,
                     (item_index * spec.children.len() + child_index).to_string()
                 );
-                assert_eq!(entry, spec.children.get(child_index));
+                assert_eq!(entry, Some(child_index));
             }
         }
     }
@@ -382,7 +280,7 @@ fn test_fanoutキー_非正準な添字は解決しない() {
         "18446744073709551616",
     ] {
         // When
-        let entry = spec.child_entry_for_artifact_key(key);
+        let entry = spec.artifact_keys().child_index(key);
 
         // Then
         assert_eq!(entry, None, "{key}");
@@ -400,13 +298,13 @@ fn test_fanoutキー_空childrenと不正な座標は解決しない() {
 
         // When / Then
         assert_eq!(
-            spec.artifact_key(FanoutSlot {
+            spec.artifact_keys().key(FanoutSlot {
                 item_index: Some(0),
                 child_index: 0
             }),
             None
         );
-        assert_eq!(spec.child_entry_for_artifact_key("0"), None);
+        assert_eq!(spec.artifact_keys().child_index("0"), None);
     }
     let spec = FanoutSpec {
         children: vec![ChildEntry::reference("a"), ChildEntry::reference("b")],
@@ -427,50 +325,7 @@ fn test_fanoutキー_空childrenと不正な座標は解決しない() {
         },
     ] {
         // When / Then
-        assert_eq!(spec.artifact_key(slot), None);
-    }
-}
-
-#[test]
-fn test_述語定義の保存_単一参照と合成とネストの構造と遷移先を保持する() {
-    // Given
-    for on in [
-        serde_json::json!("passed"),
-        serde_json::json!({"and": ["passed", "details.passed"]}),
-        serde_json::json!({"or": ["passed"]}),
-        serde_json::json!({"and": ["passed", {"or": ["clean", "skipped"]}]}),
-    ] {
-        let value = serde_json::json!({"when": {"on": on, "then": "done"}, "next": "fix"});
-        let rule: Rule = serde_json::from_value(value.clone()).unwrap();
-        // When
-        let encoded = serde_json::to_value(&rule).unwrap();
-        let decoded: Rule =
-            serde_saphyr::from_str(&serde_saphyr::to_string(&rule).unwrap()).unwrap();
-        // Then
-        assert_eq!(encoded, value);
-        assert_eq!(decoded, rule);
-    }
-}
-
-#[test]
-fn test_述語定義の保存_workflow全体の現在形式を再読込できる() {
-    // Given
-    let source =
-        include_str!("../../../adaptor/gateway/workflow/fixtures/valid/predicate-routing.yml");
-    for on in [
-        "passed",
-        "{and: [passed, details.passed]}",
-        "{or: [clean, skipped]}",
-        "{and: [passed, {or: [clean, skipped]}]}",
-    ] {
-        let workflow: WorkflowDefinitionContent =
-            serde_saphyr::from_str(&source.replace("{and: [passed, {or: [clean, skipped]}]}", on))
-                .unwrap();
-        // When
-        let serialized = serde_json::to_string(&workflow).unwrap();
-        let restored: WorkflowDefinitionContent = serde_json::from_str(&serialized).unwrap();
-        // Then
-        assert_eq!(restored, workflow);
+        assert_eq!(spec.artifact_keys().key(slot), None);
     }
 }
 
@@ -487,7 +342,7 @@ fn test_completion要求_省略時は要求なしで承認要求だけが完了�
         };
         // When / Then
         assert_eq!(completion.is_empty(), !requires_approval);
-        assert_eq!(node.requires_approval_completion(), requires_approval);
+        assert_eq!(node.completion.requires_approval(), requires_approval);
     }
 }
 
@@ -569,22 +424,6 @@ fn test_生成nodeのartifact参照_文字列参照と区別してfieldを検証
         InputSourceRef::node_artifact("work.done"),
         InputSourceRef::new("work.done")
     );
-}
-
-#[test]
-fn test_delegateの保存_不正な生成node参照snapshotを拒否する() {
-    // Given
-    for source in [
-        serde_json::json!({"node_artifact": "work.done"}),
-        serde_json::json!({"node_artifact": "main#0..done"}),
-        serde_json::json!({"node_artifact": "main#0", "extra": true}),
-        serde_json::json!({"node_artifact": 1}),
-        serde_json::json!({"unknown": "main#0"}),
-    ] {
-        let snapshot = serde_json::json!({"child": "check", "inputs": {"result": source}, "when": "done", "max_iterations": 3});
-        // When / Then
-        assert!(serde_json::from_value::<SessionDelegate>(snapshot).is_err());
-    }
 }
 
 #[test]

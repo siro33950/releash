@@ -171,7 +171,7 @@ pub fn test_daemon終了_subprocess() {
                 "flush" => "flush",
                 _ => unreachable!(),
             };
-            let fixture = crate::adaptor_gateway_workflow_workflow_host_test_helpers::Fixture::new(0);
+            let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
             let mut pty = releashd::test_support::integration::terminal::FakePtyGateway::new();
             let owner = releashd::test_support::integration::terminal::TerminalSurfaceOwner::session(
                 releashd::test_support::integration::workspace::WorkspaceIdentity::new("/repo"), "session",
@@ -196,11 +196,7 @@ pub fn test_daemon終了_subprocess() {
                 releashd::test_support::terminal_config(""),
             ));
             let shutdown = releashd::test_support::integration::platform::DaemonShutdownGateway {
-                workflow: Arc::new(releashd::test_support::integration::workflow::WorkflowRuntimeUsecase::new(Arc::new(
-                    releashd::test_support::integration::workflow::WorkflowRuntimeCommandGateway::new_with_driver(
-                        fixture.app.clone(), Arc::new(fixture.host.clone()),
-                    ),
-                ), Arc::new(releashd::test_support::integration::workflow::ExecutionTreeArchiveFactRepository::from_backend(releashd::test_support::integration::workflow::FactLogReadBackend::Live(fixture.app.store.clone().unwrap()))))),
+                workflow: Arc::new(fixture.host.runtime.clone()),
                 terminal,
                 server: server.clone(),
                 stop_observer: Arc::new(|| {}),
@@ -210,7 +206,7 @@ pub fn test_daemon終了_subprocess() {
             let daemon = releashd::test_support::integration::daemon::DaemonUsecase::test_with_repository(repository.clone());
             daemon.stop(releashd::test_support::integration::daemon::StopRequest::Exit { code: 23 }).await;
             let _admission = if scenario == "command:admission" {
-                Some(repository.admission().await)
+                Some(fixture.host.progress.test_hold_command_admission().await)
             } else { None };
             if scenario != "command:admission" { tokio::spawn(async move {
                 ready.await.unwrap();

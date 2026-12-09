@@ -89,7 +89,8 @@ pub async fn test_workspace一覧_別表記の隔離worktreeを除外し削除�
     crate::test_support_git::create_initial_commit(&repo);
     let isolated = releashd::test_support::integration::workflow::IsolatedWorktree::for_attempt(
         alias.join("repo").to_str().unwrap(),
-        "node",
+        &releashd::test_support::integration::workflow::NodeExecutionId::new("node".into())
+            .unwrap(),
         1,
     );
     let ordinary = alias.join("repo-worktrees/feature");

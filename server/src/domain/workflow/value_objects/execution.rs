@@ -1,4 +1,5 @@
 use super::{NodeExecution, TokenUsage};
+use crate::domain::workflow::NodeExecutionId;
 use std::collections::HashSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,8 +33,12 @@ impl ExecutionStatus {
 pub struct Artifact {
     pub node_name: String,
     pub contract: Option<String>,
-    pub value: serde_json::Value,
+    pub value: super::WorkflowValue,
     pub produced_at: f64,
+    /// Artifact を提出した request の ID。分からないときは None。
+    pub request_id: Option<String>,
+    /// Artifact が提出された時刻。分からないときは None。
+    pub submitted_at: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -45,7 +50,7 @@ pub struct Fanout {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovalTarget {
-    pub node_execution_id: String,
+    pub node_execution_id: NodeExecutionId,
     pub node_name: String,
     pub session_id: Option<String>,
 }
@@ -69,7 +74,7 @@ pub struct ExecutionTree {
 }
 
 impl ExecutionTree {
-    pub fn retryable_node_execution_ids(&self) -> HashSet<String> {
+    pub fn retryable_node_execution_ids(&self) -> HashSet<NodeExecutionId> {
         self.node_executions
             .iter()
             .filter(|node| node.can_retry())

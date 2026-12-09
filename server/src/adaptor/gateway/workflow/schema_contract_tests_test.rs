@@ -1,6 +1,10 @@
 pub(crate) mod tests {
     use super::super::*;
-    use crate::domain::workflow::NodeKindName;
+    use crate::adaptor::gateway::workflow::schema::schema_def_from_json;
+    use crate::domain::workflow::{
+        CommandSpec, FacetRefs, ItemsSource, NodeCompletion, NodeDefinition, NodeKind,
+        NodeKindName, Rule, SchemaDef, SessionSpec,
+    };
 
     #[test]
     fn test_workflow_session_providerを必須とする() {
@@ -111,7 +115,7 @@ nodes:
                     ..Default::default()
                 },
             ],
-            ..Default::default()
+            schemas: Default::default(),
         };
 
         let serialized = serde_saphyr::to_string(&workflow).unwrap();
@@ -162,7 +166,7 @@ nodes:
 "#;
         let wf: WorkflowDefinitionYaml = serde_saphyr::from_str(yaml).unwrap();
         let node = &wf.nodes[0];
-        assert!(node.requires_approval_completion());
+        assert!(node.completion.requires_approval());
         assert_eq!(
             node.session().unwrap().facets.instruction.as_deref(),
             Some("approve")
@@ -211,6 +215,7 @@ nodes:
             ]
         );
         assert_eq!(wf.nodes[1].command(), Some("cargo test --workspace"));
+        let wf = wf.into_content();
         assert!(crate::domain::workflow::validation::validate(&wf).is_ok());
 
         // 隣接辺: 先頭 → 次 → 終端。
@@ -218,25 +223,22 @@ nodes:
             wf.initial_execution_node().map(|node| node.name.as_str()),
             Some("main#0")
         );
+        let resolved = wf.load(&mut crate::domain::workflow::entities::workflow_execution::test_helpers::new_definition_id).unwrap();
+        let id = |name: &str| resolved.ids_by_display_name(name)[0].clone();
+        let sequence = resolved.entry_node().unwrap().sequence().unwrap();
         let route = |name: &str| {
-            crate::domain::workflow::services::routing::route(
-                &wf,
-                wf.nodes.iter().position(|node| node.name == name).unwrap(),
+            crate::domain::workflow::services::routing::route_in_scope(
+                &resolved,
+                sequence,
+                &id(name),
                 None,
-                &std::collections::HashMap::new(),
+                &Default::default(),
             )
             .unwrap()
         };
-        assert_eq!(
-            route("main#0"),
-            crate::domain::workflow::services::routing::RouteDecision::TransitionTo(
-                "main#1".to_string()
-            )
-        );
-        assert_eq!(
-            route("main#1"),
-            crate::domain::workflow::services::routing::RouteDecision::Completed
-        );
+        use crate::domain::workflow::services::routing::RouteDecision;
+        assert_eq!(route("main#0"), RouteDecision::TransitionTo(id("main#1")));
+        assert_eq!(route("main#1"), RouteDecision::Completed);
     }
 
     #[test]
@@ -256,11 +258,16 @@ nodes:
         // ExecutionStarted と同じ経路: 正規形を serialize → deserialize で同値。
         let json = serde_json::to_value(&wf).unwrap();
         let restored: WorkflowDefinitionYaml = serde_json::from_value(json).unwrap();
-        assert_eq!(restored, wf);
+        assert_eq!(
+            restored.into_content(),
+            serde_saphyr::from_str::<WorkflowDefinitionYaml>(yaml)
+                .unwrap()
+                .into_content()
+        );
 
         let yaml_normal_form = serde_saphyr::to_string(&wf).unwrap();
         let reparsed: WorkflowDefinitionYaml = serde_saphyr::from_str(&yaml_normal_form).unwrap();
-        assert_eq!(reparsed, wf);
+        assert_eq!(reparsed.into_content(), wf.into_content());
     }
 
     #[test]
@@ -289,7 +296,7 @@ nodes:
         let inline_wf: WorkflowDefinitionYaml = serde_saphyr::from_str(inline).unwrap();
         let expanded_wf: WorkflowDefinitionYaml = serde_saphyr::from_str(expanded).unwrap();
 
-        assert_eq!(inline_wf, expanded_wf);
+        assert_eq!(inline_wf.nodes, expanded_wf.nodes);
         assert_eq!(
             serde_saphyr::to_string(&inline_wf).unwrap(),
             serde_saphyr::to_string(&expanded_wf).unwrap()
@@ -310,7 +317,9 @@ nodes:
   quick_check:
     command: "cargo build"
 "#;
-        let error = serde_saphyr::from_str::<WorkflowDefinitionYaml>(yaml).unwrap_err();
+        let error = serde_saphyr::from_str::<WorkflowDefinitionYaml>(yaml)
+            .map(WorkflowDefinitionYaml::into_content)
+            .unwrap_err();
         assert!(error.to_string().contains("is duplicated"), "{error}");
     }
 
@@ -332,7 +341,7 @@ nodes:
 
         let wf: WorkflowDefinitionYaml = serde_saphyr::from_str(&yaml).unwrap();
         assert_eq!(wf.nodes.len(), MAX_NODES_PER_WORKFLOW + 1);
-        assert!(validation::validate_all(&wf)
+        assert!(validation::validate_all(&wf.into_content())
             .iter()
             .any(|error| matches!(error, validation::ValidationError::TooManyNodes { .. })));
     }
@@ -403,8 +412,8 @@ nodes:
         assert_eq!(
             fanout.items,
             Some(ItemsSource::Literal(vec![
-                Value::String("api".to_string()),
-                Value::String("cli".to_string()),
+                crate::domain::workflow::WorkflowValue::String("api".to_string()),
+                crate::domain::workflow::WorkflowValue::String("cli".to_string()),
             ]))
         );
         let serialized = serde_saphyr::to_string(&wf).unwrap();
@@ -431,7 +440,9 @@ nodes:
 "#
             );
 
-            let error = serde_saphyr::from_str::<WorkflowDefinitionYaml>(&yaml).unwrap_err();
+            let error = serde_saphyr::from_str::<WorkflowDefinitionYaml>(&yaml)
+                .map(WorkflowDefinitionYaml::into_content)
+                .unwrap_err();
             assert!(
                 error.to_string().contains("fanout.items"),
                 "{items}: {error}"
@@ -527,7 +538,9 @@ nodes:
     session:
       provider: claude
 "#;
-        let err = serde_saphyr::from_str::<WorkflowDefinitionYaml>(yaml).unwrap_err();
+        let err = serde_saphyr::from_str::<WorkflowDefinitionYaml>(yaml)
+            .map(WorkflowDefinitionYaml::into_content)
+            .unwrap_err();
         assert!(err
             .to_string()
             .contains("discriminator keys when, switch, and loop_guard are mutually exclusive"));
@@ -551,7 +564,9 @@ nodes:
     session:
       provider: claude
 "#;
-        let err = serde_saphyr::from_str::<WorkflowDefinitionYaml>(yaml).unwrap_err();
+        let err = serde_saphyr::from_str::<WorkflowDefinitionYaml>(yaml)
+            .map(WorkflowDefinitionYaml::into_content)
+            .unwrap_err();
         assert!(err.to_string().contains("when rule requires sibling next"));
     }
 
@@ -564,7 +579,9 @@ nodes:
   main:
     artifact: review
 "#;
-        let err = serde_saphyr::from_str::<WorkflowDefinitionYaml>(yaml).unwrap_err();
+        let err = serde_saphyr::from_str::<WorkflowDefinitionYaml>(yaml)
+            .map(WorkflowDefinitionYaml::into_content)
+            .unwrap_err();
         assert!(err.to_string().contains("exactly one kind block"));
     }
 
@@ -579,7 +596,9 @@ nodes:
     session:
       provider: claude
 "#;
-        let err = serde_saphyr::from_str::<WorkflowDefinitionYaml>(yaml).unwrap_err();
+        let err = serde_saphyr::from_str::<WorkflowDefinitionYaml>(yaml)
+            .map(WorkflowDefinitionYaml::into_content)
+            .unwrap_err();
         assert!(err.to_string().contains("exactly one kind block"));
     }
 
@@ -605,7 +624,7 @@ nodes:
     }
 
     #[test]
-    fn schemas_serde_matches_domain_schema_helper_for_supported_shapes() {
+    fn test_schemaの読み書き_対応する各形式を往復する() {
         for value in [
             serde_json::json!("string"),
             serde_json::json!({"type": "string", "enum": ["LGTM", "NEEDS_FIX"]}),
@@ -620,13 +639,7 @@ nodes:
             }),
         ] {
             let gateway_schema: SchemaDef = serde_json::from_value(value.clone()).unwrap();
-            let domain_schema = contract_schema::schema_def_from_json(&value).unwrap();
-            assert_eq!(
-                crate::adaptor::gateway::workflow::domain_mapping::schema_def_to_domain(
-                    &gateway_schema
-                ),
-                domain_schema
-            );
+            assert_eq!(serde_json::to_value(gateway_schema).unwrap(), value);
         }
     }
 
@@ -724,7 +737,9 @@ nodes:
                 serde_saphyr::from_str::<serde_json::Value>(&source).is_ok(),
                 "{label} source must stay syntactically valid YAML"
             );
-            let error = serde_saphyr::from_str::<WorkflowDefinitionYaml>(&source).unwrap_err();
+            let error = serde_saphyr::from_str::<WorkflowDefinitionYaml>(&source)
+                .map(WorkflowDefinitionYaml::into_content)
+                .unwrap_err();
             assert!(
                 error.to_string().contains("future_field"),
                 "unknown field at {label} must be rejected: {error}"
@@ -736,5 +751,1063 @@ nodes:
             "command: cargo build\nfuture_field: ignored\n"
         )
         .is_err());
+    }
+    #[test]
+    fn test_schema_def_from_jsonは全type分岐を構築する() {
+        assert_eq!(
+            schema_def_from_json(&serde_json::json!("string")).unwrap(),
+            SchemaDef::String { r#enum: None }
+        );
+        assert_eq!(
+            schema_def_from_json(&serde_json::json!({"type": "boolean"})).unwrap(),
+            SchemaDef::Boolean
+        );
+        assert_eq!(
+            schema_def_from_json(&serde_json::json!({"type": "integer"})).unwrap(),
+            SchemaDef::Integer
+        );
+        assert_eq!(
+            schema_def_from_json(&serde_json::json!({"type": "number"})).unwrap(),
+            SchemaDef::Number
+        );
+        assert_eq!(
+            schema_def_from_json(&serde_json::json!({"type": "array", "items": "thread"})).unwrap(),
+            SchemaDef::Array {
+                items: "thread".to_string()
+            }
+        );
+        assert_eq!(
+            schema_def_from_json(&serde_json::json!({
+                "type": "string",
+                "enum": ["LGTM", "NEEDS_FIX"]
+            }))
+            .unwrap(),
+            SchemaDef::String {
+                r#enum: Some(vec!["LGTM".to_string(), "NEEDS_FIX".to_string()])
+            }
+        );
+
+        let object_schema = schema_def_from_json(&serde_json::json!({
+            "type": "object",
+            "properties": {"verdict": {"type": "string", "enum": ["LGTM"]}},
+            "required": ["verdict"]
+        }))
+        .unwrap();
+        assert!(matches!(object_schema, SchemaDef::Object { .. }));
+    }
+
+    #[test]
+    fn test_schema_def_from_jsonは不正構文を固定する() {
+        for (value, expected) in [
+            (
+                serde_json::json!(true),
+                "schema must be an object or scalar 'string'",
+            ),
+            (
+                serde_json::json!("number"),
+                "scalar schema supports only 'string', got 'number'",
+            ),
+            (
+                serde_json::json!({"type": "array", "items": ""}),
+                "array.items must be a non-empty Contract name",
+            ),
+            (
+                serde_json::json!({"type": "string", "enum": "LGTM"}),
+                "enum must be an array",
+            ),
+            (
+                serde_json::json!({"type": "object", "items": "x"}),
+                "object schema supports only properties and required",
+            ),
+            (
+                serde_json::json!({"type": "object", "future_keyword": false}),
+                "object schema supports only properties and required",
+            ),
+            (
+                serde_json::json!({"type": "boolean", "enum": ["yes"]}),
+                "boolean, integer, and number schemas do not support extra keywords",
+            ),
+            (
+                serde_json::json!({"type": "unknown"}),
+                "unsupported schema type 'unknown'",
+            ),
+        ] {
+            assert_eq!(schema_def_from_json(&value).unwrap_err(), expected);
+        }
+    }
+
+    #[test]
+    fn test_schema_def_from_jsonは全型の未知keywordを拒否する() {
+        for value in [
+            serde_json::json!({"type": "object", "properties": {}, "future_keyword": "x"}),
+            serde_json::json!({"type": "array", "items": "review", "future_keyword": "x"}),
+            serde_json::json!({"type": "string", "enum": ["LGTM"], "future_keyword": "x"}),
+            serde_json::json!({"type": "boolean", "future_keyword": "x"}),
+            serde_json::json!({"type": "integer", "future_keyword": "x"}),
+            serde_json::json!({"type": "number", "future_keyword": "x"}),
+        ] {
+            assert!(
+                schema_def_from_json(&value).is_err(),
+                "unknown keyword must be rejected: {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_schema_def_to_json_valueは単一renderを行う() {
+        let schema = SchemaDef::Object {
+            properties: std::collections::BTreeMap::from([(
+                "verdict".to_string(),
+                SchemaDef::String {
+                    r#enum: Some(vec!["LGTM".to_string()]),
+                },
+            )]),
+            required: std::collections::BTreeSet::from(["verdict".to_string()]),
+        };
+
+        assert_eq!(
+            serde_json::to_value(&schema).unwrap(),
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "verdict": {"type": "string", "enum": ["LGTM"]}
+                },
+                "required": ["verdict"]
+            })
+        );
+    }
+}
+
+#[cfg(test)]
+mod sample_routing {
+    use crate::domain::workflow::entities::workflow_execution::test_helpers::new_definition_id;
+    use crate::domain::workflow::services::{
+        contract_schema::RoutingFieldKind, reference::resolve_entry_bindings, routing::*,
+    };
+    use crate::domain::workflow::{
+        NodeDefinitionId, ResolvedWorkflowDefinition, WorkflowDefinitionContent, WorkflowError,
+        WorkflowValue,
+    };
+    use std::collections::HashMap;
+    fn definition_id(workflow: &ResolvedWorkflowDefinition, name: &str) -> NodeDefinitionId {
+        workflow
+            .ids_by_display_name(name)
+            .into_iter()
+            .next()
+            .unwrap()
+    }
+
+    fn artifact_value(value: &serde_json::Value) -> WorkflowValue {
+        crate::adaptor::gateway::workflow::fact_codec::workflow_value_from_json(value.clone())
+    }
+
+    #[test]
+    fn test_review_scanの辺_正本サンプルの統合mapで既存の遷移先を維持する() {
+        // Given
+        let workflow: WorkflowDefinitionContent =
+            crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(include_str!(
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../workflows/examples/full-cycle-development.yml"
+                )
+            ))
+            .unwrap();
+        let resolved = workflow.load(&mut new_definition_id).unwrap();
+        let sequence = resolved
+            .node(&definition_id(&resolved, "review"))
+            .unwrap()
+            .sequence()
+            .unwrap();
+
+        // When / Then
+        assert!(validate_rules(&workflow).is_empty());
+        for (has_open_threads, target) in
+            [(true, "fix_round"), (false, "implementation_confirmation")]
+        {
+            let decision = route_in_scope(
+                &resolved,
+                sequence,
+                &definition_id(&resolved, "review_scan"),
+                Some(&artifact_value(&serde_json::json!({
+                    "check_full_review_threads": {"ok": true, "has_open_threads": has_open_threads}
+                }))),
+                &HashMap::new(),
+            )
+            .unwrap();
+            assert_eq!(
+                decision,
+                RouteDecision::TransitionTo(definition_id(&resolved, target))
+            );
+        }
+    }
+
+    #[test]
+    fn test_fanoutの辺_名前と添字とsequence経由の値に従って遷移する() {
+        // Given
+        let workflow: WorkflowDefinitionContent =
+            crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(include_str!(
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/src/adaptor/gateway/workflow/fixtures/valid/fanout-map-routing.yml"
+                )
+            ))
+            .unwrap();
+        let resolved = workflow.load(&mut new_definition_id).unwrap();
+        let sequence = resolved
+            .node(&definition_id(&resolved, "main"))
+            .unwrap()
+            .sequence()
+            .unwrap();
+        assert!(validate_rules(&workflow).is_empty());
+        for (node, artifact, target) in [
+            ("fan", serde_json::json!({"a": {"passed": true}}), "indexed"),
+            (
+                "fan",
+                serde_json::json!({"a": {"passed": false}}),
+                "finished",
+            ),
+            ("fan", serde_json::json!({}), "finished"),
+            (
+                "indexed",
+                serde_json::json!({"0": {"verdict": "READY"}}),
+                "classifier",
+            ),
+            (
+                "indexed",
+                serde_json::json!({"0": {"verdict": "HOLD"}}),
+                "finished",
+            ),
+            (
+                "classifier",
+                serde_json::json!({"classify": {"verdict": "READY"}}),
+                "seq",
+            ),
+            (
+                "classifier",
+                serde_json::json!({"classify": {"verdict": "HOLD"}}),
+                "finished",
+            ),
+            (
+                "seq",
+                serde_json::json!({"nested_fan": {"nested_a": {"passed": true}}}),
+                "ready",
+            ),
+            (
+                "seq",
+                serde_json::json!({"nested_fan": {"nested_a": {"passed": false}}}),
+                "finished",
+            ),
+            ("seq", serde_json::json!({"nested_fan": {}}), "finished"),
+        ] {
+            // When
+            let decision = route_in_scope(
+                &resolved,
+                sequence,
+                &definition_id(&resolved, node),
+                Some(&artifact_value(&artifact)),
+                &HashMap::new(),
+            )
+            .unwrap();
+
+            // Then
+            assert_eq!(
+                decision,
+                RouteDecision::TransitionTo(definition_id(&resolved, target)),
+                "{node}: {artifact}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_fanoutの辺_switchのslot欠番は網羅ならエラーで非網羅ならnextへ遷移する() {
+        // Given
+        let workflow: WorkflowDefinitionContent =
+            crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(include_str!(
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/src/adaptor/gateway/workflow/fixtures/valid/fanout-map-routing.yml"
+                )
+            ))
+            .unwrap();
+        let resolved = workflow.load(&mut new_definition_id).unwrap();
+        let sequence = resolved
+            .node(&definition_id(&resolved, "main"))
+            .unwrap()
+            .sequence()
+            .unwrap();
+        let artifact = serde_json::json!({});
+        assert!(validate_rules(&workflow).is_empty());
+        for node in ["indexed", "classifier"] {
+            // When
+            let decision = route_in_scope(
+                &resolved,
+                sequence,
+                &definition_id(&resolved, node),
+                Some(&artifact_value(&artifact)),
+                &HashMap::new(),
+            );
+
+            // Then
+            assert_eq!(
+                decision,
+                Err(ScopeRoutingError::Rule(WorkflowError::validation(format!(
+                    "No matching switch case for node '{node}' and no next catch-all"
+                )))),
+                "{node}"
+            );
+        }
+
+        // When
+        let decision = route_in_scope(
+            &resolved,
+            sequence,
+            &definition_id(&resolved, "partial_classifier"),
+            Some(&artifact_value(&artifact)),
+            &HashMap::new(),
+        );
+
+        // Then
+        assert_eq!(
+            decision,
+            Ok(RouteDecision::TransitionTo(definition_id(
+                &resolved, "finished"
+            )))
+        );
+    }
+
+    #[test]
+    fn test_fanoutの辺_未知段と非objectとmap終端の診断messageを維持する() {
+        // Given
+        let workflow: WorkflowDefinitionContent =
+            crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(include_str!(
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/src/adaptor/gateway/workflow/fixtures/valid/fanout-map-routing.yml"
+                )
+            ))
+            .unwrap();
+        for (field, reason) in [
+        ("nested_fan.missing", "routing field 'nested_fan.missing' has undeclared segment 2 ('missing')"),
+        ("nested_fan.nested_a.passed.field", "routing field 'nested_fan.nested_a.passed.field' cannot resolve segment 4 ('field') from a non-object value"),
+        ("nested_fan", "routing field 'nested_fan' must be boolean or string enum"),
+    ] {
+        // When
+        let result = validate_routing_field(&workflow, workflow.node_by_name("seq").unwrap(), field, RoutingFieldKind::Boolean);
+
+        // Then
+        assert_eq!(result, Err(reason.to_string()));
+    }
+    }
+
+    #[test]
+    fn test_正本サンプルのfanout集約後の辺_整合確認の判断で既存の遷移先を維持する() {
+        // Given
+        let workflow: WorkflowDefinitionContent =
+            crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(include_str!(
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../workflows/examples/full-cycle-development.yml"
+                )
+            ))
+            .unwrap();
+        let resolved = workflow.load(&mut new_definition_id).unwrap();
+        let sequence = resolved
+            .node(&definition_id(&resolved, "implementation"))
+            .unwrap()
+            .sequence()
+            .unwrap();
+        for (complete, target) in [(true, "implementation_report"), (false, "fix_integration")] {
+            // When
+            let decision = route_in_scope(
+                &resolved,
+                sequence,
+                &definition_id(&resolved, "check_integration"),
+                Some(&artifact_value(&serde_json::json!({"complete": complete}))),
+                &HashMap::new(),
+            )
+            .unwrap();
+
+            // Then
+            assert_eq!(
+                decision,
+                RouteDecision::TransitionTo(definition_id(&resolved, target))
+            );
+        }
+    }
+
+    #[test]
+    fn test_述語の辺_合成子のmapを経由して単一参照と同じ値を読む() {
+        // Given
+        for (source, field, node, artifact, target, fallback) in [
+            (
+                include_str!("fixtures/valid/sequence-merged-references.yml"),
+                "check_full_review_threads.has_open_threads",
+                "review_scan",
+                serde_json::json!({"check_full_review_threads": {"has_open_threads": true}}),
+                "consume",
+                "finished",
+            ),
+            (
+                include_str!("fixtures/valid/fanout-map-routing.yml"),
+                "a.passed",
+                "fan",
+                serde_json::json!({"a": {"passed": true}}),
+                "indexed",
+                "finished",
+            ),
+            (
+                include_str!("fixtures/valid/fanout-map-routing.yml"),
+                "nested_fan.nested_a.passed",
+                "seq",
+                serde_json::json!({"nested_fan": {"nested_a": {"passed": true}}}),
+                "ready",
+                "finished",
+            ),
+        ] {
+            let source = source.replace(
+                &format!("on: {field}"),
+                &format!("on: {{and: [{field}, {{or: [{field}]}}]}}"),
+            );
+            let workflow: WorkflowDefinitionContent =
+                crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(&source)
+                    .unwrap();
+            let resolved = workflow.load(&mut new_definition_id).unwrap();
+            let sequence = resolved.entry_node().unwrap().sequence().unwrap();
+            // When / Then
+            assert!(validate_rules(&workflow).is_empty());
+            for (artifact, expected) in
+                [(Some(&artifact_value(&artifact)), target), (None, fallback)]
+            {
+                assert_eq!(
+                    route_in_scope(
+                        &resolved,
+                        sequence,
+                        &definition_id(&resolved, node),
+                        artifact,
+                        &HashMap::new()
+                    )
+                    .unwrap(),
+                    RouteDecision::TransitionTo(definition_id(&resolved, expected))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_正本サンプルのfanout配線_統合と整合確認と修正統合へ同じslot集合を渡す() {
+        // Given
+        let workflow: WorkflowDefinitionContent =
+            crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(include_str!(
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../workflows/examples/full-cycle-development.yml"
+                )
+            ))
+            .unwrap();
+        let resolved = workflow.load(&mut new_definition_id).unwrap();
+        let id = |name| resolved.ids_by_display_name(name)[0].clone();
+        let implementations = WorkflowValue::Object(
+            [
+                (
+                    "0".into(),
+                    WorkflowValue::Object(
+                        [(
+                            "verify_task".into(),
+                            WorkflowValue::Object(
+                                [
+                                    ("task_id".into(), WorkflowValue::String("one".into())),
+                                    ("complete".into(), WorkflowValue::Boolean(true)),
+                                ]
+                                .into(),
+                            ),
+                        )]
+                        .into(),
+                    ),
+                ),
+                (
+                    "1".into(),
+                    WorkflowValue::Object(
+                        [(
+                            "verify_task".into(),
+                            WorkflowValue::Object(
+                                [
+                                    ("task_id".into(), WorkflowValue::String("two".into())),
+                                    ("complete".into(), WorkflowValue::Boolean(false)),
+                                ]
+                                .into(),
+                            ),
+                        )]
+                        .into(),
+                    ),
+                ),
+            ]
+            .into(),
+        );
+        let fixes = WorkflowValue::Object(
+            [
+                (
+                    "0".into(),
+                    WorkflowValue::Object(
+                        [(
+                            "verify_fix".into(),
+                            WorkflowValue::Object(
+                                [("complete".into(), WorkflowValue::Boolean(true))].into(),
+                            ),
+                        )]
+                        .into(),
+                    ),
+                ),
+                (
+                    "2".into(),
+                    WorkflowValue::Object(
+                        [(
+                            "verify_fix".into(),
+                            WorkflowValue::Object(
+                                [("complete".into(), WorkflowValue::Boolean(false))].into(),
+                            ),
+                        )]
+                        .into(),
+                    ),
+                ),
+            ]
+            .into(),
+        );
+        let artifacts = HashMap::from([
+            (id("implement_all"), implementations.clone()),
+            (id("fix_all"), fixes.clone()),
+        ]);
+        for (scope, target, expected) in [
+            ("implementation", "merge_implementations", &implementations),
+            ("implementation", "check_integration", &implementations),
+            ("fix_round", "merge_fixes", &fixes),
+        ] {
+            let sequence = resolved.node(&id(scope)).unwrap().sequence().unwrap();
+            let entry = sequence.child_entry(&id(target)).unwrap();
+
+            // When
+            let bindings = resolve_entry_bindings(
+                Some(entry),
+                &WorkflowValue::Null,
+                &HashMap::new(),
+                &artifacts,
+            );
+
+            // Then
+            assert_eq!(
+                workflow
+                    .node_by_name(target)
+                    .unwrap()
+                    .input_parameter("results")
+                    .unwrap()
+                    .contract,
+                None
+            );
+            assert_eq!(
+                bindings
+                    .iter()
+                    .find(|(name, _)| name == "results")
+                    .map(|(_, value)| value),
+                Some(expected)
+            );
+        }
+    }
+}
+
+mod sample_execution {
+    use crate::adaptor::gateway::workflow::fact_codec::workflow_value_from_json;
+    use crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml;
+    use crate::domain::workflow::entities::workflow_execution::{
+        mod_tests::{finish_leaf as finish_domain_leaf, next_leaf, start_fanout},
+        test_helpers::*,
+        *,
+    };
+    use serde_json::json;
+    fn finish_leaf(
+        tree: &mut ExecutionTree,
+        leaf: &LeafStart,
+        value: Option<serde_json::Value>,
+        ids: &mut dyn FnMut() -> crate::domain::workflow::NodeExecutionId,
+    ) -> AppliedAdvance {
+        finish_domain_leaf(tree, leaf, value.map(workflow_value_from_json), ids)
+    }
+    fn expect_leaf(start: &NodeStart) -> &LeafStart {
+        match start {
+            NodeStart::Leaf(leaf) => leaf,
+            _ => panic!("expected leaf"),
+        }
+    }
+    #[test]
+
+    fn test_sequenceの多段参照_配線と辺とfanout展開へ統合mapの値を渡す() {
+        // Given
+        let source = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/adaptor/gateway/workflow/fixtures/valid/sequence-merged-references.yml"
+        ));
+        for (has_open_threads, status) in [(false, "READY"), (true, "HOLD"), (true, "READY")] {
+            crate::domain::workflow::services::validation::validate(
+                &crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(source)
+                    .unwrap(),
+            )
+            .unwrap();
+            let mut execution = execution_from_definition(parse_workflow_yaml(source).unwrap());
+            let mut new_id = id_source();
+            let leaf = next_leaf(
+                execution
+                    .start_root(&mut new_id, &mut definition_id_source(), 1.0)
+                    .unwrap()
+                    .decision,
+            );
+            let scan = json!({"ok": true, "has_open_threads": has_open_threads, "status": status, "tasks": ["first", "second"]});
+
+            // When
+            let leaf = next_leaf(
+                finish_leaf(&mut execution, &leaf, Some(scan.clone()), &mut new_id).decision,
+            );
+
+            // Then
+            if !has_open_threads {
+                assert_eq!(leaf.node_name, "finished");
+                continue;
+            }
+            assert_eq!(leaf.node_name, "consume");
+            assert_eq!(
+                leaf.bindings,
+                vec![
+                    (
+                        "all".to_string(),
+                        workflow_value_from_json(
+                            json!({"check_full_review_threads": scan.clone()})
+                        )
+                    ),
+                    ("scan".to_string(), workflow_value_from_json(scan.clone())),
+                    ("flag".to_string(), workflow_value_from_json(json!(true))),
+                ]
+            );
+            let leaf = next_leaf(finish_leaf(&mut execution, &leaf, None, &mut new_id).decision);
+            assert_eq!(leaf.node_name, "classify");
+            let completed = finish_leaf(&mut execution, &leaf, Some(scan), &mut new_id);
+            if status == "HOLD" {
+                assert_eq!(next_leaf(completed.decision).node_name, "finished");
+                continue;
+            }
+            let ExecutionAdvanceDecision::StartNodes(leaves) = completed.decision else {
+                panic!("fanout must expand");
+            };
+            assert_eq!(leaves.len(), 2);
+            for (index, (leaf, item)) in leaves.iter().zip(["first", "second"]).enumerate() {
+                assert_eq!(leaf.node_name(), format!("worker#{index}"));
+                assert_eq!(
+                    expect_leaf(leaf).bindings,
+                    vec![("item".to_string(), workflow_value_from_json(json!(item)))]
+                );
+                assert_eq!(
+                    expect_leaf(leaf).item,
+                    Some(workflow_value_from_json(json!(item)))
+                );
+            }
+        }
+    }
+
+    #[test]
+
+    fn test_fanoutの多段参照_名前と添字とsequence経由で入力束縛とitems展開へ値を渡す() {
+        // Given
+        let source = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/adaptor/gateway/workflow/fixtures/valid/fanout-map-references.yml"
+        ));
+        crate::domain::workflow::services::validation::validate(
+            &crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(source).unwrap(),
+        )
+        .unwrap();
+        let mut execution = execution_from_definition(parse_workflow_yaml(source).unwrap());
+        let mut new_id = id_source();
+        let leaf = next_leaf(
+            execution
+                .start_root(&mut new_id, &mut definition_id_source(), 1.0)
+                .unwrap()
+                .decision,
+        );
+        let named = json!({"passed": true, "tasks": ["first", "second"]});
+        let indexed = json!({"passed": false, "tasks": []});
+        let nested = json!({"passed": true, "tasks": ["third", "fourth"]});
+
+        // When
+        let completed = finish_leaf(&mut execution, &leaf, Some(named.clone()), &mut new_id);
+        let ExecutionAdvanceDecision::StartNodes(leaves) = completed.decision else {
+            panic!("expected items expansion");
+        };
+
+        // Then
+        assert_eq!(leaves.len(), 2);
+        for (leaf, item) in leaves.iter().zip(["first", "second"]) {
+            assert_eq!(
+                expect_leaf(leaf).bindings,
+                vec![("item".to_string(), workflow_value_from_json(json!(item)))]
+            );
+        }
+        finish_leaf(
+            &mut execution,
+            expect_leaf(&leaves[0]),
+            Some(indexed.clone()),
+            &mut new_id,
+        );
+        let leaf = next_leaf(
+            finish_leaf(
+                &mut execution,
+                expect_leaf(&leaves[1]),
+                Some(indexed),
+                &mut new_id,
+            )
+            .decision,
+        );
+        assert_eq!(leaf.node_name, "nested_a");
+        let leaf =
+            next_leaf(finish_leaf(&mut execution, &leaf, Some(nested), &mut new_id).decision);
+        assert_eq!(leaf.node_name, "consume");
+        assert_eq!(
+            leaf.bindings,
+            vec![
+                (
+                    "all".to_string(),
+                    workflow_value_from_json(json!({"a": named.clone()}))
+                ),
+                ("slot".to_string(), workflow_value_from_json(named)),
+                ("named".to_string(), workflow_value_from_json(json!(true))),
+                (
+                    "indexed".to_string(),
+                    workflow_value_from_json(json!(false))
+                ),
+                ("nested".to_string(), workflow_value_from_json(json!(true))),
+            ]
+        );
+        let completed = finish_leaf(&mut execution, &leaf, None, &mut new_id);
+        let ExecutionAdvanceDecision::StartNodes(leaves) = completed.decision else {
+            panic!("expected nested items expansion");
+        };
+        assert_eq!(leaves.len(), 2);
+        for (index, (leaf, item)) in leaves.iter().zip(["third", "fourth"]).enumerate() {
+            assert_eq!(leaf.node_name(), format!("worker#{index}"));
+            assert_eq!(
+                expect_leaf(leaf).bindings,
+                vec![("item".to_string(), workflow_value_from_json(json!(item)))]
+            );
+        }
+    }
+
+    #[test]
+
+    fn test_fanoutの辺_確定したmapのwhenとswitchとsequence経由で次のleafを起動する() {
+        // Given
+        for (passed, verdict, nested_passed, target) in [
+            (false, "READY", true, "finished"),
+            (true, "HOLD", true, "finished"),
+            (true, "READY", false, "finished"),
+            (true, "READY", true, "ready"),
+        ] {
+            let source = include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/src/adaptor/gateway/workflow/fixtures/valid/fanout-map-routing.yml"
+            ));
+            crate::domain::workflow::services::validation::validate(
+                &crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(source)
+                    .unwrap(),
+            )
+            .unwrap();
+            let mut execution = execution_from_definition(parse_workflow_yaml(source).unwrap());
+            let mut new_id = id_source();
+            let mut leaf = next_leaf(
+                execution
+                    .start_root(&mut new_id, &mut definition_id_source(), 1.0)
+                    .unwrap()
+                    .decision,
+            );
+
+            // When
+            assert_eq!(leaf.node_name, "a");
+            leaf = next_leaf(
+                finish_leaf(
+                    &mut execution,
+                    &leaf,
+                    Some(json!({"passed": passed, "verdict": verdict})),
+                    &mut new_id,
+                )
+                .decision,
+            );
+            if passed {
+                assert_eq!(leaf.node_name, "indexed_worker#0");
+                leaf = next_leaf(
+                    finish_leaf(
+                        &mut execution,
+                        &leaf,
+                        Some(json!({"passed": true, "verdict": "READY"})),
+                        &mut new_id,
+                    )
+                    .decision,
+                );
+                assert_eq!(leaf.node_name, "classify");
+                leaf = next_leaf(
+                    finish_leaf(
+                        &mut execution,
+                        &leaf,
+                        Some(json!({"passed": true, "verdict": verdict})),
+                        &mut new_id,
+                    )
+                    .decision,
+                );
+                if verdict == "READY" {
+                    assert_eq!(leaf.node_name, "nested_a");
+                    leaf = next_leaf(
+                        finish_leaf(
+                            &mut execution,
+                            &leaf,
+                            Some(json!({"passed": nested_passed, "verdict": verdict})),
+                            &mut new_id,
+                        )
+                        .decision,
+                    );
+                }
+            }
+
+            // Then
+            assert_eq!(leaf.node_name, target);
+        }
+    }
+
+    #[test]
+
+    fn test_fanout集約node_commandとsessionが同じslot集合のmapを型なしinputで受ける() {
+        // Given
+        for source in [
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/src/adaptor/gateway/workflow/fixtures/valid/fanout-command-reducer.yml"
+            )),
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/src/adaptor/gateway/workflow/fixtures/valid/fanout-session-reducer.yml"
+            )),
+        ] {
+            for all_lgtm in [true, false] {
+                crate::domain::workflow::services::validation::validate(
+                    &crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(source)
+                        .unwrap(),
+                )
+                .unwrap();
+                let mut execution = execution_from_definition(parse_workflow_yaml(source).unwrap());
+                let mut new_id = id_source();
+                let leaves = start_fanout(&mut execution, &mut new_id);
+                let review_a = json!({"lgtm": true});
+                let review_b = json!({"lgtm": all_lgtm});
+
+                // When
+                finish_leaf(
+                    &mut execution,
+                    &leaves[0],
+                    Some(review_a.clone()),
+                    &mut new_id,
+                );
+                let judge = next_leaf(
+                    finish_leaf(
+                        &mut execution,
+                        &leaves[1],
+                        Some(review_b.clone()),
+                        &mut new_id,
+                    )
+                    .decision,
+                );
+
+                // Then
+                assert_eq!(judge.node_name, "judge");
+                assert_eq!(
+                    judge.bindings,
+                    vec![(
+                        "reviews".to_string(),
+                        workflow_value_from_json(
+                            json!({"review-a": review_a, "review-b": review_b})
+                        )
+                    )]
+                );
+                let judgment = if judge.kind == LeafKind::Command {
+                    json!({"ok": true, "all_lgtm": all_lgtm})
+                } else {
+                    json!({"verdict": if all_lgtm {"READY"} else {"NEEDS_FIX"}})
+                };
+                let target = next_leaf(
+                    finish_leaf(&mut execution, &judge, Some(judgment), &mut new_id).decision,
+                );
+                assert_eq!(target.node_name, if all_lgtm { "ready" } else { "fix" });
+            }
+        }
+    }
+}
+
+mod sample_worktree {
+    use crate::adaptor::gateway::workflow::{
+        fact_codec::workflow_value_from_json, test_helpers::parse_workflow_yaml,
+    };
+    use crate::domain::workflow::entities::workflow_execution::{
+        test_helpers::new_definition_id,
+        worktree::worktree_tests::{complete, ids, leaves},
+        *,
+    };
+    use crate::domain::workflow::services::test_helpers::execution_id as test_execution_id;
+    use crate::domain::workflow::{ExecutionParentRef, NodeKindName};
+    use serde_json::json;
+    #[test]
+    fn test_隔離実行_正本のfix_allはfix_and_verifyをslotごとに隔離し修正と検証が継承する() {
+        // Given
+        let workflow = parse_workflow_yaml(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../workflows/examples/full-cycle-development.yml"
+        )))
+        .unwrap();
+        let mut execution = ExecutionTree::restore_runtime(ExecutionTreeRestore {
+            worktree_path: "/repo".into(),
+            repository_root: Some("/repo".into()),
+            ..ExecutionTreeRestore::started(
+                "canonical-fix-execution".into(),
+                workflow.load(&mut new_definition_id).unwrap(),
+            )
+        });
+        assert!(execution
+            .workflow
+            .as_ref()
+            .unwrap()
+            .node(
+                &execution
+                    .workflow
+                    .as_ref()
+                    .unwrap()
+                    .ids_by_display_name("fix_and_verify")[0]
+            )
+            .unwrap()
+            .is_isolated());
+        execution
+            .replay_node_started(
+                &test_execution_id("main"),
+                &execution
+                    .workflow
+                    .as_ref()
+                    .unwrap()
+                    .ids_by_display_name("main")[0],
+                "main",
+                NodeKindName::Sequence,
+                1,
+                None,
+                1.0,
+            )
+            .unwrap();
+        execution
+            .replay_node_started(
+                &test_execution_id("fix-round"),
+                &execution
+                    .workflow
+                    .as_ref()
+                    .unwrap()
+                    .ids_by_display_name("fix_round")[0],
+                "fix_round",
+                NodeKindName::Sequence,
+                1,
+                Some(ExecutionParentRef::sequence_child(test_execution_id(
+                    "main",
+                ))),
+                2.0,
+            )
+            .unwrap();
+        execution
+            .replay_node_started(
+                &test_execution_id("plan"),
+                &execution
+                    .workflow
+                    .as_ref()
+                    .unwrap()
+                    .ids_by_display_name("create_fix_plan")[0],
+                "create_fix_plan",
+                NodeKindName::Session,
+                1,
+                Some(ExecutionParentRef::sequence_child(test_execution_id(
+                    "fix-round",
+                ))),
+                3.0,
+            )
+            .unwrap();
+        let plan = execution
+            .leaf_start_for(&test_execution_id("plan"))
+            .unwrap();
+        let tasks = (1..=2)
+            .map(|index| {
+                json!({
+                    "task_id": format!("task-{index}"),
+                    "thread_id": format!("thread-{index}"),
+                    "target_files": [],
+                    "implementation_steps": [],
+                    "acceptance_criteria": [],
+                    "non_goals": [],
+                    "source_policy": "policy"
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut ids = ids();
+
+        // When
+        let slots = leaves(complete(
+            &mut execution,
+            &NodeStart::Leaf(plan),
+            Some(workflow_value_from_json(
+                json!({"tasks": tasks, "summary": "two fixes"}),
+            )),
+            &mut ids,
+        ));
+
+        // Then
+        assert_eq!(slots.len(), 2);
+        let worktrees = slots
+            .iter()
+            .enumerate()
+            .map(|(index, slot)| {
+                assert_eq!(slot.node_name(), format!("fix_and_verify#{index}"));
+                let node = execution.node_execution(slot.node_execution_id()).unwrap();
+                let parent = node.parent.as_ref().unwrap();
+                assert_eq!(
+                    execution
+                        .node_execution(&parent.parent_id)
+                        .unwrap()
+                        .node_name,
+                    "fix_all"
+                );
+                assert!(parent.fanout_slot().is_some());
+                assert_eq!(execution.parent_worktree_path(&node.id), Some("/repo"));
+                node.worktree.clone().unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert_ne!(worktrees[0].path, worktrees[1].path);
+        assert_ne!(worktrees[0].branch, worktrees[1].branch);
+        for (index, (slot, worktree)) in slots.iter().zip(worktrees).enumerate() {
+            let fixes = leaves(
+                execution
+                    .start_prepared_composite(
+                        slot.node_execution_id(),
+                        &mut ids,
+                        &mut new_definition_id,
+                        4.0,
+                    )
+                    .unwrap(),
+            );
+            assert_eq!(fixes.len(), 1);
+            assert_eq!(fixes[0].node_name(), format!("fix_task#{index}"));
+            assert_eq!(
+                execution.execution_worktree_path(fixes[0].node_execution_id()),
+                Some(worktree.path.as_str())
+            );
+            let verifies = leaves(complete(&mut execution, &fixes[0], None, &mut ids));
+            assert_eq!(verifies.len(), 1);
+            assert_eq!(verifies[0].node_name(), format!("verify_fix#{index}"));
+            assert_eq!(
+                execution.execution_worktree_path(verifies[0].node_execution_id()),
+                Some(worktree.path.as_str())
+            );
+        }
     }
 }

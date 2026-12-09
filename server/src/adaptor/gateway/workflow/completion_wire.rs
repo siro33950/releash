@@ -1,4 +1,5 @@
-use crate::domain::workflow::value_objects::{InputSourceRef, InputsMap, InputsMapSeed};
+use super::schema::{InputsMap, InputsMapSeed};
+use crate::domain::workflow::value_objects::InputSourceRef;
 use serde::de::{DeserializeSeed, MapAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};

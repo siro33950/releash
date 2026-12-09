@@ -6,8 +6,12 @@ pub use crate::domain::failure::{BusinessFailure, Failure, FailureKey, WorkFailu
 pub const ATTEMPT_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 pub fn attempt_expired() -> WorkFailure {
-    WorkFailure {
-        kind: Failure::Technical(TechnicalFailureNature::TimedOut),
+    attempt_timeout().into()
+}
+
+pub(crate) fn attempt_timeout() -> crate::domain::failure::TechnicalFailure {
+    crate::domain::failure::TechnicalFailure {
+        nature: TechnicalFailureNature::TimedOut,
         message: "試行の期限（20秒）を超えました".into(),
     }
 }
@@ -36,7 +40,6 @@ macro_rules! retry_failure_from_debug {
 
 retry_failure_from_debug!(
     crate::domain::workflow::WorkflowError,
-    crate::usecase::workflow::runtime_error::WorkflowRuntimeError,
     crate::domain::provider_lifecycle::ProviderLifecycleRepositoryError,
     crate::domain::agent_session::repository::AgentSessionRepositoryError,
     crate::usecase::repository_state::error::RepositoryStateError,

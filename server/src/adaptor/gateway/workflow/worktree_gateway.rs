@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::domain::app_config::AppConfigRepository;
 use crate::domain::git::GitError;
-use crate::domain::workflow::{ManagedWorktreeGateway, WorkflowError};
+use crate::domain::workflow::{ManagedWorktreeService, WorkflowError};
 use crate::usecase::git_usecase::GitUsecase;
 
 /// [05] API / CLI 共有 helper: `worktree_path` filter input を OS レベルで canonicalize し、
@@ -19,13 +19,39 @@ pub fn normalize_worktree_filter_path(worktree_path: &str) -> Result<String, Str
         .ok_or_else(|| "worktree_path has invalid encoding".to_string())
 }
 
+/// 管理対象の worktree の解決に失敗した理由。
+pub(crate) enum ManagedWorktreeFailure {
+    /// git の操作が技術的に止まった。
+    Technical(WorkflowError),
+    /// 指定された path を管理対象の worktree として解決できない。
+    Rejected(String),
+}
+
+impl ManagedWorktreeFailure {
+    fn into_technical(self) -> WorkflowError {
+        match self {
+            Self::Technical(error) => error,
+            Self::Rejected(message) => WorkflowError::technical(message),
+        }
+    }
+}
+
 pub fn canonicalize_managed_worktree_path_inner(
     usecase: &GitUsecase,
     repo_paths: Vec<String>,
     worktree_path: String,
 ) -> Result<String, WorkflowError> {
+    find_managed_worktree_path(usecase, repo_paths, worktree_path)
+        .map_err(ManagedWorktreeFailure::into_technical)
+}
+
+fn find_managed_worktree_path(
+    usecase: &GitUsecase,
+    repo_paths: Vec<String>,
+    worktree_path: String,
+) -> Result<String, ManagedWorktreeFailure> {
     let requested_normalized =
-        normalize_worktree_filter_path(&worktree_path).map_err(WorkflowError::external)?;
+        normalize_worktree_filter_path(&worktree_path).map_err(ManagedWorktreeFailure::Rejected)?;
     let requested = PathBuf::from(&requested_normalized);
     for repo_path in repo_paths {
         let Ok(repo_path) = PathBuf::from(&repo_path).canonicalize() else {
@@ -33,13 +59,21 @@ pub fn canonicalize_managed_worktree_path_inner(
         };
         let repo_path_str = repo_path
             .to_str()
-            .ok_or_else(|| WorkflowError::external("configured repo path has invalid encoding"))?
+            .ok_or_else(|| {
+                ManagedWorktreeFailure::Rejected(
+                    "configured repo path has invalid encoding".to_string(),
+                )
+            })?
             .to_string();
         let worktrees = match usecase.list_working_worktrees(&repo_path_str) {
             Ok(worktrees) => worktrees,
             Err(crate::usecase::repository_error::UsecaseError::Repository(
                 GitError::Technical(stopped),
-            )) => return Err(WorkflowError::Technical(stopped)),
+            )) => {
+                return Err(ManagedWorktreeFailure::Technical(WorkflowError::Technical(
+                    stopped.into(),
+                )));
+            }
             Err(_) => continue,
         };
         for worktree in worktrees {
@@ -51,8 +85,8 @@ pub fn canonicalize_managed_worktree_path_inner(
             }
         }
     }
-    Err(WorkflowError::external(
-        "worktree_path is not a configured git worktree",
+    Err(ManagedWorktreeFailure::Rejected(
+        "worktree_path is not a configured git worktree".to_string(),
     ))
 }
 
@@ -60,17 +94,17 @@ pub(crate) async fn canonicalize_managed_worktree_path(
     usecase: Arc<GitUsecase>,
     config: Arc<dyn AppConfigRepository>,
     worktree_path: String,
-) -> Result<String, WorkflowError> {
+) -> Result<String, ManagedWorktreeFailure> {
     let repo_paths = config
         .load()
-        .map_err(|e| WorkflowError::external(e.to_string()))?
+        .map_err(|e| ManagedWorktreeFailure::Rejected(e.to_string()))?
         .repo_paths()
         .to_vec();
     crate::common::operation_context::spawn_blocking(move || {
-        canonicalize_managed_worktree_path_inner(&usecase, repo_paths, worktree_path)
+        find_managed_worktree_path(&usecase, repo_paths, worktree_path)
     })
     .await
-    .map_err(|e| WorkflowError::external(format!("task join error: {e}")))?
+    .map_err(|e| ManagedWorktreeFailure::Rejected(format!("task join error: {e}")))?
 }
 
 #[derive(Clone)]
@@ -85,12 +119,13 @@ impl RepositoryManagedWorktreeGateway {
     }
 }
 
-impl ManagedWorktreeGateway for RepositoryManagedWorktreeGateway {
-    fn resolve(&self, worktree_path: &str) -> Result<String, WorkflowError> {
+#[async_trait::async_trait]
+impl ManagedWorktreeService for RepositoryManagedWorktreeGateway {
+    async fn resolve(&self, worktree_path: &str) -> Result<String, WorkflowError> {
         let config = self
             .config
             .load()
-            .map_err(|e| WorkflowError::external(e.to_string()))?;
+            .map_err(|e| WorkflowError::technical(e.to_string()))?;
         canonicalize_managed_worktree_path_inner(
             &self.repository,
             config.repo_paths().to_vec(),
@@ -104,80 +139,108 @@ pub struct RepositoryIsolatedWorktreeGateway;
 
 fn isolated_worktree_error(error: GitError) -> WorkflowError {
     match error {
-        GitError::Technical(stopped) => WorkflowError::Technical(stopped),
-        error => WorkflowError::external(error.to_string()),
+        GitError::Technical(stopped) => WorkflowError::Technical(stopped.into()),
+        error => WorkflowError::technical(error.to_string()),
     }
 }
 
-impl crate::domain::workflow::IsolatedWorktreeGateway for RepositoryIsolatedWorktreeGateway {
-    fn repository_root(&self, worktree_path: &str) -> Result<String, WorkflowError> {
+#[async_trait::async_trait]
+impl crate::domain::workflow::IsolatedWorktreeService for RepositoryIsolatedWorktreeGateway {
+    async fn repository_root(&self, worktree_path: &str) -> Result<String, WorkflowError> {
         crate::adaptor::gateway::repository::worktree::get_main_repo_path(worktree_path)
             .map_err(isolated_worktree_error)
     }
 
-    fn is_created(
-        &self,
-        parent_worktree_path: &str,
-        worktree: &crate::domain::workflow::IsolatedWorktree,
-    ) -> Result<bool, WorkflowError> {
-        let inspect = || -> Result<bool, GitError> {
-            let repo = git_operation::run(|| git2::Repository::open(parent_worktree_path))?;
-            let path = std::path::Path::new(&worktree.path);
-            let name = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .ok_or_else(|| GitError::rule("invalid isolated worktree path"))?;
-            let existing = match git_operation::run(|| repo.find_worktree(name)) {
-                Ok(existing) => existing,
-                Err(error) if error.code() == git2::ErrorCode::NotFound => return Ok(false),
-                Err(error) => return Err(error.into()),
-            };
-            git_operation::run(|| existing.validate())?;
-            if existing.path().canonicalize()? != path.canonicalize()? {
-                return Err(GitError::rule(
-                    "isolated worktree path does not match its registration",
-                ));
-            }
-            let isolated = git_operation::run(|| git2::Repository::open(path))?;
-            if isolated.commondir().canonicalize()? != repo.commondir().canonicalize()?
-                || git_operation::run(|| isolated.head())?.name()?
-                    != format!("refs/heads/{}", worktree.branch)
-            {
-                return Err(GitError::rule(
-                    "isolated worktree repository or branch does not match",
-                ));
-            }
-            Ok(true)
-        };
-        inspect().map_err(isolated_worktree_error)
+    async fn exists(&self, worktree_path: &str) -> Result<bool, WorkflowError> {
+        match std::fs::metadata(worktree_path) {
+            Ok(metadata) => Ok(metadata.is_dir()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(WorkflowError::technical(format!(
+                "read execution worktree: {error}"
+            ))),
+        }
     }
 
-    fn create(
+    async fn ensure_created(
         &self,
         parent_worktree_path: &str,
         worktree: &crate::domain::workflow::IsolatedWorktree,
     ) -> Result<(), WorkflowError> {
-        let create = || -> Result<(), GitError> {
-            let repo = git_operation::run(|| git2::Repository::open(parent_worktree_path))?;
-            let head = git_operation::run(|| repo.head())?;
-            let commit = git_operation::run(|| head.peel_to_commit())?;
-            let reference = git_operation::run(|| repo.branch(&worktree.branch, &commit, false))?
-                .into_reference();
-            let path = std::path::Path::new(&worktree.path);
-            let name = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .ok_or_else(|| GitError::rule("invalid isolated worktree path"))?;
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
+        let parent_worktree_path = parent_worktree_path.to_string();
+        let worktree = worktree.clone();
+        crate::common::operation_context::spawn_blocking(move || {
+            if !isolated_worktree_is_created(&parent_worktree_path, &worktree)? {
+                create_isolated_worktree(&parent_worktree_path, &worktree)?;
             }
-            let mut options = git2::WorktreeAddOptions::new();
-            options.reference(Some(&reference));
-            git_operation::run(|| repo.worktree(name, path, Some(&options)))?;
             Ok(())
-        };
-        create().map_err(isolated_worktree_error)
+        })
+        .await
+        .map_err(|error| {
+            WorkflowError::Technical(crate::domain::failure::TechnicalFailure::from(error).into())
+        })?
     }
+}
+
+fn isolated_worktree_is_created(
+    parent_worktree_path: &str,
+    worktree: &crate::domain::workflow::IsolatedWorktree,
+) -> Result<bool, WorkflowError> {
+    let inspect = || -> Result<bool, GitError> {
+        let repo = git_operation::run(|| git2::Repository::open(parent_worktree_path))?;
+        let path = std::path::Path::new(&worktree.path);
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| GitError::rule("invalid isolated worktree path"))?;
+        let existing = match git_operation::run(|| repo.find_worktree(name)) {
+            Ok(existing) => existing,
+            Err(error) if error.code() == git2::ErrorCode::NotFound => return Ok(false),
+            Err(error) => return Err(error.into()),
+        };
+        git_operation::run(|| existing.validate())?;
+        if existing.path().canonicalize()? != path.canonicalize()? {
+            return Err(GitError::rule(
+                "isolated worktree path does not match its registration",
+            ));
+        }
+        let isolated = git_operation::run(|| git2::Repository::open(path))?;
+        if isolated.commondir().canonicalize()? != repo.commondir().canonicalize()?
+            || git_operation::run(|| isolated.head())?.name()?
+                != format!("refs/heads/{}", worktree.branch)
+        {
+            return Err(GitError::rule(
+                "isolated worktree repository or branch does not match",
+            ));
+        }
+        Ok(true)
+    };
+    inspect().map_err(isolated_worktree_error)
+}
+
+fn create_isolated_worktree(
+    parent_worktree_path: &str,
+    worktree: &crate::domain::workflow::IsolatedWorktree,
+) -> Result<(), WorkflowError> {
+    let create = || -> Result<(), GitError> {
+        let repo = git_operation::run(|| git2::Repository::open(parent_worktree_path))?;
+        let head = git_operation::run(|| repo.head())?;
+        let commit = git_operation::run(|| head.peel_to_commit())?;
+        let reference =
+            git_operation::run(|| repo.branch(&worktree.branch, &commit, false))?.into_reference();
+        let path = std::path::Path::new(&worktree.path);
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| GitError::rule("invalid isolated worktree path"))?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut options = git2::WorktreeAddOptions::new();
+        options.reference(Some(&reference));
+        git_operation::run(|| repo.worktree(name, path, Some(&options)))?;
+        Ok(())
+    };
+    create().map_err(isolated_worktree_error)
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -185,8 +248,9 @@ impl crate::domain::workflow::IsolatedWorktreeGateway for RepositoryIsolatedWork
 pub struct PassthroughManagedWorktreeGateway;
 
 #[cfg(any(test, feature = "test-support"))]
-impl ManagedWorktreeGateway for PassthroughManagedWorktreeGateway {
-    fn resolve(&self, worktree_path: &str) -> Result<String, WorkflowError> {
-        normalize_worktree_filter_path(worktree_path).map_err(WorkflowError::external)
+#[async_trait::async_trait]
+impl ManagedWorktreeService for PassthroughManagedWorktreeGateway {
+    async fn resolve(&self, worktree_path: &str) -> Result<String, WorkflowError> {
+        normalize_worktree_filter_path(worktree_path).map_err(WorkflowError::technical)
     }
 }

@@ -1,9 +1,12 @@
 use super::*;
 use crate::domain::provider_lifecycle::ProviderKind;
+use crate::domain::workflow::entities::workflow_execution::test_helpers::new_definition_id;
 use crate::domain::workflow::entities::workflow_execution::{
     predecessors_by_successor, NodeSubmitRejection, RuntimeNodeExecutionStatus, TransitionOutcome,
 };
+use crate::domain::workflow::services::test_helpers::execution_id as test_execution_id;
 use crate::domain::workflow::services::test_helpers::session_attached as attached;
+use crate::domain::workflow::ExecutionStatus;
 use crate::domain::workflow::{
     AgentActivityObservedFact, AgentSessionActivity, ApprovalGrantedFact, ArtifactProducedFact,
     ChildEntry, CommandSpec, ExecutionParentRef, ExecutionTreeLaunch, FanoutSpec, NodeCompletion,
@@ -12,12 +15,14 @@ use crate::domain::workflow::{
     SessionAttachedFact, SessionExecutionTreeRootFacts, StartedFact, StopReceivedFact,
     SubmitReceivedFact, WorkflowDefinitionContent,
 };
+use crate::domain::workflow::{ItemsSource, WorkflowValue, WorktreeMode};
 
 const TREE: &str = "root-exec";
 
 struct FactLog {
     seq: i64,
     records: Vec<NodeFactRecord>,
+    definition: Option<ResolvedWorkflowDefinition>,
 }
 
 impl FactLog {
@@ -25,10 +30,17 @@ impl FactLog {
         Self {
             seq: 0,
             records: Vec::new(),
+            definition: None,
         }
     }
 
     fn push(&mut self, meta: NodeFactMeta, fact: NodeFact) {
+        if let NodeFact::Started(StartedFact {
+            root: Some(root), ..
+        }) = &fact
+        {
+            self.definition = root.definition.clone();
+        }
         self.seq += 1;
         self.records.push(NodeFactRecord {
             meta,
@@ -48,8 +60,8 @@ fn meta(
 ) -> NodeFactMeta {
     NodeFactMeta {
         tree_id: TREE.to_string(),
-        node_execution_id: node_execution_id.to_string(),
-        parent_id: parent_id.map(str::to_string),
+        node_execution_id: test_execution_id(node_execution_id),
+        parent_id: parent_id.map(test_execution_id),
         node_name: node_name.to_string(),
         kind,
         attempt,
@@ -60,6 +72,16 @@ fn session_leaf(name: &str) -> NodeDefinition {
     NodeDefinition {
         name: name.to_string(),
         ..NodeDefinition::default()
+    }
+}
+
+fn codex_session(name: &str) -> NodeDefinition {
+    NodeDefinition {
+        kind: NodeKind::Session(crate::domain::workflow::SessionSpec {
+            provider: ProviderKind::Codex,
+            ..Default::default()
+        }),
+        ..session_leaf(name)
     }
 }
 
@@ -113,7 +135,7 @@ fn workflow_root(definition: WorkflowDefinitionContent) -> TreeRootFact {
         worktree_path: "/repo".to_string(),
         request: "please work".to_string(),
         workflow_name: definition.name.clone(),
-        definition: Some(definition),
+        definition: Some(definition.load(&mut new_definition_id).unwrap()),
         launched_as: ExecutionTreeLaunch::Workflow,
     }
 }
@@ -123,9 +145,16 @@ fn session_root() -> TreeRootFact {
         worktree: None,
         root: Some(root),
         ..
-    }) = SessionExecutionTreeRootFacts::new(TREE, "/repo", "/repo", ProviderKind::Codex, None)
-        .unwrap()
-        .started
+    }) = SessionExecutionTreeRootFacts::new(
+        TREE,
+        new_definition_id(),
+        "/repo",
+        "/repo",
+        ProviderKind::Codex,
+        None,
+    )
+    .unwrap()
+    .started
     else {
         unreachable!();
     };
@@ -133,8 +162,15 @@ fn session_root() -> TreeRootFact {
 }
 
 fn completed_standalone_log(path: &str) -> (FactLog, NodeFactMeta) {
-    let seed =
-        SessionExecutionTreeRootFacts::new(TREE, path, path, ProviderKind::Codex, None).unwrap();
+    let seed = SessionExecutionTreeRootFacts::new(
+        TREE,
+        new_definition_id(),
+        path,
+        path,
+        ProviderKind::Codex,
+        None,
+    )
+    .unwrap();
     let root_meta = seed.meta.clone();
     let mut log = FactLog::new();
     for (meta, fact) in seed.into_facts() {
@@ -144,8 +180,15 @@ fn completed_standalone_log(path: &str) -> (FactLog, NodeFactMeta) {
 }
 
 fn legacy_standalone_log(path: &str) -> (FactLog, NodeFactMeta) {
-    let seed =
-        SessionExecutionTreeRootFacts::new(TREE, path, path, ProviderKind::Codex, None).unwrap();
+    let seed = SessionExecutionTreeRootFacts::new(
+        TREE,
+        new_definition_id(),
+        path,
+        path,
+        ProviderKind::Codex,
+        None,
+    )
+    .unwrap();
     let root_meta = seed.meta.clone();
     let mut log = FactLog::new();
     for (meta, fact) in seed.into_facts() {
@@ -219,11 +262,11 @@ fn test_完了済みsession_nodeはworkflowと単独の両方で後続stopをact
             "root",
         ))),
     );
-    workflow.push(
+    workflow.push_child(
         workflow_meta.clone(),
-        started_child(ExecutionParentRef::fanout_child("workflow-root", None, 0)),
+        ExecutionParentRef::fanout_child(test_execution_id("workflow-root"), None, 0),
     );
-    workflow.push(
+    workflow.push_child(
         meta(
             "pending-session",
             Some("workflow-root"),
@@ -231,7 +274,7 @@ fn test_完了済みsession_nodeはworkflowと単独の両方で後続stopをact
             NodeKindName::Session,
             1,
         ),
-        started_child(ExecutionParentRef::fanout_child("workflow-root", None, 1)),
+        ExecutionParentRef::fanout_child(test_execution_id("workflow-root"), None, 1),
     );
     workflow.push(workflow_meta.clone(), attached("workflow-agent"));
     workflow.push(workflow_meta.clone(), submit());
@@ -259,7 +302,7 @@ fn test_完了済みsession_nodeはworkflowと単独の両方で後続stopをact
     let mut workflow_action = workflow_before.aggregate.clone();
     let mut standalone_action = standalone_before.aggregate.clone();
     let workflow_node = workflow_action
-        .node_execution("workflow-session")
+        .node_execution(&test_execution_id("workflow-session"))
         .unwrap()
         .clone();
     let standalone_node = standalone_action.node_executions()[0].clone();
@@ -335,11 +378,19 @@ fn test_完了済みsession_nodeはworkflowと単独の両方で後続stopをact
         } else {
             TREE
         };
-        let previous = before.aggregate.node_execution(node_id).unwrap();
-        let current = after.aggregate.node_execution(node_id).unwrap();
+        let previous = before
+            .aggregate
+            .node_execution(&test_execution_id(node_id))
+            .unwrap();
+        let current = after
+            .aggregate
+            .node_execution(&test_execution_id(node_id))
+            .unwrap();
         assert_eq!(after.aggregate.state(), &RuntimeExecutionState::Running);
         assert_eq!(
-            after.aggregate.admit_node_submit(node_id),
+            after
+                .aggregate
+                .admit_node_submit(&test_execution_id(node_id)),
             Err(NodeSubmitRejection::AttemptNotCurrent),
             "{name}"
         );
@@ -419,25 +470,89 @@ fn test_単独session_node完了事実はworkflowの木で拒否される() {
 
 fn started_root(root: TreeRootFact) -> NodeFact {
     NodeFact::Started(StartedFact {
+        definition_id: root
+            .definition
+            .as_ref()
+            .map(|definition| definition.entry().clone())
+            .unwrap_or_else(new_definition_id),
         worktree: None,
         parent: None,
         root: Some(Box::new(root)),
     })
 }
 
-fn started_child(parent: ExecutionParentRef) -> NodeFact {
-    NodeFact::Started(StartedFact {
-        worktree: None,
-        parent: Some(parent),
-        root: None,
-    })
+impl FactLog {
+    fn push_child(&mut self, mut meta: NodeFactMeta, parent: ExecutionParentRef) {
+        if let Some(index) = parent.fanout_slot().and_then(|slot| slot.item_index) {
+            let parent_record = self
+                .records
+                .iter()
+                .find(|record| {
+                    record.meta.node_execution_id == parent.parent_id
+                        && matches!(record.fact, NodeFact::Started(_))
+                })
+                .unwrap();
+            if let (Some(definition), NodeFact::Started(started)) =
+                (&self.definition, &parent_record.fact)
+            {
+                let name = format!("{}#{index}", meta.node_name);
+                if definition.ids_by_display_name(&name).is_empty() {
+                    if let Some(crate::domain::workflow::ResolvedItemsSource::Literal(items)) =
+                        definition
+                            .node(&started.definition_id)
+                            .and_then(|node| node.fanout())
+                            .and_then(|spec| spec.items.as_ref())
+                    {
+                        let (expanded, records) = definition
+                            .with_item_definitions(
+                                &started.definition_id,
+                                items.len(),
+                                &mut new_definition_id,
+                            )
+                            .unwrap();
+                        self.definition = Some(expanded);
+                        self.push(
+                            parent_record.meta.clone(),
+                            NodeFact::ItemDefinitionsCreated(records),
+                        );
+                    }
+                }
+                meta.node_name = name;
+            }
+        }
+        let definition_id = self
+            .definition
+            .as_ref()
+            .and_then(|definition| definition.ids_by_display_name(&meta.node_name).pop())
+            .or_else(|| {
+                self.records.iter().find_map(|record| match &record.fact {
+                    NodeFact::Started(started)
+                        if record.meta.node_name == meta.node_name
+                            && record.meta.parent_id == meta.parent_id =>
+                    {
+                        Some(started.definition_id.clone())
+                    }
+                    _ => None,
+                })
+            })
+            .unwrap_or_else(new_definition_id);
+        self.push(
+            meta,
+            NodeFact::Started(StartedFact {
+                definition_id,
+                worktree: None,
+                parent: Some(parent),
+                root: None,
+            }),
+        );
+    }
 }
 
 fn submit() -> NodeFact {
     NodeFact::SubmitReceived(SubmitReceivedFact { request_id: None })
 }
 
-fn artifact(contract: &str, value: serde_json::Value) -> NodeFact {
+fn artifact(contract: &str, value: WorkflowValue) -> NodeFact {
     NodeFact::ArtifactProduced(ArtifactProducedFact {
         contract: Some(contract.to_string()),
         value,
@@ -479,7 +594,7 @@ fn process_lost() -> NodeFact {
 
 fn node_status(tree: &FoldedTree, node_execution_id: &str) -> RuntimeNodeExecutionStatus {
     tree.aggregate
-        .node_execution(node_execution_id)
+        .node_execution(&test_execution_id(node_execution_id))
         .expect("node execution must exist")
         .status
 }
@@ -595,7 +710,10 @@ mod standalone_session_tests {
 
             // When: 事実列を実行木へ fold する
             let tree = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
-            let node = tree.aggregate.node_execution("root-exec").unwrap();
+            let node = tree
+                .aggregate
+                .node_execution(&test_execution_id("root-exec"))
+                .unwrap();
 
             // Then: 完了は二信号だけで決まり、活動状態は最後の観測を保つ
             assert_eq!(node.completion_signals, expected_signals);
@@ -622,7 +740,10 @@ mod standalone_session_tests {
             log.push(root_meta, fact);
 
             let tree = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
-            let node = tree.aggregate.node_execution("root-exec").unwrap();
+            let node = tree
+                .aggregate
+                .node_execution(&test_execution_id("root-exec"))
+                .unwrap();
 
             assert_eq!(node.status, expected);
             assert_eq!(
@@ -642,7 +763,10 @@ mod standalone_session_tests {
         log.push(root_meta, stop());
 
         let tree = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
-        let node = tree.aggregate.node_execution("root-exec").unwrap();
+        let node = tree
+            .aggregate
+            .node_execution(&test_execution_id("root-exec"))
+            .unwrap();
 
         assert_eq!(node.status, RuntimeNodeExecutionStatus::Running);
         assert_eq!(
@@ -663,7 +787,10 @@ mod standalone_session_tests {
         log.push(root_meta, process_lost());
 
         let tree = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
-        let node = tree.aggregate.node_execution("root-exec").unwrap();
+        let node = tree
+            .aggregate
+            .node_execution(&test_execution_id("root-exec"))
+            .unwrap();
 
         // When / Then
         assert_eq!(node.status, RuntimeNodeExecutionStatus::Completed);
@@ -690,7 +817,7 @@ mod standalone_session_tests {
 
         // When
         let tree = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
-        let model = derive_read_model(&tree);
+        let model = tree.aggregate.read_model();
 
         // Then: root leaf でも result_summary が失われない
         assert_eq!(
@@ -714,10 +841,20 @@ mod standalone_session_tests {
                 archived_at: 0.0,
             }),
         );
-        assert!(super::derive_session_facts(&log.records, "root-exec", "root-exec").archived);
+        assert!(
+            super::derive_session_facts(&log.records, &test_execution_id("root-exec"), "root-exec")
+                .archived
+        );
 
         log.push(root_meta, NodeFact::RestoreRequested);
-        assert!(!super::derive_session_facts(&log.records, "root-exec", "root-exec").archived);
+        assert!(
+            !super::derive_session_facts(
+                &log.records,
+                &test_execution_id("root-exec"),
+                "root-exec"
+            )
+            .archived
+        );
     }
 
     #[test]
@@ -727,15 +864,18 @@ mod standalone_session_tests {
         log.push(root_meta.clone(), started_root(session_root()));
         log.push(root_meta.clone(), attached("session-1"));
         log.push(root_meta.clone(), exited(0));
-        let normal = super::derive_session_facts(&log.records, "root-exec", "session-1");
+        let normal =
+            super::derive_session_facts(&log.records, &test_execution_id("root-exec"), "session-1");
         assert!(normal.exited);
 
         log.push(root_meta.clone(), attached("session-1"));
-        let reattached = super::derive_session_facts(&log.records, "root-exec", "session-1");
+        let reattached =
+            super::derive_session_facts(&log.records, &test_execution_id("root-exec"), "session-1");
         assert!(!reattached.exited);
 
         log.push(root_meta.clone(), exited(1));
-        let non_zero = super::derive_session_facts(&log.records, "root-exec", "session-1");
+        let non_zero =
+            super::derive_session_facts(&log.records, &test_execution_id("root-exec"), "session-1");
         assert!(non_zero.exited);
     }
 
@@ -757,7 +897,8 @@ mod standalone_session_tests {
         log.push(root_meta.clone(), admitted("session-2", "child-x"));
         log.push(root_meta.clone(), admitted("session-1", "child-2"));
 
-        let view = super::derive_session_facts(&log.records, "root-exec", "session-1");
+        let view =
+            super::derive_session_facts(&log.records, &test_execution_id("root-exec"), "session-1");
 
         assert_eq!(view.admitted_continuations, vec!["child-1", "child-2"]);
         assert!(!view.exited);
@@ -794,7 +935,8 @@ mod standalone_session_tests {
             Some(&AgentSessionActivity::AwaitingAnswer)
         );
         assert_eq!(
-            derive_session_facts(&log.records, "root-exec", "session-1").activity,
+            derive_session_facts(&log.records, &test_execution_id("root-exec"), "session-1")
+                .activity,
             AgentSessionActivity::AwaitingAnswer
         );
 
@@ -805,7 +947,8 @@ mod standalone_session_tests {
             Some(&AgentSessionActivity::AwaitingInstruction)
         );
         assert_eq!(
-            derive_session_facts(&log.records, "root-exec", "session-1").activity,
+            derive_session_facts(&log.records, &test_execution_id("root-exec"), "session-1")
+                .activity,
             AgentSessionActivity::AwaitingInstruction
         );
     }
@@ -854,7 +997,8 @@ mod standalone_session_tests {
         );
         log.push(root_meta, attached("session-1"));
 
-        let view = super::derive_session_facts(&log.records, "root-exec", "session-1");
+        let view =
+            super::derive_session_facts(&log.records, &test_execution_id("root-exec"), "session-1");
 
         assert_eq!(
             view.provider_session_id.as_deref(),
@@ -879,7 +1023,7 @@ mod session_display_name_fact_tests {
 
     fn assert_provider_title(log: &FactLog, expected: Option<&str>) {
         assert_eq!(
-            derive_session_facts(&log.records, "root-exec", "session-1")
+            derive_session_facts(&log.records, &test_execution_id("root-exec"), "session-1")
                 .provider_session_title
                 .as_deref(),
             expected
@@ -951,7 +1095,7 @@ mod session_display_name_fact_tests {
             log.push(root_meta.clone(), fact);
         }
 
-        let view = derive_session_facts(&log.records, "root-exec", "session-1");
+        let view = derive_session_facts(&log.records, &test_execution_id("root-exec"), "session-1");
 
         assert_eq!(view.manual_name.as_deref(), Some("latest name"));
         assert_eq!(view.provider_session_title.as_deref(), Some("latest title"));
@@ -1099,17 +1243,17 @@ mod sequence_tests {
             started_root(workflow_root(two_step_definition())),
         );
         let a = meta("a-exec", Some("main-exec"), "a", NodeKindName::Session, 1);
-        log.push(
+        log.push_child(
             a.clone(),
-            started_child(ExecutionParentRef::sequence_child("main-exec")),
+            ExecutionParentRef::sequence_child(test_execution_id("main-exec")),
         );
         log.push(a.clone(), attached("session-a"));
         log.push(a.clone(), submit());
         log.push(a, stop());
         let b = meta("b-exec", Some("main-exec"), "b", NodeKindName::Session, 1);
-        log.push(
+        log.push_child(
             b.clone(),
-            started_child(ExecutionParentRef::sequence_child("main-exec")),
+            ExecutionParentRef::sequence_child(test_execution_id("main-exec")),
         );
         log.push(b.clone(), attached("session-b"));
         log.push(b.clone(), submit());
@@ -1143,9 +1287,9 @@ mod sequence_tests {
             started_root(workflow_root(two_step_definition())),
         );
         let a = meta("a-exec", Some("main-exec"), "a", NodeKindName::Session, 1);
-        log.push(
+        log.push_child(
             a.clone(),
-            started_child(ExecutionParentRef::sequence_child("main-exec")),
+            ExecutionParentRef::sequence_child(test_execution_id("main-exec")),
         );
         log.push(a.clone(), submit());
         log.push(a, stop());
@@ -1183,13 +1327,14 @@ mod sequence_tests {
             NodeKindName::Session,
             1,
         );
-        log.push(
+        log.push_child(
             make_plan.clone(),
-            started_child(ExecutionParentRef::sequence_child("main-exec")),
+            ExecutionParentRef::sequence_child(test_execution_id("main-exec")),
         );
         log.push(make_plan.clone(), stop());
         log.push(make_plan.clone(), submit());
-        let artifact = serde_json::json!({"plan": "ready"});
+        let artifact =
+            WorkflowValue::Object([("plan".into(), WorkflowValue::String("ready".into()))].into());
         log.push(
             make_plan,
             NodeFact::ArtifactProduced(ArtifactProducedFact {
@@ -1201,16 +1346,24 @@ mod sequence_tests {
 
         // When: 永続化順に事実列を fold する
         let tree = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
-        let make_plan = tree.aggregate.node_execution("make-plan-exec").unwrap();
-        let main = tree.aggregate.node_execution("main-exec").unwrap();
+        let make_plan = tree
+            .aggregate
+            .node_execution(&test_execution_id("make-plan-exec"))
+            .unwrap();
+        let main = tree
+            .aggregate
+            .node_execution(&test_execution_id("main-exec"))
+            .unwrap();
 
         // Then: 子の Artifact を Sequence の統合 map に含めて成功する
         assert_eq!(make_plan.status, RuntimeNodeExecutionStatus::Completed);
-        assert_eq!(make_plan.artifact.as_ref(), Some(&artifact));
+        assert_eq!(make_plan.artifact.as_ref(), Some(&artifact.clone()));
         assert_eq!(main.status, RuntimeNodeExecutionStatus::Completed);
         assert_eq!(
             main.artifact,
-            Some(serde_json::json!({"make_plan": artifact}))
+            Some(WorkflowValue::Object(
+                [("make_plan".into(), artifact.clone())].into()
+            ))
         );
         assert_eq!(*tree.aggregate.state(), RuntimeExecutionState::Completed);
     }
@@ -1237,34 +1390,51 @@ mod sequence_tests {
             NodeKindName::Session,
             1,
         );
-        log.push(
+        log.push_child(
             make_plan.clone(),
-            started_child(ExecutionParentRef::sequence_child("main-exec")),
+            ExecutionParentRef::sequence_child(test_execution_id("main-exec")),
         );
-        let produced = serde_json::json!({"plan": "ready"});
+        let produced =
+            WorkflowValue::Object([("plan".into(), WorkflowValue::String("ready".into()))].into());
         log.push(make_plan.clone(), submit());
         log.push(make_plan.clone(), artifact("plan", produced.clone()));
         log.push(make_plan.clone(), stop());
 
         let tree = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
-        let output = tree.aggregate.node_execution("make-plan-exec").unwrap();
-        let sequence = tree.aggregate.node_execution("main-exec").unwrap();
+        let output = tree
+            .aggregate
+            .node_execution(&test_execution_id("make-plan-exec"))
+            .unwrap();
+        let sequence = tree
+            .aggregate
+            .node_execution(&test_execution_id("main-exec"))
+            .unwrap();
         // When / Then
-        assert_eq!(output.artifact.as_ref(), Some(&produced));
+        assert_eq!(output.artifact.as_ref(), Some(&produced.clone()));
         assert_eq!(
             sequence.artifact,
-            Some(serde_json::json!({"make_plan": produced}))
+            Some(WorkflowValue::Object(
+                [("make_plan".into(), produced.clone())].into()
+            ))
         );
         assert_eq!(sequence.status, RuntimeNodeExecutionStatus::Completed);
 
         log.push(make_plan, artifact("plan", produced.clone()));
         let replayed = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
-        let replayed_output = replayed.aggregate.node_execution("make-plan-exec").unwrap();
-        let replayed_sequence = replayed.aggregate.node_execution("main-exec").unwrap();
-        assert_eq!(replayed_output.artifact.as_ref(), Some(&produced));
+        let replayed_output = replayed
+            .aggregate
+            .node_execution(&test_execution_id("make-plan-exec"))
+            .unwrap();
+        let replayed_sequence = replayed
+            .aggregate
+            .node_execution(&test_execution_id("main-exec"))
+            .unwrap();
+        assert_eq!(replayed_output.artifact.as_ref(), Some(&produced.clone()));
         assert_eq!(
             replayed_sequence.artifact,
-            Some(serde_json::json!({"make_plan": produced}))
+            Some(WorkflowValue::Object(
+                [("make_plan".into(), produced.clone())].into()
+            ))
         );
         assert_eq!(
             replayed_sequence.status,
@@ -1312,11 +1482,12 @@ mod sequence_tests {
             NodeKindName::Session,
             1,
         );
-        log.push(
+        log.push_child(
             make_plan.clone(),
-            started_child(ExecutionParentRef::sequence_child("main-exec")),
+            ExecutionParentRef::sequence_child(test_execution_id("main-exec")),
         );
-        let produced = serde_json::json!({"plan": "ready"});
+        let produced =
+            WorkflowValue::Object([("plan".into(), WorkflowValue::String("ready".into()))].into());
         log.push(make_plan.clone(), stop());
         log.push(make_plan.clone(), submit());
         log.push(make_plan, artifact("plan", produced.clone()));
@@ -1328,16 +1499,16 @@ mod sequence_tests {
             NodeKindName::Session,
             1,
         );
-        log.push(
+        log.push_child(
             judge.clone(),
-            started_child(ExecutionParentRef::sequence_child("main-exec")),
+            ExecutionParentRef::sequence_child(test_execution_id("main-exec")),
         );
         let running = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
         // When / Then
         assert_eq!(
             running
                 .aggregate
-                .leaf_start_for("judge-exec")
+                .leaf_start_for(&test_execution_id("judge-exec"))
                 .unwrap()
                 .bindings,
             vec![("plan".to_string(), produced.clone())]
@@ -1348,13 +1519,18 @@ mod sequence_tests {
         let completed = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
         let output = completed
             .aggregate
-            .node_execution("make-plan-exec")
+            .node_execution(&test_execution_id("make-plan-exec"))
             .unwrap();
-        let sequence = completed.aggregate.node_execution("main-exec").unwrap();
-        assert_eq!(output.artifact.as_ref(), Some(&produced));
+        let sequence = completed
+            .aggregate
+            .node_execution(&test_execution_id("main-exec"))
+            .unwrap();
+        assert_eq!(output.artifact.as_ref(), Some(&produced.clone()));
         assert_eq!(
             sequence.artifact,
-            Some(serde_json::json!({"make_plan": produced}))
+            Some(WorkflowValue::Object(
+                [("make_plan".into(), produced.clone())].into()
+            ))
         );
         assert_eq!(sequence.status, RuntimeNodeExecutionStatus::Completed);
         assert!(!sequence.can_retry(crate::domain::workflow::NodeProcessPresence::ConfirmedAbsent));
@@ -1382,18 +1558,21 @@ mod sequence_tests {
             NodeKindName::Session,
             1,
         );
-        log.push(
+        log.push_child(
             make_plan.clone(),
-            started_child(ExecutionParentRef::sequence_child("main-exec")),
+            ExecutionParentRef::sequence_child(test_execution_id("main-exec")),
         );
         log.push(make_plan.clone(), stop());
         log.push(make_plan, submit());
 
         let tree = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
-        let sequence = tree.aggregate.node_execution("main-exec").unwrap();
+        let sequence = tree
+            .aggregate
+            .node_execution(&test_execution_id("main-exec"))
+            .unwrap();
         // When / Then
         assert_eq!(sequence.status, RuntimeNodeExecutionStatus::Completed);
-        assert_eq!(sequence.artifact, Some(serde_json::json!({})));
+        assert_eq!(sequence.artifact, Some(WorkflowValue::empty_object()));
         assert_eq!(*tree.aggregate.state(), RuntimeExecutionState::Completed);
         log.push(
             meta("main-exec", None, "main", NodeKindName::Sequence, 1),
@@ -1403,7 +1582,7 @@ mod sequence_tests {
         assert_eq!(
             terminal
                 .aggregate
-                .node_execution("main-exec")
+                .node_execution(&test_execution_id("main-exec"))
                 .unwrap()
                 .artifact,
             sequence.artifact
@@ -1420,15 +1599,40 @@ mod fanout_tests {
 
         // Given
         for (items, slots, usage_count) in [
-            ("", 2, 2),
-            ("items: [a, b],", 4, 3),
-            ("items: [],", 0, 0),
-            ("", 2, 0),
+            (None, 2, 2),
+            (Some(vec!["a", "b"]), 4, 3),
+            (Some(vec![]), 0, 0),
+            (None, 2, 0),
         ] {
-            let definition: WorkflowDefinitionContent = serde_saphyr::from_str(&format!(
-                "name: usage\ndescription: test\nnodes:\n  main: {{fanout: {{children: [fan]}}}}\n  fan: {{worktree: isolated, fanout: {{{items} children: [first, second]}}}}\n  first: {{session: {{provider: codex}}}}\n  second: {{session: {{provider: codex}}}}"
-            ))
-            .unwrap();
+            let mut fan = fanout_node(
+                "fan",
+                vec![
+                    ChildEntry::reference("first"),
+                    ChildEntry::reference("second"),
+                ],
+            );
+            fan.worktree = Some(WorktreeMode::Isolated);
+            if let NodeKind::Fanout(spec) = &mut fan.kind {
+                spec.items = items.as_ref().map(|values| {
+                    ItemsSource::Literal(
+                        values
+                            .iter()
+                            .map(|v| WorkflowValue::String((*v).into()))
+                            .collect(),
+                    )
+                });
+            }
+            let definition = WorkflowDefinitionContent {
+                name: "usage".into(),
+                description: "test".into(),
+                nodes: vec![
+                    fanout_node("main", vec![ChildEntry::reference("fan")]),
+                    fan,
+                    codex_session("first"),
+                    codex_session("second"),
+                ],
+                ..Default::default()
+            };
             let mut log = FactLog::new();
             let root = meta("root", None, "main", NodeKindName::Fanout, 1);
             let mut root_fact = workflow_root(definition);
@@ -1437,10 +1641,23 @@ mod fanout_tests {
             log.push(
                 meta("fan", Some("root"), "fan", NodeKindName::Fanout, 1),
                 NodeFact::Started(StartedFact {
+                    definition_id: log
+                        .definition
+                        .as_ref()
+                        .unwrap()
+                        .ids_by_display_name("fan")
+                        .pop()
+                        .unwrap(),
                     worktree: Some(crate::domain::workflow::IsolatedWorktree::for_attempt(
-                        "/repo", "fan", 1,
+                        "/repo",
+                        &test_execution_id("fan"),
+                        1,
                     )),
-                    parent: Some(ExecutionParentRef::fanout_child("root", None, 0)),
+                    parent: Some(ExecutionParentRef::fanout_child(
+                        test_execution_id("root"),
+                        None,
+                        0,
+                    )),
                     root: None,
                 }),
             );
@@ -1453,13 +1670,13 @@ mod fanout_tests {
                     NodeKindName::Session,
                     1,
                 );
-                log.push(
+                log.push_child(
                     leaf.clone(),
-                    started_child(ExecutionParentRef::fanout_child(
-                        "fan",
-                        (!items.is_empty()).then_some(index / 2),
+                    ExecutionParentRef::fanout_child(
+                        test_execution_id("fan"),
+                        items.is_some().then_some(index / 2),
                         index % 2,
-                    )),
+                    ),
                 );
                 leaves.push(leaf);
             }
@@ -1488,7 +1705,7 @@ mod fanout_tests {
 
             // When
             let actual = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
-            let model = derive_read_model(&actual);
+            let model = actual.aggregate.read_model();
 
             // Then
             let total = (usage_count * (usage_count + 1) / 2) as u64;
@@ -1508,7 +1725,11 @@ mod fanout_tests {
                 );
                 assert_eq!(
                     node.token_usage,
-                    expected.aggregate.node_execution(id).unwrap().token_usage
+                    expected
+                        .aggregate
+                        .node_execution(&test_execution_id(id))
+                        .unwrap()
+                        .token_usage
                 );
             }
         }
@@ -1534,7 +1755,7 @@ mod fanout_tests {
             meta("main-exec", None, "main", NodeKindName::Sequence, 1),
             started_root(workflow_root(definition)),
         );
-        log.push(
+        log.push_child(
             meta(
                 "fan-exec",
                 Some("main-exec"),
@@ -1542,17 +1763,17 @@ mod fanout_tests {
                 NodeKindName::Fanout,
                 1,
             ),
-            started_child(ExecutionParentRef::sequence_child("main-exec")),
+            ExecutionParentRef::sequence_child(test_execution_id("main-exec")),
         );
         let x = meta("x-exec", Some("fan-exec"), "x", NodeKindName::Session, 1);
-        log.push(
+        log.push_child(
             x.clone(),
-            started_child(ExecutionParentRef::fanout_child("fan-exec", None, 0)),
+            ExecutionParentRef::fanout_child(test_execution_id("fan-exec"), None, 0),
         );
         let y = meta("y-exec", Some("fan-exec"), "y", NodeKindName::Session, 1);
-        log.push(
+        log.push_child(
             y.clone(),
-            started_child(ExecutionParentRef::fanout_child("fan-exec", None, 1)),
+            ExecutionParentRef::fanout_child(test_execution_id("fan-exec"), None, 1),
         );
         log.push(x.clone(), submit());
         log.push(x, stop());
@@ -1599,7 +1820,7 @@ mod fanout_tests {
             meta("main-exec", None, "main", NodeKindName::Sequence, 1),
             started_root(workflow_root(definition)),
         );
-        log.push(
+        log.push_child(
             meta(
                 "fan-exec",
                 Some("main-exec"),
@@ -1607,13 +1828,13 @@ mod fanout_tests {
                 NodeKindName::Fanout,
                 1,
             ),
-            started_child(ExecutionParentRef::sequence_child("main-exec")),
+            ExecutionParentRef::sequence_child(test_execution_id("main-exec")),
         );
         for (index, id) in [(0, "worker-a"), (1, "worker-b")] {
             let worker = meta(id, Some("fan-exec"), "worker", NodeKindName::Session, 1);
-            log.push(
+            log.push_child(
                 worker.clone(),
-                started_child(ExecutionParentRef::fanout_child("fan-exec", None, index)),
+                ExecutionParentRef::fanout_child(test_execution_id("fan-exec"), None, index),
             );
         }
         for (id, summary) in [("worker-a", None), ("worker-b", Some("result-b"))] {
@@ -1623,7 +1844,7 @@ mod fanout_tests {
         }
 
         let tree = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
-        let model = derive_read_model(&tree);
+        let model = tree.aggregate.read_model();
 
         for (id, expected) in [("worker-a", None), ("worker-b", Some("result-b"))] {
             assert_eq!(
@@ -1661,7 +1882,7 @@ mod fanout_tests {
             meta("main-exec", None, "main", NodeKindName::Sequence, 1),
             started_root(workflow_root(definition)),
         );
-        log.push(
+        log.push_child(
             meta(
                 "fan-exec",
                 Some("main-exec"),
@@ -1669,34 +1890,45 @@ mod fanout_tests {
                 NodeKindName::Fanout,
                 1,
             ),
-            started_child(ExecutionParentRef::sequence_child("main-exec")),
+            ExecutionParentRef::sequence_child(test_execution_id("main-exec")),
         );
         let x = meta("x-exec", Some("fan-exec"), "x", NodeKindName::Session, 1);
-        log.push(
+        log.push_child(
             x.clone(),
-            started_child(ExecutionParentRef::fanout_child("fan-exec", None, 0)),
+            ExecutionParentRef::fanout_child(test_execution_id("fan-exec"), None, 0),
         );
         let y = meta("y-exec", Some("fan-exec"), "y", NodeKindName::Session, 1);
-        log.push(
+        log.push_child(
             y.clone(),
-            started_child(ExecutionParentRef::fanout_child("fan-exec", None, 1)),
+            ExecutionParentRef::fanout_child(test_execution_id("fan-exec"), None, 1),
         );
-        let x_artifact = serde_json::json!({"result": "x"});
+        let x_artifact =
+            WorkflowValue::Object([("result".into(), WorkflowValue::String("x".into()))].into());
         log.push(x.clone(), submit());
         log.push(x.clone(), artifact("result", x_artifact.clone()));
         log.push(x, stop());
 
-        let y_artifact = serde_json::json!({"result": "y"});
+        let y_artifact =
+            WorkflowValue::Object([("result".into(), WorkflowValue::String("y".into()))].into());
         log.push(y.clone(), stop());
         log.push(y.clone(), submit());
         log.push(y, artifact("result", y_artifact.clone()));
 
         let tree = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
-        let fanout = tree.aggregate.node_execution("fan-exec").unwrap();
+        let fanout = tree
+            .aggregate
+            .node_execution(&test_execution_id("fan-exec"))
+            .unwrap();
         // When / Then
         assert_eq!(
             fanout.artifact.as_ref(),
-            Some(&serde_json::json!({"x": x_artifact, "y": y_artifact}))
+            Some(&WorkflowValue::Object(
+                [
+                    ("x".into(), x_artifact.clone()),
+                    ("y".into(), y_artifact.clone())
+                ]
+                .into()
+            ))
         );
         assert_eq!(fanout.status, RuntimeNodeExecutionStatus::Completed);
         assert_eq!(*tree.aggregate.state(), RuntimeExecutionState::Completed);
@@ -1727,7 +1959,7 @@ mod approval_tests {
 
         // Then
         assert_eq!(
-            derive_read_model(&waiting).current_node.as_deref(),
+            waiting.aggregate.read_model().current_node.as_deref(),
             Some("reviewed")
         );
         assert_eq!(
@@ -1781,9 +2013,9 @@ mod approval_tests {
             NodeKindName::Session,
             1,
         );
-        log.push(
+        log.push_child(
             node.clone(),
-            started_child(ExecutionParentRef::sequence_child("main-exec")),
+            ExecutionParentRef::sequence_child(test_execution_id("main-exec")),
         );
         log.push(node.clone(), submit());
         log.push(node.clone(), stop());
@@ -1828,9 +2060,9 @@ mod approval_tests {
             NodeKindName::Session,
             1,
         );
-        log.push(
+        log.push_child(
             node.clone(),
-            started_child(ExecutionParentRef::sequence_child("main-exec")),
+            ExecutionParentRef::sequence_child(test_execution_id("main-exec")),
         );
         log.push(node.clone(), attached("session-1"));
         log.push(
@@ -1850,7 +2082,7 @@ mod approval_tests {
             RuntimeNodeExecutionStatus::WaitingApproval
         );
         assert_eq!(
-            derive_session_facts(&log.records, "r-exec", "session-1").activity,
+            derive_session_facts(&log.records, &test_execution_id("r-exec"), "session-1").activity,
             AgentSessionActivity::AwaitingInstruction
         );
     }
@@ -1871,9 +2103,9 @@ mod approval_tests {
                 NodeKindName::Session,
                 1,
             );
-            log.push(
+            log.push_child(
                 node.clone(),
-                started_child(ExecutionParentRef::sequence_child("main-exec")),
+                ExecutionParentRef::sequence_child(test_execution_id("main-exec")),
             );
             log.push(node.clone(), attached("session-1"));
             log.push(node.clone(), submit());
@@ -1918,16 +2150,19 @@ mod failure_tests {
             started_root(workflow_root(definition)),
         );
         let c = meta("c-exec", Some("main-exec"), "c", NodeKindName::Command, 1);
-        log.push(
+        log.push_child(
             c.clone(),
-            started_child(ExecutionParentRef::sequence_child("main-exec")),
+            ExecutionParentRef::sequence_child(test_execution_id("main-exec")),
         );
         log.push(c, exited(1));
 
         // When
         let tree = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
         // Then
-        assert_eq!(derive_read_model(&tree).current_node.as_deref(), Some("c"));
+        assert_eq!(
+            tree.aggregate.read_model().current_node.as_deref(),
+            Some("c")
+        );
         assert_eq!(
             node_status(&tree, "c-exec"),
             RuntimeNodeExecutionStatus::Running
@@ -1973,7 +2208,10 @@ mod process_observation_tests {
                 fold_execution_tree(TREE, &log.records).unwrap().unwrap()
             );
             assert_eq!(
-                view.aggregate.node_execution(TREE).unwrap().status,
+                view.aggregate
+                    .node_execution(&test_execution_id(TREE))
+                    .unwrap()
+                    .status,
                 RuntimeNodeExecutionStatus::Running
             );
         }
@@ -2098,7 +2336,10 @@ mod process_observation_tests {
                 }),
             );
             let tree = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
-            let node = tree.aggregate.node_execution("root-exec").unwrap();
+            let node = tree
+                .aggregate
+                .node_execution(&test_execution_id("root-exec"))
+                .unwrap();
             assert_eq!(node.status, RuntimeNodeExecutionStatus::Running);
             assert_eq!(node.attempt, 1);
             assert_eq!(node.completed_at, None);
@@ -2121,7 +2362,10 @@ mod process_observation_tests {
             log.push(root_meta.clone(), process_exit);
             log.push(root_meta, NodeFact::ResumeRequested);
             let tree = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
-            let node = tree.aggregate.node_execution("root-exec").unwrap();
+            let node = tree
+                .aggregate
+                .node_execution(&test_execution_id("root-exec"))
+                .unwrap();
             assert_eq!(node.status, RuntimeNodeExecutionStatus::Running);
             assert_eq!(node.attempt, 1);
             assert_eq!(node.session_id.as_deref(), Some("session-1"));
@@ -2249,6 +2493,7 @@ mod input_validation_tests {
         log.push(
             meta("root-exec", None, "session", NodeKindName::Session, 1),
             NodeFact::Started(StartedFact {
+                definition_id: new_definition_id(),
                 worktree: None,
                 parent: None,
                 root: None,
@@ -2262,8 +2507,21 @@ mod input_validation_tests {
 #[test]
 fn test_隔離成果選択_同名slotは開始順と完了順によらず最後に提出した成果を選ぶ() {
     // Given
-    let definition: WorkflowDefinitionContent = serde_saphyr::from_str("name: test\ndescription: test\nnodes:\n  main: {fanout: {items: [x, y], children: [work]}}\n  work: {worktree: isolated, session: {provider: codex}}")
-        .unwrap();
+    let mut work = codex_session("work");
+    work.worktree = Some(WorktreeMode::Isolated);
+    let mut main = fanout_node("main", vec![ChildEntry::reference("work")]);
+    if let NodeKind::Fanout(spec) = &mut main.kind {
+        spec.items = Some(ItemsSource::Literal(vec![
+            WorkflowValue::String("x".into()),
+            WorkflowValue::String("y".into()),
+        ]));
+    }
+    let definition = WorkflowDefinitionContent {
+        name: "test".into(),
+        description: "test".into(),
+        nodes: vec![main, work],
+        ..Default::default()
+    };
     let mut root = workflow_root(definition);
     root.repository_root = Some("/repo".into());
     let mut log = FactLog::new();
@@ -2273,36 +2531,90 @@ fn test_隔離成果選択_同名slotは開始順と完了順によらず最後�
     );
     let first = meta("first", Some(TREE), "work", NodeKindName::Session, 2);
     let second = meta("second", Some(TREE), "work", NodeKindName::Session, 1);
-    log.push(
+    log.push_child(
         first.clone(),
-        started_child(ExecutionParentRef::fanout_child(TREE, Some(0), 0)),
+        ExecutionParentRef::fanout_child(test_execution_id(TREE), Some(0), 0),
     );
-    log.push(
+    log.push_child(
         second.clone(),
-        started_child(ExecutionParentRef::fanout_child(TREE, Some(1), 0)),
+        ExecutionParentRef::fanout_child(test_execution_id(TREE), Some(1), 0),
     );
-    let empty = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
-    assert!(derive_node_artifact(&empty, &log.records, "work").is_none());
+    fold_execution_tree(TREE, &log.records).unwrap().unwrap();
+    assert!(
+        crate::domain::workflow::services::artifact_query::latest_artifact_by_display_name(
+            TREE,
+            &log.records,
+            "work#1"
+        )
+        .unwrap()
+        .is_none()
+    );
     log.push(first.clone(), submit());
     log.push(second.clone(), submit());
     log.push(second, stop());
     log.push(first, stop());
     // When
-    let tree = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
-    let artifact = derive_node_artifact(&tree, &log.records, "work").unwrap();
+    fold_execution_tree(TREE, &log.records).unwrap().unwrap();
+    let artifact =
+        crate::domain::workflow::services::artifact_query::latest_artifact_by_display_name(
+            TREE,
+            &log.records,
+            "work#1",
+        )
+        .unwrap()
+        .unwrap();
     // Then
     assert_eq!(
-        artifact.value["worktree"]["branch"],
+        artifact
+            .value
+            .get("worktree")
+            .unwrap()
+            .get("branch")
+            .unwrap()
+            .as_str()
+            .unwrap(),
         "releash/isolated/second-a1"
     );
-    assert!(derive_node_artifact(&tree, &log.records, "missing").is_none());
-    let composite = derive_node_artifact(&tree, &log.records, "main").unwrap();
+    assert!(
+        crate::domain::workflow::services::artifact_query::latest_artifact_by_display_name(
+            TREE,
+            &log.records,
+            "missing"
+        )
+        .is_err()
+    );
+    let composite =
+        crate::domain::workflow::services::artifact_query::latest_artifact_by_display_name(
+            TREE,
+            &log.records,
+            "main",
+        )
+        .unwrap()
+        .unwrap();
     assert_eq!(
-        composite.value["0"]["worktree"]["branch"],
+        composite
+            .value
+            .get("0")
+            .unwrap()
+            .get("worktree")
+            .unwrap()
+            .get("branch")
+            .unwrap()
+            .as_str()
+            .unwrap(),
         "releash/isolated/first-a2"
     );
     assert_eq!(
-        composite.value["1"]["worktree"]["branch"],
+        composite
+            .value
+            .get("1")
+            .unwrap()
+            .get("worktree")
+            .unwrap()
+            .get("branch")
+            .unwrap()
+            .as_str()
+            .unwrap(),
         "releash/isolated/second-a1"
     );
 }
@@ -2322,7 +2634,10 @@ fn delegate_submission_log() -> FactLog {
     log.push(parent_meta.clone(), started_root(workflow_root(definition)));
     log.push(parent_meta.clone(), attached("agent"));
     log.push(parent_meta.clone(), submit());
-    log.push(parent_meta, artifact("result", serde_json::json!({})));
+    log.push(
+        parent_meta,
+        artifact("result", WorkflowValue::empty_object()),
+    );
     log
 }
 
@@ -2335,20 +2650,26 @@ fn test_delegate復旧_提出保存後の未開始childは前進しstarted追記
     let mut log = delegate_submission_log();
     let mut folded = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
     let advance = PendingAdvance::Delegate {
-        node_execution_id: "parent".into(),
+        node_execution_id: test_execution_id("parent"),
     };
-    assert_eq!(
-        folded.aggregate.derive_pending_advances(),
-        [advance.clone()]
-    );
+    assert_eq!(folded.aggregate.advances_to_apply(&[]), [advance.clone()]);
     // When
-    let applied = folded
-        .aggregate
-        .apply_pending_advance(&advance, &mut || "child".into(), 5.0)
-        .unwrap();
-    log.push(
+    let crate::domain::workflow::entities::workflow_execution::ReconciliationStep::Applied(applied) =
+        folded
+            .aggregate
+            .apply_reconciliation_advance(
+                &advance,
+                &mut || test_execution_id("child"),
+                &mut new_definition_id,
+                5.0,
+            )
+            .unwrap()
+    else {
+        panic!("expected delegate child start")
+    };
+    log.push_child(
         meta("child", Some("parent"), "verify", NodeKindName::Command, 1),
-        started_child(ExecutionParentRef::delegate_child("parent")),
+        ExecutionParentRef::delegate_child(test_execution_id("parent")),
     );
     let replayed = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
     // Then
@@ -2357,8 +2678,8 @@ fn test_delegate復旧_提出保存後の未開始childは前進しstarted追記
     };
     assert_eq!(starts.len(), 1);
     assert_eq!(starts[0].node_execution_id(), "child");
-    assert!(folded.aggregate.derive_pending_advances().is_empty());
-    assert!(replayed.aggregate.derive_pending_advances().is_empty());
+    assert!(folded.aggregate.advances_to_apply(&[]).is_empty());
+    assert!(replayed.aggregate.advances_to_apply(&[]).is_empty());
     assert_eq!(
         folded.aggregate.node_executions,
         replayed.aggregate.node_executions
@@ -2374,11 +2695,14 @@ fn test_終端事実_定義の変更や後続の事実に依存せず最初の�
         let root_meta = meta("main", None, "main", NodeKindName::Sequence, 1);
         log.push(
             root_meta.clone(),
-            started_root(workflow_root(WorkflowDefinitionContent::default())),
+            started_root(TreeRootFact {
+                launched_as: ExecutionTreeLaunch::Workflow,
+                ..session_root().without_definition()
+            }),
         );
-        log.push(
+        log.push_child(
             meta("child", Some("main"), "missing", NodeKindName::Command, 1),
-            started_child(ExecutionParentRef::sequence_child("main")),
+            ExecutionParentRef::sequence_child(test_execution_id("main")),
         );
         log.push(root_meta.clone(), terminal.clone());
         log.push(
@@ -2391,7 +2715,7 @@ fn test_終端事実_定義の変更や後続の事実に依存せず最初の�
         log.push(root_meta, NodeFact::ExecutionCompleted);
         // When
         let tree = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
-        let model = derive_read_model(&tree);
+        let model = tree.aggregate.read_model();
         // Then
         assert_eq!(tree.aggregate.state(), &terminal.terminal_state().unwrap());
         assert_eq!(model.completed_at, Some(3.0));
@@ -2399,7 +2723,7 @@ fn test_終端事実_定義の変更や後続の事実に依存せず最初の�
             .node_executions
             .iter()
             .all(|node| !node.status.is_active()));
-        assert!(tree.aggregate.derive_pending_advances().is_empty());
+        assert!(tree.aggregate.advances_to_apply(&[]).is_empty());
     }
 }
 
@@ -2412,22 +2736,28 @@ fn test_終端復元_定義がなくても再試行関係と記録済みの表�
     let new = meta("new", Some("root"), "work", NodeKindName::Session, 2);
     log.push(
         root.clone(),
-        started_root(workflow_root(WorkflowDefinitionContent::default())),
+        started_root(TreeRootFact {
+            launched_as: ExecutionTreeLaunch::Workflow,
+            ..session_root().without_definition()
+        }),
     );
-    log.push(
+    log.push_child(
         old.clone(),
-        started_child(ExecutionParentRef::sequence_child("root")),
+        ExecutionParentRef::sequence_child(test_execution_id("root")),
     );
     log.push(old.clone(), NodeFact::RetryRequested);
-    log.push(
+    log.push_child(
         new.clone(),
-        started_child(ExecutionParentRef::sequence_child("root")),
+        ExecutionParentRef::sequence_child(test_execution_id("root")),
     );
     log.push(new.clone(), attached("agent"));
     log.push(new.clone(), submit());
     log.push(
         new.clone(),
-        artifact("result", serde_json::json!({"result": true})),
+        artifact(
+            "result",
+            WorkflowValue::Object([("result".into(), WorkflowValue::Boolean(true))].into()),
+        ),
     );
     log.push(
         new.clone(),
@@ -2446,20 +2776,31 @@ fn test_終端復元_定義がなくても再試行関係と記録済みの表�
     // Then
     assert_eq!(tree.aggregate.state(), &RuntimeExecutionState::Completed);
     assert_eq!(
-        tree.aggregate.node_execution("old").unwrap().status,
+        tree.aggregate
+            .node_execution(&test_execution_id("old"))
+            .unwrap()
+            .status,
         RuntimeNodeExecutionStatus::Completed
     );
     assert_eq!(
         predecessors_by_successor(tree.aggregate.node_executions())
-            .get("new")
-            .copied(),
+            .get(&test_execution_id("new"))
+            .map(|id| id.as_str()),
         Some("old")
     );
-    let node = tree.aggregate.node_execution("new").unwrap();
+    let node = tree
+        .aggregate
+        .node_execution(&test_execution_id("new"))
+        .unwrap();
     assert_eq!(node.status, RuntimeNodeExecutionStatus::Completed);
     assert_eq!(node.session_id.as_deref(), Some("agent"));
     assert!(node.completion_signals.is_ready());
-    assert_eq!(node.artifact, Some(serde_json::json!({"result": true})));
+    assert_eq!(
+        node.artifact,
+        Some(WorkflowValue::Object(
+            [("result".into(), WorkflowValue::Boolean(true))].into()
+        ))
+    );
     assert_eq!(node.result_summary.as_deref(), Some("done"));
     assert_eq!(node.token_usage.as_ref().unwrap().output_tokens, 2);
     assert_eq!(tree.aggregate.updated_at, 9.0);
@@ -2498,9 +2839,9 @@ fn test_終端復元_読める定義では終端前に完了した葉の状態�
         .into_iter()
         .enumerate()
         {
-            log.push(
+            log.push_child(
                 meta(name, Some("root"), name, kind, 1),
-                started_child(ExecutionParentRef::fanout_child("root", None, index)),
+                ExecutionParentRef::fanout_child(test_execution_id("root"), None, index),
             );
         }
         let command = meta("command", Some("root"), "command", NodeKindName::Command, 1);
@@ -2520,7 +2861,10 @@ fn test_終端復元_読める定義では終端前に完了した葉の状態�
         log.push(session.clone(), submit());
         log.push(
             session.clone(),
-            artifact("result", serde_json::json!({"ok": true})),
+            artifact(
+                "result",
+                WorkflowValue::Object([("ok".into(), WorkflowValue::Boolean(true))].into()),
+            ),
         );
         if !stop_first {
             log.push(session, stop());
@@ -2539,15 +2883,26 @@ fn test_終端復元_読める定義では終端前に完了した葉の状態�
         let actual = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
 
         // Then
-        assert_eq!(derive_read_model(&actual), derive_read_model(&expected));
+        assert_eq!(
+            actual.aggregate.read_model(),
+            expected.aggregate.read_model()
+        );
         for name in ["command", "session"] {
             assert_eq!(
-                actual.aggregate.node_execution(name).unwrap().status,
+                actual
+                    .aggregate
+                    .node_execution(&test_execution_id(name))
+                    .unwrap()
+                    .status,
                 RuntimeNodeExecutionStatus::Completed
             );
         }
         assert_eq!(
-            actual.aggregate.node_execution("pending").unwrap().status,
+            actual
+                .aggregate
+                .node_execution(&test_execution_id("pending"))
+                .unwrap()
+                .status,
             RuntimeNodeExecutionStatus::Completed
         );
     }
@@ -2558,7 +2913,11 @@ fn test_終端復元_完了済み隔離nodeの提出artifactにworktreeを保持
     // Given
     let mut log = FactLog::new();
     let root = meta("session", None, "session", NodeKindName::Session, 1);
-    let worktree = crate::domain::workflow::IsolatedWorktree::for_attempt("/repo", "session", 1);
+    let worktree = crate::domain::workflow::IsolatedWorktree::for_attempt(
+        "/repo",
+        &test_execution_id("session"),
+        1,
+    );
     let mut started = started_root(session_root());
     if let NodeFact::Started(started) = &mut started {
         started.worktree = Some(worktree.clone());
@@ -2567,13 +2926,16 @@ fn test_終端復元_完了済み隔離nodeの提出artifactにworktreeを保持
     log.push(root.clone(), submit());
     log.push(
         root.clone(),
-        artifact("result", serde_json::json!({"ok": true})),
+        artifact(
+            "result",
+            WorkflowValue::Object([("ok".into(), WorkflowValue::Boolean(true))].into()),
+        ),
     );
     log.push(root, NodeFact::ExecutionCompleted);
 
     // When
     let tree = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
-    let model = derive_read_model(&tree);
+    let model = tree.aggregate.read_model();
 
     // Then
     let node = &model.node_executions[0];
@@ -2581,7 +2943,9 @@ fn test_終端復元_完了済み隔離nodeの提出artifactにworktreeを保持
     assert_eq!(node.worktree.as_ref(), Some(&worktree));
     assert_eq!(
         node.artifact.as_ref().unwrap().value,
-        worktree.with_artifact(Some(serde_json::json!({"ok": true})))
+        worktree.with_artifact(Some(WorkflowValue::Object(
+            [("ok".into(), WorkflowValue::Boolean(true))].into()
+        )))
     );
 }
 
@@ -2624,7 +2988,10 @@ fn test_終端復元_読める定義と定義なしで同じ状態と記録属�
     assert!(expected.aggregate.workflow.is_some());
     assert!(actual.root.definition.is_none());
     assert!(actual.aggregate.workflow.is_none());
-    assert_eq!(derive_read_model(&actual), derive_read_model(&expected));
+    assert_eq!(
+        actual.aggregate.read_model(),
+        expected.aggregate.read_model()
+    );
 }
 
 #[test]
@@ -2639,17 +3006,18 @@ fn test_終端復元_定義なしworkflowの葉は完了条件を推定せず終
             let command = meta("command", Some("root"), "command", NodeKindName::Command, 1);
             log.push(
                 root.clone(),
-                started_root(
-                    workflow_root(WorkflowDefinitionContent::default()).without_definition(),
-                ),
+                started_root(TreeRootFact {
+                    launched_as: ExecutionTreeLaunch::Workflow,
+                    ..session_root().without_definition()
+                }),
             );
-            log.push(
+            log.push_child(
                 session.clone(),
-                started_child(ExecutionParentRef::fanout_child("root", None, 0)),
+                ExecutionParentRef::fanout_child(test_execution_id("root"), None, 0),
             );
-            log.push(
+            log.push_child(
                 command.clone(),
-                started_child(ExecutionParentRef::fanout_child("root", None, 1)),
+                ExecutionParentRef::fanout_child(test_execution_id("root"), None, 1),
             );
             if stop_first {
                 log.push(session.clone(), stop());
@@ -2657,7 +3025,10 @@ fn test_終端復元_定義なしworkflowの葉は完了条件を推定せず終
             log.push(session.clone(), submit());
             log.push(
                 session.clone(),
-                artifact("result", serde_json::json!({"ok": true})),
+                artifact(
+                    "result",
+                    WorkflowValue::Object([("ok".into(), WorkflowValue::Boolean(true))].into()),
+                ),
             );
             if !stop_first {
                 log.push(session, stop());
@@ -2675,7 +3046,7 @@ fn test_終端復元_定義なしworkflowの葉は完了条件を推定せず終
 
             // When
             let tree = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
-            let model = derive_read_model(&tree);
+            let model = tree.aggregate.read_model();
 
             // Then
             assert_eq!(tree.aggregate.state(), &terminal.terminal_state().unwrap());
@@ -2688,7 +3059,7 @@ fn test_終端復元_定義なしworkflowの葉は完了条件を推定せず終
             assert!(session.completion_signals.is_ready());
             assert_eq!(
                 session.artifact.as_ref().unwrap().value,
-                serde_json::json!({"ok": true})
+                WorkflowValue::Object([("ok".into(), WorkflowValue::Boolean(true))].into())
             );
             assert_eq!(
                 model.node_executions[2].result_summary.as_deref(),
@@ -2716,7 +3087,10 @@ fn test_終端復元_単独sessionは定義なしでも二信号による完了�
 
     // Then
     assert_eq!(tree.aggregate.state(), &RuntimeExecutionState::Completed);
-    let node = tree.aggregate.node_execution("session").unwrap();
+    let node = tree
+        .aggregate
+        .node_execution(&test_execution_id("session"))
+        .unwrap();
     assert_eq!(node.status, RuntimeNodeExecutionStatus::Completed);
     assert_eq!(node.completed_at, Some(3.0));
 }
@@ -2738,7 +3112,10 @@ fn test_事実復元_定義なしでも承認事実の完了時刻と提出属�
         log.push(root.clone(), submit());
         log.push(
             root.clone(),
-            artifact("result", serde_json::json!({"ok": true})),
+            artifact(
+                "result",
+                WorkflowValue::Object([("ok".into(), WorkflowValue::Boolean(true))].into()),
+            ),
         );
         log.push(
             root.clone(),
@@ -2760,7 +3137,7 @@ fn test_事実復元_定義なしでも承認事実の完了時刻と提出属�
         }
         // When
         let tree = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
-        let model = derive_read_model(&tree);
+        let model = tree.aggregate.read_model();
         // Then
         assert!(tree.aggregate.workflow.is_none());
         assert!(tree.aggregate.node_history.is_empty());
@@ -2777,7 +3154,7 @@ fn test_事実復元_定義なしでも承認事実の完了時刻と提出属�
         );
         assert_eq!(
             node.artifact.as_ref().unwrap().value,
-            serde_json::json!({"ok": true})
+            WorkflowValue::Object([("ok".into(), WorkflowValue::Boolean(true))].into())
         );
     }
 }
@@ -2791,18 +3168,21 @@ fn test_事実復元_承認待ちからのretry事実で旧attemptを終了す�
     let new = meta("new", Some("root"), "work", NodeKindName::Session, 2);
     log.push(
         root.clone(),
-        started_root(workflow_root(WorkflowDefinitionContent::default())),
+        started_root(TreeRootFact {
+            launched_as: ExecutionTreeLaunch::Workflow,
+            ..session_root().without_definition()
+        }),
     );
-    log.push(
+    log.push_child(
         old.clone(),
-        started_child(ExecutionParentRef::sequence_child("root")),
+        ExecutionParentRef::sequence_child(test_execution_id("root")),
     );
     log.push(old.clone(), submit());
     log.push(old.clone(), stop());
     log.push(old, NodeFact::RetryRequested);
-    log.push(
+    log.push_child(
         new.clone(),
-        started_child(ExecutionParentRef::sequence_child("root")),
+        ExecutionParentRef::sequence_child(test_execution_id("root")),
     );
     log.push(new.clone(), submit());
     log.push(new, stop());
@@ -2811,11 +3191,20 @@ fn test_事実復元_承認待ちからのretry事実で旧attemptを終了す�
     let tree = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
     // Then
     assert!(tree.aggregate.workflow.is_none());
-    let old = tree.aggregate.node_execution("old").unwrap();
+    let old = tree
+        .aggregate
+        .node_execution(&test_execution_id("old"))
+        .unwrap();
     assert_eq!(old.status, RuntimeNodeExecutionStatus::Completed);
     assert_eq!(old.completed_at, Some(6.0));
-    assert_eq!(old.superseded_by.as_deref(), Some("new"));
-    let new = tree.aggregate.node_execution("new").unwrap();
+    assert_eq!(
+        old.superseded_by.as_ref().map(|id| id.as_str()),
+        Some("new")
+    );
+    let new = tree
+        .aggregate
+        .node_execution(&test_execution_id("new"))
+        .unwrap();
     assert_eq!(new.status, RuntimeNodeExecutionStatus::Completed);
     assert_eq!(new.completed_at, Some(9.0));
 }
@@ -2842,15 +3231,18 @@ fn test_終端復元_読める定義の承認条件と全node公開情報を維�
                     "main",
                 ))),
             );
-            log.push(
+            log.push_child(
                 child.clone(),
-                started_child(ExecutionParentRef::fanout_child("root", None, 0)),
+                ExecutionParentRef::fanout_child(test_execution_id("root"), None, 0),
             );
             log.push(child.clone(), attached("agent"));
             log.push(child.clone(), submit());
             log.push(
                 child.clone(),
-                artifact("result", serde_json::json!({"ok": true})),
+                artifact(
+                    "result",
+                    WorkflowValue::Object([("ok".into(), WorkflowValue::Boolean(true))].into()),
+                ),
             );
             log.push(
                 child.clone(),
@@ -2871,12 +3263,12 @@ fn test_終端復元_読める定義の承認条件と全node公開情報を維�
             let expected = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
             let terminal_time = log.seq as f64 + 1.0;
             let terminal = NodeFact::ExecutionCompleted;
-            let expected_nodes = derive_read_model(&expected).node_executions;
+            let expected_nodes = expected.aggregate.read_model().node_executions;
             log.push(root, terminal.clone());
 
             // When
             let actual = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
-            let model = derive_read_model(&actual);
+            let model = actual.aggregate.read_model();
 
             // Then
             assert_eq!(
@@ -2917,9 +3309,9 @@ fn test_実行木archive_rootの事実で子sessionもarchiveされrestoreでは
             archived_at: 0.0,
         }),
     );
-    assert!(derive_session_facts(&log.records, "child", "session").archived);
+    assert!(derive_session_facts(&log.records, &test_execution_id("child"), "session").archived);
     log.push(root, NodeFact::RestoreRequested);
-    let restored = derive_session_facts(&log.records, "child", "session");
+    let restored = derive_session_facts(&log.records, &test_execution_id("child"), "session");
     assert!(!restored.archived);
     assert!(restored.exited);
     assert_eq!(restored.provider_session_id.as_deref(), Some("provider"));
@@ -2931,7 +3323,7 @@ fn test_repository所属の観測_旧実行木の不足だけを補い子の所�
     let (mut log, root_meta) = completed_standalone_log("/gone");
     let mut child_meta = root_meta.clone();
     child_meta.parent_id = Some(root_meta.node_execution_id.clone());
-    child_meta.node_execution_id = "child".into();
+    child_meta.node_execution_id = test_execution_id("child");
     log.push(
         child_meta,
         NodeFact::RepositoryRootObserved("/child-repo".into()),
@@ -2950,7 +3342,10 @@ fn test_repository所属の観測_旧実行木の不足だけを補い子の所�
         );
         let folded = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
         assert_eq!(folded.root.repository_root.as_deref(), Some("/repo"));
-        assert_eq!(derive_read_model(&folded).status, ExecutionStatus::Running);
+        assert_eq!(
+            folded.aggregate.read_model().status,
+            ExecutionStatus::Running
+        );
     }
     log.push(root_meta, NodeFact::RepositoryRootObserved("/other".into()));
     assert_eq!(
@@ -2988,16 +3383,19 @@ fn plan_sequence_log() -> FactLog {
         NodeKindName::Session,
         1,
     );
-    log.push(
+    log.push_child(
         make_plan.clone(),
-        started_child(ExecutionParentRef::sequence_child("main-exec")),
+        ExecutionParentRef::sequence_child(test_execution_id("main-exec")),
     );
     log.push(make_plan.clone(), attached("session-plan"));
     log.push(make_plan.clone(), stop());
     log.push(make_plan.clone(), submit());
     log.push(
         make_plan,
-        artifact("plan", serde_json::json!({"plan": "ready"})),
+        artifact(
+            "plan",
+            WorkflowValue::Object([("plan".into(), WorkflowValue::String("ready".into()))].into()),
+        ),
     );
     let review = meta(
         "review-exec",
@@ -3006,9 +3404,9 @@ fn plan_sequence_log() -> FactLog {
         NodeKindName::Session,
         1,
     );
-    log.push(
+    log.push_child(
         review.clone(),
-        started_child(ExecutionParentRef::sequence_child("main-exec")),
+        ExecutionParentRef::sequence_child(test_execution_id("main-exec")),
     );
     log.push(review.clone(), attached("session-review"));
     log.push(review.clone(), submit());
@@ -3090,7 +3488,7 @@ fn test_事実の追記_rootのrepository所属の観測は最初からの読み
     };
     let mut child_meta = root_meta.clone();
     child_meta.parent_id = Some(root_meta.node_execution_id.clone());
-    child_meta.node_execution_id = "child".into();
+    child_meta.node_execution_id = test_execution_id("child");
 
     // When / Then: root の観測だけが読み直しを求める
     assert!(fold.requires_restart(&observed(root_meta, "/repo")));
@@ -3114,7 +3512,11 @@ fn test_事実の追記_session_nodeごとのsession状態を同じ走査から�
         assert_eq!(session.session_id, session_id);
         assert_eq!(
             session.facts,
-            derive_session_facts(&log.records, node_execution_id, session_id)
+            derive_session_facts(
+                &log.records,
+                &test_execution_id(node_execution_id),
+                session_id
+            )
         );
         assert!(session.facts.archived);
     }
@@ -3135,8 +3537,11 @@ fn test_所属の矛盾した実行木は理由を保持して一度だけアー
         Some(&crate::domain::workflow::UnreadableReason::StateUnderivable)
     );
     assert!(fold.requires_restart(&log.records[0]));
-    assert_eq!(derive_read_model(&tree).status, ExecutionStatus::Unreadable);
-    assert!(derive_read_model(&tree).node_executions.is_empty());
+    assert_eq!(
+        tree.aggregate.read_model().status,
+        ExecutionStatus::Unreadable
+    );
+    assert!(tree.aggregate.read_model().node_executions.is_empty());
     assert!(tree.aggregate.archive(10.0).is_some());
     assert!(tree.aggregate.archive(11.0).is_none());
 }

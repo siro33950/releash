@@ -2,7 +2,26 @@ use std::sync::Arc;
 
 use crate::domain::external_editor::{EditorLauncherGateway, EditorSettingsGateway};
 
-use crate::domain::workflow::{FacetKind, FacetRepository, WorkflowError};
+use crate::domain::workflow::services::facet_loading;
+use crate::domain::workflow::{
+    FacetKind, FacetRepository, ResolvedWorkflowDefinition, WorkflowError, WorkflowFacetContents,
+};
+
+/// 定義 `workflow` の Session が参照する Facet を `facets` から読み、Session の定義ごとの内容にする。
+///
+/// 呼ぶたびに `facets` から読み、前に読んだ内容を使わない。参照先の Facet を読めないときは
+/// `FacetRepository::get` の失敗を、読んだ内容が定義と合わないときは
+/// `facet_loading::workflow_facet_contents` の失敗をそのまま返す。
+pub(crate) fn load_workflow_facet_contents(
+    workflow: &ResolvedWorkflowDefinition,
+    facets: &dyn FacetRepository,
+) -> Result<WorkflowFacetContents, WorkflowError> {
+    let read = facet_loading::referenced_facets(workflow)
+        .into_iter()
+        .map(|(kind, key)| Ok(((kind, key), facets.get(kind, key)?)))
+        .collect::<Result<std::collections::HashMap<_, _>, WorkflowError>>()?;
+    facet_loading::workflow_facet_contents(workflow, &read)
+}
 
 #[derive(Clone)]
 /// Facet の変更と外部編集を扱う。
