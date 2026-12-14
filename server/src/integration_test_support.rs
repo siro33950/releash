@@ -1058,7 +1058,9 @@ pub mod workflow {
         )
     }
     pub use crate::usecase::workflow::test_helpers::FakeDefinitionRepository;
-    pub use crate::usecase::workflow::test_helpers::NoopArchiveRepository;
+    pub use crate::usecase::workflow::test_helpers::{
+        NoopArchiveRepository, RecordingWorkflowAgentSessions, EFFECT_AGENT_SESSION_ID,
+    };
     pub use crate::usecase::workflow::test_support::{
         NoopEditorLauncherGateway, NoopEditorSettingsGateway,
     };
@@ -1472,8 +1474,6 @@ pub mod fixtures {
     pub use crate::usecase::test_helpers::Files as watcher_Files;
 
     pub use crate::adaptor::gateway::workflow::test_helpers::predicate_yaml as fixtures_adaptor_gateway_workflow_diagnostics_predicate_yaml;
-    pub use crate::adaptor::gateway::workflow::test_helpers::RecordingWorkflowAgentSessions as adaptor_gateway_workflow_workflow_host_RecordingWorkflowAgentSessions;
-    pub use crate::adaptor::gateway::workflow::test_helpers::EFFECT_AGENT_SESSION_ID as adaptor_gateway_workflow_workflow_host_EFFECT_AGENT_SESSION_ID;
     pub use crate::usecase::repository_state::test_helpers::counting_service as repository_state_counting_service;
 
     pub use crate::usecase::repository_state::test_helpers::CountingScanner as repository_state_CountingScanner;

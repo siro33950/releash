@@ -31,7 +31,7 @@ Releash のドメイン横断ユビキタス言語を定義する。この文書
 | Workspace | Releash の作業コンテキスト。Worktree を参照するが同一ではない | workspace_state |
 | WorkspaceState | editor tabs、layout、選択など Workspace の UI state | workspace_state |
 | Worktree | Repository の特定 checkout / working tree | repository |
-| 隔離 worktree | `isolated` 宣言で Node attempt ごとに作られる実行環境 | workflow / repository boundary |
+| 隔離 worktree | `isolated` を指定した Node の attempt ごとに作る実行環境。`singleton` の Session が同じ会話を引き継ぐときは、その会話の最初の呼び出しで作った環境を使う | workflow / repository boundary |
 | Repository | Worktree の背後にある履歴、remote、branch のまとまり | repository |
 | Code | Worktree 内のファイル内容 | code / external state |
 | Diff | Worktree / Repository の状態から計算される差分 | code / derived view |
@@ -137,9 +137,13 @@ AgentSession は provider、provider session identity、opaque transcript refere
 
 ### 隔離 worktree
 
-`isolated` を宣言した NodeExecution は attempt ごとに、親 worktree の HEAD から branch と worktree を生成し、そこを実行コンテキストにする。`shared`（省略時を含む）は親から継承する。実行木の所属は root の Worktree のままであり、隔離 worktree は Workspace にならない。
+`isolated` を宣言した NodeExecution は attempt ごとに、親 worktree の HEAD から branch と worktree を生成し、そこを実行コンテキストにする。
+ただし、`singleton` の Session が再び呼ばれて同じ会話を引き継ぐときは、新しい worktree を作らず、その会話の最初の呼び出しで作った隔離 worktree を使う。
+`shared`（省略時を含む）は親から継承する。実行木の所属は root の Worktree のままであり、隔離 worktree は Workspace にならない。
 
-branch は `releash/isolated/<node_execution_id>-a<attempt>`、path は `<repository root の親>/<repository 名>-worktrees/.releash-isolated/<node_execution_id>-a<attempt>` である。命名に埋め込まれた NodeExecution と attempt、および実行木の状態だけで識別する。Worktree 管理の一覧には、実行中も終了後も再起動後も現れない。branch/path は Node 詳細と Artifact から観測できる。Thread は読み側で所有実行木の Workspaceへ結び付ける。
+branch は `releash/isolated/<node_execution_id>-a<attempt>`、path は `<repository root の親>/<repository 名>-worktrees/.releash-isolated/<node_execution_id>-a<attempt>` である。
+同じ会話を引き継ぐ場合も、branch と path には、その会話の最初の呼び出しの NodeExecution ID と attempt が残る。
+命名に埋め込まれた NodeExecution と attempt、および実行木の状態だけで識別する。Worktree 管理の一覧には、実行中も終了後も再起動後も現れない。branch/path は Node 詳細と Artifact から観測できる。Thread は読み側で所有実行木の Workspaceへ結び付ける。
 
 隔離 worktree 内の Code / Diff と Git 履歴は外部状態である。engine は成果の統合も worktree・branch の削除も行わない。統合は人間または親 Sessionが判断して通常の Git 操作として行う。逐次 Nodeで `isolated` を使った成果は隔離 branchに残り、親 worktree で動く後続 Nodeには見えない。Session の隔離 worktree の実体が失われた場合、実行中の実行木の未完了 Node では Terminal を開くとサーバが新しい attempt の worktree と provider session を作り、最初の指示を送る。終わった実行木では 会話を再開できない。Command の Retry は実行 worktree のフォルダを必要とする。
 

@@ -1,11 +1,12 @@
 use crate::usecase_workflow_execution_progress_test_helpers::tree_status;
-use releashd::test_support::integration::fixtures::adaptor_gateway_workflow_workflow_host_EFFECT_AGENT_SESSION_ID as EFFECT_AGENT_SESSION_ID;
-use releashd::test_support::integration::fixtures::adaptor_gateway_workflow_workflow_host_RecordingWorkflowAgentSessions as RecordingWorkflowAgentSessions;
 use releashd::test_support::integration::platform::FailureRecordStore;
 use releashd::test_support::integration::sessions::AgentSessionRepository;
 use releashd::test_support::integration::workflow::ApprovalCommand;
 use releashd::test_support::integration::workflow::ExecutionTreeArchiveRepository;
 use releashd::test_support::integration::workflow::RetryNodeCommand;
+use releashd::test_support::integration::workflow::{
+    RecordingWorkflowAgentSessions, EFFECT_AGENT_SESSION_ID,
+};
 
 use crate::usecase_workflow_execution_progress::workflow_host_tests::AcceptingWorktreeResolver;
 use crate::usecase_workflow_execution_progress_test_helpers::archive_fixture;

@@ -433,7 +433,12 @@ inputs rules items entry children
 
 `request` と `items` は input 配線の予約供給元名であり、input パラメータ名には使えない。`request` は `schemas` の Contract 名としても使えない。
 
-`worktree` は全4種の Node 共通 field である。YAML は `shared` / `isolated` の文字列だけを受理する。省略時と `shared` は、その Node を子として扱う実行の worktreeを継承する。`isolated` は宣言した NodeExecution の attempt ごとに、親 worktreeの HEAD から新しい branch と worktreeを作る。Sequence / Fanout に宣言すると children 全員がその1つの worktreeで動き、Fanout の child Node に宣言すると slot ごとに独立する。入れ子の `isolated` は直近の隔離 worktreeから分岐する。
+`worktree` は全4種の Node 共通 field である。YAML は `shared` / `isolated` の文字列だけを受理する。省略時と `shared` は、その Node を子として扱う実行の worktree を継承する。
+
+`isolated` を指定すると、サーバは NodeExecution の attempt ごとに、親 worktree の HEAD から新しい branch と worktree を作る。
+ただし、`lifetime: singleton` の Session が再び呼ばれて同じ会話を引き継ぐときは、新しい branch と worktree を作らず、その会話の最初の呼び出しで作った隔離 worktree を使う。
+
+Sequence / Fanout に `isolated` を宣言すると children 全員がその1つの worktreeで動き、Fanout の child Node に宣言すると slot ごとに独立する。入れ子の `isolated` は直近の隔離 worktreeから分岐する。
 
 engine は隔離 Node の Artifact に `worktree: { branch, path }` を合成する。`artifact` 宣言のない隔離 Session もこのキーだけを持つ Artifact を産出するため、Sequence の map に現れ、Fanout の slot は `null` にならない。合成子自身の `worktree` は children の map と同じ階層に入る。配線・env・テンプレート・fanout.items の参照は `worktree.branch` / `worktree.path` を string として解決できる。たとえば `seq.work.worktree.path` で隔離 child の pathを参照できる。
 
