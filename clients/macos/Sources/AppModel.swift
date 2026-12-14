@@ -753,7 +753,9 @@ import SwiftProtobuf
 
 extension AppModel {
   func openNode(_ kind: PaneTab.Kind, id: String, title: String, in pane: PaneID? = nil) {
-    panes.openNode(kind, id: id, title: title, in: pane)
+    if let tab = panes.openNode(kind, id: id, title: title, in: pane), kind == .session {
+      requestSessionOpen(id, tab: tab)
+    }
     savePaneLayout()
   }
 
@@ -814,7 +816,9 @@ extension AppModel {
     if kind == .session {
       guard case .node(let node) = root.variant else { return }
       if node.hasSessionID {
-        panes.openSession(id: node.sessionID, nodeID: root.rootID, title: node.title)
+        if let tab = panes.openSession(id: node.sessionID, nodeID: root.rootID, title: node.title) {
+          requestSessionOpen(node.sessionID, tab: tab)
+        }
         savePaneLayout()
       } else {
         panes.openPendingSession(id: root.rootID, title: node.title)

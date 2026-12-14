@@ -255,7 +255,7 @@ THEN P の行は、黄のままである
 
 ## B-037: 同じ会話で再開できない Session の Terminal を開く
 
-GIVEN `lifetime` を書かない Session P の呼び出しが実行中である
+GIVEN `lifetime` を書かず、`worktree: isolated` を持つ Session P の呼び出しが実行中である
 AND P のプロセスが居らず、P の worktree が無くなっている
 WHEN 利用者が、P の行の Terminal を開く
 THEN P の新しい attempt ができ、P は新しい会話で始まる
@@ -312,10 +312,37 @@ AND 新しい attempt の Session は、新しい会話で始まり、facet の�
 
 ## B-044: Session がある Node の行に Retry が出ない
 
-GIVEN Session P の Node が実行中で、P の行に Session がある
+GIVEN Session P の Node が実行中で、P の行に、今回の呼び出しが起動したか引き継いだ Session がある
 AND P のプロセスが居ない
 WHEN 利用者が、Node の表の P の行を見る
 THEN P の行に、Retry の操作が出ない
+
+## B-045: 前の呼び出しの Session が出ている行を Retry する
+
+GIVEN `lifetime: singleton` の Session P の 1 回目の呼び出しが完了している
+AND P の provider の会話が記録されておらず、P が再び呼ばれている
+AND 2 回目の呼び出しの Session の起動が成功しておらず、2 回目の呼び出しの行の Terminal に、1 回目の呼び出しの Session が出ている
+WHEN 利用者が、2 回目の呼び出しの行を Retry する
+THEN 2 回目の呼び出しの新しい attempt ができる
+AND 新しい attempt の Session は、新しい会話で始まり、facet の指示、入力の値、提出の手順が届く
+
+## B-046: 親の worktree が無くなっている Session の Terminal を開く
+
+GIVEN `worktree: isolated` の Sequence の中に、`worktree` を書かない Session P があり、P の呼び出しが実行中である
+AND P の provider の会話が記録されている
+AND P のプロセスが居らず、Sequence の worktree が無くなっている
+WHEN 利用者が、P の行の Terminal を開く
+THEN P の新しい attempt はできない
+AND P の Terminal に、会話を再開できないことが出る
+WHEN 利用者が、Sequence の worktree を戻してから、P の行の Terminal を開く
+THEN P は、同じ会話で再開する
+
+## B-047: 親の worktree が無くなっている Session を Retry する
+
+GIVEN `worktree: isolated` の Sequence の中に、`worktree` を書かない Session P があり、P の Node が実行中である
+AND P の Session の起動が一度も成功しておらず、Sequence の worktree が無くなっている
+WHEN 利用者が、P の行を Retry する
+THEN サーバは Retry を受け付けず、P の新しい attempt はできない
 
 ## 要件IDとBehavior IDの対応表
 | Requirement ID | Behavior ID |
@@ -338,7 +365,7 @@ THEN P の行に、Retry の操作が出ない
 | R-016 | B-021, B-029, B-030 |
 | R-017 | B-015, B-031, B-032 |
 | R-018 | B-033, B-034, B-035, B-036 |
-| R-019 | B-037, B-038 |
+| R-019 | B-037, B-038, B-046 |
 | R-020 | B-039 |
 | R-021 | B-042 |
-| R-022 | B-043, B-044 |
+| R-022 | B-043, B-044, B-045, B-047 |

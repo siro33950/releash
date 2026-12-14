@@ -2,6 +2,8 @@ import Bonsplit
 import SwiftUI
 
 @MainActor @Observable final class PaneWorkspace: @preconcurrency BonsplitDelegate {
+  var sessionOpenFailures: [TabID: String] = [:]
+  var sessionOpenRequests: [TabID: UUID] = [:]
   var sessionSnapshots: [TabID: Releash_Client_V1_SessionTabSnapshot] = [:]
   var renamingSession: Releash_Client_V1_SessionTabSnapshot?
   var archivingSession: Releash_Client_V1_SessionTabSnapshot?
@@ -304,19 +306,27 @@ import SwiftUI
     return true
   }
 
-  func openSession(id sessionID: String, nodeID: String, title: String) {
+  @discardableResult
+  func openSession(id sessionID: String, nodeID: String, title: String) -> TabID? {
     if let pending = controller.allTabIds.first(where: {
       tabs[$0.id.uuidString]?.kind == .session && tabs[$0.id.uuidString]?.nodeID == nodeID
     }) {
       if let selected = bindSession(pending, sessionID: sessionID) {
         controller.selectTab(selected)
+        return selected
       }
+      return nil
     } else {
       let selected = openNode(.session, id: sessionID, title: title)
       if let selected {
         pendingSessionTabs[nodeID] = selected
       }
+      return selected
     }
+  }
+
+  func requestedSession(_ id: TabID, nodeID: String) -> Bool {
+    pendingSessionTabs[nodeID] == id && tabs[id.id.uuidString]?.nodeID == nodeID
   }
 
   func openPendingSession(id nodeID: String, title: String) {
@@ -326,6 +336,7 @@ import SwiftUI
         tabs[$0.id.uuidString]?.kind == .session && tabs[$0.id.uuidString]?.nodeID == nodeID
       })
     {
+      pendingSessionTabs[nodeID] = existing
       controller.selectTab(existing)
       return
     }
@@ -358,6 +369,8 @@ import SwiftUI
   }
 
   func splitTabBar(_ controller: BonsplitController, didCloseTab id: TabID, fromPane pane: PaneID) {
+    sessionOpenFailures[id] = nil
+    sessionOpenRequests[id] = nil
     fileDrafts[id] = nil
     tabs.removeValue(forKey: id.id.uuidString)
     pendingSessionTabs = pendingSessionTabs.filter { $0.value != id }

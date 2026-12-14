@@ -516,13 +516,17 @@ pub async fn test_自動再試行_archiveとshutdownは待機を終了し追加�
 
 #[tokio::test]
 pub async fn test_自動再試行_待機中の手動retry後に旧attemptを再起動しない() {
-    let fixture = Fixture::new(0);
+    // Given
+    let (fixture, root) = Fixture::with_repository();
     fixture
         .sessions
         .preparation_fails
         .store(true, Ordering::SeqCst);
     let tree = fixture
-        .start("  main: {session: {provider: codex, facets: {instruction: policy-confirmation}}}")
+        .start_at(
+            "  main: {session: {provider: codex, facets: {instruction: policy-confirmation}}}",
+            &root,
+        )
         .await;
     let previous = fixture
         .host
@@ -536,6 +540,7 @@ pub async fn test_自動再試行_待機中の手動retry後に旧attemptを再�
         .sessions
         .preparation_fails
         .store(false, Ordering::SeqCst);
+    // When
     fixture
         .host
         .runtime
@@ -548,6 +553,7 @@ pub async fn test_自動再試行_待機中の手動retry後に旧attemptを再�
         .await
         .unwrap();
     fixture.wait_startup_retries().await;
+    // Then
     assert_eq!(
         fixture
             .host
@@ -739,61 +745,6 @@ pub async fn test_session起動_準備済みの旧attemptを除外して兄弟�
         .filter(|node| node.kind == NodeKindName::Session
             && node.status == NodeExecutionStatus::Running)
         .all(|node| after.connected_session(&node.id).is_some()));
-}
-
-#[tokio::test]
-pub async fn test_セッション再試行_初回起動失敗後は新しい試行で最初の指示を一度だけ送る() {
-    // Given
-    let fixture = Fixture::new(0);
-    fixture
-        .sessions
-        .preparation_fails
-        .store(true, Ordering::SeqCst);
-    let id = fixture.start("  main: {worktree: isolated, session: {provider: codex, facets: {instruction: policy-confirmation}}}").await;
-    fixture.wait_startup_retries().await;
-    let tree = fixture
-        .host
-        .progress
-        .test_load_execution(&id)
-        .await
-        .unwrap();
-    let current = tree.node_executions.last().unwrap();
-    assert_eq!(current.attempt, 1);
-    assert_eq!(current.status, NodeExecutionStatus::Running);
-    assert!(tree.connected_session(&current.id).is_none());
-    fixture
-        .sessions
-        .preparation_fails
-        .store(false, Ordering::SeqCst);
-    // When
-    fixture
-        .host
-        .runtime
-        .retry_node(
-            releashd::test_support::integration::workflow::RetryNodeCommand {
-                execution_id: id.clone(),
-                node_execution_id: current.id.to_string(),
-            },
-        )
-        .await
-        .unwrap();
-    let executions = fixture
-        .host
-        .progress
-        .test_load_execution(&id)
-        .await
-        .unwrap();
-    let next = executions.node_executions.last().unwrap();
-    // Then
-    assert_eq!(next.attempt, 2);
-    assert_eq!(next.status, NodeExecutionStatus::Running);
-    assert!(executions.connected_session(&next.id).is_some());
-    assert_eq!(
-        fixture.sessions.initial_instructions.lock().unwrap().len(),
-        1
-    );
-    assert!(!fixture.sessions.initial_instructions.lock().unwrap()[0].is_empty());
-    assert!(fixture.sessions.recovered.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

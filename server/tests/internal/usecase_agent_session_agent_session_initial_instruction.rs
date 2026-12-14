@@ -219,10 +219,6 @@ pub async fn test_delegate_続行指示は識別子ごとに一度だけ送り�
                 .await,
             Err(AgentSessionInitialInstructionError::InvalidInput)
         );
-        assert!(
-            releashd::test_support::integration::workflow::NodeExecutionId::new(" ".into())
-                .is_err()
-        );
         assert_eq!(
             usecase
                 .dispatch_continuation(&continuation(

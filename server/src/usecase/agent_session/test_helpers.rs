@@ -316,6 +316,7 @@ pub fn started_execution_trees() -> Arc<RecordingStartedExecutionTrees> {
 
 #[cfg(test)]
 pub struct FailingSaveRepository {
+    pub observations: Mutex<Vec<crate::domain::agent_session::AcceptedActivityObservation>>,
     pub save_success: AtomicBool,
     pub stored: Mutex<Option<VersionedAgentSession>>,
     pub create_calls: AtomicUsize,
@@ -341,6 +342,7 @@ impl FailingSaveRepository {
     pub fn new(mut session: AgentSession) -> Self {
         session.take_uncommitted_events();
         Self {
+            observations: Mutex::default(),
             stored: Mutex::new(Some(VersionedAgentSession::restored(session, 1))),
             save_success: AtomicBool::new(false),
             create_calls: AtomicUsize::new(0),
@@ -398,6 +400,44 @@ impl AgentSessionRepository for FailingSaveRepository {
         Ok(self.stored.lock().unwrap().clone())
     }
 
+    async fn find_for_activity(
+        &self,
+        id: &str,
+    ) -> Result<
+        Option<crate::domain::agent_session::SessionActivityRecording>,
+        AgentSessionRepositoryError,
+    > {
+        let Some(stored) = self.find(id).await? else {
+            return Ok(None);
+        };
+        let session = stored.session();
+        let fact = self.observations.lock().unwrap().last().map(|o| {
+            crate::domain::workflow::NodeFact::AgentActivityObserved(
+                crate::domain::workflow::AgentActivityObservedFact {
+                    activity: o.activity(),
+                },
+            )
+        });
+        Ok(Some(
+            crate::domain::agent_session::SessionActivityRecording::restore(
+                id.into(),
+                session.tree_location().clone(),
+                session.workspace().clone(),
+                fact.iter(),
+            ),
+        ))
+    }
+    async fn save_activity(
+        &self,
+        observation: crate::domain::agent_session::AcceptedActivityObservation,
+        _: &str,
+    ) -> Result<(), AgentSessionRepositoryError> {
+        if !self.save_success.load(Ordering::SeqCst) {
+            return Err(AgentSessionRepositoryError::Unavailable);
+        }
+        self.observations.lock().unwrap().push(observation);
+        Ok(())
+    }
     async fn save(
         &self,
         _session: VersionedAgentSession,

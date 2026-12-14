@@ -40,9 +40,6 @@ pub(crate) fn archive_derived(
             transcript_ref: session.transcript_ref().map(str::to_owned),
             initial_instruction_admitted: session.initial_instruction_admitted(),
         }),
-        NodeFact::AgentActivityObserved(AgentActivityObservedFact {
-            activity: session.activity(),
-        }),
         NodeFact::ArchiveRequested(ArchiveRequestedFact { archived_at: 1.0 }),
     ];
     for (index, fact) in facts.into_iter().enumerate() {

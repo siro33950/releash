@@ -14,9 +14,7 @@ use crate::domain::provider_lifecycle::{
 use crate::domain::terminal_surface::TerminalSurfaceOwner;
 use crate::usecase::provider_lifecycle::{ProviderHookHealthUsecase, ProviderLifecycleUsecase};
 
-use super::agent_session_lifecycle::{
-    map_lifecycle_error, map_session_error, AgentSessionLifecycleUsecaseError,
-};
+use super::resume::{map_lifecycle_error, map_session_error, AgentSessionLifecycleUsecaseError};
 use super::AgentSessionUsecase;
 
 /// 認可済みの再開の結果。

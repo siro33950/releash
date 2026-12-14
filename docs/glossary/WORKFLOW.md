@@ -436,7 +436,8 @@ inputs rules items entry children
 `worktree` は全4種の Node 共通 field である。YAML は `shared` / `isolated` の文字列だけを受理する。省略時と `shared` は、その Node を子として扱う実行の worktree を継承する。
 
 `isolated` を指定すると、サーバは NodeExecution の attempt ごとに、親 worktree の HEAD から新しい branch と worktree を作る。
-ただし、`lifetime: singleton` の Session が再び呼ばれて同じ会話を引き継ぐときは、新しい branch と worktree を作らず、その会話の最初の呼び出しで作った隔離 worktree を使う。
+ただし、`lifetime: singleton` の Session が再び呼ばれて前の呼び出しの後を継ぐときは、新しい worktree を作らず、前の呼び出しが使っていた隔離 worktree を使う。
+前の会話の記録が無く、新しい会話で始めるときも、同じ worktree を使う。
 
 Sequence / Fanout に `isolated` を宣言すると children 全員がその1つの worktreeで動き、Fanout の child Node に宣言すると slot ごとに独立する。入れ子の `isolated` は直近の隔離 worktreeから分岐する。
 

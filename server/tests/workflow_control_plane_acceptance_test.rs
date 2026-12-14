@@ -114,7 +114,10 @@ async fn receive_until(attachment: &mut TerminalSurfaceWireAttachment, needle: &
 
 /// 1 つの accumulator で全 needle を待つ。複数の期待出力が同じ Snapshot や
 /// 同じ出力 batch に載って届いても取りこぼさない。
-async fn receive_until_all(attachment: &mut TerminalSurfaceWireAttachment, needles: &[&str]) {
+async fn receive_until_all(
+    attachment: &mut TerminalSurfaceWireAttachment,
+    needles: &[&str],
+) -> String {
     let mut output = String::new();
     let result = tokio::time::timeout(Duration::from_secs(10), async {
         while !needles.iter().all(|needle| output.contains(needle)) {
@@ -131,6 +134,7 @@ async fn receive_until_all(attachment: &mut TerminalSurfaceWireAttachment, needl
     if result.is_err() {
         panic!("timed out waiting for {needles:?}; received: {output:?}");
     }
+    output
 }
 
 async fn send_hook(
@@ -1673,5 +1677,144 @@ async fn test_issue_1654_cap超過回数の終端後もworkflowと手動session�
     host.archive_agent_session(next.node_executions[0].agent_session_id.as_deref().unwrap())
         .await
         .unwrap();
+    host.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_実行木の再試行_新しい会話に最初の指示を一度だけ送る() {
+    // Given
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().to_str().unwrap();
+    let host = host(root.path(), 2);
+    let blocker = root.path().join("releash-data/provider-launches");
+    std::fs::write(&blocker, "unavailable").unwrap();
+    let id = host.start_session_workflow(path, false).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !host
+            .execution_fact_event_types(&id)
+            .await
+            .unwrap()
+            .iter()
+            .any(|kind| kind == "runtime_failure_observed")
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let first = leaf_nodes(&host.execution(&id).await.unwrap().unwrap())[0].clone();
+    assert!(first.agent_session_id.is_none());
+    std::fs::remove_file(blocker).unwrap();
+    // When
+    host.retry(&id, &first.id).await.unwrap();
+    let session = wait_for_leaf_session_attachment(&host, &id, 1).await;
+    let next = leaf_nodes(&host.execution(&id).await.unwrap().unwrap())[1].clone();
+    let target = owner(path, &session);
+    let mut terminal = host
+        .terminal()
+        .subscribe("retry".into(), target.clone())
+        .await
+        .unwrap();
+    host.terminal().write(target, "after-retry\r").unwrap();
+    let output = receive_until_all(
+        &mut terminal,
+        &["received-1:after-retry", "releash-fixture-input-complete-0"],
+    )
+    .await;
+    // Then
+    assert_eq!(first.attempt, 1);
+    assert_eq!(next.attempt, 2);
+    assert_ne!(first.id, next.id);
+    let received = output
+        .split_once("received-0:")
+        .unwrap()
+        .1
+        .split_once("releash-fixture-input-complete-0")
+        .unwrap()
+        .0;
+    for part in [
+        "修正方針確認Checkpointとして",
+        "acceptance initial instruction",
+        &format!("--node-execution {}", next.id),
+    ] {
+        assert_eq!(received.matches(part).count(), 1, "{received}");
+    }
+    host.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_会話の再開_前回と今回から同じ会話を並行して開いても一度だけ起動する() {
+    // Given
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().to_str().unwrap();
+    let host = host(root.path(), 5);
+    let executable = root.path().join("bin/claude-workflow-fixture");
+    let script = std::fs::read_to_string(&executable).unwrap();
+    std::fs::write(
+        &executable,
+        script.replacen("#!/bin/sh", "#!/bin/sh\necho launch >> \"$0.launches\"", 1),
+    )
+    .unwrap();
+    let id = host.start_session_workflow(path, true).await.unwrap();
+    let session = wait_for_leaf_session_attachment(&host, &id, 0).await;
+    let first = leaf_nodes(&host.execution(&id).await.unwrap().unwrap())[0].clone();
+    let target = owner(path, &session);
+    let mut terminal = host
+        .terminal()
+        .subscribe("initial".into(), target.clone())
+        .await
+        .unwrap();
+    receive_until(&mut terminal, "releash-fixture-input-complete-0").await;
+    associate_provider_session(&host, &mut terminal, &target, "provider-session-1").await;
+    host.submit(&first.id).await.unwrap();
+    emit_provider_stop(&host, &mut terminal, &target, "provider-session-1").await;
+    let current = wait_for_leaf_session_attachment(&host, &id, 1).await;
+    let next = leaf_nodes(&wait_for_node_count(&host, &id, 3).await)[1].clone();
+    assert_eq!(session, current);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !host
+            .execution_fact_event_types(&id)
+            .await
+            .unwrap()
+            .iter()
+            .any(|kind| kind == "session_continuation_admitted")
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    host.terminal().kill(target.clone()).unwrap();
+    assert_eq!(host.active_provider_process_count(), 0);
+    let launches = || {
+        std::fs::read_to_string(executable.with_extension("launches"))
+            .unwrap()
+            .lines()
+            .count()
+    };
+    let before = launches();
+    // When
+    let (old, new) = tokio::join!(
+        host.resume_session_node(&first.id),
+        host.resume_session_node(&next.id)
+    );
+    old.unwrap();
+    new.unwrap();
+    // Then
+    let mut previous = host
+        .terminal()
+        .subscribe("previous".into(), owner(path, &session))
+        .await
+        .unwrap();
+    let mut latest = host
+        .terminal()
+        .subscribe("latest".into(), owner(path, &current))
+        .await
+        .unwrap();
+    host.terminal().write(target, "shared-input\r").unwrap();
+    receive_until(&mut previous, "received-0:shared-input").await;
+    receive_until(&mut latest, "received-0:shared-input").await;
+    assert_eq!(host.active_provider_process_count(), 1);
+    assert_eq!(launches(), before + 1);
     host.shutdown().await.unwrap();
 }

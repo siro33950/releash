@@ -4,12 +4,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
-use super::session_facts::{
-    locate_session, read_session_context, read_session_records, SessionLocation,
-};
+use super::session_facts::{read_session_context, read_session_records, SessionLocation};
 use crate::adaptor::gateway::local_event_store::writer::PreparedNodeEvent;
 use crate::adaptor::gateway::local_event_store::LocalEventStore;
-use crate::adaptor::gateway::workflow::fact_log;
+use crate::adaptor::gateway::local_event_store::{node_events, reader};
+use crate::adaptor::gateway::workflow::{fact_codec, fact_log, stored_definition};
+use crate::domain::agent_session::aggregates::AgentSessionTreeLocation;
 use crate::domain::agent_session::aggregates::{
     AgentSession, AgentSessionLifecycleEvent, AgentSessionRemovalAuthorization,
 };
@@ -17,6 +17,7 @@ use crate::domain::agent_session::repository::{
     AgentSessionRepository, AgentSessionRepositoryError, VersionedAgentSession,
 };
 use crate::domain::agent_session::services::SessionExecutionContext;
+use crate::domain::agent_session::{AcceptedActivityObservation, SessionActivityRecording};
 use crate::domain::agent_session::{
     AgentSessionHistoryGatewayError, AgentSessionOwnershipQuery, ProviderSessionOwnership,
     ProviderSessionOwnershipEvent,
@@ -39,12 +40,11 @@ use crate::domain::workflow::{
 use crate::usecase::provider_lifecycle::ProviderSessionStartTransaction;
 
 struct TitleSessionTree {
-    head: i64,
     facts: crate::domain::agent_session::services::TreeSessionFacts,
     locations: BTreeMap<String, (SessionLocation, i64)>,
     candidates: Vec<VersionedAgentSession>,
 }
-type TitleSessionCache = BTreeMap<String, TitleSessionTree>;
+type TitleSessionCache = BTreeMap<String, (i64, Option<TitleSessionTree>)>;
 
 /// 統一 Node 事実ログを正とする AgentSession repository。
 ///
@@ -53,6 +53,7 @@ type TitleSessionCache = BTreeMap<String, TitleSessionTree>;
 /// provider session の所有権（ownership）と provider lifecycle は従来の
 /// commit 機構のまま（実世界突合の材料としてスコープ外で存続）。
 pub struct LocalAgentSessionRepository {
+    attachments: fact_log::SessionAttachmentCache,
     title_sessions: tokio::sync::Mutex<TitleSessionCache>,
     repository: Arc<dyn LocalEventTransactionRepository>,
     installation_id: String,
@@ -73,6 +74,7 @@ impl LocalAgentSessionRepository {
         let repository: Arc<dyn LocalEventTransactionRepository> = store.clone();
         let installation_id = store.installation_id().to_string();
         Self {
+            attachments: Default::default(),
             title_sessions: Default::default(),
             repository,
             installation_id,
@@ -80,25 +82,85 @@ impl LocalAgentSessionRepository {
         }
     }
 
+    #[cfg(feature = "test-support")]
+    pub async fn cached_title_head_only(&self, tree_id: &str) -> bool {
+        matches!(
+            self.title_sessions.lock().await.get(tree_id),
+            Some((_, None))
+        )
+    }
+
+    async fn refresh_title_sessions(
+        backend: &fact_log::FactLogReadBackend,
+        tree_id: &str,
+        previous: Option<TitleSessionTree>,
+        after: i64,
+        head: i64,
+    ) -> Result<Option<TitleSessionTree>, AgentSessionRepositoryError> {
+        let after = if previous.is_some() { after } else { 0 };
+        let mut tree = previous.unwrap_or_else(|| TitleSessionTree {
+            facts: crate::domain::agent_session::services::TreeSessionFacts::new(tree_id),
+            locations: BTreeMap::new(),
+            candidates: Vec::new(),
+        });
+        let id = tree_id.to_owned();
+
+        let rows = backend
+            .run_indexed(move |connection| {
+                node_events::title_session_delta(connection, &id, after, head)
+                    .map_err(|error| reader::storage_unavailable(&error))
+            })
+            .await?;
+        for record in fact_log::decode_session_rows(rows)? {
+            tree.facts
+                .push(&record)
+                .map_err(|_| AgentSessionRepositoryError::Corrupt)?;
+            if record.meta.kind == crate::domain::workflow::NodeKindName::Session {
+                tree.locations.insert(
+                    record.meta.node_execution_id.to_string(),
+                    (SessionLocation::from_meta(&record.meta), record.seq),
+                );
+            }
+        }
+        tree.candidates.clear();
+        for (id, view) in tree.facts.views() {
+            if view.is_open() && view.provider_session_id().is_some() {
+                let node = tree
+                    .facts
+                    .connections()
+                    .current_node(&id)
+                    .ok_or(AgentSessionRepositoryError::Corrupt)?;
+                let (location, seq) = tree
+                    .locations
+                    .get(node.as_str())
+                    .ok_or(AgentSessionRepositoryError::Corrupt)?;
+                let context = read_session_context(backend, location).await?;
+                tree.candidates
+                    .push(restore_session_view(&id, &tree.facts, &context, *seq)?);
+            }
+        }
+
+        Ok((!tree.candidates.is_empty()).then_some(tree))
+    }
+
     async fn locate(
         &self,
         session_id: &str,
     ) -> Result<Option<SessionLocation>, AgentSessionRepositoryError> {
-        locate_session(
-            &fact_log::FactLogReadBackend::Live(Arc::clone(&self.store)),
-            session_id,
-        )
-        .await
-        .map_err(AgentSessionRepositoryError::from)
+        let record = self
+            .attachments
+            .locate(
+                &fact_log::FactLogReadBackend::Live(Arc::clone(&self.store)),
+                session_id,
+            )
+            .await?;
+        Ok(record.map(|record| SessionLocation::from_meta(&record.meta)))
     }
 
     async fn recording_location(
         &self,
-        session: &AgentSession,
+        location: &AgentSessionTreeLocation,
     ) -> Result<SessionLocation, AgentSessionRepositoryError> {
-        use crate::adaptor::gateway::local_event_store::{node_events, reader};
-
-        let location = session.tree_location();
         let node_id = location.node_execution_id().to_owned();
         let row = self
             .store
@@ -172,11 +234,6 @@ impl LocalAgentSessionRepository {
                     })
                 }
                 AgentSessionLifecycleEvent::Resumed => NodeFact::ResumeRequested,
-                AgentSessionLifecycleEvent::ActivityObserved { activity } => {
-                    NodeFact::AgentActivityObserved(AgentActivityObservedFact {
-                        activity: *activity,
-                    })
-                }
                 AgentSessionLifecycleEvent::SessionNodeRenamed { name } => {
                     NodeFact::SessionNodeRenamed(SessionNodeRenamedFact {
                         name: name.as_str().to_string(),
@@ -551,7 +608,7 @@ impl AgentSessionRepository for LocalAgentSessionRepository {
     async fn find_for_activity(
         &self,
         session_id: &str,
-    ) -> Result<Option<VersionedAgentSession>, AgentSessionRepositoryError> {
+    ) -> Result<Option<SessionActivityRecording>, AgentSessionRepositoryError> {
         if session_id.trim().is_empty() {
             return Err(AgentSessionRepositoryError::InvalidRequest);
         }
@@ -559,16 +616,45 @@ impl AgentSessionRepository for LocalAgentSessionRepository {
             return Ok(None);
         };
         let backend = fact_log::FactLogReadBackend::Live(self.store.clone());
-        let records = super::session_facts::read_tree_session_records(
-            &backend,
-            &location.tree_id,
+        let node_id = location.node_execution_id.to_string();
+        let (root, mut rows) = backend
+            .run_indexed(move |connection| {
+                let root = node_events::first_row_of_tree(connection, &location.tree_id)
+                    .map_err(|error| reader::storage_unavailable(&error))?;
+                let mut rows = Vec::new();
+                for kind in fact_codec::activity_event_types() {
+                    if let Some(row) = node_events::latest_row_for_node_with_event_types(
+                        connection,
+                        &node_id,
+                        &[kind],
+                    )
+                    .map_err(|error| reader::storage_unavailable(&error))?
+                    {
+                        rows.push(row);
+                    }
+                }
+                Ok((root, rows))
+            })
+            .await?;
+        let root = root.ok_or(AgentSessionRepositoryError::Corrupt)?;
+        let header = stored_definition::read_tree_header(&root.detail)
+            .map_err(|_| AgentSessionRepositoryError::Corrupt)?
+            .ok_or(AgentSessionRepositoryError::Corrupt)?;
+        let target = AgentSessionTreeLocation::for_agent_session(
+            root.tree_id,
             location.node_execution_id.to_string(),
-            true,
+            header.launched_as,
+            session_id,
         )
-        .await?;
-        self.derive_session(session_id, &location, &records)
-            .await
-            .map(Some)
+        .map_err(|_| AgentSessionRepositoryError::Corrupt)?;
+        rows.sort_by_key(|row| row.seq);
+        let records = fact_log::decode_session_rows(rows)?;
+        Ok(Some(SessionActivityRecording::restore(
+            session_id.to_owned(),
+            target,
+            crate::domain::workspace_tree::WorkspaceIdentity::new(header.workspace_identity),
+            records.iter().map(|record| &record.fact),
+        )))
     }
 
     async fn list_open_for_provider_session_title(
@@ -583,55 +669,23 @@ impl AgentSessionRepository for LocalAgentSessionRepository {
         let mut updated = BTreeMap::new();
         let mut sessions = Vec::new();
         for (tree_id, head) in heads {
-            let mut tree = cache.remove(&tree_id).unwrap_or_else(|| TitleSessionTree {
-                head: 0,
-                facts: crate::domain::agent_session::services::TreeSessionFacts::new(&tree_id),
-                locations: BTreeMap::new(),
-                candidates: Vec::new(),
-            });
-            if tree.head != head {
-                let id = tree_id.clone();
-                let after = tree.head;
-                let rows = backend.run_indexed(move |connection| {
-                    crate::adaptor::gateway::local_event_store::node_events::title_session_delta(connection, &id, after, head)
-                        .map_err(|error| crate::adaptor::gateway::local_event_store::reader::storage_unavailable(&error))
-                }).await?;
-                for record in super::session_facts::decode_session_rows(rows)? {
-                    tree.facts
-                        .push(&record)
-                        .map_err(|_| AgentSessionRepositoryError::Corrupt)?;
-                    if record.meta.kind == crate::domain::workflow::NodeKindName::Session {
-                        tree.locations.insert(
-                            record.meta.node_execution_id.to_string(),
-                            (SessionLocation::from_meta(&record.meta), record.seq),
-                        );
+            let (after, previous) = cache.remove(&tree_id).unwrap_or_default();
+            let current = if head == after {
+                previous
+            } else {
+                match Self::refresh_title_sessions(&backend, &tree_id, previous, after, head).await
+                {
+                    Ok(tree) => tree,
+                    Err(error) => {
+                        log::warn!("failed to read provider session title candidates for {tree_id}: {error:?}");
+                        continue;
                     }
                 }
-                tree.candidates.clear();
-                for (id, view) in tree.facts.views() {
-                    if view.is_open() && view.provider_session_id().is_some() {
-                        let node = tree
-                            .facts
-                            .connections()
-                            .current_node(&id)
-                            .ok_or(AgentSessionRepositoryError::Corrupt)?;
-                        let (location, seq) = tree
-                            .locations
-                            .get(node.as_str())
-                            .ok_or(AgentSessionRepositoryError::Corrupt)?;
-                        let context = read_session_context(&backend, location).await?;
-                        tree.candidates.push(restore_session_view(
-                            &id,
-                            &tree.facts,
-                            &context,
-                            *seq,
-                        )?);
-                    }
-                }
-                tree.head = head;
+            };
+            if let Some(tree) = &current {
+                sessions.extend(tree.candidates.iter().cloned());
             }
-            sessions.extend(tree.candidates.iter().cloned());
-            updated.insert(tree_id, tree);
+            updated.insert(tree_id, (head, current));
         }
         *cache = updated;
         sessions.sort_by(|left, right| left.session().id().cmp(right.session().id()));
@@ -649,36 +703,31 @@ impl AgentSessionRepository for LocalAgentSessionRepository {
 
     async fn save_activity(
         &self,
-        session: VersionedAgentSession,
+        observation: AcceptedActivityObservation,
         caller_request_id: &str,
-    ) -> Result<VersionedAgentSession, AgentSessionRepositoryError> {
+    ) -> Result<(), AgentSessionRepositoryError> {
         if caller_request_id.trim().is_empty() {
             return Err(AgentSessionRepositoryError::InvalidRequest);
         }
-        let previous_revision = session.revision();
-        let mut session = session.into_session();
-        let pending = session.take_uncommitted_events();
-        if !matches!(
-            pending.as_slice(),
-            [AgentSessionLifecycleEvent::ActivityObserved { .. }]
-        ) {
-            return Err(AgentSessionRepositoryError::InvalidRequest);
-        }
-        let location = self.recording_location(&session).await?;
-        let rows = self.session_event_rows(&location, session.id(), &session, &pending)?;
+        let location = self.recording_location(observation.location()).await?;
+        let fact = NodeFact::AgentActivityObserved(AgentActivityObservedFact {
+            activity: observation.activity(),
+        });
+        let pending = fact_log::pending_single_fact(&location.meta(), &fact, now_ms())
+            .map_err(|_| AgentSessionRepositoryError::Corrupt)?;
         self.commit_provider_batch(
-            session.id(),
-            Vec::new(),
+            observation.agent_session_id(),
+            vec![],
             None,
-            rows,
+            vec![PreparedNodeEvent {
+                row: pending.row,
+                timestamp_ms: pending.timestamp_ms,
+                expect_tree_absent: false,
+            }],
             caller_request_id,
             "activity",
         )
-        .await?;
-        Ok(VersionedAgentSession::restored(
-            session,
-            previous_revision.saturating_add(1),
-        ))
+        .await
     }
 
     async fn save_provider_session_title(
@@ -698,7 +747,7 @@ impl AgentSessionRepository for LocalAgentSessionRepository {
         ) {
             return Err(AgentSessionRepositoryError::InvalidRequest);
         }
-        let location = self.recording_location(&session).await?;
+        let location = self.recording_location(session.tree_location()).await?;
         let rows = self.session_event_rows(&location, session.id(), &session, &pending)?;
         self.commit_provider_batch(
             session.id(),
@@ -798,7 +847,7 @@ impl ProviderSessionStartTransaction for LocalAgentSessionRepository {
         {
             return Err(AgentSessionRepositoryError::InvalidRequest);
         }
-        let location = self.recording_location(&session).await?;
+        let location = self.recording_location(session.tree_location()).await?;
         // provider session の新規関連付けは所有権の CAS を先に通す。
         let claimed_provider_session_id = pending.iter().find_map(|event| match event {
             AgentSessionLifecycleEvent::ProviderSessionAssociated {

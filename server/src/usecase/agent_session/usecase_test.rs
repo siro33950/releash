@@ -26,6 +26,43 @@ mod memory_tests {
         .unwrap()
     }
 
+    #[tokio::test]
+    async fn test_活動観測_保存に成功した変化だけを適用し同じ値を再保存しない() {
+        use crate::domain::agent_session::{
+            aggregates::AgentSessionMutationOutcome, AgentSessionActivity::Working,
+        };
+        // Given
+        let repository = Arc::new(FailingSaveRepository::new(session()));
+        let (usecase, _) = send_usecase(repository.clone(), vec![]);
+        // When
+        let failure = usecase
+            .observe_activity("session", Working, "failure")
+            .await;
+        repository
+            .save_success
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let applied = usecase
+            .observe_activity("session", Working, "first")
+            .await
+            .unwrap();
+        let duplicate = usecase
+            .observe_activity("session", Working, "second")
+            .await
+            .unwrap();
+        // Then
+        assert!(matches!(
+            failure,
+            Err(AgentSessionUsecaseError::Unavailable)
+        ));
+        assert_eq!(applied.worktree_path, "/repo");
+        assert_eq!(applied.outcome, AgentSessionMutationOutcome::Applied);
+        assert_eq!(
+            duplicate.outcome,
+            AgentSessionMutationOutcome::AlreadyApplied
+        );
+        assert_eq!(repository.observations.lock().unwrap().len(), 1);
+    }
+
     fn thread(id: &str) -> Thread {
         Thread {
             id: id.into(),

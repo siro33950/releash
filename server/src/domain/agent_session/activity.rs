@@ -1,4 +1,7 @@
 use crate::domain::workflow::NodeFact;
+use crate::domain::workspace_tree::WorkspaceIdentity;
+
+use super::aggregates::AgentSessionTreeLocation;
 
 /// AgentSession が今していること。行の表示状態のうち、Session が出す色のもとになる。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -70,3 +73,102 @@ impl SessionActivity {
         }
     }
 }
+
+/// 活動の観測を受け付けるために読む、AgentSession の一部。
+///
+/// 持つのは、活動を記録する先（AgentSession をいま使っている NodeExecution）、workspace、
+/// その NodeExecution に記録された事実から分かる活動だけである。lifecycle も、会話の関連付けも持たない。
+/// 活動の観測は、provider の通知のたびに届く。AgentSession の全体を読み込まずに受け付けるために、
+/// この型を使う。活動の観測を受け付ける規則は、この型だけが持つ。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionActivityRecording {
+    agent_session_id: String,
+    location: AgentSessionTreeLocation,
+    workspace: WorkspaceIdentity,
+    activity: Option<SessionActivity>,
+}
+
+impl SessionActivityRecording {
+    /// AgentSession `agent_session_id` をいま使っている NodeExecution `location` に記録された事実
+    /// `facts` から復元する。
+    ///
+    /// `facts` には、その NodeExecution の、活動の観測（`AgentActivityObserved`）、Stop の受領
+    /// （`StopReceived`）、会話の再開（`ResumeRequested`）を、記録された順に渡す。それぞれ最後の 1 件で
+    /// 足りる。活動の観測は、それより前の事実の結果を上書きするからである。ほかの事実は、渡しても
+    /// 結果を変えない。
+    /// 活動の観測が 1 件も無いとき、活動は分からない。その AgentSession は、前の NodeExecution の間に
+    /// 観測した活動を引き継いでいるが、ここでは前の NodeExecution の事実を読まないからである。
+    pub fn restore<'a>(
+        agent_session_id: String,
+        location: AgentSessionTreeLocation,
+        workspace: WorkspaceIdentity,
+        facts: impl IntoIterator<Item = &'a NodeFact>,
+    ) -> Self {
+        let activity = facts.into_iter().fold(None, |activity, fact| match fact {
+            NodeFact::AgentActivityObserved(_) => Some(SessionActivity::after_fact(
+                activity.unwrap_or_default(),
+                fact,
+            )),
+            _ => activity.map(|activity: SessionActivity| activity.after_fact(fact)),
+        });
+        Self {
+            agent_session_id,
+            location,
+            workspace,
+            activity,
+        }
+    }
+
+    pub fn workspace(&self) -> &WorkspaceIdentity {
+        &self.workspace
+    }
+
+    /// 活動 `activity` の観測を受け付ける。
+    ///
+    /// 活動が分かっていて、`activity` と同じで、会話を再開してからの観測が済んでいれば、None を返す。
+    /// 記録するものは無い。それ以外は、記録する観測を返す。
+    /// 会話を再開してから最初の観測は、活動が同じでも記録する。行の色が、その記録で、
+    /// プロセスが居なくなる前の活動から決めた色から、今の活動の色に変わるからである。
+    /// 活動が分からないときも、記録する。
+    pub fn observe(self, activity: AgentSessionActivity) -> Option<AcceptedActivityObservation> {
+        if self
+            .activity
+            .is_some_and(|current| current == current.observed(activity))
+        {
+            return None;
+        }
+        Some(AcceptedActivityObservation {
+            agent_session_id: self.agent_session_id,
+            location: self.location,
+            activity,
+        })
+    }
+}
+
+/// 受け付けた活動の観測。`SessionActivityRecording::observe` だけが作る。
+///
+/// 記録する先は、`location` の実行木と NodeExecution である。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcceptedActivityObservation {
+    agent_session_id: String,
+    location: AgentSessionTreeLocation,
+    activity: AgentSessionActivity,
+}
+
+impl AcceptedActivityObservation {
+    pub fn agent_session_id(&self) -> &str {
+        &self.agent_session_id
+    }
+
+    pub fn location(&self) -> &AgentSessionTreeLocation {
+        &self.location
+    }
+
+    pub fn activity(&self) -> AgentSessionActivity {
+        self.activity
+    }
+}
+
+#[cfg(test)]
+#[path = "activity_test.rs"]
+mod activity_tests;

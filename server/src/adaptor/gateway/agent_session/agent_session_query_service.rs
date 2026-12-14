@@ -4,12 +4,11 @@ use super::session_facts::{
     locate_session, read_session_context, read_session_records, SessionLocation,
 };
 use crate::adaptor::gateway::local_event_store::LocalEventStore;
-use crate::adaptor::gateway::workflow::fact_log::FactLogReadBackend;
+use crate::adaptor::gateway::workflow::fact_log::{self, FactLogReadBackend};
 use crate::domain::agent_session::aggregates::{
     derive_agent_session_operations, AgentSessionLifecycle, AgentSessionOperations,
 };
-use crate::domain::agent_session::services::SessionExecutionContext;
-use crate::domain::workflow::NodeFactRecord;
+use crate::domain::agent_session::services::{SessionExecutionContext, TreeSessionFacts};
 use crate::usecase::agent_session::{
     AgentSessionItemDto, AgentSessionLifecycleDto, AgentSessionOperationsDto,
     AgentSessionQueryError, AgentSessionQueryService, AgentSessionTreeLocationDto,
@@ -43,17 +42,19 @@ impl LocalAgentSessionQueryService {
         else {
             return Ok(None);
         };
-        let context = read_session_context(backend, &location)
-            .await
-            .map_err(AgentSessionQueryError::from)?;
-        let records = read_session_records(backend, &location)
-            .await
-            .map_err(AgentSessionQueryError::from)?;
+        let records = read_session_records(backend, &location).await?;
+        let facts = super::session_facts::session_facts(&location.tree_id, &records)?;
+        let Some(current) =
+            fact_log::current_session_attachment(&facts, &records, agent_session_id)
+        else {
+            return Ok(None);
+        };
+        let context =
+            read_session_context(backend, &SessionLocation::from_meta(&current.meta)).await?;
         Ok(Some(agent_session_item_from_facts(
             agent_session_id,
-            &location,
+            &facts,
             &context,
-            &records,
         )?))
     }
 }
@@ -70,11 +71,10 @@ impl AgentSessionQueryService for LocalAgentSessionQueryService {
 
 fn agent_session_item_from_facts(
     session_id: &str,
-    location: &SessionLocation,
+    facts: &TreeSessionFacts,
     context: &SessionExecutionContext,
-    records: &[NodeFactRecord],
 ) -> Result<AgentSessionItemDto, AgentSessionQueryError> {
-    let derived = super::session_facts::session_facts(&location.tree_id, records)?
+    let derived = facts
         .session_fields(session_id, context)
         .map_err(|_| AgentSessionQueryError::Corrupt)?;
     let view = derived.session_facts();

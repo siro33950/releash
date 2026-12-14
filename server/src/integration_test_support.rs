@@ -75,12 +75,10 @@ pub mod persistence {
     pub use crate::adaptor::gateway::local_event_store::node_events::first_root_rows_for_trees;
     pub use crate::adaptor::gateway::local_event_store::node_events::first_row_for_tree_with_event_types;
     pub use crate::adaptor::gateway::local_event_store::node_events::first_row_of_tree;
-    pub use crate::adaptor::gateway::local_event_store::node_events::latest_root_rows_for_trees;
     pub use crate::adaptor::gateway::local_event_store::node_events::latest_row_for_node_with_event_types;
     pub use crate::adaptor::gateway::local_event_store::node_events::list_tree_roots;
     pub use crate::adaptor::gateway::local_event_store::node_events::read_tree;
     pub use crate::adaptor::gateway::local_event_store::node_events::read_tree_after;
-    pub use crate::adaptor::gateway::local_event_store::node_events::rows_for_event_types;
     pub use crate::adaptor::gateway::local_event_store::node_events::tree_heads;
     pub use crate::adaptor::gateway::local_event_store::node_events::tree_root_identities;
     pub use crate::adaptor::gateway::local_event_store::node_events::NewNodeEventRow;
@@ -594,6 +592,9 @@ pub mod review {
     pub use crate::domain::code::value_objects::review::ReviewBase;
 }
 pub mod sessions {
+    pub fn resume_options(session: &AgentSession) -> ProviderLaunchOptions {
+        authorized_resume(session).launch().options().clone()
+    }
     pub fn authorized_resume(
         session: &AgentSession,
     ) -> crate::domain::agent_session::aggregates::AuthorizedResume {
@@ -717,7 +718,6 @@ pub mod sessions {
     pub use crate::usecase::agent_session::agent_session_launch::WorktreeMutationAdmission;
     pub use crate::usecase::agent_session::agent_session_lifecycle::AgentSessionGarbageCollectionOutcome;
     pub use crate::usecase::agent_session::agent_session_lifecycle::AgentSessionLifecycleUsecase;
-    pub use crate::usecase::agent_session::agent_session_lifecycle::AgentSessionLifecycleUsecaseError;
     pub use crate::usecase::agent_session::agent_session_lifecycle::AgentSessionOpenOutcome;
     pub use crate::usecase::agent_session::agent_session_query::AgentSessionItemDto;
     pub use crate::usecase::agent_session::agent_session_query::AgentSessionLifecycleDto;
@@ -728,6 +728,7 @@ pub mod sessions {
     pub use crate::usecase::agent_session::agent_session_read::AgentSessionGarbageCollectionPort;
     pub use crate::usecase::agent_session::agent_session_read::AgentSessionReadUsecase;
     pub use crate::usecase::agent_session::provider_availability::ProviderAvailabilityUsecase;
+    pub use crate::usecase::agent_session::resume::AgentSessionLifecycleUsecaseError;
     pub use crate::usecase::agent_session::test_helpers::FakeProviderExecutableConfigRepository;
     pub use crate::usecase::agent_session::test_helpers::FakeProviderExecutableProbeGateway;
     pub use crate::usecase::agent_session::usecase::AgentSessionUsecase;
@@ -1098,7 +1099,6 @@ pub mod workflow {
     pub use crate::adaptor::gateway::workflow::fact_codec::event_type;
     pub use crate::adaptor::gateway::workflow::fact_log::append_fact_batch_for_seed;
     pub use crate::adaptor::gateway::workflow::fact_log::append_pending_rows;
-    pub use crate::adaptor::gateway::workflow::fact_log::append_single_fact;
     pub use crate::adaptor::gateway::workflow::fact_log::fold_tree_from;
     pub use crate::adaptor::gateway::workflow::fact_log::list_tree_ids;
     pub use crate::adaptor::gateway::workflow::fact_log::node_meta_from_row;
@@ -1109,6 +1109,7 @@ pub mod workflow {
     pub use crate::adaptor::gateway::workflow::fact_log::FactLogReadBackend;
     pub use crate::adaptor::gateway::workflow::fact_log::FactReadError;
     pub use crate::adaptor::gateway::workflow::fact_log::PendingFactRow;
+    pub use crate::adaptor::gateway::workflow::fact_log::{append_facts, append_single_fact};
     pub use crate::adaptor::gateway::workflow::lua::field_span::MAX_SPAN_SOURCE_BYTES;
     pub use crate::adaptor::gateway::workflow::lua::handle;
     pub use crate::adaptor::gateway::workflow::lua::load_lua_workflow;
@@ -1277,7 +1278,7 @@ pub mod workflow {
     pub use crate::domain::workflow::{Facet, WorkflowDefinition};
     pub use crate::domain::workflow::{WorkflowDefinitionContent, WorkflowDefinitionName};
 
-    pub use crate::domain::agent_session::AgentSessionActivity;
+    pub use crate::domain::agent_session::{AgentSessionActivity, SessionActivity};
     pub use crate::domain::workflow::value_objects::failure::NodeExecutionFailureKind;
     pub use crate::domain::workflow::value_objects::ids::ExecutionTreeId;
     pub use crate::domain::workflow::value_objects::node_execution::ExecutionParentRef;

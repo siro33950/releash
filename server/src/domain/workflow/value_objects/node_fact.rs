@@ -156,9 +156,21 @@ impl ConversationInheritance {
     /// 会話を引き継がない定義の NodeExecution（`Never`）では数える。完了するとプロセスを止めるので、
     /// 後の呼び出しに Stop が届くことは無い。
     pub(crate) fn stop_before_submit(&self) -> super::StopBeforeSubmit {
+        if self.reuses_conversation() {
+            super::StopBeforeSubmit::NotCounted
+        } else {
+            super::StopBeforeSubmit::Counted
+        }
+    }
+
+    /// 会話を呼び出しの間で再利用する定義の NodeExecution か。
+    ///
+    /// `Fresh` と `Successor` が当たる。`Never` は当たらない。実際に前の会話を引き継いだかは表さない。
+    /// 行の Terminal の対象、終端になった Session を止める時機、提出より前の Stop の扱いが、この値で分かれる。
+    pub(crate) fn reuses_conversation(&self) -> bool {
         match self {
-            Self::Never { .. } => super::StopBeforeSubmit::Counted,
-            Self::Fresh { .. } | Self::Successor { .. } => super::StopBeforeSubmit::NotCounted,
+            Self::Never { .. } => false,
+            Self::Fresh { .. } | Self::Successor { .. } => true,
         }
     }
 }
@@ -614,6 +626,16 @@ impl NodeFact {
     pub fn terminal_state(&self) -> Option<super::RuntimeExecutionState> {
         match self {
             Self::ExecutionCompleted => Some(super::RuntimeExecutionState::Completed),
+            _ => None,
+        }
+    }
+
+    /// NodeExecution を Session に接続する事実なら、接続する Session の ID を返す。
+    /// 該当する事実は、接続（`SessionAttached`）と引き継ぎ（`SessionInherited`）だけである。
+    pub fn connecting_session_id(&self) -> Option<&str> {
+        match self {
+            Self::SessionAttached(fact) => Some(&fact.session_id),
+            Self::SessionInherited(fact) => Some(&fact.session_id),
             _ => None,
         }
     }

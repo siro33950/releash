@@ -36,6 +36,11 @@ final class SessionTabPaneTests: IntegrationTestCase {
     try await eventuallyView(host) {
       host.texts().contains("Sessionは停止しています")
     }
+    try await eventually { http.requests("OpenAgentSession").count == 1 }
+    // When
+    model.openRoot(root)
+    // Then
+    try await eventually { http.requests("OpenAgentSession").count == 2 }
     for _ in 0..<20 {
       try await Task.sleep(for: .milliseconds(50))
       XCTAssertEqual(model.panes.controller.allTabIds, [tab])
@@ -392,6 +397,7 @@ final class SessionTabPaneTests: IntegrationTestCase {
       $0.deferOpenSession = true
     }
     host.window.contentView = content
+    model.openNode(.session, id: "agent", title: "Session")
     try await eventuallyView(host) {
       http.state.withLock { $0.pendingOpenSession != nil }
         && host.texts().contains("OpenAgentSession failed")
@@ -583,7 +589,7 @@ final class SessionTabPaneTests: IntegrationTestCase {
       XCTAssertEqual(model.panes.controller.allPaneIds, [first, second])
       XCTAssertEqual(model.panes.controller.focusedPaneId, first)
       XCTAssertEqual(model.panes.controller.selectedTab(inPane: first)?.id, existing)
-      XCTAssertEqual(http.requests("OpenAgentSession").count, opens)
+      try await eventually { http.requests("OpenAgentSession").count == opens + 1 }
       XCTAssertEqual(
         model.terminalAttachment(path: "/repo", id: "agent", agent: true), attachment)
       XCTAssertEqual(
@@ -638,6 +644,7 @@ final class SessionTabPaneTests: IntegrationTestCase {
           && $0.subscriptions.contains { $0.target == "terminal" && $0.args == ["/repo", "agent"] }
       }
     }
+    XCTAssertTrue(http.requests("OpenAgentSession").isEmpty)
     // When: 起動の応答が届き、画面がその会話のタブを選ぶ（startSession の後半）
     var selection = Releash_Client_V1_SessionSelection()
     selection.agentSessionID = "agent"

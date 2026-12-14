@@ -199,6 +199,44 @@ impl WorkflowDefinitionRepository for AcceptanceWorkflowDefinitionResolver {
         name: &WorkflowDefinitionName,
     ) -> Result<WorkflowDefinitionContent, WorkflowError> {
         let workflow_name = name.as_str();
+        if matches!(workflow_name, "singleton-loop" | "retry-agent") {
+            use crate::domain::workflow::{
+                value_objects::{InputSourceRef, SessionLifetime},
+                InputParam, Rule, SequenceSpec,
+            };
+            let mut agent =
+                acceptance_session_node("agent", ProviderKind::Claude, NodeCompletion::default());
+            agent.input.push(InputParam {
+                name: "context".into(),
+                contract: None,
+            });
+            let mut child = ChildEntry::reference("agent");
+            child
+                .inputs
+                .push(("context".into(), InputSourceRef::new("request")));
+            if workflow_name == "singleton-loop" {
+                let NodeKind::Session(session) = &mut agent.kind else {
+                    unreachable!()
+                };
+                session.lifetime = SessionLifetime::Singleton;
+                child.rules = Some(vec![Rule::Next("agent".into())]);
+            }
+            let main = NodeDefinition {
+                name: "main".into(),
+                kind: NodeKind::Sequence(SequenceSpec {
+                    entry: None,
+                    children: vec![child],
+                }),
+                ..Default::default()
+            };
+            return Ok(WorkflowDefinitionContent {
+                name: workflow_name.into(),
+                description: "Session acceptance".into(),
+                nodes: vec![main, agent],
+                entry: "main".into(),
+                ..Default::default()
+            });
+        }
         if workflow_name == DEFAULT_CAP_FANOUT_CLAUDE_WORKFLOW {
             let child_names = (0..DEFAULT_CAP_FANOUT_CHILDREN)
                 .map(|index| format!("review-{index:02}"))
@@ -760,6 +798,22 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
         };
         self.start_named_workflow(worktree_path, workflow_name)
             .await
+    }
+
+    pub async fn start_session_workflow(
+        &self,
+        path: &str,
+        singleton: bool,
+    ) -> Result<String, String> {
+        self.start_named_workflow(
+            path,
+            if singleton {
+                "singleton-loop"
+            } else {
+                "retry-agent"
+            },
+        )
+        .await
     }
 
     async fn start_named_workflow(

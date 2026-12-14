@@ -540,3 +540,7 @@ impl ExecutionProgressUsecase {
         self.commit_prepared_composite(id, node).await
     }
 }
+
+#[cfg(test)]
+#[path = "node_start_test.rs"]
+mod node_start_tests;

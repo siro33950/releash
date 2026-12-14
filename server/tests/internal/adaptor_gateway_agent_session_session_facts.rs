@@ -288,6 +288,8 @@ nodes:
     session:
       provider: codex
       lifetime: singleton
+      model: model-a
+      permission: bypass
 ",
     )
     .unwrap()
@@ -384,4 +386,154 @@ pub async fn test_session読取_専用worktreeを持つ親の下で接続したs
         &workflow_location(ISOLATED_TREE, "next")
     );
     assert_eq!(inherited.session().worktree_path(), isolated.path);
+}
+
+#[tokio::test]
+async fn test_再開の起動_保存した定義からモデルと権限を復元する() {
+    use releashd::test_support::integration::{sessions::*, workflow::SessionPermission};
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _, _, _) = isolated_session(&dir).await;
+    let repo = LocalAgentSessionRepository::new(store);
+    let mut current = repo.find("agent").await.unwrap().unwrap();
+    current
+        .session_mut()
+        .associate_provider_session("history", None)
+        .unwrap();
+    current.session_mut().observe_provider_process_exit(Some(0));
+    repo.save(current, "pause").await.unwrap();
+    // When
+    let restored = repo.find("agent").await.unwrap().unwrap();
+    let options = resume_options(restored.session());
+    // Then
+    assert_eq!(
+        options,
+        ProviderLaunchOptions::new(Some("model-a".into()), Some(SessionPermission::Bypass))
+    );
+}
+
+#[tokio::test]
+async fn test_引き継ぎ_実行木の追記後に索引から三回目の接続先を引いて停止中も記録する() {
+    use releashd::test_support::integration::{sessions::*, workflow::*};
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _, next, inheritance) = isolated_session(&dir).await;
+    let repo = LocalAgentSessionRepository::new(store.clone());
+    let third = NodeFactMeta {
+        node_execution_id: NodeExecutionId::new("third".into()).unwrap(),
+        attempt: 3,
+        ..next.clone()
+    };
+    let last = successor_facts(inheritance.clone(), &next.node_execution_id);
+    for (meta, facts) in [(next, inheritance), (third.clone(), last)] {
+        append_facts(
+            &store,
+            &facts.map(|fact| PendingNodeFact {
+                meta: meta.clone(),
+                timestamp: 4.0,
+                fact,
+            }),
+        )
+        .await
+        .unwrap();
+        let recording = repo.find_for_activity("agent").await.unwrap().unwrap();
+        let observation = recording.observe(AgentSessionActivity::Working).unwrap();
+        assert_eq!(
+            observation.location(),
+            &workflow_location(ISOLATED_TREE, meta.node_execution_id.as_str())
+        );
+        repo.save_activity(observation, meta.node_execution_id.as_str())
+            .await
+            .unwrap();
+    }
+    let mut current = repo.find("agent").await.unwrap().unwrap();
+    current.session_mut().observe_provider_process_exit(Some(0));
+    repo.save(current, "pause").await.unwrap();
+    // When
+    let recording = repo.find_for_activity("agent").await.unwrap().unwrap();
+    let observation = recording
+        .observe(AgentSessionActivity::AwaitingAnswer)
+        .unwrap();
+    assert!(matches!(
+        repo.save_activity(observation.clone(), " ").await,
+        Err(AgentSessionRepositoryError::InvalidRequest)
+    ));
+    repo.save_activity(observation, "paused").await.unwrap();
+    // Then
+    let records = read_tree_records(&store, ISOLATED_TREE).await.unwrap();
+    let tail = records.last().unwrap();
+    assert_eq!(tail.meta, third);
+    assert!(
+        matches!(&tail.fact,NodeFact::AgentActivityObserved(event) if event.activity==AgentSessionActivity::AwaitingAnswer)
+    );
+    assert_eq!(
+        repo.find("agent")
+            .await
+            .unwrap()
+            .unwrap()
+            .session()
+            .lifecycle(),
+        AgentSessionLifecycle::Paused
+    );
+}
+
+fn successor_facts(
+    mut last: [releashd::test_support::integration::workflow::NodeFact; 2],
+    previous: &releashd::test_support::integration::workflow::NodeExecutionId,
+) -> [releashd::test_support::integration::workflow::NodeFact; 2] {
+    use releashd::test_support::integration::workflow::{ConversationInheritance, NodeFact};
+    let NodeFact::Started(start) = &mut last[0] else {
+        unreachable!()
+    };
+    let ConversationInheritance::Successor { source, .. } = &mut start.inheritance else {
+        unreachable!()
+    };
+    *source = previous.clone();
+    let NodeFact::SessionInherited(connection) = &mut last[1] else {
+        unreachable!()
+    };
+    connection.source = previous.clone();
+    last
+}
+
+#[tokio::test]
+async fn test_活動の記録先_拒否された接続を引き継いでも現在の接続先は変わらない() {
+    use releashd::test_support::integration::{sessions::*, workflow::*};
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _, next, inheritance) = isolated_session(&dir).await;
+    let repo = LocalAgentSessionRepository::new(store.clone());
+    let rejected = NodeFactMeta {
+        node_execution_id: NodeExecutionId::new("rejected".into()).unwrap(),
+        attempt: 3,
+        ..next.clone()
+    };
+    let following = NodeFactMeta {
+        node_execution_id: NodeExecutionId::new("following".into()).unwrap(),
+        attempt: 4,
+        ..next.clone()
+    };
+    let last = successor_facts(inheritance.clone(), &rejected.node_execution_id);
+    for (meta, facts) in [
+        (&next, inheritance.clone()),
+        (&rejected, inheritance),
+        (&following, last),
+    ] {
+        for fact in facts {
+            append_single_fact(&store, meta, &fact, 5).await.unwrap();
+        }
+    }
+    // When
+    let observation = repo
+        .find_for_activity("agent")
+        .await
+        .unwrap()
+        .unwrap()
+        .observe(AgentSessionActivity::Working)
+        .unwrap();
+    // Then
+    assert_eq!(
+        observation.location(),
+        &workflow_location(ISOLATED_TREE, "next")
+    );
 }

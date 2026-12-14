@@ -36,3 +36,13 @@ mod ids_tests {
         assert_eq!(path.to_string(), "/tmp/repo");
     }
 }
+
+#[test]
+fn test_実行識別子_空文字と空白だけの値を拒む() {
+    // Given
+    let inputs = ["", "  ", "node"];
+    // When
+    let accepted = inputs.map(|id| super::NodeExecutionId::new(id.into()).is_ok());
+    // Then
+    assert_eq!(accepted, [false, false, true]);
+}

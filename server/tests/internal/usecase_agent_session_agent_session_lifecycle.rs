@@ -848,7 +848,20 @@ async fn assert_paused_activity(
         .unwrap()
         .unwrap();
     assert_eq!(session.session().lifecycle(), AgentSessionLifecycle::Paused);
-    assert_eq!(session.session().activity(), expected);
+    let records = releashd::test_support::integration::workflow::read_tree_records(
+        &fixture.context.store,
+        &fixture.workflow_execution_id,
+    )
+    .await
+    .unwrap();
+    let activity = records
+        .iter()
+        .filter(|r| r.meta.node_execution_id.as_str() == fixture.node_execution_id)
+        .fold(
+            releashd::test_support::integration::workflow::SessionActivity::default(),
+            |activity, r| activity.after_fact(&r.fact),
+        );
+    assert_eq!(activity.current(), expected);
 }
 
 #[tokio::test]
@@ -2931,6 +2944,19 @@ pub async fn test_workflowのprovider回復_同じnodeを繰り返し再開し�
     ))
     .await
     .unwrap();
+    let launches = context.launches.launches.lock().unwrap().len();
+    let inputs = input.0.lock().unwrap().len();
+    context
+        .sessions
+        .observe_process_exit("next-agent", Some(0), "exit-next")
+        .await
+        .unwrap();
+    context
+        .sessions
+        .observe_process_exit("workflow-agent", Some(1), "exit-before-failure")
+        .await
+        .unwrap();
+    *context.terminal.presence.lock().unwrap() = ManagedPtyPresence::ConfirmedAbsent;
     port.dispatch_continuation(&continuation(
         "next-agent",
         delegate_origin("next-node", "child-1"),
@@ -2946,12 +2972,12 @@ pub async fn test_workflowのprovider回復_同じnodeを繰り返し再開し�
     .await
     .unwrap();
     assert_eq!(input.0.lock().unwrap().len(), 3);
-    context
-        .sessions
-        .observe_process_exit("workflow-agent", Some(1), "exit-before-failure")
-        .await
-        .unwrap();
-    *context.terminal.presence.lock().unwrap() = ManagedPtyPresence::ConfirmedAbsent;
+    assert_eq!(context.launches.launches.lock().unwrap().len(), launches);
+    assert_eq!(input.0.lock().unwrap().len(), inputs);
+    assert_eq!(
+        *context.terminal.presence.lock().unwrap(),
+        ManagedPtyPresence::ConfirmedAbsent
+    );
     *context.terminal.fail_spawn.lock().unwrap() = true;
     assert!(port
         .resume(

@@ -131,10 +131,6 @@ fn test_agent_session生成_identityとproviderとtree_locationを固定してop
     );
     assert_eq!(session.lifecycle(), AgentSessionLifecycle::Open);
     assert_eq!(
-        session.activity(),
-        AgentSessionActivity::AwaitingInstruction
-    );
-    assert_eq!(
         session.terminal_surface_owner(),
         TerminalSurfaceOwner::session(workspace, "agent-session-1").unwrap()
     );
@@ -181,45 +177,6 @@ fn test_agent_session_event_永続化へ渡したeventを未commit一覧から�
 
     assert_eq!(events.len(), 1);
     assert!(session.uncommitted_events().is_empty());
-}
-
-#[test]
-fn test_agent_session活動観測_異なる値だけを適用してeventを積む() {
-    let mut session = AgentSession::create(
-        "agent-session-1",
-        WorkspaceIdentity::new("/repo"),
-        "/repo/.worktrees/feature",
-        ProviderKind::Claude,
-        Default::default(),
-        standalone_location("agent-session-1"),
-    )
-    .unwrap();
-    session.take_uncommitted_events();
-
-    assert_eq!(
-        session.observe_activity(AgentSessionActivity::Working),
-        AgentSessionMutationOutcome::Applied
-    );
-    assert_eq!(session.activity(), AgentSessionActivity::Working);
-    assert_eq!(
-        session.uncommitted_events(),
-        &[AgentSessionLifecycleEvent::ActivityObserved {
-            activity: AgentSessionActivity::Working,
-        }]
-    );
-
-    session.take_uncommitted_events();
-    assert_eq!(
-        session.observe_activity(AgentSessionActivity::Working),
-        AgentSessionMutationOutcome::AlreadyApplied
-    );
-    assert!(session.uncommitted_events().is_empty());
-
-    assert_eq!(
-        session.observe_activity(AgentSessionActivity::AwaitingAnswer),
-        AgentSessionMutationOutcome::Applied
-    );
-    assert_eq!(session.activity(), AgentSessionActivity::AwaitingAnswer);
 }
 
 #[test]
@@ -655,7 +612,6 @@ fn test_workflow起動由来のroot_sessionも利用者操作とgcを拒否し�
     assert_eq!(session.lifecycle(), AgentSessionLifecycle::Open);
     assert!(session.uncommitted_events().is_empty());
 
-    session.observe_activity(AgentSessionActivity::Working);
     crate::domain::agent_session::test_helpers::archive_derived(&mut session);
 
     assert_eq!(
@@ -841,7 +797,9 @@ fn restored_standalone(session: &AgentSession, activity: AgentSessionActivity) -
         session.provider(),
         Default::default(),
     );
-    AgentSession::restore(tree.session_fields(session.id(), &context).unwrap()).unwrap()
+    let fields = tree.session_fields(session.id(), &context).unwrap();
+    assert_eq!(fields.session_facts().activity().current(), activity);
+    AgentSession::restore(fields).unwrap()
 }
 
 #[test]
@@ -860,7 +818,7 @@ fn test_agent_session導出復元_lifecycleと活動状態を未commit事実な�
     session = restored_standalone(&session, AgentSessionActivity::AwaitingAnswer);
 
     assert_eq!(session.lifecycle(), AgentSessionLifecycle::Paused);
-    assert_eq!(session.activity(), AgentSessionActivity::AwaitingAnswer);
+
     assert!(session.uncommitted_events().is_empty());
 }
 
@@ -1612,31 +1570,24 @@ fn test_agent_session_process終了_exit_code不明は異常終了として記�
 }
 
 #[test]
-fn test_agent_session活動状態_lifecycleとは独立しprocess終了後にも直前の活動を保つ() {
+fn test_セッションの復元_復元後に再開と終了を記録すると再び一時停止する() {
+    // Given
     let mut session = paused_candidate();
-    session.observe_activity(AgentSessionActivity::Working);
-
     crate::domain::agent_session::test_helpers::archive_derived(&mut session);
     assert_eq!(session.lifecycle(), AgentSessionLifecycle::Archived);
-    assert_eq!(session.activity(), AgentSessionActivity::Working);
-
     session.take_uncommitted_events();
-    session = restored_standalone(&session, AgentSessionActivity::AwaitingInstruction);
+    let mut session = restored_standalone(&session, AgentSessionActivity::AwaitingInstruction);
+    // When
     session
         .complete_resume(
             &session.resume_launch(true).unwrap(),
             AgentSessionRecoveryResult::Succeeded,
         )
         .unwrap();
-    assert_eq!(
-        session.activity(),
-        AgentSessionActivity::AwaitingInstruction
-    );
-    session.observe_activity(AgentSessionActivity::Working);
+    assert_eq!(session.lifecycle(), AgentSessionLifecycle::Open);
     session.observe_provider_process_exit(Some(0));
-
+    // Then
     assert_eq!(session.lifecycle(), AgentSessionLifecycle::Paused);
-    assert_eq!(session.activity(), AgentSessionActivity::Working);
 }
 
 #[test]
@@ -1702,7 +1653,6 @@ fn test_agent_session_gc_archiveとrestore後の未知provider記録を削除し
         AgentSessionLifecycle::Paused,
     ] {
         if lifecycle == AgentSessionLifecycle::Archived {
-            session.observe_activity(AgentSessionActivity::AwaitingInstruction);
             crate::domain::agent_session::test_helpers::archive_derived(&mut session);
         } else {
             session = restored_standalone(&session, AgentSessionActivity::AwaitingInstruction);
@@ -1825,4 +1775,61 @@ fn test_agent_session再開_同じproviderの会話でも別のsessionの認可�
         Err(AgentSessionRecoveryError::ProviderSessionUnknown)
     );
     assert_eq!(other.lifecycle(), AgentSessionLifecycle::Paused);
+}
+
+#[test]
+fn test_会話再開_定義のモデルと権限を起動に渡す() {
+    // Given
+    let options = crate::domain::agent_session::ProviderLaunchOptions::new(
+        Some("model-a".into()),
+        Some(crate::domain::workflow::SessionPermission::Bypass),
+    );
+    let mut session = AgentSession::create(
+        "agent",
+        WorkspaceIdentity::new("/repo"),
+        "/repo",
+        ProviderKind::Claude,
+        options.clone(),
+        workflow_location("tree", "next"),
+    )
+    .unwrap();
+    session
+        .associate_provider_session("provider", None)
+        .unwrap();
+    session.observe_provider_process_exit(Some(0));
+    // When
+    let resume = session.resume_launch(true).unwrap();
+    // Then
+    assert_eq!(resume.launch().options(), &options);
+}
+
+#[test]
+fn test_続行指示_以前の宛先か別のセッションなら受理しない() {
+    // Given
+    let mut session = AgentSession::create(
+        "agent",
+        WorkspaceIdentity::new("/repo"),
+        "/repo",
+        ProviderKind::Claude,
+        Default::default(),
+        workflow_location("tree", "next"),
+    )
+    .unwrap();
+    session.take_uncommitted_events();
+    for (id, target) in [("agent", "previous"), ("other", "next")] {
+        let request = continuation(id, delegate_origin(target, "child"), "continue");
+        // When
+        let delivery = session.continuation_delivery(&request);
+        let admission = session.admit_continuation(&request);
+        // Then
+        assert_eq!(
+            delivery,
+            Err(AgentSessionInitialInstructionError::NodeExecutionMismatch)
+        );
+        assert_eq!(
+            admission,
+            Err(AgentSessionInitialInstructionError::NodeExecutionMismatch)
+        );
+        assert!(session.uncommitted_events().is_empty());
+    }
 }

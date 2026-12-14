@@ -10,11 +10,6 @@ pub(crate) use agent_session::{
     AgentSessionRecoveryResult, AgentSessionRemovalAuthorization, AgentSessionTreeLocation,
     AgentSessionTreeLocationError, AuthorizedResume, ContinuationDelivery, ManagedPtyPresence,
 };
-#[allow(
-    unused_imports,
-    reason = "The process decision exposes both rejection types to callers"
-)]
-pub(crate) use agent_session::{AgentSessionProcessRejection, AgentSessionProcessUnavailable};
 pub(crate) use provider_registry::{
     ProviderAvailability, ProviderExecutable, ProviderRegistry, ProviderRegistryEntry,
     ProviderUnavailableReason, ResolvedProviderExecutable,

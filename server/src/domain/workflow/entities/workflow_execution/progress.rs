@@ -452,10 +452,7 @@ impl ExecutionTree {
         if node.execution_id != self.id {
             return None;
         }
-        if matches!(
-            node.inheritance,
-            crate::domain::workflow::value_objects::ConversationInheritance::Never { .. }
-        ) {
+        if !node.inheritance.reuses_conversation() {
             return self.connected_session(&node.id);
         }
         self.terminal_sessions
@@ -517,9 +514,8 @@ impl ExecutionTree {
     /// `presence` は、その NodeExecution の process の有無、`worktree_exists` は
     /// [`Self::retry_worktree_path`] が返した worktree が在るかである。
     /// `retry_worktree_path` が受け付けないときは、その失敗をそのまま返す。
-    /// Command は、worktree が無ければ `WorkflowError::InvalidState`
-    /// （`execution worktree does not exist`）で失敗する。Session は、worktree が無くても受け付ける。
-    /// Session の新しい attempt は、自分の worktree を作り直すからである。
+    /// worktree が無い場合、自分の隔離 worktree を作り直せる Session だけを受け付ける。
+    /// それ以外は WorkflowError::InvalidState（execution worktree does not exist）を返す。
     pub fn admit_retry(
         &self,
         node_execution_id: &NodeExecutionId,
@@ -527,10 +523,7 @@ impl ExecutionTree {
         worktree_exists: bool,
     ) -> Result<(), WorkflowError> {
         self.retry_worktree_path(node_execution_id, presence)?;
-        let recreates_worktree = self
-            .node_execution(node_execution_id)
-            .is_some_and(|node| node.kind == NodeKindName::Session);
-        if !worktree_exists && !recreates_worktree {
+        if !worktree_exists && !self.recreates_worktree(node_execution_id) {
             return Err(WorkflowError::invalid_state(
                 "execution worktree does not exist",
             ));

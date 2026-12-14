@@ -77,6 +77,21 @@ pub(crate) fn terminal_event_types() -> &'static [&'static str] {
     &["execution_completed"]
 }
 
+pub(super) fn started_inheritance(
+    inheritance: Option<ConversationInheritance>,
+    worktree: Option<IsolatedWorktree>,
+) -> ConversationInheritance {
+    inheritance.unwrap_or(ConversationInheritance::Never { worktree })
+}
+
+pub(crate) fn activity_event_types() -> [&'static str; 3] {
+    [
+        AGENT_ACTIVITY_OBSERVED_EVENT_TYPE,
+        STOP_RECEIVED_EVENT_TYPE,
+        event_type(&NodeFact::ResumeRequested),
+    ]
+}
+
 const PROCESS_EXITED_EVENT_TYPE: &str = "process_exited";
 const AGENT_ACTIVITY_OBSERVED_EVENT_TYPE: &str = "agent_activity_observed";
 const STOP_RECEIVED_EVENT_TYPE: &str = "stop_received";
@@ -177,11 +192,10 @@ pub fn decode(event_type: &str, detail: &str) -> Result<NodeFact, NodeFactDecode
             }
             let mut fact: StartedFact = parse(event_type, detail)?;
             let legacy: LegacyWorktree = parse(event_type, detail)?;
-            if legacy.inheritance.is_none() {
-                fact.inheritance = ConversationInheritance::Never {
-                    worktree: legacy.worktree,
-                };
-            }
+            fact.inheritance = started_inheritance(
+                legacy.inheritance.map(|_| fact.inheritance),
+                legacy.worktree,
+            );
             Ok(NodeFact::Started(fact))
         }
         "repository_root_observed" => {

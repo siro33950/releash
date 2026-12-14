@@ -1,6 +1,5 @@
 use releashd::test_support::integration::persistence::first_root_row_of_tree;
 use releashd::test_support::integration::persistence::first_row_for_tree_with_event_types;
-use releashd::test_support::integration::persistence::latest_root_rows_for_trees;
 use releashd::test_support::integration::persistence::read_tree_after;
 use releashd::test_support::integration::persistence::tree_heads;
 use releashd::test_support::integration::persistence::{
@@ -15,7 +14,6 @@ use releashd::test_support::integration::persistence::initialize_schema;
 use releashd::test_support::integration::persistence::latest_row_for_node_with_event_types;
 use releashd::test_support::integration::persistence::list_tree_roots;
 use releashd::test_support::integration::persistence::read_tree;
-use releashd::test_support::integration::persistence::rows_for_event_types;
 use releashd::test_support::integration::persistence::FaultInjector;
 use releashd::test_support::integration::persistence::InitialStoreMetadata;
 use releashd::test_support::integration::persistence::NewNodeEventRow;
@@ -206,55 +204,6 @@ pub(crate) mod latest_row_for_node_with_event_types_tests {
         assert_eq!(latest.seq, 3);
         assert_eq!(latest.node_execution_id, "session-node");
         assert_eq!(latest.event_type, "stop_received");
-    }
-}
-
-pub(crate) mod event_type_access_path_tests {
-    use super::*;
-
-    #[test]
-    pub fn test_event種別一覧_指定した事実集合だけを全node分まとめてnodeとseq順に返す() {
-        // Given: 複数 tree・node の lifecycle 事実と対象外の事実
-        let connection = connection();
-        for (tree_id, node_execution_id, event_type) in [
-            ("tree-b", "node-b", "session_attached"),
-            ("tree-a", "node-a", "started"),
-            ("tree-a", "node-a", "session_attached"),
-            ("tree-a", "node-a", "process_exited"),
-            ("tree-b", "node-b", "submit_received"),
-            ("tree-b", "node-b", "resume_requested"),
-        ] {
-            let mut event = row(tree_id, node_execution_id, None);
-            event.event_type = event_type.to_string();
-            append_node_event(&connection, &event, 10).unwrap();
-        }
-
-        // When: lifecycle に必要な event_type 集合を一度に読む
-        let rows = rows_for_event_types(
-            &connection,
-            &["session_attached", "process_exited", "resume_requested"],
-        )
-        .unwrap();
-
-        // Then: 対象事実だけが node_execution_id・seq の順で返る
-        assert_eq!(
-            rows.iter()
-                .map(|row| {
-                    (
-                        row.node_execution_id.as_str(),
-                        row.seq,
-                        row.event_type.as_str(),
-                    )
-                })
-                .collect::<Vec<_>>(),
-            vec![
-                ("node-a", 2, "session_attached"),
-                ("node-a", 3, "process_exited"),
-                ("node-b", 1, "session_attached"),
-                ("node-b", 3, "resume_requested"),
-            ]
-        );
-        assert!(rows_for_event_types(&connection, &[]).unwrap().is_empty());
     }
 }
 
@@ -472,56 +421,6 @@ pub(crate) mod delete_tree_tests {
         assert!(read_tree(&connection, "tree-1").unwrap().is_empty());
         assert_eq!(read_tree(&connection, "tree-2").unwrap().len(), 1);
     }
-}
-
-#[test]
-pub fn test_archive一括読取_複数chunkでも各treeの最新root事実だけを返す() {
-    // Given
-    let connection = connection();
-    let ids = (0..260)
-        .map(|index| format!("tree-{index:03}"))
-        .collect::<Vec<_>>();
-    for (index, id) in ids.iter().enumerate() {
-        let mut root = row(id, "root", None);
-        root.event_type = "archive_requested".into();
-        append_node_event(&connection, &root, 1).unwrap();
-        if index % 2 == 0 {
-            root.event_type = "restore_requested".into();
-            append_node_event(&connection, &root, 2).unwrap();
-        }
-        let mut child = row(id, "child", Some("root"));
-        child.event_type = "archive_requested".into();
-        append_node_event(&connection, &child, 3).unwrap();
-    }
-    let mut unrelated = row("not-requested", "root", None);
-    unrelated.event_type = "archive_requested".into();
-    append_node_event(&connection, &unrelated, 4).unwrap();
-    // When
-    let rows = releashd::test_support::integration::persistence::latest_root_rows_for_trees(
-        &connection,
-        &ids,
-        &["archive_requested", "restore_requested"],
-    )
-    .unwrap();
-    // Then
-    assert_eq!(rows.len(), ids.len());
-    for (index, fact) in rows.iter().enumerate() {
-        assert_eq!(fact.tree_id, ids[index]);
-        assert_eq!(fact.node_execution_id, "root");
-        assert_eq!(
-            fact.event_type,
-            if index % 2 == 0 {
-                "restore_requested"
-            } else {
-                "archive_requested"
-            }
-        );
-    }
-    assert!(
-        latest_root_rows_for_trees(&connection, &[], &["archive_requested"])
-            .unwrap()
-            .is_empty()
-    );
 }
 
 #[test]

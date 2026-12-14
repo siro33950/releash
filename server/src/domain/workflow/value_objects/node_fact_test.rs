@@ -264,3 +264,45 @@ fn test_会話を引き継ぐ定義では新しい会話でも提出前のstop�
     // Then
     assert_eq!(policy, StopBeforeSubmit::NotCounted);
 }
+
+#[test]
+fn test_会話の再利用_初回と後継の呼び出しが対象になる() {
+    // Given
+    let values = [
+        ConversationInheritance::Never { worktree: None },
+        ConversationInheritance::Fresh { worktree: None },
+        ConversationInheritance::Successor {
+            source: NodeExecutionId::new("previous".into()).unwrap(),
+            worktree: InheritedWorktree::Root,
+        },
+    ];
+    // When
+    let reuse = values.map(|v| v.reuses_conversation());
+    // Then
+    assert_eq!(reuse, [false, true, true]);
+}
+
+#[test]
+fn test_接続するセッション_接続と引き継ぎだけが識別子を持つ() {
+    // Given
+    let facts = [
+        NodeFact::SessionAttached(SessionAttachedFact {
+            session_id: "first".into(),
+            provider_session_id: None,
+            transcript_ref: None,
+            initial_instruction_admitted: false,
+        }),
+        NodeFact::SessionInherited(SessionInheritedFact {
+            session_id: "second".into(),
+            source: NodeExecutionId::new("previous".into()).unwrap(),
+        }),
+        NodeFact::SessionContinuationAdmitted(SessionContinuationAdmittedFact {
+            session_id: "third".into(),
+            request_id: "request".into(),
+        }),
+    ];
+    // When
+    let ids = facts.each_ref().map(NodeFact::connecting_session_id);
+    // Then
+    assert_eq!(ids, [Some("first"), Some("second"), None]);
+}

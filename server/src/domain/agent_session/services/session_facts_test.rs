@@ -48,3 +48,75 @@ fn test_session接続の再生_別の実行木と開始前の接続を拒む() {
         );
     }
 }
+
+#[test]
+fn test_会話の状態_アーカイブと再開と終了で直前の活動を保持する() {
+    use crate::domain::agent_session::AgentSessionActivity::{AwaitingInstruction, Working};
+    use crate::domain::workflow::{
+        AgentActivityObservedFact, ArchiveRequestedFact, ProcessExitedFact,
+        SessionExecutionTreeRootFacts,
+    };
+    use AgentSessionLifecycle::{Archived, Open, Paused};
+    // Given
+    let root = SessionExecutionTreeRootFacts::new(
+        "session-1",
+        NodeDefinitionId::new("00000000-0000-4000-8000-000000000001").unwrap(),
+        "workspace",
+        "/repo",
+        crate::domain::provider_lifecycle::ProviderKind::Claude,
+        None,
+    )
+    .unwrap();
+    let mut tree = TreeSessionFacts::new("session-1");
+    let observed =
+        |activity| NodeFact::AgentActivityObserved(AgentActivityObservedFact { activity });
+    let steps = [
+        (root.attached, Open, AwaitingInstruction),
+        (root.node_completed, Open, AwaitingInstruction),
+        (observed(Working), Open, Working),
+        (
+            NodeFact::ArchiveRequested(ArchiveRequestedFact { archived_at: 1. }),
+            Archived,
+            Working,
+        ),
+        (NodeFact::RestoreRequested, Paused, Working),
+        (observed(AwaitingInstruction), Paused, AwaitingInstruction),
+        (NodeFact::ResumeRequested, Open, AwaitingInstruction),
+        (observed(Working), Open, Working),
+        (
+            NodeFact::ProcessExited(ProcessExitedFact {
+                exit_code: Some(0),
+                failure_reason: None,
+                failure_kind: None,
+                result_summary: None,
+            }),
+            Paused,
+            Working,
+        ),
+    ];
+    tree.push(&NodeFactRecord {
+        meta: root.meta.clone(),
+        fact: root.started,
+        seq: 1,
+        timestamp_ms: 0,
+    })
+    .unwrap();
+    for (idx, (fact, lifecycle, activity)) in steps.into_iter().enumerate() {
+        // When
+        tree.push(&NodeFactRecord {
+            meta: root.meta.clone(),
+            fact,
+            seq: idx as i64 + 2,
+            timestamp_ms: idx as i64 + 1,
+        })
+        .unwrap();
+        // Then
+        let views = tree.views();
+        let view = &views["session-1"];
+        assert_eq!(
+            (view.lifecycle(), view.activity().current()),
+            (lifecycle, activity),
+            "step {idx}"
+        );
+    }
+}

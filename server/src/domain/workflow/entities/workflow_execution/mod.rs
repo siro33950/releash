@@ -15,15 +15,10 @@ pub mod scope;
 
 mod artifact_replay;
 mod progress;
-#[allow(
-    unused_imports,
-    reason = "These public launch types are also used through inferred return values"
-)]
-pub use progress::{AbsentInheritedSession, InheritedSessionCandidate, SessionLeafCandidate};
 pub use progress::{
-    AppliedSubmission, InheritedSessionLaunch, InheritedSessionStart, LeafLaunch, NodePreparation,
-    NodeWorktreePreparation, ReconciliationStep, SessionContinuation, StartupRetryRestart,
-    SubmittedOutput,
+    AppliedSubmission, InheritedSessionCandidate, InheritedSessionLaunch, InheritedSessionStart,
+    LeafLaunch, NodePreparation, NodeWorktreePreparation, ReconciliationStep, SessionContinuation,
+    StartupRetryRestart, SubmittedOutput,
 };
 mod replayed_facts;
 mod runtime_failure;
@@ -1019,9 +1014,7 @@ impl ExecutionTree {
             return Vec::new();
         }
         let is_session = |node: &&RuntimeNodeExecution| node.kind == NodeKindName::Session;
-        let is_transient = |node: &RuntimeNodeExecution| {
-            matches!(node.inheritance, ConversationInheritance::Never { .. })
-        };
+        let is_transient = |node: &RuntimeNodeExecution| !node.inheritance.reuses_conversation();
         let stopped = |node: &RuntimeNodeExecution, session_id: &str| NewlyTerminalSession {
             node_execution_id: node.id.clone(),
             agent_session_id: session_id.to_owned(),
@@ -2336,6 +2329,12 @@ impl ExecutionTree {
         Ok((node, session_id))
     }
 
+    fn recreates_worktree(&self, id: &NodeExecutionId) -> bool {
+        self.node_execution(id).is_some_and(|node| {
+            node.kind == NodeKindName::Session && node.inheritance.own_worktree().is_some()
+        })
+    }
+
     /// NodeExecution が、同じ会話を使い続けるか、新しい attempt に置き換わるかを、Node の状態ではなく
     /// 事実から決める。
     ///
@@ -2356,6 +2355,7 @@ impl ExecutionTree {
     /// プロセスが居ないと確かめられていて、進んでいる実行木の、置き換えられる NodeExecution なら、
     /// 新しい attempt にする。置き換えられないときは [`SessionResumeRejection::Unrecoverable`] で失敗する。
     /// `presence` には、この実行木を読んだ後に観測した値を渡す。
+    /// 親や実行木から借りた worktree が無いときは、新しい attempt もそこで動けないため Unrecoverable を返す。
     pub fn session_resume_action(
         &self,
         node_execution_id: &NodeExecutionId,
@@ -2370,6 +2370,11 @@ impl ExecutionTree {
         }
         if presence != crate::domain::workflow::NodeProcessPresence::ConfirmedAbsent {
             return Err(SessionResumeRejection::ProcessPresent);
+        }
+        if continuity == ConversationContinuity::WorktreeMissing
+            && !self.recreates_worktree(node_execution_id)
+        {
+            return Err(SessionResumeRejection::Unrecoverable);
         }
         if self.is_active() && node.can_restart() {
             return Ok(SessionResumeAction::RestartAttempt);
@@ -2894,7 +2899,7 @@ impl ExecutionTree {
         else {
             return;
         };
-        if matches!(node.inheritance, ConversationInheritance::Never { .. }) {
+        if !node.inheritance.reuses_conversation() {
             return;
         }
         if let Some(session_id) = connections.session_of(node_execution_id) {

@@ -559,9 +559,6 @@ fn test_session追従_停止と再開以外の全事実は開き直したタブ�
             provider_session_id: "provider".into(),
             transcript_ref: None,
         },
-        AgentSessionLifecycleEvent::ActivityObserved {
-            activity: crate::domain::agent_session::AgentSessionActivity::Working,
-        },
         AgentSessionLifecycleEvent::SessionNodeRenamed {
             name: AgentSessionDisplayName::new("name").unwrap(),
         },

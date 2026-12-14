@@ -74,7 +74,32 @@ pub(crate) struct DeferredStartedExecutionTreeRegistrar {
     >,
 }
 
+enum RegistrarError {
+    Poisoned,
+    Unavailable,
+}
+
+impl RegistrarError {
+    fn workflow(self) -> crate::domain::workflow::WorkflowError {
+        crate::domain::workflow::WorkflowError::technical(match self {
+            Self::Poisoned => "execution tree registrar poisoned",
+            Self::Unavailable => "execution tree runtime unavailable",
+        })
+    }
+}
+
 impl DeferredStartedExecutionTreeRegistrar {
+    fn target(
+        &self,
+    ) -> Result<Arc<crate::usecase::workflow::WorkflowRuntimeUsecase>, RegistrarError> {
+        self.target
+            .read()
+            .map_err(|_| RegistrarError::Poisoned)?
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .ok_or(RegistrarError::Unavailable)
+    }
+
     fn new() -> Self {
         Self {
             target: std::sync::RwLock::new(None),
@@ -99,21 +124,12 @@ impl crate::usecase::agent_session::WorktreeMutationAdmission
         crate::usecase::worktree_operation::WorktreeMutationGuard,
         crate::domain::workflow::WorkflowError,
     > {
-        let target = self
-            .target
-            .read()
-            .map_err(|_| {
-                crate::domain::workflow::WorkflowError::technical(
-                    "execution tree registrar lock poisoned",
-                )
-            })?
-            .as_ref()
-            .and_then(std::sync::Weak::upgrade)
-            .ok_or_else(|| {
-                crate::domain::workflow::WorkflowError::technical(
-                    "execution tree registrar unavailable",
-                )
-            })?;
+        let target = self.target().map_err(|error| {
+            crate::domain::workflow::WorkflowError::technical(match error {
+                RegistrarError::Poisoned => "execution tree registrar lock poisoned",
+                RegistrarError::Unavailable => "execution tree registrar unavailable",
+            })
+        })?;
         target.begin_worktree_mutation(path)
     }
 }
@@ -126,13 +142,10 @@ impl crate::usecase::agent_session::StartedExecutionTreeRegistrar
         &self,
         tree_id: &str,
     ) -> Result<(), StartedExecutionTreeRegistrationError> {
-        let target = self
-            .target
-            .read()
-            .map_err(|_| StartedExecutionTreeRegistrationError::Corrupt)?
-            .as_ref()
-            .and_then(std::sync::Weak::upgrade)
-            .ok_or(StartedExecutionTreeRegistrationError::Unavailable)?;
+        let target = self.target().map_err(|error| match error {
+            RegistrarError::Poisoned => StartedExecutionTreeRegistrationError::Corrupt,
+            RegistrarError::Unavailable => StartedExecutionTreeRegistrationError::Unavailable,
+        })?;
         target.register_started_execution_tree(tree_id).await
     }
 }
@@ -145,21 +158,7 @@ impl crate::usecase::agent_session::AgentSessionExecutionTreeLifecycle
         &self,
         tree_id: &str,
     ) -> Result<tokio::sync::OwnedMutexGuard<()>, crate::domain::workflow::WorkflowError> {
-        let target = self
-            .target
-            .read()
-            .map_err(|_| {
-                crate::domain::workflow::WorkflowError::technical(
-                    "execution tree registrar poisoned",
-                )
-            })?
-            .as_ref()
-            .and_then(std::sync::Weak::upgrade)
-            .ok_or_else(|| {
-                crate::domain::workflow::WorkflowError::technical(
-                    "execution tree runtime unavailable",
-                )
-            })?;
+        let target = self.target().map_err(RegistrarError::workflow)?;
         target.lock_execution_tree(tree_id).await
     }
 
@@ -167,21 +166,7 @@ impl crate::usecase::agent_session::AgentSessionExecutionTreeLifecycle
         &self,
         tree_id: &str,
     ) -> Result<(), crate::domain::workflow::WorkflowError> {
-        let target = self
-            .target
-            .read()
-            .map_err(|_| {
-                crate::domain::workflow::WorkflowError::technical(
-                    "execution tree registrar poisoned",
-                )
-            })?
-            .as_ref()
-            .and_then(std::sync::Weak::upgrade)
-            .ok_or_else(|| {
-                crate::domain::workflow::WorkflowError::technical(
-                    "execution tree runtime unavailable",
-                )
-            })?;
+        let target = self.target().map_err(RegistrarError::workflow)?;
         target.restore_execution_tree_locked(tree_id).await
     }
 
@@ -193,21 +178,7 @@ impl crate::usecase::agent_session::AgentSessionExecutionTreeLifecycle
         crate::domain::workflow::entities::workflow_execution::SessionResumeOwner,
         crate::domain::workflow::WorkflowError,
     > {
-        let target = self
-            .target
-            .read()
-            .map_err(|_| {
-                crate::domain::workflow::WorkflowError::technical(
-                    "execution tree registrar poisoned",
-                )
-            })?
-            .as_ref()
-            .and_then(std::sync::Weak::upgrade)
-            .ok_or_else(|| {
-                crate::domain::workflow::WorkflowError::technical(
-                    "execution tree runtime unavailable",
-                )
-            })?;
+        let target = self.target().map_err(RegistrarError::workflow)?;
         crate::usecase::agent_session::AgentSessionExecutionTreeLifecycle::resume_session(
             target.as_ref(),
             tree_id,

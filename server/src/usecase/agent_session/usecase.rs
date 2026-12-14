@@ -261,20 +261,23 @@ impl AgentSessionUsecase {
         activity: AgentSessionActivity,
         caller_request_id: &str,
     ) -> Result<AgentSessionActivityObservation, AgentSessionUsecaseError> {
-        let mut session = self
+        let recording = self
             .repository
             .find_for_activity(agent_session_id)
             .await
             .map_err(map_repository_error)?
             .ok_or(AgentSessionUsecaseError::NotFound)?;
-        let outcome = session.session_mut().observe_activity(activity);
-        let worktree_path = session.session().workspace().as_str().to_string();
-        if outcome == AgentSessionMutationOutcome::Applied {
-            self.repository
-                .save_activity(session, caller_request_id)
-                .await
-                .map_err(map_repository_error)?;
-        }
+        let worktree_path = recording.workspace().as_str().to_string();
+        let outcome = match recording.observe(activity) {
+            Some(observation) => {
+                self.repository
+                    .save_activity(observation, caller_request_id)
+                    .await
+                    .map_err(map_repository_error)?;
+                AgentSessionMutationOutcome::Applied
+            }
+            None => AgentSessionMutationOutcome::AlreadyApplied,
+        };
         Ok(AgentSessionActivityObservation {
             outcome,
             worktree_path,

@@ -15,7 +15,9 @@ pub(crate) mod provider_terminal_gateway;
 pub mod repository;
 pub(crate) mod services;
 
-pub use activity::{AgentSessionActivity, SessionActivity};
+pub use activity::{
+    AcceptedActivityObservation, AgentSessionActivity, SessionActivity, SessionActivityRecording,
+};
 pub use conversation_continuity::ConversationContinuity;
 pub(crate) use display_name::{AgentSessionDisplayName, AgentSessionDisplayNameError};
 pub(crate) use launch_identity::launch_resource_id;

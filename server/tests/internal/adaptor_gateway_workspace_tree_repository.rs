@@ -769,15 +769,25 @@ pub async fn test_ワークスペース行検索_引き継ぎ拒否後もセッ�
     let directory = tempfile::tempdir().unwrap();
     let (store, _) = rejected_session_inheritance(&directory).await;
     let workspace =
-        SqliteWorkspaceTreeRepository::new(store, Arc::new(FailureRecordStore::default()));
+        SqliteWorkspaceTreeRepository::new(store.clone(), Arc::new(FailureRecordStore::default()));
+    let identity = WorkspaceIdentity::new("/repo");
     // When
-    let row = workspace
-        .load_node_by_session_id(&WorkspaceIdentity::new("/repo"), "agent")
+    let first = workspace
+        .load_node_by_session_id(&identity, "agent")
+        .await
+        .unwrap()
+        .unwrap();
+    let before = store.query_count();
+    let repeated = workspace
+        .load_node_by_session_id(&identity, "agent")
         .await
         .unwrap()
         .unwrap();
     // Then
-    assert_eq!(row.node_execution_id.as_deref(), Some("next"));
+    assert_eq!(first.node_execution_id.as_deref(), Some("next"));
+    assert_eq!(repeated.node_execution_id, first.node_execution_id);
+    // 接続の索引と実行木の更新位置だけを読む。
+    assert_eq!(store.query_count() - before, 2);
 }
 
 #[tokio::test]

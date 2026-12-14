@@ -189,7 +189,6 @@ pub async fn read_session_records(
         backend,
         &location.tree_id,
         location.node_execution_id.to_string(),
-        false,
     )
     .await
 }
@@ -198,58 +197,26 @@ pub(super) async fn read_tree_session_records(
     backend: &FactLogReadBackend,
     tree_id: &str,
     node_id: String,
-    activity_only: bool,
 ) -> Result<Vec<NodeFactRecord>, fact_log::FactReadError> {
     let tree_id = tree_id.to_owned();
     let rows = backend
         .run_indexed(move |connection| {
             crate::adaptor::gateway::local_event_store::node_events::session_rows(
-                connection,
-                &tree_id,
-                &node_id,
-                activity_only,
+                connection, &tree_id, &node_id,
             )
             .map_err(|error| {
                 crate::adaptor::gateway::local_event_store::reader::storage_unavailable(&error)
             })
         })
         .await?;
-    decode_session_rows(rows)
-}
-
-pub(super) fn decode_session_rows(
-    rows: Vec<crate::adaptor::gateway::local_event_store::node_events::NodeEventRow>,
-) -> Result<Vec<NodeFactRecord>, fact_log::FactReadError> {
-    let mut records = Vec::with_capacity(rows.len());
-    for row in rows {
-        if row.event_type == "started" {
-            records.push(NodeFactRecord {
-                meta: fact_log::node_meta_from_row(&row)?,
-                seq: row.seq,
-                timestamp_ms: row.timestamp_ms,
-                fact:
-                    crate::adaptor::gateway::workflow::stored_definition::decode_terminal_started(
-                        &row.detail,
-                    )?,
-            });
-        } else if let Some(record) = fact_log::record_from_row(&row)? {
-            records.push(record);
-        }
-    }
-    Ok(records)
+    fact_log::decode_session_rows(rows)
 }
 
 pub(super) fn session_facts(
     tree_id: &str,
     records: &[NodeFactRecord],
 ) -> Result<crate::domain::agent_session::services::TreeSessionFacts, SessionContextReadError> {
-    let mut facts = crate::domain::agent_session::services::TreeSessionFacts::new(tree_id);
-    for record in records {
-        facts.push(record).map_err(|error| {
-            SessionContextReadError::Corrupt(format!("invalid Session facts: {error:?}"))
-        })?;
-    }
-    Ok(facts)
+    fact_log::fold_session_records(tree_id, records).map_err(SessionContextReadError::Corrupt)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -284,6 +251,7 @@ impl SessionLocation {
     }
 }
 
+/// Session の事実を読み始めるために、接続の索引の末尾を引く。
 pub async fn locate_session(
     backend: &FactLogReadBackend,
     session_id: &str,

@@ -367,13 +367,13 @@ impl WorkspaceTreeRepository for SqliteWorkspaceTreeRepository {
     ) -> Result<Option<WorkspaceTreeNode>, LocalEventQueryError> {
         let workspace = workspace_identity.as_str().to_string();
         let backend = self.fact_backend();
-        let Some((tree_id, _)) = fact_log::find_session_attachment(&backend, session_id)
+        let Some(attachment) = fact_log::find_session_attachment_record(&backend, session_id)
             .await
             .map_err(LocalEventQueryError::from)?
         else {
             return Ok(None);
         };
-        let Some(execution) = self.folded_tree(&tree_id).await? else {
+        let Some(execution) = self.folded_tree(&attachment.meta.tree_id).await? else {
             return Ok(None);
         };
         let (folded, record) = &*execution;

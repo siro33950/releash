@@ -1374,3 +1374,88 @@ fn test_タブ保存エラー_session起動の分類と技術的失敗を保持�
         );
     }
 }
+
+#[tokio::test]
+async fn test_履歴再開_作業場所の観測に失敗すると終了を記録して一時停止する() {
+    use super::*;
+    use crate::domain::agent_session::aggregates::{AgentSession, AgentSessionLifecycle};
+    use crate::domain::agent_session::AgentSessionHistoryMetadata;
+    use crate::domain::workflow::{IsolatedWorktree, IsolatedWorktreeService, WorkflowError};
+    use crate::usecase::agent_session::test_helpers::*;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    };
+    // Given
+    #[derive(Default)]
+    struct FailedObservation(AtomicBool);
+    #[async_trait::async_trait]
+    impl IsolatedWorktreeService for FailedObservation {
+        async fn exists(&self, _: &str) -> Result<bool, crate::domain::failure::TechnicalFailure> {
+            self.0.store(true, Ordering::SeqCst);
+            Err(crate::domain::failure::TechnicalFailure {
+                nature: crate::domain::failure::TechnicalFailureNature::Other,
+                message: "permission denied".into(),
+            })
+        }
+        async fn repository_root(&self, _: &str) -> Result<String, WorkflowError> {
+            unreachable!()
+        }
+        async fn ensure_created(&self, _: &str, _: &IsolatedWorktree) -> Result<(), WorkflowError> {
+            unreachable!()
+        }
+    }
+    let seed = AgentSession::create(
+        "seed",
+        WorkspaceIdentity::new("/repo"),
+        "/repo",
+        ProviderKind::Claude,
+        Default::default(),
+        session_location("seed"),
+    )
+    .unwrap();
+    let repo = Arc::new(FailingSaveRepository::new(seed));
+    *repo.stored.lock().unwrap() = None;
+    repo.save_success.store(true, Ordering::SeqCst);
+    let terminal = Arc::new(RecordingTerminal::default());
+    let mut launch = launch_usecase(
+        repo.clone(),
+        Arc::new(FixedAvailability {
+            available: true,
+            checks: Mutex::default(),
+        }),
+        Arc::default(),
+        terminal.clone(),
+    );
+    let observation = Arc::new(FailedObservation::default());
+    launch.worktrees = observation.clone();
+    launch.history = Arc::new(FixedHistory {
+        entries: vec![AgentSessionHistoryMetadata {
+            provider: ProviderKind::Claude,
+            provider_session_id: "history".into(),
+            worktree_path: "/repo".into(),
+            updated_at_ms: 10,
+        }],
+    });
+    // When
+    let result = launch
+        .resume_history(AgentSessionHistoryResumeRequest {
+            workspace: WorkspaceIdentity::new("/repo"),
+            worktree_path: "/repo".into(),
+            provider: ProviderKind::Claude,
+            provider_session_id: "history".into(),
+            rows: 24,
+            cols: 80,
+            caller_request_id: "observation".into(),
+        })
+        .await
+        .unwrap();
+    // Then
+    assert!(observation.0.load(Ordering::SeqCst));
+    let AgentSessionHistoryResumeOutcome::Paused(paused) = result else {
+        panic!("expected paused")
+    };
+    assert_eq!(paused.session().lifecycle(), AgentSessionLifecycle::Paused);
+    assert_eq!(repo.snapshot(), paused);
+    assert!(terminal.spawns.lock().unwrap().is_empty());
+}

@@ -1266,7 +1266,7 @@ pub async fn test_delegate_childの新attemptへのresumeは親を待機させ�
 ) {
     // Given
     let fixture = Fixture::new(0);
-    let tree = fixture.start(&definition("")).await;
+    let tree = fixture.start(&definition("worktree: isolated, ")).await;
     let control = fixture.host.runtime.clone();
     let parent_tree = fixture
         .host

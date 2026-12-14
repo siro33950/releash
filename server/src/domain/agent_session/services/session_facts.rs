@@ -35,7 +35,7 @@ pub struct SessionFactsView {
 
 impl SessionFactsView {
     /// Session が、最後の引き継ぎより後に受け付けた、続きの指示の受理の識別子。
-    /// AgentSession が、同じ識別子の再送を拒むために使う（`AgentSession::restore_admitted_continuations`）。
+    /// AgentSession が、同じ識別子の再送を拒むために使う（`AgentSession::restore` が読む）。
     /// 実行木が続きの指示を渡すのは、Session をいま使っている NodeExecution に対してだけなので、
     /// 前の NodeExecution が使っていた間の受理は持たない。
     pub fn admitted_continuations(&self) -> &[String] {

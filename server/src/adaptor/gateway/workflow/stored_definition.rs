@@ -29,8 +29,6 @@ pub(crate) fn read_tree_header(detail: &str) -> Result<Option<TreeRootHeader>, S
 
 #[derive(Deserialize)]
 pub struct TreeRootContext {
-    #[serde(skip)]
-    pub(crate) inheritance: Option<crate::domain::workflow::value_objects::ConversationInheritance>,
     #[serde(flatten)]
     pub(crate) header: TreeRootHeader,
     pub definition: Value,
@@ -75,22 +73,9 @@ pub fn read_tree_context(detail: &str) -> Result<Option<TreeRootContext>, String
     #[derive(Deserialize)]
     struct Record {
         root: Option<TreeRootContext>,
-        inheritance: Option<crate::domain::workflow::value_objects::ConversationInheritance>,
-        worktree: Option<crate::domain::workflow::IsolatedWorktree>,
     }
     serde_json::from_str::<Record>(detail)
-        .map(|record| {
-            record.root.map(|mut root| {
-                root.inheritance = record.inheritance.or_else(|| {
-                    record.worktree.map(|tree| {
-                        crate::domain::workflow::value_objects::ConversationInheritance::Never {
-                            worktree: Some(tree),
-                        }
-                    })
-                });
-                root
-            })
-        })
+        .map(|record| record.root)
         .map_err(|error| format!("tree root metadata is unavailable: {error}"))
 }
 
@@ -157,11 +142,7 @@ pub(crate) fn decode_terminal_started(detail: &str) -> Result<NodeFact, String> 
     Ok(NodeFact::Started(StartedFact {
         definition_id: crate::domain::workflow::NodeDefinitionId::new(record.definition_id)
             .map_err(|error| error.to_string())?,
-        inheritance: record.inheritance.unwrap_or(
-            crate::domain::workflow::value_objects::ConversationInheritance::Never {
-                worktree: record.worktree,
-            },
-        ),
+        inheritance: fact_codec::started_inheritance(record.inheritance, record.worktree),
         parent: record.parent,
         root,
     }))

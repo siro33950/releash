@@ -412,3 +412,6 @@ impl ExecutionProgressUsecase {
         &self.active_command_executions
     }
 }
+
+#[cfg(test)]
+pub(super) mod test_helpers;

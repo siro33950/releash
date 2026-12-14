@@ -7,8 +7,8 @@ use crate::domain::workflow::ExecutionTreeLaunch;
 use crate::domain::workspace_tree::WorkspaceIdentity;
 
 use super::super::{
-    AgentSessionActivity, AgentSessionDisplayName, AgentSessionDisplayNameError,
-    InitialSessionLaunch, ProviderLaunchOptions, ProviderSessionLaunch, SessionActivity,
+    AgentSessionDisplayName, AgentSessionDisplayNameError, InitialSessionLaunch,
+    ProviderLaunchOptions, ProviderSessionLaunch,
 };
 
 /// AgentSession の lifecycle。
@@ -94,9 +94,6 @@ pub enum AgentSessionLifecycleEvent {
         last_exit_abnormal: bool,
     },
     Resumed,
-    ActivityObserved {
-        activity: AgentSessionActivity,
-    },
     SessionNodeRenamed {
         name: AgentSessionDisplayName,
     },
@@ -460,8 +457,6 @@ pub struct AgentSession {
     provider: ProviderKind,
     tree_location: AgentSessionTreeLocation,
     lifecycle: AgentSessionLifecycle,
-    /// 活動と、会話を再開してからその活動を観測したか。
-    activity: SessionActivity,
     manual_name: Option<AgentSessionDisplayName>,
     provider_session_title: Option<AgentSessionDisplayName>,
     provider_session_id: Option<String>,
@@ -523,7 +518,6 @@ impl AgentSession {
             provider,
             tree_location,
             lifecycle: AgentSessionLifecycle::Open,
-            activity: Default::default(),
             manual_name: None,
             provider_session_title: None,
             provider_session_id: None,
@@ -564,8 +558,6 @@ impl AgentSession {
         })
     }
 
-    /// 事実ログから導出済みの lifecycle、異常終了状態、活動状態を復元する。
-    /// provider session 参照など、別の事実から復元する属性は変更しない。
     /// 事実から導いた項目 `fields`（`session_fields_from_facts`）から、AgentSession を復元する。
     ///
     /// Session の ID、接続先、lifecycle、活動、会話の関連付け、受理済みの指示、表示名を、どれも `fields` から読む。
@@ -621,7 +613,6 @@ impl AgentSession {
             .collect();
         session.lifecycle = lifecycle;
         session.last_exit_code = None;
-        session.activity = session_facts.activity();
         session.manual_name = manual_name;
         session.provider_session_title = provider_session_title;
         Ok(session)
@@ -649,31 +640,6 @@ impl AgentSession {
 
     pub fn lifecycle(&self) -> AgentSessionLifecycle {
         self.lifecycle
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn activity(&self) -> AgentSessionActivity {
-        self.activity.current()
-    }
-
-    /// 活動 `activity` の観測を受け付ける。
-    ///
-    /// 活動が同じで、会話を再開してからの観測が済んでいれば、何もせず `AlreadyApplied` を返す。
-    /// それ以外は、活動を `SessionActivity::observed` で進め、`ActivityObserved` を記録して `Applied` を返す。
-    /// 会話を再開してから最初の観測は、活動が同じでも記録する。行の色が、その記録で、
-    /// プロセスが居なくなる前の活動から決めた色から、今の活動の色に変わるからである。
-    pub fn observe_activity(
-        &mut self,
-        activity: AgentSessionActivity,
-    ) -> AgentSessionMutationOutcome {
-        let observed = self.activity.observed(activity);
-        if self.activity == observed {
-            return AgentSessionMutationOutcome::AlreadyApplied;
-        }
-        self.activity = observed;
-        self.uncommitted_events
-            .push(AgentSessionLifecycleEvent::ActivityObserved { activity });
-        AgentSessionMutationOutcome::Applied
     }
 
     pub fn rename(
@@ -931,7 +897,6 @@ impl AgentSession {
                 self.last_exit_code = None;
                 self.uncommitted_events
                     .push(AgentSessionLifecycleEvent::Resumed);
-                self.activity = self.activity.resumed();
                 Ok(AgentSessionMutationOutcome::Applied)
             }
             AgentSessionRecoveryResult::Failed => Ok(AgentSessionMutationOutcome::AlreadyApplied),

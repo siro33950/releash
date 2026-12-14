@@ -1467,7 +1467,27 @@ fn test_session再開_実行木の可読性と接続から再開の担当を返�
 fn test_session再開_動いているnodeは会話が残れば再開し無ければ新しいattemptで起動し直す() {
     use crate::domain::workflow::NodeProcessPresence as P;
     // Given
-    let (tree, leaf) = session_tree();
+    let (shared, shared_leaf) = session_tree();
+    assert_eq!(
+        shared.session_resume_action(
+            &shared_leaf.node_execution_id,
+            P::ConfirmedAbsent,
+            ConversationContinuity::WorktreeMissing
+        ),
+        Err(SessionResumeRejection::Unrecoverable)
+    );
+    let mut node = fixture::codex_session("main");
+    node.worktree = Some(crate::domain::workflow::WorktreeMode::Isolated);
+    let mut tree = execution(fixture::workflow("isolated", vec![node]));
+    tree.runtime.repository_root = Some("/repo".into());
+    tree.runtime.worktree_path = "/repo".into();
+    let leaf = next_leaf(
+        tree.start_root(&mut id_source(), &mut definition_id_source(), 1.0)
+            .unwrap()
+            .decision,
+    );
+    tree.attach_node_session(&leaf.node_execution_id, "session-1".into(), 1.5)
+        .unwrap();
     let id = &leaf.node_execution_id;
     // When / Then
     assert_eq!(
@@ -3988,15 +4008,19 @@ fn test_単独session_node完了_置き換え済みなら状態を保つ() {
 }
 
 #[test]
-fn test_retry_worktreeが無くても未接続sessionは受け付けcommandは拒む() {
+fn test_再実行_作業場所が無いときは専用の作業場所を作るセッションだけを受け付ける() {
     use crate::domain::workflow::NodeProcessPresence::ConfirmedAbsent;
 
     // Given
+    let mut isolated = fixture::codex_session("main");
+    isolated.worktree = Some(crate::domain::workflow::WorktreeMode::Isolated);
     for (node, allowed) in [
-        (fixture::codex_session("main"), true),
+        (isolated, true),
+        (fixture::codex_session("main"), false),
         (fixture::command("main", "true"), false),
     ] {
         let mut tree = execution(fixture::workflow("retry", vec![node]));
+        tree.runtime.repository_root = Some("/repo".into());
         tree.runtime.worktree_path = "/repo".into();
         let leaf = next_leaf(
             tree.start_root(&mut id_source(), &mut definition_id_source(), 1.0)
@@ -4086,10 +4110,25 @@ fn test_singletonの次の呼び出しは前のsessionと作業場所を継ぎ�
                 ConversationContinuity::observed(recoverable, exists),
             )
             .unwrap();
-        assert_eq!(
-            matches!(launch, InheritedSessionLaunch::StartSession(_)),
-            !recoverable && exists
-        );
+        match (recoverable, exists, &launch) {
+            (true, true, InheritedSessionLaunch::Continue(call)) => {
+                assert_eq!(call.origin().target(), &next.node_execution_id)
+            }
+            (_, false, InheritedSessionLaunch::WorktreeUnavailable(reason)) => {
+                assert_eq!(launch.inheriting_node(), Some(&next.node_execution_id));
+                assert_eq!(
+                    reason.failure(),
+                    super::progress::LeafLaunchRejection::WorktreeUnavailable
+                );
+            }
+            (false, true, InheritedSessionLaunch::StartSession(_)) => {
+                assert_eq!(launch.inheriting_node(), None);
+                let row = tree.node_execution(&next.node_execution_id).unwrap();
+                assert_eq!(tree.terminal_session(row), Some("shared"));
+                assert!(tree.can_retry_node(row, NodeProcessPresence::ConfirmedAbsent));
+            }
+            _ => panic!("unexpected launch: {launch:?}"),
+        }
     }
     let mut replaced = tree.clone();
     replaced
@@ -4108,6 +4147,7 @@ fn test_singletonの次の呼び出しは前のsessionと作業場所を継ぎ�
         panic!("expected continuation")
     };
     assert_eq!(continuation.session_id, "shared");
+    assert_eq!(continuation.origin().target(), &next.node_execution_id);
     assert!(!tree.awaits_call_instruction(&next.node_execution_id));
     let fact = tree
         .attach_inherited_session(&next.node_execution_id, 5.0)

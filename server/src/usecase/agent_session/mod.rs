@@ -9,6 +9,7 @@ mod agent_session_rename;
 mod authorized_resume;
 pub(crate) mod provider_availability;
 pub(crate) mod provider_session_title_ingestion;
+pub(crate) mod resume;
 pub(crate) mod usecase;
 mod workflow_node_session;
 
@@ -28,9 +29,7 @@ pub(crate) use agent_session_launch::{
 };
 pub(crate) use agent_session_launch::{AgentSessionLaunchUsecaseError, LaunchRetention};
 pub(crate) use agent_session_lifecycle::{
-    AgentSessionGarbageCollectionOutcome, AgentSessionLifecycleUsecase,
-    AgentSessionLifecycleUsecaseError, AgentSessionOpenOutcome, RESUMED_TERMINAL_COLS,
-    RESUMED_TERMINAL_ROWS,
+    AgentSessionGarbageCollectionOutcome, AgentSessionLifecycleUsecase, AgentSessionOpenOutcome,
 };
 pub(crate) use agent_session_query::{
     AgentSessionItemDto, AgentSessionLifecycleDto, AgentSessionOperationsDto,
@@ -47,6 +46,9 @@ pub(crate) use provider_availability::{
     ProviderUnavailableReasonDto,
 };
 pub(crate) use provider_session_title_ingestion::ProviderSessionTitleIngestionUsecase;
+pub(crate) use resume::{
+    AgentSessionLifecycleUsecaseError, RESUMED_TERMINAL_COLS, RESUMED_TERMINAL_ROWS,
+};
 pub(crate) use usecase::{
     AgentSessionCreateRequest, AgentSessionUsecase, AgentSessionUsecaseError,
 };

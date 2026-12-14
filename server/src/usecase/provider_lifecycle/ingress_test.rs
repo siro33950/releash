@@ -95,6 +95,7 @@ async fn test_生payload受付_信号を既存入口へ渡しsubagentと解釈�
     )
     .unwrap();
     let sessions = Arc::new(MemoryAgentSessions {
+        activity: Default::default(),
         stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
         fail_save: false,
         fail_activity_save: false,
@@ -362,6 +363,7 @@ async fn test_使用率監視_受理したcodexの開始時刻から現行bindin
     )
     .unwrap();
     let sessions = Arc::new(MemoryAgentSessions {
+        activity: Default::default(),
         stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
         fail_save: false,
         fail_activity_save: false,
@@ -495,6 +497,7 @@ async fn test_使用率読取失敗_session開始は読取を待たず適用し�
     )
     .unwrap();
     let sessions = Arc::new(MemoryAgentSessions {
+        activity: Default::default(),
         stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
         fail_save: false,
         fail_activity_save: false,
@@ -612,6 +615,7 @@ async fn test_使用率受付_ingressで資格を照合し拒否した要求で�
     )
     .unwrap();
     let sessions = Arc::new(MemoryAgentSessions {
+        activity: Default::default(),
         stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
         fail_save: false,
         fail_activity_save: false,
@@ -714,6 +718,7 @@ async fn test_使用率監視_hook保存失敗後の再送で欠けた観測を�
     )
     .unwrap();
     let sessions = Arc::new(MemoryAgentSessions {
+        activity: Default::default(),
         stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
         fail_save: false,
         fail_activity_save: false,

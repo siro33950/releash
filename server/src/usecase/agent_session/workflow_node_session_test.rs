@@ -77,16 +77,16 @@ fn test_session依存先の技術的失敗_性質とメッセージをruntimeま
 
 #[test]
 fn test_workflow_agent_session_activation_terminal_spawn分類をcontext付きで保持する() {
-    let error = activation_error(
-        "agent-session-1",
-        AgentSessionLaunchUsecaseError::Terminal(ProviderAgentTerminalGatewayError::Technical(
-            crate::domain::failure::TechnicalFailure {
-                nature: crate::domain::failure::TechnicalFailureNature::Other,
-                message: "openpty failed".to_string(),
-            },
-        )),
+    // Given
+    let input = AgentSessionLaunchUsecaseError::Terminal(
+        ProviderAgentTerminalGatewayError::Technical(crate::domain::failure::TechnicalFailure {
+            nature: crate::domain::failure::TechnicalFailureNature::Other,
+            message: "openpty failed".to_string(),
+        }),
     );
-
+    // When
+    let error = activation_error("agent-session-1", input);
+    // Then
     assert_eq!(
         error.to_string(),
         "activate Workflow AgentSession 'agent-session-1': openpty failed"
@@ -95,18 +95,18 @@ fn test_workflow_agent_session_activation_terminal_spawn分類をcontext付き�
 
 #[test]
 fn test_workflow_agent_session_activation_terminal以外の既存表現を維持する() {
-    let error = activation_error(
-        "agent-session-1",
-        AgentSessionLaunchUsecaseError::Launch(
-            crate::domain::agent_session::ProviderAgentLaunchGatewayError::Technical(
-                crate::domain::failure::TechnicalFailure {
-                    nature: crate::domain::failure::TechnicalFailureNature::Transient,
-                    message: "unavailable".into(),
-                },
-            ),
+    // Given
+    let input = AgentSessionLaunchUsecaseError::Launch(
+        crate::domain::agent_session::ProviderAgentLaunchGatewayError::Technical(
+            crate::domain::failure::TechnicalFailure {
+                nature: crate::domain::failure::TechnicalFailureNature::Transient,
+                message: "unavailable".into(),
+            },
         ),
     );
-
+    // When
+    let error = activation_error("agent-session-1", input);
+    // Then
     assert_eq!(
         error.to_string(),
         "activate Workflow AgentSession 'agent-session-1': unavailable"
@@ -115,11 +115,11 @@ fn test_workflow_agent_session_activation_terminal以外の既存表現を維持
 
 #[test]
 fn test_workflow_agent_session_activation_owner競合の文言を保持する() {
-    // Given / When
-    let error = activation_error(
-        "agent-session-1",
-        AgentSessionLaunchUsecaseError::Terminal(ProviderAgentTerminalGatewayError::OwnerConflict),
-    );
+    // Given
+    let failure =
+        AgentSessionLaunchUsecaseError::Terminal(ProviderAgentTerminalGatewayError::OwnerConflict);
+    // When
+    let error = activation_error("agent-session-1", failure);
     // Then
     assert!(
         matches!(error, WorkflowError::AgentSessionRejected(ref message) if message == "activate Workflow AgentSession 'agent-session-1': kind=owner_conflict")
@@ -128,17 +128,17 @@ fn test_workflow_agent_session_activation_owner競合の文言を保持する() 
 
 #[test]
 fn test_session保存失敗_起動とライフサイクルの入口が保存エラーの種類を保持する() {
+    // Given
     let source = crate::domain::local_event::LocalEventQueryError::QueryBusy;
-    for error in [
-        lifecycle_error(
-            "resume".into(),
-            AgentSessionLifecycleUsecaseError::Store(source.clone().into()),
-        ),
-        launch_failure(
-            "prepare".into(),
-            AgentSessionLaunchUsecaseError::Store(source.clone().into()),
-        ),
-    ] {
+    let lifecycle = AgentSessionLifecycleUsecaseError::Store(source.clone().into());
+    let launch = AgentSessionLaunchUsecaseError::Store(source.clone().into());
+    // When
+    let errors = [
+        lifecycle_error("resume".into(), lifecycle),
+        launch_failure("prepare".into(), launch),
+    ];
+    // Then
+    for error in errors {
         assert!(
             matches!(error, WorkflowError::Technical(WorkflowTechnicalFailure::Store(failure)) if failure.source == crate::domain::failure::StorageFailureSource::Query(source.clone()))
         );

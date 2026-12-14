@@ -231,10 +231,11 @@ fn test_sessionの復元_終了した会話の活動と作業場所を保持し�
     let fields =
         derive_session_fields(&records, &context(), "session-1", "session-1", "session-1").unwrap();
     // When
+    let activity = fields.session_facts().activity();
     let session = crate::domain::agent_session::aggregates::AgentSession::restore(fields).unwrap();
     // Then
     assert_eq!(session.lifecycle(), AgentSessionLifecycle::Paused);
-    assert_eq!(session.activity(), AgentSessionActivity::Working);
+    assert_eq!(activity.current(), AgentSessionActivity::Working);
     assert_eq!(session.worktree_path(), "/repo");
     assert!(session.uncommitted_events().is_empty());
 }
