@@ -319,6 +319,7 @@ pub struct FailingSaveRepository {
     pub observations: Mutex<Vec<crate::domain::agent_session::AcceptedActivityObservation>>,
     pub save_success: AtomicBool,
     pub stored: Mutex<Option<VersionedAgentSession>>,
+    pub find_calls: AtomicUsize,
     pub create_calls: AtomicUsize,
     pub atomic_create_calls: AtomicUsize,
     pub atomic_create_failure: Mutex<Option<AgentSessionRepositoryError>>,
@@ -345,6 +346,7 @@ impl FailingSaveRepository {
             observations: Mutex::default(),
             stored: Mutex::new(Some(VersionedAgentSession::restored(session, 1))),
             save_success: AtomicBool::new(false),
+            find_calls: AtomicUsize::new(0),
             create_calls: AtomicUsize::new(0),
             atomic_create_calls: AtomicUsize::new(0),
             atomic_create_failure: Mutex::new(None),
@@ -397,6 +399,7 @@ impl AgentSessionRepository for FailingSaveRepository {
         &self,
         _session_id: &str,
     ) -> Result<Option<VersionedAgentSession>, AgentSessionRepositoryError> {
+        self.find_calls.fetch_add(1, Ordering::SeqCst);
         Ok(self.stored.lock().unwrap().clone())
     }
 

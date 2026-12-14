@@ -19,7 +19,9 @@ use wf::entities::workflow_execution::{
 pub(crate) const TREE: &str = "00000000-0000-4000-8000-000000000001";
 
 pub(crate) struct Gateway {
-    pub(crate) missing: AtomicBool,
+    pub(crate) missing: Mutex<Option<String>>,
+    pub(crate) observed: Mutex<Vec<String>>,
+    pub(crate) instructions: Mutex<Vec<String>>,
     fail_prepare: AtomicBool,
     execution: Mutex<ExecutionTree>,
     case: Case,
@@ -42,6 +44,10 @@ impl NodeSessionService for Gateway {
         launch: &NodeSessionLaunch,
     ) -> Result<crate::domain::workflow::PreparedNodeSession, WorkflowError> {
         self.calls.lock().unwrap().push("prepare");
+        self.instructions
+            .lock()
+            .unwrap()
+            .push(launch.initial_instruction().to_owned());
         if self.fail_prepare.load(Ordering::SeqCst) {
             return Err(WorkflowError::technical("preparation failed"));
         }
@@ -134,8 +140,9 @@ impl wf::IsolatedWorktreeService for Gateway {
     async fn repository_root(&self, path: &str) -> Result<String, WorkflowError> {
         Ok(path.into())
     }
-    async fn exists(&self, _: &str) -> Result<bool, crate::domain::failure::TechnicalFailure> {
-        Ok(!self.missing.load(Ordering::SeqCst))
+    async fn exists(&self, path: &str) -> Result<bool, crate::domain::failure::TechnicalFailure> {
+        self.observed.lock().unwrap().push(path.into());
+        Ok(self.missing.lock().unwrap().as_deref() != Some(path))
     }
     async fn ensure_created(&self, _: &str, _: &wf::IsolatedWorktree) -> Result<(), WorkflowError> {
         Ok(())
@@ -166,11 +173,20 @@ pub(crate) fn singleton_start() -> (ExecutionTree, Vec<NodeStart>) {
     spec.facets.instruction = Some("implement".into());
     spec.lifetime = wf::value_objects::SessionLifetime::Singleton;
     let mut child = wf::ChildEntry::reference("agent");
+    agent.input.push(wf::InputParam {
+        name: "context".into(),
+        contract: None,
+    });
+    child.inputs.push((
+        "context".into(),
+        wf::value_objects::InputSourceRef::new("request"),
+    ));
     child.rules = Some(vec![wf::Rule::Next("agent".into())]);
     let workflow = fixture::workflow("loop", vec![fixture::sequence("main", vec![child]), agent])
         .load(&mut new_definition_id)
         .unwrap();
     let mut restore = ExecutionTreeRestore::started(TREE.into(), workflow);
+    restore.request = Some("current request".into());
     restore.worktree_path = "/repo".into();
     let mut tree = ExecutionTree::restore_runtime(restore);
     let mut ids = id_source();
@@ -198,7 +214,9 @@ pub(crate) fn progress(
 ) -> (ExecutionProgressUsecase, Arc<Gateway>) {
     let gateway = Arc::new(Gateway {
         execution: Mutex::new(tree),
-        missing: AtomicBool::new(case == Case::Missing),
+        missing: Mutex::new((case == Case::Missing).then(|| "/repo".into())),
+        observed: Mutex::default(),
+        instructions: Mutex::default(),
         fail_prepare: AtomicBool::new(false),
         case,
         facts: Mutex::default(),

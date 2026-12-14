@@ -232,7 +232,7 @@ pub async fn test_session読取_子sessionにもrootのarchiveとrestoreを反�
 
 const ISOLATED_TREE: &str = "00000000-0000-4000-8000-000000001916";
 
-async fn isolated_session(
+pub(super) async fn isolated_session(
     directory: &tempfile::TempDir,
 ) -> (
     std::sync::Arc<LocalEventStore>,
@@ -494,46 +494,4 @@ fn successor_facts(
     };
     connection.source = previous.clone();
     last
-}
-
-#[tokio::test]
-async fn test_活動の記録先_拒否された接続を引き継いでも現在の接続先は変わらない() {
-    use releashd::test_support::integration::{sessions::*, workflow::*};
-    // Given
-    let dir = tempfile::tempdir().unwrap();
-    let (store, _, next, inheritance) = isolated_session(&dir).await;
-    let repo = LocalAgentSessionRepository::new(store.clone());
-    let rejected = NodeFactMeta {
-        node_execution_id: NodeExecutionId::new("rejected".into()).unwrap(),
-        attempt: 3,
-        ..next.clone()
-    };
-    let following = NodeFactMeta {
-        node_execution_id: NodeExecutionId::new("following".into()).unwrap(),
-        attempt: 4,
-        ..next.clone()
-    };
-    let last = successor_facts(inheritance.clone(), &rejected.node_execution_id);
-    for (meta, facts) in [
-        (&next, inheritance.clone()),
-        (&rejected, inheritance),
-        (&following, last),
-    ] {
-        for fact in facts {
-            append_single_fact(&store, meta, &fact, 5).await.unwrap();
-        }
-    }
-    // When
-    let observation = repo
-        .find_for_activity("agent")
-        .await
-        .unwrap()
-        .unwrap()
-        .observe(AgentSessionActivity::Working)
-        .unwrap();
-    // Then
-    assert_eq!(
-        observation.location(),
-        &workflow_location(ISOLATED_TREE, "next")
-    );
 }

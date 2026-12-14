@@ -180,12 +180,14 @@ Command が 0 以外で終了した場合は、`ok: false` の Artifact を出�
 | 操作 | 対象と振る舞い |
 | --- | --- |
 | アーカイブ | 実行木を一覧から History に移す。Session や Command のプロセスがあれば、確認してから止める。アーカイブ中は次の Node へ進まない |
-| 復元 | History から実行木を元の状態で一覧に戻す。アーカイブで止まった Session は、Resume で会話を再開できる |
-| Resume | プロセスが居ない Session Node の会話を再開する。Node の状態は問わず、完了した Node でも再開でき、Node の状態は変わらない。会話または作業場所が無ければ、実行中の実行木では新しい attempt で起動して最初の指示を送り、終わった実行木では失敗する |
-| Retry | プロセスが居ない、未完了の Command Node を新しい attempt で起動する。実行 worktree のフォルダが必要 |
+| 復元 | History から実行木を一覧に戻す。アーカイブで止まった Session は、復元後に Node の表の行から Terminal を開くと、サーバが同じ会話で再開する |
+| Terminal を開く | プロセスがない Session では、サーバが同じ会話でプロセスを起こす。完了した Node でも会話を再開できる。会話の記録か作業場所がなければ、実行中の実行木の未完了 Node に限り、新しい attempt で最初の指示を送る。親や実行木の worktree が必要な場合は、そのフォルダを戻してから開く |
+| Retry | プロセスがない未完了の Command Node と、今回の呼び出しで Session を用意も引き継ぎもしておらず、プロセスもない未完了の Session Node を、新しい attempt で起動する。実行 worktree のフォルダが必要。専用の隔離 worktree を持つ Session は、そのフォルダがなくても Retry できる |
 | Approve | 承認待ちの Node を完了させる |
 
-既存の会話を Resume するとき、会話の続きを促す指示は自動送信しません。まだ親 Session に渡していない child の結果があれば、その Resume 時に渡します。Submit と provider Stop の片方だけ届いていることは Retry の理由になりません。
+サーバは同じ会話を再開するとき、会話の続きを促す指示を自動では送りません。
+まだ親 Session に渡していない child の結果があれば、再開時に渡します。
+Submit と provider Stop の片方だけ届いていることは Retry の理由になりません。
 
 ## worktree
 

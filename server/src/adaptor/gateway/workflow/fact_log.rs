@@ -761,12 +761,6 @@ pub(crate) fn metadata_record_from_read_model(
     }
 }
 
-/// 接続の索引が変わらない間だけ、domain が導いた接続先を再利用する。
-#[derive(Default)]
-pub(in crate::adaptor::gateway) struct SessionAttachmentCache {
-    entries: tokio::sync::Mutex<std::collections::BTreeMap<String, (i64, NodeFactRecord)>>,
-}
-
 /// 索引の末尾にある接続の事実を読む。現在の接続先は domain が再生結果から決める。
 pub(in crate::adaptor::gateway) async fn find_session_attachment_record(
     backend: &FactLogReadBackend,
@@ -795,110 +789,6 @@ pub(in crate::adaptor::gateway) async fn find_session_attachment_record(
         ));
     }
     Ok(Some(record))
-}
-
-impl SessionAttachmentCache {
-    pub(in crate::adaptor::gateway) async fn locate(
-        &self,
-        backend: &FactLogReadBackend,
-        session_id: &str,
-    ) -> Result<Option<NodeFactRecord>, FactReadError> {
-        let Some(latest) = find_session_attachment_record(backend, session_id).await? else {
-            return Ok(None);
-        };
-        if let Some((seq, cached)) = self.entries.lock().await.get(session_id) {
-            if *seq == latest.seq && cached.meta.tree_id == latest.meta.tree_id {
-                return Ok(Some(cached.clone()));
-            }
-        }
-        let current = replay_session_attachment(
-            backend,
-            session_id.to_owned(),
-            latest.meta.tree_id,
-            latest.seq,
-        )
-        .await?;
-        if let Some(current) = &current {
-            let mut entries = self.entries.lock().await;
-            const MAX_CACHED_SESSIONS: usize = 256;
-            if entries.len() >= MAX_CACHED_SESSIONS && !entries.contains_key(session_id) {
-                entries.pop_first();
-            }
-            entries.insert(session_id.to_owned(), (latest.seq, current.clone()));
-        }
-        Ok(current)
-    }
-}
-
-async fn replay_session_attachment(
-    backend: &FactLogReadBackend,
-    session: String,
-    tree: String,
-    through: i64,
-) -> Result<Option<NodeFactRecord>, FactReadError> {
-    let query_session = session.clone();
-    let query_tree = tree.clone();
-    let rows = backend
-        .run_indexed(move |connection| {
-            node_events::session_connection_history(
-                connection,
-                &query_tree,
-                &query_session,
-                through,
-            )
-            .map_err(|error| super::super::local_event_store::reader::storage_unavailable(&error))
-        })
-        .await?;
-    let records = decode_session_rows(rows)?;
-    let facts = fold_session_records(&tree, &records)?;
-    Ok(current_session_attachment(&facts, &records, &session).cloned())
-}
-
-pub(in crate::adaptor::gateway) fn current_session_attachment<'a>(
-    facts: &crate::domain::agent_session::services::TreeSessionFacts,
-    records: &'a [NodeFactRecord],
-    session_id: &str,
-) -> Option<&'a NodeFactRecord> {
-    let current = facts.connections().current_node(session_id)?;
-    records.iter().rev().find(|record| {
-        record.meta.node_execution_id == current
-            && record.fact.connecting_session_id() == Some(session_id)
-    })
-}
-
-pub(in crate::adaptor::gateway) fn fold_session_records(
-    tree_id: &str,
-    records: &[NodeFactRecord],
-) -> Result<crate::domain::agent_session::services::TreeSessionFacts, String> {
-    let mut facts = crate::domain::agent_session::services::TreeSessionFacts::new(tree_id);
-    for record in records {
-        facts
-            .push(record)
-            .map_err(|error| format!("invalid Session facts: {error:?}"))?;
-    }
-    Ok(facts)
-}
-
-pub(in crate::adaptor::gateway) fn decode_session_rows(
-    rows: Vec<crate::adaptor::gateway::local_event_store::node_events::NodeEventRow>,
-) -> Result<Vec<NodeFactRecord>, FactReadError> {
-    let mut records = Vec::with_capacity(rows.len());
-    for row in rows {
-        if row.event_type == "started" {
-            records.push(NodeFactRecord {
-                meta: node_meta_from_row(&row)?,
-                seq: row.seq,
-                timestamp_ms: row.timestamp_ms,
-                fact:
-                    crate::adaptor::gateway::workflow::stored_definition::decode_terminal_started(
-                        &row.detail,
-                    )?,
-            });
-        } else if let Some(record) = record_from_row(&row)? {
-            records.push(record);
-        }
-    }
-    Ok(records)
 }
 
 #[cfg(test)]

@@ -4037,11 +4037,8 @@ fn test_再実行_作業場所が無いときは専用の作業場所を作る�
     }
 }
 
-#[test]
-fn test_singletonの次の呼び出しは前のsessionと作業場所を継ぎ木の完了で停止する() {
+fn isolated_successor() -> (ExecutionTree, LeafStart, LeafStart) {
     use crate::domain::workflow::value_objects::SessionLifetime;
-    use crate::domain::workflow::NodeProcessPresence;
-    // Given
     let mut node = fixture::codex_session("main");
     let NodeKind::Session(spec) = &mut node.kind else {
         unreachable!()
@@ -4073,7 +4070,6 @@ fn test_singletonの次の呼び出しは前のsessionと作業場所を継ぎ�
         node_execution_id: test_execution_id("next"),
         ..first.clone()
     };
-    // When
     tree.push_started_node(
         &definition,
         1,
@@ -4084,6 +4080,57 @@ fn test_singletonの次の呼び出しは前のsessionと作業場所を継ぎ�
         &mut Vec::new(),
     )
     .unwrap();
+    (tree, first, next)
+}
+
+#[test]
+fn test_隔離作業場所の引き継ぎ_消失後の再試行と再開で専用の作業場所を作り直す() {
+    use crate::domain::workflow::NodeProcessPresence::ConfirmedAbsent;
+    for retry in [true, false] {
+        // Given
+        let (mut tree, _, next) = isolated_successor();
+        let id = &next.node_execution_id;
+        let presence = ConfirmedAbsent;
+        let continuity = ConversationContinuity::WorktreeMissing;
+        // When
+        let grounds = if retry {
+            tree.admit_retry(id, presence, false).unwrap();
+            AttemptRestartGrounds::UserRetry {
+                presence,
+                worktree_exists: false,
+            }
+        } else {
+            tree.attach_inherited_session(id, 5.).unwrap().unwrap();
+            assert_eq!(
+                tree.session_resume_action(id, presence, continuity),
+                Ok(SessionResumeAction::RestartAttempt)
+            );
+            AttemptRestartGrounds::UnresumableSession {
+                presence,
+                continuity,
+            }
+        };
+        let new_id = test_execution_id("replacement");
+        tree.restart_attempt(id, grounds, new_id.clone(), 6.)
+            .unwrap();
+        // Then
+        let new = tree.node_execution(&new_id).unwrap();
+        assert_eq!(new.attempt, 2);
+        assert_eq!(
+            new.inheritance.worktree_to_create(),
+            Some(&crate::domain::workflow::IsolatedWorktree::for_attempt(
+                "/repo", &new_id, 2
+            ))
+        );
+    }
+}
+
+#[test]
+fn test_singletonの次の呼び出しは前のsessionと作業場所を継ぎ木の完了で停止する() {
+    use crate::domain::workflow::NodeProcessPresence;
+    // Given
+    let (mut tree, first, next) = isolated_successor();
+    // When
     let Some(LeafLaunch::InheritedSession(candidate)) = tree.leaf_launch(&next).unwrap() else {
         panic!("expected inherited Session")
     };

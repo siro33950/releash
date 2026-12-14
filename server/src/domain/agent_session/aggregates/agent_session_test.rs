@@ -1806,16 +1806,79 @@ fn test_会話再開_定義のモデルと権限を起動に渡す() {
 #[test]
 fn test_続行指示_以前の宛先か別のセッションなら受理しない() {
     // Given
-    let mut session = AgentSession::create(
-        "agent",
-        WorkspaceIdentity::new("/repo"),
-        "/repo",
+    use crate::domain::agent_session::services::{SessionExecutionContext, TreeSessionFacts};
+    use crate::domain::workflow::{
+        value_objects::{ConversationInheritance, InheritedWorktree},
+        *,
+    };
+    let definition = NodeDefinitionId::new("00000000-0000-4000-8000-000000000001").unwrap();
+    let source = NodeExecutionId::new("previous".into()).unwrap();
+    let mut tree = TreeSessionFacts::new("tree");
+    let start = |inheritance| {
+        NodeFact::Started(StartedFact {
+            definition_id: definition.clone(),
+            inheritance,
+            parent: None,
+            root: None,
+        })
+    };
+    let facts = [
+        (
+            "previous",
+            start(ConversationInheritance::Fresh { worktree: None }),
+        ),
+        (
+            "previous",
+            NodeFact::SessionAttached(SessionAttachedFact {
+                session_id: "agent".into(),
+                provider_session_id: None,
+                transcript_ref: None,
+                initial_instruction_admitted: true,
+            }),
+        ),
+        (
+            "next",
+            start(ConversationInheritance::Successor {
+                source: source.clone(),
+                worktree: InheritedWorktree::Root,
+            }),
+        ),
+        (
+            "next",
+            NodeFact::SessionInherited(SessionInheritedFact {
+                session_id: "agent".into(),
+                source,
+            }),
+        ),
+    ];
+    for (index, (node, fact)) in facts.into_iter().enumerate() {
+        tree.push(&NodeFactRecord {
+            meta: NodeFactMeta {
+                tree_id: "tree".into(),
+                node_execution_id: NodeExecutionId::new(node.into()).unwrap(),
+                parent_id: None,
+                node_name: "agent".into(),
+                kind: NodeKindName::Session,
+                attempt: 1,
+            },
+            seq: index as i64 + 1,
+            timestamp_ms: 1000,
+            fact,
+        })
+        .unwrap();
+    }
+    let context = SessionExecutionContext::new(
+        "tree".into(),
+        definition,
+        "/repo".into(),
+        "/repo".into(),
+        ExecutionTreeLaunch::Workflow,
         ProviderKind::Claude,
         Default::default(),
-        workflow_location("tree", "next"),
-    )
-    .unwrap();
-    session.take_uncommitted_events();
+    );
+    let mut session =
+        AgentSession::restore(tree.session_fields("agent", &context).unwrap()).unwrap();
+    assert_eq!(session.tree_location(), &workflow_location("tree", "next"));
     for (id, target) in [("agent", "previous"), ("other", "next")] {
         let request = continuation(id, delegate_origin(target, "child"), "continue");
         // When

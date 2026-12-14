@@ -1,11 +1,6 @@
 use super::AgentSessionUsecaseError;
 use crate::usecase::provider_lifecycle::ProviderLifecycleUsecaseError;
 
-/// 画面を伴わずに AgentSession のプロセスを起こすときの、Terminal の行数と桁数。
-/// workflow が Session を起こすときと、実行木に頼らずに起こすときが使う。値を書くのは、ここだけである。
-pub(crate) const RESUMED_TERMINAL_ROWS: u16 = 24;
-pub(crate) const RESUMED_TERMINAL_COLS: u16 = 80;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentSessionLifecycleUsecaseError {
     Workflow(crate::domain::workflow::WorkflowError),
@@ -103,5 +98,5 @@ pub(super) fn map_lifecycle_error(
 }
 
 #[cfg(test)]
-#[path = "resume_test.rs"]
-mod resume_tests;
+#[path = "agent_session_lifecycle_error_test.rs"]
+mod agent_session_lifecycle_error_tests;

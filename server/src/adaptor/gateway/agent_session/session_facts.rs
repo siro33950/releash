@@ -209,14 +209,54 @@ pub(super) async fn read_tree_session_records(
             })
         })
         .await?;
-    fact_log::decode_session_rows(rows)
+    decode_session_rows(rows)
+}
+
+pub(super) fn current_session_attachment<'a>(
+    facts: &crate::domain::agent_session::services::TreeSessionFacts,
+    records: &'a [NodeFactRecord],
+    session_id: &str,
+) -> Option<&'a NodeFactRecord> {
+    let current = facts.connections().current_node(session_id)?;
+    records.iter().rev().find(|record| {
+        record.meta.node_execution_id == current
+            && record.fact.connecting_session_id() == Some(session_id)
+    })
 }
 
 pub(super) fn session_facts(
     tree_id: &str,
     records: &[NodeFactRecord],
 ) -> Result<crate::domain::agent_session::services::TreeSessionFacts, SessionContextReadError> {
-    fact_log::fold_session_records(tree_id, records).map_err(SessionContextReadError::Corrupt)
+    let mut facts = crate::domain::agent_session::services::TreeSessionFacts::new(tree_id);
+    for record in records {
+        facts.push(record).map_err(|error| {
+            SessionContextReadError::Corrupt(format!("invalid Session facts: {error:?}"))
+        })?;
+    }
+    Ok(facts)
+}
+
+pub(super) fn decode_session_rows(
+    rows: Vec<crate::adaptor::gateway::local_event_store::node_events::NodeEventRow>,
+) -> Result<Vec<NodeFactRecord>, fact_log::FactReadError> {
+    let mut records = Vec::with_capacity(rows.len());
+    for row in rows {
+        if row.event_type == "started" {
+            records.push(NodeFactRecord {
+                meta: fact_log::node_meta_from_row(&row)?,
+                seq: row.seq,
+                timestamp_ms: row.timestamp_ms,
+                fact:
+                    crate::adaptor::gateway::workflow::stored_definition::decode_terminal_started(
+                        &row.detail,
+                    )?,
+            });
+        } else if let Some(record) = fact_log::record_from_row(&row)? {
+            records.push(record);
+        }
+    }
+    Ok(records)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

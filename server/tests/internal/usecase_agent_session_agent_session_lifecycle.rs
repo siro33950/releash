@@ -366,6 +366,23 @@ struct SaveFailingAgentSessionRepository {
 
 #[async_trait::async_trait]
 impl AgentSessionRepository for SaveFailingAgentSessionRepository {
+    async fn find_for_activity(
+        &self,
+        _: &str,
+    ) -> Result<
+        Option<releashd::test_support::integration::sessions::SessionActivityRecording>,
+        AgentSessionRepositoryError,
+    > {
+        panic!("unexpected activity read")
+    }
+    async fn save_activity(
+        &self,
+        _: releashd::test_support::integration::sessions::AcceptedActivityObservation,
+        _: &str,
+    ) -> Result<(), AgentSessionRepositoryError> {
+        panic!("unexpected activity write")
+    }
+
     async fn create(
         &self,
         session: releashd::test_support::integration::sessions::AgentSession,

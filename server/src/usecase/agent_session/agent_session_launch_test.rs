@@ -1376,9 +1376,9 @@ fn test_タブ保存エラー_session起動の分類と技術的失敗を保持�
 }
 
 #[tokio::test]
-async fn test_履歴再開_作業場所の観測に失敗すると終了を記録して一時停止する() {
+async fn test_履歴再開_作業場所の観測に失敗すると保存も起動もせず技術的失敗を返す() {
     use super::*;
-    use crate::domain::agent_session::aggregates::{AgentSession, AgentSessionLifecycle};
+    use crate::domain::agent_session::aggregates::AgentSession;
     use crate::domain::agent_session::AgentSessionHistoryMetadata;
     use crate::domain::workflow::{IsolatedWorktree, IsolatedWorktreeService, WorkflowError};
     use crate::usecase::agent_session::test_helpers::*;
@@ -1428,6 +1428,14 @@ async fn test_履歴再開_作業場所の観測に失敗すると終了を記�
         terminal.clone(),
     );
     let observation = Arc::new(FailedObservation::default());
+    let states = Arc::new(
+        crate::usecase::workspace_state::test_support::MemoryWorkspaceStateRepository::default(),
+    );
+    launch.session_tabs = crate::usecase::workspace_state::session_tabs::SessionTabsUsecase::new(
+        states.clone(),
+        crate::usecase::workspace_tree::test_support::TestWorkspaceTreeRepository::new(),
+        crate::test_support::state_subscription::test_subscriptions(),
+    );
     launch.worktrees = observation.clone();
     launch.history = Arc::new(FixedHistory {
         entries: vec![AgentSessionHistoryMetadata {
@@ -1448,14 +1456,16 @@ async fn test_履歴再開_作業場所の観測に失敗すると終了を記�
             cols: 80,
             caller_request_id: "observation".into(),
         })
-        .await
-        .unwrap();
+        .await;
     // Then
     assert!(observation.0.load(Ordering::SeqCst));
-    let AgentSessionHistoryResumeOutcome::Paused(paused) = result else {
-        panic!("expected paused")
-    };
-    assert_eq!(paused.session().lifecycle(), AgentSessionLifecycle::Paused);
-    assert_eq!(repo.snapshot(), paused);
+    assert!(matches!(
+        result,
+        Err(AgentSessionLaunchUsecaseError::Technical(_))
+    ));
+    assert_eq!(repo.create_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(repo.find_calls.load(Ordering::SeqCst), 0);
+    assert!(repo.stored.lock().unwrap().is_none());
+    assert_eq!(states.read_calls.load(Ordering::SeqCst), 0);
     assert!(terminal.spawns.lock().unwrap().is_empty());
 }

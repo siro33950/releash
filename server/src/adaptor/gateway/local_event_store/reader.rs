@@ -378,7 +378,7 @@ pub struct ReaderPool {
     #[cfg(any(test, feature = "test-support"))]
     running_workers: std::sync::atomic::AtomicUsize,
     #[cfg(any(test, feature = "test-support"))]
-    pub(super) next_failure: Mutex<Option<super::test_helpers::ReadFailure>>,
+    pub(super) next_failure: Mutex<Option<(usize, super::test_helpers::ReadFailure)>>,
 }
 
 impl ReaderPool {
@@ -415,7 +415,17 @@ impl ReaderPool {
         F: FnOnce(&Connection) -> Result<T, LocalEventQueryError> + Send + 'static,
     {
         #[cfg(any(test, feature = "test-support"))]
-        let failure = self.next_failure.lock().unwrap().take();
+        let failure = {
+            let mut pending = self.next_failure.lock().unwrap();
+            match pending.as_mut() {
+                Some((0, _)) => pending.take().map(|(_, failure)| failure),
+                Some((skip, _)) => {
+                    *skip -= 1;
+                    None
+                }
+                None => None,
+            }
+        };
         let (reply, receiver) = oneshot::channel();
         let context = crate::common::operation_context::current();
         {

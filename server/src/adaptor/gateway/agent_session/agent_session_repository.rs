@@ -39,6 +39,7 @@ use crate::domain::workflow::{
 };
 use crate::usecase::provider_lifecycle::ProviderSessionStartTransaction;
 
+#[derive(Clone)]
 struct TitleSessionTree {
     facts: crate::domain::agent_session::services::TreeSessionFacts,
     locations: BTreeMap<String, (SessionLocation, i64)>,
@@ -53,7 +54,6 @@ type TitleSessionCache = BTreeMap<String, (i64, Option<TitleSessionTree>)>;
 /// provider session の所有権（ownership）と provider lifecycle は従来の
 /// commit 機構のまま（実世界突合の材料としてスコープ外で存続）。
 pub struct LocalAgentSessionRepository {
-    attachments: fact_log::SessionAttachmentCache,
     title_sessions: tokio::sync::Mutex<TitleSessionCache>,
     repository: Arc<dyn LocalEventTransactionRepository>,
     installation_id: String,
@@ -74,7 +74,6 @@ impl LocalAgentSessionRepository {
         let repository: Arc<dyn LocalEventTransactionRepository> = store.clone();
         let installation_id = store.installation_id().to_string();
         Self {
-            attachments: Default::default(),
             title_sessions: Default::default(),
             repository,
             installation_id,
@@ -111,7 +110,7 @@ impl LocalAgentSessionRepository {
                     .map_err(|error| reader::storage_unavailable(&error))
             })
             .await?;
-        for record in fact_log::decode_session_rows(rows)? {
+        for record in super::session_facts::decode_session_rows(rows)? {
             tree.facts
                 .push(&record)
                 .map_err(|_| AgentSessionRepositoryError::Corrupt)?;
@@ -147,14 +146,12 @@ impl LocalAgentSessionRepository {
         &self,
         session_id: &str,
     ) -> Result<Option<SessionLocation>, AgentSessionRepositoryError> {
-        let record = self
-            .attachments
-            .locate(
-                &fact_log::FactLogReadBackend::Live(Arc::clone(&self.store)),
-                session_id,
-            )
-            .await?;
-        Ok(record.map(|record| SessionLocation::from_meta(&record.meta)))
+        super::session_facts::locate_session(
+            &fact_log::FactLogReadBackend::Live(self.store.clone()),
+            session_id,
+        )
+        .await
+        .map_err(Into::into)
     }
 
     async fn recording_location(
@@ -648,7 +645,7 @@ impl AgentSessionRepository for LocalAgentSessionRepository {
         )
         .map_err(|_| AgentSessionRepositoryError::Corrupt)?;
         rows.sort_by_key(|row| row.seq);
-        let records = fact_log::decode_session_rows(rows)?;
+        let records = super::session_facts::decode_session_rows(rows)?;
         Ok(Some(SessionActivityRecording::restore(
             session_id.to_owned(),
             target,
@@ -666,28 +663,34 @@ impl AgentSessionRepository for LocalAgentSessionRepository {
                 .map_err(|error| crate::adaptor::gateway::local_event_store::reader::storage_unavailable(&error))
         }).await?;
         let mut cache = self.title_sessions.lock().await;
-        let mut updated = BTreeMap::new();
-        let mut sessions = Vec::new();
-        for (tree_id, head) in heads {
-            let (after, previous) = cache.remove(&tree_id).unwrap_or_default();
-            let current = if head == after {
-                previous
-            } else {
-                match Self::refresh_title_sessions(&backend, &tree_id, previous, after, head).await
-                {
-                    Ok(tree) => tree,
-                    Err(error) => {
-                        log::warn!("failed to read provider session title candidates for {tree_id}: {error:?}");
-                        continue;
-                    }
-                }
-            };
-            if let Some(tree) = &current {
-                sessions.extend(tree.candidates.iter().cloned());
+        let mut changes = BTreeMap::new();
+        for (tree_id, head) in &heads {
+            let previous = cache.get(tree_id);
+            if previous.is_some_and(|(after, _)| after == head) {
+                continue;
             }
-            updated.insert(tree_id, (head, current));
+            let (after, tree) = previous.cloned().unwrap_or_default();
+            match Self::refresh_title_sessions(&backend, tree_id, tree, after, *head).await {
+                Ok(current) => {
+                    changes.insert(tree_id.clone(), (*head, current));
+                }
+                Err(AgentSessionRepositoryError::Corrupt) => {
+                    log::warn!("corrupt provider session title records for {tree_id}")
+                }
+                Err(error) => return Err(error),
+            }
         }
-        *cache = updated;
+        for (tree_id, head) in heads {
+            if let Some(entry) = cache.remove(&tree_id).filter(|(after, _)| *after == head) {
+                changes.insert(tree_id, entry);
+            }
+        }
+        *cache = changes;
+        let mut sessions: Vec<_> = cache
+            .values()
+            .filter_map(|(_, tree)| tree.as_ref())
+            .flat_map(|tree| tree.candidates.iter().cloned())
+            .collect();
         sessions.sort_by(|left, right| left.session().id().cmp(right.session().id()));
         Ok(sessions)
     }

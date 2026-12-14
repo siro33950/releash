@@ -592,6 +592,7 @@ pub mod review {
     pub use crate::domain::code::value_objects::review::ReviewBase;
 }
 pub mod sessions {
+    pub use crate::domain::agent_session::{AcceptedActivityObservation, SessionActivityRecording};
     pub fn resume_options(session: &AgentSession) -> ProviderLaunchOptions {
         authorized_resume(session).launch().options().clone()
     }
@@ -719,6 +720,7 @@ pub mod sessions {
     pub use crate::usecase::agent_session::agent_session_lifecycle::AgentSessionGarbageCollectionOutcome;
     pub use crate::usecase::agent_session::agent_session_lifecycle::AgentSessionLifecycleUsecase;
     pub use crate::usecase::agent_session::agent_session_lifecycle::AgentSessionOpenOutcome;
+    pub use crate::usecase::agent_session::agent_session_lifecycle_error::AgentSessionLifecycleUsecaseError;
     pub use crate::usecase::agent_session::agent_session_query::AgentSessionItemDto;
     pub use crate::usecase::agent_session::agent_session_query::AgentSessionLifecycleDto;
     pub use crate::usecase::agent_session::agent_session_query::AgentSessionOperationsDto;
@@ -728,7 +730,6 @@ pub mod sessions {
     pub use crate::usecase::agent_session::agent_session_read::AgentSessionGarbageCollectionPort;
     pub use crate::usecase::agent_session::agent_session_read::AgentSessionReadUsecase;
     pub use crate::usecase::agent_session::provider_availability::ProviderAvailabilityUsecase;
-    pub use crate::usecase::agent_session::resume::AgentSessionLifecycleUsecaseError;
     pub use crate::usecase::agent_session::test_helpers::FakeProviderExecutableConfigRepository;
     pub use crate::usecase::agent_session::test_helpers::FakeProviderExecutableProbeGateway;
     pub use crate::usecase::agent_session::usecase::AgentSessionUsecase;

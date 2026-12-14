@@ -4,7 +4,7 @@ use super::session_facts::{
     locate_session, read_session_context, read_session_records, SessionLocation,
 };
 use crate::adaptor::gateway::local_event_store::LocalEventStore;
-use crate::adaptor::gateway::workflow::fact_log::{self, FactLogReadBackend};
+use crate::adaptor::gateway::workflow::fact_log::FactLogReadBackend;
 use crate::domain::agent_session::aggregates::{
     derive_agent_session_operations, AgentSessionLifecycle, AgentSessionOperations,
 };
@@ -45,7 +45,7 @@ impl LocalAgentSessionQueryService {
         let records = read_session_records(backend, &location).await?;
         let facts = super::session_facts::session_facts(&location.tree_id, &records)?;
         let Some(current) =
-            fact_log::current_session_attachment(&facts, &records, agent_session_id)
+            super::session_facts::current_session_attachment(&facts, &records, agent_session_id)
         else {
             return Ok(None);
         };

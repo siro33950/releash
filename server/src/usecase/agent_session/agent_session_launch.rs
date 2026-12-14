@@ -64,7 +64,7 @@ pub enum AgentSessionLaunchUsecaseError {
     Terminal(crate::domain::agent_session::ProviderAgentTerminalGatewayError),
     Corrupt,
     /// 履歴から選んだ会話の再開で、後始末か、起こしたことの記録が失敗した。中身は再開の手順の失敗そのもの。
-    Resume(super::resume::AgentSessionLifecycleUsecaseError),
+    Resume(super::AgentSessionLifecycleUsecaseError),
 }
 
 impl AgentSessionLaunchUsecaseError {
@@ -989,6 +989,12 @@ impl AgentSessionLaunchUsecase {
         self.availability
             .resolved_executable(request.provider)
             .ok_or(AgentSessionLaunchUsecaseError::ProviderUnavailable)?;
+        // 作業場所を観測できないときも、AgentSession を作る前に失敗する。
+        let worktree_exists = self
+            .worktrees
+            .exists(&request.worktree_path)
+            .await
+            .map_err(AgentSessionLaunchUsecaseError::Technical)?;
         let _operation = self
             .sessions
             .lock_operation(&agent_session_id)
@@ -1035,20 +1041,7 @@ impl AgentSessionLaunchUsecase {
             log::warn!("failed to save the Session tab after history resume: {error:?}");
             return self.pause_history_resume(&request, &agent_session_id).await;
         }
-        // 作業場所を観測し、同じ会話でプロセスを起こせるかを AgentSession に確かめてから、起動を準備する。
-        // 観測できなかったときは、起こさずに Session を一時停止にして返す。Session と会話の関連付けとタブは
-        // 保存済みなので、失敗で返すと、プロセスの居ない Session が Open のまま残る。
-        let worktree_exists = match self
-            .worktrees
-            .exists(associated.session().worktree_path())
-            .await
-        {
-            Ok(exists) => exists,
-            Err(error) => {
-                log::warn!("failed to observe the worktree before history resume: {error:?}");
-                return self.pause_history_resume(&request, &agent_session_id).await;
-            }
-        };
+        // 同じ会話でプロセスを起こせるかを AgentSession に確かめてから、起動を準備する。
         let Ok(resume) = associated.session().resume_launch(worktree_exists) else {
             return self.pause_history_resume(&request, &agent_session_id).await;
         };
@@ -1075,7 +1068,7 @@ impl AgentSessionLaunchUsecase {
         if let super::authorized_resume::AuthorizedResumeOutcome::NotSpawned(error) =
             resumed.map_err(AgentSessionLaunchUsecaseError::Resume)?
         {
-            if let super::resume::AgentSessionLifecycleUsecaseError::Terminal(error) = &error {
+            if let super::AgentSessionLifecycleUsecaseError::Terminal(error) = &error {
                 record_terminal_spawn_failure(&agent_session_id, error);
             }
             return self.pause_history_resume(&request, &agent_session_id).await;

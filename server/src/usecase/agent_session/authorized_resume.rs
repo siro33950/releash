@@ -14,8 +14,15 @@ use crate::domain::provider_lifecycle::{
 use crate::domain::terminal_surface::TerminalSurfaceOwner;
 use crate::usecase::provider_lifecycle::{ProviderHookHealthUsecase, ProviderLifecycleUsecase};
 
-use super::resume::{map_lifecycle_error, map_session_error, AgentSessionLifecycleUsecaseError};
+use super::agent_session_lifecycle_error::{
+    map_lifecycle_error, map_session_error, AgentSessionLifecycleUsecaseError,
+};
 use super::AgentSessionUsecase;
+
+/// 画面を伴わずに AgentSession のプロセスを起こすときの、Terminal の行数と桁数。
+/// workflow が Session を起こすときと、実行木に頼らずに起こすときが使う。値を書くのは、ここだけである。
+pub(crate) const RESUMED_TERMINAL_ROWS: u16 = 24;
+pub(crate) const RESUMED_TERMINAL_COLS: u16 = 80;
 
 /// 認可済みの再開の結果。
 #[derive(Debug)]

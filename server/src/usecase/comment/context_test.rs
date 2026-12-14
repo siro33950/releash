@@ -112,6 +112,23 @@ async fn test_review文脈_worktreeは親workspaceと人へ解決し解決失敗
 struct FailedSessions(crate::domain::agent_session::repository::AgentSessionRepositoryError);
 #[async_trait::async_trait]
 impl AgentSessionRepository for FailedSessions {
+    async fn find_for_activity(
+        &self,
+        _: &str,
+    ) -> Result<
+        Option<crate::domain::agent_session::SessionActivityRecording>,
+        crate::domain::agent_session::repository::AgentSessionRepositoryError,
+    > {
+        panic!("unexpected activity read")
+    }
+    async fn save_activity(
+        &self,
+        _: crate::domain::agent_session::AcceptedActivityObservation,
+        _: &str,
+    ) -> Result<(), crate::domain::agent_session::repository::AgentSessionRepositoryError> {
+        panic!("unexpected activity write")
+    }
+
     async fn find(
         &self,
         _: &str,

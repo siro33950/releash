@@ -1,7 +1,5 @@
-use super::resume::{
-    map_session_error, AgentSessionLifecycleUsecaseError, RESUMED_TERMINAL_COLS,
-    RESUMED_TERMINAL_ROWS,
-};
+use super::agent_session_lifecycle_error::{map_session_error, AgentSessionLifecycleUsecaseError};
+use super::authorized_resume::{RESUMED_TERMINAL_COLS, RESUMED_TERMINAL_ROWS};
 use std::sync::Arc;
 
 use crate::domain::agent_session::aggregates::{

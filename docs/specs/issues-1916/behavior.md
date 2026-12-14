@@ -312,7 +312,7 @@ AND 新しい attempt の Session は、新しい会話で始まり、facet の�
 
 ## B-044: Session がある Node の行に Retry が出ない
 
-GIVEN Session P の Node が実行中で、P の行に、今回の呼び出しが起動したか引き継いだ Session がある
+GIVEN Session P の Node が実行中で、P の行に、サーバが今回の呼び出しのために用意したか引き継いだ Session がある
 AND P のプロセスが居ない
 WHEN 利用者が、Node の表の P の行を見る
 THEN P の行に、Retry の操作が出ない
@@ -344,6 +344,16 @@ AND P の Session の起動が一度も成功しておらず、Sequence の work
 WHEN 利用者が、P の行を Retry する
 THEN サーバは Retry を受け付けず、P の新しい attempt はできない
 
+## B-048: Session を用意した後で起動に失敗した Node の Terminal を開く
+
+GIVEN Session P の Node が実行中である
+AND サーバが P の Session を用意した後で、プロセスの起動に失敗し、P の行に、その Session がある
+WHEN 利用者が、Node の表の P の行を見る
+THEN P の行に、Retry の操作が出ない
+WHEN 利用者が、P の行の Terminal を開く
+THEN P の新しい attempt ができ、P は新しい会話で始まる
+AND その会話に、facet の指示、入力の値、提出の手順が届く
+
 ## 要件IDとBehavior IDの対応表
 | Requirement ID | Behavior ID |
 | --- | --- |
@@ -365,7 +375,7 @@ THEN サーバは Retry を受け付けず、P の新しい attempt はできな
 | R-016 | B-021, B-029, B-030 |
 | R-017 | B-015, B-031, B-032 |
 | R-018 | B-033, B-034, B-035, B-036 |
-| R-019 | B-037, B-038, B-046 |
+| R-019 | B-037, B-038, B-046, B-048 |
 | R-020 | B-039 |
 | R-021 | B-042 |
-| R-022 | B-043, B-044, B-045, B-047 |
+| R-022 | B-043, B-044, B-045, B-047, B-048 |

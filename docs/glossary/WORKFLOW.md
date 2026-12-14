@@ -165,7 +165,13 @@ Sequence の Artifact は、宣言なしに常に engine が産出する JSON ob
 
 Session の `lifetime` は YAML では `session:` ブロック内、Lua では `r.session` の引数に書く。`transient`（省略時）は呼び出しごとに新しい会話を始める。`singleton` は同じ実行木で同じ定義の会話を引き継ぐ。それ以外の値は Error の Diagnostic になる。
 
-Session / Command の起動が失敗した場合は、新しい attempt を作りながら最大 4 回自動で起動し直す。待機は 1、2、4、8 秒と長くなる。使い切っても Node は Running のままとし、プロセス在否を別に示す。Session が未接続の未完了 Node と未完了の Command は、プロセスの不在を確認できれば Retry できる。接続済みの Session は Terminal を開くとサーバが会話を再開する。
+Session / Command の起動が失敗した場合は、新しい attempt を作りながら最大 4 回自動で起動し直す。待機は 1、2、4、8 秒と長くなる。使い切っても Node は Running のままとし、プロセス在否を別に示す。未完了の Command は、プロセスの不在を確認できれば Retry できる。
+
+未完了の Session Node でプロセスがなく、今回の呼び出しで用意した Session も引き継いだ Session もない場合、利用者は Retry で新しい attempt を始められる。
+親や実行木の worktree を使う場合、サーバは Command と同じく、そのフォルダがなければ Retry を受け付けない。
+Session が専用の隔離 worktree を持つ場合は、フォルダがなくても Retry できる。
+サーバが Session を用意した後にプロセスの起動に失敗した場合、行に Retry は出ない。
+利用者はその行から Terminal を開いて新しい attempt を始める。
 
 ### Fanout
 
@@ -318,7 +324,12 @@ implement:
 
 engine は親の Artifact に予約キー `child` を合成する。未実行・実行中は `null`、完了後は child の Artifact そのものである。Session / Command の child は `implement.child.complete` のように直接参照する。Sequence は `implement.child.check.complete`、Fanout は items なしなら `implement.child.check.complete`、items ありなら `implement.child.0.complete` のように統合 map を辿る。配線・`when.on`・`switch.on` の参照と型検査はこの合成された形を使う。
 
-child の NodeExecution は親 Session の部分木に発火ごとの行として載り、attempt が増える。プロセスが終了しても完了済み child の Artifact は再利用する。結果が未注入なら、親 Session の再開 時にその結果を返す。親 Session は child ごとに結果の送付を一度だけ受理するため、注入済みの事実が残っていなくても再送しない。受理の後・provider に届く前の中断も再送せず、初回指示と同じく人間の介入に委ねる。再開できる会話または作業場所が無い場合は、Session の再開 で新しい attempt を起動する。
+child の NodeExecution は親 Session の部分木に発火ごとの行として載り、attempt が増える。プロセスが終了しても完了済み child の Artifact は再利用する。結果が未注入なら、親 Session の再開時にその結果を返す。親 Session は child ごとに結果の送付を一度だけ受理するため、注入済みの事実が残っていなくても再送しない。受理の後・provider に届く前の中断も再送せず、初回指示と同じく人間の介入に委ねる。
+
+利用者が Terminal を開いたときに provider の会話の記録か作業場所がなければ、サーバは実行中の実行木の未完了 Node に限り、新しい attempt で最初の指示を送る。
+ただし、Session が親や実行木の worktree を使い、その worktree が失われている場合は、新しい attempt でも作業場所を確保できない。
+この場合、サーバは新しい attempt を作らず、Terminal に会話を再開できないことを表示する。
+利用者が worktree を戻して Terminal を開くと、サーバはその時点の会話の記録と worktree の有無で再開方法を決め直す。
 
 child の worktree も共通規則に従う。省略または `shared` なら親 Session の実行 worktree を引き継ぐ。`isolated` なら発火ごとの attempt が親 Session の worktree の HEAD から新しい隔離 worktree を作り、child Artifact に `worktree` を合成する。
 

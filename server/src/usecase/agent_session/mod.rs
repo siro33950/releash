@@ -3,13 +3,13 @@ pub(crate) mod agent_session_history;
 pub(crate) mod agent_session_initial_instruction;
 pub(crate) mod agent_session_launch;
 pub(crate) mod agent_session_lifecycle;
+pub(crate) mod agent_session_lifecycle_error;
 pub(crate) mod agent_session_query;
 pub(crate) mod agent_session_read;
 mod agent_session_rename;
 mod authorized_resume;
 pub(crate) mod provider_availability;
 pub(crate) mod provider_session_title_ingestion;
-pub(crate) mod resume;
 pub(crate) mod usecase;
 mod workflow_node_session;
 
@@ -31,6 +31,7 @@ pub(crate) use agent_session_launch::{AgentSessionLaunchUsecaseError, LaunchRete
 pub(crate) use agent_session_lifecycle::{
     AgentSessionGarbageCollectionOutcome, AgentSessionLifecycleUsecase, AgentSessionOpenOutcome,
 };
+pub(crate) use agent_session_lifecycle_error::AgentSessionLifecycleUsecaseError;
 pub(crate) use agent_session_query::{
     AgentSessionItemDto, AgentSessionLifecycleDto, AgentSessionOperationsDto,
     AgentSessionQueryError, AgentSessionQueryService, AgentSessionTreeLocationDto,
@@ -39,6 +40,7 @@ pub(crate) use agent_session_read::AgentSessionReadUsecase;
 pub(crate) use agent_session_rename::{
     AgentSessionRenameError, AgentSessionRenameExecutor, AgentSessionRenameUsecase,
 };
+pub(crate) use authorized_resume::{RESUMED_TERMINAL_COLS, RESUMED_TERMINAL_ROWS};
 #[cfg(test)]
 pub(crate) use provider_availability::ProviderAvailabilityItemDto;
 pub(crate) use provider_availability::{
@@ -46,9 +48,6 @@ pub(crate) use provider_availability::{
     ProviderUnavailableReasonDto,
 };
 pub(crate) use provider_session_title_ingestion::ProviderSessionTitleIngestionUsecase;
-pub(crate) use resume::{
-    AgentSessionLifecycleUsecaseError, RESUMED_TERMINAL_COLS, RESUMED_TERMINAL_ROWS,
-};
 pub(crate) use usecase::{
     AgentSessionCreateRequest, AgentSessionUsecase, AgentSessionUsecaseError,
 };

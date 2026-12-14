@@ -83,7 +83,6 @@ fn control(progress: ExecutionProgressUsecase) -> WorkflowControlPlaneUsecase {
 
 #[tokio::test]
 async fn test_セッションの再開と再試行_親の隔離作業場所を失うと拒み復旧後に続行できる() {
-    use std::sync::atomic::Ordering;
     use wf::entities::workflow_execution::{test_helpers::prepared_for_node, ExecutionTreeRestore};
     for retry in [false, true] {
         // Given
@@ -119,7 +118,13 @@ async fn test_セッションの再開と再試行_親の隔離作業場所を�
             unreachable!()
         };
         let node = tree.node_executions.last().unwrap().id.clone();
-        assert!(tree.node_executions[0].inheritance.own_worktree().is_some());
+        let parent = tree.node_executions[0]
+            .inheritance
+            .own_worktree()
+            .unwrap()
+            .path
+            .clone();
+        assert_ne!(parent, "/repo");
         if !retry {
             tree.attach_prepared_session(&prepared_for_node(&tree, &node, "agent".into()), 1.5)
                 .unwrap();
@@ -138,7 +143,8 @@ async fn test_セッションの再開と再試行_親の隔離作業場所を�
             node_execution_id: node.to_string(),
         };
         let before = gateway.facts.lock().unwrap().len();
-        gateway.missing.store(true, Ordering::SeqCst);
+        gateway.observed.lock().unwrap().clear();
+        *gateway.missing.lock().unwrap() = Some(parent.clone());
         // When
         if retry {
             assert!(control.retry_node(retry_command()).await.is_err());
@@ -148,7 +154,11 @@ async fn test_セッションの再開と再試行_親の隔離作業場所を�
         // Then
         assert_eq!(gateway.facts.lock().unwrap().len(), before);
         assert!(gateway.targets.lock().unwrap().is_empty());
-        gateway.missing.store(false, Ordering::SeqCst);
+        assert_eq!(
+            gateway.observed.lock().unwrap().as_slice(),
+            std::slice::from_ref(&parent)
+        );
+        *gateway.missing.lock().unwrap() = None;
         if retry {
             control.retry_node(retry_command()).await.unwrap();
             assert_eq!(gateway.calls.lock().unwrap().last(), Some(&"activate"));
@@ -194,4 +204,13 @@ async fn test_セッションの再試行_前回の会話が表示されても�
         *gateway.calls.lock().unwrap(),
         ["prepare", "prepare", "activate"]
     );
+    let instructions = gateway.instructions.lock().unwrap();
+    let instruction = &instructions[1];
+    assert!(instruction.contains("implement now"));
+    assert!(instruction.contains("current request"));
+    assert!(instruction.contains("releash workflow output submit"));
+    assert!(instruction.contains(&format!(
+        "--node-execution {}",
+        started.meta.node_execution_id
+    )));
 }

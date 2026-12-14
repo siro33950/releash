@@ -199,13 +199,19 @@ impl WorkflowDefinitionRepository for AcceptanceWorkflowDefinitionResolver {
         name: &WorkflowDefinitionName,
     ) -> Result<WorkflowDefinitionContent, WorkflowError> {
         let workflow_name = name.as_str();
-        if matches!(workflow_name, "singleton-loop" | "retry-agent") {
+        if matches!(
+            workflow_name,
+            "singleton-loop" | "retry-agent" | "isolated-retry-agent"
+        ) {
             use crate::domain::workflow::{
                 value_objects::{InputSourceRef, SessionLifetime},
                 InputParam, Rule, SequenceSpec,
             };
             let mut agent =
                 acceptance_session_node("agent", ProviderKind::Claude, NodeCompletion::default());
+            if workflow_name == "isolated-retry-agent" {
+                agent.worktree = Some(crate::domain::workflow::WorktreeMode::Isolated);
+            }
             agent.input.push(InputParam {
                 name: "context".into(),
                 contract: None,
@@ -814,6 +820,11 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
             },
         )
         .await
+    }
+
+    pub async fn start_isolated_session_workflow(&self, path: &str) -> Result<String, String> {
+        self.start_named_workflow(path, "isolated-retry-agent")
+            .await
     }
 
     async fn start_named_workflow(

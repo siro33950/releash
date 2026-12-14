@@ -329,7 +329,8 @@ import SwiftUI
     pendingSessionTabs[nodeID] == id && tabs[id.id.uuidString]?.nodeID == nodeID
   }
 
-  func openPendingSession(id nodeID: String, title: String) {
+  @discardableResult
+  func openPendingSession(id nodeID: String, title: String) -> TabID? {
     pendingSessionTabs = pendingSessionTabs.filter { controller.allTabIds.contains($0.value) }
     if let existing = pendingSessionTabs[nodeID]
       ?? controller.allTabIds.first(where: {
@@ -338,13 +339,14 @@ import SwiftUI
     {
       pendingSessionTabs[nodeID] = existing
       controller.selectTab(existing)
-      return
+      return existing
     }
     guard let id = controller.createTab(title: title, icon: PaneTab.Kind.session.icon) else {
-      return
+      return nil
     }
     tabs[id.id.uuidString] = PaneTab(id: id.id.uuidString, kind: .session, nodeID: nodeID)
     pendingSessionTabs[nodeID] = id
+    return id
   }
 
   @discardableResult

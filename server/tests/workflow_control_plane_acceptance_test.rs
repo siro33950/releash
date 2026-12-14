@@ -1682,16 +1682,73 @@ async fn test_issue_1654_cap超過回数の終端後もworkflowと手動session�
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_実行木の再試行_新しい会話に最初の指示を一度だけ送る() {
+    retry_after_prepare_failure(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_実行木の再試行_隔離作業場所で新しい会話に最初の指示を一度だけ送る() {
+    retry_after_prepare_failure(true).await;
+}
+
+async fn retry_after_prepare_failure(isolated: bool) {
+    // Given
+    let root = tempfile::tempdir().unwrap();
+    let repo = root.path().join("repo");
+    let path = repo.to_str().unwrap();
+    let host = host(&repo, 2);
+    let blocker = repo.join("releash-data/provider-launches");
+    std::fs::write(&blocker, "unavailable").unwrap();
+    let id = if isolated {
+        let repository = git2::Repository::open(&repo).unwrap();
+        let author = git2::Signature::now("Test", "test@example.com").unwrap();
+        let tree = repository
+            .find_tree(repository.index().unwrap().write_tree().unwrap())
+            .unwrap();
+        repository
+            .commit(Some("HEAD"), &author, &author, "initial", &tree, &[])
+            .unwrap();
+        host.start_isolated_session_workflow(path).await.unwrap()
+    } else {
+        host.start_session_workflow(path, false).await.unwrap()
+    };
+    let first = failed_start(&host, &id).await;
+    assert!(first.agent_session_id.is_none());
+    std::fs::remove_file(blocker).unwrap();
+    // When
+    host.retry(&id, &first.id).await.unwrap();
+    // Then
+    assert_replacement_instruction(&host, path, &id, &first).await;
+    host.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_会話の起動_接続後の起動失敗は再試行を拒み端末を開くと新しい会話を始める() {
     // Given
     let root = tempfile::tempdir().unwrap();
     let path = root.path().to_str().unwrap();
     let host = host(root.path(), 2);
-    let blocker = root.path().join("releash-data/provider-launches");
+    let blocker = root.path().join("releash-data/bin");
     std::fs::write(&blocker, "unavailable").unwrap();
     let id = host.start_session_workflow(path, false).await.unwrap();
+    let first = failed_start(&host, &id).await;
+    std::fs::remove_file(blocker).unwrap();
+    assert!(first.agent_session_id.is_some());
+    assert!(!first.can_retry);
+    assert!(host.retry(&id, &first.id).await.is_err());
+    // When
+    host.resume_session_node(&first.id).await.unwrap();
+    // Then
+    assert_replacement_instruction(&host, path, &id, &first).await;
+    host.shutdown().await.unwrap();
+}
+
+async fn failed_start(
+    host: &WorkflowControlPlaneAcceptanceHost,
+    id: &str,
+) -> AcceptanceNodeExecution {
     tokio::time::timeout(Duration::from_secs(10), async {
         while !host
-            .execution_fact_event_types(&id)
+            .execution_fact_event_types(id)
             .await
             .unwrap()
             .iter()
@@ -1702,13 +1759,18 @@ async fn test_実行木の再試行_新しい会話に最初の指示を一度�
     })
     .await
     .unwrap();
-    let first = leaf_nodes(&host.execution(&id).await.unwrap().unwrap())[0].clone();
-    assert!(first.agent_session_id.is_none());
-    std::fs::remove_file(blocker).unwrap();
-    // When
-    host.retry(&id, &first.id).await.unwrap();
-    let session = wait_for_leaf_session_attachment(&host, &id, 1).await;
-    let next = leaf_nodes(&host.execution(&id).await.unwrap().unwrap())[1].clone();
+    leaf_nodes(&host.execution(id).await.unwrap().unwrap())[0].clone()
+}
+
+async fn assert_replacement_instruction(
+    host: &WorkflowControlPlaneAcceptanceHost,
+    path: &str,
+    id: &str,
+    first: &AcceptanceNodeExecution,
+) {
+    let session = wait_for_leaf_session_attachment(host, id, 1).await;
+    let next = leaf_nodes(&host.execution(id).await.unwrap().unwrap())[1].clone();
+    assert_ne!(first.agent_session_id.as_deref(), Some(session.as_str()));
     let target = owner(path, &session);
     let mut terminal = host
         .terminal()
@@ -1739,7 +1801,6 @@ async fn test_実行木の再試行_新しい会話に最初の指示を一度�
     ] {
         assert_eq!(received.matches(part).count(), 1, "{received}");
     }
-    host.shutdown().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

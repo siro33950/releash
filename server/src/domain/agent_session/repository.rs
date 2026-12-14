@@ -73,17 +73,18 @@ pub trait AgentSessionRepository: Send + Sync {
 
     /// 活動の観測を受け付けるために、AgentSession `session_id` の一部を読む。
     ///
-    /// 記録先は、AgentSession をいま使っている NodeExecution（`SessionConnections::current_node`）である。
-    /// `AgentSession::tree_location` と同じ値である。実装は、接続の事実が増えない間、導いた記録先を
-    /// 使い続けてよい。活動の観測のたびに、接続の履歴を再生しない。
+    /// 記録先は、その AgentSession を接続した最後の事実（`NodeFact::connecting_session_id`）の
+    /// NodeExecution である。実行木は、受け付けた接続だけを事実に記録し、受け付けた接続は、その
+    /// NodeExecution を、AgentSession をいま使っている NodeExecution にする（`SessionConnections`）。
+    /// だから、最後の接続の事実の NodeExecution は `SessionConnections::current_node` と同じで、
+    /// `AgentSession::tree_location` とも同じである。実装は、最後の接続の事実 1 件から記録先を決める。
+    /// 接続の履歴を再生しない。
     /// 読む事実は、その NodeExecution の、活動の観測、Stop の受領、会話の再開の、それぞれ最後の 1 件だけである
     /// （`SessionActivityRecording::restore`）。AgentSession が無ければ None を返す。
     async fn find_for_activity(
         &self,
-        _session_id: &str,
-    ) -> Result<Option<SessionActivityRecording>, AgentSessionRepositoryError> {
-        Err(AgentSessionRepositoryError::InvalidRequest)
-    }
+        session_id: &str,
+    ) -> Result<Option<SessionActivityRecording>, AgentSessionRepositoryError>;
 
     async fn list_open_for_provider_session_title(
         &self,
@@ -100,11 +101,9 @@ pub trait AgentSessionRepository: Send + Sync {
     /// 受け付けた活動の観測 `observation` を、それが持つ記録先に記録する。
     async fn save_activity(
         &self,
-        _observation: AcceptedActivityObservation,
-        _caller_request_id: &str,
-    ) -> Result<(), AgentSessionRepositoryError> {
-        Err(AgentSessionRepositoryError::InvalidRequest)
-    }
+        observation: AcceptedActivityObservation,
+        caller_request_id: &str,
+    ) -> Result<(), AgentSessionRepositoryError>;
 
     async fn save_provider_session_title(
         &self,
