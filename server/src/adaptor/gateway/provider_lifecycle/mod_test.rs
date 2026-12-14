@@ -2,9 +2,10 @@ use super::launch_spec::ProviderLaunchSpecError;
 use super::payload::parse_provider_payload;
 use super::test_helpers::*;
 use super::*;
-use crate::domain::agent_session::{ProviderSessionLaunch, ProviderSessionLaunchError};
+use crate::domain::agent_session::test_helpers::launch_with_options;
+use crate::domain::agent_session::AgentSessionActivity;
+use crate::domain::agent_session::{InitialSessionLaunch, ProviderSessionLaunchError};
 use crate::domain::provider_lifecycle::{ProviderKind, ProviderLifecycleSignalKind};
-use crate::domain::workflow::AgentSessionActivity;
 
 #[test]
 fn test_provider信号変換_claude_payloadを正確なdomain_signalへ変換する() {
@@ -360,7 +361,10 @@ fn test_provider起動設定_codexのnewとresumeをstructured_root_processへ�
     .unwrap();
 
     let new = spec
-        .terminal_process("/opt/bin/codex", ProviderSessionLaunch::New)
+        .terminal_process(
+            "/opt/bin/codex",
+            launch_with_options(InitialSessionLaunch::New, Default::default()),
+        )
         .unwrap();
     assert_eq!(new.executable(), "/opt/bin/codex");
     assert_eq!(new.arguments(), spec.arguments());
@@ -369,7 +373,7 @@ fn test_provider起動設定_codexのnewとresumeをstructured_root_processへ�
     let resumed = spec
         .terminal_process(
             "/opt/bin/codex",
-            ProviderSessionLaunch::resume("codex-session-1").unwrap(),
+            crate::domain::agent_session::test_helpers::resume_launch("codex-session-1").unwrap(),
         )
         .unwrap();
     assert_eq!(
@@ -407,8 +411,11 @@ fn test_provider起動設定_codexの初回指示を起動時promptとして渡�
     let process = spec
         .terminal_process(
             "/opt/bin/codex",
-            ProviderSessionLaunch::new_with_initial_instruction("Implement the workflow node.")
-                .unwrap(),
+            launch_with_options(
+                InitialSessionLaunch::new_with_initial_instruction("Implement the workflow node.")
+                    .unwrap(),
+                Default::default(),
+            ),
         )
         .unwrap();
 
@@ -421,7 +428,7 @@ fn test_provider起動設定_codexの初回指示を起動時promptとして渡�
 #[test]
 fn test_provider起動設定_resumeの空session_idを拒否する() {
     assert_eq!(
-        ProviderSessionLaunch::resume(" ").unwrap_err(),
+        crate::domain::agent_session::test_helpers::resume_launch(" ").unwrap_err(),
         ProviderSessionLaunchError::ProviderSessionIdMissing
     );
 }
@@ -429,7 +436,7 @@ fn test_provider起動設定_resumeの空session_idを拒否する() {
 #[test]
 fn test_provider起動設定_空の初回指示を拒否する() {
     assert_eq!(
-        ProviderSessionLaunch::new_with_initial_instruction(" ").unwrap_err(),
+        InitialSessionLaunch::new_with_initial_instruction(" ").unwrap_err(),
         ProviderSessionLaunchError::InitialInstructionMissing
     );
 }
@@ -510,7 +517,10 @@ fn test_provider起動設定_hook_tokenをagentの環境へ渡す() {
         )
         .unwrap();
         let process = spec
-            .terminal_process("/provider", ProviderSessionLaunch::New)
+            .terminal_process(
+                "/provider",
+                launch_with_options(InitialSessionLaunch::New, Default::default()),
+            )
             .unwrap();
         assert!(process
             .environment()

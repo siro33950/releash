@@ -5,11 +5,11 @@ use crate::domain::agent_session::aggregates::AgentSessionMutationOutcome;
 use crate::domain::agent_session::repository::{
     AgentSessionRepositoryError, VersionedAgentSession,
 };
+use crate::domain::agent_session::AgentSessionActivity;
 use crate::domain::provider_lifecycle::{
     ProviderLifecycleIngressResult, ProviderLifecycleSignal, ProviderLifecycleSignalKind,
     ProviderLifecycleSlotId, ScopedProviderLifecycleEvent,
 };
-use crate::domain::workflow::AgentSessionActivity;
 use crate::usecase::agent_session::{AgentSessionUsecase, AgentSessionUsecaseError};
 use crate::usecase::state_subscription::{StateChangeSource, StateSubscriptionUsecase};
 

@@ -16,7 +16,6 @@ fn client_priority_level(path: &str) -> Option<&'static str> {
         "StartWorkflow"
         | "ApproveWorkspaceNode"
         | "RetryWorkspaceNode"
-        | "ResumeWorkspaceSessionNode"
         | "WorkflowSubmitOutput"
         | "ReceiveProviderSignal" => Some("workflow"),
         _ => Some("default"),

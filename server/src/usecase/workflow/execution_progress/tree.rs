@@ -127,7 +127,8 @@ impl ExecutionProgressUsecase {
     /// Session の Node の会話を再開する。
     ///
     /// 再開できる attempt でなければ `WorkflowError::InvalidState` で失敗する。
-    /// delegate の結果が届いていれば、provider を戻す代わりに結果を渡す。最後に配信する。
+    /// プロセスを起こしてから、delegate の結果が届いていれば、それを渡す。最後に配信する。
+    /// 渡す結果を Session がすでに受理していても、プロセスは起きている。利用者は Terminal を使える。
     pub(crate) async fn resume_session_process(
         &self,
         execution_id: &str,
@@ -137,18 +138,11 @@ impl ExecutionProgressUsecase {
         let gate = self.activation_gate(execution_id).await;
         let guard = gate.lock.lock().await;
         let execution = self.load_execution(execution_id).await?;
-        let presence = crate::usecase::workflow::read_process_presence(
-            self.processes.as_ref(),
-            &execution,
-            execution.node_execution(node_execution_id),
-        )?;
-        let injection = execution.admit_session_resume(node_execution_id, session_id, presence)?;
-        if injection.is_none() {
-            run_runtime_activation(&gate, execution_id, "session", async {
-                self.sessions.resume(session_id, node_execution_id).await
-            })
-            .await?;
-        }
+        let injection = execution.admit_session_resume(node_execution_id, session_id)?;
+        run_runtime_activation(&gate, execution_id, "session", async {
+            self.sessions.resume(session_id, node_execution_id).await
+        })
+        .await?;
         drop(guard);
         if let Some(injection) = injection {
             self.inject_delegate(execution_id, &injection, DelegateInjectionOrigin::Resume)

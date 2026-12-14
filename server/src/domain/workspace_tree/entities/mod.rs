@@ -13,9 +13,9 @@ use super::value_objects::{
     WorkspaceStructureFact, WorkspaceTreeError, WorkspaceTreeNode,
 };
 use super::{WorkspaceNodeStatusClassification, WorkspacePublicRoot};
+use crate::domain::agent_session::SessionActivity;
 use crate::domain::workflow::{
-    AgentSessionActivity, ExecutionParentRef, ExecutionStatus, NodeCompletionSignalState,
-    NodeKindName,
+    ExecutionParentRef, ExecutionStatus, NodeCompletionSignalState, NodeKindName,
 };
 
 pub(super) const DEFAULT_WORKFLOW_TITLE: &str = "Workflow";
@@ -73,10 +73,20 @@ impl WorkspaceTree {
         &self.nodes
     }
 
-    pub fn session_node(&self, session_id: &str) -> Option<&WorkspaceTreeNode> {
-        self.nodes
-            .iter()
-            .find(|node| node.session_id.as_deref() == Some(session_id))
+    /// Session `session_id` を対象にしている行のうち、NodeExecution `node_execution_id` の行を返す。
+    ///
+    /// 行を識別するのは NodeExecution である。同じ定義の呼び出しの行は、どれも同じ Session を対象にする
+    /// （`ExecutionTree::terminal_session`）ので、同じ Session を持つ行は複数あってよい。
+    /// `node_execution_id` には、AgentSession をいま使っている NodeExecution（`AgentSessionTreeLocation`）を渡す。
+    pub fn session_node(
+        &self,
+        session_id: &str,
+        node_execution_id: &str,
+    ) -> Option<&WorkspaceTreeNode> {
+        self.nodes.iter().find(|node| {
+            node.session_id.as_deref() == Some(session_id)
+                && node.node_execution_id.as_deref() == Some(node_execution_id)
+        })
     }
 
     pub(super) fn validate(&self) -> Result<(), WorkspaceTreeError> {
@@ -100,7 +110,6 @@ impl WorkspaceTree {
                 .unwrap_or_default();
             return Err(WorkspaceTreeError::DuplicateNode(duplicate));
         }
-        let mut sessions = HashSet::new();
         let mut node_executions = HashSet::new();
         let mut workflow_executions = HashSet::new();
         let mut sibling_orders = HashSet::new();
@@ -130,13 +139,8 @@ impl WorkspaceTree {
                     return Err(WorkspaceTreeError::InvalidParent(parent.clone()));
                 }
             }
-            if let Some(session_id) = &node.session_id {
-                if !sessions.insert(session_id) {
-                    return Err(WorkspaceTreeError::DuplicateSession(session_id.clone()));
-                }
-                if !node.is_leaf() {
-                    return Err(WorkspaceTreeError::InvalidParent(node.id.clone()));
-                }
+            if node.session_id.is_some() && !node.is_leaf() {
+                return Err(WorkspaceTreeError::InvalidParent(node.id.clone()));
             }
             if !sibling_orders.insert((node.parent_id.as_deref(), node.sibling_order)) {
                 return Err(WorkspaceTreeError::DuplicateSiblingOrder(node.id.clone()));
@@ -257,7 +261,6 @@ impl WorkspaceTree {
             can_rename: false,
             can_approve: false,
             can_retry: false,
-            can_resume_session: false,
             process_presence: Default::default(),
             archive_stops_process: false,
             can_archive: true,
@@ -341,7 +344,7 @@ impl WorkspaceTree {
         let completion_signals = NodeCompletionSignalState::default();
 
         let workspace_kind = WorkspaceNodeKind::from(kind);
-        let activity = (kind == NodeKindName::Session).then(AgentSessionActivity::default);
+        let activity = (kind == NodeKindName::Session).then(SessionActivity::default);
         let mut node = WorkspaceTreeNode {
             worktree: None,
             id: String::new(),
@@ -371,7 +374,6 @@ impl WorkspaceTree {
             can_rename: false,
             can_approve: false,
             can_retry: false,
-            can_resume_session: false,
             process_presence: Default::default(),
             archive_stops_process: false,
             can_archive: false,
@@ -597,13 +599,6 @@ impl WorkspaceTreeProjector {
                     session_id,
                     timestamp: _,
                 } => {
-                    if tree
-                        .nodes
-                        .iter()
-                        .any(|node| node.session_id.as_deref() == Some(session_id.as_str()))
-                    {
-                        return Err(WorkspaceTreeError::DuplicateSession(session_id));
-                    }
                     let node = tree
                         .execution_node_mut(&execution_id, &node_execution_id)
                         .ok_or_else(|| {

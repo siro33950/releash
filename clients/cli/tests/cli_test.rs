@@ -624,7 +624,7 @@ fn test_cli_workflow_status_実行中と完了のjsonを表示する() {
                 process_presence: Some(wire::NodeProcessPresence {
                     value: Some(wire::node_process_presence::Value::ConfirmedAbsent as i32),
                 }),
-                can_resume_session: Some(false),
+
                 submit_received: Some(false),
                 stop_received: Some(false),
                 can_approve: Some(false),

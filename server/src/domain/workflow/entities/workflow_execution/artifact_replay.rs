@@ -10,6 +10,8 @@ pub(super) struct ReplayedNodeStart<'a> {
     pub kind: NodeKindName,
     pub attempt: u32,
     pub parent: Option<ExecutionParentRef>,
+    /// 開始の事実が記録した、会話と worktree の始まり方。
+    pub inheritance: ConversationInheritance,
     pub timestamp: f64,
 }
 
@@ -39,6 +41,7 @@ impl ExecutionTree {
                 kind: start.meta.kind,
                 attempt: start.meta.attempt,
                 parent: None,
+                inheritance: fact.inheritance.clone(),
                 timestamp: start.timestamp_ms as f64 / 1000.0,
             },
             ReplayScope::ArtifactRoot(items),
@@ -60,6 +63,7 @@ impl ExecutionTree {
                 kind: start.meta.kind,
                 attempt: start.meta.attempt,
                 parent: fact.parent.clone(),
+                inheritance: fact.inheritance.clone(),
                 timestamp: start.timestamp_ms as f64 / 1000.0,
             },
             ReplayScope::ArtifactChild,

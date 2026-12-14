@@ -317,9 +317,6 @@ struct RootListView: View {
                 renaming = item.rootID
               }
             }
-            if node.capabilities.canResumeSession {
-              Button("Resume") { model.resumeNode(path: path, id: item.rootID) }
-            }
           }
           if item.workflowCapabilities.canArchive {
             Button("Archive") {

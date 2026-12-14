@@ -152,12 +152,10 @@ fn parse_provider(
 pub(crate) async fn open_agent_session_shared(
     lifecycle: &Arc<AgentSessionLifecycleUsecase>,
     agent_session_id: String,
-    rows: u16,
-    cols: u16,
     caller_request_id: String,
 ) -> Result<(), AppError> {
     lifecycle
-        .open(&agent_session_id, rows, cols, &caller_request_id)
+        .open(&agent_session_id, &caller_request_id)
         .await
         .map(|_| ())
         .map_err(lifecycle_error)

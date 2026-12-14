@@ -244,10 +244,9 @@ final class RootListViewTests: IntegrationTestCase {
     try await host.press("root:session-root")
     XCTAssertEqual(try model.panes.layout().tabs.count, 1)
     try await host.menu("root:command-root", selecting: nil) { texts in
-      for action in ["Rename", "Resume", "Archive"] { XCTAssertFalse(texts.contains(action)) }
+      for action in ["Rename", "Archive"] { XCTAssertFalse(texts.contains(action)) }
     }
     session.node.capabilities.canRename = true
-    session.node.capabilities.canResumeSession = true
     session.node.workflowCapabilities.canArchive = true
     session.node.workflowCapabilities.archiveStopsProcess = true
     tree.snapshot.nodes.items[0] = session
@@ -263,7 +262,7 @@ final class RootListViewTests: IntegrationTestCase {
       return root.capabilities.canRename
     }
     try await host.menu("root:session-root", selecting: "Archive") { texts in
-      for action in ["Rename", "Resume", "Archive"] { XCTAssertTrue(texts.contains(action)) }
+      for action in ["Rename", "Archive"] { XCTAssertTrue(texts.contains(action)) }
     }
     try await eventuallyView(host) { host.element("Cancel") != nil }
     XCTAssertTrue(http.requests("ArchiveWorkspaceWorkflowExecution").isEmpty)

@@ -25,7 +25,10 @@ impl IsolatedWorktreeService for TestWorktrees {
     ) -> Result<String, releashd::test_support::integration::workflow::WorkflowError> {
         Ok("/repo".into())
     }
-    async fn exists(&self, path: &str) -> Result<bool, WorkflowError> {
+    async fn exists(
+        &self,
+        path: &str,
+    ) -> Result<bool, releashd::test_support::integration::platform::TechnicalFailure> {
         Ok(std::path::Path::new(path).is_dir())
     }
     async fn ensure_created(
@@ -90,15 +93,19 @@ impl NodeSessionService for TestSessions {
         Ok(!self.conversation_missing.load(Ordering::SeqCst))
     }
 
-    async fn prepare(&self, launch: &NodeSessionLaunch) -> Result<String, WorkflowError> {
-        let node_id = &launch.node_execution_id;
+    async fn prepare(
+        &self,
+        launch: &NodeSessionLaunch,
+    ) -> Result<releashd::test_support::integration::workflow::PreparedNodeSession, WorkflowError>
+    {
+        let node_id = launch.node_execution_id();
         if self.block_preparation.swap(false, Ordering::SeqCst) {
             self.preparation_entered.notify_one();
             self.preparation_release.notified().await;
         }
         self.prepared.lock().unwrap().push((
-            launch.workspace_worktree_path.clone(),
-            launch.worktree_path.clone(),
+            launch.workspace_worktree_path().to_owned(),
+            launch.worktree_path().to_owned(),
             node_id.to_string(),
         ));
         if self.preparation_fails.load(Ordering::SeqCst) {
@@ -110,24 +117,32 @@ impl NodeSessionService for TestSessions {
         self.initial_instructions
             .lock()
             .unwrap()
-            .push(launch.initial_instruction.clone());
-        Ok(format!("agent-{node_id}"))
+            .push(launch.initial_instruction().to_owned());
+        Ok(
+            releashd::test_support::integration::workflow::prepared_session(
+                launch,
+                format!("agent-{node_id}"),
+            ),
+        )
     }
     async fn activate(
         &self,
-        session_id: &str,
-        node_id: &NodeExecutionId,
+        prepared: &releashd::test_support::integration::workflow::PreparedNodeSession,
     ) -> Result<(), WorkflowError> {
+        let session_id = prepared.session_id();
+        let node_id = prepared.node_execution_id();
         self.activated.lock().unwrap().push(node_id.to_string());
         self.live_sessions.lock().unwrap().insert(session_id.into());
         Ok(())
     }
     async fn dispatch_continuation(
         &self,
-        session_id: &str,
-        child_execution_id: &NodeExecutionId,
-        instruction: &str,
+        continuation: &releashd::test_support::integration::workflow::SessionContinuation,
     ) -> Result<(), WorkflowError> {
+        let session_id = continuation.session_id();
+        let origin = continuation.origin();
+        self.resume(session_id, origin.target()).await?;
+        let instruction = continuation.instruction();
         if self.block_continuation.load(Ordering::SeqCst) {
             self.continuation_entered.notify_one();
             self.continuation_release.notified().await;
@@ -142,7 +157,7 @@ impl NodeSessionService for TestSessions {
             .admitted_continuations
             .lock()
             .unwrap()
-            .insert((session_id.to_string(), child_execution_id.to_string()))
+            .insert((session_id.to_string(), origin.request_id(session_id)))
         {
             return Ok(());
         }
@@ -186,9 +201,10 @@ impl NodeSessionService for TestSessions {
     }
     async fn rollback(
         &self,
-        session_id: &str,
-        node_id: &NodeExecutionId,
+        prepared: &releashd::test_support::integration::workflow::PreparedNodeSession,
     ) -> Result<(), WorkflowError> {
+        let session_id = prepared.session_id();
+        let node_id = prepared.node_execution_id();
         self.rolled_back.lock().unwrap().push(node_id.to_string());
         self.live_sessions.lock().unwrap().remove(session_id);
         Ok(())

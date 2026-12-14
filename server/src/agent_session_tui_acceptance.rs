@@ -6,12 +6,11 @@ use crate::adaptor::controller::agent_session_wiring::{
     compose_agent_sessions, AgentSessionCompositionInput,
 };
 use crate::adaptor::gateway::local_event_store::{LocalEventStore, LocalEventStoreConfig};
-use crate::adaptor::gateway::workflow::node_session_boundary::{
-    ProviderWorkflowAgentSessionPort, WorkflowAgentSessionPort,
-};
 use crate::adaptor::gateway::workflow::test_support::{
     seed_workflow_session_facts, WorkflowSessionFactSeed,
 };
+use crate::usecase::agent_session::WorkflowNodeSessions;
+use crate::usecase::workflow::NodeSessionService;
 
 use crate::adaptor::gateway::workflow::WorkflowRuntimeCommandGatewayDeps;
 use crate::domain::provider_lifecycle::ProviderKind;
@@ -133,7 +132,7 @@ pub struct AgentSessionTuiAcceptanceHost {
         Arc<dyn crate::domain::terminal_surface::gateway::TerminalSurfaceEventCancellation>,
     terminal: TerminalSurfaceRuntime,
     runtime: Arc<WorkflowRuntimeUsecase>,
-    workflow_agent_sessions: Arc<dyn WorkflowAgentSessionPort>,
+    workflow_agent_sessions: Arc<dyn NodeSessionService>,
     local_api: std::sync::Mutex<Arc<LocalApiServer>>,
     local_api_data_dir: PathBuf,
     provider_lifecycle_ingress:
@@ -228,11 +227,12 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
         .map_err(|error| format!("Provider availability初期化失敗: {error:?}"))?;
         let provider_lifecycle_ingress = composition.lifecycle_ingress.clone();
         let local_api = start_provider_api(data_dir.clone(), provider_lifecycle_ingress.clone())?;
-        let workflow_agent_sessions: Arc<dyn WorkflowAgentSessionPort> =
-            Arc::new(ProviderWorkflowAgentSessionPort::new(
+        let workflow_agent_sessions: Arc<dyn NodeSessionService> =
+            Arc::new(WorkflowNodeSessions::new(
                 composition.launch.clone(),
                 composition.initial_instruction.clone(),
                 composition.lifecycle.clone(),
+                Arc::new(crate::adaptor::gateway::identity::RandomIdentityIssuer),
             ));
         let app_config = Arc::new(crate::adaptor::gateway::app_config::AppConfig::new(
             Default::default(),
@@ -432,28 +432,20 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
         .await?;
         let session = self
             .workflow_agent_sessions
-            .prepare_workflow_agent_session(
-                worktree_path,
-                worktree_path,
-                crate::adaptor::gateway::workflow::node_session_boundary::WorkflowSessionLaunchConfig {
-                    provider: provider_kind(provider),
-                    model: None,
-                    permission: None,
-                },
-                workflow_execution_id,
-                node_execution_id,
-                initial_instruction,
-            )
+            .prepare(&crate::domain::workflow::entities::workflow_execution::test_helpers::node_session_launch(
+                &crate::domain::workflow::SessionSpec { provider: provider_kind(provider), ..Default::default() },
+                worktree_path, worktree_path, workflow_execution_id, node_execution_id, initial_instruction,
+            ))
             .await
             .map_err(|error| format!("{error:?}"))?;
-        if session.id != seeded_session_id {
+        if session.session_id() != seeded_session_id {
             return Err("workflow AgentSession id differs from seeded attachment".to_string());
         }
         self.workflow_agent_sessions
-            .activate_workflow_agent_session(&session.id, node_execution_id)
+            .activate(&session)
             .await
             .map_err(|error| format!("{error:?}"))?;
-        Ok(session.id)
+        Ok(session.session_id().to_owned())
     }
 
     pub async fn archive_execution_tree(&self, tree_id: &str) -> Result<(), String> {
@@ -464,21 +456,33 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
     }
 
     pub async fn resume_session_node(&self, node_execution_id: &str) -> Result<(), String> {
-        self.runtime
-            .resume_session_node(
-                crate::usecase::workflow::command::ResumeSessionNodeCommand {
-                    execution_id:
-                        crate::adaptor::gateway::workflow::fact_log::FactLogReadBackend::Live(
-                            self.store.clone(),
-                        )
-                        .tree_id_for_node(node_execution_id)
-                        .await
-                        .map_err(|error| error.to_string())?
-                        .ok_or_else(|| format!("Node execution not found: {node_execution_id}"))?,
-                    node_execution_id: node_execution_id.to_string(),
-                },
-            )
+        let backend = crate::adaptor::gateway::workflow::fact_log::FactLogReadBackend::Live(
+            self.store.clone(),
+        );
+        let execution_id = backend
+            .tree_id_for_node(node_execution_id)
             .await
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("Node execution not found: {node_execution_id}"))?;
+        let tree =
+            crate::adaptor::gateway::workflow::fact_log::fold_tree_from(&backend, &execution_id)
+                .await
+                .map_err(|error| error.to_string())?
+                .ok_or("tree missing")?;
+        let node = crate::domain::workflow::NodeExecutionId::new(node_execution_id.to_string())
+            .map_err(|error| error.to_string())?;
+        let session_id = tree
+            .aggregate
+            .connected_session(&node)
+            .map(str::to_owned)
+            .ok_or("session missing")?;
+        self.runtime
+            .resume_session(crate::usecase::workflow::command::ResumeSessionCommand {
+                execution_id,
+                session_id,
+            })
+            .await
+            .map(|_| ())
             .map_err(|error| error.to_string())
     }
 

@@ -2,9 +2,7 @@
 
 use super::activation::run_runtime_activation;
 use super::ExecutionProgressUsecase;
-use crate::domain::workflow::entities::workflow_execution::{
-    DelegateContinuation, DelegateInjection, TransitionOutcome,
-};
+use crate::domain::workflow::entities::workflow_execution::{DelegateInjection, TransitionOutcome};
 use crate::domain::workflow::WorkflowError;
 use crate::usecase::workflow::control_plane::WorkflowControlPlaneCommit;
 
@@ -13,7 +11,7 @@ use crate::usecase::workflow::control_plane::WorkflowControlPlaneCommit;
 pub enum DelegateInjectionOrigin {
     /// 実行木の前進が渡す。渡せなければ親の Node の失敗として記録する。
     Automatic,
-    /// 利用者の Resume が渡す。渡せなければ失敗を返す。
+    /// 利用者が Terminal を開いて、プロセスが居ない Session を起こすときに渡す。渡せなければ失敗を返す。
     Resume,
 }
 
@@ -58,22 +56,14 @@ impl ExecutionProgressUsecase {
         execution_id: &str,
         injection: &DelegateInjection,
     ) -> Result<Option<String>, WorkflowError> {
-        let Some(DelegateContinuation {
-            session_id,
-            instruction,
-        }) = self
+        let Some(continuation) = self
             .load_execution(execution_id)
             .await?
             .delegate_continuation(injection)?
         else {
             return Ok(None);
         };
-        self.sessions
-            .resume(&session_id, &injection.node_execution_id)
-            .await?;
-        self.sessions
-            .dispatch_continuation(&session_id, &injection.child_execution_id, &instruction)
-            .await?;
+        self.deliver_continuation(&continuation).await?;
         self.retrying
             .restart(
                 crate::usecase::failure::FailureKey::new(

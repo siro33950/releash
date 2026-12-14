@@ -300,9 +300,8 @@ fn test_配置初期化_未保存だけ空paneを作り設定を保持する() {
 }
 
 fn execution_tree() -> crate::domain::workspace_tree::WorkspaceTree {
-    use crate::domain::workflow::{
-        AgentSessionActivity, NodeCompletionSignalState, NodeProcessPresence,
-    };
+    use crate::domain::agent_session::AgentSessionActivity;
+    use crate::domain::workflow::{NodeCompletionSignalState, NodeProcessPresence};
     use crate::domain::workspace_tree::{
         WorkspaceNodeKind, WorkspaceNodeStatus, WorkspaceNodeStatusClassification, WorkspaceTree,
         WorkspaceTreeNode,
@@ -337,7 +336,7 @@ fn execution_tree() -> crate::domain::workspace_tree::WorkspaceTree {
         can_rename: false,
         can_approve: false,
         can_retry: false,
-        can_resume_session: false,
+
         archive_stops_process: false,
         can_archive: false,
         display_command: None,
@@ -358,7 +357,10 @@ fn execution_tree() -> crate::domain::workspace_tree::WorkspaceTree {
             node_name: Some(id),
             attempt: Some(1),
             session_id: session.map(Into::into),
-            activity: Some(AgentSessionActivity::Working),
+            activity: Some(
+                crate::domain::agent_session::SessionActivity::default()
+                    .observed(AgentSessionActivity::Working),
+            ),
             retry_predecessor_id: (index == 0).then(|| "node-old".into()),
             ..root.clone()
         });
@@ -373,7 +375,10 @@ fn execution_tree() -> crate::domain::workspace_tree::WorkspaceTree {
         node_name: Some("node-0".into()),
         attempt: Some(1),
         session_id: Some("old".into()),
-        activity: Some(AgentSessionActivity::Working),
+        activity: Some(
+            crate::domain::agent_session::SessionActivity::default()
+                .observed(AgentSessionActivity::Working),
+        ),
         ..root.clone()
     });
     let tree = WorkspaceTree::restore("workspace", nodes).unwrap();
@@ -457,6 +462,7 @@ fn followed_session() -> AgentSession {
         crate::domain::workspace_tree::WorkspaceIdentity::new("workspace"),
         "/repo",
         crate::domain::provider_lifecycle::ProviderKind::Codex,
+        Default::default(),
         crate::domain::agent_session::aggregates::AgentSessionTreeLocation::workflow_node(
             "tree", "node",
         )
@@ -554,7 +560,7 @@ fn test_session追従_停止と再開以外の全事実は開き直したタブ�
             transcript_ref: None,
         },
         AgentSessionLifecycleEvent::ActivityObserved {
-            activity: crate::domain::workflow::AgentSessionActivity::Working,
+            activity: crate::domain::agent_session::AgentSessionActivity::Working,
         },
         AgentSessionLifecycleEvent::SessionNodeRenamed {
             name: AgentSessionDisplayName::new("name").unwrap(),

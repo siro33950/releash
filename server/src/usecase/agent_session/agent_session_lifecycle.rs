@@ -1,13 +1,11 @@
 use std::sync::Arc;
 
 use crate::domain::agent_session::aggregates::{
-    AgentSessionAvailability, AgentSessionLifecycle, AgentSessionMutationOutcome,
-    AgentSessionOpenAction, AgentSessionProcessExitOutcome, AgentSessionRecoveryResult,
-    ManagedPtyPresence,
+    AgentSessionAvailability, AgentSessionMutationOutcome, AgentSessionOpenAction,
+    AgentSessionProcessAction, AgentSessionProcessExitOutcome, ManagedPtyPresence,
 };
 use crate::domain::agent_session::{
     ProviderAgentLaunchGateway, ProviderAgentTerminalGateway, ProviderAvailabilityReader,
-    ProviderSessionLaunch,
 };
 use crate::domain::provider_lifecycle::{ProviderLifecycleScope, ProviderLifecycleSlotId};
 use crate::domain::terminal_surface::TerminalSurfaceOwner;
@@ -20,13 +18,17 @@ use super::{
     ProviderAgentRuntime,
 };
 
+/// 画面を伴わずに AgentSession のプロセスを起こすときの、Terminal の行数と桁数。
+/// workflow が Session を起こすときと、実行木に頼らずに起こすときが使う。値を書くのは、ここだけである。
+pub(crate) const RESUMED_TERMINAL_ROWS: u16 = 24;
+pub(crate) const RESUMED_TERMINAL_COLS: u16 = 80;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentSessionOpenOutcome {
     Attached,
     Resumed,
     Restored,
     Archived,
-    Paused,
     Indeterminate,
     GarbageCollected,
 }
@@ -54,7 +56,10 @@ pub enum AgentSessionLifecycleUsecaseError {
 impl AgentSessionLifecycleUsecaseError {
     pub(crate) fn technical_failure(&self) -> Option<&crate::domain::failure::TechnicalFailure> {
         match self {
-            Self::Launch(
+            Self::Workflow(crate::domain::workflow::WorkflowError::Technical(
+                crate::domain::workflow::WorkflowTechnicalFailure::Failure(failure),
+            ))
+            | Self::Launch(
                 crate::domain::agent_session::ProviderAgentLaunchGatewayError::Technical(failure),
             )
             | Self::Terminal(
@@ -94,6 +99,8 @@ pub struct AgentSessionLifecycleUsecase {
     hook_health: Arc<ProviderHookHealthUsecase>,
     subscriptions: StateSubscriptionUsecase,
     execution_trees: Arc<dyn AgentSessionExecutionTreeLifecycle>,
+    /// AgentSession のプロセスを起こす前に、作業場所が在るかを観測する。
+    worktrees: Arc<dyn crate::domain::workflow::IsolatedWorktreeService>,
 }
 
 impl AgentSessionLifecycleUsecase {
@@ -107,6 +114,7 @@ impl AgentSessionLifecycleUsecase {
         subscriptions: StateSubscriptionUsecase,
         execution_trees: Arc<dyn AgentSessionExecutionTreeLifecycle>,
         workspace_trees: Arc<dyn crate::domain::workspace_tree::WorkspaceTreeRepository>,
+        worktrees: Arc<dyn crate::domain::workflow::IsolatedWorktreeService>,
     ) -> Self {
         let ProviderAgentRuntime {
             availability,
@@ -114,6 +122,7 @@ impl AgentSessionLifecycleUsecase {
             terminal,
         } = provider_runtime;
         Self {
+            worktrees,
             workspace_trees,
             identities,
             sessions,
@@ -140,13 +149,92 @@ impl AgentSessionLifecycleUsecase {
         Ok((presence, session.session().availability(presence)))
     }
 
+    /// 利用者が Terminal を開いた AgentSession を、使える状態にする。
+    ///
+    /// 何をするかは `AgentSession::open_action` が決める。プロセスが居ないときは、実行木に、
+    /// この AgentSession を起こさせる（`AgentSessionExecutionTreeLifecycle::resume_session`）。実行木は、AgentSession をいま使っている NodeExecution を
+    /// 自分で引き、同じ会話で起こすか、新しい attempt を作るかを決める。どちらもできないときは、実行木が
+    /// 受け付けなかった理由を、型のまま返す（`Workflow(WorkflowError::SessionResumeRejected(..))`）。
+    /// 同じ会話で起こせず、新しい attempt も作れないときの理由は `SessionResumeRejection::Unrecoverable` である。
+    /// presenter は、この理由から、会話を再開できないことを利用者に伝える。
+    /// 実行木が、AgentSession が起こすと答えたとき（`SessionResumeOwner::AgentSession`。読み込めない実行木）は、
+    /// 実行木に頼らずに、同じ会話で起こす（[`Self::resume_without_execution_tree`]）。
+    /// provider の会話が記録されていない単独の AgentSession は、取り除いて `GarbageCollected` を返す。
+    /// Archive されているときと、プロセスが居るかどうかを確かめられないときは、今までどおり、
+    /// 何もせずに `Archived` と `Indeterminate` を返す。
     pub async fn open(
         &self,
         agent_session_id: &str,
-        rows: u16,
-        cols: u16,
         caller_request_id: &str,
     ) -> Result<AgentSessionOpenOutcome, AgentSessionLifecycleUsecaseError> {
+        let (action, tree_id) = self
+            .open_action_locked(agent_session_id, caller_request_id)
+            .await?;
+        match action {
+            AgentSessionOpenAction::Process(AgentSessionProcessAction::Attach) => {
+                Ok(AgentSessionOpenOutcome::Attached)
+            }
+            AgentSessionOpenAction::Process(AgentSessionProcessAction::Resume) => {
+                match self
+                    .execution_trees
+                    .resume_session(&tree_id, agent_session_id)
+                    .await
+                    .map_err(map_workflow_error)?
+                {
+                    crate::domain::workflow::entities::workflow_execution::SessionResumeOwner::ExecutionTree(_) => {}
+                    crate::domain::workflow::entities::workflow_execution::SessionResumeOwner::AgentSession => {
+                        self.resume_without_execution_tree(agent_session_id, caller_request_id)
+                            .await?
+                    }
+                }
+                Ok(AgentSessionOpenOutcome::Resumed)
+            }
+            AgentSessionOpenAction::RemainArchived => Ok(AgentSessionOpenOutcome::Archived),
+            AgentSessionOpenAction::Indeterminate => Ok(AgentSessionOpenOutcome::Indeterminate),
+            AgentSessionOpenAction::GarbageCollect => Ok(AgentSessionOpenOutcome::GarbageCollected),
+        }
+    }
+
+    /// 実行木に頼らずに、AgentSession のプロセスを同じ会話で起こす。プロセスが居れば何もしない。
+    ///
+    /// AgentSession をいま使っている NodeExecution を名指しして、[`Self::ensure_provider_running`] を通す。
+    /// 排他、AgentSession の読み直し、プロセスが居るかの観測、`AgentSession::workflow_process_action` と
+    /// `AgentSession::authorize_resume` の判断、起動は、どれもその手順が行う。別の手順は持たない。
+    /// provider の会話が記録されていないときと、作業場所が無いときは、プロセスを起こさずに
+    /// `InvalidOperation` で失敗する。
+    /// 新しい attempt は作らない。Terminal の大きさは、workflow が Session を起こすときと同じ定数を使う。
+    async fn resume_without_execution_tree(
+        &self,
+        agent_session_id: &str,
+        caller_request_id: &str,
+    ) -> Result<(), AgentSessionLifecycleUsecaseError> {
+        let session = self.required(agent_session_id).await?;
+        let node_execution_id = session
+            .session()
+            .tree_location()
+            .node_execution_id()
+            .to_string();
+        self.ensure_provider_running(
+            agent_session_id,
+            &node_execution_id,
+            RESUMED_TERMINAL_ROWS,
+            RESUMED_TERMINAL_COLS,
+            caller_request_id,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// 排他を取って、Terminal を開いた AgentSession に何をするかを読む。
+    ///
+    /// 返すのは、その判断と、AgentSession が属する実行木の ID である。
+    /// 取り除くと決まった AgentSession は、排他を持ったまま取り除く。
+    /// 排他は、戻る前に手放す。実行木に Session を起こさせる間は、排他を持たない。
+    async fn open_action_locked(
+        &self,
+        agent_session_id: &str,
+        caller_request_id: &str,
+    ) -> Result<(AgentSessionOpenAction, String), AgentSessionLifecycleUsecaseError> {
         let session = self.required(agent_session_id).await?;
         let _workspace_mutation = self
             .execution_trees
@@ -167,76 +255,46 @@ impl AgentSessionLifecycleUsecase {
             .lock_operation(agent_session_id)
             .await
             .map_err(map_session_error)?;
-        self.open_locked(agent_session_id, rows, cols, caller_request_id)
-            .await
-    }
-
-    async fn open_locked(
-        &self,
-        agent_session_id: &str,
-        rows: u16,
-        cols: u16,
-        caller_request_id: &str,
-    ) -> Result<AgentSessionOpenOutcome, AgentSessionLifecycleUsecaseError> {
         let session = self.required(agent_session_id).await?;
         let owner = session.session().terminal_surface_owner();
         let presence = self
             .terminal
             .presence(&owner)
             .map_err(AgentSessionLifecycleUsecaseError::Terminal)?;
-        match session.session().open_action(presence) {
-            AgentSessionOpenAction::Attach => Ok(AgentSessionOpenOutcome::Attached),
-            AgentSessionOpenAction::Indeterminate => Ok(AgentSessionOpenOutcome::Indeterminate),
-            AgentSessionOpenAction::RemainPaused => Ok(AgentSessionOpenOutcome::Paused),
-            AgentSessionOpenAction::RemainArchived => Ok(AgentSessionOpenOutcome::Archived),
-            AgentSessionOpenAction::GarbageCollect => {
-                self.remove_gc(
-                    session.session().terminal_surface_owner(),
-                    agent_session_id,
-                    caller_request_id,
-                )
+        let action = session.session().open_action(presence);
+        if action == AgentSessionOpenAction::GarbageCollect {
+            self.remove_gc(owner, agent_session_id, caller_request_id)
                 .await?;
-                Ok(AgentSessionOpenOutcome::GarbageCollected)
-            }
-            AgentSessionOpenAction::Resume => {
-                match self
-                    .spawn_resume(agent_session_id, rows, cols, caller_request_id)
-                    .await
-                {
-                    Ok(()) => Ok(AgentSessionOpenOutcome::Resumed),
-                    Err(error) => {
-                        self.sessions
-                            .observe_process_exit(
-                                agent_session_id,
-                                None,
-                                &format!("{caller_request_id}.auto-resume-failed"),
-                            )
-                            .await
-                            .map_err(map_session_error)?;
-                        log::warn!("automatic AgentSession resume failed: {error:?}");
-                        Ok(AgentSessionOpenOutcome::Paused)
-                    }
-                }
-            }
         }
+        Ok((
+            action,
+            session.session().tree_location().tree_id().to_string(),
+        ))
     }
 
+    /// AgentSession に、再開できる会話が記録されているか（`AgentSession::has_recoverable_conversation`）。
+    ///
+    /// AgentSession が見つからないときは `NotFound` で失敗する。会話が記録されていないこととは区別する。
     pub async fn has_recoverable_conversation(
         &self,
         agent_session_id: &str,
     ) -> Result<bool, AgentSessionLifecycleUsecaseError> {
-        let session = self
-            .sessions
-            .find(agent_session_id)
-            .await
-            .map_err(map_session_error)?;
-        Ok(session
-            .is_some_and(|session| session.session().provider_session_id_for_recovery().is_ok()))
+        let session = self.required(agent_session_id).await?;
+        Ok(session.session().has_recoverable_conversation())
     }
 
+    /// AgentSession のプロセスを、同じ会話で起こす。プロセスが居れば何もしない。
+    ///
+    /// workflow が Session に入力を渡すときと、実行木が Terminal を開いた Session を
+    /// 同じ会話で起こすと決めたときに使う。`node_execution_id` は、プロセスを要る相手として名指しされた
+    /// NodeExecution である。何をするかは `AgentSession::workflow_process_action` が決める。
+    /// AgentSession が受け付けないときは、プロセスを起こさずに `InvalidOperation` で失敗する。
+    /// 受け付けるかは AgentSession だけが決め、ここでは理由ごとに扱いを分けない。
+    /// プロセスが居るかを読むこと自体の失敗は、`Terminal` の失敗のまま返す。
     pub async fn ensure_provider_running(
         &self,
         agent_session_id: &str,
+        node_execution_id: &str,
         rows: u16,
         cols: u16,
         caller_request_id: &str,
@@ -256,17 +314,19 @@ impl AgentSessionLifecycleUsecase {
             .await
             .map_err(map_session_error)?;
         let session = self.required(agent_session_id).await?;
-        match session.session().lifecycle() {
-            AgentSessionLifecycle::Open => {
-                self.open_locked(agent_session_id, rows, cols, caller_request_id)
-                    .await
-            }
-            AgentSessionLifecycle::Paused => {
+        let presence = self
+            .terminal
+            .presence(&session.session().terminal_surface_owner())
+            .map_err(AgentSessionLifecycleUsecaseError::Terminal)?;
+        match session
+            .session()
+            .workflow_process_action(node_execution_id, presence)
+            .map_err(|_| AgentSessionLifecycleUsecaseError::InvalidOperation)?
+        {
+            AgentSessionProcessAction::Attach => Ok(AgentSessionOpenOutcome::Attached),
+            AgentSessionProcessAction::Resume => {
                 self.resume_locked(agent_session_id, rows, cols, caller_request_id)
                     .await
-            }
-            AgentSessionLifecycle::Archived => {
-                Err(AgentSessionLifecycleUsecaseError::InvalidOperation)
             }
         }
     }
@@ -279,40 +339,27 @@ impl AgentSessionLifecycleUsecase {
         caller_request_id: &str,
     ) -> Result<AgentSessionOpenOutcome, AgentSessionLifecycleUsecaseError> {
         let session = self.required(agent_session_id).await?;
-        session
+        let worktree_exists = self
+            .worktrees
+            .exists(session.session().worktree_path())
+            .await
+            .map_err(|failure| AgentSessionLifecycleUsecaseError::Workflow(failure.into()))?;
+        let resume = session
             .session()
-            .authorize_resume()
+            .resume_launch(worktree_exists)
             .map_err(|_| AgentSessionLifecycleUsecaseError::InvalidOperation)?;
-        let owner = session.session().terminal_surface_owner();
-        if let Err(error) = self
-            .spawn_resume(agent_session_id, rows, cols, caller_request_id)
-            .await
+        let slot_id = ProviderLifecycleSlotId::new(self.identities.issue())
+            .map_err(|_| AgentSessionLifecycleUsecaseError::Corrupt)?;
+        match self
+            .authorized_resume()
+            .run(&resume, slot_id, rows, cols, caller_request_id)
+            .await?
         {
-            self.sessions
-                .complete_resume(
-                    agent_session_id,
-                    AgentSessionRecoveryResult::Failed,
-                    &format!("{caller_request_id}.failed"),
-                )
-                .await
-                .map_err(map_session_error)?;
-            return Err(error);
+            super::authorized_resume::AuthorizedResumeOutcome::Resumed => {
+                Ok(AgentSessionOpenOutcome::Resumed)
+            }
+            super::authorized_resume::AuthorizedResumeOutcome::NotSpawned(error) => Err(error),
         }
-        if let Err(error) = self
-            .sessions
-            .complete_resume(
-                agent_session_id,
-                AgentSessionRecoveryResult::Succeeded,
-                caller_request_id,
-            )
-            .await
-            .map_err(map_session_error)
-        {
-            self.rollback_spawned_resume(owner, agent_session_id)
-                .await?;
-            return Err(error);
-        }
-        Ok(AgentSessionOpenOutcome::Resumed)
     }
 
     pub async fn restore(
@@ -581,92 +628,16 @@ impl AgentSessionLifecycleUsecase {
         Ok(AgentSessionGarbageCollectionOutcome::GarbageCollected)
     }
 
-    async fn spawn_resume(
-        &self,
-        agent_session_id: &str,
-        rows: u16,
-        cols: u16,
-        caller_request_id: &str,
-    ) -> Result<(), AgentSessionLifecycleUsecaseError> {
-        let session = self.required(agent_session_id).await?;
-        let provider_session_id = session
-            .session()
-            .provider_session_id_for_recovery()
-            .map_err(|_| AgentSessionLifecycleUsecaseError::InvalidOperation)?;
-        let executable = self
-            .availability
-            .resolved_executable(session.session().provider())
-            .ok_or(AgentSessionLifecycleUsecaseError::ProviderUnavailable)?;
-        let slot_id = ProviderLifecycleSlotId::new(self.identities.issue())
-            .map_err(|_| AgentSessionLifecycleUsecaseError::Corrupt)?;
-        let scope = ProviderLifecycleScope::new(agent_session_id)
-            .map_err(|_| AgentSessionLifecycleUsecaseError::InvalidOperation)?;
-        self.lifecycle
-            .release_scope(&scope)
-            .await
-            .map_err(map_lifecycle_error)?;
-        let armed = self
-            .lifecycle
-            .arm(slot_id, session.session().provider(), scope)
-            .await
-            .map_err(map_lifecycle_error)?;
-        let prepared = match self.launch_gateway.prepare(
-            &armed,
-            executable,
-            ProviderSessionLaunch::resume(provider_session_id)
-                .map_err(|_| AgentSessionLifecycleUsecaseError::Corrupt)?,
-            session.session().worktree_path(),
-        ) {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                self.cleanup_unspawned_resume(agent_session_id).await?;
-                return Err(AgentSessionLifecycleUsecaseError::Launch(error));
-            }
-        };
-        if let Err(error) = self
-            .hook_health
-            .record_launch_with_warning(
-                session.session().provider(),
-                armed.slot_id().as_str(),
-                None,
-                &format!("{caller_request_id}.hook-launch"),
-            )
-            .await
-        {
-            log::warn!(
-                "failed to persist Provider Hook launch health without blocking AgentSession resume: {error:?}"
-            );
+    /// 認可済みの再開を実行する手順（`AuthorizedResumeLaunch`）を、この usecase が持つもので作る。
+    fn authorized_resume(&self) -> super::authorized_resume::AuthorizedResumeLaunch<'_> {
+        super::authorized_resume::AuthorizedResumeLaunch {
+            sessions: &self.sessions,
+            lifecycle: &self.lifecycle,
+            launch_gateway: &*self.launch_gateway,
+            availability: &*self.availability,
+            terminal: &*self.terminal,
+            hook_health: &self.hook_health,
         }
-        let initial_hook_warning = prepared.initial_hook_warning();
-        let owner = session.session().terminal_surface_owner();
-        if let Err(error) = self.terminal.spawn(
-            owner.clone(),
-            session.session().worktree_path(),
-            prepared.into_process(),
-            rows,
-            cols,
-        ) {
-            self.rollback_spawned_resume(owner, agent_session_id)
-                .await?;
-            return Err(AgentSessionLifecycleUsecaseError::Terminal(error));
-        }
-        if let Some(warning) = initial_hook_warning {
-            if let Err(error) = self
-                .hook_health
-                .record_unavailable(
-                    session.session().provider(),
-                    armed.slot_id().as_str(),
-                    warning,
-                    &format!("{caller_request_id}.hook-initial-warning"),
-                )
-                .await
-            {
-                log::warn!(
-                    "failed to persist initial Provider Hook warning without blocking AgentSession resume: {error:?}"
-                );
-            }
-        }
-        Ok(())
     }
 
     async fn remove_explicit(
@@ -688,38 +659,6 @@ impl AgentSessionLifecycleUsecase {
             .map_err(map_session_error)?;
         self.notify_worktree(owner.workspace_identity().as_str());
         Ok(())
-    }
-
-    async fn rollback_spawned_resume(
-        &self,
-        owner: TerminalSurfaceOwner,
-        agent_session_id: &str,
-    ) -> Result<(), AgentSessionLifecycleUsecaseError> {
-        let terminal_result = self
-            .terminal
-            .stop_preserving_checkpoint(&owner)
-            .map_err(AgentSessionLifecycleUsecaseError::Terminal);
-        let lifecycle_result = self.release_launch_binding(agent_session_id).await;
-        let launch_result = self
-            .launch_gateway
-            .cleanup(agent_session_id)
-            .map_err(AgentSessionLifecycleUsecaseError::Launch);
-        terminal_result?;
-        lifecycle_result?;
-        launch_result
-    }
-
-    async fn cleanup_unspawned_resume(
-        &self,
-        agent_session_id: &str,
-    ) -> Result<(), AgentSessionLifecycleUsecaseError> {
-        let lifecycle_result = self.release_launch_binding(agent_session_id).await;
-        let launch_result = self
-            .launch_gateway
-            .cleanup(agent_session_id)
-            .map_err(AgentSessionLifecycleUsecaseError::Launch);
-        lifecycle_result?;
-        launch_result
     }
 
     async fn remove_gc(
@@ -756,13 +695,7 @@ impl AgentSessionLifecycleUsecase {
         &self,
         agent_session_id: &str,
     ) -> Result<(), AgentSessionLifecycleUsecaseError> {
-        let scope = ProviderLifecycleScope::new(agent_session_id)
-            .map_err(|_| AgentSessionLifecycleUsecaseError::Corrupt)?;
-        self.lifecycle
-            .release_scope(&scope)
-            .await
-            .map(|_| ())
-            .map_err(map_lifecycle_error)
+        super::authorized_resume::release_launch_binding(&self.lifecycle, agent_session_id).await
     }
 
     async fn required(
@@ -780,7 +713,9 @@ impl AgentSessionLifecycleUsecase {
     }
 }
 
-fn map_session_error(error: AgentSessionUsecaseError) -> AgentSessionLifecycleUsecaseError {
+pub(super) fn map_session_error(
+    error: AgentSessionUsecaseError,
+) -> AgentSessionLifecycleUsecaseError {
     match error {
         AgentSessionUsecaseError::NotFound => AgentSessionLifecycleUsecaseError::NotFound,
         AgentSessionUsecaseError::InvalidOperation => {
@@ -802,7 +737,9 @@ fn map_session_error(error: AgentSessionUsecaseError) -> AgentSessionLifecycleUs
     }
 }
 
-fn map_lifecycle_error(error: ProviderLifecycleUsecaseError) -> AgentSessionLifecycleUsecaseError {
+pub(super) fn map_lifecycle_error(
+    error: ProviderLifecycleUsecaseError,
+) -> AgentSessionLifecycleUsecaseError {
     match error {
         ProviderLifecycleUsecaseError::InvalidInput => {
             AgentSessionLifecycleUsecaseError::InvalidOperation

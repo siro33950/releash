@@ -647,7 +647,7 @@ pub(crate) mod reconciliation_tests {
         for (index, fact) in [
             NodeFact::Started(StartedFact {
                 definition_id,
-                worktree: None,
+                inheritance: Default::default(),
                 parent: None,
                 root: Some(Box::new(root)),
             }),
@@ -737,6 +737,7 @@ pub(crate) mod reconciliation_tests {
                     WorkspaceIdentity::new("/repo"),
                     "/repo",
                     releashd::test_support::integration::providers::ProviderKind::Codex,
+                    Default::default(),
                     AgentSessionTreeLocation::session_tree_root(session_id).unwrap(),
                 )
                 .unwrap(),

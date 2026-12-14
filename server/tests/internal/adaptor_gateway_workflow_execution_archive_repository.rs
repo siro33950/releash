@@ -109,13 +109,17 @@ pub async fn test_実行木restore_終了状態を保ちsessionはpausedにな�
         releashd::test_support::integration::workflow::read_tree_records(&store, &meta.tree_id)
             .await
             .unwrap();
-    let session = releashd::test_support::integration::workflow::derive_session_facts(
-        &records,
-        &meta.node_execution_id,
-        "00000000-0000-4000-8000-000000000001",
+    let (_, folded) =
+        releashd::test_support::integration::workflow::ExecutionTreeFold::from_records(
+            &meta.tree_id,
+            &records,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        folded.sessions()["00000000-0000-4000-8000-000000000001"].lifecycle(),
+        releashd::test_support::integration::sessions::AgentSessionLifecycle::Paused
     );
-    assert!(!session.archived);
-    assert!(session.exited);
     assert!(!records
         .iter()
         .any(|record| matches!(record.fact, NodeFact::ResumeRequested)));

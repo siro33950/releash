@@ -101,9 +101,8 @@ fn tab(id: &str, session: Option<&str>) -> PaneTab {
 }
 
 fn execution_tree() -> WorkspaceTree {
-    use crate::domain::workflow::{
-        AgentSessionActivity, NodeCompletionSignalState, NodeProcessPresence,
-    };
+    use crate::domain::agent_session::AgentSessionActivity;
+    use crate::domain::workflow::{NodeCompletionSignalState, NodeProcessPresence};
     use crate::domain::workspace_tree::{
         WorkspaceNodeKind, WorkspaceNodeStatus, WorkspaceNodeStatusClassification, WorkspaceTree,
         WorkspaceTreeNode,
@@ -138,7 +137,7 @@ fn execution_tree() -> WorkspaceTree {
         can_rename: false,
         can_approve: false,
         can_retry: false,
-        can_resume_session: false,
+
         archive_stops_process: false,
         can_archive: false,
         display_command: None,
@@ -159,7 +158,10 @@ fn execution_tree() -> WorkspaceTree {
             node_name: Some(id),
             attempt: Some(1),
             session_id: session.map(Into::into),
-            activity: Some(AgentSessionActivity::Working),
+            activity: Some(
+                crate::domain::agent_session::SessionActivity::default()
+                    .observed(AgentSessionActivity::Working),
+            ),
             ..root.clone()
         });
     }
@@ -290,6 +292,7 @@ async fn test_session追従_事実の順に更新して保存通知し空の事�
         WorkspaceIdentity::new("workspace"),
         "/repo",
         crate::domain::provider_lifecycle::ProviderKind::Codex,
+        Default::default(),
         AgentSessionTreeLocation::session_tree_root("session").unwrap(),
     )
     .unwrap();
@@ -370,6 +373,7 @@ async fn test_session追従_対象外の事実だけなら配置を読まず対�
         WorkspaceIdentity::new("workspace"),
         "/repo",
         crate::domain::provider_lifecycle::ProviderKind::Codex,
+        Default::default(),
         AgentSessionTreeLocation::session_tree_root("session").unwrap(),
     )
     .unwrap();
@@ -422,6 +426,7 @@ async fn test_sessionタブ追加_指定paneへ保存し対象workspaceの購読
         WorkspaceIdentity::new("workspace"),
         "/repo",
         crate::domain::provider_lifecycle::ProviderKind::Codex,
+        Default::default(),
         AgentSessionTreeLocation::session_tree_root("session").unwrap(),
     )
     .unwrap();

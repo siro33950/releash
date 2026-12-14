@@ -97,7 +97,7 @@ pub fn retried_delegate_parent_facts() -> Vec<crate::domain::workflow::NodeFactR
             definition_id: definition_id(&resolved, "main"),
             root: Some(Box::new(root)),
             parent: None,
-            worktree: None,
+            inheritance: Default::default(),
         }),
     );
     push(parent, "main", None, 1, session_attached("parent-agent"));
@@ -144,7 +144,7 @@ pub fn retried_delegate_parent_facts() -> Vec<crate::domain::workflow::NodeFactR
             definition_id: definition_id(&resolved, "judge"),
             root: None,
             parent: Some(ExecutionParentRef::delegate_child(execution_id(parent))),
-            worktree: None,
+            inheritance: Default::default(),
         }),
     );
     push(
@@ -160,7 +160,7 @@ pub fn retried_delegate_parent_facts() -> Vec<crate::domain::workflow::NodeFactR
         Some(parent),
         1,
         NodeFact::AgentActivityObserved(AgentActivityObservedFact {
-            activity: AgentSessionActivity::Working,
+            activity: crate::domain::agent_session::AgentSessionActivity::Working,
         }),
     );
     push(parent, "main", None, 1, NodeFact::RetryRequested);
@@ -173,7 +173,7 @@ pub fn retried_delegate_parent_facts() -> Vec<crate::domain::workflow::NodeFactR
             definition_id: definition_id(&resolved, "main"),
             root: None,
             parent: None,
-            worktree: None,
+            inheritance: Default::default(),
         }),
     );
     push(next, "main", None, 2, session_attached("next-parent-agent"));
@@ -387,7 +387,7 @@ fn scoped_dynamic_fanout_records() -> Vec<crate::domain::workflow::NodeFactRecor
             definition_id: definition_id(&resolved, "main"),
             root: Some(Box::new(root)),
             parent: None,
-            worktree: None,
+            inheritance: Default::default(),
         }),
     );
     push(
@@ -432,7 +432,7 @@ fn scoped_dynamic_fanout_records() -> Vec<crate::domain::workflow::NodeFactRecor
             definition_id: definition_id(&resolved, "groups"),
             root: None,
             parent: Some(parent),
-            worktree: None,
+            inheritance: Default::default(),
         }),
     );
     for (index, count) in [(0, 2), (1, 1)] {
@@ -447,7 +447,7 @@ fn scoped_dynamic_fanout_records() -> Vec<crate::domain::workflow::NodeFactRecor
                 definition_id: definition_id(&resolved, "group"),
                 root: None,
                 parent: Some(parent),
-                worktree: None,
+                inheritance: Default::default(),
             }),
         );
         let parent = ExecutionParentRef::sequence_child(execution_id(id(group)));
@@ -459,7 +459,7 @@ fn scoped_dynamic_fanout_records() -> Vec<crate::domain::workflow::NodeFactRecor
                 definition_id: definition_id(&resolved, "producer"),
                 root: None,
                 parent: Some(parent.clone()),
-                worktree: None,
+                inheritance: Default::default(),
             }),
         );
         for fact in [
@@ -499,7 +499,7 @@ fn scoped_dynamic_fanout_records() -> Vec<crate::domain::workflow::NodeFactRecor
             definition_id: definition_id(&resolved, "inner"),
             root: None,
             parent: Some(parent),
-            worktree: None,
+            inheritance: Default::default(),
         }),
     );
     for index in 0..2 {
@@ -513,7 +513,7 @@ fn scoped_dynamic_fanout_records() -> Vec<crate::domain::workflow::NodeFactRecor
                 definition_id: definition_id(&resolved, "judge"),
                 root: None,
                 parent: Some(parent.clone()),
-                worktree: None,
+                inheritance: Default::default(),
             }),
         );
         for fact in [
@@ -600,7 +600,7 @@ fn composite_dynamic_fanout_records() -> Vec<crate::domain::workflow::NodeFactRe
                     definition_id: definition_id(&resolved, "maker"),
                     root: None,
                     parent: Some(parent),
-                    worktree: None,
+                    inheritance: Default::default(),
                 });
             } else {
                 record.meta = maker;
@@ -886,7 +886,7 @@ pub fn session_timestamp_facts() -> Vec<crate::domain::workflow::NodeFactRecord>
             definition_id: definition_id(&resolved, name),
             parent,
             root: None,
-            worktree: None,
+            inheritance: Default::default(),
         })
     };
     let artifact = |value| {
@@ -913,7 +913,7 @@ pub fn session_timestamp_facts() -> Vec<crate::domain::workflow::NodeFactRecord>
                 definition_id: definition_id(&resolved, "outer"),
                 root: Some(Box::new(root)),
                 parent: None,
-                worktree: None,
+                inheritance: Default::default(),
             }),
         ),
         (
@@ -1085,7 +1085,7 @@ pub fn sibling_sequence_timestamp_facts() -> Vec<crate::domain::workflow::NodeFa
                     definition_id: definition_id(&resolved, "side-leaf"),
                     root: None,
                     parent: Some(parent.clone()),
-                    worktree: None,
+                    inheritance: Default::default(),
                 });
             }
             record.meta.kind = NodeKindName::Command;
@@ -1183,7 +1183,9 @@ pub fn isolated_session_timestamp_facts() -> Vec<crate::domain::workflow::NodeFa
             definition_id: definition_id(&resolved, "session"),
             root: Some(Box::new(root)),
             parent: None,
-            worktree: Some(worktree),
+            inheritance: crate::domain::workflow::value_objects::ConversationInheritance::Never {
+                worktree: Some(worktree),
+            },
         }),
         session_attached("isolated-agent"),
         NodeFact::SubmitReceived(SubmitReceivedFact { request_id: None }),
@@ -1296,11 +1298,14 @@ pub fn isolated_delegate_facts(submitted: bool) -> Vec<crate::domain::workflow::
         }
         if record.meta.node_name == "judge" {
             if let NodeFact::Started(started) = &mut record.fact {
-                started.worktree = Some(IsolatedWorktree::for_attempt(
-                    "/repo",
-                    &record.meta.node_execution_id,
-                    1,
-                ));
+                started.inheritance =
+                    crate::domain::workflow::value_objects::ConversationInheritance::Never {
+                        worktree: Some(IsolatedWorktree::for_attempt(
+                            "/repo",
+                            &record.meta.node_execution_id,
+                            1,
+                        )),
+                    };
             }
         }
         record.seq = index as i64 + 1;
@@ -1419,7 +1424,7 @@ pub fn node_started(
         timestamp,
         fact: NodeFact::Started(StartedFact {
             definition_id,
-            worktree: None,
+            inheritance: Default::default(),
             parent,
             root,
         }),

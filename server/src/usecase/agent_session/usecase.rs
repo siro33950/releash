@@ -12,10 +12,10 @@ use crate::domain::agent_session::repository::{
     AgentSessionRepository, AgentSessionRepositoryError, VersionedAgentSession,
 };
 use crate::domain::agent_session::services::{AgentSessionSendThreadError, AgentSessionService};
+use crate::domain::agent_session::AgentSessionActivity;
 use crate::domain::comment::ThreadRepository;
 use crate::domain::provider_lifecycle::ProviderKind;
 use crate::domain::provider_lifecycle::ScopedProviderLifecycleEvent;
-use crate::domain::workflow::AgentSessionActivity;
 use crate::domain::workspace_tree::WorkspaceIdentity;
 use crate::usecase::workspace_state::session_tabs::SessionTabsUsecase;
 
@@ -44,6 +44,8 @@ pub(crate) struct AgentSessionCreateRequest {
     pub(crate) workspace: WorkspaceIdentity,
     pub(crate) worktree_path: String,
     pub(crate) provider: ProviderKind,
+    /// provider を起動するときの model と権限。AgentSession が持ち、最初の起動も会話の再開もこの値で行う。
+    pub(crate) launch_options: crate::domain::agent_session::ProviderLaunchOptions,
     pub(crate) tree_location: crate::domain::agent_session::aggregates::AgentSessionTreeLocation,
     pub(crate) admit_initial_instruction: bool,
 }
@@ -142,6 +144,7 @@ impl AgentSessionUsecase {
             workspace,
             worktree_path,
             provider,
+            Default::default(),
             tree_location,
         )
         .map_err(|_| AgentSessionUsecaseError::InvalidOperation)?;
@@ -151,29 +154,45 @@ impl AgentSessionUsecase {
             .map_err(map_repository_error)
     }
 
+    /// AgentSession を作り、provider の lifecycle の事実と一緒に保存する。
+    ///
+    /// workflow の Node の AgentSession では、用意した Session の値
+    /// （`AgentSession::prepared_node_session`）を、保存した AgentSession と一緒に返す。
+    /// この値は、最初の指示を受け付ける前に作る。受け付けた後の AgentSession からは作れないからである。
+    /// workflow の Node の AgentSession でなければ、値は None である。
     pub(crate) async fn create_with_lifecycle_events(
         &self,
         request: AgentSessionCreateRequest,
         lifecycle_events: Vec<ScopedProviderLifecycleEvent>,
         caller_request_id: &str,
-    ) -> Result<VersionedAgentSession, AgentSessionUsecaseError> {
+    ) -> Result<
+        (
+            VersionedAgentSession,
+            Option<crate::domain::workflow::PreparedNodeSession>,
+        ),
+        AgentSessionUsecaseError,
+    > {
         let mut session = AgentSession::create(
             &request.agent_session_id,
             request.workspace,
             &request.worktree_path,
             request.provider,
+            request.launch_options,
             request.tree_location,
         )
         .map_err(|_| AgentSessionUsecaseError::InvalidOperation)?;
+        let prepared_node = session.prepared_node_session();
         if request.admit_initial_instruction {
             session
                 .admit_initial_instruction()
                 .map_err(|_| AgentSessionUsecaseError::InvalidOperation)?;
         }
-        self.repository
+        let created = self
+            .repository
             .create_with_lifecycle_events(session, lifecycle_events, caller_request_id)
             .await
-            .map_err(map_repository_error)
+            .map_err(map_repository_error)?;
+        Ok((created, prepared_node))
     }
 
     pub async fn find(
@@ -277,16 +296,21 @@ impl AgentSessionUsecase {
         Ok(outcome)
     }
 
+    /// AgentSession が認可した再開 `resume` でプロセスを起こした結果 `result` を、AgentSession に記録する。
+    ///
+    /// 受け付けるかは `AgentSession::complete_resume` が決める。受け付けないときは
+    /// `InvalidOperation` で失敗する。
     pub async fn complete_resume(
         &self,
         agent_session_id: &str,
+        resume: &crate::domain::agent_session::aggregates::AuthorizedResume,
         result: AgentSessionRecoveryResult,
         caller_request_id: &str,
     ) -> Result<AgentSessionMutationOutcome, AgentSessionUsecaseError> {
         let mut session = self.required(agent_session_id).await?;
         let outcome = session
             .session_mut()
-            .complete_resume(result)
+            .complete_resume(resume, result)
             .map_err(|_| AgentSessionUsecaseError::InvalidOperation)?;
         self.save_if_changed(session, caller_request_id).await?;
         Ok(outcome)
@@ -333,17 +357,22 @@ impl AgentSessionUsecase {
         Ok(())
     }
 
+    /// 続きの指示 `continuation` の受理を、その宛先の AgentSession に記録する。
+    ///
+    /// 受理するかは `AgentSession::admit_continuation` が決める。受理しないときは
+    /// `InvalidOperation` で失敗する。
     pub async fn admit_continuation(
         &self,
-        agent_session_id: &str,
-        request_id: &str,
+        continuation: &crate::domain::workflow::entities::workflow_execution::SessionContinuation,
     ) -> Result<AgentSessionInitialInstructionOutcome, AgentSessionUsecaseError> {
+        let agent_session_id = continuation.session_id();
         let mut session = self.required(agent_session_id).await?;
         let outcome = session
             .session_mut()
-            .admit_continuation(request_id)
+            .admit_continuation(continuation)
             .map_err(|_| AgentSessionUsecaseError::InvalidOperation)?;
-        self.save_if_changed(session, request_id).await?;
+        self.save_if_changed(session, &continuation.origin().request_id(agent_session_id))
+            .await?;
         Ok(outcome)
     }
 

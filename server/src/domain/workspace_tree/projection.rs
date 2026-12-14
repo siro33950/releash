@@ -9,34 +9,26 @@ fn command_result_from_value(
     })
 }
 
+/// 1 本の実行木から Workspace の木の節を作るための入力。
+///
+/// 実行木の状態（NodeExecution の一覧、接続、失敗の理由、時刻）と Session の状態は、`folded` の 1 つから
+/// 読む。同じ事実の走査から導いた組なので、別の実行木や、別の時点の値を組み合わせられない。
+/// ほかの項目は、事実から導けない値である。
 pub struct RuntimeSnapshotNodeProjection<'a> {
-    pub runtime_failure_reasons:
-        &'a std::collections::HashMap<crate::domain::workflow::NodeExecutionId, String>,
+    /// 実行木の状態と、その実行木が接続している Session の状態。
+    pub folded: &'a crate::domain::workspace_tree::FoldedExecutionTree,
+    /// Session を接続していない NodeExecution ごとの、プロセスが居るかを観測した値。
     pub process_presences: &'a std::collections::HashMap<
         crate::domain::workflow::NodeExecutionId,
         crate::domain::workflow::NodeProcessPresence,
     >,
-    pub execution_id: &'a str,
-    pub workflow_name: &'a str,
+    /// Session の ID ごとの、プロセスが居るかを観測した値。Session のプロセスは 1 つなので、観測も
+    /// Session ごとに 1 つだけ持つ。行は、Terminal が対象にする Session（`ExecutionTree::terminal_session`）の
+    /// 値を引く。同じ Session を対象にする行は、どれも同じ値を引く。
+    pub session_presences:
+        &'a std::collections::HashMap<String, crate::domain::workflow::NodeProcessPresence>,
     pub workspace_identity: &'a str,
-    pub workflow_definition: Option<&'a crate::domain::workflow::ResolvedWorkflowDefinition>,
-    pub node_executions:
-        &'a [crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecution],
-    pub delegate_waiting_node_ids:
-        &'a std::collections::HashSet<crate::domain::workflow::NodeExecutionId>,
-    pub execution_active: bool,
-    pub started_at: f64,
-    pub updated_at: f64,
     pub execution: &'a crate::domain::local_event::WorkflowExecutionMetadataRecord,
-
-    pub session_activities: &'a std::collections::HashMap<
-        crate::domain::workflow::NodeExecutionId,
-        crate::domain::workflow::AgentSessionActivity,
-    >,
-    pub session_display_names: &'a std::collections::HashMap<
-        crate::domain::workflow::NodeExecutionId,
-        crate::domain::workflow::services::fact_replay::SessionDisplayNameInputs,
-    >,
 }
 
 /// 1 本の実行木から、Workspace の木の節を作る。
@@ -52,27 +44,32 @@ pub fn runtime_snapshot_nodes(
         WorkspaceStructureFact as F, WorkspaceTree, WorkspaceTreeProjector,
     };
     let RuntimeSnapshotNodeProjection {
-        runtime_failure_reasons,
+        folded,
         process_presences,
-        execution_id,
-        workflow_name,
+        session_presences,
         workspace_identity,
-        workflow_definition,
-        node_executions,
-        delegate_waiting_node_ids,
-        execution_active,
-        started_at,
-        updated_at,
         execution,
-        session_activities,
-        session_display_names,
     } = input;
+    let presence_of =
+        |node: &crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecution| {
+            match folded.tree().aggregate.terminal_session(node) {
+                Some(session_id) => session_presences.get(session_id),
+                None => process_presences.get(&node.id),
+            }
+            .copied()
+            .unwrap_or_default()
+        };
+    let aggregate = &folded.tree().aggregate;
+    let runtime_failure_reasons = &folded.tree().runtime_failure_reasons;
+    let execution_id = aggregate.id.as_str();
+    let workflow_definition = aggregate.workflow.as_ref();
+    let node_executions = aggregate.node_executions.as_slice();
 
     let mut facts = vec![F::WorkflowStarted {
         execution_id: execution_id.to_string(),
-        workflow_name: workflow_name.to_string(),
+        workflow_name: aggregate.workflow_name.clone(),
         worktree_path: workspace_identity.to_string(),
-        timestamp: started_at,
+        timestamp: aggregate.started_at,
     }];
     let predecessors =
         crate::domain::workflow::entities::workflow_execution::predecessors_by_successor(
@@ -101,7 +98,7 @@ pub fn runtime_snapshot_nodes(
                 predecessor_node_execution_id: predecessor.to_string(),
             });
         }
-        if let Some(session_id) = node.session_id.as_deref() {
+        if let Some(session_id) = folded.tree().aggregate.terminal_session(node) {
             facts.push(F::NodeAgentBound {
                 execution_id: execution_id.to_string(),
                 node_execution_id: node.id.to_string(),
@@ -110,23 +107,18 @@ pub fn runtime_snapshot_nodes(
             });
         }
         if node.kind == crate::domain::workflow::NodeKindName::Session {
+            let session = folded.terminal_session_of(node).map(|(_, facts)| facts);
             facts.push(F::NodeActivityProjected {
                 execution_id: execution_id.to_string(),
                 node_execution_id: node.id.to_string(),
-                activity: session_activities
-                    .get(&node.id)
-                    .copied()
-                    .unwrap_or_default(),
+                activity: session.map(|facts| facts.activity()).unwrap_or_default(),
             });
-            let display_name = session_display_names
-                .get(&node.id)
-                .cloned()
-                .unwrap_or_default();
             facts.push(F::NodeSessionDisplayNameProjected {
                 execution_id: execution_id.to_string(),
                 node_execution_id: node.id.to_string(),
-                manual_name: display_name.manual_name,
-                provider_session_title: display_name.provider_session_title,
+                manual_name: session.and_then(|facts| facts.manual_name().map(str::to_owned)),
+                provider_session_title: session
+                    .and_then(|facts| facts.provider_session_title().map(str::to_owned)),
             });
         }
         if let Some(display_command) = &node.display_command {
@@ -145,7 +137,7 @@ pub fn runtime_snapshot_nodes(
             node.completed_at,
             node.status,
             node.artifact.is_some(),
-            updated_at,
+            aggregate.updated_at,
         )
         .skip(1)
         {
@@ -193,13 +185,11 @@ pub fn runtime_snapshot_nodes(
             continue;
         };
         node.completion_signals = runtime.completion_signals;
-        node.delegate_waits_for_child = delegate_waiting_node_ids.contains(&runtime.id);
+        node.delegate_waits_for_child = aggregate.delegate_waits_for_child(&runtime.id);
         node.has_artifact = runtime.artifact.is_some();
-        node.process_presence = process_presences
-            .get(&runtime.id)
-            .copied()
-            .unwrap_or_default();
-        node.can_retry = execution_active && runtime.can_retry(node.process_presence);
+        node.process_presence = presence_of(runtime);
+        node.can_retry =
+            aggregate.is_active() && aggregate.can_retry_node(runtime, node.process_presence);
         node.provider = workflow_definition
             .and_then(|definition| definition.node(&runtime.definition_id))
             .and_then(|definition| match &definition.kind {
@@ -212,27 +202,24 @@ pub fn runtime_snapshot_nodes(
                 crate::domain::workflow::ResolvedNodeKind::Session(spec) => spec.model.clone(),
                 _ => None,
             });
-        node.worktree = runtime.worktree.clone();
+        node.worktree = runtime.inheritance.own_worktree().cloned();
         let session_not_attached = runtime.kind != crate::domain::workflow::NodeKindName::Session
-            || runtime.session_id.is_none();
+            || folded
+                .tree()
+                .aggregate
+                .connected_session(&runtime.id)
+                .is_none();
         if let Some(reason) = runtime_failure_reasons
             .get(&runtime.id)
             .filter(|_| session_not_attached)
         {
             node.error_reason = Some(reason.clone());
         }
-        node.can_resume_session = runtime.can_resume_session(node.process_presence);
     }
     let archive_stops_process = node_executions
         .iter()
         .filter(|runtime| runtime.execution_id == execution_id)
-        .any(|runtime| {
-            process_presences
-                .get(&runtime.id)
-                .copied()
-                .unwrap_or_default()
-                .archive_stops_process(runtime.kind)
-        });
+        .any(|runtime| presence_of(runtime).archive_stops_process(runtime.kind));
     if let Some(workflow) = tree.workflow_node_mut(execution_id) {
         workflow.archive_stops_process = archive_stops_process;
     }

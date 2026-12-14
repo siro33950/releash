@@ -20,6 +20,7 @@ mod memory_tests {
             WorkspaceIdentity::new("/repo"),
             "/repo/.worktrees/feature",
             ProviderKind::Codex,
+            Default::default(),
             session_location("session"),
         )
         .unwrap()
@@ -177,6 +178,7 @@ mod memory_tests {
             WorkspaceIdentity::new("/seed"),
             "/seed",
             ProviderKind::Claude,
+            Default::default(),
             session_location("seed"),
         )
         .unwrap();
@@ -219,6 +221,7 @@ mod memory_tests {
             WorkspaceIdentity::new("/repo"),
             "/repo/.worktrees/feature",
             ProviderKind::Codex,
+            Default::default(),
             session_location("agent-session-1"),
         )
         .unwrap();
@@ -506,6 +509,7 @@ mod memory_tests {
                 .associate_provider_session("provider", None)
                 .unwrap();
             stopped.observe_provider_process_exit(Some(0));
+            let resume = stopped.resume_launch(true).unwrap();
             let repository = Arc::new(FailingSaveRepository::new(stopped));
             repository
                 .save_success
@@ -514,7 +518,7 @@ mod memory_tests {
             let usecase = tab_usecase(repository.clone(), tabs.clone());
             // When
             usecase
-                .complete_resume("session", result, "resume")
+                .complete_resume("session", &resume, result, "resume")
                 .await
                 .unwrap();
             // Then

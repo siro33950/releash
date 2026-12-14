@@ -2,6 +2,7 @@ use releashd::test_support::integration::platform::install_capturing_logger;
 use releashd::test_support::integration::platform::FailureRecordStore;
 use releashd::test_support::integration::sessions::test_sessions;
 use releashd::test_support::integration::sessions::AgentSessionLifecycleUsecase;
+use releashd::test_support::integration::workflow::RepositoryIsolatedWorktreeGateway;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
@@ -25,9 +26,9 @@ use releashd::test_support::integration::sessions::AgentSessionUsecase;
 use releashd::test_support::integration::sessions::AgentSessionUsecaseError;
 use releashd::test_support::integration::sessions::ManagedPtyPresence;
 use releashd::test_support::integration::sessions::ProviderAgentTerminalGatewayError;
-use releashd::test_support::integration::sessions::ProviderSessionLaunch;
 use releashd::test_support::integration::sessions::StartedExecutionTreeRegistrationError;
-use releashd::test_support::integration::sessions::WorkflowAgentSessionLaunchRequest;
+use releashd::test_support::integration::sessions::{launch_with_options, InitialSessionLaunch};
+use releashd::test_support::integration::workflow::{node_session_launch, SessionSpec};
 use releashd::test_support::integration::workspace::WorkspaceIdentity;
 
 use releashd::test_support::integration::sessions::{
@@ -89,6 +90,7 @@ Arc::new(FixedHistory {
 hook_health_usecase(),
 execution_trees.clone(),
 tokio::sync::mpsc::unbounded_channel().0, releashd::test_support::integration::workspace::TestWorkspaceTreeRepository::new(),releashd::test_support::integration::workspace::test_session_tabs(),
+        std::sync::Arc::new(crate::workflow_execution_test_services::TestWorktrees::default()),
 );
 
     let error = usecase
@@ -158,17 +160,18 @@ Arc::new(FixedHistory {
             entries: vec![AgentSessionHistoryMetadata {
                 provider: ProviderKind::Claude,
                 provider_session_id: "provider-history-idempotent".to_string(),
-                worktree_path: "/repo/worktree".to_string(),
+                worktree_path: directory.path().to_str().unwrap().to_string(),
                 updated_at_ms: 10,
             }],
         }),
 hook_health_usecase(),
 started_execution_trees(),
 tokio::sync::mpsc::unbounded_channel().0, releashd::test_support::integration::workspace::SqliteWorkspaceTreeRepository::new(store.clone(), std::sync::Arc::new(FailureRecordStore::default())),releashd::test_support::integration::workspace::test_session_tabs(),
+        Arc::new(RepositoryIsolatedWorktreeGateway),
 );
     let request = AgentSessionHistoryResumeRequest {
-        workspace: WorkspaceIdentity::new("/repo"),
-        worktree_path: "/repo/worktree".to_string(),
+        workspace: WorkspaceIdentity::new(directory.path().to_str().unwrap()),
+        worktree_path: directory.path().to_str().unwrap().to_string(),
         provider: ProviderKind::Claude,
         provider_session_id: "provider-history-idempotent".to_string(),
         rows: 24,
@@ -257,7 +260,7 @@ pub async fn test_agent_session_history_resumeは新しいsessionを作り失敗
             entries: vec![AgentSessionHistoryMetadata {
                 provider: ProviderKind::Codex,
                 provider_session_id: "provider-history-1".to_string(),
-                worktree_path: "/repo/worktree".to_string(),
+                worktree_path: directory.path().to_str().unwrap().to_string(),
                 updated_at_ms: 10,
             }],
         }),
@@ -266,12 +269,13 @@ pub async fn test_agent_session_history_resumeは新しいsessionを作り失敗
         tokio::sync::mpsc::unbounded_channel().0,
         releashd::test_support::integration::workspace::TestWorkspaceTreeRepository::new(),
         releashd::test_support::integration::workspace::test_session_tabs(),
+        Arc::new(RepositoryIsolatedWorktreeGateway),
     );
 
     let outcome = usecase
         .resume_history(AgentSessionHistoryResumeRequest {
-            workspace: WorkspaceIdentity::new("/repo"),
-            worktree_path: "/repo/worktree".to_string(),
+            workspace: WorkspaceIdentity::new(directory.path().to_str().unwrap()),
+            worktree_path: directory.path().to_str().unwrap().to_string(),
             provider: ProviderKind::Codex,
             provider_session_id: "provider-history-1".to_string(),
             rows: 24,
@@ -293,7 +297,10 @@ pub async fn test_agent_session_history_resumeは新しいsessionを作り失敗
     );
     assert_eq!(
         launch_gateway.launches.lock().unwrap().as_slice(),
-        &[ProviderSessionLaunch::resume("provider-history-1").unwrap()]
+        &[
+            releashd::test_support::integration::sessions::resume_launch("provider-history-1")
+                .unwrap()
+        ]
     );
     assert_eq!(
         launch_gateway.cleanups.lock().unwrap().as_slice(),
@@ -358,6 +365,7 @@ pub async fn test_agent_session_history_resume_lifecycle準備失敗でもpaused
         tokio::sync::mpsc::unbounded_channel().0,
         releashd::test_support::integration::workspace::TestWorkspaceTreeRepository::new(),
         releashd::test_support::integration::workspace::test_session_tabs(),
+        std::sync::Arc::new(crate::workflow_execution_test_services::TestWorktrees::default()),
     );
 
     let outcome = usecase
@@ -449,6 +457,14 @@ pub async fn test_agent_session_usecase_process_exit_resume_archive_deleteを永
     usecase
         .complete_resume(
             "agent-session-1",
+            &releashd::test_support::integration::sessions::authorized_resume(
+                usecase
+                    .find("agent-session-1")
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .session(),
+            ),
             AgentSessionRecoveryResult::Failed,
             "resume-failed-1",
         )
@@ -467,6 +483,14 @@ pub async fn test_agent_session_usecase_process_exit_resume_archive_deleteを永
     usecase
         .complete_resume(
             "agent-session-1",
+            &releashd::test_support::integration::sessions::authorized_resume(
+                usecase
+                    .find("agent-session-1")
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .session(),
+            ),
             AgentSessionRecoveryResult::Succeeded,
             "resume-success-1",
         )
@@ -574,55 +598,57 @@ Arc::new(FixedHistory { entries: Vec::new() }),
 hook_health_usecase(),
 started_execution_trees(),
 tokio::sync::mpsc::unbounded_channel().0, releashd::test_support::integration::workspace::TestWorkspaceTreeRepository::new(),releashd::test_support::integration::workspace::test_session_tabs(),
+        std::sync::Arc::new(crate::workflow_execution_test_services::TestWorktrees::default()),
 );
 
+    // Given
     let launched = usecase
-        .prepare_workflow_node(WorkflowAgentSessionLaunchRequest {
-            workspace: WorkspaceIdentity::new("/repo"),
-            worktree_path: "/repo/worktree".to_string(),
-            provider: ProviderKind::Codex,
-            model: None,
-            permission: None,
-            workflow_execution_id: "workflow-1".to_string(),
-            node_execution_id: "node-1".to_string(),
-            initial_instruction: "Implement the workflow node.".to_string(),
-            rows: 24,
-            cols: 80,
-            caller_request_id: "workflow-launch-1".to_string(),
-        })
+        .prepare_workflow_node(&node_session_launch(
+            &SessionSpec {
+                provider: ProviderKind::Codex,
+                ..Default::default()
+            },
+            "/repo",
+            "/repo/worktree",
+            "00000000-0000-4000-8000-000000000001",
+            "node-1",
+            "Implement the workflow node.",
+        ))
         .await
         .unwrap();
 
-    assert_eq!(
-        launched.session().tree_location(),
-        &workflow_location("workflow-1", "node-1")
-    );
     assert_eq!(
         launch_gateway.launches.lock().unwrap().as_slice(),
-        &[
-            ProviderSessionLaunch::new_with_initial_instruction("Implement the workflow node.")
-                .unwrap()
-        ]
+        &[launch_with_options(
+            InitialSessionLaunch::new_with_initial_instruction("Implement the workflow node.")
+                .unwrap(),
+            Default::default()
+        )]
     );
-    assert!(launched.session().initial_instruction_admitted());
     assert!(terminal.spawns.lock().unwrap().is_empty());
 
-    usecase
-        .activate_workflow_node(launched.session().id())
+    // When
+    let created = usecase
+        .activate_workflow_node(launched.session_id(), "node-1")
         .await
         .unwrap();
+    // Then
+    assert!(created.session().initial_instruction_admitted());
+    assert_eq!(
+        created.session().tree_location(),
+        &workflow_location("00000000-0000-4000-8000-000000000001", "node-1")
+    );
     {
         let spawns = terminal.spawns.lock().unwrap();
         assert_eq!(spawns.len(), 1);
         assert_eq!((spawns[0].rows, spawns[0].cols), (24, 80));
     }
     usecase
-        .confirm_workflow_node_attachment(launched.session().id())
-        .await
-        .unwrap();
+        .release_activated_workflow_node(launched.session_id())
+        .await;
     assert_eq!(
         usecase
-            .confirm_workflow_node_attachment(launched.session().id())
+            .rollback_workflow_node(launched.session_id(), "node-1")
             .await,
         Err(AgentSessionLaunchUsecaseError::InvalidInput)
     );
@@ -677,55 +703,52 @@ Arc::new(FixedHistory { entries: Vec::new() }),
 hook_health_usecase(),
 started_execution_trees(),
 tokio::sync::mpsc::unbounded_channel().0, releashd::test_support::integration::workspace::TestWorkspaceTreeRepository::new(),releashd::test_support::integration::workspace::test_session_tabs(),
+        std::sync::Arc::new(crate::workflow_execution_test_services::TestWorktrees::default()),
 ));
     let first = usecase
-        .prepare_workflow_node(WorkflowAgentSessionLaunchRequest {
-            workspace: WorkspaceIdentity::new("/repo"),
-            worktree_path: "/repo/worktree-first".to_string(),
-            provider: ProviderKind::Claude,
-            model: None,
-            permission: None,
-            workflow_execution_id: "workflow-parallel".to_string(),
-            node_execution_id: "node-first".to_string(),
-            initial_instruction: "Implement first.".to_string(),
-            rows: 24,
-            cols: 80,
-            caller_request_id: "workflow-parallel-first".to_string(),
-        })
+        .prepare_workflow_node(&node_session_launch(
+            &SessionSpec {
+                provider: ProviderKind::Claude,
+                ..Default::default()
+            },
+            "/repo",
+            "/repo/worktree-first",
+            "00000000-0000-4000-8000-000000000002",
+            "node-first",
+            "Implement first.",
+        ))
         .await
         .unwrap();
     let second = usecase
-        .prepare_workflow_node(WorkflowAgentSessionLaunchRequest {
-            workspace: WorkspaceIdentity::new("/repo"),
-            worktree_path: "/repo/worktree-second".to_string(),
-            provider: ProviderKind::Claude,
-            model: None,
-            permission: None,
-            workflow_execution_id: "workflow-parallel".to_string(),
-            node_execution_id: "node-second".to_string(),
-            initial_instruction: "Implement second.".to_string(),
-            rows: 24,
-            cols: 80,
-            caller_request_id: "workflow-parallel-second".to_string(),
-        })
+        .prepare_workflow_node(&node_session_launch(
+            &SessionSpec {
+                provider: ProviderKind::Claude,
+                ..Default::default()
+            },
+            "/repo",
+            "/repo/worktree-second",
+            "00000000-0000-4000-8000-000000000002",
+            "node-second",
+            "Implement second.",
+        ))
         .await
         .unwrap();
 
-    let first_session_id = first.session().id().to_string();
+    let first_session_id = first.session_id().to_string();
     let first_usecase = Arc::clone(&usecase);
     let first_activation = tokio::spawn(async move {
         first_usecase
-            .activate_workflow_node(&first_session_id)
+            .activate_workflow_node(&first_session_id, "node-first")
             .await
     });
     entered_receiver
         .recv_timeout(Duration::from_secs(1))
         .unwrap();
-    let second_session_id = second.session().id().to_string();
+    let second_session_id = second.session_id().to_string();
     let second_usecase = Arc::clone(&usecase);
     let mut second_activation = tokio::spawn(async move {
         second_usecase
-            .activate_workflow_node(&second_session_id)
+            .activate_workflow_node(&second_session_id, "node-second")
             .await
     });
     let second_result = tokio::time::timeout(Duration::from_secs(5), &mut second_activation).await;
@@ -787,37 +810,36 @@ Arc::new(FixedHistory { entries: Vec::new() }),
 hook_health_usecase(),
 started_execution_trees(),
 tokio::sync::mpsc::unbounded_channel().0, releashd::test_support::integration::workspace::TestWorkspaceTreeRepository::new(),releashd::test_support::integration::workspace::test_session_tabs(),
+        std::sync::Arc::new(crate::workflow_execution_test_services::TestWorktrees::default()),
 );
     let launched = usecase
-        .prepare_workflow_node(WorkflowAgentSessionLaunchRequest {
-            workspace: WorkspaceIdentity::new("/repo"),
-            worktree_path: "/repo/worktree".to_string(),
-            provider: ProviderKind::Claude,
-            model: None,
-            permission: None,
-            workflow_execution_id: "workflow-rollback".to_string(),
-            node_execution_id: "node-rollback".to_string(),
-            initial_instruction: "Implement rollback.".to_string(),
-            rows: 24,
-            cols: 80,
-            caller_request_id: "workflow-launch-rollback".to_string(),
-        })
+        .prepare_workflow_node(&node_session_launch(
+            &SessionSpec {
+                provider: ProviderKind::Claude,
+                ..Default::default()
+            },
+            "/repo",
+            "/repo/worktree",
+            "00000000-0000-4000-8000-000000000003",
+            "node-rollback",
+            "Implement rollback.",
+        ))
         .await
         .unwrap();
     usecase
-        .activate_workflow_node(launched.session().id())
+        .activate_workflow_node(launched.session_id(), "node-rollback")
         .await
         .unwrap();
 
     usecase
-        .rollback_workflow_node(launched.session().id(), "rollback-request")
+        .rollback_workflow_node(launched.session_id(), "node-rollback")
         .await
         .unwrap();
 
     assert_eq!(*terminal.deletes.lock().unwrap(), 1);
     assert_eq!(
         launch_gateway.cleanups.lock().unwrap().as_slice(),
-        &[launched.session().id().to_string()]
+        &[launched.session_id().to_string()]
     );
     assert!(lifecycle_events.events.lock().unwrap().iter().any(|event| {
         matches!(
@@ -879,6 +901,7 @@ Arc::new(FixedHistory { entries: Vec::new() }),
 hook_health,
 execution_trees.clone(),
 tokio::sync::mpsc::unbounded_channel().0, releashd::test_support::integration::workspace::TestWorkspaceTreeRepository::new(),releashd::test_support::integration::workspace::test_session_tabs(),
+        std::sync::Arc::new(crate::workflow_execution_test_services::TestWorktrees::default()),
 );
 
     let result = usecase
@@ -963,6 +986,7 @@ Arc::new(FixedHistory {
 hook_health_usecase(),
 execution_trees.clone(),
 tokio::sync::mpsc::unbounded_channel().0, releashd::test_support::integration::workspace::TestWorkspaceTreeRepository::new(),releashd::test_support::integration::workspace::test_session_tabs(),
+        std::sync::Arc::new(crate::workflow_execution_test_services::TestWorktrees::default()),
 );
 
     let result = usecase
@@ -1052,6 +1076,7 @@ Arc::new(FixedHistory {
 hook_health_usecase(),
 execution_trees.clone(),
 tokio::sync::mpsc::unbounded_channel().0, releashd::test_support::integration::workspace::TestWorkspaceTreeRepository::new(),releashd::test_support::integration::workspace::test_session_tabs(),
+        std::sync::Arc::new(crate::workflow_execution_test_services::TestWorktrees::default()),
 );
 
     let result = usecase
@@ -1227,6 +1252,7 @@ Arc::new(FixedHistory {
 hook_health_usecase(),
 started_execution_trees(),
 tokio::sync::mpsc::unbounded_channel().0, Arc::new(Trees(error.clone())),releashd::test_support::integration::workspace::test_session_tabs(),
+        std::sync::Arc::new(crate::workflow_execution_test_services::TestWorktrees::default()),
 );
         let request = AgentSessionHistoryResumeRequest {
             workspace: WorkspaceIdentity::new("/repo"),
@@ -1318,6 +1344,7 @@ pub async fn test_agent_session_launch_pty起動中のsessionをgcしない() {
         tokio::sync::mpsc::unbounded_channel().0,
         releashd::test_support::integration::workspace::TestWorkspaceTreeRepository::new(),
         releashd::test_support::integration::workspace::test_session_tabs(),
+        std::sync::Arc::new(crate::workflow_execution_test_services::TestWorktrees::default()),
     ));
     let lifecycle = Arc::new(AgentSessionLifecycleUsecase::new(
         std::sync::Arc::new(releashd::test_support::integration::platform::RandomIdentityIssuer),
@@ -1335,6 +1362,7 @@ pub async fn test_agent_session_launch_pty起動中のsessionをgcしない() {
         releashd::test_support::integration::subscriptions::test_subscriptions(),
         started_execution_trees(),
         releashd::test_support::integration::workspace::TestWorkspaceTreeRepository::new(),
+        std::sync::Arc::new(crate::workflow_execution_test_services::TestWorktrees::default()),
     ));
 
     let launching = tokio::spawn(async move {
@@ -1444,7 +1472,8 @@ pub async fn test_agent_session_history_resume_sessionタブ保存失敗でもpa
             TestWorkspaceTreeRepository::new(),
             releashd::test_support::integration::subscriptions::test_subscriptions(),
         ),
-    );
+        std::sync::Arc::new(crate::workflow_execution_test_services::TestWorktrees::default()),
+);
 
     let outcome = usecase
         .resume_history(AgentSessionHistoryResumeRequest {

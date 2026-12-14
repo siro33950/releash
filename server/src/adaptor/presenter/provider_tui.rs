@@ -162,6 +162,7 @@ pub(crate) fn launch_error(
         AgentSessionLaunchUsecaseError::Technical(stopped) => {
             return AppError::from_failure(stopped)
         }
+        AgentSessionLaunchUsecaseError::Resume(error) => return lifecycle_error(error),
         AgentSessionLaunchUsecaseError::ProviderUnavailable => {
             provider_tui_coded_error(ProviderTuiCodedError::AgentSessionProviderUnavailable)
         }

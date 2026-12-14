@@ -74,23 +74,6 @@ impl WorktreeInheritance {
             attempt,
         )))
     }
-
-    pub fn isolated_path(self, worktree: Option<&IsolatedWorktree>) -> Option<&str> {
-        self.is_isolated()
-            .then_some(worktree)
-            .flatten()
-            .map(|worktree| worktree.path.as_str())
-    }
-
-    pub fn effective_path<'a>(
-        root_worktree_path: &'a str,
-        ancestors: impl IntoIterator<Item = (Self, Option<&'a IsolatedWorktree>)>,
-    ) -> &'a str {
-        ancestors
-            .into_iter()
-            .find_map(|(rule, worktree)| rule.isolated_path(worktree))
-            .unwrap_or(root_worktree_path)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -130,3 +130,79 @@ pub(crate) mod definition_fixture {
         }
     }
 }
+
+pub fn node_session_launch(
+    spec: &crate::domain::workflow::SessionSpec,
+    workspace: &str,
+    path: &str,
+    tree: &str,
+    node: &str,
+    instruction: &str,
+) -> crate::domain::workflow::NodeSessionLaunch {
+    crate::domain::workflow::NodeSessionLaunch::new(
+        spec,
+        workspace,
+        path,
+        crate::domain::workflow::ExecutionTreeId::new(tree).unwrap(),
+        &NodeExecutionId::new(node.to_owned()).unwrap(),
+        instruction.to_owned(),
+    )
+}
+
+pub fn prepared_session(
+    launch: &crate::domain::workflow::NodeSessionLaunch,
+    id: String,
+) -> crate::domain::workflow::PreparedNodeSession {
+    crate::domain::workflow::PreparedNodeSession::new(
+        launch.execution_tree_id().clone(),
+        launch.node_execution_id().clone(),
+        id,
+    )
+}
+
+pub fn continuation(
+    session_id: &str,
+    origin: crate::domain::workflow::SessionContinuationOrigin,
+    instruction: &str,
+) -> SessionContinuation {
+    SessionContinuation {
+        session_id: session_id.to_owned(),
+        origin,
+        instruction: instruction.to_owned(),
+    }
+}
+
+pub fn instruction_for(id: &NodeDefinitionId) -> crate::domain::workflow::WorkflowFacetContents {
+    crate::domain::workflow::WorkflowFacetContents::new(
+        [(
+            id.clone(),
+            crate::domain::workflow::FacetContents {
+                instruction: Some("test".into()),
+                ..Default::default()
+            },
+        )]
+        .into(),
+    )
+}
+
+pub fn prepared_for_node(
+    tree: &ExecutionTree,
+    node: &NodeExecutionId,
+    id: String,
+) -> crate::domain::workflow::PreparedNodeSession {
+    crate::domain::workflow::PreparedNodeSession::new(
+        crate::domain::workflow::ExecutionTreeId::new(&tree.id).unwrap(),
+        node.clone(),
+        id,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn startup_leaf(id: NodeExecutionId, kind: LeafKind) -> NodeStart {
+    NodeStart::Leaf(LeafStart {
+        node_execution_id: id,
+        node_name: "work".into(),
+        kind,
+        bindings: Vec::new(),
+    })
+}

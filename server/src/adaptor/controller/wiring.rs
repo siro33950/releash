@@ -351,7 +351,6 @@ pub(crate) fn build_workflow_runtime_with_worktrees(
     crate::domain::workflow::WorkflowError,
 > {
     use crate::adaptor::gateway::workflow::{
-        node_session_boundary::ProviderWorkflowAgentSessionPort,
         runtime_command_gateway::{NodeDefinitionIds, NodeExecutionIds},
         startup_repository::StoredWorkflowStartupRepository,
     };
@@ -384,10 +383,11 @@ pub(crate) fn build_workflow_runtime_with_worktrees(
                 app.store.clone(),
             ),
         ),
-        sessions: Arc::new(ProviderWorkflowAgentSessionPort::new(
+        sessions: Arc::new(crate::usecase::agent_session::WorkflowNodeSessions::new(
             deps.agent_session_launch,
             deps.agent_session_initial_instruction,
             deps.agent_session_lifecycle,
+            Arc::new(crate::adaptor::gateway::identity::RandomIdentityIssuer),
         )),
         commands: deps.node_processes.clone(),
         processes: deps.node_processes,

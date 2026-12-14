@@ -8,7 +8,7 @@ import XCTest
 @testable import Releash
 
 final class SessionTabPaneTests: IntegrationTestCase {
-  @MainActor func test_会話タブ_停止中にNodeから開き直すと停止表示とResumeを保つ() async throws {
+  @MainActor func test_会話タブ_停止中にNodeから開き直すと停止表示を保つ() async throws {
     // Given
     let http = TestHTTPClient()
     var snapshot = Releash_Client_V1_SessionTabSnapshot()
@@ -17,7 +17,6 @@ final class SessionTabPaneTests: IntegrationTestCase {
     snapshot.session.availability = .paused
     snapshot.node.id = "node"
     snapshot.node.content.session.sessionID = "agent"
-    snapshot.node.capabilities.canResumeSession = true
     http.state.withLock { $0.sessionTabs["agent"] = snapshot }
     let model = try await testModel(http)
     model.selectWorktree("/repo")
@@ -35,13 +34,12 @@ final class SessionTabPaneTests: IntegrationTestCase {
     defer { host.close() }
     // Then
     try await eventuallyView(host) {
-      host.texts().contains("Sessionは停止しています") && host.element("Resume") != nil
+      host.texts().contains("Sessionは停止しています")
     }
     for _ in 0..<20 {
       try await Task.sleep(for: .milliseconds(50))
       XCTAssertEqual(model.panes.controller.allTabIds, [tab])
       XCTAssertTrue(host.texts().contains("Sessionは停止しています"))
-      XCTAssertNotNil(host.element("Resume"))
     }
     await model.stop()
   }
@@ -100,11 +98,11 @@ final class SessionTabPaneTests: IntegrationTestCase {
     await model.stop()
   }
 
-  @MainActor func test_会話タブ購読_状態別の表示と再開失敗からの復旧を反映する() async throws {
-    for (availability, canResume, message) in [
-      (Releash_Client_V1_AgentSessionAvailability.paused, false, "Sessionは停止しています"),
-      (.paused, true, "Sessionは停止しています"), (.indeterminate, true, "Sessionを開けるか判定できません"),
-      (.archived, true, "SessionはArchiveされています"),
+  @MainActor func test_会話タブ購読_状態別の表示と自動再開後の出力を反映する() async throws {
+    for (availability, message) in [
+      (Releash_Client_V1_AgentSessionAvailability.paused, "Sessionは停止しています"),
+      (.indeterminate, "Sessionを開けるか判定できません"),
+      (.archived, "SessionはArchiveされています"),
     ] {
       // Given
       let http = TestHTTPClient()
@@ -114,7 +112,6 @@ final class SessionTabPaneTests: IntegrationTestCase {
       var node = Releash_Client_V1_WorkspaceNodeDetailDto()
       node.id = "node"
       node.title = "Session"
-      node.capabilities.canResumeSession = canResume
       node.content.session.sessionID = "agent"
       http.state.withLock {
         var snapshot = Releash_Client_V1_SessionTabSnapshot()
@@ -135,25 +132,8 @@ final class SessionTabPaneTests: IntegrationTestCase {
       // Then
       try await eventuallyView(host) { host.texts().contains(message) }
       XCTAssertNil(host.element("terminal:agent"))
-      XCTAssertEqual(host.element("Resume") != nil, availability == .paused && canResume)
       try await eventually { !http.requests("OpenAgentSession").isEmpty }
-      if availability == .paused && canResume {
-        http.state.withLock { $0.failedMethod = "ResumeWorkspaceSessionNode" }
-        // When
-        try await host.press("Resume")
-        // Then
-        try await eventually { model.failure == "ResumeWorkspaceSessionNode failed" }
-        XCTAssertNil(host.element("terminal:agent"))
-        XCTAssertTrue(host.texts().contains(message))
-        http.state.withLock { $0.failedMethod = nil }
-        // When
-        try await host.press("Resume")
-        try await eventually { http.requests("ResumeWorkspaceSessionNode").count == 2 }
-        let request = try Releash_Client_V1_ResumeWorkspaceSessionNodeRequest(
-          serializedBytes: XCTUnwrap(http.requests("ResumeWorkspaceSessionNode").last?.message))
-        XCTAssertEqual(request.nodeID, "node")
-        XCTAssertEqual(request.worktreePath, "/repo")
-        XCTAssertNil(host.element("terminal:agent"))
+      if availability == .paused {
         var payload = Releash_Client_V1_StatePayload()
         session.availability = .open
         payload.sessionTab.session = session

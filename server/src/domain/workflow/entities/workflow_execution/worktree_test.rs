@@ -143,7 +143,8 @@ fn test_隔離実行_sequence準備完了後だけchildを始めsharedと省略�
     assert!(execution
         .node_execution(first.node_execution_id())
         .unwrap()
-        .worktree
+        .inheritance
+        .own_worktree()
         .is_none());
     let second = leaves(complete(&mut execution, &first, None, &mut ids)).remove(0);
     assert_eq!(
@@ -375,8 +376,9 @@ fn test_隔離実行_隔離sessionの成果を配線し後続はrootで実行す
     let worktree = execution
         .node_execution(work.node_execution_id())
         .unwrap()
-        .worktree
-        .clone()
+        .inheritance
+        .own_worktree()
+        .cloned()
         .unwrap();
 
     // When
@@ -466,14 +468,20 @@ fn test_隔離実行_自動retryは異なる識別子とattemptでworktreeを導
     let previous = execution
         .node_execution(first.node_execution_id())
         .unwrap()
-        .worktree
-        .clone()
+        .inheritance
+        .own_worktree()
+        .cloned()
         .unwrap();
 
     // When
     let retry = NodeStart::Leaf(
         execution
-            .restart_node_attempt_at(first.node_execution_id(), ids(), 2.0)
+            .restart_node_attempt_at(
+                first.node_execution_id(),
+                ids(),
+                crate::domain::workflow::value_objects::ConversationInheritanceRequest::Inherit,
+                2.0,
+            )
             .unwrap()
             .unwrap()
             .leaf,
@@ -483,14 +491,19 @@ fn test_隔離実行_自動retryは異なる識別子とattemptでworktreeを導
     let node = execution.node_execution(retry.node_execution_id()).unwrap();
     assert_eq!(node.attempt, 2);
     assert_ne!(node.id, first.node_execution_id());
-    assert_ne!(node.worktree.as_ref().unwrap().path, previous.path);
-    assert!(node.worktree.as_ref().unwrap().branch.ends_with("-a2"));
+    assert_ne!(node.inheritance.own_worktree().unwrap().path, previous.path);
+    assert!(node
+        .inheritance
+        .own_worktree()
+        .unwrap()
+        .branch
+        .ends_with("-a2"));
     assert_eq!(
         execution
             .node_execution(first.node_execution_id())
             .unwrap()
-            .worktree
-            .as_ref(),
+            .inheritance
+            .own_worktree(),
         Some(&previous)
     );
 }
@@ -620,8 +633,9 @@ fn test_隔離実行_contractの成果にworktreeを追加して保持する() {
         let expected = execution
             .node_execution(leaf.node_execution_id())
             .unwrap()
-            .worktree
-            .clone()
+            .inheritance
+            .own_worktree()
+            .cloned()
             .unwrap();
 
         // When
@@ -684,21 +698,13 @@ fn test_隔離実行_repository_rootがない開始記録を拒否する() {
     execution.runtime.repository_root = None;
 
     // When / Then
-    assert!(execution
+    let error = execution
         .start_root(&mut ids(), &mut new_definition_id, 1.0)
-        .is_err());
-    assert_eq!(
-        execution.begin_node_attempt(
-            execution.workflow_definition().unwrap().entry().clone(),
-            "main".into(),
-            NodeKindName::Command,
-            1,
-            None,
-            test_execution_id("node"),
-            1.0
-        ),
-        Err(TransitionRejection::MissingRepositoryRoot)
-    );
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        crate::domain::workflow::WorkflowError::InvalidState(_)
+    ));
     assert!(execution.node_executions.is_empty());
 }
 
@@ -926,18 +932,22 @@ fn test_合成子再入_成功済みdelegate子は未注入の結果だけ返す
     )
     .remove(0);
     let parent_id = parent.node_execution_id();
-    execution.attach_node_session(parent_id, "session".into(), 1.0);
+    execution
+        .attach_node_session(parent_id, "session".into(), 1.0)
+        .unwrap();
     execution.record_node_completion_signal(parent_id, NodeCompletionSignal::Submit, 2.0);
-    execution.apply_submitted_output(
-        "main".into(),
-        parent_id,
-        1,
-        Some("session".into()),
-        "result".into(),
-        WorkflowValue::empty_object(),
-        None,
-        2.0,
-    );
+    execution
+        .apply_submitted_output(
+            "main".into(),
+            parent_id,
+            1,
+            Some("session".into()),
+            "result".into(),
+            WorkflowValue::empty_object(),
+            None,
+            2.0,
+        )
+        .unwrap();
     execution.record_node_completion_signal(parent_id, NodeCompletionSignal::Stop, 2.0);
     let advance = execution
         .apply_node_completion_handshake(parent_id, &mut ids, &mut new_definition_id, 2.0)
@@ -979,7 +989,7 @@ fn test_合成子再入_成功済みdelegate子は未注入の結果だけ返す
     };
     assert_eq!(injection.node_execution_id, parent_id);
     assert_eq!(injection.child_execution_id, child_id);
-    execution.record_delegate_injected(injection, 4.0);
+    execution.record_delegate_injected(injection, 4.0).unwrap();
     let repeated = execution
         .start_prepared_composite(child_id, &mut ids, &mut new_definition_id, 5.0)
         .unwrap();

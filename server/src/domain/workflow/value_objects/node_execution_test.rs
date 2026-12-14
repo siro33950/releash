@@ -78,32 +78,17 @@ pub(crate) mod tests {
                 let absent = presence == P::ConfirmedAbsent;
                 // When / Then
                 assert_eq!(
-                    status.can_retry(NodeKindName::Command, presence),
+                    status.can_retry(NodeKindName::Command, presence, false),
                     absent && retry_command
                 );
-                assert!(!status.can_retry(NodeKindName::Session, presence));
+                assert!(!status.can_retry(NodeKindName::Session, presence, true));
+                assert_eq!(
+                    status.can_retry(NodeKindName::Session, presence, false),
+                    absent && status == S::Running
+                );
                 for kind in [NodeKindName::Sequence, NodeKindName::Fanout] {
-                    assert!(!status.can_retry(kind, presence));
+                    assert!(!status.can_retry(kind, presence, false));
                 }
-            }
-        }
-    }
-
-    #[test]
-    fn test_session再開可否_nodeの状態に関係なくsessionのプロセス不在だけで決まる() {
-        use NodeProcessPresence as P;
-        for presence in [P::Live, P::Unknown, P::ConfirmedAbsent] {
-            // When / Then
-            assert_eq!(
-                presence.can_resume_session(NodeKindName::Session),
-                presence == P::ConfirmedAbsent
-            );
-            for kind in [
-                NodeKindName::Command,
-                NodeKindName::Sequence,
-                NodeKindName::Fanout,
-            ] {
-                assert!(!presence.can_resume_session(kind));
             }
         }
     }
@@ -122,4 +107,21 @@ fn test_完了は置き換えられていない成果を区別する() {
     node.superseded_by = None;
     node.status = NodeExecutionStatus::Running;
     assert!(!node.completed_with_result());
+}
+
+#[test]
+fn test_会話を引き継ぐ定義_提出より前のstopでは完了せず提出後のstopで完了する() {
+    use crate::domain::workflow::value_objects::{
+        NodeCompletionSignal, NodeCompletionSignalState, StopBeforeSubmit,
+    };
+    // Given
+    let policy = StopBeforeSubmit::NotCounted;
+    // When
+    let stopped = NodeCompletionSignalState::Pending.receive(NodeCompletionSignal::Stop, policy);
+    let submitted = stopped.receive(NodeCompletionSignal::Submit, policy);
+    // Then
+    assert_eq!(submitted, NodeCompletionSignalState::SubmitReceived);
+    assert!(submitted
+        .receive(NodeCompletionSignal::Stop, policy)
+        .is_ready());
 }

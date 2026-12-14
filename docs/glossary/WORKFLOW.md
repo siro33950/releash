@@ -1,6 +1,6 @@
 # Workflow 定義構文
 
-この文書は Releash が受理する workflow 定義の正本である。YAML と Lua は load 後に同じ `WorkflowDefinition` になり、実行・事実ログ・read model・Session の Resume に定義形式の違いは残らない。語彙と実行モデルは [`DOMAIN.md`](./DOMAIN.md) を正とする。完成形の唯一の例は [`../../workflows/examples/full-cycle-development.yml`](../../workflows/examples/full-cycle-development.yml) である。
+この文書は Releash が受理する workflow 定義の正本である。YAML と Lua は load 後に同じ `WorkflowDefinition` になり、実行・事実ログ・read model・Session の再開 に定義形式の違いは残らない。語彙と実行モデルは [`DOMAIN.md`](./DOMAIN.md) を正とする。完成形の唯一の例は [`../../workflows/examples/full-cycle-development.yml`](../../workflows/examples/full-cycle-development.yml) である。
 
 ## 境界
 
@@ -8,7 +8,7 @@
 | --- | --- |
 | definition grammar | root、Contract、Node、children、rule の受理形 |
 | load-time validation | Diagnostic、名前解決、型検査、control-flow 検査 |
-| runtime | Node の実行、Artifact、辺の進行、実行木のアーカイブと復元、Session の Resume、Command の Retry |
+| runtime | Node の実行、Artifact、辺の進行、実行木のアーカイブと復元、Session の再開、Command の Retry |
 | execution trigger | UI / CLI / API からの WorkflowExecution 起動 |
 
 定義は起動時刻、周期、外部イベント購読を持たない。未知 field、旧形式、互換 alias は受理せず、Error Diagnostic が一つでもある定義は実行できない。
@@ -163,7 +163,9 @@ Sequence の Artifact は、宣言なしに常に engine が産出する JSON ob
 { "run_tests": { "ok": true }, "publish": { "version": "1.0.0" } }
 ```
 
-Session / Command の起動が失敗した場合は、新しい attempt を作りながら最大 4 回自動で起動し直す。待機は 1、2、4、8 秒と長くなる。使い切っても Node は Running のままとし、プロセス在否を別に示す。プロセスが居ない Session は Resume、Command は Retry で利用者の介入を受け付ける。Session の Resume は Node の状態を問わない。会話と作業場所が残っていれば同じ attempt の会話を復旧し、Node の状態は変えない。いずれかが無ければ、実行中の実行木では新しい attempt を起動し、終わった実行木では失敗する。既存会話の復旧時に会話の続きを促す指示は送らない。
+Session の `lifetime` は YAML では `session:` ブロック内、Lua では `r.session` の引数に書く。`transient`（省略時）は呼び出しごとに新しい会話を始める。`singleton` は同じ実行木で同じ定義の会話を引き継ぐ。それ以外の値は Error の Diagnostic になる。
+
+Session / Command の起動が失敗した場合は、新しい attempt を作りながら最大 4 回自動で起動し直す。待機は 1、2、4、8 秒と長くなる。使い切っても Node は Running のままとし、プロセス在否を別に示す。Session が未接続の未完了 Node と未完了の Command は、プロセスの不在を確認できれば Retry できる。接続済みの Session は Terminal を開くとサーバが会話を再開する。
 
 ### Fanout
 
@@ -316,7 +318,7 @@ implement:
 
 engine は親の Artifact に予約キー `child` を合成する。未実行・実行中は `null`、完了後は child の Artifact そのものである。Session / Command の child は `implement.child.complete` のように直接参照する。Sequence は `implement.child.check.complete`、Fanout は items なしなら `implement.child.check.complete`、items ありなら `implement.child.0.complete` のように統合 map を辿る。配線・`when.on`・`switch.on` の参照と型検査はこの合成された形を使う。
 
-child の NodeExecution は親 Session の部分木に発火ごとの行として載り、attempt が増える。プロセスが終了しても完了済み child の Artifact は再利用する。結果が未注入なら、親 Session Node の Resume 時にその結果を返す。親 Session は child ごとに結果の送付を一度だけ受理するため、注入済みの事実が残っていなくても再送しない。受理の後・provider に届く前の中断も再送せず、初回指示と同じく人間の介入に委ねる。再開できる会話または作業場所が無い場合は、Session Node の Resume で新しい attempt を起動する。
+child の NodeExecution は親 Session の部分木に発火ごとの行として載り、attempt が増える。プロセスが終了しても完了済み child の Artifact は再利用する。結果が未注入なら、親 Session の再開 時にその結果を返す。親 Session は child ごとに結果の送付を一度だけ受理するため、注入済みの事実が残っていなくても再送しない。受理の後・provider に届く前の中断も再送せず、初回指示と同じく人間の介入に委ねる。再開できる会話または作業場所が無い場合は、Session の再開 で新しい attempt を起動する。
 
 child の worktree も共通規則に従う。省略または `shared` なら親 Session の実行 worktree を引き継ぐ。`isolated` なら発火ごとの attempt が親 Session の worktree の HEAD から新しい隔離 worktree を作り、child Artifact に `worktree` を合成する。
 

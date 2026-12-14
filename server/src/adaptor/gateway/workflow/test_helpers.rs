@@ -1,6 +1,9 @@
-use crate::adaptor::gateway::workflow::node_session_boundary::WorkflowAgentSessionPort;
-use crate::adaptor::gateway::workflow::node_session_boundary::WorkflowSessionLaunchConfig;
+use crate::domain::workflow::entities::workflow_execution::{
+    test_helpers::prepared_session, SessionContinuation,
+};
+use crate::domain::workflow::{NodeSessionLaunch, PreparedNodeSession};
 use crate::domain::workflow::{WorkflowDefinitionContent, WorkflowError};
+use crate::usecase::workflow::NodeSessionService;
 use std::sync::Arc;
 pub const PREDICATE_ROUTING: &str = include_str!("fixtures/valid/predicate-routing.yml");
 pub const NESTED_PREDICATE: &str = "{and: [passed, {or: [clean, skipped]}]}";
@@ -8,70 +11,42 @@ pub fn predicate_yaml(on: &str) -> String {
     PREDICATE_ROUTING.replace(NESTED_PREDICATE, on)
 }
 
-use crate::adaptor::gateway::workflow::node_session_boundary::NodeSessionInfo;
 pub const EFFECT_AGENT_SESSION_ID: &str = "agent-session-effect-test";
 
 pub struct RecordingWorkflowAgentSessions {
     pub stop_calls: Arc<std::sync::Mutex<Vec<(String, String)>>>,
-    pub prepare_calls: Arc<std::sync::Mutex<Vec<(String, String, WorkflowSessionLaunchConfig)>>>,
+    pub prepare_calls: Arc<std::sync::Mutex<Vec<NodeSessionLaunch>>>,
     pub provider_running_checks: Arc<std::sync::Mutex<Vec<(String, String)>>>,
     pub recovery_fails: Arc<std::sync::atomic::AtomicBool>,
     pub failing_agent_session_id: String,
 }
 
 #[async_trait::async_trait]
-impl WorkflowAgentSessionPort for RecordingWorkflowAgentSessions {
+impl NodeSessionService for RecordingWorkflowAgentSessions {
     async fn has_recoverable_conversation(&self, _id: &str) -> Result<bool, WorkflowError> {
         Ok(true)
     }
 
-    async fn prepare_workflow_agent_session(
+    async fn prepare(
         &self,
-        _workspace_worktree_path: &str,
-        _worktree_path: &str,
-        config: WorkflowSessionLaunchConfig,
-        workflow_execution_id: &str,
-        node_execution_id: &str,
-        _initial_instruction: &str,
-    ) -> Result<NodeSessionInfo, WorkflowError> {
-        self.prepare_calls.lock().unwrap().push((
-            workflow_execution_id.to_string(),
-            node_execution_id.to_string(),
-            config,
-        ));
-        Ok(NodeSessionInfo {
-            id: EFFECT_AGENT_SESSION_ID.to_string(),
-        })
+        launch: &NodeSessionLaunch,
+    ) -> Result<PreparedNodeSession, WorkflowError> {
+        self.prepare_calls.lock().unwrap().push(launch.clone());
+        Ok(prepared_session(launch, EFFECT_AGENT_SESSION_ID.to_owned()))
     }
 
-    async fn activate_workflow_agent_session(
-        &self,
-        _node_session_id: &str,
-        _node_execution_id: &str,
-    ) -> Result<(), WorkflowError> {
+    async fn activate(&self, _: &PreparedNodeSession) -> Result<(), WorkflowError> {
         Ok(())
     }
 
-    async fn confirm_workflow_agent_session_attachment(
-        &self,
-        _node_session_id: &str,
-    ) -> Result<(), WorkflowError> {
-        Ok(())
-    }
-
-    async fn dispatch_continuation(
-        &self,
-        _node_session_id: &str,
-        _child_execution_id: &str,
-        _instruction: &str,
-    ) -> Result<(), WorkflowError> {
+    async fn dispatch_continuation(&self, _: &SessionContinuation) -> Result<(), WorkflowError> {
         panic!("unexpected delegate continuation")
     }
 
-    async fn recover_workflow_agent_session_provider(
+    async fn resume(
         &self,
         node_session_id: &str,
-        node_execution_id: &str,
+        node_execution_id: &crate::domain::workflow::NodeExecutionId,
     ) -> Result<(), WorkflowError> {
         self.provider_running_checks
             .lock()
@@ -88,10 +63,10 @@ impl WorkflowAgentSessionPort for RecordingWorkflowAgentSessions {
         Ok(())
     }
 
-    async fn stop_agent_session_for_terminal_node_preserving_checkpoint(
+    async fn stop(
         &self,
         node_session_id: &str,
-        node_execution_id: &str,
+        node_execution_id: &crate::domain::workflow::NodeExecutionId,
     ) -> Result<(), WorkflowError> {
         self.stop_calls
             .lock()
@@ -105,11 +80,7 @@ impl WorkflowAgentSessionPort for RecordingWorkflowAgentSessions {
         Ok(())
     }
 
-    async fn rollback_workflow_agent_session(
-        &self,
-        _node_session_id: &str,
-        _node_execution_id: &str,
-    ) -> Result<(), WorkflowError> {
+    async fn rollback(&self, _: &PreparedNodeSession) -> Result<(), WorkflowError> {
         Ok(())
     }
 }

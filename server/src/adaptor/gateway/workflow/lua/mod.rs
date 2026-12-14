@@ -204,6 +204,7 @@ enum NodeDraftKind {
         provider: ProviderKind,
         model: Option<String>,
         permission: Option<SessionPermission>,
+        lifetime: crate::domain::workflow::SessionLifetime,
         facets: FacetRefs,
     },
     Fanout {
@@ -838,6 +839,7 @@ impl WorkflowLuaHost {
                 "provider",
                 "model",
                 "permission",
+                "lifetime",
                 "facets",
                 "artifact",
                 "input",
@@ -863,12 +865,23 @@ impl WorkflowLuaHost {
                 })
             })
             .transpose()?;
+        let lifetime = optional_string(&table, "lifetime", &location)?
+            .map(|value| {
+                value
+                    .parse::<crate::domain::workflow::SessionLifetime>()
+                    .map_err(|error| {
+                        host_field_error("WFS002", error.to_string(), location.clone(), "lifetime")
+                    })
+            })
+            .transpose()?
+            .unwrap_or_default();
         let draft = NodeDraft {
             name: optional_string(&table, "name", &location)?,
             kind: NodeDraftKind::Session {
                 provider,
                 model: optional_string(&table, "model", &location)?,
                 permission,
+                lifetime,
                 facets,
             },
             artifact: optional_handle(&table, "artifact", HANDLE_SCHEMA, &location)?,
@@ -1674,11 +1687,13 @@ impl WorkflowGraphBuilder {
                 provider,
                 model,
                 permission,
+                lifetime,
                 facets,
             } => NodeKind::Session(SessionSpec {
                 provider,
                 model,
                 permission,
+                lifetime,
                 facets,
             }),
             NodeDraftKind::Fanout { children, items } => NodeKind::Fanout(FanoutSpec {

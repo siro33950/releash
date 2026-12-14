@@ -236,7 +236,6 @@ fn tree_node(item: &WorkspaceVisibleNode<'_>) -> Result<wire::WorkspaceNode, Str
             can_rename: Some(node.can_rename),
             can_approve: Some(node.can_approve),
             can_retry: Some(node.can_retry),
-            can_resume_session: Some(node.can_resume_session),
         }),
         workflow_capabilities: workflow_capabilities(item),
         children: Some(tree_items(&item.children())?),

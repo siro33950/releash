@@ -1,6 +1,6 @@
 pub(crate) mod tests {
     use super::super::*;
-    use crate::domain::workflow::{AgentSessionActivity, NodeCompletionSignalState};
+    use crate::domain::workflow::NodeCompletionSignalState;
     use crate::domain::workspace_tree::{WorkspaceNodeStatus, WorkspaceNodeStatusClassification};
 
     fn node(
@@ -12,7 +12,7 @@ pub(crate) mod tests {
     ) -> WorkspaceTreeNode {
         WorkspaceTreeNode {
             process_presence: Default::default(),
-            can_resume_session: false,
+
             worktree: None,
             id: id.to_string(),
             parent_id: parent_id.map(str::to_string),
@@ -24,7 +24,7 @@ pub(crate) mod tests {
             delegate_waits_for_child: false,
             background_failure: false,
             activity: (kind == WorkspaceNodeKind::WorkflowSession)
-                .then(AgentSessionActivity::default),
+                .then(crate::domain::agent_session::SessionActivity::default),
             error_reason: None,
             updated_at_bits: 0.0_f64.to_bits(),
             execution_id: execution_id.map(str::to_string),

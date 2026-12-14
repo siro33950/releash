@@ -51,7 +51,7 @@ pub(crate) mod tests {
         let fact = NodeFact::Started(StartedFact {
             definition_id: definition.entry().clone(),
             parent: None,
-            worktree: None,
+            inheritance: Default::default(),
             root: Some(Box::new(TreeRootFact {
                 repository_root: None,
                 workspace_identity: "/repo".into(),

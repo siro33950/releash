@@ -1,10 +1,12 @@
 use std::sync::Arc;
 
+use crate::domain::agent_session::ConversationContinuity;
 use crate::domain::app_config::AppConfigRepository;
 use crate::domain::provider_lifecycle::ScopedProviderLifecycleEvent;
 use crate::domain::workflow::entities::workflow_execution::{
-    AppliedSubmission, ExecutionAdvanceDecision, ExecutionTree as DomainExecutionTree, NodeStart,
-    SessionResumeAction, SubmittedOutput, TransitionOutcome,
+    AppliedSubmission, AttemptRestartGrounds, ExecutionAdvanceDecision,
+    ExecutionTree as DomainExecutionTree, NodeStart, SessionResumeAction, SessionResumeOwner,
+    SubmittedOutput, TransitionOutcome,
 };
 use crate::domain::workflow::services::secret_masker as workflow_secret_masker;
 use crate::domain::workflow::{
@@ -12,7 +14,7 @@ use crate::domain::workflow::{
 };
 
 use super::command::{
-    ApprovalCommand, ResumeSessionNodeCommand, RetryNodeCommand, SubmitOutputArtifact,
+    ApprovalCommand, ResumeSessionCommand, RetryNodeCommand, SubmitOutputArtifact,
 };
 use super::execution_progress::ExecutionProgressUsecase;
 
@@ -346,69 +348,85 @@ impl WorkflowControlPlaneUsecase {
         let presence = self.node_process_presence(&current, &node.id)?;
         let path = current.retry_worktree_path(node_execution_id, presence)?;
         let worktree_exists = self.progress.isolated_worktrees.exists(path).await?;
-        current.admit_retry(node_execution_id, presence, worktree_exists)?;
-        self.restart_node_attempt(current, revision, tree_id.to_string(), node_execution_id)
-            .await
-    }
-
-    pub async fn resume_session_node(
-        &self,
-        command: ResumeSessionNodeCommand,
-    ) -> Result<(), WorkflowError> {
-        let tree_id = ExecutionTreeId::new(command.execution_id)?;
-        let node_execution_id = NodeExecutionId::new(command.node_execution_id)?;
-        super::command::retry_control_plane_conflicts(
-            &self.retrying,
-            node_execution_id.as_str(),
-            || self.resume_session_node_once(&tree_id, &node_execution_id),
+        self.restart_node_attempt(
+            current,
+            revision,
+            tree_id.to_string(),
+            node_execution_id,
+            AttemptRestartGrounds::UserRetry {
+                presence,
+                worktree_exists,
+            },
         )
         .await
     }
 
-    async fn resume_session_node_once(
+    /// 利用者が Terminal を開いた、プロセスが居ない Session `session_id` を起こす。
+    ///
+    /// だれが起こすかは `ExecutionTree::session_resume_owner` が決める。実行木が起こすときは、起こしてから
+    /// その値を返す。AgentSession が起こすときは、何もせずにその値を返す。呼び出し元が AgentSession に起こさせる。
+    /// 読み込めない実行木でも、だれが起こすかを決められるように、実行木は読み込めるかを確かめずに読む。
+    /// 版の競合でやり直すたびに、その Session をいま使っている NodeExecution を引き直す。
+    pub async fn resume_session(
+        &self,
+        command: ResumeSessionCommand,
+    ) -> Result<SessionResumeOwner, WorkflowError> {
+        let tree_id = ExecutionTreeId::new(command.execution_id)?;
+        super::command::retry_control_plane_conflicts(&self.retrying, &command.session_id, || {
+            self.resume_session_once(&tree_id, &command.session_id)
+        })
+        .await
+    }
+
+    async fn resume_session_once(
         &self,
         tree_id: &ExecutionTreeId,
-        node_execution_id: &NodeExecutionId,
-    ) -> Result<(), WorkflowError> {
+        session_id: &str,
+    ) -> Result<SessionResumeOwner, WorkflowError> {
         let (current, revision) = self
-            .load_active_execution(tree_id.as_str())
+            .progress
+            .find_execution_revision(tree_id.as_str())
             .await?
             .ok_or_else(|| {
                 WorkflowError::NotFound(format!("Workflow execution not found: {tree_id}"))
             })?;
-        let node = current.node_execution(node_execution_id).ok_or_else(|| {
-            WorkflowError::NotFound(format!("Node execution not found: {node_execution_id}"))
-        })?;
+        let owner = current.session_resume_owner(session_id)?;
+        let SessionResumeOwner::ExecutionTree(node_execution_id) = &owner else {
+            return Ok(owner);
+        };
         let presence = self.node_process_presence(&current, node_execution_id)?;
         let path = current
             .execution_worktree_path(node_execution_id)
             .ok_or_else(|| WorkflowError::invalid_state("execution worktree is unavailable"))?;
         let worktree_exists = self.progress.isolated_worktrees.exists(path).await?;
-        let conversation_recoverable = match node.session_id.as_deref() {
-            Some(id) => {
-                self.progress
-                    .sessions
-                    .has_recoverable_conversation(id)
-                    .await?
-            }
-            None => false,
-        };
-        match current.session_resume_action(
-            node_execution_id,
-            presence,
-            conversation_recoverable,
-            worktree_exists,
-        )? {
+        let conversation_recoverable = self
+            .progress
+            .sessions
+            .has_recoverable_conversation(session_id)
+            .await?;
+        let continuity =
+            ConversationContinuity::observed(conversation_recoverable, worktree_exists);
+        match current.session_resume_action(node_execution_id, presence, continuity)? {
             SessionResumeAction::RestartAttempt => {
-                self.restart_node_attempt(current, revision, tree_id.to_string(), node_execution_id)
-                    .await
+                self.restart_node_attempt(
+                    current,
+                    revision,
+                    tree_id.to_string(),
+                    node_execution_id,
+                    AttemptRestartGrounds::UnresumableSession {
+                        presence,
+                        continuity,
+                    },
+                )
+                .await?
             }
-            SessionResumeAction::ResumeConversation { session_id, .. } => {
+            SessionResumeAction::ResumeConversation { session_id } => {
                 self.progress
                     .resume_session_process(tree_id.as_str(), node_execution_id, &session_id)
-                    .await
+                    .await?
             }
         }
+        Ok(owner)
     }
 
     async fn restart_node_attempt(
@@ -417,11 +435,13 @@ impl WorkflowControlPlaneUsecase {
         revision: ExecutionTreeRevision,
         execution_id: String,
         node_execution_id: &NodeExecutionId,
+        grounds: AttemptRestartGrounds,
     ) -> Result<(), WorkflowError> {
         let timestamp = self.progress.clock.now();
         let mut candidate = current.clone();
         let restarted = candidate.restart_attempt(
             node_execution_id,
+            grounds,
             self.progress.node_execution_ids.next_id(),
             timestamp,
         )?;

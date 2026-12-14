@@ -15,25 +15,36 @@ pub mod scope;
 
 mod artifact_replay;
 mod progress;
+#[allow(
+    unused_imports,
+    reason = "These public launch types are also used through inferred return values"
+)]
+pub use progress::{AbsentInheritedSession, InheritedSessionCandidate, SessionLeafCandidate};
 pub use progress::{
-    AppliedSubmission, DelegateContinuation, LeafLaunch, NodePreparation, NodeWorktreePreparation,
-    ReconciliationStep, StartupRetryRestart, SubmittedOutput,
+    AppliedSubmission, InheritedSessionLaunch, InheritedSessionStart, LeafLaunch, NodePreparation,
+    NodeWorktreePreparation, ReconciliationStep, SessionContinuation, StartupRetryRestart,
+    SubmittedOutput,
 };
 mod replayed_facts;
 mod runtime_failure;
+mod session_connections;
+pub use session_connections::{
+    ReplayedFact, SessionConnectionError, SessionConnections, StartedSession, StartedWorkplace,
+};
 mod terminal_replay;
 pub(crate) mod worktree;
 
 use std::collections::HashMap;
 
+use crate::domain::agent_session::ConversationContinuity;
 use crate::domain::workflow::services::{
     reference as workflow_reference, transition as workflow_transition,
 };
 use crate::domain::workflow::value_objects::{
-    ExecutionParentRef, ExecutionTreeLaunch, ItemDefinitionRecord, NodeCompletionSignal,
-    NodeCompletionSignalState, NodeDefinitionId, NodeExecutionId, NodeHistoryEntry, NodeKindName,
-    ResolvedFanoutSpec, ResolvedNodeDefinition, ResolvedWorkflowDefinition, RuntimeArtifact,
-    TokenUsage,
+    ConversationInheritance, ConversationInheritanceRequest, ExecutionParentRef,
+    ExecutionTreeLaunch, ItemDefinitionRecord, NodeCompletionSignal, NodeCompletionSignalState,
+    NodeDefinitionId, NodeExecutionId, NodeHistoryEntry, NodeKindName, ResolvedFanoutSpec,
+    ResolvedNodeDefinition, ResolvedWorkflowDefinition, RuntimeArtifact, TokenUsage,
 };
 use crate::domain::workflow::{NodeFact, PendingNodeFact, RuntimeExecutionState, WorkflowValue};
 
@@ -46,7 +57,6 @@ pub struct FanoutChildRuntime {
     pub node_execution_id: NodeExecutionId,
     /// この slot が実行する Node の定義。`items` のある Fanout では item ごとの定義である。
     pub definition_id: NodeDefinitionId,
-    pub session_id: String,
     pub state: FanoutChildRuntimeState,
     pub result: Option<String>,
     pub artifact: Option<WorkflowValue>,
@@ -124,17 +134,52 @@ pub struct ApprovalAttemptTarget {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionResumeAction {
-    ResumeConversation {
-        session_id: String,
-        injection: Option<DelegateInjection>,
-    },
+    /// 同じ会話でプロセスを起こす。値は、NodeExecution が接続している Session の ID である。
+    /// プロセスを起こす代わりに delegate の結果を渡すかは、ここでは決めない。プロセスを起こす直前に
+    /// [`ExecutionTree::admit_session_resume`] が決める。
+    ResumeConversation { session_id: String },
+    /// 新しい attempt に置き換える。
     RestartAttempt,
+}
+
+/// NodeExecution を新しい attempt に置き換える理由と、置き換えてよいかを決めるための観測。
+///
+/// 置き換えの操作（[`ExecutionTree::restart_attempt`]）が受け取り、その操作の中で、置き換えてよいかを
+/// 確かめる。観測は、その実行木を読んだ後に観測した値を渡す。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttemptRestartGrounds {
+    /// 利用者による再実行。置き換えてよいかは [`ExecutionTree::admit_retry`] が決める。
+    UserRetry {
+        presence: crate::domain::workflow::NodeProcessPresence,
+        worktree_exists: bool,
+    },
+    /// 会話を再開できない Session の作り直し。置き換えてよいかは
+    /// [`ExecutionTree::session_resume_action`] が決める。
+    UnresumableSession {
+        presence: crate::domain::workflow::NodeProcessPresence,
+        continuity: ConversationContinuity,
+    },
+}
+
+/// 利用者が Terminal を開いた、プロセスが居ない Session を、だれが起こすか。
+/// [`ExecutionTree::session_resume_owner`] だけが決める。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionResumeOwner {
+    /// 実行木が起こす。値は、Session をいま使っている NodeExecution である。同じ会話で起こすか、
+    /// 新しい attempt に置き換えるかは、[`ExecutionTree::session_resume_action`] が決める。
+    ExecutionTree(NodeExecutionId),
+    /// 実行木は関わらない。同じ会話で起こせるかは、AgentSession だけが決める
+    /// （`AgentSession::authorize_resume`）。
+    AgentSession,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionResumeRejection {
     NodeExecutionNotFound,
     NotSession,
+    /// NodeExecution が Session を接続していない。使い続ける会話も、失った会話も無い。
+    SessionNotConnected,
+    /// プロセスが居るか、居るかどうか分からないので、新しい attempt に置き換えられない。
     ProcessPresent,
     Unrecoverable,
 }
@@ -144,6 +189,7 @@ impl std::fmt::Display for SessionResumeRejection {
         formatter.write_str(match self {
             Self::NodeExecutionNotFound => "Node execution not found",
             Self::NotSession => "Only a Session Node can be resumed",
+            Self::SessionNotConnected => "Node execution has no AgentSession connected",
             Self::ProcessPresent => "Session process is still running or its presence is unknown",
             Self::Unrecoverable => {
                 "Session conversation or worktree is lost and the Node can no longer start a new attempt"
@@ -154,14 +200,15 @@ impl std::fmt::Display for SessionResumeRejection {
 
 impl From<SessionResumeRejection> for crate::domain::workflow::WorkflowError {
     fn from(rejection: SessionResumeRejection) -> Self {
-        Self::invalid_state(rejection.to_string())
+        Self::SessionResumeRejected(rejection)
     }
 }
 
 /// One node attempt held inside the execution aggregate.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RuntimeNodeExecution {
-    pub worktree: Option<crate::domain::workflow::IsolatedWorktree>,
+    /// NodeExecution の、会話と worktree の始まり方。開始の事実に記録した値である。
+    pub inheritance: ConversationInheritance,
     pub id: NodeExecutionId,
     pub execution_id: String,
     /// この NodeExecution が実行する Node の定義。
@@ -177,7 +224,6 @@ pub struct RuntimeNodeExecution {
     /// 置き換えられた実行の `status` は `Completed` である。
     /// 成果を出して完了した実行と区別するときは、この値を見る。
     pub superseded_by: Option<NodeExecutionId>,
-    pub session_id: Option<String>,
     pub display_command: Option<String>,
     pub shell: Option<String>,
     pub cwd: Option<String>,
@@ -235,11 +281,12 @@ impl RuntimeNodeExecution {
             .completed_with_result(self.superseded_by.as_ref())
     }
 
-    pub fn can_start_process(&self) -> bool {
+    /// Session を接続しているかは見ない。接続は実行木が持つので、実行木の
+    /// `ExecutionTree::can_start_node_process` が確かめる。
+    pub(super) fn can_start_process(&self) -> bool {
         self.is_active()
             && self.status == RuntimeNodeExecutionStatus::Running
             && !self.kind.is_composite_kind()
-            && self.session_id.is_none()
             && self.display_command.is_none()
     }
 
@@ -255,31 +302,18 @@ impl RuntimeNodeExecution {
     }
 
     /// Retry できるか。置き換えられた実行は Retry できない。
-    pub fn can_retry(&self, presence: crate::domain::workflow::NodeProcessPresence) -> bool {
-        self.is_active() && self.status.can_retry(self.kind, presence)
-    }
-
-    pub fn can_resume_session(
+    ///
+    /// `session_connected` は、この NodeExecution が Session を接続しているかである。NodeExecution は
+    /// 接続を持たないので、実行木が渡す（`ExecutionTree::can_retry_node`）。
+    pub(super) fn can_retry(
         &self,
         presence: crate::domain::workflow::NodeProcessPresence,
+        session_connected: bool,
     ) -> bool {
-        presence.can_resume_session(self.kind)
-    }
-
-    pub(crate) fn session_attachment_transition(
-        active: bool,
-        previous: Option<&str>,
-        current: Option<&str>,
-        next: &str,
-        fanout_child: bool,
-    ) -> TransitionOutcome {
-        if previous == Some(next) && (fanout_child || current == Some(next)) {
-            TransitionOutcome::AlreadyApplied
-        } else if active {
-            TransitionOutcome::Applied
-        } else {
-            TransitionOutcome::NotApplicable
-        }
+        self.is_active()
+            && self
+                .status
+                .can_retry(self.kind, presence, session_connected)
     }
 
     pub(crate) fn command_preparation_transition(
@@ -333,11 +367,18 @@ impl RuntimeNodeExecution {
         TransitionOutcome::Applied
     }
 
+    /// 完了シグナル `signal` を受け付ける。
+    ///
+    /// 提出より前に届いた Stop を握手に数えるかは、この NodeExecution の始まり方が決める
+    /// （`ConversationInheritance::stop_before_submit`）。会話を引き継ぐ定義の NodeExecution は、
+    /// 提出の後に届いた Stop でだけ握手が揃う。
     pub fn record_completion_signal(&mut self, signal: NodeCompletionSignal) -> TransitionOutcome {
         if self.kind != NodeKindName::Session || !self.is_active() {
             return TransitionOutcome::NotApplicable;
         }
-        let next = self.completion_signals.receive(signal);
+        let next = self
+            .completion_signals
+            .receive(signal, self.inheritance.stop_before_submit());
         if next == self.completion_signals {
             return TransitionOutcome::AlreadyApplied;
         }
@@ -541,7 +582,6 @@ pub struct ProviderStopAccepted {
 /// Stable rejection reasons returned by aggregate admission methods.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransitionRejection {
-    MissingRepositoryRoot,
     NotActive,
     ArtifactNotAccepted,
     /// 渡された表示名か種別が、定義のものと違う。
@@ -646,16 +686,29 @@ fn expect_leaf(start: &NodeStart) -> &LeafStart {
 /// 起動すべき leaf（Session / Command）実行。束縛は起動時に確定した値。
 ///
 /// 起動する Node の定義は、NodeExecution `node_execution_id` が持つ定義である。
+/// NodeExecution と、その呼び出しの入力の束縛を、1 つの値に結び付ける。作れるのは実行木だけで、
+/// 呼び出し元は、別の NodeExecution の束縛を組み合わせられない。最初に渡す指示も、会話を引き継いだ
+/// Session に渡す今回の指示も、実行木がこの値の束縛から作る。
 #[derive(Debug, Clone, PartialEq)]
 pub struct LeafStart {
-    pub node_execution_id: NodeExecutionId,
+    node_execution_id: NodeExecutionId,
     /// 定義の表示名。
-    pub node_name: String,
-    pub kind: LeafKind,
+    node_name: String,
+    kind: LeafKind,
     /// 起動時に解決された入力パラメータ束縛（宣言順）。
-    pub bindings: Vec<(String, WorkflowValue)>,
-    /// fanout 展開の子なら、その items 要素。
-    pub item: Option<WorkflowValue>,
+    bindings: Vec<(String, WorkflowValue)>,
+}
+
+impl LeafStart {
+    /// 起動する NodeExecution。
+    pub fn node_execution_id(&self) -> &NodeExecutionId {
+        &self.node_execution_id
+    }
+
+    /// 定義の表示名。
+    pub fn node_name(&self) -> &str {
+        &self.node_name
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -719,6 +772,17 @@ pub struct ExecutionTree {
     delegates: HashMap<NodeExecutionId, DelegateRuntime>,
     pending_empty_fanout: Option<NodeExecutionId>,
     replayed: replayed_facts::ReplayedFacts,
+    /// NodeExecution と Session の接続と、Session をいま使っている NodeExecution。
+    /// 変えるのは、Session を最初に接続する操作（[`Self::attach_node_session`]）、引き継ぎの操作
+    /// （[`Self::attach_inherited_session`]）、接続の事実の再生（[`Self::replay_session_connection`]）の
+    /// 3 つだけである。
+    /// 接続を持つのは、これだけである。NodeExecution も Fanout の slot も、接続を持たない。
+    /// 実行木の中でも外でも、接続はここから読む（[`Self::connected_session`]）。
+    session_connections: crate::domain::workflow::SessionConnections,
+    /// 会話を引き継ぐ定義の ID ごとの、その定義の NodeExecution が最後に接続した Session の ID。
+    /// その定義の NodeExecution の Terminal が対象にする Session である（[`Self::terminal_session`]）。
+    /// 接続から導く値で、接続を変える 3 つの操作が、接続と一緒に進める（`advance_terminal_session`）。
+    terminal_sessions: HashMap<NodeDefinitionId, String>,
 }
 
 /// Read-only runtime view exposed by the aggregate.
@@ -741,7 +805,6 @@ pub struct ExecutionTreeView {
     pub launched_as: ExecutionTreeLaunch,
     pub started_at: f64,
     pub updated_at: f64,
-    pub current_session_id: Option<String>,
     /// アクティブな合成子実行インスタンスのスコープ（開始順。先頭が root）。
     pub scopes: Vec<ScopeRuntime>,
     pub node_executions: Vec<RuntimeNodeExecution>,
@@ -840,6 +903,8 @@ impl ExecutionTree {
             delegates: HashMap::new(),
             pending_empty_fanout: None,
             replayed: Default::default(),
+            session_connections: Default::default(),
+            terminal_sessions: HashMap::new(),
             runtime: ExecutionTreeView {
                 id: restore.id,
                 workflow_name: restore.workflow.name().to_string(),
@@ -852,7 +917,6 @@ impl ExecutionTree {
                 launched_as: restore.launched_as,
                 started_at: restore.started_at,
                 updated_at: restore.updated_at,
-                current_session_id: None,
                 scopes: Vec::new(),
                 node_executions: Vec::new(),
                 request: restore.request,
@@ -936,10 +1000,17 @@ impl ExecutionTree {
             .find(|execution| execution.id == node_execution_id)
     }
 
-    /// `before` では進んでいて、今は進まない Session の実行を返す。
+    /// `before` からの変化で、プロセスを止める Session を返す。
     ///
+    /// 定義の `lifetime` が `Transient` の Session は、`before` では進んでいて、今は進まない実行のものを返す。
     /// 該当するのは、完了した実行と、新しい attempt に置き換えられた実行である。
+    /// 定義の `lifetime` が `Singleton` の Session は、Node の完了と置き換えでは返さない。
+    /// `before` では進んでいた実行木が、今は完了しているときに、Session ごとに一度だけ返す。
+    /// 返す NodeExecution は、その Session をいま使っている NodeExecution（[`Self::session_current_node`]）である。
     /// 呼び出し側は、返った Session のプロセスを止める。
+    /// `Transient` の Session は、`before` で進んでいた NodeExecution だけを、今の実行木から引く。
+    /// `Singleton` の Session は、実行木が完了に変わったときにだけ、NodeExecution を 1 度走査する。
+    /// 終わった NodeExecution を、記録のたびに走査し直さない。
     pub fn newly_terminal_sessions_since(
         &self,
         before: &ExecutionTree,
@@ -947,22 +1018,41 @@ impl ExecutionTree {
         if self.id != before.id {
             return Vec::new();
         }
-        before
+        let is_session = |node: &&RuntimeNodeExecution| node.kind == NodeKindName::Session;
+        let is_transient = |node: &RuntimeNodeExecution| {
+            matches!(node.inheritance, ConversationInheritance::Never { .. })
+        };
+        let stopped = |node: &RuntimeNodeExecution, session_id: &str| NewlyTerminalSession {
+            node_execution_id: node.id.clone(),
+            agent_session_id: session_id.to_owned(),
+        };
+        let transient = before
             .runtime
             .node_executions
             .iter()
-            .filter(|node| node.kind == NodeKindName::Session && node.is_active())
+            .filter(is_session)
+            .filter(|previous| previous.is_active() && is_transient(previous))
             .filter_map(|previous| {
                 let current = self.node_execution(&previous.id)?;
                 if current.is_active() {
                     return None;
                 }
-                Some(NewlyTerminalSession {
-                    node_execution_id: current.id.clone(),
-                    agent_session_id: current.session_id.clone()?,
-                })
-            })
-            .collect()
+                Some(stopped(current, self.connected_session(&current.id)?))
+            });
+        let completed =
+            before.is_active() && matches!(self.state(), RuntimeExecutionState::Completed);
+        let singleton = completed
+            .then(|| self.runtime.node_executions.iter())
+            .into_iter()
+            .flatten()
+            .filter(is_session)
+            .filter(|node| !is_transient(node))
+            .filter_map(|node| {
+                let session_id = self.connected_session(&node.id)?;
+                (self.session_current_node(session_id) == Some(&node.id))
+                    .then(|| stopped(node, session_id))
+            });
+        transient.chain(singleton).collect()
     }
 
     /// root node の実行を開始する（起動カスケード）。
@@ -1061,7 +1151,15 @@ impl ExecutionTree {
                 ExecutionParentRef::sequence_child(id.clone())
             }
         });
-        self.push_started_node(&node, attempt, parent.clone(), id.clone(), timestamp, facts)?;
+        self.push_started_node(
+            &node,
+            attempt,
+            parent.clone(),
+            id.clone(),
+            ConversationInheritanceRequest::Inherit,
+            timestamp,
+            facts,
+        )?;
         if let Some(parent_id) = delegate_parent {
             self.delegate_child_started(parent_id, &id);
         }
@@ -1073,7 +1171,6 @@ impl ExecutionTree {
                     node_name: node.name.clone(),
                     kind: LeafKind::try_from(node.kind_name())?,
                     bindings,
-                    item: None,
                 }));
             }
             NodeKindName::Sequence => {
@@ -1297,7 +1394,6 @@ impl ExecutionTree {
         fanout.children.push(FanoutChildRuntime {
             node_execution_id: id.clone(),
             definition_id: child.clone(),
-            session_id: String::new(),
             state: FanoutChildRuntimeState::Running,
             result: None,
             artifact: None,
@@ -1312,7 +1408,15 @@ impl ExecutionTree {
             item_index,
             child_index,
         ));
-        self.push_started_node(&node, attempt, parent, id.clone(), timestamp, facts)?;
+        self.push_started_node(
+            &node,
+            attempt,
+            parent,
+            id.clone(),
+            ConversationInheritanceRequest::Inherit,
+            timestamp,
+            facts,
+        )?;
         match node.kind_name() {
             NodeKindName::Command | NodeKindName::Session => {
                 let bindings = self.resolve_child_bindings(
@@ -1329,7 +1433,6 @@ impl ExecutionTree {
                     node_name: node.name.clone(),
                     kind: LeafKind::try_from(node.kind_name())?,
                     bindings,
-                    item,
                 }));
             }
             NodeKindName::Sequence => {
@@ -1465,7 +1568,7 @@ impl ExecutionTree {
             node_execution_id,
             NodeFact::Started(crate::domain::workflow::StartedFact {
                 definition_id: node.definition_id.clone(),
-                worktree: node.worktree.clone(),
+                inheritance: node.inheritance.clone(),
                 parent: node.parent.clone(),
                 root,
             }),
@@ -1539,24 +1642,85 @@ impl ExecutionTree {
     }
 
     /// 定義 `node` の NodeExecution を開始し、`started_fact` が作る開始の事実を facts に積む。
+    ///
+    /// NodeExecution の会話と worktree の始まり方（[`ConversationInheritance`]）を、定義の会話の lifetime
+    /// （`ResolvedNodeDefinition::conversation_lifetime`）と、指定 `request` から次のとおりに決めて、
+    /// NodeExecution に持たせ、開始の事実に記録する。
+    /// lifetime が `Transient` の定義では、指定に関わらず `Never` にする。lifetime が `Singleton` の定義では、
+    /// `StartFresh` の指定で `Fresh` にする。どちらも、専用の worktree を持つ
+    /// 定義なら、NodeExecution の ID と attempt から決めた worktree を、作る worktree として持つ。
+    /// lifetime が `Singleton` の定義の `Inherit` の指定では、引き継ぐ相手を探す。同じ定義の ID を持ち、それより前に始めた NodeExecution を、
+    /// 新しい順に見て、Session を接続している最初のものを相手にする。相手を見つける前に `Fresh` の
+    /// NodeExecution に行き着いたら、それより前は見ない。捨てた会話を、後の attempt が拾わないためである。
+    /// `items` のある Fanout の子は、item ごと、Fanout の実行ごとに定義の ID が違うので、相手が無い。
+    /// 相手があれば `Successor` にし、相手の作業場所（[`Self::execution_worktree_path`]）の worktree を
+    /// 引き継ぐ。専用の worktree を持つ定義なら `InheritedWorktree::Own`、持たない定義なら
+    /// `InheritedWorktree::Ancestor` にする。相手の作業場所が実行木の worktree のときは、
+    /// `InheritedWorktree::Root` にする。
+    /// 会話は、始まった作業場所で続くからである。
+    /// 相手が無ければ `Fresh` にし、`StartFresh` の指定と同じく worktree を決める。
+    /// 専用の worktree を持つ定義で、実行木が repository の root を持たないときは、worktree を
+    /// 決められないので `WorkflowError::InvalidState` で失敗する。
+    #[allow(clippy::too_many_arguments)]
     fn push_started_node(
         &mut self,
         node: &ResolvedNodeDefinition,
         attempt: u32,
         parent: Option<ExecutionParentRef>,
         node_execution_id: NodeExecutionId,
+        request: ConversationInheritanceRequest,
         timestamp: f64,
         facts: &mut Vec<PendingNodeFact>,
     ) -> Result<(), crate::domain::workflow::WorkflowError> {
-        let worktree = crate::domain::workflow::WorktreeInheritance::new(node.worktree)
-            .for_attempt(
-                self.runtime.repository_root.as_deref(),
-                &node_execution_id,
-                attempt,
-            )
-            .map_err(crate::domain::workflow::WorkflowError::invalid_state)?;
+        use crate::domain::workflow::value_objects::InheritedWorktree;
+        let mode = crate::domain::workflow::WorktreeInheritance::new(node.worktree);
+        let singleton =
+            node.conversation_lifetime() == crate::domain::workflow::SessionLifetime::Singleton;
+        let mut source = None;
+        if singleton && request == ConversationInheritanceRequest::Inherit {
+            for previous in self
+                .runtime
+                .node_executions
+                .iter()
+                .rev()
+                .filter(|previous| previous.definition_id == node.id)
+            {
+                if self.connected_session(&previous.id).is_some() {
+                    source = Some(previous);
+                    break;
+                }
+                if matches!(previous.inheritance, ConversationInheritance::Fresh { .. }) {
+                    break;
+                }
+            }
+        }
+        let inheritance = if let Some(source) = source {
+            let worktree =
+                match ConversationInheritance::effective_worktree(self.inheritance_chain(source)) {
+                    None => InheritedWorktree::Root,
+                    Some(tree) if mode.is_isolated() => InheritedWorktree::Own(tree.clone()),
+                    Some(tree) => InheritedWorktree::Ancestor(tree.clone()),
+                };
+            ConversationInheritance::Successor {
+                source: source.id.clone(),
+                worktree,
+            }
+        } else {
+            let worktree = mode
+                .for_attempt(
+                    self.runtime.repository_root.as_deref(),
+                    &node_execution_id,
+                    attempt,
+                )
+                .map_err(crate::domain::workflow::WorkflowError::invalid_state)?;
+            if singleton {
+                ConversationInheritance::Fresh { worktree }
+            } else {
+                ConversationInheritance::Never { worktree }
+            }
+        };
         self.runtime.node_executions.push(RuntimeNodeExecution {
-            worktree: worktree.clone(),
+            inheritance,
             id: node_execution_id.clone(),
             execution_id: self.runtime.id.clone(),
             definition_id: node.id.clone(),
@@ -1565,7 +1729,6 @@ impl ExecutionTree {
             attempt,
             status: RuntimeNodeExecutionStatus::Running,
             superseded_by: None,
-            session_id: None,
             display_command: None,
             shell: None,
             cwd: None,
@@ -1580,6 +1743,22 @@ impl ExecutionTree {
         facts.push(self.started_fact(&node_execution_id, timestamp)?);
         self.runtime.updated_at = timestamp;
         Ok(())
+    }
+
+    /// NodeExecution `node_execution_id` が後を継ぐ相手を返す。作業場所を引き継ぎ、会話を引き継ごうとする相手である。
+    ///
+    /// 相手は、NodeExecution を始めるときに決めて、開始の事実に記録してある
+    /// （[`ConversationInheritance::source`]）。記録した相手を返すだけで、定義も、ほかの NodeExecution の
+    /// 状態も見ない。定義を解釈できない保存済みの実行木でも、同じ相手を返す。
+    pub fn inheritance_source(
+        &self,
+        node_execution_id: &NodeExecutionId,
+    ) -> Option<&RuntimeNodeExecution> {
+        self.node_execution(
+            self.node_execution(node_execution_id)?
+                .inheritance
+                .source()?,
+        )
     }
 
     /// 親スコープの解決空間から children エントリの inputs を束縛する。
@@ -1948,11 +2127,12 @@ impl ExecutionTree {
         for fact in self.settled_leaf_facts(node_execution_id, result.clone(), timestamp) {
             effects.emit(fact);
         }
+        let session_id = self.connected_session(node_execution_id).map(str::to_owned);
         self.runtime.node_history.push(NodeHistoryEntry {
             node_name: node.node_name.clone(),
             completed_at: timestamp,
             result: result.clone(),
-            session_id: node.session_id.clone(),
+            session_id: session_id.clone(),
             token_usage: token_usage.clone(),
             artifact: artifact.clone(),
             attempt: node.attempt,
@@ -1976,7 +2156,7 @@ impl ExecutionTree {
                     RuntimeArtifact {
                         definition_id: node.definition_id.clone(),
                         attempt: node.attempt,
-                        session_id: node.session_id.clone(),
+                        session_id,
                         result,
                         artifact,
                         contract,
@@ -2106,34 +2286,90 @@ impl ExecutionTree {
             node_name: node.name.clone(),
             kind: LeafKind::try_from(node.kind_name())?,
             bindings,
-            item,
         })
     }
 
-    /// Session の Resume が何をするかを、Node の状態ではなく事実から決める。
-    pub fn session_resume_action(
+    /// 利用者が Terminal を開いた、プロセスが居ない Session `session_id` を、だれが起こすかを決める。
+    ///
+    /// 読み込めない実行木（[`Self::unreadable_reason`]）は `AgentSession` を返す。読み込めない実行木は
+    /// NodeExecution を持たないので、新しい attempt に置き換えることも、delegate の結果を渡すことも
+    /// できない。できるのは同じ会話で起こすことだけで、それを受け付けるかは AgentSession が決める。
+    /// 実行木を読み込めないときも、その Session を開いて同じ会話を再開できるようにするためである。
+    /// 読み込めた実行木は、Session をいま使っている NodeExecution（[`Self::session_current_node`]）を
+    /// 入れた `ExecutionTree` を返す。その Session を接続した NodeExecution が無ければ
+    /// `WorkflowError::NotFound` で失敗する。
+    pub fn session_resume_owner(
+        &self,
+        session_id: &str,
+    ) -> Result<SessionResumeOwner, crate::domain::workflow::WorkflowError> {
+        if self.unreadable_reason().is_some() {
+            return Ok(SessionResumeOwner::AgentSession);
+        }
+        self.session_current_node(session_id)
+            .cloned()
+            .map(SessionResumeOwner::ExecutionTree)
+            .ok_or_else(|| {
+                crate::domain::workflow::WorkflowError::NotFound(format!("Session {session_id}"))
+            })
+    }
+
+    /// 会話の再開を受け付けられる NodeExecution `node_execution_id` と、接続している Session の ID を返す。
+    ///
+    /// 受け付けるのは、Session を接続している、Session の NodeExecution だけである。この規則は、
+    /// ここだけが持つ。観測した値から再開か置き換えかを決めるとき（[`Self::session_resume_action`]）も、
+    /// プロセスを起こす直前に確かめ直すとき（[`Self::admit_session_resume`]）も、ここを通す。
+    /// NodeExecution が無ければ `NodeExecutionNotFound`、Session の NodeExecution でなければ `NotSession`、
+    /// Session を接続していなければ `SessionNotConnected` で失敗する。
+    pub(super) fn resumable_session(
         &self,
         node_execution_id: &NodeExecutionId,
-        presence: crate::domain::workflow::NodeProcessPresence,
-        conversation_recoverable: bool,
-        worktree_exists: bool,
-    ) -> Result<SessionResumeAction, SessionResumeRejection> {
+    ) -> Result<(&RuntimeNodeExecution, &str), SessionResumeRejection> {
         let node = self
             .node_execution(node_execution_id)
             .ok_or(SessionResumeRejection::NodeExecutionNotFound)?;
         if node.kind != NodeKindName::Session {
             return Err(SessionResumeRejection::NotSession);
         }
-        if !node.can_resume_session(presence) {
-            return Err(SessionResumeRejection::ProcessPresent);
+        let session_id = self
+            .connected_session(node_execution_id)
+            .ok_or(SessionResumeRejection::SessionNotConnected)?;
+        Ok((node, session_id))
+    }
+
+    /// NodeExecution が、同じ会話を使い続けるか、新しい attempt に置き換わるかを、Node の状態ではなく
+    /// 事実から決める。
+    ///
+    /// 実行木が決めるのは、この 2 つのどちらにするかだけである。プロセスを起こすか、居るプロセスを
+    /// そのまま使うかは、ここでは決めない。それを決めるのは AgentSession だけである
+    /// （`AgentSession::workflow_process_action`）。
+    ///
+    /// 決めるのは、会話の再開を受け付けられる NodeExecution（[`Self::resumable_session`]）についてだけである。
+    /// Session を接続していない NodeExecution は、`continuity` と `presence` が何であっても
+    /// [`SessionResumeRejection::SessionNotConnected`] で失敗する。使い続ける会話も、失った会話も無いので、
+    /// 会話を失ったことを理由にした置き換えも受け付けない。
+    /// 同じ会話を使い続けられる（`continuity` が [`ConversationContinuity::Resumable`]）なら、
+    /// 同じ会話を使い続ける。会話を使い続けられるかは、プロセスが居るかどうか（`presence`）に
+    /// よらないので、このとき `presence` は見ない。
+    /// そうでないときは、新しい attempt に置き換えるかを決める。置き換えるのは、プロセスが居ないと
+    /// 確かめられている（`presence` が `ConfirmedAbsent`）ときだけである。プロセスが居るか、
+    /// 居るかどうか分からないときは [`SessionResumeRejection::ProcessPresent`] で失敗する。
+    /// プロセスが居ないと確かめられていて、進んでいる実行木の、置き換えられる NodeExecution なら、
+    /// 新しい attempt にする。置き換えられないときは [`SessionResumeRejection::Unrecoverable`] で失敗する。
+    /// `presence` には、この実行木を読んだ後に観測した値を渡す。
+    pub fn session_resume_action(
+        &self,
+        node_execution_id: &NodeExecutionId,
+        presence: crate::domain::workflow::NodeProcessPresence,
+        continuity: ConversationContinuity,
+    ) -> Result<SessionResumeAction, SessionResumeRejection> {
+        let (node, session_id) = self.resumable_session(node_execution_id)?;
+        if continuity == ConversationContinuity::Resumable {
+            return Ok(SessionResumeAction::ResumeConversation {
+                session_id: session_id.to_owned(),
+            });
         }
-        if conversation_recoverable && worktree_exists {
-            if let Some(session_id) = node.session_id.clone() {
-                return Ok(SessionResumeAction::ResumeConversation {
-                    session_id,
-                    injection: self.pending_delegate_injection(node_execution_id),
-                });
-            }
+        if presence != crate::domain::workflow::NodeProcessPresence::ConfirmedAbsent {
+            return Err(SessionResumeRejection::ProcessPresent);
         }
         if self.is_active() && node.can_restart() {
             return Ok(SessionResumeAction::RestartAttempt);
@@ -2145,15 +2381,21 @@ impl ExecutionTree {
     ///
     /// 記録する事実として、再実行の指示（`RetryRequested`）と新しい attempt の開始の事実を返す。
     /// 再実行できないときは None を返す。再実行の指示の事実を作れないときは失敗する。
-    pub fn restart_node_attempt_at(
+    /// `inheritance` は、新しい attempt が前の会話を引き継ぐか、捨てるかの指定である。呼ぶのは、
+    /// 集約の入口である `restart_attempt` と `restart_for_startup_retry` だけである。
+    fn restart_node_attempt_at(
         &mut self,
         node_execution_id: &NodeExecutionId,
         new_node_execution_id: NodeExecutionId,
+        inheritance: ConversationInheritanceRequest,
         timestamp: f64,
     ) -> Result<Option<RestartedNodeAttempt>, crate::domain::workflow::WorkflowError> {
-        let Some(mut restarted) =
-            self.restart_leaf_attempt_at(node_execution_id, new_node_execution_id, timestamp)
-        else {
+        let Some(mut restarted) = self.restart_leaf_attempt_at(
+            node_execution_id,
+            new_node_execution_id,
+            inheritance,
+            timestamp,
+        ) else {
             return Ok(None);
         };
         restarted.facts.insert(
@@ -2168,6 +2410,7 @@ impl ExecutionTree {
         &mut self,
         node_execution_id: &NodeExecutionId,
         new_node_execution_id: NodeExecutionId,
+        inheritance: ConversationInheritanceRequest,
         timestamp: f64,
     ) -> Option<RestartedNodeAttempt> {
         if !self.is_active() {
@@ -2218,7 +2461,6 @@ impl ExecutionTree {
                     .find(|slot| slot.node_execution_id == node_execution_id)
                 {
                     slot.node_execution_id = new_node_execution_id.clone();
-                    slot.session_id = String::new();
                     slot.state = FanoutChildRuntimeState::Running;
                     slot.result = None;
                     slot.artifact = None;
@@ -2235,6 +2477,7 @@ impl ExecutionTree {
             new_attempt,
             target.parent.clone(),
             new_node_execution_id.clone(),
+            inheritance,
             timestamp,
             &mut facts,
         )
@@ -2350,7 +2593,7 @@ impl ExecutionTree {
             node_execution_id: target.id.clone(),
             node_name: target.node_name.clone(),
             kind: target.kind,
-            session_id: target.session_id.clone(),
+            session_id: self.connected_session(&target.id).map(str::to_owned),
             attempt: target.attempt,
             parent: target.parent.clone(),
             artifact: target.artifact.clone(),
@@ -2429,13 +2672,19 @@ impl ExecutionTree {
         })
     }
 
-    /// 定義 `definition_id` の NodeExecution を開始する。
+    /// 定義 `definition_id` の NodeExecution を開始する。集約の内側の操作で、開始の事実の再生だけが使う。
+    /// 後を継ぐ相手を確かめていない `inheritance` を受け取るので、集約の外には出さない。
     ///
     /// `node_name` は定義の表示名、`kind` は定義の種別である。
     /// 実行木が定義を持つときは、渡された表示名と種別が定義のものと違えば `DefinitionMismatch` で拒否する。
-    /// 定義を読めない終わった実行木の再生では、記録の表示名と種別をそのまま使う。
+    /// `inheritance` が、定義の会話の lifetime（`ResolvedNodeDefinition::conversation_lifetime`）の NodeExecution が
+    /// 持てる値でないとき（[`ConversationInheritance::conforms_to`]）も、同じく拒否する。
+    /// 定義を読めない終わった実行木の再生では、記録の表示名と種別と `inheritance` をそのまま使う。
+    /// `inheritance` は、NodeExecution の会話と worktree の始まり方で、開始の事実が記録した値を渡す。
+    /// worktree も、後を継ぐ相手も、ここでは決め直さない。どちらも NodeExecution を始める操作
+    /// （`push_started_node`）が決めて、開始の事実に記録した値である。
     #[allow(clippy::too_many_arguments)]
-    pub fn begin_node_attempt(
+    fn begin_node_attempt(
         &mut self,
         definition_id: NodeDefinitionId,
         node_name: String,
@@ -2443,14 +2692,18 @@ impl ExecutionTree {
         attempt: u32,
         parent: Option<ExecutionParentRef>,
         node_execution_id: NodeExecutionId,
+        inheritance: ConversationInheritance,
         timestamp: f64,
     ) -> Result<String, TransitionRejection> {
         if !self.is_active() {
             return Err(TransitionRejection::NotActive);
         }
         if self.runtime.workflow.as_ref().is_some_and(|w| {
-            w.node(&definition_id)
-                .is_none_or(|n| n.name != node_name || n.kind_name() != kind)
+            w.node(&definition_id).is_none_or(|n| {
+                n.name != node_name
+                    || n.kind_name() != kind
+                    || !inheritance.conforms_to(n.conversation_lifetime(), n.is_isolated())
+            })
         }) {
             return Err(TransitionRejection::DefinitionMismatch);
         }
@@ -2462,14 +2715,8 @@ impl ExecutionTree {
         {
             return Ok(id.to_string());
         }
-        let mode = self
-            .node_definition(&definition_id)
-            .and_then(|node| node.worktree);
-        let worktree = crate::domain::workflow::WorktreeInheritance::new(mode)
-            .for_attempt(self.runtime.repository_root.as_deref(), &id, attempt)
-            .map_err(|_| TransitionRejection::MissingRepositoryRoot)?;
         self.runtime.node_executions.push(RuntimeNodeExecution {
-            worktree,
+            inheritance,
             id: id.clone(),
             execution_id: self.runtime.id.clone(),
             definition_id,
@@ -2478,7 +2725,6 @@ impl ExecutionTree {
             attempt,
             status: RuntimeNodeExecutionStatus::Running,
             superseded_by: None,
-            session_id: None,
             display_command: None,
             shell: None,
             cwd: None,
@@ -2498,57 +2744,45 @@ impl ExecutionTree {
     ///
     /// 接続したときは、記録する事実として接続の事実（`SessionAttached`）を返す。
     /// 事実は初回の指示を受け付けた接続として作り、provider の Session と transcript は持たせない。
-    /// 接続を受け付けないときは None を返す。
-    pub fn attach_node_session(
+    /// 接続を受け付けないときは、何も変えずに None を返す。
+    ///
+    /// 受け付けるのは、その NodeExecution が Session の NodeExecution（種別が `NodeKindName::Session`）で、
+    /// Node の process を起動できる状態（[`Self::can_start_node_process`]）のときだけである。実行木が進んでいて、
+    /// NodeExecution が実行中で、まだ Session を接続していないときである。承認待ちの NodeExecution には
+    /// 接続しない。Command と合成子の NodeExecution には接続しない。Session を接続済みの NodeExecution には、
+    /// 同じ Session も、別の Session も接続しない。NodeExecution が接続する Session は、1 つだけである。
+    /// 加えて、Session `session_id` を、別の NodeExecution がすでに使っているとき
+    /// （[`Self::session_current_node`]）は受け付けない。使われている Session を別の NodeExecution に
+    /// 接続できるのは、引き継ぎ（[`Self::attach_inherited_session`]）だけである。
+    ///
+    /// Session を接続済みかと、Session が使われているかは `SessionConnections::attach` が決める。
+    /// 接続したときは、その Session をいま使っている NodeExecution が、この NodeExecution になる。
+    /// 事実を記録するときに通す。接続の事実の再生は [`Self::replay_session_connection`] が反映し、
+    /// この操作は通さない。
+    /// 集約の外からは呼べない。外からの入口は、用意した Session と宛先を 1 つの値で受け取る
+    /// [`Self::attach_prepared_session`] だけである。
+    fn attach_node_session(
         &mut self,
         node_execution_id: &NodeExecutionId,
         session_id: String,
         timestamp: f64,
     ) -> Result<Option<PendingNodeFact>, crate::domain::workflow::WorkflowError> {
-        if !self.is_active() {
+        if !self.can_start_node_process(node_execution_id)
+            || !self
+                .node_execution(node_execution_id)
+                .is_some_and(|node| node.kind == NodeKindName::Session)
+            || !self
+                .session_connections
+                .attach(node_execution_id, &session_id)
+        {
             return Ok(None);
         }
-        let Some(execution) = self
-            .runtime
-            .node_executions
-            .iter_mut()
-            .find(|execution| execution.id == node_execution_id)
-        else {
-            return Ok(None);
-        };
-        let fanout_child = execution.is_fanout_child();
-        let parent_scope_id = execution
-            .parent
-            .as_ref()
-            .map(|parent| parent.parent_id.clone());
-        let outcome = RuntimeNodeExecution::session_attachment_transition(
-            execution.is_active(),
-            execution.session_id.as_deref(),
-            self.runtime.current_session_id.as_deref(),
-            &session_id,
-            fanout_child,
+        Self::advance_terminal_session(
+            &mut self.terminal_sessions,
+            &self.runtime.node_executions,
+            &self.session_connections,
+            node_execution_id,
         );
-        if outcome != TransitionOutcome::Applied {
-            return Ok(None);
-        }
-        execution.session_id = Some(session_id.clone());
-        if fanout_child {
-            if let Some(slot) = parent_scope_id
-                .as_ref()
-                .and_then(|scope_id| self.scope_mut(scope_id))
-                .and_then(ScopeRuntime::fanout_mut)
-                .and_then(|fanout| {
-                    fanout
-                        .children
-                        .iter_mut()
-                        .find(|slot| slot.node_execution_id == node_execution_id)
-                })
-            {
-                slot.session_id = session_id.clone();
-            }
-        } else {
-            self.runtime.current_session_id = Some(session_id.clone());
-        }
         self.runtime.updated_at = timestamp;
         self.node_fact(
             node_execution_id,
@@ -2561,6 +2795,111 @@ impl ExecutionTree {
             timestamp,
         )
         .map(Some)
+    }
+
+    /// replay: 接続の事実（`SessionAttached`、`SessionInherited`）が記録した接続を反映する。
+    ///
+    /// 反映するかは `SessionConnections::replay_connection` だけが決める。Session の状態の導出
+    /// （`TreeSessionFacts`）が通す関数と同じなので、同じ事実からは、同じ接続になる。
+    /// 引き継ぎの事実は、記録した相手が、その Session をいま使っている NodeExecution のときだけ反映する。
+    /// 反映する前に、事実が接続として成り立つかを、その関数が確かめる。照らす値（定義の ID、開始の事実が
+    /// 記録した引き継ぐ相手）は、この実行木の Session の NodeExecution から渡す。成り立たない事実は、壊れた記録なので、
+    /// 理由を返して失敗する。事実を再生する側は、ほかの事実の失敗と同じく、実行木を読み込めないものにする。
+    /// NodeExecution の状態は確かめない。それは、事実を記録するときに [`Self::attach_node_session`] と
+    /// [`Self::attach_inherited_session`] が決めたことで、再生は決め直さない。
+    /// 接続の事実でない `record` では、何も変えない。
+    /// 返す値は、`SessionConnections::replay_connection` が作った、反映した結果である。事実を再生する側は、
+    /// Session の状態を導くところへ、この値をそのまま渡す。
+    /// 呼べるのは、事実を再生する workflow の domain だけである。
+    pub(in crate::domain::workflow) fn replay_session_connection<'a>(
+        &'a mut self,
+        record: &'a crate::domain::workflow::NodeFactRecord,
+        timestamp: f64,
+    ) -> Result<crate::domain::workflow::ReplayedFact<'a>, SessionConnectionError> {
+        let nodes = &self.runtime.node_executions;
+        let replayed = self
+            .session_connections
+            .replay_connection(record, |id| Self::started_session(nodes, id))?;
+        if replayed.connected() {
+            self.runtime.updated_at = timestamp;
+            Self::advance_terminal_session(
+                &mut self.terminal_sessions,
+                &self.runtime.node_executions,
+                replayed.connections(),
+                &record.meta.node_execution_id,
+            );
+        }
+        Ok(replayed)
+    }
+
+    /// Session の NodeExecution `id` の、開始の事実が記録した値（[`Self::started_session`]）を返す。
+    ///
+    /// Session の NodeExecution でなければ None を返す。AgentSession の項目を決めるときに、定義と作業場所を
+    /// ここから引く。
+    pub fn started_session_of(
+        &self,
+        id: &NodeExecutionId,
+    ) -> Option<crate::domain::workflow::StartedSession<'_>> {
+        Self::started_session(&self.runtime.node_executions, id)
+    }
+
+    /// `nodes` のうち、Session の NodeExecution `id` の、接続と照らす値（`StartedSession`）を返す。
+    ///
+    /// Session の NodeExecution でなければ None を返す。接続を記録する操作
+    /// （[`Self::attach_inherited_session`]）と、接続の事実の再生（[`Self::replay_session_connection`]）が、
+    /// 同じ値を `SessionConnections` に渡す。
+    /// 作業場所は、NodeExecution 自身から root へ向かう順に `nodes` から親を引いて決める
+    /// （`StartedWorkplace::of_chain`）。[`Self::execution_worktree_path`] と同じ規則で決まる。
+    pub(super) fn started_session<'n>(
+        nodes: &'n [RuntimeNodeExecution],
+        id: &NodeExecutionId,
+    ) -> Option<crate::domain::workflow::StartedSession<'n>> {
+        nodes
+            .iter()
+            .find(|node| node.id == id && node.kind == NodeKindName::Session)
+            .map(|node| crate::domain::workflow::StartedSession {
+                definition_id: &node.definition_id,
+                inheritance_source: node.inheritance.source(),
+                workplace: StartedWorkplace::of_chain(
+                    std::iter::successors(Some(Ok(node)), |node| {
+                        let parent = node.as_ref().ok()?.parent.as_ref()?;
+                        Some(
+                            nodes
+                                .iter()
+                                .find(|node| node.id == parent.parent_id)
+                                .ok_or(()),
+                        )
+                    })
+                    .map(|node| node.map(|node| &node.inheritance)),
+                ),
+            })
+    }
+
+    /// NodeExecution `node_execution_id` を Session に接続した後に、その定義の NodeExecution の Terminal が
+    /// 対象にする Session を、接続した Session に進める。
+    ///
+    /// 会話を引き継がない NodeExecution（`ConversationInheritance::Never`）では、何も変えない。
+    /// 接続を変える 3 つの操作（[`Self::attach_node_session`]、[`Self::attach_inherited_session`]、
+    /// [`Self::replay_session_connection`]）が、接続を変えた直後に通す。記録するときも再生するときも
+    /// 同じ関数を通るので、同じ事実からは、同じ値になる。
+    pub(super) fn advance_terminal_session(
+        terminal_sessions: &mut HashMap<NodeDefinitionId, String>,
+        node_executions: &[RuntimeNodeExecution],
+        connections: &crate::domain::workflow::SessionConnections,
+        node_execution_id: &NodeExecutionId,
+    ) {
+        let Some(node) = node_executions
+            .iter()
+            .find(|node| node.id == node_execution_id)
+        else {
+            return;
+        };
+        if matches!(node.inheritance, ConversationInheritance::Never { .. }) {
+            return;
+        }
+        if let Some(session_id) = connections.session_of(node_execution_id) {
+            terminal_sessions.insert(node.definition_id.clone(), session_id.to_owned());
+        }
     }
 
     /// Command の起動を NodeExecution に記録する。
@@ -2617,6 +2956,7 @@ impl ExecutionTree {
             self.with_worktree_artifact(node_execution_id, Some(value))
                 .expect("provided artifact")
         });
+        let session_id = self.connected_session(node_execution_id).map(str::to_owned);
         let Some(execution) = self
             .runtime
             .node_executions
@@ -2636,7 +2976,6 @@ impl ExecutionTree {
         }
         let definition_id = execution.definition_id.clone();
         let attempt = execution.attempt;
-        let session_id = execution.session_id.clone();
         let parent_scope_id = execution
             .parent
             .as_ref()
@@ -2973,9 +3312,6 @@ impl ExecutionTree {
         {
             sequence.artifacts.remove(&target_definition_id);
         }
-        if !target_is_fanout_child {
-            self.runtime.current_session_id = None;
-        }
         self.runtime.updated_at = timestamp;
         TransitionOutcome::Applied
     }
@@ -3056,6 +3392,10 @@ impl ExecutionTree {
 
     /// provider の Stop を受け付ける。
     ///
+    /// NodeExecution `node_execution_id` が、Session `agent_session_id` をいま使っている NodeExecution
+    /// （[`Self::session_current_node`]）でなければ、`SessionDoesNotOwnAttempt` で失敗し、何も記録しない。
+    /// 前の NodeExecution は、引き継がれた後も Session の ID を持ち続けるので、Session の ID の一致では
+    /// 確かめない。
     /// Stop が NodeExecution の完了シグナルとして新しく適用されたときは、続けて完了の握手を進める。
     /// 記録する事実は、Stop の事実（`StopReceived`）を先頭に、握手に伴う事実が続く。
     pub fn record_provider_stop(
@@ -3066,13 +3406,15 @@ impl ExecutionTree {
         new_definition_id: &mut dyn FnMut() -> crate::domain::workflow::NodeDefinitionId,
         timestamp: f64,
     ) -> Result<ProviderStopAccepted, ProviderStopRejection> {
-        let execution = self
+        if !self
             .runtime
             .node_executions
             .iter()
-            .find(|execution| execution.id == node_execution_id)
-            .ok_or(ProviderStopRejection::NodeExecutionNotFound)?;
-        if execution.session_id.as_deref() != Some(agent_session_id) {
+            .any(|execution| execution.id == node_execution_id)
+        {
+            return Err(ProviderStopRejection::NodeExecutionNotFound);
+        }
+        if self.session_current_node(agent_session_id) != Some(node_execution_id) {
             return Err(ProviderStopRejection::SessionDoesNotOwnAttempt);
         }
         let node_signal = if self.is_active() {
@@ -3130,7 +3472,7 @@ impl ExecutionTree {
         Ok(NodeSubmitTarget {
             definition_id: execution.definition_id.clone(),
             node_name: execution.node_name.clone(),
-            session_id: execution.session_id.clone(),
+            session_id: self.connected_session(node_execution_id).map(str::to_owned),
             attempt: execution.attempt,
         })
     }
@@ -3684,6 +4026,18 @@ impl ExecutionTree {
     ///
     /// 合成子ならスコープを push（パラメータは開始時点のスコープ状態から
     /// 決定論的に再束縛）、子なら親スコープのカーソル・カウント・slot を進める。
+    /// NodeExecution は、開始の事実が記録した会話と worktree の始まり方（`inheritance`）で作る。
+    /// worktree を定義から決め直さないので、記録した作業場所は、定義や repository の root が
+    /// 読めなくても復元できる。
+    /// 記録した値が定義の会話の lifetime と合うかは、表示名と種別と同じく、定義があるときに確かめる
+    /// （[`ConversationInheritance::conforms_to`]）。
+    /// 後を継ぐ相手は、ここでは決め直さず、確かめ直しもしない。相手を決めるのは NodeExecution を
+    /// 始める操作（`push_started_node`）だけで、開始の事実はその結果を記録したものである。
+    /// Artifact を導く部分の集約には、相手の NodeExecution が無いこともある。
+    /// 相手の Session を引き継いでよいかは、引き継ぎを記録する操作（[`Self::attach_inherited_session`]）が
+    /// 決める。引き継ぎの事実の再生（[`Self::replay_session_connection`]）は、その操作を通さず、
+    /// 事実が記録した相手が、その Session をいま使っている NodeExecution であることだけを確かめる
+    /// （`SessionConnections::inherit`）。
     pub(crate) fn replay_started_fact(
         &mut self,
         meta: &crate::domain::workflow::NodeFactMeta,
@@ -3697,19 +4051,9 @@ impl ExecutionTree {
             meta.kind,
             meta.attempt,
             started.parent.clone(),
+            started.inheritance.clone(),
             timestamp,
-        )?;
-        if let Some(worktree) = &started.worktree {
-            if let Some(node) = self
-                .runtime
-                .node_executions
-                .iter_mut()
-                .find(|node| node.id == meta.node_execution_id)
-            {
-                node.worktree = Some(worktree.clone());
-            }
-        }
-        Ok(())
+        )
     }
 
     /// replay: `items` のある Fanout の実行が作った item ごとの定義を適用する。
@@ -3744,8 +4088,10 @@ impl ExecutionTree {
     /// replay: 定義 `definition_id` の NodeExecution の開始を適用する。
     ///
     /// `node_name` は記録の表示名である。定義が読めるときは、NodeExecution の表示名に定義の表示名を使う。
+    /// `inheritance` は、開始の事実が記録した会話と worktree の始まり方である。
+    /// 開始の事実の再生（[`Self::replay_started_fact`]）と、Artifact を導く葉の再生だけが使う。
     #[allow(clippy::too_many_arguments)]
-    pub fn replay_node_started(
+    pub(in crate::domain::workflow) fn replay_node_started(
         &mut self,
         node_execution_id: &NodeExecutionId,
         definition_id: &NodeDefinitionId,
@@ -3753,6 +4099,7 @@ impl ExecutionTree {
         kind: NodeKindName,
         attempt: u32,
         parent: Option<ExecutionParentRef>,
+        inheritance: ConversationInheritance,
         timestamp: f64,
     ) -> Result<(), String> {
         self.replay_node_start(
@@ -3763,6 +4110,7 @@ impl ExecutionTree {
                 kind,
                 attempt,
                 parent,
+                inheritance,
                 timestamp,
             },
             artifact_replay::ReplayScope::Recorded,
@@ -3781,9 +4129,18 @@ impl ExecutionTree {
             kind,
             attempt,
             parent,
+            inheritance,
             timestamp,
         } = start;
         let node = self.node_definition(definition_id).cloned();
+        if self.runtime.repository_root.is_none()
+            && inheritance.worktree_to_create().is_some()
+            && node.as_ref().is_some_and(|node| {
+                node.worktree == Some(crate::domain::workflow::WorktreeMode::Isolated)
+            })
+        {
+            return Err("isolated worktree requires a repository root".into());
+        }
         if self.runtime.workflow.is_some()
             && node.as_ref().is_none_or(|node| node.kind_name() != kind)
         {
@@ -3859,7 +4216,6 @@ impl ExecutionTree {
                         match existing {
                             Some(slot) => {
                                 slot.node_execution_id = node_execution_id.clone();
-                                slot.session_id = String::new();
                                 slot.state = FanoutChildRuntimeState::Running;
                                 slot.result = None;
                                 slot.artifact = None;
@@ -3871,7 +4227,6 @@ impl ExecutionTree {
                                 fanout.children.push(FanoutChildRuntime {
                                     node_execution_id: node_execution_id.clone(),
                                     definition_id: definition_id.clone(),
-                                    session_id: String::new(),
                                     state: FanoutChildRuntimeState::Running,
                                     result: None,
                                     artifact: None,
@@ -3896,6 +4251,7 @@ impl ExecutionTree {
             attempt,
             parent.clone(),
             node_execution_id.clone(),
+            inheritance,
             timestamp,
         )
         .map_err(|reason| format!("node_started was rejected: {reason:?}"))?;
@@ -3967,7 +4323,7 @@ impl ExecutionTree {
                 if items.as_ref().is_some_and(Vec::is_empty)
                     && self
                         .node_execution(node_execution_id)
-                        .is_some_and(|node| node.worktree.is_some())
+                        .is_some_and(|node| node.inheritance.worktree_to_create().is_some())
                 {
                     self.pending_empty_fanout = Some(node_execution_id.clone());
                 }
@@ -4007,7 +4363,7 @@ impl ExecutionTree {
                         .or_insert_with(|| RuntimeArtifact {
                             definition_id: execution.definition_id.clone(),
                             attempt: execution.attempt,
-                            session_id: execution.session_id.clone(),
+                            session_id: self.connected_session(&execution.id).map(str::to_owned),
                             result: None,
                             artifact: Some(value.clone()),
                             contract: None,
@@ -4038,7 +4394,12 @@ impl ExecutionTree {
     /// `node_execution_id` の Node のプロセスを起動してよいか。
     /// 進まない実行木では、どの Node も起動しない。
     pub fn can_start_node_process(&self, node_execution_id: &NodeExecutionId) -> bool {
-        self.is_active()
+        self.is_active() && self.is_unstarted_leaf(node_execution_id)
+    }
+
+    /// NodeExecution `node_execution_id` が、process を起動しておらず、Session も接続していない葉か。
+    pub(super) fn is_unstarted_leaf(&self, node_execution_id: &NodeExecutionId) -> bool {
+        self.connected_session(node_execution_id).is_none()
             && self
                 .node_execution(node_execution_id)
                 .is_some_and(RuntimeNodeExecution::can_start_process)

@@ -39,6 +39,13 @@ impl VersionedAgentSession {
     }
 }
 
+/// AgentSession の保存と取得。
+///
+/// AgentSession の事実を記録する先は、保存する AgentSession が持つ場所（`AgentSession::tree_location`）の
+/// 実行木と NodeExecution である。その NodeExecution は、実行木が受け付けた接続から決まった、
+/// AgentSession をいま使っている NodeExecution である（`SessionConnections::current_node`）。
+/// 取得も保存も、この 1 つの値を使う。実装は、記録された行から記録先を選び直さない。
+/// `save`、`save_activity`、`save_provider_session_title` のどれも同じである。
 #[async_trait::async_trait]
 pub trait AgentSessionRepository: Send + Sync {
     async fn create(

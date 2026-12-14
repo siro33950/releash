@@ -7,10 +7,10 @@ use crate::adaptor::gateway::local_event_store::{
 };
 use crate::adaptor::gateway::workflow::fact_log::{self, FactLogReadBackend};
 use crate::domain::local_event::{LocalEventQueryError, WorkflowExecutionMetadataRecord};
-use crate::domain::workflow::services::fact_replay::{FoldedTree, TreeFold};
 use crate::domain::workflow::{ExecutionTreeLaunch, WorkflowError};
+use crate::domain::workspace_tree::{ExecutionTreeFold, FoldedExecutionTree};
 /// 1 tree の fold 済みの結果と、そこから導出した metadata。
-pub(super) type FoldedExecution = Arc<(FoldedTree, WorkflowExecutionMetadataRecord)>;
+pub(super) type FoldedExecution = Arc<(FoldedExecutionTree, WorkflowExecutionMetadataRecord)>;
 
 /// root started に記録された木の所属。
 #[derive(Clone)]
@@ -57,7 +57,7 @@ impl HeldTree {
 }
 
 struct HeldFold {
-    fold: Option<TreeFold>,
+    fold: Option<ExecutionTreeFold>,
     /// ここまでの事実を fold に足した。
     read_through: i64,
     /// 終端の事実を持つ木は、started の復元の仕方が変わる。
@@ -252,7 +252,7 @@ impl ExecutionReads {
                 let read = tree
                     .fold
                     .as_ref()
-                    .filter(|fold| fold.view.0.aggregate.unreadable_reason().is_none())
+                    .filter(|fold| fold.view.0.tree().aggregate.unreadable_reason().is_none())
                     .map_or(0, |fold| fold.read_through);
                 (tree.fold.is_none() || read < tree.head).then_some((id.clone(), read))
             })
@@ -276,7 +276,7 @@ impl ExecutionReads {
                 if let Some(fold) = tree
                     .fold
                     .as_mut()
-                    .filter(|fold| fold.view.0.aggregate.unreadable_reason().is_none())
+                    .filter(|fold| fold.view.0.tree().aggregate.unreadable_reason().is_none())
                 {
                     if append_rows(fold, &rows).is_none() {
                         tree.fold = None;
@@ -441,7 +441,8 @@ fn restore_fold(id: &str, rows: &[NodeEventRow]) -> Result<Option<HeldFold>, Loc
     let corrupt = |reason: String| fold_query_error(fact_log::FactReadError::Corrupt(reason));
     let (fold, folded, terminal) = match fact_log::records_from_tree_rows(rows) {
         Ok(records) => {
-            let Some((fold, folded)) = TreeFold::from_records(id, &records).map_err(corrupt)?
+            let Some((fold, folded)) = ExecutionTreeFold::from_records(id, &records)
+                .map_err(|error| corrupt(error.to_string()))?
             else {
                 return Ok(None);
             };
@@ -453,7 +454,9 @@ fn restore_fold(id: &str, rows: &[NodeEventRow]) -> Result<Option<HeldFold>, Loc
         }
         Err(error) => (
             None,
-            fact_log::unreadable_tree(rows).ok_or_else(|| corrupt(error))?,
+            fact_log::unreadable_tree(rows)
+                .and_then(FoldedExecutionTree::unreadable)
+                .ok_or_else(|| corrupt(error))?,
             false,
         ),
     };
@@ -481,8 +484,8 @@ fn ordered_roots(held: &BTreeMap<String, HeldTree>) -> Vec<(String, TreeRoot)> {
     roots
 }
 
-fn folded_execution(folded: FoldedTree) -> FoldedExecution {
-    let model = folded.aggregate.read_model();
+fn folded_execution(folded: FoldedExecutionTree) -> FoldedExecution {
+    let model = folded.tree().aggregate.read_model();
     let record = fact_log::metadata_record_from_read_model(&model);
     Arc::new((folded, record))
 }

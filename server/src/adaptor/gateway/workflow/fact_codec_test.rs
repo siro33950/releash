@@ -19,7 +19,7 @@ mod vocabulary_tests {
         let facts: Vec<NodeFact> = vec![
             NodeFact::Started(StartedFact {
                 definition_id: new_definition_id(),
-                worktree: None,
+                inheritance: Default::default(),
                 parent: None,
                 root: None,
             }),
@@ -237,7 +237,7 @@ mod detail_round_trip_tests {
         .unwrap();
         let fact = NodeFact::Started(StartedFact {
             definition_id: workflow.entry().clone(),
-            worktree: None,
+            inheritance: Default::default(),
             parent: None,
             root: Some(Box::new(TreeRootFact {
                 repository_root: None,
@@ -339,7 +339,7 @@ mod detail_round_trip_tests {
     fn test_子のstarted_fanout座標つき親参照が往復する() {
         let fact = NodeFact::Started(StartedFact {
             definition_id: new_definition_id(),
-            worktree: None,
+            inheritance: Default::default(),
             parent: Some(ExecutionParentRef::fanout_child(
                 NodeExecutionId::new("parent-exec".into()).unwrap(),
                 Some(2),
@@ -506,4 +506,54 @@ fn workflow_value_json_round_trip_preserves_numeric_boundaries() {
         workflow_value_to_json(&workflow_value_from_json(value.clone())),
         value
     );
+}
+
+#[test]
+fn test_引き継ぎ事実と開始事実の新旧形式を復元する() {
+    use crate::domain::workflow::value_objects::{ConversationInheritance, InheritedWorktree};
+    // Given
+    let inherited = NodeFact::SessionInherited(crate::domain::workflow::SessionInheritedFact {
+        session_id: "shared".into(),
+        source: NodeExecutionId::new("previous".into()).unwrap(),
+    });
+    let definition_id = new_definition_id();
+    let source = NodeExecutionId::new("previous".into()).unwrap();
+    let started = NodeFact::Started(StartedFact {
+        definition_id: definition_id.clone(),
+        inheritance: ConversationInheritance::Successor {
+            source,
+            worktree: InheritedWorktree::Root,
+        },
+        parent: None,
+        root: None,
+    });
+    let legacy = serde_json::json!({"definitionId": definition_id.as_str(), "worktree":{"branch":"branch","path":"/isolated"}}).to_string();
+    // When
+    let wire = fact_codec::encode_detail(&started).unwrap();
+    let legacy_expected = NodeFact::Started(StartedFact {
+        definition_id,
+        inheritance: ConversationInheritance::Never {
+            worktree: Some(crate::domain::workflow::IsolatedWorktree {
+                branch: "branch".into(),
+                path: "/isolated".into(),
+            }),
+        },
+        parent: None,
+        root: None,
+    });
+    // Then
+    assert_eq!(fact_codec::event_type(&inherited), "session_inherited");
+    assert_eq!(round_trip(inherited.clone()), inherited);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&wire).unwrap()["inheritance"],
+        serde_json::json!({"successor":{"source":"previous","worktree":"root"}})
+    );
+    for (detail, expected) in [(&wire, started), (&legacy, legacy_expected)] {
+        assert_eq!(fact_codec::decode("started", detail).unwrap(), expected);
+        assert_eq!(
+            crate::adaptor::gateway::workflow::stored_definition::decode_terminal_started(detail)
+                .unwrap(),
+            expected
+        );
+    }
 }

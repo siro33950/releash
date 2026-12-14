@@ -90,6 +90,7 @@ async fn test_生payload受付_信号を既存入口へ渡しsubagentと解釈�
         WorkspaceIdentity::new("/repo"),
         "/repo",
         ProviderKind::Claude,
+        Default::default(),
         session_location("session"),
     )
     .unwrap();
@@ -356,6 +357,7 @@ async fn test_使用率監視_受理したcodexの開始時刻から現行bindin
         WorkspaceIdentity::new("/repo"),
         "/repo",
         ProviderKind::Codex,
+        Default::default(),
         session_location("session"),
     )
     .unwrap();
@@ -488,6 +490,7 @@ async fn test_使用率読取失敗_session開始は読取を待たず適用し�
         WorkspaceIdentity::new("/repo"),
         "/repo",
         ProviderKind::Codex,
+        Default::default(),
         session_location("session"),
     )
     .unwrap();
@@ -604,6 +607,7 @@ async fn test_使用率受付_ingressで資格を照合し拒否した要求で�
         WorkspaceIdentity::new("/repo"),
         "/repo",
         ProviderKind::Claude,
+        Default::default(),
         session_location("session"),
     )
     .unwrap();
@@ -705,6 +709,7 @@ async fn test_使用率監視_hook保存失敗後の再送で欠けた観測を�
         WorkspaceIdentity::new("/repo"),
         "/repo",
         ProviderKind::Codex,
+        Default::default(),
         session_location("session"),
     )
     .unwrap();

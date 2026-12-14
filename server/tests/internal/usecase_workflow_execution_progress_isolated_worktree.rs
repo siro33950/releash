@@ -72,7 +72,7 @@ pub async fn test_隔離復旧_生成後かつ起動記録前のleafと合成子
         let (fixture, root) = Fixture::with_repository();
         let started = fixture.persist_started(nodes, &root).await;
         let node = &started.node_executions[0];
-        let worktree = node.worktree.as_ref().unwrap();
+        let worktree = node.inheritance.own_worktree().unwrap();
         fixture.host.isolated.ensure_created(&root, worktree).await.unwrap();
         std::fs::write(format!("{}/keep", worktree.path), "uncommitted").unwrap();
         let before = releashd::test_support::integration::workflow::read_tree_records(&fixture.store, &started.id).await.unwrap();
@@ -104,7 +104,7 @@ pub async fn test_隔離復旧_生成後かつ起動記録前のleafと合成子
         assert_eq!(attempts.len(), 1);
         assert_eq!(attempts[0].id, node.id);
         assert_eq!(attempts[0].attempt, 1);
-        assert_eq!(attempts[0].worktree.as_ref(), Some(worktree));
+        assert_eq!(attempts[0].inheritance.own_worktree(), Some(worktree));
         assert!(attempts.iter().all(|attempt| matches!(attempt.status, NodeExecutionStatus::Running | NodeExecutionStatus::Completed)));
         assert_eq!(std::fs::read_to_string(format!("{}/keep", worktree.path)).unwrap(), "uncommitted");
     }
@@ -180,7 +180,10 @@ pub async fn test_隔離起動_生成失敗後は自動で新しいattemptだけ
     assert!(!attempts[0].status.is_active());
     assert_eq!(attempts[1].status, NodeExecutionStatus::Running);
     assert_eq!(attempts[1].attempt, 2);
-    assert_ne!(attempts[0].worktree, attempts[1].worktree);
+    assert_ne!(
+        attempts[0].inheritance.own_worktree(),
+        attempts[1].inheritance.own_worktree()
+    );
     assert_eq!(fixture.worktrees.calls.lock().unwrap().len(), 2);
     assert_eq!(fixture.sessions.prepared.lock().unwrap().len(), 1);
     assert_eq!(
@@ -231,7 +234,10 @@ pub async fn test_隔離起動_合成子の生成失敗では子を起動せず�
         snapshot.node_executions[0].status,
         NodeExecutionStatus::Running
     );
-    assert!(!snapshot.node_executions[0].can_retry(NodeProcessPresence::ConfirmedAbsent));
+    assert!(!snapshot.can_retry_node(
+        &snapshot.node_executions[0],
+        NodeProcessPresence::ConfirmedAbsent
+    ));
     assert!(fixture.sessions.prepared.lock().unwrap().is_empty());
     let restored = releashd::test_support::integration::workflow::fold_tree_from(
         &releashd::test_support::integration::workflow::FactLogReadBackend::Live(
@@ -411,17 +417,15 @@ pub async fn test_起動再試行_停止する分類では最初のattemptだけ
         assert_eq!(last.status, NodeExecutionStatus::Running);
         assert_eq!(last.attempt, 1);
         assert_eq!(
-            last.can_retry(NodeProcessPresence::ConfirmedAbsent),
-            last.kind == NodeKindName::Command
-        );
-        assert_eq!(
-            last.can_resume_session(NodeProcessPresence::ConfirmedAbsent),
-            last.kind == NodeKindName::Session
+            folded
+                .aggregate
+                .can_retry_node(last, NodeProcessPresence::ConfirmedAbsent),
+            matches!(last.kind, NodeKindName::Command | NodeKindName::Session)
         );
         assert_eq!(fixture.worktrees.calls.lock().unwrap().len(), 1);
         let worktrees = attempts
             .iter()
-            .map(|node| node.worktree.as_ref().unwrap().path.clone())
+            .map(|node| node.inheritance.own_worktree().unwrap().path.clone())
             .collect::<std::collections::HashSet<_>>();
         assert_eq!(worktrees.len(), 1);
         assert_eq!(
@@ -511,7 +515,7 @@ pub async fn test_自動再試行_archiveとshutdownは待機を終了し追加�
 }
 
 #[tokio::test]
-pub async fn test_自動再試行_待機中の手動resume後に旧attemptを再起動しない() {
+pub async fn test_自動再試行_待機中の手動retry後に旧attemptを再起動しない() {
     let fixture = Fixture::new(0);
     fixture
         .sessions
@@ -535,8 +539,8 @@ pub async fn test_自動再試行_待機中の手動resume後に旧attemptを再
     fixture
         .host
         .runtime
-        .resume_session_node(
-            releashd::test_support::integration::workflow::ResumeSessionNodeCommand {
+        .retry_node(
+            releashd::test_support::integration::workflow::RetryNodeCommand {
                 execution_id: tree.clone(),
                 node_execution_id: previous.id.to_string(),
             },
@@ -695,8 +699,8 @@ pub async fn test_session起動_準備済みの旧attemptを除外して兄弟�
     fixture
         .host
         .runtime
-        .resume_session_node(
-            releashd::test_support::integration::workflow::ResumeSessionNodeCommand {
+        .retry_node(
+            releashd::test_support::integration::workflow::RetryNodeCommand {
                 execution_id: snapshot.id.clone(),
                 node_execution_id: first.id.to_string(),
             },
@@ -734,12 +738,12 @@ pub async fn test_session起動_準備済みの旧attemptを除外して兄弟�
         .iter()
         .filter(|node| node.kind == NodeKindName::Session
             && node.status == NodeExecutionStatus::Running)
-        .all(|node| node.session_id.is_some()));
+        .all(|node| after.connected_session(&node.id).is_some()));
 }
 
 #[tokio::test]
-pub async fn resume_after_never_successful_session_launch_creates_a_new_attempt_with_initial_instruction(
-) {
+pub async fn test_セッション再試行_初回起動失敗後は新しい試行で最初の指示を一度だけ送る() {
+    // Given
     let fixture = Fixture::new(0);
     fixture
         .sessions
@@ -747,28 +751,26 @@ pub async fn resume_after_never_successful_session_launch_creates_a_new_attempt_
         .store(true, Ordering::SeqCst);
     let id = fixture.start("  main: {worktree: isolated, session: {provider: codex, facets: {instruction: policy-confirmation}}}").await;
     fixture.wait_startup_retries().await;
-    let current = fixture
+    let tree = fixture
         .host
         .progress
         .test_load_execution(&id)
         .await
-        .unwrap()
-        .node_executions
-        .last()
-        .unwrap()
-        .clone();
+        .unwrap();
+    let current = tree.node_executions.last().unwrap();
     assert_eq!(current.attempt, 1);
     assert_eq!(current.status, NodeExecutionStatus::Running);
-    assert!(current.session_id.is_none());
+    assert!(tree.connected_session(&current.id).is_none());
     fixture
         .sessions
         .preparation_fails
         .store(false, Ordering::SeqCst);
+    // When
     fixture
         .host
         .runtime
-        .resume_session_node(
-            releashd::test_support::integration::workflow::ResumeSessionNodeCommand {
+        .retry_node(
+            releashd::test_support::integration::workflow::RetryNodeCommand {
                 execution_id: id.clone(),
                 node_execution_id: current.id.to_string(),
             },
@@ -782,9 +784,10 @@ pub async fn resume_after_never_successful_session_launch_creates_a_new_attempt_
         .await
         .unwrap();
     let next = executions.node_executions.last().unwrap();
+    // Then
     assert_eq!(next.attempt, 2);
     assert_eq!(next.status, NodeExecutionStatus::Running);
-    assert!(next.session_id.is_some());
+    assert!(executions.connected_session(&next.id).is_some());
     assert_eq!(
         fixture.sessions.initial_instructions.lock().unwrap().len(),
         1
@@ -799,25 +802,24 @@ pub async fn resume_recreates_a_lost_isolated_worktree_but_recovers_an_existing_
     for lost_worktree in [false, true] {
         let (fixture, root) = Fixture::with_repository();
         let id = fixture.start_at("  main: {worktree: isolated, session: {provider: codex, facets: {instruction: policy-confirmation}}}", &root).await;
-        let previous = fixture
+        let original = fixture
             .host
             .progress
             .test_load_execution(&id)
             .await
-            .unwrap()
-            .node_executions[0]
-            .clone();
+            .unwrap();
+        let previous = original.node_executions[0].clone();
         fixture.sessions.live_sessions.lock().unwrap().clear();
         if lost_worktree {
-            std::fs::remove_dir_all(&previous.worktree.as_ref().unwrap().path).unwrap();
+            std::fs::remove_dir_all(&previous.inheritance.own_worktree().unwrap().path).unwrap();
         }
         fixture
             .host
             .runtime
-            .resume_session_node(
-                releashd::test_support::integration::workflow::ResumeSessionNodeCommand {
+            .resume_session(
+                releashd::test_support::integration::workflow::ResumeSessionCommand {
                     execution_id: id.clone(),
-                    node_execution_id: previous.id.to_string(),
+                    session_id: original.connected_session(&previous.id).unwrap().to_owned(),
                 },
             )
             .await
@@ -831,11 +833,14 @@ pub async fn resume_recreates_a_lost_isolated_worktree_but_recovers_an_existing_
         let nodes = &executions.node_executions;
         let current = nodes.last().unwrap();
         assert_eq!(current.status, NodeExecutionStatus::Running);
-        assert!(std::path::Path::new(&current.worktree.as_ref().unwrap().path).is_dir());
+        assert!(std::path::Path::new(&current.inheritance.own_worktree().unwrap().path).is_dir());
         if lost_worktree {
             assert_eq!(nodes.len(), 2);
             assert_eq!(current.attempt, 2);
-            assert_ne!(current.worktree, previous.worktree);
+            assert_ne!(
+                current.inheritance.own_worktree(),
+                previous.inheritance.own_worktree()
+            );
             assert_eq!(
                 fixture.sessions.initial_instructions.lock().unwrap().len(),
                 2
@@ -844,7 +849,10 @@ pub async fn resume_recreates_a_lost_isolated_worktree_but_recovers_an_existing_
         } else {
             assert_eq!(nodes.len(), 1);
             assert_eq!(current.id, previous.id);
-            assert_eq!(current.session_id, previous.session_id);
+            assert_eq!(
+                executions.connected_session(&current.id),
+                original.connected_session(&previous.id)
+            );
             assert_eq!(
                 fixture.sessions.initial_instructions.lock().unwrap().len(),
                 1
@@ -866,14 +874,17 @@ pub async fn session_resume_requires_confirmed_absence_and_manual_retry_is_rejec
             &root,
         )
         .await;
-    let previous = fixture
+    let original = fixture
         .host
         .progress
         .test_load_execution(&id)
         .await
-        .unwrap()
-        .node_executions[0]
-        .clone();
+        .unwrap();
+    let previous = original.node_executions[0].clone();
+    fixture
+        .sessions
+        .conversation_missing
+        .store(true, Ordering::SeqCst);
     for unknown in [false, true] {
         fixture
             .sessions
@@ -882,10 +893,10 @@ pub async fn session_resume_requires_confirmed_absence_and_manual_retry_is_rejec
         assert!(fixture
             .host
             .runtime
-            .resume_session_node(
-                releashd::test_support::integration::workflow::ResumeSessionNodeCommand {
+            .resume_session(
+                releashd::test_support::integration::workflow::ResumeSessionCommand {
                     execution_id: id.clone(),
-                    node_execution_id: previous.id.to_string()
+                    session_id: original.connected_session(&previous.id).unwrap().to_owned()
                 }
             )
             .await
@@ -931,14 +942,13 @@ pub async fn resume_without_a_conversation_starts_a_new_attempt_even_when_the_wo
             &root,
         )
         .await;
-    let previous = fixture
+    let original = fixture
         .host
         .progress
         .test_load_execution(&id)
         .await
-        .unwrap()
-        .node_executions[0]
-        .clone();
+        .unwrap();
+    let previous = original.node_executions[0].clone();
     fixture.sessions.live_sessions.lock().unwrap().clear();
     fixture
         .sessions
@@ -947,10 +957,10 @@ pub async fn resume_without_a_conversation_starts_a_new_attempt_even_when_the_wo
     fixture
         .host
         .runtime
-        .resume_session_node(
-            releashd::test_support::integration::workflow::ResumeSessionNodeCommand {
+        .resume_session(
+            releashd::test_support::integration::workflow::ResumeSessionCommand {
                 execution_id: id.clone(),
-                node_execution_id: previous.id.to_string(),
+                session_id: original.connected_session(&previous.id).unwrap().to_owned(),
             },
         )
         .await
@@ -971,7 +981,10 @@ pub async fn resume_without_a_conversation_starts_a_new_attempt_even_when_the_wo
     );
     assert!(!nodes[0].status.is_active());
     assert_eq!(nodes[1].attempt, 2);
-    assert_ne!(nodes[1].session_id, previous.session_id);
+    assert_ne!(
+        executions.connected_session(&nodes[1].id),
+        original.connected_session(&previous.id)
+    );
     let instructions = fixture.sessions.initial_instructions.lock().unwrap();
     assert_eq!(instructions.len(), 2);
     assert!(!instructions[1].is_empty());
@@ -1060,12 +1073,11 @@ pub async fn new_attempt_commit_rechecks_process_presence_before_recording_retry
     let node_id = before.node_executions[0].id.clone();
     let mut candidate = before.clone();
     let restarted = candidate
-        .restart_node_attempt_at(
-            &node_id,
+        .restart_attempt(
+            &node_id, releashd::test_support::integration::workflow::AttemptRestartGrounds::UnresumableSession {presence: NodeProcessPresence::ConfirmedAbsent,continuity:releashd::test_support::integration::workflow::ConversationContinuity::ConversationLost},
             NodeExecutionId::new("next-attempt".into()).unwrap(),
             current_timestamp(),
         )
-        .unwrap()
         .unwrap();
     let result = fixture
         .host
@@ -1092,7 +1104,7 @@ pub async fn new_attempt_commit_rechecks_process_presence_before_recording_retry
 }
 
 #[tokio::test]
-pub async fn test_session再開_fanoutの準備中は起動を待ち兄弟を取り消さない() {
+pub async fn test_session再試行_fanoutの準備中は起動を待ち兄弟を取り消さない() {
     let (fixture, root) = Fixture::with_repository();
     fixture
         .sessions
@@ -1127,8 +1139,8 @@ pub async fn test_session再開_fanoutの準備中は起動を待ち兄弟を取
         .find(|node| node.node_name == "one")
         .unwrap();
     let control = fixture.host.runtime.clone();
-    let mut resume = Box::pin(control.resume_session_node(
-        releashd::test_support::integration::workflow::ResumeSessionNodeCommand {
+    let mut resume = Box::pin(control.retry_node(
+        releashd::test_support::integration::workflow::RetryNodeCommand {
             execution_id: before.id.clone(),
             node_execution_id: target.id.to_string(),
         },
@@ -1281,17 +1293,28 @@ pub async fn test_command再試行_プロセス無しでフォルダがあれば
 pub async fn test_プロセス在否_実供給元の変化が読取と通知と操作可否に反映される() {
     use releashd::test_support::integration::workflow::NodeProcessReader;
     use releashd::test_support::integration::workspace::WorkspaceNodeStatusClassification;
+    use releashd::test_support::integration::workspace::{
+        SqliteWorkspaceQueryService, WorkspaceIdentity, WorkspaceQueryService,
+    };
     // Given
-    for kind in [NodeKindName::Command, NodeKindName::Session] {
+    for (kind, attached) in [
+        (NodeKindName::Command, false),
+        (NodeKindName::Session, true),
+        (NodeKindName::Session, false),
+    ] {
         let fixture = Fixture::new(0);
-        let tree = if kind == NodeKindName::Session {
-            fixture.start("  main: {session: {provider: codex, facets: {instruction: policy-confirmation}}}").await
+        let session =
+            "  main: {session: {provider: codex, facets: {instruction: policy-confirmation}}}";
+        let tree = if attached {
+            fixture.start(session).await
         } else {
+            let source = if kind == NodeKindName::Session {
+                session
+            } else {
+                "  main: {command: 'must-not-start'}"
+            };
             fixture
-                .persist_started(
-                    "  main: {command: 'must-not-start'}",
-                    "/repo-worktrees/development",
-                )
+                .persist_started(source, "/repo-worktrees/development")
                 .await
                 .id
                 .clone()
@@ -1304,7 +1327,7 @@ pub async fn test_プロセス在否_実供給元の変化が読取と通知と�
             .unwrap()
             .clone();
         let node = &current.node_executions[0];
-        if kind == NodeKindName::Session {
+        if attached {
             let records = releashd::test_support::integration::workflow::read_tree_records(
                 &fixture.store,
                 &tree,
@@ -1347,12 +1370,21 @@ pub async fn test_プロセス在否_実供給元の変化が読取と通知と�
                 std::sync::Arc::new(FailureRecordStore::default()),
             );
         Arc::get_mut(&mut workspace).unwrap().processes = Some(fixture.host.node_processes.clone());
+        let mut query = SqliteWorkspaceQueryService::new(fixture.store.clone());
+        Arc::get_mut(&mut query).unwrap().processes = Some(fixture.host.node_processes.clone());
+        let identity = WorkspaceIdentity::new(&current.worktree_path);
         for expected in [
             NodeProcessPresence::Live,
             NodeProcessPresence::ConfirmedAbsent,
             NodeProcessPresence::Unknown,
         ] {
             if kind == NodeKindName::Command && expected == NodeProcessPresence::Unknown {
+                continue;
+            }
+            if kind == NodeKindName::Session
+                && !attached
+                && expected != NodeProcessPresence::ConfirmedAbsent
+            {
                 continue;
             }
             // When
@@ -1379,7 +1411,7 @@ pub async fn test_プロセス在否_実供給元の変化が読取と通知と�
                     .store(expected == NodeProcessPresence::Unknown, Ordering::SeqCst);
                 let mut sessions = fixture.sessions.live_sessions.lock().unwrap();
                 if expected == NodeProcessPresence::Live {
-                    sessions.insert(node.session_id.clone().unwrap());
+                    sessions.insert(current.connected_session(&node.id).unwrap().to_owned());
                 } else {
                     sessions.clear();
                 }
@@ -1393,15 +1425,12 @@ pub async fn test_プロセス在否_実供給元の変化が読取と通知と�
                         &current.worktree_path,
                         &node.id,
                         kind,
-                        node.session_id.as_deref()
+                        current.connected_session(&node.id)
                     )
                     .unwrap(),
                 expected
             );
-            let retry =
-                kind == NodeKindName::Command && expected == NodeProcessPresence::ConfirmedAbsent;
-            let resume =
-                kind == NodeKindName::Session && expected == NodeProcessPresence::ConfirmedAbsent;
+            let retry = !attached && expected == NodeProcessPresence::ConfirmedAbsent;
             let model = projection
                 .get_execution_state(&tree)
                 .await
@@ -1414,23 +1443,27 @@ pub async fn test_プロセス在否_実供給元の変化が読取と通知と�
                 .unwrap();
             assert_eq!(read.process_presence, expected);
             assert_eq!(read.can_retry(), retry);
-            assert_eq!(read.can_resume_session(), resume);
             let read = releashd::test_support::integration::workspace::node_for_execution(
                 &*workspace,
-                &releashd::test_support::integration::workspace::WorkspaceIdentity::new(
-                    &current.worktree_path,
-                ),
+                &identity,
                 node.id.as_str(),
             )
             .await
             .unwrap()
             .unwrap();
             assert_eq!(read.process_presence, expected);
+            let detail = query
+                .node_detail(&identity, &read.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(detail.capabilities.can_retry, retry);
             assert_eq!(read.can_retry, retry);
-            assert_eq!(read.can_resume_session, resume);
             assert_eq!(
                 read.status_classification,
-                if expected == NodeProcessPresence::ConfirmedAbsent {
+                if expected == NodeProcessPresence::ConfirmedAbsent
+                    && (attached || kind == NodeKindName::Command)
+                {
                     WorkspaceNodeStatusClassification::Attention
                 } else {
                     WorkspaceNodeStatusClassification::Active
@@ -1752,14 +1785,13 @@ pub async fn test_session再開_完了したnodeは状態を変えずに会話�
             &root,
         )
         .await;
-    let node = fixture
+    let original = fixture
         .host
         .progress
         .test_load_execution(&id)
         .await
-        .unwrap()
-        .node_executions[0]
-        .clone();
+        .unwrap();
+    let node = original.node_executions[0].clone();
     let control = fixture.host.runtime.clone();
     control
         .submit_output(
@@ -1773,7 +1805,7 @@ pub async fn test_session再開_完了したnodeは状態を変えずに会話�
     let recorded = control
         .commit_provider_stop(
             releashd::test_support::integration::providers::ProviderExecutionTreeStopCommand {
-                agent_session_id: node.session_id.clone().unwrap(),
+                agent_session_id: original.connected_session(&node.id).unwrap().to_owned(),
                 tree_id: id.clone(),
                 node_execution_id: node.id.to_string(),
                 binding_id: "binding".into(),
@@ -1797,10 +1829,10 @@ pub async fn test_session再開_完了したnodeは状態を変えずに会話�
     );
     fixture.sessions.live_sessions.lock().unwrap().clear();
     let resume = || {
-        control.resume_session_node(
-            releashd::test_support::integration::workflow::ResumeSessionNodeCommand {
+        control.resume_session(
+            releashd::test_support::integration::workflow::ResumeSessionCommand {
                 execution_id: id.clone(),
-                node_execution_id: node.id.to_string(),
+                session_id: original.connected_session(&node.id).unwrap().to_owned(),
             },
         )
     };

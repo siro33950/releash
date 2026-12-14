@@ -88,7 +88,9 @@ async fn test_出力取得_開始順によらず最後の提出と同じ試行�
         let NodeFact::Started(fact) = &mut start.fact else {
             unreachable!()
         };
-        fact.worktree = Some(worktree.clone());
+        fact.inheritance = crate::domain::workflow::value_objects::ConversationInheritance::Never {
+            worktree: Some(worktree.clone()),
+        };
         repository.push(start.clone());
         starts.push((start, worktree));
     }

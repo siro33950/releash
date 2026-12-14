@@ -6,9 +6,11 @@ pub(crate) mod agent_session_lifecycle;
 pub(crate) mod agent_session_query;
 pub(crate) mod agent_session_read;
 mod agent_session_rename;
+mod authorized_resume;
 pub(crate) mod provider_availability;
 pub(crate) mod provider_session_title_ingestion;
 pub(crate) mod usecase;
+mod workflow_node_session;
 
 #[cfg(test)]
 pub(crate) use agent_session_exit::AgentSessionExitPort;
@@ -22,12 +24,13 @@ pub(crate) use agent_session_launch::{
     AgentSessionExecutionTreeLifecycle, AgentSessionHistoryResumeRequest,
     AgentSessionLaunchRequest, AgentSessionLaunchUsecase, ProviderAgentRuntime,
     StartedExecutionTreeRegistrar, StartedExecutionTreeRegistrationError,
-    WorkflowAgentSessionLaunchRequest, WorktreeMutationAdmission,
+    WorktreeMutationAdmission,
 };
 pub(crate) use agent_session_launch::{AgentSessionLaunchUsecaseError, LaunchRetention};
 pub(crate) use agent_session_lifecycle::{
     AgentSessionGarbageCollectionOutcome, AgentSessionLifecycleUsecase,
-    AgentSessionLifecycleUsecaseError, AgentSessionOpenOutcome,
+    AgentSessionLifecycleUsecaseError, AgentSessionOpenOutcome, RESUMED_TERMINAL_COLS,
+    RESUMED_TERMINAL_ROWS,
 };
 pub(crate) use agent_session_query::{
     AgentSessionItemDto, AgentSessionLifecycleDto, AgentSessionOperationsDto,
@@ -49,6 +52,10 @@ pub(crate) use usecase::{
 };
 
 pub(crate) use agent_session_read::AgentSessionReadUsecaseError;
+#[cfg(not(feature = "test-support"))]
+pub(crate) use workflow_node_session::WorkflowNodeSessions;
+#[cfg(feature = "test-support")]
+pub use workflow_node_session::WorkflowNodeSessions;
 
 pub(crate) use agent_session_initial_instruction::AgentSessionInitialInstructionError;
 

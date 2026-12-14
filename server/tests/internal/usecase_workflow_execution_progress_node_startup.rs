@@ -20,8 +20,8 @@ async fn test_一時失敗の再起動_保存済み実行を読み直しleafと�
         assert_eq!(start.node_execution_id(), id);
         match start {
             NodeStart::Leaf(leaf) => {
-                assert_eq!(leaf.node_name, "main");
-                assert_eq!(leaf.kind, releashd::test_support::integration::workflow::LeafKind::Session);
+                assert_eq!(leaf.node_name(), "main");
+                assert!(matches!(started.leaf_launch(&leaf).unwrap(),Some(releashd::test_support::integration::workflow::LeafLaunch::Session(_))));
                 assert!(!nodes.contains("children"));
             }
             NodeStart::InjectDelegate(_) => panic!("unexpected delegate injection"),

@@ -436,7 +436,7 @@ mod workspace_tree_tests {
     }
 
     #[test]
-    fn workspace_tree_rejects_duplicate_session_binding() {
+    fn test_行の投影_同じ会話を複数の呼び出しから引ける() {
         let execution_id = "00000000-0000-4000-8000-0000000000c1";
         let mut tree = WorkspaceTree::empty("/repo");
         WorkspaceTreeProjector::project(
@@ -479,18 +479,25 @@ mod workspace_tree_tests {
         )
         .unwrap();
 
-        assert!(matches!(
-            WorkspaceTreeProjector::project(
-                &mut tree,
-                [WorkspaceStructureFact::NodeAgentBound {
-                    execution_id: execution_id.to_string(),
-                    node_execution_id: "node-b".to_string(),
-                    session_id: "session".to_string(),
-                    timestamp: 5.0,
-                }],
-            ),
-            Err(WorkspaceTreeError::DuplicateSession(_))
-        ));
+        WorkspaceTreeProjector::project(
+            &mut tree,
+            [WorkspaceStructureFact::NodeAgentBound {
+                execution_id: execution_id.to_string(),
+                node_execution_id: "node-b".to_string(),
+                session_id: "session".to_string(),
+                timestamp: 5.0,
+            }],
+        )
+        .unwrap();
+        for id in ["node-a", "node-b"] {
+            assert_eq!(
+                tree.session_node("session", id)
+                    .unwrap()
+                    .execution_id
+                    .as_deref(),
+                Some(execution_id)
+            );
+        }
     }
 
     fn two_execution_session_tree() -> WorkspaceTree {
@@ -589,7 +596,7 @@ mod workspace_tree_tests {
         )
         .unwrap();
 
-        let node = tree.session_node("matched-session").unwrap();
+        let node = tree.session_node("matched-session", "node-b").unwrap();
         assert_eq!(
             node.execution_id.as_deref(),
             Some("00000000-0000-4000-8000-0000000000b1")
@@ -598,7 +605,7 @@ mod workspace_tree_tests {
     }
 
     #[test]
-    fn workflow_session_binding_rejects_duplicate_session_identity() {
+    fn test_行の投影_同じsessionの別の行を追加しても元の実行は変わらない() {
         let mut tree = two_execution_session_tree();
         WorkspaceTreeProjector::project(
             &mut tree,
@@ -611,7 +618,7 @@ mod workspace_tree_tests {
         )
         .unwrap();
 
-        let error = WorkspaceTreeProjector::project(
+        WorkspaceTreeProjector::project(
             &mut tree,
             [workflow_session_binding(
                 "rebound-session",
@@ -620,10 +627,15 @@ mod workspace_tree_tests {
                 6.0,
             )],
         )
-        .unwrap_err();
-
-        assert!(matches!(error, WorkspaceTreeError::DuplicateSession(_)));
-        let node = tree.session_node("rebound-session").unwrap();
+        .unwrap();
+        assert_eq!(
+            tree.session_node("rebound-session", "node-b")
+                .unwrap()
+                .execution_id
+                .as_deref(),
+            Some("00000000-0000-4000-8000-0000000000b1")
+        );
+        let node = tree.session_node("rebound-session", "node-a").unwrap();
         assert_eq!(
             node.execution_id.as_deref(),
             Some("00000000-0000-4000-8000-0000000000a1")
@@ -673,7 +685,7 @@ mod workspace_tree_tests {
         )
         .unwrap();
         assert!(workflow_tree
-            .session_node("workflow-session")
+            .session_node("workflow-session", "node-execution")
             .is_some_and(|node| node.kind == WorkspaceNodeKind::WorkflowSession));
     }
 
@@ -1278,7 +1290,7 @@ mod workspace_tree_tests {
         assert!(!workflow.archive_stops_process);
         assert!(workflow.can_archive);
         assert_eq!(
-            tree.session_node("plan-session").unwrap().status,
+            tree.session_node("plan-session", "plan").unwrap().status,
             WorkspaceNodeStatus::Completed
         );
         let fanout = tree
@@ -1537,8 +1549,12 @@ mod workspace_tree_tests {
         )
         .unwrap();
 
-        let first = tree.session_node("stored-session-1").unwrap();
-        let second = tree.session_node("stored-session-2").unwrap();
+        let first = tree
+            .session_node("stored-session-1", "session-occurrence-1")
+            .unwrap();
+        let second = tree
+            .session_node("stored-session-2", "session-occurrence-2")
+            .unwrap();
         assert_ne!(first.id, second.id);
         assert_eq!(first.session_id.as_deref(), Some("stored-session-1"));
         assert_eq!(second.session_id.as_deref(), Some("stored-session-2"));
@@ -1753,7 +1769,7 @@ mod workspace_tree_tests {
         )
         .unwrap();
 
-        let session = tree.session_node("agent-session").unwrap();
+        let session = tree.session_node("agent-session", "session-node").unwrap();
         assert!(session.can_rename);
         assert_eq!(
             session.status_classification,

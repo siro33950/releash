@@ -259,7 +259,7 @@ fn select_artifact(
         _ => None,
     });
     let value = if let Some((_, fact)) = produced {
-        match &output.node.worktree {
+        match output.node.inheritance.own_worktree() {
             Some(worktree) if matches!(fact.value, WorkflowValue::Object(_)) => {
                 worktree.with_artifact(Some(fact.value.clone()))
             }

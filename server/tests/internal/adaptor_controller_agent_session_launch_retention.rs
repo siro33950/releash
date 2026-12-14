@@ -12,8 +12,7 @@ use releashd::test_support::integration::sessions::FixedHistory;
 use releashd::test_support::integration::sessions::RecordingLaunchGateway;
 use releashd::test_support::integration::sessions::RecordingLifecycleEvents;
 use releashd::test_support::integration::sessions::RecordingTerminal;
-use releashd::test_support::integration::sessions::WorkflowAgentSessionLaunchRequest;
-use releashd::test_support::integration::workspace::WorkspaceIdentity;
+use releashd::test_support::integration::workflow::{node_session_launch, SessionSpec};
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -86,47 +85,47 @@ provider_runtime(
 Arc::new(FixedHistory { entries: Vec::new() }),
 hook_health_usecase(),
 started_execution_trees(),
-activated, releashd::test_support::integration::workspace::TestWorkspaceTreeRepository::new(), session_tabs,);
+activated, releashd::test_support::integration::workspace::TestWorkspaceTreeRepository::new(), session_tabs,
+        std::sync::Arc::new(crate::workflow_execution_test_services::TestWorktrees::default()),
+);
 
     let launched = usecase
-        .prepare_workflow_node(WorkflowAgentSessionLaunchRequest {
-            workspace: WorkspaceIdentity::new("/repo"),
-            worktree_path: "/repo/worktree".to_string(),
-            provider: ProviderKind::Codex,
-            model: None,
-            permission: None,
-            workflow_execution_id: "workflow-1".to_string(),
-            node_execution_id: "node-1".to_string(),
-            initial_instruction: "Implement the workflow node.".to_string(),
-            rows: 24,
-            cols: 80,
-            caller_request_id: "workflow-launch-1".to_string(),
-        })
+        .prepare_workflow_node(&node_session_launch(
+            &SessionSpec {
+                provider: ProviderKind::Codex,
+                ..Default::default()
+            },
+            "/repo",
+            "/repo/worktree",
+            "00000000-0000-4000-8000-000000000001",
+            "node-1",
+            "Implement the workflow node.",
+        ))
         .await
         .unwrap();
 
     let usecase = Arc::new(usecase);
     usecase
-        .activate_workflow_node(launched.session().id())
+        .activate_workflow_node(launched.session_id(), "node-1")
         .await
         .unwrap();
     use releashd::test_support::integration::repository::WorkspaceStateRepository;
     let (_, saved) = workspace_states.read("/repo").await.unwrap();
     let mut expected = releashd::test_support::integration::platform::WorkspaceState::default();
-    expected.add_session_tab(launched.session().id(), "node-1", None);
+    expected.add_session_tab(launched.session_id(), "node-1", None);
     assert_eq!(saved, Some(expected));
     armed.notified().await;
     assert_eq!(Arc::strong_count(&usecase), 1);
     assert!(
         usecase
-            .test_has_activated_launch(launched.session().id())
+            .test_has_activated_launch(launched.session_id())
             .await
     );
     // When
     elapsed.notify_one();
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         while usecase
-            .test_has_activated_launch(launched.session().id())
+            .test_has_activated_launch(launched.session_id())
             .await
         {
             tokio::task::yield_now().await;
@@ -137,7 +136,7 @@ activated, releashd::test_support::integration::workspace::TestWorkspaceTreeRepo
     // Then
     assert_eq!(
         usecase
-            .confirm_workflow_node_attachment(launched.session().id())
+            .rollback_workflow_node(launched.session_id(), "node-1")
             .await,
         Err(AgentSessionLaunchUsecaseError::InvalidInput)
     );

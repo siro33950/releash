@@ -113,6 +113,7 @@ fn context_with_cwd(
         WorkspaceIdentity::new("/repo/worktree"),
         cwd,
         ProviderKind::Claude,
+        Default::default(),
         AgentSessionTreeLocation::session_tree_root("rename-session").unwrap(),
     )
     .unwrap();

@@ -9,15 +9,13 @@ use crate::domain::agent_session::aggregates::{
 };
 use crate::domain::agent_session::repository::VersionedAgentSession;
 use crate::domain::agent_session::{
-    AgentSessionHistoryGateway, AgentSessionHistoryGatewayError, ProviderAgentLaunchGateway,
-    ProviderAgentTerminalGateway, ProviderAgentTerminalGatewayError, ProviderAvailabilityReader,
-    ProviderSessionLaunch,
+    AgentSessionHistoryGateway, AgentSessionHistoryGatewayError, InitialSessionLaunch,
+    ProviderAgentLaunchGateway, ProviderAgentTerminalGateway, ProviderAgentTerminalGatewayError,
+    ProviderAvailabilityReader, ProviderSessionLaunch,
 };
 use crate::domain::provider_lifecycle::{
     ArmedProviderLifecycle, ProviderKind, ProviderLifecycleScope, ProviderLifecycleSlotId,
 };
-use crate::domain::terminal_surface::TerminalSurfaceOwner;
-use crate::domain::workflow::SessionPermission;
 use crate::domain::workspace_tree::WorkspaceIdentity;
 use crate::usecase::provider_lifecycle::{
     ProviderHookHealthUsecase, ProviderLifecycleUsecase, ProviderLifecycleUsecaseError,
@@ -35,21 +33,6 @@ pub struct AgentSessionLaunchRequest {
     pub caller_request_id: String,
     /// Session のタブを開く pane の ID。指定が無ければ `None`。
     pub pane: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkflowAgentSessionLaunchRequest {
-    pub workspace: WorkspaceIdentity,
-    pub worktree_path: String,
-    pub provider: ProviderKind,
-    pub model: Option<String>,
-    pub permission: Option<SessionPermission>,
-    pub workflow_execution_id: String,
-    pub node_execution_id: String,
-    pub initial_instruction: String,
-    pub rows: u16,
-    pub cols: u16,
-    pub caller_request_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,11 +63,14 @@ pub enum AgentSessionLaunchUsecaseError {
     Launch(crate::domain::agent_session::ProviderAgentLaunchGatewayError),
     Terminal(crate::domain::agent_session::ProviderAgentTerminalGatewayError),
     Corrupt,
+    /// 履歴から選んだ会話の再開で、後始末か、起こしたことの記録が失敗した。中身は再開の手順の失敗そのもの。
+    Resume(super::agent_session_lifecycle::AgentSessionLifecycleUsecaseError),
 }
 
 impl AgentSessionLaunchUsecaseError {
     pub(crate) fn technical_failure(&self) -> Option<&crate::domain::failure::TechnicalFailure> {
         match self {
+            Self::Resume(error) => error.technical_failure(),
             Self::Technical(failure)
             | Self::Launch(
                 crate::domain::agent_session::ProviderAgentLaunchGatewayError::Technical(failure),
@@ -147,6 +133,10 @@ impl<T: StartedExecutionTreeRegistrar + WorktreeMutationAdmission> AgentSessionL
 {
 }
 
+/// AgentSession の usecase が使う、実行木の usecase（`WorkflowRuntimeUsecase`）の口。
+///
+/// usecase の構造体を trait で抽象化したものである（docs/architecture/USECASE.md「DI への組み込み」）。
+/// 実行木の usecase は AgentSession の usecase を使うので、逆向きに構造体を直接持てないためである。
 #[async_trait::async_trait]
 pub trait AgentSessionExecutionTreeLifecycle: WorktreeMutationAdmission {
     async fn lock_execution_tree(
@@ -158,6 +148,23 @@ pub trait AgentSessionExecutionTreeLifecycle: WorktreeMutationAdmission {
         &self,
         tree_id: &str,
     ) -> Result<(), crate::domain::workflow::WorkflowError>;
+
+    /// 実行木 `tree_id` の、プロセスが居ない Session `session_id` を起こす。
+    ///
+    /// 手順を組み立てるのは実行木の usecase である（`WorkflowRuntimeUsecase::resume_session`）。
+    /// 実行木は、操作を受け付ける時点で、その Session をいま使っている NodeExecution を引く。
+    /// その NodeExecution について、同じ会話で起こすか、新しい attempt を作るかを決める。
+    /// どちらもできないときは、実行木の失敗を返す。
+    /// 返すのは、だれが起こすかである（`ExecutionTree::session_resume_owner`）。`AgentSession` のときは、
+    /// 実行木は何もしていない。呼び出し元が、AgentSession に起こさせる。
+    async fn resume_session(
+        &self,
+        tree_id: &str,
+        session_id: &str,
+    ) -> Result<
+        crate::domain::workflow::entities::workflow_execution::SessionResumeOwner,
+        crate::domain::workflow::WorkflowError,
+    >;
 }
 
 #[derive(Clone)]
@@ -273,6 +280,7 @@ pub struct AgentSessionLaunchUsecase {
     history: Arc<dyn AgentSessionHistoryGateway>,
     hook_health: Arc<ProviderHookHealthUsecase>,
     execution_trees: Arc<dyn AgentSessionLaunchExecutionTrees>,
+    worktrees: Arc<dyn crate::domain::workflow::IsolatedWorktreeService>,
     standalone_requests: Mutex<StandaloneLaunchRequestRegistry>,
     pending_workflow_launches: Mutex<HashMap<String, PreparedAgentSessionLaunch>>,
     activated_workflow_launches: Arc<Mutex<HashMap<String, WorkflowLaunchActivation>>>,
@@ -298,6 +306,8 @@ struct PreparedAgentSessionLaunch {
 struct DurableAgentSessionLaunch {
     operation: OwnedMutexGuard<()>,
     created: VersionedAgentSession,
+    /// workflow の Node の AgentSession を作ったときに、その AgentSession が作った、用意した Session の値。
+    prepared_node: Option<crate::domain::workflow::PreparedNodeSession>,
     armed: ArmedProviderLifecycle,
     executable: ResolvedProviderExecutable,
 }
@@ -332,6 +342,7 @@ impl AgentSessionLaunchUsecase {
         retention: tokio::sync::mpsc::UnboundedSender<LaunchRetention>,
         workspace_trees: Arc<dyn crate::domain::workspace_tree::WorkspaceTreeRepository>,
         session_tabs: crate::usecase::workspace_state::session_tabs::SessionTabsUsecase,
+        worktrees: Arc<dyn crate::domain::workflow::IsolatedWorktreeService>,
     ) -> Self {
         let ProviderAgentRuntime {
             availability,
@@ -351,6 +362,7 @@ impl AgentSessionLaunchUsecase {
             history,
             hook_health,
             execution_trees,
+            worktrees,
             standalone_requests: Mutex::new(StandaloneLaunchRequestRegistry::default()),
             pending_workflow_launches: Mutex::new(HashMap::new()),
             activated_workflow_launches: Arc::new(Mutex::new(HashMap::new())),
@@ -476,34 +488,25 @@ impl AgentSessionLaunchUsecase {
                 agent_session_id,
                 request,
                 tree_location,
-                ProviderSessionLaunch::New,
+                Default::default(),
+                InitialSessionLaunch::New,
             )
             .await?;
         self.spawn_prepared(pending).await
     }
 
-    pub async fn confirm_workflow_node_attachment(
-        &self,
-        agent_session_id: &str,
-    ) -> Result<(), AgentSessionLaunchUsecaseError> {
-        loop {
-            let activation = {
-                let mut launches = self.activated_workflow_launches.lock().await;
-                match launches.get(agent_session_id).cloned() {
-                    Some(WorkflowLaunchActivation::Activated(_)) => {
-                        launches.remove(agent_session_id);
-                        return Ok(());
-                    }
-                    Some(WorkflowLaunchActivation::Activating(completion)) => completion,
-                    None => return Err(AgentSessionLaunchUsecaseError::InvalidInput),
-                }
-            };
-            if !wait_for_activation(activation).await {
-                self.remove_abandoned_workflow_activation(agent_session_id)
-                    .await;
-                return Err(AgentSessionLaunchUsecaseError::Corrupt);
-            }
+    /// 起動した workflow の Node の AgentSession について、取り消しのために持っている起動の記録を手放す。
+    ///
+    /// [`Self::activate_workflow_node`] が成功した後に呼ぶ。手放した後は、[`Self::rollback_workflow_node`] が
+    /// この起動を取り消しの対象にしない。記録が既に無いときは、何もしない。保持の期限で手放された後か、
+    /// 取り消しが引き取った後である。どちらでも、手放す記録は残っていないので、失敗は無い。
+    pub async fn release_activated_workflow_node(&self, agent_session_id: &str) {
+        LaunchRetention {
+            launches: self.activated_workflow_launches.clone(),
+            session: agent_session_id.to_string(),
         }
+        .expire()
+        .await;
     }
 
     async fn remove_abandoned_workflow_activation(&self, agent_session_id: &str) {
@@ -516,40 +519,56 @@ impl AgentSessionLaunchUsecase {
         }
     }
 
+    /// 実行木が作った起動 `node_launch` から、workflow の Node の AgentSession を作り、起動の用意をする。
+    ///
+    /// 受け取るのは、実行木が作った起動の値（`NodeSessionLaunch`）そのものである。宛先の NodeExecution と、
+    /// 最初の指示は、その値から読む。呼び出し元は、宛先と指示の組み合わせを変えられない。
+    /// Session の定義の model と権限は、AgentSession を作るときに渡す。最初の起動も、会話の再開と同じく、
+    /// AgentSession が持つ値（`AgentSession::initial_launch`）で行う。
+    ///
+    /// 返すのは、作った AgentSession が、最初の指示を受け付ける前に作った、用意した Session の値
+    /// （`AgentSession::prepared_node_session`）である。実行木は、この値で接続を記録する。
     pub async fn prepare_workflow_node(
         &self,
-        request: WorkflowAgentSessionLaunchRequest,
-    ) -> Result<VersionedAgentSession, AgentSessionLaunchUsecaseError> {
+        node_launch: &crate::domain::workflow::NodeSessionLaunch,
+    ) -> Result<crate::domain::workflow::PreparedNodeSession, AgentSessionLaunchUsecaseError> {
+        let node_execution_id = node_launch.node_execution_id().as_str();
         let tree_location = AgentSessionTreeLocation::workflow_node(
-            &request.workflow_execution_id,
-            &request.node_execution_id,
+            node_launch.execution_tree_id().as_str(),
+            node_execution_id,
         )
         .map_err(|_| AgentSessionLaunchUsecaseError::InvalidInput)?;
-        let agent_session_id = issue_agent_session_id(&request.caller_request_id)?;
-        let launch =
-            ProviderSessionLaunch::new_with_initial_instruction(request.initial_instruction)
-                .map_err(|_| AgentSessionLaunchUsecaseError::InvalidInput)?
-                .with_options(crate::domain::agent_session::ProviderLaunchOptions::new(
-                    request.model,
-                    request.permission,
-                ));
+        let caller_request_id = format!("workflow-node-launch-{node_execution_id}");
+        let agent_session_id = issue_agent_session_id(&caller_request_id)?;
+        let launch = InitialSessionLaunch::new_with_initial_instruction(
+            node_launch.initial_instruction().to_owned(),
+        )
+        .map_err(|_| AgentSessionLaunchUsecaseError::InvalidInput)?;
         let pending = self
             .prepare_new_session(
                 agent_session_id.clone(),
                 AgentSessionLaunchRequest {
-                    workspace: request.workspace,
-                    worktree_path: request.worktree_path,
-                    provider: request.provider,
-                    rows: request.rows,
-                    cols: request.cols,
-                    caller_request_id: request.caller_request_id,
+                    workspace: WorkspaceIdentity::new(node_launch.workspace_worktree_path()),
+                    worktree_path: node_launch.worktree_path().to_owned(),
+                    provider: node_launch.provider(),
+                    rows: crate::usecase::agent_session::RESUMED_TERMINAL_ROWS,
+                    cols: crate::usecase::agent_session::RESUMED_TERMINAL_COLS,
+                    caller_request_id,
                     pane: None,
                 },
                 tree_location,
+                crate::domain::agent_session::ProviderLaunchOptions::new(
+                    node_launch.model().map(str::to_owned),
+                    node_launch.permission(),
+                ),
                 launch,
             )
             .await?;
-        let created = pending.durable.created.clone();
+        let prepared_node = pending
+            .durable
+            .prepared_node
+            .clone()
+            .ok_or(AgentSessionLaunchUsecaseError::Corrupt)?;
         if self
             .pending_workflow_launches
             .lock()
@@ -559,12 +578,18 @@ impl AgentSessionLaunchUsecase {
         {
             return Err(AgentSessionLaunchUsecaseError::Corrupt);
         }
-        Ok(created)
+        Ok(prepared_node)
     }
 
+    /// 用意した AgentSession `agent_session_id` を、NodeExecution `node_execution_id` の Session として起動する。
+    ///
+    /// 起動してよいかは、用意した AgentSession が決める（`AgentSession::authorize_workflow_activation`）。
+    /// `node_execution_id` が、用意したときの NodeExecution でなければ、プロセスを起こさずに
+    /// `InvalidInput` で失敗する。用意した起動は残る。
     pub async fn activate_workflow_node(
         &self,
         agent_session_id: &str,
+        node_execution_id: &str,
     ) -> Result<VersionedAgentSession, AgentSessionLaunchUsecaseError> {
         let (completion_tx, completion_rx) = watch::channel(false);
         {
@@ -577,12 +602,21 @@ impl AgentSessionLaunchUsecase {
                 WorkflowLaunchActivation::Activating(completion_rx),
             );
         }
-        let pending = match self
-            .pending_workflow_launches
-            .lock()
-            .await
-            .remove(agent_session_id)
-        {
+        let pending = {
+            let mut pending = self.pending_workflow_launches.lock().await;
+            let authorized = pending.get(agent_session_id).is_some_and(|pending| {
+                pending
+                    .durable
+                    .created
+                    .session()
+                    .authorize_workflow_activation(node_execution_id)
+                    .is_ok()
+            });
+            authorized
+                .then(|| pending.remove(agent_session_id))
+                .flatten()
+        };
+        let pending = match pending {
             Some(pending) => pending,
             None => {
                 self.activated_workflow_launches
@@ -629,7 +663,8 @@ impl AgentSessionLaunchUsecase {
         agent_session_id: String,
         request: AgentSessionLaunchRequest,
         tree_location: AgentSessionTreeLocation,
-        launch: ProviderSessionLaunch,
+        launch_options: crate::domain::agent_session::ProviderLaunchOptions,
+        launch: InitialSessionLaunch,
     ) -> Result<PreparedAgentSessionLaunch, AgentSessionLaunchUsecaseError> {
         let availability_and_lock = self.performance.start_terminal_launch_phase(
             crate::usecase::telemetry::TerminalLaunch::AvailabilityAndLock,
@@ -660,6 +695,7 @@ impl AgentSessionLaunchUsecase {
                             workspace: request.workspace.clone(),
                             worktree_path: request.worktree_path.clone(),
                             provider: request.provider,
+                            launch_options,
                             tree_location,
                             admit_initial_instruction: launch.initial_instruction().is_some(),
                         },
@@ -671,7 +707,7 @@ impl AgentSessionLaunchUsecase {
             })
             .await;
         durable_create.finish();
-        let (armed, created) = create_result?;
+        let (armed, (created, prepared_node)) = create_result?;
         if let Err(error) = self.register_created_tree(&created).await {
             self.rollback_failed_new_launch_preserving_cause(
                 &created,
@@ -681,9 +717,11 @@ impl AgentSessionLaunchUsecase {
             .await;
             return Err(error);
         }
+        let launch = created.session().initial_launch(launch);
         let durable = DurableAgentSessionLaunch {
             operation,
             created,
+            prepared_node,
             armed,
             executable,
         };
@@ -708,21 +746,42 @@ impl AgentSessionLaunchUsecase {
             .map_err(map_execution_tree_registration_error)
     }
 
+    /// 用意した AgentSession `agent_session_id` の起動を取り消し、Terminal と起動の記録を片付ける。
+    ///
+    /// 取り消す対象は、この usecase が起動の記録を持つ AgentSession である。用意しただけの起動と、
+    /// 起動した後でまだ手放していない起動（[`Self::release_activated_workflow_node`]）である。
+    /// NodeExecution に接続する前の workflow の AgentSession は、まだ保存されておらず、起動の記録にだけ在る。
+    /// 起動の記録が無ければ、取り消す対象が無いので、`InvalidInput` で失敗する。保存されている workflow の
+    /// AgentSession は、どれも NodeExecution に接続済みで、用意した起動ではないので、ここでは読まない。
+    /// 対象の起動を取り消してよいかは、その AgentSession が決める
+    /// （`AgentSession::authorize_workflow_launch_rollback`）。ここでは決めない。
+    /// `node_execution_id` が、用意したときの NodeExecution でなければ、何も片付けずに `InvalidInput` で
+    /// 失敗し、起動の記録は残る。
     pub async fn rollback_workflow_node(
         &self,
         agent_session_id: &str,
-        _caller_request_id: &str,
+        node_execution_id: &str,
     ) -> Result<(), AgentSessionLaunchUsecaseError> {
-        let pending = self
-            .pending_workflow_launches
-            .lock()
-            .await
-            .remove(agent_session_id);
+        let authorize = |session: &VersionedAgentSession| {
+            session
+                .session()
+                .authorize_workflow_launch_rollback(node_execution_id)
+                .map(|_| ())
+                .map_err(|_| AgentSessionLaunchUsecaseError::InvalidInput)
+        };
+        let pending = {
+            let mut launches = self.pending_workflow_launches.lock().await;
+            if let Some(pending) = launches.get(agent_session_id) {
+                authorize(&pending.durable.created)?;
+            }
+            launches.remove(agent_session_id)
+        };
         let activated = loop {
             let activation = {
                 let mut launches = self.activated_workflow_launches.lock().await;
                 match launches.get(agent_session_id).cloned() {
                     Some(WorkflowLaunchActivation::Activated(session)) => {
+                        authorize(&session)?;
                         launches.remove(agent_session_id);
                         break Some(*session);
                     }
@@ -746,17 +805,8 @@ impl AgentSessionLaunchUsecase {
         let session = match (pending, activated) {
             (Some(pending), _) => pending.durable.created.clone(),
             (None, Some(activated)) => activated,
-            (None, None) => self
-                .sessions
-                .find(agent_session_id)
-                .await
-                .map_err(map_session_error)?
-                .ok_or(AgentSessionLaunchUsecaseError::InvalidInput)?,
+            (None, None) => return Err(AgentSessionLaunchUsecaseError::InvalidInput),
         };
-        session
-            .session()
-            .authorize_workflow_launch_rollback()
-            .map_err(|_| AgentSessionLaunchUsecaseError::InvalidInput)?;
 
         let terminal_result = self
             .terminal
@@ -842,6 +892,7 @@ impl AgentSessionLaunchUsecase {
         let DurableAgentSessionLaunch {
             operation: _operation,
             created,
+            prepared_node: _,
             armed,
             executable: _,
         } = durable;
@@ -934,8 +985,8 @@ impl AgentSessionLaunchUsecase {
         }) {
             return Err(AgentSessionLaunchUsecaseError::InvalidInput);
         }
-        let executable = self
-            .availability
+        // provider を起動できないときは、AgentSession を作る前に失敗する。
+        self.availability
             .resolved_executable(request.provider)
             .ok_or(AgentSessionLaunchUsecaseError::ProviderUnavailable)?;
         let _operation = self
@@ -984,83 +1035,53 @@ impl AgentSessionLaunchUsecase {
             log::warn!("failed to save the Session tab after history resume: {error:?}");
             return self.pause_history_resume(&request, &agent_session_id).await;
         }
-        let slot_id = issue_lifecycle_slot_id(&request.caller_request_id)?;
-        let scope = ProviderLifecycleScope::new(associated.session().id())
-            .map_err(|_| AgentSessionLaunchUsecaseError::Corrupt)?;
-        let armed = match self
-            .lifecycle
-            .arm(slot_id, associated.session().provider(), scope)
+        // 作業場所を観測し、同じ会話でプロセスを起こせるかを AgentSession に確かめてから、起動を準備する。
+        let worktree_exists = self
+            .worktrees
+            .exists(associated.session().worktree_path())
             .await
-            .map_err(map_lifecycle_error)
-        {
-            Ok(armed) => armed,
-            Err(_) => return self.pause_history_resume(&request, &agent_session_id).await,
+            .map_err(AgentSessionLaunchUsecaseError::Technical)?;
+        let Ok(resume) = associated.session().resume_launch(worktree_exists) else {
+            return self.pause_history_resume(&request, &agent_session_id).await;
         };
-        let prepared = match self.launch_gateway.prepare(
-            &armed,
-            executable,
-            ProviderSessionLaunch::resume(&request.provider_session_id)
-                .map_err(|_| AgentSessionLaunchUsecaseError::Corrupt)?,
-            associated.session().worktree_path(),
-        ) {
-            Ok(prepared) => prepared,
-            Err(_) => {
-                self.cleanup_failed_history_resume(&request, &agent_session_id, &armed)
-                    .await?;
-                return self.pause_history_resume(&request, &agent_session_id).await;
-            }
-        };
-        let initial_hook_warning = prepared.initial_hook_warning();
-        if let Err(error) = self.terminal.spawn(
-            associated.session().terminal_surface_owner(),
-            associated.session().worktree_path(),
-            prepared.into_process(),
+        // 起こして結果を記録する手順は、Terminal を開いたときの再開と同じものを通す。
+        let slot_id = issue_lifecycle_slot_id(&request.caller_request_id)?;
+        let resumed = super::authorized_resume::AuthorizedResumeLaunch {
+            sessions: &self.sessions,
+            lifecycle: &self.lifecycle,
+            launch_gateway: &*self.launch_gateway,
+            availability: &*self.availability,
+            terminal: &*self.terminal,
+            hook_health: &self.hook_health,
+        }
+        .run(
+            &resume,
+            slot_id,
             request.rows,
             request.cols,
-        ) {
-            record_terminal_spawn_failure(&agent_session_id, &error);
-            self.cleanup_failed_history_resume(&request, &agent_session_id, &armed)
-                .await?;
+            &format!("{}.resumed", request.caller_request_id),
+        )
+        .await;
+        // プロセスを起こせなかったときは、Session を一時停止にして返す。後始末か記録が失敗したときは、
+        // その失敗を返す。
+        if let super::authorized_resume::AuthorizedResumeOutcome::NotSpawned(error) =
+            resumed.map_err(AgentSessionLaunchUsecaseError::Resume)?
+        {
+            if let super::agent_session_lifecycle::AgentSessionLifecycleUsecaseError::Terminal(
+                error,
+            ) = &error
+            {
+                record_terminal_spawn_failure(&agent_session_id, error);
+            }
             return self.pause_history_resume(&request, &agent_session_id).await;
         }
-        self.record_hook_launch(
-            associated.session().provider(),
-            armed.slot_id().as_str(),
-            initial_hook_warning,
-            &request.caller_request_id,
-        );
-        Ok(AgentSessionHistoryResumeOutcome::Open(associated))
-    }
-
-    async fn cleanup_failed_history_resume(
-        &self,
-        request: &AgentSessionHistoryResumeRequest,
-        agent_session_id: &str,
-        armed: &ArmedProviderLifecycle,
-    ) -> Result<(), AgentSessionLaunchUsecaseError> {
-        let terminal_result =
-            TerminalSurfaceOwner::session(request.workspace.clone(), agent_session_id)
-                .map_err(|_| AgentSessionLaunchUsecaseError::InvalidInput)
-                .and_then(|terminal_owner| {
-                    self.terminal
-                        .stop_preserving_checkpoint(&terminal_owner)
-                        .map_err(AgentSessionLaunchUsecaseError::Terminal)
-                });
-        let lifecycle_result = self
-            .lifecycle
-            .release(armed.slot_id(), armed.binding_id())
+        let resumed = self
+            .sessions
+            .find(&agent_session_id)
             .await
-            .map(|_| ())
-            .map_err(map_lifecycle_error);
-        let launch_result = self
-            .launch_gateway
-            .cleanup(agent_session_id)
-            .map_err(AgentSessionLaunchUsecaseError::Launch);
-
-        terminal_result?;
-        lifecycle_result?;
-        launch_result?;
-        Ok(())
+            .map_err(map_session_error)?
+            .ok_or(AgentSessionLaunchUsecaseError::Corrupt)?;
+        Ok(AgentSessionHistoryResumeOutcome::Open(resumed))
     }
 
     async fn rollback_failed_history_registration_preserving_cause(

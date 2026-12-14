@@ -27,9 +27,7 @@ use crate::domain::provider_lifecycle::{
 pub use crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecution;
 pub use crate::domain::workflow::NodeExecutionStatus;
 use crate::domain::workflow::{IsolatedWorktree, IsolatedWorktreeService, NodeFact, WorkflowError};
-use crate::domain::workflow::{
-    ManagedWorktreeService, NodeExecutionId, NodeSessionLaunch, NodeSessionService,
-};
+use crate::domain::workflow::{ManagedWorktreeService, NodeExecutionId, NodeSessionLaunch};
 pub use crate::provider_lifecycle_acceptance::{AcceptanceIngressResult, AcceptanceProvider};
 use crate::usecase::agent_session::AgentSessionUsecase;
 use crate::usecase::provider_lifecycle::{
@@ -38,6 +36,7 @@ use crate::usecase::provider_lifecycle::{
 };
 use crate::usecase::workflow::command::SubmitOutputArtifact;
 use crate::usecase::workflow::control_plane::WorkflowControlPlaneUsecase;
+use crate::usecase::workflow::NodeSessionService;
 
 use crate::usecase::workflow::WorkflowRuntimeUsecase;
 
@@ -206,7 +205,7 @@ impl WorkflowDelegateAcceptanceHost {
             .control
             .record_provider_stop(
                 ProviderExecutionTreeStopCommand {
-                    agent_session_id: node.session_id.clone().unwrap(),
+                    agent_session_id: self.connected_session(tree, node).await.unwrap(),
                     tree_id: tree.into(),
                     node_execution_id: node.id.to_string(),
                     binding_id: "binding".into(),
@@ -306,6 +305,20 @@ impl WorkflowDelegateAcceptanceHost {
         (session.worktree_path, session.provider_session_id)
     }
 
+    pub async fn connected_session(
+        &self,
+        tree: &str,
+        node: &RuntimeNodeExecution,
+    ) -> Option<String> {
+        fact_log::fold_tree_from(&FactLogReadBackend::Live(self.store.clone()), tree)
+            .await
+            .unwrap()
+            .unwrap()
+            .aggregate
+            .connected_session(&node.id)
+            .map(str::to_owned)
+    }
+
     pub async fn nodes(&self, tree: &str) -> Vec<RuntimeNodeExecution> {
         fact_log::fold_tree_from(&FactLogReadBackend::Live(self.store.clone()), tree)
             .await
@@ -373,7 +386,7 @@ impl IsolatedWorktreeService for AcceptanceWorktrees {
     async fn repository_root(&self, _path: &str) -> Result<String, WorkflowError> {
         Ok("/repo".into())
     }
-    async fn exists(&self, _path: &str) -> Result<bool, WorkflowError> {
+    async fn exists(&self, _path: &str) -> Result<bool, crate::domain::failure::TechnicalFailure> {
         Ok(false)
     }
     async fn ensure_created(
@@ -393,15 +406,27 @@ struct AcceptanceSessions {
 
 #[async_trait::async_trait]
 impl NodeSessionService for AcceptanceSessions {
-    async fn prepare(&self, launch: &NodeSessionLaunch) -> Result<String, WorkflowError> {
-        let id = launch.node_execution_id.to_string();
+    async fn prepare(
+        &self,
+        launch: &NodeSessionLaunch,
+    ) -> Result<crate::domain::workflow::PreparedNodeSession, WorkflowError> {
+        let id = launch.node_execution_id().to_string();
         self.prepared
             .lock()
             .unwrap()
-            .push((id.clone(), launch.worktree_path.clone()));
-        Ok(format!("agent-{id}"))
+            .push((id.clone(), launch.worktree_path().to_owned()));
+        Ok(
+            crate::domain::workflow::entities::workflow_execution::test_helpers::prepared_session(
+                launch,
+                format!("agent-{id}"),
+            ),
+        )
     }
-    async fn activate(&self, _: &str, node: &NodeExecutionId) -> Result<(), WorkflowError> {
+    async fn activate(
+        &self,
+        prepared: &crate::domain::workflow::PreparedNodeSession,
+    ) -> Result<(), WorkflowError> {
+        let node = prepared.node_execution_id();
         self.activated.lock().unwrap().push(node.to_string());
         Ok(())
     }
@@ -410,9 +435,7 @@ impl NodeSessionService for AcceptanceSessions {
     }
     async fn dispatch_continuation(
         &self,
-        _session: &str,
-        _child: &NodeExecutionId,
-        _instruction: &str,
+        _: &crate::domain::workflow::entities::workflow_execution::SessionContinuation,
     ) -> Result<(), WorkflowError> {
         unreachable!("adjudication has not completed")
     }
@@ -422,7 +445,10 @@ impl NodeSessionService for AcceptanceSessions {
     async fn resume(&self, _session: &str, _node: &NodeExecutionId) -> Result<(), WorkflowError> {
         unreachable!("no session recovery in this scenario")
     }
-    async fn rollback(&self, _session: &str, _node: &NodeExecutionId) -> Result<(), WorkflowError> {
+    async fn rollback(
+        &self,
+        _: &crate::domain::workflow::PreparedNodeSession,
+    ) -> Result<(), WorkflowError> {
         unreachable!("no session rollback in this scenario")
     }
 }

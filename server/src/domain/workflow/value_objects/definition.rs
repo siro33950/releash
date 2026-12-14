@@ -454,12 +454,74 @@ impl std::str::FromStr for SessionPermission {
     }
 }
 
+/// Session の定義が、同じ実行木の中の呼び出しの間で、会話を再利用するかどうか。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SessionLifetime {
+    /// 呼び出しのたびに、新しい会話で始まる。Node が終わると、プロセスを止める。
+    #[default]
+    Transient,
+    /// 同じ定義の呼び出しの間で、1 つの会話、作業場所、プロセスを使い続ける。
+    /// プロセスを止めるのは、実行木が完了したときと、アーカイブされたときである。
+    Singleton,
+}
+
+impl SessionLifetime {
+    /// 定義に書く値。
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Transient => "transient",
+            Self::Singleton => "singleton",
+        }
+    }
+}
+
+impl std::fmt::Display for SessionLifetime {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// 定義の `lifetime` に、`transient` と `singleton` 以外の値が書かれている。持つのは、書かれていた値である。
+///
+/// 文言は `invalid session lifetime '<値>'; expected one of: transient, singleton` である。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvalidSessionLifetime(pub String);
+
+impl std::fmt::Display for InvalidSessionLifetime {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "invalid session lifetime '{}'; expected one of: transient, singleton",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for InvalidSessionLifetime {}
+
+impl std::str::FromStr for SessionLifetime {
+    type Err = InvalidSessionLifetime;
+
+    /// 定義に書かれた値 `value` を読む。
+    ///
+    /// `transient` と `singleton` 以外は、[`InvalidSessionLifetime`] で失敗する。
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "transient" => Ok(Self::Transient),
+            "singleton" => Ok(Self::Singleton),
+            _ => Err(InvalidSessionLifetime(value.to_owned())),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionSpec {
     pub provider: ProviderKind,
     /// provider CLI へそのまま渡す model 指定。値域は provider CLI が定める。
     pub model: Option<String>,
     pub permission: Option<SessionPermission>,
+    /// 会話を呼び出しの間で再利用するかどうか。定義に書かれていなければ `Transient` である。
+    pub lifetime: SessionLifetime,
     pub facets: FacetRefs,
 }
 
@@ -477,6 +539,7 @@ impl Default for SessionSpec {
             provider: ProviderKind::Claude,
             model: None,
             permission: None,
+            lifetime: SessionLifetime::default(),
             facets: FacetRefs::default(),
         }
     }

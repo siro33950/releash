@@ -1,24 +1,38 @@
 use super::*;
 
 #[test]
-fn test_agent_session活動導出_stopとprocess_exitで次の指示待ちへ戻る() {
+fn test_agent_session活動導出_終了と再開は活動を保ち観測時に更新する() {
+    use crate::domain::agent_session::{AgentSessionActivity, SessionActivity};
+    // Given
+    let working = SessionActivity::default().observed(AgentSessionActivity::Working);
     let stop = NodeFact::StopReceived(StopReceivedFact {
         result_summary: None,
         token_usage: None,
     });
-    let process_exit = NodeFact::ProcessExited(ProcessExitedFact {
+    let exit = NodeFact::ProcessExited(ProcessExitedFact {
         failure_kind: None,
         exit_code: Some(0),
         result_summary: None,
         failure_reason: None,
     });
-
-    for fact in [stop, process_exit] {
-        assert_eq!(
-            AgentSessionActivity::Working.after_fact(&fact),
-            AgentSessionActivity::AwaitingInstruction
-        );
-    }
+    // When
+    let resumed = working.after_fact(&NodeFact::ResumeRequested);
+    // Then
+    assert_eq!(
+        working.after_fact(&stop).current(),
+        AgentSessionActivity::AwaitingInstruction
+    );
+    assert_eq!(working.after_fact(&exit), working);
+    assert_eq!(resumed.current(), AgentSessionActivity::Working);
+    assert!(resumed.predates_resume());
+    assert_eq!(
+        resumed.after_fact(&NodeFact::AgentActivityObserved(
+            AgentActivityObservedFact {
+                activity: AgentSessionActivity::Working
+            }
+        )),
+        working
+    );
 }
 
 #[test]
@@ -71,7 +85,10 @@ mod session_execution_tree_root_facts_tests {
         assert_eq!(facts.meta.attempt, 1);
         let NodeFact::Started(StartedFact {
             definition_id: started_id,
-            worktree: None,
+            inheritance:
+                crate::domain::workflow::value_objects::ConversationInheritance::Never {
+                    worktree: None,
+                },
             parent: None,
             root: Some(root),
         }) = &facts.started
@@ -180,4 +197,70 @@ mod session_execution_tree_root_facts_tests {
             SessionExecutionTreeRootFactsError::WorktreePath
         );
     }
+}
+
+#[test]
+fn test_会話引継ぎ_親に隔離worktreeがあっても引継元の作業場所を使う() {
+    use crate::domain::workflow::IsolatedWorktree;
+    // Given
+    let parent = ConversationInheritance::Fresh {
+        worktree: Some(IsolatedWorktree {
+            branch: "parent".into(),
+            path: "/parent".into(),
+        }),
+    };
+    let source = NodeExecutionId::new("source".into()).unwrap();
+    let inherited = IsolatedWorktree {
+        branch: "previous".into(),
+        path: "/previous".into(),
+    };
+    for (worktree, path, owns) in [
+        (InheritedWorktree::Root, "/root", false),
+        (InheritedWorktree::Own(inherited.clone()), "/previous", true),
+        (InheritedWorktree::Ancestor(inherited), "/previous", false),
+    ] {
+        // When
+        let successor = ConversationInheritance::Successor {
+            source: source.clone(),
+            worktree,
+        };
+        // Then
+        assert_eq!(
+            ConversationInheritance::effective_worktree_path("/root", [&successor, &parent]),
+            path
+        );
+        assert_eq!(successor.own_worktree().is_some(), owns);
+        assert!(successor.worktree_to_create().is_none());
+    }
+}
+
+#[test]
+fn test_続行指示_同じ実行の呼び出しとdelegate結果を別々に受理する() {
+    // Given
+    let node = NodeExecutionId::new("node".into()).unwrap();
+    let call = SessionContinuationOrigin::Call(node.clone());
+    let child = SessionContinuationOrigin::DelegateChild {
+        parent: NodeExecutionId::new("parent".into()).unwrap(),
+        child: node,
+    };
+    // When
+    let fact = SessionContinuationAdmittedFact {
+        session_id: "session".into(),
+        request_id: call.request_id("session"),
+    };
+    // Then
+    assert!(fact.admits(&call));
+    assert!(!fact.admits(&child));
+    assert_eq!(child.target().as_str(), "parent");
+}
+
+#[test]
+fn test_会話を引き継ぐ定義では新しい会話でも提出前のstopを数えない() {
+    use crate::domain::workflow::value_objects::{ConversationInheritance, StopBeforeSubmit};
+    // Given
+    let inheritance = ConversationInheritance::Fresh { worktree: None };
+    // When
+    let policy = inheritance.stop_before_submit();
+    // Then
+    assert_eq!(policy, StopBeforeSubmit::NotCounted);
 }

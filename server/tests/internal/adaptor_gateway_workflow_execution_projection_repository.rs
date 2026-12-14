@@ -1,5 +1,6 @@
 use releashd::test_support::integration::persistence::{LocalEventStore, LocalEventStoreConfig};
 use releashd::test_support::integration::platform::{workflow_services, RetryLimiter};
+use releashd::test_support::integration::workflow::ConversationInheritance;
 use releashd::test_support::integration::workflow::{
     append_single_fact, fold_execution_tree, new_definition_id, parse_workflow_yaml,
     read_tree_records, ExecutionParentRef, ExecutionStatus, ExecutionTreeId, ExecutionTreeLaunch,
@@ -29,11 +30,13 @@ async fn seed(store: &Arc<LocalEventStore>, kind: &str, empty: bool) -> Option<N
         &root,
         &NodeFact::Started(StartedFact {
             definition_id: definition.entry().clone(),
-            worktree: Some(IsolatedWorktree::for_attempt(
-                "/repo",
-                &root.node_execution_id,
-                1,
-            )),
+            inheritance: ConversationInheritance::Never {
+                worktree: Some(IsolatedWorktree::for_attempt(
+                    "/repo",
+                    &root.node_execution_id,
+                    1,
+                )),
+            },
             parent: None,
             root: Some(Box::new(TreeRootFact {
                 launched_as: ExecutionTreeLaunch::Workflow,
@@ -70,11 +73,13 @@ async fn seed(store: &Arc<LocalEventStore>, kind: &str, empty: bool) -> Option<N
         &leaf,
         &NodeFact::Started(StartedFact {
             definition_id: child_id,
-            worktree: Some(IsolatedWorktree::for_attempt(
-                "/repo",
-                &leaf.node_execution_id,
-                2,
-            )),
+            inheritance: ConversationInheritance::Never {
+                worktree: Some(IsolatedWorktree::for_attempt(
+                    "/repo",
+                    &leaf.node_execution_id,
+                    2,
+                )),
+            },
             parent: Some(parent),
             root: None,
         }),

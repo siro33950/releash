@@ -442,9 +442,7 @@ pub(crate) mod canonical_runtime_owner_snapshot_tests {
     fn insert_root(connection: &Connection, tree_id: &str, fact: &NodeFact) {
         let node_name = match fact {
             NodeFact::Started(StartedFact {
-                worktree: None,
-                root: Some(root),
-                ..
+                root: Some(root), ..
             }) => root.definition.as_ref().unwrap().entry().as_str(),
             _ => panic!("root fact must contain a definition"),
         };
@@ -529,7 +527,7 @@ pub(crate) mod canonical_runtime_owner_snapshot_tests {
         let root_id = definition.entry().clone();
         NodeFact::Started(StartedFact {
             definition_id: root_id.clone(),
-            worktree: None,
+            inheritance: Default::default(),
             parent: None,
             root: Some(Box::new(TreeRootFact {
                 repository_root: None,

@@ -45,7 +45,6 @@ pub fn admit(
         C::RenameWorkspaceSessionNode(a) => a.worktree_path.as_deref(),
         C::ApproveWorkspaceNode(a) => a.worktree_path.as_deref(),
         C::RetryWorkspaceNode(a) => a.worktree_path.as_deref(),
-        C::ResumeWorkspaceSessionNode(a) => a.worktree_path.as_deref(),
         C::CreateReviewThread(a) => a.worktree_name.as_deref(),
         C::AppendReviewComment(a) => a.worktree_name.as_deref(),
         C::ResolveReviewThread(a) => a.worktree_name.as_deref(),

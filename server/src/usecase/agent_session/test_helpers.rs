@@ -231,6 +231,9 @@ pub fn provider_runtime(
 pub struct RecordingStartedExecutionTrees {
     pub operation_lock: Arc<tokio::sync::Mutex<()>>,
     pub tree_ids: Mutex<Vec<String>>,
+    pub resume_owner:
+        Option<crate::domain::workflow::entities::workflow_execution::SessionResumeOwner>,
+    pub resume_requests: Mutex<Vec<(String, String)>>,
     pub failure: Option<StartedExecutionTreeRegistrationError>,
 }
 
@@ -278,6 +281,25 @@ impl crate::usecase::agent_session::agent_session_launch::AgentSessionExecutionT
     ) -> Result<tokio::sync::OwnedMutexGuard<()>, crate::domain::workflow::error::WorkflowError>
     {
         Ok(self.operation_lock.clone().lock_owned().await)
+    }
+
+    async fn resume_session(
+        &self,
+        tree_id: &str,
+        session_id: &str,
+    ) -> Result<
+        crate::domain::workflow::entities::workflow_execution::SessionResumeOwner,
+        crate::domain::workflow::WorkflowError,
+    > {
+        use crate::domain::workflow::entities::workflow_execution::SessionResumeOwner;
+        self.resume_requests
+            .lock()
+            .unwrap()
+            .push((tree_id.into(), session_id.into()));
+        Ok(self
+            .resume_owner
+            .clone()
+            .unwrap_or(SessionResumeOwner::AgentSession))
     }
 
     async fn restore_execution_tree(
@@ -834,6 +856,7 @@ pub fn launch_usecase_with_tree_registrar(
         tokio::sync::mpsc::unbounded_channel().0,
         crate::usecase::workspace_tree::test_support::TestWorkspaceTreeRepository::new(),
         crate::usecase::workspace_state::test_support::test_session_tabs(),
+        Arc::new(crate::usecase::workflow::test_helpers::TestWorkflowServices),
     )
 }
 

@@ -1,6 +1,7 @@
+use crate::domain::agent_session::{AgentSessionActivity, SessionActivity};
 use crate::domain::workflow::{
-    AgentSessionActivity, ExecutionParentRef, ExecutionStatus, NodeCompletionSignalState,
-    NodeExecutionStatus, NodeKindName, NodeProcessPresence,
+    ExecutionParentRef, ExecutionStatus, NodeCompletionSignalState, NodeExecutionStatus,
+    NodeKindName, NodeProcessPresence,
 };
 
 /// Canonical identity used to partition a Workspace query.
@@ -137,7 +138,8 @@ pub struct WorkspaceTreeNode {
     pub status_classification: WorkspaceNodeStatusClassification,
     pub delegate_waits_for_child: bool,
     pub background_failure: bool,
-    pub activity: Option<AgentSessionActivity>,
+    /// Session の活動と、会話を再開してからその活動を観測したか。Session の行だけが持つ。
+    pub activity: Option<SessionActivity>,
     pub error_reason: Option<String>,
     pub updated_at_bits: u64,
     pub execution_id: Option<String>,
@@ -155,7 +157,6 @@ pub struct WorkspaceTreeNode {
     pub can_rename: bool,
     pub can_approve: bool,
     pub can_retry: bool,
-    pub can_resume_session: bool,
     /// 実行木のアーカイブが、プロセスを止めることになるか。
     ///
     /// 実行木を表す節だけが true になり得る。その実行木の Node のうち、
@@ -289,7 +290,7 @@ pub enum WorkspaceStructureFact {
     NodeActivityProjected {
         execution_id: String,
         node_execution_id: String,
-        activity: AgentSessionActivity,
+        activity: SessionActivity,
     },
     NodeSessionDisplayNameProjected {
         execution_id: String,
@@ -327,7 +328,6 @@ pub enum WorkspaceStructureFact {
 pub enum WorkspaceTreeError {
     IdentityMismatch,
     DuplicateNode(String),
-    DuplicateSession(String),
     DuplicateNodeExecution(String),
     DuplicateSiblingOrder(String),
     MissingParent(String),
@@ -343,9 +343,6 @@ impl std::fmt::Display for WorkspaceTreeError {
         match self {
             Self::IdentityMismatch => formatter.write_str("workspace identity mismatch"),
             Self::DuplicateNode(id) => write!(formatter, "duplicate Workspace node: {id}"),
-            Self::DuplicateSession(id) => {
-                write!(formatter, "duplicate Workspace Session binding: {id}")
-            }
             Self::DuplicateNodeExecution(id) => {
                 write!(formatter, "duplicate Workspace node execution: {id}")
             }
@@ -385,7 +382,8 @@ pub(crate) struct WorkspaceNodeClassification {
     pub process_presence: NodeProcessPresence,
     pub delegate_waits_for_child: bool,
     pub background_failure: bool,
-    pub activity: Option<AgentSessionActivity>,
+    /// Session の活動と、会話を再開してからその活動を観測したか。Session の行だけが持つ。
+    pub activity: Option<SessionActivity>,
     pub has_session: bool,
     pub completion_signals: NodeCompletionSignalState,
     pub hidden: bool,
@@ -398,21 +396,7 @@ impl WorkspaceNodeClassification {
     ) -> WorkspaceNodeStatusClassification {
         use WorkspaceNodeStatusClassification as C;
 
-        let session = if self.kind == WorkspaceNodeKind::WorkflowSession {
-            Some(if !self.has_session {
-                C::Active
-            } else if self.process_presence == NodeProcessPresence::ConfirmedAbsent {
-                C::Idle
-            } else {
-                match self.activity.unwrap_or_default() {
-                    AgentSessionActivity::Working => C::Active,
-                    AgentSessionActivity::AwaitingAnswer => C::Attention,
-                    AgentSessionActivity::AwaitingInstruction => C::Idle,
-                }
-            })
-        } else {
-            None
-        };
+        let session = self.session_classification();
         let node = if self.background_failure || self.status == WorkspaceNodeStatus::Waiting {
             Some(C::Attention)
         } else if self.status == WorkspaceNodeStatus::Completed {
@@ -426,7 +410,7 @@ impl WorkspaceNodeClassification {
         } else if self.kind == WorkspaceNodeKind::WorkflowSession && self.has_session {
             match (
                 self.process_presence,
-                self.activity,
+                self.activity.map(SessionActivity::current),
                 self.completion_signals,
             ) {
                 (NodeProcessPresence::ConfirmedAbsent, _, _) => Some(C::Attention),
@@ -445,6 +429,39 @@ impl WorkspaceNodeClassification {
             .chain(children)
             .fold(C::Idle, C::most_severe)
     }
+
+    /// 行のうち、Session が出す表示状態を決める。Session の行でなければ None を返す。
+    ///
+    /// Session をまだ接続していない行は `Active` にする。
+    /// 接続している行は、活動から決める。`Working` は `Active`、`AwaitingAnswer` は `Attention`、
+    /// `AwaitingInstruction` は `Idle` である。
+    /// ただし、活動が `Working` でも、プロセスが居ない（`ConfirmedAbsent`）行と、会話を再開してから
+    /// 活動をまだ観測していない（`SessionActivity::predates_resume`）行は、`Attention` にする。
+    /// 応答の途中でプロセスが居なくなり、その後まだ動いていない Session だからである。
+    /// この読み替えは、ここだけにある。記録した活動は、プロセスが居なくなっても、会話を
+    /// 再開しても変わらない。
+    fn session_classification(&self) -> Option<WorkspaceNodeStatusClassification> {
+        use WorkspaceNodeStatusClassification as C;
+        if self.kind != WorkspaceNodeKind::WorkflowSession {
+            return None;
+        }
+        if !self.has_session {
+            return Some(C::Active);
+        }
+        let activity = self.activity.unwrap_or_default();
+        Some(match activity.current() {
+            AgentSessionActivity::Working
+                if self.process_presence == NodeProcessPresence::ConfirmedAbsent
+                    || activity.predates_resume() =>
+            {
+                C::Attention
+            }
+            AgentSessionActivity::Working => C::Active,
+            AgentSessionActivity::AwaitingAnswer => C::Attention,
+            AgentSessionActivity::AwaitingInstruction => C::Idle,
+        })
+    }
+
     pub(crate) fn aggregate_all(
         nodes: &[Self],
     ) -> std::collections::HashMap<String, WorkspaceNodeStatusClassification> {

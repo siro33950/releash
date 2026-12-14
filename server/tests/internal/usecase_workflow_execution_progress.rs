@@ -20,7 +20,6 @@ use releashd::test_support::integration::persistence::LocalEventStore;
 use releashd::test_support::integration::persistence::LocalEventStoreConfig;
 use releashd::test_support::integration::persistence::StdGcFileSystem;
 use releashd::test_support::integration::persistence::StoreLayout;
-use releashd::test_support::integration::process::CommandRunnerError;
 use releashd::test_support::integration::providers::ProviderKind;
 use releashd::test_support::integration::providers::{
     ProviderExecutionTreeStopCommand, ProviderExecutionTreeStopTransaction,
@@ -41,106 +40,13 @@ use releashd::test_support::integration::workflow::RuntimeExecutionState;
 use releashd::test_support::integration::workflow::SessionExecutionTreeRootFacts;
 use releashd::test_support::integration::workflow::SubmitOutputCommand;
 use releashd::test_support::integration::workflow::TestActivationGate;
-use releashd::test_support::integration::workflow::WorkflowControlPlaneUsecase;
 use releashd::test_support::integration::workflow::WorkflowError;
-use releashd::test_support::integration::workflow::WorkflowRuntimeCommandGateway;
 use releashd::test_support::integration::workflow::{CommandExit, CommandOutput, TestCommand};
 use releashd::test_support::integration::workspace::SqliteWorkspaceTreeRepository;
 use releashd::test_support::integration::workspace::WorkspaceIdentity;
 use std::sync::Arc;
 
 use releashd::test_support::integration::workflow as facts;
-
-struct FixtureSessions(Arc<dyn facts::WorkflowAgentSessionPort>);
-
-#[async_trait::async_trait]
-impl facts::NodeSessionService for FixtureSessions {
-    async fn prepare(&self, launch: &facts::NodeSessionLaunch) -> Result<String, WorkflowError> {
-        self.0
-            .prepare_workflow_agent_session(
-                &launch.workspace_worktree_path,
-                &launch.worktree_path,
-                facts::WorkflowSessionLaunchConfig {
-                    provider: launch.provider,
-                    model: launch.model.clone(),
-                    permission: launch.permission,
-                },
-                launch.execution_tree_id.as_str(),
-                launch.node_execution_id.as_str(),
-                &launch.initial_instruction,
-            )
-            .await
-            .map(|session| session.id)
-    }
-
-    async fn activate(
-        &self,
-        session_id: &str,
-        node_execution_id: &facts::NodeExecutionId,
-    ) -> Result<(), WorkflowError> {
-        self.0
-            .activate_workflow_agent_session(session_id, node_execution_id.as_str())
-            .await?;
-        if let Err(error) = self
-            .0
-            .confirm_workflow_agent_session_attachment(session_id)
-            .await
-        {
-            log::warn!(
-                "NodeExecution '{node_execution_id}': failed to release attached AgentSession '{session_id}' launch state: {error}"
-            );
-        }
-        Ok(())
-    }
-
-    async fn rollback(
-        &self,
-        session_id: &str,
-        node_execution_id: &facts::NodeExecutionId,
-    ) -> Result<(), WorkflowError> {
-        self.0
-            .rollback_workflow_agent_session(session_id, node_execution_id.as_str())
-            .await
-    }
-
-    async fn resume(
-        &self,
-        session_id: &str,
-        node_execution_id: &facts::NodeExecutionId,
-    ) -> Result<(), WorkflowError> {
-        self.0
-            .recover_workflow_agent_session_provider(session_id, node_execution_id.as_str())
-            .await
-    }
-
-    async fn dispatch_continuation(
-        &self,
-        session_id: &str,
-        child_execution_id: &facts::NodeExecutionId,
-        instruction: &str,
-    ) -> Result<(), WorkflowError> {
-        self.0
-            .dispatch_continuation(session_id, child_execution_id.as_str(), instruction)
-            .await
-    }
-
-    async fn has_recoverable_conversation(&self, session_id: &str) -> Result<bool, WorkflowError> {
-        self.0.has_recoverable_conversation(session_id).await
-    }
-
-    async fn stop(
-        &self,
-        session_id: &str,
-        node_execution_id: &facts::NodeExecutionId,
-    ) -> Result<(), WorkflowError> {
-        self.0
-            .stop_agent_session_for_terminal_node_preserving_checkpoint(
-                session_id,
-                node_execution_id.as_str(),
-            )
-            .await
-    }
-}
 
 async fn stored_meta(store: &Arc<LocalEventStore>, tree: &str, node: &str) -> facts::NodeFactMeta {
     facts::read_tree_records(store, tree)
@@ -276,7 +182,7 @@ pub async fn test_起動時recovery_gcのarchiveと直列化しarchive後に実�
         let definition = definition.load(&mut facts::new_definition_id).unwrap();
         let fact = NodeFact::Started(StartedFact {
             definition_id: definition.entry().clone(),
-            worktree: None,
+            inheritance: Default::default(),
             parent: None,
             root: Some(Box::new(TreeRootFact {
                 repository_root: Some("/repo".into()),
@@ -657,7 +563,7 @@ pub async fn test_workflow永続化_本番構成で起動から完了まで状�
             let recorded = control
                 .record_provider_stop(
                     ProviderExecutionTreeStopCommand {
-                        agent_session_id: node.session_id.clone().unwrap(),
+                        agent_session_id: snapshot.connected_session(&node.id).unwrap().to_owned(),
                         tree_id: execution_id.clone(),
                         node_execution_id: node.id.to_string(),
                         binding_id: "binding-persistence-test".into(),
@@ -1008,7 +914,7 @@ pub async fn test_実行木archive_終了済みは状態を保持しrestoreで�
                 .runtime
                 .commit_provider_stop(
                     ProviderExecutionTreeStopCommand {
-                        agent_session_id: node.session_id.clone().unwrap(),
+                        agent_session_id: state.connected_session(&node.id).unwrap().to_owned(),
                         tree_id: id.clone(),
                         node_execution_id: node.id.to_string(),
                         binding_id: "archive-complete".into(),
@@ -1165,6 +1071,7 @@ pub async fn test_実行木archive_gcは単独sessionの所属repoだけの読�
                     WorkspaceIdentity::new(path),
                     path,
                     ProviderKind::Codex,
+                    Default::default(),
                     AgentSessionTreeLocation::session_tree_root(id).unwrap(),
                 )
                 .unwrap(),
@@ -1309,7 +1216,7 @@ pub async fn test_実行木restore_同じarchive期間への並行要求は一�
 pub async fn test_worktree削除中_外部変更を拒否して読み取りと内部archiveを許可する() {
     use releashd::test_support::integration::platform::WorktreeExecutionArchiver;
     use releashd::test_support::integration::workflow::ApprovalCommand;
-    use releashd::test_support::integration::workflow::ResumeSessionNodeCommand;
+    use releashd::test_support::integration::workflow::ResumeSessionCommand;
     use releashd::test_support::integration::workflow::RetryNodeCommand;
     use releashd::test_support::integration::workflow::StartExecutionCommand;
     // Given
@@ -1355,9 +1262,9 @@ pub async fn test_worktree削除中_外部変更を拒否して読み取りと�
             .unwrap_err(),
         fixture
             .runtime
-            .resume_session_node(ResumeSessionNodeCommand {
+            .resume_session(ResumeSessionCommand {
                 execution_id: id.clone(),
-                node_execution_id: node.to_string(),
+                session_id: node.to_string(),
             })
             .await
             .unwrap_err(),
@@ -1555,8 +1462,6 @@ async fn assert_legacy_linked_worktree_gc(remove_directory: bool, remove_before_
 
 #[tokio::test]
 pub async fn test_記録からの操作_完了済み単独sessionは再開後もsubmitを拒否しstopを記録する() {
-    use releashd::test_support::integration::sessions::AgentSessionRecoveryResult;
-
     use releashd::test_support::integration::workflow::WorkflowError;
 
     // Given
@@ -1570,6 +1475,7 @@ pub async fn test_記録からの操作_完了済み単独sessionは再開後も
                 WorkspaceIdentity::new("/repo"),
                 "/repo",
                 ProviderKind::Codex,
+                Default::default(),
                 AgentSessionTreeLocation::session_tree_root(id).unwrap(),
             )
             .unwrap(),
@@ -1584,10 +1490,7 @@ pub async fn test_記録からの操作_完了済み単独sessionは再開後も
         .unwrap();
     saved.session_mut().observe_provider_process_exit(Some(1));
     let mut saved = repository.save(saved, "record-only-exit").await.unwrap();
-    saved
-        .session_mut()
-        .complete_resume(AgentSessionRecoveryResult::Succeeded)
-        .unwrap();
+    releashd::test_support::integration::sessions::complete_successful_resume(saved.session_mut());
     repository.save(saved, "record-only-resume").await.unwrap();
     let control = fixture.restarted_host().control_plane;
     // When
@@ -2535,7 +2438,7 @@ pub async fn test_記録からのretry_外部writerが作った最新attemptを�
             next,
             NodeFact::Started(facts::StartedFact {
                 definition_id: node.definition_id.clone(),
-                worktree: None,
+                inheritance: Default::default(),
                 parent: node.parent.clone(),
                 root: None,
             }),
@@ -2828,7 +2731,7 @@ pub async fn test_command起動失敗競合_最新attemptへ保存し終端や�
                             next,
                             NodeFact::Started(facts::StartedFact {
                                 definition_id: node.definition_id.clone(),
-                                worktree: None,
+                                inheritance: Default::default(),
                                 parent: None,
                                 root: None,
                             }),
@@ -3118,7 +3021,7 @@ pub async fn test_session準備競合_最新記録で紐付けを再評価し準
             _ => None,
         };
         assert_eq!(
-            latest.node_execution(&target.id).unwrap().session_id,
+            latest.connected_session(&target.id).map(str::to_owned),
             expected
         );
     }
@@ -3512,6 +3415,7 @@ pub async fn test_provider停止_完了済みworkflowと単独sessionはプロ�
                 WorkspaceIdentity::new(EFFECT_WORKTREE_PATH),
                 EFFECT_WORKTREE_PATH,
                 ProviderKind::Codex,
+                Default::default(),
                 AgentSessionTreeLocation::session_tree_root(standalone_id).unwrap(),
             )
             .unwrap(),
@@ -3848,13 +3752,14 @@ pub(crate) mod workflow_host_tests {
     use releashd::test_support::integration::workflow::ManagedWorktreeService;
     use releashd::test_support::integration::workflow::NodeExecutionStatus;
     use releashd::test_support::integration::workflow::NodeKindName;
-    use releashd::test_support::integration::workflow::NodeSessionInfo;
+    use releashd::test_support::integration::workflow::NodeSessionService;
     use releashd::test_support::integration::workflow::RuntimeExecutionState;
-    use releashd::test_support::integration::workflow::WorkflowAgentSessionPort;
     use releashd::test_support::integration::workflow::WorkflowDefinitionContent;
-    use releashd::test_support::integration::workflow::WorkflowRuntimeCommandGateway;
     use releashd::test_support::integration::workflow::WorkflowRuntimeDependencies;
-    use releashd::test_support::integration::workflow::WorkflowSessionLaunchConfig;
+    use releashd::test_support::integration::workflow::{
+        prepared_session, NodeSessionLaunch, PreparedNodeSession, SessionContinuation,
+    };
+
     use releashd::test_support::integration::workspace::SqliteWorkspaceTreeRepository;
     use std::sync::Arc;
 
@@ -3866,7 +3771,6 @@ pub(crate) mod workflow_host_tests {
     use releashd::test_support::integration::workflow::NodeKind;
     use releashd::test_support::integration::workflow::SequenceSpec;
     use releashd::test_support::integration::workflow::SessionExecutionTreeRootFacts;
-    use releashd::test_support::integration::workflow::SessionPermission;
     use releashd::test_support::integration::workflow::SessionSpec;
     use releashd::test_support::integration::workflow::StartedFact;
     use releashd::test_support::integration::workflow::TreeRootFact;
@@ -3921,7 +3825,7 @@ pub(crate) mod workflow_host_tests {
                     Some(store.clone()),
                 );
                 let host = Arc::new(crate::workflow_execution_progress_fixture::ProgressFixture::new(
-                directory.path(), app.clone(), Arc::new(crate::usecase_workflow_execution_progress::FixtureSessions(Arc::new(FailingWorkflowAgentSessions))), Arc::new(crate::usecase_workflow_execution_progress_test_helpers::TestWorktrees::default()), Arc::new(AcceptingWorktreeResolver),
+                directory.path(), app.clone(), Arc::new(FailingWorkflowAgentSessions), Arc::new(crate::usecase_workflow_execution_progress_test_helpers::TestWorktrees::default()), Arc::new(AcceptingWorktreeResolver),
                 Arc::new(releashd::test_support::integration::workflow::WorkflowNodeProcesses::default()),
             ));
                 let node_name = if parent.is_empty() { "main" } else { "run" };
@@ -4332,9 +4236,7 @@ pub(crate) mod workflow_host_tests {
         let host = crate::workflow_execution_progress_fixture::ProgressFixture::new(
             directory.path(),
             app.clone(),
-            Arc::new(crate::usecase_workflow_execution_progress::FixtureSessions(
-                Arc::new(FailingWorkflowAgentSessions),
-            )),
+            Arc::new(FailingWorkflowAgentSessions),
             Arc::new(
                 crate::usecase_workflow_execution_progress_test_helpers::TestWorktrees::default(),
             ),
@@ -4396,14 +4298,10 @@ nodes:
             restored.aggregate.node_executions.last().unwrap().status,
             NodeExecutionStatus::Running
         );
-        assert!(restored
-            .aggregate
-            .node_executions
-            .last()
-            .unwrap()
-            .can_retry(
-                releashd::test_support::integration::workflow::NodeProcessPresence::ConfirmedAbsent
-            ));
+        assert!(restored.aggregate.can_retry_node(
+            restored.aggregate.node_executions.last().unwrap(),
+            releashd::test_support::integration::workflow::NodeProcessPresence::ConfirmedAbsent
+        ));
     }
 
     #[tokio::test]
@@ -4420,9 +4318,7 @@ nodes:
         let host = crate::workflow_execution_progress_fixture::ProgressFixture::new(
             directory.path(),
             app.clone(),
-            Arc::new(crate::usecase_workflow_execution_progress::FixtureSessions(
-                Arc::new(FailingWorkflowAgentSessions),
-            )),
+            Arc::new(FailingWorkflowAgentSessions),
             Arc::new(
                 crate::usecase_workflow_execution_progress_test_helpers::TestWorktrees::default(),
             ),
@@ -4501,76 +4397,55 @@ nodes:
             .find(|node| node.node_name == "run")
             .unwrap();
         assert_eq!(failed.status, NodeExecutionStatus::Running);
-        assert!(failed.can_retry(
+        assert!(restored.aggregate.can_retry_node(
+            failed,
             releashd::test_support::integration::workflow::NodeProcessPresence::ConfirmedAbsent
         ));
     }
 
     #[async_trait::async_trait]
-    impl WorkflowAgentSessionPort for FailingWorkflowAgentSessions {
+    impl NodeSessionService for FailingWorkflowAgentSessions {
         async fn has_recoverable_conversation(&self, _id: &str) -> Result<bool, WorkflowError> {
             Ok(true)
         }
 
-        async fn prepare_workflow_agent_session(
+        async fn prepare(
             &self,
-            _workspace_worktree_path: &str,
-            _worktree_path: &str,
-            _config: WorkflowSessionLaunchConfig,
-            _workflow_execution_id: &str,
-            _node_execution_id: &str,
-            _initial_instruction: &str,
-        ) -> Result<NodeSessionInfo, WorkflowError> {
+            _: &NodeSessionLaunch,
+        ) -> Result<PreparedNodeSession, WorkflowError> {
             Err(WorkflowError::AgentSessionRejected(
                 "intentional prepare failure".to_string(),
             ))
         }
 
-        async fn activate_workflow_agent_session(
-            &self,
-            _node_session_id: &str,
-            _node_execution_id: &str,
-        ) -> Result<(), WorkflowError> {
-            unreachable!()
-        }
-
-        async fn confirm_workflow_agent_session_attachment(
-            &self,
-            _node_session_id: &str,
-        ) -> Result<(), WorkflowError> {
+        async fn activate(&self, _: &PreparedNodeSession) -> Result<(), WorkflowError> {
             unreachable!()
         }
 
         async fn dispatch_continuation(
             &self,
-            _node_session_id: &str,
-            _child_execution_id: &str,
-            _instruction: &str,
+            _: &SessionContinuation,
         ) -> Result<(), WorkflowError> {
             panic!("unexpected delegate continuation")
         }
 
-        async fn recover_workflow_agent_session_provider(
+        async fn resume(
             &self,
             _node_session_id: &str,
-            _node_execution_id: &str,
+            _node_execution_id: &releashd::test_support::integration::workflow::NodeExecutionId,
         ) -> Result<(), WorkflowError> {
             unreachable!()
         }
 
-        async fn stop_agent_session_for_terminal_node_preserving_checkpoint(
+        async fn stop(
             &self,
             _node_session_id: &str,
-            _node_execution_id: &str,
+            _node_execution_id: &releashd::test_support::integration::workflow::NodeExecutionId,
         ) -> Result<(), WorkflowError> {
             unreachable!()
         }
 
-        async fn rollback_workflow_agent_session(
-            &self,
-            _node_session_id: &str,
-            _node_execution_id: &str,
-        ) -> Result<(), WorkflowError> {
+        async fn rollback(&self, _: &PreparedNodeSession) -> Result<(), WorkflowError> {
             unreachable!()
         }
     }
@@ -4583,7 +4458,7 @@ nodes:
             provider_running_checks: Arc<std::sync::Mutex<Vec<(String, String)>>>,
             recovery_fails: Arc<std::sync::atomic::AtomicBool>,
             failing_agent_session_id: String,
-        ) -> Arc<dyn WorkflowAgentSessionPort> {
+        ) -> Arc<dyn NodeSessionService> {
             Arc::new(RecordingWorkflowAgentSessions {
                 stop_calls,
                 prepare_calls: Arc::new(std::sync::Mutex::new(Vec::new())),
@@ -4601,31 +4476,25 @@ nodes:
         }
 
         #[async_trait::async_trait]
-        impl WorkflowAgentSessionPort for StopDuringActivationWorkflowAgentSessions {
+        impl NodeSessionService for StopDuringActivationWorkflowAgentSessions {
             async fn has_recoverable_conversation(&self, _id: &str) -> Result<bool, WorkflowError> {
                 Ok(true)
             }
 
-            async fn prepare_workflow_agent_session(
+            async fn prepare(
                 &self,
-                _workspace_worktree_path: &str,
-                _worktree_path: &str,
-                _config: WorkflowSessionLaunchConfig,
-                workflow_execution_id: &str,
-                _node_execution_id: &str,
-                _initial_instruction: &str,
-            ) -> Result<NodeSessionInfo, WorkflowError> {
-                *self.execution_id.lock().unwrap() = Some(workflow_execution_id.to_string());
-                Ok(NodeSessionInfo {
-                    id: EFFECT_AGENT_SESSION_ID.to_string(),
-                })
+                launch: &NodeSessionLaunch,
+            ) -> Result<PreparedNodeSession, WorkflowError> {
+                *self.execution_id.lock().unwrap() = Some(launch.execution_tree_id().to_string());
+                Ok(prepared_session(
+                    launch,
+                    EFFECT_AGENT_SESSION_ID.to_string(),
+                ))
             }
 
-            async fn activate_workflow_agent_session(
-                &self,
-                node_session_id: &str,
-                node_execution_id: &str,
-            ) -> Result<(), WorkflowError> {
+            async fn activate(&self, prepared: &PreparedNodeSession) -> Result<(), WorkflowError> {
+                let node_session_id = prepared.session_id();
+                let node_execution_id = prepared.node_execution_id();
                 self.activation_count
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let control_plane = self
@@ -4659,13 +4528,7 @@ nodes:
                     WorkflowError::InvalidState(format!(
                         "provider Stop during activation was rejected: {error}"
                     ))
-                })
-            }
-
-            async fn confirm_workflow_agent_session_attachment(
-                &self,
-                _node_session_id: &str,
-            ) -> Result<(), WorkflowError> {
+                })?;
                 assert_eq!(
                     self.activation_count
                         .load(std::sync::atomic::Ordering::SeqCst),
@@ -4678,34 +4541,28 @@ nodes:
 
             async fn dispatch_continuation(
                 &self,
-                _node_session_id: &str,
-                _child_execution_id: &str,
-                _instruction: &str,
+                _: &SessionContinuation,
             ) -> Result<(), WorkflowError> {
                 panic!("unexpected delegate continuation")
             }
 
-            async fn recover_workflow_agent_session_provider(
+            async fn resume(
                 &self,
                 _node_session_id: &str,
-                _node_execution_id: &str,
+                _node_execution_id: &releashd::test_support::integration::workflow::NodeExecutionId,
             ) -> Result<(), WorkflowError> {
                 Ok(())
             }
 
-            async fn stop_agent_session_for_terminal_node_preserving_checkpoint(
+            async fn stop(
                 &self,
                 _node_session_id: &str,
-                _node_execution_id: &str,
+                _node_execution_id: &releashd::test_support::integration::workflow::NodeExecutionId,
             ) -> Result<(), WorkflowError> {
                 Ok(())
             }
 
-            async fn rollback_workflow_agent_session(
-                &self,
-                _node_session_id: &str,
-                _node_execution_id: &str,
-            ) -> Result<(), WorkflowError> {
+            async fn rollback(&self, _: &PreparedNodeSession) -> Result<(), WorkflowError> {
                 Ok(())
             }
         }
@@ -4727,30 +4584,24 @@ nodes:
         }
 
         #[async_trait::async_trait]
-        impl WorkflowAgentSessionPort for OrderedWorkflowAgentSessions {
+        impl NodeSessionService for OrderedWorkflowAgentSessions {
             async fn has_recoverable_conversation(&self, _id: &str) -> Result<bool, WorkflowError> {
                 Ok(true)
             }
 
-            async fn prepare_workflow_agent_session(
+            async fn prepare(
                 &self,
-                _workspace_worktree_path: &str,
-                _worktree_path: &str,
-                _config: WorkflowSessionLaunchConfig,
-                _workflow_execution_id: &str,
-                node_execution_id: &str,
-                _initial_instruction: &str,
-            ) -> Result<NodeSessionInfo, WorkflowError> {
-                Ok(NodeSessionInfo {
-                    id: format!("agent-session-{node_execution_id}"),
-                })
+                launch: &NodeSessionLaunch,
+            ) -> Result<PreparedNodeSession, WorkflowError> {
+                Ok(prepared_session(
+                    launch,
+                    format!("agent-session-{}", launch.node_execution_id()),
+                ))
             }
 
-            async fn activate_workflow_agent_session(
-                &self,
-                node_session_id: &str,
-                node_execution_id: &str,
-            ) -> Result<(), WorkflowError> {
+            async fn activate(&self, prepared: &PreparedNodeSession) -> Result<(), WorkflowError> {
+                let node_session_id = prepared.session_id();
+                let node_execution_id = prepared.node_execution_id();
                 self.calls
                     .lock()
                     .unwrap()
@@ -4761,34 +4612,25 @@ nodes:
                 Ok(())
             }
 
-            async fn confirm_workflow_agent_session_attachment(
-                &self,
-                _node_session_id: &str,
-            ) -> Result<(), WorkflowError> {
-                Ok(())
-            }
-
             async fn dispatch_continuation(
                 &self,
-                _node_session_id: &str,
-                _child_execution_id: &str,
-                _instruction: &str,
+                _: &SessionContinuation,
             ) -> Result<(), WorkflowError> {
                 panic!("unexpected delegate continuation")
             }
 
-            async fn recover_workflow_agent_session_provider(
+            async fn resume(
                 &self,
                 _node_session_id: &str,
-                _node_execution_id: &str,
+                _node_execution_id: &releashd::test_support::integration::workflow::NodeExecutionId,
             ) -> Result<(), WorkflowError> {
                 Ok(())
             }
 
-            async fn stop_agent_session_for_terminal_node_preserving_checkpoint(
+            async fn stop(
                 &self,
                 node_session_id: &str,
-                node_execution_id: &str,
+                node_execution_id: &releashd::test_support::integration::workflow::NodeExecutionId,
             ) -> Result<(), WorkflowError> {
                 self.calls.lock().unwrap().push(RuntimeEffectCall::Stop {
                     node_execution_id: node_execution_id.to_string(),
@@ -4797,11 +4639,7 @@ nodes:
                 Ok(())
             }
 
-            async fn rollback_workflow_agent_session(
-                &self,
-                _node_session_id: &str,
-                _node_execution_id: &str,
-            ) -> Result<(), WorkflowError> {
+            async fn rollback(&self, _: &PreparedNodeSession) -> Result<(), WorkflowError> {
                 Ok(())
             }
         }
@@ -4809,71 +4647,50 @@ nodes:
         struct NeverResolvingStopWorkflowAgentSessions;
 
         #[async_trait::async_trait]
-        impl WorkflowAgentSessionPort for NeverResolvingStopWorkflowAgentSessions {
+        impl NodeSessionService for NeverResolvingStopWorkflowAgentSessions {
             async fn has_recoverable_conversation(&self, _id: &str) -> Result<bool, WorkflowError> {
                 Ok(true)
             }
 
-            async fn prepare_workflow_agent_session(
+            async fn prepare(
                 &self,
-                _workspace_worktree_path: &str,
-                _worktree_path: &str,
-                _config: WorkflowSessionLaunchConfig,
-                _workflow_execution_id: &str,
-                _node_execution_id: &str,
-                _initial_instruction: &str,
-            ) -> Result<NodeSessionInfo, WorkflowError> {
-                Ok(NodeSessionInfo {
-                    id: EFFECT_AGENT_SESSION_ID.to_string(),
-                })
+                launch: &NodeSessionLaunch,
+            ) -> Result<PreparedNodeSession, WorkflowError> {
+                Ok(prepared_session(
+                    launch,
+                    EFFECT_AGENT_SESSION_ID.to_string(),
+                ))
             }
 
-            async fn activate_workflow_agent_session(
-                &self,
-                _node_session_id: &str,
-                _node_execution_id: &str,
-            ) -> Result<(), WorkflowError> {
-                Ok(())
-            }
-
-            async fn confirm_workflow_agent_session_attachment(
-                &self,
-                _node_session_id: &str,
-            ) -> Result<(), WorkflowError> {
+            async fn activate(&self, _: &PreparedNodeSession) -> Result<(), WorkflowError> {
                 Ok(())
             }
 
             async fn dispatch_continuation(
                 &self,
-                _node_session_id: &str,
-                _child_execution_id: &str,
-                _instruction: &str,
+                _: &SessionContinuation,
             ) -> Result<(), WorkflowError> {
                 panic!("unexpected delegate continuation")
             }
 
-            async fn recover_workflow_agent_session_provider(
+            async fn resume(
                 &self,
                 _node_session_id: &str,
-                _node_execution_id: &str,
+                _node_execution_id: &releashd::test_support::integration::workflow::NodeExecutionId,
             ) -> Result<(), WorkflowError> {
                 Ok(())
             }
 
-            async fn stop_agent_session_for_terminal_node_preserving_checkpoint(
+            async fn stop(
                 &self,
                 _node_session_id: &str,
-                _node_execution_id: &str,
+                _node_execution_id: &releashd::test_support::integration::workflow::NodeExecutionId,
             ) -> Result<(), WorkflowError> {
                 std::future::pending::<()>().await;
                 unreachable!()
             }
 
-            async fn rollback_workflow_agent_session(
-                &self,
-                _node_session_id: &str,
-                _node_execution_id: &str,
-            ) -> Result<(), WorkflowError> {
+            async fn rollback(&self, _: &PreparedNodeSession) -> Result<(), WorkflowError> {
                 Ok(())
             }
         }
@@ -4922,7 +4739,7 @@ nodes:
 
         async fn runtime_effect_fixture_with_sessions(
             completion: NodeCompletion,
-            sessions: Arc<dyn WorkflowAgentSessionPort>,
+            sessions: Arc<dyn NodeSessionService>,
             stop_calls: Arc<std::sync::Mutex<Vec<(String, String)>>>,
         ) -> RuntimeEffectFixture {
             let directory = tempfile::tempdir().unwrap();
@@ -4939,7 +4756,7 @@ nodes:
                 store.clone(),
             ));
             let host = Arc::new(crate::workflow_execution_progress_fixture::ProgressFixture::new(
-                directory.path(), app.clone(), Arc::new(crate::usecase_workflow_execution_progress::FixtureSessions(sessions)), Arc::new(
+                directory.path(), app.clone(), sessions, Arc::new(
                     crate::usecase_workflow_execution_progress_test_helpers::TestWorktrees::default(
                     ),
                 ), Arc::new(AcceptingWorktreeResolver),
@@ -4948,6 +4765,7 @@ nodes:
             let nodes = vec![NodeDefinition {
                 name: EFFECT_NODE_NAME.to_string(),
                 kind: NodeKind::Session(SessionSpec {
+                    lifetime: Default::default(),
                     provider: ProviderKind::Codex,
                     model: None,
                     permission: None,
@@ -4994,7 +4812,10 @@ nodes:
                 NodeExecutionStatus::Running,
                 "unexpected activation state"
             );
-            assert_eq!(node.session_id.as_deref(), Some(EFFECT_AGENT_SESSION_ID));
+            assert_eq!(
+                snapshot.connected_session(&node.id),
+                Some(EFFECT_AGENT_SESSION_ID)
+            );
             let control_plane = host.control_plane.clone();
             RuntimeEffectFixture {
                 app,
@@ -5023,9 +4844,9 @@ nodes:
             ));
             let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
             let host = Arc::new(crate::workflow_execution_progress_fixture::ProgressFixture::new(
-                directory.path(), app.clone(), Arc::new(crate::usecase_workflow_execution_progress::FixtureSessions(Arc::new(OrderedWorkflowAgentSessions {
+                directory.path(), app.clone(), Arc::new(OrderedWorkflowAgentSessions {
                     calls: calls.clone(),
-                }))), Arc::new(
+                }), Arc::new(
                     crate::usecase_workflow_execution_progress_test_helpers::TestWorktrees::default(
                     ),
                 ), Arc::new(AcceptingWorktreeResolver),
@@ -5034,6 +4855,7 @@ nodes:
             let session_node = |name: &str| NodeDefinition {
                 name: name.to_string(),
                 kind: NodeKind::Session(SessionSpec {
+                    lifetime: Default::default(),
                     provider: ProviderKind::Codex,
                     model: None,
                     permission: None,
@@ -5087,7 +4909,7 @@ nodes:
                 .unwrap();
             assert_eq!(first.status, NodeExecutionStatus::Running);
             let first_node_execution_id = first.id.clone();
-            let first_agent_session_id = first.session_id.clone().unwrap();
+            let first_agent_session_id = snapshot.connected_session(&first.id).unwrap().to_owned();
             let control_plane = host.control_plane.clone();
             SequentialRuntimeEffectFixture {
                 _app: app,
@@ -5195,6 +5017,7 @@ nodes:
                         WorkspaceIdentity::new(EFFECT_WORKTREE_PATH),
                         EFFECT_WORKTREE_PATH,
                         ProviderKind::Codex,
+                        Default::default(),
                         AgentSessionTreeLocation::session_tree_root(session_id).unwrap(),
                     )
                     .unwrap(),
@@ -5241,6 +5064,7 @@ nodes:
                         WorkspaceIdentity::new(EFFECT_WORKTREE_PATH),
                         EFFECT_WORKTREE_PATH,
                         ProviderKind::Codex,
+                        Default::default(),
                         AgentSessionTreeLocation::session_tree_root(session_id).unwrap(),
                     )
                     .unwrap(),
@@ -5305,12 +5129,12 @@ nodes:
             let backend = releashd::test_support::integration::workflow::FactLogReadBackend::Live(
                 fixture.store.clone(),
             );
-            let folded =
-                releashd::test_support::integration::workflow::fold_tree_from(&backend, session_id)
-                    .await
-                    .unwrap()
-                    .unwrap();
+            let folded = releashd::test_support::integration::workflow::folded_session_tree(
+                &backend, session_id,
+            )
+            .await;
             let node = folded
+                .tree()
                 .aggregate
                 .node_executions
                 .iter()
@@ -5322,7 +5146,7 @@ nodes:
             );
             assert_eq!(node.status, NodeExecutionStatus::Completed);
             assert_eq!(
-                folded.session_activities[session_id],
+                folded.sessions()[session_id].activity().current(),
                 releashd::test_support::integration::workflow::AgentSessionActivity::AwaitingInstruction
             );
             let workspace_node =
@@ -5345,7 +5169,7 @@ nodes:
             );
 
             let restarted = crate::workflow_execution_progress_fixture::ProgressFixture::new(
-                fixture._directory.path(), fixture.app.clone(), Arc::new(crate::usecase_workflow_execution_progress::FixtureSessions(Arc::new(FailingWorkflowAgentSessions))), Arc::new(releashd::test_support::integration::workflow::RepositoryIsolatedWorktreeGateway), Arc::new(UnusedWorktreeResolver),
+                fixture._directory.path(), fixture.app.clone(), Arc::new(FailingWorkflowAgentSessions), Arc::new(releashd::test_support::integration::workflow::RepositoryIsolatedWorktreeGateway), Arc::new(UnusedWorktreeResolver),
                 Arc::new(releashd::test_support::integration::workflow::WorkflowNodeProcesses::default()),
             );
             crate::usecase_workflow_execution_progress_test_helpers::reconcile_startup(
@@ -5356,11 +5180,12 @@ nodes:
             .unwrap();
 
             let restarted_fold =
-                releashd::test_support::integration::workflow::fold_tree_from(&backend, session_id)
-                    .await
-                    .unwrap()
-                    .unwrap();
+                releashd::test_support::integration::workflow::folded_session_tree(
+                    &backend, session_id,
+                )
+                .await;
             let restarted_node = restarted_fold
+                .tree()
                 .aggregate
                 .node_executions
                 .iter()
@@ -5371,7 +5196,7 @@ nodes:
                 releashd::test_support::integration::workflow::NodeCompletionSignalState::Pending
             );
             assert_eq!(
-                restarted_fold.session_activities[session_id],
+                restarted_fold.sessions()[session_id].activity().current(),
                 releashd::test_support::integration::workflow::AgentSessionActivity::AwaitingInstruction
             );
             assert_eq!(
@@ -5414,6 +5239,7 @@ nodes:
                         WorkspaceIdentity::new(EFFECT_WORKTREE_PATH),
                         EFFECT_WORKTREE_PATH,
                         ProviderKind::Codex,
+                        Default::default(),
                         AgentSessionTreeLocation::session_tree_root(session_id).unwrap(),
                     )
                     .unwrap(),
@@ -5470,7 +5296,7 @@ nodes:
                 confirmation_count: std::sync::atomic::AtomicUsize::new(0),
             });
             let host = Arc::new(crate::workflow_execution_progress_fixture::ProgressFixture::new(
-                directory.path(), app.clone(), Arc::new(crate::usecase_workflow_execution_progress::FixtureSessions(sessions.clone())), Arc::new(
+                directory.path(), app.clone(), sessions.clone(), Arc::new(
                     crate::usecase_workflow_execution_progress_test_helpers::TestWorktrees::default(
                     ),
                 ), Arc::new(AcceptingWorktreeResolver),
@@ -5484,6 +5310,7 @@ nodes:
                 nodes: vec![NodeDefinition {
                     name: "main".to_string(),
                     kind: NodeKind::Session(SessionSpec {
+                        lifetime: Default::default(),
                         provider: ProviderKind::Codex,
                         model: None,
                         permission: None,
@@ -5526,7 +5353,10 @@ nodes:
                 node.completion_signals,
                 releashd::test_support::integration::workflow::NodeCompletionSignalState::StopReceived
             );
-            assert_eq!(node.session_id.as_deref(), Some(EFFECT_AGENT_SESSION_ID));
+            assert_eq!(
+                snapshot.connected_session(&node.id),
+                Some(EFFECT_AGENT_SESSION_ID)
+            );
             assert_eq!(
                 sessions
                     .confirmation_count
@@ -5572,6 +5402,7 @@ nodes:
                         WorkspaceIdentity::new(EFFECT_WORKTREE_PATH),
                         EFFECT_WORKTREE_PATH,
                         ProviderKind::Codex,
+                        Default::default(),
                         AgentSessionTreeLocation::session_tree_root(standalone_id).unwrap(),
                     )
                     .unwrap(),
@@ -5680,6 +5511,7 @@ nodes:
                         WorkspaceIdentity::new(EFFECT_WORKTREE_PATH),
                         EFFECT_WORKTREE_PATH,
                         ProviderKind::Codex,
+                        Default::default(),
                         AgentSessionTreeLocation::session_tree_root(session_id).unwrap(),
                     )
                     .unwrap(),
@@ -5688,13 +5520,13 @@ nodes:
                 .await
                 .unwrap();
             let host = Arc::new(crate::workflow_execution_progress_fixture::ProgressFixture::new(
-                directory.path(), app.clone(), Arc::new(crate::usecase_workflow_execution_progress::FixtureSessions(Arc::new(RecordingWorkflowAgentSessions {
+                directory.path(), app.clone(), Arc::new(RecordingWorkflowAgentSessions {
                     stop_calls: Arc::new(std::sync::Mutex::new(Vec::new())),
                     prepare_calls: Arc::new(std::sync::Mutex::new(Vec::new())),
                     provider_running_checks: Arc::new(std::sync::Mutex::new(Vec::new())),
                     recovery_fails: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                     failing_agent_session_id: String::new(),
-                }))), Arc::new(
+                }), Arc::new(
                     crate::usecase_workflow_execution_progress_test_helpers::TestWorktrees::default(
                     ),
                 ), Arc::new(AcceptingWorktreeResolver),
@@ -5711,6 +5543,7 @@ nodes:
                 nodes: vec![NodeDefinition {
                     name: "main".to_string(),
                     kind: NodeKind::Session(SessionSpec {
+                        lifetime: Default::default(),
                         provider: ProviderKind::Codex,
                         model: None,
                         permission: None,
@@ -5904,7 +5737,7 @@ nodes:
             assert_eq!(second.status, NodeExecutionStatus::Running);
             let activate = RuntimeEffectCall::Activate {
                 node_execution_id: second.id.to_string(),
-                agent_session_id: second.session_id.clone().unwrap(),
+                agent_session_id: snapshot.connected_session(&second.id).unwrap().to_owned(),
             };
             assert!(
                 fixture.calls.lock().unwrap().contains(&activate),
@@ -6202,6 +6035,7 @@ nodes:
                         WorkspaceIdentity::new("/repo/session-startup"),
                         "/repo/session-startup",
                         ProviderKind::Codex,
+                        Default::default(),
                         AgentSessionTreeLocation::session_tree_root(session_id).unwrap(),
                     )
                     .unwrap(),
@@ -6231,7 +6065,7 @@ nodes:
                 store.clone(),
             ));
             let host = crate::workflow_execution_progress_fixture::ProgressFixture::new(
-                directory.path(), app.clone(), Arc::new(crate::usecase_workflow_execution_progress::FixtureSessions(Arc::new(FailingWorkflowAgentSessions))), Arc::new(releashd::test_support::integration::workflow::RepositoryIsolatedWorktreeGateway), Arc::new(UnusedWorktreeResolver),
+                directory.path(), app.clone(), Arc::new(FailingWorkflowAgentSessions), Arc::new(releashd::test_support::integration::workflow::RepositoryIsolatedWorktreeGateway), Arc::new(UnusedWorktreeResolver),
                 Arc::new(releashd::test_support::integration::workflow::WorkflowNodeProcesses::default()),
             );
 
@@ -6288,6 +6122,7 @@ nodes:
                     NodeDefinition {
                         name: "impl".to_string(),
                         kind: NodeKind::Session(SessionSpec {
+                            lifetime: Default::default(),
                             provider: ProviderKind::Codex,
                             model: None,
                             permission: None,
@@ -6323,7 +6158,7 @@ nodes:
                 &root_meta,
                 &NodeFact::Started(StartedFact {
                     definition_id: definition.entry().clone(),
-                    worktree: None,
+                    inheritance: Default::default(),
                     parent: None,
                     root: Some(Box::new(TreeRootFact {
                         repository_root: None,
@@ -6361,7 +6196,7 @@ nodes:
                 &child_meta,
                 &NodeFact::Started(StartedFact {
                     definition_id: child_definition,
-                    worktree: None,
+                    inheritance: Default::default(),
                     parent: Some(ExecutionParentRef::sequence_child(
                         releashd::test_support::integration::workflow::NodeExecutionId::new(
                             tree_id.into(),
@@ -6441,7 +6276,7 @@ nodes:
                 store.clone(),
             ));
             let host = crate::workflow_execution_progress_fixture::ProgressFixture::new(
-                directory.path(), app.clone(), Arc::new(crate::usecase_workflow_execution_progress::FixtureSessions(Arc::new(FailingWorkflowAgentSessions))), Arc::new(releashd::test_support::integration::workflow::RepositoryIsolatedWorktreeGateway), Arc::new(UnusedWorktreeResolver),
+                directory.path(), app.clone(), Arc::new(FailingWorkflowAgentSessions), Arc::new(releashd::test_support::integration::workflow::RepositoryIsolatedWorktreeGateway), Arc::new(UnusedWorktreeResolver),
                 Arc::new(releashd::test_support::integration::workflow::WorkflowNodeProcesses::default()),
             );
 
@@ -6494,9 +6329,7 @@ nodes:
             .unwrap()
             .started;
             let NodeFact::Started(StartedFact {
-                worktree: None,
-                root: Some(root),
-                ..
+                root: Some(root), ..
             }) = &mut fact
             else {
                 unreachable!();
@@ -6539,7 +6372,7 @@ nodes:
                 store.clone(),
             ));
             let host = crate::workflow_execution_progress_fixture::ProgressFixture::new(
-                directory.path(), app.clone(), Arc::new(crate::usecase_workflow_execution_progress::FixtureSessions(Arc::new(FailingWorkflowAgentSessions))), Arc::new(releashd::test_support::integration::workflow::RepositoryIsolatedWorktreeGateway), Arc::new(UnusedWorktreeResolver),
+                directory.path(), app.clone(), Arc::new(FailingWorkflowAgentSessions), Arc::new(releashd::test_support::integration::workflow::RepositoryIsolatedWorktreeGateway), Arc::new(UnusedWorktreeResolver),
                 Arc::new(releashd::test_support::integration::workflow::WorkflowNodeProcesses::default()),
             );
 
@@ -6652,9 +6485,7 @@ async fn test_restoreが起動前のsessionを開始する() {
 
 #[tokio::test]
 async fn test_archive停止は実行木を読み込めなくても進行中の起動を取り消す() {
-    use releashd::test_support::integration::workflow::{
-        ExecutionTreeId, WorkflowNodeProcesses, WorkflowRuntimeCommandGateway,
-    };
+    use releashd::test_support::integration::workflow::ExecutionTreeId;
     // Given
     let fixture = archive_fixture();
     let id = archive_workflow(&fixture).await;

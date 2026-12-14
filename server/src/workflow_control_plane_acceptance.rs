@@ -168,6 +168,7 @@ fn acceptance_session_node(
     NodeDefinition {
         name: name.to_string(),
         kind: NodeKind::Session(SessionSpec {
+            lifetime: Default::default(),
             provider,
             model: None,
             permission: None,
@@ -407,26 +408,6 @@ impl WorkspaceNodeActionResolver for AcceptanceWorkspaceNodeActionResolver {
         })
     }
 
-    async fn resolve_session_resume_target(
-        &self,
-        _worktree_path: &str,
-        node_id: &str,
-    ) -> Result<crate::usecase::workflow::command::ResumeSessionNodeCommand, WorkflowError> {
-        Ok(
-            crate::usecase::workflow::command::ResumeSessionNodeCommand {
-                execution_id:
-                    crate::adaptor::gateway::workflow::fact_log::FactLogReadBackend::Live(
-                        self.0.clone(),
-                    )
-                    .tree_id_for_node(node_id)
-                    .await
-                    .map_err(WorkflowError::from)?
-                    .ok_or_else(|| WorkflowError::NotFound(node_id.to_string()))?,
-                node_execution_id: node_id.to_string(),
-            },
-        )
-    }
-
     async fn resolve_session_rename_target(
         &self,
         _worktree_path: &str,
@@ -544,7 +525,6 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
             };
         use crate::adaptor::gateway::workflow::{
             facet_repository::WorkflowFacetFileRepository,
-            node_session_boundary::ProviderWorkflowAgentSessionPort,
             runtime_command_gateway::{
                 ExecutionTreeFactRepository, NodeDefinitionIds, NodeExecutionIds,
             },
@@ -563,10 +543,11 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
         let progress = ExecutionProgressUsecase::new(ExecutionProgressDependencies {
             retrying: work.retrying.clone(),
             trees: Arc::new(ExecutionTreeFactRepository::new(Some(store.clone()))),
-            sessions: Arc::new(ProviderWorkflowAgentSessionPort::new(
+            sessions: Arc::new(crate::usecase::agent_session::WorkflowNodeSessions::new(
                 composition.launch.clone(),
                 composition.initial_instruction.clone(),
                 composition.lifecycle.clone(),
+                Arc::new(crate::adaptor::gateway::identity::RandomIdentityIssuer),
             )),
             commands: node_processes.clone(),
             processes: node_processes,
@@ -618,6 +599,7 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
             crate::acceptance_test_support::build_client_dependencies(config.data_dir.clone());
         dependencies.daemon = daemon;
         dependencies.workflow_runtime_usecase = Some(runtime.clone());
+        dependencies.agent_session_lifecycle_usecase = Some(composition.lifecycle.clone());
         dependencies.workspace_node_command_usecase = Some(workspace_node_commands.clone());
         let mut dispatch = crate::adaptor::controller::client::ClientCommandDispatch::new(
             dependencies.daemon.clone(),
@@ -961,12 +943,13 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
             .await
             .map_err(|error| error.to_string())?
             .ok_or_else(|| "execution not found".to_string())?;
-        self.call(
-            "resume_workspace_session_node",
-            serde_json::json!({"worktreePath":execution.worktree_path,"nodeId":node_execution_id}),
-        )
-        .await
-        .map(|_| ())
+        let session_id = execution
+            .node_executions
+            .iter()
+            .find(|node| node.id.as_str() == node_execution_id)
+            .and_then(|node| node.session_id.as_deref())
+            .ok_or("session missing")?;
+        self.call("open_agent_session",serde_json::json!({"agentSessionId":session_id,"callerRequestId":format!("open-{node_execution_id}")})).await.map(|_| ())
     }
 
     pub async fn archive_agent_session(&self, agent_session_id: &str) -> Result<(), String> {

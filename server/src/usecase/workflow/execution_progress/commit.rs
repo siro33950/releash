@@ -185,7 +185,7 @@ impl ExecutionProgressUsecase {
 }
 
 async fn stop_sessions(
-    sessions: std::sync::Arc<dyn crate::domain::workflow::NodeSessionService>,
+    sessions: std::sync::Arc<dyn crate::usecase::workflow::NodeSessionService>,
     stops: Vec<NewlyTerminalSession>,
 ) {
     for NewlyTerminalSession {

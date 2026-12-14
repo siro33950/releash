@@ -59,6 +59,15 @@ pub(crate) mod tests {
                 node("review-1", "review", 1),
                 node("review-2", "review", 2),
                 node("other-1", "other", 1),
+                NodeExecution {
+                    kind: crate::domain::workflow::NodeKindName::Session,
+                    ..node("unattached", "plan", 1)
+                },
+                NodeExecution {
+                    kind: crate::domain::workflow::NodeKindName::Session,
+                    session_id: Some("agent".into()),
+                    ..node("attached", "implement", 1)
+                },
             ],
             artifacts: Vec::new(),
             fanouts: Vec::new(),
@@ -68,7 +77,11 @@ pub(crate) mod tests {
         // When / Then
         assert_eq!(
             execution.retryable_node_execution_ids(),
-            std::collections::HashSet::from([execution_id("review-2"), execution_id("other-1")])
+            std::collections::HashSet::from([
+                execution_id("review-2"),
+                execution_id("other-1"),
+                execution_id("unattached")
+            ])
         );
     }
 }

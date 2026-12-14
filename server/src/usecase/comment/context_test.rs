@@ -36,6 +36,7 @@ async fn test_review文脈_sessionの書き手とworkspaceを解決し閉じたs
         WorkspaceIdentity::new("/workspace"),
         "/isolated",
         ProviderKind::Codex,
+        Default::default(),
         session_location("session"),
     )
     .unwrap();
@@ -81,6 +82,7 @@ async fn test_review文脈_worktreeは親workspaceと人へ解決し解決失敗
         WorkspaceIdentity::new("/workspace"),
         "/isolated",
         ProviderKind::Claude,
+        Default::default(),
         session_location("session"),
     )
     .unwrap();

@@ -32,6 +32,7 @@ fn test_終端復元_完了したfanoutで置換前のattemptを除いてusage�
                 1,
                 None,
                 test_execution_id("fan"),
+                Default::default(),
                 1.0,
             )
             .unwrap();
@@ -49,6 +50,7 @@ fn test_終端復元_完了したfanoutで置換前のattemptを除いてusage�
                         0,
                     )),
                     id.clone(),
+                    Default::default(),
                     2.0,
                 )
                 .unwrap();

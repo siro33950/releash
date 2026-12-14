@@ -579,7 +579,6 @@ impl TryFrom<crate::adaptor::presenter::workflow_wire::NodeExecutionView>
             waiting_for: value.waiting_for.map(cv).transpose()?,
             can_approve: Some(cv(value.can_approve)?),
             can_retry: Some(cv(value.can_retry)?),
-            can_resume_session: Some(value.can_resume_session),
             has_artifact: Some(cv(value.has_artifact)?),
             session_id: value.session_id.map(cv).transpose()?,
             display_command: value.display_command.map(cv).transpose()?,
@@ -1417,7 +1416,6 @@ impl TryFrom<crate::usecase::workflow::WorkspaceNodeCapabilitiesDto>
             can_rename: Some(cv(value.can_rename)?),
             can_approve: Some(cv(value.can_approve)?),
             can_retry: Some(cv(value.can_retry)?),
-            can_resume_session: Some(value.can_resume_session),
         })
     }
 }
@@ -1492,7 +1490,6 @@ impl TryFrom<(crate::domain::workspace_tree::WorkspaceTreeNode, bool)>
                 can_rename: Some(node.can_rename),
                 can_approve: Some(node.can_approve),
                 can_retry: Some(node.can_retry),
-                can_resume_session: Some(node.can_resume_session),
             }),
             content: Some(wire::WorkspaceNodeContentDto {
                 variant: Some(wire::workspace_node_content_dto::Variant::Session(

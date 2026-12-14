@@ -15,10 +15,10 @@ use crate::domain::agent_session::{
 };
 use crate::domain::local_event::WorkflowExecutionMetadataRecord;
 use crate::domain::provider_lifecycle::{ProviderKind, ScopedProviderLifecycleEvent};
-use crate::domain::workflow::services::fact_replay::fold_execution_tree;
 use crate::domain::workflow::{
     NodeFact, NodeFactRecord, ProviderSessionTitleObservedFact, SessionExecutionTreeRootFacts,
 };
+use crate::domain::workspace_tree::ExecutionTreeFold;
 use crate::domain::workspace_tree::{
     runtime_snapshot_nodes, RuntimeSnapshotNodeProjection, WorkspaceIdentity,
 };
@@ -232,6 +232,7 @@ pub(crate) fn session(
         WorkspaceIdentity::new(format!("/repo/{id}")),
         format!("/repo/{id}"),
         ProviderKind::Claude,
+        Default::default(),
         AgentSessionTreeLocation::session_tree_root(id).unwrap(),
     )
     .unwrap();
@@ -248,7 +249,10 @@ pub(crate) fn session(
 }
 
 fn standalone_session_title(tree_id: &str, records: &[NodeFactRecord]) -> String {
-    let folded = fold_execution_tree(tree_id, records).unwrap().unwrap();
+    let (_, combined) = ExecutionTreeFold::from_records(tree_id, records)
+        .unwrap()
+        .unwrap();
+    let folded = &combined.tree();
     let model = folded.aggregate.read_model();
     let execution = WorkflowExecutionMetadataRecord {
         execution_id: model.id,
@@ -263,19 +267,10 @@ fn standalone_session_title(tree_id: &str, records: &[NodeFactRecord]) -> String
     };
     runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
         process_presences: &std::collections::HashMap::new(),
-        execution_id: &folded.aggregate.id,
-        workflow_name: &folded.aggregate.workflow_name,
+        folded: &combined,
+        session_presences: &Default::default(),
         workspace_identity: &folded.root.workspace_identity,
-        workflow_definition: folded.aggregate.workflow.as_ref(),
-        node_executions: &folded.aggregate.node_executions,
-        delegate_waiting_node_ids: &Default::default(),
-        execution_active: folded.aggregate.is_active(),
-        started_at: folded.aggregate.started_at,
-        updated_at: folded.aggregate.updated_at,
         execution: &execution,
-        session_activities: &folded.session_activities,
-        session_display_names: &folded.session_display_names,
-        runtime_failure_reasons: &folded.runtime_failure_reasons,
     })
     .unwrap()
     .into_iter()
@@ -494,6 +489,7 @@ async fn test_隔離通知_providerタイトルの更新をrootのworkspaceへ�
         WorkspaceIdentity::new("/repo"),
         "/repo-worktrees/.releash-isolated/node-a1",
         ProviderKind::Claude,
+        Default::default(),
         AgentSessionTreeLocation::session_tree_root("isolated").unwrap(),
     )
     .unwrap();

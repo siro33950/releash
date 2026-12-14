@@ -121,7 +121,15 @@ WorkflowExecution は木全体の `Running` / `Completed` を所有する。Node
 
 Session の delegate は、親 Session が所有する同一 session 継続機構である。Artifact の提出を起点に child を実行し、結果により親の続行・完了を決める。child の NodeExecution は親 Session の部分木であり、発火ごとに新しい NodeExecution と attempt を持つ。親の NodeExecution・attempt・AgentSession は維持する。child の結果、発火回数、注入済みの事実から続行状態を導出し、親 Artifact の `child` は engine が管理する。
 
-親 Session の Resume に新しい attempt が必要な場合、未完了の委任ラウンドを新しい親 attempt が引き継ぐ。既存 child の親IDと worktree の継承先は履歴として保持し、child の完了・再試行は attempt 間の対応から最新の親の継続状態へ反映する。
+## Session の会話とプロセス
+
+同じ実行木で同じ定義の `singleton` の Session を呼び直すと、親の Sequence を実行し直した場合も、最初の会話と作業場所を引き継ぐ。隔離した worktree も作り直さない。`items` のある Fanout では item ごとに会話を分け、Fanout を実行し直すと新しい会話を始める。サーバは Node の完了時にはこのプロセスを止めず、実行木の完了時かアーカイブ時に止める。`transient` では呼び出しごとに会話を始め、Node の完了時にプロセスを止める。
+
+呼び出しごとに行と Artifact が残る。同じ会話を引き継ぐ行の Terminal は、過去の行も含めて現在の会話と一つのプロセスを開く。会話を作り直すと、過去の行も新しい会話を指す。初回だけ facet の指示を送り、以後は今回の入力と提出手順を送る。サーバは受け付けを記録してから書き込む。再起動後は未受付の入力だけを届ける。提出した応答が終わると今回の Node が完了する。提出せずに応答を終えると介入待ちになる。
+
+Resume 操作はない。サーバが不在のプロセスを起こすのは、アーカイブされていない Session の Terminal を開くとき、または workflow が再呼び出しの入力か委任結果を渡すときだけである。再開には定義の model と権限を使う。単独の Session も含め、プロセスが消えると青は黄になり、緑と黄は変わらない。起動後も次の活動までその色を保つ。
+
+provider の会話記録がなければ、singleton の再起動では新しい会話を始める。worktree を失うと再呼び出しは進まない。Terminal を開いて会話か作業場所がない場合、実行中の木の未完了 Node だけが新しい attempt で最初の指示を受け取る。それ以外では再開できないことを表示する。会話記録のない単独の Session は取り除く。起動に一度も成功せず Session もプロセスもない未完了 Node は、Retry で新しい attempt を始める。
 
 ### AgentSession
 
@@ -133,7 +141,7 @@ AgentSession は provider、provider session identity、opaque transcript refere
 
 branch は `releash/isolated/<node_execution_id>-a<attempt>`、path は `<repository root の親>/<repository 名>-worktrees/.releash-isolated/<node_execution_id>-a<attempt>` である。命名に埋め込まれた NodeExecution と attempt、および実行木の状態だけで識別する。Worktree 管理の一覧には、実行中も終了後も再起動後も現れない。branch/path は Node 詳細と Artifact から観測できる。Thread は読み側で所有実行木の Workspaceへ結び付ける。
 
-隔離 worktree 内の Code / Diff と Git 履歴は外部状態である。engine は成果の統合も worktree・branch の削除も行わない。統合は人間または親 Sessionが判断して通常の Git 操作として行う。逐次 Nodeで `isolated` を使った成果は隔離 branchに残り、親 worktree で動く後続 Nodeには見えない。Session の隔離 worktree の実体が失われた場合、実行中の実行木では Resume が新しい attempt の worktree と provider session を作り、最初の指示を送る。終わった実行木では Resume は失敗する。Command の Retry は実行 worktree のフォルダを必要とする。
+隔離 worktree 内の Code / Diff と Git 履歴は外部状態である。engine は成果の統合も worktree・branch の削除も行わない。統合は人間または親 Sessionが判断して通常の Git 操作として行う。逐次 Nodeで `isolated` を使った成果は隔離 branchに残り、親 worktree で動く後続 Nodeには見えない。Session の隔離 worktree の実体が失われた場合、実行中の実行木の未完了 Node では Terminal を開くとサーバが新しい attempt の worktree と provider session を作り、最初の指示を送る。終わった実行木では 会話を再開できない。Command の Retry は実行 worktree のフォルダを必要とする。
 
 ## 使用禁止語
 

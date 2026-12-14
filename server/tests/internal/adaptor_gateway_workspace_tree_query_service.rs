@@ -56,7 +56,7 @@ fn root_start(
         fact: NodeFact::Started(StartedFact {
             definition_id: definition.entry().clone(),
             parent: None,
-            worktree: None,
+            inheritance: Default::default(),
             root: Some(Box::new(TreeRootFact {
                 repository_root: None,
                 workspace_identity: workspace.into(),
@@ -288,7 +288,7 @@ pub async fn test_workspace_tree_query_活動未観測の単独sessionは完了n
 }
 
 #[tokio::test]
-pub async fn test_workspace_tree_query_resume直後の単独sessionは緑になる() {
+pub async fn test_workspace_tree_query_作業中に終了した単独sessionは再起動直後も黄になる() {
     // Given: Working の後に正常終了し、provider resume が完了した単独 Session
     let directory = tempfile::tempdir().unwrap();
     let store = LocalEventStore::open(LocalEventStoreConfig::production(
@@ -339,6 +339,9 @@ pub async fn test_workspace_tree_query_resume直後の単独sessionは緑にな�
     sessions
         .complete_resume(
             session_id,
+            &releashd::test_support::integration::sessions::authorized_resume(
+                sessions.find(session_id).await.unwrap().unwrap().session(),
+            ),
             AgentSessionRecoveryResult::Succeeded,
             "complete-provider-resume",
         )
@@ -360,8 +363,8 @@ pub async fn test_workspace_tree_query_resume直後の単独sessionは緑にな�
         .unwrap()
         .expect("Session detail must exist");
 
-    // Then: resume 後に新しい活動を観測するまでは緑
-    assert_eq!(node.status, "idle");
+    // Then: 再起動後に新しい活動を観測するまでは黄
+    assert_eq!(node.status, "attention");
     assert_eq!(detail.status, "completed");
 }
 
@@ -657,6 +660,7 @@ pub async fn launch区分が同じworktreeのworkflow一覧とsession一覧を�
                 WorkspaceIdentity::new("/repo"),
                 "/repo",
                 ProviderKind::Codex,
+                Default::default(),
                 AgentSessionTreeLocation::session_tree_root("standalone-session").unwrap(),
             )
             .unwrap(),
@@ -708,6 +712,7 @@ pub async fn test_workspace_tree_query_workspace同定子がworktreeと異なる
                 workspace.clone(),
                 "/repo/.worktrees/feature",
                 ProviderKind::Codex,
+                Default::default(),
                 AgentSessionTreeLocation::session_tree_root("standalone-session").unwrap(),
             )
             .unwrap(),
@@ -802,6 +807,7 @@ pub async fn test_workspaceツリー投影_単独agent_sessionのpublic_root表�
                 workspace.clone(),
                 workspace.as_str(),
                 ProviderKind::Codex,
+                Default::default(),
                 AgentSessionTreeLocation::session_tree_root(execution_id).unwrap(),
             )
             .unwrap(),
@@ -990,7 +996,6 @@ pub async fn test_workspace読取_未対応定義が完了済みでもcommand出
             );
             assert_eq!(session_detail.status, "completed");
             assert!(!command_detail.capabilities.can_retry);
-            assert!(!session_detail.capabilities.can_resume_session);
         }
     }
 }
@@ -1288,7 +1293,7 @@ pub async fn test_command詳細_記録から実行環境と過去attemptの出�
                     definition_id: definition.ids_by_display_name("child").pop().unwrap(),
                     parent: Some(ExecutionParentRef::sequence_child(id)),
                     root: None,
-                    worktree: None,
+                    inheritance: Default::default(),
                 }),
             };
             facts.push(start.clone());
@@ -2174,7 +2179,7 @@ pub async fn test_sessionタブ詳細_再試行した親の旧委任子と動的
         composite_routing_facts(true, false),
         stop_first_delegate_facts(),
     ] {
-        let isolated = records.iter().any(|record| matches!(&record.fact, NodeFact::Started(started) if started.worktree.is_some()));
+        let isolated = records.iter().any(|record| matches!(&record.fact, NodeFact::Started(started) if started.inheritance.own_worktree().is_some()));
         let retry = records.iter().any(|record| record.meta.attempt == 2);
         let target = records
             .iter()

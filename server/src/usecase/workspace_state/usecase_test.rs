@@ -848,6 +848,7 @@ async fn test_sessionタブ保存_競合後の最新配置へ追加して一度�
         WorkspaceIdentity::new("/repo"),
         "/repo/worktree",
         ProviderKind::Claude,
+        Default::default(),
         AgentSessionTreeLocation::workflow_node("workflow", "node").unwrap(),
     )
     .unwrap();
@@ -893,6 +894,7 @@ async fn test_sessionタブ保存_技術的失敗は再試行せず通知しな�
         WorkspaceIdentity::new("/repo"),
         "/repo/worktree",
         ProviderKind::Claude,
+        Default::default(),
         AgentSessionTreeLocation::workflow_node("workflow", "node").unwrap(),
     )
     .unwrap();

@@ -61,13 +61,13 @@ schemas:
 
         let mut launches = Vec::new();
         for reviewer in &reviewers {
-            let session_id = reviewer.session_id.as_deref().unwrap();
+            let session_id = host.connected_session(&tree, reviewer).await.unwrap();
             let provider = if reviewer.node_name == "reviewer_claude" {
                 AcceptanceProvider::Claude
             } else {
                 AcceptanceProvider::Codex
             };
-            let launch = host.arm(session_id, provider).await;
+            let launch = host.arm(&session_id, provider).await;
             let provider_session_id = format!("provider-{session_id}");
 
             // When
@@ -78,7 +78,7 @@ schemas:
 
             // Then
             let (worktree_path, associated_provider_session) =
-                host.session_context(session_id).await;
+                host.session_context(&session_id).await;
             assert_eq!(
                 associated_provider_session.as_deref(),
                 Some(provider_session_id.as_str())
@@ -87,8 +87,8 @@ schemas:
             assert_eq!(
                 worktree_path,
                 parent
-                    .worktree
-                    .as_ref()
+                    .inheritance
+                    .own_worktree()
                     .map_or(workspace, |worktree| worktree.path.as_str())
             );
             host.submit(reviewer.id.as_str(), serde_json::json!({"passed": true}))
@@ -139,7 +139,7 @@ schemas:
             .find(|node| node.node_name == "inner_adjudicate")
             .unwrap();
         assert_eq!(adjudicate.status, NodeExecutionStatus::Running);
-        assert!(adjudicate.session_id.is_some());
+        assert!(host.connected_session(&tree, &adjudicate).await.is_some());
         assert!(host.is_activated(adjudicate.id.as_str()));
     }
 }

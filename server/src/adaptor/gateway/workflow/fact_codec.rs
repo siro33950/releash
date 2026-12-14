@@ -1,3 +1,4 @@
+use crate::domain::agent_session::AgentSessionActivity;
 use crate::domain::workflow::*;
 use serde::{Deserialize, Serialize};
 
@@ -80,14 +81,6 @@ const PROCESS_EXITED_EVENT_TYPE: &str = "process_exited";
 const AGENT_ACTIVITY_OBSERVED_EVENT_TYPE: &str = "agent_activity_observed";
 const STOP_RECEIVED_EVENT_TYPE: &str = "stop_received";
 
-pub(crate) fn activity_replay_event_types() -> &'static [&'static str] {
-    &[
-        PROCESS_EXITED_EVENT_TYPE,
-        AGENT_ACTIVITY_OBSERVED_EVENT_TYPE,
-        STOP_RECEIVED_EVENT_TYPE,
-    ]
-}
-
 /// event_type カラムの値。語彙の正はこの列挙のみが持つ。
 pub fn event_type(fact: &NodeFact) -> &'static str {
     match fact {
@@ -95,6 +88,7 @@ pub fn event_type(fact: &NodeFact) -> &'static str {
         NodeFact::ItemDefinitionsCreated(_) => "item_definitions_created",
         NodeFact::RepositoryRootObserved(_) => "repository_root_observed",
         NodeFact::SessionAttached(_) => "session_attached",
+        NodeFact::SessionInherited(_) => "session_inherited",
         NodeFact::CommandSpawned(_) => "command_spawned",
         NodeFact::ProcessExited(_) => PROCESS_EXITED_EVENT_TYPE,
         NodeFact::RuntimeFailureObserved(_) => "runtime_failure_observed",
@@ -127,6 +121,7 @@ pub fn encode_detail(fact: &NodeFact) -> Result<String, serde_json::Error> {
             })
         }
         NodeFact::SessionAttached(fact) => serde_json::to_string(fact),
+        NodeFact::SessionInherited(fact) => serde_json::to_string(fact),
         NodeFact::CommandSpawned(fact) => serde_json::to_string(fact),
         NodeFact::ProcessExited(fact) => serde_json::to_string(fact),
         NodeFact::RuntimeFailureObserved(fact) => serde_json::to_string(fact),
@@ -174,7 +169,21 @@ pub fn decode(event_type: &str, detail: &str) -> Result<NodeFact, NodeFactDecode
         "item_definitions_created" => {
             parse(event_type, detail).map(NodeFact::ItemDefinitionsCreated)
         }
-        "started" => parse(event_type, detail).map(NodeFact::Started),
+        "started" => {
+            #[derive(Deserialize)]
+            struct LegacyWorktree {
+                worktree: Option<IsolatedWorktree>,
+                inheritance: Option<serde::de::IgnoredAny>,
+            }
+            let mut fact: StartedFact = parse(event_type, detail)?;
+            let legacy: LegacyWorktree = parse(event_type, detail)?;
+            if legacy.inheritance.is_none() {
+                fact.inheritance = ConversationInheritance::Never {
+                    worktree: legacy.worktree,
+                };
+            }
+            Ok(NodeFact::Started(fact))
+        }
         "repository_root_observed" => {
             let fact: StoredRepositoryRootFact = parse(event_type, detail)?;
             if fact.repository_root.trim().is_empty() {
@@ -185,6 +194,7 @@ pub fn decode(event_type: &str, detail: &str) -> Result<NodeFact, NodeFactDecode
             }
             Ok(NodeFact::RepositoryRootObserved(fact.repository_root))
         }
+        "session_inherited" => parse(event_type, detail).map(NodeFact::SessionInherited),
         "session_attached" => parse(event_type, detail).map(NodeFact::SessionAttached),
         "command_spawned" => parse(event_type, detail).map(NodeFact::CommandSpawned),
         PROCESS_EXITED_EVENT_TYPE => parse(event_type, detail).map(NodeFact::ProcessExited),
@@ -238,14 +248,56 @@ pub fn decode(event_type: &str, detail: &str) -> Result<NodeFact, NodeFactDecode
     }
 }
 
+use crate::domain::workflow::value_objects::{ConversationInheritance, InheritedWorktree};
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "InheritedWorktree", rename_all = "snake_case")]
+enum StoredInheritedWorktree {
+    Root,
+    Own(IsolatedWorktree),
+    Ancestor(IsolatedWorktree),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "ConversationInheritance", rename_all = "snake_case")]
+enum StoredInheritance {
+    Never {
+        worktree: Option<IsolatedWorktree>,
+    },
+    Fresh {
+        worktree: Option<IsolatedWorktree>,
+    },
+    Successor {
+        #[serde(with = "stored_node_id")]
+        source: NodeExecutionId,
+        #[serde(with = "StoredInheritedWorktree")]
+        worktree: InheritedWorktree,
+    },
+}
+
+mod stored_node_id {
+    use super::*;
+    pub(super) fn serialize<S: serde::Serializer>(
+        id: &NodeExecutionId,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        s.serialize_str(id.as_str())
+    }
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> Result<NodeExecutionId, D::Error> {
+        NodeExecutionId::new(String::deserialize(d)?).map_err(serde::de::Error::custom)
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "StartedFact")]
 #[serde(rename_all = "camelCase")]
 struct StartedFactDetail {
     #[serde(with = "node_definition_id_serde")]
     pub definition_id: NodeDefinitionId,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub worktree: Option<IsolatedWorktree>,
+    #[serde(default, with = "StoredInheritance")]
+    pub inheritance: crate::domain::workflow::value_objects::ConversationInheritance,
     /// 実行木上の親参照。root の started のみ None。
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub parent: Option<ExecutionParentRef>,
@@ -279,6 +331,14 @@ struct TreeRootFactDetail {
     #[serde(default)]
     pub workflow_name: String,
     pub launched_as: ExecutionTreeLaunch,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "SessionInheritedFact", rename_all = "camelCase")]
+struct SessionInheritedFactDetail {
+    session_id: String,
+    #[serde(with = "stored_node_id")]
+    source: NodeExecutionId,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -441,6 +501,8 @@ impl<'de> Deserialize<'de> for TreeRootFact {
         Ok(root)
     }
 }
+payload_serde!(ConversationInheritance, StoredInheritance);
+payload_serde!(SessionInheritedFact, SessionInheritedFactDetail);
 payload_serde!(SessionAttachedFact, SessionAttachedFactDetail);
 payload_serde!(
     SessionContinuationAdmittedFact,

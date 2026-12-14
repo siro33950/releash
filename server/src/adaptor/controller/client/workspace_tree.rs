@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use crate::adaptor::controller::state::AppState;
 use crate::usecase::workflow::{
-    ApproveWorkspaceNodeCommand, RenameWorkspaceSessionNodeCommand,
-    ResumeWorkspaceSessionNodeCommand, RetryWorkspaceNodeCommand, WorkspaceNodeCommandUsecase,
+    ApproveWorkspaceNodeCommand, RenameWorkspaceSessionNodeCommand, RetryWorkspaceNodeCommand,
+    WorkspaceNodeCommandUsecase,
 };
 
 pub(crate) async fn approve_workspace_node_shared(
@@ -32,20 +32,6 @@ pub(crate) async fn retry_workspace_node_shared(
 ) -> Result<(), AppError> {
     usecase
         .retry_workspace_node(RetryWorkspaceNodeCommand {
-            worktree_path,
-            node_id,
-        })
-        .await
-        .map_err(AppError::from_failure)
-}
-
-pub(crate) async fn resume_workspace_session_node_shared(
-    usecase: &Arc<WorkspaceNodeCommandUsecase>,
-    worktree_path: String,
-    node_id: String,
-) -> Result<(), AppError> {
-    usecase
-        .resume_workspace_session_node(ResumeWorkspaceSessionNodeCommand {
             worktree_path,
             node_id,
         })

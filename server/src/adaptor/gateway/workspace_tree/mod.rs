@@ -7,7 +7,7 @@ pub(crate) use repository::SqliteWorkspaceTreeRepository;
 
 fn snapshot_nodes(
     workspace: &str,
-    folded: &crate::domain::workflow::services::fact_replay::FoldedTree,
+    folded: &crate::domain::workspace_tree::FoldedExecutionTree,
     record: &crate::domain::local_event::WorkflowExecutionMetadataRecord,
     processes: &Option<std::sync::Arc<dyn crate::domain::workflow::NodeProcessReader>>,
 ) -> Result<
@@ -16,37 +16,33 @@ fn snapshot_nodes(
 > {
     use crate::domain::workspace_tree::RuntimeSnapshotNodeProjection;
     let mut process_presences = std::collections::HashMap::new();
+    let mut session_presences = std::collections::HashMap::new();
     if let Some(processes) = processes {
-        for node in &folded.aggregate.node_executions {
-            process_presences.insert(
-                node.id.clone(),
-                processes.presence(workspace, &node.id, node.kind, node.session_id.as_deref())?,
-            );
+        for node in &folded.tree().aggregate.node_executions {
+            match folded.tree().aggregate.connected_session(&node.id) {
+                Some(session_id) => {
+                    if !session_presences.contains_key(session_id) {
+                        session_presences.insert(
+                            session_id.to_owned(),
+                            processes.presence(workspace, &node.id, node.kind, Some(session_id))?,
+                        );
+                    }
+                }
+                None => {
+                    process_presences.insert(
+                        node.id.clone(),
+                        processes.presence(workspace, &node.id, node.kind, None)?,
+                    );
+                }
+            }
         }
     }
-    let delegate_waiting_node_ids = folded
-        .aggregate
-        .node_executions
-        .iter()
-        .filter(|node| folded.aggregate.delegate_waits_for_child(&node.id))
-        .map(|node| node.id.clone())
-        .collect();
     crate::domain::workspace_tree::runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
-        runtime_failure_reasons: &folded.runtime_failure_reasons,
+        folded,
         process_presences: &process_presences,
-        execution_id: &folded.aggregate.id,
-        workflow_name: &folded.aggregate.workflow_name,
+        session_presences: &session_presences,
         workspace_identity: workspace,
-        workflow_definition: folded.aggregate.workflow.as_ref(),
-        node_executions: &folded.aggregate.node_executions,
-        delegate_waiting_node_ids: &delegate_waiting_node_ids,
-        execution_active: folded.aggregate.is_active(),
-        started_at: folded.aggregate.started_at,
-        updated_at: folded.aggregate.updated_at,
         execution: record,
-
-        session_activities: &folded.session_activities,
-        session_display_names: &folded.session_display_names,
     })
     .map_err(|reason| record_projection_error(&reason))
 }

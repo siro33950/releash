@@ -29,6 +29,8 @@ pub(crate) fn read_tree_header(detail: &str) -> Result<Option<TreeRootHeader>, S
 
 #[derive(Deserialize)]
 pub struct TreeRootContext {
+    #[serde(skip)]
+    pub(crate) inheritance: Option<crate::domain::workflow::value_objects::ConversationInheritance>,
     #[serde(flatten)]
     pub(crate) header: TreeRootHeader,
     pub definition: Value,
@@ -44,27 +46,28 @@ impl TreeRootContext {
     }
 }
 
-pub(crate) fn source_definition_id(
+pub(crate) fn session_definition_ids(
     connection: &rusqlite::Connection,
     tree: &str,
     node: &str,
-) -> rusqlite::Result<Option<String>> {
+) -> rusqlite::Result<Option<(String, String)>> {
     use rusqlite::OptionalExtension;
     connection.query_row(
-        "WITH RECURSIVE sources(id) AS (
+        "WITH RECURSIVE started(id) AS (
             SELECT json_extract(detail, '$.definitionId') FROM node_events
             WHERE tree_id = ?1 AND node_execution_id = ?2 AND event_type = 'started'
-            UNION
+        ), sources(id) AS (
+            SELECT id FROM started UNION
             SELECT json_extract(item.value, '$.source')
             FROM sources JOIN node_events ON tree_id = ?1 AND event_type = 'item_definitions_created'
             JOIN json_each(node_events.detail) item ON json_extract(item.value, '$.id') = sources.id
-        ) SELECT id FROM sources WHERE NOT EXISTS (
+        ) SELECT started.id, sources.id FROM started, sources WHERE NOT EXISTS (
             SELECT 1 FROM node_events, json_each(detail) item
             WHERE tree_id = ?1 AND event_type = 'item_definitions_created'
               AND json_extract(item.value, '$.id') = sources.id
         ) LIMIT 1",
         [tree, node],
-        |row| row.get(0),
+        |row| Ok((row.get(0)?, row.get(1)?)),
     ).optional()
 }
 
@@ -72,9 +75,22 @@ pub fn read_tree_context(detail: &str) -> Result<Option<TreeRootContext>, String
     #[derive(Deserialize)]
     struct Record {
         root: Option<TreeRootContext>,
+        inheritance: Option<crate::domain::workflow::value_objects::ConversationInheritance>,
+        worktree: Option<crate::domain::workflow::IsolatedWorktree>,
     }
     serde_json::from_str::<Record>(detail)
-        .map(|record| record.root)
+        .map(|record| {
+            record.root.map(|mut root| {
+                root.inheritance = record.inheritance.or_else(|| {
+                    record.worktree.map(|tree| {
+                        crate::domain::workflow::value_objects::ConversationInheritance::Never {
+                            worktree: Some(tree),
+                        }
+                    })
+                });
+                root
+            })
+        })
         .map_err(|error| format!("tree root metadata is unavailable: {error}"))
 }
 
@@ -82,6 +98,7 @@ pub fn read_tree_context(detail: &str) -> Result<Option<TreeRootContext>, String
 struct StartedRecord {
     #[serde(rename = "definitionId")]
     definition_id: String,
+    inheritance: Option<crate::domain::workflow::value_objects::ConversationInheritance>,
     worktree: Option<crate::domain::workflow::IsolatedWorktree>,
     parent: Option<ExecutionParentRef>,
     root: Option<RootRecord>,
@@ -140,7 +157,11 @@ pub(crate) fn decode_terminal_started(detail: &str) -> Result<NodeFact, String> 
     Ok(NodeFact::Started(StartedFact {
         definition_id: crate::domain::workflow::NodeDefinitionId::new(record.definition_id)
             .map_err(|error| error.to_string())?,
-        worktree: record.worktree,
+        inheritance: record.inheritance.unwrap_or(
+            crate::domain::workflow::value_objects::ConversationInheritance::Never {
+                worktree: record.worktree,
+            },
+        ),
         parent: record.parent,
         root,
     }))

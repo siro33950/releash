@@ -305,7 +305,6 @@ fn test_node詳細の転送_分類と実行識別とmodelと過去の試行の�
             can_rename: false,
             can_approve: true,
             can_retry: false,
-            can_resume_session: false,
         },
         updated_at: 124.0,
         content: WorkspaceNodeContentDto::Session(WorkspaceSessionNodeContentDto {
@@ -390,7 +389,7 @@ fn test_session詳細の転送_ドメインの状態と操作可否を既存の�
         can_rename: true,
         can_approve: true,
         can_retry: false,
-        can_resume_session: true,
+
         archive_stops_process: false,
         can_archive: false,
         display_command: None,
@@ -411,7 +410,7 @@ fn test_session詳細の転送_ドメインの状態と操作可否を既存の�
             "processPresence": "confirmed_absent", "nodeExecutionId": "visit", "nodeName": "review",
             "model": "test-model", "pastAttempts": [], "executionId": "execution", "archiveStopsProcess": true,
             "hasArtifact": true, "errorReason": "needs attention", "updatedAt": 124.0,
-            "capabilities": {"canRename": true, "canApprove": true, "canRetry": false, "canResumeSession": true},
+            "capabilities": {"canRename": true, "canApprove": true, "canRetry": false},
             "content": {"kind": "session", "sessionId": "session"}
         });
         assert_eq!(actual, expected);

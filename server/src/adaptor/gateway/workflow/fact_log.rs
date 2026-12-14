@@ -152,6 +152,7 @@ fn pending_row(pending: &PendingNodeFact) -> Result<PendingFactRow, String> {
     } = pending;
     let session_id = match fact {
         NodeFact::SessionAttached(fact) => Some(fact.session_id.clone()),
+        NodeFact::SessionInherited(fact) => Some(fact.session_id.clone()),
         _ => None,
     };
     let detail = fact_codec::encode_detail(fact)
@@ -490,9 +491,6 @@ pub(crate) fn unreadable_tree(
         aggregate,
         root,
         runtime_failure_reasons: Default::default(),
-        session_activities: Default::default(),
-        session_display_names: Default::default(),
-        sessions: Default::default(),
     })
 }
 
@@ -556,80 +554,6 @@ pub(crate) fn records_from_tree_rows(rows: &[NodeEventRow]) -> Result<Vec<NodeFa
             }
         })
         .collect()
-}
-
-pub(crate) async fn read_latest_activity_record_for_node(
-    backend: &FactLogReadBackend,
-    node_execution_id: &str,
-) -> Result<Option<NodeFactRecord>, FactReadError> {
-    let requested = node_execution_id.to_string();
-    let event_types = fact_codec::activity_replay_event_types();
-    backend
-        .run_indexed(move |connection| {
-            node_events::latest_row_for_node_with_event_types(connection, &requested, event_types)
-                .map_err(|error| {
-                    super::super::local_event_store::reader::storage_unavailable(&error)
-                })
-        })
-        .await
-        .map_err(FactReadError::Query)?
-        .as_ref()
-        .map(record_from_row)
-        .transpose()
-        .map(Option::flatten)
-        .map_err(FactReadError::Corrupt)
-}
-
-pub(crate) async fn read_tree_archive_records(
-    backend: &FactLogReadBackend,
-    tree_id: &str,
-) -> Result<Vec<NodeFactRecord>, FactReadError> {
-    read_tree_archive_records_for(backend, &[tree_id.to_string()]).await
-}
-
-pub(crate) async fn read_tree_archive_records_for(
-    backend: &FactLogReadBackend,
-    tree_ids: &[String],
-) -> Result<Vec<NodeFactRecord>, FactReadError> {
-    let tree_ids = tree_ids.to_vec();
-    let rows = backend
-        .run_indexed(move |connection| {
-            node_events::latest_root_rows_for_trees(
-                connection,
-                &tree_ids,
-                &["archive_requested", "restore_requested"],
-            )
-            .map_err(|error| super::super::local_event_store::reader::storage_unavailable(&error))
-        })
-        .await
-        .map_err(FactReadError::Query)?;
-    rows.iter()
-        .filter_map(|row| record_from_row(row).transpose())
-        .collect::<Result<_, _>>()
-        .map_err(FactReadError::Corrupt)
-}
-
-pub async fn read_records_for_event_types(
-    backend: &FactLogReadBackend,
-    event_types: &[&str],
-) -> Result<Vec<NodeFactRecord>, FactReadError> {
-    let event_types = event_types
-        .iter()
-        .map(|event_type| (*event_type).to_string())
-        .collect::<Vec<_>>();
-    let rows = backend
-        .run_indexed(move |connection| {
-            let event_types = event_types.iter().map(String::as_str).collect::<Vec<_>>();
-            node_events::rows_for_event_types(connection, &event_types).map_err(|error| {
-                super::super::local_event_store::reader::storage_unavailable(&error)
-            })
-        })
-        .await
-        .map_err(FactReadError::Query)?;
-    rows.iter()
-        .filter_map(|row| record_from_row(row).transpose())
-        .collect::<Result<_, _>>()
-        .map_err(FactReadError::Corrupt)
 }
 
 pub(crate) async fn read_latest_record_for_node_with_event_types(
@@ -758,6 +682,7 @@ pub fn pending_single_fact(
         event_type: fact_codec::event_type(fact).to_string(),
         session_id: match fact {
             NodeFact::SessionAttached(fact) => Some(fact.session_id.clone()),
+            NodeFact::SessionInherited(fact) => Some(fact.session_id.clone()),
             _ => None,
         },
         detail,
@@ -883,12 +808,16 @@ pub(crate) async fn find_session_attachment_record(
     };
     let record = record_from_row(&row)?
         .ok_or_else(|| "session attachment index points to a retired fact".to_string())?;
-    let NodeFact::SessionAttached(fact) = &record.fact else {
-        return Err(FactReadError::Corrupt(
-            "session attachment index points to a non-attachment fact".to_string(),
-        ));
+    let attached = match &record.fact {
+        NodeFact::SessionAttached(fact) => &fact.session_id,
+        NodeFact::SessionInherited(fact) => &fact.session_id,
+        _ => {
+            return Err(FactReadError::Corrupt(
+                "session attachment index points to a non-attachment fact".into(),
+            ))
+        }
     };
-    if fact.session_id != session {
+    if attached != &session {
         return Err(FactReadError::Corrupt(
             "session attachment index identity mismatch".to_string(),
         ));

@@ -824,16 +824,6 @@ extension AppModel {
       openNode(kind, id: root.rootID, title: root.rootTabTitle)
     }
   }
-  func resumeNode(path: String, id: String) {
-    guard let client else { return }
-    var request = Releash_Client_V1_ResumeWorkspaceSessionNodeRequest()
-    request.worktreePath = path
-    request.nodeID = id
-    perform {
-      _ = try await client.resumeWorkspaceSessionNode(request: request, headers: self.headers)
-        .result.get()
-    }
-  }
   func retryNode(path: String, id: String) {
     guard let client else { return }
     var request = Releash_Client_V1_RetryWorkspaceNodeRequest()

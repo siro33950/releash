@@ -15,11 +15,11 @@ mod provider_lifecycle_ingress_tests {
     };
     use crate::domain::agent_session::aggregates::{AgentSession, AgentSessionTreeLocation};
     use crate::domain::agent_session::repository::VersionedAgentSession;
+    use crate::domain::agent_session::AgentSessionActivity;
     use crate::domain::provider_lifecycle::{
         ProviderKind, ProviderLifecycleIngressResult, ProviderLifecycleScope,
         ProviderLifecycleSignal, ProviderLifecycleSlotId, ProviderLifecycleUnavailableReason,
     };
-    use crate::domain::workflow::AgentSessionActivity;
     use crate::domain::workspace_tree::WorkspaceIdentity;
     use crate::usecase::agent_session::AgentSessionUsecase;
     use crate::usecase::test_helpers::TestCredentials as LocalProviderLifecycleCredentialGateway;
@@ -33,6 +33,7 @@ mod provider_lifecycle_ingress_tests {
             WorkspaceIdentity::new("/repo"),
             "/repo/worktree",
             ProviderKind::Codex,
+            Default::default(),
             workflow_location("workflow-1", "node-execution-1"),
         )
         .unwrap();
@@ -244,6 +245,7 @@ mod provider_lifecycle_ingress_tests {
             WorkspaceIdentity::new("/repo/worktree"),
             "/repo/worktree",
             ProviderKind::Codex,
+            Default::default(),
             session_location(id),
         )
         .unwrap();
@@ -338,6 +340,7 @@ mod provider_lifecycle_ingress_tests {
             WorkspaceIdentity::new("/repo"),
             "/repo/worktree",
             ProviderKind::Codex,
+            Default::default(),
             location,
         )
         .unwrap();
@@ -460,6 +463,7 @@ mod provider_lifecycle_ingress_tests {
             WorkspaceIdentity::new("/repo"),
             "/repo/worktree",
             ProviderKind::Codex,
+            Default::default(),
             session_location("agent-activity-save-failure"),
         )
         .unwrap();
@@ -561,6 +565,7 @@ mod provider_lifecycle_ingress_tests {
             WorkspaceIdentity::new("/repo"),
             "/repo/worktree",
             ProviderKind::Claude,
+            Default::default(),
             workflow_location("workflow-stop-failure", "node-stop-failure"),
         )
         .unwrap();
@@ -677,6 +682,7 @@ mod provider_lifecycle_ingress_tests {
             WorkspaceIdentity::new("/repo"),
             "/repo/worktree",
             ProviderKind::Claude,
+            Default::default(),
             session_location("agent-standalone-stop"),
         )
         .unwrap();
@@ -766,6 +772,7 @@ mod provider_lifecycle_ingress_tests {
             WorkspaceIdentity::new("/repo"),
             "/repo/worktree",
             ProviderKind::Codex,
+            Default::default(),
             session_location("agent-1"),
         )
         .unwrap();
@@ -863,6 +870,7 @@ mod provider_lifecycle_ingress_tests {
             WorkspaceIdentity::new("/repo"),
             "/repo/worktree",
             ProviderKind::Codex,
+            Default::default(),
             session_location("agent-1"),
         )
         .unwrap();
@@ -954,6 +962,7 @@ mod provider_lifecycle_ingress_tests {
             WorkspaceIdentity::new("/repo"),
             "/repo/worktree",
             ProviderKind::Codex,
+            Default::default(),
             session_location("agent-consistent"),
         )
         .unwrap();
@@ -1046,6 +1055,7 @@ mod provider_lifecycle_ingress_tests {
             WorkspaceIdentity::new("/repo"),
             "/repo/worktree",
             ProviderKind::Claude,
+            Default::default(),
             session_location("agent-locked"),
         )
         .unwrap();
@@ -1135,6 +1145,7 @@ mod provider_lifecycle_ingress_tests {
             WorkspaceIdentity::new("/repo"),
             "/repo/worktree",
             ProviderKind::Claude,
+            Default::default(),
             session_location("agent-activity-locked"),
         )
         .unwrap();

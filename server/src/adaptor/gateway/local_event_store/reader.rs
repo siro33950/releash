@@ -293,7 +293,6 @@ pub fn canonical_runtime_owner_snapshot(
     limit: usize,
 ) -> Result<Vec<CanonicalRuntimeOwnerView>, LocalEventQueryError> {
     use crate::adaptor::gateway::workflow::fact_log::records_from_tree_rows;
-    use crate::domain::workflow::services::fact_replay;
     use crate::domain::workflow::{ExecutionTreeLaunch, NodeFact};
 
     if limit == 0 || limit > MAX_CANONICAL_RUNTIME_OWNER_SNAPSHOT {
@@ -315,12 +314,13 @@ pub fn canonical_runtime_owner_snapshot(
             Ok(records) => records,
             Err(_) => continue,
         };
-        let Some(folded) = fact_replay::fold_execution_tree(&root.tree_id, &records)
-            .map_err(|error| corrupt(&error))?
+        let Some((_, folded)) =
+            crate::domain::workspace_tree::ExecutionTreeFold::from_records(&root.tree_id, &records)
+                .map_err(|error| corrupt(&error.to_string()))?
         else {
             continue;
         };
-        if folded.aggregate.unreadable_reason().is_some() {
+        if folded.tree().aggregate.unreadable_reason().is_some() {
             continue;
         }
         let Some(NodeFact::Started(started)) = records.first().map(|record| &record.fact) else {
@@ -328,26 +328,14 @@ pub fn canonical_runtime_owner_snapshot(
         };
         match &started.root {
             Some(tree_root) if tree_root.launched_as == ExecutionTreeLaunch::Session => {
-                let Some(session_id) = records.iter().find_map(|record| match &record.fact {
-                    NodeFact::SessionAttached(attached)
-                        if record.meta.node_execution_id == root.node_execution_id.as_str() =>
-                    {
-                        Some(attached.session_id.as_str())
-                    }
-                    _ => None,
-                }) else {
-                    continue;
-                };
-                let Ok(root_node_execution_id) =
+                let Ok(id) =
                     crate::domain::workflow::NodeExecutionId::new(root.node_execution_id.clone())
                 else {
                     continue;
                 };
-                let view = fact_replay::derive_session_facts(
-                    &records,
-                    &root_node_execution_id,
-                    session_id,
-                );
+                let Some((_, view)) = folded.session_of(&id) else {
+                    continue;
+                };
                 if view.is_open() {
                     owners.push(CanonicalRuntimeOwnerView::AgentSession {
                         worktree_path: tree_root.worktree_path.clone(),
@@ -356,7 +344,7 @@ pub fn canonical_runtime_owner_snapshot(
                 }
             }
             Some(tree_root) if tree_root.launched_as == ExecutionTreeLaunch::Workflow => {
-                if folded.aggregate.is_active() {
+                if folded.tree().aggregate.is_active() {
                     owners.push(CanonicalRuntimeOwnerView::ActiveWorkflow {
                         worktree_path: tree_root.worktree_path.clone(),
                     });

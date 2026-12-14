@@ -14,8 +14,8 @@ use releashd::test_support::integration::providers::ProviderLifecycleUnavailable
 use releashd::test_support::integration::sessions::LocalProviderAgentLaunchGateway;
 use releashd::test_support::integration::sessions::ProviderAgentLaunchGateway;
 use releashd::test_support::integration::sessions::ProviderLaunchOptions;
-use releashd::test_support::integration::sessions::ProviderSessionLaunch;
 use releashd::test_support::integration::sessions::ResolvedProviderExecutable;
+use releashd::test_support::integration::sessions::{launch_with_options, InitialSessionLaunch};
 use releashd::test_support::integration::workflow::SessionPermission;
 
 fn armed(provider: ProviderKind) -> ArmedProviderLifecycle {
@@ -43,7 +43,7 @@ pub fn test_provider_launch_gateway_claudeのpluginをlaunch単位で生成しcl
         .prepare(
             &armed(ProviderKind::Claude),
             ResolvedProviderExecutable::new("/opt/bin/claude".into()).unwrap(),
-            ProviderSessionLaunch::New,
+            launch_with_options(InitialSessionLaunch::New, Default::default()),
             data_dir.path().to_str().unwrap(),
         )
         .unwrap();
@@ -101,7 +101,8 @@ pub fn test_provider_launch_gateway_codexのresumeを同じroot_process契約で
         .prepare(
             &armed(ProviderKind::Codex),
             ResolvedProviderExecutable::new("/opt/bin/codex".into()).unwrap(),
-            ProviderSessionLaunch::resume("codex-session-1").unwrap(),
+            releashd::test_support::integration::sessions::resume_launch("codex-session-1")
+                .unwrap(),
             data_dir.path().to_str().unwrap(),
         )
         .unwrap();
@@ -149,12 +150,10 @@ pub fn test_provider_launch_gateway_modelとauto_permissionをresume引数より
             "resume",
         ),
     ] {
-        let launch = ProviderSessionLaunch::resume("session-1")
-            .unwrap()
-            .with_options(ProviderLaunchOptions::new(
-                Some("model-x".to_string()),
-                Some(SessionPermission::Auto),
-            ));
+        let launch = releashd::test_support::integration::sessions::resume_with_options(
+            "session-1",
+            ProviderLaunchOptions::new(Some("model-x".to_string()), Some(SessionPermission::Auto)),
+        );
         let prepared = gateway
             .prepare(
                 &armed(provider),
@@ -217,7 +216,7 @@ pub fn test_provider_launch_gateway_両providerへhook実行環境を渡す() {
                     .into(),
                 )
                 .unwrap(),
-                ProviderSessionLaunch::New,
+                launch_with_options(InitialSessionLaunch::New, Default::default()),
                 data_dir.path().to_str().unwrap(),
             )
             .unwrap();
@@ -283,7 +282,7 @@ pub fn test_provider_launch_gateway_解決済みbase_branchを両providerへ渡�
                     .into(),
                 )
                 .unwrap(),
-                ProviderSessionLaunch::New,
+                launch_with_options(InitialSessionLaunch::New, Default::default()),
                 repo_path,
             )
             .unwrap();
@@ -314,7 +313,7 @@ pub fn test_provider_launch_gateway_base_branch未解決なら環境変数を渡
         .prepare(
             &armed(ProviderKind::Claude),
             ResolvedProviderExecutable::new("/opt/bin/claude".into()).unwrap(),
-            ProviderSessionLaunch::New,
+            launch_with_options(InitialSessionLaunch::New, Default::default()),
             repo_dir.path().to_str().unwrap(),
         )
         .unwrap();
@@ -347,7 +346,7 @@ pub fn test_provider_launch_gateway_non_utf8実行pathをterminal_processまで�
         .prepare(
             &armed(ProviderKind::Claude),
             ResolvedProviderExecutable::new(executable.clone()).unwrap(),
-            ProviderSessionLaunch::New,
+            launch_with_options(InitialSessionLaunch::New, Default::default()),
             data_dir.path().to_str().unwrap(),
         )
         .unwrap();
@@ -386,7 +385,7 @@ pub fn test_provider起動準備_base解決の停止を欠損へ変換しない(
             gateway.prepare(
                 &armed(ProviderKind::Claude),
                 ResolvedProviderExecutable::new("/opt/bin/claude".into()).unwrap(),
-                ProviderSessionLaunch::New,
+                launch_with_options(InitialSessionLaunch::New, Default::default()),
                 dir.path().to_str().unwrap(),
             )
         });
@@ -426,7 +425,7 @@ pub fn test_provider起動準備_ファイル生成失敗の性質とメッセ�
     let result = gateway.prepare(
         &armed,
         ResolvedProviderExecutable::new("/opt/bin/claude".into()).unwrap(),
-        ProviderSessionLaunch::New,
+        launch_with_options(InitialSessionLaunch::New, Default::default()),
         data_dir.path().to_str().unwrap(),
     );
     // Then

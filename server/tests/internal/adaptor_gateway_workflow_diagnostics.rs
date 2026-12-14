@@ -1314,6 +1314,49 @@ return r.workflow{{
     }
 
     #[test]
+    pub fn test_診断_yamlとluaのsession_lifetimeは未知の値をerrorにする() {
+        // Given
+        let tmp = TempDir::new().unwrap();
+        setup_facet(tmp.path(), "instructions", "test", "test instruction");
+        for (value, invalid) in [
+            ("singleton", false),
+            ("transient", false),
+            ("unknown", true),
+        ] {
+            let yaml = permission_yaml(value).replace("permission:", "lifetime:");
+            let lua = permission_lua(value).replace("permission =", "lifetime =");
+            // When
+            let yaml = diagnose_workflow_source(&yaml, Some("permission"));
+            let lua = diagnose_lua_workflow_source(
+                "permission.lua",
+                &lua,
+                tmp.path(),
+                tmp.path(),
+                Some("permission"),
+            );
+            // Then
+            for result in [yaml, lua] {
+                assert_eq!(result.has_errors(), invalid, "{:?}", result.diagnostics);
+                if invalid {
+                    assert!(result
+                        .diagnostics
+                        .iter()
+                        .any(|item| item.message.contains("lifetime")));
+                } else {
+                    assert_eq!(
+                        result.workflow.unwrap().nodes[0]
+                            .session()
+                            .unwrap()
+                            .lifetime
+                            .as_str(),
+                        value
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     pub fn test_診断_yamlとluaのsession_permission_4値をerrorなしで受理する() {
         let tmp = TempDir::new().unwrap();
         setup_facet(tmp.path(), "instructions", "test", "test instruction");

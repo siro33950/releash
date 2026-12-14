@@ -12,8 +12,8 @@ use crate::domain::provider_lifecycle::ProviderKind;
 use crate::domain::workflow::value_objects::{
     is_reserved_node_name, ChildEntry, CommandSpec, EnvironmentVariableName, FacetRefs, FanoutSpec,
     InputParam, InputParameterRef, InputSourceRef, ItemsSource, NodeCompletion, NodeDefinition,
-    NodeKind, NodeNamespace, Predicate, Rule, SchemaDef, SequenceSpec, SessionPermission,
-    SessionSpec, WorkflowDefinitionContent, WorktreeMode, MAIN_ENTRY_NODE_NAME,
+    NodeKind, NodeNamespace, Predicate, Rule, SchemaDef, SequenceSpec, SessionLifetime,
+    SessionPermission, SessionSpec, WorkflowDefinitionContent, WorktreeMode, MAIN_ENTRY_NODE_NAME,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -355,10 +355,40 @@ struct SessionSpecDef {
     model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     permission: Option<SessionPermission>,
+    #[serde(
+        default,
+        skip_serializing_if = "transient_session",
+        deserialize_with = "deserialize_session_lifetime",
+        serialize_with = "serialize_session_lifetime"
+    )]
+    lifetime: SessionLifetime,
     #[serde(default, skip_serializing_if = "FacetRefs::is_empty")]
     facets: FacetRefs,
 }
 remote_serde!(SessionSpec, SessionSpecDef);
+
+fn transient_session(value: &SessionLifetime) -> bool {
+    *value == SessionLifetime::Transient
+}
+
+fn deserialize_session_lifetime<'de, D>(deserializer: D) -> Result<SessionLifetime, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    String::deserialize(deserializer)?
+        .parse()
+        .map_err(serde::de::Error::custom)
+}
+
+fn serialize_session_lifetime<S>(
+    lifetime: &SessionLifetime,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    serializer.serialize_str(lifetime.as_str())
+}
 
 fn deserialize_provider_kind<'de, D>(deserializer: D) -> Result<ProviderKind, D::Error>
 where

@@ -3,31 +3,76 @@ use crate::domain::workflow::{
     ExecutionTreeId, NodeExecutionId, SessionPermission, SessionSpec, WorkflowError, WorkflowValue,
 };
 
+/// NodeExecution の Session として用意した AgentSession と、その宛先（実行木と NodeExecution）。
+///
+/// 作れるのは、用意した AgentSession だけである（`AgentSession::prepared_node_session`）。AgentSession が、
+/// 自分の ID と、自分を用意したときの宛先から作る。項目は読むことしかできない。
+/// 接続（`ExecutionTree::attach_prepared_session`）、起動、取り消しは、この値を受け取る。
+/// ある NodeExecution のために用意した Session を、別の NodeExecution と組み合わせられない。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedNodeSession {
+    execution_tree_id: ExecutionTreeId,
+    node_execution_id: NodeExecutionId,
+    session_id: String,
+}
+
+impl PreparedNodeSession {
+    /// AgentSession `session_id` と、その AgentSession を用意したときの宛先で作る。
+    pub(in crate::domain) fn new(
+        execution_tree_id: ExecutionTreeId,
+        node_execution_id: NodeExecutionId,
+        session_id: String,
+    ) -> Self {
+        Self {
+            execution_tree_id,
+            node_execution_id,
+            session_id,
+        }
+    }
+
+    /// Session を接続する NodeExecution を持つ実行木。
+    pub fn execution_tree_id(&self) -> &ExecutionTreeId {
+        &self.execution_tree_id
+    }
+
+    /// Session を接続する NodeExecution。
+    pub fn node_execution_id(&self) -> &NodeExecutionId {
+        &self.node_execution_id
+    }
+
+    /// 用意した AgentSession の ID。
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+}
+
 /// Session の Node を起動する内容。
+///
+/// 宛先（実行木と NodeExecution）と、起動する内容（Session の定義、作業場所、最初に渡す指示）を、
+/// 1 つの値に結び付ける。最初に渡す指示は、宛先の NodeExecution への提出先を書き込んである。
+/// 作れるのは実行木だけである（`ExecutionTree::session_leaf_launch`）。項目は読むことしかできないので、
+/// 呼び出し元は、宛先と内容を別の組み合わせに差し替えられない。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeSessionLaunch {
-    /// 実行木が属する worktree の path。Session の所属を決める。
-    pub workspace_worktree_path: String,
-    /// Session が作業する worktree の path。
-    pub worktree_path: String,
-    pub provider: ProviderKind,
-    pub model: Option<String>,
-    pub permission: Option<SessionPermission>,
-    pub execution_tree_id: ExecutionTreeId,
-    pub node_execution_id: NodeExecutionId,
-    /// Session に最初に渡す指示。
-    pub initial_instruction: String,
+    workspace_worktree_path: String,
+    worktree_path: String,
+    provider: ProviderKind,
+    model: Option<String>,
+    permission: Option<SessionPermission>,
+    execution_tree_id: ExecutionTreeId,
+    node_execution_id: NodeExecutionId,
+    initial_instruction: String,
 }
 
 impl NodeSessionLaunch {
     /// Session の定義 `spec` から、NodeExecution `node_execution_id` の Session を起動する内容を作る。
     ///
     /// provider、model、permission は `spec` の値をそのまま使う。
-    pub fn new(
+    pub(in crate::domain::workflow) fn new(
         spec: &SessionSpec,
         workspace_worktree_path: &str,
         worktree_path: &str,
-        execution_tree_id: &ExecutionTreeId,
+        execution_tree_id: ExecutionTreeId,
         node_execution_id: &NodeExecutionId,
         initial_instruction: String,
     ) -> Self {
@@ -37,10 +82,47 @@ impl NodeSessionLaunch {
             provider: spec.provider,
             model: spec.model.clone(),
             permission: spec.permission,
-            execution_tree_id: execution_tree_id.clone(),
+            execution_tree_id,
             node_execution_id: node_execution_id.clone(),
             initial_instruction,
         }
+    }
+
+    /// 実行木が属する worktree の path。Session の所属を決める。
+    pub fn workspace_worktree_path(&self) -> &str {
+        &self.workspace_worktree_path
+    }
+
+    /// Session が作業する worktree の path。
+    pub fn worktree_path(&self) -> &str {
+        &self.worktree_path
+    }
+
+    pub fn provider(&self) -> ProviderKind {
+        self.provider
+    }
+
+    pub fn model(&self) -> Option<&str> {
+        self.model.as_deref()
+    }
+
+    pub fn permission(&self) -> Option<SessionPermission> {
+        self.permission
+    }
+
+    /// 起動する Session を持つ実行木。
+    pub fn execution_tree_id(&self) -> &ExecutionTreeId {
+        &self.execution_tree_id
+    }
+
+    /// 起動する Session を接続する NodeExecution。
+    pub fn node_execution_id(&self) -> &NodeExecutionId {
+        &self.node_execution_id
+    }
+
+    /// Session に最初に渡す指示。
+    pub fn initial_instruction(&self) -> &str {
+        &self.initial_instruction
     }
 }
 
@@ -123,3 +205,7 @@ impl CommandExitHandling {
         format!("command completion failed: {error}")
     }
 }
+
+#[cfg(test)]
+#[path = "node_launch_test.rs"]
+mod node_launch_tests;

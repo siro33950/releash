@@ -110,7 +110,7 @@ Lua では、builder が返す値を変数に入れ、その値で Node や Cont
 | API | 戻り値 |
 | --- | --- |
 | `r.workflow{ name, description, main }` | workflow |
-| `r.session{ name?, provider, model?, permission?, facets?, artifact?, input?, completion?, worktree? }` | Session |
+| `r.session{ name?, provider, lifetime?, model?, permission?, facets?, artifact?, input?, completion?, worktree? }` | Session |
 | `<Session>.delegate{ child, inputs?, when, max_iterations }` | なし |
 | `r.command{ name?, command, env?, artifact?, input?, completion?, worktree? }` | Node |
 | `r.sequence{ name?, entry?, children, input?, completion?, worktree? }` | Node |
@@ -159,6 +159,44 @@ return r.workflow{
 | `main` | Node | 必須 | 実行を始める Node。`name` を付けない |
 
 ## r.session
+
+`lifetime` は `r.session` の引数に書きます。同じ実行木で担当ごとに会話を続けるには、`lifetime` に `singleton` を指定します。`transient` を指定するか省略すると、呼び出すたびに新しい会話が始まります。それ以外の値は Error の Diagnostic になります。
+
+次の例では、計画担当、実装担当、レビュー担当の順に進み、レビューから計画に戻ります。Sequence の辺で戻っても、各担当は自分の前回の会話を引き継ぎます。例を使うには、各担当の指示を `instructions/plan.md`、`instructions/implement.md`、`instructions/review.md` に用意してください。
+
+```lua
+local r = require("releash")
+local f = require("facets")
+local plan = r.session{
+  name = "plan", provider = r.provider.claude, lifetime = "singleton",
+  facets = { instruction = f.instruction.plan },
+}
+local implement = r.session{
+  name = "implement", provider = r.provider.claude, lifetime = "singleton",
+  facets = { instruction = f.instruction.implement },
+}
+local review = r.session{
+  name = "review", provider = r.provider.claude, lifetime = "singleton",
+  facets = { instruction = f.instruction.review },
+}
+local done = r.command{ name = "done", command = "true" }
+
+return r.workflow{
+  name = "review-cycle",
+  description = "計画、実装、レビューを繰り返す",
+  main = r.sequence{
+    children = {
+      r.child{ node = plan },
+      r.child{ node = implement },
+      r.child{ node = review, rules = {
+        r.loop_guard{ max_iterations = 3, on_exhausted = done },
+        r.next(plan),
+      } },
+      r.child{ node = done },
+    },
+  },
+}
+```
 
 ```lua
 local task = r.input("task")

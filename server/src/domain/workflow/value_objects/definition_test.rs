@@ -478,3 +478,21 @@ fn test_子実行の分類_合成子とdelegateを持つsessionだけが子を�
         }
     }
 }
+
+#[test]
+fn test_session_lifetimeは指定できる値だけを受け付ける() {
+    // Given
+    for lifetime in [SessionLifetime::Transient, SessionLifetime::Singleton] {
+        // When
+        let parsed = lifetime.as_str().parse();
+        // Then
+        assert_eq!(parsed, Ok(lifetime));
+    }
+    assert_eq!(
+        "Singleton"
+            .parse::<SessionLifetime>()
+            .unwrap_err()
+            .to_string(),
+        "invalid session lifetime 'Singleton'; expected one of: transient, singleton"
+    );
+}

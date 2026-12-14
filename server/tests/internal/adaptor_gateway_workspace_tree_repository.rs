@@ -1,15 +1,15 @@
+use crate::adaptor_gateway_agent_session_session_facts::rejected_session_inheritance;
 use releashd::test_support::integration::platform::FailureRecordStore;
 use releashd::test_support::integration::workflow::AgentActivityObservedFact;
+use releashd::test_support::integration::workflow::ConversationInheritance;
 use releashd::test_support::integration::workspace::session_detail;
 
 use releashd::test_support::integration::workflow::append_single_fact;
-use releashd::test_support::integration::workflow::fold_tree_from;
 use releashd::test_support::integration::workflow::tree_fold_count;
 use releashd::test_support::integration::workflow::NodeFact;
 
 use releashd::test_support::integration::persistence::LocalEventStore;
 use releashd::test_support::integration::persistence::LocalEventStoreConfig;
-use releashd::test_support::integration::platform::LocalEventQueryError;
 use releashd::test_support::integration::sessions::AgentSession;
 use releashd::test_support::integration::sessions::LocalAgentSessionRepository;
 use releashd::test_support::integration::workflow::FactLogReadBackend;
@@ -216,7 +216,7 @@ impl TreeFacts {
                 definition_id,
                 root,
                 parent,
-                worktree: None,
+                inheritance: Default::default(),
             }),
         });
     }
@@ -764,6 +764,23 @@ fn dynamic_fanout_with_sequence_child_events(
 }
 
 #[tokio::test]
+pub async fn test_ワークスペース行検索_引き継ぎ拒否後もセッションの現在の接続先を返す() {
+    // Given
+    let directory = tempfile::tempdir().unwrap();
+    let (store, _) = rejected_session_inheritance(&directory).await;
+    let workspace =
+        SqliteWorkspaceTreeRepository::new(store, Arc::new(FailureRecordStore::default()));
+    // When
+    let row = workspace
+        .load_node_by_session_id(&WorkspaceIdentity::new("/repo"), "agent")
+        .await
+        .unwrap()
+        .unwrap();
+    // Then
+    assert_eq!(row.node_execution_id.as_deref(), Some("next"));
+}
+
+#[tokio::test]
 pub async fn test_workspace_tree読み出し_報告実例の後方辺fanout既存fact列から介入対象を解決する() {
     // Given
     let directory = tempfile::TempDir::new().unwrap();
@@ -1184,7 +1201,7 @@ pub async fn test_workspace_tree読み出し_同一worktreeの複数executionで
 }
 
 #[tokio::test]
-pub async fn test_workspace_tree読み出し_session二重束縛をcorruptとして拒否する() {
+pub async fn test_workspace_tree読み出し_sessionの二重接続を拒否して元の接続を保つ() {
     // Given
     let directory = tempfile::TempDir::new().unwrap();
     let store = LocalEventStore::open(LocalEventStoreConfig::production(
@@ -1208,15 +1225,25 @@ pub async fn test_workspace_tree読み出し_session二重束縛をcorruptとし
         .folded_workspace_trees(workspace.as_str())
         .await
         .unwrap();
-    let error = repository
+    let tree = repository
         .workspace_tree_from_folded(workspace.as_str(), &folded)
-        .unwrap_err();
-
+        .unwrap()
+        .unwrap();
     // Then
-    let LocalEventQueryError::Corrupt { correlation_id } = error else {
-        panic!("duplicate Session binding must be classified as corrupt");
-    };
-    assert!(!correlation_id.is_empty());
+    let attached: Vec<_> = tree
+        .nodes()
+        .iter()
+        .filter(|row| row.session_id.is_some())
+        .collect();
+    assert_eq!(attached.len(), 1);
+    assert_eq!(
+        attached[0].node_execution_id,
+        Some(format!("{execution_id}-plan"))
+    );
+    assert_eq!(
+        attached[0].session_id,
+        Some(format!("{execution_id}-session"))
+    );
 }
 
 #[tokio::test]
@@ -1233,6 +1260,7 @@ pub async fn public_session_root_id_loads_the_session_node_instead_of_the_intern
         workspace.clone(),
         workspace.as_str(),
         ProviderKind::Codex,
+        Default::default(),
         AgentSessionTreeLocation::session_tree_root("agent-session-1").unwrap(),
     )
     .unwrap();
@@ -1284,6 +1312,7 @@ pub async fn test_workspace_tree_repository_workspace同定子がworktreeと異�
                 workspace.clone(),
                 "/repo/.worktrees/feature",
                 ProviderKind::Codex,
+                Default::default(),
                 AgentSessionTreeLocation::session_tree_root("agent-session-workspace-identity")
                     .unwrap(),
             )
@@ -1316,8 +1345,11 @@ pub async fn test_workspace_tree_repository_workspace同定子がworktreeと異�
 
     // Then: worktree path ではなく root の workspace identity で一貫して解決する
     assert_eq!(trees.len(), 1);
-    assert_eq!(trees[0].0.root.workspace_identity, "workspace-1");
-    assert_eq!(trees[0].0.root.worktree_path, "/repo/.worktrees/feature");
+    assert_eq!(trees[0].0.tree().root.workspace_identity, "workspace-1");
+    assert_eq!(
+        trees[0].0.tree().root.worktree_path,
+        "/repo/.worktrees/feature"
+    );
     assert_eq!(node_id, "agent-session-workspace-identity");
     assert_eq!(
         node.node_execution_id.as_deref(),
@@ -1344,6 +1376,7 @@ pub async fn a_session_owned_by_another_worktree_has_no_public_node_id() {
         owner.clone(),
         owner.as_str(),
         ProviderKind::Codex,
+        Default::default(),
         AgentSessionTreeLocation::session_tree_root("agent-session-1").unwrap(),
     )
     .unwrap();
@@ -1514,7 +1547,7 @@ pub(super) async fn delegate_fixture(
             parent.clone(),
             NodeFact::Started(StartedFact {
                 definition_id: definition.entry().clone(),
-                worktree: None,
+                inheritance: Default::default(),
                 parent: None,
                 root: Some(Box::new(TreeRootFact {
                     repository_root: None,
@@ -1561,7 +1594,7 @@ pub(super) async fn delegate_fixture(
         (
             child.clone(),
             NodeFact::Started(StartedFact {
-                worktree: None,
+                inheritance: Default::default(),
                 definition_id: child_definition,
                 parent: Some(ExecutionParentRef::delegate_child(
                     parent.node_execution_id.clone(),
@@ -1602,15 +1635,22 @@ async fn delegate_parent_status_from_store(
     activity: releashd::test_support::integration::workflow::AgentSessionActivity,
 ) -> releashd::test_support::integration::workspace::WorkspaceNodeStatusClassification {
     let (_directory, store, parent, child) = delegate_fixture("/repo", activity).await;
-    let restored = fold_tree_from(&FactLogReadBackend::Live(store.clone()), &parent.tree_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let restored = releashd::test_support::integration::workflow::folded_session_tree(
+        &FactLogReadBackend::Live(store.clone()),
+        &parent.tree_id,
+    )
+    .await;
     assert!(restored
+        .tree()
         .aggregate
         .delegate_waits_for_child(&parent.node_execution_id));
     assert_eq!(
-        restored.session_activities[&child.node_execution_id],
+        restored
+            .session_of(&child.node_execution_id)
+            .unwrap()
+            .1
+            .activity()
+            .current(),
         activity
     );
     let repository = SqliteWorkspaceTreeRepository::new(
@@ -1661,6 +1701,7 @@ async fn standalone_session_store(
         workspace.clone(),
         workspace.as_str(),
         ProviderKind::Codex,
+        Default::default(),
         AgentSessionTreeLocation::session_tree_root(session_id).unwrap(),
     )
     .unwrap();
@@ -1727,6 +1768,7 @@ pub async fn test_実行木のid読取_一覧の復元を共有し別の木の�
         WorkspaceIdentity::new("/other"),
         "/other",
         ProviderKind::Codex,
+        Default::default(),
         AgentSessionTreeLocation::session_tree_root("unrelated").unwrap(),
     )
     .unwrap();
@@ -1746,8 +1788,8 @@ pub async fn test_実行木のid読取_一覧の復元を共有し別の木の�
         .unwrap();
     // Then
     assert_eq!(
-        actual.session_node("session"),
-        listed.session_node("session")
+        actual.session_node("session", "session"),
+        listed.session_node("session", "session")
     );
     assert_eq!(tree_fold_count(), folds);
     assert!(repository
@@ -1774,7 +1816,7 @@ pub async fn test_実行木のid読取_一覧の復元を共有し別の木の�
         .await
         .unwrap()
         .unwrap();
-    assert!(relocated.session_node("session").is_some());
+    assert!(relocated.session_node("session", "session").is_some());
 }
 
 fn standalone_session_meta(
@@ -1835,7 +1877,7 @@ pub async fn test_workspace_tree読取_追記された事実だけを足し最�
             .unwrap();
 
         // Then: 追記が反映され、最初からの fold は起きていない
-        assert_eq!(node.activity, Some(activity));
+        assert_eq!(node.activity.map(|state| state.current()), Some(activity));
     }
     assert_eq!(tree_fold_count(), folds);
 }
@@ -1871,11 +1913,15 @@ pub async fn test_workspace_tree読取_終端の事実が追記された木は�
 
     // Then: 最初から読み直し、store から直接 fold した結果と一致する
     assert_eq!(tree_fold_count(), folds + 1);
-    assert_eq!(*held.0.aggregate.state(), RuntimeExecutionState::Completed);
-    let direct = fold_tree_from(&FactLogReadBackend::Live(store), "agent-session-1")
-        .await
-        .unwrap()
-        .unwrap();
+    assert_eq!(
+        *held.0.tree().aggregate.state(),
+        RuntimeExecutionState::Completed
+    );
+    let direct = releashd::test_support::integration::workflow::folded_session_tree(
+        &FactLogReadBackend::Live(store),
+        "agent-session-1",
+    )
+    .await;
     assert_eq!(held.0, direct);
 }
 
@@ -1890,6 +1936,7 @@ pub async fn test_workspace_tree読取_複数workspaceをまとめて読み所�
         second.clone(),
         second.as_str(),
         ProviderKind::Codex,
+        Default::default(),
         AgentSessionTreeLocation::session_tree_root("agent-session-2").unwrap(),
     )
     .unwrap();
@@ -1914,7 +1961,7 @@ pub async fn test_workspace_tree読取_複数workspaceをまとめて読み所�
             trees
                 .unwrap()
                 .iter()
-                .map(|execution| execution.0.aggregate.id.clone())
+                .map(|execution| execution.0.tree().aggregate.id.clone())
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
@@ -1940,6 +1987,7 @@ pub async fn test_workspace_tree読取_同じworkspaceのsessionだけを実行�
             WorkspaceIdentity::new(worktree),
             worktree,
             ProviderKind::Codex,
+            Default::default(),
             AgentSessionTreeLocation::session_tree_root(id).unwrap(),
         )
         .unwrap();
@@ -1993,6 +2041,7 @@ pub async fn test_workspace_tree読取_sessionのlifecycleと操作の可否を�
             workspace.clone(),
             workspace.as_str(),
             ProviderKind::Claude,
+            Default::default(),
             AgentSessionTreeLocation::session_tree_root(id).unwrap(),
         )
         .unwrap();
@@ -2206,7 +2255,7 @@ pub async fn test_sessionタブ分類_delegateの次周回は前の子を保持�
             .unwrap();
         next.attempt = 2;
         facts.extend([
-            (next.clone(), NodeFact::Started(StartedFact { definition_id: previous, worktree: None, parent: Some(ExecutionParentRef::delegate_child(parent.node_execution_id.clone())), root: None })),
+            (next.clone(), NodeFact::Started(StartedFact { definition_id: previous, inheritance: Default::default(), parent: Some(ExecutionParentRef::delegate_child(parent.node_execution_id.clone())), root: None })),
             (next.clone(), releashd::test_support::integration::fixtures::session_attached("next-session")),
             (next, NodeFact::AgentActivityObserved(AgentActivityObservedFact { activity: releashd::test_support::integration::workflow::AgentSessionActivity::Working })),
         ]);
@@ -2370,7 +2419,7 @@ pub async fn test_会話詳細の合成子_保存事実から部分完了と承�
                         launched_as: ExecutionTreeLaunch::Workflow,
                     })),
                     parent: None,
-                    worktree: None,
+                    inheritance: Default::default(),
                 }),
             ),
             (
@@ -2433,10 +2482,12 @@ pub async fn test_会話詳細の合成子_保存事実から部分完了と承�
                 root: None,
                 definition_id: scope_definition,
                 parent: Some(scope_parent),
-                worktree: (count == 0).then(|| IsolatedWorktree {
-                    branch: "isolated".into(),
-                    path: "/isolated".into(),
-                }),
+                inheritance: ConversationInheritance::Never {
+                    worktree: (count == 0).then(|| IsolatedWorktree {
+                        branch: "isolated".into(),
+                        path: "/isolated".into(),
+                    }),
+                },
             }),
         ));
         if count != 1 && fanout {
@@ -2502,7 +2553,7 @@ pub async fn test_会話詳細の合成子_保存事実から部分完了と承�
                             .map(|item| item.id.clone())
                             .unwrap_or_else(|| judge.clone()),
                         parent: Some(child_parent),
-                        worktree: None,
+                        inheritance: Default::default(),
                     }),
                     NodeFact::SubmitReceived(SubmitReceivedFact { request_id: None }),
                     NodeFact::ArtifactProduced(ArtifactProducedFact {
@@ -2571,6 +2622,7 @@ pub async fn test_全実行木読取_全worktreeを返し保持済みのfoldへ�
                 second.clone(),
                 second.as_str(),
                 ProviderKind::Claude,
+                Default::default(),
                 AgentSessionTreeLocation::session_tree_root("second-session").unwrap(),
             )
             .unwrap(),
@@ -2606,7 +2658,7 @@ pub async fn test_全実行木読取_全worktreeを返し保持済みのfoldへ�
     assert_eq!(tree_fold_count(), folds);
     let mut meta = standalone_session_meta("first-session");
     meta.node_name = before[0]
-        .session_node("first-session")
+        .session_node("first-session", "first-session")
         .unwrap()
         .node_name
         .clone()
@@ -2623,7 +2675,11 @@ pub async fn test_全実行木読取_全worktreeを返し保持済みのfoldへ�
     .unwrap();
     let changed = repository.load_all_trees().await.unwrap().0;
     assert_eq!(
-        changed[0].session_node("first-session").unwrap().activity,
+        changed[0]
+            .session_node("first-session", "first-session")
+            .unwrap()
+            .activity
+            .map(|state| state.current()),
         Some(AgentSessionActivity::AwaitingAnswer)
     );
     assert_eq!(changed[1], before[1]);
@@ -2683,7 +2739,10 @@ pub async fn test_repository読取_全件と指定worktreeと単木で背景失�
         assert_eq!(all, listed);
         assert_eq!(single, listed);
         assert_eq!(
-            all.session_node("session").unwrap().error_reason.as_deref(),
+            all.session_node("session", "session")
+                .unwrap()
+                .error_reason
+                .as_deref(),
             attention.then_some("repair required")
         );
         if !attention {
@@ -2768,7 +2827,7 @@ pub async fn test_全実行木読取_削除して同じidとheadで作り直す�
             .workspace(),
         &relocated
     );
-    assert!(actual[0].session_node("session").is_some());
+    assert!(actual[0].session_node("session", "session").is_some());
     let folds = tree_fold_count();
     assert_eq!(repository.load_all_trees().await.unwrap().0, actual);
     assert_eq!(tree_fold_count(), folds);
@@ -2802,7 +2861,7 @@ pub async fn test_限定実行木読取_同じidとheadで再作成された木�
         .await
         .remove(0)
         .unwrap();
-    assert!(before.session_node("session").is_some());
+    assert!(before.session_node("session", "session").is_some());
     let connection =
         rusqlite::Connection::open(directory.path().join("local-event-store.sqlite3")).unwrap();
     // When
@@ -2813,7 +2872,7 @@ pub async fn test_限定実行木読取_同じidとheadで再作成された木�
     assert!(actual[0].as_ref().unwrap().nodes().is_empty());
     let tree = actual[1].as_ref().unwrap();
     assert_eq!(tree.workspace_identity(), &relocated);
-    assert!(tree.session_node("session").is_some());
+    assert!(tree.session_node("session", "session").is_some());
     assert_eq!(
         tree.executions()[0].session.as_ref().unwrap().workspace(),
         &relocated
@@ -2835,6 +2894,7 @@ pub async fn test_限定実行木読取_変更のないrootを読み直さず識
                 WorkspaceIdentity::new("/other"),
                 "/other",
                 ProviderKind::Codex,
+                Default::default(),
                 AgentSessionTreeLocation::session_tree_root("other-session").unwrap(),
             )
             .unwrap(),
@@ -3028,6 +3088,9 @@ pub async fn test_session文脈復元_全件と単木でproviderと隔離先が�
             node["kind"]["session"]["provider"] = serde_json::json!(provider_name);
             if isolated {
                 node["worktree"] = serde_json::json!("isolated");
+                let tree = IsolatedWorktree::for_attempt("/repo", &node_id("session"), 1);
+                detail["inheritance"]["never"]["worktree"] =
+                    serde_json::json!({"branch":tree.branch,"path":tree.path});
             }
             connection
                 .execute(
@@ -3103,6 +3166,7 @@ pub async fn test_全実行木読取_同じworkspaceの破損木と正常木を�
                     workspace.clone(),
                     "/repo",
                     ProviderKind::Codex,
+                    Default::default(),
                     AgentSessionTreeLocation::session_tree_root("healthy").unwrap(),
                 )
                 .unwrap(),

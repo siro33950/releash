@@ -21,11 +21,6 @@ struct SessionTabPane: View {
           focused: focused)
       case .paused:
         Text("Sessionは停止しています")
-        if snapshot.node.capabilities.canResumeSession {
-          Button("Resume") {
-            model.resumeNode(path: snapshot.session.workspaceWorktreePath, id: snapshot.node.id)
-          }
-        }
       case .archived: Text("SessionはArchiveされています")
       case .indeterminate: Text("Sessionを開けるか判定できません")
       default: ProgressView()
@@ -46,8 +41,6 @@ struct SessionTabPane: View {
         guard let client = model.client else { return }
         var request = Releash_Client_V1_OpenAgentSessionRequest()
         request.agentSessionID = sessionID
-        request.rows = UIStyle.terminalRows
-        request.cols = UIStyle.terminalColumns
         request.callerRequestID = UUID().uuidString
         do {
           _ = try await client.openAgentSession(request: request, headers: model.headers).result

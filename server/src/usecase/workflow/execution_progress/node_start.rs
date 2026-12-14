@@ -8,11 +8,14 @@ use super::command::CommandAttempt;
 use super::commit::RequiredEventCommit;
 use super::delegate::DelegateInjectionOrigin;
 use super::{execution_not_found, ExecutionProgressUsecase};
+use crate::domain::agent_session::ConversationContinuity;
 use crate::domain::workflow::entities::workflow_execution::{
-    DelegateInjection, ExecutionAdvanceDecision, LeafLaunch, LeafStart, NodePreparation, NodeStart,
-    NodeWorktreePreparation,
+    DelegateInjection, ExecutionAdvanceDecision, ExecutionTree, InheritedSessionCandidate,
+    InheritedSessionLaunch, InheritedSessionStart, LeafLaunch, LeafStart, NodePreparation,
+    NodeStart, NodeWorktreePreparation, SessionContinuation, TransitionOutcome,
 };
-use crate::domain::workflow::{CommandLaunch, ExecutionTreeId, NodeSessionLaunch, WorkflowError};
+use crate::domain::workflow::{CommandLaunch, ExecutionTreeId, WorkflowError};
+use crate::usecase::workflow::control_plane::WorkflowControlPlaneCommit;
 use crate::usecase::workflow::facet::load_workflow_facet_contents;
 use crate::usecase::workflow::node_startup::FailedNodeStart;
 
@@ -28,6 +31,7 @@ type CommandStart = Result<(CommandAttempt, CommandLaunch), (NodeExecutionId, Wo
 impl ExecutionProgressUsecase {
     /// advance が返した Node を準備して起動する。Session はまとめて prepare →
     /// SessionAttached を一括 commit → activate、Command は spawn する。
+    /// 会話を引き継ぐ Session は、新しい Session を起動せず、前の Session に今回の指示を渡す。
     /// 起動に失敗した Node のうち、やり直せるものは起動の再試行に回す。
     pub(super) async fn start_nodes(
         &self,
@@ -72,13 +76,14 @@ impl ExecutionProgressUsecase {
         let tree = ExecutionTreeId::parse(&execution_id)
             .ok_or_else(|| execution_not_found(&execution_id))?;
         let execution = self.load_execution(&execution_id).await?;
-        let facet_contents =
-            load_workflow_facet_contents(execution.workflow_definition()?, self.facets.as_ref())?;
 
         let mut command_starts: Vec<CommandStart> = Vec::new();
-        let mut session_plans = Vec::new();
+        let mut new_sessions = Vec::new();
+        let mut continuations: Vec<SessionContinuation> = Vec::new();
+        let mut unstartable: Vec<(NodeExecutionId, WorkflowError)> = Vec::new();
+        let mut inheriting: Vec<NodeExecutionId> = Vec::new();
         for leaf in leaves {
-            let launch = execution.leaf_launch(&leaf, &facet_contents)?;
+            let launch = execution.leaf_launch(&leaf)?;
             match launch {
                 None => continue,
                 Some(LeafLaunch::Command {
@@ -90,15 +95,15 @@ impl ExecutionProgressUsecase {
                 }) => command_starts.push(Ok((
                     CommandAttempt {
                         execution_id: execution_id.clone(),
-                        node_execution_id: leaf.node_execution_id.clone(),
-                        node_name: leaf.node_name.clone(),
+                        node_execution_id: leaf.node_execution_id().clone(),
+                        node_name: leaf.node_name().to_owned(),
                         attempt,
                         worktree_path: execution_worktree_path.clone(),
                         contract,
                     },
                     CommandLaunch {
                         execution_tree_id: tree.clone(),
-                        node_execution_id: leaf.node_execution_id.clone(),
+                        node_execution_id: leaf.node_execution_id().clone(),
                         worktree_path: execution_worktree_path,
                         command,
                         definition_env,
@@ -106,32 +111,71 @@ impl ExecutionProgressUsecase {
                     },
                 ))),
                 Some(LeafLaunch::FailNode(error)) => {
-                    command_starts.push(Err((leaf.node_execution_id.clone(), error)))
+                    command_starts.push(Err((leaf.node_execution_id().clone(), error)))
                 }
-                Some(LeafLaunch::Session {
-                    spec,
-                    worktree_path: execution_worktree_path,
-                    initial_instruction,
-                }) => session_plans.push(NodeSessionLaunch::new(
-                    &spec,
-                    worktree_path,
-                    &execution_worktree_path,
-                    &tree,
-                    &leaf.node_execution_id,
-                    initial_instruction,
-                )),
+                Some(LeafLaunch::Session(candidate)) => new_sessions.push(candidate),
+                Some(LeafLaunch::InheritedSession(candidate)) => {
+                    // 観測の失敗は、その葉の起動の失敗にする。ほかの葉の起動は続ける。
+                    let launch = match self.inherited_session_launch(&execution, candidate).await {
+                        Ok(launch) => launch,
+                        Err(error) => {
+                            unstartable.push((leaf.node_execution_id().clone(), error));
+                            continue;
+                        }
+                    };
+                    inheriting.extend(launch.inheriting_node().cloned());
+                    match launch {
+                        InheritedSessionLaunch::Continue(continuation) => {
+                            continuations.push(continuation)
+                        }
+                        InheritedSessionLaunch::StartSession(candidate) => {
+                            new_sessions.push(candidate)
+                        }
+                        InheritedSessionLaunch::WorktreeUnavailable(unavailable) => unstartable
+                            .push((
+                                unavailable.node_execution_id().clone(),
+                                unavailable.failure().into(),
+                            )),
+                    }
+                }
+            }
+        }
+
+        // Facet を読むのは、最初の指示を作る Session があるときだけにする。
+        let mut session_plans = Vec::with_capacity(new_sessions.len());
+        if !new_sessions.is_empty() {
+            let facet_contents = load_workflow_facet_contents(
+                execution.workflow_definition()?,
+                self.facets.as_ref(),
+            )?;
+            for candidate in &new_sessions {
+                session_plans.push(execution.session_leaf_launch(candidate, &facet_contents)?);
+            }
+        }
+
+        // 引き継ぐ Session の接続は、指示を渡す前に、まとめて 1 度で記録する。
+        // どの NodeExecution に記録するかは、実行木が決めている（`InheritedSessionLaunch::inheriting_node`）。
+        if !inheriting.is_empty() {
+            let attached = crate::usecase::workflow::command::retry_control_plane_conflicts(
+                &self.retrying,
+                &execution_id,
+                || self.record_inherited_sessions_attached(&execution_id, &inheriting),
+            )
+            .await?;
+            if attached {
+                self.broadcast_state(worktree_path);
             }
         }
 
         // Session を先に全 prepare し、SessionAttached を一括 commit してから activate する。
-        let mut session_setups: Vec<(NodeExecutionId, String)> =
+        let mut session_setups: Vec<crate::domain::workflow::PreparedNodeSession> =
             Vec::with_capacity(session_plans.len());
-        let mut session_failures = Vec::new();
+        let mut session_failures = unstartable;
         for launch in session_plans {
             match self.sessions.prepare(&launch).await {
-                Ok(session_id) => session_setups.push((launch.node_execution_id, session_id)),
+                Ok(prepared) => session_setups.push(prepared),
                 Err(launch_error) => {
-                    session_failures.push((launch.node_execution_id, launch_error))
+                    session_failures.push((launch.node_execution_id().clone(), launch_error))
                 }
             }
         }
@@ -146,12 +190,8 @@ impl ExecutionProgressUsecase {
                             self.load_execution_at(&execution_id).await?;
                         let mut candidate = snapshot_before.clone();
                         let mut facts = Vec::new();
-                        for (node_execution_id, session_id) in &session_setups {
-                            facts.push(candidate.attach_prepared_session(
-                                node_execution_id,
-                                session_id.clone(),
-                                timestamp,
-                            )?);
+                        for prepared in &session_setups {
+                            facts.push(candidate.attach_prepared_session(prepared, timestamp)?);
                         }
                         self.commit_required_events(RequiredEventCommit {
                             execution_id: &execution_id,
@@ -177,9 +217,10 @@ impl ExecutionProgressUsecase {
             self.broadcast_state(worktree_path);
         }
         let mut activated_sessions = Vec::with_capacity(session_setups.len());
-        for (node_execution_id, session_id) in &session_setups {
+        for prepared in &session_setups {
+            let node_execution_id = prepared.node_execution_id();
             match run_runtime_activation(&activation_gate, &execution_id, "session", async {
-                self.sessions.activate(session_id, node_execution_id).await
+                self.sessions.activate(prepared).await
             })
             .await
             {
@@ -190,6 +231,16 @@ impl ExecutionProgressUsecase {
                     );
                     session_failures.push((node_execution_id.clone(), error));
                 }
+            }
+        }
+        for continuation in &continuations {
+            if let Err(error) =
+                run_runtime_activation(&activation_gate, &execution_id, "session", async {
+                    self.deliver_continuation(continuation).await
+                })
+                .await
+            {
+                session_failures.push((continuation.origin().target().clone(), error));
             }
         }
         drop(activation_guard);
@@ -237,6 +288,88 @@ impl ExecutionProgressUsecase {
         Ok(failed)
     }
 
+    /// 引き継ぐ相手がある葉 `candidate` を起動する内容を、相手のプロセス、会話、作業場所を観測して決める。
+    ///
+    /// 何を観測するかと、観測から起動する内容を決める規則は、実行木が持つ
+    /// （`ExecutionTree::inherited_session_start`、`ExecutionTree::absent_inherited_session_launch`）。
+    /// 観測に失敗したときは、その失敗を返す。呼び出し元は、この葉の起動の失敗として扱う。
+    async fn inherited_session_launch(
+        &self,
+        execution: &ExecutionTree,
+        candidate: InheritedSessionCandidate,
+    ) -> Result<InheritedSessionLaunch, WorkflowError> {
+        let presence = crate::usecase::workflow::read_process_presence(
+            self.processes.as_ref(),
+            execution,
+            execution.node_execution(candidate.source()),
+        )?;
+        match execution.inherited_session_start(candidate, presence)? {
+            InheritedSessionStart::Decided(launch) => Ok(launch),
+            InheritedSessionStart::Absent(absent) => {
+                let conversation_recoverable = self
+                    .sessions
+                    .has_recoverable_conversation(absent.session_id())
+                    .await?;
+                let worktree_exists = self
+                    .isolated_worktrees
+                    .exists(absent.worktree_path())
+                    .await?;
+                Ok(execution.absent_inherited_session_launch(
+                    absent,
+                    ConversationContinuity::observed(conversation_recoverable, worktree_exists),
+                )?)
+            }
+        }
+    }
+
+    /// 続きの指示 `continuation` を、宛先の Session に渡す（`NodeSessionService::dispatch_continuation`）。
+    ///
+    /// delegate の child の結果と、会話を引き継いだ Session への今回の呼び出しの指示の、どちらもこの手順で渡す。
+    /// プロセスを同じ会話で起こすこと、Session がすでに受け付けた指示ではプロセスを起こさないこと、
+    /// Session をいま使っている NodeExecution が指示の対象であることの確かめは、どれもその操作が行う。
+    /// 引き継いだ Session の接続は、呼び出し元が先に記録している。接続を記録した後、Session が指示を
+    /// 受け付ける前にサーバが止まったときは、次の起動時に、`ExecutionTree::leaves_to_restart` が
+    /// その NodeExecution を選び、同じ手順で渡し直す。
+    /// Session を同じ会話で起こせないときは失敗を返す。
+    pub(super) async fn deliver_continuation(
+        &self,
+        continuation: &SessionContinuation,
+    ) -> Result<(), WorkflowError> {
+        self.sessions.dispatch_continuation(continuation).await
+    }
+
+    /// 引き継ぐ Session の接続を、実行木を 1 度だけ読んで、まとめて記録する。
+    ///
+    /// 記録した接続があれば true を返す。どれもすでに記録していれば、何も記録せずに false を返す。
+    /// 接続を受け付けるかは、読んだ実行木が決める（`ExecutionTree::attach_inherited_session`）。
+    /// 記録は、実行木のほかの操作と同じ [`Self::commit`] で行い、追記するのは接続の事実だけである。
+    async fn record_inherited_sessions_attached(
+        &self,
+        execution_id: &str,
+        inheriting: &[NodeExecutionId],
+    ) -> Result<bool, WorkflowError> {
+        let (current, revision) = self.load_execution_at(execution_id).await?;
+        let timestamp = self.clock.now();
+        let mut candidate = current.clone();
+        let mut facts = Vec::new();
+        for node_execution_id in inheriting {
+            facts.extend(candidate.attach_inherited_session(node_execution_id, timestamp)?);
+        }
+        if facts.is_empty() {
+            return Ok(false);
+        }
+        self.commit(&WorkflowControlPlaneCommit {
+            execution_id: execution_id.into(),
+            revision,
+            before: current,
+            after: candidate,
+            transition_outcome: TransitionOutcome::Applied,
+            facts,
+        })
+        .await?;
+        Ok(true)
+    }
+
     pub(super) async fn record_node_start_failure(
         &self,
         execution_id: &str,
@@ -260,11 +393,11 @@ impl ExecutionProgressUsecase {
 
     async fn rollback_prepared_sessions(
         &self,
-        session_setups: &[(NodeExecutionId, String)],
+        session_setups: &[crate::domain::workflow::PreparedNodeSession],
     ) -> Option<WorkflowError> {
         let mut rollback_failure = None;
-        for (node_execution_id, session_id) in session_setups {
-            if let Err(error) = self.sessions.rollback(session_id, node_execution_id).await {
+        for prepared in session_setups {
+            if let Err(error) = self.sessions.rollback(prepared).await {
                 rollback_failure.get_or_insert(error);
             }
         }

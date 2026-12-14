@@ -382,26 +382,24 @@ pub(crate) fn test_progress(
 }
 struct UnusedSessions;
 #[async_trait::async_trait]
-impl crate::domain::workflow::NodeSessionService for UnusedSessions {
+impl crate::usecase::workflow::NodeSessionService for UnusedSessions {
     async fn prepare(
         &self,
         _: &crate::domain::workflow::NodeSessionLaunch,
-    ) -> Result<String, WorkflowError> {
+    ) -> Result<crate::domain::workflow::PreparedNodeSession, WorkflowError> {
         unreachable!()
     }
 
     async fn activate(
         &self,
-        _: &str,
-        _: &crate::domain::workflow::NodeExecutionId,
+        _: &crate::domain::workflow::PreparedNodeSession,
     ) -> Result<(), WorkflowError> {
         unreachable!()
     }
 
     async fn rollback(
         &self,
-        _: &str,
-        _: &crate::domain::workflow::NodeExecutionId,
+        _: &crate::domain::workflow::PreparedNodeSession,
     ) -> Result<(), WorkflowError> {
         unreachable!()
     }
@@ -416,9 +414,7 @@ impl crate::domain::workflow::NodeSessionService for UnusedSessions {
 
     async fn dispatch_continuation(
         &self,
-        _: &str,
-        _: &crate::domain::workflow::NodeExecutionId,
-        _: &str,
+        _: &crate::domain::workflow::entities::workflow_execution::SessionContinuation,
     ) -> Result<(), WorkflowError> {
         unreachable!()
     }
@@ -468,7 +464,7 @@ impl wf::IsolatedWorktreeService for TestWorkflowServices {
     async fn repository_root(&self, path: &str) -> Result<String, WorkflowError> {
         Ok(path.into())
     }
-    async fn exists(&self, _: &str) -> Result<bool, WorkflowError> {
+    async fn exists(&self, _: &str) -> Result<bool, crate::domain::failure::TechnicalFailure> {
         Ok(true)
     }
     async fn ensure_created(&self, _: &str, _: &wf::IsolatedWorktree) -> Result<(), WorkflowError> {

@@ -22,7 +22,6 @@ pub(crate) mod fact_log;
 pub(crate) mod failure_wire;
 pub(crate) mod lua;
 pub(crate) mod node_process;
-pub(crate) mod node_session_boundary;
 pub(crate) mod runtime_command_gateway;
 pub(crate) mod runtime_resolver;
 pub(crate) mod schema;

@@ -1,4 +1,6 @@
+mod activity;
 pub mod aggregates;
+mod conversation_continuity;
 mod display_name;
 pub(crate) mod launch_identity;
 pub(crate) mod provider_availability_gateway;
@@ -13,6 +15,8 @@ pub(crate) mod provider_terminal_gateway;
 pub mod repository;
 pub(crate) mod services;
 
+pub use activity::{AgentSessionActivity, SessionActivity};
+pub use conversation_continuity::ConversationContinuity;
 pub(crate) use display_name::{AgentSessionDisplayName, AgentSessionDisplayNameError};
 pub(crate) use launch_identity::launch_resource_id;
 
@@ -26,7 +30,9 @@ pub(crate) use provider_history_gateway::{
 pub(crate) use provider_history_label::provider_history_label;
 #[cfg(test)]
 pub(crate) use provider_launch::ProviderSessionLaunchError;
-pub(crate) use provider_launch::{ProviderLaunchOptions, ProviderSessionLaunch};
+pub(crate) use provider_launch::{
+    InitialSessionLaunch, ProviderLaunchOptions, ProviderSessionLaunch,
+};
 pub(crate) use provider_launch_gateway::{
     PreparedProviderLaunch, ProviderAgentLaunchGateway, ProviderAgentLaunchGatewayError,
 };

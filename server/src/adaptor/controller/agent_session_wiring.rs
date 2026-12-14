@@ -184,6 +184,37 @@ impl crate::usecase::agent_session::AgentSessionExecutionTreeLifecycle
             })?;
         target.restore_execution_tree_locked(tree_id).await
     }
+
+    async fn resume_session(
+        &self,
+        tree_id: &str,
+        session_id: &str,
+    ) -> Result<
+        crate::domain::workflow::entities::workflow_execution::SessionResumeOwner,
+        crate::domain::workflow::WorkflowError,
+    > {
+        let target = self
+            .target
+            .read()
+            .map_err(|_| {
+                crate::domain::workflow::WorkflowError::technical(
+                    "execution tree registrar poisoned",
+                )
+            })?
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .ok_or_else(|| {
+                crate::domain::workflow::WorkflowError::technical(
+                    "execution tree runtime unavailable",
+                )
+            })?;
+        crate::usecase::agent_session::AgentSessionExecutionTreeLifecycle::resume_session(
+            target.as_ref(),
+            tree_id,
+            session_id,
+        )
+        .await
+    }
 }
 
 pub(crate) struct DeferredProviderExecutionTreeStopTransaction {
@@ -377,6 +408,7 @@ pub fn compose_agent_sessions(
         input.launch_retention,
         workspace_trees.clone(),
         input.session_tabs,
+        Arc::new(crate::adaptor::gateway::workflow::RepositoryIsolatedWorktreeGateway),
     ));
     let lifecycle = Arc::new(AgentSessionLifecycleUsecase::new(
         std::sync::Arc::new(crate::adaptor::gateway::identity::RandomIdentityIssuer),
@@ -387,6 +419,7 @@ pub fn compose_agent_sessions(
         input.subscriptions.clone(),
         execution_tree_registrations.clone(),
         workspace_trees.clone(),
+        Arc::new(crate::adaptor::gateway::workflow::RepositoryIsolatedWorktreeGateway),
     ));
     let query: Arc<dyn AgentSessionQueryService> = Arc::new(LocalAgentSessionQueryService::new(
         input.execution_reads.store.clone(),
