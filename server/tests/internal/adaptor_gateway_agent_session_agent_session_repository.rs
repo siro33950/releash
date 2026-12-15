@@ -31,6 +31,7 @@ use releashd::test_support::integration::sessions::AgentSessionOwnershipQuery;
 use releashd::test_support::integration::sessions::AgentSessionQueryService;
 use releashd::test_support::integration::sessions::AgentSessionRepository;
 use releashd::test_support::integration::sessions::AgentSessionRepositoryError;
+use releashd::test_support::integration::sessions::VersionedAgentSession;
 use releashd::test_support::integration::workflow::seed_workflow_session_facts;
 use releashd::test_support::integration::workflow::AgentSessionActivity;
 use releashd::test_support::integration::workflow::ExecutionTreeLaunch;
@@ -2639,16 +2640,8 @@ async fn test_タイトル候補の取得_コマンドだけが増えたら候�
     }
 }
 
-#[tokio::test]
-async fn test_タイトル候補の取得_差分の読み取り失敗後も既読の事実を読み直さず更新する() {
-    use releashd::test_support::integration::{
-        persistence::ReadFailure, platform::LocalEventQueryError,
-    };
-    // Given
-    let directory = TempDir::new().unwrap();
-    let store = open_store(&directory);
-    let repository = new_repository(&store);
-    create_title_candidate(&repository).await;
+async fn update_cached_title(repository: &LocalAgentSessionRepository) -> VersionedAgentSession {
+    create_title_candidate(repository).await;
     let mut session = repository.find("agent").await.unwrap().unwrap();
     session
         .session_mut()
@@ -2669,10 +2662,22 @@ async fn test_タイトル候補の取得_差分の読み取り失敗後も既�
         .session_mut()
         .observe_provider_session_title("after")
         .unwrap();
-    let updated = repository
+    repository
         .save_provider_session_title(cached, "second")
         .await
-        .unwrap();
+        .unwrap()
+}
+
+#[tokio::test]
+async fn test_タイトル候補の取得_差分の読み取り失敗後も既読の事実を読み直さず更新する() {
+    use releashd::test_support::integration::{
+        persistence::ReadFailure, platform::LocalEventQueryError,
+    };
+    // Given
+    let directory = TempDir::new().unwrap();
+    let store = open_store(&directory);
+    let repository = new_repository(&store);
+    let updated = update_cached_title(&repository).await;
     store.fail_read_after(1, ReadFailure::Query(LocalEventQueryError::QueryBusy));
     // When
     assert_eq!(
@@ -2700,6 +2705,58 @@ async fn test_タイトル候補の取得_差分の読み取り失敗後も既�
             .unwrap(),
         [updated]
     );
+}
+
+#[tokio::test]
+async fn test_タイトル候補の取得_文脈の読み取り失敗後は前回成功時からの差分だけを反映する() {
+    use releashd::test_support::integration::{
+        persistence::ReadFailure, platform::LocalEventQueryError,
+    };
+    // Given
+    let directory = TempDir::new().unwrap();
+    let store = open_store(&directory);
+    let repository = new_repository(&store);
+    let updated = update_cached_title(&repository).await;
+    let mut renamed = updated.clone();
+    renamed.session_mut().rename("temporary").unwrap();
+    repository.save(renamed, "rename").await.unwrap();
+    store.fail_read_after(2, ReadFailure::Query(LocalEventQueryError::QueryBusy));
+
+    // When
+    let failed = repository.list_open_for_provider_session_title().await;
+    // Then
+    assert_eq!(
+        failed.unwrap_err(),
+        AgentSessionRepositoryError::Unavailable
+    );
+
+    // Given
+    // 既読の再生は壊したタイトルで、失敗時の差分の持ち越しは取り除いた名前で検出する。
+    let db =
+        rusqlite::Connection::open(directory.path().join("local-event-store.sqlite3")).unwrap();
+    let changed = db
+        .execute(
+            "UPDATE node_events SET detail='broken' WHERE tree_id='agent'
+         AND event_type='provider_session_title_observed' AND seq < ?1",
+            [i64::try_from(updated.revision()).unwrap()],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    let removed = db
+        .execute(
+            "DELETE FROM node_events WHERE tree_id='agent' AND event_type='session_node_renamed'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(removed, 1);
+
+    // When
+    let retried = repository
+        .list_open_for_provider_session_title()
+        .await
+        .unwrap();
+    // Then
+    assert_eq!(retried, [updated]);
 }
 
 #[tokio::test]
@@ -2734,12 +2791,12 @@ nodes:
     let mut tree = wf::persist_started_workflow(&store, definition, "/repo", "/repo".into()).await;
     let mut new_id = id_source();
     for (index, session_id) in ["seed", "agent", "agent"].into_iter().enumerate() {
+        // Given
         let node = tree.node_executions().last().unwrap();
         let id = node.id.clone();
         let name = node.node_name.clone();
         let attempt = node.attempt;
         let now = wf::current_timestamp();
-        // When
         if index == 2 {
             let inherited = tree.attach_inherited_session(&id, now).unwrap().unwrap();
             wf::append_facts(&store, &[inherited]).await.unwrap();
@@ -2754,11 +2811,12 @@ nodes:
                 .unwrap();
             repository.save(session, session_id).await.unwrap();
         }
-        // Then
+        // When
         let candidates = repository
             .list_open_for_provider_session_title()
             .await
             .unwrap();
+        // Then
         let candidate = candidates
             .iter()
             .find(|item| item.session().id() == session_id)
