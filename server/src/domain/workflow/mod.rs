@@ -13,11 +13,14 @@ pub mod repository;
 pub mod services;
 pub mod value_objects;
 
+pub use entities::workflow_execution::{
+    ReplayedFact, SessionConnectionError, SessionConnections, StartedSession, StartedWorkplace,
+};
 pub use entities::{Facet, WorkflowDefinition};
 pub use error::{WorkflowError, WorkflowTechnicalFailure};
 pub use gateway::{
     CommandProcessService, IsolatedWorktreeService, ManagedWorktreeService, NodeDefinitionIdSource,
-    NodeExecutionIdSource, NodeProcessReader, NodeSessionService, SecretValueSource, WorkflowClock,
+    NodeExecutionIdSource, NodeProcessReader, SecretValueSource, WorkflowClock,
     WorkflowDirectoryService,
 };
 pub use repository::{
@@ -26,27 +29,28 @@ pub use repository::{
 };
 pub use services::{contract, validation};
 pub use value_objects::{
-    is_reserved_node_name, isolated_worktree_owner, AgentActivityObservedFact,
-    AgentSessionActivity, ApprovalGrantedFact, ApprovalTarget, ArchiveRequestedFact, Artifact,
-    ArtifactProducedFact, ChildEntry, CommandExit, CommandExitHandling, CommandLaunch,
-    CommandOutput, CommandSpawnedFact, CommandSpec, CompletionRequirement, ContractType,
-    ContractValidationResult, EnvironmentVariableName, EnvironmentVariableNameError,
-    ExecutionParentRef, ExecutionStatus, ExecutionStatusFilter, ExecutionTree, ExecutionTreeId,
-    ExecutionTreeLaunch, ExecutionTreeRevision, FacetContents, FacetKey, FacetKind, FacetRefs,
-    FailureDisposition, Fanout, FanoutArtifactKeys, FanoutSlot, FanoutSpec, FieldPath,
-    FiniteNumber, InputParam, InputParameterRef, IsolatedWorktree, ItemDefinitionRecord,
-    ItemsSource, NodeCompletion, NodeCompletionSignal, NodeCompletionSignalState, NodeDefinition,
-    NodeDefinitionId, NodeDefinitionName, NodeExecution, NodeExecutionFailureKind, NodeExecutionId,
-    NodeExecutionStatus, NodeFact, NodeFactMeta, NodeFactRecord, NodeKind, NodeKindName,
-    NodeProcessPresence, NodeSessionLaunch, PendingNodeFact, Predicate, ProcessExitedFact,
+    is_reserved_node_name, isolated_worktree_owner, AgentActivityObservedFact, ApprovalGrantedFact,
+    ApprovalTarget, ArchiveRequestedFact, Artifact, ArtifactProducedFact, ChildEntry, CommandExit,
+    CommandExitHandling, CommandLaunch, CommandOutput, CommandSpawnedFact, CommandSpec,
+    CompletionRequirement, ContractType, ContractValidationResult, EnvironmentVariableName,
+    EnvironmentVariableNameError, ExecutionParentRef, ExecutionStatus, ExecutionStatusFilter,
+    ExecutionTree, ExecutionTreeId, ExecutionTreeLaunch, ExecutionTreeRevision, FacetContents,
+    FacetKey, FacetKind, FacetRefs, FailureDisposition, Fanout, FanoutArtifactKeys, FanoutSlot,
+    FanoutSpec, FieldPath, FiniteNumber, InputParam, InputParameterRef, IsolatedWorktree,
+    ItemDefinitionRecord, ItemsSource, NodeCompletion, NodeCompletionSignal,
+    NodeCompletionSignalState, NodeDefinition, NodeDefinitionId, NodeDefinitionName, NodeExecution,
+    NodeExecutionFailureKind, NodeExecutionId, NodeExecutionStatus, NodeFact, NodeFactMeta,
+    NodeFactRecord, NodeKind, NodeKindName, NodeProcessPresence, NodeSessionLaunch,
+    PendingNodeFact, Predicate, PreparedNodeSession, ProcessExitedFact,
     ProviderSessionTitleObservedFact, ResolvedChildEntry, ResolvedFanoutSpec, ResolvedInputSource,
     ResolvedItemsSource, ResolvedNodeCompletion, ResolvedNodeDefinition, ResolvedNodeKind,
     ResolvedRule, ResolvedSequenceSpec, ResolvedSessionDelegate, ResolvedWorkflowDefinition, Rule,
     RuntimeExecutionState, RuntimeFailureObservedFact, SchemaDef, SequenceSpec,
-    SessionAttachedFact, SessionContinuationAdmittedFact, SessionDelegate,
-    SessionExecutionTreeRootFacts, SessionNodeRenamedFact, SessionPermission, SessionSpec,
-    SpawnedCommand, StartedFact, StopReceivedFact, SubmitReceivedFact, TokenUsage, TreeRootFact,
-    UnreadableReason, WorkflowDefinitionContent, WorkflowDefinitionName, WorkflowExecutionSummary,
+    SessionAttachedFact, SessionContinuationAdmittedFact, SessionContinuationOrigin,
+    SessionDelegate, SessionExecutionTreeRootFacts, SessionInheritedFact, SessionLifetime,
+    SessionNodeRenamedFact, SessionPermission, SessionSpec, SpawnedCommand, StartedFact,
+    StopReceivedFact, SubmitReceivedFact, TokenUsage, TreeRootFact, UnreadableReason,
+    WorkflowDefinitionContent, WorkflowDefinitionName, WorkflowExecutionSummary,
     WorkflowFacetContents, WorkflowInteger, WorkflowSourceFormat, WorkflowValue,
     WorkspaceWorktreePath, WorktreeInheritance, WorktreeInventoryEntry, WorktreeMode,
     NODE_STATUS_COMPLETED,

@@ -3,21 +3,16 @@ use crate::domain::workflow::entities::workflow_execution::test_helpers::{
     definition_fixture::{command, workflow},
     execution_from_definition,
 };
-use crate::domain::workflow::NodeKindName;
 
 #[test]
 fn test_commandの実行結果_再起動前の試行を受け付けない() {
     // Given
     let mut tree = execution_from_definition(workflow("wf", vec![command("main", "true")]));
-    let definition_id = tree.workflow_definition().unwrap().entry().clone();
+
     let id = NodeExecutionId::new("command-1".into()).unwrap();
-    tree.begin_node_attempt(
-        definition_id,
-        "main".into(),
-        NodeKindName::Command,
-        1,
-        None,
-        id.clone(),
+    tree.start_root(
+        &mut || id.clone(),
+        &mut crate::domain::workflow::entities::workflow_execution::test_helpers::new_definition_id,
         1.0,
     )
     .unwrap();
@@ -31,9 +26,16 @@ fn test_commandの実行結果_再起動前の試行を受け付けない() {
     };
     assert!(command_attempt_is_current(&tree, &attempt));
     // When
-    tree.restart_node_attempt_at(&id, NodeExecutionId::new("command-2".into()).unwrap(), 2.0)
-        .unwrap()
-        .unwrap();
+    tree.restart_attempt(
+        &id,
+        crate::domain::workflow::entities::workflow_execution::AttemptRestartGrounds::UserRetry {
+            presence: crate::domain::workflow::NodeProcessPresence::ConfirmedAbsent,
+            worktree_exists: true,
+        },
+        NodeExecutionId::new("command-2".into()).unwrap(),
+        2.0,
+    )
+    .unwrap();
     // Then
     assert!(!command_attempt_is_current(&tree, &attempt));
 }

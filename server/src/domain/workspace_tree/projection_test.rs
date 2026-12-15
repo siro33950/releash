@@ -1,3 +1,14 @@
+use crate::domain::workflow::{AgentActivityObservedFact, NodeFact};
+use crate::domain::workspace_tree::ExecutionTreeFold;
+
+fn observed_activity(
+    activity: crate::domain::agent_session::AgentSessionActivity,
+) -> Vec<NodeFact> {
+    vec![NodeFact::AgentActivityObserved(AgentActivityObservedFact {
+        activity,
+    })]
+}
+
 use self::tests::{execution, node, EXECUTION_ID};
 use crate::domain::workflow::NodeDefinitionId;
 
@@ -7,8 +18,41 @@ fn test_definition_id() -> NodeDefinitionId {
 use super::*;
 use crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecutionStatus;
 use crate::domain::workflow::services::test_helpers::execution_id as test_execution_id;
-use crate::domain::workflow::{NodeCompletionSignalState, NodeKindName, WorkflowDefinitionContent};
+use crate::domain::workflow::{NodeKindName, WorkflowDefinitionContent};
 use crate::domain::workspace_tree::{WorkspaceNodeStatus, WorkspaceNodeStatusClassification};
+
+#[test]
+fn test_session行_プロセス不在で接続前だけretryできる() {
+    use crate::domain::workflow::services::test_helpers::isolated_session_timestamp_facts;
+    use crate::domain::workflow::NodeProcessPresence::ConfirmedAbsent;
+    use crate::domain::workspace_tree::ExecutionTreeFold;
+
+    // Given
+    let records = isolated_session_timestamp_facts();
+    let meta = &records[0].meta;
+    let mut execution = execution();
+    execution.execution_id.clone_from(&meta.tree_id);
+    for (facts, expected) in [(&records[..1], true), (&records[..2], false)] {
+        let (_, folded) = ExecutionTreeFold::from_records(&meta.tree_id, facts)
+            .unwrap()
+            .unwrap();
+        // When
+        let nodes = runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
+            folded: &folded,
+            process_presences: &[(meta.node_execution_id.clone(), ConfirmedAbsent)].into(),
+            session_presences: &[("isolated-agent".into(), ConfirmedAbsent)].into(),
+            workspace_identity: "/repo",
+            execution: &execution,
+        })
+        .unwrap();
+        // Then
+        let row = nodes
+            .iter()
+            .find(|row| row.node_execution_id.as_deref() == Some(meta.node_execution_id.as_str()))
+            .unwrap();
+        assert_eq!(row.can_retry, expected);
+    }
+}
 
 #[test]
 fn test_未紐づけsession_プロセス不在判定でも青になる() {
@@ -25,19 +69,18 @@ fn test_未紐づけsession_プロセス不在判定でも青になる() {
         )]
         .into_iter()
         .collect(),
-        execution_id: EXECUTION_ID,
-        workflow_name: "workflow",
+        folded: &snapshot(
+            &[runtime],
+            &[],
+            &Default::default(),
+            None,
+            2.0,
+            true,
+            &Default::default(),
+        ),
+        session_presences: &Default::default(),
         workspace_identity: "/repo",
-        workflow_definition: None,
-        node_executions: &[runtime],
-        delegate_waiting_node_ids: &Default::default(),
-        execution_active: true,
-        started_at: 1.0,
-        updated_at: 2.0,
         execution: &execution(),
-        session_activities: &Default::default(),
-        session_display_names: &Default::default(),
-        runtime_failure_reasons: &Default::default(),
     })
     .unwrap();
     let session = nodes
@@ -66,36 +109,37 @@ fn test_完了済みworkflow_session_プロセス消失後も緑になる() {
         RuntimeNodeExecutionStatus::Completed,
     );
     runtime.kind = NodeKindName::Session;
-    runtime.session_id = Some("session".into());
     runtime.display_command = None;
     let activities = [(
-        test_execution_id("workflow-session"),
-        crate::domain::workflow::AgentSessionActivity::Working,
+        "session".to_string(),
+        observed_activity(crate::domain::agent_session::AgentSessionActivity::Working),
     )]
     .into_iter()
     .collect();
     for (presence, expected) in [
         (P::Live, WorkspaceNodeStatusClassification::Active),
-        (P::ConfirmedAbsent, WorkspaceNodeStatusClassification::Idle),
+        (
+            P::ConfirmedAbsent,
+            WorkspaceNodeStatusClassification::Attention,
+        ),
     ] {
         // When
         let nodes = runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
             process_presences: &[(test_execution_id("workflow-session"), presence)]
                 .into_iter()
                 .collect(),
-            execution_id: EXECUTION_ID,
-            workflow_name: "session",
+            folded: &snapshot(
+                std::slice::from_ref(&runtime),
+                &["session"],
+                &activities,
+                None,
+                2.0,
+                true,
+                &Default::default(),
+            ),
+            session_presences: &[("session".into(), presence)].into(),
             workspace_identity: "/repo",
-            workflow_definition: None,
-            node_executions: std::slice::from_ref(&runtime),
-            delegate_waiting_node_ids: &Default::default(),
-            execution_active: true,
-            started_at: 1.0,
-            updated_at: 2.0,
             execution: &execution(),
-            session_activities: &activities,
-            session_display_names: &Default::default(),
-            runtime_failure_reasons: &Default::default(),
         })
         .unwrap();
         let session = nodes
@@ -106,8 +150,8 @@ fn test_完了済みworkflow_session_プロセス消失後も緑になる() {
         assert!(!session.is_standalone_session_root());
         assert_eq!(session.status, WorkspaceNodeStatus::Completed);
         assert_eq!(
-            session.activity,
-            Some(crate::domain::workflow::AgentSessionActivity::Working)
+            session.activity.map(|activity| activity.current()),
+            Some(crate::domain::agent_session::AgentSessionActivity::Working)
         );
         assert_eq!(session.status_classification, expected, "{presence:?}");
     }
@@ -116,53 +160,49 @@ fn test_完了済みworkflow_session_プロセス消失後も緑になる() {
 #[test]
 fn test_delegate親_子のactivityを集約する() {
     // Given
-    let mut parent = node("parent", EXECUTION_ID, RuntimeNodeExecutionStatus::Running);
-    parent.kind = NodeKindName::Session;
-    parent.session_id = Some("parent-session".into());
-    parent.display_command = None;
-    parent.completion_signals = NodeCompletionSignalState::Ready;
-    let mut child = node("child", EXECUTION_ID, RuntimeNodeExecutionStatus::Running);
-    child.kind = NodeKindName::Session;
-    child.session_id = Some("child-session".into());
-    child.display_command = None;
-    child.parent = Some(crate::domain::workflow::ExecutionParentRef::delegate_child(
-        test_execution_id("parent"),
+    let mut records =
+        crate::domain::workflow::services::test_helpers::retried_delegate_parent_facts();
+    let retry = records
+        .iter()
+        .position(|record| matches!(record.fact, NodeFact::RetryRequested))
+        .unwrap();
+    records.truncate(retry);
+    assert!(matches!(
+        records.last().unwrap().fact,
+        NodeFact::AgentActivityObserved(_)
     ));
-    let nodes = [parent, child];
+    let mut execution = execution();
+    execution.execution_id.clone_from(&records[0].meta.tree_id);
     for (activity, expected) in [
         (
-            crate::domain::workflow::AgentSessionActivity::Working,
+            crate::domain::agent_session::AgentSessionActivity::Working,
             WorkspaceNodeStatusClassification::Active,
         ),
         (
-            crate::domain::workflow::AgentSessionActivity::AwaitingAnswer,
+            crate::domain::agent_session::AgentSessionActivity::AwaitingAnswer,
             WorkspaceNodeStatusClassification::Attention,
         ),
     ] {
         // When
-        let session_activities = [(test_execution_id("child"), activity)]
-            .into_iter()
-            .collect();
+        records.last_mut().unwrap().fact =
+            NodeFact::AgentActivityObserved(AgentActivityObservedFact { activity });
+        let (_, folded) = ExecutionTreeFold::from_records(&execution.execution_id, &records)
+            .unwrap()
+            .unwrap();
         let projected = runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
             process_presences: &Default::default(),
-            execution_id: EXECUTION_ID,
-            workflow_name: "workflow",
+            folded: &folded,
+            session_presences: &Default::default(),
             workspace_identity: "/repo",
-            workflow_definition: None,
-            node_executions: &nodes,
-            delegate_waiting_node_ids: &[test_execution_id("parent")].into_iter().collect(),
-            execution_active: true,
-            started_at: 1.0,
-            updated_at: 2.0,
-            execution: &execution(),
-            session_activities: &session_activities,
-            session_display_names: &Default::default(),
-            runtime_failure_reasons: &Default::default(),
+            execution: &execution,
         })
         .unwrap();
         let parent = projected
             .iter()
-            .find(|node| node.node_execution_id.as_deref() == Some("parent"))
+            .find(|node| {
+                node.node_execution_id.as_deref()
+                    == Some(records[0].meta.node_execution_id.as_str())
+            })
             .unwrap();
         // Then
         assert_eq!(parent.status_classification, expected);
@@ -170,6 +210,7 @@ fn test_delegate親_子のactivityを集約する() {
 }
 pub(crate) mod tests {
     use super::super::*;
+    use super::{observed_activity, snapshot, NodeFact};
     use super::{test_definition_id, test_execution_id};
     use crate::domain::local_event::WorkflowExecutionMetadataRecord;
     use crate::domain::workflow::entities::workflow_execution::{
@@ -195,7 +236,7 @@ pub(crate) mod tests {
     ) -> RuntimeNodeExecution {
         RuntimeNodeExecution {
             superseded_by: None,
-            worktree: None,
+            inheritance: Default::default(),
             id: test_execution_id(id),
             definition_id: test_definition_id(),
             execution_id: execution_id.to_string(),
@@ -203,7 +244,6 @@ pub(crate) mod tests {
             kind: NodeKindName::Command,
             attempt: 1,
             status,
-            session_id: None,
             display_command: Some("cargo test".to_string()),
             shell: None,
             cwd: None,
@@ -232,23 +272,22 @@ pub(crate) mod tests {
         }
     }
 
-    fn project_artifact_node(runtime: RuntimeNodeExecution) -> WorkspaceTreeNode {
-        let node_execution_id = runtime.id.clone();
+    fn project_artifact_node(attempts: &[RuntimeNodeExecution]) -> WorkspaceTreeNode {
+        let node_execution_id = &attempts[0].id;
         runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
             process_presences: &std::collections::HashMap::new(),
-            execution_id: EXECUTION_ID,
-            workflow_name: "workflow",
+            folded: &snapshot(
+                attempts,
+                &["agent-session"],
+                &std::collections::HashMap::new(),
+                None,
+                10.0,
+                true,
+                &Default::default(),
+            ),
+            session_presences: &Default::default(),
             workspace_identity: "/repo",
-            workflow_definition: None,
-            node_executions: &[runtime],
-            delegate_waiting_node_ids: &Default::default(),
-            execution_active: true,
-            started_at: 1.0,
-            updated_at: 10.0,
             execution: &execution(),
-            session_activities: &std::collections::HashMap::new(),
-            session_display_names: &std::collections::HashMap::new(),
-            runtime_failure_reasons: &Default::default(),
         })
         .unwrap()
         .into_iter()
@@ -264,25 +303,38 @@ pub(crate) mod tests {
             &test_execution_id("isolated"),
             2,
         );
-        for status in [
+        let mut isolated = node(
+            "isolated",
+            EXECUTION_ID,
             RuntimeNodeExecutionStatus::Running,
-            RuntimeNodeExecutionStatus::Completed,
+        );
+        isolated.attempt = 2;
+        isolated.inheritance =
+            crate::domain::workflow::value_objects::ConversationInheritance::Never {
+                worktree: Some(expected.clone()),
+            };
+        let mut retry = node("retry", EXECUTION_ID, RuntimeNodeExecutionStatus::Running);
+        retry.attempt = 3;
+        retry.inheritance =
+            crate::domain::workflow::value_objects::ConversationInheritance::Never {
+                worktree: Some(crate::domain::workflow::IsolatedWorktree::for_attempt(
+                    "/repo",
+                    &retry.id,
+                    retry.attempt,
+                )),
+            };
+        let mut superseded = isolated.clone();
+        superseded.superseded_by = Some(retry.id.clone());
+        for (attempts, status) in [
+            (vec![isolated], WorkspaceNodeStatus::Running),
+            (vec![superseded, retry], WorkspaceNodeStatus::Completed),
         ] {
-            let mut runtime = node("isolated", EXECUTION_ID, status);
-            runtime.worktree = Some(expected.clone());
             // When
-            let projected = project_artifact_node(runtime);
+            let projected = project_artifact_node(&attempts);
             // Then
             assert_eq!(projected.worktree.as_ref(), Some(&expected));
             assert!(!projected.has_artifact);
-            assert_eq!(
-                projected.status,
-                match status {
-                    RuntimeNodeExecutionStatus::Running => WorkspaceNodeStatus::Running,
-                    RuntimeNodeExecutionStatus::Completed => WorkspaceNodeStatus::Completed,
-                    _ => unreachable!(),
-                }
-            );
+            assert_eq!(projected.status, status);
         }
     }
 
@@ -308,7 +360,7 @@ pub(crate) mod tests {
         runtime.completed_at = Some(3.0);
 
         // When
-        let projected = project_artifact_node(runtime);
+        let projected = project_artifact_node(&[runtime]);
 
         // Then
         assert_eq!(
@@ -338,7 +390,7 @@ pub(crate) mod tests {
             runtime.completed_at = Some(3.0);
 
             // When
-            let projected = project_artifact_node(runtime);
+            let projected = project_artifact_node(&[runtime]);
 
             // Then
             assert_eq!(projected.command_result, None, "{missing_field}");
@@ -361,14 +413,12 @@ pub(crate) mod tests {
             );
             runtime.kind = kind;
             runtime.display_command = None;
-            if kind == NodeKindName::Session {
-                runtime.session_id = Some("agent-session".to_string());
-            }
+
             runtime.artifact = Some(WorkflowValue::Object(command_shaped_artifact()));
             runtime.completed_at = Some(3.0);
 
             // When
-            let projected = project_artifact_node(runtime);
+            let projected = project_artifact_node(&[runtime]);
 
             // Then
             assert_eq!(projected.command_result, None, "{kind:?}");
@@ -376,11 +426,10 @@ pub(crate) mod tests {
         }
     }
 
-    fn capability_state(node: &WorkspaceTreeNode) -> (bool, bool, bool, bool, bool) {
+    fn capability_state(node: &WorkspaceTreeNode) -> (bool, bool, bool, bool) {
         (
             node.can_approve,
             node.can_retry,
-            node.can_resume_session,
             node.archive_stops_process,
             node.can_archive,
         )
@@ -398,38 +447,30 @@ pub(crate) mod tests {
             EXECUTION_ID,
             RuntimeNodeExecutionStatus::Completed,
         );
-        let unrelated = node(
-            "unrelated",
-            OTHER_EXECUTION_ID,
-            RuntimeNodeExecutionStatus::Running,
-        );
-        let definition = WorkflowDefinitionContent {
-            name: "workflow".to_string(),
-            entry: "test".into(),
-            nodes: vec![NodeDefinition {
-                name: "test".to_string(),
-                ..NodeDefinition::default()
-            }],
-            ..WorkflowDefinitionContent::default()
-        };
-
         let execution = execution();
-        let node_executions = [failed, completed, unrelated];
+        let node_executions = [failed, completed];
+        let records = super::projection_records(
+            &node_executions,
+            &[],
+            &Default::default(),
+            None,
+            10.0,
+            &Default::default(),
+        );
+        let (mut fold, _) = super::ExecutionTreeFold::from_records(EXECUTION_ID, &records)
+            .unwrap()
+            .unwrap();
+        let mut unrelated = records[0].clone();
+        unrelated.meta.tree_id = OTHER_EXECUTION_ID.into();
+        unrelated.meta.node_execution_id = test_execution_id("unrelated");
+        unrelated.seq = records.last().unwrap().seq + 1;
+        assert!(fold.push(&unrelated).is_err());
         let nodes = runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
             process_presences: &std::collections::HashMap::new(),
-            execution_id: EXECUTION_ID,
-            workflow_name: "workflow",
+            folded: &fold.view().unwrap(),
+            session_presences: &Default::default(),
             workspace_identity: "/repo",
-            workflow_definition: Some(&definition.load(&mut test_definition_id).unwrap()),
-            node_executions: &node_executions,
-            delegate_waiting_node_ids: &Default::default(),
-            execution_active: true,
-            started_at: 1.0,
-            updated_at: 10.0,
             execution: &execution,
-            session_activities: &std::collections::HashMap::new(),
-            session_display_names: &std::collections::HashMap::new(),
-            runtime_failure_reasons: &Default::default(),
         })
         .unwrap();
 
@@ -456,8 +497,6 @@ pub(crate) mod tests {
 
     #[test]
     fn test_runtime_snapshot_projection_session表示名入力をstructure_factへ渡す() {
-        use crate::domain::workflow::services::fact_replay::SessionDisplayNameInputs;
-
         let mut session = node(
             EXECUTION_ID,
             EXECUTION_ID,
@@ -465,32 +504,36 @@ pub(crate) mod tests {
         );
         session.node_name = "session".to_string();
         session.kind = NodeKindName::Session;
-        session.session_id = Some("agent-session".to_string());
         session.display_command = None;
         let execution = execution();
         let display_names = std::collections::HashMap::from([(
-            test_execution_id(EXECUTION_ID),
-            SessionDisplayNameInputs {
-                manual_name: Some("Manual name".to_string()),
-                provider_session_title: Some("Provider title".to_string()),
-            },
+            "agent-session".to_string(),
+            vec![
+                NodeFact::ProviderSessionTitleObserved(
+                    crate::domain::workflow::ProviderSessionTitleObservedFact {
+                        title: "Provider title".into(),
+                    },
+                ),
+                NodeFact::SessionNodeRenamed(crate::domain::workflow::SessionNodeRenamedFact {
+                    name: "Manual name".into(),
+                }),
+            ],
         )]);
 
         let nodes = runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
             process_presences: &std::collections::HashMap::new(),
-            execution_id: EXECUTION_ID,
-            workflow_name: "session",
+            folded: &snapshot(
+                &[session],
+                &["agent-session"],
+                &display_names,
+                None,
+                10.0,
+                true,
+                &Default::default(),
+            ),
+            session_presences: &Default::default(),
             workspace_identity: "/repo",
-            workflow_definition: None,
-            node_executions: &[session],
-            delegate_waiting_node_ids: &Default::default(),
-            execution_active: true,
-            started_at: 1.0,
-            updated_at: 10.0,
             execution: &execution,
-            session_activities: &std::collections::HashMap::new(),
-            session_display_names: &display_names,
-            runtime_failure_reasons: &Default::default(),
         })
         .unwrap();
         let session = nodes
@@ -510,7 +553,6 @@ pub(crate) mod tests {
             RuntimeNodeExecutionStatus::Running,
         );
         waiting.kind = NodeKindName::Session;
-        waiting.session_id = Some("agent-session".to_string());
         waiting.display_command = None;
         waiting.completion_signals = NodeCompletionSignalState::SubmitReceived;
         waiting.artifact = Some(WorkflowValue::Object(
@@ -529,19 +571,18 @@ pub(crate) mod tests {
 
         let nodes = runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
             process_presences: &std::collections::HashMap::new(),
-            execution_id: EXECUTION_ID,
-            workflow_name: "workflow",
+            folded: &snapshot(
+                &[waiting.clone()],
+                &["agent-session"],
+                &std::collections::HashMap::new(),
+                Some(&definition.load(&mut test_definition_id).unwrap()),
+                10.0,
+                true,
+                &Default::default(),
+            ),
+            session_presences: &Default::default(),
             workspace_identity: "/repo",
-            workflow_definition: Some(&definition.load(&mut test_definition_id).unwrap()),
-            node_executions: &[waiting.clone()],
-            delegate_waiting_node_ids: &Default::default(),
-            execution_active: true,
-            started_at: 1.0,
-            updated_at: 10.0,
             execution: &execution,
-            session_activities: &std::collections::HashMap::new(),
-            session_display_names: &std::collections::HashMap::new(),
-            runtime_failure_reasons: &Default::default(),
         })
         .unwrap();
 
@@ -555,23 +596,21 @@ pub(crate) mod tests {
         );
         assert!(waiting_node.has_artifact);
         assert!(!waiting_node.can_retry);
-        assert!(!waiting_node.can_resume_session);
 
         let nodes = runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
             process_presences: &std::collections::HashMap::new(),
-            execution_id: EXECUTION_ID,
-            workflow_name: "session",
+            folded: &snapshot(
+                &[waiting.clone()],
+                &["agent-session"],
+                &std::collections::HashMap::new(),
+                Some(&definition.load(&mut test_definition_id).unwrap()),
+                10.0,
+                false,
+                &Default::default(),
+            ),
+            session_presences: &Default::default(),
             workspace_identity: "/repo",
-            workflow_definition: Some(&definition.load(&mut test_definition_id).unwrap()),
-            node_executions: &[waiting.clone()],
-            delegate_waiting_node_ids: &Default::default(),
-            execution_active: false,
-            started_at: 1.0,
-            updated_at: 10.0,
             execution: &execution,
-            session_activities: &std::collections::HashMap::new(),
-            session_display_names: &std::collections::HashMap::new(),
-            runtime_failure_reasons: &Default::default(),
         })
         .unwrap();
         assert!(!nodes[0].can_retry);
@@ -608,19 +647,18 @@ pub(crate) mod tests {
 
         let nodes = runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
             process_presences: &std::collections::HashMap::new(),
-            execution_id: EXECUTION_ID,
-            workflow_name: "workflow",
+            folded: &snapshot(
+                &[first, second, latest, loop_visit],
+                &[],
+                &std::collections::HashMap::new(),
+                None,
+                10.0,
+                true,
+                &Default::default(),
+            ),
+            session_presences: &Default::default(),
             workspace_identity: "/repo",
-            workflow_definition: None,
-            node_executions: &[first, second, latest, loop_visit],
-            delegate_waiting_node_ids: &Default::default(),
-            execution_active: true,
-            started_at: 1.0,
-            updated_at: 10.0,
             execution: &execution,
-            session_activities: &std::collections::HashMap::new(),
-            session_display_names: &std::collections::HashMap::new(),
-            runtime_failure_reasons: &Default::default(),
         })
         .unwrap();
         let by_execution_id = nodes
@@ -668,24 +706,27 @@ pub(crate) mod tests {
         ];
         let runtime_nodes = cases
             .iter()
-            .map(|(id, status, _)| node(id, EXECUTION_ID, *status))
+            .map(|(id, status, _)| {
+                let mut runtime = node(id, EXECUTION_ID, *status);
+                runtime.node_name = (*id).into();
+                runtime
+            })
             .collect::<Vec<_>>();
         let execution = execution();
         let nodes = runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
             process_presences: &std::collections::HashMap::new(),
-            execution_id: EXECUTION_ID,
-            workflow_name: "workflow",
+            folded: &snapshot(
+                &runtime_nodes,
+                &[],
+                &std::collections::HashMap::new(),
+                None,
+                10.0,
+                true,
+                &Default::default(),
+            ),
+            session_presences: &Default::default(),
             workspace_identity: "/repo",
-            workflow_definition: None,
-            node_executions: &runtime_nodes,
-            delegate_waiting_node_ids: &Default::default(),
-            execution_active: true,
-            started_at: 1.0,
-            updated_at: 10.0,
             execution: &execution,
-            session_activities: &std::collections::HashMap::new(),
-            session_display_names: &std::collections::HashMap::new(),
-            runtime_failure_reasons: &Default::default(),
         })
         .unwrap();
 
@@ -722,19 +763,18 @@ pub(crate) mod tests {
         // When
         let nodes = runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
             process_presences: &presences,
-            execution_id: EXECUTION_ID,
-            workflow_name: "workflow",
+            folded: &snapshot(
+                &runtime_nodes,
+                &[],
+                &Default::default(),
+                None,
+                10.0,
+                true,
+                &Default::default(),
+            ),
+            session_presences: &Default::default(),
             workspace_identity: "/repo",
-            workflow_definition: None,
-            node_executions: &runtime_nodes,
-            delegate_waiting_node_ids: &Default::default(),
-            execution_active: true,
-            started_at: 1.0,
-            updated_at: 10.0,
             execution: &execution,
-            session_activities: &Default::default(),
-            session_display_names: &Default::default(),
-            runtime_failure_reasons: &Default::default(),
         })
         .unwrap();
         // Then
@@ -766,7 +806,6 @@ pub(crate) mod tests {
         );
         stopped_child.node_name = "stopped-child".to_string();
         stopped_child.kind = NodeKindName::Session;
-        stopped_child.session_id = Some("agent-session".to_string());
         stopped_child.display_command = None;
         stopped_child.parent = Some(crate::domain::workflow::ExecutionParentRef::sequence_child(
             test_execution_id("sequence"),
@@ -775,26 +814,27 @@ pub(crate) mod tests {
         let execution = execution();
         let runtime_nodes = [sequence, stopped_child];
         let session_activities = std::collections::HashMap::from([(
-            test_execution_id("stopped-child"),
-            crate::domain::workflow::AgentSessionActivity::AwaitingInstruction,
+            "agent-session".to_string(),
+            observed_activity(
+                crate::domain::agent_session::AgentSessionActivity::AwaitingInstruction,
+            ),
         )]);
 
         // When
         let nodes = runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
             process_presences: &std::collections::HashMap::new(),
-            execution_id: EXECUTION_ID,
-            workflow_name: "workflow",
+            folded: &snapshot(
+                &runtime_nodes,
+                &["agent-session"],
+                &session_activities,
+                None,
+                10.0,
+                true,
+                &Default::default(),
+            ),
+            session_presences: &Default::default(),
             workspace_identity: "/repo",
-            workflow_definition: None,
-            node_executions: &runtime_nodes,
-            delegate_waiting_node_ids: &Default::default(),
-            execution_active: true,
-            started_at: 1.0,
-            updated_at: 10.0,
             execution: &execution,
-            session_activities: &session_activities,
-            session_display_names: &std::collections::HashMap::new(),
-            runtime_failure_reasons: &Default::default(),
         })
         .unwrap();
         let by_execution_id = nodes
@@ -817,12 +857,9 @@ pub(crate) mod tests {
         );
         assert_eq!(
             capability_state(by_execution_id["stopped-child"]),
-            (false, false, false, false, false)
+            (false, false, false, false)
         );
-        assert_eq!(
-            capability_state(workflow),
-            (false, false, false, true, true)
-        );
+        assert_eq!(capability_state(workflow), (false, false, true, true));
     }
 
     #[test]
@@ -834,30 +871,28 @@ pub(crate) mod tests {
             RuntimeNodeExecutionStatus::WaitingApproval,
         );
         waiting.kind = NodeKindName::Session;
-        waiting.session_id = Some("agent-session".to_string());
         waiting.display_command = None;
         let execution = execution();
         let session_activities = std::collections::HashMap::from([(
-            test_execution_id("waiting-session"),
-            crate::domain::workflow::AgentSessionActivity::Working,
+            "agent-session".to_string(),
+            observed_activity(crate::domain::agent_session::AgentSessionActivity::Working),
         )]);
 
         // When
         let nodes = runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
             process_presences: &std::collections::HashMap::new(),
-            execution_id: EXECUTION_ID,
-            workflow_name: "workflow",
+            folded: &snapshot(
+                &[waiting],
+                &["agent-session"],
+                &session_activities,
+                None,
+                10.0,
+                true,
+                &Default::default(),
+            ),
+            session_presences: &Default::default(),
             workspace_identity: "/repo",
-            workflow_definition: None,
-            node_executions: &[waiting],
-            delegate_waiting_node_ids: &Default::default(),
-            execution_active: true,
-            started_at: 1.0,
-            updated_at: 10.0,
             execution: &execution,
-            session_activities: &session_activities,
-            session_display_names: &std::collections::HashMap::new(),
-            runtime_failure_reasons: &Default::default(),
         })
         .unwrap();
         let waiting = nodes
@@ -872,8 +907,8 @@ pub(crate) mod tests {
         );
         assert!(waiting.can_approve);
         assert_eq!(
-            waiting.activity,
-            Some(crate::domain::workflow::AgentSessionActivity::Working)
+            waiting.activity.map(|activity| activity.current()),
+            Some(crate::domain::agent_session::AgentSessionActivity::Working)
         );
     }
 
@@ -896,7 +931,6 @@ pub(crate) mod tests {
         for (node_execution_id, status, completion_signals) in cases {
             let mut session = node(node_execution_id, EXECUTION_ID, status);
             session.kind = NodeKindName::Session;
-            session.session_id = Some("agent-session".to_string());
             session.display_command = None;
             session.completion_signals = completion_signals;
             let runtime_nodes = [session];
@@ -905,30 +939,29 @@ pub(crate) mod tests {
 
             // When: Node 状態を固定して3つの活動状態を投影する
             let snapshots = [
-                crate::domain::workflow::AgentSessionActivity::Working,
-                crate::domain::workflow::AgentSessionActivity::AwaitingAnswer,
-                crate::domain::workflow::AgentSessionActivity::AwaitingInstruction,
+                crate::domain::agent_session::AgentSessionActivity::Working,
+                crate::domain::agent_session::AgentSessionActivity::AwaitingAnswer,
+                crate::domain::agent_session::AgentSessionActivity::AwaitingInstruction,
             ]
             .map(|activity| {
                 let session_activities = std::collections::HashMap::from([(
-                    test_execution_id(node_execution_id),
-                    activity,
+                    "agent-session".to_string(),
+                    observed_activity(activity),
                 )]);
                 runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
                     process_presences: &std::collections::HashMap::new(),
-                    execution_id: EXECUTION_ID,
-                    workflow_name: "workflow",
+                    folded: &snapshot(
+                        &runtime_nodes,
+                        &["agent-session"],
+                        &session_activities,
+                        None,
+                        10.0,
+                        true,
+                        &Default::default(),
+                    ),
+                    session_presences: &Default::default(),
                     workspace_identity: "/repo",
-                    workflow_definition: None,
-                    node_executions: &runtime_nodes,
-                    delegate_waiting_node_ids: &Default::default(),
-                    execution_active: true,
-                    started_at: 1.0,
-                    updated_at: 10.0,
                     execution: &execution,
-                    session_activities: &session_activities,
-                    session_display_names: &std::collections::HashMap::new(),
-                    runtime_failure_reasons: &Default::default(),
                 })
                 .unwrap()
             });
@@ -966,26 +999,24 @@ pub(crate) mod tests {
             let mut runtime = node("leaf", EXECUTION_ID, status);
             runtime.kind = NodeKindName::Session;
             runtime.display_command = None;
-            runtime.session_id = Some("session".into());
             runtime.completed_at = Some(2.0);
             // When
             let nodes = runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
                 process_presences: &[(test_execution_id("leaf"), P::ConfirmedAbsent)]
                     .into_iter()
                     .collect(),
-                execution_id: EXECUTION_ID,
-                workflow_name: "workflow",
+                folded: &snapshot(
+                    &[runtime],
+                    &["session"],
+                    &Default::default(),
+                    None,
+                    2.0,
+                    false,
+                    &Default::default(),
+                ),
+                session_presences: &[("session".into(), P::ConfirmedAbsent)].into(),
                 workspace_identity: "/repo",
-                workflow_definition: None,
-                node_executions: &[runtime],
-                delegate_waiting_node_ids: &Default::default(),
-                execution_active: false,
-                started_at: 1.0,
-                updated_at: 2.0,
                 execution: &execution(),
-                session_activities: &Default::default(),
-                session_display_names: &Default::default(),
-                runtime_failure_reasons: &Default::default(),
             })
             .unwrap();
             // Then
@@ -993,7 +1024,6 @@ pub(crate) mod tests {
                 .iter()
                 .find(|node| node.node_execution_id.as_deref() == Some("leaf"))
                 .unwrap();
-            assert!(leaf.can_resume_session, "{status:?}");
             assert!(!leaf.can_retry, "{status:?}");
         }
     }
@@ -1013,25 +1043,23 @@ pub(crate) mod tests {
                     runtime.kind = kind;
                     runtime.display_command =
                         (kind == NodeKindName::Command).then(|| "true".into());
-                    runtime.session_id = (kind == NodeKindName::Session).then(|| "session".into());
                     runtime.completion_signals = signals;
                     let nodes = runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
                         process_presences: &[(test_execution_id("leaf"), presence)]
                             .into_iter()
                             .collect(),
-                        execution_id: EXECUTION_ID,
-                        workflow_name: "workflow",
+                        folded: &snapshot(
+                            &[runtime],
+                            &["session"],
+                            &Default::default(),
+                            None,
+                            2.0,
+                            true,
+                            &Default::default(),
+                        ),
+                        session_presences: &[("session".into(), presence)].into(),
                         workspace_identity: "/repo",
-                        workflow_definition: None,
-                        node_executions: &[runtime],
-                        delegate_waiting_node_ids: &Default::default(),
-                        execution_active: true,
-                        started_at: 1.0,
-                        updated_at: 2.0,
                         execution: &execution(),
-                        session_activities: &Default::default(),
-                        session_display_names: &Default::default(),
-                        runtime_failure_reasons: &Default::default(),
                     })
                     .unwrap();
                     let leaf = nodes
@@ -1043,10 +1071,6 @@ pub(crate) mod tests {
                     assert_eq!(
                         leaf.can_retry,
                         kind == NodeKindName::Command && presence == P::ConfirmedAbsent
-                    );
-                    assert_eq!(
-                        leaf.can_resume_session,
-                        kind == NodeKindName::Session && presence == P::ConfirmedAbsent
                     );
                     if presence == P::ConfirmedAbsent {
                         assert_eq!(
@@ -1072,8 +1096,9 @@ fn single_node_workflow(kind: crate::domain::workflow::NodeKind) -> WorkflowDefi
     WorkflowDefinitionContent {
         name: "test".into(),
         description: "test".into(),
+        entry: "test".into(),
         nodes: vec![crate::domain::workflow::NodeDefinition {
-            name: "main".into(),
+            name: "test".into(),
             kind,
             ..Default::default()
         }],
@@ -1091,19 +1116,18 @@ fn test_sessionノード_providerとmodelを定義から配る() {
     // When
     let nodes = runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
         process_presences: &Default::default(),
-        execution_id: EXECUTION_ID,
-        workflow_name: "test",
+        folded: &snapshot(
+            &[runtime],
+            &[],
+            &Default::default(),
+            Some(&definition.load(&mut test_definition_id).unwrap()),
+            2.0,
+            true,
+            &Default::default(),
+        ),
+        session_presences: &Default::default(),
         workspace_identity: "/repo",
-        workflow_definition: Some(&definition.load(&mut test_definition_id).unwrap()),
-        node_executions: &[runtime],
-        delegate_waiting_node_ids: &Default::default(),
-        execution_active: true,
-        started_at: 1.0,
-        updated_at: 2.0,
         execution: &execution(),
-        session_activities: &Default::default(),
-        session_display_names: &Default::default(),
-        runtime_failure_reasons: &Default::default(),
     })
     .unwrap();
     // Then
@@ -1138,19 +1162,18 @@ fn test_model配信_指定のないsessionとcommandは空欄になる() {
         // When
         let nodes = runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
             process_presences: &Default::default(),
-            execution_id: EXECUTION_ID,
-            workflow_name: "test",
+            folded: &snapshot(
+                &[runtime],
+                &[],
+                &Default::default(),
+                Some(&definition.load(&mut test_definition_id).unwrap()),
+                2.0,
+                true,
+                &Default::default(),
+            ),
+            session_presences: &Default::default(),
             workspace_identity: "/repo",
-            workflow_definition: Some(&definition.load(&mut test_definition_id).unwrap()),
-            node_executions: &[runtime],
-            delegate_waiting_node_ids: &Default::default(),
-            execution_active: true,
-            started_at: 1.0,
-            updated_at: 2.0,
             execution: &execution(),
-            session_activities: &Default::default(),
-            session_display_names: &Default::default(),
-            runtime_failure_reasons: &Default::default(),
         })
         .unwrap();
         // Then
@@ -1170,25 +1193,21 @@ fn test_session起動失敗理由_session未紐づけなら行に載り紐づけ
         let mut runtime = node("session", EXECUTION_ID, RuntimeNodeExecutionStatus::Running);
         runtime.kind = NodeKindName::Session;
         runtime.display_command = None;
-        runtime.session_id = session_id.map(str::to_string);
         // When
         let nodes = runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
             process_presences: &Default::default(),
-            execution_id: EXECUTION_ID,
-            workflow_name: "workflow",
+            folded: &snapshot(
+                &[runtime],
+                session_id.as_slice(),
+                &Default::default(),
+                None,
+                2.0,
+                true,
+                &[(test_execution_id("session"), "activation failed".into())].into(),
+            ),
+            session_presences: &Default::default(),
             workspace_identity: "/repo",
-            workflow_definition: None,
-            node_executions: &[runtime],
-            delegate_waiting_node_ids: &Default::default(),
-            execution_active: true,
-            started_at: 1.0,
-            updated_at: 2.0,
             execution: &execution(),
-            session_activities: &Default::default(),
-            session_display_names: &Default::default(),
-            runtime_failure_reasons: &[(test_execution_id("session"), "activation failed".into())]
-                .into_iter()
-                .collect(),
         })
         .unwrap();
         // Then
@@ -1197,5 +1216,231 @@ fn test_session起動失敗理由_session未紐づけなら行に載り紐づけ
             .find(|node| node.node_execution_id.as_deref() == Some("session"))
             .unwrap();
         assert_eq!(session.failure_reason().as_deref(), expected);
+    }
+}
+
+fn projection_definition(
+    nodes: &[crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecution],
+) -> crate::domain::workflow::ResolvedWorkflowDefinition {
+    use crate::domain::workflow::*;
+    let mut definitions = Vec::<NodeDefinition>::new();
+    for n in nodes {
+        if definitions.iter().any(|d| d.name == n.node_name) {
+            continue;
+        }
+        let mut children: Vec<_> = nodes
+            .iter()
+            .filter(|c| c.parent.as_ref().is_some_and(|p| p.parent_id == n.id))
+            .map(|c| ChildEntry::reference(&c.node_name))
+            .collect();
+        if n.kind.is_composite_kind() && children.is_empty() {
+            definitions.push(NodeDefinition {
+                name: "child".into(),
+                ..Default::default()
+            });
+            children.push(ChildEntry::reference("child"));
+        }
+        let kind = match n.kind {
+            NodeKindName::Session => NodeKind::Session(Default::default()),
+            NodeKindName::Command => NodeKind::Command(CommandSpec {
+                command: n.display_command.clone().unwrap(),
+                env: Default::default(),
+            }),
+            NodeKindName::Sequence => NodeKind::Sequence(SequenceSpec {
+                entry: None,
+                children,
+            }),
+            NodeKindName::Fanout => NodeKind::Fanout(FanoutSpec {
+                items: None,
+                children,
+            }),
+        };
+        definitions.push(NodeDefinition {
+            name: n.node_name.clone(),
+            kind,
+            worktree: n
+                .inheritance
+                .worktree_to_create()
+                .map(|_| WorktreeMode::Isolated),
+            completion: if n.status == RuntimeNodeExecutionStatus::WaitingApproval {
+                NodeCompletion::require_approval()
+            } else {
+                Default::default()
+            },
+            ..Default::default()
+        });
+    }
+    WorkflowDefinitionContent {
+        name: "workflow".into(),
+        entry: nodes[0].node_name.clone(),
+        nodes: definitions,
+        ..Default::default()
+    }
+    .load(&mut entities::workflow_execution::test_helpers::new_definition_id)
+    .unwrap()
+}
+
+fn snapshot(
+    nodes: &[crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecution],
+    ids: &[&str],
+    sessions: &std::collections::HashMap<String, Vec<NodeFact>>,
+    definition: Option<&crate::domain::workflow::ResolvedWorkflowDefinition>,
+    updated_at: f64,
+    active: bool,
+    failures: &std::collections::HashMap<crate::domain::workflow::NodeExecutionId, String>,
+) -> crate::domain::workspace_tree::FoldedExecutionTree {
+    use crate::domain::workflow::NodeFactRecord;
+    let mut records = projection_records(nodes, ids, sessions, definition, updated_at, failures);
+    if !active {
+        records.push(NodeFactRecord {
+            meta: records[0].meta.clone(),
+            seq: records.len() as i64 + 1,
+            timestamp_ms: (updated_at * 1000.) as i64,
+            fact: NodeFact::ExecutionCompleted,
+        });
+    }
+    let (_, view) = ExecutionTreeFold::from_records(EXECUTION_ID, &records)
+        .unwrap()
+        .unwrap();
+    assert_eq!(view.tree().aggregate.unreadable_reason(), None);
+    view
+}
+
+fn projection_records(
+    nodes: &[crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecution],
+    ids: &[&str],
+    sessions: &std::collections::HashMap<String, Vec<NodeFact>>,
+    definition: Option<&crate::domain::workflow::ResolvedWorkflowDefinition>,
+    updated_at: f64,
+    failures: &std::collections::HashMap<crate::domain::workflow::NodeExecutionId, String>,
+) -> Vec<crate::domain::workflow::NodeFactRecord> {
+    use crate::domain::workflow::services::test_helpers::session_attached;
+    use crate::domain::workflow::*;
+    let workflow = definition
+        .cloned()
+        .unwrap_or_else(|| projection_definition(nodes));
+
+    let mut records = Vec::new();
+    let mut session_ids = ids.iter();
+    for node in nodes {
+        let meta = NodeFactMeta {
+            tree_id: node.execution_id.clone(),
+            node_execution_id: node.id.clone(),
+            parent_id: node.parent.as_ref().map(|p| p.parent_id.clone()),
+            kind: node.kind,
+            node_name: node.node_name.clone(),
+            attempt: node.attempt,
+        };
+        let root = records.is_empty().then(|| {
+            Box::new(TreeRootFact {
+                repository_root: Some("/repo".into()),
+                workspace_identity: "/repo".into(),
+                worktree_path: "/repo".into(),
+                request: String::new(),
+                workflow_name: "workflow".into(),
+                launched_as: ExecutionTreeLaunch::Workflow,
+                definition: Some(workflow.clone()),
+            })
+        });
+        let mut push = |fact, time: f64| {
+            records.push(NodeFactRecord {
+                meta: meta.clone(),
+                seq: records.len() as i64 + 1,
+                timestamp_ms: (time * 1000.) as i64,
+                fact,
+            })
+        };
+        push(
+            NodeFact::Started(StartedFact {
+                root,
+                definition_id: workflow.ids_by_display_name(&node.node_name).pop().unwrap(),
+                inheritance: node.inheritance.clone(),
+                parent: node.parent.clone(),
+            }),
+            node.started_at,
+        );
+        if let Some(command) = &node.display_command {
+            push(
+                NodeFact::CommandSpawned(CommandSpawnedFact {
+                    display_command: command.clone(),
+                    shell: None,
+                    cwd: None,
+                }),
+                node.started_at,
+            );
+        }
+        let session_id = if node.kind == NodeKindName::Session {
+            session_ids.next()
+        } else {
+            None
+        };
+        if let Some(id) = session_id {
+            push(session_attached(id), node.started_at);
+        }
+        push_result_facts(node, updated_at, &mut push);
+        if let Some(facts) = session_id.and_then(|id| sessions.get(*id)) {
+            for fact in facts {
+                push(fact.clone(), updated_at);
+            }
+        }
+        if let Some(reason) = failures.get(&node.id) {
+            push(
+                NodeFact::RuntimeFailureObserved(RuntimeFailureObservedFact {
+                    reason: reason.clone(),
+                    failure_kind: NodeExecutionFailureKind::InfrastructureCrash,
+                }),
+                updated_at,
+            );
+        }
+    }
+    records
+}
+
+fn push_result_facts(
+    node: &crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecution,
+    updated_at: f64,
+    push: &mut impl FnMut(NodeFact, f64),
+) {
+    use crate::domain::workflow::*;
+    let end = node.completed_at.unwrap_or(updated_at);
+    let settling = node.status != RuntimeNodeExecutionStatus::Running;
+    let session_complete = node.kind == NodeKindName::Session && settling;
+    if node.completion_signals == NodeCompletionSignalState::SubmitReceived || session_complete {
+        push(
+            NodeFact::SubmitReceived(SubmitReceivedFact { request_id: None }),
+            end,
+        );
+    }
+    if let Some(value) = &node.artifact {
+        push(
+            NodeFact::ArtifactProduced(ArtifactProducedFact {
+                value: value.clone(),
+                contract: None,
+                request_id: None,
+            }),
+            end,
+        );
+    }
+    if node.completion_signals == NodeCompletionSignalState::StopReceived || session_complete {
+        push(
+            NodeFact::StopReceived(StopReceivedFact {
+                result_summary: None,
+                token_usage: None,
+            }),
+            end,
+        );
+    }
+    if node.superseded_by.is_some() {
+        push(NodeFact::RetryRequested, end);
+    } else if node.kind == NodeKindName::Command && settling {
+        push(
+            NodeFact::ProcessExited(ProcessExitedFact {
+                exit_code: Some(0),
+                result_summary: None,
+                failure_reason: None,
+                failure_kind: None,
+            }),
+            end,
+        );
     }
 }

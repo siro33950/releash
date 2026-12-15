@@ -699,7 +699,12 @@ impl LocalEventStore {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn fail_next_read(&self, failure: super::test_helpers::ReadFailure) {
-        *self.readers.next_failure.lock().unwrap() = Some(failure);
+        self.fail_read_after(0, failure);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fail_read_after(&self, skip: usize, failure: super::test_helpers::ReadFailure) {
+        *self.readers.next_failure.lock().unwrap() = Some((skip, failure));
     }
 
     #[cfg(any(test, feature = "test-support"))]

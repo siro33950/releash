@@ -1,4 +1,9 @@
-use crate::domain::workflow::{ExecutionTreeArchiveRepository, WorkflowError};
+use crate::domain::workflow::entities::workflow_execution::{
+    test_helpers::prepared_session, SessionContinuation,
+};
+use crate::domain::workflow::{
+    ExecutionTreeArchiveRepository, NodeSessionLaunch, PreparedNodeSession, WorkflowError,
+};
 pub struct NoopArchiveRepository;
 
 #[async_trait::async_trait]
@@ -53,7 +58,7 @@ impl ExecutionTreeArchiveRepository for NoopArchiveRepository {
 
 use crate::usecase::workflow::*;
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
 pub struct FakeFacetRepository {
@@ -380,28 +385,101 @@ pub(crate) fn test_progress(
         state_changes,
     })
 }
+
+pub const EFFECT_AGENT_SESSION_ID: &str = "agent-session-effect-test";
+
+pub struct RecordingWorkflowAgentSessions {
+    pub stop_calls: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    pub prepare_calls: Arc<std::sync::Mutex<Vec<NodeSessionLaunch>>>,
+    pub provider_running_checks: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    pub recovery_fails: Arc<std::sync::atomic::AtomicBool>,
+    pub failing_agent_session_id: String,
+}
+
+#[async_trait::async_trait]
+impl NodeSessionService for RecordingWorkflowAgentSessions {
+    async fn has_recoverable_conversation(&self, _id: &str) -> Result<bool, WorkflowError> {
+        Ok(true)
+    }
+
+    async fn prepare(
+        &self,
+        launch: &NodeSessionLaunch,
+    ) -> Result<PreparedNodeSession, WorkflowError> {
+        self.prepare_calls.lock().unwrap().push(launch.clone());
+        Ok(prepared_session(launch, EFFECT_AGENT_SESSION_ID.to_owned()))
+    }
+
+    async fn activate(&self, _: &PreparedNodeSession) -> Result<(), WorkflowError> {
+        Ok(())
+    }
+
+    async fn dispatch_continuation(&self, _: &SessionContinuation) -> Result<(), WorkflowError> {
+        panic!("unexpected delegate continuation")
+    }
+
+    async fn resume(
+        &self,
+        node_session_id: &str,
+        node_execution_id: &crate::domain::workflow::NodeExecutionId,
+    ) -> Result<(), WorkflowError> {
+        self.provider_running_checks
+            .lock()
+            .unwrap()
+            .push((node_execution_id.to_string(), node_session_id.to_string()));
+        if self
+            .recovery_fails
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(WorkflowError::AgentSessionRejected(
+                "intentional provider recovery failure".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn stop(
+        &self,
+        node_session_id: &str,
+        node_execution_id: &crate::domain::workflow::NodeExecutionId,
+    ) -> Result<(), WorkflowError> {
+        self.stop_calls
+            .lock()
+            .unwrap()
+            .push((node_execution_id.to_string(), node_session_id.to_string()));
+        if node_session_id == self.failing_agent_session_id {
+            return Err(WorkflowError::AgentSessionRejected(
+                "intentional stop failure".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn rollback(&self, _: &PreparedNodeSession) -> Result<(), WorkflowError> {
+        Ok(())
+    }
+}
+
 struct UnusedSessions;
 #[async_trait::async_trait]
-impl crate::domain::workflow::NodeSessionService for UnusedSessions {
+impl crate::usecase::workflow::NodeSessionService for UnusedSessions {
     async fn prepare(
         &self,
         _: &crate::domain::workflow::NodeSessionLaunch,
-    ) -> Result<String, WorkflowError> {
+    ) -> Result<crate::domain::workflow::PreparedNodeSession, WorkflowError> {
         unreachable!()
     }
 
     async fn activate(
         &self,
-        _: &str,
-        _: &crate::domain::workflow::NodeExecutionId,
+        _: &crate::domain::workflow::PreparedNodeSession,
     ) -> Result<(), WorkflowError> {
         unreachable!()
     }
 
     async fn rollback(
         &self,
-        _: &str,
-        _: &crate::domain::workflow::NodeExecutionId,
+        _: &crate::domain::workflow::PreparedNodeSession,
     ) -> Result<(), WorkflowError> {
         unreachable!()
     }
@@ -416,9 +494,7 @@ impl crate::domain::workflow::NodeSessionService for UnusedSessions {
 
     async fn dispatch_continuation(
         &self,
-        _: &str,
-        _: &crate::domain::workflow::NodeExecutionId,
-        _: &str,
+        _: &crate::domain::workflow::entities::workflow_execution::SessionContinuation,
     ) -> Result<(), WorkflowError> {
         unreachable!()
     }
@@ -468,7 +544,7 @@ impl wf::IsolatedWorktreeService for TestWorkflowServices {
     async fn repository_root(&self, path: &str) -> Result<String, WorkflowError> {
         Ok(path.into())
     }
-    async fn exists(&self, _: &str) -> Result<bool, WorkflowError> {
+    async fn exists(&self, _: &str) -> Result<bool, crate::domain::failure::TechnicalFailure> {
         Ok(true)
     }
     async fn ensure_created(&self, _: &str, _: &wf::IsolatedWorktree) -> Result<(), WorkflowError> {

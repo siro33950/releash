@@ -18,6 +18,23 @@ struct RenameRepository {
 
 #[async_trait::async_trait]
 impl AgentSessionRepository for RenameRepository {
+    async fn find_for_activity(
+        &self,
+        _: &str,
+    ) -> Result<
+        Option<crate::domain::agent_session::SessionActivityRecording>,
+        AgentSessionRepositoryError,
+    > {
+        panic!("unexpected activity read")
+    }
+    async fn save_activity(
+        &self,
+        _: crate::domain::agent_session::AcceptedActivityObservation,
+        _: &str,
+    ) -> Result<(), AgentSessionRepositoryError> {
+        panic!("unexpected activity write")
+    }
+
     async fn create(
         &self,
         _session: AgentSession,
@@ -113,6 +130,7 @@ fn context_with_cwd(
         WorkspaceIdentity::new("/repo/worktree"),
         cwd,
         ProviderKind::Claude,
+        Default::default(),
         AgentSessionTreeLocation::session_tree_root("rename-session").unwrap(),
     )
     .unwrap();

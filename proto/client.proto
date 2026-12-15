@@ -67,7 +67,6 @@ message CommandRequest {
     RestoreWorkspaceWorkflowExecutionRequest restore_workspace_workflow_execution = 120;
     ResumeAgentSessionHistoryCandidateRequest resume_agent_session_history_candidate = 122;
     RetryWorkspaceNodeRequest retry_workspace_node = 124;
-    ResumeWorkspaceSessionNodeRequest resume_workspace_session_node = 185;
     SaveNotionConfigRequest save_notion_config = 126;
     SaveWorkspaceStateRequest save_workspace_state = 128;
     SetReleashBaseRequest set_releash_base = 130;
@@ -88,8 +87,8 @@ message CommandRequest {
     WorkflowSubmitOutputRequest workflow_submit_output = 179;
     RefreshWorkspacesRequest refresh_workspaces = 186;
   }
-  reserved 10;
-  reserved "abort_workflow";
+  reserved 10, 185;
+  reserved "abort_workflow", "resume_workspace_session_node";
 }
 
 message CommandResult {
@@ -145,7 +144,6 @@ message CommandResult {
     Unit restore_workspace_workflow_execution = 120;
     SessionSelection resume_agent_session_history_candidate = 122;
     Unit retry_workspace_node = 124;
-    Unit resume_workspace_session_node = 185;
     Unit save_notion_config = 126;
     WorkspaceStateDto save_workspace_state = 128;
     Unit set_releash_base = 130;
@@ -166,8 +164,8 @@ message CommandResult {
     Unit workflow_submit_output = 179;
     Unit refresh_workspaces = 186;
   }
-  reserved 10;
-  reserved "abort_workflow";
+  reserved 10, 185;
+  reserved "abort_workflow", "resume_workspace_session_node";
 }
 
 message Unit {
@@ -824,7 +822,8 @@ message TokenUsageView {
 }
 
 message NodeExecutionView {
-  optional bool can_resume_session = 25 [json_name = "canResumeSession", (json_required) = true];
+  reserved 25;
+  reserved "can_resume_session";
   optional NodeProcessPresence process_presence = 24 [json_name = "processPresence", (json_required) = true];
   optional NodeWorktreeDto worktree = 1 [json_name = "worktree", (json_nullable) = true, (json_omit_none) = true];
   optional string id = 3 [json_name = "id", (json_required) = true];
@@ -969,7 +968,8 @@ message WorkspaceNodeAttemptDto {
 }
 
 message WorkspaceNodeCapabilitiesDto {
-  optional bool can_resume_session = 5 [json_name = "canResumeSession", (json_required) = true];
+  reserved 5;
+  reserved "can_resume_session";
   optional bool can_rename = 1 [json_name = "canRename", (json_required) = true];
   optional bool can_approve = 2 [json_name = "canApprove", (json_required) = true];
   optional bool can_retry = 3 [json_name = "canRetry", (json_required) = true];
@@ -1440,10 +1440,22 @@ message NullableWorkspaceStateDto {
   optional WorkspaceStateDto value = 1 [json_name = "value", (json_nullable) = true];
 }
 
+// 利用者が Terminal を開いた AgentSession を、使える状態にする要求。
+// プロセスが居なければ、サーバが同じ会話で起こす。
+// 同じ会話で起こせないのは、provider の会話が記録されていないときと、Session の worktree が
+// 無くなっているときである。このとき、実行木が進んでいて、AgentSession をいま使っている Node が
+// 完了していなければ、新しい attempt を作る。実行木が進んでいないとき（完了、失敗、キャンセル）と、
+// Node が完了しているときは、失敗を返す。
+// 新しい attempt の Session は、要求した AgentSession とは別の AgentSession である。
+// 今の Resume と同じく、Node の表の新しい行として配信し、要求した AgentSession の購読は切り替えない。
+// provider の会話が記録されていない単独の Session は、取り除いて成功を返す。
+// 取り除いたことは、状態の配信で伝わる。
+// アーカイブされた実行木の Session と、プロセスが居るかどうかをサーバが確かめられない Session には、
+// 何もせずに成功を返す。
 message OpenAgentSessionRequest {
+  reserved 2, 3;
+  reserved "rows", "cols";
   optional string agent_session_id = 1 [json_name = "agentSessionId", (json_required) = true];
-  optional uint32 rows = 2 [json_name = "rows", (json_required) = true];
-  optional uint32 cols = 3 [json_name = "cols", (json_required) = true];
   optional string caller_request_id = 4 [json_name = "callerRequestId", (json_required) = true];
 }
 
@@ -1553,11 +1565,6 @@ message ResumeAgentSessionHistoryCandidateRequest {
 }
 
 message RetryWorkspaceNodeRequest {
-  optional string worktree_path = 1 [json_name = "worktreePath", (json_required) = true];
-  optional string node_id = 2 [json_name = "nodeId", (json_required) = true];
-}
-
-message ResumeWorkspaceSessionNodeRequest {
   optional string worktree_path = 1 [json_name = "worktreePath", (json_required) = true];
   optional string node_id = 2 [json_name = "nodeId", (json_required) = true];
 }
@@ -1898,7 +1905,6 @@ service ClientService {
   rpc RestoreWorkspaceWorkflowExecution(RestoreWorkspaceWorkflowExecutionRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
   rpc ResumeAgentSessionHistoryCandidate(ResumeAgentSessionHistoryCandidateRequest) returns (SessionSelection) { option (scope) = SCOPE_OPERATOR; }
   rpc RetryWorkspaceNode(RetryWorkspaceNodeRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc ResumeWorkspaceSessionNode(ResumeWorkspaceSessionNodeRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
   rpc SaveNotionConfig(SaveNotionConfigRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
   rpc SaveWorkspaceState(SaveWorkspaceStateRequest) returns (WorkspaceStateDto) { option (scope) = SCOPE_OPERATOR; }
   rpc SetReleashBase(SetReleashBaseRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }

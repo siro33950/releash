@@ -106,13 +106,12 @@ final class RootListViewTests: XCTestCase {
     XCTAssertEqual(RootListView.detailHeight(total: 60, chosen: nil), 0)
   }
 
-  @MainActor func testArchiveRetryAndResumeUseServerTargetsAndReportFailure() async throws {
+  @MainActor func testArchiveAndRetryUseServerTargetsAndReportFailure() async throws {
     let http = TestHTTPClient()
     let model = try await testModel(http)
     var root = Releash_Client_V1_WorkspaceTreeItem()
     root.sequence.id = "execution"
     RootListView(model: model, path: "/repo").archiveRoot(root.rootID)
-    model.resumeNode(path: "/repo", id: "session-node")
     var detail = Releash_Client_V1_WorkspaceNodeDetailDto()
     detail.id = "command-node"
     detail.executionID = "execution"
@@ -120,7 +119,6 @@ final class RootListViewTests: XCTestCase {
     try await eventually {
       !http.requests("ArchiveWorkspaceWorkflowExecution").isEmpty
         && !http.requests("RetryWorkspaceNode").isEmpty
-        && !http.requests("ResumeWorkspaceSessionNode").isEmpty
     }
     let archive = try Releash_Client_V1_ArchiveWorkspaceWorkflowExecutionRequest(
       serializedBytes: XCTUnwrap(http.requests("ArchiveWorkspaceWorkflowExecution").first?.message))
@@ -130,9 +128,6 @@ final class RootListViewTests: XCTestCase {
       serializedBytes: XCTUnwrap(http.requests("RetryWorkspaceNode").first?.message))
     XCTAssertEqual(retry.nodeID, "command-node")
     XCTAssertEqual(retry.worktreePath, "/repo")
-    let resume = try Releash_Client_V1_ResumeWorkspaceSessionNodeRequest(
-      serializedBytes: XCTUnwrap(http.requests("ResumeWorkspaceSessionNode").first?.message))
-    XCTAssertEqual(resume.nodeID, "session-node")
     http.state.withLock { $0.failedMethod = "RetryWorkspaceNode" }
     model.retryNode(path: "/repo", id: detail.id)
     try await eventually { model.failure == "RetryWorkspaceNode failed" }

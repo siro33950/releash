@@ -148,6 +148,81 @@ pub fn tree_heads(connection: &Connection) -> Result<Vec<(String, i64)>, rusqlit
     rows.collect()
 }
 
+const FIRST_ROW_OF_TREE: &str = "FROM node_events WHERE tree_id = ?1 ORDER BY seq ASC LIMIT 1";
+const SESSION_ANCESTORS: &str = "ancestors(id) AS (
+             SELECT id FROM connected UNION
+             SELECT e.parent_id FROM ancestors a CROSS JOIN node_events e INDEXED BY idx_node_events_event_type
+             WHERE e.node_execution_id=a.id AND e.tree_id=?1
+             AND e.event_type='started' AND e.parent_id IS NOT NULL
+         )";
+const SESSION_EVENTS: &str = "('standalone_session_node_completed','session_attached','session_inherited','session_continuation_admitted','process_exited',
+               'resume_requested','stop_received','agent_activity_observed','session_node_renamed','provider_session_title_observed')";
+const ROOT_EVENTS: &str =
+    "(parent_id IS NULL AND event_type IN ('archive_requested','restore_requested'))";
+
+fn title_facts() -> String {
+    format!("((kind='session' AND (event_type='started' OR event_type IN {SESSION_EVENTS})) OR {ROOT_EVENTS})")
+}
+
+pub(crate) fn session_rows(
+    connection: &Connection,
+    tree_id: &str,
+    node_id: &str,
+) -> Result<Vec<NodeEventRow>, rusqlite::Error> {
+    let mut statement = connection.prepare(&format!(
+        "WITH RECURSIVE connected(id) AS (
+             SELECT ?2 UNION SELECT node_execution_id FROM node_events INDEXED BY idx_node_events_session
+             WHERE tree_id=?1 AND session_id IS NOT NULL AND session_id IN (
+               SELECT session_id FROM node_events INDEXED BY idx_node_events_event_type
+               WHERE tree_id=?1 AND node_execution_id=?2 AND event_type IN ('session_attached','session_inherited'))
+             AND event_type IN ('session_attached','session_inherited')
+         ), {SESSION_ANCESTORS}
+         SELECT {ROW_COLUMNS} FROM ancestors a CROSS JOIN node_events INDEXED BY idx_node_events_event_type
+         WHERE tree_id=?1 AND event_type='started' AND node_execution_id=a.id
+         UNION ALL
+         SELECT {ROW_COLUMNS} FROM node_events INDEXED BY idx_node_events_event_type
+         WHERE tree_id=?1 AND node_execution_id=(SELECT node_execution_id {FIRST_ROW_OF_TREE}) AND {ROOT_EVENTS}
+         UNION ALL
+         SELECT {ROW_COLUMNS} FROM connected c CROSS JOIN node_events INDEXED BY idx_node_events_node
+         WHERE tree_id=?1 AND node_execution_id=c.id AND event_type IN {SESSION_EVENTS} ORDER BY seq"
+    ))?;
+    let rows = statement.query_map(rusqlite::params![tree_id, node_id], row_from_sql)?;
+    rows.collect()
+}
+
+pub(crate) fn title_session_delta(
+    connection: &Connection,
+    tree: &str,
+    after: i64,
+    through: i64,
+) -> Result<Vec<NodeEventRow>, rusqlite::Error> {
+    let mut stmt = connection.prepare(&format!(
+        "WITH RECURSIVE connected(id) AS (
+            SELECT parent_id FROM node_events WHERE tree_id=?1 AND seq>?2 AND seq<=?3
+              AND kind='session' AND event_type='started' AND parent_id IS NOT NULL
+         ), {SESSION_ANCESTORS}
+         SELECT {ROW_COLUMNS} FROM node_events WHERE tree_id=?1 AND seq>?2 AND seq<=?3 AND {}
+         UNION ALL
+         SELECT {ROW_COLUMNS} FROM ancestors a CROSS JOIN node_events INDEXED BY idx_node_events_event_type
+         WHERE event_type='started' AND node_execution_id=a.id AND tree_id=?1 AND kind!='session' AND seq<=?3
+         ORDER BY seq",title_facts()
+    ))?;
+    let rows = stmt.query_map(rusqlite::params![tree, after, through], row_from_sql)?;
+    rows.collect()
+}
+
+pub fn provider_session_tree_heads(
+    connection: &Connection,
+) -> Result<Vec<(String, i64)>, rusqlite::Error> {
+    let mut statement = connection.prepare(
+        "SELECT candidates.tree_id, (SELECT MAX(seq) FROM node_events WHERE tree_id = candidates.tree_id)
+         FROM (SELECT DISTINCT tree_id FROM node_events WHERE event_type = 'session_attached'
+               AND json_extract(detail, '$.providerSessionId') IS NOT NULL) candidates",
+    )?;
+    let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    rows.collect()
+}
+
 pub(crate) fn reference_heads(
     connection: &Connection,
     trees: &std::collections::HashSet<String>,
@@ -200,18 +275,6 @@ pub fn first_root_row_of_tree(
     root_event_type: &str,
 ) -> Result<Option<NodeEventRow>, rusqlite::Error> {
     Ok(first_root_rows_for_trees(connection, &[tree_id.to_string()], root_event_type)?.pop())
-}
-
-pub(crate) fn read_node(
-    connection: &Connection,
-    tree_id: &str,
-    node_execution_id: &str,
-) -> Result<Vec<NodeEventRow>, rusqlite::Error> {
-    let mut statement = connection.prepare(&format!(
-        "SELECT {ROW_COLUMNS} FROM node_events WHERE tree_id = ?1 AND node_execution_id = ?2 ORDER BY seq"
-    ))?;
-    let rows = statement.query_map([tree_id, node_execution_id], row_from_sql)?;
-    rows.collect()
 }
 
 /// Latest fact row of one node execution (used to resolve a node's identity
@@ -272,35 +335,12 @@ pub fn first_row_for_tree_with_event_types(
     Ok(first)
 }
 
-pub fn rows_for_event_types(
-    connection: &Connection,
-    event_types: &[&str],
-) -> Result<Vec<NodeEventRow>, rusqlite::Error> {
-    if event_types.is_empty() {
-        return Ok(Vec::new());
-    }
-    let placeholders = (1..=event_types.len())
-        .map(|index| format!("?{index}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut statement = connection.prepare(&format!(
-        "SELECT {ROW_COLUMNS} FROM node_events
-         WHERE event_type IN ({placeholders})
-         ORDER BY node_execution_id, seq",
-    ))?;
-    let rows = statement.query_map(rusqlite::params_from_iter(event_types), row_from_sql)?;
-    rows.collect()
-}
-
 /// First row of one tree (the root started fact).
 pub fn first_row_of_tree(
     connection: &Connection,
     tree_id: &str,
 ) -> Result<Option<NodeEventRow>, rusqlite::Error> {
-    let mut statement = connection.prepare(&format!(
-        "SELECT {ROW_COLUMNS} FROM node_events
-         WHERE tree_id = ?1 ORDER BY seq ASC LIMIT 1"
-    ))?;
+    let mut statement = connection.prepare(&format!("SELECT {ROW_COLUMNS} {FIRST_ROW_OF_TREE}"))?;
     let mut rows = statement.query_map([tree_id], row_from_sql)?;
     rows.next().transpose()
 }
@@ -393,34 +433,4 @@ pub(crate) fn latest_session_attachment(
     ))?;
     let mut rows = statement.query_map([session_id], row_from_sql)?;
     rows.next().transpose()
-}
-
-pub fn latest_root_rows_for_trees(
-    connection: &Connection,
-    tree_ids: &[String],
-    event_types: &[&str],
-) -> Result<Vec<NodeEventRow>, rusqlite::Error> {
-    let transaction = connection.unchecked_transaction()?;
-    let mut result = Vec::new();
-    for chunk in tree_ids.chunks(128) {
-        let ids = vec!["?"; chunk.len()].join(",");
-        let types = vec!["?"; event_types.len()].join(",");
-        let mut statement = transaction.prepare(&format!(
-            "SELECT {ROW_COLUMNS} FROM node_events WHERE (tree_id, seq) IN (
-                SELECT tree_id, MAX(seq) FROM node_events
-                WHERE tree_id IN ({ids}) AND parent_id IS NULL AND event_type IN ({types})
-                GROUP BY tree_id) ORDER BY tree_id"
-        ))?;
-        let parameters = chunk
-            .iter()
-            .map(String::as_str)
-            .chain(event_types.iter().copied());
-        result.extend(
-            statement
-                .query_map(rusqlite::params_from_iter(parameters), row_from_sql)?
-                .collect::<Result<Vec<_>, _>>()?,
-        );
-    }
-    transaction.commit()?;
-    Ok(result)
 }

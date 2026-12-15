@@ -29,7 +29,11 @@ impl Default for RecordingChangeNotifier {
     }
 }
 
+use crate::domain::agent_session::{
+    AcceptedActivityObservation, AgentSessionActivity, SessionActivityRecording,
+};
 pub(super) struct MemoryAgentSessions {
+    pub(super) activity: Mutex<Option<AgentSessionActivity>>,
     pub(super) stored: Mutex<VersionedAgentSession>,
     pub(super) fail_save: bool,
     pub(super) fail_activity_save: bool,
@@ -82,15 +86,42 @@ impl AgentSessionRepository for MemoryAgentSessions {
         Ok(saved)
     }
 
+    async fn find_for_activity(
+        &self,
+        id: &str,
+    ) -> Result<Option<SessionActivityRecording>, AgentSessionRepositoryError> {
+        let Some(stored) = self.find(id).await? else {
+            return Ok(None);
+        };
+        let session = stored.session();
+        let fact = self.activity.lock().unwrap().map(|activity| {
+            crate::domain::workflow::NodeFact::AgentActivityObserved(
+                crate::domain::workflow::AgentActivityObservedFact { activity },
+            )
+        });
+        Ok(Some(SessionActivityRecording::restore(
+            id.into(),
+            session.tree_location().clone(),
+            session.workspace().clone(),
+            fact.iter(),
+        )))
+    }
+
     async fn save_activity(
         &self,
-        session: VersionedAgentSession,
-        caller_request_id: &str,
-    ) -> Result<VersionedAgentSession, AgentSessionRepositoryError> {
-        if self.fail_activity_save {
+        observation: AcceptedActivityObservation,
+        _caller_request_id: &str,
+    ) -> Result<(), AgentSessionRepositoryError> {
+        if self.fail_activity_save || self.fail_save {
             return Err(AgentSessionRepositoryError::Unavailable);
         }
-        self.save(session, caller_request_id).await
+        if let Some(notify) = &self.save_observed {
+            notify.notify_one();
+        }
+        let mut stored = self.stored.lock().unwrap();
+        *stored = VersionedAgentSession::restored(stored.session().clone(), stored.revision() + 1);
+        *self.activity.lock().unwrap() = Some(observation.activity());
+        Ok(())
     }
 
     async fn remove(

@@ -80,7 +80,7 @@ fn node(kind: WorkspaceNodeKind, status: WorkspaceNodeStatus) -> WorkspaceTreeNo
         can_rename: false,
         can_approve: false,
         can_retry: false,
-        can_resume_session: false,
+
         archive_stops_process: false,
         can_archive: false,
         display_command: None,
@@ -101,7 +101,10 @@ fn test_表示状態分類_紐づく前のsessionは青() {
     );
     session.session_id = None;
     session.process_presence = NodeProcessPresence::ConfirmedAbsent;
-    session.activity = Some(AgentSessionActivity::AwaitingAnswer);
+    session.activity = Some(
+        crate::domain::agent_session::SessionActivity::default()
+            .observed(AgentSessionActivity::AwaitingAnswer),
+    );
     // When
     let status = session.classify_status([]);
     // Then
@@ -116,7 +119,10 @@ fn test_表示状態分類_実行中の紐づき済みsessionがworkingなら青
         WorkspaceNodeStatus::Running,
     );
     session.process_presence = NodeProcessPresence::Live;
-    session.activity = Some(AgentSessionActivity::Working);
+    session.activity = Some(
+        crate::domain::agent_session::SessionActivity::default()
+            .observed(AgentSessionActivity::Working),
+    );
     // When
     let status = session.classify_status([]);
     // Then
@@ -131,7 +137,10 @@ fn test_表示状態分類_実行中の紐づき済みsessionがawaiting_answer�
         WorkspaceNodeStatus::Running,
     );
     session.process_presence = NodeProcessPresence::Live;
-    session.activity = Some(AgentSessionActivity::AwaitingAnswer);
+    session.activity = Some(
+        crate::domain::agent_session::SessionActivity::default()
+            .observed(AgentSessionActivity::AwaitingAnswer),
+    );
     // When
     let status = session.classify_status([]);
     // Then
@@ -146,7 +155,10 @@ fn test_表示状態分類_完了済みsessionのworkingは青() {
         WorkspaceNodeStatus::Completed,
     );
     session.process_presence = NodeProcessPresence::Live;
-    session.activity = Some(AgentSessionActivity::Working);
+    session.activity = Some(
+        crate::domain::agent_session::SessionActivity::default()
+            .observed(AgentSessionActivity::Working),
+    );
     // When
     let status = session.classify_status([]);
     // Then
@@ -161,7 +173,10 @@ fn test_表示状態分類_完了済みsessionの回答待ちは黄() {
         WorkspaceNodeStatus::Completed,
     );
     session.process_presence = NodeProcessPresence::Live;
-    session.activity = Some(AgentSessionActivity::AwaitingAnswer);
+    session.activity = Some(
+        crate::domain::agent_session::SessionActivity::default()
+            .observed(AgentSessionActivity::AwaitingAnswer),
+    );
     // When
     let status = session.classify_status([]);
     // Then
@@ -176,7 +191,10 @@ fn test_表示状態分類_完了済みsessionのstopは緑() {
         WorkspaceNodeStatus::Completed,
     );
     session.process_presence = NodeProcessPresence::Live;
-    session.activity = Some(AgentSessionActivity::AwaitingInstruction);
+    session.activity = Some(
+        crate::domain::agent_session::SessionActivity::default()
+            .observed(AgentSessionActivity::AwaitingInstruction),
+    );
     // When
     let status = session.classify_status([]);
     // Then
@@ -184,33 +202,39 @@ fn test_表示状態分類_完了済みsessionのstopは緑() {
 }
 
 #[test]
-fn test_表示状態分類_完了済みsessionの記録上workingでもプロセス消失なら緑() {
+fn test_表示状態分類_完了済みsessionの記録上workingでもプロセス消失なら黄() {
     // Given
     let mut session = node(
         WorkspaceNodeKind::WorkflowSession,
         WorkspaceNodeStatus::Completed,
     );
-    session.activity = Some(AgentSessionActivity::Working);
+    session.activity = Some(
+        crate::domain::agent_session::SessionActivity::default()
+            .observed(AgentSessionActivity::Working),
+    );
     session.process_presence = NodeProcessPresence::ConfirmedAbsent;
     // When
     let status = session.classify_status([]);
     // Then
-    assert_eq!(status, WorkspaceNodeStatusClassification::Idle);
+    assert_eq!(status, WorkspaceNodeStatusClassification::Attention);
 }
 
 #[test]
-fn test_表示状態分類_完了済みsessionの記録上awaiting_answerでもプロセス消失なら緑() {
+fn test_表示状態分類_完了済みsessionの記録上awaiting_answerでもプロセス消失なら黄() {
     // Given
     let mut session = node(
         WorkspaceNodeKind::WorkflowSession,
         WorkspaceNodeStatus::Completed,
     );
-    session.activity = Some(AgentSessionActivity::AwaitingAnswer);
+    session.activity = Some(
+        crate::domain::agent_session::SessionActivity::default()
+            .observed(AgentSessionActivity::AwaitingAnswer),
+    );
     session.process_presence = NodeProcessPresence::ConfirmedAbsent;
     // When
     let status = session.classify_status([]);
     // Then
-    assert_eq!(status, WorkspaceNodeStatusClassification::Idle);
+    assert_eq!(status, WorkspaceNodeStatusClassification::Attention);
 }
 
 #[test]
@@ -220,7 +244,10 @@ fn test_表示状態分類_実行中sessionの記録上workingでもプロセス
         WorkspaceNodeKind::WorkflowSession,
         WorkspaceNodeStatus::Running,
     );
-    session.activity = Some(AgentSessionActivity::Working);
+    session.activity = Some(
+        crate::domain::agent_session::SessionActivity::default()
+            .observed(AgentSessionActivity::Working),
+    );
     session.process_presence = NodeProcessPresence::ConfirmedAbsent;
     // When
     let status = session.classify_status([]);
@@ -235,7 +262,10 @@ fn test_表示状態分類_完了済みsessionがstopして子がなければ緑
         WorkspaceNodeKind::WorkflowSession,
         WorkspaceNodeStatus::Completed,
     );
-    session.activity = Some(AgentSessionActivity::AwaitingInstruction);
+    session.activity = Some(
+        crate::domain::agent_session::SessionActivity::default()
+            .observed(AgentSessionActivity::AwaitingInstruction),
+    );
     session.process_presence = NodeProcessPresence::Live;
     // When
     let status = session.classify_status([]);
@@ -250,7 +280,10 @@ fn test_表示状態分類_実行中sessionがstopしてsubmitがなければ黄
         WorkspaceNodeKind::WorkflowSession,
         WorkspaceNodeStatus::Running,
     );
-    session.activity = Some(AgentSessionActivity::AwaitingInstruction);
+    session.activity = Some(
+        crate::domain::agent_session::SessionActivity::default()
+            .observed(AgentSessionActivity::AwaitingInstruction),
+    );
     session.completion_signals = NodeCompletionSignalState::StopReceived;
     // When
     let status = session.classify_status([]);
@@ -293,7 +326,10 @@ fn test_表示状態分類_delegate親は動作中の子を青として反映す
         WorkspaceNodeStatus::Running,
     );
     session.delegate_waits_for_child = true;
-    session.activity = Some(AgentSessionActivity::AwaitingInstruction);
+    session.activity = Some(
+        crate::domain::agent_session::SessionActivity::default()
+            .observed(AgentSessionActivity::AwaitingInstruction),
+    );
     // When
     let status = session.classify_status([WorkspaceNodeStatusClassification::Active]);
     // Then
@@ -308,7 +344,10 @@ fn test_表示状態分類_delegate親は回答待ちの子を黄として反映
         WorkspaceNodeStatus::Running,
     );
     session.delegate_waits_for_child = true;
-    session.activity = Some(AgentSessionActivity::AwaitingInstruction);
+    session.activity = Some(
+        crate::domain::agent_session::SessionActivity::default()
+            .observed(AgentSessionActivity::AwaitingInstruction),
+    );
     // When
     let status = session.classify_status([WorkspaceNodeStatusClassification::Attention]);
     // Then
@@ -484,7 +523,10 @@ fn test_部分木の状態分類_子の状態と失敗を反映し過去の試�
     )
     .classification_input();
     parent.id = "parent".into();
-    parent.activity = Some(AgentSessionActivity::AwaitingInstruction);
+    parent.activity = Some(
+        crate::domain::agent_session::SessionActivity::default()
+            .observed(AgentSessionActivity::AwaitingInstruction),
+    );
     parent.has_session = true;
     let mut child = parent.clone();
     child.id = "child".into();
@@ -500,14 +542,18 @@ fn test_部分木の状態分類_子の状態と失敗を反映し過去の試�
             WorkspaceNodeStatusClassification::Attention,
         ),
     ] {
-        child.activity = Some(activity);
+        child.activity =
+            Some(crate::domain::agent_session::SessionActivity::default().observed(activity));
         assert_eq!(
             WorkspaceNodeClassification::aggregate_all(&[parent.clone(), child.clone()])["parent"],
             expected
         );
     }
     // When
-    child.activity = Some(AgentSessionActivity::AwaitingInstruction);
+    child.activity = Some(
+        crate::domain::agent_session::SessionActivity::default()
+            .observed(AgentSessionActivity::AwaitingInstruction),
+    );
     child.background_failure = true;
     // Then
     assert_eq!(
@@ -550,4 +596,28 @@ fn test_実行概要の状態_読取失敗があればattentionでなければ�
         assert_eq!(status.with_read_failure(false), status);
         assert_eq!(status.with_read_failure(true), C::Attention);
     }
+}
+
+#[test]
+fn test_再開後のworkingは初回の活動観測までattentionに分類する() {
+    // Given
+    let mut session = node(
+        WorkspaceNodeKind::WorkflowSession,
+        WorkspaceNodeStatus::Running,
+    )
+    .classification_input();
+    session.has_session = true;
+    session.process_presence = NodeProcessPresence::Live;
+    let working = crate::domain::agent_session::SessionActivity::default()
+        .observed(AgentSessionActivity::Working);
+    // When
+    session.activity = Some(working.resumed());
+    let resumed = session.session_classification();
+    session.activity = Some(working.resumed().observed(AgentSessionActivity::Working));
+    // Then
+    assert_eq!(resumed, Some(WorkspaceNodeStatusClassification::Attention));
+    assert_eq!(
+        session.session_classification(),
+        Some(WorkspaceNodeStatusClassification::Active)
+    );
 }

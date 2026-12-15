@@ -69,6 +69,7 @@ fn test_単独session_node完了事実はworkflowの木で拒否される() {
         1,
         None,
         NodeExecutionId::new("root".into()).unwrap(),
+        Default::default(),
         1.0,
     )
     .unwrap();
@@ -111,6 +112,7 @@ fn test_単独session_node完了事実は子nodeで拒否される() {
         1,
         None,
         NodeExecutionId::new("root".into()).unwrap(),
+        Default::default(),
         1.0,
     )
     .unwrap();
@@ -127,6 +129,7 @@ fn test_単独session_node完了事実は子nodeで拒否される() {
             "root",
         ))),
         NodeExecutionId::new("child".into()).unwrap(),
+        Default::default(),
         1.0,
     )
     .unwrap();
@@ -166,6 +169,7 @@ fn test_単独session_node完了事実は存在しないnodeで拒否される()
         1,
         None,
         NodeExecutionId::new("root".into()).unwrap(),
+        Default::default(),
         1.0,
     )
     .unwrap();
@@ -199,6 +203,7 @@ fn test_単独session_node完了事実はrootを一度だけ完了する() {
         1,
         None,
         NodeExecutionId::new("root".into()).unwrap(),
+        Default::default(),
         1.0,
     )
     .unwrap();
@@ -257,11 +262,13 @@ fn test_provider停止_完了済みsessionではstopを受理しnodeの完了シ
         1,
         None,
         NodeExecutionId::new("root".into()).unwrap(),
+        Default::default(),
         1.0,
     )
     .unwrap();
     tree.runtime.launched_as = ExecutionTreeLaunch::Session;
-    tree.attach_node_session(&test_execution_id("root"), "agent".into(), 2.0);
+    tree.attach_node_session(&test_execution_id("root"), "agent".into(), 2.0)
+        .unwrap();
     assert_eq!(
         tree.complete_standalone_session_node(&test_execution_id("root"), 3.0),
         TransitionOutcome::Applied
@@ -308,10 +315,12 @@ fn test_provider停止_置換済みsessionではstopを受理しnodeの完了シ
         1,
         None,
         NodeExecutionId::new("root".into()).unwrap(),
+        Default::default(),
         1.0,
     )
     .unwrap();
-    tree.attach_node_session(&test_execution_id("root"), "agent".into(), 2.0);
+    tree.attach_node_session(&test_execution_id("root"), "agent".into(), 2.0)
+        .unwrap();
     tree.supersede_node_execution(
         &test_execution_id("root"),
         &test_execution_id("successor"),
@@ -406,39 +415,36 @@ fn test_node起動_起動済みのleafと終了したleafは再起動しない()
                 .unwrap()
                 .decision,
         );
-        assert!(execution
-            .node_execution(&leaf.node_execution_id)
-            .unwrap()
-            .can_start_process());
+        assert!(execution.can_start_node_process(&leaf.node_execution_id));
         assert!(execution.can_prepare_node_worktree(&leaf.node_execution_id));
 
         // When
         match leaf.kind {
             LeafKind::Session => {
-                execution.attach_node_session(&leaf.node_execution_id, "agent".into(), 2.0);
+                execution
+                    .attach_node_session(&leaf.node_execution_id, "agent".into(), 2.0)
+                    .unwrap();
             }
             LeafKind::Command => {
-                execution.record_node_display_command(
-                    &leaf.node_execution_id,
-                    "true".into(),
-                    None,
-                    None,
-                    2.0,
-                );
+                execution
+                    .record_node_display_command(
+                        &leaf.node_execution_id,
+                        "true".into(),
+                        None,
+                        None,
+                        2.0,
+                    )
+                    .unwrap();
             }
         }
 
         // Then
-        assert!(!execution
-            .node_execution(&leaf.node_execution_id)
-            .unwrap()
-            .can_start_process());
+        assert!(!execution.can_start_node_process(&leaf.node_execution_id));
         assert!(!execution.can_prepare_node_worktree(&leaf.node_execution_id));
         let mut node = execution
             .node_execution(&leaf.node_execution_id)
             .unwrap()
             .clone();
-        node.session_id = None;
         node.display_command = None;
         for status in [
             RuntimeNodeExecutionStatus::WaitingApproval,
@@ -986,6 +992,7 @@ fn test_fanoutの成果_replayのpush順が異なっても展開座標から同�
             NodeKindName::Fanout,
             1,
             None,
+            Default::default(),
             1.0,
         )
         .unwrap();
@@ -1010,6 +1017,7 @@ fn test_fanoutの成果_replayのpush順が異なっても展開座標から同�
                     Some(item_index),
                     child_index,
                 )),
+                Default::default(),
                 2.0,
             )
             .unwrap();
@@ -1383,7 +1391,7 @@ fn test_command反映判定_実行木とnodeとattemptが一致するrunningだ�
     );
 }
 
-fn session_tree() -> (ExecutionTree, LeafStart) {
+fn disconnected_session_tree() -> (ExecutionTree, LeafStart) {
     let mut tree = execution(fixture::workflow(
         "wf",
         vec![fixture::session(
@@ -1396,6 +1404,35 @@ fn session_tree() -> (ExecutionTree, LeafStart) {
             .unwrap()
             .decision,
     );
+    (tree, leaf)
+}
+
+#[test]
+fn test_session未接続_別の木のために用意されたsessionを拒み再開できない() {
+    // Given
+    let (mut tree, leaf) = disconnected_session_tree();
+    let prepared = crate::domain::workflow::PreparedNodeSession::new(
+        crate::domain::workflow::ExecutionTreeId::new("00000000-0000-4000-8000-000000000099")
+            .unwrap(),
+        leaf.node_execution_id.clone(),
+        "session".into(),
+    );
+    // When / Then
+    assert!(
+        matches!(tree.attach_prepared_session(&prepared, 1.5), Err(crate::domain::workflow::WorkflowError::InvalidState(message)) if message == "AgentSession was prepared for another execution tree")
+    );
+    assert_eq!(
+        tree.session_resume_action(
+            &leaf.node_execution_id,
+            crate::domain::workflow::NodeProcessPresence::ConfirmedAbsent,
+            ConversationContinuity::observed(true, true)
+        ),
+        Err(SessionResumeRejection::SessionNotConnected)
+    );
+}
+
+fn session_tree() -> (ExecutionTree, LeafStart) {
+    let (mut tree, leaf) = disconnected_session_tree();
     assert!(tree
         .attach_node_session(&leaf.node_execution_id, "session-1".to_string(), 1.5)
         .unwrap()
@@ -1405,22 +1442,71 @@ fn session_tree() -> (ExecutionTree, LeafStart) {
 
 #[test]
 
+fn test_session再開_実行木の可読性と接続から再開の担当を返す() {
+    // Given
+    let (mut tree, leaf) = session_tree();
+    // When / Then
+    assert_eq!(
+        tree.session_resume_owner("session-1").unwrap(),
+        SessionResumeOwner::ExecutionTree(leaf.node_execution_id)
+    );
+    assert!(matches!(
+        tree.session_resume_owner("missing"),
+        Err(crate::domain::workflow::WorkflowError::NotFound(_))
+    ));
+    tree.state = RuntimeExecutionState::Unreadable(
+        crate::domain::workflow::UnreadableReason::StateUnderivable,
+    );
+    assert_eq!(
+        tree.session_resume_owner("session-1").unwrap(),
+        SessionResumeOwner::AgentSession
+    );
+}
+
+#[test]
 fn test_session再開_動いているnodeは会話が残れば再開し無ければ新しいattemptで起動し直す() {
     use crate::domain::workflow::NodeProcessPresence as P;
     // Given
-    let (tree, leaf) = session_tree();
+    let (shared, shared_leaf) = session_tree();
+    assert_eq!(
+        shared.session_resume_action(
+            &shared_leaf.node_execution_id,
+            P::ConfirmedAbsent,
+            ConversationContinuity::WorktreeMissing
+        ),
+        Err(SessionResumeRejection::Unrecoverable)
+    );
+    let mut node = fixture::codex_session("main");
+    node.worktree = Some(crate::domain::workflow::WorktreeMode::Isolated);
+    let mut tree = execution(fixture::workflow("isolated", vec![node]));
+    tree.runtime.repository_root = Some("/repo".into());
+    tree.runtime.worktree_path = "/repo".into();
+    let leaf = next_leaf(
+        tree.start_root(&mut id_source(), &mut definition_id_source(), 1.0)
+            .unwrap()
+            .decision,
+    );
+    tree.attach_node_session(&leaf.node_execution_id, "session-1".into(), 1.5)
+        .unwrap();
     let id = &leaf.node_execution_id;
     // When / Then
     assert_eq!(
-        tree.session_resume_action(id, P::ConfirmedAbsent, true, true),
+        tree.session_resume_action(
+            id,
+            P::ConfirmedAbsent,
+            ConversationContinuity::observed(true, true)
+        ),
         Ok(SessionResumeAction::ResumeConversation {
             session_id: "session-1".to_string(),
-            injection: None,
         })
     );
     for (conversation, worktree) in [(false, true), (true, false), (false, false)] {
         assert_eq!(
-            tree.session_resume_action(id, P::ConfirmedAbsent, conversation, worktree),
+            tree.session_resume_action(
+                id,
+                P::ConfirmedAbsent,
+                ConversationContinuity::observed(conversation, worktree)
+            ),
             Ok(SessionResumeAction::RestartAttempt)
         );
     }
@@ -1446,14 +1532,21 @@ fn test_session再開_終わったnodeも会話が残れば再開し無ければ
     ] {
         // When / Then
         assert_eq!(
-            tree.session_resume_action(&test_execution_id(id), P::ConfirmedAbsent, true, true),
+            tree.session_resume_action(
+                &test_execution_id(id),
+                P::ConfirmedAbsent,
+                ConversationContinuity::observed(true, true)
+            ),
             Ok(SessionResumeAction::ResumeConversation {
                 session_id: "session-1".to_string(),
-                injection: None,
             })
         );
         assert_eq!(
-            tree.session_resume_action(&test_execution_id(id), P::ConfirmedAbsent, false, true),
+            tree.session_resume_action(
+                &test_execution_id(id),
+                P::ConfirmedAbsent,
+                ConversationContinuity::observed(false, true)
+            ),
             Err(SessionResumeRejection::Unrecoverable)
         );
     }
@@ -1476,9 +1569,30 @@ fn test_session再開_プロセスが居るか不明なnodeとsession以外と�
             .decision,
     );
     // When / Then
+    assert!(matches!(
+        tree.admit_session_resume(&leaf.node_execution_id, "session-1"),
+        Ok(None)
+    ));
+    assert!(tree
+        .admit_session_resume(&leaf.node_execution_id, "another-session")
+        .is_err());
     for presence in [P::Live, P::Unknown] {
         assert_eq!(
-            tree.session_resume_action(&leaf.node_execution_id, presence, true, true),
+            tree.session_resume_action(
+                &leaf.node_execution_id,
+                presence,
+                ConversationContinuity::observed(true, true)
+            ),
+            Ok(SessionResumeAction::ResumeConversation {
+                session_id: "session-1".into(),
+            })
+        );
+        assert_eq!(
+            tree.session_resume_action(
+                &leaf.node_execution_id,
+                presence,
+                ConversationContinuity::observed(false, true)
+            ),
             Err(SessionResumeRejection::ProcessPresent)
         );
     }
@@ -1486,8 +1600,7 @@ fn test_session再開_プロセスが居るか不明なnodeとsession以外と�
         command.session_resume_action(
             &command_leaf.node_execution_id,
             P::ConfirmedAbsent,
-            true,
-            true
+            ConversationContinuity::observed(true, true)
         ),
         Err(SessionResumeRejection::NotSession)
     );
@@ -1495,8 +1608,7 @@ fn test_session再開_プロセスが居るか不明なnodeとsession以外と�
         tree.session_resume_action(
             &test_execution_id("missing"),
             P::ConfirmedAbsent,
-            true,
-            true
+            ConversationContinuity::observed(true, true)
         ),
         Err(SessionResumeRejection::NodeExecutionNotFound)
     );
@@ -1676,14 +1788,17 @@ pub(crate) mod tests {
                         1,
                         None,
                         NodeExecutionId::new("node-execution-1".to_string()).unwrap(),
+                        Default::default(),
                         10.0,
                     )
                     .unwrap();
-                before.attach_node_session(
-                    &test_execution_id("node-execution-1"),
-                    "agent-session-1".to_string(),
-                    11.0,
-                );
+                before
+                    .attach_node_session(
+                        &test_execution_id("node-execution-1"),
+                        "agent-session-1".to_string(),
+                        11.0,
+                    )
+                    .unwrap();
                 before.node_executions[0].status = active;
                 let mut after = before.clone();
                 if replaced {
@@ -1760,11 +1875,14 @@ pub(crate) mod tests {
                     1,
                     None,
                     NodeExecutionId::new(id.to_string()).unwrap(),
+                    Default::default(),
                     10.0,
                 )
                 .unwrap();
             if let Some(session_id) = session_id {
-                before.attach_node_session(&test_execution_id(id), session_id.to_string(), 11.0);
+                before
+                    .attach_node_session(&test_execution_id(id), session_id.to_string(), 11.0)
+                    .unwrap();
             }
             before
                 .node_executions
@@ -1806,6 +1924,7 @@ pub(crate) mod tests {
                 1,
                 None,
                 NodeExecutionId::new("node-execution-1".to_string()).unwrap(),
+                Default::default(),
                 10.0,
             )
             .unwrap();
@@ -1839,6 +1958,7 @@ pub(crate) mod tests {
                 1,
                 None,
                 NodeExecutionId::new("node-execution-1".to_string()).unwrap(),
+                Default::default(),
                 10.0,
             )
             .unwrap();
@@ -1890,7 +2010,7 @@ pub(crate) mod tests {
 
         let node = &execution.node_executions()[0];
         assert_eq!(node.status, RuntimeNodeExecutionStatus::Completed);
-        assert_eq!(node.session_id.as_deref(), Some("session-1"));
+        assert_eq!(execution.connected_session(&node.id), Some("session-1"));
         assert_eq!(
             node.artifact.as_ref(),
             Some(&WorkflowValue::Object(
@@ -1925,14 +2045,17 @@ pub(crate) mod tests {
                 1,
                 None,
                 NodeExecutionId::new("node-execution-1".to_string()).unwrap(),
+                Default::default(),
                 10.0,
             )
             .unwrap();
-        execution.attach_node_session(
-            &test_execution_id(node_execution_id.as_str()),
-            "session-1".to_string(),
-            11.0,
-        );
+        execution
+            .attach_node_session(
+                &test_execution_id(node_execution_id.as_str()),
+                "session-1".to_string(),
+                11.0,
+            )
+            .unwrap();
 
         assert_eq!(
             execution.record_provider_stop(
@@ -2008,6 +2131,7 @@ pub(crate) mod tests {
                 NodeKindName::Sequence,
                 1,
                 None,
+                Default::default(),
                 9.0,
             )
             .unwrap();
@@ -2024,6 +2148,7 @@ pub(crate) mod tests {
                 Some(ExecutionParentRef::sequence_child(test_execution_id(
                     "main-1",
                 ))),
+                Default::default(),
                 10.0,
             )
             .unwrap();
@@ -2067,6 +2192,7 @@ pub(crate) mod tests {
                 1,
                 None,
                 NodeExecutionId::new("node-execution-1".to_string()).unwrap(),
+                Default::default(),
                 10.0,
             )
             .unwrap();
@@ -2193,6 +2319,7 @@ pub(crate) mod tests {
                 NodeKindName::Fanout,
                 1,
                 None,
+                Default::default(),
                 10.0,
             )
             .unwrap();
@@ -2211,6 +2338,7 @@ pub(crate) mod tests {
                     None,
                     0,
                 )),
+                Default::default(),
                 10.0,
             )
             .unwrap();
@@ -2293,6 +2421,7 @@ pub(crate) mod tests {
                 NodeKindName::Sequence,
                 1,
                 None,
+                Default::default(),
                 9.0,
             )
             .unwrap();
@@ -2309,6 +2438,7 @@ pub(crate) mod tests {
                 Some(ExecutionParentRef::sequence_child(test_execution_id(
                     "main-1",
                 ))),
+                Default::default(),
                 10.0,
             )
             .unwrap();
@@ -2341,7 +2471,6 @@ pub(crate) mod tests {
                     node_name: "verify".to_string(),
                     kind: LeafKind::Command,
                     bindings: Vec::new(),
-                    item: None,
                 }
             )]))
         );
@@ -2383,6 +2512,7 @@ pub(crate) mod tests {
                         child_index,
                     )),
                     NodeExecutionId::new(id.to_string()).unwrap(),
+                    Default::default(),
                     10.0,
                 )
                 .unwrap();
@@ -2421,6 +2551,7 @@ pub(crate) mod tests {
                 1,
                 None,
                 NodeExecutionId::new("node-execution-1".to_string()).unwrap(),
+                Default::default(),
                 10.0,
             )
             .unwrap();
@@ -2460,6 +2591,7 @@ pub(crate) mod tests {
             .restart_node_attempt_at(
                 &test_execution_id(&previous_id),
                 test_execution_id("node-execution-2"),
+                crate::domain::workflow::value_objects::ConversationInheritanceRequest::Inherit,
                 20.0,
             )
             .unwrap()
@@ -2473,7 +2605,7 @@ pub(crate) mod tests {
             previous.completion_signals,
             NodeCompletionSignalState::SubmitReceived
         );
-        assert_eq!(previous.session_id.as_deref(), Some("session-1"));
+        assert_eq!(execution.connected_session(&previous.id), Some("session-1"));
         assert_eq!(
             previous.artifact.as_ref(),
             Some(&WorkflowValue::Object(
@@ -2495,7 +2627,7 @@ pub(crate) mod tests {
             current.completion_signals,
             NodeCompletionSignalState::Pending
         );
-        assert!(current.session_id.is_none());
+        assert!(execution.connected_session(&current.id).is_none());
         assert!(current.artifact.is_none());
 
         assert_eq!(
@@ -2531,6 +2663,7 @@ pub(crate) mod tests {
                 1,
                 None,
                 NodeExecutionId::new("session-root".to_string()).unwrap(),
+                Default::default(),
                 10.0,
             )
             .unwrap();
@@ -2543,6 +2676,7 @@ pub(crate) mod tests {
         let restarted = execution.restart_node_attempt_at(
             &test_execution_id(&node_execution_id),
             test_execution_id("retry-attempt"),
+            crate::domain::workflow::value_objects::ConversationInheritanceRequest::Inherit,
             12.0,
         );
 
@@ -2582,6 +2716,7 @@ pub(crate) mod tests {
                 1,
                 None,
                 NodeExecutionId::new("node-execution-1".to_string()).unwrap(),
+                Default::default(),
                 10.0,
             )
             .unwrap();
@@ -2630,6 +2765,7 @@ pub(crate) mod tests {
                 2,
                 None,
                 NodeExecutionId::new("node-execution-2".to_string()).unwrap(),
+                Default::default(),
                 16.0,
             )
             .unwrap();
@@ -2711,6 +2847,7 @@ pub(crate) mod tests {
                 NodeKindName::Fanout,
                 1,
                 None,
+                Default::default(),
                 10.0,
             )
             .unwrap();
@@ -2730,6 +2867,7 @@ pub(crate) mod tests {
                         None,
                         child_index,
                     )),
+                    Default::default(),
                     10.5,
                 )
                 .unwrap();
@@ -2829,6 +2967,7 @@ pub(crate) mod tests {
                 NodeKindName::Fanout,
                 1,
                 None,
+                Default::default(),
                 10.0,
             )
             .unwrap();
@@ -2847,6 +2986,7 @@ pub(crate) mod tests {
                     Some(0),
                     0,
                 )),
+                Default::default(),
                 10.5,
             )
             .unwrap();
@@ -2860,6 +3000,7 @@ pub(crate) mod tests {
             .restart_node_attempt_at(
                 &test_execution_id("child-execution-1"),
                 test_execution_id("child-execution-2"),
+                crate::domain::workflow::value_objects::ConversationInheritanceRequest::Inherit,
                 13.0,
             )
             .unwrap()
@@ -2987,7 +3128,12 @@ pub(crate) mod tests {
         let original = leaves[0].node_execution_id();
 
         let restarted = execution
-            .restart_node_attempt_at(original, test_execution_id("resumed-command"), 3.0)
+            .restart_node_attempt_at(
+                original,
+                test_execution_id("resumed-command"),
+                crate::domain::workflow::value_objects::ConversationInheritanceRequest::Inherit,
+                3.0,
+            )
             .unwrap()
             .unwrap();
 
@@ -3551,6 +3697,7 @@ pub(crate) mod tests {
             .restart_node_attempt_at(
                 &test_execution_id(&lane0),
                 test_execution_id("retry-1"),
+                crate::domain::workflow::value_objects::ConversationInheritanceRequest::Inherit,
                 3.0,
             )
             .unwrap()
@@ -3663,6 +3810,7 @@ fn test_command準備_実行環境を記録し終了済みattemptには上書き
         1,
         None,
         NodeExecutionId::new("root".into()).unwrap(),
+        Default::default(),
         1.0,
     )
     .unwrap();
@@ -3857,4 +4005,230 @@ fn test_単独session_node完了_置き換え済みなら状態を保つ() {
     assert_eq!(handshake, NodeCompletionHandshakeDecision::NotApplicable);
     assert_eq!(outcome, TransitionOutcome::NotApplicable);
     assert_eq!(tree.node_execution(id).unwrap(), &before);
+}
+
+#[test]
+fn test_再実行_作業場所が無いときは専用の作業場所を作るセッションだけを受け付ける() {
+    use crate::domain::workflow::NodeProcessPresence::ConfirmedAbsent;
+
+    // Given
+    let mut isolated = fixture::codex_session("main");
+    isolated.worktree = Some(crate::domain::workflow::WorktreeMode::Isolated);
+    for (node, allowed) in [
+        (isolated, true),
+        (fixture::codex_session("main"), false),
+        (fixture::command("main", "true"), false),
+    ] {
+        let mut tree = execution(fixture::workflow("retry", vec![node]));
+        tree.runtime.repository_root = Some("/repo".into());
+        tree.runtime.worktree_path = "/repo".into();
+        let leaf = next_leaf(
+            tree.start_root(&mut id_source(), &mut definition_id_source(), 1.0)
+                .unwrap()
+                .decision,
+        );
+        let id = &leaf.node_execution_id;
+        // When
+        let present = tree.admit_retry(id, ConfirmedAbsent, true);
+        let missing = tree.admit_retry(id, ConfirmedAbsent, false);
+        // Then
+        assert!(present.is_ok());
+        assert_eq!(missing.is_ok(), allowed);
+    }
+}
+
+fn isolated_successor() -> (ExecutionTree, LeafStart, LeafStart) {
+    use crate::domain::workflow::value_objects::SessionLifetime;
+    let mut node = fixture::codex_session("main");
+    let NodeKind::Session(spec) = &mut node.kind else {
+        unreachable!()
+    };
+    spec.lifetime = SessionLifetime::Singleton;
+    node.worktree = Some(crate::domain::workflow::WorktreeMode::Isolated);
+    let mut tree = execution(fixture::workflow("singleton", vec![node]));
+    tree.runtime.worktree_path = "/repo".into();
+    tree.runtime.repository_root = Some("/repo".into());
+    let first = next_leaf(
+        tree.start_root(&mut id_source(), &mut definition_id_source(), 1.0)
+            .unwrap()
+            .decision,
+    );
+    tree.attach_node_session(&first.node_execution_id, "shared".into(), 2.0)
+        .unwrap();
+    let node = tree.node_execution(&first.node_execution_id).unwrap();
+    assert_eq!(tree.terminal_session(node), Some("shared"));
+    let mut foreign = node.clone();
+    foreign.execution_id = "another-tree".into();
+    assert_eq!(tree.terminal_session(&foreign), None);
+    let before = tree.clone();
+    tree.complete_node_execution(&first.node_execution_id, None, None, 3.0);
+    assert!(tree.newly_terminal_sessions_since(&before).is_empty());
+    let workflow = tree.workflow_definition().unwrap();
+    let definition = workflow.node(workflow.entry()).unwrap().clone();
+    let request = ConversationInheritanceRequest::Inherit;
+    let next = LeafStart {
+        node_execution_id: test_execution_id("next"),
+        ..first.clone()
+    };
+    tree.push_started_node(
+        &definition,
+        1,
+        None,
+        next.node_execution_id.clone(),
+        request,
+        4.0,
+        &mut Vec::new(),
+    )
+    .unwrap();
+    (tree, first, next)
+}
+
+#[test]
+fn test_隔離作業場所の引き継ぎ_消失後の再試行と再開で専用の作業場所を作り直す() {
+    use crate::domain::workflow::NodeProcessPresence::ConfirmedAbsent;
+    for retry in [true, false] {
+        // Given
+        let (mut tree, _, next) = isolated_successor();
+        let id = &next.node_execution_id;
+        let presence = ConfirmedAbsent;
+        let continuity = ConversationContinuity::WorktreeMissing;
+        // When
+        let grounds = if retry {
+            tree.admit_retry(id, presence, false).unwrap();
+            AttemptRestartGrounds::UserRetry {
+                presence,
+                worktree_exists: false,
+            }
+        } else {
+            tree.attach_inherited_session(id, 5.).unwrap().unwrap();
+            assert_eq!(
+                tree.session_resume_action(id, presence, continuity),
+                Ok(SessionResumeAction::RestartAttempt)
+            );
+            AttemptRestartGrounds::UnresumableSession {
+                presence,
+                continuity,
+            }
+        };
+        let new_id = test_execution_id("replacement");
+        tree.restart_attempt(id, grounds, new_id.clone(), 6.)
+            .unwrap();
+        // Then
+        let new = tree.node_execution(&new_id).unwrap();
+        assert_eq!(new.attempt, 2);
+        assert_eq!(
+            new.inheritance.worktree_to_create(),
+            Some(&crate::domain::workflow::IsolatedWorktree::for_attempt(
+                "/repo", &new_id, 2
+            ))
+        );
+    }
+}
+
+#[test]
+fn test_singletonの次の呼び出しは前のsessionと作業場所を継ぎ木の完了で停止する() {
+    use crate::domain::workflow::NodeProcessPresence;
+    // Given
+    let (mut tree, first, next) = isolated_successor();
+    // When
+    let Some(LeafLaunch::InheritedSession(candidate)) = tree.leaf_launch(&next).unwrap() else {
+        panic!("expected inherited Session")
+    };
+    // Then
+    assert_eq!(candidate.source(), &first.node_execution_id);
+    let InheritedSessionStart::Absent(absent) = tree
+        .inherited_session_start(candidate.clone(), NodeProcessPresence::ConfirmedAbsent)
+        .unwrap()
+    else {
+        panic!("expected absent Session")
+    };
+    let original = tree
+        .node_execution(&first.node_execution_id)
+        .unwrap()
+        .inheritance
+        .own_worktree()
+        .unwrap();
+    assert_eq!(absent.worktree_path(), original.path);
+    assert_eq!(absent.session_id(), "shared");
+    for (recoverable, exists) in [(true, true), (true, false), (false, false), (false, true)] {
+        let launch = tree
+            .absent_inherited_session_launch(
+                absent.clone(),
+                ConversationContinuity::observed(recoverable, exists),
+            )
+            .unwrap();
+        match (recoverable, exists, &launch) {
+            (true, true, InheritedSessionLaunch::Continue(call)) => {
+                assert_eq!(call.origin().target(), &next.node_execution_id)
+            }
+            (_, false, InheritedSessionLaunch::WorktreeUnavailable(reason)) => {
+                assert_eq!(launch.inheriting_node(), Some(&next.node_execution_id));
+                assert_eq!(
+                    reason.failure(),
+                    super::progress::LeafLaunchRejection::WorktreeUnavailable
+                );
+            }
+            (false, true, InheritedSessionLaunch::StartSession(_)) => {
+                assert_eq!(launch.inheriting_node(), None);
+                let row = tree.node_execution(&next.node_execution_id).unwrap();
+                assert_eq!(tree.terminal_session(row), Some("shared"));
+                assert!(tree.can_retry_node(row, NodeProcessPresence::ConfirmedAbsent));
+            }
+            _ => panic!("unexpected launch: {launch:?}"),
+        }
+    }
+    let mut replaced = tree.clone();
+    replaced
+        .attach_node_session(&next.node_execution_id, "replacement".into(), 5.0)
+        .unwrap();
+    for id in [&first.node_execution_id, &next.node_execution_id] {
+        assert_eq!(
+            replaced.terminal_session(replaced.node_execution(id).unwrap()),
+            Some("replacement")
+        );
+    }
+    let InheritedSessionStart::Decided(InheritedSessionLaunch::Continue(continuation)) = tree
+        .inherited_session_start(candidate, NodeProcessPresence::Live)
+        .unwrap()
+    else {
+        panic!("expected continuation")
+    };
+    assert_eq!(continuation.session_id, "shared");
+    assert_eq!(continuation.origin().target(), &next.node_execution_id);
+    assert!(!tree.awaits_call_instruction(&next.node_execution_id));
+    let fact = tree
+        .attach_inherited_session(&next.node_execution_id, 5.0)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(fact.fact, NodeFact::SessionInherited(_)));
+    assert!(tree.awaits_call_instruction(&next.node_execution_id));
+    assert!(tree
+        .attach_inherited_session(&next.node_execution_id, 6.0)
+        .unwrap()
+        .is_none());
+    // When: 接続の記録後、今回の呼び出しの指示をまだ受け付けていない。
+    let restarts = tree.leaves_to_restart().unwrap();
+    // Then
+    assert_eq!(restarts, vec![NodeStart::Leaf(next.clone())]);
+    // When: 同じ呼び出しの指示を受け付けた事実を再生する。
+    use crate::domain::workflow::value_objects::SessionContinuationAdmittedFact;
+    use crate::domain::workflow::{NodeFactRecord, SessionContinuationOrigin};
+    tree.record_replayed_fact(&NodeFactRecord {
+        meta: fact.meta,
+        seq: 7,
+        timestamp_ms: 7000,
+        fact: NodeFact::SessionContinuationAdmitted(SessionContinuationAdmittedFact {
+            session_id: "shared".into(),
+            request_id: SessionContinuationOrigin::Call(next.node_execution_id.clone())
+                .request_id("shared"),
+        }),
+    });
+    // Then
+    assert!(tree.leaves_to_restart().unwrap().is_empty());
+    let before_completion = tree.clone();
+    tree.complete();
+    let stopped = tree.newly_terminal_sessions_since(&before_completion);
+    assert_eq!(stopped.len(), 1);
+    assert_eq!(stopped[0].node_execution_id, next.node_execution_id);
+    assert_eq!(stopped[0].agent_session_id, "shared");
 }

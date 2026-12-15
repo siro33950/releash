@@ -813,25 +813,16 @@ extension AppModel {
     guard let kind = root.rootKind else { return }
     if kind == .session {
       guard case .node(let node) = root.variant else { return }
-      if node.hasSessionID {
-        panes.openSession(id: node.sessionID, nodeID: root.rootID, title: node.title)
-        savePaneLayout()
-      } else {
-        panes.openPendingSession(id: root.rootID, title: node.title)
-        savePaneLayout()
+      let tab =
+        node.hasSessionID
+        ? panes.openSession(id: node.sessionID, nodeID: root.rootID, title: node.title)
+        : panes.openPendingSession(id: root.rootID, title: node.title)
+      if let tab, let sessionID = panes.tab(tab)?.agentSessionID {
+        requestSessionOpen(sessionID, tab: tab)
       }
+      savePaneLayout()
     } else {
       openNode(kind, id: root.rootID, title: root.rootTabTitle)
-    }
-  }
-  func resumeNode(path: String, id: String) {
-    guard let client else { return }
-    var request = Releash_Client_V1_ResumeWorkspaceSessionNodeRequest()
-    request.worktreePath = path
-    request.nodeID = id
-    perform {
-      _ = try await client.resumeWorkspaceSessionNode(request: request, headers: self.headers)
-        .result.get()
     }
   }
   func retryNode(path: String, id: String) {

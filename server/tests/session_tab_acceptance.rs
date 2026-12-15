@@ -444,22 +444,14 @@ done
             state: Some(previous),
         }))
         .await;
-        self.command(C::OpenAgentSession(wire::OpenAgentSessionRequest {
-            agent_session_id: Some(session.into()),
-            rows: Some(24),
-            cols: Some(80),
-            caller_request_id: Some(uuid::Uuid::new_v4().to_string()),
-        }))
-        .await;
+        self.open_session(session).await;
     }
 
-    async fn resume(&self, node: &str) {
-        self.command(C::ResumeWorkspaceSessionNode(
-            wire::ResumeWorkspaceSessionNodeRequest {
-                worktree_path: Some(self.worktree.clone()),
-                node_id: Some(node.into()),
-            },
-        ))
+    async fn open_session(&self, session: &str) {
+        self.command(C::OpenAgentSession(wire::OpenAgentSessionRequest {
+            agent_session_id: Some(session.into()),
+            caller_request_id: Some(uuid::Uuid::new_v4().to_string()),
+        }))
         .await;
     }
 
@@ -653,15 +645,12 @@ async fn test_会話タブ_停止中の明示表示を保ちresumeで一つ開�
             host.reopen(&session, layout).await;
             // Then
             host.tabs(&session, 1).await;
-            host.availability(
-                &session,
-                Some(wire::AgentSessionAvailability::Paused as i32),
-            )
-            .await;
+            host.availability(&session, Some(wire::AgentSessionAvailability::Open as i32))
+                .await;
             host.assert_single_tab_remains(&session).await;
         }
         // When
-        host.resume(&session).await;
+        host.open_session(&session).await;
         host.ready(&session, Some(&pid)).await;
         // Then
         host.availability(&session, Some(wire::AgentSessionAvailability::Open as i32))
@@ -975,8 +964,8 @@ async fn test_実行木の復元_途中の実行木はarchive中に進まず復�
     })
     .await;
     std::fs::remove_file(without_conversation).unwrap();
-    let row = sequence_node(&snapshot, &host.worktree, &old).unwrap();
-    host.resume(row.id.as_deref().unwrap()).await;
+    assert!(sequence_node(&snapshot, &host.worktree, &old).is_some());
+    host.open_session(&session).await;
     // Then
     let state = expect_state(&mut stream, "replacement attempt", |v| {
         matches!(v,wire::state_payload::Value::WorkflowExecution(s) if s.value.iter().flat_map(|t| &t.node_executions).flat_map(|n| &n.items).any(|n| n.node_name.as_deref()==Some("first") && n.id.as_ref()!=Some(&old) && n.session_id.is_some()))
@@ -1074,14 +1063,8 @@ async fn test_実行の再開_resumeで置き換えた実行は停止し介入�
     .await;
     std::fs::remove_file(without_conversation).unwrap();
     // When
-    host.resume(
-        sequence_node(&snapshot, &host.worktree, &old)
-            .unwrap()
-            .id
-            .as_deref()
-            .unwrap(),
-    )
-    .await;
+    assert!(sequence_node(&snapshot, &host.worktree, &old).is_some());
+    host.open_session(&session).await;
     // Then
     stopped(&pid).await;
     let mut workspaces = subscribe_workspaces(&host.socket).await;

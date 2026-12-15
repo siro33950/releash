@@ -54,6 +54,7 @@ pub async fn seed_workflow_session_facts(
             NodeDefinition {
                 name: "impl".to_string(),
                 kind: NodeKind::Session(SessionSpec {
+                    lifetime: Default::default(),
                     provider: seed.provider,
                     model: None,
                     permission: None,
@@ -100,7 +101,7 @@ pub async fn seed_workflow_session_facts(
         &root_meta,
         &NodeFact::Started(StartedFact {
             definition_id: definition.entry().clone(),
-            worktree: None,
+            inheritance: Default::default(),
             parent: None,
             root: Some(Box::new(TreeRootFact {
                 repository_root: None,
@@ -125,7 +126,7 @@ pub async fn seed_workflow_session_facts(
         &node_meta,
         &NodeFact::Started(StartedFact {
             definition_id: child,
-            worktree: None,
+            inheritance: Default::default(),
             parent: Some(ExecutionParentRef::sequence_child(root_id)),
             root: None,
         }),
@@ -197,7 +198,7 @@ fn synthesized_metadata_facts(execution: &WorkflowExecutionMetadata) -> Vec<Pend
         } else {
             definition.entry().clone()
         },
-        worktree: None,
+        inheritance: Default::default(),
         parent: None,
         root: Some(Box::new(TreeRootFact {
             repository_root: None,
@@ -268,7 +269,7 @@ pub async fn seed_unavailable_definition(
     let fact = NodeFact::Started(StartedFact {
         definition_id: definition.entry().clone(),
         parent: None,
-        worktree: None,
+        inheritance: Default::default(),
         root: Some(Box::new(TreeRootFact {
             repository_root: None,
             workspace_identity: workspace.into(),
@@ -322,7 +323,7 @@ pub async fn seed_unavailable_definition(
     let started = |id| {
         NodeFact::Started(StartedFact {
             definition_id: id,
-            worktree: None,
+            inheritance: Default::default(),
             root: None,
             parent: Some(ExecutionParentRef::sequence_child(
                 NodeExecutionId::new(tree_id.into()).unwrap(),

@@ -2,17 +2,16 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::adaptor::gateway::agent_session::{
-    agent_session_from_fields, read_session_context, SessionContextReadError, SessionLocation,
+    read_session_context, SessionContextReadError, SessionLocation,
 };
 use crate::adaptor::gateway::local_event_store::node_events::{self, NodeEventRow};
 #[cfg(feature = "test-support")]
 use crate::adaptor::gateway::local_event_store::store::LocalEventStore;
 use crate::adaptor::gateway::workflow::fact_log::{self, FactLogReadBackend};
 use crate::domain::agent_session::aggregates::AgentSession;
-use crate::domain::agent_session::services::session_fields_from_facts;
 use crate::domain::local_event::{LocalEventQueryError, WorkflowExecutionMetadataRecord};
-use crate::domain::workflow::services::fact_replay::FoldedTree;
 use crate::domain::workflow::{ExecutionTreeLaunch, WorkflowError};
+use crate::domain::workspace_tree::FoldedExecutionTree;
 use crate::domain::workspace_tree::WorkspaceExecution;
 use crate::domain::workspace_tree::{
     WorkspaceIdentity, WorkspacePublicRoot, WorkspaceStructureFact, WorkspaceTree,
@@ -102,7 +101,7 @@ impl SqliteWorkspaceTreeRepository {
     pub(super) fn tree_nodes(
         &self,
         workspace: &str,
-        folded: &FoldedTree,
+        folded: &FoldedExecutionTree,
         record: &WorkflowExecutionMetadataRecord,
     ) -> Result<Vec<WorkspaceTreeNode>, LocalEventQueryError> {
         super::snapshot_nodes(workspace, folded, record, &self.processes).map_err(|error| {
@@ -136,19 +135,19 @@ impl SqliteWorkspaceTreeRepository {
 
     async fn workspace_execution(
         &self,
-        folded: &FoldedTree,
+        folded: &FoldedExecutionTree,
         record: &WorkflowExecutionMetadataRecord,
     ) -> Result<WorkspaceExecution, LocalEventQueryError> {
         Ok(WorkspaceExecution {
             execution_id: record.execution_id.clone(),
-            launched_as: folded.root.launched_as,
+            launched_as: folded.tree().root.launched_as,
             worktree_path: record.worktree_path.clone(),
             workflow_name: record.workflow_name.clone(),
             status: record.status,
-            unreadable_reason: folded.aggregate.unreadable_reason().cloned(),
+            unreadable_reason: folded.tree().aggregate.unreadable_reason().cloned(),
             started_at: f64::from_bits(record.started_at_bits),
             updated_at: f64::from_bits(record.updated_at_bits),
-            archive: folded.aggregate.archive_record(),
+            archive: folded.tree().aggregate.archive_record(),
             session: self.execution_session(folded).await?,
         })
     }
@@ -162,46 +161,40 @@ impl SqliteWorkspaceTreeRepository {
     /// Session として起動した実行木の session を、保持している事実の導出から復元する。
     async fn execution_session(
         &self,
-        folded: &FoldedTree,
+        folded: &FoldedExecutionTree,
     ) -> Result<Option<AgentSession>, LocalEventQueryError> {
-        let Some((session_id, fields)) = self.execution_session_fields(folded).await? else {
+        let Some(fields) = self.execution_session_fields(folded).await? else {
             return Ok(None);
         };
-        agent_session_from_fields(&session_id, fields)
+        AgentSession::restore(fields)
             .map(Some)
             .map_err(|error| invariant_query_error(format!("{error:?}")))
     }
 
     pub(super) async fn execution_session_fields(
         &self,
-        folded: &FoldedTree,
+        folded: &FoldedExecutionTree,
     ) -> Result<
-        Option<(
-            String,
-            crate::domain::agent_session::services::DerivedAgentSessionFields,
-        )>,
+        Option<crate::domain::agent_session::services::DerivedAgentSessionFields>,
         LocalEventQueryError,
     > {
-        if folded.root.launched_as != ExecutionTreeLaunch::Session || folded.sessions.is_empty() {
+        if folded.tree().root.launched_as != ExecutionTreeLaunch::Session
+            || folded.sessions().is_empty()
+        {
             return Ok(None);
         }
-        let tree_id = folded.aggregate.id.as_str();
+        let tree_id = folded.tree().aggregate.id.as_str();
         let Some(root) = self.session_root(tree_id).await? else {
             return Ok(None);
         };
         let (location, context) = &*root;
-        let Some(session) = folded.sessions.get(&location.node_execution_id) else {
+        let Some((session_id, _)) = folded.session_of(&location.node_execution_id) else {
             return Ok(None);
         };
-        let fields = session_fields_from_facts(
-            session.facts.clone(),
-            context,
-            &location.tree_id,
-            location.node_execution_id.as_str(),
-            &session.session_id,
-        )
-        .map_err(|error| invariant_query_error(format!("{error:?}")))?;
-        Ok(Some((session.session_id.clone(), fields)))
+        let fields = folded
+            .session_fields(session_id, context)
+            .map_err(|error| invariant_query_error(format!("{error:?}")))?;
+        Ok(Some(fields))
     }
 
     async fn session_root(
@@ -292,7 +285,7 @@ impl WorkspaceTreeRepository for SqliteWorkspaceTreeRepository {
         >::new();
         for execution in folded {
             let (folded, record) = &*execution;
-            let workspace = &folded.root.workspace_identity;
+            let workspace = &folded.tree().root.workspace_identity;
             let result = async {
                 let nodes = self.tree_nodes(workspace, folded, record)?;
                 let execution = self.workspace_execution(folded, record).await?;
@@ -358,7 +351,7 @@ impl WorkspaceTreeRepository for SqliteWorkspaceTreeRepository {
         else {
             return Ok(None);
         };
-        if execution.0.root.workspace_identity != workspace_identity.as_str() {
+        if execution.0.tree().root.workspace_identity != workspace_identity.as_str() {
             return Ok(None);
         }
         self.workspace_tree(workspace_identity.as_str(), &[execution])
@@ -374,20 +367,23 @@ impl WorkspaceTreeRepository for SqliteWorkspaceTreeRepository {
     ) -> Result<Option<WorkspaceTreeNode>, LocalEventQueryError> {
         let workspace = workspace_identity.as_str().to_string();
         let backend = self.fact_backend();
-        let Some((tree_id, node_execution_id)) =
-            fact_log::find_session_attachment(&backend, session_id)
-                .await
-                .map_err(LocalEventQueryError::from)?
+        let Some(attachment) = fact_log::find_session_attachment_record(&backend, session_id)
+            .await
+            .map_err(LocalEventQueryError::from)?
         else {
             return Ok(None);
         };
-        let Some(execution) = self.folded_tree(&tree_id).await? else {
+        let Some(execution) = self.folded_tree(&attachment.meta.tree_id).await? else {
             return Ok(None);
         };
         let (folded, record) = &*execution;
-        if folded.root.workspace_identity != workspace {
+        if folded.tree().root.workspace_identity != workspace {
             return Ok(None);
         }
+        let Some(node_execution_id) = folded.tree().aggregate.session_current_node(session_id)
+        else {
+            return Ok(None);
+        };
         let nodes = self.tree_nodes(&workspace, folded, record)?;
         Ok(nodes
             .iter()

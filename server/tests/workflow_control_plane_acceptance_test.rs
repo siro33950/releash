@@ -114,7 +114,10 @@ async fn receive_until(attachment: &mut TerminalSurfaceWireAttachment, needle: &
 
 /// 1 つの accumulator で全 needle を待つ。複数の期待出力が同じ Snapshot や
 /// 同じ出力 batch に載って届いても取りこぼさない。
-async fn receive_until_all(attachment: &mut TerminalSurfaceWireAttachment, needles: &[&str]) {
+async fn receive_until_all(
+    attachment: &mut TerminalSurfaceWireAttachment,
+    needles: &[&str],
+) -> String {
     let mut output = String::new();
     let result = tokio::time::timeout(Duration::from_secs(10), async {
         while !needles.iter().all(|needle| output.contains(needle)) {
@@ -131,6 +134,7 @@ async fn receive_until_all(attachment: &mut TerminalSurfaceWireAttachment, needl
     if result.is_err() {
         panic!("timed out waiting for {needles:?}; received: {output:?}");
     }
+    output
 }
 
 async fn send_hook(
@@ -1673,5 +1677,208 @@ async fn test_issue_1654_cap超過回数の終端後もworkflowと手動session�
     host.archive_agent_session(next.node_executions[0].agent_session_id.as_deref().unwrap())
         .await
         .unwrap();
+    host.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_実行木の再試行_新しい会話に最初の指示を一度だけ送る() {
+    retry_after_prepare_failure(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_実行木の再試行_隔離作業場所で新しい会話に最初の指示を一度だけ送る() {
+    retry_after_prepare_failure(true).await;
+}
+
+async fn retry_after_prepare_failure(isolated: bool) {
+    // Given
+    let root = tempfile::tempdir().unwrap();
+    let repo = root.path().join("repo");
+    let path = repo.to_str().unwrap();
+    let host = host(&repo, 2);
+    let blocker = repo.join("releash-data/provider-launches");
+    std::fs::write(&blocker, "unavailable").unwrap();
+    let id = if isolated {
+        let repository = git2::Repository::open(&repo).unwrap();
+        let author = git2::Signature::now("Test", "test@example.com").unwrap();
+        let tree = repository
+            .find_tree(repository.index().unwrap().write_tree().unwrap())
+            .unwrap();
+        repository
+            .commit(Some("HEAD"), &author, &author, "initial", &tree, &[])
+            .unwrap();
+        host.start_isolated_session_workflow(path).await.unwrap()
+    } else {
+        host.start_session_workflow(path, false).await.unwrap()
+    };
+    let first = failed_start(&host, &id).await;
+    assert!(first.agent_session_id.is_none());
+    std::fs::remove_file(blocker).unwrap();
+    // When
+    host.retry(&id, &first.id).await.unwrap();
+    // Then
+    assert_replacement_instruction(&host, path, &id, &first).await;
+    host.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_会話の起動_接続後の起動失敗は再試行を拒み端末を開くと新しい会話を始める() {
+    // Given
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().to_str().unwrap();
+    let host = host(root.path(), 2);
+    let blocker = root.path().join("releash-data/bin");
+    std::fs::write(&blocker, "unavailable").unwrap();
+    let id = host.start_session_workflow(path, false).await.unwrap();
+    let first = failed_start(&host, &id).await;
+    std::fs::remove_file(blocker).unwrap();
+    assert!(first.agent_session_id.is_some());
+    assert!(!first.can_retry);
+    assert!(host.retry(&id, &first.id).await.is_err());
+    // When
+    host.resume_session_node(&first.id).await.unwrap();
+    // Then
+    assert_replacement_instruction(&host, path, &id, &first).await;
+    host.shutdown().await.unwrap();
+}
+
+async fn failed_start(
+    host: &WorkflowControlPlaneAcceptanceHost,
+    id: &str,
+) -> AcceptanceNodeExecution {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !host
+            .execution_fact_event_types(id)
+            .await
+            .unwrap()
+            .iter()
+            .any(|kind| kind == "runtime_failure_observed")
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    leaf_nodes(&host.execution(id).await.unwrap().unwrap())[0].clone()
+}
+
+async fn assert_replacement_instruction(
+    host: &WorkflowControlPlaneAcceptanceHost,
+    path: &str,
+    id: &str,
+    first: &AcceptanceNodeExecution,
+) {
+    let session = wait_for_leaf_session_attachment(host, id, 1).await;
+    let next = leaf_nodes(&host.execution(id).await.unwrap().unwrap())[1].clone();
+    assert_ne!(first.agent_session_id.as_deref(), Some(session.as_str()));
+    let target = owner(path, &session);
+    let mut terminal = host
+        .terminal()
+        .subscribe("retry".into(), target.clone())
+        .await
+        .unwrap();
+    host.terminal().write(target, "after-retry\r").unwrap();
+    let output = receive_until_all(
+        &mut terminal,
+        &["received-1:after-retry", "releash-fixture-input-complete-0"],
+    )
+    .await;
+    // Then
+    assert_eq!(first.attempt, 1);
+    assert_eq!(next.attempt, 2);
+    assert_ne!(first.id, next.id);
+    let received = output
+        .split_once("received-0:")
+        .unwrap()
+        .1
+        .split_once("releash-fixture-input-complete-0")
+        .unwrap()
+        .0;
+    let destination = |id: &str| format!("--node-execution {id}");
+    assert!(!received.contains(&destination(&first.id)), "{received}");
+    for part in [
+        "修正方針確認Checkpointとして",
+        "acceptance initial instruction",
+        "releash workflow output submit",
+        &destination(&next.id),
+    ] {
+        assert_eq!(received.matches(part).count(), 1, "{received}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_会話の再開_前回と今回から同じ会話を並行して開いても一度だけ起動する() {
+    // Given
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().to_str().unwrap();
+    let host = host(root.path(), 5);
+    let executable = root.path().join("bin/claude-workflow-fixture");
+    let script = std::fs::read_to_string(&executable).unwrap();
+    std::fs::write(
+        &executable,
+        script.replacen("#!/bin/sh", "#!/bin/sh\necho launch >> \"$0.launches\"", 1),
+    )
+    .unwrap();
+    let id = host.start_session_workflow(path, true).await.unwrap();
+    let session = wait_for_leaf_session_attachment(&host, &id, 0).await;
+    let first = leaf_nodes(&host.execution(&id).await.unwrap().unwrap())[0].clone();
+    let target = owner(path, &session);
+    let mut terminal = host
+        .terminal()
+        .subscribe("initial".into(), target.clone())
+        .await
+        .unwrap();
+    receive_until(&mut terminal, "releash-fixture-input-complete-0").await;
+    associate_provider_session(&host, &mut terminal, &target, "provider-session-1").await;
+    host.submit(&first.id).await.unwrap();
+    emit_provider_stop(&host, &mut terminal, &target, "provider-session-1").await;
+    let current = wait_for_leaf_session_attachment(&host, &id, 1).await;
+    let next = leaf_nodes(&wait_for_node_count(&host, &id, 3).await)[1].clone();
+    assert_eq!(session, current);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !host
+            .execution_fact_event_types(&id)
+            .await
+            .unwrap()
+            .iter()
+            .any(|kind| kind == "session_continuation_admitted")
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    host.terminal().kill(target.clone()).unwrap();
+    assert_eq!(host.active_provider_process_count(), 0);
+    let launches = || {
+        std::fs::read_to_string(executable.with_extension("launches"))
+            .unwrap()
+            .lines()
+            .count()
+    };
+    let before = launches();
+    // When
+    let (old, new) = tokio::join!(
+        host.resume_session_node(&first.id),
+        host.resume_session_node(&next.id)
+    );
+    old.unwrap();
+    new.unwrap();
+    // Then
+    let mut previous = host
+        .terminal()
+        .subscribe("previous".into(), owner(path, &session))
+        .await
+        .unwrap();
+    let mut latest = host
+        .terminal()
+        .subscribe("latest".into(), owner(path, &current))
+        .await
+        .unwrap();
+    host.terminal().write(target, "shared-input\r").unwrap();
+    receive_until(&mut previous, "received-0:shared-input").await;
+    receive_until(&mut latest, "received-0:shared-input").await;
+    assert_eq!(host.active_provider_process_count(), 1);
+    assert_eq!(launches(), before + 1);
     host.shutdown().await.unwrap();
 }

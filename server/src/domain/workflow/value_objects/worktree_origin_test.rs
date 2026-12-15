@@ -20,10 +20,16 @@ fn test_worktree継承_省略とsharedは親を継承しisolatedは自身のatte
         let own = rule
             .for_attempt(Some(root), &test_execution_id("child"), 2)
             .unwrap();
-        let path = WorktreeInheritance::effective_path(
-            root,
-            [(rule, own.as_ref()), (parent_rule, parent.as_ref())],
-        );
+        use crate::domain::workflow::value_objects::ConversationInheritance;
+        let chain = [
+            ConversationInheritance::Never {
+                worktree: own.clone(),
+            },
+            ConversationInheritance::Never {
+                worktree: parent.clone(),
+            },
+        ];
+        let path = ConversationInheritance::effective_worktree_path(root, &chain);
         // Then
         assert_eq!(rule.is_isolated(), mode == Some(WorktreeMode::Isolated));
         assert_eq!(path, own.as_ref().or(parent.as_ref()).unwrap().path);
@@ -34,7 +40,10 @@ fn test_worktree継承_省略とsharedは親を継承しisolatedは自身のatte
                 None
             );
             assert_eq!(
-                WorktreeInheritance::effective_path(root, [(rule, None)]),
+                ConversationInheritance::effective_worktree_path(
+                    root,
+                    [&ConversationInheritance::default()]
+                ),
                 root
             );
         }

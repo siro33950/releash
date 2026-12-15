@@ -72,18 +72,6 @@ pub(crate) mod tests {
 
     #[async_trait::async_trait]
     impl WorkspaceNodeActionResolver for FakeWorkspaceNodeActionResolver {
-        async fn resolve_session_resume_target(
-            &self,
-            worktree: &str,
-            node: &str,
-        ) -> Result<ResumeSessionNodeCommand, WorkflowError> {
-            let target = self.resolve_retry_target(worktree, node).await?;
-            Ok(ResumeSessionNodeCommand {
-                execution_id: target.execution_id,
-                node_execution_id: target.node_execution_id,
-            })
-        }
-
         async fn resolve_approval_target(
             &self,
             worktree_path: &str,
@@ -143,19 +131,10 @@ pub(crate) mod tests {
     struct FakeWorkspaceNodeWorkflowGateway {
         approvals: Mutex<Vec<ApprovalCommand>>,
         retries: Mutex<Vec<RetryNodeCommand>>,
-        resumes: Mutex<Vec<ResumeSessionNodeCommand>>,
     }
 
     #[async_trait::async_trait]
     impl WorkspaceNodeWorkflowCommandExecutor for FakeWorkspaceNodeWorkflowGateway {
-        async fn resume_session_node(
-            &self,
-            command: ResumeSessionNodeCommand,
-        ) -> Result<(), WorkflowError> {
-            self.resumes.lock().unwrap().push(command);
-            Ok(())
-        }
-
         async fn approve_node(&self, command: ApprovalCommand) -> Result<(), WorkflowError> {
             self.approvals.lock().unwrap().push(command);
             Ok(())
@@ -255,46 +234,6 @@ pub(crate) mod tests {
         );
         assert!(workflows.approvals.lock().unwrap().is_empty());
         assert_eq!(workflows.retries.lock().unwrap().len(), 1);
-    }
-
-    #[tokio::test]
-    async fn resume_workspace_node_resolves_target_and_executes_one_workflow_command() {
-        let resolver = Arc::new(FakeWorkspaceNodeActionResolver::retry(
-            WorkspaceNodeRetryTarget {
-                execution_id: "execution-1".to_string(),
-                node_execution_id: "node-execution-1".to_string(),
-            },
-        ));
-        let workflows = Arc::new(FakeWorkspaceNodeWorkflowGateway::default());
-        let renames = Arc::new(FakeAgentSessionRenameExecutor::default());
-        let usecase =
-            WorkspaceNodeCommandUsecase::new(resolver.clone(), workflows.clone(), renames);
-
-        usecase
-            .resume_workspace_session_node(ResumeWorkspaceSessionNodeCommand {
-                worktree_path: "/repo".to_string(),
-                node_id: "opaque-node-id".to_string(),
-            })
-            .await
-            .unwrap();
-
-        assert_eq!(
-            *resolver.requests.lock().unwrap(),
-            vec![(
-                "retry".to_string(),
-                "/repo".to_string(),
-                "opaque-node-id".to_string()
-            )]
-        );
-        assert!(workflows.approvals.lock().unwrap().is_empty());
-        assert!(workflows.retries.lock().unwrap().is_empty());
-        assert_eq!(
-            *workflows.resumes.lock().unwrap(),
-            vec![ResumeSessionNodeCommand {
-                execution_id: "execution-1".into(),
-                node_execution_id: "node-execution-1".into()
-            }]
-        );
     }
 
     #[tokio::test]

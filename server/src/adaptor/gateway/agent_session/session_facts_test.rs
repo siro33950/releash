@@ -41,7 +41,6 @@ fn test_session読取_混雑と期限切れをデータ破損扱いしない() {
 
 #[test]
 fn test_session読取_実効cwdの一時障害と破損をrepositoryとqueryへ区別して返す() {
-    use crate::adaptor::gateway::workflow::worktree_context::WorktreeContextReadError;
     // Given
     for (error, expected) in [
         (LocalEventQueryError::QueryBusy, ErrorCode::Unavailable),
@@ -61,17 +60,12 @@ fn test_session読取_実効cwdの一時障害と破損をrepositoryとqueryへ�
     ] {
         // When / Then
         assert_eq!(
-            AgentSessionRepositoryError::from(SessionContextReadError::from(
-                WorktreeContextReadError::Read(error.clone())
-            ))
-            .connect_code(),
+            AgentSessionRepositoryError::from(SessionContextReadError::Read(error.clone()))
+                .connect_code(),
             expected
         );
         assert_eq!(
-            AgentSessionQueryError::from(SessionContextReadError::from(
-                WorktreeContextReadError::Read(error)
-            ))
-            .connect_code(),
+            AgentSessionQueryError::from(SessionContextReadError::Read(error)).connect_code(),
             expected
         );
     }
@@ -81,15 +75,11 @@ fn test_session読取_実効cwdの一時障害と破損をrepositoryとqueryへ�
         "invalid worktree definition",
     ] {
         assert_eq!(
-            AgentSessionRepositoryError::from(SessionContextReadError::from(
-                WorktreeContextReadError::Corrupt(reason.into())
-            )),
+            AgentSessionRepositoryError::from(SessionContextReadError::Corrupt(reason.into())),
             AgentSessionRepositoryError::Corrupt
         );
         assert_eq!(
-            AgentSessionQueryError::from(SessionContextReadError::from(
-                WorktreeContextReadError::Corrupt(reason.into())
-            )),
+            AgentSessionQueryError::from(SessionContextReadError::Corrupt(reason.into())),
             AgentSessionQueryError::Corrupt
         );
     }

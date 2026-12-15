@@ -35,7 +35,7 @@ use releashd::test_support::integration::providers::ProviderLifecycleSignal;
 use releashd::test_support::integration::providers::ProviderLifecycleUsecase;
 use releashd::test_support::integration::repository::LocalEventTransactionRepository;
 use releashd::test_support::integration::sessions::ProviderLaunchOptions;
-use releashd::test_support::integration::sessions::ProviderSessionLaunch;
+use releashd::test_support::integration::sessions::{launch_with_options, InitialSessionLaunch};
 use releashd::test_support::integration::workflow::SessionPermission;
 
 #[test]
@@ -150,7 +150,10 @@ pub fn test_provider起動設定_claudeのnewとresumeをstructured_root_process
     .unwrap();
 
     let new = spec
-        .terminal_process("/opt/bin/claude", ProviderSessionLaunch::New)
+        .terminal_process(
+            "/opt/bin/claude",
+            launch_with_options(InitialSessionLaunch::New, Default::default()),
+        )
         .unwrap();
     assert_eq!(new.executable(), "/opt/bin/claude");
     assert_eq!(
@@ -167,7 +170,8 @@ pub fn test_provider起動設定_claudeのnewとresumeをstructured_root_process
     let resumed = spec
         .terminal_process(
             "/opt/bin/claude",
-            ProviderSessionLaunch::resume("claude-session-1").unwrap(),
+            releashd::test_support::integration::sessions::resume_launch("claude-session-1")
+                .unwrap(),
         )
         .unwrap();
     assert_eq!(
@@ -198,8 +202,11 @@ pub fn test_provider起動設定_claudeの初回指示を起動時promptとし�
     let process = spec
         .terminal_process(
             "/opt/bin/claude",
-            ProviderSessionLaunch::new_with_initial_instruction("Implement the workflow node.")
-                .unwrap(),
+            launch_with_options(
+                InitialSessionLaunch::new_with_initial_instruction("Implement the workflow node.")
+                    .unwrap(),
+                Default::default(),
+            ),
         )
         .unwrap();
 
@@ -269,12 +276,10 @@ pub fn test_provider起動設定_permissionの4値をprovider別引数列へ写�
             serde_json::Value::Null,
         )
         .unwrap();
-        let launch = ProviderSessionLaunch::new_with_initial_instruction("complete-action")
-            .unwrap()
-            .with_options(ProviderLaunchOptions::new(
-                Some("model-x".to_string()),
-                Some(permission),
-            ));
+        let launch = releashd::test_support::integration::sessions::launch_with_options(
+            InitialSessionLaunch::new_with_initial_instruction("complete-action").unwrap(),
+            ProviderLaunchOptions::new(Some("model-x".to_string()), Some(permission)),
+        );
 
         let process = spec.terminal_process("provider", launch).unwrap();
         let expected_suffix = ["--model", "model-x"]
@@ -304,12 +309,10 @@ pub fn test_provider起動設定_permission省略時は権限引数なしでmode
             serde_json::Value::Null,
         )
         .unwrap();
-        let launch = ProviderSessionLaunch::new_with_initial_instruction("complete-action")
-            .unwrap()
-            .with_options(ProviderLaunchOptions::new(
-                Some("provider-model-value".to_string()),
-                None,
-            ));
+        let launch = releashd::test_support::integration::sessions::launch_with_options(
+            InitialSessionLaunch::new_with_initial_instruction("complete-action").unwrap(),
+            ProviderLaunchOptions::new(Some("provider-model-value".to_string()), None),
+        );
 
         let process = spec.terminal_process("provider", launch).unwrap();
 

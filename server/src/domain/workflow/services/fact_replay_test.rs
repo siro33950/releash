@@ -1,4 +1,6 @@
+use super::observe_nothing;
 use super::*;
+use crate::domain::agent_session::AgentSessionActivity;
 use crate::domain::provider_lifecycle::ProviderKind;
 use crate::domain::workflow::entities::workflow_execution::test_helpers::new_definition_id;
 use crate::domain::workflow::entities::workflow_execution::{
@@ -8,14 +10,40 @@ use crate::domain::workflow::services::test_helpers::execution_id as test_execut
 use crate::domain::workflow::services::test_helpers::session_attached as attached;
 use crate::domain::workflow::ExecutionStatus;
 use crate::domain::workflow::{
-    AgentActivityObservedFact, AgentSessionActivity, ApprovalGrantedFact, ArtifactProducedFact,
-    ChildEntry, CommandSpec, ExecutionParentRef, ExecutionTreeLaunch, FanoutSpec, NodeCompletion,
-    NodeCompletionSignal, NodeDefinition, NodeExecutionFailureKind, NodeExecutionStatus,
-    NodeFactMeta, NodeKind, RuntimeExecutionState, RuntimeFailureObservedFact, SequenceSpec,
-    SessionAttachedFact, SessionExecutionTreeRootFacts, StartedFact, StopReceivedFact,
-    SubmitReceivedFact, WorkflowDefinitionContent,
+    AgentActivityObservedFact, ApprovalGrantedFact, ArtifactProducedFact, ChildEntry, CommandSpec,
+    ExecutionParentRef, ExecutionTreeLaunch, FanoutSpec, NodeCompletion, NodeCompletionSignal,
+    NodeDefinition, NodeExecutionFailureKind, NodeExecutionStatus, NodeFactMeta, NodeKind,
+    RuntimeExecutionState, RuntimeFailureObservedFact, SequenceSpec, SessionAttachedFact,
+    SessionExecutionTreeRootFacts, StartedFact, StopReceivedFact, SubmitReceivedFact,
+    WorkflowDefinitionContent,
 };
 use crate::domain::workflow::{ItemsSource, WorkflowValue, WorktreeMode};
+
+use crate::domain::agent_session::{
+    aggregates::AgentSessionLifecycle,
+    services::{SessionFactsView, TreeSessionFacts},
+};
+use crate::domain::workspace_tree::{ExecutionTreeFold, FoldedExecutionTree};
+
+fn folded_sessions(records: &[NodeFactRecord]) -> FoldedExecutionTree {
+    ExecutionTreeFold::from_records(TREE, records)
+        .unwrap()
+        .unwrap()
+        .1
+}
+
+fn derive_session_facts(
+    records: &[NodeFactRecord],
+    node: &NodeExecutionId,
+    id: &str,
+) -> SessionFactsView {
+    let mut sessions = TreeSessionFacts::new(TREE);
+    for record in records {
+        sessions.push(record).unwrap();
+    }
+    assert_eq!(sessions.connections().current_node(id), Some(node));
+    sessions.views().remove(id).unwrap().as_ref().clone()
+}
 
 const TREE: &str = "root-exec";
 
@@ -142,7 +170,8 @@ fn workflow_root(definition: WorkflowDefinitionContent) -> TreeRootFact {
 
 fn session_root() -> TreeRootFact {
     let NodeFact::Started(StartedFact {
-        worktree: None,
+        inheritance:
+            crate::domain::workflow::value_objects::ConversationInheritance::Never { worktree: None },
         root: Some(root),
         ..
     }) = SessionExecutionTreeRootFacts::new(
@@ -214,7 +243,12 @@ fn test_単独session新規起動_完了済みnodeはstopとsubmitを受け付�
         crate::domain::workflow::NodeCompletionSignalState::Pending
     );
     assert_eq!(
-        folded.session_activities[TREE],
+        folded_sessions(&log.records)
+            .session_of(&test_execution_id(TREE))
+            .unwrap()
+            .1
+            .activity()
+            .current(),
         AgentSessionActivity::AwaitingInstruction
     );
 }
@@ -309,11 +343,21 @@ fn test_完了済みsession_nodeはworkflowと単独の両方で後続stopをact
     assert_eq!(workflow_action.state(), &RuntimeExecutionState::Running);
     assert_eq!(standalone_action.state(), &RuntimeExecutionState::Running);
     assert_eq!(
-        workflow_before.session_activities[&workflow_node.id],
+        folded_sessions(&workflow.records)
+            .session_of(&workflow_node.id)
+            .unwrap()
+            .1
+            .activity()
+            .current(),
         AgentSessionActivity::Working
     );
     assert_eq!(
-        standalone_before.session_activities[&standalone_node.id],
+        folded_sessions(&standalone.records)
+            .session_of(&standalone_node.id)
+            .unwrap()
+            .1
+            .activity()
+            .current(),
         AgentSessionActivity::Working
     );
     assert_eq!(
@@ -406,7 +450,16 @@ fn test_完了済みsession_nodeはworkflowと単独の両方で後続stopをact
             "{name}"
         );
         assert_eq!(
-            after.session_activities[&current.id],
+            folded_sessions(if name == "workflow" {
+                &workflow.records
+            } else {
+                &standalone.records
+            })
+            .session_of(&current.id)
+            .unwrap()
+            .1
+            .activity()
+            .current(),
             AgentSessionActivity::AwaitingInstruction,
             "{name}"
         );
@@ -475,7 +528,7 @@ fn started_root(root: TreeRootFact) -> NodeFact {
             .as_ref()
             .map(|definition| definition.entry().clone())
             .unwrap_or_else(new_definition_id),
-        worktree: None,
+        inheritance: Default::default(),
         parent: None,
         root: Some(Box::new(root)),
     })
@@ -536,11 +589,26 @@ impl FactLog {
                 })
             })
             .unwrap_or_else(new_definition_id);
+        let mode = self
+            .definition
+            .as_ref()
+            .and_then(|workflow| workflow.node(&definition_id))
+            .and_then(|node| node.worktree);
+        let repository_root = self.records.first().and_then(|record| match &record.fact {
+            NodeFact::Started(start) => start.root.as_ref()?.repository_root.as_deref(),
+            _ => None,
+        });
+        let worktree = crate::domain::workflow::WorktreeInheritance::new(mode)
+            .for_attempt(repository_root, &meta.node_execution_id, meta.attempt)
+            .unwrap();
         self.push(
             meta,
             NodeFact::Started(StartedFact {
                 definition_id,
-                worktree: None,
+                inheritance:
+                    crate::domain::workflow::value_objects::ConversationInheritance::Never {
+                        worktree,
+                    },
                 parent: Some(parent),
                 root: None,
             }),
@@ -720,8 +788,10 @@ mod standalone_session_tests {
             assert_eq!(node.status, expected_status);
             assert_eq!(*tree.aggregate.state(), expected_state);
             assert_eq!(
-                tree.session_activities.get("root-exec"),
-                Some(&expected_activity)
+                folded_sessions(&log.records)
+                    .session_of(&test_execution_id("root-exec"))
+                    .map(|(_, view)| view.activity().current()),
+                Some(expected_activity)
             );
         }
     }
@@ -835,6 +905,7 @@ mod standalone_session_tests {
         let mut log = FactLog::new();
         let root_meta = meta("root-exec", None, "session", NodeKindName::Session, 1);
         log.push(root_meta.clone(), started_root(session_root()));
+        log.push(root_meta.clone(), attached("root-exec"));
         log.push(
             root_meta.clone(),
             NodeFact::ArchiveRequested(crate::domain::workflow::ArchiveRequestedFact {
@@ -843,17 +914,15 @@ mod standalone_session_tests {
         );
         assert!(
             super::derive_session_facts(&log.records, &test_execution_id("root-exec"), "root-exec")
-                .archived
+                .lifecycle()
+                == AgentSessionLifecycle::Archived
         );
 
         log.push(root_meta, NodeFact::RestoreRequested);
         assert!(
-            !super::derive_session_facts(
-                &log.records,
-                &test_execution_id("root-exec"),
-                "root-exec"
-            )
-            .archived
+            super::derive_session_facts(&log.records, &test_execution_id("root-exec"), "root-exec")
+                .lifecycle()
+                != AgentSessionLifecycle::Archived
         );
     }
 
@@ -866,17 +935,17 @@ mod standalone_session_tests {
         log.push(root_meta.clone(), exited(0));
         let normal =
             super::derive_session_facts(&log.records, &test_execution_id("root-exec"), "session-1");
-        assert!(normal.exited);
+        assert_eq!(normal.lifecycle(), AgentSessionLifecycle::Paused);
 
         log.push(root_meta.clone(), attached("session-1"));
         let reattached =
             super::derive_session_facts(&log.records, &test_execution_id("root-exec"), "session-1");
-        assert!(!reattached.exited);
+        assert_eq!(reattached.lifecycle(), AgentSessionLifecycle::Paused);
 
         log.push(root_meta.clone(), exited(1));
         let non_zero =
             super::derive_session_facts(&log.records, &test_execution_id("root-exec"), "session-1");
-        assert!(non_zero.exited);
+        assert_eq!(non_zero.lifecycle(), AgentSessionLifecycle::Paused);
     }
 
     #[test]
@@ -900,21 +969,29 @@ mod standalone_session_tests {
         let view =
             super::derive_session_facts(&log.records, &test_execution_id("root-exec"), "session-1");
 
-        assert_eq!(view.admitted_continuations, vec!["child-1", "child-2"]);
-        assert!(!view.exited);
+        let fold = ExecutionTreeFold::from_records(TREE, &log.records)
+            .unwrap()
+            .unwrap()
+            .0;
+        assert_eq!(
+            fold.view().unwrap().sessions()["session-1"].admitted_continuations(),
+            ["child-1", "child-2"]
+        );
+        assert!(view.is_open());
     }
 
     #[test]
-    fn test_単独session_活動状態を初期値と最後の観測から導出しprocess_exitで戻す() {
+    fn test_単独session_活動状態を初期値と最後の観測から導出しprocess_exit後も保つ() {
         let mut log = FactLog::new();
         let root_meta = meta("root-exec", None, "session", NodeKindName::Session, 1);
         log.push(root_meta.clone(), started_root(session_root()));
         log.push(root_meta.clone(), attached("session-1"));
 
-        let initial = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
         assert_eq!(
-            initial.session_activities.get("root-exec"),
-            Some(&AgentSessionActivity::AwaitingInstruction)
+            folded_sessions(&log.records)
+                .session_of(&test_execution_id("root-exec"))
+                .map(|(_, view)| view.activity().current()),
+            Some(AgentSessionActivity::AwaitingInstruction)
         );
 
         log.push(
@@ -929,27 +1006,31 @@ mod standalone_session_tests {
                 activity: AgentSessionActivity::AwaitingAnswer,
             }),
         );
-        let waiting = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
         assert_eq!(
-            waiting.session_activities.get("root-exec"),
-            Some(&AgentSessionActivity::AwaitingAnswer)
+            folded_sessions(&log.records)
+                .session_of(&test_execution_id("root-exec"))
+                .map(|(_, view)| view.activity().current()),
+            Some(AgentSessionActivity::AwaitingAnswer)
         );
         assert_eq!(
             derive_session_facts(&log.records, &test_execution_id("root-exec"), "session-1")
-                .activity,
+                .activity()
+                .current(),
             AgentSessionActivity::AwaitingAnswer
         );
 
         log.push(root_meta, exited(0));
-        let exited = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
         assert_eq!(
-            exited.session_activities.get("root-exec"),
-            Some(&AgentSessionActivity::AwaitingInstruction)
+            folded_sessions(&log.records)
+                .session_of(&test_execution_id("root-exec"))
+                .map(|(_, view)| view.activity().current()),
+            Some(AgentSessionActivity::AwaitingAnswer)
         );
         assert_eq!(
             derive_session_facts(&log.records, &test_execution_id("root-exec"), "session-1")
-                .activity,
-            AgentSessionActivity::AwaitingInstruction
+                .activity()
+                .current(),
+            AgentSessionActivity::AwaitingAnswer
         );
     }
 
@@ -1000,14 +1081,8 @@ mod standalone_session_tests {
         let view =
             super::derive_session_facts(&log.records, &test_execution_id("root-exec"), "session-1");
 
-        assert_eq!(
-            view.provider_session_id.as_deref(),
-            Some("provider-session-1")
-        );
-        assert_eq!(
-            view.transcript_ref.as_deref(),
-            Some("provider://transcript/1")
-        );
+        assert_eq!(view.provider_session_id(), Some("provider-session-1"));
+        assert_eq!(view.transcript_ref(), Some("provider://transcript/1"));
     }
 }
 
@@ -1024,17 +1099,15 @@ mod session_display_name_fact_tests {
     fn assert_provider_title(log: &FactLog, expected: Option<&str>) {
         assert_eq!(
             derive_session_facts(&log.records, &test_execution_id("root-exec"), "session-1")
-                .provider_session_title
+                .provider_session_title()
                 .as_deref(),
             expected
         );
         assert_eq!(
-            fold_execution_tree(TREE, &log.records)
-                .unwrap()
-                .unwrap()
-                .session_display_names
-                .get("root-exec")
-                .and_then(|inputs| inputs.provider_session_title.as_deref()),
+            folded_sessions(&log.records)
+                .sessions()
+                .get("session-1")
+                .and_then(|inputs| inputs.provider_session_title()),
             expected
         );
     }
@@ -1097,18 +1170,14 @@ mod session_display_name_fact_tests {
 
         let view = derive_session_facts(&log.records, &test_execution_id("root-exec"), "session-1");
 
-        assert_eq!(view.manual_name.as_deref(), Some("latest name"));
-        assert_eq!(view.provider_session_title.as_deref(), Some("latest title"));
+        assert_eq!(view.manual_name(), Some("latest name"));
+        assert_eq!(view.provider_session_title(), Some("latest title"));
         assert_eq!(
-            fold_execution_tree(TREE, &log.records)
-                .unwrap()
-                .unwrap()
-                .session_display_names
-                .get("root-exec"),
-            Some(&SessionDisplayNameInputs {
-                manual_name: Some("latest name".to_string()),
-                provider_session_title: Some("latest title".to_string()),
-            })
+            folded_sessions(&log.records)
+                .sessions()
+                .get("session-1")
+                .map(AsRef::as_ref),
+            Some(&view)
         );
     }
 
@@ -1185,9 +1254,12 @@ mod session_display_name_fact_tests {
             assert_provider_title(&log, Some("active title"));
 
             // When
-            let restored = matches!(reactivate, NodeFact::RestoreRequested);
+            let needs_resume = matches!(
+                reactivate,
+                NodeFact::RestoreRequested | NodeFact::SessionAttached(_)
+            );
             log.push(root_meta.clone(), reactivate);
-            if restored {
+            if needs_resume {
                 log.push(root_meta.clone(), provider_title("restored but stopped"));
                 assert_provider_title(&log, Some("active title"));
                 log.push(root_meta.clone(), NodeFact::ResumeRequested);
@@ -1448,6 +1520,7 @@ mod sequence_tests {
         let mut output = session_leaf("make_plan");
         output.artifact = Some("plan".to_string());
         let mut downstream = session_leaf("judge");
+        downstream.session_mut().unwrap().facets.instruction = Some("judge".into());
         downstream.input.push(crate::domain::workflow::InputParam {
             name: "plan".to_string(),
             contract: Some("plan".to_string()),
@@ -1503,16 +1576,26 @@ mod sequence_tests {
             judge.clone(),
             ExecutionParentRef::sequence_child(test_execution_id("main-exec")),
         );
-        let running = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
-        // When / Then
-        assert_eq!(
-            running
-                .aggregate
-                .leaf_start_for(&test_execution_id("judge-exec"))
-                .unwrap()
-                .bindings,
-            vec![("plan".to_string(), produced.clone())]
-        );
+        let mut running = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
+        running.aggregate.id = "00000000-0000-4000-8000-000000000001".into(); // When / Then
+        let leaf = running
+            .aggregate
+            .leaf_start_for(&test_execution_id("judge-exec"))
+            .unwrap();
+        let Some(crate::domain::workflow::entities::workflow_execution::LeafLaunch::Session(
+            candidate,
+        )) = running.aggregate.leaf_launch(&leaf).unwrap()
+        else {
+            panic!("judge session")
+        };
+        let launch = running
+            .aggregate
+            .session_leaf_launch(&candidate,&crate::domain::workflow::entities::workflow_execution::test_helpers::instruction_for(&running.aggregate.node_execution(leaf.node_execution_id()).unwrap().definition_id))
+            .unwrap();
+        assert!(launch.initial_instruction().contains(&format!(
+            "## input: plan (plan)\n```json\n{}\n```",
+            produced.to_pretty_json_text()
+        )));
 
         log.push(judge.clone(), submit());
         log.push(judge, stop());
@@ -1533,7 +1616,10 @@ mod sequence_tests {
             ))
         );
         assert_eq!(sequence.status, RuntimeNodeExecutionStatus::Completed);
-        assert!(!sequence.can_retry(crate::domain::workflow::NodeProcessPresence::ConfirmedAbsent));
+        assert!(!completed.aggregate.can_retry_node(
+            sequence,
+            crate::domain::workflow::NodeProcessPresence::ConfirmedAbsent
+        ));
     }
 
     #[test]
@@ -1648,11 +1734,14 @@ mod fanout_tests {
                         .ids_by_display_name("fan")
                         .pop()
                         .unwrap(),
-                    worktree: Some(crate::domain::workflow::IsolatedWorktree::for_attempt(
-                        "/repo",
-                        &test_execution_id("fan"),
-                        1,
-                    )),
+                    inheritance:
+                        crate::domain::workflow::value_objects::ConversationInheritance::Never {
+                            worktree: Some(crate::domain::workflow::IsolatedWorktree::for_attempt(
+                                "/repo",
+                                &test_execution_id("fan"),
+                                1,
+                            )),
+                        },
                     parent: Some(ExecutionParentRef::fanout_child(
                         test_execution_id("root"),
                         None,
@@ -2082,7 +2171,9 @@ mod approval_tests {
             RuntimeNodeExecutionStatus::WaitingApproval
         );
         assert_eq!(
-            derive_session_facts(&log.records, &test_execution_id("r-exec"), "session-1").activity,
+            derive_session_facts(&log.records, &test_execution_id("r-exec"), "session-1")
+                .activity()
+                .current(),
             AgentSessionActivity::AwaitingInstruction
         );
     }
@@ -2186,7 +2277,10 @@ mod process_observation_tests {
                 "work",
             ))),
         );
-        let (mut fold, _) = TreeFold::from_records(TREE, &log.records).unwrap().unwrap();
+        let (mut fold, _, ()) =
+            TreeFold::from_records_observed(TREE, &log.records, &super::observe_nothing)
+                .unwrap()
+                .unwrap();
         for reason in ["spawn failed", "preparation failed"] {
             // When
             log.push(
@@ -2196,7 +2290,12 @@ mod process_observation_tests {
                     failure_kind: NodeExecutionFailureKind::InfrastructureCrash,
                 }),
             );
-            fold.push(log.records.last().unwrap()).unwrap();
+            fold.push_observed(
+                log.records.last().unwrap(),
+                &mut (),
+                &super::observe_nothing,
+            )
+            .unwrap();
             let view = fold.view().unwrap();
             // Then
             assert_eq!(
@@ -2224,7 +2323,12 @@ mod process_observation_tests {
                 cwd: None,
             }),
         );
-        fold.push(log.records.last().unwrap()).unwrap();
+        fold.push_observed(
+            log.records.last().unwrap(),
+            &mut (),
+            &super::observe_nothing,
+        )
+        .unwrap();
         // Then
         assert!(fold.view().unwrap().runtime_failure_reasons.is_empty());
         assert_eq!(
@@ -2240,7 +2344,12 @@ mod process_observation_tests {
             }),
         ] {
             log.push(root_meta.clone(), fact);
-            fold.push(log.records.last().unwrap()).unwrap();
+            fold.push_observed(
+                log.records.last().unwrap(),
+                &mut (),
+                &super::observe_nothing,
+            )
+            .unwrap();
         }
         // Then
         assert!(fold.view().unwrap().runtime_failure_reasons.is_empty());
@@ -2262,7 +2371,10 @@ mod process_observation_tests {
                 "work",
             ))),
         );
-        let (mut fold, _) = TreeFold::from_records(TREE, &log.records).unwrap().unwrap();
+        let (mut fold, _, ()) =
+            TreeFold::from_records_observed(TREE, &log.records, &super::observe_nothing)
+                .unwrap()
+                .unwrap();
         // When
         log.push(
             root_meta.clone(),
@@ -2271,7 +2383,12 @@ mod process_observation_tests {
                 failure_kind: NodeExecutionFailureKind::InfrastructureCrash,
             }),
         );
-        fold.push(log.records.last().unwrap()).unwrap();
+        fold.push_observed(
+            log.records.last().unwrap(),
+            &mut (),
+            &super::observe_nothing,
+        )
+        .unwrap();
         // Then
         let view = fold.view().unwrap();
         assert_eq!(
@@ -2284,7 +2401,12 @@ mod process_observation_tests {
         );
         // When
         log.push(root_meta.clone(), attached("session-1"));
-        fold.push(log.records.last().unwrap()).unwrap();
+        fold.push_observed(
+            log.records.last().unwrap(),
+            &mut (),
+            &super::observe_nothing,
+        )
+        .unwrap();
         // Then
         assert!(fold.view().unwrap().runtime_failure_reasons.is_empty());
         assert_eq!(
@@ -2300,7 +2422,12 @@ mod process_observation_tests {
             }),
         ] {
             log.push(root_meta.clone(), fact);
-            fold.push(log.records.last().unwrap()).unwrap();
+            fold.push_observed(
+                log.records.last().unwrap(),
+                &mut (),
+                &super::observe_nothing,
+            )
+            .unwrap();
         }
         // Then
         let view = fold.view().unwrap();
@@ -2343,7 +2470,7 @@ mod process_observation_tests {
             assert_eq!(node.status, RuntimeNodeExecutionStatus::Running);
             assert_eq!(node.attempt, 1);
             assert_eq!(node.completed_at, None);
-            assert_eq!(node.session_id, None);
+            assert_eq!(tree.aggregate.connected_session(&node.id), None);
             assert!(matches!(
                 log.records.last().unwrap().fact,
                 NodeFact::RuntimeFailureObserved(_)
@@ -2368,7 +2495,10 @@ mod process_observation_tests {
                 .unwrap();
             assert_eq!(node.status, RuntimeNodeExecutionStatus::Running);
             assert_eq!(node.attempt, 1);
-            assert_eq!(node.session_id.as_deref(), Some("session-1"));
+            assert_eq!(
+                tree.aggregate.connected_session(&node.id),
+                Some("session-1")
+            );
             assert_eq!(
                 node.completion_signals,
                 crate::domain::workflow::NodeCompletionSignalState::SubmitReceived
@@ -2494,7 +2624,7 @@ mod input_validation_tests {
             meta("root-exec", None, "session", NodeKindName::Session, 1),
             NodeFact::Started(StartedFact {
                 definition_id: new_definition_id(),
-                worktree: None,
+                inheritance: Default::default(),
                 parent: None,
                 root: None,
             }),
@@ -2793,7 +2923,7 @@ fn test_終端復元_定義がなくても再試行関係と記録済みの表�
         .node_execution(&test_execution_id("new"))
         .unwrap();
     assert_eq!(node.status, RuntimeNodeExecutionStatus::Completed);
-    assert_eq!(node.session_id.as_deref(), Some("agent"));
+    assert_eq!(tree.aggregate.connected_session(&node.id), Some("agent"));
     assert!(node.completion_signals.is_ready());
     assert_eq!(
         node.artifact,
@@ -2920,7 +3050,10 @@ fn test_終端復元_完了済み隔離nodeの提出artifactにworktreeを保持
     );
     let mut started = started_root(session_root());
     if let NodeFact::Started(started) = &mut started {
-        started.worktree = Some(worktree.clone());
+        started.inheritance =
+            crate::domain::workflow::value_objects::ConversationInheritance::Never {
+                worktree: Some(worktree.clone()),
+            };
     }
     log.push(root.clone(), started);
     log.push(root.clone(), submit());
@@ -3295,6 +3428,20 @@ fn test_実行木archive_rootの事実で子sessionもarchiveされrestoreでは
     let root = meta("root", None, "root", NodeKindName::Sequence, 1);
     let child = meta("child", Some("root"), "child", NodeKindName::Session, 1);
     log.push(
+        root.clone(),
+        started_root(workflow_root(workflow_definition(
+            vec![
+                sequence_node("root", vec![ChildEntry::reference("child")]),
+                session_leaf("child"),
+            ],
+            "root",
+        ))),
+    );
+    log.push_child(
+        child.clone(),
+        ExecutionParentRef::sequence_child(test_execution_id("root")),
+    );
+    log.push(
         child,
         NodeFact::SessionAttached(SessionAttachedFact {
             session_id: "session".into(),
@@ -3309,12 +3456,15 @@ fn test_実行木archive_rootの事実で子sessionもarchiveされrestoreでは
             archived_at: 0.0,
         }),
     );
-    assert!(derive_session_facts(&log.records, &test_execution_id("child"), "session").archived);
+    assert!(
+        derive_session_facts(&log.records, &test_execution_id("child"), "session").lifecycle()
+            == AgentSessionLifecycle::Archived
+    );
     log.push(root, NodeFact::RestoreRequested);
     let restored = derive_session_facts(&log.records, &test_execution_id("child"), "session");
-    assert!(!restored.archived);
-    assert!(restored.exited);
-    assert_eq!(restored.provider_session_id.as_deref(), Some("provider"));
+    assert_ne!(restored.lifecycle(), AgentSessionLifecycle::Archived);
+    assert_eq!(restored.lifecycle(), AgentSessionLifecycle::Paused);
+    assert_eq!(restored.provider_session_id(), Some("provider"));
 }
 
 #[test]
@@ -3429,12 +3579,14 @@ fn test_事実の追記_どの位置で区切っても全件foldと同じ状態�
 
     for split in 1..log.records.len() {
         // When: 途中まで fold し、残りを 1 件ずつ足す
-        let (mut fold, _) = TreeFold::from_records(TREE, &log.records[..split])
-            .unwrap()
-            .unwrap();
+        let (mut fold, _, ()) =
+            TreeFold::from_records_observed(TREE, &log.records[..split], &super::observe_nothing)
+                .unwrap()
+                .unwrap();
         for record in &log.records[split..] {
             assert!(!fold.requires_restart(record));
-            fold.push(record).unwrap();
+            fold.push_observed(record, &mut (), &super::observe_nothing)
+                .unwrap();
         }
 
         // Then: 全件 fold と同じ状態になる
@@ -3451,13 +3603,22 @@ fn test_事実の追記_対のartifactを待つsubmitは読み出しにだけ反
         .iter()
         .position(|record| matches!(record.fact, NodeFact::SubmitReceived(_)))
         .unwrap();
-    let (mut fold, _) = TreeFold::from_records(TREE, &log.records[..=submit_index])
-        .unwrap()
-        .unwrap();
+    let (mut fold, _, ()) = TreeFold::from_records_observed(
+        TREE,
+        &log.records[..=submit_index],
+        &super::observe_nothing,
+    )
+    .unwrap()
+    .unwrap();
 
     // When: 読み出した後に、対の Artifact を足す
     let before = fold.view().unwrap();
-    fold.push(&log.records[submit_index + 1]).unwrap();
+    fold.push_observed(
+        &log.records[submit_index + 1],
+        &mut (),
+        &super::observe_nothing,
+    )
+    .unwrap();
     let after = fold.view().unwrap();
 
     // Then: どちらの時点も、同じ位置までの全件 fold と一致する
@@ -3479,7 +3640,10 @@ fn test_事実の追記_対のartifactを待つsubmitは読み出しにだけ反
 fn test_事実の追記_rootのrepository所属の観測は最初からの読み直しを求める() {
     // Given: repository の所属が未観測の実行木
     let (log, root_meta) = completed_standalone_log("/gone");
-    let (fold, _) = TreeFold::from_records(TREE, &log.records).unwrap().unwrap();
+    let (fold, _, ()) =
+        TreeFold::from_records_observed(TREE, &log.records, &super::observe_nothing)
+            .unwrap()
+            .unwrap();
     let observed = |meta: NodeFactMeta, path: &str| NodeFactRecord {
         meta,
         seq: 99,
@@ -3501,26 +3665,28 @@ fn test_事実の追記_session_nodeごとのsession状態を同じ走査から�
     let log = plan_sequence_log();
 
     // When
-    let folded = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
+    let folded = folded_sessions(&log.records);
 
     // Then: 最初に attach された session を対象に、個別の導出と同じ状態になる
     for (node_execution_id, session_id) in [
         ("make-plan-exec", "session-plan"),
         ("review-exec", "session-review"),
     ] {
-        let session = &folded.sessions[node_execution_id];
-        assert_eq!(session.session_id, session_id);
+        let (id, session) = folded
+            .session_of(&test_execution_id(node_execution_id))
+            .unwrap();
+        assert_eq!(id, session_id);
         assert_eq!(
-            session.facts,
+            *session,
             derive_session_facts(
                 &log.records,
                 &test_execution_id(node_execution_id),
                 session_id
             )
         );
-        assert!(session.facts.archived);
+        assert!(session.lifecycle() == AgentSessionLifecycle::Archived);
     }
-    assert!(!folded.sessions.contains_key("main-exec"));
+    assert!(folded.session_of(&test_execution_id("main-exec")).is_none());
 }
 
 #[test]
@@ -3530,7 +3696,10 @@ fn test_所属の矛盾した実行木は理由を保持して一度だけアー
     for path in ["/first", "/second"] {
         log.push(meta.clone(), NodeFact::RepositoryRootObserved(path.into()));
     }
-    let (fold, mut tree) = TreeFold::from_records(TREE, &log.records).unwrap().unwrap();
+    let (fold, mut tree, ()) =
+        TreeFold::from_records_observed(TREE, &log.records, &super::observe_nothing)
+            .unwrap()
+            .unwrap();
     // When / Then
     assert_eq!(
         tree.aggregate.unreadable_reason(),

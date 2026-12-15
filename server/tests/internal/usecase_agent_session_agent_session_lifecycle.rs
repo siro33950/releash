@@ -1,11 +1,14 @@
 use releashd::test_support::integration::platform::FailureRecordStore;
+use releashd::test_support::integration::sessions::delegate_origin;
 use releashd::test_support::integration::sessions::session_location;
 use releashd::test_support::integration::sessions::test_sessions;
 use releashd::test_support::integration::sessions::workflow_location;
 use releashd::test_support::integration::sessions::MemoryHookHealthRepository;
-use releashd::test_support::integration::workflow::WorkflowAgentSessionPort;
+use releashd::test_support::integration::workflow::continuation;
+use releashd::test_support::integration::workflow::NodeSessionService;
+use releashd::test_support::integration::workflow::RepositoryIsolatedWorktreeGateway;
 
-use releashd::test_support::integration::workflow::ProviderWorkflowAgentSessionPort;
+use releashd::test_support::integration::workflow::WorkflowNodeSessions;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
@@ -88,7 +91,6 @@ struct RecordingExecutionTrees {
     mutation_error: Mutex<Option<releashd::test_support::integration::workflow::WorkflowError>>,
     restore_error: Mutex<Option<releashd::test_support::integration::workflow::WorkflowError>>,
     store: Option<Arc<LocalEventStore>>,
-    lifecycle: Mutex<std::sync::Weak<AgentSessionLifecycleUsecase>>,
 }
 
 impl releashd::test_support::integration::sessions::WorktreeMutationAdmission
@@ -136,6 +138,17 @@ impl releashd::test_support::integration::sessions::AgentSessionExecutionTreeLif
         releashd::test_support::integration::workflow::WorkflowError,
     > {
         Ok(self.operation_lock.clone().lock_owned().await)
+    }
+
+    async fn resume_session(
+        &self,
+        _tree_id: &str,
+        _session_id: &str,
+    ) -> Result<
+        releashd::test_support::integration::workflow::SessionResumeOwner,
+        releashd::test_support::integration::workflow::WorkflowError,
+    > {
+        Ok(releashd::test_support::integration::workflow::SessionResumeOwner::AgentSession)
     }
 
     async fn restore_execution_tree(
@@ -353,6 +366,23 @@ struct SaveFailingAgentSessionRepository {
 
 #[async_trait::async_trait]
 impl AgentSessionRepository for SaveFailingAgentSessionRepository {
+    async fn find_for_activity(
+        &self,
+        _: &str,
+    ) -> Result<
+        Option<releashd::test_support::integration::sessions::SessionActivityRecording>,
+        AgentSessionRepositoryError,
+    > {
+        panic!("unexpected activity read")
+    }
+    async fn save_activity(
+        &self,
+        _: releashd::test_support::integration::sessions::AcceptedActivityObservation,
+        _: &str,
+    ) -> Result<(), AgentSessionRepositoryError> {
+        panic!("unexpected activity write")
+    }
+
     async fn create(
         &self,
         session: releashd::test_support::integration::sessions::AgentSession,
@@ -535,8 +565,8 @@ pub async fn test_worktree削除中_sessionのopen_resume_restore_deleteを副�
         .sessions
         .create(
             id,
-            WorkspaceIdentity::new("/repo/worktree"),
-            "/repo/worktree",
+            WorkspaceIdentity::new(context._directory.path().to_str().unwrap()),
+            context._directory.path().to_str().unwrap(),
             ProviderKind::Codex,
             session_location(id),
             "create",
@@ -547,12 +577,12 @@ pub async fn test_worktree削除中_sessionのopen_resume_restore_deleteを副�
     let _deletion = context
         .execution_trees
         .worktree_operations
-        .delete("/repo/worktree")
+        .delete(context._directory.path().to_str().unwrap())
         .await
         .unwrap();
     // When / Then
     assert_eq!(
-        context.lifecycle.open(id, 24, 80, "open").await,
+        context.lifecycle.open(id, "open").await,
         Err(AgentSessionLifecycleUsecaseError::Conflict(
             (releashd::test_support::integration::workflow::WorkflowError::Conflict(
                 "worktree deletion is in progress".into()
@@ -563,7 +593,7 @@ pub async fn test_worktree削除中_sessionのopen_resume_restore_deleteを副�
     assert_eq!(
         context
             .lifecycle
-            .ensure_provider_running(id, 24, 80, "resume")
+            .ensure_provider_running(id, id, 24, 80, "resume")
             .await,
         Err(AgentSessionLifecycleUsecaseError::Conflict(
             (releashd::test_support::integration::workflow::WorkflowError::Conflict(
@@ -644,8 +674,8 @@ fn setup_with_lifecycle_events(
             store.clone(),
             std::sync::Arc::new(FailureRecordStore::default()),
         ),
+        Arc::new(RepositoryIsolatedWorktreeGateway),
     ));
-    *execution_trees.lifecycle.lock().unwrap() = Arc::downgrade(&usecase);
     LifecycleTestContext {
         _directory: directory,
         store,
@@ -689,7 +719,7 @@ async fn setup_activity_stop_exclusion_with_events(
         WorkflowSessionFactSeed {
             workflow_name: "workflow",
             request: "test",
-            worktree_path: "/repo/worktree",
+            worktree_path: context._directory.path().to_str().unwrap(),
             provider: ProviderKind::Claude,
             workflow_execution_id: &workflow_execution_id,
             node_execution_id: &node_execution_id,
@@ -704,7 +734,7 @@ async fn setup_activity_stop_exclusion_with_events(
         .create(
             &agent_session_id,
             WorkspaceIdentity::new("/repo"),
-            "/repo/worktree",
+            context._directory.path().to_str().unwrap(),
             ProviderKind::Claude,
             workflow_location(&workflow_execution_id, &node_execution_id),
             &format!("create-{case_name}"),
@@ -823,7 +853,10 @@ async fn observe_working_with_transcript(
         .unwrap()
 }
 
-async fn assert_paused_awaiting_instruction(fixture: &ActivityStopExclusionFixture) {
+async fn assert_paused_activity(
+    fixture: &ActivityStopExclusionFixture,
+    expected: AgentSessionActivity,
+) {
     let session = fixture
         .context
         .sessions
@@ -832,10 +865,20 @@ async fn assert_paused_awaiting_instruction(fixture: &ActivityStopExclusionFixtu
         .unwrap()
         .unwrap();
     assert_eq!(session.session().lifecycle(), AgentSessionLifecycle::Paused);
-    assert_eq!(
-        session.session().activity(),
-        AgentSessionActivity::AwaitingInstruction
-    );
+    let records = releashd::test_support::integration::workflow::read_tree_records(
+        &fixture.context.store,
+        &fixture.workflow_execution_id,
+    )
+    .await
+    .unwrap();
+    let activity = records
+        .iter()
+        .filter(|r| r.meta.node_execution_id.as_str() == fixture.node_execution_id)
+        .fold(
+            releashd::test_support::integration::workflow::SessionActivity::default(),
+            |activity, r| activity.after_fact(&r.fact),
+        );
+    assert_eq!(activity.current(), expected);
 }
 
 #[tokio::test]
@@ -858,7 +901,7 @@ pub async fn test_agent_session活動観測と停止は到着順に従い停止�
         activity_fact_count(&stop_first.context.store, &stop_first.workflow_execution_id,).await,
         facts_after_stop
     );
-    assert_paused_awaiting_instruction(&stop_first).await;
+    assert_paused_activity(&stop_first, AgentSessionActivity::AwaitingInstruction).await;
 
     // Given: Working が停止経路より先に受理された AgentSession
     let activity_first = setup_activity_stop_exclusion("activity-first").await;
@@ -879,7 +922,7 @@ pub async fn test_agent_session活動観測と停止は到着順に従い停止�
     stop_activity_fixture(&activity_first, "activity-first").await;
 
     // Then: 最終状態は停止側の値となり、停止は活動観測事実を追加しない
-    assert_paused_awaiting_instruction(&activity_first).await;
+    assert_paused_activity(&activity_first, AgentSessionActivity::Working).await;
     assert_eq!(
         activity_fact_count(
             &activity_first.context.store,
@@ -956,7 +999,7 @@ pub async fn test_agent_session活動観測と停止_operation_lockが受理とb
         .await,
         0
     );
-    assert_paused_awaiting_instruction(&receive_fixture).await;
+    assert_paused_activity(&receive_fixture, AgentSessionActivity::AwaitingInstruction).await;
 
     // Given: 停止状態を保存し、binding 解放 event の永続化へ到達した停止処理
     let release_events = Arc::new(CoordinatedLifecycleEvents::default());
@@ -1014,7 +1057,7 @@ pub async fn test_agent_session活動観測と停止_operation_lockが受理とb
         .await,
         0
     );
-    assert_paused_awaiting_instruction(&release_fixture).await;
+    assert_paused_activity(&release_fixture, AgentSessionActivity::AwaitingInstruction).await;
 }
 
 #[tokio::test]
@@ -1034,7 +1077,7 @@ pub async fn test_workflow所有agent_session停止_checkpointとprovider参照�
         WorkflowSessionFactSeed {
             workflow_name: "workflow",
             request: "test",
-            worktree_path: "/repo/worktree",
+            worktree_path: _directory.path().to_str().unwrap(),
             provider: ProviderKind::Claude,
             workflow_execution_id: "workflow-1",
             node_execution_id: "node-1",
@@ -1048,7 +1091,7 @@ pub async fn test_workflow所有agent_session停止_checkpointとprovider参照�
         .create(
             "workflow-agent",
             WorkspaceIdentity::new("/repo"),
-            "/repo/worktree",
+            _directory.path().to_str().unwrap(),
             ProviderKind::Claude,
             workflow_location("workflow-1", "node-1"),
             "create-workflow-agent",
@@ -1076,7 +1119,13 @@ pub async fn test_workflow所有agent_session停止_checkpointとprovider参照�
 
     assert_eq!(
         lifecycle
-            .ensure_provider_running("workflow-agent", 24, 80, "ensure-open-workflow-agent")
+            .ensure_provider_running(
+                "workflow-agent",
+                "node-1",
+                24,
+                80,
+                "ensure-open-workflow-agent"
+            )
             .await
             .unwrap(),
         AgentSessionOpenOutcome::Attached
@@ -1117,14 +1166,14 @@ pub async fn test_workflow所有agent_session停止_checkpointとprovider参照�
 
     assert_eq!(
         lifecycle
-            .ensure_provider_running("workflow-agent", 24, 80, "resume-workflow-agent")
+            .ensure_provider_running("workflow-agent", "node-1", 24, 80, "resume-workflow-agent")
             .await
             .unwrap(),
         AgentSessionOpenOutcome::Resumed
     );
     assert_eq!(
         launches.launches.lock().unwrap().as_slice(),
-        &[ProviderSessionLaunch::resume("provider-1").unwrap()]
+        &[releashd::test_support::integration::sessions::resume_launch("provider-1").unwrap()]
     );
     assert_eq!(
         sessions
@@ -1152,7 +1201,7 @@ pub async fn test_archived_agent_sessionのensure_provider_runningは起動せ�
         .create(
             "archived-agent",
             WorkspaceIdentity::new("/repo"),
-            "/repo/worktree",
+            _directory.path().to_str().unwrap(),
             ProviderKind::Claude,
             session_location("archived-agent"),
             "create-archived-agent",
@@ -1181,7 +1230,13 @@ pub async fn test_archived_agent_sessionのensure_provider_runningは起動せ�
     );
 
     let error = lifecycle
-        .ensure_provider_running("archived-agent", 24, 80, "ensure-archived-agent")
+        .ensure_provider_running(
+            "archived-agent",
+            "archived-agent",
+            24,
+            80,
+            "ensure-archived-agent",
+        )
         .await
         .unwrap_err();
 
@@ -1204,7 +1259,7 @@ pub async fn test_session起動木node終端停止_checkpoint保持とlaunch資�
         .create(
             "standalone-agent",
             WorkspaceIdentity::new("/repo"),
-            "/repo/worktree",
+            _directory.path().to_str().unwrap(),
             ProviderKind::Claude,
             session_location("standalone-agent"),
             "create-standalone-agent",
@@ -1280,7 +1335,7 @@ pub async fn test_workflow所有agent_session停止_provider未確定でもgcせ
         WorkflowSessionFactSeed {
             workflow_name: "workflow",
             request: "test",
-            worktree_path: "/repo/worktree",
+            worktree_path: _directory.path().to_str().unwrap(),
             provider: ProviderKind::Codex,
             workflow_execution_id: "workflow-1",
             node_execution_id: "node-1",
@@ -1294,7 +1349,7 @@ pub async fn test_workflow所有agent_session停止_provider未確定でもgcせ
         .create(
             "workflow-agent-unknown",
             WorkspaceIdentity::new("/repo"),
-            "/repo/worktree",
+            _directory.path().to_str().unwrap(),
             ProviderKind::Codex,
             workflow_location("workflow-1", "node-1"),
             "create-workflow-agent-unknown",
@@ -1313,15 +1368,9 @@ pub async fn test_workflow所有agent_session停止_provider未確定でもgcせ
 
     assert_eq!(
         lifecycle
-            .open(
-                "workflow-agent-unknown",
-                24,
-                80,
-                "open-workflow-agent-unknown"
-            )
-            .await
-            .unwrap(),
-        AgentSessionOpenOutcome::Paused
+            .open("workflow-agent-unknown", "open-workflow-agent-unknown")
+            .await,
+        Err(AgentSessionLifecycleUsecaseError::InvalidOperation)
     );
     assert_eq!(
         lifecycle
@@ -1362,7 +1411,7 @@ pub async fn test_実行木node終端停止_node不一致と停止失敗ではse
         WorkflowSessionFactSeed {
             workflow_name: "workflow",
             request: "test",
-            worktree_path: "/repo/worktree",
+            worktree_path: _directory.path().to_str().unwrap(),
             provider: ProviderKind::Claude,
             workflow_execution_id: "workflow-1",
             node_execution_id: "node-1",
@@ -1376,7 +1425,7 @@ pub async fn test_実行木node終端停止_node不一致と停止失敗ではse
         .create(
             "workflow-agent",
             WorkspaceIdentity::new("/repo"),
-            "/repo/worktree",
+            _directory.path().to_str().unwrap(),
             ProviderKind::Claude,
             workflow_location("workflow-1", "node-1"),
             "create-workflow-agent",
@@ -1387,7 +1436,7 @@ pub async fn test_実行木node終端停止_node不一致と停止失敗ではse
         .create(
             "manual-agent",
             WorkspaceIdentity::new("/repo"),
-            "/repo/worktree",
+            _directory.path().to_str().unwrap(),
             ProviderKind::Claude,
             session_location("manual-agent"),
             "create-manual-agent",
@@ -1461,14 +1510,13 @@ pub async fn test_agent_session_lifecycle_exit_resume_archive_restore_deleteを�
         launches,
         terminal,
         provider_lifecycle,
-        execution_trees,
         ..
     } = setup();
     sessions
         .create(
             "agent-1",
             WorkspaceIdentity::new("/repo"),
-            "/repo/worktree",
+            _directory.path().to_str().unwrap(),
             ProviderKind::Claude,
             session_location("agent-1"),
             "create-1",
@@ -1497,14 +1545,14 @@ pub async fn test_agent_session_lifecycle_exit_resume_archive_restore_deleteを�
     );
     assert_eq!(
         lifecycle
-            .ensure_provider_running("agent-1", 24, 80, "resume-1")
+            .ensure_provider_running("agent-1", "agent-1", 24, 80, "resume-1")
             .await
             .unwrap(),
         AgentSessionOpenOutcome::Resumed
     );
     assert_eq!(
         launches.launches.lock().unwrap().as_slice(),
-        &[ProviderSessionLaunch::resume("provider-1").unwrap()]
+        &[releashd::test_support::integration::sessions::resume_launch("provider-1").unwrap()]
     );
 
     archive_running_session(&store, &lifecycle, "agent-1").await;
@@ -1556,13 +1604,13 @@ pub async fn test_agent_session_lifecycle_exit_resume_archive_restore_deleteを�
     );
     assert_eq!(*terminal.spawn_count.lock().unwrap(), 1);
     assert!(lifecycle
-        .ensure_provider_running("agent-1", 24, 80, "resume-fail")
+        .ensure_provider_running("agent-1", "agent-1", 24, 80, "resume-fail")
         .await
         .is_err());
     *terminal.fail_spawn.lock().unwrap() = false;
     assert_eq!(
         lifecycle
-            .ensure_provider_running("agent-1", 24, 80, "resume-2")
+            .ensure_provider_running("agent-1", "agent-1", 24, 80, "resume-2")
             .await
             .unwrap(),
         AgentSessionOpenOutcome::Resumed
@@ -1595,7 +1643,7 @@ pub async fn test_agent_session_lifecycle_unknown_idのprocess_exitをgcする()
         .create(
             "agent-gc",
             WorkspaceIdentity::new("/repo"),
-            "/repo/worktree",
+            _directory.path().to_str().unwrap(),
             ProviderKind::Codex,
             session_location("agent-gc"),
             "create-gc",
@@ -1650,7 +1698,7 @@ pub async fn test_agent_session_open_liveと生死不明では既存状態を破
         .create(
             "agent-open",
             WorkspaceIdentity::new("/repo"),
-            "/repo/worktree",
+            _directory.path().to_str().unwrap(),
             ProviderKind::Claude,
             session_location("agent-open"),
             "create-open",
@@ -1659,18 +1707,12 @@ pub async fn test_agent_session_open_liveと生死不明では既存状態を破
         .unwrap();
 
     assert_eq!(
-        lifecycle
-            .open("agent-open", 24, 80, "open-live")
-            .await
-            .unwrap(),
+        lifecycle.open("agent-open", "open-live").await.unwrap(),
         AgentSessionOpenOutcome::Attached
     );
     *terminal.presence.lock().unwrap() = ManagedPtyPresence::Unknown;
     assert_eq!(
-        lifecycle
-            .open("agent-open", 24, 80, "open-unknown")
-            .await
-            .unwrap(),
+        lifecycle.open("agent-open", "open-unknown").await.unwrap(),
         AgentSessionOpenOutcome::Indeterminate
     );
     assert!(sessions.find("agent-open").await.unwrap().is_some());
@@ -1679,7 +1721,7 @@ pub async fn test_agent_session_open_liveと生死不明では既存状態を破
 }
 
 #[tokio::test]
-pub async fn test_agent_session_open_known_idを自動resumeし失敗時はpausedにする() {
+pub async fn test_agent_session_open_known_idの再開失敗はlifecycleを変更しない() {
     let LifecycleTestContext {
         _directory,
         sessions,
@@ -1692,7 +1734,7 @@ pub async fn test_agent_session_open_known_idを自動resumeし失敗時はpause
         .create(
             "agent-known",
             WorkspaceIdentity::new("/repo"),
-            "/repo/worktree",
+            _directory.path().to_str().unwrap(),
             ProviderKind::Codex,
             session_location("agent-known"),
             "create-known",
@@ -1707,11 +1749,15 @@ pub async fn test_agent_session_open_known_idを自動resumeし失敗時はpause
     *terminal.fail_spawn.lock().unwrap() = true;
 
     assert_eq!(
-        lifecycle
-            .open("agent-known", 24, 80, "open-known")
-            .await
-            .unwrap(),
-        AgentSessionOpenOutcome::Paused
+        lifecycle.open("agent-known", "open-known").await,
+        Err(AgentSessionLifecycleUsecaseError::Terminal(
+            releashd::test_support::integration::sessions::ProviderAgentTerminalGatewayError::Technical(
+                releashd::test_support::integration::platform::TechnicalFailure {
+                    nature: releashd::test_support::integration::platform::TechnicalFailureNature::Other,
+                    message: "test terminal spawn failure".into()
+                }
+            )
+        ))
     );
     assert_eq!(
         sessions
@@ -1721,17 +1767,17 @@ pub async fn test_agent_session_open_known_idを自動resumeし失敗時はpause
             .unwrap()
             .session()
             .lifecycle(),
-        AgentSessionLifecycle::Paused
+        AgentSessionLifecycle::Open
     );
     assert_eq!(
         launches.launches.lock().unwrap().as_slice(),
-        &[ProviderSessionLaunch::resume("provider-known").unwrap()]
+        &[releashd::test_support::integration::sessions::resume_launch("provider-known").unwrap()]
     );
     assert!(terminal.deletes.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
-pub async fn test_agent_session_open_pausedは明示resumeを待ちunknown_idはgcする() {
+pub async fn test_agent_session_open_pausedは同じ会話を再開しunknown_idはgcする() {
     let LifecycleTestContext {
         _directory,
         sessions,
@@ -1744,7 +1790,7 @@ pub async fn test_agent_session_open_pausedは明示resumeを待ちunknown_idは
         .create(
             "agent-paused",
             WorkspaceIdentity::new("/repo"),
-            "/repo/worktree",
+            _directory.path().to_str().unwrap(),
             ProviderKind::Claude,
             session_location("agent-paused"),
             "create-paused",
@@ -1762,19 +1808,23 @@ pub async fn test_agent_session_open_pausedは明示resumeを待ちunknown_idは
         .unwrap();
 
     assert_eq!(
-        lifecycle
-            .open("agent-paused", 24, 80, "open-paused")
-            .await
-            .unwrap(),
-        AgentSessionOpenOutcome::Paused
+        lifecycle.open("agent-paused", "open-paused").await.unwrap(),
+        AgentSessionOpenOutcome::Resumed
     );
-    assert!(launches.launches.lock().unwrap().is_empty());
+    assert_eq!(
+        launches.launches.lock().unwrap().as_slice(),
+        &[
+            releashd::test_support::integration::sessions::resume_launch("provider-paused")
+                .unwrap()
+        ]
+    );
 
+    *terminal.presence.lock().unwrap() = ManagedPtyPresence::ConfirmedAbsent;
     sessions
         .create(
             "agent-orphan",
             WorkspaceIdentity::new("/repo"),
-            "/repo/worktree",
+            _directory.path().to_str().unwrap(),
             ProviderKind::Claude,
             session_location("agent-orphan"),
             "create-orphan",
@@ -1782,10 +1832,7 @@ pub async fn test_agent_session_open_pausedは明示resumeを待ちunknown_idは
         .await
         .unwrap();
     assert_eq!(
-        lifecycle
-            .open("agent-orphan", 24, 80, "open-orphan")
-            .await
-            .unwrap(),
+        lifecycle.open("agent-orphan", "open-orphan").await.unwrap(),
         AgentSessionOpenOutcome::GarbageCollected
     );
     assert!(sessions.find("agent-orphan").await.unwrap().is_none());
@@ -1798,14 +1845,13 @@ pub async fn test_agent_session_gc再照合は確定不在かつunknown_idだけ
         sessions,
         lifecycle,
         terminal,
-        execution_trees,
         ..
     } = setup();
     sessions
         .create(
             "agent-reconcile",
             WorkspaceIdentity::new("/repo"),
-            "/repo/worktree",
+            _directory.path().to_str().unwrap(),
             ProviderKind::Claude,
             session_location("agent-reconcile"),
             "create-reconcile",
@@ -1848,7 +1894,7 @@ pub async fn test_agent_session_resume_codexでも既知の配送失敗がなけ
         .create(
             "agent-hook",
             WorkspaceIdentity::new("/repo"),
-            "/repo/worktree",
+            _directory.path().to_str().unwrap(),
             ProviderKind::Codex,
             session_location("agent-hook"),
             "create-hook",
@@ -1867,7 +1913,7 @@ pub async fn test_agent_session_resume_codexでも既知の配送失敗がなけ
 
     assert_eq!(
         lifecycle
-            .ensure_provider_running("agent-hook", 24, 80, "resume-hook")
+            .ensure_provider_running("agent-hook", "agent-hook", 24, 80, "resume-hook")
             .await
             .unwrap(),
         AgentSessionOpenOutcome::Resumed
@@ -1890,7 +1936,7 @@ pub async fn test_agent_session_resume_spawn失敗時は未起動launchのhook�
         .create(
             "agent-hook-spawn-failure",
             WorkspaceIdentity::new("/repo"),
-            "/repo/worktree",
+            _directory.path().to_str().unwrap(),
             ProviderKind::Codex,
             session_location("agent-hook-spawn-failure"),
             "create-hook-spawn-failure",
@@ -1923,10 +1969,7 @@ pub async fn test_agent_session_resume_spawn失敗時は未起動launchのhook�
 
     assert_eq!(
         lifecycle
-            .ensure_provider_running(
-                "agent-hook-spawn-failure",
-                24,
-                80,
+            .ensure_provider_running("agent-hook-spawn-failure", "agent-hook-spawn-failure", 24, 80,
                 "resume-hook-spawn-failure",
             )
             .await
@@ -1961,7 +2004,7 @@ pub async fn test_agent_session_resume状態保存失敗時は起動済みproces
     seed.create(
         "agent-save-failure",
         WorkspaceIdentity::new("/repo"),
-        "/repo/worktree",
+        directory.path().to_str().unwrap(),
         ProviderKind::Claude,
         session_location("agent-save-failure"),
         "create-save-failure",
@@ -2010,11 +2053,12 @@ pub async fn test_agent_session_resume状態保存失敗時は起動済みproces
             ..Default::default()
         }),
         releashd::test_support::integration::workspace::TestWorkspaceTreeRepository::new(),
+        Arc::new(RepositoryIsolatedWorktreeGateway),
     );
 
     assert_eq!(
         lifecycle
-            .ensure_provider_running("agent-save-failure", 24, 80, "resume-save-failure")
+            .ensure_provider_running("agent-save-failure", "agent-save-failure", 24, 80, "resume-save-failure")
             .await
             .unwrap_err(),
         releashd::test_support::integration::sessions::AgentSessionLifecycleUsecaseError::StorageUnavailable
@@ -2036,6 +2080,7 @@ pub async fn test_agent_session_resume_残存bindingを解放して単一launch�
         _directory,
         sessions,
         lifecycle,
+        terminal,
         provider_lifecycle,
         ..
     } = setup();
@@ -2043,7 +2088,7 @@ pub async fn test_agent_session_resume_残存bindingを解放して単一launch�
         .create(
             "agent-stale-binding",
             WorkspaceIdentity::new("/repo"),
-            "/repo/worktree",
+            _directory.path().to_str().unwrap(),
             ProviderKind::Claude,
             session_location("agent-stale-binding"),
             "create-stale-binding",
@@ -2063,6 +2108,7 @@ pub async fn test_agent_session_resume_残存bindingを解放して単一launch�
         .observe_process_exit("agent-stale-binding", Some(0), "pause-stale-binding")
         .await
         .unwrap();
+    *terminal.presence.lock().unwrap() = ManagedPtyPresence::ConfirmedAbsent;
     let scope = ProviderLifecycleScope::new("agent-stale-binding").unwrap();
     let old_slot = ProviderLifecycleSlotId::new("old-slot").unwrap();
     provider_lifecycle
@@ -2072,7 +2118,13 @@ pub async fn test_agent_session_resume_残存bindingを解放して単一launch�
 
     assert_eq!(
         lifecycle
-            .ensure_provider_running("agent-stale-binding", 24, 80, "resume-stale-binding")
+            .ensure_provider_running(
+                "agent-stale-binding",
+                "agent-stale-binding",
+                24,
+                80,
+                "resume-stale-binding"
+            )
             .await
             .unwrap(),
         AgentSessionOpenOutcome::Resumed
@@ -2103,7 +2155,7 @@ pub async fn test_agent_session_resume_同一sessionへの並行要求はptyを�
         .create(
             "agent-concurrent-resume",
             WorkspaceIdentity::new("/repo"),
-            "/repo/worktree",
+            directory.path().to_str().unwrap(),
             ProviderKind::Claude,
             session_location("agent-concurrent-resume"),
             "create-concurrent-resume",
@@ -2156,13 +2208,20 @@ pub async fn test_agent_session_resume_同一sessionへの並行要求はptyを�
             ..Default::default()
         }),
         releashd::test_support::integration::workspace::TestWorkspaceTreeRepository::new(),
+        Arc::new(RepositoryIsolatedWorktreeGateway),
     ));
 
     let first = tokio::spawn({
         let lifecycle = lifecycle.clone();
         async move {
             lifecycle
-                .ensure_provider_running("agent-concurrent-resume", 24, 80, "resume-concurrent-1")
+                .ensure_provider_running(
+                    "agent-concurrent-resume",
+                    "agent-concurrent-resume",
+                    24,
+                    80,
+                    "resume-concurrent-1",
+                )
                 .await
         }
     });
@@ -2173,7 +2232,13 @@ pub async fn test_agent_session_resume_同一sessionへの並行要求はptyを�
         let lifecycle = lifecycle.clone();
         async move {
             lifecycle
-                .ensure_provider_running("agent-concurrent-resume", 24, 80, "resume-concurrent-2")
+                .ensure_provider_running(
+                    "agent-concurrent-resume",
+                    "agent-concurrent-resume",
+                    24,
+                    80,
+                    "resume-concurrent-2",
+                )
                 .await
         }
     });
@@ -2217,7 +2282,7 @@ pub async fn test_agent_session_open_同一sessionへの並行要求は一度だ
         .create(
             "agent-concurrent-open",
             WorkspaceIdentity::new("/repo"),
-            "/repo/worktree",
+            directory.path().to_str().unwrap(),
             ProviderKind::Codex,
             session_location("agent-concurrent-open"),
             "create-concurrent-open",
@@ -2260,13 +2325,14 @@ pub async fn test_agent_session_open_同一sessionへの並行要求は一度だ
             ..Default::default()
         }),
         releashd::test_support::integration::workspace::TestWorkspaceTreeRepository::new(),
+        Arc::new(RepositoryIsolatedWorktreeGateway),
     ));
 
     let first = tokio::spawn({
         let lifecycle = lifecycle.clone();
         async move {
             lifecycle
-                .open("agent-concurrent-open", 24, 80, "open-concurrent-1")
+                .open("agent-concurrent-open", "open-concurrent-1")
                 .await
         }
     });
@@ -2277,7 +2343,7 @@ pub async fn test_agent_session_open_同一sessionへの並行要求は一度だ
         let lifecycle = lifecycle.clone();
         async move {
             lifecycle
-                .open("agent-concurrent-open", 24, 80, "open-concurrent-2")
+                .open("agent-concurrent-open", "open-concurrent-2")
                 .await
         }
     });
@@ -2302,7 +2368,7 @@ pub async fn test_agent_session_restoreはprocessを起動せずpausedになり�
         .create(
             "restore-agent",
             WorkspaceIdentity::new("/repo"),
-            "/repo/worktree",
+            context._directory.path().to_str().unwrap(),
             ProviderKind::Claude,
             session_location("restore-agent"),
             "create",
@@ -2319,7 +2385,7 @@ pub async fn test_agent_session_restoreはprocessを起動せずpausedになり�
         assert_eq!(
             context
                 .lifecycle
-                .open("restore-agent", 24, 80, request)
+                .open("restore-agent", request)
                 .await
                 .unwrap(),
             AgentSessionOpenOutcome::Archived
@@ -2363,10 +2429,11 @@ pub async fn test_agent_session_restoreはprocessを起動せずpausedになり�
         .await
         .is_err());
     *context.terminal.fail_spawn.lock().unwrap() = false;
+    *context.terminal.presence.lock().unwrap() = ManagedPtyPresence::ConfirmedAbsent;
     assert_eq!(
         context
             .lifecycle
-            .ensure_provider_running("restore-agent", 24, 80, "resume")
+            .ensure_provider_running("restore-agent", "restore-agent", 24, 80, "resume")
             .await
             .unwrap(),
         AgentSessionOpenOutcome::Resumed
@@ -2387,7 +2454,7 @@ pub async fn test_agent_session_exit_open待機中に旧世代になったexit�
         .create(
             "agent-open-stale-exit",
             WorkspaceIdentity::new("/repo"),
-            "/repo/worktree",
+            _directory.path().to_str().unwrap(),
             ProviderKind::Codex,
             session_location("agent-open-stale-exit"),
             "create-open-stale-exit",
@@ -2414,7 +2481,7 @@ pub async fn test_agent_session_exit_open待機中に旧世代になったexit�
         let lifecycle = lifecycle.clone();
         async move {
             lifecycle
-                .open("agent-open-stale-exit", 24, 80, "open-before-stale-exit")
+                .open("agent-open-stale-exit", "open-before-stale-exit")
                 .await
         }
     });
@@ -2512,7 +2579,7 @@ pub async fn test_agent_session_open_未対応の親または自身の定義が�
         releashd::test_support::integration::workflow::seed_unavailable_definition(
             &context.store,
             "tree",
-            "/repo",
+            context._directory.path().to_str().unwrap(),
             unavailable,
         )
         .await;
@@ -2520,14 +2587,14 @@ pub async fn test_agent_session_open_未対応の親または自身の定義が�
         // When
         let attached = context
             .lifecycle
-            .open("tree-session", 24, 80, "attach")
+            .open("tree-session", "attach")
             .await
             .unwrap();
         assert_eq!(*context.terminal.spawn_count.lock().unwrap(), 0);
         *context.terminal.presence.lock().unwrap() = ManagedPtyPresence::ConfirmedAbsent;
         let resumed = context
             .lifecycle
-            .open("tree-session", 24, 80, "resume")
+            .open("tree-session", "resume")
             .await
             .unwrap();
 
@@ -2537,7 +2604,10 @@ pub async fn test_agent_session_open_未対応の親または自身の定義が�
         assert_eq!(*context.terminal.spawn_count.lock().unwrap(), 1);
         assert_eq!(
             context.launches.launches.lock().unwrap().as_slice(),
-            &[ProviderSessionLaunch::resume("provider-session").unwrap()]
+            &[
+                releashd::test_support::integration::sessions::resume_launch("provider-session")
+                    .unwrap()
+            ]
         );
         assert_eq!(
             context
@@ -2615,17 +2685,19 @@ pub async fn test_隔離通知_session削除とgcの成功後だけworkspaceを�
 pub async fn test_session会話の回復可否_provider識別子がある場合だけ回復できる() {
     // Given
     let context = setup();
-    assert!(!context
-        .lifecycle
-        .has_recoverable_conversation("missing")
-        .await
-        .unwrap());
+    assert_eq!(
+        context
+            .lifecycle
+            .has_recoverable_conversation("missing")
+            .await,
+        Err(AgentSessionLifecycleUsecaseError::NotFound)
+    );
     context
         .sessions
         .create(
             "agent",
             WorkspaceIdentity::new("/repo"),
-            "/repo/worktree",
+            context._directory.path().to_str().unwrap(),
             ProviderKind::Claude,
             session_location("agent"),
             "create",
@@ -2670,7 +2742,7 @@ pub async fn test_provider回復_openでも在否不明なら待機し不在な�
             .create(
                 "agent",
                 WorkspaceIdentity::new("/repo"),
-                "/repo/worktree",
+                context._directory.path().to_str().unwrap(),
                 ProviderKind::Claude,
                 session_location("agent"),
                 "create",
@@ -2684,18 +2756,17 @@ pub async fn test_provider回復_openでも在否不明なら待機し不在な�
             .unwrap();
         *context.terminal.presence.lock().unwrap() = presence;
         // When
-        let outcome = context
-            .lifecycle
-            .ensure_provider_running("agent", 24, 80, "recover")
-            .await
-            .unwrap();
+        let outcome = context.lifecycle.open("agent", "recover").await.unwrap();
         // Then
         assert_eq!(outcome, expected);
         let launches = context.launches.launches.lock().unwrap();
         if presence == ManagedPtyPresence::ConfirmedAbsent {
             assert_eq!(
                 launches.as_slice(),
-                &[ProviderSessionLaunch::resume("provider-1").unwrap()]
+                &[
+                    releashd::test_support::integration::sessions::resume_launch("provider-1")
+                        .unwrap()
+                ]
             );
         } else {
             assert!(launches.is_empty());
@@ -2721,8 +2792,8 @@ impl releashd::test_support::integration::sessions::ProviderAgentTerminalInputGa
 
 #[tokio::test]
 pub async fn test_workflowのprovider回復_同じnodeを繰り返し再開し永続化と結果配送ができる() {
-    use releashd::test_support::integration::workflow::ProviderWorkflowAgentSessionPort;
-    use releashd::test_support::integration::workflow::WorkflowAgentSessionPort;
+    use releashd::test_support::integration::workflow::NodeSessionService;
+    use releashd::test_support::integration::workflow::WorkflowNodeSessions;
     // Given
     let context = setup();
     seed_workflow_session_facts(
@@ -2730,7 +2801,7 @@ pub async fn test_workflowのprovider回復_同じnodeを繰り返し再開し�
         WorkflowSessionFactSeed {
             workflow_execution_id: "workflow-tree",
             node_execution_id: "node-1",
-            worktree_path: "/repo",
+            worktree_path: context._directory.path().to_str().unwrap(),
             workflow_name: "workflow",
             request: "test",
             initial_instruction_admitted: true,
@@ -2745,7 +2816,7 @@ pub async fn test_workflowのprovider回復_同じnodeを繰り返し再開し�
         .create(
             "workflow-agent",
             WorkspaceIdentity::new("/repo"),
-            "/repo/worktree",
+            context._directory.path().to_str().unwrap(),
             ProviderKind::Claude,
             workflow_location("workflow-tree", "node-1"),
             "create",
@@ -2758,7 +2829,7 @@ pub async fn test_workflowのprovider回復_同じnodeを繰り返し再開し�
         .await
         .unwrap();
     let input = Arc::new(RecordingContinuationInput::default());
-    let port = ProviderWorkflowAgentSessionPort::new(
+    let port = WorkflowNodeSessions::new(
         Arc::new(releashd::test_support::integration::sessions::AgentSessionLaunchUsecase::new(
             std::sync::Arc::new(releashd::test_support::integration::telemetry::TelemetryGateway),
             context.sessions.clone(),
@@ -2779,24 +2850,34 @@ pub async fn test_workflowのprovider回復_同じnodeを繰り返し再開し�
             tokio::sync::mpsc::unbounded_channel().0,
             releashd::test_support::integration::workspace::TestWorkspaceTreeRepository::new(),
         releashd::test_support::integration::workspace::test_session_tabs(),
+        Arc::new(RepositoryIsolatedWorktreeGateway),
 )),
         Arc::new(releashd::test_support::integration::sessions::AgentSessionInitialInstructionUsecase::new(
             context.sessions.clone(),
             input.clone(),
         )),
         context.lifecycle,
+        Arc::new(releashd::test_support::integration::platform::RandomIdentityIssuer),
     );
     assert!(port
         .has_recoverable_conversation("workflow-agent")
         .await
         .unwrap());
-    port.recover_workflow_agent_session_provider("workflow-agent", "node-1")
-        .await
-        .unwrap();
+    port.resume(
+        "workflow-agent",
+        &releashd::test_support::integration::workflow::NodeExecutionId::new("node-1".into())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
     assert!(context.launches.launches.lock().unwrap().is_empty());
     *context.terminal.presence.lock().unwrap() = ManagedPtyPresence::Unknown;
     assert!(port
-        .recover_workflow_agent_session_provider("workflow-agent", "node-1")
+        .resume(
+            "workflow-agent",
+            &releashd::test_support::integration::workflow::NodeExecutionId::new("node-1".into())
+                .unwrap()
+        )
         .await
         .is_err());
     // When / Then
@@ -2818,9 +2899,13 @@ pub async fn test_workflowのprovider回復_同じnodeを繰り返し再開し�
                 .lifecycle(),
             AgentSessionLifecycle::Paused
         );
-        port.recover_workflow_agent_session_provider("workflow-agent", "node-1")
-            .await
-            .unwrap();
+        port.resume(
+            "workflow-agent",
+            &releashd::test_support::integration::workflow::NodeExecutionId::new("node-1".into())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
         let persisted = context
             .sessions
             .find("workflow-agent")
@@ -2832,9 +2917,13 @@ pub async fn test_workflowのprovider回復_同じnodeを繰り返し再開し�
             persisted.session().provider_session_id(),
             Some("provider-1")
         );
-        port.dispatch_continuation("workflow-agent", &format!("child-{round}"), "child result")
-            .await
-            .unwrap();
+        port.dispatch_continuation(&continuation(
+            "workflow-agent",
+            delegate_origin("node-1", &format!("child-{round}")),
+            "child result",
+        ))
+        .await
+        .unwrap();
     }
     assert_eq!(context.launches.launches.lock().unwrap().len(), 2);
     assert_eq!(input.0.lock().unwrap().len(), 2);
@@ -2843,7 +2932,7 @@ pub async fn test_workflowのprovider回復_同じnodeを繰り返し再開し�
         WorkflowSessionFactSeed {
             workflow_name: "workflow",
             request: "test",
-            worktree_path: "/repo",
+            worktree_path: context._directory.path().to_str().unwrap(),
             provider: ProviderKind::Claude,
             workflow_execution_id: "next-tree",
             node_execution_id: "next-node",
@@ -2858,27 +2947,61 @@ pub async fn test_workflowのprovider回復_同じnodeを繰り返し再開し�
         .create(
             "next-agent",
             WorkspaceIdentity::new("/repo"),
-            "/repo/worktree",
+            context._directory.path().to_str().unwrap(),
             ProviderKind::Claude,
             workflow_location("next-tree", "next-node"),
             "create-next",
         )
         .await
         .unwrap();
-    port.dispatch_continuation("next-agent", "child-1", "child result")
+    port.dispatch_continuation(&continuation(
+        "next-agent",
+        delegate_origin("next-node", "child-1"),
+        "child result",
+    ))
+    .await
+    .unwrap();
+    let launches = context.launches.launches.lock().unwrap().len();
+    let inputs = input.0.lock().unwrap().len();
+    context
+        .sessions
+        .observe_process_exit("next-agent", Some(0), "exit-next")
         .await
         .unwrap();
-    port.dispatch_continuation("next-agent", "child-1", "child result")
+    context
+        .sessions
+        .observe_process_exit("workflow-agent", Some(1), "exit-before-failure")
         .await
         .unwrap();
-    port.dispatch_continuation("workflow-agent", "child-1", "child result")
-        .await
-        .unwrap();
-    assert_eq!(input.0.lock().unwrap().len(), 3);
     *context.terminal.presence.lock().unwrap() = ManagedPtyPresence::ConfirmedAbsent;
+    port.dispatch_continuation(&continuation(
+        "next-agent",
+        delegate_origin("next-node", "child-1"),
+        "child result",
+    ))
+    .await
+    .unwrap();
+    port.dispatch_continuation(&continuation(
+        "workflow-agent",
+        delegate_origin("node-1", "child-1"),
+        "child result",
+    ))
+    .await
+    .unwrap();
+    assert_eq!(input.0.lock().unwrap().len(), 3);
+    assert_eq!(context.launches.launches.lock().unwrap().len(), launches);
+    assert_eq!(input.0.lock().unwrap().len(), inputs);
+    assert_eq!(
+        *context.terminal.presence.lock().unwrap(),
+        ManagedPtyPresence::ConfirmedAbsent
+    );
     *context.terminal.fail_spawn.lock().unwrap() = true;
     assert!(port
-        .recover_workflow_agent_session_provider("workflow-agent", "node-1")
+        .resume(
+            "workflow-agent",
+            &releashd::test_support::integration::workflow::NodeExecutionId::new("node-1".into())
+                .unwrap()
+        )
         .await
         .is_err());
     assert_eq!(
@@ -2896,7 +3019,7 @@ pub async fn test_workflowのprovider回復_同じnodeを繰り返し再開し�
 
 #[tokio::test]
 pub async fn test_workflow_session準備_入口から期限と取消の分類を保持する() {
-    use releashd::test_support::integration::workflow::WorkflowSessionLaunchConfig;
+    use releashd::test_support::integration::workflow::{node_session_launch, SessionSpec};
 
     use releashd::test_support::integration::platform::OperationStopped;
     use releashd::test_support::integration::workflow::{WorkflowError, WorkflowTechnicalFailure};
@@ -2904,7 +3027,7 @@ pub async fn test_workflow_session準備_入口から期限と取消の分類を
         // Given
         let context = setup();
         *context.launches.prepare_stopped.lock().unwrap() = Some(stopped);
-        let port = ProviderWorkflowAgentSessionPort::new(
+        let port = WorkflowNodeSessions::new(
             Arc::new(releashd::test_support::integration::sessions::AgentSessionLaunchUsecase::new(
                 std::sync::Arc::new(releashd::test_support::integration::telemetry::TelemetryGateway),
                 context.sessions.clone(),
@@ -2925,27 +3048,28 @@ pub async fn test_workflow_session準備_入口から期限と取消の分類を
                 tokio::sync::mpsc::unbounded_channel().0,
                 releashd::test_support::integration::workspace::TestWorkspaceTreeRepository::new(),
             releashd::test_support::integration::workspace::test_session_tabs(),
+        Arc::new(RepositoryIsolatedWorktreeGateway),
 )),
             Arc::new(releashd::test_support::integration::sessions::AgentSessionInitialInstructionUsecase::new(
                 context.sessions.clone(),
                 Arc::new(RecordingContinuationInput::default()),
             )),
             context.lifecycle.clone(),
+        Arc::new(releashd::test_support::integration::platform::RandomIdentityIssuer),
         );
         // When
         let result = port
-            .prepare_workflow_agent_session(
-                "/repo",
-                "/repo/worktree",
-                WorkflowSessionLaunchConfig {
+            .prepare(&node_session_launch(
+                &SessionSpec {
                     provider: ProviderKind::Claude,
-                    model: None,
-                    permission: None,
+                    ..Default::default()
                 },
-                "workflow-tree",
+                context._directory.path().to_str().unwrap(),
+                context._directory.path().to_str().unwrap(),
+                "00000000-0000-4000-8000-000000000001",
                 "node-1",
                 "test",
-            )
+            ))
             .await;
         // Then
         let error = match result {
@@ -2989,7 +3113,7 @@ pub async fn test_agent_session_resume_実行ファイル未解決はprovider利
         .create(
             "agent-unavailable",
             WorkspaceIdentity::new("/repo"),
-            "/repo/worktree",
+            context._directory.path().to_str().unwrap(),
             ProviderKind::Codex,
             session_location("agent-unavailable"),
             "create",
@@ -3014,6 +3138,7 @@ pub async fn test_agent_session_resume_実行ファイル未解決はprovider利
         context.change_notifier.subscriptions.clone(),
         context.execution_trees.clone(),
         releashd::test_support::integration::workspace::TestWorkspaceTreeRepository::new(),
+        Arc::new(RepositoryIsolatedWorktreeGateway),
     );
     *context.terminal.presence.lock().unwrap() = ManagedPtyPresence::ConfirmedAbsent;
     lifecycle
@@ -3022,7 +3147,7 @@ pub async fn test_agent_session_resume_実行ファイル未解決はprovider利
         .unwrap();
     // When
     let result = lifecycle
-        .ensure_provider_running("agent-unavailable", 24, 80, "resume")
+        .ensure_provider_running("agent-unavailable", "agent-unavailable", 24, 80, "resume")
         .await;
     // Then
     assert_eq!(
@@ -3118,7 +3243,7 @@ pub async fn test_session選択_restoreは欠落とrepositoryの失敗の性質�
             .create(
                 "restore-selection",
                 WorkspaceIdentity::new("/repo"),
-                "/repo/worktree",
+                context._directory.path().to_str().unwrap(),
                 ProviderKind::Claude,
                 session_location("restore-selection"),
                 "create",
@@ -3139,6 +3264,7 @@ pub async fn test_session選択_restoreは欠落とrepositoryの失敗の性質�
             context.change_notifier.subscriptions.clone(),
             context.execution_trees.clone(),
             Arc::new(Trees(error)),
+            Arc::new(RepositoryIsolatedWorktreeGateway),
         );
         // When / Then
         assert_eq!(

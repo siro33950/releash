@@ -10,21 +10,36 @@ use crate::domain::workflow::{
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct ReplayedFacts {
     /// process の起動（`SessionAttached`、`CommandSpawned`）が記録された NodeExecution。
+    /// Session の引き継ぎ（`SessionInherited`）は、プロセスを起動していないので数えない。
     started_processes: HashSet<NodeExecutionId>,
     /// 起動か実行の失敗（`RuntimeFailureObserved`）が記録された NodeExecution。
     runtime_failures: HashSet<NodeExecutionId>,
-    /// process の終了（`ProcessExited`）が、その後の起動か Resume で打ち消されずに残っている NodeExecution。
+    /// process の終了（`ProcessExited`）が、その後の起動か会話の再開で打ち消されずに残っている NodeExecution。
     exited_processes: HashSet<NodeExecutionId>,
+    /// 今回の呼び出しの指示の受理が記録された NodeExecution。
+    ///
+    /// 受理（`SessionContinuationAdmitted`）のうち、記録先の NodeExecution の
+    /// [`crate::domain::workflow::SessionContinuationOrigin::Call`] の受理だけを数える。delegate の child の結果の受理は数えない。
+    /// 受理を決めて記録するのは AgentSession だけである（`AgentSession::admit_continuation`）。
+    /// 実行木は、AgentSession が記録したその事実を読むだけで、受理を別には記録しない。
+    continued_sessions: HashSet<NodeExecutionId>,
     /// 承認（`ApprovalGranted`）が記録された Node の表示名と NodeExecution の ID。
     approvals: Vec<(String, NodeExecutionId)>,
     /// Artifact の記録が持つ契約。NodeExecution の ID ごとに、最後に記録したもの。
     artifact_contracts: HashMap<NodeExecutionId, String>,
 }
 
+impl ReplayedFacts {
+    pub(super) fn call_admitted(&self, node_execution_id: &NodeExecutionId) -> bool {
+        self.continued_sessions.contains(node_execution_id)
+    }
+}
+
 impl ExecutionTree {
     /// 再生する事実 `record` のうち、NodeExecution の状態には現れないものを覚える。
     ///
     /// 事実の再生は、実行木の全部の事実を記録した順に渡す。実行木の終端の後の事実も渡す。
+    /// 覚えるものは [`ReplayedFacts`] の各項目である。
     pub(crate) fn record_replayed_fact(&mut self, record: &NodeFactRecord) {
         let replayed = &mut self.replayed;
         let node_execution_id = &record.meta.node_execution_id;
@@ -41,6 +56,17 @@ impl ExecutionTree {
             }
             NodeFact::RuntimeFailureObserved(_) => {
                 replayed.runtime_failures.insert(node_execution_id.clone());
+            }
+            NodeFact::SessionContinuationAdmitted(fact)
+                if self.session_connections.session_of(node_execution_id)
+                    == Some(fact.session_id.as_str())
+                    && fact.admits(&crate::domain::workflow::SessionContinuationOrigin::Call(
+                        node_execution_id.clone(),
+                    )) =>
+            {
+                replayed
+                    .continued_sessions
+                    .insert(node_execution_id.clone());
             }
             NodeFact::ApprovalGranted(_) => {
                 replayed
@@ -65,9 +91,19 @@ impl ExecutionTree {
     /// サーバの起動時に起動し直す葉（Session と Command）を決め、その起動を返す。
     ///
     /// 進まない実行木では、どの葉も起動し直さない。
-    /// NodeExecution のうち、Session か Command で、`Running` で、Stop を受けておらず、
-    /// 事実に process の起動も起動の失敗も無く、process の終了がその後の起動か Resume で
-    /// 打ち消されずに残っていないものを、NodeExecution の並びで選ぶ。
+    /// 選ぶのは、Session か Command で、`Running` で、Stop を受けておらず、事実に起動の失敗が無い
+    /// NodeExecution のうち、次のどちらかである。NodeExecution の並びで返す。
+    ///
+    /// - Session を接続しておらず、事実に process の起動が無く、process の終了がその後の起動か
+    ///   会話の再開で打ち消されずに残っていないもの。
+    /// - Session を引き継いで接続し、今回の呼び出しの指示を待っているもの
+    ///   （[`Self::awaits_call_instruction`]）。process の起動と終了の記録も、Stop を受けたかも見ない。引き継いだ Session の
+    ///   プロセスは、この NodeExecution が起動したものではない。会話の関連付けやプロセスの終了が、
+    ///   指示を受け付ける前に、この NodeExecution に記録されることがある。プロセスを起こすかは、
+    ///   指示を渡すときに AgentSession が決める（`AgentSession::workflow_process_action`）。
+    ///
+    /// Session を引き継いで接続した NodeExecution を選ぶ経路は、これ一つである。
+    /// 受け付けを記録した後に止まったものは、指示を書き込めていなくても選ばない。
     /// 葉の起動を作れないときは、[`ExecutionTree::leaf_start_for`] の失敗をそのまま返す。
     pub fn leaves_to_restart(&self) -> Result<Vec<NodeStart>, WorkflowError> {
         if !self.is_active() {
@@ -80,10 +116,12 @@ impl ExecutionTree {
             .filter(|node| {
                 matches!(node.kind, NodeKindName::Session | NodeKindName::Command)
                     && node.status == RuntimeNodeExecutionStatus::Running
-                    && node.completion_signals != NodeCompletionSignalState::StopReceived
-                    && !replayed.exited_processes.contains(&node.id)
-                    && !replayed.started_processes.contains(&node.id)
                     && !replayed.runtime_failures.contains(&node.id)
+                    && (self.awaits_call_instruction(&node.id)
+                        || (node.completion_signals != NodeCompletionSignalState::StopReceived
+                            && self.connected_session(&node.id).is_none()
+                            && !replayed.exited_processes.contains(&node.id)
+                            && !replayed.started_processes.contains(&node.id)))
             })
             .map(|node| self.leaf_start_for(&node.id).map(NodeStart::Leaf))
             .collect()
@@ -172,7 +210,7 @@ impl ExecutionTree {
                     .and_then(|definition| definition.artifact.clone())
             });
         NodeExecution {
-            worktree: node.worktree.clone(),
+            worktree: node.inheritance.own_worktree().cloned(),
             id: node.id.clone(),
             execution_id: node.execution_id.clone(),
             node_name: node.node_name.clone(),
@@ -181,7 +219,7 @@ impl ExecutionTree {
             status: node.status,
             superseded_by: node.superseded_by.clone(),
             process_presence: Default::default(),
-            session_id: node.session_id.clone(),
+            session_id: self.connected_session(&node.id).map(str::to_owned),
             display_command: node.display_command.clone(),
             shell: node.shell.clone(),
             cwd: node.cwd.clone(),

@@ -48,7 +48,7 @@ fn overview_tree(
         can_rename: false,
         can_approve: false,
         can_retry: false,
-        can_resume_session: false,
+
         archive_stops_process: false,
         can_archive: false,
         display_command: None,
@@ -69,12 +69,17 @@ fn overview_tree(
     };
     if provider.is_some() {
         child.kind = WorkspaceNodeKind::WorkflowSession;
+        child.node_execution_id = Some("session".into());
         child.session_id = Some("session".into());
-        child.activity = Some(if child_status == WorkspaceNodeStatus::Completed {
-            crate::domain::workflow::AgentSessionActivity::AwaitingInstruction
-        } else {
-            crate::domain::workflow::AgentSessionActivity::Working
-        });
+        child.activity = Some(
+            crate::domain::agent_session::SessionActivity::default().observed(
+                if child_status == WorkspaceNodeStatus::Completed {
+                    crate::domain::agent_session::AgentSessionActivity::AwaitingInstruction
+                } else {
+                    crate::domain::agent_session::AgentSessionActivity::Working
+                },
+            ),
+        );
     }
     let mut tree = WorkspaceTree::restore(path, vec![owner, child]).unwrap();
     tree.record_executions(vec![WorkspaceExecution {
@@ -97,6 +102,7 @@ fn overview_tree(
                 WorkspaceIdentity::new(path),
                 path,
                 provider,
+                Default::default(),
                 AgentSessionTreeLocation::session_tree_root("session").unwrap(),
             )
             .unwrap()
@@ -476,7 +482,7 @@ fn test_購読payload_全種類を旧wire型とフィールドへ変換する() 
                     can_rename: true,
                     can_approve: false,
                     can_retry: false,
-                    can_resume_session: true,
+
                 },
                 updated_at: 1.5,
                 content: WorkspaceNodeContentDto::Session(WorkspaceSessionNodeContentDto {
@@ -509,7 +515,7 @@ fn test_購読payload_全種類を旧wire型とフィールドへ変換する() 
                         can_rename: Some(true),
                         can_approve: Some(false),
                         can_retry: Some(false),
-                        can_resume_session: Some(true),
+
                     }),
                     updated_at: Some(1.5),
                     content: Some(wire::WorkspaceNodeContentDto {
@@ -1491,14 +1497,9 @@ fn test_archive履歴配信_sessionの名前と時刻と操作権限を届ける
         .as_mut()
         .unwrap()
         .take_uncommitted_events();
-    executions[0]
-        .session
-        .as_mut()
-        .unwrap()
-        .restore_derived_lifecycle(
-            crate::domain::agent_session::aggregates::AgentSessionLifecycle::Archived,
-            crate::domain::workflow::AgentSessionActivity::default(),
-        );
+    crate::domain::agent_session::test_helpers::archive_derived(
+        executions[0].session.as_mut().unwrap(),
+    );
     tree.record_executions(executions);
     let state = StateValue::ArchivedHistory(tree.archived_history(None));
     // When

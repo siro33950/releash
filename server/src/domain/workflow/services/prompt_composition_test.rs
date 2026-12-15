@@ -214,3 +214,42 @@ fn test_sessionファセット_システムとユーザー本文の多段field�
     assert!(system.unwrap().contains("Policy nested"));
     assert!(user.contains("Do nested"));
 }
+
+#[test]
+fn test_継続指示_今回の入力と提出先だけを渡す() {
+    // Given
+    let mut node = fixture::codex_session("main");
+    let crate::domain::workflow::NodeKind::Session(spec) = &mut node.kind else {
+        unreachable!()
+    };
+    spec.facets.instruction = Some("initial".into());
+    node.input = vec![crate::domain::workflow::InputParam {
+        name: "context".into(),
+        contract: None,
+    }];
+    let workflow = WorkflowDefinitionContent {
+        nodes: vec![node],
+        ..Default::default()
+    }
+    .load(&mut definition_id_source())
+    .unwrap();
+    let node = workflow.node(workflow.entry()).unwrap();
+    let id = NodeExecutionId::new("current".into()).unwrap();
+    let bindings = [(
+        "context".into(),
+        WorkflowValue::String("current-value".into()),
+    )];
+    let facets = FacetContents {
+        instruction: Some("initial-only".into()),
+        ..Default::default()
+    };
+    let (_, first) = leaf_prompt(node, Some(&facets), &id, &bindings, &BTreeMap::new()).unwrap();
+    // When
+    let text = super::session_continuation_instruction(node, &id, &bindings, &BTreeMap::new());
+    // Then
+    assert!(first.contains("initial-only"));
+    assert!(!text.contains("initial-only"));
+    assert!(text.contains("current-value"));
+    assert!(text.contains("releash workflow output submit"));
+    assert!(text.contains("--node-execution current"));
+}

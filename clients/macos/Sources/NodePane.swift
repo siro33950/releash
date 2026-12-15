@@ -36,7 +36,12 @@ struct NodePane: View {
             if let tabID, value.hasValue,
               case .session(let session) = value.value.content.variant, session.hasSessionID
             {
-              model.panes.bindSession(tabID, sessionID: session.sessionID)
+              let requested = model.panes.requestedSession(tabID, nodeID: nodeID)
+              if let tab = model.panes.bindSession(tabID, sessionID: session.sessionID),
+                requested
+              {
+                model.requestSessionOpen(session.sessionID, tab: tab)
+              }
             }
           }
         }

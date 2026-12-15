@@ -189,7 +189,7 @@ fn test_カード集計_session行を先に並べる() {
             archive: None,
             session: Some(crate::domain::agent_session::aggregates::AgentSession::create(
                 session, crate::domain::workspace_tree::WorkspaceIdentity::new("/repo"), "/repo",
-                crate::domain::provider_lifecycle::ProviderKind::Codex,
+                crate::domain::provider_lifecycle::ProviderKind::Codex, Default::default(),
                 crate::domain::agent_session::aggregates::AgentSessionTreeLocation::session_tree_root(session).unwrap(),
             ).unwrap()),
         },
@@ -262,7 +262,7 @@ fn test_カード集計_launched_asで種別と題名と状態を揃える() {
             WorkspaceStructureFact::NodeActivityProjected {
                 execution_id: id.into(),
                 node_execution_id: id.into(),
-                activity: crate::domain::workflow::AgentSessionActivity::AwaitingInstruction,
+                activity: Default::default(),
             },
         ],
     )
@@ -621,7 +621,7 @@ fn test_カード集計_delegateの各発火と入れ子の部分木を数える
                 WorkspaceStructureFact::NodeActivityProjected {
                     execution_id: "00000000-0000-4000-8000-000000001204".into(),
                     node_execution_id: session.clone(),
-                    activity: crate::domain::workflow::AgentSessionActivity::AwaitingInstruction,
+                    activity: Default::default(),
                 },
                 WorkspaceStructureFact::NodeCompleted {
                     execution_id: "00000000-0000-4000-8000-000000001204".into(),

@@ -7,6 +7,26 @@ pub(crate) mod tests {
     };
 
     #[test]
+    fn test_session_lifetimeの省略値と明示値をyamlで往復する() {
+        use crate::domain::workflow::value_objects::SessionLifetime;
+        // Given
+        for (field, expected) in [
+            ("", SessionLifetime::Transient),
+            ("lifetime: singleton", SessionLifetime::Singleton),
+            ("lifetime: transient", SessionLifetime::Transient),
+        ] {
+            let yaml = format!("name: example\ndescription: example\nnodes:\n  main:\n    session:\n      provider: codex\n      {field}\n");
+            // When
+            let definition: WorkflowDefinitionYaml = serde_saphyr::from_str(&yaml).unwrap();
+            let serialized = serde_saphyr::to_string(&definition).unwrap();
+            // Then
+            assert_eq!(definition.nodes[0].session().unwrap().lifetime, expected);
+            let restored: WorkflowDefinitionYaml = serde_saphyr::from_str(&serialized).unwrap();
+            assert_eq!(restored.nodes[0].session().unwrap().lifetime, expected);
+        }
+    }
+
+    #[test]
     fn test_workflow_session_providerを必須とする() {
         let with_provider = r#"
 name: provider-session
@@ -1336,6 +1356,13 @@ mod sample_execution {
             _ => panic!("expected leaf"),
         }
     }
+    fn launch_command(tree: &ExecutionTree, leaf: &LeafStart) -> String {
+        let Some(LeafLaunch::Command { command, .. }) = tree.leaf_launch(leaf).unwrap() else {
+            panic!("command")
+        };
+        command
+    }
+
     #[test]
 
     fn test_sequenceの多段参照_配線と辺とfanout展開へ統合mapの値を渡す() {
@@ -1350,7 +1377,13 @@ mod sample_execution {
                     .unwrap(),
             )
             .unwrap();
-            let mut execution = execution_from_definition(parse_workflow_yaml(source).unwrap());
+            let source = source
+                .replace("command: work", "command: 'work {{ item }}'")
+                .replace(
+                    "command: consume",
+                    "command: 'consume {{ all }} {{ scan }} {{ flag }}'",
+                );
+            let mut execution = execution_from_definition(parse_workflow_yaml(&source).unwrap());
             let mut new_id = id_source();
             let leaf = next_leaf(
                 execution
@@ -1367,28 +1400,34 @@ mod sample_execution {
 
             // Then
             if !has_open_threads {
-                assert_eq!(leaf.node_name, "finished");
+                assert_eq!(leaf.node_name(), "finished");
                 continue;
             }
-            assert_eq!(leaf.node_name, "consume");
+            assert_eq!(leaf.node_name(), "consume");
+            let expected = vec![
+                (
+                    "all".to_string(),
+                    workflow_value_from_json(json!({"check_full_review_threads": scan.clone()})),
+                ),
+                ("scan".to_string(), workflow_value_from_json(scan.clone())),
+                ("flag".to_string(), workflow_value_from_json(json!(true))),
+            ];
             assert_eq!(
-                leaf.bindings,
-                vec![
-                    (
-                        "all".to_string(),
-                        workflow_value_from_json(
-                            json!({"check_full_review_threads": scan.clone()})
-                        )
-                    ),
-                    ("scan".to_string(), workflow_value_from_json(scan.clone())),
-                    ("flag".to_string(), workflow_value_from_json(json!(true))),
-                ]
+                launch_command(&execution, &leaf),
+                format!(
+                    "consume {}",
+                    expected
+                        .iter()
+                        .map(|(_, value)| value.to_reference_text())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                )
             );
             let leaf = next_leaf(finish_leaf(&mut execution, &leaf, None, &mut new_id).decision);
-            assert_eq!(leaf.node_name, "classify");
+            assert_eq!(leaf.node_name(), "classify");
             let completed = finish_leaf(&mut execution, &leaf, Some(scan), &mut new_id);
             if status == "HOLD" {
-                assert_eq!(next_leaf(completed.decision).node_name, "finished");
+                assert_eq!(next_leaf(completed.decision).node_name(), "finished");
                 continue;
             }
             let ExecutionAdvanceDecision::StartNodes(leaves) = completed.decision else {
@@ -1398,12 +1437,8 @@ mod sample_execution {
             for (index, (leaf, item)) in leaves.iter().zip(["first", "second"]).enumerate() {
                 assert_eq!(leaf.node_name(), format!("worker#{index}"));
                 assert_eq!(
-                    expect_leaf(leaf).bindings,
-                    vec![("item".to_string(), workflow_value_from_json(json!(item)))]
-                );
-                assert_eq!(
-                    expect_leaf(leaf).item,
-                    Some(workflow_value_from_json(json!(item)))
+                    launch_command(&execution, expect_leaf(leaf)),
+                    format!("work {item}")
                 );
             }
         }
@@ -1421,7 +1456,13 @@ mod sample_execution {
             &crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(source).unwrap(),
         )
         .unwrap();
-        let mut execution = execution_from_definition(parse_workflow_yaml(source).unwrap());
+        let source = source
+            .replace("command: work", "command: 'work {{ item }}'")
+            .replace(
+                "command: consume",
+                "command: 'consume {{ all }} {{ slot }} {{ named }} {{ indexed }} {{ nested }}'",
+            );
+        let mut execution = execution_from_definition(parse_workflow_yaml(&source).unwrap());
         let mut new_id = id_source();
         let leaf = next_leaf(
             execution
@@ -1443,8 +1484,8 @@ mod sample_execution {
         assert_eq!(leaves.len(), 2);
         for (leaf, item) in leaves.iter().zip(["first", "second"]) {
             assert_eq!(
-                expect_leaf(leaf).bindings,
-                vec![("item".to_string(), workflow_value_from_json(json!(item)))]
+                launch_command(&execution, expect_leaf(leaf)),
+                format!("work {item}")
             );
         }
         finish_leaf(
@@ -1462,25 +1503,33 @@ mod sample_execution {
             )
             .decision,
         );
-        assert_eq!(leaf.node_name, "nested_a");
+        assert_eq!(leaf.node_name(), "nested_a");
         let leaf =
             next_leaf(finish_leaf(&mut execution, &leaf, Some(nested), &mut new_id).decision);
-        assert_eq!(leaf.node_name, "consume");
+        assert_eq!(leaf.node_name(), "consume");
+        let expected = vec![
+            (
+                "all".to_string(),
+                workflow_value_from_json(json!({"a": named.clone()})),
+            ),
+            ("slot".to_string(), workflow_value_from_json(named)),
+            ("named".to_string(), workflow_value_from_json(json!(true))),
+            (
+                "indexed".to_string(),
+                workflow_value_from_json(json!(false)),
+            ),
+            ("nested".to_string(), workflow_value_from_json(json!(true))),
+        ];
         assert_eq!(
-            leaf.bindings,
-            vec![
-                (
-                    "all".to_string(),
-                    workflow_value_from_json(json!({"a": named.clone()}))
-                ),
-                ("slot".to_string(), workflow_value_from_json(named)),
-                ("named".to_string(), workflow_value_from_json(json!(true))),
-                (
-                    "indexed".to_string(),
-                    workflow_value_from_json(json!(false))
-                ),
-                ("nested".to_string(), workflow_value_from_json(json!(true))),
-            ]
+            launch_command(&execution, &leaf),
+            format!(
+                "consume {}",
+                expected
+                    .iter()
+                    .map(|(_, value)| value.to_reference_text())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            )
         );
         let completed = finish_leaf(&mut execution, &leaf, None, &mut new_id);
         let ExecutionAdvanceDecision::StartNodes(leaves) = completed.decision else {
@@ -1490,8 +1539,8 @@ mod sample_execution {
         for (index, (leaf, item)) in leaves.iter().zip(["third", "fourth"]).enumerate() {
             assert_eq!(leaf.node_name(), format!("worker#{index}"));
             assert_eq!(
-                expect_leaf(leaf).bindings,
-                vec![("item".to_string(), workflow_value_from_json(json!(item)))]
+                launch_command(&execution, expect_leaf(leaf)),
+                format!("work {item}")
             );
         }
     }
@@ -1525,7 +1574,7 @@ mod sample_execution {
             );
 
             // When
-            assert_eq!(leaf.node_name, "a");
+            assert_eq!(leaf.node_name(), "a");
             leaf = next_leaf(
                 finish_leaf(
                     &mut execution,
@@ -1536,7 +1585,7 @@ mod sample_execution {
                 .decision,
             );
             if passed {
-                assert_eq!(leaf.node_name, "indexed_worker#0");
+                assert_eq!(leaf.node_name(), "indexed_worker#0");
                 leaf = next_leaf(
                     finish_leaf(
                         &mut execution,
@@ -1546,7 +1595,7 @@ mod sample_execution {
                     )
                     .decision,
                 );
-                assert_eq!(leaf.node_name, "classify");
+                assert_eq!(leaf.node_name(), "classify");
                 leaf = next_leaf(
                     finish_leaf(
                         &mut execution,
@@ -1557,7 +1606,7 @@ mod sample_execution {
                     .decision,
                 );
                 if verdict == "READY" {
-                    assert_eq!(leaf.node_name, "nested_a");
+                    assert_eq!(leaf.node_name(), "nested_a");
                     leaf = next_leaf(
                         finish_leaf(
                             &mut execution,
@@ -1571,7 +1620,7 @@ mod sample_execution {
             }
 
             // Then
-            assert_eq!(leaf.node_name, target);
+            assert_eq!(leaf.node_name(), target);
         }
     }
 
@@ -1596,6 +1645,7 @@ mod sample_execution {
                 )
                 .unwrap();
                 let mut execution = execution_from_definition(parse_workflow_yaml(source).unwrap());
+                execution.id = "00000000-0000-4000-8000-000000000001".into();
                 let mut new_id = id_source();
                 let leaves = start_fanout(&mut execution, &mut new_id);
                 let review_a = json!({"lgtm": true});
@@ -1619,25 +1669,44 @@ mod sample_execution {
                 );
 
                 // Then
-                assert_eq!(judge.node_name, "judge");
-                assert_eq!(
-                    judge.bindings,
-                    vec![(
-                        "reviews".to_string(),
-                        workflow_value_from_json(
-                            json!({"review-a": review_a, "review-b": review_b})
-                        )
-                    )]
-                );
-                let judgment = if judge.kind == LeafKind::Command {
-                    json!({"ok": true, "all_lgtm": all_lgtm})
-                } else {
-                    json!({"verdict": if all_lgtm {"READY"} else {"NEEDS_FIX"}})
+                assert_eq!(judge.node_name(), "judge");
+                let reviews =
+                    workflow_value_from_json(json!({"review-a": review_a, "review-b": review_b}));
+                let judgment = match execution.leaf_launch(&judge).unwrap().unwrap() {
+                    LeafLaunch::Command { command, .. } => {
+                        assert_eq!(
+                            command,
+                            format!(
+                                "echo '{}' | jq '{{all_lgtm: all(.[]; .lgtm)}}'",
+                                reviews.to_reference_text()
+                            )
+                        );
+                        json!({"ok": true, "all_lgtm": all_lgtm})
+                    }
+                    LeafLaunch::Session(candidate) => {
+                        let launch = execution
+                            .session_leaf_launch(
+                                &candidate,
+                                &instruction_for(
+                                    &execution
+                                        .node_execution(judge.node_execution_id())
+                                        .unwrap()
+                                        .definition_id,
+                                ),
+                            )
+                            .unwrap();
+                        assert!(launch.initial_instruction().contains(&format!(
+                            "## input: reviews\n```json\n{}\n```",
+                            reviews.to_pretty_json_text()
+                        )));
+                        json!({"verdict": if all_lgtm {"READY"} else {"NEEDS_FIX"}})
+                    }
+                    _ => panic!("judge launch"),
                 };
                 let target = next_leaf(
                     finish_leaf(&mut execution, &judge, Some(judgment), &mut new_id).decision,
                 );
-                assert_eq!(target.node_name, if all_lgtm { "ready" } else { "fix" });
+                assert_eq!(target.node_name(), if all_lgtm { "ready" } else { "fix" });
             }
         }
     }
@@ -1684,55 +1753,50 @@ mod sample_worktree {
             )
             .unwrap()
             .is_isolated());
-        execution
-            .replay_node_started(
-                &test_execution_id("main"),
-                &execution
-                    .workflow
-                    .as_ref()
-                    .unwrap()
-                    .ids_by_display_name("main")[0],
-                "main",
-                NodeKindName::Sequence,
-                1,
-                None,
-                1.0,
-            )
-            .unwrap();
-        execution
-            .replay_node_started(
-                &test_execution_id("fix-round"),
-                &execution
-                    .workflow
-                    .as_ref()
-                    .unwrap()
-                    .ids_by_display_name("fix_round")[0],
+        for (id, name, kind, parent, timestamp) in [
+            ("main", "main", NodeKindName::Sequence, None, 1.0),
+            (
+                "fix-round",
                 "fix_round",
                 NodeKindName::Sequence,
-                1,
-                Some(ExecutionParentRef::sequence_child(test_execution_id(
-                    "main",
-                ))),
+                Some("main"),
                 2.0,
-            )
-            .unwrap();
-        execution
-            .replay_node_started(
-                &test_execution_id("plan"),
-                &execution
-                    .workflow
-                    .as_ref()
-                    .unwrap()
-                    .ids_by_display_name("create_fix_plan")[0],
+            ),
+            (
+                "plan",
                 "create_fix_plan",
                 NodeKindName::Session,
-                1,
-                Some(ExecutionParentRef::sequence_child(test_execution_id(
-                    "fix-round",
-                ))),
+                Some("fix-round"),
                 3.0,
-            )
-            .unwrap();
+            ),
+        ] {
+            let definition_id = execution
+                .workflow
+                .as_ref()
+                .unwrap()
+                .ids_by_display_name(name)[0]
+                .clone();
+            let parent = parent.map(test_execution_id);
+            execution
+                .replay_started_fact(
+                    &crate::domain::workflow::NodeFactMeta {
+                        tree_id: "canonical-fix-execution".into(),
+                        node_execution_id: test_execution_id(id),
+                        node_name: name.into(),
+                        kind,
+                        attempt: 1,
+                        parent_id: parent.clone(),
+                    },
+                    &crate::domain::workflow::StartedFact {
+                        definition_id,
+                        parent: parent.map(ExecutionParentRef::sequence_child),
+                        inheritance: Default::default(),
+                        root: None,
+                    },
+                    timestamp,
+                )
+                .unwrap();
+        }
         let plan = execution
             .leaf_start_for(&test_execution_id("plan"))
             .unwrap();
@@ -1779,7 +1843,7 @@ mod sample_worktree {
                 );
                 assert!(parent.fanout_slot().is_some());
                 assert_eq!(execution.parent_worktree_path(&node.id), Some("/repo"));
-                node.worktree.clone().unwrap()
+                node.inheritance.own_worktree().cloned().unwrap()
             })
             .collect::<Vec<_>>();
         assert_ne!(worktrees[0].path, worktrees[1].path);

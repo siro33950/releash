@@ -89,6 +89,7 @@ fn session() -> AgentSession {
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Claude,
+        Default::default(),
         AgentSessionTreeLocation::session_tree_root("session").unwrap(),
     )
     .unwrap()

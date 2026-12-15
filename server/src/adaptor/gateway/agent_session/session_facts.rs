@@ -12,20 +12,6 @@ pub enum SessionContextReadError {
     Corrupt(String),
 }
 
-impl From<crate::adaptor::gateway::workflow::worktree_context::WorktreeContextReadError>
-    for SessionContextReadError
-{
-    fn from(
-        error: crate::adaptor::gateway::workflow::worktree_context::WorktreeContextReadError,
-    ) -> Self {
-        use crate::adaptor::gateway::workflow::worktree_context::WorktreeContextReadError;
-        match error {
-            WorktreeContextReadError::Read(error) => Self::Read(error),
-            WorktreeContextReadError::Corrupt(reason) => Self::Corrupt(reason),
-        }
-    }
-}
-
 impl std::fmt::Display for SessionContextReadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -78,15 +64,14 @@ async fn session_context_from_stored_row(
     row: &crate::adaptor::gateway::local_event_store::node_events::NodeEventRow,
     location: &SessionLocation,
 ) -> Result<SessionExecutionContext, SessionContextReadError> {
-    let root_meta = fact_log::node_meta_from_row(row).map_err(SessionContextReadError::Corrupt)?;
     if location.parent_id.is_none() {
         return session_context_from_row(row, location);
     }
     let root = session_root_context(row)?;
     let meta = location.meta();
-    let definition_id = backend
+    let (definition_id, source_id) = backend
         .run_indexed(move |connection| {
-            crate::adaptor::gateway::workflow::stored_definition::source_definition_id(
+            crate::adaptor::gateway::workflow::stored_definition::session_definition_ids(
                 connection,
                 &meta.tree_id,
                 meta.node_execution_id.as_str(),
@@ -98,16 +83,16 @@ async fn session_context_from_stored_row(
         .await
         .map_err(SessionContextReadError::Read)?
         .ok_or_else(|| SessionContextReadError::Corrupt("session definition is missing".into()))?;
-    let mut context = session_context(&root, location, &definition_id)?;
-    context.worktree_path =
-        crate::adaptor::gateway::workflow::worktree_context::execution_worktree_path(
-            backend,
-            location.meta(),
-            root_meta,
-            root,
-        )
-        .await?;
-    Ok(context)
+    let (provider, launch_options) = session_launch_definition(&root, &source_id)?;
+    Ok(SessionExecutionContext::new(
+        location.tree_id.clone(),
+        session_definition_id(&definition_id)?,
+        root.header.workspace_identity,
+        root.header.worktree_path,
+        root.header.launched_as,
+        provider,
+        launch_options,
+    ))
 }
 
 fn session_root_context(
@@ -135,23 +120,48 @@ pub(crate) fn session_context_from_row(
         .ok_or_else(|| {
             SessionContextReadError::Corrupt("session root definition is missing".into())
         })?;
-    session_context(&root, location, definition_id)
+    let (provider, launch_options) = session_launch_definition(&root, definition_id)?;
+    Ok(SessionExecutionContext::new(
+        location.tree_id.clone(),
+        session_definition_id(definition_id)?,
+        root.header.workspace_identity.clone(),
+        root.header.worktree_path.clone(),
+        root.header.launched_as,
+        provider,
+        launch_options,
+    ))
 }
 
-fn session_context(
-    root: &crate::adaptor::gateway::workflow::stored_definition::TreeRootContext,
-    location: &SessionLocation,
+fn session_definition_id(
     definition_id: &str,
-) -> Result<SessionExecutionContext, SessionContextReadError> {
-    let provider = root
+) -> Result<crate::domain::workflow::NodeDefinitionId, SessionContextReadError> {
+    crate::domain::workflow::NodeDefinitionId::new(definition_id)
+        .map_err(|error| SessionContextReadError::Corrupt(error.to_string()))
+}
+
+fn session_launch_definition(
+    root: &crate::adaptor::gateway::workflow::stored_definition::TreeRootContext,
+    definition_id: &str,
+) -> Result<
+    (
+        crate::domain::provider_lifecycle::ProviderKind,
+        crate::domain::agent_session::ProviderLaunchOptions,
+    ),
+    SessionContextReadError,
+> {
+    let session = root
         .node(definition_id)
         .and_then(|node| node.get("kind"))
         .and_then(|node| node.get("session"))
-        .and_then(|session| session.get("provider"))
         .ok_or_else(|| {
             SessionContextReadError::Corrupt("session provider is unavailable".into())
         })?;
-    let provider = match provider.as_str() {
+    let provider = match session.get("provider").and_then(serde_json::Value::as_str) {
+        None => {
+            return Err(SessionContextReadError::Corrupt(
+                "session provider is unavailable".into(),
+            ))
+        }
         Some("claude") => crate::domain::provider_lifecycle::ProviderKind::Claude,
         Some("codex") => crate::domain::provider_lifecycle::ProviderKind::Codex,
         _ => {
@@ -160,46 +170,91 @@ fn session_context(
             ))
         }
     };
-    let worktree_path =
-        crate::adaptor::gateway::workflow::worktree_context::root_execution_worktree_path(
-            &location.meta(),
-            root,
-            definition_id,
-        )?;
-    Ok(SessionExecutionContext {
-        workspace_identity: root.header.workspace_identity.clone(),
-        workspace_worktree_path: root.header.worktree_path.clone(),
-        worktree_path,
-        launched_as: root.header.launched_as,
+    Ok((
         provider,
-    })
+        crate::domain::agent_session::ProviderLaunchOptions::new(
+            serde_json::from_value(session["model"].clone())
+                .map_err(|error| SessionContextReadError::Corrupt(error.to_string()))?,
+            serde_json::from_value(session["permission"].clone())
+                .map_err(|error| SessionContextReadError::Corrupt(error.to_string()))?,
+        ),
+    ))
 }
 
 pub async fn read_session_records(
     backend: &FactLogReadBackend,
     location: &SessionLocation,
 ) -> Result<Vec<NodeFactRecord>, fact_log::FactReadError> {
-    let tree_id = location.tree_id.clone();
-    let node_id = location.node_execution_id.to_string();
+    read_tree_session_records(
+        backend,
+        &location.tree_id,
+        location.node_execution_id.to_string(),
+    )
+    .await
+}
+
+pub(super) async fn read_tree_session_records(
+    backend: &FactLogReadBackend,
+    tree_id: &str,
+    node_id: String,
+) -> Result<Vec<NodeFactRecord>, fact_log::FactReadError> {
+    let tree_id = tree_id.to_owned();
     let rows = backend
         .run_indexed(move |connection| {
-            crate::adaptor::gateway::local_event_store::node_events::read_node(
+            crate::adaptor::gateway::local_event_store::node_events::session_rows(
                 connection, &tree_id, &node_id,
             )
             .map_err(|error| {
                 crate::adaptor::gateway::local_event_store::reader::storage_unavailable(&error)
             })
         })
-        .await
-        .map_err(fact_log::FactReadError::Query)?;
-    let mut records = rows
-        .iter()
-        .filter(|row| row.event_type != "started")
-        .filter_map(|row| fact_log::record_from_row(row).transpose())
-        .collect::<Result<Vec<_>, _>>()?;
-    if location.parent_id.is_some() {
-        records.extend(fact_log::read_tree_archive_records(backend, &location.tree_id).await?);
-        records.sort_by_key(|record| record.seq);
+        .await?;
+    decode_session_rows(rows)
+}
+
+pub(super) fn current_session_attachment<'a>(
+    facts: &crate::domain::agent_session::services::TreeSessionFacts,
+    records: &'a [NodeFactRecord],
+    session_id: &str,
+) -> Option<&'a NodeFactRecord> {
+    let current = facts.connections().current_node(session_id)?;
+    records.iter().rev().find(|record| {
+        record.meta.node_execution_id == current
+            && record.fact.connecting_session_id() == Some(session_id)
+    })
+}
+
+pub(super) fn session_facts(
+    tree_id: &str,
+    records: &[NodeFactRecord],
+) -> Result<crate::domain::agent_session::services::TreeSessionFacts, SessionContextReadError> {
+    let mut facts = crate::domain::agent_session::services::TreeSessionFacts::new(tree_id);
+    for record in records {
+        facts.push(record).map_err(|error| {
+            SessionContextReadError::Corrupt(format!("invalid Session facts: {error:?}"))
+        })?;
+    }
+    Ok(facts)
+}
+
+pub(super) fn decode_session_rows(
+    rows: Vec<crate::adaptor::gateway::local_event_store::node_events::NodeEventRow>,
+) -> Result<Vec<NodeFactRecord>, fact_log::FactReadError> {
+    let mut records = Vec::with_capacity(rows.len());
+    for row in rows {
+        if row.event_type == "started" {
+            records.push(NodeFactRecord {
+                meta: fact_log::node_meta_from_row(&row)?,
+                seq: row.seq,
+                timestamp_ms: row.timestamp_ms,
+                fact:
+                    crate::adaptor::gateway::workflow::stored_definition::decode_terminal_started(
+                        &row.detail,
+                    )?,
+            });
+        } else if let Some(record) = fact_log::record_from_row(&row)? {
+            records.push(record);
+        }
     }
     Ok(records)
 }
@@ -236,6 +291,7 @@ impl SessionLocation {
     }
 }
 
+/// Session の事実を読み始めるために、接続の索引の末尾を引く。
 pub async fn locate_session(
     backend: &FactLogReadBackend,
     session_id: &str,

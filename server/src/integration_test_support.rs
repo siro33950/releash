@@ -75,12 +75,10 @@ pub mod persistence {
     pub use crate::adaptor::gateway::local_event_store::node_events::first_root_rows_for_trees;
     pub use crate::adaptor::gateway::local_event_store::node_events::first_row_for_tree_with_event_types;
     pub use crate::adaptor::gateway::local_event_store::node_events::first_row_of_tree;
-    pub use crate::adaptor::gateway::local_event_store::node_events::latest_root_rows_for_trees;
     pub use crate::adaptor::gateway::local_event_store::node_events::latest_row_for_node_with_event_types;
     pub use crate::adaptor::gateway::local_event_store::node_events::list_tree_roots;
     pub use crate::adaptor::gateway::local_event_store::node_events::read_tree;
     pub use crate::adaptor::gateway::local_event_store::node_events::read_tree_after;
-    pub use crate::adaptor::gateway::local_event_store::node_events::rows_for_event_types;
     pub use crate::adaptor::gateway::local_event_store::node_events::tree_heads;
     pub use crate::adaptor::gateway::local_event_store::node_events::tree_root_identities;
     pub use crate::adaptor::gateway::local_event_store::node_events::NewNodeEventRow;
@@ -594,6 +592,22 @@ pub mod review {
     pub use crate::domain::code::value_objects::review::ReviewBase;
 }
 pub mod sessions {
+    pub use crate::domain::agent_session::{AcceptedActivityObservation, SessionActivityRecording};
+    pub fn resume_options(session: &AgentSession) -> ProviderLaunchOptions {
+        authorized_resume(session).launch().options().clone()
+    }
+    pub fn authorized_resume(
+        session: &AgentSession,
+    ) -> crate::domain::agent_session::aggregates::AuthorizedResume {
+        session.resume_launch(true).unwrap()
+    }
+    pub fn complete_successful_resume(session: &mut AgentSession) {
+        let resume = session.resume_launch(true).unwrap();
+        session
+            .complete_resume(&resume, AgentSessionRecoveryResult::Succeeded)
+            .unwrap();
+    }
+
     pub use crate::test_support::agent_session::test_sessions;
     pub use crate::usecase::agent_session::test_helpers::MemoryHookHealthRepository;
     pub use crate::usecase::agent_session::test_helpers::{
@@ -614,9 +628,7 @@ pub mod sessions {
     pub use crate::adaptor::gateway::agent_session::agent_session_history_gateway::LocalAgentSessionHistoryGateway;
     pub use crate::adaptor::gateway::agent_session::agent_session_history_query_service::LocalAgentSessionHistoryQueryService;
     pub use crate::adaptor::gateway::agent_session::agent_session_query_service::LocalAgentSessionQueryService;
-    pub use crate::adaptor::gateway::agent_session::agent_session_repository::open_session_title_candidates;
     pub use crate::adaptor::gateway::agent_session::agent_session_repository::LocalAgentSessionRepository;
-    pub use crate::adaptor::gateway::agent_session::agent_session_repository::OPEN_SESSION_LIFECYCLE_EVENT_TYPES;
     pub use crate::adaptor::gateway::agent_session::provider_agent_launch_gateway::digest;
     pub use crate::adaptor::gateway::agent_session::provider_agent_launch_gateway::LocalProviderAgentLaunchGateway;
     pub use crate::adaptor::gateway::agent_session::provider_availability_gateway::LocalProviderExecutableProbeGateway;
@@ -625,6 +637,7 @@ pub mod sessions {
     pub use crate::adaptor::gateway::agent_session::session_facts::read_session_records;
     pub use crate::adaptor::gateway::agent_session::session_facts::SessionContextReadError;
     pub use crate::adaptor::gateway::agent_session::session_facts::SessionLocation;
+    pub use crate::adaptor::gateway::local_event_store::node_events::provider_session_tree_heads;
     pub use crate::domain::agent_session::aggregates::agent_session::AgentSession;
     pub use crate::domain::agent_session::aggregates::agent_session::AgentSessionAvailability;
     pub use crate::domain::agent_session::aggregates::agent_session::AgentSessionInitialInstructionOutcome;
@@ -647,6 +660,7 @@ pub mod sessions {
     pub use crate::domain::agent_session::provider_history_gateway::AgentSessionHistoryMetadata;
     pub use crate::domain::agent_session::provider_history_gateway::AgentSessionOwnershipQuery;
     pub use crate::domain::agent_session::provider_history_gateway::ProviderSessionTitleEntry;
+    pub use crate::domain::agent_session::provider_launch::InitialSessionLaunch;
     pub use crate::domain::agent_session::provider_launch::ProviderLaunchOptions;
     pub use crate::domain::agent_session::provider_launch::ProviderSessionLaunch;
     pub use crate::domain::agent_session::provider_launch_gateway::PreparedProviderLaunch;
@@ -661,6 +675,20 @@ pub mod sessions {
     pub use crate::domain::agent_session::repository::AgentSessionRepository;
     pub use crate::domain::agent_session::repository::AgentSessionRepositoryError;
     pub use crate::domain::agent_session::repository::VersionedAgentSession;
+    pub use crate::domain::agent_session::test_helpers::{
+        launch_with_options, resume_with_options,
+    };
+    pub fn delegate_origin(
+        parent: &str,
+        child: &str,
+    ) -> crate::domain::workflow::SessionContinuationOrigin {
+        use crate::domain::workflow::{NodeExecutionId, SessionContinuationOrigin};
+        SessionContinuationOrigin::DelegateChild {
+            parent: NodeExecutionId::new(parent.into()).unwrap(),
+            child: NodeExecutionId::new(child.into()).unwrap(),
+        }
+    }
+    pub use crate::domain::agent_session::test_helpers::resume_launch;
     pub use crate::usecase::agent_session::agent_session_history::AgentSessionHistoryCandidateDto;
     pub use crate::usecase::agent_session::agent_session_history::AgentSessionHistoryPageDto;
     pub use crate::usecase::agent_session::agent_session_history::AgentSessionHistoryQueryError;
@@ -688,12 +716,11 @@ pub mod sessions {
     pub use crate::usecase::agent_session::agent_session_launch::ProviderAgentRuntime;
     pub use crate::usecase::agent_session::agent_session_launch::StartedExecutionTreeRegistrar;
     pub use crate::usecase::agent_session::agent_session_launch::StartedExecutionTreeRegistrationError;
-    pub use crate::usecase::agent_session::agent_session_launch::WorkflowAgentSessionLaunchRequest;
     pub use crate::usecase::agent_session::agent_session_launch::WorktreeMutationAdmission;
     pub use crate::usecase::agent_session::agent_session_lifecycle::AgentSessionGarbageCollectionOutcome;
     pub use crate::usecase::agent_session::agent_session_lifecycle::AgentSessionLifecycleUsecase;
-    pub use crate::usecase::agent_session::agent_session_lifecycle::AgentSessionLifecycleUsecaseError;
     pub use crate::usecase::agent_session::agent_session_lifecycle::AgentSessionOpenOutcome;
+    pub use crate::usecase::agent_session::agent_session_lifecycle_error::AgentSessionLifecycleUsecaseError;
     pub use crate::usecase::agent_session::agent_session_query::AgentSessionItemDto;
     pub use crate::usecase::agent_session::agent_session_query::AgentSessionLifecycleDto;
     pub use crate::usecase::agent_session::agent_session_query::AgentSessionOperationsDto;
@@ -1033,7 +1060,9 @@ pub mod workflow {
         )
     }
     pub use crate::usecase::workflow::test_helpers::FakeDefinitionRepository;
-    pub use crate::usecase::workflow::test_helpers::NoopArchiveRepository;
+    pub use crate::usecase::workflow::test_helpers::{
+        NoopArchiveRepository, RecordingWorkflowAgentSessions, EFFECT_AGENT_SESSION_ID,
+    };
     pub use crate::usecase::workflow::test_support::{
         NoopEditorLauncherGateway, NoopEditorSettingsGateway,
     };
@@ -1071,18 +1100,17 @@ pub mod workflow {
     pub use crate::adaptor::gateway::workflow::fact_codec::event_type;
     pub use crate::adaptor::gateway::workflow::fact_log::append_fact_batch_for_seed;
     pub use crate::adaptor::gateway::workflow::fact_log::append_pending_rows;
-    pub use crate::adaptor::gateway::workflow::fact_log::append_single_fact;
     pub use crate::adaptor::gateway::workflow::fact_log::fold_tree_from;
     pub use crate::adaptor::gateway::workflow::fact_log::list_tree_ids;
     pub use crate::adaptor::gateway::workflow::fact_log::node_meta_from_row;
     pub use crate::adaptor::gateway::workflow::fact_log::pending_single_fact;
-    pub use crate::adaptor::gateway::workflow::fact_log::read_records_for_event_types;
     pub use crate::adaptor::gateway::workflow::fact_log::read_tree_records;
     pub use crate::adaptor::gateway::workflow::fact_log::read_tree_records_from;
     pub use crate::adaptor::gateway::workflow::fact_log::resolve_unknown_append;
     pub use crate::adaptor::gateway::workflow::fact_log::FactLogReadBackend;
     pub use crate::adaptor::gateway::workflow::fact_log::FactReadError;
     pub use crate::adaptor::gateway::workflow::fact_log::PendingFactRow;
+    pub use crate::adaptor::gateway::workflow::fact_log::{append_facts, append_single_fact};
     pub use crate::adaptor::gateway::workflow::lua::field_span::MAX_SPAN_SOURCE_BYTES;
     pub use crate::adaptor::gateway::workflow::lua::handle;
     pub use crate::adaptor::gateway::workflow::lua::load_lua_workflow;
@@ -1108,10 +1136,6 @@ pub mod workflow {
     pub use crate::adaptor::gateway::workflow::lua::HANDLE_SOURCE;
     pub use crate::adaptor::gateway::workflow::lua::MAX_HOST_ARENA_ENTRIES;
     pub use crate::adaptor::gateway::workflow::node_process::WorkflowNodeProcesses;
-    pub use crate::adaptor::gateway::workflow::node_session_boundary::NodeSessionInfo;
-    pub use crate::adaptor::gateway::workflow::node_session_boundary::ProviderWorkflowAgentSessionPort;
-    pub use crate::adaptor::gateway::workflow::node_session_boundary::WorkflowAgentSessionPort;
-    pub use crate::adaptor::gateway::workflow::node_session_boundary::WorkflowSessionLaunchConfig;
     pub use crate::adaptor::gateway::workflow::runtime_command_gateway::WorkflowRuntimeCommandGateway;
     pub use crate::adaptor::gateway::workflow::runtime_command_gateway::WorkflowRuntimeCommandGatewayDeps;
     pub use crate::adaptor::gateway::workflow::runtime_resolver::resolve_workflow_by_name;
@@ -1135,18 +1159,42 @@ pub mod workflow {
     pub use crate::adaptor::gateway::workflow::workflow_host::current_timestamp;
     pub use crate::adaptor::gateway::workflow::workflow_host::output_limit::MAX_OUTPUT_SIZE;
     pub use crate::adaptor::gateway::workflow::workflow_host::output_limit::TRUNCATION_MARKER;
+    pub use crate::domain::workflow::entities::workflow_execution::test_helpers::{
+        instruction_for, prepared_for_node,
+    };
+    pub use crate::domain::workflow::value_objects::{
+        ConversationInheritance, InheritedWorktree, SessionInheritedFact,
+    };
+    pub use crate::domain::workspace_tree::ExecutionTreeFold;
+    pub fn replay_start_for_test(
+        tree: &mut crate::domain::workflow::entities::workflow_execution::ExecutionTree,
+        meta: &crate::domain::workflow::NodeFactMeta,
+        fact: &crate::domain::workflow::StartedFact,
+        timestamp: f64,
+    ) -> Result<(), String> {
+        tree.replay_started_fact(meta, fact, timestamp)
+    }
+    pub async fn folded_session_tree(
+        backend: &FactLogReadBackend,
+        tree: &str,
+    ) -> crate::domain::workspace_tree::FoldedExecutionTree {
+        let records = read_tree_records_from(backend, tree).await.unwrap();
+        ExecutionTreeFold::from_records(tree, &records)
+            .unwrap()
+            .unwrap()
+            .1
+    }
 
     pub use crate::adaptor::gateway::workflow::test_helpers::ConfiguredWorktreeGateway;
     pub use crate::adaptor::gateway::workflow::workflow_host::WorkflowRuntimeDependencies;
-    pub use crate::adaptor::gateway::workflow::worktree_context::execution_worktree_path;
     pub use crate::adaptor::gateway::workflow::worktree_context::workspace_worktree_path_with;
     pub use crate::adaptor::gateway::workflow::worktree_context::StoredWorkspaceWorktreePathQuery;
-    pub use crate::adaptor::gateway::workflow::worktree_context::WorktreeContextReadError;
     pub use crate::adaptor::gateway::workflow::worktree_gateway::canonicalize_managed_worktree_path_inner;
     pub use crate::adaptor::gateway::workflow::worktree_gateway::normalize_worktree_filter_path;
     pub use crate::adaptor::gateway::workflow::worktree_gateway::PassthroughManagedWorktreeGateway;
     pub use crate::adaptor::gateway::workflow::worktree_gateway::RepositoryIsolatedWorktreeGateway;
     pub use crate::adaptor::presenter::workflow::workflow_execution_to_view;
+    pub use crate::domain::agent_session::ConversationContinuity;
     pub use crate::domain::workflow::entities::workflow_execution::delegate::DelegateInjection;
     pub use crate::domain::workflow::entities::workflow_execution::AppliedNodeCompletionHandshake;
     pub use crate::domain::workflow::entities::workflow_execution::ExecutionAdvanceDecision;
@@ -1157,6 +1205,13 @@ pub mod workflow {
     pub use crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecution;
     pub use crate::domain::workflow::entities::workflow_execution::TransitionOutcome;
     pub use crate::domain::workflow::entities::workflow_execution::WorkflowDefaults;
+    pub use crate::domain::workflow::entities::workflow_execution::{
+        test_helpers::{continuation, node_session_launch, prepared_session},
+        SessionContinuation, SessionResumeOwner,
+    };
+    pub use crate::domain::workflow::entities::workflow_execution::{
+        AttemptRestartGrounds, LeafLaunch,
+    };
     pub use crate::domain::workflow::error::{WorkflowError, WorkflowTechnicalFailure};
     pub use crate::domain::workflow::gateway::ManagedWorktreeService;
     pub use crate::domain::workflow::gateway::NodeProcessReader;
@@ -1167,7 +1222,6 @@ pub mod workflow {
     pub use crate::domain::workflow::repository::WorkflowDefinitionRepository;
     pub use crate::domain::workflow::repository::WorkflowStartupRepository;
     pub use crate::domain::workflow::services::command_output::command_artifact;
-    pub use crate::domain::workflow::services::fact_replay::derive_session_facts;
     pub use crate::domain::workflow::services::fact_replay::fold_execution_tree;
     pub use crate::domain::workflow::services::fact_replay::tree_fold_count;
     pub use crate::domain::workflow::services::fact_replay::without_tree_fold;
@@ -1212,10 +1266,11 @@ pub mod workflow {
     pub use crate::domain::workflow::value_objects::execution_metadata::ExecutionStatusFilter;
     pub use crate::domain::workflow::value_objects::execution_metadata::WorkflowExecutionSummary;
     pub use crate::domain::workflow::value_objects::facet::FacetKind as facet_FacetKind;
+    pub use crate::domain::workflow::PreparedNodeSession;
     pub use crate::domain::workflow::{CommandOutput, WorkflowValue};
-    pub use crate::domain::workflow::{
-        IsolatedWorktreeService, NodeSessionLaunch, NodeSessionService,
-    };
+    pub use crate::domain::workflow::{IsolatedWorktreeService, NodeSessionLaunch};
+    pub use crate::usecase::agent_session::WorkflowNodeSessions;
+    pub use crate::usecase::workflow::NodeSessionService;
     pub fn new_definition_id() -> crate::domain::workflow::NodeDefinitionId {
         crate::domain::workflow::NodeDefinitionIdSource::next_id(
             &crate::adaptor::gateway::workflow::runtime_command_gateway::NodeDefinitionIds,
@@ -1224,6 +1279,7 @@ pub mod workflow {
     pub use crate::domain::workflow::{Facet, WorkflowDefinition};
     pub use crate::domain::workflow::{WorkflowDefinitionContent, WorkflowDefinitionName};
 
+    pub use crate::domain::agent_session::{AgentSessionActivity, SessionActivity};
     pub use crate::domain::workflow::value_objects::failure::NodeExecutionFailureKind;
     pub use crate::domain::workflow::value_objects::ids::ExecutionTreeId;
     pub use crate::domain::workflow::value_objects::node_execution::ExecutionParentRef;
@@ -1232,7 +1288,6 @@ pub mod workflow {
     pub use crate::domain::workflow::value_objects::node_execution::NodeExecutionStatus;
     pub use crate::domain::workflow::value_objects::node_execution::NodeProcessPresence;
     pub use crate::domain::workflow::value_objects::node_fact::AgentActivityObservedFact;
-    pub use crate::domain::workflow::value_objects::node_fact::AgentSessionActivity;
     pub use crate::domain::workflow::value_objects::node_fact::ArchiveRequestedFact;
     pub use crate::domain::workflow::value_objects::node_fact::ArtifactProducedFact;
     pub use crate::domain::workflow::value_objects::node_fact::CommandSpawnedFact;
@@ -1254,9 +1309,10 @@ pub mod workflow {
     pub use crate::domain::workflow::value_objects::worktree_origin::IsolatedWorktree;
     pub use crate::domain::workflow::{
         NodeDefinitionId, NodeExecutionId, PendingNodeFact, ResolvedWorkflowDefinition,
+        SessionContinuationOrigin,
     };
     pub use crate::usecase::workflow::command::approval::ApprovalCommand;
-    pub use crate::usecase::workflow::command::retry_node::ResumeSessionNodeCommand;
+    pub use crate::usecase::workflow::command::retry_node::ResumeSessionCommand;
     pub use crate::usecase::workflow::command::retry_node::RetryNodeCommand;
     pub use crate::usecase::workflow::command::start_execution::StartExecutionCommand;
     pub use crate::usecase::workflow::command::submit_output::SubmitOutputArtifact;
@@ -1420,8 +1476,6 @@ pub mod fixtures {
     pub use crate::usecase::test_helpers::Files as watcher_Files;
 
     pub use crate::adaptor::gateway::workflow::test_helpers::predicate_yaml as fixtures_adaptor_gateway_workflow_diagnostics_predicate_yaml;
-    pub use crate::adaptor::gateway::workflow::test_helpers::RecordingWorkflowAgentSessions as adaptor_gateway_workflow_workflow_host_RecordingWorkflowAgentSessions;
-    pub use crate::adaptor::gateway::workflow::test_helpers::EFFECT_AGENT_SESSION_ID as adaptor_gateway_workflow_workflow_host_EFFECT_AGENT_SESSION_ID;
     pub use crate::usecase::repository_state::test_helpers::counting_service as repository_state_counting_service;
 
     pub use crate::usecase::repository_state::test_helpers::CountingScanner as repository_state_CountingScanner;

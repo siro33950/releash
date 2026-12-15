@@ -6,9 +6,9 @@ pub(crate) use agent_session::{
     derive_agent_session_operations, AgentSession, AgentSessionAvailability,
     AgentSessionInitialInstructionOutcome, AgentSessionInstructionError, AgentSessionLifecycle,
     AgentSessionLifecycleEvent, AgentSessionMutationOutcome, AgentSessionOpenAction,
-    AgentSessionOperations, AgentSessionProcessExitOutcome, AgentSessionRecoveryResult,
-    AgentSessionRemovalAuthorization, AgentSessionTreeLocation, AgentSessionTreeLocationError,
-    ManagedPtyPresence,
+    AgentSessionOperations, AgentSessionProcessAction, AgentSessionProcessExitOutcome,
+    AgentSessionRecoveryResult, AgentSessionRemovalAuthorization, AgentSessionTreeLocation,
+    AgentSessionTreeLocationError, AuthorizedResume, ContinuationDelivery, ManagedPtyPresence,
 };
 pub(crate) use provider_registry::{
     ProviderAvailability, ProviderExecutable, ProviderRegistry, ProviderRegistryEntry,

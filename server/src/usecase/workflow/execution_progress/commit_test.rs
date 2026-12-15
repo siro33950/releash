@@ -1,5 +1,6 @@
 use super::*;
-use crate::domain::workflow::{NodeExecutionId, NodeSessionLaunch, NodeSessionService};
+use crate::domain::workflow::{NodeExecutionId, NodeSessionLaunch};
+use crate::usecase::workflow::NodeSessionService;
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
@@ -10,13 +11,22 @@ struct Sessions {
 
 #[async_trait::async_trait]
 impl NodeSessionService for Sessions {
-    async fn prepare(&self, _: &NodeSessionLaunch) -> Result<String, WorkflowError> {
+    async fn prepare(
+        &self,
+        _: &NodeSessionLaunch,
+    ) -> Result<crate::domain::workflow::PreparedNodeSession, WorkflowError> {
         unreachable!()
     }
-    async fn activate(&self, _: &str, _: &NodeExecutionId) -> Result<(), WorkflowError> {
+    async fn activate(
+        &self,
+        _: &crate::domain::workflow::PreparedNodeSession,
+    ) -> Result<(), WorkflowError> {
         unreachable!()
     }
-    async fn rollback(&self, _: &str, _: &NodeExecutionId) -> Result<(), WorkflowError> {
+    async fn rollback(
+        &self,
+        _: &crate::domain::workflow::PreparedNodeSession,
+    ) -> Result<(), WorkflowError> {
         unreachable!()
     }
     async fn resume(&self, _: &str, _: &NodeExecutionId) -> Result<(), WorkflowError> {
@@ -24,9 +34,7 @@ impl NodeSessionService for Sessions {
     }
     async fn dispatch_continuation(
         &self,
-        _: &str,
-        _: &NodeExecutionId,
-        _: &str,
+        _: &crate::domain::workflow::entities::workflow_execution::SessionContinuation,
     ) -> Result<(), WorkflowError> {
         unreachable!()
     }
@@ -136,13 +144,13 @@ async fn test_実行木の記録_保存成功後だけ終端sessionを停止し�
         );
         progress.sessions = sessions.clone();
         let mut before = execution_from_definition(workflow("wf", vec![codex_session("main")]));
+        before.id = "00000000-0000-4000-8000-000000000001".into();
         let started = before
             .start_root(&mut id_source(), &mut new_definition_id, 1.0)
             .unwrap();
         let meta = started.facts[0].meta.clone();
         let node = &meta.node_execution_id;
-        before
-            .attach_node_session(node, "agent".into(), 1.0)
+        before.attach_prepared_session(&crate::domain::workflow::entities::workflow_execution::test_helpers::prepared_for_node(&before,node, "agent".into()),1.0)
             .unwrap();
         let mut after = before.clone();
         for signal in [NodeCompletionSignal::Submit, NodeCompletionSignal::Stop] {

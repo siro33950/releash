@@ -151,13 +151,17 @@ impl crate::domain::workflow::IsolatedWorktreeService for RepositoryIsolatedWork
             .map_err(isolated_worktree_error)
     }
 
-    async fn exists(&self, worktree_path: &str) -> Result<bool, WorkflowError> {
+    async fn exists(
+        &self,
+        worktree_path: &str,
+    ) -> Result<bool, crate::domain::failure::TechnicalFailure> {
         match std::fs::metadata(worktree_path) {
             Ok(metadata) => Ok(metadata.is_dir()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(WorkflowError::technical(format!(
-                "read execution worktree: {error}"
-            ))),
+            Err(error) => Err(crate::domain::failure::TechnicalFailure {
+                nature: crate::domain::failure::TechnicalFailureNature::Other,
+                message: format!("read execution worktree: {error}"),
+            }),
         }
     }
 

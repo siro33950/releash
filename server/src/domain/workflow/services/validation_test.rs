@@ -477,6 +477,7 @@ pub(crate) mod tests {
         NodeDefinition {
             name: name.to_string(),
             kind: NodeKind::Session(SessionSpec {
+                lifetime: Default::default(),
                 provider: ProviderKind::Claude,
                 model: None,
                 permission: None,

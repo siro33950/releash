@@ -1,9 +1,9 @@
+use crate::domain::agent_session::AgentSessionActivity;
 use crate::domain::provider_lifecycle::{
     ProviderKind, ProviderLifecycleBinding, ProviderLifecycleEvent, ProviderLifecycleOutcome,
     ProviderLifecycleRejection, ProviderLifecycleReplayError, ProviderLifecycleScope,
     ProviderLifecycleSignal, ProviderLifecycleSlotId, ProviderLifecycleUnavailableReason,
 };
-use crate::domain::workflow::AgentSessionActivity;
 
 fn scope(session_id: &str) -> ProviderLifecycleScope {
     ProviderLifecycleScope::new(session_id).unwrap()

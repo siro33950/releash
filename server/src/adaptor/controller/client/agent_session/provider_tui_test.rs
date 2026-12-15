@@ -792,6 +792,7 @@ fn send_dispatch(
         WorkspaceIdentity::new("/repo"),
         "/repo",
         ProviderKind::Claude,
+        Default::default(),
         AgentSessionTreeLocation::session_tree_root("session").unwrap(),
     )
     .unwrap();

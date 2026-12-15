@@ -31,14 +31,19 @@ pub enum ProviderSessionLaunchError {
     ProviderSessionIdMissing,
 }
 
-impl ProviderSessionLaunch {
+/// 新しい会話で始める起動の内容。provider の会話の ID も、model と権限も持たない。
+///
+/// model と権限は、AgentSession が自分の値を持たせる（`AgentSession::initial_launch`）。
+/// 会話を再開する起動の内容は、この型では表せない。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InitialSessionLaunch {
+    initial_instruction: Option<String>,
+}
+
+impl InitialSessionLaunch {
     #[allow(non_upper_case_globals)]
     pub const New: Self = Self {
-        mode: ProviderSessionLaunchMode::New,
-        options: ProviderLaunchOptions {
-            model: None,
-            permission: None,
-        },
+        initial_instruction: None,
     };
 
     pub fn new_with_initial_instruction(
@@ -49,12 +54,31 @@ impl ProviderSessionLaunch {
             return Err(ProviderSessionLaunchError::InitialInstructionMissing);
         }
         Ok(Self {
-            mode: ProviderSessionLaunchMode::NewWithInitialInstruction(initial_instruction),
-            options: ProviderLaunchOptions::default(),
+            initial_instruction: Some(initial_instruction),
         })
     }
 
-    pub fn resume(
+    pub(crate) fn initial_instruction(&self) -> Option<&str> {
+        self.initial_instruction.as_deref()
+    }
+}
+
+impl ProviderSessionLaunch {
+    /// 新しい会話で始める起動の内容。`AgentSession::initial_launch` だけが作る。
+    pub(in crate::domain::agent_session) fn initial(launch: InitialSessionLaunch) -> Self {
+        Self {
+            mode: match launch.initial_instruction {
+                Some(initial_instruction) => {
+                    ProviderSessionLaunchMode::NewWithInitialInstruction(initial_instruction)
+                }
+                None => ProviderSessionLaunchMode::New,
+            },
+            options: ProviderLaunchOptions::default(),
+        }
+    }
+
+    /// 会話を再開する起動の内容。`AgentSession::resume_launch` だけが作る。
+    pub(in crate::domain::agent_session) fn resume(
         provider_session_id: impl Into<String>,
     ) -> Result<Self, ProviderSessionLaunchError> {
         let provider_session_id = provider_session_id.into();
@@ -67,7 +91,11 @@ impl ProviderSessionLaunch {
         })
     }
 
-    pub fn with_options(mut self, options: ProviderLaunchOptions) -> Self {
+    /// model と権限を持たせる。AgentSession だけが、自分の値を持たせる。
+    pub(in crate::domain::agent_session) fn with_options(
+        mut self,
+        options: ProviderLaunchOptions,
+    ) -> Self {
         self.options = options;
         self
     }

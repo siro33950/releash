@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::domain::workflow::WorkflowError;
 use crate::usecase::agent_session::{AgentSessionRenameError, AgentSessionRenameExecutor};
 
-use super::command::{ApprovalCommand, ResumeSessionNodeCommand, RetryNodeCommand};
+use super::command::{ApprovalCommand, RetryNodeCommand};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ApproveWorkspaceNodeCommand {
     pub worktree_path: String,
@@ -12,12 +12,6 @@ pub(crate) struct ApproveWorkspaceNodeCommand {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RetryWorkspaceNodeCommand {
-    pub worktree_path: String,
-    pub node_id: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ResumeWorkspaceSessionNodeCommand {
     pub worktree_path: String,
     pub node_id: String,
 }
@@ -61,12 +55,6 @@ pub(crate) trait WorkspaceNodeActionResolver: Send + Sync {
         node_id: &str,
     ) -> Result<WorkspaceNodeRetryTarget, WorkflowError>;
 
-    async fn resolve_session_resume_target(
-        &self,
-        worktree_path: &str,
-        node_id: &str,
-    ) -> Result<ResumeSessionNodeCommand, WorkflowError>;
-
     async fn resolve_session_rename_target(
         &self,
         worktree_path: &str,
@@ -78,10 +66,6 @@ pub(crate) trait WorkspaceNodeActionResolver: Send + Sync {
 pub(crate) trait WorkspaceNodeWorkflowCommandExecutor: Send + Sync {
     async fn approve_node(&self, command: ApprovalCommand) -> Result<(), WorkflowError>;
     async fn retry_node(&self, command: RetryNodeCommand) -> Result<(), WorkflowError>;
-    async fn resume_session_node(
-        &self,
-        command: ResumeSessionNodeCommand,
-    ) -> Result<(), WorkflowError>;
 }
 
 pub(crate) struct WorkspaceNodeCommandUsecase {
@@ -137,17 +121,6 @@ impl WorkspaceNodeCommandUsecase {
                 node_execution_id: target.node_execution_id,
             })
             .await
-    }
-
-    pub(crate) async fn resume_workspace_session_node(
-        &self,
-        command: ResumeWorkspaceSessionNodeCommand,
-    ) -> Result<(), WorkflowError> {
-        let target = self
-            .resolver
-            .resolve_session_resume_target(&command.worktree_path, &command.node_id)
-            .await?;
-        self.workflows.resume_session_node(target).await
     }
 
     pub(crate) async fn rename_workspace_session_node(

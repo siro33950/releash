@@ -8,9 +8,9 @@ pub struct RetryNodeCommand {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResumeSessionNodeCommand {
+pub struct ResumeSessionCommand {
     pub execution_id: String,
-    pub node_execution_id: String,
+    pub session_id: String,
 }
 
 #[derive(Clone)]

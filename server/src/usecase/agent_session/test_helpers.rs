@@ -231,6 +231,9 @@ pub fn provider_runtime(
 pub struct RecordingStartedExecutionTrees {
     pub operation_lock: Arc<tokio::sync::Mutex<()>>,
     pub tree_ids: Mutex<Vec<String>>,
+    pub resume_owner:
+        Option<crate::domain::workflow::entities::workflow_execution::SessionResumeOwner>,
+    pub resume_requests: Mutex<Vec<(String, String)>>,
     pub failure: Option<StartedExecutionTreeRegistrationError>,
 }
 
@@ -280,6 +283,25 @@ impl crate::usecase::agent_session::agent_session_launch::AgentSessionExecutionT
         Ok(self.operation_lock.clone().lock_owned().await)
     }
 
+    async fn resume_session(
+        &self,
+        tree_id: &str,
+        session_id: &str,
+    ) -> Result<
+        crate::domain::workflow::entities::workflow_execution::SessionResumeOwner,
+        crate::domain::workflow::WorkflowError,
+    > {
+        use crate::domain::workflow::entities::workflow_execution::SessionResumeOwner;
+        self.resume_requests
+            .lock()
+            .unwrap()
+            .push((tree_id.into(), session_id.into()));
+        Ok(self
+            .resume_owner
+            .clone()
+            .unwrap_or(SessionResumeOwner::AgentSession))
+    }
+
     async fn restore_execution_tree(
         &self,
         _: &str,
@@ -294,8 +316,10 @@ pub fn started_execution_trees() -> Arc<RecordingStartedExecutionTrees> {
 
 #[cfg(test)]
 pub struct FailingSaveRepository {
+    pub observations: Mutex<Vec<crate::domain::agent_session::AcceptedActivityObservation>>,
     pub save_success: AtomicBool,
     pub stored: Mutex<Option<VersionedAgentSession>>,
+    pub find_calls: AtomicUsize,
     pub create_calls: AtomicUsize,
     pub atomic_create_calls: AtomicUsize,
     pub atomic_create_failure: Mutex<Option<AgentSessionRepositoryError>>,
@@ -319,8 +343,10 @@ impl FailingSaveRepository {
     pub fn new(mut session: AgentSession) -> Self {
         session.take_uncommitted_events();
         Self {
+            observations: Mutex::default(),
             stored: Mutex::new(Some(VersionedAgentSession::restored(session, 1))),
             save_success: AtomicBool::new(false),
+            find_calls: AtomicUsize::new(0),
             create_calls: AtomicUsize::new(0),
             atomic_create_calls: AtomicUsize::new(0),
             atomic_create_failure: Mutex::new(None),
@@ -373,9 +399,48 @@ impl AgentSessionRepository for FailingSaveRepository {
         &self,
         _session_id: &str,
     ) -> Result<Option<VersionedAgentSession>, AgentSessionRepositoryError> {
+        self.find_calls.fetch_add(1, Ordering::SeqCst);
         Ok(self.stored.lock().unwrap().clone())
     }
 
+    async fn find_for_activity(
+        &self,
+        id: &str,
+    ) -> Result<
+        Option<crate::domain::agent_session::SessionActivityRecording>,
+        AgentSessionRepositoryError,
+    > {
+        let Some(stored) = self.find(id).await? else {
+            return Ok(None);
+        };
+        let session = stored.session();
+        let fact = self.observations.lock().unwrap().last().map(|o| {
+            crate::domain::workflow::NodeFact::AgentActivityObserved(
+                crate::domain::workflow::AgentActivityObservedFact {
+                    activity: o.activity(),
+                },
+            )
+        });
+        Ok(Some(
+            crate::domain::agent_session::SessionActivityRecording::restore(
+                id.into(),
+                session.tree_location().clone(),
+                session.workspace().clone(),
+                fact.iter(),
+            ),
+        ))
+    }
+    async fn save_activity(
+        &self,
+        observation: crate::domain::agent_session::AcceptedActivityObservation,
+        _: &str,
+    ) -> Result<(), AgentSessionRepositoryError> {
+        if !self.save_success.load(Ordering::SeqCst) {
+            return Err(AgentSessionRepositoryError::Unavailable);
+        }
+        self.observations.lock().unwrap().push(observation);
+        Ok(())
+    }
     async fn save(
         &self,
         _session: VersionedAgentSession,
@@ -834,6 +899,7 @@ pub fn launch_usecase_with_tree_registrar(
         tokio::sync::mpsc::unbounded_channel().0,
         crate::usecase::workspace_tree::test_support::TestWorkspaceTreeRepository::new(),
         crate::usecase::workspace_state::test_support::test_session_tabs(),
+        Arc::new(crate::usecase::workflow::test_helpers::TestWorkflowServices),
     )
 }
 

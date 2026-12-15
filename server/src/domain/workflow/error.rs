@@ -24,6 +24,10 @@ pub enum WorkflowError {
     InvalidState(String),
     NotFound(String),
     UnauthorizedApprovalTarget(String),
+    /// 実行木が、Session の再開を受け付けなかった。中身は、受け付けなかった理由である。
+    SessionResumeRejected(
+        crate::domain::workflow::entities::workflow_execution::SessionResumeRejection,
+    ),
 }
 
 /// 技術的な失敗の中身。失敗を生んだ外側が作り、応答や失敗の記録に変える外側が読む。
@@ -31,6 +35,12 @@ pub enum WorkflowError {
 pub enum WorkflowTechnicalFailure {
     Failure(crate::domain::failure::TechnicalFailure),
     Store(crate::domain::failure::StorageFailure),
+}
+
+impl From<crate::domain::failure::TechnicalFailure> for WorkflowError {
+    fn from(failure: crate::domain::failure::TechnicalFailure) -> Self {
+        Self::Technical(failure.into())
+    }
 }
 
 impl From<crate::domain::failure::TechnicalFailure> for WorkflowTechnicalFailure {
@@ -108,6 +118,7 @@ impl std::fmt::Display for WorkflowError {
             Self::UnauthorizedApprovalTarget(msg) => {
                 write!(f, "unauthorized_approval_target: {msg}")
             }
+            Self::SessionResumeRejected(rejection) => write!(f, "invalid_state: {rejection}"),
         }
     }
 }

@@ -1,6 +1,6 @@
 use super::super::ProviderLifecycleInputError;
 use super::{ProviderKind, ProviderLifecycleScope};
-use crate::domain::workflow::AgentSessionActivity;
+use crate::domain::agent_session::AgentSessionActivity;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderLifecycleSignal {

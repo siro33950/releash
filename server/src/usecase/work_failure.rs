@@ -148,9 +148,10 @@ impl From<&crate::domain::workflow::error::WorkflowError> for Failure {
             E::Technical(error) => Failure::from(error),
             E::Editor(error) => Failure::from(error),
             E::CorruptStoredState(_) => Failure::Technical(TechnicalFailureNature::Other),
-            E::IncompatibleStoredEvent(_) | E::InvalidState(_) | E::AgentSessionRejected(_) => {
-                Failure::Business(BusinessFailure::Other)
-            }
+            E::IncompatibleStoredEvent(_)
+            | E::InvalidState(_)
+            | E::SessionResumeRejected(_)
+            | E::AgentSessionRejected(_) => Failure::Business(BusinessFailure::Other),
             E::Validation(_) | E::NoNodes | E::Diagnostics(_) => {
                 Failure::Business(BusinessFailure::Other)
             }
@@ -481,6 +482,18 @@ impl From<&crate::domain::agent_session::ProviderExecutableProbeGatewayError> fo
 #[path = "work_failure_test.rs"]
 mod work_failure_tests;
 
+impl From<&crate::usecase::agent_session::AgentSessionInitialInstructionError> for Failure {
+    fn from(error: &crate::usecase::agent_session::AgentSessionInitialInstructionError) -> Self {
+        use crate::usecase::agent_session::AgentSessionInitialInstructionError as E;
+        match error {
+            E::Store(error) | E::Conflict(error) => Failure::from(error),
+            E::InvalidInput | E::NotFound => Failure::Business(BusinessFailure::Other),
+            E::StorageUnavailable => Failure::Technical(TechnicalFailureNature::Transient),
+            E::Corrupt => Failure::Technical(TechnicalFailureNature::Other),
+        }
+    }
+}
+
 impl From<&crate::usecase::agent_session::AgentSessionLaunchUsecaseError> for Failure {
     fn from(error: &crate::usecase::agent_session::AgentSessionLaunchUsecaseError) -> Self {
         use crate::usecase::agent_session::AgentSessionLaunchUsecaseError as E;
@@ -492,6 +505,7 @@ impl From<&crate::usecase::agent_session::AgentSessionLaunchUsecaseError> for Fa
             E::ProviderUnavailable | E::InvalidInput => Failure::Business(BusinessFailure::Other),
             E::StorageUnavailable => Failure::Technical(TechnicalFailureNature::Transient),
             E::Corrupt => Failure::Technical(TechnicalFailureNature::Other),
+            E::Resume(error) => Failure::from(error),
         }
     }
 }

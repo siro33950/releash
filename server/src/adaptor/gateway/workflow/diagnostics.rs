@@ -537,13 +537,13 @@ fn parse_shape_diagnostics(
             check_allowed_fields(
                 session,
                 &session_path,
-                &["provider", "model", "permission", "facets"],
+                &["provider", "model", "permission", "lifetime", "facets"],
                 span_map,
                 workflow_name,
                 Some(node_name),
                 &mut diagnostics,
             );
-            check_session_permission(
+            check_session_options(
                 session,
                 &session_path,
                 span_map,
@@ -852,7 +852,7 @@ fn check_child_body_shape(
     }
     if let Some(session) = body.get("session").and_then(serde_json::Value::as_object) {
         let session_path = format!("{body_path}.session");
-        check_session_permission(
+        check_session_options(
             session,
             &session_path,
             span_map,
@@ -899,7 +899,7 @@ fn check_completion_shape(
     }
 }
 
-fn check_session_permission(
+fn check_session_options(
     session: &serde_json::Map<String, serde_json::Value>,
     session_path: &str,
     span_map: &YamlSpanMap,
@@ -907,32 +907,38 @@ fn check_session_permission(
     node_name: &str,
     diagnostics: &mut Vec<DiagnosticItem>,
 ) {
-    let Some(permission) = session.get("permission") else {
-        return;
-    };
-    let invalid = permission
-        .as_str()
-        .ok_or_else(|| "field 'permission' must be string".to_string())
-        .and_then(|value| {
-            value
-                .parse::<SessionPermission>()
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        })
-        .err();
-    if let Some(message) = invalid {
-        diagnostics.push(
-            DiagnosticItem::new(
-                "WFS002",
-                Severity::Error,
-                DiagnosticStage::ParseShape,
-                span_map.field_span(&format!("{session_path}.permission")),
-                message,
-            )
-            .workflow(workflow_name)
-            .node(node_name)
-            .field("permission"),
-        );
+    for field in ["permission", "lifetime"] {
+        let Some(value) = session.get(field) else {
+            continue;
+        };
+        let result = value
+            .as_str()
+            .ok_or_else(|| format!("field '{field}' must be string"))
+            .and_then(|text| {
+                if field == "permission" {
+                    text.parse::<SessionPermission>()
+                        .map(|_| ())
+                        .map_err(|error| error.to_string())
+                } else {
+                    text.parse::<crate::domain::workflow::SessionLifetime>()
+                        .map(|_| ())
+                        .map_err(|error| error.to_string())
+                }
+            });
+        if let Err(message) = result {
+            diagnostics.push(
+                DiagnosticItem::new(
+                    "WFS002",
+                    Severity::Error,
+                    DiagnosticStage::ParseShape,
+                    span_map.field_span(&format!("{session_path}.{field}")),
+                    message,
+                )
+                .workflow(workflow_name)
+                .node(node_name)
+                .field(field),
+            );
+        }
     }
 }
 

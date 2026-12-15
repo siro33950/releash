@@ -1,6 +1,6 @@
 use super::*;
 use crate::domain::failure::TechnicalFailureNature;
-use crate::domain::workflow::entities::workflow_execution::{LeafKind, LeafStart};
+use crate::domain::workflow::entities::workflow_execution::LeafKind;
 use crate::usecase::failure::{BusinessFailure, Failure};
 use std::sync::Mutex;
 
@@ -56,13 +56,10 @@ impl FakeStartup {
 }
 
 fn leaf(id: &str, kind: LeafKind) -> NodeStart {
-    NodeStart::Leaf(LeafStart {
-        node_execution_id: NodeExecutionId::new(id.into()).unwrap(),
-        node_name: "work".into(),
+    crate::domain::workflow::entities::workflow_execution::test_helpers::startup_leaf(
+        NodeExecutionId::new(id.into()).unwrap(),
         kind,
-        bindings: Vec::new(),
-        item: None,
-    })
+    )
 }
 
 #[async_trait::async_trait]

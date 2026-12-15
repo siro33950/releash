@@ -15,11 +15,11 @@ mod provider_lifecycle_ingress_tests {
     };
     use crate::domain::agent_session::aggregates::{AgentSession, AgentSessionTreeLocation};
     use crate::domain::agent_session::repository::VersionedAgentSession;
+    use crate::domain::agent_session::AgentSessionActivity;
     use crate::domain::provider_lifecycle::{
         ProviderKind, ProviderLifecycleIngressResult, ProviderLifecycleScope,
         ProviderLifecycleSignal, ProviderLifecycleSlotId, ProviderLifecycleUnavailableReason,
     };
-    use crate::domain::workflow::AgentSessionActivity;
     use crate::domain::workspace_tree::WorkspaceIdentity;
     use crate::usecase::agent_session::AgentSessionUsecase;
     use crate::usecase::test_helpers::TestCredentials as LocalProviderLifecycleCredentialGateway;
@@ -33,12 +33,14 @@ mod provider_lifecycle_ingress_tests {
             WorkspaceIdentity::new("/repo"),
             "/repo/worktree",
             ProviderKind::Codex,
+            Default::default(),
             workflow_location("workflow-1", "node-execution-1"),
         )
         .unwrap();
-        session.observe_activity(AgentSessionActivity::Working);
+
         session.take_uncommitted_events();
         let agent_repository = Arc::new(MemoryAgentSessions {
+            activity: Mutex::new(Some(AgentSessionActivity::Working)),
             stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
             fail_save: false,
             fail_activity_save: false,
@@ -129,7 +131,7 @@ mod provider_lifecycle_ingress_tests {
             revision_before_stop
         );
         assert_eq!(
-            agent_repository.stored.lock().unwrap().session().activity(),
+            agent_repository.activity.lock().unwrap().unwrap(),
             AgentSessionActivity::Working
         );
         assert!(notifier.worktree_paths.lock().unwrap().is_empty());
@@ -244,11 +246,13 @@ mod provider_lifecycle_ingress_tests {
             WorkspaceIdentity::new("/repo/worktree"),
             "/repo/worktree",
             ProviderKind::Codex,
+            Default::default(),
             session_location(id),
         )
         .unwrap();
         session.take_uncommitted_events();
         let repository = Arc::new(MemoryAgentSessions {
+            activity: Default::default(),
             stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
             fail_save: false,
             fail_activity_save: false,
@@ -338,11 +342,13 @@ mod provider_lifecycle_ingress_tests {
             WorkspaceIdentity::new("/repo"),
             "/repo/worktree",
             ProviderKind::Codex,
+            Default::default(),
             location,
         )
         .unwrap();
         session.take_uncommitted_events();
         let agent_repository = Arc::new(MemoryAgentSessions {
+            activity: Default::default(),
             stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
             fail_save: false,
             fail_activity_save: false,
@@ -428,7 +434,7 @@ mod provider_lifecycle_ingress_tests {
             revision_after_transition
         );
         assert_eq!(
-            agent_repository.stored.lock().unwrap().session().activity(),
+            agent_repository.activity.lock().unwrap().unwrap(),
             AgentSessionActivity::Working
         );
         assert!(transaction.commits.lock().unwrap().is_empty());
@@ -460,11 +466,13 @@ mod provider_lifecycle_ingress_tests {
             WorkspaceIdentity::new("/repo"),
             "/repo/worktree",
             ProviderKind::Codex,
+            Default::default(),
             session_location("agent-activity-save-failure"),
         )
         .unwrap();
         session.take_uncommitted_events();
         let agent_repository = Arc::new(MemoryAgentSessions {
+            activity: Default::default(),
             stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
             fail_save: false,
             fail_activity_save: true,
@@ -520,6 +528,7 @@ mod provider_lifecycle_ingress_tests {
             )
             .await
             .unwrap();
+        let before_activity = *agent_repository.activity.lock().unwrap();
         let before = agent_repository.stored.lock().unwrap().clone();
         let notifications_before = notifier.worktree_paths.lock().unwrap().clone();
 
@@ -545,7 +554,7 @@ mod provider_lifecycle_ingress_tests {
             ProviderLifecycleIngressUsecaseError::StorageUnavailable
         );
         let after = agent_repository.stored.lock().unwrap();
-        assert_eq!(after.session().activity(), before.session().activity());
+        assert_eq!(*agent_repository.activity.lock().unwrap(), before_activity);
         assert_eq!(after.revision(), before.revision());
         assert_eq!(
             notifier.worktree_paths.lock().unwrap().as_slice(),
@@ -561,12 +570,14 @@ mod provider_lifecycle_ingress_tests {
             WorkspaceIdentity::new("/repo"),
             "/repo/worktree",
             ProviderKind::Claude,
+            Default::default(),
             workflow_location("workflow-stop-failure", "node-stop-failure"),
         )
         .unwrap();
-        session.observe_activity(AgentSessionActivity::Working);
+
         session.take_uncommitted_events();
         let agent_repository = Arc::new(MemoryAgentSessions {
+            activity: Mutex::new(Some(AgentSessionActivity::Working)),
             stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
             fail_save: false,
             fail_activity_save: false,
@@ -641,7 +652,7 @@ mod provider_lifecycle_ingress_tests {
             ProviderLifecycleIngressResult::Applied
         );
         assert_eq!(
-            agent_repository.stored.lock().unwrap().session().activity(),
+            agent_repository.activity.lock().unwrap().unwrap(),
             AgentSessionActivity::AwaitingInstruction
         );
         assert_eq!(
@@ -677,11 +688,13 @@ mod provider_lifecycle_ingress_tests {
             WorkspaceIdentity::new("/repo"),
             "/repo/worktree",
             ProviderKind::Claude,
+            Default::default(),
             session_location("agent-standalone-stop"),
         )
         .unwrap();
         session.take_uncommitted_events();
         let agent_repository = Arc::new(MemoryAgentSessions {
+            activity: Default::default(),
             stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
             fail_save: false,
             fail_activity_save: false,
@@ -766,11 +779,13 @@ mod provider_lifecycle_ingress_tests {
             WorkspaceIdentity::new("/repo"),
             "/repo/worktree",
             ProviderKind::Codex,
+            Default::default(),
             session_location("agent-1"),
         )
         .unwrap();
         session.take_uncommitted_events();
         let agent_repository = Arc::new(MemoryAgentSessions {
+            activity: Default::default(),
             stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
             fail_save: false,
             fail_activity_save: false,
@@ -863,11 +878,13 @@ mod provider_lifecycle_ingress_tests {
             WorkspaceIdentity::new("/repo"),
             "/repo/worktree",
             ProviderKind::Codex,
+            Default::default(),
             session_location("agent-1"),
         )
         .unwrap();
         session.take_uncommitted_events();
         let agent_repository = Arc::new(MemoryAgentSessions {
+            activity: Default::default(),
             stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
             fail_save: true,
             fail_activity_save: false,
@@ -954,6 +971,7 @@ mod provider_lifecycle_ingress_tests {
             WorkspaceIdentity::new("/repo"),
             "/repo/worktree",
             ProviderKind::Codex,
+            Default::default(),
             session_location("agent-consistent"),
         )
         .unwrap();
@@ -963,6 +981,7 @@ mod provider_lifecycle_ingress_tests {
             .unwrap();
         session.take_uncommitted_events();
         let agent_repository = Arc::new(MemoryAgentSessions {
+            activity: Default::default(),
             stored: Mutex::new(VersionedAgentSession::restored(session, 2)),
             fail_save: false,
             fail_activity_save: false,
@@ -1046,12 +1065,14 @@ mod provider_lifecycle_ingress_tests {
             WorkspaceIdentity::new("/repo"),
             "/repo/worktree",
             ProviderKind::Claude,
+            Default::default(),
             session_location("agent-locked"),
         )
         .unwrap();
         session.take_uncommitted_events();
         let save_observed = Arc::new(tokio::sync::Notify::new());
         let agent_repository = Arc::new(MemoryAgentSessions {
+            activity: Default::default(),
             stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
             fail_save: false,
             fail_activity_save: false,
@@ -1135,12 +1156,14 @@ mod provider_lifecycle_ingress_tests {
             WorkspaceIdentity::new("/repo"),
             "/repo/worktree",
             ProviderKind::Claude,
+            Default::default(),
             session_location("agent-activity-locked"),
         )
         .unwrap();
         session.take_uncommitted_events();
         let save_observed = Arc::new(tokio::sync::Notify::new());
         let agent_repository = Arc::new(MemoryAgentSessions {
+            activity: Default::default(),
             stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
             fail_save: false,
             fail_activity_save: false,
@@ -1242,7 +1265,7 @@ mod provider_lifecycle_ingress_tests {
             ProviderLifecycleIngressResult::Applied
         );
         assert_eq!(
-            agent_repository.stored.lock().unwrap().session().activity(),
+            agent_repository.activity.lock().unwrap().unwrap(),
             AgentSessionActivity::Working
         );
     }

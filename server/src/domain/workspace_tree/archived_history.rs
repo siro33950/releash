@@ -77,7 +77,13 @@ impl WorkspaceTree {
                         }
                         ArchivedExecution::Session {
                             session: session.clone(),
-                            name: self.session_node(session.id())?.title.clone(),
+                            name: self
+                                .session_node(
+                                    session.id(),
+                                    session.tree_location().node_execution_id(),
+                                )?
+                                .title
+                                .clone(),
                             archived_at: archive.archived_at,
                         }
                     }

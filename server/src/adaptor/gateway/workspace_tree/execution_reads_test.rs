@@ -6,7 +6,7 @@ fn test_実行木読取保持_未使用のfoldを期限で破棄する() {
     // Given
     let records =
         crate::domain::workflow::services::test_helpers::isolated_session_timestamp_facts();
-    let (fold, folded) = TreeFold::from_records(&records[0].meta.tree_id, &records)
+    let (fold, folded) = ExecutionTreeFold::from_records(&records[0].meta.tree_id, &records)
         .unwrap()
         .unwrap();
     let mut tree = HeldTree {

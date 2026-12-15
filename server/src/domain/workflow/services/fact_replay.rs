@@ -11,8 +11,8 @@ use crate::domain::workflow::entities::workflow_execution::{
     WorkflowDefaults,
 };
 use crate::domain::workflow::{
-    AgentSessionActivity, NodeDefinitionId, NodeFact, NodeFactRecord, NodeKindName,
-    ResolvedWorkflowDefinition, TreeRootFact,
+    NodeDefinitionId, NodeFact, NodeFactRecord, NodeKindName, ResolvedWorkflowDefinition,
+    TreeRootFact,
 };
 
 #[cfg(test)]
@@ -29,66 +29,6 @@ pub struct FoldedTree {
     /// root started に記録された木の実行構成。
     pub root: TreeRootFact,
     pub runtime_failure_reasons: HashMap<NodeExecutionId, String>,
-    /// Session Node ごとに、同じ事実走査から導出した最新の provider 活動状態。
-    pub session_activities: HashMap<NodeExecutionId, AgentSessionActivity>,
-    /// Session Node ごとに、同じ事実走査から導出した表示名の入力。
-    pub session_display_names: HashMap<NodeExecutionId, SessionDisplayNameInputs>,
-    /// session が attach された Session Node ごとに、同じ事実走査から導出した session 状態。
-    pub sessions: HashMap<NodeExecutionId, FoldedSession>,
-}
-
-/// Session Node に最初に attach された session と、その状態。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FoldedSession {
-    pub session_id: String,
-    pub facts: SessionFactsView,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct SessionDisplayNameInputs {
-    pub manual_name: Option<String>,
-    pub provider_session_title: Option<String>,
-}
-
-#[derive(Debug, Clone, Default)]
-struct SessionTitleObservationState {
-    session_id: Option<String>,
-    exited: bool,
-    archived: bool,
-}
-
-impl SessionTitleObservationState {
-    fn for_session(session_id: &str) -> Self {
-        Self {
-            session_id: Some(session_id.to_string()),
-            ..Self::default()
-        }
-    }
-
-    fn apply(&mut self, fact: &NodeFact) {
-        match fact {
-            NodeFact::SessionAttached(fact) => match &self.session_id {
-                Some(session_id) if session_id == &fact.session_id => self.exited = false,
-                Some(_) => {}
-                None => {
-                    self.session_id = Some(fact.session_id.clone());
-                    self.exited = false;
-                }
-            },
-            NodeFact::ProcessExited(_) => self.exited = true,
-            NodeFact::ResumeRequested => self.exited = false,
-            NodeFact::ArchiveRequested(_) => self.archived = true,
-            NodeFact::RestoreRequested => {
-                self.exited = true;
-                self.archived = false;
-            }
-            _ => {}
-        }
-    }
-
-    fn accepts_title(&self) -> bool {
-        !self.exited && !self.archived
-    }
 }
 
 /// 1 tree 分の事実行列から実行木の状態を導出する。
@@ -104,22 +44,29 @@ pub fn fold_execution_tree(
     tree_id: &str,
     records: &[NodeFactRecord],
 ) -> Result<Option<FoldedTree>, String> {
-    Ok(fold_all(tree_id, records)?.map(|(_, folded)| folded))
+    Ok(fold_all(tree_id, records, &observe_nothing)?.map(|(_, folded, ())| folded))
 }
+
+/// 実行木の事実を 1 件反映するたびに呼ぶ関数。反映した事実と、反映した後の実行木の接続を結び付けた値
+/// （`ReplayedFact`）を渡す。
+///
+/// 実行木と同じ事実の走査から、別の状態 `S`（Session の状態）を導くときに使う。接続は実行木が 1 度だけ
+/// 反映し、呼ばれる側は、その接続を引く。呼ばれる側が、接続を事実から導き直すことは無い。
+pub type ObserveReplayedFact<'a, S> = &'a dyn Fn(&mut S, crate::domain::workflow::ReplayedFact<'_>);
+
+fn observe_nothing(_: &mut (), _: crate::domain::workflow::ReplayedFact<'_>) {}
 
 /// 1 tree の事実を 1 件ずつ受け取って進める fold。
 ///
 /// 全件からの導出（[`fold_execution_tree`]）と、追記された事実だけを足す読み取りが
 /// 同じ規則を通る。
+/// 導くのは実行木の状態だけである。Session の状態は導かない。Session の状態は、agent_session の
+/// `TreeSessionFacts` が、同じ事実から導く。
 #[derive(Debug, Clone)]
 pub struct TreeFold {
     tree_id: String,
     /// 確定した事実までを適用した状態。読み出しは [`TreeFold::view`] を通す。
     folded: FoldedTree,
-    session_title_observation_states: HashMap<NodeExecutionId, SessionTitleObservationState>,
-    session_facts: HashMap<NodeExecutionId, SessionFactsFold>,
-    /// 後から現れた Session Node にも当てる、root の archive / restore の履歴。
-    root_archive_facts: Vec<NodeFact>,
     terminal_seen: bool,
     /// 次の事実が対の Artifact かどうかで決着の時点が変わるため、適用を保留している Submit。
     pending_submit: Option<NodeFactRecord>,
@@ -129,11 +76,29 @@ impl TreeFold {
     /// 全件を読んで、fold の状態とその時点の実行木を作る。木が存在しなければ None。
     ///
     /// 状態を導けない行列と、失敗を返す行列の扱いは [`fold_execution_tree`] と同じである。
-    pub fn from_records(
+    /// 反映した事実を 1 件ずつ `observe` に渡して導いた状態 `S` も返す。`S` は [`Default`] の値から始める。
+    /// 読み込めない実行木では、その値のままである。
+    pub fn from_records_observed<S: Default>(
         tree_id: &str,
         records: &[NodeFactRecord],
-    ) -> Result<Option<(Self, FoldedTree)>, String> {
-        fold_all(tree_id, records)
+        observe: ObserveReplayedFact<'_, S>,
+    ) -> Result<Option<(Self, FoldedTree, S)>, String> {
+        fold_all(tree_id, records, observe)
+    }
+
+    /// 事実 `record` を反映し、反映できたら、反映した結果を、状態 `state` と一緒に `observe` に渡す。
+    ///
+    /// 渡す値は、実行木が接続に事実を適用した操作（`ExecutionTree::replay_session_connection`）から
+    /// 受け取ったものである。
+    pub fn push_observed<S>(
+        &mut self,
+        record: &NodeFactRecord,
+        state: &mut S,
+        observe: ObserveReplayedFact<'_, S>,
+    ) -> Result<(), String> {
+        let replayed = self.push_replayed(record)?;
+        observe(state, replayed);
+        Ok(())
     }
 
     fn start(tree_id: &str, root: TreeRootFact, started_at: f64) -> Self {
@@ -143,13 +108,7 @@ impl TreeFold {
                 aggregate: restore_aggregate(tree_id, &root, started_at),
                 root,
                 runtime_failure_reasons: HashMap::new(),
-                session_activities: HashMap::new(),
-                session_display_names: HashMap::new(),
-                sessions: HashMap::new(),
             },
-            session_title_observation_states: HashMap::new(),
-            session_facts: HashMap::new(),
-            root_archive_facts: Vec::new(),
             terminal_seen: false,
             pending_submit: None,
         }
@@ -169,7 +128,15 @@ impl TreeFold {
                 )
     }
 
-    pub fn push(&mut self, record: &NodeFactRecord) -> Result<(), String> {
+    /// 事実 `record` を反映し、接続に事実を適用した結果を返す。
+    ///
+    /// 接続の事実（`SessionAttached`、`SessionInherited`）が記録した接続は、最後に
+    /// `ExecutionTree::replay_session_connection` で適用する。終端の後でも適用する。実行木を読み込まずに
+    /// Session の状態を導く経路（`TreeSessionFacts`）は終端を見ないので、同じ事実から同じ接続にする。
+    fn push_replayed<'a>(
+        &'a mut self,
+        record: &'a NodeFactRecord,
+    ) -> Result<crate::domain::workflow::ReplayedFact<'a>, String> {
         let tree_id = self.tree_id.as_str();
         if record.meta.tree_id != tree_id {
             return Err(format!(
@@ -229,7 +196,7 @@ impl TreeFold {
             if matches!(record.fact, NodeFact::SubmitReceived(_)) {
                 self.pending_submit = Some(record.clone());
             } else {
-                apply_record(&mut self.folded.aggregate, record, false)
+                apply_except_connection(&mut self.folded.aggregate, record, false)
                     .map_err(|reason| format!("tree {tree_id} seq {}: {reason}", record.seq))?;
             }
         }
@@ -239,70 +206,13 @@ impl TreeFold {
                 .derive_session_settlement(&record.meta.node_execution_id, timestamp_of(record))
                 .map_err(|reason| format!("tree {tree_id} seq {}: {reason}", record.seq))?;
         }
-        self.observe_session(record);
         if record.fact.terminal_state().is_some() {
             self.terminal_seen = true;
         }
-        Ok(())
-    }
-
-    fn observe_session(&mut self, record: &NodeFactRecord) {
-        let node_execution_id = &record.meta.node_execution_id;
-        let root_archive = record.meta.parent_id.is_none()
-            && matches!(
-                record.fact,
-                NodeFact::ArchiveRequested(_) | NodeFact::RestoreRequested
-            );
-        if root_archive {
-            for (id, session) in &mut self.session_facts {
-                if id != node_execution_id {
-                    session.push(&record.fact);
-                }
-            }
-        }
-        if record.meta.kind == NodeKindName::Session {
-            let title_observation_state = self
-                .session_title_observation_states
-                .entry(node_execution_id.clone())
-                .or_default();
-            title_observation_state.apply(&record.fact);
-            let activity = self
-                .folded
-                .session_activities
-                .entry(node_execution_id.clone())
-                .or_default();
-            *activity = activity.after_fact(&record.fact);
-            let display_name = self
-                .folded
-                .session_display_names
-                .entry(node_execution_id.clone())
-                .or_default();
-            match &record.fact {
-                NodeFact::SessionNodeRenamed(fact) => {
-                    display_name.manual_name = Some(fact.name.clone());
-                }
-                NodeFact::ProviderSessionTitleObserved(fact)
-                    if title_observation_state.accepts_title() =>
-                {
-                    display_name.provider_session_title = Some(fact.title.clone());
-                }
-                _ => {}
-            }
-            let root_archive_facts = &self.root_archive_facts;
-            self.session_facts
-                .entry(node_execution_id.clone())
-                .or_insert_with(|| {
-                    let mut session = SessionFactsFold::new(None);
-                    for fact in root_archive_facts {
-                        session.push(fact);
-                    }
-                    session
-                })
-                .push(&record.fact);
-        }
-        if root_archive {
-            self.root_archive_facts.push(record.fact.clone());
-        }
+        self.folded
+            .aggregate
+            .replay_session_connection(record, timestamp_of(record))
+            .map_err(|reason| format!("tree {tree_id} seq {}: {reason}", record.seq))
     }
 
     /// 現時点の実行木の状態。未確定の末尾は読み出し用の複製にだけ適用する。
@@ -315,42 +225,31 @@ impl TreeFold {
         if !self.terminal_seen {
             folded.aggregate.derive_empty_isolated_fanouts(None)?;
         }
-        folded.sessions = self
-            .session_facts
-            .iter()
-            .filter_map(|(node_execution_id, session)| {
-                Some((
-                    node_execution_id.clone(),
-                    FoldedSession {
-                        session_id: session.session_id.clone()?,
-                        facts: session.view(),
-                    },
-                ))
-            })
-            .collect();
         Ok(folded)
     }
 }
 
-fn fold_all(
+fn fold_all<S: Default>(
     tree_id: &str,
     records: &[NodeFactRecord],
-) -> Result<Option<(TreeFold, FoldedTree)>, String> {
+    observe: ObserveReplayedFact<'_, S>,
+) -> Result<Option<(TreeFold, FoldedTree, S)>, String> {
     #[cfg(any(test, feature = "test-support"))]
     TREE_FOLDS.with(|count| count.set(count.get() + 1));
-    let result = fold_records_from_start(tree_id, records)?;
+    let result = fold_records_from_start(tree_id, records, observe)?;
     #[cfg(any(test, feature = "test-support"))]
-    if let Some((_, folded)) = &result {
+    if let Some((_, folded, _)) = &result {
         assert_appending_matches_full_fold(tree_id, records, folded);
     }
     Ok(result)
 }
 
 /// 全件から fold する。決めることは [`fold_execution_tree`] の Doc コメントにある。
-fn fold_records_from_start(
+fn fold_records_from_start<S: Default>(
     tree_id: &str,
     records: &[NodeFactRecord],
-) -> Result<Option<(TreeFold, FoldedTree)>, String> {
+    observe: ObserveReplayedFact<'_, S>,
+) -> Result<Option<(TreeFold, FoldedTree, S)>, String> {
     for record in records {
         if record.meta.tree_id != tree_id {
             return Err(format!(
@@ -396,7 +295,7 @@ fn fold_records_from_start(
             }
         }
         let view = fold.folded.clone();
-        (fold, view)
+        (fold, view, S::default())
     };
     let mut root = root.clone();
 
@@ -416,31 +315,37 @@ fn fold_records_from_start(
     let terminal = records
         .iter()
         .any(|record| record.fact.terminal_state().is_some());
-    match fold_records(tree_id, records, root.clone(), terminal) {
-        Err(_) if terminal && root.definition.is_some() => {
-            fold_records(tree_id, records, root.without_definition(), terminal)
-        }
+    match fold_records(tree_id, records, root.clone(), terminal, observe) {
+        Err(_) if terminal && root.definition.is_some() => fold_records(
+            tree_id,
+            records,
+            root.without_definition(),
+            terminal,
+            observe,
+        ),
         result => result,
     }
     .or_else(|_| Ok(unreadable()))
     .map(Some)
 }
 
-fn fold_records(
+fn fold_records<S: Default>(
     tree_id: &str,
     records: &[NodeFactRecord],
     root: TreeRootFact,
     terminal: bool,
-) -> Result<(TreeFold, FoldedTree), String> {
+    observe: ObserveReplayedFact<'_, S>,
+) -> Result<(TreeFold, FoldedTree, S), String> {
     if !terminal && root.definition.is_none() {
         return Err("non-terminal execution requires a workflow definition".into());
     }
     let mut fold = TreeFold::start(tree_id, root, timestamp_of(&records[0]));
+    let mut state = S::default();
     for record in records {
-        fold.push(record)?;
+        fold.push_observed(record, &mut state, observe)?;
     }
     let folded = fold.view()?;
-    Ok((fold, folded))
+    Ok((fold, folded, state))
 }
 
 /// どの位置で区切っても、途中まで fold してから残りを足した結果が全件 fold と一致する。
@@ -451,14 +356,17 @@ fn assert_appending_matches_full_fold(
     full: &FoldedTree,
 ) {
     for split in 1..records.len() {
-        let Ok(Some((mut fold, _))) = fold_records_from_start(tree_id, &records[..split]) else {
+        let Ok(Some((mut fold, _, ()))) =
+            fold_records_from_start(tree_id, &records[..split], &observe_nothing)
+        else {
             continue;
         };
         let appended = records[split..].iter().try_for_each(|record| {
             if fold.requires_restart(record) {
                 return Err(());
             }
-            fold.push(record).map_err(|_| ())
+            fold.push_observed(record, &mut (), &observe_nothing)
+                .map_err(|_| ())
         });
         if appended.is_err() {
             continue;
@@ -535,7 +443,25 @@ fn restore_aggregate(
 /// 定義を引く必要がある事実（Command の終了の承認要否、Artifact の確定先）では、
 /// 事実の NodeExecution が実行する定義の ID で引く。
 /// `NodeFact::ItemDefinitionsCreated` は `ExecutionTree::replay_item_definitions_created` に渡す。
+/// Session の接続と引き継ぎの事実は、`ExecutionTree::replay_session_connection` に渡す。
+/// 実行木の NodeExecution どうしの接続として成り立たない事実では、その理由で失敗する。
 pub(super) fn apply_record(
+    aggregate: &mut ExecutionTreeAggregate,
+    record: &NodeFactRecord,
+    defer_submit_settlement: bool,
+) -> Result<(), String> {
+    apply_except_connection(aggregate, record, defer_submit_settlement)?;
+    aggregate
+        .replay_session_connection(record, timestamp_of(record))
+        .map(|_| ())
+        .map_err(|reason| reason.to_string())
+}
+
+/// 事実 1 件を、Session の接続を除いて集約に反映する。
+///
+/// 接続の事実が記録した接続は、呼び出し側が `ExecutionTree::replay_session_connection` で適用する。
+/// 適用した結果を受け取る実行木の fold（`TreeFold`）が、直接呼ぶ。ほかは [`apply_record`] を通す。
+fn apply_except_connection(
     aggregate: &mut ExecutionTreeAggregate,
     record: &NodeFactRecord,
     defer_submit_settlement: bool,
@@ -561,10 +487,7 @@ pub(super) fn apply_record(
         NodeFact::ItemDefinitionsCreated(records) => aggregate
             .replay_item_definitions_created(id, records)
             .map_err(|e| e.to_string()),
-        NodeFact::SessionAttached(fact) => {
-            let _ = aggregate.attach_node_session(id, fact.session_id.clone(), timestamp);
-            Ok(())
-        }
+        NodeFact::SessionAttached(_) | NodeFact::SessionInherited(_) => Ok(()),
         NodeFact::CommandSpawned(fact) => {
             let _ = aggregate.record_node_display_command(
                 id,
@@ -750,6 +673,7 @@ pub(super) fn fold_leaf_artifact(
                 record.meta.kind,
                 record.meta.attempt,
                 None,
+                start.inheritance.clone(),
                 timestamp_of(record),
             )?;
         } else {
@@ -779,136 +703,4 @@ pub(super) fn fold_leaf_artifact(
         .first()
         .cloned()
         .map(|node| (node, settled_seq)))
-}
-
-/// 単独 session（および workflow の子 session node）の事実列から導出した
-/// session 状態。repository の read と GC の生存保護が同じ規則を読む。
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct SessionFactsView {
-    pub provider_session_id: Option<String>,
-    pub transcript_ref: Option<String>,
-    pub manual_name: Option<String>,
-    pub provider_session_title: Option<String>,
-    pub initial_instruction_admitted: bool,
-    /// session が受理済みの delegate 続行指示の識別子。
-    pub admitted_continuations: Vec<String>,
-    /// 後続の attach / resume が無い process_exited（= Paused の根拠）。
-    pub exited: bool,
-    /// 後続の restore が無い archive_requested。
-    pub archived: bool,
-    pub activity: AgentSessionActivity,
-}
-
-impl SessionFactsView {
-    pub fn is_open(&self) -> bool {
-        !self.archived && !self.exited
-    }
-}
-
-/// session node に対する事実の走査で session 状態を導出する。
-pub fn derive_session_facts(
-    records: &[NodeFactRecord],
-    node_execution_id: &NodeExecutionId,
-    session_id: &str,
-) -> SessionFactsView {
-    let mut session = SessionFactsFold::new(Some(session_id));
-    for record in records {
-        let root_archive = record.meta.parent_id.is_none()
-            && matches!(
-                record.fact,
-                NodeFact::ArchiveRequested(_) | NodeFact::RestoreRequested
-            );
-        if record.meta.node_execution_id != node_execution_id && !root_archive {
-            continue;
-        }
-        session.push(&record.fact);
-    }
-    session.view()
-}
-
-/// 1 つの Session Node の事実を 1 件ずつ受け取って session 状態を進める。
-#[derive(Debug, Clone)]
-struct SessionFactsFold {
-    /// None の間は、最初に attach された session を対象にする。
-    session_id: Option<String>,
-    view: SessionFactsView,
-    exited: Option<crate::domain::workflow::ProcessExitedFact>,
-    title_observation_state: SessionTitleObservationState,
-    /// 対象の session が決まる前に届いた続行指示（session, 識別子）。
-    unassigned_continuations: Vec<(String, String)>,
-}
-
-impl SessionFactsFold {
-    fn new(session_id: Option<&str>) -> Self {
-        Self {
-            session_id: session_id.map(str::to_string),
-            view: SessionFactsView::default(),
-            exited: None,
-            title_observation_state: session_id
-                .map(SessionTitleObservationState::for_session)
-                .unwrap_or_default(),
-            unassigned_continuations: Vec::new(),
-        }
-    }
-
-    fn push(&mut self, fact: &NodeFact) {
-        if let (None, NodeFact::SessionAttached(attached)) = (&self.session_id, fact) {
-            self.session_id = Some(attached.session_id.clone());
-            let admitted = std::mem::take(&mut self.unassigned_continuations);
-            self.view.admitted_continuations.extend(
-                admitted
-                    .into_iter()
-                    .filter(|(session_id, _)| session_id == &attached.session_id)
-                    .map(|(_, request_id)| request_id),
-            );
-        }
-        self.title_observation_state.apply(fact);
-        self.view.activity = self.view.activity.after_fact(fact);
-        let session_id = self.session_id.as_deref();
-        match fact {
-            NodeFact::SessionAttached(fact) if Some(fact.session_id.as_str()) == session_id => {
-                if fact.provider_session_id.is_some() {
-                    self.view.provider_session_id = fact.provider_session_id.clone();
-                    self.view.transcript_ref = fact.transcript_ref.clone();
-                }
-                self.view.initial_instruction_admitted |= fact.initial_instruction_admitted;
-                self.exited = None;
-                self.view.exited = false;
-            }
-            NodeFact::SessionContinuationAdmitted(fact) => match session_id {
-                Some(session_id) if fact.session_id == session_id => {
-                    self.view
-                        .admitted_continuations
-                        .push(fact.request_id.clone());
-                }
-                Some(_) => {}
-                None => self
-                    .unassigned_continuations
-                    .push((fact.session_id.clone(), fact.request_id.clone())),
-            },
-            NodeFact::SessionNodeRenamed(fact) => self.view.manual_name = Some(fact.name.clone()),
-            NodeFact::ProviderSessionTitleObserved(fact)
-                if self.title_observation_state.accepts_title() =>
-            {
-                self.view.provider_session_title = Some(fact.title.clone());
-            }
-            NodeFact::ProcessExited(fact) => self.exited = Some(fact.clone()),
-            NodeFact::ResumeRequested => {
-                self.exited = None;
-                self.view.exited = false;
-            }
-            NodeFact::RestoreRequested => {
-                self.view.exited = true;
-                self.view.archived = false;
-            }
-            NodeFact::ArchiveRequested(_) => self.view.archived = true,
-            _ => {}
-        }
-    }
-
-    fn view(&self) -> SessionFactsView {
-        let mut view = self.view.clone();
-        view.exited |= self.exited.is_some();
-        view
-    }
 }

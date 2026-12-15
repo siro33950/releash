@@ -222,7 +222,7 @@ pub fn append_completion_action(
 /// Session の Node の起動のプロンプトを、system prompt と user message の組で作る。
 ///
 /// Facet の内容を `compose_facets` で組み、束縛済みパラメータの参照を描画し、
-/// パラメータのブロック、delegate の案内（delegate を持つ Node のみ）、完了時の必須アクションを足す。
+/// 今回の呼び出しの分を [`call_instruction`] で足す。
 /// Node が Facet を参照していないとき、Facet の内容が無いか空のときは失敗する。
 pub fn leaf_prompt(
     node: &ResolvedNodeDefinition,
@@ -246,9 +246,28 @@ pub fn leaf_prompt(
         .system_prompt
         .map(|content| render_parameter_references(&content, bindings));
     let rendered_user = render_parameter_references(&composed.user_message, bindings);
-    let mut prompt = inject_input_parameters(&rendered_user, node, bindings);
+    let prompt = call_instruction(&rendered_user, node, node_execution_id, bindings, schemas);
+    Ok((system_prompt, prompt))
+}
+
+/// 本文 `body` に、今回の呼び出しの分を足して、Session に届く指示を作る。
+///
+/// 足すのは、束縛済みパラメータのブロック、delegate の案内（delegate を持つ Node のみ）、
+/// NodeExecution `node_execution_id` への完了時の必須アクションである。足す順と区切りは、ここだけが決める。
+/// 前に本文があるときだけ、空行で区切る。最初の呼び出しの指示（[`leaf_prompt`]）も、会話を引き継いだ
+/// 呼び出しの指示（[`session_continuation_instruction`]）も、ここを通す。
+fn call_instruction(
+    body: &str,
+    node: &ResolvedNodeDefinition,
+    node_execution_id: &NodeExecutionId,
+    bindings: &[(String, WorkflowValue)],
+    schemas: &BTreeMap<String, SchemaDef>,
+) -> String {
+    let mut prompt = inject_input_parameters(body, node, bindings);
     if node.completion.delegate.is_some() {
-        prompt.push_str("\n\n");
+        if !prompt.is_empty() {
+            prompt.push_str("\n\n");
+        }
         prompt.push_str(delegate_submission_guidance());
     }
     append_completion_action(
@@ -257,7 +276,7 @@ pub fn leaf_prompt(
         schemas,
         node_execution_id,
     );
-    Ok((system_prompt, prompt))
+    prompt
 }
 
 /// Session の Node に最初に渡す指示を作る。
@@ -277,6 +296,19 @@ pub fn session_initial_instruction(
         system_prompt.as_deref(),
         &user_message,
     ))
+}
+
+/// 会話を引き継いだ Session の Node に、今回の呼び出しで渡す指示を作る。
+///
+/// 本文を持たない指示を [`call_instruction`] で作る。Facet の内容は含めない。Facet の指示は、
+/// その会話の最初の呼び出しで渡してある。
+pub fn session_continuation_instruction(
+    node: &ResolvedNodeDefinition,
+    node_execution_id: &NodeExecutionId,
+    bindings: &[(String, WorkflowValue)],
+    schemas: &BTreeMap<String, SchemaDef>,
+) -> String {
+    call_instruction("", node, node_execution_id, bindings, schemas)
 }
 
 #[cfg(test)]

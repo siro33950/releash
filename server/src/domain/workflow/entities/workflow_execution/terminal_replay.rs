@@ -30,6 +30,8 @@ impl ExecutionTree {
             delegates: HashMap::new(),
             pending_empty_fanout: None,
             replayed: Default::default(),
+            session_connections: Default::default(),
+            terminal_sessions: HashMap::new(),
             runtime: ExecutionTreeView {
                 id: tree_id.to_string(),
                 workflow_name: root.workflow_name.clone(),
@@ -42,7 +44,6 @@ impl ExecutionTree {
                 launched_as: root.launched_as,
                 started_at: timestamp,
                 updated_at: timestamp,
-                current_session_id: None,
                 scopes: Vec::new(),
                 node_executions: Vec::new(),
                 request: (!root.request.is_empty()).then(|| root.request.clone()),
@@ -150,7 +151,7 @@ impl ExecutionTree {
                     }
                 }
             }
-            if let Some(worktree) = &node.worktree {
+            if let Some(worktree) = node.inheritance.own_worktree() {
                 artifact = Some(worktree.with_artifact(artifact));
             }
             self.runtime.node_executions[index].artifact = artifact;

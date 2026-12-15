@@ -98,8 +98,6 @@ pub(crate) fn register_shared(
                             provider_tui::open_agent_session_shared(
                                 &lifecycle,
                                 convert(required(args.agent_session_id, "agentSessionId")?)?,
-                                convert(required(args.rows, "rows")?)?,
-                                convert(required(args.cols, "cols")?)?,
                                 convert(required(args.caller_request_id, "callerRequestId")?)?,
                             )
                             .await,

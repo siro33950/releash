@@ -8,11 +8,12 @@ struct SessionTabPane: View {
   let focused: Bool
   @State private var snapshot = Releash_Client_V1_SessionTabSnapshot()
   @State private var subscription: UUID?
-  @State private var failure: String?
 
   var body: some View {
     VStack {
-      if let failure { Text(failure).foregroundStyle(.red).textSelection(.enabled) }
+      if let failure = model.panes.sessionOpenFailures[tabID] {
+        Text(failure).foregroundStyle(.red).textSelection(.enabled)
+      }
       switch snapshot.session.availability {
       case .open:
         TerminalPane(
@@ -21,11 +22,6 @@ struct SessionTabPane: View {
           focused: focused)
       case .paused:
         Text("Sessionは停止しています")
-        if snapshot.node.capabilities.canResumeSession {
-          Button("Resume") {
-            model.resumeNode(path: snapshot.session.workspaceWorktreePath, id: snapshot.node.id)
-          }
-        }
       case .archived: Text("SessionはArchiveされています")
       case .indeterminate: Text("Sessionを開けるか判定できません")
       default: ProgressView()
@@ -38,22 +34,13 @@ struct SessionTabPane: View {
               model.releaseAgentTerminal(
                 path: snapshot.session.workspaceWorktreePath, id: sessionID)
             }
-            if value.hasSession && value.session.availability == .open { failure = nil }
+            if value.hasSession && value.session.availability == .open {
+              model.panes.sessionOpenFailures[tabID] = nil
+            }
             snapshot = value
             model.panes.updateSession(tabID, snapshot: value)
           }
         }
-        guard let client = model.client else { return }
-        var request = Releash_Client_V1_OpenAgentSessionRequest()
-        request.agentSessionID = sessionID
-        request.rows = UIStyle.terminalRows
-        request.cols = UIStyle.terminalColumns
-        request.callerRequestID = UUID().uuidString
-        do {
-          _ = try await client.openAgentSession(request: request, headers: model.headers).result
-            .get()
-          failure = nil
-        } catch { failure = model.failureMessage(error) }
       }
       .onDisappear {
         if let subscription { model.unsubscribe(subscription) }
@@ -88,6 +75,25 @@ struct SessionTabMenu: View {
 }
 
 extension AppModel {
+  func requestSessionOpen(_ sessionID: String, tab: TabID) {
+    guard let client else { return }
+    let workspace = panes
+    let id = UUID()
+    workspace.sessionOpenRequests[tab] = id
+    Task {
+      var request = Releash_Client_V1_OpenAgentSessionRequest()
+      request.agentSessionID = sessionID
+      request.callerRequestID = id.uuidString
+      let result = await client.openAgentSession(request: request, headers: headers).result
+      guard workspace.sessionOpenRequests[tab] == id else { return }
+      workspace.sessionOpenRequests[tab] = nil
+      do {
+        _ = try result.get()
+        workspace.sessionOpenFailures[tab] = nil
+      } catch { workspace.sessionOpenFailures[tab] = failureMessage(error) }
+    }
+  }
+
   func requestArchiveSessionTab(_ snapshot: Releash_Client_V1_SessionTabSnapshot) {
     guard snapshot.hasNode, snapshot.session.operations.canArchive else { return }
     if snapshot.node.archiveStopsProcess {

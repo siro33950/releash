@@ -618,7 +618,7 @@ pub(crate) mod tests {
             timestamp: 500.0,
             fact: NodeFact::Started(StartedFact {
                 definition_id: definition.entry().clone(),
-                worktree: None,
+                inheritance: Default::default(),
                 parent: None,
                 root: Some(Box::new(TreeRootFact {
                     repository_root: None,

@@ -37,19 +37,20 @@ impl AgentSessionInitialInstructionUsecase {
         Self { sessions, terminal }
     }
 
-    /// delegate child の結果を親 session へ続行指示として送る。
-    /// session 側が `caller_request_id` ごとに受理を永続化してから terminal に書くため、
-    /// 同じ識別子の再送は書かずに `AlreadyDispatched` を返す。
+    /// 続きの指示 `continuation` を、その宛先の AgentSession に送る。
+    /// 続きの指示は、delegate の child の結果と、会話を引き継いだ Session への今回の呼び出しの指示である。
+    /// session 側が続きの指示ごとに受理を永続化してから terminal に書くため、
+    /// 同じ続きの指示の再送は書かずに `AlreadyDispatched` を返す。
+    /// 受理してよいかは `AgentSession::admit_continuation` が決める。本文が空のとき、
+    /// workflow の AgentSession でないとき、`Open` でないとき、AgentSession をいま使っている NodeExecution が
+    /// 指示の対象（`continuation.origin().target()`）でないときは、受理せず、terminal にも書かずに
+    /// `InvalidInput` で失敗する。
     pub async fn dispatch_continuation(
         &self,
-        agent_session_id: &str,
-        instruction: &str,
-        caller_request_id: &str,
+        continuation: &crate::domain::workflow::entities::workflow_execution::SessionContinuation,
     ) -> Result<AgentSessionInitialInstructionDeliveryOutcome, AgentSessionInitialInstructionError>
     {
-        if instruction.trim().is_empty() || caller_request_id.trim().is_empty() {
-            return Err(AgentSessionInitialInstructionError::InvalidInput);
-        }
+        let agent_session_id = continuation.session_id();
         let _operation = self
             .sessions
             .lock_operation(agent_session_id)
@@ -61,21 +62,45 @@ impl AgentSessionInitialInstructionUsecase {
             .await
             .map_err(map_session_error)?
             .ok_or(AgentSessionInitialInstructionError::NotFound)?;
-        if !session.session().can_receive_workflow_instruction() {
-            return Err(AgentSessionInitialInstructionError::InvalidInput);
-        }
         let admission = self
             .sessions
-            .admit_continuation(agent_session_id, caller_request_id)
+            .admit_continuation(continuation)
             .await
             .map_err(map_session_error)?;
         if admission == AgentSessionInitialInstructionOutcome::AlreadyAdmitted {
             return Ok(AgentSessionInitialInstructionDeliveryOutcome::AlreadyDispatched);
         }
-        match self.write_instruction(&session.session().terminal_surface_owner(), instruction) {
+        match self.write_instruction(
+            &session.session().terminal_surface_owner(),
+            continuation.instruction(),
+        ) {
             Ok(()) => Ok(AgentSessionInitialInstructionDeliveryOutcome::Delivered),
             Err(_) => Ok(AgentSessionInitialInstructionDeliveryOutcome::DeliveryUnknown),
         }
+    }
+
+    /// 続きの指示 `continuation` を、宛先の AgentSession に配送するかを読む
+    /// （`AgentSession::continuation_delivery`）。
+    ///
+    /// AgentSession が見つからないときは `NotFound`、AgentSession への指示として成り立たないときは
+    /// `InvalidInput` で失敗する。
+    pub async fn continuation_delivery(
+        &self,
+        continuation: &crate::domain::workflow::entities::workflow_execution::SessionContinuation,
+    ) -> Result<
+        crate::domain::agent_session::aggregates::ContinuationDelivery,
+        AgentSessionInitialInstructionError,
+    > {
+        let session = self
+            .sessions
+            .find(continuation.session_id())
+            .await
+            .map_err(map_session_error)?
+            .ok_or(AgentSessionInitialInstructionError::NotFound)?;
+        session
+            .session()
+            .continuation_delivery(continuation)
+            .map_err(|_| AgentSessionInitialInstructionError::InvalidInput)
     }
 
     /// 続行指示を Session の一つの入力として渡す。

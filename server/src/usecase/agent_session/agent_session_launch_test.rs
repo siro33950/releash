@@ -221,6 +221,7 @@ mod memory_tests {
             WorkspaceIdentity::new("/seed"),
             "/seed",
             ProviderKind::Claude,
+            Default::default(),
             session_location("seed"),
         )
         .unwrap();
@@ -357,6 +358,72 @@ mod memory_tests {
         assert_eq!(state.unwrap().panes, Some(initial));
     }
 
+    fn workflow_launch_fixture() -> (AgentSessionLaunchUsecase, Arc<FailingSaveRepository>) {
+        let seed = AgentSession::create(
+            "seed",
+            WorkspaceIdentity::new("/repo"),
+            "/repo/worktree",
+            ProviderKind::Claude,
+            Default::default(),
+            session_location("seed"),
+        )
+        .unwrap();
+        let repository = Arc::new(FailingSaveRepository::new(seed));
+        *repository.stored.lock().unwrap() = None;
+        let usecase = launch_usecase(
+            repository.clone(),
+            Arc::new(FixedAvailability {
+                available: true,
+                checks: Mutex::new(Vec::new()),
+            }),
+            Arc::new(RecordingLaunchGateway::default()),
+            Arc::new(RecordingTerminal::default()),
+        );
+        (usecase, repository)
+    }
+
+    fn workflow_launch() -> crate::domain::workflow::NodeSessionLaunch {
+        crate::domain::workflow::entities::workflow_execution::test_helpers::node_session_launch(
+            &crate::domain::workflow::SessionSpec {
+                provider: ProviderKind::Claude,
+                ..Default::default()
+            },
+            "/repo",
+            "/repo/worktree",
+            "00000000-0000-4000-8000-000000000001",
+            "node",
+            "test",
+        )
+    }
+
+    #[tokio::test]
+    async fn test_workflow起動準備_保存したセッションと同じ実行木と実行先と識別子を返す() {
+        use crate::domain::agent_session::repository::AgentSessionRepository;
+
+        // Given
+        let (usecase, repository) = workflow_launch_fixture();
+        // When
+        let prepared = usecase
+            .prepare_workflow_node(&workflow_launch())
+            .await
+            .unwrap();
+        // Then
+        let saved = repository
+            .find(prepared.session_id())
+            .await
+            .unwrap()
+            .unwrap();
+        let session = saved.session();
+        let location = session.tree_location();
+        assert_eq!(prepared.session_id(), session.id());
+        assert_eq!(prepared.execution_tree_id().as_str(), location.tree_id());
+        assert_eq!(
+            prepared.node_execution_id().as_str(),
+            location.node_execution_id()
+        );
+        assert!(session.initial_instruction_admitted());
+    }
+
     #[tokio::test]
     async fn test_workflow起動_pendingタブへ関連付け選択を保って通知する() {
         use crate::domain::workspace_state::value_objects::pane_layout::{
@@ -366,28 +433,7 @@ mod memory_tests {
         use crate::usecase::workspace_state::session_tabs::SessionTabsUsecase;
         use crate::usecase::workspace_state::test_support::MemoryWorkspaceStateRepository;
         // Given
-        let seed = AgentSession::create(
-            "seed",
-            WorkspaceIdentity::new("/repo"),
-            "/repo/worktree",
-            ProviderKind::Claude,
-            session_location("seed"),
-        )
-        .unwrap();
-        let repository = Arc::new(FailingSaveRepository::new(seed));
-        *repository.stored.lock().unwrap() = None;
-        let launches = Arc::new(RecordingLaunchGateway::default());
-        let mut usecase = launch_usecase_with_tree_registrar(
-            repository.clone(),
-            Arc::new(FixedAvailability {
-                available: true,
-                checks: Mutex::new(Vec::new()),
-            }),
-            launches.clone(),
-            Arc::new(RecordingTerminal::default()),
-            hook_health_usecase(),
-            started_execution_trees(),
-        );
+        let (mut usecase, _) = workflow_launch_fixture();
         let tabs = Arc::new(MemoryWorkspaceStateRepository::default());
         let publisher = crate::test_support::state_subscription::test_subscriptions();
         let mut changes = crate::test_support::state_subscription::changes(&publisher);
@@ -426,23 +472,11 @@ mod memory_tests {
         .unwrap();
         // When
         let created = usecase
-            .prepare_workflow_node(super::super::WorkflowAgentSessionLaunchRequest {
-                workspace: WorkspaceIdentity::new("/repo"),
-                worktree_path: "/repo/worktree".into(),
-                provider: ProviderKind::Claude,
-                model: None,
-                permission: None,
-                workflow_execution_id: "workflow".into(),
-                node_execution_id: "node".into(),
-                initial_instruction: "test".into(),
-                rows: 24,
-                cols: 80,
-                caller_request_id: "workflow-launch".into(),
-            })
+            .prepare_workflow_node(&workflow_launch())
             .await
             .unwrap();
         let launched = usecase
-            .activate_workflow_node(created.session().id())
+            .activate_workflow_node(created.session_id(), "node")
             .await
             .unwrap();
         // Then
@@ -477,6 +511,7 @@ mod memory_tests {
             WorkspaceIdentity::new("/seed"),
             "/seed",
             ProviderKind::Claude,
+            Default::default(),
             session_location("seed"),
         )
         .unwrap();
@@ -521,6 +556,7 @@ mod memory_tests {
             WorkspaceIdentity::new("/seed"),
             "/seed",
             ProviderKind::Claude,
+            Default::default(),
             session_location("seed"),
         )
         .unwrap();
@@ -564,6 +600,7 @@ mod memory_tests {
             tokio::sync::mpsc::unbounded_channel().0,
             crate::usecase::workspace_tree::test_support::TestWorkspaceTreeRepository::new(),
             crate::usecase::workspace_state::test_support::test_session_tabs(),
+            std::sync::Arc::new(crate::usecase::workflow::test_helpers::TestWorkflowServices),
         );
 
         let error = usecase
@@ -608,6 +645,7 @@ mod memory_tests {
             WorkspaceIdentity::new("/seed"),
             "/seed",
             ProviderKind::Claude,
+            Default::default(),
             session_location("seed"),
         )
         .unwrap();
@@ -662,6 +700,7 @@ mod memory_tests {
                 crate::usecase::workspace_tree::test_support::TestWorkspaceTreeRepository::new(),
                 crate::test_support::state_subscription::test_subscriptions(),
             ),
+            std::sync::Arc::new(crate::usecase::workflow::test_helpers::TestWorkflowServices),
         );
 
         // When
@@ -715,6 +754,7 @@ mod memory_tests {
             WorkspaceIdentity::new("/seed"),
             "/seed",
             ProviderKind::Claude,
+            Default::default(),
             session_location("seed"),
         )
         .unwrap();
@@ -752,6 +792,7 @@ mod memory_tests {
             tokio::sync::mpsc::unbounded_channel().0,
             crate::usecase::workspace_tree::test_support::TestWorkspaceTreeRepository::new(),
             crate::usecase::workspace_state::test_support::test_session_tabs(),
+            std::sync::Arc::new(crate::usecase::workflow::test_helpers::TestWorkflowServices),
         );
 
         usecase
@@ -780,6 +821,7 @@ mod memory_tests {
             WorkspaceIdentity::new("/seed"),
             "/seed",
             ProviderKind::Claude,
+            Default::default(),
             session_location("seed"),
         )
         .unwrap();
@@ -841,6 +883,7 @@ mod memory_tests {
             WorkspaceIdentity::new("/seed"),
             "/seed",
             ProviderKind::Claude,
+            Default::default(),
             session_location("seed"),
         )
         .unwrap();
@@ -888,6 +931,7 @@ mod memory_tests {
             WorkspaceIdentity::new("/seed"),
             "/seed",
             ProviderKind::Claude,
+            Default::default(),
             session_location("seed"),
         )
         .unwrap();
@@ -933,6 +977,7 @@ mod memory_tests {
             tokio::sync::mpsc::unbounded_channel().0,
             crate::usecase::workspace_tree::test_support::TestWorkspaceTreeRepository::new(),
             crate::usecase::workspace_state::test_support::test_session_tabs(),
+            std::sync::Arc::new(crate::usecase::workflow::test_helpers::TestWorkflowServices),
         ));
 
         let first = tokio::spawn(
@@ -964,6 +1009,7 @@ mod memory_tests {
             WorkspaceIdentity::new("/seed"),
             "/seed",
             ProviderKind::Claude,
+            Default::default(),
             session_location("seed"),
         )
         .unwrap();
@@ -1004,6 +1050,7 @@ mod memory_tests {
             WorkspaceIdentity::new("/seed"),
             "/seed",
             ProviderKind::Claude,
+            Default::default(),
             session_location("seed"),
         )
         .unwrap();
@@ -1045,6 +1092,7 @@ mod memory_tests {
             WorkspaceIdentity::new("/seed"),
             "/seed",
             ProviderKind::Claude,
+            Default::default(),
             session_location("seed"),
         )
         .unwrap();
@@ -1098,6 +1146,7 @@ mod memory_tests {
                     WorkspaceIdentity::new("/seed"),
                     "/seed",
                     ProviderKind::Claude,
+                    Default::default(),
                     session_location("seed"),
                 )
                 .unwrap();
@@ -1135,6 +1184,9 @@ mod memory_tests {
                     crate::usecase::workspace_tree::test_support::TestWorkspaceTreeRepository::new(
                     ),
                     crate::usecase::workspace_state::test_support::test_session_tabs(),
+                    std::sync::Arc::new(
+                        crate::usecase::workflow::test_helpers::TestWorkflowServices,
+                    ),
                 ));
 
                 let first = Arc::clone(&usecase)
@@ -1159,6 +1211,7 @@ mod memory_tests {
             WorkspaceIdentity::new("/seed"),
             "/seed",
             ProviderKind::Claude,
+            Default::default(),
             session_location("seed"),
         )
         .unwrap();
@@ -1214,6 +1267,7 @@ mod memory_tests {
             WorkspaceIdentity::new("/seed"),
             "/seed",
             ProviderKind::Claude,
+            Default::default(),
             session_location("seed"),
         )
         .unwrap();
@@ -1250,6 +1304,7 @@ mod memory_tests {
             tokio::sync::mpsc::unbounded_channel().0,
             crate::usecase::workspace_tree::test_support::TestWorkspaceTreeRepository::new(),
             crate::usecase::workspace_state::test_support::test_session_tabs(),
+            std::sync::Arc::new(crate::usecase::workflow::test_helpers::TestWorkflowServices),
         );
 
         let launched = usecase
@@ -1318,4 +1373,99 @@ fn test_タブ保存エラー_session起動の分類と技術的失敗を保持�
             AgentSessionLaunchUsecaseError::Technical(failure)
         );
     }
+}
+
+#[tokio::test]
+async fn test_履歴再開_作業場所の観測に失敗すると保存も起動もせず技術的失敗を返す() {
+    use super::*;
+    use crate::domain::agent_session::aggregates::AgentSession;
+    use crate::domain::agent_session::AgentSessionHistoryMetadata;
+    use crate::domain::workflow::{IsolatedWorktree, IsolatedWorktreeService, WorkflowError};
+    use crate::usecase::agent_session::test_helpers::*;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    };
+    // Given
+    #[derive(Default)]
+    struct FailedObservation(AtomicBool);
+    #[async_trait::async_trait]
+    impl IsolatedWorktreeService for FailedObservation {
+        async fn exists(&self, _: &str) -> Result<bool, crate::domain::failure::TechnicalFailure> {
+            self.0.store(true, Ordering::SeqCst);
+            Err(crate::domain::failure::TechnicalFailure {
+                nature: crate::domain::failure::TechnicalFailureNature::Other,
+                message: "permission denied".into(),
+            })
+        }
+        async fn repository_root(&self, _: &str) -> Result<String, WorkflowError> {
+            unreachable!()
+        }
+        async fn ensure_created(&self, _: &str, _: &IsolatedWorktree) -> Result<(), WorkflowError> {
+            unreachable!()
+        }
+    }
+    let seed = AgentSession::create(
+        "seed",
+        WorkspaceIdentity::new("/repo"),
+        "/repo",
+        ProviderKind::Claude,
+        Default::default(),
+        session_location("seed"),
+    )
+    .unwrap();
+    let repo = Arc::new(FailingSaveRepository::new(seed));
+    *repo.stored.lock().unwrap() = None;
+    repo.save_success.store(true, Ordering::SeqCst);
+    let terminal = Arc::new(RecordingTerminal::default());
+    let mut launch = launch_usecase(
+        repo.clone(),
+        Arc::new(FixedAvailability {
+            available: true,
+            checks: Mutex::default(),
+        }),
+        Arc::default(),
+        terminal.clone(),
+    );
+    let observation = Arc::new(FailedObservation::default());
+    let states = Arc::new(
+        crate::usecase::workspace_state::test_support::MemoryWorkspaceStateRepository::default(),
+    );
+    launch.session_tabs = crate::usecase::workspace_state::session_tabs::SessionTabsUsecase::new(
+        states.clone(),
+        crate::usecase::workspace_tree::test_support::TestWorkspaceTreeRepository::new(),
+        crate::test_support::state_subscription::test_subscriptions(),
+    );
+    launch.worktrees = observation.clone();
+    launch.history = Arc::new(FixedHistory {
+        entries: vec![AgentSessionHistoryMetadata {
+            provider: ProviderKind::Claude,
+            provider_session_id: "history".into(),
+            worktree_path: "/repo".into(),
+            updated_at_ms: 10,
+        }],
+    });
+    // When
+    let result = launch
+        .resume_history(AgentSessionHistoryResumeRequest {
+            workspace: WorkspaceIdentity::new("/repo"),
+            worktree_path: "/repo".into(),
+            provider: ProviderKind::Claude,
+            provider_session_id: "history".into(),
+            rows: 24,
+            cols: 80,
+            caller_request_id: "observation".into(),
+        })
+        .await;
+    // Then
+    assert!(observation.0.load(Ordering::SeqCst));
+    assert!(matches!(
+        result,
+        Err(AgentSessionLaunchUsecaseError::Technical(_))
+    ));
+    assert_eq!(repo.create_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(repo.find_calls.load(Ordering::SeqCst), 0);
+    assert!(repo.stored.lock().unwrap().is_none());
+    assert_eq!(states.read_calls.load(Ordering::SeqCst), 0);
+    assert!(terminal.spawns.lock().unwrap().is_empty());
 }

@@ -69,3 +69,148 @@ fn test_承認_上限を超えるコメントを検証エラーで返す() {
     // Then
     assert!(matches!(error, WorkflowError::Validation(_)));
 }
+
+use super::super::execution_progress::test_helpers::{self as sessions, Case, TREE};
+use crate::domain::workflow as wf;
+
+fn control(progress: ExecutionProgressUsecase) -> WorkflowControlPlaneUsecase {
+    WorkflowControlPlaneUsecase::new(
+        crate::test_support::retry::test_retrying(),
+        progress,
+        crate::test_support::terminal_config(""),
+    )
+}
+
+#[tokio::test]
+async fn test_セッションの再開と再試行_親の隔離作業場所を失うと拒み復旧後に続行できる() {
+    use wf::entities::workflow_execution::{test_helpers::prepared_for_node, ExecutionTreeRestore};
+    for retry in [false, true] {
+        // Given
+        let mut main =
+            definition_fixture::sequence("main", vec![wf::ChildEntry::reference("work")]);
+        main.worktree = Some(wf::WorktreeMode::Isolated);
+        let mut agent = definition_fixture::codex_session("work");
+        let wf::NodeKind::Session(spec) = &mut agent.kind else {
+            unreachable!()
+        };
+        spec.facets.instruction = Some("implement".into());
+        let workflow = definition_fixture::workflow("wf", vec![main, agent])
+            .load(&mut definition_id_source())
+            .unwrap();
+        let mut restore = ExecutionTreeRestore::started(TREE.into(), workflow);
+        restore.worktree_path = "/repo".into();
+        restore.repository_root = Some("/repo".into());
+        let mut tree = DomainExecutionTree::restore_runtime(restore);
+        let mut ids = id_source();
+        tree.start_root(&mut ids, &mut definition_id_source(), 1.)
+            .unwrap();
+        let root = tree.node_executions[0].id.clone();
+        let applied = tree
+            .start_prepared_composite_if_preparable(
+                &root,
+                &mut ids,
+                &mut definition_id_source(),
+                1.2,
+            )
+            .unwrap()
+            .unwrap();
+        let ExecutionAdvanceDecision::StartNodes(starts) = applied.decision else {
+            unreachable!()
+        };
+        let node = tree.node_executions.last().unwrap().id.clone();
+        let parent = tree.node_executions[0]
+            .inheritance
+            .own_worktree()
+            .unwrap()
+            .path
+            .clone();
+        assert_ne!(parent, "/repo");
+        if !retry {
+            tree.attach_prepared_session(&prepared_for_node(&tree, &node, "agent".into()), 1.5)
+                .unwrap();
+        }
+        let (progress, gateway) = sessions::progress(tree, Case::Recoverable);
+        if retry {
+            sessions::fail_preparation(&progress, &gateway, starts).await;
+        }
+        let control = control(progress);
+        let resume = || ResumeSessionCommand {
+            execution_id: TREE.into(),
+            session_id: "agent".into(),
+        };
+        let retry_command = || RetryNodeCommand {
+            execution_id: TREE.into(),
+            node_execution_id: node.to_string(),
+        };
+        let before = gateway.facts.lock().unwrap().len();
+        gateway.observed.lock().unwrap().clear();
+        *gateway.missing.lock().unwrap() = Some(parent.clone());
+        // When
+        if retry {
+            assert!(control.retry_node(retry_command()).await.is_err());
+        } else {
+            assert!(control.resume_session(resume()).await.is_err());
+        }
+        // Then
+        assert_eq!(gateway.facts.lock().unwrap().len(), before);
+        assert!(gateway.targets.lock().unwrap().is_empty());
+        assert_eq!(
+            gateway.observed.lock().unwrap().as_slice(),
+            std::slice::from_ref(&parent)
+        );
+        *gateway.missing.lock().unwrap() = None;
+        if retry {
+            control.retry_node(retry_command()).await.unwrap();
+            assert_eq!(gateway.calls.lock().unwrap().last(), Some(&"activate"));
+        } else {
+            control.resume_session(resume()).await.unwrap();
+            assert_eq!(*gateway.targets.lock().unwrap(), [node]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_セッションの再試行_前回の会話が表示されても未接続の今回の起動をやり直せる() {
+    // Given
+    let (tree, starts) = sessions::singleton_start();
+    let current = tree.node_executions.last().unwrap();
+    assert!(tree.connected_session(&current.id).is_none());
+    assert_eq!(tree.terminal_session(current), Some("agent"));
+    let previous = current.id.clone();
+    let attempt = current.attempt;
+    let (progress, gateway) = sessions::progress(tree, Case::Lost);
+    sessions::fail_preparation(&progress, &gateway, starts).await;
+    // When
+    control(progress)
+        .retry_node(RetryNodeCommand {
+            execution_id: TREE.into(),
+            node_execution_id: previous.to_string(),
+        })
+        .await
+        .unwrap();
+    // Then
+    let facts = gateway.facts.lock().unwrap();
+    let started = facts
+        .iter()
+        .find(|r| matches!(r.fact, wf::NodeFact::Started(_)))
+        .unwrap();
+    assert_ne!(previous, started.meta.node_execution_id);
+    assert_eq!(started.meta.attempt, attempt + 1);
+    assert!(facts.iter().any(
+        |r| r.meta.node_execution_id == started.meta.node_execution_id
+            && r.fact.connecting_session_id() == Some("fresh")
+    ));
+    assert_eq!(
+        *gateway.calls.lock().unwrap(),
+        ["prepare", "prepare", "activate"]
+    );
+    let instructions = gateway.instructions.lock().unwrap();
+    let instruction = &instructions[1];
+    assert!(instruction.contains("implement now"));
+    assert!(instruction.contains("current request"));
+    assert!(instruction.contains("releash workflow output submit"));
+    assert!(instruction.contains(&format!(
+        "--node-execution {}",
+        started.meta.node_execution_id
+    )));
+}

@@ -10,8 +10,9 @@ use crate::domain::workflow::{
 };
 use crate::domain::workflow::{
     ExecutionTreeId, ExecutionTreeRepository, ExecutionTreeRevision, NodeCompletionSignal,
-    NodeExecutionId, NodeFact, NodeSessionLaunch, NodeSessionService, PendingNodeFact,
+    NodeExecutionId, NodeFact, NodeSessionLaunch, PendingNodeFact,
 };
+use crate::usecase::workflow::NodeSessionService;
 use std::sync::{Arc, Mutex};
 const TREE: &str = "00000000-0000-4000-8000-000000000001";
 struct Gateway {
@@ -24,16 +25,25 @@ struct Gateway {
 
 #[async_trait::async_trait]
 impl NodeSessionService for Gateway {
-    async fn prepare(&self, _: &NodeSessionLaunch) -> Result<String, WorkflowError> {
+    async fn prepare(
+        &self,
+        _: &NodeSessionLaunch,
+    ) -> Result<crate::domain::workflow::PreparedNodeSession, WorkflowError> {
         unreachable!()
     }
-    async fn activate(&self, _: &str, _: &NodeExecutionId) -> Result<(), WorkflowError> {
+    async fn activate(
+        &self,
+        _: &crate::domain::workflow::PreparedNodeSession,
+    ) -> Result<(), WorkflowError> {
         unreachable!()
     }
     async fn stop(&self, _: &str, _: &NodeExecutionId) -> Result<(), WorkflowError> {
         unreachable!()
     }
-    async fn rollback(&self, _: &str, _: &NodeExecutionId) -> Result<(), WorkflowError> {
+    async fn rollback(
+        &self,
+        _: &crate::domain::workflow::PreparedNodeSession,
+    ) -> Result<(), WorkflowError> {
         unreachable!()
     }
     async fn has_recoverable_conversation(&self, _: &str) -> Result<bool, WorkflowError> {
@@ -49,12 +59,22 @@ impl NodeSessionService for Gateway {
     }
     async fn dispatch_continuation(
         &self,
-        session: &str,
-        child_execution_id: &NodeExecutionId,
-        instruction: &str,
+        continuation: &crate::domain::workflow::entities::workflow_execution::SessionContinuation,
     ) -> Result<(), WorkflowError> {
+        let session = continuation.session_id();
+        self.resume(session, continuation.origin().target()).await?;
+        let child_execution_id = continuation.origin();
+        let instruction = continuation.instruction();
         assert_eq!(session, "agent");
-        assert_eq!(child_execution_id.as_str(), "node-2");
+        assert_eq!(
+            match child_execution_id {
+                crate::domain::workflow::SessionContinuationOrigin::DelegateChild {
+                    child, ..
+                } => child.as_str(),
+                _ => panic!("expected delegate continuation"),
+            },
+            "node-2"
+        );
         let value: serde_json::Value =
             serde_json::from_str(instruction.split_once("\n\n").unwrap().1).unwrap();
         assert_eq!(value["child"]["ok"], false);
@@ -184,7 +204,14 @@ fn fixture(fail: Option<&'static str>) -> (std::sync::Arc<Gateway>, DelegateInje
         .unwrap();
     let parent = execution.node_executions[0].id.clone();
     execution
-        .attach_node_session(&parent, "agent".into(), 1.0)
+        .attach_prepared_session(
+            &crate::domain::workflow::entities::workflow_execution::test_helpers::prepared_for_node(
+                &execution,
+                &parent,
+                "agent".into(),
+            ),
+            1.0,
+        )
         .unwrap();
     submit(&mut execution, &mut ids, 2.0);
     execution.record_node_completion_signal(&parent, NodeCompletionSignal::Stop, 3.0);

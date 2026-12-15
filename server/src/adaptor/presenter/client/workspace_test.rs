@@ -15,7 +15,7 @@ use serde_json::json;
 fn node() -> WorkspaceTreeNode {
     WorkspaceTreeNode {
         process_presence: Default::default(),
-        can_resume_session: false,
+
         worktree: None,
         id: "node".to_string(),
         parent_id: None,
@@ -26,7 +26,7 @@ fn node() -> WorkspaceTreeNode {
         status_classification: WorkspaceNodeStatusClassification::Attention,
         delegate_waits_for_child: false,
         background_failure: false,
-        activity: Some(crate::domain::workflow::AgentSessionActivity::AwaitingInstruction),
+        activity: Some(Default::default()),
         error_reason: None,
         updated_at_bits: 1.0f64.to_bits(),
         execution_id: None,
@@ -92,6 +92,7 @@ fn session_execution(execution_id: &str, session_id: &str) -> WorkspaceExecution
                 WorkspaceIdentity::new("/repo"),
                 "/repo",
                 ProviderKind::Codex,
+                Default::default(),
                 AgentSessionTreeLocation::session_tree_root(session_id).unwrap(),
             )
             .unwrap(),
@@ -135,7 +136,7 @@ fn child_node(
     child.parent_id = Some(parent_id.to_string());
     child.kind = kind;
     child.activity = (kind == WorkspaceNodeKind::WorkflowSession)
-        .then(crate::domain::workflow::AgentSessionActivity::default);
+        .then(crate::domain::agent_session::SessionActivity::default);
     child.title = title.to_string();
     child.status = WorkspaceNodeStatus::Running;
     child.execution_id = Some(execution_id.to_string());
@@ -1010,7 +1011,10 @@ fn test_実行サマリー_行の状態とnode数を配信する() {
         WorkspaceNodeKind::WorkflowSession,
         "Active",
     );
-    active.activity = Some(crate::domain::workflow::AgentSessionActivity::Working);
+    active.activity = Some(
+        crate::domain::agent_session::SessionActivity::default()
+            .observed(crate::domain::agent_session::AgentSessionActivity::Working),
+    );
     active.session_id = Some("active-session".into());
     let mut idle = child_node(
         "idle",
@@ -1021,7 +1025,10 @@ fn test_実行サマリー_行の状態とnode数を配信する() {
     );
     idle.sibling_order = 1;
     idle.session_id = Some("idle-session".into());
-    idle.activity = Some(crate::domain::workflow::AgentSessionActivity::AwaitingInstruction);
+    idle.activity = Some(
+        crate::domain::agent_session::SessionActivity::default()
+            .observed(crate::domain::agent_session::AgentSessionActivity::AwaitingInstruction),
+    );
     idle.status = WorkspaceNodeStatus::Completed;
     let mut tree = WorkspaceTree::restore("/repo", vec![root, active, idle]).unwrap();
     tree.record_executions(vec![execution]);

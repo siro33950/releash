@@ -8,8 +8,7 @@ use crate::adaptor::gateway::workflow::fact_log::FactLogReadBackend;
 use crate::domain::agent_session::aggregates::{
     derive_agent_session_operations, AgentSessionLifecycle, AgentSessionOperations,
 };
-use crate::domain::agent_session::services::{derive_session_fields, SessionExecutionContext};
-use crate::domain::workflow::NodeFactRecord;
+use crate::domain::agent_session::services::{SessionExecutionContext, TreeSessionFacts};
 use crate::usecase::agent_session::{
     AgentSessionItemDto, AgentSessionLifecycleDto, AgentSessionOperationsDto,
     AgentSessionQueryError, AgentSessionQueryService, AgentSessionTreeLocationDto,
@@ -43,17 +42,19 @@ impl LocalAgentSessionQueryService {
         else {
             return Ok(None);
         };
-        let context = read_session_context(backend, &location)
-            .await
-            .map_err(AgentSessionQueryError::from)?;
-        let records = read_session_records(backend, &location)
-            .await
-            .map_err(AgentSessionQueryError::from)?;
+        let records = read_session_records(backend, &location).await?;
+        let facts = super::session_facts::session_facts(&location.tree_id, &records)?;
+        let Some(current) =
+            super::session_facts::current_session_attachment(&facts, &records, agent_session_id)
+        else {
+            return Ok(None);
+        };
+        let context =
+            read_session_context(backend, &SessionLocation::from_meta(&current.meta)).await?;
         Ok(Some(agent_session_item_from_facts(
             agent_session_id,
-            &location,
+            &facts,
             &context,
-            &records,
         )?))
     }
 }
@@ -70,40 +71,34 @@ impl AgentSessionQueryService for LocalAgentSessionQueryService {
 
 fn agent_session_item_from_facts(
     session_id: &str,
-    location: &SessionLocation,
+    facts: &TreeSessionFacts,
     context: &SessionExecutionContext,
-    records: &[NodeFactRecord],
 ) -> Result<AgentSessionItemDto, AgentSessionQueryError> {
-    let derived = derive_session_fields(
-        records,
-        context,
-        &location.tree_id,
-        location.node_execution_id.as_str(),
-        session_id,
-    )
-    .map_err(|_| AgentSessionQueryError::Corrupt)?;
-    let view = derived.session_facts;
+    let derived = facts
+        .session_fields(session_id, context)
+        .map_err(|_| AgentSessionQueryError::Corrupt)?;
+    let view = derived.session_facts();
     let operations: AgentSessionOperations = derive_agent_session_operations(
-        derived.tree_location.launched_as(),
-        derived.lifecycle == AgentSessionLifecycle::Archived,
+        derived.tree_location().launched_as(),
+        derived.lifecycle() == AgentSessionLifecycle::Archived,
     );
     Ok(AgentSessionItemDto {
         id: session_id.to_string(),
-        workspace_identity: derived.workspace_identity,
-        worktree_path: derived.worktree_path,
-        workspace_worktree_path: context.workspace_worktree_path.clone(),
-        provider: derived.provider.into(),
+        workspace_identity: derived.workspace_identity().to_owned(),
+        worktree_path: derived.worktree_path().to_owned(),
+        workspace_worktree_path: context.workspace_worktree_path().to_owned(),
+        provider: derived.provider().into(),
         tree_location: AgentSessionTreeLocationDto {
-            tree_id: derived.tree_location.tree_id().to_string(),
-            node_execution_id: derived.tree_location.node_execution_id().to_string(),
+            tree_id: derived.tree_location().tree_id().to_string(),
+            node_execution_id: derived.tree_location().node_execution_id().to_string(),
         },
-        lifecycle: match derived.lifecycle {
+        lifecycle: match derived.lifecycle() {
             AgentSessionLifecycle::Open => AgentSessionLifecycleDto::Open,
             AgentSessionLifecycle::Paused => AgentSessionLifecycleDto::Paused,
             AgentSessionLifecycle::Archived => AgentSessionLifecycleDto::Archived,
         },
-        provider_session_id: view.provider_session_id,
-        transcript_ref: view.transcript_ref,
+        provider_session_id: view.provider_session_id().map(str::to_owned),
+        transcript_ref: view.transcript_ref().map(str::to_owned),
         operations: AgentSessionOperationsDto {
             can_archive: operations.can_archive,
             can_restore: operations.can_restore,

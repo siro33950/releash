@@ -266,7 +266,6 @@ pub(crate) mod tests {
         use crate::domain::workflow::entities::workflow_execution::{
             ExecutionTree, ExecutionTreeRestore,
         };
-        use crate::domain::workflow::NodeKindName;
         use crate::usecase::provider_lifecycle::{
             ProviderExecutionTreeStopCommand, ProviderExecutionTreeStopTransaction,
         };
@@ -275,23 +274,11 @@ pub(crate) mod tests {
             NodeDefinition, NodeKind, SessionSpec, WorkflowDefinitionContent,
         };
         let definition = WorkflowDefinitionContent { name: "test".into(), description: "test".into(), nodes: vec![NodeDefinition { name: "main".into(), kind: NodeKind::Session(SessionSpec { provider: crate::domain::provider_lifecycle::ProviderKind::Codex, ..Default::default() }),  ..Default::default() }],  ..Default::default() }.load(&mut crate::domain::workflow::entities::workflow_execution::test_helpers::definition_id_source()).unwrap();
-        let entry = definition.entry().clone();
         let mut execution =
             ExecutionTree::restore_runtime(ExecutionTreeRestore::started(TREE.into(), definition));
         let id = NodeExecutionId::new("node".into()).unwrap();
-        execution
-            .begin_node_attempt(
-                entry,
-                "main".into(),
-                NodeKindName::Session,
-                1,
-                None,
-                id.clone(),
-                1.0,
-            )
-            .unwrap();
-        execution
-            .attach_node_session(&id, "session".into(), 2.0)
+        execution.start_root(&mut || id.clone(), &mut crate::domain::workflow::entities::workflow_execution::test_helpers::new_definition_id, 1.0).unwrap();
+        execution.attach_prepared_session(&crate::domain::workflow::entities::workflow_execution::test_helpers::prepared_for_node(&execution,&id, "session".into()),2.0)
             .unwrap();
         {
             let gateway = Arc::new(TestTrees {

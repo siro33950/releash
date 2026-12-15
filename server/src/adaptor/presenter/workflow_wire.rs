@@ -85,7 +85,6 @@ pub struct ExecutionParentRefView {
 #[derive(Debug, Clone, PartialEq)]
 pub struct NodeExecutionView {
     pub process_presence: String,
-    pub can_resume_session: bool,
     pub worktree: Option<crate::usecase::workflow::NodeWorktreeDto>,
     pub id: String,
     pub execution_id: String,

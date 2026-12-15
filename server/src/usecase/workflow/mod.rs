@@ -10,6 +10,7 @@ mod definition;
 pub(crate) mod execution_archive;
 pub(crate) mod execution_progress;
 pub(crate) mod facet;
+mod node_session;
 pub(crate) mod node_startup;
 pub(crate) mod output;
 pub(crate) mod runtime_command;
@@ -37,12 +38,12 @@ use crate::domain::workflow::{
 
 use definition::WorkflowDefinitionUsecase;
 use facet::WorkflowFacetUsecase;
+pub use node_session::NodeSessionService;
 pub(crate) use output::WorkflowOutputUsecase;
 pub use runtime_command::WorkflowRuntimeUsecase;
 pub(crate) use workspace_node_command::{
-    ApproveWorkspaceNodeCommand, RenameWorkspaceSessionNodeCommand,
-    ResumeWorkspaceSessionNodeCommand, RetryWorkspaceNodeCommand, WorkspaceNodeActionResolver,
-    WorkspaceNodeCommandUsecase, WorkspaceNodeWorkflowCommandExecutor,
+    ApproveWorkspaceNodeCommand, RenameWorkspaceSessionNodeCommand, RetryWorkspaceNodeCommand,
+    WorkspaceNodeActionResolver, WorkspaceNodeCommandUsecase, WorkspaceNodeWorkflowCommandExecutor,
 };
 pub(crate) use workspace_tree::{
     NodeWorktreeDto, WorkspaceCommandNodeContentDto, WorkspaceCommandResultDto,
@@ -215,6 +216,10 @@ impl WorkflowUsecase {
 
 /// 実行木 `tree` の NodeExecution `node` の process の有無を、`processes` から読む。
 ///
+/// 読むのは、NodeExecution 自身が接続した Session（`ExecutionTree::connected_session`）の process である。
+/// 新しい attempt に置き換えてよいかと、相手の Session に入力を渡せるかを決めるのに使う。
+/// 行の表示が読む process（`ExecutionTree::terminal_session`）は、行の Terminal が対象にする Session の
+/// もので、別の問いである。まだ Session を接続していない NodeExecution は、自分の process を持たない。
 /// NodeExecution が無いときは、process は無いものとして既定の値を返す。
 /// 読めないときは `processes` の失敗をそのまま返す。
 pub(crate) fn read_process_presence(
@@ -229,7 +234,7 @@ pub(crate) fn read_process_presence(
         &tree.workspace_identity,
         &node.id,
         node.kind,
-        node.session_id.as_deref(),
+        tree.connected_session(&node.id),
     )
 }
 

@@ -104,6 +104,7 @@ const RELEASH_STUB: &str = r#"---@meta
 ---@field provider ReleashProvider
 ---@field model? string
 ---@field permission? ReleashPermission
+---@field lifetime? "transient"|"singleton"
 ---@field facets? ReleashSessionFacets
 ---@field artifact? ReleashSchema
 ---@field input? ReleashInput[]

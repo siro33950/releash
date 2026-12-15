@@ -20,9 +20,47 @@ mod memory_tests {
             WorkspaceIdentity::new("/repo"),
             "/repo/.worktrees/feature",
             ProviderKind::Codex,
+            Default::default(),
             session_location("session"),
         )
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn test_活動観測_保存に成功した変化だけを適用し同じ値を再保存しない() {
+        use crate::domain::agent_session::{
+            aggregates::AgentSessionMutationOutcome, AgentSessionActivity::Working,
+        };
+        // Given
+        let repository = Arc::new(FailingSaveRepository::new(session()));
+        let (usecase, _) = send_usecase(repository.clone(), vec![]);
+        // When
+        let failure = usecase
+            .observe_activity("session", Working, "failure")
+            .await;
+        repository
+            .save_success
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let applied = usecase
+            .observe_activity("session", Working, "first")
+            .await
+            .unwrap();
+        let duplicate = usecase
+            .observe_activity("session", Working, "second")
+            .await
+            .unwrap();
+        // Then
+        assert!(matches!(
+            failure,
+            Err(AgentSessionUsecaseError::Unavailable)
+        ));
+        assert_eq!(applied.worktree_path, "/repo");
+        assert_eq!(applied.outcome, AgentSessionMutationOutcome::Applied);
+        assert_eq!(
+            duplicate.outcome,
+            AgentSessionMutationOutcome::AlreadyApplied
+        );
+        assert_eq!(repository.observations.lock().unwrap().len(), 1);
     }
 
     fn thread(id: &str) -> Thread {
@@ -177,6 +215,7 @@ mod memory_tests {
             WorkspaceIdentity::new("/seed"),
             "/seed",
             ProviderKind::Claude,
+            Default::default(),
             session_location("seed"),
         )
         .unwrap();
@@ -219,6 +258,7 @@ mod memory_tests {
             WorkspaceIdentity::new("/repo"),
             "/repo/.worktrees/feature",
             ProviderKind::Codex,
+            Default::default(),
             session_location("agent-session-1"),
         )
         .unwrap();
@@ -506,6 +546,7 @@ mod memory_tests {
                 .associate_provider_session("provider", None)
                 .unwrap();
             stopped.observe_provider_process_exit(Some(0));
+            let resume = stopped.resume_launch(true).unwrap();
             let repository = Arc::new(FailingSaveRepository::new(stopped));
             repository
                 .save_success
@@ -514,7 +555,7 @@ mod memory_tests {
             let usecase = tab_usecase(repository.clone(), tabs.clone());
             // When
             usecase
-                .complete_resume("session", result, "resume")
+                .complete_resume("session", &resume, result, "resume")
                 .await
                 .unwrap();
             // Then

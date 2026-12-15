@@ -289,7 +289,7 @@ pub(crate) mod tests {
             },
             NodeFact::Started(StartedFact {
                 definition_id: root_id.clone(),
-                worktree: None,
+                inheritance: Default::default(),
                 parent: None,
                 root: Some(Box::new(TreeRootFact {
                     repository_root: None,

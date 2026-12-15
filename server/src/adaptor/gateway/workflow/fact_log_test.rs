@@ -234,3 +234,29 @@ fn test_成果の保存行_木と提出先と時刻と契約と依頼idを保持
         serde_json::json!({"contract": "review-verdict", "value": {"verdict": "LGTM"}, "requestId": "request-1"})
     );
 }
+
+#[test]
+fn test_引き継ぎの保存行_セッションの索引と種別を記録する() {
+    use crate::domain::workflow::{value_objects::SessionInheritedFact, NodeExecutionId};
+    // Given
+    let pending = PendingNodeFact {
+        meta: NodeFactMeta {
+            tree_id: "execution-1".into(),
+            node_execution_id: NodeExecutionId::new("node-execution-1".into()).unwrap(),
+            parent_id: None,
+            node_name: "review".into(),
+            kind: NodeKindName::Session,
+            attempt: 1,
+        },
+        timestamp: 20.0,
+        fact: NodeFact::SessionInherited(SessionInheritedFact {
+            session_id: "agent".into(),
+            source: NodeExecutionId::new("previous".into()).unwrap(),
+        }),
+    };
+    // When
+    let row = pending_row(&pending).unwrap().row;
+    // Then
+    assert_eq!(row.session_id.as_deref(), Some("agent"));
+    assert_eq!(row.event_type, "session_inherited");
+}

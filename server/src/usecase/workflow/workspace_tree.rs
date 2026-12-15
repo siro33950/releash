@@ -16,7 +16,6 @@ pub struct WorkspaceNodeCapabilitiesDto {
     pub can_rename: bool,
     pub can_approve: bool,
     pub can_retry: bool,
-    pub can_resume_session: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -211,11 +210,7 @@ impl WorkflowUsecase {
             return Ok(None);
         };
         Ok(tree
-            .session_node(&session.id)
-            .filter(|node| {
-                node.node_execution_id.as_deref()
-                    == Some(session.tree_location.node_execution_id.as_str())
-            })
+            .session_node(&session.id, &session.tree_location.node_execution_id)
             .map(|node| {
                 let archive_stops_process = tree.nodes().iter().any(|owner| {
                     Some(owner.id.as_str()) == node.execution_id.as_deref()
@@ -331,35 +326,6 @@ impl WorkspaceNodeActionResolver for WorkflowUsecase {
             ));
         };
         Ok(WorkspaceNodeRetryTarget {
-            execution_id,
-            node_execution_id,
-        })
-    }
-
-    async fn resolve_session_resume_target(
-        &self,
-        worktree_path: &str,
-        node_id: &str,
-    ) -> Result<super::command::ResumeSessionNodeCommand, WorkflowError> {
-        let workspace = crate::domain::workspace_tree::WorkspaceIdentity::new(
-            self.resolve_worktree_path(worktree_path).await?,
-        );
-        let node = self
-            .workspace_nodes
-            .load_node(&workspace, node_id)
-            .await
-            .map_err(node_read_failure)?
-            .ok_or_else(|| {
-                WorkflowError::NotFound(format!("Workspace node not found: {node_id}"))
-            })?;
-        let (Some(execution_id), Some(node_execution_id)) =
-            (node.execution_id, node.node_execution_id)
-        else {
-            return Err(WorkflowError::invalid_state(
-                "Workspace node is not a Workflow Node",
-            ));
-        };
-        Ok(super::command::ResumeSessionNodeCommand {
             execution_id,
             node_execution_id,
         })

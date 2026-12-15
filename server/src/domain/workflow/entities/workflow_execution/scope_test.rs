@@ -67,7 +67,7 @@ fn test_合成子の成果_再試行前の子を除き開始順と最新成果�
             .node_executions
             .push(RuntimeNodeExecution {
                 superseded_by: (id == "old").then(|| execution_id("new")),
-                worktree: None,
+                inheritance: Default::default(),
                 id: execution_id(id),
                 definition_id: workflow.ids_by_display_name(name).pop().unwrap(),
                 execution_id: "tree".into(),
@@ -75,7 +75,6 @@ fn test_合成子の成果_再試行前の子を除き開始順と最新成果�
                 kind: NodeKindName::Session,
                 attempt: 1,
                 status,
-                session_id: None,
                 display_command: None,
                 shell: None,
                 cwd: None,

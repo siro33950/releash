@@ -47,9 +47,14 @@ impl Log {
             meta,
             NodeFact::Started(StartedFact {
                 definition_id,
-                worktree: crate::domain::workflow::WorktreeInheritance::new(definition.worktree)
-                    .for_attempt(self.root.repository_root.as_deref(), &id, attempt)
-                    .unwrap(),
+                inheritance:
+                    crate::domain::workflow::value_objects::ConversationInheritance::Never {
+                        worktree: crate::domain::workflow::WorktreeInheritance::new(
+                            definition.worktree,
+                        )
+                        .for_attempt(self.root.repository_root.as_deref(), &id, attempt)
+                        .unwrap(),
+                    },
                 parent,
                 root,
             }),
@@ -1415,7 +1420,7 @@ fn test_空の隔離fanout_承認なしでも保存済みarchiveと後続failure
                 .unwrap();
             assert!(node.artifact.is_none());
             assert_eq!(
-                node.worktree.as_ref().unwrap().branch,
+                node.inheritance.own_worktree().unwrap().branch,
                 "releash/isolated/main-id-a1"
             );
         }

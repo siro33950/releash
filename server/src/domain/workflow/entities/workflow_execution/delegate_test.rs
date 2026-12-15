@@ -60,7 +60,9 @@ fn fixture(
     };
     execution.start_root(&mut ids, &mut crate::domain::workflow::entities::workflow_execution::test_helpers::new_definition_id, 1.0).unwrap();
     let parent = execution.node_executions()[0].id.clone();
-    execution.attach_node_session(&parent, "agent-session".into(), 1.0);
+    execution
+        .attach_node_session(&parent, "agent-session".into(), 1.0)
+        .unwrap();
     (execution, ids, parent)
 }
 
@@ -149,14 +151,24 @@ fn test_delegate_親の複数回再開とchild再試行後も最新の親へ一�
     let mut current = parent.clone();
     for timestamp in [5.0, 6.0] {
         current = execution
-            .restart_node_attempt_at(&current, ids(), timestamp)
+            .restart_node_attempt_at(
+                &current,
+                ids(),
+                crate::domain::workflow::value_objects::ConversationInheritanceRequest::Inherit,
+                timestamp,
+            )
             .unwrap()
             .unwrap()
             .attempt
             .id;
     }
     let retried = execution
-        .restart_node_attempt_at(&child, ids(), 7.0)
+        .restart_node_attempt_at(
+            &child,
+            ids(),
+            crate::domain::workflow::value_objects::ConversationInheritanceRequest::Inherit,
+            7.0,
+        )
         .unwrap()
         .unwrap()
         .attempt
@@ -245,7 +257,12 @@ fn test_delegate_再開後のchild完了は最新の親を承認待ちにする(
     );
     stop(&mut execution, &parent, &mut ids);
     let next = execution
-        .restart_node_attempt_at(&parent, ids(), 5.0)
+        .restart_node_attempt_at(
+            &parent,
+            ids(),
+            crate::domain::workflow::value_objects::ConversationInheritanceRequest::Inherit,
+            5.0,
+        )
         .unwrap()
         .unwrap()
         .attempt
@@ -342,7 +359,7 @@ fn test_delegate_提出で発火し同じsessionで再提出し上限後は最�
         let node = execution.node_execution(&parent).unwrap();
         assert_eq!(node.status, RuntimeNodeExecutionStatus::Running);
         assert_eq!(node.attempt, 1);
-        assert_eq!(node.session_id.as_deref(), Some("agent-session"));
+        assert_eq!(execution.connected_session(&node.id), Some("agent-session"));
     }
     submit(
         &mut execution,
@@ -469,7 +486,9 @@ fn test_delegate_上限後の提出は最後のchild結果でsequenceのgive_up�
     };
     execution.start_root(&mut ids, &mut crate::domain::workflow::entities::workflow_execution::test_helpers::new_definition_id, 1.0).unwrap();
     let parent = execution.node_executions.last().unwrap().id.clone();
-    execution.attach_node_session(&parent, "agent-session".into(), 1.0);
+    execution
+        .attach_node_session(&parent, "agent-session".into(), 1.0)
+        .unwrap();
     for round in 1..=2 {
         submit(
             &mut execution,
@@ -500,7 +519,7 @@ fn test_delegate_上限後の提出は最後のchild結果でsequenceのgive_up�
             &mut ids,
         );
         let injection = execution.pending_delegate_injection(&parent).unwrap();
-        execution.record_delegate_injected(&injection, 5.0);
+        execution.record_delegate_injected(&injection, 5.0).unwrap();
     }
 
     // When
@@ -622,7 +641,7 @@ fn test_delegate_注入前の中断は結果を再利用し注入後の中断は
     // When
     assert!(execution.pending_delegate_injection(&parent).is_some());
     let injection = execution.pending_delegate_injection(&parent).unwrap();
-    execution.record_delegate_injected(&injection, 7.0);
+    execution.record_delegate_injected(&injection, 7.0).unwrap();
 
     // Then
     assert!(execution.pending_delegate_injection(&parent).is_none());
@@ -730,7 +749,9 @@ fn test_delegate_inputsは親の最新提出と前回childとrequestから起動
     });
     execution.runtime.request = Some("user request".into());
     let parent = execution.node_executions()[0].id.clone();
-    execution.attach_node_session(&parent, "agent-session".into(), 1.0);
+    execution
+        .attach_node_session(&parent, "agent-session".into(), 1.0)
+        .unwrap();
     for round in 1..=2 {
         // When
         submit(
@@ -785,7 +806,7 @@ fn test_delegate_inputsは親の最新提出と前回childとrequestから起動
             &mut ids,
         );
         let injection = execution.pending_delegate_injection(&parent).unwrap();
-        execution.record_delegate_injected(&injection, 5.0);
+        execution.record_delegate_injected(&injection, 5.0).unwrap();
     }
 }
 
@@ -814,7 +835,7 @@ fn test_delegate_承認だけではchild待ちと未成立の続行を完了で�
     );
     assert!(execution.apply_approval(&parent, None, &mut ids, &mut crate::domain::workflow::entities::workflow_execution::test_helpers::new_definition_id, 5.0).is_err());
     let injection = execution.pending_delegate_injection(&parent).unwrap();
-    execution.record_delegate_injected(&injection, 6.0);
+    execution.record_delegate_injected(&injection, 6.0).unwrap();
     assert!(execution.apply_approval(&parent, None, &mut ids, &mut crate::domain::workflow::entities::workflow_execution::test_helpers::new_definition_id, 7.0).is_err());
     assert_eq!(
         execution.node_execution(&parent).unwrap().status,
@@ -919,7 +940,9 @@ fn test_delegate_合成子から親に配線したinputを初回と再発火のc
         }
     });
     let parent = execution.node_executions.last().unwrap().id.clone();
-    execution.attach_node_session(&parent, "agent-session".into(), 1.0);
+    execution
+        .attach_node_session(&parent, "agent-session".into(), 1.0)
+        .unwrap();
     assert_eq!(
         execution.leaf_start_for(&parent).unwrap().bindings,
         vec![("spec".into(), WorkflowValue::String("specification".into()))]
@@ -946,7 +969,7 @@ fn test_delegate_合成子から親に配線したinputを初回と再発火のc
             &mut ids,
         );
         let injection = execution.pending_delegate_injection(&parent).unwrap();
-        execution.record_delegate_injected(&injection, 5.0);
+        execution.record_delegate_injected(&injection, 5.0).unwrap();
     }
 }
 
@@ -1027,7 +1050,9 @@ fn test_delegate_下流配線は最後のchild結果を受け辺もその結果�
         }
     });
     let parent = execution.node_executions.last().unwrap().id.clone();
-    execution.attach_node_session(&parent, "agent-session".into(), 1.0);
+    execution
+        .attach_node_session(&parent, "agent-session".into(), 1.0)
+        .unwrap();
     for passed in [false, true] {
         // When
         submit(
@@ -1045,7 +1070,7 @@ fn test_delegate_下流配線は最後のchild結果を受け辺もその結果�
         );
         if !passed {
             let injection = execution.pending_delegate_injection(&parent).unwrap();
-            execution.record_delegate_injected(&injection, 5.0);
+            execution.record_delegate_injected(&injection, 5.0).unwrap();
         }
     }
     // Then
@@ -1179,7 +1204,7 @@ fn test_delegate_falseのchildがstop前に完了してもstop後に一度だけ
                 .unwrap(),
             WorkflowValue::Object([("passed".into(), WorkflowValue::Boolean(false))].into())
         );
-        assert_eq!(node.session_id.as_deref(), Some("agent-session"));
+        assert_eq!(execution.connected_session(&node.id), Some("agent-session"));
         assert_eq!(node.attempt, 1);
         assert!(execution
             .record_delegate_injected(&injection, 7.0)
@@ -1214,7 +1239,7 @@ fn test_delegate_提出の受理と再生はchild合成と述語と上限で同�
                 &mut ids,
             );
             let injection = live.pending_delegate_injection(&parent).unwrap();
-            live.record_delegate_injected(&injection, 5.0);
+            live.record_delegate_injected(&injection, 5.0).unwrap();
         }
         let mut replayed = live.clone();
         // When
@@ -1293,11 +1318,16 @@ fn test_delegate_親の新attemptは未注入結果だけを引き継ぐ() {
         );
         let pending = execution.pending_delegate_injection(&parent).unwrap();
         if injected {
-            execution.record_delegate_injected(&pending, 5.0);
+            execution.record_delegate_injected(&pending, 5.0).unwrap();
         }
         // When
         let next = execution
-            .restart_node_attempt_at(&parent, ids(), 6.0)
+            .restart_node_attempt_at(
+                &parent,
+                ids(),
+                crate::domain::workflow::value_objects::ConversationInheritanceRequest::Inherit,
+                6.0,
+            )
             .unwrap()
             .unwrap();
         // Then

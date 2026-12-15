@@ -31,8 +31,11 @@ pub trait IsolatedWorktreeService: Send + Sync {
     ) -> Result<(), WorkflowError>;
     /// `worktree_path` に worktree のディレクトリがあるかを返す。
     ///
-    /// 在るかどうかを確かめられないときは、技術的な失敗で失敗する。
-    async fn exists(&self, worktree_path: &str) -> Result<bool, WorkflowError>;
+    /// 在るかどうかを確かめられないときは、技術的な失敗で失敗する。業務の失敗は無い。
+    async fn exists(
+        &self,
+        worktree_path: &str,
+    ) -> Result<bool, crate::domain::failure::TechnicalFailure>;
 }
 
 pub trait NodeProcessReader: Send + Sync {
@@ -55,83 +58,6 @@ pub trait NodeDefinitionIdSource: Send + Sync {
 pub trait NodeExecutionIdSource: Send + Sync {
     /// まだ使われていない ID を返す。
     fn next_id(&self) -> NodeExecutionId;
-}
-
-/// Node の Session を用意して起動し、続きを渡し、止めるサービス。
-///
-/// AgentSession が受け付けなかったときは `WorkflowError::AgentSessionRejected` で、記録先や接続の障害は
-/// 技術的な失敗で失敗する。どちらも文言は操作と Session を示す。
-#[async_trait::async_trait]
-pub trait NodeSessionService: Send + Sync {
-    /// `launch` の Session を用意し、その ID を返す。用意した Session はまだ起動しない。
-    ///
-    /// AgentSession が用意を受け付けなかったときは `WorkflowError::AgentSessionRejected` で、
-    /// 記録先や接続の障害は技術的な失敗で失敗する。
-    async fn prepare(
-        &self,
-        launch: &crate::domain::workflow::NodeSessionLaunch,
-    ) -> Result<String, WorkflowError>;
-
-    /// 用意した Session `session_id` を、NodeExecution `node_execution_id` の Session として起動する。
-    ///
-    /// AgentSession が起動を受け付けなかったときは `WorkflowError::AgentSessionRejected` で、
-    /// 記録先や接続の障害は技術的な失敗で失敗する。
-    async fn activate(
-        &self,
-        session_id: &str,
-        node_execution_id: &NodeExecutionId,
-    ) -> Result<(), WorkflowError>;
-
-    /// 用意したが NodeExecution に接続しなかった Session `session_id` の用意を取り消す。
-    ///
-    /// AgentSession が取り消しを受け付けなかったときは `WorkflowError::AgentSessionRejected` で、
-    /// 記録先や接続の障害は技術的な失敗で失敗する。
-    async fn rollback(
-        &self,
-        session_id: &str,
-        node_execution_id: &NodeExecutionId,
-    ) -> Result<(), WorkflowError>;
-
-    /// NodeExecution `node_execution_id` の Session `session_id` の会話を再開する。
-    ///
-    /// AgentSession が再開を受け付けなかったとき、provider が会話を再開しなかったときは
-    /// `WorkflowError::AgentSessionRejected` で、記録先や接続の障害は技術的な失敗で失敗する。
-    async fn resume(
-        &self,
-        session_id: &str,
-        node_execution_id: &NodeExecutionId,
-    ) -> Result<(), WorkflowError>;
-
-    /// delegate の child `child_execution_id` の結果を、続きの指示 `instruction` として Session に渡す。
-    ///
-    /// Session は Session と child の組ごとに受け付けを記録してから指示を書き込む。
-    /// 同じ child の再送では、指示をもう一度は書き込まずに成功を返す。
-    /// 指示の書き込みに失敗して届いたかどうか分からないときも、成功を返す。
-    /// 指示が空のとき、Session が見つからないとき、Session が workflow の指示を受け付けない
-    /// 状態のときは `WorkflowError::AgentSessionRejected` で、受け付けを記録できないときは
-    /// 技術的な失敗で失敗する。
-    async fn dispatch_continuation(
-        &self,
-        session_id: &str,
-        child_execution_id: &NodeExecutionId,
-        instruction: &str,
-    ) -> Result<(), WorkflowError>;
-
-    /// Session `session_id` に、再開できる会話が残っているか。
-    ///
-    /// AgentSession が読み取りを受け付けなかったときは `WorkflowError::AgentSessionRejected` で、
-    /// 記録先や接続の障害は技術的な失敗で失敗する。
-    async fn has_recoverable_conversation(&self, session_id: &str) -> Result<bool, WorkflowError>;
-
-    /// 終わった NodeExecution `node_execution_id` の Session `session_id` を、会話を残して止める。
-    ///
-    /// AgentSession が停止を受け付けなかったときは `WorkflowError::AgentSessionRejected` で、
-    /// 記録先や接続の障害は技術的な失敗で失敗する。
-    async fn stop(
-        &self,
-        session_id: &str,
-        node_execution_id: &NodeExecutionId,
-    ) -> Result<(), WorkflowError>;
 }
 
 /// Command の Node の Command を起動し、終わりを待って結果を得て、止めるサービス。

@@ -4,9 +4,7 @@ use super::{
 };
 use crate::domain::agent_session::aggregates::{AgentSession, AgentSessionTreeLocation};
 use crate::domain::provider_lifecycle::ProviderKind;
-use crate::domain::workflow::{
-    AgentSessionActivity, ExecutionStatus, ExecutionTreeLaunch, NodeCompletionSignalState,
-};
+use crate::domain::workflow::{ExecutionStatus, ExecutionTreeLaunch, NodeCompletionSignalState};
 
 pub(super) const WORKSPACE: &str = "/repo";
 
@@ -28,7 +26,8 @@ pub(super) fn node(
         status_classification: WorkspaceNodeStatusClassification::Active,
         delegate_waits_for_child: false,
         background_failure: false,
-        activity: (kind == WorkspaceNodeKind::WorkflowSession).then(AgentSessionActivity::default),
+        activity: (kind == WorkspaceNodeKind::WorkflowSession)
+            .then(crate::domain::agent_session::SessionActivity::default),
         error_reason: None,
         updated_at_bits: 0.0_f64.to_bits(),
         execution_id: Some("execution".to_string()),
@@ -46,7 +45,7 @@ pub(super) fn node(
         can_rename: false,
         can_approve: false,
         can_retry: false,
-        can_resume_session: false,
+
         archive_stops_process: false,
         can_archive: false,
         display_command: None,
@@ -104,15 +103,13 @@ pub(super) fn session_execution(
         workspace,
         WORKSPACE,
         ProviderKind::Codex,
+        Default::default(),
         AgentSessionTreeLocation::session_tree_root(session_id).unwrap(),
     )
     .unwrap();
     session.take_uncommitted_events();
     if archive {
-        session.restore_derived_lifecycle(
-            crate::domain::agent_session::aggregates::AgentSessionLifecycle::Archived,
-            AgentSessionActivity::default(),
-        );
+        crate::domain::agent_session::test_helpers::archive_derived(&mut session);
     }
     let owner = in_execution(
         node(session_id, None, WorkspaceNodeKind::Workflow),

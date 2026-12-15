@@ -74,7 +74,6 @@ fn node_execution_to_view_with_retry(
     let can_approve = node.status == workflow::NodeExecutionStatus::WaitingApproval;
     let has_artifact = node.artifact.is_some();
     workflow_wire::NodeExecutionView {
-        can_resume_session: node.can_resume_session(),
         process_presence: node.process_presence.as_str().to_string(),
         worktree: node
             .worktree

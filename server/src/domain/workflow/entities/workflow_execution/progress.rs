@@ -5,18 +5,9 @@ use crate::domain::workflow::services::secret_masker;
 use crate::domain::workflow::services::{prompt_composition, reference};
 use crate::domain::workflow::{
     ContractValidationResult, IsolatedWorktree, NodeExecutionFailureKind, NodeExecutionId,
-    NodeProcessPresence, ResolvedWorkflowDefinition, RuntimeFailureObservedFact, SessionSpec,
-    WorkflowError, WorkflowFacetContents, WorkflowValue,
+    NodeProcessPresence, NodeSessionLaunch, ResolvedWorkflowDefinition, RuntimeFailureObservedFact,
+    SessionContinuationOrigin, WorkflowError, WorkflowFacetContents, WorkflowValue,
 };
-
-/// delegate の子の結果を、親の Session へ渡す内容。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DelegateContinuation {
-    /// 結果を受け取る親の Session の ID。
-    pub session_id: String,
-    /// 親の Session に渡す続きの指示。
-    pub instruction: String,
-}
 
 /// 起動の再試行で、失敗した NodeExecution をどう起動し直すか。
 #[derive(Debug, Clone, PartialEq)]
@@ -38,7 +29,7 @@ pub enum StartupRetryRestart {
 pub enum NodeWorktreePreparation {
     /// 今は起動の準備をしない Node である。
     Skip,
-    /// 親の worktree をそのまま使う。
+    /// すでにある作業場所をそのまま使う。親の作業場所か、引き継いだ作業場所である。
     Inherited,
     /// 専用の worktree `worktree` を、親の worktree `parent_worktree_path` から分けて用意する。
     Isolated {
@@ -106,15 +97,151 @@ pub enum LeafLaunch {
     ///
     /// ほかの葉の起動は続ける。
     FailNode(WorkflowError),
-    /// Session を起動する。
-    Session {
-        /// Session の定義。
-        spec: SessionSpec,
-        /// Session が作業する worktree の path。
-        worktree_path: String,
-        /// Session に最初に渡す指示。
-        initial_instruction: String,
-    },
+    /// 新しい Session を起動する候補である。起動する内容は、Facet の中身を読んでから、
+    /// [`ExecutionTree::session_leaf_launch`] が作る。
+    Session(SessionLeafCandidate),
+    /// 引き継ぐ相手がある Session である。起動する内容は、相手のプロセスが居るかを観測してから、
+    /// [`ExecutionTree::inherited_session_start`] が決める。
+    InheritedSession(InheritedSessionCandidate),
+}
+
+/// 新しい Session を起動する葉。[`ExecutionTree::leaf_launch`] と
+/// [`ExecutionTree::absent_inherited_session_launch`] だけが作る。
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionLeafCandidate {
+    leaf: LeafStart,
+    worktree_path: String,
+}
+
+/// 引き継ぐ相手がある葉と、起動の前に観測する相手。[`ExecutionTree::leaf_launch`] だけが作る。
+#[derive(Debug, Clone, PartialEq)]
+pub struct InheritedSessionCandidate {
+    leaf: LeafStart,
+    source: NodeExecutionId,
+    session_id: String,
+    worktree_path: String,
+}
+
+impl InheritedSessionCandidate {
+    /// 引き継ぐ相手（[`ExecutionTree::inheritance_source`]）の NodeExecution。
+    /// プロセスが居るかは、この NodeExecution について観測する。
+    pub fn source(&self) -> &NodeExecutionId {
+        &self.source
+    }
+}
+
+/// Session に渡す続きの指示。
+///
+/// 続きの指示は、delegate の child の結果と、引き継ぐ相手の Session に渡す今回の呼び出しの指示である。
+/// 宛先の Session、何の続きか（[`SessionContinuationOrigin`]）、指示の本文を、1 つの値に結び付ける。
+/// 本文は、その続きの提出先を書き込んで、実行木が作る（[`ExecutionTree::delegate_continuation`]、
+/// [`ExecutionTree::absent_inherited_session_launch`]、[`ExecutionTree::inherited_session_start`]）。
+/// 作れるのは実行木だけである。Session に渡す操作も、AgentSession が受理する操作も、この値を
+/// そのまま受け取るので、呼び出し元は、宛先と、何の続きかと、本文を、別の組み合わせに差し替えられない。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionContinuation {
+    pub(super) session_id: String,
+    pub(super) origin: SessionContinuationOrigin,
+    pub(super) instruction: String,
+}
+
+impl SessionContinuation {
+    /// 指示を渡す Session の ID。
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    /// 何の続きか。指示の対象の NodeExecution（[`SessionContinuationOrigin::target`]）も、ここから引く。
+    /// AgentSession は、これで受理を識別する。
+    pub fn origin(&self) -> &SessionContinuationOrigin {
+        &self.origin
+    }
+
+    /// Session に渡す指示の本文。
+    pub fn instruction(&self) -> &str {
+        &self.instruction
+    }
+}
+
+/// 引き継ぐ相手がある葉について、相手のプロセスが居るかから決めた結果。
+#[derive(Debug, Clone, PartialEq)]
+pub enum InheritedSessionStart {
+    /// 起動する内容が決まった。相手の Session を続けて使う（[`InheritedSessionLaunch::Continue`]）。
+    /// 起動する内容を表す型は [`InheritedSessionLaunch`] の 1 つだけで、呼び出し元は組み替えない。
+    Decided(InheritedSessionLaunch),
+    /// 相手のプロセスが居ないと確かめられた。起動する内容は、会話と作業場所を観測してから、
+    /// [`ExecutionTree::absent_inherited_session_launch`] が決める。
+    Absent(AbsentInheritedSession),
+}
+
+/// 引き継ぐ相手がある葉のうち、相手のプロセスが居ないと確かめられ、まだ Session を接続していないもの。
+/// [`ExecutionTree::inherited_session_start`] だけが作る。
+#[derive(Debug, Clone, PartialEq)]
+pub struct AbsentInheritedSession(InheritedSessionCandidate);
+
+impl AbsentInheritedSession {
+    /// 引き継ぐ Session の ID。再開できる会話が残っているかは、この Session について観測する。
+    pub fn session_id(&self) -> &str {
+        &self.0.session_id
+    }
+
+    /// 引き継いだ作業場所の path（[`ExecutionTree::execution_worktree_path`]）。
+    /// 作業場所が在るかは、この path について観測する。
+    pub fn worktree_path(&self) -> &str {
+        &self.0.worktree_path
+    }
+}
+
+/// 引き継ぐ相手がある葉を起動する内容。相手のプロセスが居るときも、居ないときも、この型で表す。
+#[derive(Debug, Clone, PartialEq)]
+pub enum InheritedSessionLaunch {
+    /// 新しい Session を起動せず、相手の Session に、今回の呼び出しの指示を渡す。
+    Continue(SessionContinuation),
+    /// 会話を続けられない。新しい Session を起動する候補である。
+    StartSession(SessionLeafCandidate),
+    /// 引き継いだ作業場所が無いので、プロセスを起こさない。
+    ///
+    /// 相手の Session を NodeExecution に接続だけして（[`ExecutionTree::attach_inherited_session`]）、
+    /// 起動の失敗（[`InheritedWorktreeUnavailable::failure`]）を、その NodeExecution に記録する。
+    /// 指示は渡さない。
+    WorktreeUnavailable(InheritedWorktreeUnavailable),
+}
+
+/// 引き継いだ作業場所が無くて、プロセスを起こせない NodeExecution。
+///
+/// 作るのは実行木だけである（[`ExecutionTree::absent_inherited_session_launch`]）。記録する起動の失敗は、
+/// この値が決める。呼び出し元は、失敗を選べず、別の失敗と組み合わせられない。
+#[derive(Debug, Clone, PartialEq)]
+pub struct InheritedWorktreeUnavailable {
+    node_execution_id: NodeExecutionId,
+}
+
+impl InheritedWorktreeUnavailable {
+    /// プロセスを起こせない NodeExecution。
+    pub fn node_execution_id(&self) -> &NodeExecutionId {
+        &self.node_execution_id
+    }
+
+    /// その NodeExecution に記録する起動の失敗。[`LeafLaunchRejection::WorktreeUnavailable`] である。
+    /// 業務の失敗なので、起動の再試行の対象にならない。
+    pub fn failure(&self) -> LeafLaunchRejection {
+        LeafLaunchRejection::WorktreeUnavailable
+    }
+}
+
+impl InheritedSessionLaunch {
+    /// この起動の内容で、相手の Session を接続する NodeExecution。新しい Session を起動するときは None。
+    ///
+    /// 相手の Session に指示を渡すときも、作業場所が無くてプロセスを起こさないときも、相手の Session を
+    /// 接続する。どの NodeExecution に引き継ぎの接続を記録するかは、ここが決める。呼び出し元は、
+    /// 返った NodeExecution について [`ExecutionTree::attach_inherited_session`] を呼ぶ。
+    pub fn inheriting_node(&self) -> Option<&NodeExecutionId> {
+        match self {
+            Self::Continue(continuation) => Some(continuation.origin.target()),
+            Self::WorktreeUnavailable(unavailable) => Some(unavailable.node_execution_id()),
+            Self::StartSession(_) => None,
+        }
+    }
 }
 
 /// 葉を起動する内容を決められなかった理由。
@@ -130,6 +257,8 @@ pub enum LeafLaunchRejection {
     NotSessionNode { node_name: String },
     /// Session に最初に渡す指示を作れない。値はその失敗の文言。
     InitialInstruction(String),
+    /// 実行木の ID が、実行木の ID の形でない。Session の宛先にできない。
+    InvalidExecutionTreeId,
 }
 
 impl std::fmt::Display for LeafLaunchRejection {
@@ -142,6 +271,7 @@ impl std::fmt::Display for LeafLaunchRejection {
                 write!(f, "Node '{node_name}' is not a Session Node")
             }
             Self::InitialInstruction(reason) => f.write_str(reason),
+            Self::InvalidExecutionTreeId => f.write_str("execution tree id is invalid"),
         }
     }
 }
@@ -151,7 +281,9 @@ impl From<LeafLaunchRejection> for WorkflowError {
     /// 定義が正しくないときは `Validation` にする。文言は [`LeafLaunchRejection`] の表示である。
     fn from(rejection: LeafLaunchRejection) -> Self {
         match rejection {
-            LeafLaunchRejection::WorktreeUnavailable | LeafLaunchRejection::NotCommand { .. } => {
+            LeafLaunchRejection::WorktreeUnavailable
+            | LeafLaunchRejection::NotCommand { .. }
+            | LeafLaunchRejection::InvalidExecutionTreeId => {
                 Self::invalid_state(rejection.to_string())
             }
             LeafLaunchRejection::Undefined { .. }
@@ -279,21 +411,87 @@ impl ExecutionTree {
         Ok(self.newly_terminal_sessions_since(before))
     }
 
-    /// Session を接続している NodeExecution の ID と、その Session の ID を、NodeExecution の並びで返す。
+    /// Session `session_id` をいま使っている NodeExecution の ID を返す。
+    ///
+    /// 接続と引き継ぎを、記録した順に反映した値である（`SessionConnections::current_node`）。
+    /// その Session を接続した NodeExecution が無ければ None を返す。
+    pub fn session_current_node(&self, session_id: &str) -> Option<&NodeExecutionId> {
+        self.session_connections.current_node(session_id)
+    }
+
+    /// 実行木の、NodeExecution と Session の接続。接続を持つのは、これだけである。
+    pub fn session_connections(&self) -> &crate::domain::workflow::SessionConnections {
+        &self.session_connections
+    }
+
+    /// NodeExecution `node_execution_id` が接続している Session の ID（`SessionConnections::session_of`）。
+    ///
+    /// NodeExecution は接続を持たない。実行木の中でも外でも、接続はここから読む。
+    pub fn connected_session(&self, node_execution_id: &NodeExecutionId) -> Option<&str> {
+        self.session_connections.session_of(node_execution_id)
+    }
+
+    /// NodeExecution `node` の Terminal が対象にする Session の ID を返す。
+    ///
+    /// 会話を引き継がない NodeExecution（`ConversationInheritance::Never`）では、自分が接続している
+    /// Session（[`Self::connected_session`]）である。
+    /// 会話を引き継ぐ定義の NodeExecution（`Fresh`、`Successor`）では、同じ定義の ID を持つ NodeExecution が
+    /// 最後に接続した Session である。同じ定義の NodeExecution は、どれも同じ値を返す。
+    /// 会話が新しく始まって、新しい Session が接続された後は、それより前の NodeExecution も、
+    /// 新しい Session を返す。まだ Session を接続していない NodeExecution も、同じ値を返す。
+    /// 定義は読まない。会話を引き継ぐ定義かは、開始の事実が記録した値（`inheritance`）で分かる。
+    /// 対象にする Session が無いときは None を返す。
+    /// 別の実行木の NodeExecution（`node.execution_id` が、この実行木の ID と違う）にも None を返す。
+    /// 同じ定義を実行した別の実行木の NodeExecution に、この実行木の Session を返さない。
+    /// 行の投影は、走査している NodeExecution をそのまま渡す。ID から NodeExecution を探し直さないので、
+    /// NodeExecution を走査しない。
+    /// 値は、接続を変える操作が接続と一緒に進めたものを引く。
+    /// 接続（[`Self::connected_session`]）は変えない。Session をいま使っている NodeExecution
+    /// （[`Self::session_current_node`]）も変えない。
+    pub fn terminal_session(&self, node: &RuntimeNodeExecution) -> Option<&str> {
+        if node.execution_id != self.id {
+            return None;
+        }
+        if !node.inheritance.reuses_conversation() {
+            return self.connected_session(&node.id);
+        }
+        self.terminal_sessions
+            .get(&node.definition_id)
+            .map(String::as_str)
+    }
+
+    /// 実行木が接続している Session の ID と、その Session をいま使っている NodeExecution の ID を返す。
+    ///
+    /// Session ごとに一度だけ返す。いま使っている NodeExecution は [`Self::session_current_node`] である。
+    /// 返す並びは、いま使っている NodeExecution の並びである。
     pub fn attached_sessions(&self) -> impl Iterator<Item = (&NodeExecutionId, &str)> {
-        self.node_executions.iter().filter_map(|node| {
-            node.session_id
-                .as_deref()
-                .map(|session_id| (&node.id, session_id))
+        self.runtime.node_executions.iter().filter_map(|node| {
+            let id = self.connected_session(&node.id)?;
+            (self.session_current_node(id) == Some(&node.id)).then_some((&node.id, id))
         })
+    }
+
+    /// NodeExecution `node` を、利用者が Retry できるか。`presence` は、その process の有無である。
+    ///
+    /// Retry できるのは、終わっていない Command と、Session を接続していない、終わっていない Session で、
+    /// process が居ないと確かめられているものである（`NodeExecutionStatus::can_retry`）。
+    /// Session の起動に一度も成功していない NodeExecution は、開く Terminal が無い。利用者は、
+    /// Retry で新しい attempt を作って進める。
+    pub fn can_retry_node(
+        &self,
+        node: &RuntimeNodeExecution,
+        presence: NodeProcessPresence,
+    ) -> bool {
+        node.can_retry(presence, self.connected_session(&node.id).is_some())
     }
 
     /// NodeExecution `node_execution_id` の、利用者による再実行で、在るかを確かめる worktree の path を返す。
     ///
-    /// `presence` は、その NodeExecution の process の有無である。終わっていない Command で
-    /// process が無いものでなければ `WorkflowError::InvalidState`
-    /// （`Only an unfinished Command without a process can be retried`）、worktree の path を
-    /// 決められないときは `WorkflowError::InvalidState`（`execution worktree is unavailable`）で失敗する。
+    /// `presence` は、その NodeExecution の process の有無である。Retry できる NodeExecution
+    /// （[`Self::can_retry_node`]）でなければ `WorkflowError::InvalidState`
+    /// （`Only an unfinished Command without a process can be retried. A Session can be retried only before it starts.`）、
+    /// worktree の path を決められないときは `WorkflowError::InvalidState`
+    /// （`execution worktree is unavailable`）で失敗する。
     pub fn retry_worktree_path(
         &self,
         node_execution_id: &NodeExecutionId,
@@ -301,10 +499,10 @@ impl ExecutionTree {
     ) -> Result<&str, WorkflowError> {
         if !self
             .node_execution(node_execution_id)
-            .is_some_and(|node| node.can_retry(presence))
+            .is_some_and(|node| self.can_retry_node(node, presence))
         {
             return Err(WorkflowError::invalid_state(
-                "Only an unfinished Command without a process can be retried",
+                "Only an unfinished Command without a process can be retried. A Session can be retried only before it starts.",
             ));
         }
         self.execution_worktree_path(node_execution_id)
@@ -316,7 +514,8 @@ impl ExecutionTree {
     /// `presence` は、その NodeExecution の process の有無、`worktree_exists` は
     /// [`Self::retry_worktree_path`] が返した worktree が在るかである。
     /// `retry_worktree_path` が受け付けないときは、その失敗をそのまま返す。
-    /// worktree が無ければ `WorkflowError::InvalidState`（`execution worktree does not exist`）で失敗する。
+    /// worktree が無い場合、自分の隔離 worktree を作り直せる Session だけを受け付ける。
+    /// それ以外は WorkflowError::InvalidState（execution worktree does not exist）を返す。
     pub fn admit_retry(
         &self,
         node_execution_id: &NodeExecutionId,
@@ -324,7 +523,7 @@ impl ExecutionTree {
         worktree_exists: bool,
     ) -> Result<(), WorkflowError> {
         self.retry_worktree_path(node_execution_id, presence)?;
-        if !worktree_exists {
+        if !worktree_exists && !self.recreates_worktree(node_execution_id) {
             return Err(WorkflowError::invalid_state(
                 "execution worktree does not exist",
             ));
@@ -332,8 +531,18 @@ impl ExecutionTree {
         Ok(())
     }
 
-    /// 利用者の再実行か Resume で、NodeExecution `node_execution_id` を新しい attempt
-    /// `new_node_execution_id` に置き換える。
+    /// 利用者の再実行か、会話を再開できない Session の作り直しで、
+    /// NodeExecution `node_execution_id` を新しい attempt `new_node_execution_id` に置き換える。
+    ///
+    /// 最初に、置き換えてよいかを、理由 `grounds` が持つ観測で確かめる。利用者の再実行は
+    /// [`Self::admit_retry`]、Session の作り直しは [`Self::session_resume_action`] が決める。
+    /// 受け付けないときは、何も変えずに、その失敗を返す。Session の作り直しで、同じ会話を
+    /// 使い続けられるときは、`WorkflowError::InvalidState`
+    /// （`node execution '<ID>' can resume its conversation`）で失敗する。
+    /// 置き換えてよいかを確かめずに置き換える入口は無い。
+    ///
+    /// 新しい attempt は、会話も作業場所も引き継がない。`Singleton` の Session でも、
+    /// 自分の worktree を持ち、新しい会話で始まる（`ConversationInheritanceRequest::StartFresh`）。
     ///
     /// 置き換えられない NodeExecution は `WorkflowError::InvalidState`
     /// （`node execution '<ID>' is not retryable`）で失敗する。事実を作れないときは
@@ -341,15 +550,38 @@ impl ExecutionTree {
     pub fn restart_attempt(
         &mut self,
         node_execution_id: &NodeExecutionId,
+        grounds: AttemptRestartGrounds,
         new_node_execution_id: NodeExecutionId,
         timestamp: f64,
     ) -> Result<RestartedNodeAttempt, WorkflowError> {
-        self.restart_node_attempt_at(node_execution_id, new_node_execution_id, timestamp)?
-            .ok_or_else(|| {
-                WorkflowError::invalid_state(format!(
-                    "node execution '{node_execution_id}' is not retryable"
-                ))
-            })
+        match grounds {
+            AttemptRestartGrounds::UserRetry {
+                presence,
+                worktree_exists,
+            } => self.admit_retry(node_execution_id, presence, worktree_exists)?,
+            AttemptRestartGrounds::UnresumableSession {
+                presence,
+                continuity,
+            } => match self.session_resume_action(node_execution_id, presence, continuity)? {
+                SessionResumeAction::RestartAttempt => {}
+                SessionResumeAction::ResumeConversation { .. } => {
+                    return Err(WorkflowError::invalid_state(format!(
+                        "node execution '{node_execution_id}' can resume its conversation"
+                    )))
+                }
+            },
+        }
+        self.restart_node_attempt_at(
+            node_execution_id,
+            new_node_execution_id,
+            crate::domain::workflow::value_objects::ConversationInheritanceRequest::StartFresh,
+            timestamp,
+        )?
+        .ok_or_else(|| {
+            WorkflowError::invalid_state(format!(
+                "node execution '{node_execution_id}' is not retryable"
+            ))
+        })
     }
 
     /// NodeExecution `node_execution_id` への Submit と、成果 `output` を受け付ける。
@@ -427,29 +659,30 @@ impl ExecutionTree {
         self.can_start_node_process(node_execution_id) && presence != NodeProcessPresence::Live
     }
 
-    /// 葉 `leaf` を今起動してよいかを決め、Command か Session として起動する内容を返す。
+    /// 葉 `leaf` を今起動してよいかを決め、Command として起動する内容か、Session として起動する候補を返す。
     ///
-    /// Node の定義は実行木が持つ workflow 定義から、Session の facet の中身は `facets` から引く。
+    /// Node の定義は、実行木が持つ workflow 定義から、NodeExecution が持つ定義の ID で引く。
+    /// Facet の中身は使わない。Facet が要るのは、新しい Session に最初に渡す指示を作るとき
+    /// （[`Self::session_leaf_launch`]）だけである。
     /// `Err` は、まとめて起動する葉すべての起動を中断する失敗である。
     /// [`LeafLaunch::FailNode`] は、この葉だけを Node の失敗として記録し、ほかの葉の起動は続ける結果である。
     ///
-    /// 起動する Node の定義は、NodeExecution が持つ定義の ID で引く。
     /// 実行木が workflow 定義を持たない（終わった実行木）ときと、NodeExecution が無いときは、
     /// 起動できる状態でないので None を返す。
     /// 定義に無い Node は [`LeafLaunchRejection::Undefined`] で失敗する。
     /// Node の process を起動できる状態でなければ None を返す。
     /// 起動できる状態で worktree の path を決められないときは [`LeafLaunchRejection::WorktreeUnavailable`]、
-    /// 葉の種類と定義の種類が合わないときは [`LeafLaunchRejection::NotCommand`] か
-    /// [`LeafLaunchRejection::NotSessionNode`]、Session に最初に渡す指示を作れないときは
-    /// [`LeafLaunchRejection::InitialInstruction`] で失敗する。指示の失敗は種類の不一致より先に確かめる。
+    /// Command の葉の定義が Command でないときは [`LeafLaunchRejection::NotCommand`] で失敗する。
     /// Command の attempt は NodeExecution の attempt である。
     /// Command の定義の `env` を束縛で解決できないときは、`WorkflowError::Validation`
     /// （`failed to prepare command environment: <理由>`）を持つ [`LeafLaunch::FailNode`] を返す。
-    pub fn leaf_launch(
-        &self,
-        leaf: &LeafStart,
-        facets: &WorkflowFacetContents,
-    ) -> Result<Option<LeafLaunch>, LeafLaunchRejection> {
+    ///
+    /// Session の葉は、引き継いだ相手（[`Self::inheritance_source`]）が無ければ、新しい Session を
+    /// 起動する候補（[`LeafLaunch::Session`]）を返す。相手があれば、観測する相手を持つ
+    /// [`LeafLaunch::InheritedSession`] を返す。起動する内容は、[`Self::inherited_session_start`] が決める。
+    /// 今回の呼び出しの指示を待っている NodeExecution（[`Self::awaits_call_instruction`]）は、
+    /// Node の process を起動できる状態として扱う。
+    pub fn leaf_launch(&self, leaf: &LeafStart) -> Result<Option<LeafLaunch>, LeafLaunchRejection> {
         let Some(workflow) = self.runtime.workflow.as_ref() else {
             return Ok(None);
         };
@@ -461,7 +694,9 @@ impl ExecutionTree {
                 node_name: leaf.node_name.clone(),
             }
         })?;
-        if !self.can_start_node_process(&leaf.node_execution_id) {
+        if !self.can_start_node_process(&leaf.node_execution_id)
+            && !self.awaits_call_instruction(&leaf.node_execution_id)
+        {
             return Ok(None);
         }
         let worktree_path = self
@@ -492,48 +727,310 @@ impl ExecutionTree {
                 }
             }
             LeafKind::Session => {
-                let initial_instruction = prompt_composition::session_initial_instruction(
-                    node,
-                    facets.for_node(workflow, &node.id),
-                    &leaf.node_execution_id,
-                    &leaf.bindings,
-                    workflow.schemas(),
-                )
-                .map_err(|rejection| {
-                    LeafLaunchRejection::InitialInstruction(rejection.to_string())
-                })?;
-                let spec = node
-                    .session()
-                    .ok_or_else(|| LeafLaunchRejection::NotSessionNode {
-                        node_name: node.name.clone(),
-                    })?
-                    .clone();
-                LeafLaunch::Session {
-                    spec,
-                    worktree_path,
-                    initial_instruction,
+                if let Some((source, session_id)) = self
+                    .inheritance_source(&leaf.node_execution_id)
+                    .and_then(|source| Some((&source.id, self.connected_session(&source.id)?)))
+                {
+                    LeafLaunch::InheritedSession(InheritedSessionCandidate {
+                        leaf: leaf.clone(),
+                        source: source.clone(),
+                        session_id: session_id.to_owned(),
+                        worktree_path,
+                    })
+                } else {
+                    LeafLaunch::Session(SessionLeafCandidate {
+                        leaf: leaf.clone(),
+                        worktree_path,
+                    })
                 }
             }
         }))
     }
 
-    /// 用意した Session `session_id` を、NodeExecution `node_execution_id` の Session として接続し、記録する事実を返す。
+    /// 新しい Session を起動する候補 `candidate` から、起動する内容を作る。
     ///
-    /// Node の process を起動できる状態でないとき、接続を受け付けないときは `WorkflowError::InvalidState`
+    /// Session の facet の中身は `facets` から引き、最初に渡す指示を
+    /// `prompt_composition::session_initial_instruction` で作る。
+    /// 指示を作れないときは [`LeafLaunchRejection::InitialInstruction`]、定義が Session でないときは
+    /// [`LeafLaunchRejection::NotSessionNode`] で失敗する。指示の失敗は種類の不一致より先に確かめる。
+    /// 定義に無い Node は [`LeafLaunchRejection::Undefined`] で失敗する。
+    /// Session が作業する worktree の path は、候補を作ったときに決めた作業場所である。
+    /// 宛先は、この実行木と、候補の NodeExecution である。Session の所属は、この実行木の worktree で決まる。
+    /// 宛先も内容も、ここが 1 つの値にして返す。呼び出し元は組み立てない。
+    /// 候補の NodeExecution は、この実行木から引く。NodeExecution の ID はサーバが一意に発行するので、
+    /// 別の実行木が作った候補は、この実行木に NodeExecution が無く、[`LeafLaunchRejection::Undefined`] で失敗する。
+    /// 実行木の ID が実行木の ID の形でないときは [`LeafLaunchRejection::InvalidExecutionTreeId`] で失敗する。
+    pub fn session_leaf_launch(
+        &self,
+        candidate: &SessionLeafCandidate,
+        facets: &WorkflowFacetContents,
+    ) -> Result<NodeSessionLaunch, LeafLaunchRejection> {
+        let leaf = &candidate.leaf;
+        let undefined = || LeafLaunchRejection::Undefined {
+            node_name: leaf.node_name.clone(),
+        };
+        let workflow = self.runtime.workflow.as_ref().ok_or_else(undefined)?;
+        let node = self
+            .node_execution(&leaf.node_execution_id)
+            .and_then(|execution| workflow.node(&execution.definition_id))
+            .ok_or_else(undefined)?;
+        let initial_instruction = prompt_composition::session_initial_instruction(
+            node,
+            facets.for_node(workflow, &node.id),
+            &leaf.node_execution_id,
+            &leaf.bindings,
+            workflow.schemas(),
+        )
+        .map_err(|rejection| LeafLaunchRejection::InitialInstruction(rejection.to_string()))?;
+        let spec = node
+            .session()
+            .ok_or_else(|| LeafLaunchRejection::NotSessionNode {
+                node_name: node.name.clone(),
+            })?
+            .clone();
+        let tree_id = crate::domain::workflow::ExecutionTreeId::parse(&self.runtime.id)
+            .ok_or(LeafLaunchRejection::InvalidExecutionTreeId)?;
+        Ok(NodeSessionLaunch::new(
+            &spec,
+            &self.runtime.worktree_path,
+            &candidate.worktree_path,
+            tree_id,
+            &leaf.node_execution_id,
+            initial_instruction,
+        ))
+    }
+
+    /// 引き継ぐ相手がある葉 `candidate` について、相手の Session を続けて使うと今決められるかを、
+    /// 相手のプロセスが居るかから決める。
+    ///
+    /// `presence` は、相手（[`InheritedSessionCandidate::source`]）のプロセスが居るかである。
+    /// プロセスが居ないと確かめられていない（`ConfirmedAbsent` でない）ときは、相手の Session を
+    /// 続けて使う（[`InheritedSessionStart::Decided`] に [`InheritedSessionLaunch::Continue`] を入れて返す）。
+    /// プロセスが居れば、会話が記録される前でも
+    /// 続けて使う。
+    /// 相手の Session を接続済みの NodeExecution（[`Self::awaits_call_instruction`]）は、
+    /// `presence` に関わらず、続けて使う。その Session を同じ会話で起こせなければ、起動の失敗になり、
+    /// NodeExecution は進まずに残る。一時的な失敗は、起動の再試行（[`Self::restart_for_startup_retry`]）が、
+    /// NodeExecution を新しい attempt に置き換えてやり直す。新しい attempt は Session を接続していないので、
+    /// ここから決め直す。それ以外の失敗は、利用者が Terminal を開いたときに
+    /// [`Self::session_resume_action`] が、新しい attempt に置き換えるかを決める。
+    /// プロセスが居ないと確かめられ、NodeExecution がまだ Session を接続していないときは、
+    /// [`InheritedSessionStart::Absent`] を返す。起動する内容は、会話と作業場所を観測してから、
+    /// [`Self::absent_inherited_session_launch`] が決める。会話と作業場所は、このときにだけ観測する。
+    /// 続けて使う Session に渡す指示は [`prompt_composition::session_continuation_instruction`] が作る。
+    /// Facet の中身は使わない。定義に無い Node は [`LeafLaunchRejection::Undefined`] で失敗する。
+    pub fn inherited_session_start(
+        &self,
+        candidate: InheritedSessionCandidate,
+        presence: NodeProcessPresence,
+    ) -> Result<InheritedSessionStart, LeafLaunchRejection> {
+        if presence == NodeProcessPresence::ConfirmedAbsent
+            && !self.awaits_call_instruction(&candidate.leaf.node_execution_id)
+        {
+            return Ok(InheritedSessionStart::Absent(AbsentInheritedSession(
+                candidate,
+            )));
+        }
+        self.inherited_continuation(candidate)
+            .map(InheritedSessionLaunch::Continue)
+            .map(InheritedSessionStart::Decided)
+    }
+
+    /// 相手のプロセスが居ない葉 `candidate` を起動する内容を、会話を使い続けられるか（`continuity`）から決める。
+    ///
+    /// `continuity` は、Session（[`AbsentInheritedSession::session_id`]）に再開できる会話が残っているかと、
+    /// 引き継いだ作業場所（[`AbsentInheritedSession::worktree_path`]）が在るかを観測した値から
+    /// [`ConversationContinuity::observed`] が決めた値である。使い続けられるかは、ここでは決め直さない。
+    /// 作業場所が無いときは、再開できる会話が残っているかに関わらず、プロセスを起こさない
+    /// （[`InheritedSessionLaunch::WorktreeUnavailable`]）。無い作業場所では、会話を続けることも、新しい Session を
+    /// 起動することもできない。起こせないと分かっている起動を要求せず、起動の失敗は
+    /// [`LeafLaunchRejection::WorktreeUnavailable`] である。業務の失敗なので、
+    /// 起動の再試行の対象にならない。相手の Session は接続する。接続しておけば、起動に失敗した
+    /// NodeExecution が Session を持つので、利用者がその Terminal を開いたときに
+    /// [`Self::session_resume_action`] が、新しい attempt に置き換えるかを決められる。
+    /// 作業場所が在るときは、再開できる会話が残っていれば、相手の Session を続けて使う
+    /// （[`InheritedSessionLaunch::Continue`]）。残っていなければ、新しい Session を起動する候補を返す
+    /// （[`InheritedSessionLaunch::StartSession`]）。
+    /// 後を継いだ NodeExecution は、会話を続けるときも、新しい Session を起動するときも、
+    /// 相手の作業場所で動く（`ConversationInheritance::Successor`）。
+    /// 続けて使う Session に渡す指示は [`prompt_composition::session_continuation_instruction`] が作る。
+    /// Facet の中身は使わない。定義に無い Node は [`LeafLaunchRejection::Undefined`] で失敗する。
+    pub fn absent_inherited_session_launch(
+        &self,
+        candidate: AbsentInheritedSession,
+        continuity: ConversationContinuity,
+    ) -> Result<InheritedSessionLaunch, LeafLaunchRejection> {
+        let candidate = candidate.0;
+        match continuity {
+            ConversationContinuity::WorktreeMissing => Ok(
+                InheritedSessionLaunch::WorktreeUnavailable(InheritedWorktreeUnavailable {
+                    node_execution_id: candidate.leaf.node_execution_id,
+                }),
+            ),
+            ConversationContinuity::ConversationLost => {
+                Ok(InheritedSessionLaunch::StartSession(SessionLeafCandidate {
+                    leaf: candidate.leaf,
+                    worktree_path: candidate.worktree_path,
+                }))
+            }
+            ConversationContinuity::Resumable => self
+                .inherited_continuation(candidate)
+                .map(InheritedSessionLaunch::Continue),
+        }
+    }
+
+    fn inherited_continuation(
+        &self,
+        candidate: InheritedSessionCandidate,
+    ) -> Result<SessionContinuation, LeafLaunchRejection> {
+        let leaf = &candidate.leaf;
+        let undefined = || LeafLaunchRejection::Undefined {
+            node_name: leaf.node_name.clone(),
+        };
+        let workflow = self.runtime.workflow.as_ref().ok_or_else(undefined)?;
+        let node = self
+            .node_execution(&leaf.node_execution_id)
+            .and_then(|execution| workflow.node(&execution.definition_id))
+            .ok_or_else(undefined)?;
+        let instruction = prompt_composition::session_continuation_instruction(
+            node,
+            &leaf.node_execution_id,
+            &leaf.bindings,
+            workflow.schemas(),
+        );
+        Ok(SessionContinuation {
+            session_id: candidate.session_id,
+            origin: SessionContinuationOrigin::Call(candidate.leaf.node_execution_id),
+            instruction,
+        })
+    }
+
+    /// NodeExecution `node_execution_id` が、引き継ぐ Session を接続済みで、今回の呼び出しの指示を
+    /// まだ受け付けていないかを返す。
+    ///
+    /// 引き継ぐ相手（[`Self::inheritance_source`]）の Session を接続していて、`Running` で、
+    /// 今回の呼び出しの指示の受理（[`SessionContinuationOrigin::Call`]）が事実に無いときに true を返す。
+    /// 完了シグナルは見ない。指示を受け付ける前に届いた Stop は、前の呼び出しの間に始まった応答の
+    /// 終わりで、今回の指示を受け付けたことにはならない。接続を記録した後、指示を受け付ける前にサーバが止まった
+    /// NodeExecution である。作業場所の準備、葉の起動、サーバの起動時の起動し直しは、
+    /// どれもこの判断で、この NodeExecution を通す。
+    pub fn awaits_call_instruction(&self, node_execution_id: &NodeExecutionId) -> bool {
+        let Some(node) = self.node_execution(node_execution_id) else {
+            return false;
+        };
+        let session_id = self.connected_session(node_execution_id);
+        session_id.is_some()
+            && self
+                .inheritance_source(node_execution_id)
+                .is_some_and(|source| self.connected_session(&source.id) == session_id)
+            && node.status == RuntimeNodeExecutionStatus::Running
+            && !self.replayed.call_admitted(node_execution_id)
+    }
+
+    /// 引き継ぐ相手（[`Self::inheritance_source`]）の Session を、NodeExecution `node_execution_id` の
+    /// Session として接続し、記録する事実を返す。
+    ///
+    /// 引き継ぎを記録するときに通す。引き継ぎの事実（`SessionInherited`）の再生は、記録した接続を
+    /// [`Self::replay_session_connection`] で反映し、この操作は通さない。
+    ///
+    /// 次の順に決める。
+    /// 1. NodeExecution が、相手の Session をすでに接続しているときは、何も変えずに None を返す。
+    ///    相手の条件より先に見る。接続を記録した後は、Session をいま使っている NodeExecution が
+    ///    この NodeExecution に移っているので、同じ接続をもう一度求められても失敗にしない。
+    ///    接続を記録した後、今回の指示を受け付ける前にサーバが止まった NodeExecution
+    ///    （[`Self::awaits_call_instruction`]）を起動し直すときが、これに当たる。
+    /// 2. 引き継ぐ相手が無いとき、相手が Session を持たないとき、Node の process を起動できる状態で
+    ///    ないときは、何も変えずに失敗する。相手がこの NodeExecution と同じ定義の Session の NodeExecution で
+    ///    ないとき、相手がその Session をいま使っている NodeExecution でないとき、NodeExecution が別の
+    ///    Session を接続済みのときも失敗する。この 3 つは、接続が確かめる
+    ///    （`SessionConnections::inherit`）。事実の再生も同じ関数を通るので、再生でも確かめる。失敗は、
+    ///    何も変えずに `WorkflowError::InvalidState`
+    ///    （`NodeExecution '<ID>' does not admit AgentSession attachment`）で失敗する。
+    ///    前の NodeExecution は、引き継がれた後も Session の ID を持ち続けるので、いま使っていない
+    ///    相手からは引き継がない。
+    /// 3. 受け付けたら、相手の Session を NodeExecution に持たせ、その Session をいま使っている
+    ///    NodeExecution を、この NodeExecution に変えて、引き継ぎの事実（`SessionInherited`）を返す。
+    ///    接続する Session は、実行木が相手から引く。事実には、Session の ID と相手を記録する。
+    ///    プロセスの起動としては数えない。
+    pub fn attach_inherited_session(
+        &mut self,
+        node_execution_id: &NodeExecutionId,
+        timestamp: f64,
+    ) -> Result<Option<PendingNodeFact>, WorkflowError> {
+        let invalid = || {
+            WorkflowError::invalid_state(format!(
+                "NodeExecution '{}' does not admit AgentSession attachment",
+                node_execution_id.as_str()
+            ))
+        };
+        let source = self
+            .inheritance_source(node_execution_id)
+            .ok_or_else(invalid)?;
+        let session_id = self.connected_session(&source.id).ok_or_else(invalid)?;
+        if self.node_execution(node_execution_id).is_none() {
+            return Err(invalid());
+        }
+        if self.connected_session(node_execution_id) == Some(session_id) {
+            return Ok(None);
+        }
+        if !self.can_start_node_process(node_execution_id) {
+            return Err(invalid());
+        }
+        let session_id = session_id.to_owned();
+        let source_id = source.id.clone();
+        let fact = self.node_fact(
+            node_execution_id,
+            NodeFact::SessionInherited(crate::domain::workflow::SessionInheritedFact {
+                session_id: session_id.clone(),
+                source: source_id.clone(),
+            }),
+            timestamp,
+        )?;
+        let nodes = &self.runtime.node_executions;
+        let inherited =
+            self.session_connections
+                .inherit(node_execution_id, &session_id, &source_id, |id| {
+                    Self::started_session(nodes, id)
+                });
+        if inherited != Ok(true) {
+            return Err(invalid());
+        }
+        Self::advance_terminal_session(
+            &mut self.terminal_sessions,
+            &self.runtime.node_executions,
+            &self.session_connections,
+            node_execution_id,
+        );
+        self.runtime.updated_at = timestamp;
+        Ok(Some(fact))
+    }
+
+    /// 用意した Session `prepared` を、その宛先の NodeExecution の Session として接続し、記録する事実を返す。
+    ///
+    /// 接続先は `prepared` が持つ NodeExecution である。呼び出し元は、別の NodeExecution を指定できない。
+    /// `prepared` の宛先が、この実行木でないときは `WorkflowError::InvalidState`
+    /// （`AgentSession was prepared for another execution tree`）で失敗する。
+    /// 接続を受け付けるかは [`Self::attach_node_session`] だけが決める。受け付けないときは `WorkflowError::InvalidState`
     /// （`NodeExecution '<ID>' does not admit AgentSession attachment`）で失敗する。
     /// 接続の事実を作れないときは、その失敗の文言を持つ `WorkflowError::InvalidState` で失敗する。
     pub fn attach_prepared_session(
         &mut self,
-        node_execution_id: &NodeExecutionId,
-        session_id: String,
+        prepared: &crate::domain::workflow::PreparedNodeSession,
         timestamp: f64,
     ) -> Result<PendingNodeFact, WorkflowError> {
-        let attached = if self.can_start_node_process(node_execution_id) {
-            self.attach_node_session(node_execution_id, session_id, timestamp)
-                .map_err(|error| WorkflowError::InvalidState(error.to_string()))?
-        } else {
-            None
-        };
+        if prepared.execution_tree_id().as_str() != self.id {
+            return Err(WorkflowError::invalid_state(
+                "AgentSession was prepared for another execution tree",
+            ));
+        }
+        let node_execution_id = prepared.node_execution_id();
+        let attached = self
+            .attach_node_session(
+                node_execution_id,
+                prepared.session_id().to_owned(),
+                timestamp,
+            )
+            .map_err(|error| WorkflowError::InvalidState(error.to_string()))?;
         attached.ok_or_else(|| {
             WorkflowError::InvalidState(format!(
                 "NodeExecution '{node_execution_id}' does not admit AgentSession attachment"
@@ -543,8 +1040,11 @@ impl ExecutionTree {
 
     /// NodeExecution `node_execution_id` を起動する前に、その worktree をどう用意するかを決める。
     ///
-    /// worktree を用意できる状態でない NodeExecution は `Skip` にする。専用の worktree を持つのに
-    /// 親の worktree の path を決められないときは `WorkflowError::InvalidState`
+    /// worktree を用意できる状態でない NodeExecution は `Skip` にする。
+    /// 作る worktree（`ConversationInheritance::worktree_to_create`）を持つ NodeExecution だけを `Isolated` にする。
+    /// 引き継いだ worktree を持つ NodeExecution と、worktree を持たない NodeExecution は `Inherited` にする。
+    /// 引き継いだ worktree は、無くなっていても作り直さない。
+    /// 作る worktree を持つのに親の worktree の path を決められないときは `WorkflowError::InvalidState`
     /// （`parent execution worktree is unavailable`）で失敗する。
     pub fn worktree_preparation(
         &self,
@@ -556,7 +1056,7 @@ impl ExecutionTree {
         else {
             return Ok(NodeWorktreePreparation::Skip);
         };
-        let Some(worktree) = node.worktree.clone() else {
+        let Some(worktree) = node.inheritance.worktree_to_create().cloned() else {
             return Ok(NodeWorktreePreparation::Inherited);
         };
         let parent_worktree_path = self
@@ -593,12 +1093,14 @@ impl ExecutionTree {
     /// delegate の子の結果 `injection` を、今親の Session に渡してよいかを決め、渡す内容を返す。
     ///
     /// 渡す結果として保留されているのが `injection` でなければ None を返す。
+    /// 渡す内容は、親の Session、何の続きか（`injection` の親と child の
+    /// `SessionContinuationOrigin::DelegateChild`）、指示の本文を持つ。
     /// 親の Session が無ければ `WorkflowError::InvalidState`（`delegate parent has no provider session`）、
     /// 親の Artifact が無ければ `WorkflowError::InvalidState`（`delegate parent has no Artifact`）で失敗する。
     pub fn delegate_continuation(
         &self,
         injection: &DelegateInjection,
-    ) -> Result<Option<DelegateContinuation>, WorkflowError> {
+    ) -> Result<Option<SessionContinuation>, WorkflowError> {
         let Some(node) = self
             .node_execution(&injection.node_execution_id)
             .filter(|_| {
@@ -609,46 +1111,58 @@ impl ExecutionTree {
         else {
             return Ok(None);
         };
-        let session_id = node.session_id.clone().ok_or_else(|| {
-            WorkflowError::invalid_state("delegate parent has no provider session")
-        })?;
+        let session_id = self
+            .connected_session(&node.id)
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                WorkflowError::invalid_state("delegate parent has no provider session")
+            })?;
         let artifact = node
             .artifact
             .as_ref()
             .ok_or_else(|| WorkflowError::invalid_state("delegate parent has no Artifact"))?;
-        Ok(Some(DelegateContinuation {
+        Ok(Some(SessionContinuation {
             session_id,
+            origin: SessionContinuationOrigin::DelegateChild {
+                parent: injection.node_execution_id.clone(),
+                child: injection.child_execution_id.clone(),
+            },
             instruction: delegate_continuation_instruction(artifact),
         }))
     }
 
-    /// Session `session_id` の NodeExecution `node_execution_id` の会話を、今再開してよいかを決める。
+    /// Session `session_id` の NodeExecution `node_execution_id` の会話を、今再開してよいかを、実行木の
+    /// 状態だけから確かめる。
     ///
-    /// 受け付けたときは、再開の代わりに親の Session へ渡す delegate の結果があれば、それを返す。
-    /// `presence` は、その NodeExecution の process の有無を観測した値である。
+    /// 確かめるのは、NodeExecution が、会話の再開を受け付けられる NodeExecution
+    /// （[`Self::resumable_session`]）のままであることと、接続している Session が `session_id` であること
+    /// である。受け付ける規則は、[`Self::session_resume_action`] と同じ 1 つを通す。
+    /// delegate の結果を渡すかを決めるのは、ここだけである。観測した値は受け取らない。会話を
+    /// 使い続けられるかは、呼び出し元が先に [`Self::session_resume_action`] で、観測した値から決めている。
+    /// プロセスが居るかと、会話が残っているかは、プロセスを起こす直前に AgentSession が確かめ直す
+    /// （`AgentSession::workflow_process_action`、`AgentSession::authorize_resume`）。
+    /// 受け付けたら、再開に続けて親の Session へ渡す delegate の結果があれば、それを返す。
     /// NodeExecution が無ければ `WorkflowError::InvalidState`（`Session attempt no longer exists`）、
-    /// 会話を再開できる attempt でないか、Session が `session_id` でなければ
+    /// Session の NodeExecution でないとき、接続している Session が `session_id` でないときは
     /// `WorkflowError::InvalidState`（`Session attempt cannot be resumed`）で失敗する。
     pub fn admit_session_resume(
         &self,
         node_execution_id: &NodeExecutionId,
         session_id: &str,
-        presence: NodeProcessPresence,
     ) -> Result<Option<DelegateInjection>, WorkflowError> {
-        if self.node_execution(node_execution_id).is_none() {
-            return Err(WorkflowError::invalid_state(
-                "Session attempt no longer exists",
-            ));
+        let cannot_resume = || WorkflowError::invalid_state("Session attempt cannot be resumed");
+        let (_, connected) = self
+            .resumable_session(node_execution_id)
+            .map_err(|rejection| match rejection {
+                SessionResumeRejection::NodeExecutionNotFound => {
+                    WorkflowError::invalid_state("Session attempt no longer exists")
+                }
+                _ => cannot_resume(),
+            })?;
+        if connected != session_id {
+            return Err(cannot_resume());
         }
-        match self.session_resume_action(node_execution_id, presence, true, true) {
-            Ok(SessionResumeAction::ResumeConversation {
-                session_id: current_session_id,
-                injection,
-            }) if current_session_id == session_id => Ok(injection),
-            _ => Err(WorkflowError::invalid_state(
-                "Session attempt cannot be resumed",
-            )),
-        }
+        Ok(self.pending_delegate_injection(node_execution_id))
     }
 
     /// 起動の再試行で、同じ attempt の NodeExecution `node_execution_id` をどう起動し直すかを決める。
@@ -690,6 +1204,8 @@ impl ExecutionTree {
     /// 専用の worktree を持つ合成子は、子の起動の準備からやり直す。`presence` は、その NodeExecution の
     /// process の有無を観測した値である。再実行の事実を作れないときは、その失敗の文言を持つ
     /// `WorkflowError::InvalidState` で失敗する。
+    /// 同じ呼び出しのやり直しなので、置き換えられる NodeExecution が始めた会話があれば、
+    /// 新しい attempt はそれを引き継ぐ（`ConversationInheritanceRequest::Inherit`）。
     pub fn restart_for_startup_retry(
         &mut self,
         node_execution_id: &NodeExecutionId,
@@ -710,7 +1226,12 @@ impl ExecutionTree {
         }
         Ok(
             match self
-                .restart_node_attempt_at(node_execution_id, new_node_execution_id(), timestamp)
+                .restart_node_attempt_at(
+                    node_execution_id,
+                    new_node_execution_id(),
+                    crate::domain::workflow::value_objects::ConversationInheritanceRequest::Inherit,
+                    timestamp,
+                )
                 .map_err(|error| WorkflowError::InvalidState(error.to_string()))?
             {
                 Some(restarted) => StartupRetryRestart::Restarted(restarted),

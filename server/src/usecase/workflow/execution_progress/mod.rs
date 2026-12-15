@@ -26,10 +26,11 @@ use crate::domain::workflow::entities::workflow_execution::ExecutionTree;
 use crate::domain::workflow::{
     CommandProcessService, ExecutionTreeId, ExecutionTreeRepository, ExecutionTreeRevision,
     FacetRepository, IsolatedWorktreeService, NodeDefinitionIdSource, NodeExecutionIdSource,
-    NodeProcessReader, NodeSessionService, SecretValueSource, WorkflowClock, WorkflowError,
+    NodeProcessReader, SecretValueSource, WorkflowClock, WorkflowError,
 };
 use crate::usecase::retry::Retrying;
 use crate::usecase::state_subscription::{StateChangeSource, StateSubscriptionUsecase};
+use crate::usecase::workflow::NodeSessionService;
 
 use activation::RuntimeActivationGate;
 use startup_retry::StartupRetryTask;
@@ -193,16 +194,25 @@ impl ExecutionProgressUsecase {
         move || ids.next_id()
     }
 
-    /// 実行木を読んだときの版とともに読む。読み込めない実行木は
-    /// `WorkflowError::CorruptStoredState` で失敗する。
-    pub(in crate::usecase::workflow) async fn load_execution_revision(
+    /// 実行木を読んだときの版とともに読む。読み込めない実行木も、そのまま返す。
+    /// 読み込めない実行木を扱う操作だけが使う。
+    pub(in crate::usecase::workflow) async fn find_execution_revision(
         &self,
         execution_id: &str,
     ) -> Result<Option<(ExecutionTree, ExecutionTreeRevision)>, WorkflowError> {
         let Some(id) = ExecutionTreeId::parse(execution_id) else {
             return Ok(None);
         };
-        let found = self.trees.find(&id).await?;
+        self.trees.find(&id).await
+    }
+
+    /// 実行木を読んだときの版とともに読む。読み込めない実行木は
+    /// `WorkflowError::CorruptStoredState` で失敗する。
+    pub(in crate::usecase::workflow) async fn load_execution_revision(
+        &self,
+        execution_id: &str,
+    ) -> Result<Option<(ExecutionTree, ExecutionTreeRevision)>, WorkflowError> {
+        let found = self.find_execution_revision(execution_id).await?;
         if let Some((tree, _)) = &found {
             tree.ensure_facts_readable()?;
         }
@@ -402,3 +412,6 @@ impl ExecutionProgressUsecase {
         &self.active_command_executions
     }
 }
+
+#[cfg(test)]
+pub(super) mod test_helpers;

@@ -12,10 +12,12 @@ use super::{
     AgentSessionTreeLocationError,
 };
 use crate::domain::agent_session::test_helpers::workflow_location;
+use crate::domain::agent_session::AgentSessionActivity;
 use crate::domain::agent_session::AgentSessionDisplayNameError;
 use crate::domain::provider_lifecycle::ProviderKind;
 use crate::domain::terminal_surface::TerminalSurfaceOwner;
-use crate::domain::workflow::{AgentSessionActivity, ExecutionTreeLaunch};
+use crate::domain::workflow::entities::workflow_execution::test_helpers::continuation;
+use crate::domain::workflow::ExecutionTreeLaunch;
 use crate::domain::workspace_tree::WorkspaceIdentity;
 
 fn standalone_location(id: &str) -> AgentSessionTreeLocation {
@@ -29,6 +31,7 @@ fn test_agent_session表示名_renameとproviderタイトルを独立に保持�
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Claude,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap();
@@ -90,6 +93,7 @@ fn test_agent_session表示名_空文字でrename取り消しを作らない() {
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Claude,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap();
@@ -112,6 +116,7 @@ fn test_agent_session生成_identityとproviderとtree_locationを固定してop
         workspace.clone(),
         "/repo/.worktrees/feature",
         ProviderKind::Claude,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap();
@@ -126,10 +131,6 @@ fn test_agent_session生成_identityとproviderとtree_locationを固定してop
     );
     assert_eq!(session.lifecycle(), AgentSessionLifecycle::Open);
     assert_eq!(
-        session.activity(),
-        AgentSessionActivity::AwaitingInstruction
-    );
-    assert_eq!(
         session.terminal_surface_owner(),
         TerminalSurfaceOwner::session(workspace, "agent-session-1").unwrap()
     );
@@ -143,6 +144,7 @@ fn test_agent_session生成_永続化するcreated_eventを発生させる() {
         workspace.clone(),
         "/repo/.worktrees/feature",
         ProviderKind::Claude,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap();
@@ -166,6 +168,7 @@ fn test_agent_session_event_永続化へ渡したeventを未commit一覧から�
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Claude,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap();
@@ -177,50 +180,13 @@ fn test_agent_session_event_永続化へ渡したeventを未commit一覧から�
 }
 
 #[test]
-fn test_agent_session活動観測_異なる値だけを適用してeventを積む() {
-    let mut session = AgentSession::create(
-        "agent-session-1",
-        WorkspaceIdentity::new("/repo"),
-        "/repo/.worktrees/feature",
-        ProviderKind::Claude,
-        standalone_location("agent-session-1"),
-    )
-    .unwrap();
-    session.take_uncommitted_events();
-
-    assert_eq!(
-        session.observe_activity(AgentSessionActivity::Working),
-        AgentSessionMutationOutcome::Applied
-    );
-    assert_eq!(session.activity(), AgentSessionActivity::Working);
-    assert_eq!(
-        session.uncommitted_events(),
-        &[AgentSessionLifecycleEvent::ActivityObserved {
-            activity: AgentSessionActivity::Working,
-        }]
-    );
-
-    session.take_uncommitted_events();
-    assert_eq!(
-        session.observe_activity(AgentSessionActivity::Working),
-        AgentSessionMutationOutcome::AlreadyApplied
-    );
-    assert!(session.uncommitted_events().is_empty());
-
-    assert_eq!(
-        session.observe_activity(AgentSessionActivity::AwaitingAnswer),
-        AgentSessionMutationOutcome::Applied
-    );
-    assert_eq!(session.activity(), AgentSessionActivity::AwaitingAnswer);
-}
-
-#[test]
 fn test_agent_session生成_空のidentityを拒否する() {
     let error = AgentSession::create(
         " ",
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Claude,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap_err();
@@ -235,6 +201,7 @@ fn test_agent_session生成_空のworkspaceを拒否する() {
         WorkspaceIdentity::new(" "),
         "/repo/.worktrees/feature",
         ProviderKind::Claude,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap_err();
@@ -250,6 +217,7 @@ fn test_agent_session生成_nullを含むidentityを拒否する() {
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Claude,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap_err();
@@ -266,6 +234,7 @@ fn test_agent_session生成_nullを含むworkspaceを拒否する() {
         WorkspaceIdentity::new("/repo\0/path"),
         "/repo/.worktrees/feature",
         ProviderKind::Claude,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap_err();
@@ -281,6 +250,7 @@ fn test_agent_session生成_空のworktreeを拒否する() {
         WorkspaceIdentity::new("/repo"),
         " ",
         ProviderKind::Claude,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap_err();
@@ -295,6 +265,7 @@ fn test_agent_session_restore_archived以外では拒否する() {
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Claude,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap();
@@ -312,6 +283,7 @@ fn test_agent_session_resume_失敗時はpausedを維持する() {
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Codex,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap();
@@ -321,7 +293,10 @@ fn test_agent_session_resume_失敗時はpausedを維持する() {
     session.observe_provider_process_exit(Some(0));
 
     let outcome = session
-        .complete_resume(AgentSessionRecoveryResult::Failed)
+        .complete_resume(
+            &session.resume_launch(true).unwrap(),
+            AgentSessionRecoveryResult::Failed,
+        )
         .unwrap();
 
     assert_eq!(outcome, AgentSessionMutationOutcome::AlreadyApplied);
@@ -335,6 +310,7 @@ fn test_agent_session_resume_成功時はopenへ遷移する() {
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Codex,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap();
@@ -344,7 +320,10 @@ fn test_agent_session_resume_成功時はopenへ遷移する() {
     session.observe_provider_process_exit(Some(0));
 
     let outcome = session
-        .complete_resume(AgentSessionRecoveryResult::Succeeded)
+        .complete_resume(
+            &session.resume_launch(true).unwrap(),
+            AgentSessionRecoveryResult::Succeeded,
+        )
         .unwrap();
 
     assert_eq!(outcome, AgentSessionMutationOutcome::Applied);
@@ -358,6 +337,7 @@ fn test_agent_session_resume_成功時にopen_eventを発生させる() {
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Codex,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap();
@@ -368,7 +348,10 @@ fn test_agent_session_resume_成功時にopen_eventを発生させる() {
     session.take_uncommitted_events();
 
     session
-        .complete_resume(AgentSessionRecoveryResult::Succeeded)
+        .complete_resume(
+            &session.resume_launch(true).unwrap(),
+            AgentSessionRecoveryResult::Succeeded,
+        )
         .unwrap();
 
     assert_eq!(
@@ -378,21 +361,20 @@ fn test_agent_session_resume_成功時にopen_eventを発生させる() {
 }
 
 #[test]
-fn test_agent_session_resume_paused以外では拒否する() {
-    let mut session = AgentSession::create(
+fn test_agent_session_resume_会話が記録されていなければ拒否する() {
+    let session = AgentSession::create(
         "agent-session-1",
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Codex,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap();
 
-    let error = session
-        .complete_resume(AgentSessionRecoveryResult::Succeeded)
-        .unwrap_err();
+    let error = session.resume_launch(true).unwrap_err();
 
-    assert_eq!(error, AgentSessionRecoveryError::NotPaused);
+    assert_eq!(error, AgentSessionRecoveryError::ProviderSessionUnknown);
     assert_eq!(session.lifecycle(), AgentSessionLifecycle::Open);
 }
 
@@ -403,6 +385,7 @@ fn test_agent_session削除_archivedのsession起動由来だけを許可する(
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Claude,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap();
@@ -426,6 +409,7 @@ fn test_agent_session削除_openでは拒否する() {
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Claude,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap();
@@ -442,6 +426,7 @@ fn test_agent_session削除_workflow起動由来では拒否する() {
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Claude,
+        Default::default(),
         workflow_location("workflow-execution-1", "node-execution-1"),
     )
     .unwrap();
@@ -458,6 +443,7 @@ fn test_agent_session_workflow添付前rollback_workflow起動由来だけを許
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Claude,
+        Default::default(),
         workflow_location("workflow-execution-1", "node-execution-1"),
     )
     .unwrap();
@@ -466,19 +452,20 @@ fn test_agent_session_workflow添付前rollback_workflow起動由来だけを許
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Claude,
+        Default::default(),
         standalone_location("agent-session-2"),
     )
     .unwrap();
 
     assert_eq!(
         workflow_session
-            .authorize_workflow_launch_rollback()
+            .authorize_workflow_launch_rollback("node-execution-1")
             .unwrap(),
         AgentSessionRemovalAuthorization::WorkflowLaunchRollback
     );
     assert_eq!(
         standalone_session
-            .authorize_workflow_launch_rollback()
+            .authorize_workflow_launch_rollback("node-execution-1")
             .unwrap_err(),
         AgentSessionRemovalError::NotWorkflowOwned
     );
@@ -491,6 +478,7 @@ fn test_agent_session_gc_openでprovider_idなしpty不在確定なら許可す�
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Codex,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap();
@@ -512,6 +500,7 @@ fn test_agent_session_gc_pty生死不明では拒否する() {
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Codex,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap();
@@ -530,6 +519,7 @@ fn test_agent_session_gc_live_ptyがあれば拒否する() {
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Codex,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap();
@@ -546,6 +536,7 @@ fn test_agent_session_gc_provider_session_id既知なら拒否する() {
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Codex,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap();
@@ -567,6 +558,7 @@ fn test_agent_session_gc_workflow所有ならprovider_session_id未確定でも�
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Codex,
+        Default::default(),
         workflow_location("workflow-1", "node-1"),
     )
     .unwrap();
@@ -578,7 +570,7 @@ fn test_agent_session_gc_workflow所有ならprovider_session_id未確定でも�
     assert_eq!(error, AgentSessionRemovalError::WorkflowOwned);
     assert_eq!(
         session.open_action(ManagedPtyPresence::ConfirmedAbsent),
-        AgentSessionOpenAction::RemainPaused
+        AgentSessionOpenAction::Process(super::AgentSessionProcessAction::Resume)
     );
 }
 
@@ -589,6 +581,7 @@ fn test_workflow起動由来のroot_sessionも利用者操作とgcを拒否し�
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Codex,
+        Default::default(),
         workflow_location("workflow-1", "root-node-execution"),
     )
     .unwrap();
@@ -619,10 +612,7 @@ fn test_workflow起動由来のroot_sessionも利用者操作とgcを拒否し�
     assert_eq!(session.lifecycle(), AgentSessionLifecycle::Open);
     assert!(session.uncommitted_events().is_empty());
 
-    session.restore_derived_lifecycle(
-        AgentSessionLifecycle::Archived,
-        AgentSessionActivity::Working,
-    );
+    crate::domain::agent_session::test_helpers::archive_derived(&mut session);
 
     assert_eq!(
         session.authorize_restore().unwrap_err(),
@@ -643,6 +633,7 @@ fn test_agent_session実行木node終端停止_node_execution一致だけを許�
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Claude,
+        Default::default(),
         workflow_location("workflow-1", "node-1"),
     )
     .unwrap();
@@ -651,6 +642,7 @@ fn test_agent_session実行木node終端停止_node_execution一致だけを許�
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Claude,
+        Default::default(),
         standalone_location("agent-session-2"),
     )
     .unwrap();
@@ -707,6 +699,7 @@ fn test_agent_session生成_実行木上の所在を固定する() {
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Claude,
+        Default::default(),
         tree_location.clone(),
     )
     .unwrap();
@@ -749,6 +742,7 @@ fn test_agent_session生成_session起動木rootとsessionのid不一致を拒�
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Claude,
+        Default::default(),
         location,
     )
     .unwrap_err();
@@ -760,6 +754,54 @@ fn test_agent_session生成_session起動木rootとsessionのid不一致を拒�
     );
 }
 
+fn restored_standalone(session: &AgentSession, activity: AgentSessionActivity) -> AgentSession {
+    use crate::domain::agent_session::services::{SessionExecutionContext, TreeSessionFacts};
+    use crate::domain::workflow::*;
+    let id = NodeDefinitionId::new("00000000-0000-4000-8000-000000000001").unwrap();
+    let mut root = SessionExecutionTreeRootFacts::new(
+        session.id(),
+        id.clone(),
+        session.workspace().as_str(),
+        session.worktree_path(),
+        session.provider(),
+        None,
+    )
+    .unwrap();
+    if let NodeFact::SessionAttached(attachment) = &mut root.attached {
+        attachment.provider_session_id = session.provider_session_id().map(str::to_owned);
+    }
+    let mut tree = TreeSessionFacts::new(session.id());
+    let facts = [
+        root.started,
+        root.attached,
+        root.node_completed,
+        NodeFact::AgentActivityObserved(AgentActivityObservedFact { activity }),
+        NodeFact::ArchiveRequested(ArchiveRequestedFact { archived_at: 1.0 }),
+        NodeFact::RestoreRequested,
+    ];
+    for (index, fact) in facts.into_iter().enumerate() {
+        tree.push(&NodeFactRecord {
+            meta: root.meta.clone(),
+            seq: index as i64 + 1,
+            timestamp_ms: 1000,
+            fact,
+        })
+        .unwrap();
+    }
+    let context = SessionExecutionContext::new(
+        session.id().into(),
+        id,
+        session.workspace().as_str().into(),
+        session.worktree_path().into(),
+        ExecutionTreeLaunch::Session,
+        session.provider(),
+        Default::default(),
+    );
+    let fields = tree.session_fields(session.id(), &context).unwrap();
+    assert_eq!(fields.session_facts().activity().current(), activity);
+    AgentSession::restore(fields).unwrap()
+}
+
 #[test]
 fn test_agent_session導出復元_lifecycleと活動状態を未commit事実なしで設定する() {
     let mut session = AgentSession::create(
@@ -767,18 +809,16 @@ fn test_agent_session導出復元_lifecycleと活動状態を未commit事実な�
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Claude,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap();
     session.take_uncommitted_events();
 
-    session.restore_derived_lifecycle(
-        AgentSessionLifecycle::Paused,
-        AgentSessionActivity::AwaitingAnswer,
-    );
+    session = restored_standalone(&session, AgentSessionActivity::AwaitingAnswer);
 
     assert_eq!(session.lifecycle(), AgentSessionLifecycle::Paused);
-    assert_eq!(session.activity(), AgentSessionActivity::AwaitingAnswer);
+
     assert!(session.uncommitted_events().is_empty());
 }
 
@@ -803,11 +843,14 @@ fn test_agent_session_initial_instruction_workflow起動由来で最初のdispat
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Claude,
-        workflow_location("workflow-execution-1", "node-execution-1"),
+        Default::default(),
+        workflow_location("00000000-0000-4000-8000-000000000001", "node-execution-1"),
     )
     .unwrap();
 
+    assert!(session.prepared_node_session().is_some());
     let outcome = session.admit_initial_instruction().unwrap();
+    assert!(session.prepared_node_session().is_none());
 
     assert_eq!(outcome, AgentSessionInitialInstructionOutcome::Admitted);
 }
@@ -819,6 +862,7 @@ fn test_agent_session_initial_instruction_永続化するadmitted_eventを発生
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Claude,
+        Default::default(),
         workflow_location("workflow-execution-1", "node-execution-1"),
     )
     .unwrap();
@@ -839,6 +883,7 @@ fn test_agent_session_initial_instruction_同じsessionへの再要求を冪等�
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Claude,
+        Default::default(),
         workflow_location("workflow-execution-1", "node-execution-1"),
     )
     .unwrap();
@@ -854,6 +899,17 @@ fn test_agent_session_initial_instruction_同じsessionへの再要求を冪等�
     assert!(session.uncommitted_events().is_empty());
 }
 
+fn delegate_origin(
+    parent: &str,
+    child: &str,
+) -> crate::domain::workflow::SessionContinuationOrigin {
+    use crate::domain::workflow::{NodeExecutionId, SessionContinuationOrigin};
+    SessionContinuationOrigin::DelegateChild {
+        parent: NodeExecutionId::new(parent.into()).unwrap(),
+        child: NodeExecutionId::new(child.into()).unwrap(),
+    }
+}
+
 #[test]
 fn test_agent_session_続行指示_識別子ごとに一度だけ受理しeventを発生させる() {
     let mut session = AgentSession::create(
@@ -861,36 +917,61 @@ fn test_agent_session_続行指示_識別子ごとに一度だけ受理しevent�
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Claude,
+        Default::default(),
         workflow_location("workflow-execution-1", "node-execution-1"),
     )
     .unwrap();
     session.take_uncommitted_events();
 
     assert_eq!(
-        session.admit_continuation("child-1").unwrap(),
+        session
+            .admit_continuation(&continuation(
+                "agent-session-1",
+                delegate_origin("node-execution-1", "child-1"),
+                "continue"
+            ))
+            .unwrap(),
         AgentSessionInitialInstructionOutcome::Admitted
     );
     assert_eq!(
-        session.admit_continuation("child-1").unwrap(),
+        session
+            .admit_continuation(&continuation(
+                "agent-session-1",
+                delegate_origin("node-execution-1", "child-1"),
+                "continue"
+            ))
+            .unwrap(),
         AgentSessionInitialInstructionOutcome::AlreadyAdmitted
     );
     assert_eq!(
-        session.admit_continuation("child-2").unwrap(),
+        session
+            .admit_continuation(&continuation(
+                "agent-session-1",
+                delegate_origin("node-execution-1", "child-2"),
+                "continue"
+            ))
+            .unwrap(),
         AgentSessionInitialInstructionOutcome::Admitted
     );
     assert_eq!(
-        session.admit_continuation(" ").unwrap_err(),
-        AgentSessionInitialInstructionError::EmptyRequestId
+        session
+            .admit_continuation(&continuation(
+                "agent-session-1",
+                delegate_origin("node-execution-1", "child-1"),
+                " "
+            ))
+            .unwrap_err(),
+        AgentSessionInitialInstructionError::EmptyInstruction
     );
 
     assert_eq!(
         session.uncommitted_events(),
         &[
             AgentSessionLifecycleEvent::ContinuationAdmitted {
-                request_id: "child-1".into()
+                request_id: "workflow-delegate-continuation-agent-session-1-child-1".into()
             },
             AgentSessionLifecycleEvent::ContinuationAdmitted {
-                request_id: "child-2".into()
+                request_id: "workflow-delegate-continuation-agent-session-1-child-2".into()
             },
         ]
     );
@@ -903,12 +984,19 @@ fn test_agent_session_続行指示_session起動由来では拒否する() {
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Claude,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap();
 
     assert_eq!(
-        session.admit_continuation("child-1").unwrap_err(),
+        session
+            .admit_continuation(&continuation(
+                "agent-session-1",
+                delegate_origin("node-execution-1", "child-1"),
+                "continue"
+            ))
+            .unwrap_err(),
         AgentSessionInitialInstructionError::NotWorkflowOwned
     );
 }
@@ -920,6 +1008,7 @@ fn test_agent_session_initial_instruction_session起動由来では拒否する(
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Claude,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap();
@@ -936,6 +1025,7 @@ fn test_agent_session_process終了_provider_session_id既知ならpausedへ遷�
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Codex,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap();
@@ -956,6 +1046,7 @@ fn test_agent_session_process終了_永続化するpaused_eventを発生させ�
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Codex,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap();
@@ -981,6 +1072,7 @@ fn test_agent_session_process終了_pausedへの重複通知は冪等になる()
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Codex,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap();
@@ -1002,6 +1094,7 @@ fn test_agent_session_process終了_archivedへの遅延通知は状態を変え
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Codex,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap();
@@ -1025,6 +1118,7 @@ fn test_agent_session_process終了_provider_session_id不明ならgcを要求�
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Codex,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap();
@@ -1042,6 +1136,7 @@ fn test_agent_session_workflow停止_provider未確定でも異常終了にせ�
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Codex,
+        Default::default(),
         workflow_location("workflow-1", "node-1"),
     )
     .unwrap();
@@ -1076,6 +1171,7 @@ fn test_agent_session関連付け_異なるprovider_session_idへの差し替え
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Codex,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap();
@@ -1099,6 +1195,7 @@ fn test_agent_session関連付け_同じprovider_sessionとtranscriptの再送�
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Claude,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap();
@@ -1122,6 +1219,7 @@ fn test_agent_session関連付け_確定済みtranscript_refの差し替えを�
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Claude,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap();
@@ -1144,6 +1242,7 @@ fn test_agent_session関連付け_provider_session_idとopaque_transcriptだけ�
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Codex,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap();
@@ -1170,6 +1269,7 @@ fn test_agent_session関連付け_永続化するassociated_eventを発生させ
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Codex,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap();
@@ -1198,6 +1298,7 @@ fn test_agent_session関連付け_空のprovider_session_idを拒否する() {
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Codex,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap();
@@ -1215,6 +1316,7 @@ fn test_agent_session関連付け_空のtranscript_refを拒否する() {
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Codex,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap();
@@ -1238,12 +1340,13 @@ fn test_agent_session_open判断_pty状態とlifecycleから唯一の操作を�
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Codex,
+        Default::default(),
         standalone_location("agent-session-open"),
     )
     .unwrap();
     assert_eq!(
         open.open_action(ManagedPtyPresence::Live),
-        AgentSessionOpenAction::Attach
+        AgentSessionOpenAction::Process(super::AgentSessionProcessAction::Attach)
     );
     assert_eq!(
         open.open_action(ManagedPtyPresence::Unknown),
@@ -1258,17 +1361,20 @@ fn test_agent_session_open判断_pty状態とlifecycleから唯一の操作を�
         .unwrap();
     assert_eq!(
         open.open_action(ManagedPtyPresence::ConfirmedAbsent),
-        AgentSessionOpenAction::Resume
+        AgentSessionOpenAction::Process(super::AgentSessionProcessAction::Resume)
     );
 
     open.observe_provider_process_exit(Some(0));
     assert_eq!(
         open.open_action(ManagedPtyPresence::ConfirmedAbsent),
-        AgentSessionOpenAction::RemainPaused
+        AgentSessionOpenAction::Process(super::AgentSessionProcessAction::Resume)
     );
 
-    open.complete_resume(AgentSessionRecoveryResult::Succeeded)
-        .unwrap();
+    open.complete_resume(
+        &open.resume_launch(true).unwrap(),
+        AgentSessionRecoveryResult::Succeeded,
+    )
+    .unwrap();
     crate::domain::agent_session::test_helpers::archive_derived(&mut open);
     for presence in [
         ManagedPtyPresence::ConfirmedAbsent,
@@ -1289,6 +1395,7 @@ fn test_agent_session操作表示_archiveとrestoreとdeleteの可否をdomain�
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Codex,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap();
@@ -1329,6 +1436,7 @@ fn test_agent_session操作表示_archiveとrestoreとdeleteの可否をdomain�
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Codex,
+        Default::default(),
         workflow_location("workflow-1", "node-1"),
     )
     .unwrap();
@@ -1352,6 +1460,7 @@ fn test_agent_session復帰開始_resumeとrestoreの受理状態をdomainが判
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Codex,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap();
@@ -1359,23 +1468,21 @@ fn test_agent_session復帰開始_resumeとrestoreの受理状態をdomainが判
         .associate_provider_session("provider-session-1", None)
         .unwrap();
 
-    assert_eq!(
-        session.authorize_resume().unwrap_err(),
-        AgentSessionRecoveryError::NotPaused
-    );
+    assert!(session.authorize_resume(true).is_ok());
     assert_eq!(
         session.authorize_restore().unwrap_err(),
         AgentSessionRecoveryError::NotArchived
     );
 
     session.observe_provider_process_exit(Some(0));
-    assert!(session.authorize_resume().is_ok());
+    assert!(session.authorize_resume(true).is_ok());
 
     let mut unknown_provider = AgentSession::create(
         "workflow-session",
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Codex,
+        Default::default(),
         workflow_location("workflow-1", "node-1"),
     )
     .unwrap();
@@ -1383,12 +1490,15 @@ fn test_agent_session復帰開始_resumeとrestoreの受理状態をdomainが判
         .stop_for_terminal_execution_tree_node("node-1")
         .unwrap();
     assert_eq!(
-        unknown_provider.authorize_resume().unwrap_err(),
+        unknown_provider.authorize_resume(true).unwrap_err(),
         AgentSessionRecoveryError::ProviderSessionUnknown
     );
 
     session
-        .complete_resume(AgentSessionRecoveryResult::Succeeded)
+        .complete_resume(
+            &session.resume_launch(true).unwrap(),
+            AgentSessionRecoveryResult::Succeeded,
+        )
         .unwrap();
     crate::domain::agent_session::test_helpers::archive_derived(&mut session);
     assert!(session.authorize_restore().is_ok());
@@ -1400,6 +1510,7 @@ fn paused_candidate() -> AgentSession {
         WorkspaceIdentity::new("/repo"),
         "/repo/.worktrees/feature",
         ProviderKind::Codex,
+        Default::default(),
         standalone_location("agent-session-1"),
     )
     .unwrap();
@@ -1459,34 +1570,24 @@ fn test_agent_session_process終了_exit_code不明は異常終了として記�
 }
 
 #[test]
-fn test_agent_session活動状態_lifecycleとは独立しprocess終了で指示待ちへ戻る() {
+fn test_セッションの復元_復元後に再開と終了を記録すると再び一時停止する() {
+    // Given
     let mut session = paused_candidate();
-    session.observe_activity(AgentSessionActivity::Working);
-
     crate::domain::agent_session::test_helpers::archive_derived(&mut session);
     assert_eq!(session.lifecycle(), AgentSessionLifecycle::Archived);
-    assert_eq!(session.activity(), AgentSessionActivity::Working);
-
     session.take_uncommitted_events();
-    session.restore_derived_lifecycle(
-        AgentSessionLifecycle::Paused,
-        AgentSessionActivity::AwaitingInstruction,
-    );
+    let mut session = restored_standalone(&session, AgentSessionActivity::AwaitingInstruction);
+    // When
     session
-        .complete_resume(AgentSessionRecoveryResult::Succeeded)
+        .complete_resume(
+            &session.resume_launch(true).unwrap(),
+            AgentSessionRecoveryResult::Succeeded,
+        )
         .unwrap();
-    assert_eq!(
-        session.activity(),
-        AgentSessionActivity::AwaitingInstruction
-    );
-    session.observe_activity(AgentSessionActivity::Working);
+    assert_eq!(session.lifecycle(), AgentSessionLifecycle::Open);
     session.observe_provider_process_exit(Some(0));
-
+    // Then
     assert_eq!(session.lifecycle(), AgentSessionLifecycle::Paused);
-    assert_eq!(
-        session.activity(),
-        AgentSessionActivity::AwaitingInstruction
-    );
 }
 
 #[test]
@@ -1503,14 +1604,34 @@ fn test_delegate_追加入力は開いているworkflow_sessionだけが受け�
             WorkspaceIdentity::new("/repo"),
             "/repo",
             ProviderKind::Codex,
+            Default::default(),
             location,
         )
         .unwrap();
         // When / Then
-        assert_eq!(session.can_receive_workflow_instruction(), workflow);
+        let request = continuation("agent", delegate_origin("node", "child"), "next");
         if workflow {
+            assert!(matches!(
+                session.continuation_delivery(&request),
+                Ok(super::ContinuationDelivery::Required)
+            ));
+        }
+        assert_eq!(session.admit_continuation(&request).is_ok(), workflow);
+        if workflow {
+            assert!(matches!(
+                session.continuation_delivery(&request),
+                Ok(super::ContinuationDelivery::AlreadyAdmitted)
+            ));
             session.observe_provider_process_exit(Some(0));
-            assert!(!session.can_receive_workflow_instruction());
+            assert_eq!(
+                session.admit_continuation(&request),
+                Ok(AgentSessionInitialInstructionOutcome::AlreadyAdmitted)
+            );
+            let request = continuation("agent", delegate_origin("node", "next-child"), "next");
+            assert_eq!(
+                session.admit_continuation(&request),
+                Err(AgentSessionInitialInstructionError::NotOpen)
+            );
         }
     }
 }
@@ -1522,6 +1643,7 @@ fn test_agent_session_gc_archiveとrestore後の未知provider記録を削除し
         WorkspaceIdentity::new("/repo"),
         "/repo/worktree",
         ProviderKind::Codex,
+        Default::default(),
         standalone_location("retained"),
     )
     .unwrap();
@@ -1530,7 +1652,11 @@ fn test_agent_session_gc_archiveとrestore後の未知provider記録を削除し
         AgentSessionLifecycle::Archived,
         AgentSessionLifecycle::Paused,
     ] {
-        session.restore_derived_lifecycle(lifecycle, AgentSessionActivity::AwaitingInstruction);
+        if lifecycle == AgentSessionLifecycle::Archived {
+            crate::domain::agent_session::test_helpers::archive_derived(&mut session);
+        } else {
+            session = restored_standalone(&session, AgentSessionActivity::AwaitingInstruction);
+        }
         assert_eq!(
             session.authorize_gc(ManagedPtyPresence::ConfirmedAbsent),
             Err(AgentSessionRemovalError::NotOpen)
@@ -1580,6 +1706,7 @@ fn test_session表示状態_archiveを優先し端末の在否を判定する() 
             WorkspaceIdentity::new("/repo"),
             "/repo",
             ProviderKind::Claude,
+            Default::default(),
             standalone_location("availability"),
         )
         .unwrap();
@@ -1606,6 +1733,7 @@ fn test_session指示受付_端末が生きていてarchiveされていなけれ
                 WorkspaceIdentity::new("/repo"),
                 "/repo",
                 ProviderKind::Claude,
+                Default::default(),
                 standalone_location("instruction"),
             )
             .unwrap();
@@ -1620,5 +1748,151 @@ fn test_session指示受付_端末が生きていてarchiveされていなけれ
             };
             assert_eq!(result, expected, "{lifecycle:?}, {presence:?}");
         }
+    }
+}
+
+#[test]
+fn test_agent_session再開_同じproviderの会話でも別のsessionの認可を拒む() {
+    // Given
+    let owner = paused_candidate();
+    let resume = owner.resume_launch(true).unwrap();
+    let mut other = AgentSession::create(
+        "other",
+        WorkspaceIdentity::new("/repo"),
+        "/repo",
+        ProviderKind::Codex,
+        Default::default(),
+        standalone_location("other"),
+    )
+    .unwrap();
+    other
+        .associate_provider_session("provider-session-1", None)
+        .unwrap();
+    other.observe_provider_process_exit(Some(0));
+    // When / Then
+    assert_eq!(
+        other.complete_resume(&resume, AgentSessionRecoveryResult::Succeeded),
+        Err(AgentSessionRecoveryError::ProviderSessionUnknown)
+    );
+    assert_eq!(other.lifecycle(), AgentSessionLifecycle::Paused);
+}
+
+#[test]
+fn test_会話再開_定義のモデルと権限を起動に渡す() {
+    // Given
+    let options = crate::domain::agent_session::ProviderLaunchOptions::new(
+        Some("model-a".into()),
+        Some(crate::domain::workflow::SessionPermission::Bypass),
+    );
+    let mut session = AgentSession::create(
+        "agent",
+        WorkspaceIdentity::new("/repo"),
+        "/repo",
+        ProviderKind::Claude,
+        options.clone(),
+        workflow_location("tree", "next"),
+    )
+    .unwrap();
+    session
+        .associate_provider_session("provider", None)
+        .unwrap();
+    session.observe_provider_process_exit(Some(0));
+    // When
+    let resume = session.resume_launch(true).unwrap();
+    // Then
+    assert_eq!(resume.launch().options(), &options);
+}
+
+#[test]
+fn test_続行指示_以前の宛先か別のセッションなら受理しない() {
+    // Given
+    use crate::domain::agent_session::services::{SessionExecutionContext, TreeSessionFacts};
+    use crate::domain::workflow::{
+        value_objects::{ConversationInheritance, InheritedWorktree},
+        *,
+    };
+    let definition = NodeDefinitionId::new("00000000-0000-4000-8000-000000000001").unwrap();
+    let source = NodeExecutionId::new("previous".into()).unwrap();
+    let mut tree = TreeSessionFacts::new("tree");
+    let start = |inheritance| {
+        NodeFact::Started(StartedFact {
+            definition_id: definition.clone(),
+            inheritance,
+            parent: None,
+            root: None,
+        })
+    };
+    let facts = [
+        (
+            "previous",
+            start(ConversationInheritance::Fresh { worktree: None }),
+        ),
+        (
+            "previous",
+            NodeFact::SessionAttached(SessionAttachedFact {
+                session_id: "agent".into(),
+                provider_session_id: None,
+                transcript_ref: None,
+                initial_instruction_admitted: true,
+            }),
+        ),
+        (
+            "next",
+            start(ConversationInheritance::Successor {
+                source: source.clone(),
+                worktree: InheritedWorktree::Root,
+            }),
+        ),
+        (
+            "next",
+            NodeFact::SessionInherited(SessionInheritedFact {
+                session_id: "agent".into(),
+                source,
+            }),
+        ),
+    ];
+    for (index, (node, fact)) in facts.into_iter().enumerate() {
+        tree.push(&NodeFactRecord {
+            meta: NodeFactMeta {
+                tree_id: "tree".into(),
+                node_execution_id: NodeExecutionId::new(node.into()).unwrap(),
+                parent_id: None,
+                node_name: "agent".into(),
+                kind: NodeKindName::Session,
+                attempt: 1,
+            },
+            seq: index as i64 + 1,
+            timestamp_ms: 1000,
+            fact,
+        })
+        .unwrap();
+    }
+    let context = SessionExecutionContext::new(
+        "tree".into(),
+        definition,
+        "/repo".into(),
+        "/repo".into(),
+        ExecutionTreeLaunch::Workflow,
+        ProviderKind::Claude,
+        Default::default(),
+    );
+    let mut session =
+        AgentSession::restore(tree.session_fields("agent", &context).unwrap()).unwrap();
+    assert_eq!(session.tree_location(), &workflow_location("tree", "next"));
+    for (id, target) in [("agent", "previous"), ("other", "next")] {
+        let request = continuation(id, delegate_origin(target, "child"), "continue");
+        // When
+        let delivery = session.continuation_delivery(&request);
+        let admission = session.admit_continuation(&request);
+        // Then
+        assert_eq!(
+            delivery,
+            Err(AgentSessionInitialInstructionError::NodeExecutionMismatch)
+        );
+        assert_eq!(
+            admission,
+            Err(AgentSessionInitialInstructionError::NodeExecutionMismatch)
+        );
+        assert!(session.uncommitted_events().is_empty());
     }
 }

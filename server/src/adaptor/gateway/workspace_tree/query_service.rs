@@ -523,7 +523,7 @@ impl WorkspaceQueryService for SqliteWorkspaceQueryService {
                 )
                 .collect();
             let workflow = nodes.iter().find(|node| {
-                node.kind == WorkspaceNodeKind::Workflow && node.id == folded.aggregate.id
+                node.kind == WorkspaceNodeKind::Workflow && node.id == folded.tree().aggregate.id
             });
             let mut detail = node_detail_with_workflow(node, workflow);
             detail.past_attempts = attempts;
@@ -610,7 +610,6 @@ pub fn node_detail(node: WorkspaceTreeNode, archive_stops_process: bool) -> Work
             can_rename: node.can_rename,
             can_approve: node.can_approve,
             can_retry: node.can_retry,
-            can_resume_session: node.can_resume_session,
         },
         updated_at,
         content,

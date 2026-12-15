@@ -318,6 +318,7 @@ impl ResolvedWorkflowDefinition {
                 provider,
                 model: None,
                 permission: None,
+                lifetime: crate::domain::workflow::SessionLifetime::Transient,
                 facets: Default::default(),
             }),
             artifact: None,
@@ -702,6 +703,17 @@ impl ResolvedNodeDefinition {
                 Some(ResolvedItemsSource::ArtifactField { .. })
             )
         })
+    }
+
+    /// この定義が、会話を呼び出しの間で再利用するかどうかを返す。
+    ///
+    /// Session の定義は、定義の `lifetime` を返す。Session でない定義は、会話を持たないので
+    /// `Transient` を返す。
+    pub fn conversation_lifetime(&self) -> crate::domain::workflow::SessionLifetime {
+        match &self.kind {
+            ResolvedNodeKind::Session(spec) => spec.lifetime,
+            _ => crate::domain::workflow::SessionLifetime::Transient,
+        }
     }
 
     pub fn command_spec(&self) -> Option<&CommandSpec> {

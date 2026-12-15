@@ -1,8 +1,8 @@
+use crate::domain::agent_session::AgentSessionActivity;
 use crate::domain::provider_lifecycle::{
     ProviderKind, ProviderLifecycleScope, ProviderLifecycleSignal, ProviderPayloadError,
     ProviderPayloadInterpretation, ProviderPayloadInterpreter,
 };
-use crate::domain::workflow::AgentSessionActivity;
 use serde::Deserialize;
 pub struct LocalProviderPayloadInterpreter;
 impl ProviderPayloadInterpreter for LocalProviderPayloadInterpreter {

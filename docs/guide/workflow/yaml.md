@@ -109,6 +109,43 @@ nodes:
 
 ## session
 
+`lifetime` は `session:` の中に書きます。同じ実行木で担当ごとに会話を続けるには、`lifetime` に `singleton` を指定します。`transient` を指定するか省略すると、呼び出すたびに新しい会話が始まります。それ以外の値は Error の Diagnostic になります。
+
+次の例では、計画担当、実装担当、レビュー担当の順に進み、レビューから計画に戻ります。Sequence の辺で戻っても、各担当は自分の前回の会話を引き継ぎます。例を使うには、各担当の指示を `instructions/plan.md`、`instructions/implement.md`、`instructions/review.md` に用意してください。
+
+```yaml
+name: review-cycle
+description: 計画、実装、レビューを繰り返す
+nodes:
+  main:
+    sequence:
+      children:
+        - plan
+        - implement
+        - review:
+            rules:
+              - loop_guard: {max_iterations: 3, on_exhausted: done}
+              - next: plan
+        - done
+  plan:
+    session:
+      provider: claude
+      lifetime: singleton
+      facets: {instruction: plan}
+  implement:
+    session:
+      provider: claude
+      lifetime: singleton
+      facets: {instruction: implement}
+  review:
+    session:
+      provider: claude
+      lifetime: singleton
+      facets: {instruction: review}
+  done:
+    command: "true"
+```
+
 ```yaml
 make_plan:
   session:

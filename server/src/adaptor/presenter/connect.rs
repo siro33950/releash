@@ -290,6 +290,7 @@ impl ConnectFailure for crate::domain::workflow::error::WorkflowError {
             Self::CorruptStoredState(_) => connectrpc::ErrorCode::DataLoss,
             Self::IncompatibleStoredEvent(_)
             | Self::InvalidState(_)
+            | Self::SessionResumeRejected(_)
             | Self::AgentSessionRejected(_) => connectrpc::ErrorCode::FailedPrecondition,
             Self::NoNodes | Self::Validation(_) | Self::Diagnostics(_) => {
                 connectrpc::ErrorCode::InvalidArgument
@@ -455,6 +456,7 @@ impl ConnectFailure for crate::usecase::agent_session::AgentSessionLaunchUsecase
             Self::Launch(error) => error.connect_code(),
             Self::Terminal(error) => error.connect_code(),
             Self::Corrupt => connectrpc::ErrorCode::DataLoss,
+            Self::Resume(error) => error.connect_code(),
         }
     }
 }

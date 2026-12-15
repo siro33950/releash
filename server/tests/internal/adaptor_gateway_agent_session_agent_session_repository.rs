@@ -1,6 +1,8 @@
+use crate::adaptor_gateway_agent_session_session_facts::rejected_session_inheritance;
 use releashd::test_support::integration::sessions::session_location;
 use releashd::test_support::integration::sessions::test_sessions;
 use releashd::test_support::integration::sessions::workflow_location;
+use releashd::test_support::integration::workflow::continuation;
 
 use std::sync::Arc;
 
@@ -10,10 +12,9 @@ use tempfile::TempDir;
 
 use releashd::test_support::integration::persistence::LocalEventStore;
 use releashd::test_support::integration::persistence::LocalEventStoreConfig;
-use releashd::test_support::integration::sessions::open_session_title_candidates;
+use releashd::test_support::integration::sessions::provider_session_tree_heads;
 use releashd::test_support::integration::sessions::LocalAgentSessionQueryService;
 use releashd::test_support::integration::sessions::LocalAgentSessionRepository;
-use releashd::test_support::integration::sessions::OPEN_SESSION_LIFECYCLE_EVENT_TYPES;
 
 use releashd::test_support::integration::platform::CommitBatchError;
 use releashd::test_support::integration::providers::ProviderKind;
@@ -30,6 +31,7 @@ use releashd::test_support::integration::sessions::AgentSessionOwnershipQuery;
 use releashd::test_support::integration::sessions::AgentSessionQueryService;
 use releashd::test_support::integration::sessions::AgentSessionRepository;
 use releashd::test_support::integration::sessions::AgentSessionRepositoryError;
+use releashd::test_support::integration::sessions::VersionedAgentSession;
 use releashd::test_support::integration::workflow::seed_workflow_session_facts;
 use releashd::test_support::integration::workflow::AgentSessionActivity;
 use releashd::test_support::integration::workflow::ExecutionTreeLaunch;
@@ -58,6 +60,7 @@ fn standalone_session(id: &str, worktree_path: &str, provider: ProviderKind) -> 
         WorkspaceIdentity::new(worktree_path),
         worktree_path,
         provider,
+        Default::default(),
         session_location(id),
     )
     .unwrap()
@@ -317,17 +320,18 @@ pub async fn test_agent_session_repository_活動遷移だけをnode行へ追記
 
     let reopened = open_store(&directory);
     let loaded = new_repository(&reopened)
-        .find("agent-session-activity")
+        .find_for_activity("agent-session-activity")
         .await
         .unwrap()
         .unwrap();
 
     // Then: 最後に観測した活動状態が復元される
-    assert_eq!(loaded.session().activity(), AgentSessionActivity::Working);
+    assert!(loaded.observe(AgentSessionActivity::Working).is_none());
 }
 
 #[tokio::test]
-pub async fn test_agent_session_repository_process_exit後のworking再観測を活動遷移として追記する() {
+pub async fn test_agent_session_repository_process_exit前の活動を保持し再開後のworking再観測を追記する(
+) {
     // Given: Working の活動観測後に ProcessExited を記録した単独 Session
     let directory = TempDir::new().unwrap();
     let store = open_store(&directory);
@@ -400,7 +404,28 @@ pub async fn test_agent_session_repository_process_exit後のworking再観測を
         1
     );
 
-    // When: bounded read 経路から同じ Working を再観測する
+    assert_eq!(
+        sessions
+            .observe_activity(
+                "agent-session-activity-exit",
+                AgentSessionActivity::Working,
+                "unchanged-before-resume"
+            )
+            .await
+            .unwrap()
+            .outcome,
+        releashd::test_support::integration::sessions::AgentSessionMutationOutcome::AlreadyApplied
+    );
+    releashd::test_support::integration::workflow::append_single_fact(
+        &store,
+        &before.last().unwrap().meta,
+        &NodeFact::ResumeRequested,
+        11,
+    )
+    .await
+    .unwrap();
+
+    // When: 再開後に同じ Working を観測する
     let observation = sessions
         .observe_activity(
             "agent-session-activity-exit",
@@ -410,7 +435,7 @@ pub async fn test_agent_session_repository_process_exit後のworking再観測を
         .await
         .unwrap();
 
-    // Then: ProcessExited 後は遷移として受理され、活動事実が1件増える
+    // Then: 再開後の初回観測で活動事実が1件増える
     assert_eq!(
         observation.outcome,
         releashd::test_support::integration::sessions::AgentSessionMutationOutcome::Applied
@@ -490,10 +515,9 @@ pub async fn test_agent_session_repository_stop事実後のworking再観測をbo
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(
-        restored.session().activity(),
-        AgentSessionActivity::AwaitingInstruction
-    );
+    assert!(restored
+        .observe(AgentSessionActivity::AwaitingInstruction)
+        .is_none());
 
     // When: Stop より後に Working を観測する
     let observation = sessions
@@ -533,6 +557,45 @@ pub async fn test_agent_session_repository_stop事実後のworking再観測をbo
         NodeFact::AgentActivityObserved(ref fact)
             if fact.activity == AgentSessionActivity::Working
     ));
+}
+
+#[tokio::test]
+pub async fn test_セッション保存_引き継ぎ拒否後もタイトルと名前を現在の接続先に記録する() {
+    use releashd::test_support::integration::workflow::read_tree_records;
+
+    // Given
+    let directory = TempDir::new().unwrap();
+    let (store, next) = rejected_session_inheritance(&directory).await;
+    let repository = new_repository(&store);
+    let current = repository.find("agent").await.unwrap().unwrap();
+    assert_eq!(
+        current.session().tree_location(),
+        &workflow_location(&next.tree_id, "next")
+    );
+    // When
+    let mut saved = repository.find("agent").await.unwrap().unwrap();
+    saved
+        .session_mut()
+        .observe_provider_session_title("title")
+        .unwrap();
+    let mut titled = repository
+        .save_provider_session_title(saved, "title")
+        .await
+        .unwrap();
+    titled.session_mut().rename("manual name").unwrap();
+    repository.save(titled, "rename").await.unwrap();
+
+    // Then
+    let records = read_tree_records(&store, &next.tree_id).await.unwrap();
+    let tail = &records[records.len() - 2..];
+    assert!(matches!(
+        tail[0].fact,
+        NodeFact::ProviderSessionTitleObserved(_)
+    ));
+    assert!(matches!(tail[1].fact, NodeFact::SessionNodeRenamed(_)));
+    for record in tail {
+        assert_eq!(record.meta, next);
+    }
 }
 
 #[tokio::test]
@@ -604,6 +667,13 @@ pub async fn test_agent_session_repository_続行指示の受理を木の事実�
     )
     .await
     .unwrap();
+    use releashd::test_support::integration::workflow::{
+        NodeExecutionId, SessionContinuationOrigin,
+    };
+    let origin = |id: &str| SessionContinuationOrigin::DelegateChild {
+        parent: NodeExecutionId::new("workflow-session-node".into()).unwrap(),
+        child: NodeExecutionId::new(id.into()).unwrap(),
+    };
     let repository = new_repository(&store);
     let mut saved = repository
         .find("workflow-agent-session")
@@ -612,7 +682,11 @@ pub async fn test_agent_session_repository_続行指示の受理を木の事実�
         .unwrap();
     saved
         .session_mut()
-        .admit_continuation("workflow-delegate-continuation-child-1")
+        .admit_continuation(&continuation(
+            "workflow-agent-session",
+            origin("child-1"),
+            "continue",
+        ))
         .unwrap();
     repository
         .save(saved, "delegate-continuation-child-1")
@@ -629,7 +703,7 @@ pub async fn test_agent_session_repository_続行指示の受理を木の事実�
         &records.last().unwrap().fact,
         NodeFact::SessionContinuationAdmitted(fact)
             if fact.session_id == "workflow-agent-session"
-                && fact.request_id == "workflow-delegate-continuation-child-1"
+                && fact.request_id == "workflow-delegate-continuation-workflow-agent-session-child-1"
                 && records.last().unwrap().meta.node_execution_id == "workflow-session-node"
     ));
     let mut reloaded = repository
@@ -640,14 +714,22 @@ pub async fn test_agent_session_repository_続行指示の受理を木の事実�
     assert_eq!(
         reloaded
             .session_mut()
-            .admit_continuation("workflow-delegate-continuation-child-1")
+            .admit_continuation(&continuation(
+                "workflow-agent-session",
+                origin("child-1"),
+                "continue"
+            ))
             .unwrap(),
         AgentSessionInitialInstructionOutcome::AlreadyAdmitted
     );
     assert_eq!(
         reloaded
             .session_mut()
-            .admit_continuation("workflow-delegate-continuation-child-2")
+            .admit_continuation(&continuation(
+                "workflow-agent-session",
+                origin("child-2"),
+                "continue"
+            ))
             .unwrap(),
         AgentSessionInitialInstructionOutcome::Admitted
     );
@@ -664,6 +746,7 @@ pub async fn test_agent_session_repository_workspace同定子はworktreeと独�
         WorkspaceIdentity::new("workspace-1"),
         "/repo/.worktrees/feature",
         ProviderKind::Claude,
+        Default::default(),
         session_location("agent-session-ws"),
     )
     .unwrap();
@@ -725,6 +808,7 @@ pub async fn test_agent_session_repository_workflow子sessionのcreateは木に�
         WorkspaceIdentity::new("/repo"),
         "/repo",
         ProviderKind::Codex,
+        Default::default(),
         workflow_location("workflow-1", "node-execution-1"),
     )
     .unwrap();
@@ -763,6 +847,7 @@ pub async fn test_agent_session_repository_attach前に再起動したworkflow�
             WorkspaceIdentity::new("/repo"),
             "/repo",
             ProviderKind::Codex,
+            Default::default(),
             workflow_location("workflow-1", "node-execution-1"),
         )
         .unwrap();
@@ -935,30 +1020,20 @@ pub async fn test_agent_session_repository_openかつprovider_session確定済�
         .await
         .unwrap();
 
-    // When: 一括取得した lifecycle 事実から追加読み対象を絞り、Session を列挙する
-    let lifecycle_records =
-        releashd::test_support::integration::workflow::read_records_for_event_types(
-            &releashd::test_support::integration::workflow::FactLogReadBackend::Live(Arc::clone(
-                &store,
-            )),
-            OPEN_SESSION_LIFECYCLE_EVENT_TYPES,
-        )
+    // When: provider の会話を持つ木の索引と、開いている Session を読む
+    let heads = store
+        .submit_query(|connection| Ok(provider_session_tree_heads(connection).unwrap()))
         .await
         .unwrap();
-    let candidates = open_session_title_candidates(lifecycle_records);
     let sessions = repository
         .list_open_for_provider_session_title()
         .await
         .unwrap();
 
-    // Then: 追加読み候補にも返却値にも provider id 付きの Open だけが残る
-    assert_eq!(
-        candidates.keys().map(String::as_str).collect::<Vec<_>>(),
-        vec!["open-session"]
-    );
-    let candidate = candidates.get("open-session").unwrap();
-    assert_eq!(candidate.test_location().tree_id, "open-session");
-    assert_eq!(candidate.test_location().node_execution_id, "open-session");
+    // Then: 索引は未接続の木を除き、返却値は Open の Session だけを含む
+    let mut ids: Vec<_> = heads.into_iter().map(|(id, _)| id).collect();
+    ids.sort();
+    assert_eq!(ids, ["archived-session", "open-session", "paused-session"]);
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].session().id(), "open-session");
     assert_eq!(sessions[0].session().provider(), ProviderKind::Claude);
@@ -981,6 +1056,75 @@ pub async fn test_agent_session_repository_openかつprovider_session確定済�
         Some("Current title")
     );
     assert_eq!(sessions[0].revision(), 6);
+    assert_eq!(
+        repository
+            .list_open_for_provider_session_title()
+            .await
+            .unwrap(),
+        sessions
+    );
+    let mut open = sessions.into_iter().next().unwrap();
+    open.session_mut()
+        .observe_provider_session_title("Updated title")
+        .unwrap();
+    repository
+        .save_provider_session_title(open, "updated-open-title")
+        .await
+        .unwrap();
+    let updated = repository
+        .list_open_for_provider_session_title()
+        .await
+        .unwrap();
+    assert_eq!(
+        updated[0].session().provider_session_title(),
+        Some("Updated title")
+    );
+    archive_session(&store, "open-session").await;
+    assert!(repository
+        .list_open_for_provider_session_title()
+        .await
+        .unwrap()
+        .is_empty());
+    // When
+    assert!(repository.cached_title_head_only("paused-session").await);
+    assert!(repository.cached_title_head_only("open-session").await);
+    // 既読の開始を再生すると、この木は破損扱いになりキャッシュから消える。
+    let db =
+        rusqlite::Connection::open(directory.path().join("local-event-store.sqlite3")).unwrap();
+    let changed = db
+        .execute(
+            "UPDATE node_events SET detail='!' || detail WHERE tree_id='paused-session' AND seq=1",
+            [],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    append_command_start(&store, "paused-session").await;
+    let before = store.query_count();
+    assert!(repository
+        .list_open_for_provider_session_title()
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(store.query_count() - before, 2);
+    assert!(repository.cached_title_head_only("paused-session").await);
+    db.execute(
+        "UPDATE node_events SET detail=substr(detail, 2) WHERE tree_id='paused-session' AND seq=1",
+        [],
+    )
+    .unwrap();
+    let mut paused = repository.find("paused-session").await.unwrap().unwrap();
+    releashd::test_support::integration::sessions::complete_successful_resume(paused.session_mut());
+    repository
+        .save(paused, "resume-title-candidate")
+        .await
+        .unwrap();
+    // Then
+    let resumed = repository
+        .list_open_for_provider_session_title()
+        .await
+        .unwrap();
+    assert_eq!(resumed.len(), 1);
+    assert_eq!(resumed[0].session().id(), "paused-session");
 }
 
 #[tokio::test]
@@ -1163,12 +1307,7 @@ pub async fn test_agent_session_repository_異常終了したsession起動木を
         releashd::test_support::integration::workflow::NodeExecutionStatus::Completed
     );
 
-    saved
-        .session_mut()
-        .complete_resume(
-            releashd::test_support::integration::sessions::AgentSessionRecoveryResult::Succeeded,
-        )
-        .unwrap();
+    releashd::test_support::integration::sessions::complete_successful_resume(saved.session_mut());
     repository
         .save(saved, "resume-after-abnormal-exit")
         .await
@@ -1197,7 +1336,7 @@ pub async fn test_agent_session_repository_異常終了したsession起動木を
 }
 
 #[tokio::test]
-pub async fn test_agent_session_repository_restore後の指示待ちを事実から復元する() {
+pub async fn test_agent_session_repository_restore後も最後に観測した活動を保持する() {
     let directory = TempDir::new().unwrap();
     let store = open_store(&directory);
     let repository = new_repository(&store);
@@ -1216,9 +1355,17 @@ pub async fn test_agent_session_repository_restore後の指示待ちを事実か
         .session_mut()
         .associate_provider_session("provider-session-restore-activity", None)
         .unwrap();
-    saved
-        .session_mut()
-        .observe_activity(AgentSessionActivity::Working);
+    let observation = repository
+        .find_for_activity(saved.session().id())
+        .await
+        .unwrap()
+        .unwrap()
+        .observe(AgentSessionActivity::Working)
+        .unwrap();
+    repository
+        .save_activity(observation, "working")
+        .await
+        .unwrap();
     let saved = repository
         .save(saved, "working-before-archive")
         .await
@@ -1240,14 +1387,11 @@ pub async fn test_agent_session_repository_restore後の指示待ちを事実か
     .await
     .unwrap();
     let restored = repository
-        .find("agent-session-restore-activity")
+        .find_for_activity("agent-session-restore-activity")
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(
-        restored.session().activity(),
-        AgentSessionActivity::AwaitingInstruction
-    );
+    assert!(restored.observe(AgentSessionActivity::Working).is_none());
     let activities = releashd::test_support::integration::workflow::read_tree_records(
         &store,
         "agent-session-restore-activity",
@@ -1282,12 +1426,7 @@ pub async fn test_agent_session_repository_resumeとarchiveとrestoreを行と�
     saved.session_mut().observe_provider_process_exit(Some(0));
     let mut saved = repository.save(saved, "pause-request-1").await.unwrap();
 
-    saved
-        .session_mut()
-        .complete_resume(
-            releashd::test_support::integration::sessions::AgentSessionRecoveryResult::Succeeded,
-        )
-        .unwrap();
+    releashd::test_support::integration::sessions::complete_successful_resume(saved.session_mut());
     let _saved = repository.save(saved, "resume-request-1").await.unwrap();
     let resumed = repository
         .find("agent-session-flow")
@@ -1922,6 +2061,7 @@ pub async fn test_agent_session_repository_workflow起動由来sessionをsession
         WorkspaceIdentity::new("/repo"),
         "/repo",
         ProviderKind::Codex,
+        Default::default(),
         workflow_location("workflow-1", "workflow-node-1"),
     )
     .unwrap();
@@ -2003,6 +2143,7 @@ pub async fn test_agent_session_repository_workflow起動由来sessionのtree所
             WorkspaceIdentity::new("/repo"),
             "/repo",
             ProviderKind::Codex,
+            Default::default(),
             workflow_location("workflow-1", "workflow-node-1"),
         )
         .unwrap();
@@ -2034,6 +2175,7 @@ pub async fn test_agent_session_repository_workflow起動由来sessionのtree所
             WorkspaceIdentity::new("/repo"),
             "/repo",
             ProviderKind::Codex,
+            Default::default(),
             workflow_location(requested_tree_id, requested_node_execution_id),
         )
         .unwrap();
@@ -2147,6 +2289,7 @@ pub async fn test_agent_session_repository_workflow子sessionの事実は元node
                 name: "session".to_string(),
                 kind: releashd::test_support::integration::workflow::NodeKind::Session(
                     releashd::test_support::integration::workflow::SessionSpec {
+                        lifetime: Default::default(),
                         provider: ProviderKind::Codex,
                         model: None,
                         permission: None,
@@ -2163,7 +2306,7 @@ pub async fn test_agent_session_repository_workflow子sessionの事実は元node
     let root_id = definition.entry().clone();
     let root = NodeFact::Started(releashd::test_support::integration::workflow::StartedFact {
         definition_id: root_id.clone(),
-        worktree: None,
+        inheritance: Default::default(),
         parent: None,
         root: Some(Box::new(TreeRootFact {
             repository_root: None,
@@ -2245,7 +2388,7 @@ pub async fn test_agent_session読取_未対応node定義があってもqueryと
         assert_eq!(session.session().worktree_path(), "/repo");
         assert_eq!(item.worktree_path, session.session().worktree_path());
         assert_eq!(item.id, "tree-session");
-        assert_eq!(session.session(), activity.session());
+        assert_eq!(session.session().workspace(), activity.workspace());
         assert_eq!(session.session().lifecycle(), AgentSessionLifecycle::Open);
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].session(), session.session());
@@ -2338,4 +2481,428 @@ async fn archive_session(store: &Arc<LocalEventStore>, session_id: &str) {
     )
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn test_タイトル候補の取得_壊れた木を除き無関係なcommandの開始を読まない() {
+    // Given
+    let directory = TempDir::new().unwrap();
+    let store = open_store(&directory);
+    let repository = new_repository(&store);
+    for (id, kind) in [("closed-tree", "session"), ("active-tree", "command")] {
+        let mut saved = repository
+            .create(
+                standalone_session(id, "/repo", ProviderKind::Claude),
+                &format!("create-{id}"),
+            )
+            .await
+            .unwrap();
+        saved
+            .session_mut()
+            .associate_provider_session(format!("provider-{id}"), None)
+            .unwrap();
+        repository.save(saved, &format!("save-{id}")).await.unwrap();
+        if id == "closed-tree" {
+            archive_session(&store, id).await;
+        }
+        store
+            .append_node_event(
+                releashd::test_support::integration::persistence::NewNodeEventRow {
+                    tree_id: id.into(),
+                    node_execution_id: format!("{id}-bad"),
+                    parent_id: Some(id.into()),
+                    node_name: "bad".into(),
+                    kind: kind.into(),
+                    attempt: 1,
+                    event_type: "started".into(),
+                    session_id: None,
+                    detail: "invalid".into(),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+    }
+
+    // When
+    let sessions = repository
+        .list_open_for_provider_session_title()
+        .await
+        .unwrap();
+    // Then
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].session().id(), "active-tree");
+}
+
+#[tokio::test]
+async fn test_セッション詳細_引き継ぎ拒否後も接続履歴を二重に読まず現在の接続先を返す() {
+    // Given
+    let directory = TempDir::new().unwrap();
+    let (store, _) = rejected_session_inheritance(&directory).await;
+    let query = LocalAgentSessionQueryService::new(store.clone());
+    let before = store.query_count();
+
+    // When
+    let session = query.get("agent").await.unwrap().unwrap();
+
+    // Then
+    assert_eq!(session.tree_location.node_execution_id, "next");
+    // 接続の索引、Session の事実、実行木の root、子の定義を各1回読む。
+    assert_eq!(store.query_count() - before, 4);
+}
+
+#[tokio::test]
+async fn test_タイトル候補の取得_差分の読み取りが混雑したら失敗を返し次の取得で再試行する() {
+    use releashd::test_support::integration::{
+        persistence::ReadFailure, platform::LocalEventQueryError,
+    };
+    // Given
+    let directory = TempDir::new().unwrap();
+    let store = open_store(&directory);
+    let repository = new_repository(&store);
+    create_title_candidate(&repository).await;
+    store.fail_read_after(1, ReadFailure::Query(LocalEventQueryError::QueryBusy));
+    // When
+    let result = repository.list_open_for_provider_session_title().await;
+    // Then
+    assert_eq!(
+        result.unwrap_err(),
+        AgentSessionRepositoryError::Unavailable
+    );
+    let sessions = repository
+        .list_open_for_provider_session_title()
+        .await
+        .unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].session().id(), "agent");
+}
+
+async fn append_command_start(store: &Arc<LocalEventStore>, tree_id: &str) {
+    store
+        .append_node_event(
+            releashd::test_support::integration::persistence::NewNodeEventRow {
+                tree_id: tree_id.into(),
+                node_execution_id: "command".into(),
+                parent_id: Some(tree_id.into()),
+                node_name: "command".into(),
+                kind: "command".into(),
+                attempt: 1,
+                event_type: "started".into(),
+                session_id: None,
+                detail: "{}".into(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+}
+
+async fn create_title_candidate(repository: &LocalAgentSessionRepository) {
+    let mut saved = repository
+        .create(
+            standalone_session("agent", "/repo", ProviderKind::Claude),
+            "create",
+        )
+        .await
+        .unwrap();
+    saved
+        .session_mut()
+        .associate_provider_session("provider".to_string(), None)
+        .unwrap();
+    repository.save(saved, "save").await.unwrap();
+}
+
+#[tokio::test]
+async fn test_タイトル候補の取得_コマンドだけが増えたら候補を再構築せず位置を進める() {
+    // Given
+    let directory = TempDir::new().unwrap();
+    let store = open_store(&directory);
+    let repository = new_repository(&store);
+    create_title_candidate(&repository).await;
+    let initial = repository
+        .list_open_for_provider_session_title()
+        .await
+        .unwrap();
+    assert_eq!(initial.len(), 1);
+    // When
+    append_command_start(&store, "agent").await;
+    // Then
+    for reads in [2, 1] {
+        let before = store.query_count();
+        assert_eq!(
+            repository
+                .list_open_for_provider_session_title()
+                .await
+                .unwrap(),
+            initial
+        );
+        assert_eq!(store.query_count() - before, reads);
+    }
+}
+
+async fn update_cached_title(repository: &LocalAgentSessionRepository) -> VersionedAgentSession {
+    create_title_candidate(repository).await;
+    let mut session = repository.find("agent").await.unwrap().unwrap();
+    session
+        .session_mut()
+        .observe_provider_session_title("before")
+        .unwrap();
+    repository
+        .save_provider_session_title(session, "first")
+        .await
+        .unwrap();
+    let mut cached = repository
+        .list_open_for_provider_session_title()
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(cached.session().provider_session_title(), Some("before"));
+    cached
+        .session_mut()
+        .observe_provider_session_title("after")
+        .unwrap();
+    repository
+        .save_provider_session_title(cached, "second")
+        .await
+        .unwrap()
+}
+
+fn corrupt_cached_title(directory: &TempDir, updated_revision: u64) {
+    let db =
+        rusqlite::Connection::open(directory.path().join("local-event-store.sqlite3")).unwrap();
+    let changed = db
+        .execute(
+            "UPDATE node_events SET detail='broken' WHERE tree_id='agent'
+         AND event_type='provider_session_title_observed' AND seq < ?1",
+            [i64::try_from(updated_revision).unwrap()],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+}
+
+#[tokio::test]
+async fn test_タイトル候補の取得_差分の読み取り失敗後も既読の事実を読み直さず更新する() {
+    use releashd::test_support::integration::{
+        persistence::ReadFailure, platform::LocalEventQueryError,
+    };
+    // Given
+    let directory = TempDir::new().unwrap();
+    let store = open_store(&directory);
+    let repository = new_repository(&store);
+    let updated = update_cached_title(&repository).await;
+    store.fail_read_after(1, ReadFailure::Query(LocalEventQueryError::QueryBusy));
+    // When
+    assert_eq!(
+        repository
+            .list_open_for_provider_session_title()
+            .await
+            .unwrap_err(),
+        AgentSessionRepositoryError::Unavailable
+    );
+    // Then
+    corrupt_cached_title(&directory, updated.revision());
+    assert_eq!(
+        repository
+            .list_open_for_provider_session_title()
+            .await
+            .unwrap(),
+        [updated]
+    );
+}
+
+#[tokio::test]
+async fn test_タイトル候補の取得_文脈の読み取り失敗後は前回成功時からの差分だけを反映する() {
+    use releashd::test_support::integration::{
+        persistence::ReadFailure, platform::LocalEventQueryError,
+    };
+    // Given
+    let directory = TempDir::new().unwrap();
+    let store = open_store(&directory);
+    let repository = new_repository(&store);
+    let updated = update_cached_title(&repository).await;
+    let updated_revision = updated.revision();
+    let mut renamed = updated;
+    renamed.session_mut().rename("renamed").unwrap();
+    let renamed = repository.save(renamed, "rename").await.unwrap();
+    store.fail_read_after(2, ReadFailure::Query(LocalEventQueryError::QueryBusy));
+
+    // When
+    let failed = repository.list_open_for_provider_session_title().await;
+    // Then
+    assert_eq!(
+        failed.unwrap_err(),
+        AgentSessionRepositoryError::Unavailable
+    );
+
+    // Given
+    corrupt_cached_title(&directory, updated_revision);
+
+    // When
+    let retried = repository
+        .list_open_for_provider_session_title()
+        .await
+        .unwrap();
+    // Then
+    assert_eq!(retried, [renamed]);
+}
+
+#[tokio::test]
+async fn test_タイトル候補の取得_差分で始まった子の接続と次の呼び出しへの引き継ぎを反映する() {
+    use releashd::test_support::integration::fixtures::fixtures_domain_workflow_entities_workflow_execution_mod_id_source as id_source;
+    use releashd::test_support::integration::workflow as wf;
+    // Given
+    let directory = TempDir::new().unwrap();
+    let store = open_store(&directory);
+    let repository = new_repository(&store);
+    let definition = wf::parse_workflow_yaml(
+        "name: titles
+description: test
+nodes:
+  main:
+    sequence:
+      children:
+        - seed
+        - cycle:
+            rules:
+              - next: cycle
+  seed:
+    session: {provider: codex}
+  cycle:
+    sequence:
+      children: [work]
+  work:
+    session: {provider: codex, lifetime: singleton}
+",
+    )
+    .unwrap();
+    let mut tree = wf::persist_started_workflow(&store, definition, "/repo", "/repo".into()).await;
+    let mut new_id = id_source();
+    for (index, session_id) in ["seed", "agent", "agent"].into_iter().enumerate() {
+        // Given
+        let node = tree.node_executions().last().unwrap();
+        let id = node.id.clone();
+        let name = node.node_name.clone();
+        let attempt = node.attempt;
+        let now = wf::current_timestamp();
+        if index == 2 {
+            let inherited = tree.attach_inherited_session(&id, now).unwrap().unwrap();
+            wf::append_facts(&store, &[inherited]).await.unwrap();
+        } else {
+            let prepared = wf::prepared_for_node(&tree, &id, session_id.into());
+            let attached = tree.attach_prepared_session(&prepared, now).unwrap();
+            wf::append_facts(&store, &[attached]).await.unwrap();
+            let mut session = repository.find(session_id).await.unwrap().unwrap();
+            session
+                .session_mut()
+                .associate_provider_session(format!("provider-{session_id}"), None)
+                .unwrap();
+            repository.save(session, session_id).await.unwrap();
+        }
+        // When
+        let candidates = repository
+            .list_open_for_provider_session_title()
+            .await
+            .unwrap();
+        // Then
+        let candidate = candidates
+            .iter()
+            .find(|item| item.session().id() == session_id)
+            .unwrap();
+        assert_eq!(
+            candidate.session().tree_location(),
+            &workflow_location(&tree.id, id.as_str())
+        );
+        assert_eq!(
+            candidate.session().provider_session_id(),
+            Some(format!("provider-{session_id}").as_str())
+        );
+        if index == 2 {
+            break;
+        }
+        // Given
+        let submitted = tree
+            .accept_submission(
+                &id,
+                name,
+                attempt,
+                Some(session_id.into()),
+                None,
+                &mut new_id,
+                &mut wf::new_definition_id,
+                now,
+            )
+            .unwrap()
+            .unwrap();
+        let stopped = tree
+            .record_provider_stop(
+                &id,
+                session_id,
+                &mut new_id,
+                &mut wf::new_definition_id,
+                now,
+            )
+            .unwrap();
+        wf::append_facts(&store, &[submitted.facts, stopped.facts].concat())
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn test_実行木の再試行_rootの新しい会話にアーカイブと復元を反映する() {
+    use releashd::test_support::integration::workflow::{
+        self as wf, ExecutionTreeArchiveRepository,
+    };
+
+    // Given
+    let directory = TempDir::new().unwrap();
+    let store = open_store(&directory);
+    let repository = new_repository(&store);
+    let definition = wf::parse_workflow_yaml(
+        "name: retry\ndescription: test\nnodes:\n  main: {session: {provider: codex}}",
+    )
+    .unwrap();
+    let mut tree = wf::persist_started_workflow(&store, definition, "/repo", "/repo".into()).await;
+    let first = tree.node_executions()[0].id.clone();
+    let now = wf::current_timestamp();
+    let mut restarted = tree
+        .restart_attempt(
+            &first,
+            wf::AttemptRestartGrounds::UserRetry {
+                presence: wf::NodeProcessPresence::ConfirmedAbsent,
+                worktree_exists: true,
+            },
+            wf::NodeExecutionId::new("retried-root".into()).unwrap(),
+            now,
+        )
+        .unwrap();
+    let prepared = wf::prepared_for_node(&tree, &restarted.attempt.id, "agent".into());
+    restarted
+        .facts
+        .push(tree.attach_prepared_session(&prepared, now).unwrap());
+    wf::append_facts(&store, &restarted.facts).await.unwrap();
+    let archives = wf::ExecutionTreeArchiveFactRepository::new(store);
+    let id = wf::ExecutionTreeId::new(tree.id.clone()).unwrap();
+
+    // When
+    archives.archive(&id, now).await.unwrap();
+    // Then
+    let archived = repository.find("agent").await.unwrap().unwrap();
+    assert_eq!(
+        archived.session().lifecycle(),
+        AgentSessionLifecycle::Archived
+    );
+
+    // When
+    archives
+        .restore(&id, wf::current_timestamp())
+        .await
+        .unwrap();
+    // Then
+    let restored = repository.find("agent").await.unwrap().unwrap();
+    assert_eq!(
+        restored.session().lifecycle(),
+        AgentSessionLifecycle::Paused
+    );
 }

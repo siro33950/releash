@@ -8,7 +8,7 @@ use crate::domain::workspace_tree::{
 fn node() -> WorkspaceTreeNode {
     WorkspaceTreeNode {
         process_presence: Default::default(),
-        can_resume_session: false,
+
         worktree: None,
         id: "node".to_string(),
         parent_id: None,
@@ -19,7 +19,7 @@ fn node() -> WorkspaceTreeNode {
         status_classification: WorkspaceNodeStatusClassification::Attention,
         delegate_waits_for_child: false,
         background_failure: false,
-        activity: Some(crate::domain::workflow::AgentSessionActivity::AwaitingInstruction),
+        activity: Some(Default::default()),
         error_reason: None,
         updated_at_bits: 1.0f64.to_bits(),
         execution_id: None,
@@ -59,7 +59,7 @@ fn child_node(
     child.parent_id = Some(parent_id.to_string());
     child.kind = kind;
     child.activity = (kind == WorkspaceNodeKind::WorkflowSession)
-        .then(crate::domain::workflow::AgentSessionActivity::default);
+        .then(crate::domain::agent_session::SessionActivity::default);
     child.title = title.to_string();
     child.status = WorkspaceNodeStatus::Running;
     child.execution_id = Some(execution_id.to_string());

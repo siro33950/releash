@@ -9,13 +9,38 @@ pub enum NodeCompletionSignalState {
     Ready,
 }
 
+/// 提出より前に届いた Stop を、完了の握手に数えるか。
+///
+/// NodeExecution の始まり方が決める（`ConversationInheritance::stop_before_submit`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopBeforeSubmit {
+    /// 数える。提出が届いたときに、握手が揃う。
+    Counted,
+    /// 数えない。握手が揃うのは、提出の後に Stop が届いたときである。
+    NotCounted,
+}
+
 impl NodeCompletionSignalState {
-    pub(crate) fn receive(self, signal: NodeCompletionSignal) -> Self {
+    /// 完了シグナル `signal` を受け付けた後の状態を返す。
+    ///
+    /// 提出の後に Stop が届くと、握手が揃う（`Ready`）。Stop の後に提出が届いたときは、
+    /// `stop_before_submit` で決まる。数えるなら握手が揃う。数えないなら、提出だけを受け付けた状態
+    /// （`SubmitReceived`）になり、次の Stop で揃う。
+    /// Stop は、どの応答の終わりかを示す値を持たない。provider の hook が渡さないからである。
+    /// 提出をした応答の終わりは、提出の後に最初に届いた Stop で表す。
+    pub(crate) fn receive(
+        self,
+        signal: NodeCompletionSignal,
+        stop_before_submit: StopBeforeSubmit,
+    ) -> Self {
         match (self, signal) {
             (Self::Pending, NodeCompletionSignal::Submit) => Self::SubmitReceived,
             (Self::Pending, NodeCompletionSignal::Stop) => Self::StopReceived,
-            (Self::SubmitReceived, NodeCompletionSignal::Stop)
-            | (Self::StopReceived, NodeCompletionSignal::Submit) => Self::Ready,
+            (Self::SubmitReceived, NodeCompletionSignal::Stop) => Self::Ready,
+            (Self::StopReceived, NodeCompletionSignal::Submit) => match stop_before_submit {
+                StopBeforeSubmit::Counted => Self::Ready,
+                StopBeforeSubmit::NotCounted => Self::SubmitReceived,
+            },
             _ => self,
         }
     }
@@ -146,10 +171,21 @@ impl NodeExecutionStatus {
                 || (kind == NodeKindName::Session && self == Self::WaitingApproval))
     }
 
-    pub fn can_retry(self, kind: NodeKindName, presence: NodeProcessPresence) -> bool {
+    /// Retry できるか。
+    ///
+    /// 対象は、終わっていない Command と、Session を接続していない、終わっていない Session である。
+    /// どちらも、process が居ないと確かめられているときだけである。Session を接続している Session
+    /// （`session_connected`）は Retry できない。その Session は、利用者が Terminal を開いて使う。
+    pub fn can_retry(
+        self,
+        kind: NodeKindName,
+        presence: NodeProcessPresence,
+        session_connected: bool,
+    ) -> bool {
         self == Self::Running
-            && kind == NodeKindName::Command
             && presence == NodeProcessPresence::ConfirmedAbsent
+            && (kind == NodeKindName::Command
+                || (kind == NodeKindName::Session && !session_connected))
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -175,6 +211,7 @@ impl NodeExecutionStatus {
 /// event replay から構築する node 実行 1 回分の read model。
 #[derive(Debug, Clone, PartialEq)]
 pub struct NodeExecution {
+    /// NodeExecution が自分の worktree として見せる worktree（`ConversationInheritance::own_worktree`）。
     pub worktree: Option<crate::domain::workflow::IsolatedWorktree>,
     pub id: NodeExecutionId,
     pub execution_id: String,
@@ -211,10 +248,6 @@ pub enum NodeProcessPresence {
 }
 
 impl NodeProcessPresence {
-    pub fn can_resume_session(self, kind: NodeKindName) -> bool {
-        kind == NodeKindName::Session && self == Self::ConfirmedAbsent
-    }
-
     /// 実行木のアーカイブが、この Node のプロセスを止めることになるか。
     ///
     /// Session と Command の Node で、プロセスが居ないと確かめられていないときに true。
@@ -249,11 +282,10 @@ impl NodeExecution {
 
     /// Retry できるか。置き換えられた実行は Retry できない。
     pub fn can_retry(&self) -> bool {
-        self.is_active() && self.status.can_retry(self.kind, self.process_presence)
-    }
-
-    pub fn can_resume_session(&self) -> bool {
-        self.process_presence.can_resume_session(self.kind)
+        self.is_active()
+            && self
+                .status
+                .can_retry(self.kind, self.process_presence, self.session_id.is_some())
     }
 
     pub fn is_fanout_child(&self) -> bool {

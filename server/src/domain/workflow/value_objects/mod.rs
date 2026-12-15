@@ -26,9 +26,9 @@ pub use definition::{
     EnvironmentVariableName, EnvironmentVariableNameError, FacetRefs, FanoutArtifactKeys,
     FanoutSpec, InputParam, InputParameterRef, InputSourceRef, ItemsSource, NodeCompletion,
     NodeDefinition, NodeKind, NodeKindName, NodeNamespace, NodeNamespaceError, Rule, SchemaDef,
-    SequenceSpec, SessionDelegate, SessionPermission, SessionSpec, WorkflowDefinitionContent,
-    WorkflowSourceFormat, WorktreeMode, MAIN_ENTRY_NODE_NAME, MAX_FANOUT_CHILDREN,
-    MAX_NODES_PER_WORKFLOW,
+    SequenceSpec, SessionDelegate, SessionLifetime, SessionPermission, SessionSpec,
+    WorkflowDefinitionContent, WorkflowSourceFormat, WorktreeMode, MAIN_ENTRY_NODE_NAME,
+    MAX_FANOUT_CHILDREN, MAX_NODES_PER_WORKFLOW,
 };
 pub use execution::{ApprovalTarget, Artifact, ExecutionStatus, ExecutionTree, Fanout};
 pub use execution_metadata::{ExecutionStatusFilter, WorkflowExecutionSummary};
@@ -41,19 +41,20 @@ pub use ids::{
 };
 pub use node_execution::{
     ExecutionParentRef, FanoutSlot, NodeCompletionSignal, NodeCompletionSignalState, NodeExecution,
-    NodeExecutionStatus, NodeProcessPresence,
+    NodeExecutionStatus, NodeProcessPresence, StopBeforeSubmit,
 };
 pub use node_fact::{
-    AgentActivityObservedFact, AgentSessionActivity, ApprovalGrantedFact, ArchiveRequestedFact,
-    ArtifactProducedFact, CommandSpawnedFact, ExecutionTreeLaunch, NodeFact, NodeFactMeta,
-    NodeFactRecord, PendingNodeFact, ProcessExitedFact, ProviderSessionTitleObservedFact,
+    AgentActivityObservedFact, ApprovalGrantedFact, ArchiveRequestedFact, ArtifactProducedFact,
+    CommandSpawnedFact, ConversationInheritance, ConversationInheritanceRequest,
+    ExecutionTreeLaunch, InheritedWorktree, NodeFact, NodeFactMeta, NodeFactRecord,
+    PendingNodeFact, ProcessExitedFact, ProviderSessionTitleObservedFact,
     RuntimeFailureObservedFact, SessionAttachedFact, SessionContinuationAdmittedFact,
-    SessionExecutionTreeRootFacts, SessionNodeRenamedFact, StartedFact, StopReceivedFact,
-    SubmitReceivedFact, TreeRootFact,
+    SessionContinuationOrigin, SessionExecutionTreeRootFacts, SessionInheritedFact,
+    SessionNodeRenamedFact, StartedFact, StopReceivedFact, SubmitReceivedFact, TreeRootFact,
 };
 pub use node_launch::{
     CommandExit, CommandExitHandling, CommandLaunch, CommandOutput, NodeSessionLaunch,
-    SpawnedCommand,
+    PreparedNodeSession, SpawnedCommand,
 };
 pub use predicate::{Predicate, PredicateError};
 pub use resolved_definition::{

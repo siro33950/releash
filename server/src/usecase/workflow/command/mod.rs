@@ -7,7 +7,7 @@ pub(crate) mod submit_output;
 pub use approval::ApprovalCommand;
 pub(crate) use preflight::WorkflowRuntimeCommandPreflight;
 pub(crate) use retry_node::WorkflowRetryNodeUsecase;
-pub use retry_node::{ResumeSessionNodeCommand, RetryNodeCommand};
+pub use retry_node::{ResumeSessionCommand, RetryNodeCommand};
 pub use start_execution::StartExecutionCommand;
 pub(crate) use start_execution::WorkflowStartExecutionUsecase;
 pub(crate) use submit_output::WorkflowSubmitOutputUsecase;

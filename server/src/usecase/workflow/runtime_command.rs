@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::domain::workflow::WorkflowError;
 
 use super::command::{
-    ApprovalCommand, ResumeSessionNodeCommand, RetryNodeCommand, StartExecutionCommand,
+    ApprovalCommand, ResumeSessionCommand, RetryNodeCommand, StartExecutionCommand,
     SubmitOutputCommand, WorkflowRetryNodeUsecase, WorkflowStartExecutionUsecase,
     WorkflowSubmitOutputUsecase,
 };
@@ -92,14 +92,20 @@ impl WorkflowRuntimeUsecase {
         self.retry_node.execute(command).await
     }
 
-    pub async fn resume_session_node(
+    /// プロセスが居ない Session を起こす。同じ会話で起こすか、新しい attempt を作るかは実行木が決める。
+    /// 返すのは、だれが起こすかである（`ExecutionTree::session_resume_owner`）。`AgentSession` のときは、
+    /// 何もしていない。
+    pub async fn resume_session(
         &self,
-        command: ResumeSessionNodeCommand,
-    ) -> Result<(), WorkflowError> {
+        command: ResumeSessionCommand,
+    ) -> Result<
+        crate::domain::workflow::entities::workflow_execution::SessionResumeOwner,
+        WorkflowError,
+    > {
         let _mutation = self
             .begin_execution_tree_mutation(&command.execution_id)
             .await?;
-        self.control_plane.resume_session_node(command).await
+        self.control_plane.resume_session(command).await
     }
 
     pub async fn resolve_approval(&self, command: ApprovalCommand) -> Result<(), WorkflowError> {
@@ -134,12 +140,6 @@ impl super::WorkspaceNodeWorkflowCommandExecutor for WorkflowRuntimeUsecase {
 
     async fn retry_node(&self, command: RetryNodeCommand) -> Result<(), WorkflowError> {
         self.retry_node(command).await
-    }
-    async fn resume_session_node(
-        &self,
-        command: ResumeSessionNodeCommand,
-    ) -> Result<(), WorkflowError> {
-        self.resume_session_node(command).await
     }
 }
 
@@ -197,6 +197,7 @@ fn provider_stop_error(
         | WorkflowError::NoNodes
         | WorkflowError::Diagnostics(_)
         | WorkflowError::InvalidState(_)
+        | WorkflowError::SessionResumeRejected(_)
         | WorkflowError::NotFound(_)
         | WorkflowError::UnauthorizedApprovalTarget(_) => {
             crate::usecase::provider_lifecycle::ProviderLifecycleIngressUsecaseError::InvalidInput
@@ -251,6 +252,21 @@ impl crate::usecase::agent_session::AgentSessionExecutionTreeLifecycle for Workf
     async fn restore_execution_tree(&self, tree_id: &str) -> Result<(), WorkflowError> {
         self.restore_execution_tree_locked(tree_id).await
     }
+
+    async fn resume_session(
+        &self,
+        tree_id: &str,
+        session_id: &str,
+    ) -> Result<
+        crate::domain::workflow::entities::workflow_execution::SessionResumeOwner,
+        WorkflowError,
+    > {
+        self.resume_session(ResumeSessionCommand {
+            execution_id: tree_id.to_string(),
+            session_id: session_id.to_string(),
+        })
+        .await
+    }
 }
 
 fn map_started_execution_tree_error(
@@ -268,6 +284,7 @@ fn map_started_execution_tree_error(
         | WorkflowError::NoNodes
         | WorkflowError::Diagnostics(_)
         | WorkflowError::InvalidState(_)
+        | WorkflowError::SessionResumeRejected(_)
         | WorkflowError::NotFound(_)
         | WorkflowError::UnauthorizedApprovalTarget(_)
         | WorkflowError::Conflict(_)

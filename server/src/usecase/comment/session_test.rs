@@ -67,6 +67,7 @@ async fn test_review作成_存在しないsessionはnotfoundとなりstoreを変
         WorkspaceIdentity::new("/workspace"),
         "/workspace",
         ProviderKind::Codex,
+        Default::default(),
         session_location("session"),
     )
     .unwrap();
@@ -119,6 +120,7 @@ async fn test_sessionレビュー_解決したworkspaceで作成追記解決と�
         WorkspaceIdentity::new("/workspace"),
         "/isolated",
         ProviderKind::Codex,
+        Default::default(),
         session_location("session"),
     )
     .unwrap();

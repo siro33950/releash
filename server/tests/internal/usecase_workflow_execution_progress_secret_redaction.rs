@@ -115,7 +115,7 @@ schemas:
         let recorded = control
             .commit_provider_stop(
                 ProviderExecutionTreeStopCommand {
-                    agent_session_id: node.session_id.clone().unwrap(),
+                    agent_session_id: snapshot.connected_session(&node.id).unwrap().to_owned(),
                     tree_id: execution_id.clone(),
                     node_execution_id: node.id.to_string(),
                     binding_id: "binding-redaction-test".into(),
