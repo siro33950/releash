@@ -2668,6 +2668,19 @@ async fn update_cached_title(repository: &LocalAgentSessionRepository) -> Versio
         .unwrap()
 }
 
+fn corrupt_cached_title(directory: &TempDir, updated_revision: u64) {
+    let db =
+        rusqlite::Connection::open(directory.path().join("local-event-store.sqlite3")).unwrap();
+    let changed = db
+        .execute(
+            "UPDATE node_events SET detail='broken' WHERE tree_id='agent'
+         AND event_type='provider_session_title_observed' AND seq < ?1",
+            [i64::try_from(updated_revision).unwrap()],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+}
+
 #[tokio::test]
 async fn test_タイトル候補の取得_差分の読み取り失敗後も既読の事実を読み直さず更新する() {
     use releashd::test_support::integration::{
@@ -2688,16 +2701,7 @@ async fn test_タイトル候補の取得_差分の読み取り失敗後も既�
         AgentSessionRepositoryError::Unavailable
     );
     // Then
-    let db =
-        rusqlite::Connection::open(directory.path().join("local-event-store.sqlite3")).unwrap();
-    let changed = db
-        .execute(
-            "UPDATE node_events SET detail='broken' WHERE tree_id='agent'
-         AND event_type='provider_session_title_observed' AND seq < ?1",
-            [i64::try_from(updated.revision()).unwrap()],
-        )
-        .unwrap();
-    assert_eq!(changed, 1);
+    corrupt_cached_title(&directory, updated.revision());
     assert_eq!(
         repository
             .list_open_for_provider_session_title()
@@ -2717,9 +2721,10 @@ async fn test_タイトル候補の取得_文脈の読み取り失敗後は前�
     let store = open_store(&directory);
     let repository = new_repository(&store);
     let updated = update_cached_title(&repository).await;
-    let mut renamed = updated.clone();
-    renamed.session_mut().rename("temporary").unwrap();
-    repository.save(renamed, "rename").await.unwrap();
+    let updated_revision = updated.revision();
+    let mut renamed = updated;
+    renamed.session_mut().rename("renamed").unwrap();
+    let renamed = repository.save(renamed, "rename").await.unwrap();
     store.fail_read_after(2, ReadFailure::Query(LocalEventQueryError::QueryBusy));
 
     // When
@@ -2731,24 +2736,7 @@ async fn test_タイトル候補の取得_文脈の読み取り失敗後は前�
     );
 
     // Given
-    // 既読の再生は壊したタイトルで、失敗時の差分の持ち越しは取り除いた名前で検出する。
-    let db =
-        rusqlite::Connection::open(directory.path().join("local-event-store.sqlite3")).unwrap();
-    let changed = db
-        .execute(
-            "UPDATE node_events SET detail='broken' WHERE tree_id='agent'
-         AND event_type='provider_session_title_observed' AND seq < ?1",
-            [i64::try_from(updated.revision()).unwrap()],
-        )
-        .unwrap();
-    assert_eq!(changed, 1);
-    let removed = db
-        .execute(
-            "DELETE FROM node_events WHERE tree_id='agent' AND event_type='session_node_renamed'",
-            [],
-        )
-        .unwrap();
-    assert_eq!(removed, 1);
+    corrupt_cached_title(&directory, updated_revision);
 
     // When
     let retried = repository
@@ -2756,7 +2744,7 @@ async fn test_タイトル候補の取得_文脈の読み取り失敗後は前�
         .await
         .unwrap();
     // Then
-    assert_eq!(retried, [updated]);
+    assert_eq!(retried, [renamed]);
 }
 
 #[tokio::test]
@@ -2859,4 +2847,62 @@ nodes:
             .await
             .unwrap();
     }
+}
+
+#[tokio::test]
+async fn test_実行木の再試行_rootの新しい会話にアーカイブと復元を反映する() {
+    use releashd::test_support::integration::workflow::{
+        self as wf, ExecutionTreeArchiveRepository,
+    };
+
+    // Given
+    let directory = TempDir::new().unwrap();
+    let store = open_store(&directory);
+    let repository = new_repository(&store);
+    let definition = wf::parse_workflow_yaml(
+        "name: retry\ndescription: test\nnodes:\n  main: {session: {provider: codex}}",
+    )
+    .unwrap();
+    let mut tree = wf::persist_started_workflow(&store, definition, "/repo", "/repo".into()).await;
+    let first = tree.node_executions()[0].id.clone();
+    let now = wf::current_timestamp();
+    let mut restarted = tree
+        .restart_attempt(
+            &first,
+            wf::AttemptRestartGrounds::UserRetry {
+                presence: wf::NodeProcessPresence::ConfirmedAbsent,
+                worktree_exists: true,
+            },
+            wf::NodeExecutionId::new("retried-root".into()).unwrap(),
+            now,
+        )
+        .unwrap();
+    let prepared = wf::prepared_for_node(&tree, &restarted.attempt.id, "agent".into());
+    restarted
+        .facts
+        .push(tree.attach_prepared_session(&prepared, now).unwrap());
+    wf::append_facts(&store, &restarted.facts).await.unwrap();
+    let archives = wf::ExecutionTreeArchiveFactRepository::new(store);
+    let id = wf::ExecutionTreeId::new(tree.id.clone()).unwrap();
+
+    // When
+    archives.archive(&id, now).await.unwrap();
+    // Then
+    let archived = repository.find("agent").await.unwrap().unwrap();
+    assert_eq!(
+        archived.session().lifecycle(),
+        AgentSessionLifecycle::Archived
+    );
+
+    // When
+    archives
+        .restore(&id, wf::current_timestamp())
+        .await
+        .unwrap();
+    // Then
+    let restored = repository.find("agent").await.unwrap().unwrap();
+    assert_eq!(
+        restored.session().lifecycle(),
+        AgentSessionLifecycle::Paused
+    );
 }

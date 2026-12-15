@@ -175,11 +175,16 @@ pub(crate) fn session_rows(
                SELECT session_id FROM node_events INDEXED BY idx_node_events_event_type
                WHERE tree_id=?1 AND node_execution_id=?2 AND event_type IN ('session_attached','session_inherited'))
              AND event_type IN ('session_attached','session_inherited')
-         ), {SESSION_ANCESTORS}
+         ), {SESSION_ANCESTORS},
+         archive_sources(id) AS (
+             SELECT id FROM ancestors UNION
+             SELECT node_execution_id FROM node_events WHERE tree_id=?1 AND seq=1
+         )
          SELECT {ROW_COLUMNS} FROM ancestors a CROSS JOIN node_events INDEXED BY idx_node_events_event_type
          WHERE tree_id=?1 AND event_type='started' AND node_execution_id=a.id
          UNION ALL
-         SELECT {ROW_COLUMNS} FROM node_events WHERE tree_id=?1 AND {ROOT_EVENTS}
+         SELECT {ROW_COLUMNS} FROM archive_sources a CROSS JOIN node_events INDEXED BY idx_node_events_event_type
+         WHERE tree_id=?1 AND node_execution_id=a.id AND {ROOT_EVENTS}
          UNION ALL
          SELECT {ROW_COLUMNS} FROM connected c CROSS JOIN node_events INDEXED BY idx_node_events_node
          WHERE tree_id=?1 AND node_execution_id=c.id AND event_type IN {SESSION_EVENTS} ORDER BY seq"
