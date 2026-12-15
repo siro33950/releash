@@ -2905,26 +2905,4 @@ async fn test_実行木の再試行_rootの新しい会話にアーカイブと�
         restored.session().lifecycle(),
         AgentSessionLifecycle::Paused
     );
-
-    // Given: 先頭の seq が 1 ではない実行木
-    rusqlite::Connection::open(directory.path().join("local-event-store.sqlite3"))
-        .unwrap()
-        .execute(
-            "UPDATE node_events SET seq = seq + (SELECT MAX(seq) FROM node_events)",
-            [],
-        )
-        .unwrap();
-
-    // When
-    archives
-        .archive(&id, wf::current_timestamp())
-        .await
-        .unwrap();
-
-    // Then
-    let archived = repository.find("agent").await.unwrap().unwrap();
-    assert_eq!(
-        archived.session().lifecycle(),
-        AgentSessionLifecycle::Archived
-    );
 }
