@@ -1087,30 +1087,30 @@ pub async fn test_agent_session_repository_openかつprovider_session確定済�
     // When
     assert!(repository.cached_title_head_only("paused-session").await);
     assert!(repository.cached_title_head_only("open-session").await);
-    store
-        .append_node_event(
-            releashd::test_support::integration::persistence::NewNodeEventRow {
-                tree_id: "paused-session".into(),
-                node_execution_id: "command".into(),
-                parent_id: Some("paused-session".into()),
-                node_name: "command".into(),
-                kind: "command".into(),
-                attempt: 1,
-                event_type: "started".into(),
-                session_id: None,
-                detail: "{}".into(),
-            },
-            None,
+    // 既読の開始を再生すると、この木は破損扱いになりキャッシュから消える。
+    let db =
+        rusqlite::Connection::open(directory.path().join("local-event-store.sqlite3")).unwrap();
+    let changed = db
+        .execute(
+            "UPDATE node_events SET detail='!' || detail WHERE tree_id='paused-session' AND seq=1",
+            [],
         )
-        .await
         .unwrap();
+    assert_eq!(changed, 1);
+    append_command_start(&store, "paused-session").await;
     let before = store.query_count();
     assert!(repository
         .list_open_for_provider_session_title()
         .await
         .unwrap()
         .is_empty());
-    assert_eq!(store.query_count() - before, 1);
+    assert_eq!(store.query_count() - before, 2);
+    assert!(repository.cached_title_head_only("paused-session").await);
+    db.execute(
+        "UPDATE node_events SET detail=substr(detail, 2) WHERE tree_id='paused-session' AND seq=1",
+        [],
+    )
+    .unwrap();
     let mut paused = repository.find("paused-session").await.unwrap().unwrap();
     releashd::test_support::integration::sessions::complete_successful_resume(paused.session_mut());
     repository
@@ -2551,43 +2551,6 @@ async fn test_セッション詳細_引き継ぎ拒否後も接続履歴を二�
 }
 
 #[tokio::test]
-async fn test_活動の記録_引き継いだ接続先にだけ追記する() {
-    use releashd::test_support::integration::workflow::{append_single_fact, read_tree_records};
-    // Given
-    let directory = TempDir::new().unwrap();
-    let (store, _, next, inheritance) =
-        crate::adaptor_gateway_agent_session_session_facts::isolated_session(&directory).await;
-    for fact in &inheritance {
-        append_single_fact(&store, &next, fact, 4).await.unwrap();
-    }
-    let repository = new_repository(&store);
-    // When
-    let observation = repository
-        .find_for_activity("agent")
-        .await
-        .unwrap()
-        .unwrap()
-        .observe(AgentSessionActivity::Working)
-        .unwrap();
-    assert_eq!(
-        repository
-            .save_activity(observation.clone(), " ")
-            .await
-            .unwrap_err(),
-        AgentSessionRepositoryError::InvalidRequest
-    );
-    repository
-        .save_activity(observation, "activity")
-        .await
-        .unwrap();
-    // Then
-    let records = read_tree_records(&store, &next.tree_id).await.unwrap();
-    let last = records.last().unwrap();
-    assert_eq!(last.meta, next);
-    assert!(matches!(last.fact, NodeFact::AgentActivityObserved(_)));
-}
-
-#[tokio::test]
 async fn test_タイトル候補の取得_差分の読み取りが混雑したら失敗を返し次の取得で再試行する() {
     use releashd::test_support::integration::{
         persistence::ReadFailure, platform::LocalEventQueryError,
@@ -2596,18 +2559,7 @@ async fn test_タイトル候補の取得_差分の読み取りが混雑した�
     let directory = TempDir::new().unwrap();
     let store = open_store(&directory);
     let repository = new_repository(&store);
-    let mut saved = repository
-        .create(
-            standalone_session("agent", "/repo", ProviderKind::Claude),
-            "create",
-        )
-        .await
-        .unwrap();
-    saved
-        .session_mut()
-        .associate_provider_session("provider".to_string(), None)
-        .unwrap();
-    repository.save(saved, "save").await.unwrap();
+    create_title_candidate(&repository).await;
     store.fail_read_after(1, ReadFailure::Query(LocalEventQueryError::QueryBusy));
     // When
     let result = repository.list_open_for_provider_session_title().await;
@@ -2622,4 +2574,231 @@ async fn test_タイトル候補の取得_差分の読み取りが混雑した�
         .unwrap();
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].session().id(), "agent");
+}
+
+async fn append_command_start(store: &Arc<LocalEventStore>, tree_id: &str) {
+    store
+        .append_node_event(
+            releashd::test_support::integration::persistence::NewNodeEventRow {
+                tree_id: tree_id.into(),
+                node_execution_id: "command".into(),
+                parent_id: Some(tree_id.into()),
+                node_name: "command".into(),
+                kind: "command".into(),
+                attempt: 1,
+                event_type: "started".into(),
+                session_id: None,
+                detail: "{}".into(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+}
+
+async fn create_title_candidate(repository: &LocalAgentSessionRepository) {
+    let mut saved = repository
+        .create(
+            standalone_session("agent", "/repo", ProviderKind::Claude),
+            "create",
+        )
+        .await
+        .unwrap();
+    saved
+        .session_mut()
+        .associate_provider_session("provider".to_string(), None)
+        .unwrap();
+    repository.save(saved, "save").await.unwrap();
+}
+
+#[tokio::test]
+async fn test_タイトル候補の取得_コマンドだけが増えたら候補を再構築せず位置を進める() {
+    // Given
+    let directory = TempDir::new().unwrap();
+    let store = open_store(&directory);
+    let repository = new_repository(&store);
+    create_title_candidate(&repository).await;
+    let initial = repository
+        .list_open_for_provider_session_title()
+        .await
+        .unwrap();
+    assert_eq!(initial.len(), 1);
+    // When
+    append_command_start(&store, "agent").await;
+    // Then
+    for reads in [2, 1] {
+        let before = store.query_count();
+        assert_eq!(
+            repository
+                .list_open_for_provider_session_title()
+                .await
+                .unwrap(),
+            initial
+        );
+        assert_eq!(store.query_count() - before, reads);
+    }
+}
+
+#[tokio::test]
+async fn test_タイトル候補の取得_差分の読み取り失敗後も既読の事実を読み直さず更新する() {
+    use releashd::test_support::integration::{
+        persistence::ReadFailure, platform::LocalEventQueryError,
+    };
+    // Given
+    let directory = TempDir::new().unwrap();
+    let store = open_store(&directory);
+    let repository = new_repository(&store);
+    create_title_candidate(&repository).await;
+    let mut session = repository.find("agent").await.unwrap().unwrap();
+    session
+        .session_mut()
+        .observe_provider_session_title("before")
+        .unwrap();
+    repository
+        .save_provider_session_title(session, "first")
+        .await
+        .unwrap();
+    let mut cached = repository
+        .list_open_for_provider_session_title()
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(cached.session().provider_session_title(), Some("before"));
+    cached
+        .session_mut()
+        .observe_provider_session_title("after")
+        .unwrap();
+    let updated = repository
+        .save_provider_session_title(cached, "second")
+        .await
+        .unwrap();
+    store.fail_read_after(1, ReadFailure::Query(LocalEventQueryError::QueryBusy));
+    // When
+    assert_eq!(
+        repository
+            .list_open_for_provider_session_title()
+            .await
+            .unwrap_err(),
+        AgentSessionRepositoryError::Unavailable
+    );
+    // Then
+    let db =
+        rusqlite::Connection::open(directory.path().join("local-event-store.sqlite3")).unwrap();
+    let changed = db
+        .execute(
+            "UPDATE node_events SET detail='broken' WHERE tree_id='agent'
+         AND event_type='provider_session_title_observed' AND seq < ?1",
+            [i64::try_from(updated.revision()).unwrap()],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    assert_eq!(
+        repository
+            .list_open_for_provider_session_title()
+            .await
+            .unwrap(),
+        [updated]
+    );
+}
+
+#[tokio::test]
+async fn test_タイトル候補の取得_差分で始まった子の接続と次の呼び出しへの引き継ぎを反映する() {
+    use releashd::test_support::integration::fixtures::fixtures_domain_workflow_entities_workflow_execution_mod_id_source as id_source;
+    use releashd::test_support::integration::workflow as wf;
+    // Given
+    let directory = TempDir::new().unwrap();
+    let store = open_store(&directory);
+    let repository = new_repository(&store);
+    let definition = wf::parse_workflow_yaml(
+        "name: titles
+description: test
+nodes:
+  main:
+    sequence:
+      children:
+        - seed
+        - cycle:
+            rules:
+              - next: cycle
+  seed:
+    session: {provider: codex}
+  cycle:
+    sequence:
+      children: [work]
+  work:
+    session: {provider: codex, lifetime: singleton}
+",
+    )
+    .unwrap();
+    let mut tree = wf::persist_started_workflow(&store, definition, "/repo", "/repo".into()).await;
+    let mut new_id = id_source();
+    for (index, session_id) in ["seed", "agent", "agent"].into_iter().enumerate() {
+        let node = tree.node_executions().last().unwrap();
+        let id = node.id.clone();
+        let name = node.node_name.clone();
+        let attempt = node.attempt;
+        let now = wf::current_timestamp();
+        // When
+        if index == 2 {
+            let inherited = tree.attach_inherited_session(&id, now).unwrap().unwrap();
+            wf::append_facts(&store, &[inherited]).await.unwrap();
+        } else {
+            let prepared = wf::prepared_for_node(&tree, &id, session_id.into());
+            let attached = tree.attach_prepared_session(&prepared, now).unwrap();
+            wf::append_facts(&store, &[attached]).await.unwrap();
+            let mut session = repository.find(session_id).await.unwrap().unwrap();
+            session
+                .session_mut()
+                .associate_provider_session(format!("provider-{session_id}"), None)
+                .unwrap();
+            repository.save(session, session_id).await.unwrap();
+        }
+        // Then
+        let candidates = repository
+            .list_open_for_provider_session_title()
+            .await
+            .unwrap();
+        let candidate = candidates
+            .iter()
+            .find(|item| item.session().id() == session_id)
+            .unwrap();
+        assert_eq!(
+            candidate.session().tree_location(),
+            &workflow_location(&tree.id, id.as_str())
+        );
+        assert_eq!(
+            candidate.session().provider_session_id(),
+            Some(format!("provider-{session_id}").as_str())
+        );
+        if index == 2 {
+            break;
+        }
+        // Given
+        let submitted = tree
+            .accept_submission(
+                &id,
+                name,
+                attempt,
+                Some(session_id.into()),
+                None,
+                &mut new_id,
+                &mut wf::new_definition_id,
+                now,
+            )
+            .unwrap()
+            .unwrap();
+        let stopped = tree
+            .record_provider_stop(
+                &id,
+                session_id,
+                &mut new_id,
+                &mut wf::new_definition_id,
+                now,
+            )
+            .unwrap();
+        wf::append_facts(&store, &[submitted.facts, stopped.facts].concat())
+            .await
+            .unwrap();
+    }
 }

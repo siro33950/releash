@@ -93,23 +93,13 @@ impl LocalAgentSessionRepository {
         backend: &fact_log::FactLogReadBackend,
         tree_id: &str,
         previous: Option<TitleSessionTree>,
-        after: i64,
-        head: i64,
+        rows: Vec<node_events::NodeEventRow>,
     ) -> Result<Option<TitleSessionTree>, AgentSessionRepositoryError> {
-        let after = if previous.is_some() { after } else { 0 };
         let mut tree = previous.unwrap_or_else(|| TitleSessionTree {
             facts: crate::domain::agent_session::services::TreeSessionFacts::new(tree_id),
             locations: BTreeMap::new(),
             candidates: Vec::new(),
         });
-        let id = tree_id.to_owned();
-
-        let rows = backend
-            .run_indexed(move |connection| {
-                node_events::title_session_delta(connection, &id, after, head)
-                    .map_err(|error| reader::storage_unavailable(&error))
-            })
-            .await?;
         for record in super::session_facts::decode_session_rows(rows)? {
             tree.facts
                 .push(&record)
@@ -658,21 +648,46 @@ impl AgentSessionRepository for LocalAgentSessionRepository {
         &self,
     ) -> Result<Vec<VersionedAgentSession>, AgentSessionRepositoryError> {
         let backend = fact_log::FactLogReadBackend::Live(self.store.clone());
-        let heads = backend.run_indexed(|connection| {
-            crate::adaptor::gateway::local_event_store::node_events::provider_session_tree_heads(connection)
-                .map_err(|error| crate::adaptor::gateway::local_event_store::reader::storage_unavailable(&error))
-        }).await?;
         let mut cache = self.title_sessions.lock().await;
+        let heads = backend
+            .run_indexed(|connection| {
+                node_events::provider_session_tree_heads(connection)
+                    .map_err(|error| reader::storage_unavailable(&error))
+            })
+            .await?;
         let mut changes = BTreeMap::new();
-        for (tree_id, head) in &heads {
-            let previous = cache.get(tree_id);
-            if previous.is_some_and(|(after, _)| after == head) {
+        let mut unchanged = Vec::new();
+        for (tree_id, head) in heads {
+            let (after, previous) = cache
+                .get(&tree_id)
+                .map_or((0, None), |(seq, tree)| (*seq, tree.as_ref()));
+            if after == head {
+                unchanged.push((tree_id, head));
                 continue;
             }
-            let (after, tree) = previous.cloned().unwrap_or_default();
-            match Self::refresh_title_sessions(&backend, tree_id, tree, after, *head).await {
+            let id = tree_id.clone();
+            let rebuild = after > 0 && previous.is_none();
+            let rows = backend
+                .run_indexed(move |connection| {
+                    let read = |from| {
+                        node_events::title_session_delta(connection, &id, from, head)
+                            .map_err(|error| reader::storage_unavailable(&error))
+                    };
+                    let rows = read(after)?;
+                    if rebuild && !rows.is_empty() {
+                        read(0)
+                    } else {
+                        Ok(rows)
+                    }
+                })
+                .await?;
+            if rows.is_empty() {
+                unchanged.push((tree_id, head));
+                continue;
+            }
+            match Self::refresh_title_sessions(&backend, &tree_id, previous.cloned(), rows).await {
                 Ok(current) => {
-                    changes.insert(tree_id.clone(), (*head, current));
+                    changes.insert(tree_id, (head, current));
                 }
                 Err(AgentSessionRepositoryError::Corrupt) => {
                     log::warn!("corrupt provider session title records for {tree_id}")
@@ -680,9 +695,9 @@ impl AgentSessionRepository for LocalAgentSessionRepository {
                 Err(error) => return Err(error),
             }
         }
-        for (tree_id, head) in heads {
-            if let Some(entry) = cache.remove(&tree_id).filter(|(after, _)| *after == head) {
-                changes.insert(tree_id, entry);
+        for (tree_id, head) in unchanged {
+            if let Some((_, tree)) = cache.remove(&tree_id) {
+                changes.insert(tree_id, (head, tree));
             }
         }
         *cache = changes;

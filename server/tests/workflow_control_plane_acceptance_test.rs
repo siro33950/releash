@@ -1794,10 +1794,13 @@ async fn assert_replacement_instruction(
         .split_once("releash-fixture-input-complete-0")
         .unwrap()
         .0;
+    let submit = |id: &str| format!(r"releash workflow output submit \\n  --node-execution {id}");
+    assert!(!received.contains(&submit(&first.id)), "{received}");
     for part in [
         "修正方針確認Checkpointとして",
         "acceptance initial instruction",
         &format!("--node-execution {}", next.id),
+        &submit(&next.id),
     ] {
         assert_eq!(received.matches(part).count(), 1, "{received}");
     }

@@ -310,12 +310,12 @@ WHEN 利用者が、P の行を Retry する
 THEN P の新しい attempt ができる
 AND 新しい attempt の Session は、新しい会話で始まり、facet の指示、入力の値、提出の手順が届く
 
-## B-044: Session がある Node の行に Retry が出ない
+## B-044: Session がある Node は Retry できない
 
 GIVEN Session P の Node が実行中で、P の行に、サーバが今回の呼び出しのために用意したか引き継いだ Session がある
 AND P のプロセスが居ない
-WHEN 利用者が、Node の表の P の行を見る
-THEN P の行に、Retry の操作が出ない
+WHEN 利用者が、Node の表の P の行を選ぶ
+THEN Node の詳細に出る P の Retry は、押せない
 
 ## B-045: 前の呼び出しの Session が出ている行を Retry する
 
@@ -348,8 +348,8 @@ THEN サーバは Retry を受け付けず、P の新しい attempt はできな
 
 GIVEN Session P の Node が実行中である
 AND サーバが P の Session を用意した後で、プロセスの起動に失敗し、P の行に、その Session がある
-WHEN 利用者が、Node の表の P の行を見る
-THEN P の行に、Retry の操作が出ない
+WHEN 利用者が、Node の表の P の行を選ぶ
+THEN Node の詳細に出る P の Retry は、押せない
 WHEN 利用者が、P の行の Terminal を開く
 THEN P の新しい attempt ができ、P は新しい会話で始まる
 AND その会話に、facet の指示、入力の値、提出の手順が届く

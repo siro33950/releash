@@ -170,8 +170,10 @@ Session / Command の起動が失敗した場合は、新しい attempt を作�
 未完了の Session Node でプロセスがなく、今回の呼び出しで用意した Session も引き継いだ Session もない場合、利用者は Retry で新しい attempt を始められる。
 親や実行木の worktree を使う場合、サーバは Command と同じく、そのフォルダがなければ Retry を受け付けない。
 Session が専用の隔離 worktree を持つ場合は、フォルダがなくても Retry できる。
-サーバが Session を用意した後にプロセスの起動に失敗した場合、行に Retry は出ない。
-利用者はその行から Terminal を開いて新しい attempt を始める。
+
+サーバが Session を用意した後にプロセスの起動に失敗した Node は、Retry できない。
+Node の詳細には、押せない状態で Retry が表示される。
+利用者がその行から Terminal を開くと、サーバは「[Session の delegate](#session-の-delegate)」にある会話の記録か作業場所がない場合の規則に従って再開方法を決める。
 
 ### Fanout
 

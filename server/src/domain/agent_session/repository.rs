@@ -74,11 +74,15 @@ pub trait AgentSessionRepository: Send + Sync {
     /// 活動の観測を受け付けるために、AgentSession `session_id` の一部を読む。
     ///
     /// 記録先は、その AgentSession を接続した最後の事実（`NodeFact::connecting_session_id`）の
-    /// NodeExecution である。実行木は、受け付けた接続だけを事実に記録し、受け付けた接続は、その
-    /// NodeExecution を、AgentSession をいま使っている NodeExecution にする（`SessionConnections`）。
-    /// だから、最後の接続の事実の NodeExecution は `SessionConnections::current_node` と同じで、
-    /// `AgentSession::tree_location` とも同じである。実装は、最後の接続の事実 1 件から記録先を決める。
-    /// 接続の履歴を再生しない。
+    /// NodeExecution である。接続の事実を書くのは、実行木と、この repository の保存である。
+    /// 実行木は、受け付けた接続だけを記録し、受け付けた接続は、その NodeExecution を、AgentSession を
+    /// いま使っている NodeExecution にする（`SessionConnections`）。保存は、provider の会話の関連付けと
+    /// 最初の指示の受け付けを、読んだときの `AgentSession::tree_location` に記録する。
+    /// だから、読んでから保存するまでの間に実行木が会話を引き継がない限り、最後の接続の事実の
+    /// NodeExecution は `SessionConnections::current_node` と同じである。実装は、最後の接続の事実
+    /// 1 件から記録先を決める。接続の履歴を再生しない。
+    /// 読んでから保存するまでの間に引き継ぎが起きると、保存の事実は前の NodeExecution に残る。
+    /// このとき、次の接続の事実が記録されるまで、記録先は前の NodeExecution になる。
     /// 読む事実は、その NodeExecution の、活動の観測、Stop の受領、会話の再開の、それぞれ最後の 1 件だけである
     /// （`SessionActivityRecording::restore`）。AgentSession が無ければ None を返す。
     async fn find_for_activity(

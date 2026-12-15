@@ -232,7 +232,7 @@ pub async fn test_session読取_子sessionにもrootのarchiveとrestoreを反�
 
 const ISOLATED_TREE: &str = "00000000-0000-4000-8000-000000001916";
 
-pub(super) async fn isolated_session(
+async fn isolated_session(
     directory: &tempfile::TempDir,
 ) -> (
     std::sync::Arc<LocalEventStore>,
@@ -445,6 +445,10 @@ async fn test_引き継ぎ_実行木の追記後に索引から三回目の接�
         repo.save_activity(observation, meta.node_execution_id.as_str())
             .await
             .unwrap();
+        let records = read_tree_records(&store, ISOLATED_TREE).await.unwrap();
+        let saved = records.last().unwrap();
+        assert_eq!(saved.meta, meta);
+        assert!(matches!(saved.fact, NodeFact::AgentActivityObserved(_)));
     }
     let mut current = repo.find("agent").await.unwrap().unwrap();
     current.session_mut().observe_provider_process_exit(Some(0));

@@ -149,8 +149,9 @@ pub fn tree_heads(connection: &Connection) -> Result<Vec<(String, i64)>, rusqlit
 }
 
 const SESSION_ANCESTORS: &str = "ancestors(id) AS (
-             SELECT id FROM connected UNION SELECT e.parent_id FROM node_events e
-             JOIN ancestors a ON a.id=e.node_execution_id WHERE e.tree_id=?1
+             SELECT id FROM connected UNION
+             SELECT e.parent_id FROM ancestors a CROSS JOIN node_events e INDEXED BY idx_node_events_event_type
+             WHERE e.node_execution_id=a.id AND e.tree_id=?1
              AND e.event_type='started' AND e.parent_id IS NOT NULL
          )";
 const SESSION_EVENTS: &str = "('standalone_session_node_completed','session_attached','session_inherited','session_continuation_admitted','process_exited',
@@ -169,13 +170,19 @@ pub(crate) fn session_rows(
 ) -> Result<Vec<NodeEventRow>, rusqlite::Error> {
     let mut statement = connection.prepare(&format!(
         "WITH RECURSIVE connected(id) AS (
-             SELECT ?2 UNION SELECT node_execution_id FROM node_events WHERE tree_id=?1
-             AND session_id IN (SELECT session_id FROM node_events WHERE tree_id=?1 AND node_execution_id=?2
-               AND event_type IN ('session_attached','session_inherited'))
+             SELECT ?2 UNION SELECT node_execution_id FROM node_events INDEXED BY idx_node_events_session
+             WHERE tree_id=?1 AND session_id IS NOT NULL AND session_id IN (
+               SELECT session_id FROM node_events INDEXED BY idx_node_events_event_type
+               WHERE tree_id=?1 AND node_execution_id=?2 AND event_type IN ('session_attached','session_inherited'))
              AND event_type IN ('session_attached','session_inherited')
-         ), {SESSION_ANCESTORS} SELECT {ROW_COLUMNS} FROM node_events WHERE tree_id=?1 AND
-         ((event_type='started' AND node_execution_id IN ancestors) OR {ROOT_EVENTS}
-           OR (node_execution_id IN connected AND event_type IN {SESSION_EVENTS})) ORDER BY seq"
+         ), {SESSION_ANCESTORS}
+         SELECT {ROW_COLUMNS} FROM ancestors a CROSS JOIN node_events INDEXED BY idx_node_events_event_type
+         WHERE tree_id=?1 AND event_type='started' AND node_execution_id=a.id
+         UNION ALL
+         SELECT {ROW_COLUMNS} FROM node_events INDEXED BY idx_node_events_event_type WHERE tree_id=?1 AND {ROOT_EVENTS}
+         UNION ALL
+         SELECT {ROW_COLUMNS} FROM connected c CROSS JOIN node_events INDEXED BY idx_node_events_node
+         WHERE tree_id=?1 AND node_execution_id=c.id AND event_type IN {SESSION_EVENTS} ORDER BY seq"
     ))?;
     let rows = statement.query_map(rusqlite::params![tree_id, node_id], row_from_sql)?;
     rows.collect()
@@ -188,13 +195,10 @@ pub(crate) fn title_session_delta(
     through: i64,
 ) -> Result<Vec<NodeEventRow>, rusqlite::Error> {
     let mut stmt = connection.prepare(&format!(
-        "WITH RECURSIVE ancestors(id) AS (
+        "WITH RECURSIVE connected(id) AS (
             SELECT parent_id FROM node_events WHERE tree_id=?1 AND seq>?2 AND seq<=?3
               AND kind='session' AND event_type='started' AND parent_id IS NOT NULL
-            UNION
-            SELECT e.parent_id FROM ancestors a CROSS JOIN node_events e INDEXED BY idx_node_events_event_type
-            WHERE e.event_type='started' AND e.node_execution_id=a.id AND e.tree_id=?1 AND e.parent_id IS NOT NULL
-         )
+         ), {SESSION_ANCESTORS}
          SELECT {ROW_COLUMNS} FROM node_events WHERE tree_id=?1 AND seq>?2 AND seq<=?3 AND {}
          UNION ALL
          SELECT {ROW_COLUMNS} FROM ancestors a CROSS JOIN node_events INDEXED BY idx_node_events_event_type
@@ -208,11 +212,11 @@ pub(crate) fn title_session_delta(
 pub fn provider_session_tree_heads(
     connection: &Connection,
 ) -> Result<Vec<(String, i64)>, rusqlite::Error> {
-    let mut statement = connection.prepare(&format!(
-        "SELECT candidates.tree_id, (SELECT MAX(seq) FROM node_events WHERE tree_id = candidates.tree_id AND {})
+    let mut statement = connection.prepare(
+        "SELECT candidates.tree_id, (SELECT MAX(seq) FROM node_events WHERE tree_id = candidates.tree_id)
          FROM (SELECT DISTINCT tree_id FROM node_events WHERE event_type = 'session_attached'
-               AND json_extract(detail, '$.providerSessionId') IS NOT NULL) candidates",title_facts()
-    ))?;
+               AND json_extract(detail, '$.providerSessionId') IS NOT NULL) candidates",
+    )?;
     let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
     rows.collect()
 }
