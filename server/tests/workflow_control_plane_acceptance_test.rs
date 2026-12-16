@@ -1777,12 +1777,9 @@ async fn assert_replacement_instruction(
         .subscribe("retry".into(), target.clone())
         .await
         .unwrap();
+    let mut output = receive_until_all(&mut terminal, &["releash-fixture-input-complete-0"]).await;
     host.terminal().write(target, "after-retry\r").unwrap();
-    let output = receive_until_all(
-        &mut terminal,
-        &["received-1:after-retry", "releash-fixture-input-complete-0"],
-    )
-    .await;
+    output.push_str(&receive_until_all(&mut terminal, &["received-1:after-retry"]).await);
     // Then
     assert_eq!(first.attempt, 1);
     assert_eq!(next.attempt, 2);
