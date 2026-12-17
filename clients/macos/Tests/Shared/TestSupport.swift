@@ -545,15 +545,6 @@ func testWorkflowSettings(_ http: TestHTTPClient) {
           }
         ]
         $0.completion.require.value = .approval
-        $0.completion.delegate.child = "worker"
-        $0.completion.delegate.maxIterations = 2
-        $0.completion.delegate.when.ref = "retry"
-        $0.completion.delegate.inputs.items = [
-          .with {
-            $0.parameter = "task"
-            $0.source = "input.task"
-          }
-        ]
         $0.worktree.value = .isolated
       },
       .with {

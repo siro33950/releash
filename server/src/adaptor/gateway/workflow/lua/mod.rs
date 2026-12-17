@@ -10,8 +10,7 @@ use crate::domain::workflow::value_objects::{
     ChildEntry, CommandSpec, EnvironmentVariableName, EnvironmentVariableNameError, FacetRefs,
     FanoutSpec, InputParam, InputParameterRef, InputSourceRef, ItemsSource, NodeCompletion,
     NodeDefinition, NodeKind, NodeNamespace, NodeNamespaceError, Predicate, Rule, SchemaDef,
-    SequenceSpec, SessionDelegate, SessionPermission, SessionSpec, WorkflowDefinitionContent,
-    MAIN_ENTRY_NODE_NAME,
+    SequenceSpec, SessionPermission, SessionSpec, WorkflowDefinitionContent, MAIN_ENTRY_NODE_NAME,
 };
 use crate::infrastructure::lua::{
     evaluate, LuaData, LuaEvaluationRequest, LuaFailure, LuaHost, LuaHostError, LuaHostHandle,
@@ -64,7 +63,6 @@ const FN_SCHEMA_NUMBER: u32 = 17;
 const FN_WORKFLOW: u32 = 18;
 pub const FN_ALL: u32 = 19;
 pub const FN_ANY: u32 = 20;
-const FN_DELEGATE: u32 = 21;
 
 #[derive(Debug, Clone, Default)]
 pub struct LuaFacetCatalog {
@@ -180,17 +178,7 @@ struct NodeDraft {
     artifact: Option<usize>,
     input: Vec<usize>,
     completion: NodeCompletion,
-    delegate: Option<DelegateDraft>,
     worktree: Option<crate::domain::workflow::WorktreeMode>,
-    location: LuaSourceLocation,
-}
-
-#[derive(Debug, Clone)]
-struct DelegateDraft {
-    child: usize,
-    inputs: Vec<(String, usize)>,
-    when: Predicate<usize>,
-    max_iterations: u32,
     location: LuaSourceLocation,
 }
 
@@ -648,7 +636,6 @@ impl LuaHost for WorkflowLuaHost {
         match function {
             FN_COMMAND => self.call_command(arguments, location),
             FN_SESSION => self.call_session(arguments, location),
-            FN_DELEGATE => self.call_delegate(arguments, location),
             FN_FANOUT => self.call_fanout(arguments, location),
             FN_SEQUENCE => self.call_sequence(arguments, location),
             FN_CHILD => self.call_child(arguments, location),
@@ -705,15 +692,6 @@ impl LuaHost for WorkflowLuaHost {
                 kind: HANDLE_FACET.to_string(),
                 index,
             }));
-        }
-        if handle.kind == HANDLE_NODE
-            && key == "delegate"
-            && matches!(self.nodes[handle.index].kind, NodeDraftKind::Session { .. })
-        {
-            return Ok(LuaData::BoundFunction {
-                function: FN_DELEGATE,
-                receiver: handle.clone(),
-            });
         }
         let (node, parent_path) = match handle.kind.as_str() {
             HANDLE_NODE => (
@@ -785,7 +763,6 @@ impl WorkflowLuaHost {
             input: optional_handle_array(&table, "input", HANDLE_INPUT, &location)?
                 .unwrap_or_default(),
             completion: parse_completion(&table, &location)?,
-            delegate: None,
             worktree: parse_worktree(&table, &location)?,
             location,
         };
@@ -888,7 +865,6 @@ impl WorkflowLuaHost {
             input: optional_handle_array(&table, "input", HANDLE_INPUT, &location)?
                 .unwrap_or_default(),
             completion: parse_completion(&table, &location)?,
-            delegate: None,
             worktree: parse_worktree(&table, &location)?,
             location,
         };
@@ -1019,7 +995,6 @@ impl WorkflowLuaHost {
             input: optional_handle_array(&table, "input", HANDLE_INPUT, &location)?
                 .unwrap_or_default(),
             completion: parse_completion(&table, &location)?,
-            delegate: None,
             worktree: parse_worktree(&table, &location)?,
             location,
         };
@@ -1071,7 +1046,6 @@ impl WorkflowLuaHost {
             input: optional_handle_array(&table, "input", HANDLE_INPUT, &location)?
                 .unwrap_or_default(),
             completion: parse_completion(&table, &location)?,
-            delegate: None,
             worktree: parse_worktree(&table, &location)?,
             location,
         };
@@ -1122,59 +1096,6 @@ impl WorkflowLuaHost {
             }
             Some(_) => return Err(type_error("inputs", "table", location)),
         })
-    }
-
-    fn call_delegate(
-        &mut self,
-        arguments: Vec<LuaData>,
-        location: LuaSourceLocation,
-    ) -> Result<LuaData, LuaHostError> {
-        let invalid = |message: &str| {
-            host_field_error("WFS002", message, location.clone(), "completion.delegate")
-        };
-        let [receiver, LuaData::Table(table)] = arguments.as_slice() else {
-            return Err(invalid("completion delegate must be a map"));
-        };
-        let owner = expect_handle(receiver, HANDLE_NODE)
-            .map_err(|_| invalid("delegate requires a Session handle"))?;
-        if self.nodes[owner].delegate.is_some() {
-            return Err(invalid(
-                "the same Session handle cannot declare delegate twice",
-            ));
-        }
-        if table.entries.keys().any(|key| {
-            !matches!(key, LuaTableKey::String(key) if matches!(key.as_str(), "child" | "inputs" | "when" | "max_iterations"))
-        }) {
-            return Err(invalid(
-                "completion delegate only accepts child, inputs, when, and max_iterations",
-            ));
-        }
-        let child = table
-            .get_string("child")
-            .and_then(|value| expect_handle(value, HANDLE_NODE).ok())
-            .ok_or_else(|| invalid("completion delegate requires a child node name"))?;
-        let when = table
-            .get_string("when")
-            .ok_or_else(|| invalid("completion delegate requires when"))?;
-        let when = self
-            .predicate_value(when, "completion.delegate.when", &location)?
-            .0;
-        let max_iterations = match table.get_string("max_iterations") {
-            Some(LuaData::Integer(value)) => u32::try_from(*value).ok(),
-            _ => None,
-        }
-        .ok_or_else(|| {
-            invalid("completion delegate max_iterations must be an unsigned 32-bit integer")
-        })?;
-        let inputs = self.parse_inputs(table, &location)?;
-        self.nodes[owner].delegate = Some(DelegateDraft {
-            child,
-            inputs,
-            when,
-            max_iterations,
-            location,
-        });
-        Ok(LuaData::Nil)
     }
 
     fn input_as_source_index(
@@ -1666,9 +1587,6 @@ impl WorkflowGraphBuilder {
             }
             self.assign_node_name(child.node, &name, position, child.location.clone())?;
         }
-        if let Some(delegate) = &draft.delegate {
-            self.assign_node_name(delegate.child, &name, 0, delegate.location.clone())?;
-        }
         let artifact = draft
             .artifact
             .map(|schema| self.register_schema(schema))
@@ -1726,31 +1644,7 @@ impl WorkflowGraphBuilder {
                 self.artifact_spans.insert(name.clone(), span);
             }
         }
-        let mut completion = draft.completion;
-        if let Some(delegate) = &draft.delegate {
-            let scope = HashSet::from([index]);
-            let owner_inputs = draft.input.iter().copied().collect();
-            completion.delegate = Some(SessionDelegate {
-                child: self.names[&delegate.child].clone(),
-                inputs: delegate
-                    .inputs
-                    .iter()
-                    .map(|(parameter, source)| {
-                        self.source_ref(*source, &scope, &owner_inputs, false, &delegate.location)
-                            .map(|raw| {
-                                let source = if matches!(self.host.sources[*source], SourceDraft::Node { node, .. } if node == index) {
-                                    InputSourceRef::node_artifact(raw)
-                                } else {
-                                    InputSourceRef::new(raw)
-                                };
-                                (parameter.clone(), source)
-                            })
-                    })
-                    .collect::<Result<_, _>>()?,
-                when: self.build_rule_predicate(&delegate.when, index, &delegate.location)?,
-                max_iterations: delegate.max_iterations,
-            });
-        }
+        let completion = draft.completion;
         self.locations.insert(name.clone(), draft.location);
         self.nodes.push(NodeDefinition {
             name,
@@ -1763,9 +1657,6 @@ impl WorkflowGraphBuilder {
         for child_index in &child_indices {
             let node = self.host.children[*child_index].node;
             self.visit_node(node)?;
-        }
-        if let Some(delegate) = draft.delegate {
-            self.visit_node(delegate.child)?;
         }
         Ok(())
     }
@@ -2600,9 +2491,7 @@ fn lua_to_json(value: &LuaData, location: &LuaSourceLocation) -> Result<Value, L
             }
             Ok(Value::Object(object))
         }
-        LuaData::Handle(_) | LuaData::BoundFunction { .. } => {
-            Err(type_error("items", "JSON-compatible value", location))
-        }
+        LuaData::Handle(_) => Err(type_error("items", "JSON-compatible value", location)),
     }
 }
 

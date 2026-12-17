@@ -18,8 +18,8 @@ pub(crate) struct ReplayedFacts {
     exited_processes: HashSet<NodeExecutionId>,
     /// 今回の呼び出しの指示の受理が記録された NodeExecution。
     ///
-    /// 受理（`SessionContinuationAdmitted`）のうち、記録先の NodeExecution の
-    /// [`crate::domain::workflow::SessionContinuationOrigin::Call`] の受理だけを数える。delegate の child の結果の受理は数えない。
+    /// 受理（`SessionContinuationAdmitted`）のうち、記録先の NodeExecution への今回の呼び出しの指示の受理
+    /// （[`crate::domain::workflow::SessionContinuationAdmittedFact::admits_call`]）だけを数える。
     /// 受理を決めて記録するのは AgentSession だけである（`AgentSession::admit_continuation`）。
     /// 実行木は、AgentSession が記録したその事実を読むだけで、受理を別には記録しない。
     continued_sessions: HashSet<NodeExecutionId>,
@@ -60,9 +60,7 @@ impl ExecutionTree {
             NodeFact::SessionContinuationAdmitted(fact)
                 if self.session_connections.session_of(node_execution_id)
                     == Some(fact.session_id.as_str())
-                    && fact.admits(&crate::domain::workflow::SessionContinuationOrigin::Call(
-                        node_execution_id.clone(),
-                    )) =>
+                    && fact.admits_call(node_execution_id) =>
             {
                 replayed
                     .continued_sessions

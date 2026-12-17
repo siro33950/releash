@@ -136,7 +136,6 @@ pub struct WorkspaceTreeNode {
     pub status: WorkspaceNodeStatus,
     pub process_presence: NodeProcessPresence,
     pub status_classification: WorkspaceNodeStatusClassification,
-    pub delegate_waits_for_child: bool,
     pub background_failure: bool,
     /// Session の活動と、会話を再開してからその活動を観測したか。Session の行だけが持つ。
     pub activity: Option<SessionActivity>,
@@ -222,7 +221,6 @@ impl WorkspaceTreeNode {
             kind: self.kind,
             status: self.status,
             process_presence: self.process_presence,
-            delegate_waits_for_child: self.delegate_waits_for_child,
             background_failure: self.background_failure,
             activity: self.activity,
             has_session: self.session_id.is_some(),
@@ -380,7 +378,6 @@ pub(crate) struct WorkspaceNodeClassification {
     pub kind: WorkspaceNodeKind,
     pub status: WorkspaceNodeStatus,
     pub process_presence: NodeProcessPresence,
-    pub delegate_waits_for_child: bool,
     pub background_failure: bool,
     /// Session の活動と、会話を再開してからその活動を観測したか。Session の行だけが持つ。
     pub activity: Option<SessionActivity>,
@@ -398,33 +395,31 @@ impl WorkspaceNodeClassification {
 
         let session = self.session_classification();
         let node = if self.background_failure || self.status == WorkspaceNodeStatus::Waiting {
-            Some(C::Attention)
+            C::Attention
         } else if self.status == WorkspaceNodeStatus::Completed {
-            Some(C::Idle)
-        } else if self.delegate_waits_for_child {
-            None
+            C::Idle
         } else if self.kind == WorkspaceNodeKind::WorkflowCommand
             && self.process_presence == NodeProcessPresence::ConfirmedAbsent
         {
-            Some(C::Attention)
+            C::Attention
         } else if self.kind == WorkspaceNodeKind::WorkflowSession && self.has_session {
             match (
                 self.process_presence,
                 self.activity.map(SessionActivity::current),
                 self.completion_signals,
             ) {
-                (NodeProcessPresence::ConfirmedAbsent, _, _) => Some(C::Attention),
+                (NodeProcessPresence::ConfirmedAbsent, _, _) => C::Attention,
                 (
                     _,
                     Some(AgentSessionActivity::AwaitingInstruction),
                     NodeCompletionSignalState::Pending | NodeCompletionSignalState::StopReceived,
-                ) => Some(C::Attention),
-                _ => Some(C::Active),
+                ) => C::Attention,
+                _ => C::Active,
             }
         } else {
-            Some(C::Active)
+            C::Active
         };
-        node.into_iter()
+        std::iter::once(node)
             .chain(session)
             .chain(children)
             .fold(C::Idle, C::most_severe)

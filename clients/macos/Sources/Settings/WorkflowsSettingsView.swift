@@ -222,9 +222,6 @@ private struct WorkflowNodeRow: View {
         if node.completion.hasRequire {
           LabeledContent("require", value: String(describing: node.completion.require.value))
         }
-        if node.completion.hasDelegate {
-          LabeledContent("delegate", value: node.completion.delegate.textFormatString())
-        }
       }
       if node.hasWorktree {
         LabeledContent("worktree", value: String(describing: node.worktree.value))

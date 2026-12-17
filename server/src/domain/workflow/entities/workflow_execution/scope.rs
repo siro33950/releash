@@ -132,12 +132,6 @@ impl SequenceScopeRuntime {
     }
 }
 
-pub(super) enum CompletionParent<'a> {
-    Root,
-    Delegate(&'a NodeExecutionId),
-    Scope(&'a NodeExecutionId),
-}
-
 impl ExecutionTree {
     fn scope_children(&self, scope_id: &NodeExecutionId) -> Vec<&RuntimeNodeExecution> {
         let mut children: Vec<_> = self
@@ -153,17 +147,6 @@ impl ExecutionTree {
             .collect();
         children.retain(|child| child.superseded_by.is_none());
         children
-    }
-
-    pub(super) fn completion_parent<'a>(
-        &self,
-        parent: Option<&'a NodeExecutionId>,
-    ) -> CompletionParent<'a> {
-        match parent {
-            None => CompletionParent::Root,
-            Some(id) if self.is_delegate_parent(id) => CompletionParent::Delegate(id),
-            Some(id) => CompletionParent::Scope(id),
-        }
     }
 
     /// 子の定義 `completed_child` が終わった後の、合成子スコープの前進を決める。

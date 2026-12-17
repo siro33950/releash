@@ -374,7 +374,7 @@ impl AgentSessionUsecase {
             .session_mut()
             .admit_continuation(continuation)
             .map_err(|_| AgentSessionUsecaseError::InvalidOperation)?;
-        self.save_if_changed(session, &continuation.origin().request_id(agent_session_id))
+        self.save_if_changed(session, &continuation.request_id())
             .await?;
         Ok(outcome)
     }

@@ -64,13 +64,13 @@ pub trait NodeSessionService: Send + Sync {
     /// サーバが止まったときが、これに当たる。渡す入力が無いのに、プロセスを起こさないためである。
     /// それ以外は、指示の対象の NodeExecution を名指しして、プロセスを起こす（[`Self::resume`] と同じ手順と
     /// 失敗）。プロセスが居れば、起こさない。
-    /// 宛先の Session、何の続きか、指示の本文は、実行木が 1 つの値にして作る（`SessionContinuation`）。
-    /// 指示の対象の NodeExecution は `continuation.origin().target()` である。Session をいま使っている
+    /// 宛先の Session、指示の対象、指示の本文は、実行木が 1 つの値にして作る（`SessionContinuation`）。
+    /// 指示の対象の NodeExecution は `continuation.node_execution_id()` である。Session をいま使っている
     /// NodeExecution が対象でないときは、受け付けを記録せず、指示も書き込まずに
     /// `WorkflowError::AgentSessionRejected` で失敗する。
     /// 確かめるのは、受け付けを記録する AgentSession の操作（`AgentSession::admit_continuation`）で、
     /// 対象と受け付けの識別子を、同じ値から導く。Session は、続きの指示ごとに受け付けを
-    /// 記録してから指示を書き込む。受け付けの識別子は `SessionContinuationOrigin::request_id` が作る。
+    /// 記録してから指示を書き込む。受け付けの識別子は `SessionContinuation::request_id` が作る。
     /// 同じ続きの指示の再送では、指示をもう一度は書き込まずに成功を返す。
     /// 指示の書き込みに失敗して届いたかどうか分からないときも、成功を返す。
     /// 指示が空のとき、Session が見つからないとき、Session が workflow の指示を受け付けない

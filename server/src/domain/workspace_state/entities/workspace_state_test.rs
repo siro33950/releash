@@ -316,7 +316,6 @@ fn execution_tree() -> crate::domain::workspace_tree::WorkspaceTree {
         status: WorkspaceNodeStatus::Running,
         process_presence: NodeProcessPresence::Unknown,
         status_classification: WorkspaceNodeStatusClassification::Idle,
-        delegate_waits_for_child: false,
         background_failure: false,
         activity: None,
         error_reason: None,

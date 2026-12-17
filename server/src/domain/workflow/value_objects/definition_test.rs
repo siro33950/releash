@@ -347,136 +347,16 @@ fn test_completion要求_省略時は要求なしで承認要求だけが完了�
 }
 
 #[test]
-fn test_delegateの等価性_inputsの順序だけを無視し構成要素の差を区別する() {
-    // Given
-    let delegate = SessionDelegate {
-        child: "check".into(),
-        inputs: vec![
-            ("result".into(), InputSourceRef::new("work")),
-            ("task".into(), InputSourceRef::new("request")),
-        ],
-        when: Predicate::Ref("child.complete".into()),
-        max_iterations: 3,
-    };
-    let original_inputs = delegate.inputs.clone();
-    let mut reordered = delegate.clone();
-    reordered.inputs.reverse();
-    let reversed_inputs = reordered.inputs.clone();
-    // When / Then
-    assert_eq!(delegate, reordered);
-    assert_eq!(reordered, delegate);
-    assert_eq!(delegate.inputs, original_inputs);
-    assert_eq!(reordered.inputs, reversed_inputs);
-
-    for difference in [
-        "child",
-        "when",
-        "max_iterations",
-        "parameter",
-        "source",
-        "missing",
-        "extra",
-    ] {
-        // Given
-        let mut other = delegate.clone();
-        match difference {
-            "child" => other.child = "another".into(),
-            "when" => other.when = Predicate::Ref("done".into()),
-            "max_iterations" => other.max_iterations = 2,
-            "parameter" => other.inputs[0].0 = "another".into(),
-            "source" => other.inputs[0].1 = InputSourceRef::new("work.done"),
-            "missing" => {
-                other.inputs.pop();
-            }
-            "extra" => other
-                .inputs
-                .push(("another".into(), InputSourceRef::new("request"))),
-            _ => unreachable!(),
-        }
-        // When / Then
-        assert_ne!(delegate, other, "{difference}");
-        assert_ne!(other, delegate, "{difference}");
-    }
-    let mut generated = delegate.clone();
-    generated.inputs[0].1 = InputSourceRef::node_artifact("main#0");
-    let mut raw = generated.clone();
-    raw.inputs[0].1 = InputSourceRef::new("main#0");
-    assert_ne!(generated, raw);
-}
-
-#[test]
-fn test_生成nodeのartifact参照_文字列参照と区別してfieldを検証する() {
-    // Given
-    for (raw, fields) in [
-        ("main#0", vec![]),
-        ("main#0#1.child.complete", vec!["child", "complete"]),
-    ] {
-        let source = InputSourceRef::node_artifact(raw);
-        // When / Then
-        assert!(source.is_synthesized_node_artifact());
-        assert_eq!(source.field_path().unwrap().segments(), fields);
-        assert!(InputSourceRef::new(raw).field_path().is_none());
-    }
-    for raw in ["main#0.", "main#0..done", "main#0.child.bad field"] {
-        assert!(InputSourceRef::node_artifact(raw).field_path().is_none());
-    }
-    assert_eq!(
-        InputSourceRef::node_artifact("work.done"),
-        InputSourceRef::new("work.done")
-    );
-}
-
-#[test]
-fn test_node名前空間_生成した無名inlineだけを合成名と判定する() {
+fn test_node名前空間_無名inlineに親と添字から名前を付ける() {
     // Given
     let mut namespace = NodeNamespace::default();
     let explicit = namespace.register_explicit("worker").unwrap();
     let inline = namespace.register_synthesized("main", 0).unwrap();
     let nested = namespace.register_synthesized(&inline, 1).unwrap();
     // When / Then
-    assert!(!NodeNamespace::is_synthesized(&explicit));
+    assert_eq!(explicit, "worker");
     assert_eq!(inline, "main#0");
-    assert!(NodeNamespace::is_synthesized(&inline));
-    assert!(NodeNamespace::is_synthesized(&nested));
-}
-
-#[test]
-fn test_子実行の分類_合成子とdelegateを持つsessionだけが子を持つ() {
-    for kind in [
-        NodeKind::Session(SessionSpec::default()),
-        NodeKind::Command(CommandSpec {
-            command: "true".into(),
-            env: Default::default(),
-        }),
-        NodeKind::Sequence(SequenceSpec::default()),
-        NodeKind::Fanout(FanoutSpec::default()),
-    ] {
-        for delegate in [false, true] {
-            // Given
-            let node = NodeDefinition {
-                kind: kind.clone(),
-                completion: NodeCompletion {
-                    require: None,
-                    delegate: delegate.then(|| SessionDelegate {
-                        child: "verify".into(),
-                        inputs: Vec::new(),
-                        when: crate::domain::workflow::Predicate::Ref("child.ok".into()),
-                        max_iterations: 1,
-                    }),
-                },
-                ..Default::default()
-            };
-            // When
-            let owns_children = node.has_child_executions();
-            // Then
-            let expected = match kind {
-                NodeKind::Session(_) => delegate,
-                NodeKind::Command(_) => false,
-                NodeKind::Sequence(_) | NodeKind::Fanout(_) => true,
-            };
-            assert_eq!(owns_children, expected);
-        }
-    }
+    assert_eq!(nested, "main#0#1");
 }
 
 #[test]

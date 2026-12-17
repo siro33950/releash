@@ -95,11 +95,11 @@ impl NodeSessionService for Gateway {
             f.fact,
             NodeFact::SessionInherited(_)
         ) && &f.meta.node_execution_id
-            == c.origin().target()));
+            == c.node_execution_id()));
         self.targets
             .lock()
             .unwrap()
-            .push(c.origin().target().clone());
+            .push(c.node_execution_id().clone());
         Ok(())
     }
 }

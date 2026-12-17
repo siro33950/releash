@@ -42,7 +42,7 @@ use crate::usecase::workflow::WorkflowRuntimeUsecase;
 
 pub struct AcceptanceLaunch(ArmedProviderLifecycle);
 
-pub struct WorkflowDelegateAcceptanceHost {
+pub struct WorkflowReviewAcceptanceHost {
     store: Arc<LocalEventStore>,
     workflows_dir: std::path::PathBuf,
     runtime: Arc<WorkflowRuntimeUsecase>,
@@ -52,7 +52,7 @@ pub struct WorkflowDelegateAcceptanceHost {
     ingress: ProviderLifecycleIngressUsecase,
 }
 
-impl WorkflowDelegateAcceptanceHost {
+impl WorkflowReviewAcceptanceHost {
     pub fn new(data_dir: &Path) -> Self {
         let work = crate::terminal_surface::initialize_background_work_for_acceptance();
         let store = LocalEventStore::open(LocalEventStoreConfig::production(
@@ -169,7 +169,7 @@ impl WorkflowDelegateAcceptanceHost {
     }
 
     pub async fn start(&self, nodes: &str, worktree: &str) -> String {
-        let name = format!("delegate-{}", uuid::Uuid::new_v4());
+        let name = format!("review-{}", uuid::Uuid::new_v4());
         std::fs::write(
             self.workflows_dir.join(format!("{name}.yml")),
             format!("name: {name}\ndescription: test\nnodes:\n{nodes}"),
@@ -200,7 +200,7 @@ impl WorkflowDelegateAcceptanceHost {
             .unwrap();
     }
 
-    pub async fn stop_parent(&self, tree: &str, node: &RuntimeNodeExecution) {
+    pub async fn stop_implementation(&self, tree: &str, node: &RuntimeNodeExecution) {
         let recorded = self
             .control
             .record_provider_stop(

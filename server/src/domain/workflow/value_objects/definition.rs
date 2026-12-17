@@ -138,10 +138,6 @@ pub struct NodeNamespace {
 impl NodeNamespace {
     const SYNTHESIZED_SEPARATOR: char = '#';
 
-    pub fn is_synthesized(name: &str) -> bool {
-        name.contains(Self::SYNTHESIZED_SEPARATOR)
-    }
-
     pub fn register(&mut self, name: impl Into<String>) -> Result<String, NodeNamespaceError> {
         let name = name.into();
         if !self.names.insert(name.clone()) {
@@ -287,12 +283,6 @@ impl NodeKindName {
     pub fn is_composite_kind(self) -> bool {
         matches!(self, Self::Fanout | Self::Sequence)
     }
-
-    /// この種別の Node が、自分の下に NodeExecution を持つかを決める。
-    /// 合成子と、delegate を持つ Session が当たる。
-    pub fn has_child_executions(self, has_delegate: bool) -> bool {
-        self.is_composite_kind() || (self == Self::Session && has_delegate)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -342,57 +332,17 @@ impl CompletionRequirement {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct NodeCompletion {
     pub require: Option<CompletionRequirement>,
-    pub delegate: Option<SessionDelegate>,
-}
-
-#[derive(Debug, Clone, Eq)]
-pub struct SessionDelegate {
-    pub child: String,
-    pub inputs: Vec<(String, InputSourceRef)>,
-    pub when: super::Predicate<String>,
-    pub max_iterations: u32,
-}
-
-impl PartialEq for SessionDelegate {
-    fn eq(&self, other: &Self) -> bool {
-        let mut inputs = self
-            .inputs
-            .iter()
-            .map(|(name, source)| (name.as_str(), source.raw(), source.synthesized_node))
-            .collect::<Vec<_>>();
-        let mut other_inputs = other
-            .inputs
-            .iter()
-            .map(|(name, source)| (name.as_str(), source.raw(), source.synthesized_node))
-            .collect::<Vec<_>>();
-        inputs.sort_unstable();
-        other_inputs.sort_unstable();
-        self.child == other.child
-            && inputs == other_inputs
-            && self.when == other.when
-            && self.max_iterations == other.max_iterations
-    }
-}
-
-impl SessionDelegate {
-    pub fn child_entry(&self) -> ChildEntry {
-        ChildEntry {
-            inputs: self.inputs.clone(),
-            ..ChildEntry::reference(&self.child)
-        }
-    }
 }
 
 impl NodeCompletion {
     pub fn require_approval() -> Self {
         Self {
             require: Some(CompletionRequirement::Approval),
-            delegate: None,
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.require.is_none() && self.delegate.is_none()
+        self.require.is_none()
     }
 
     pub fn requires_approval(&self) -> bool {
@@ -684,19 +634,15 @@ impl ChildEntry {
 }
 
 /// children エントリの inputs 供給元。分類（request / items / 兄弟 / 自パラメータ）
-/// はスコープ文脈が要るため検証・束縛時に行う。生成名への内部参照は文字列の供給元と区別する。
+/// はスコープ文脈が要るため検証・束縛時に行う。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InputSourceRef {
     raw: String,
-    synthesized_node: bool,
 }
 
 impl InputSourceRef {
     pub fn new(raw: impl Into<String>) -> Self {
-        Self {
-            raw: raw.into(),
-            synthesized_node: false,
-        }
+        Self { raw: raw.into() }
     }
 
     /// 定義に書かれた供給元を受け付ける。空の供給元は受け付けない。
@@ -708,25 +654,8 @@ impl InputSourceRef {
         Ok(Self::new(raw))
     }
 
-    pub fn node_artifact(raw: impl Into<String>) -> Self {
-        let mut source = Self::new(raw);
-        source.synthesized_node = NodeNamespace::is_synthesized(source.root());
-        source
-    }
-
-    pub fn is_synthesized_node_artifact(&self) -> bool {
-        self.synthesized_node
-    }
-
     pub fn field_path(&self) -> Option<FieldPath> {
-        let generated_reference;
-        let reference = if self.synthesized_node {
-            generated_reference = format!("source{}", &self.raw[self.root().len()..]);
-            &generated_reference
-        } else {
-            &self.raw
-        };
-        FieldPath::from_reference(reference)
+        FieldPath::from_reference(&self.raw)
             .ok()
             .map(|(_, path)| path)
     }
@@ -829,11 +758,6 @@ impl NodeDefinition {
     /// 合成子か。規則は `NodeKindName::is_composite_kind` にある。
     pub fn is_composite(&self) -> bool {
         self.kind_name().is_composite_kind()
-    }
-
-    pub fn has_child_executions(&self) -> bool {
-        self.kind_name()
-            .has_child_executions(self.completion.delegate.is_some())
     }
 
     pub fn command(&self) -> Option<&str> {

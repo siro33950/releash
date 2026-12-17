@@ -49,7 +49,7 @@ impl WorkflowDefinitionContent {
     /// 名前で書いた workflow 定義を読み込む。
     ///
     /// Node の定義ごとに `new_id` で ID を振り、名前の参照（children、`rules` の行き先、
-    /// `inputs` の供給元、`items` の供給元、delegate の child）をすべて ID に解決する。
+    /// `inputs` の供給元、`items` の供給元）をすべて ID に解決する。
     /// 表示名は、定義に付いている名前である。
     /// children エントリの辺は、`SequenceSpec::effective_rules` が決めた辺を ID に解決して持たせる。
     /// 検査を通っていない定義を渡して、存在しない名前への参照が残っていたら失敗する。
@@ -186,26 +186,6 @@ impl WorkflowDefinitionContent {
                         .transpose()?,
                 }),
             };
-            let delegate = node
-                .completion
-                .delegate
-                .as_ref()
-                .map(|spec| {
-                    let inputs = inputs(&spec.inputs)?;
-                    if inputs
-                        .iter()
-                        .any(|(_, source)| matches!(source, ResolvedInputSource::Item { .. }))
-                    {
-                        return Err(WorkflowError::validation("delegate cannot reference items"));
-                    }
-                    Ok(ResolvedSessionDelegate {
-                        child: id(&spec.child)?,
-                        inputs,
-                        when: spec.when.clone(),
-                        max_iterations: spec.max_iterations,
-                    })
-                })
-                .transpose()?;
             nodes.push(ResolvedNodeDefinition {
                 id: id(&node.name)?,
                 name: node.name.clone(),
@@ -215,7 +195,6 @@ impl WorkflowDefinitionContent {
                 input: node.input.clone(),
                 completion: ResolvedNodeCompletion {
                     require: node.completion.require,
-                    delegate,
                 },
                 worktree: node.worktree,
             });
@@ -323,10 +302,7 @@ impl ResolvedWorkflowDefinition {
             }),
             artifact: None,
             input: Vec::new(),
-            completion: ResolvedNodeCompletion {
-                require: None,
-                delegate: None,
-            },
+            completion: ResolvedNodeCompletion { require: None },
             worktree: None,
         };
         Self {
@@ -465,8 +441,7 @@ impl ResolvedWorkflowDefinition {
     /// `items` のある Fanout の実行 1 回のために、item ごとの定義を作って加えた定義を返す。
     ///
     /// 対象は、Fanout の children が指す定義と、その下にある定義の全部である。
-    /// Sequence の children と `rules` の行き先、入れ子の Fanout とその children、
-    /// delegate の child を含む。
+    /// Sequence の children と `rules` の行き先、入れ子の Fanout とその children を含む。
     /// item ごとの定義は、新しい ID と、表示名 `<元の定義の表示名>#<item の位置>` と、
     /// 元にした定義を指す `source` を持つ。
     /// item ごとの定義の中の参照は、同じ item のために作った定義の ID を指す。
@@ -620,10 +595,6 @@ impl ResolvedNodeDefinition {
             }
             Ok(())
         }
-        if let Some(delegate) = &mut self.completion.delegate {
-            visit(&mut delegate.child, true)?;
-            visit_inputs(&mut delegate.inputs, &mut visit)?;
-        }
         let children = match &mut self.kind {
             ResolvedNodeKind::Sequence(spec) => {
                 visit(&mut spec.entry, true)?;
@@ -682,12 +653,6 @@ impl ResolvedNodeDefinition {
 
     pub fn is_session(&self) -> bool {
         matches!(self.kind, ResolvedNodeKind::Session(_))
-    }
-
-    /// 自分の下に NodeExecution を持つか。規則は `NodeKindName::has_child_executions` にある。
-    pub fn has_child_executions(&self) -> bool {
-        self.kind_name()
-            .has_child_executions(self.completion.delegate.is_some())
     }
 
     /// 完了に承認を要するか。規則は `CompletionRequirement::requires_approval` にある。
@@ -818,15 +783,13 @@ pub enum ResolvedInputSource {
     Request { field_path: FieldPath },
     /// Fanout の item。
     Item { field_path: FieldPath },
-    /// 親の input パラメータ。children エントリの `inputs` では親の合成子の input パラメータ、
-    /// Session の delegate の `inputs` では親 Session の input パラメータである。
+    /// 親の input パラメータ。children エントリの `inputs` では親の合成子の input パラメータである。
     ParentParameter {
         parameter: String,
         field_path: FieldPath,
     },
     /// Node が出した Artifact。children エントリの `inputs` では同じ Sequence の中の Node が
-    /// 出した Artifact である。Session の delegate の `inputs` では `node` が親 Session の定義を指し、
-    /// 親 Session 自身の Artifact（`child` 以下に直前の child の Artifact を含む）である。
+    /// 出した Artifact である。
     NodeArtifact {
         node: NodeDefinitionId,
         field_path: FieldPath,
@@ -868,19 +831,6 @@ pub enum ResolvedRule {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedNodeCompletion {
     pub require: Option<CompletionRequirement>,
-    pub delegate: Option<ResolvedSessionDelegate>,
-}
-
-/// Session の delegate。child は定義の ID である。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResolvedSessionDelegate {
-    pub child: NodeDefinitionId,
-    /// child の入力パラメータと、その供給元（宣言順）。供給元は `Request`、`ParentParameter`、
-    /// 親 Session の定義を指す `NodeArtifact` のどれかである。`Item` は取らない。`items` を
-    /// 供給元にした delegate は、読み込みの検査で失敗する。
-    pub inputs: Vec<(String, ResolvedInputSource)>,
-    pub when: Predicate<String>,
-    pub max_iterations: u32,
 }
 
 #[cfg(test)]

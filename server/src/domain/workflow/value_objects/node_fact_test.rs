@@ -104,7 +104,6 @@ mod session_execution_tree_root_facts_tests {
         let entry = workflow.node(started_id).unwrap();
         assert_eq!(entry.name, "session");
         assert!(entry.completion.require.is_none());
-        assert!(entry.completion.delegate.is_none());
         assert_eq!(entry.session().unwrap().provider, ProviderKind::Claude);
         assert_eq!(
             facts.attached,
@@ -235,23 +234,18 @@ fn test_会話引継ぎ_親に隔離worktreeがあっても引継元の作業場
 }
 
 #[test]
-fn test_続行指示_同じ実行の呼び出しとdelegate結果を別々に受理する() {
+fn test_続行指示_同じsessionでも呼び出しごとに受理を区別する() {
     // Given
     let node = NodeExecutionId::new("node".into()).unwrap();
-    let call = SessionContinuationOrigin::Call(node.clone());
-    let child = SessionContinuationOrigin::DelegateChild {
-        parent: NodeExecutionId::new("parent".into()).unwrap(),
-        child: node,
-    };
     // When
     let fact = SessionContinuationAdmittedFact {
         session_id: "session".into(),
-        request_id: call.request_id("session"),
+        request_id: SessionContinuationAdmittedFact::call_request_id("session", &node),
     };
     // Then
-    assert!(fact.admits(&call));
-    assert!(!fact.admits(&child));
-    assert_eq!(child.target().as_str(), "parent");
+    assert_eq!(fact.request_id, "workflow-call-continuation-session-node");
+    assert!(fact.admits_call(&node));
+    assert!(!fact.admits_call(&NodeExecutionId::new("other".into()).unwrap()));
 }
 
 #[test]

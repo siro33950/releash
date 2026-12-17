@@ -154,10 +154,10 @@ pub mod workflow_control_plane_acceptance {
 }
 
 #[cfg(feature = "test-support")]
-pub mod workflow_delegate_acceptance {
-    pub use crate::workflow_delegate_acceptance::{
+pub mod workflow_review_acceptance {
+    pub use crate::workflow_review_acceptance::{
         AcceptanceIngressResult, AcceptanceLaunch, AcceptanceProvider, NodeExecutionStatus,
-        RuntimeNodeExecution, WorkflowDelegateAcceptanceHost,
+        RuntimeNodeExecution, WorkflowReviewAcceptanceHost,
     };
 }
 

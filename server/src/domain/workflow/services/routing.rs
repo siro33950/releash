@@ -168,15 +168,6 @@ pub fn validate_rules(workflow: &WorkflowDefinitionContent) -> Vec<RoutingValida
         }
     }
 
-    for node in &workflow.nodes {
-        if let Some(delegate) = &node.completion.delegate {
-            composites_by_child
-                .entry(&delegate.child)
-                .or_default()
-                .push(&node.name);
-        }
-    }
-
     for scope in &scopes {
         errors.extend(validate_scope_children(workflow, scope, &node_by_name));
     }
@@ -501,9 +492,6 @@ fn catalog_reference_closure(workflow: &WorkflowDefinitionContent) -> HashSet<&s
         let Some(node) = node_by_name.get(current).copied() else {
             continue;
         };
-        if let Some(delegate) = &node.completion.delegate {
-            queue.push_back(delegate.child.as_str());
-        }
         let children = match &node.kind {
             NodeKind::Sequence(sequence) => Some(&sequence.children),
             NodeKind::Fanout(fanout) => Some(&fanout.children),
@@ -728,7 +716,7 @@ pub(crate) fn validate_routing_field(
     validate_artifact_field(workflow, node, field, expected, declaration)
 }
 
-pub(crate) fn validate_artifact_field(
+fn validate_artifact_field(
     workflow: &WorkflowDefinitionContent,
     node: &NodeDefinition,
     field: &str,

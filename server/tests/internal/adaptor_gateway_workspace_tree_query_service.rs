@@ -1881,7 +1881,7 @@ pub async fn test_sessionタブ詳細_実行木と異なるrootの終端を子�
     {
         let terminal = NodeFact::ExecutionCompleted;
         let (_directory, store, parent, child) =
-            crate::adaptor_gateway_workspace_tree_repository::delegate_fixture(
+            crate::adaptor_gateway_workspace_tree_repository::sequence_fixture(
                 "/repo",
                 AgentSessionActivity::AwaitingInstruction,
             )
@@ -1954,7 +1954,7 @@ pub async fn test_sessionタブ詳細_保存定義と異なる終了履歴を復
     use releashd::test_support::integration::workflow::append_single_fact;
     // Given
     let (directory, store, parent, child) =
-        crate::adaptor_gateway_workspace_tree_repository::delegate_fixture(
+        crate::adaptor_gateway_workspace_tree_repository::sequence_fixture(
             "/repo",
             AgentSessionActivity::AwaitingInstruction,
         )
@@ -2158,41 +2158,21 @@ pub async fn test_旧会話参照照会_追記された紐付けと再試行と�
 }
 
 #[tokio::test]
-pub async fn test_sessionタブ詳細_再試行した親の旧委任子と動的並列のスコープを保つ() {
+pub async fn test_sessionタブ詳細_合成子と動的並列のスコープを保つ() {
     use releashd::test_support::integration::workflow::{
         append_single_fact, composite_dynamic_fanout_facts, composite_routing_facts,
-        delegated_routing_facts, isolated_delegate_facts, retried_delegate_parent_facts,
-        scoped_dynamic_fanout_facts, stop_first_delegate_facts,
+        scoped_dynamic_fanout_facts,
     };
     // Given
     for records in [
-        isolated_delegate_facts(false),
-        isolated_delegate_facts(true),
-        retried_delegate_parent_facts(),
         scoped_dynamic_fanout_facts(),
         composite_dynamic_fanout_facts(),
-        delegated_routing_facts(true),
-        delegated_routing_facts(false),
         composite_routing_facts(false, true),
         composite_routing_facts(true, true),
         composite_routing_facts(false, false),
         composite_routing_facts(true, false),
-        stop_first_delegate_facts(),
     ] {
-        let isolated = records.iter().any(|record| matches!(&record.fact, NodeFact::Started(started) if started.inheritance.own_worktree().is_some()));
-        let retry = records.iter().any(|record| record.meta.attempt == 2);
-        let target = records
-            .iter()
-            .find(|record| {
-                if retry {
-                    record.meta.attempt == 2
-                } else {
-                    record.meta.node_name == "main"
-                }
-            })
-            .unwrap()
-            .meta
-            .clone();
+        let target = &records[0].meta;
         let directory = tempfile::tempdir().unwrap();
         let store = LocalEventStore::open(LocalEventStoreConfig::production(
             directory.path().into(),
@@ -2204,7 +2184,7 @@ pub async fn test_sessionタブ詳細_再試行した親の旧委任子と動的
             std::sync::Arc::new(FailureRecordStore::default()),
         );
         let query = service(&store);
-        let boundary = records.len() - if retry { 3 } else { 4 };
+        let boundary = records.len() - 4;
         for (index, record) in records.iter().enumerate() {
             append_single_fact(&store, &record.meta, &record.fact, record.timestamp_ms)
                 .await
@@ -2246,18 +2226,14 @@ pub async fn test_sessionタブ詳細_再試行した親の旧委任子と動的
                 read.classification,
                 list.status_classification.as_public_str()
             );
-            if isolated {
-                assert_eq!(read.status, "running");
-            } else {
-                assert_eq!(
-                    read.classification,
-                    if index + 1 == boundary {
-                        "active"
-                    } else {
-                        "attention"
-                    }
-                );
-            }
+            assert_eq!(
+                read.classification,
+                if index + 1 == boundary {
+                    "active"
+                } else {
+                    "attention"
+                }
+            );
         }
     }
 }
@@ -2286,11 +2262,30 @@ pub async fn test_旧会話参照照会_保持した動的並列の親と出現�
         .unwrap()
         + 1;
     let workspace = WorkspaceIdentity::new("/repo");
+    let producer = records
+        .iter()
+        .find(|record| record.meta.node_name == "producer#0")
+        .unwrap();
     let mut expected = std::collections::HashMap::new();
     for (position, record) in records.iter().enumerate() {
         append_single_fact(&store, &record.meta, &record.fact, record.timestamp_ms)
             .await
             .unwrap();
+        if record.seq == producer.seq {
+            append_single_fact(
+                &store,
+                &record.meta,
+                &NodeFact::SessionAttached(SessionAttachedFact {
+                    session_id: "producer-agent".into(),
+                    provider_session_id: None,
+                    transcript_ref: None,
+                    initial_instruction_admitted: false,
+                }),
+                record.timestamp_ms,
+            )
+            .await
+            .unwrap();
+        }
         if matches!(record.fact, NodeFact::Started(_))
             && matches!(record.meta.node_name.as_str(), "judge#0#0" | "judge#0#1")
         {
@@ -2345,12 +2340,12 @@ pub async fn test_旧会話参照照会_保持した動的並列の親と出現�
     rusqlite::Connection::open(directory.path().join("local-event-store.sqlite3")).unwrap()
         .execute("UPDATE node_events SET detail = 'broken' WHERE node_execution_id = ?1 AND event_type = 'started'", [first]).unwrap();
     let query = service(&store);
-    let root = records[0].meta.node_execution_id.as_str();
+    let producer_id = producer.meta.node_execution_id.as_str();
     let mut damaged_ids = ids;
-    damaged_ids.push(root.to_string());
+    damaged_ids.push(producer_id.to_string());
     let damaged = query.resolve_session_nodes(&workspace, &damaged_ids).await;
     assert_eq!(damaged.sessions.len(), 1);
-    assert_eq!(damaged.sessions[root], "dynamic-parent-agent");
+    assert_eq!(damaged.sessions[producer_id], "producer-agent");
     assert_eq!(damaged.failures.len(), 2);
 }
 

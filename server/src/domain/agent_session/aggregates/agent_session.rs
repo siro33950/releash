@@ -1038,10 +1038,10 @@ impl AgentSession {
     }
 
     /// 続きの指示 `continuation` を、一度だけ受理する。
-    /// 続きの指示は、delegate の child の結果と、会話を引き継いだ Session への今回の呼び出しの指示である。
+    /// 続きの指示は、会話を引き継いだ Session への今回の呼び出しの指示である。
     ///
-    /// 宛先、何の続きか、本文は、実行木が 1 つの値にして作る（`SessionContinuation`）。指示の対象
-    /// （`origin().target()`）と、受理の識別子（`origin().request_id`）は、どちらもその値から導く。
+    /// 宛先、指示の対象、本文は、実行木が 1 つの値にして作る（`SessionContinuation`）。指示の対象
+    /// （`node_execution_id()`）と、受理の識別子（`request_id()`）は、どちらもその値から導く。
     /// 受理してよいかは、この操作が全部決める。呼び出し元は、先に別に確かめない。
     /// 宛先と本文は、[`Self::continuation_delivery`] と同じ規則（`continuation_request_id`）で確かめる。
     /// workflow の AgentSession でなければ `NotWorkflowOwned`、本文が空か空白だけなら `EmptyInstruction`
@@ -1097,7 +1097,6 @@ impl AgentSession {
         &self,
         continuation: &crate::domain::workflow::entities::workflow_execution::SessionContinuation,
     ) -> Result<String, AgentSessionInitialInstructionError> {
-        let origin = continuation.origin();
         if self.tree_location.launched_as != ExecutionTreeLaunch::Workflow {
             return Err(AgentSessionInitialInstructionError::NotWorkflowOwned);
         }
@@ -1105,11 +1104,11 @@ impl AgentSession {
             return Err(AgentSessionInitialInstructionError::EmptyInstruction);
         }
         if continuation.session_id() != self.id
-            || self.tree_location.node_execution_id != origin.target().as_str()
+            || self.tree_location.node_execution_id != continuation.node_execution_id().as_str()
         {
             return Err(AgentSessionInitialInstructionError::NodeExecutionMismatch);
         }
-        Ok(origin.request_id(self.id()))
+        Ok(continuation.request_id())
     }
 
     pub fn authorize_delete(

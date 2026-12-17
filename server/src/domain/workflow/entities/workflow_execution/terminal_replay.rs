@@ -27,7 +27,6 @@ impl ExecutionTree {
             state: RuntimeExecutionState::Running,
             archive: None,
             pending_restart: None,
-            delegates: HashMap::new(),
             pending_empty_fanout: None,
             replayed: Default::default(),
             session_connections: Default::default(),
@@ -129,27 +128,6 @@ impl ExecutionTree {
                     values.insert(key, child.artifact.clone().unwrap_or(WorkflowValue::Null));
                 }
                 artifact = Some(WorkflowValue::Object(values));
-            } else if node.kind == NodeKindName::Session {
-                if let Some(child) = child_indices
-                    .iter()
-                    .rev()
-                    .map(|index| &self.runtime.node_executions[*index])
-                    .find(|child| {
-                        child.status == RuntimeNodeExecutionStatus::Completed
-                            && child
-                                .parent
-                                .as_ref()
-                                .is_some_and(ExecutionParentRef::is_delegate_child)
-                    })
-                {
-                    if let Some(updated) = artifact
-                        .as_ref()
-                        .zip(child.artifact.as_ref())
-                        .and_then(|(object, value)| object.with_field("child", value.clone()))
-                    {
-                        artifact = Some(updated);
-                    }
-                }
             }
             if let Some(worktree) = node.inheritance.own_worktree() {
                 artifact = Some(worktree.with_artifact(artifact));

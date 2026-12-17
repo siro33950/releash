@@ -6,13 +6,12 @@ use std::collections::VecDeque;
 use super::activation::run_runtime_activation;
 use super::command::CommandAttempt;
 use super::commit::RequiredEventCommit;
-use super::delegate::DelegateInjectionOrigin;
 use super::{execution_not_found, ExecutionProgressUsecase};
 use crate::domain::agent_session::ConversationContinuity;
 use crate::domain::workflow::entities::workflow_execution::{
-    DelegateInjection, ExecutionAdvanceDecision, ExecutionTree, InheritedSessionCandidate,
-    InheritedSessionLaunch, InheritedSessionStart, LeafLaunch, LeafStart, NodePreparation,
-    NodeStart, NodeWorktreePreparation, SessionContinuation, TransitionOutcome,
+    ExecutionAdvanceDecision, ExecutionTree, InheritedSessionCandidate, InheritedSessionLaunch,
+    InheritedSessionStart, LeafLaunch, LeafStart, NodeStart, NodeWorktreePreparation,
+    SessionContinuation, TransitionOutcome,
 };
 use crate::domain::workflow::{CommandLaunch, ExecutionTreeId, WorkflowError};
 use crate::usecase::workflow::control_plane::WorkflowControlPlaneCommit;
@@ -23,7 +22,6 @@ use crate::usecase::workflow::node_startup::FailedNodeStart;
 struct PreparedNodes {
     leaves: Vec<LeafStart>,
     failed: Vec<FailedNodeStart>,
-    injections: Vec<DelegateInjection>,
 }
 
 type CommandStart = Result<(CommandAttempt, CommandLaunch), (NodeExecutionId, WorkflowError)>;
@@ -56,16 +54,10 @@ impl ExecutionProgressUsecase {
         if starts.is_empty() {
             return Ok(Vec::new());
         }
-        let (preparations, mut injections) = NodeStart::partition(starts);
         let prepared = self
-            .prepare_isolated_starts(execution_id, worktree_path, preparations)
+            .prepare_isolated_starts(execution_id, worktree_path, starts)
             .await?;
         let mut failed = prepared.failed;
-        injections.extend(prepared.injections);
-        for injection in injections {
-            self.inject_delegate(execution_id, &injection, DelegateInjectionOrigin::Automatic)
-                .await?;
-        }
         let leaves = prepared.leaves;
         if leaves.is_empty() {
             return Ok(failed);
@@ -216,21 +208,18 @@ impl ExecutionProgressUsecase {
             }
             self.broadcast_state(worktree_path);
         }
-        let mut activated_sessions = Vec::with_capacity(session_setups.len());
         for prepared in &session_setups {
             let node_execution_id = prepared.node_execution_id();
-            match run_runtime_activation(&activation_gate, &execution_id, "session", async {
-                self.sessions.activate(prepared).await
-            })
-            .await
+            if let Err(error) =
+                run_runtime_activation(&activation_gate, &execution_id, "session", async {
+                    self.sessions.activate(prepared).await
+                })
+                .await
             {
-                Ok(()) => activated_sessions.push(node_execution_id.clone()),
-                Err(error) => {
-                    log::warn!(
-                        "workflow {execution_id}: NodeExecution '{node_execution_id}' failed to activate: {error}"
-                    );
-                    session_failures.push((node_execution_id.clone(), error));
-                }
+                log::warn!(
+                    "workflow {execution_id}: NodeExecution '{node_execution_id}' failed to activate: {error}"
+                );
+                session_failures.push((node_execution_id.clone(), error));
             }
         }
         for continuation in &continuations {
@@ -240,25 +229,11 @@ impl ExecutionProgressUsecase {
                 })
                 .await
             {
-                session_failures.push((continuation.origin().target().clone(), error));
+                session_failures.push((continuation.node_execution_id().clone(), error));
             }
         }
         drop(activation_guard);
         drop(activation_gate);
-        for node_execution_id in activated_sessions {
-            let injection = self
-                .load_control_plane_execution(&execution_id)
-                .await?
-                .and_then(|execution| execution.pending_delegate_injection(&node_execution_id));
-            if let Some(injection) = injection {
-                self.inject_delegate(
-                    &execution_id,
-                    &injection,
-                    DelegateInjectionOrigin::Automatic,
-                )
-                .await?;
-            }
-        }
         for (node_execution_id, error) in session_failures {
             self.record_node_start_failure(&execution_id, &node_execution_id, &error, &mut failed)
                 .await?;
@@ -328,7 +303,7 @@ impl ExecutionProgressUsecase {
 
     /// 続きの指示 `continuation` を、宛先の Session に渡す（`NodeSessionService::dispatch_continuation`）。
     ///
-    /// delegate の child の結果と、会話を引き継いだ Session への今回の呼び出しの指示の、どちらもこの手順で渡す。
+    /// 会話を引き継いだ Session への今回の呼び出しの指示を、この手順で渡す。
     /// プロセスを同じ会話で起こすこと、Session がすでに受け付けた指示ではプロセスを起こさないこと、
     /// Session をいま使っている NodeExecution が指示の対象であることの確かめは、どれもその操作が行う。
     /// 引き継いだ Session の接続は、呼び出し元が先に記録している。接続を記録した後、Session が指示を
@@ -412,7 +387,7 @@ impl ExecutionProgressUsecase {
         &self,
         execution_id: &str,
         worktree_path: &str,
-        starts: Vec<NodePreparation>,
+        starts: Vec<NodeStart>,
     ) -> Result<PreparedNodes, WorkflowError> {
         let gate = self.activation_gate(execution_id).await;
         let guard = gate.lock.lock().await;
@@ -443,11 +418,11 @@ impl ExecutionProgressUsecase {
                 }
             }
             let composite = match start {
-                NodePreparation::Leaf(leaf) => {
+                NodeStart::Leaf(leaf) => {
                     prepared.leaves.push(leaf);
                     continue;
                 }
-                NodePreparation::Composite(composite) => composite,
+                NodeStart::PrepareComposite(composite) => composite,
             };
             let (worktree_path, decision) = match self
                 .commit_prepared_composite(execution_id, &composite.node_execution_id)
@@ -461,9 +436,7 @@ impl ExecutionProgressUsecase {
                 }
             };
             if let ExecutionAdvanceDecision::StartNodes(children) = decision {
-                let (children, injections) = NodeStart::partition(children);
                 pending.extend(children);
-                prepared.injections.extend(injections);
             }
             committed = Some(worktree_path);
         }
@@ -527,7 +500,7 @@ impl ExecutionProgressUsecase {
         &self,
         id: &str,
         path: &str,
-        starts: Vec<NodePreparation>,
+        starts: Vec<NodeStart>,
     ) -> Result<usize, WorkflowError> {
         Ok(self
             .prepare_isolated_starts(id, path, starts)

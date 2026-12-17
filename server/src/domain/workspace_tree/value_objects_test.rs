@@ -60,7 +60,6 @@ fn node(kind: WorkspaceNodeKind, status: WorkspaceNodeStatus) -> WorkspaceTreeNo
         title: "node".into(),
         status,
         status_classification: WorkspaceNodeStatusClassification::Idle,
-        delegate_waits_for_child: false,
         background_failure: false,
         activity: None,
         error_reason: None,
@@ -314,42 +313,6 @@ fn test_表示状態分類_裏の失敗は黄() {
     session.background_failure = true;
     // When
     let status = session.classify_status([]);
-    // Then
-    assert_eq!(status, WorkspaceNodeStatusClassification::Attention);
-}
-
-#[test]
-fn test_表示状態分類_delegate親は動作中の子を青として反映する() {
-    // Given
-    let mut session = node(
-        WorkspaceNodeKind::WorkflowSession,
-        WorkspaceNodeStatus::Running,
-    );
-    session.delegate_waits_for_child = true;
-    session.activity = Some(
-        crate::domain::agent_session::SessionActivity::default()
-            .observed(AgentSessionActivity::AwaitingInstruction),
-    );
-    // When
-    let status = session.classify_status([WorkspaceNodeStatusClassification::Active]);
-    // Then
-    assert_eq!(status, WorkspaceNodeStatusClassification::Active);
-}
-
-#[test]
-fn test_表示状態分類_delegate親は回答待ちの子を黄として反映する() {
-    // Given
-    let mut session = node(
-        WorkspaceNodeKind::WorkflowSession,
-        WorkspaceNodeStatus::Running,
-    );
-    session.delegate_waits_for_child = true;
-    session.activity = Some(
-        crate::domain::agent_session::SessionActivity::default()
-            .observed(AgentSessionActivity::AwaitingInstruction),
-    );
-    // When
-    let status = session.classify_status([WorkspaceNodeStatusClassification::Attention]);
     // Then
     assert_eq!(status, WorkspaceNodeStatusClassification::Attention);
 }

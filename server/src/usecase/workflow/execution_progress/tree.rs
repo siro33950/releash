@@ -1,7 +1,6 @@
 //! 実行木の続きを進め、Session を再開し、実行木の process を止める手順。
 
 use super::activation::run_runtime_activation;
-use super::delegate::DelegateInjectionOrigin;
 use super::{execution_not_found, ExecutionProgressUsecase};
 use crate::domain::workflow::entities::workflow_execution::{
     ExecutionAdvanceDecision, ExecutionTree, NodeStart, ReconciliationStep,
@@ -127,8 +126,7 @@ impl ExecutionProgressUsecase {
     /// Session の Node の会話を再開する。
     ///
     /// 再開できる attempt でなければ `WorkflowError::InvalidState` で失敗する。
-    /// プロセスを起こしてから、delegate の結果が届いていれば、それを渡す。最後に配信する。
-    /// 渡す結果を Session がすでに受理していても、プロセスは起きている。利用者は Terminal を使える。
+    /// 実行木で再開してよいかを確かめ、プロセスを起こし、最後に配信する。
     /// Node の終わりで AgentSession を止める処理が残っていれば、終わるのを待ってから起こす
     /// （[`Self::wait_session_stop`]）。待たずに起こすと、遅れて動いた止める処理が、起こしたプロセスを止める。
     pub(crate) async fn resume_session_process(
@@ -141,16 +139,12 @@ impl ExecutionProgressUsecase {
         let gate = self.activation_gate(execution_id).await;
         let guard = gate.lock.lock().await;
         let execution = self.load_execution(execution_id).await?;
-        let injection = execution.admit_session_resume(node_execution_id, session_id)?;
+        execution.admit_session_resume(node_execution_id, session_id)?;
         run_runtime_activation(&gate, execution_id, "session", async {
             self.sessions.resume(session_id, node_execution_id).await
         })
         .await?;
         drop(guard);
-        if let Some(injection) = injection {
-            self.inject_delegate(execution_id, &injection, DelegateInjectionOrigin::Resume)
-                .await?;
-        }
         let current = self.load_execution(execution_id).await?;
         self.broadcast_state(&current.worktree_path);
         Ok(())

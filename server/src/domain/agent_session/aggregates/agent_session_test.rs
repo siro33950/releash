@@ -899,17 +899,6 @@ fn test_agent_session_initial_instruction_同じsessionへの再要求を冪等�
     assert!(session.uncommitted_events().is_empty());
 }
 
-fn delegate_origin(
-    parent: &str,
-    child: &str,
-) -> crate::domain::workflow::SessionContinuationOrigin {
-    use crate::domain::workflow::{NodeExecutionId, SessionContinuationOrigin};
-    SessionContinuationOrigin::DelegateChild {
-        parent: NodeExecutionId::new(parent.into()).unwrap(),
-        child: NodeExecutionId::new(child.into()).unwrap(),
-    }
-}
-
 #[test]
 fn test_agent_session_続行指示_識別子ごとに一度だけ受理しeventを発生させる() {
     let mut session = AgentSession::create(
@@ -927,7 +916,7 @@ fn test_agent_session_続行指示_識別子ごとに一度だけ受理しevent�
         session
             .admit_continuation(&continuation(
                 "agent-session-1",
-                delegate_origin("node-execution-1", "child-1"),
+                "node-execution-1",
                 "continue"
             ))
             .unwrap(),
@@ -937,7 +926,7 @@ fn test_agent_session_続行指示_識別子ごとに一度だけ受理しevent�
         session
             .admit_continuation(&continuation(
                 "agent-session-1",
-                delegate_origin("node-execution-1", "child-1"),
+                "node-execution-1",
                 "continue"
             ))
             .unwrap(),
@@ -945,35 +934,16 @@ fn test_agent_session_続行指示_識別子ごとに一度だけ受理しevent�
     );
     assert_eq!(
         session
-            .admit_continuation(&continuation(
-                "agent-session-1",
-                delegate_origin("node-execution-1", "child-2"),
-                "continue"
-            ))
-            .unwrap(),
-        AgentSessionInitialInstructionOutcome::Admitted
-    );
-    assert_eq!(
-        session
-            .admit_continuation(&continuation(
-                "agent-session-1",
-                delegate_origin("node-execution-1", "child-1"),
-                " "
-            ))
+            .admit_continuation(&continuation("agent-session-1", "node-execution-1", " "))
             .unwrap_err(),
         AgentSessionInitialInstructionError::EmptyInstruction
     );
 
     assert_eq!(
         session.uncommitted_events(),
-        &[
-            AgentSessionLifecycleEvent::ContinuationAdmitted {
-                request_id: "workflow-delegate-continuation-agent-session-1-child-1".into()
-            },
-            AgentSessionLifecycleEvent::ContinuationAdmitted {
-                request_id: "workflow-delegate-continuation-agent-session-1-child-2".into()
-            },
-        ]
+        &[AgentSessionLifecycleEvent::ContinuationAdmitted {
+            request_id: "workflow-call-continuation-agent-session-1-node-execution-1".into()
+        },]
     );
 }
 
@@ -993,7 +963,7 @@ fn test_agent_session_続行指示_session起動由来では拒否する() {
         session
             .admit_continuation(&continuation(
                 "agent-session-1",
-                delegate_origin("node-execution-1", "child-1"),
+                "node-execution-1",
                 "continue"
             ))
             .unwrap_err(),
@@ -1591,7 +1561,7 @@ fn test_セッションの復元_復元後に再開と終了を記録すると�
 }
 
 #[test]
-fn test_delegate_追加入力は開いているworkflow_sessionだけが受け取れる() {
+fn test_続行指示_追加入力は開いているworkflow_sessionだけが受け取れる() {
     // Given
     for workflow in [false, true] {
         let location = if workflow {
@@ -1609,7 +1579,7 @@ fn test_delegate_追加入力は開いているworkflow_sessionだけが受け�
         )
         .unwrap();
         // When / Then
-        let request = continuation("agent", delegate_origin("node", "child"), "next");
+        let request = continuation("agent", "node", "next");
         if workflow {
             assert!(matches!(
                 session.continuation_delivery(&request),
@@ -1626,11 +1596,6 @@ fn test_delegate_追加入力は開いているworkflow_sessionだけが受け�
             assert_eq!(
                 session.admit_continuation(&request),
                 Ok(AgentSessionInitialInstructionOutcome::AlreadyAdmitted)
-            );
-            let request = continuation("agent", delegate_origin("node", "next-child"), "next");
-            assert_eq!(
-                session.admit_continuation(&request),
-                Err(AgentSessionInitialInstructionError::NotOpen)
             );
         }
     }
@@ -1880,7 +1845,7 @@ fn test_続行指示_以前の宛先か別のセッションなら受理しな�
         AgentSession::restore(tree.session_fields("agent", &context).unwrap()).unwrap();
     assert_eq!(session.tree_location(), &workflow_location("tree", "next"));
     for (id, target) in [("agent", "previous"), ("other", "next")] {
-        let request = continuation(id, delegate_origin(target, "child"), "continue");
+        let request = continuation(id, target, "continue");
         // When
         let delivery = session.continuation_delivery(&request);
         let admission = session.admit_continuation(&request);

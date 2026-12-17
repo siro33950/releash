@@ -199,30 +199,26 @@ final class ThreadPanelViewTests: XCTestCase {
     var past = Releash_Client_V1_WorkspacePastAttempt()
     past.node.sessionID = "past"
     past.node.processPresence.value = .live
-    past.node.children.items = [
-      .with {
-        $0.node.sessionID = "past-child"
-        $0.node.processPresence.value = .live
-      }
-    ]
     var stopped = Releash_Client_V1_WorkspacePastAttempt()
     stopped.node.sessionID = "stopped"
     stopped.node.processPresence.value = .confirmedAbsent
     current.node.pastAttempts.items = [past, stopped]
+    var group = Releash_Client_V1_WorkspaceTreeItem()
+    group.fanout.children.items = [current]
     let model = AppModel()
     model.repositories = [
       .with {
         $0.worktrees.items = [
           .with {
             $0.path = "/repo"
-            $0.snapshot.nodes.items = [current]
+            $0.snapshot.nodes.items = [group]
           }
         ]
       }
     ]
     let view = ThreadPanelView(model: model, worktree: "/repo")
     // Then
-    XCTAssertEqual(view.openSessions.map(\.sessionID), ["past", "past-child"])
+    XCTAssertEqual(view.openSessions.map(\.sessionID), ["past"])
   }
 
   @MainActor func test_Thread操作_RPCの宛先と本文と送信IDを渡す() async throws {

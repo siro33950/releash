@@ -2,7 +2,7 @@ use super::test_helpers::execution_from_definition as execution;
 use super::test_helpers::*;
 use super::*;
 use crate::domain::workflow::entities::workflow_execution::test_helpers::definition_fixture as fixture;
-use crate::domain::workflow::{NodeDefinition, NodeKind, WorkflowDefinitionContent};
+use crate::domain::workflow::{NodeDefinition, NodeKind, WorkflowDefinitionContent, WorkflowError};
 
 use crate::domain::workflow::services::test_helpers::execution_id as test_execution_id;
 
@@ -30,6 +30,28 @@ fn restored_tree(state: RuntimeExecutionState) -> ExecutionTree {
         }
     }
     tree
+}
+
+#[test]
+fn test_成果の提出_対象の実行がなければ消失した実行のidを返す() {
+    // Given
+    let mut tree = restored_tree(RuntimeExecutionState::Running);
+    // When
+    let result = tree.apply_submitted_output(
+        "main".into(),
+        &test_execution_id("missing"),
+        1,
+        None,
+        "result".into(),
+        WorkflowValue::String("output".into()),
+        None,
+        10.0,
+    );
+    // Then
+    assert_eq!(
+        result.unwrap_err(),
+        WorkflowError::invalid_state("node execution 'missing' disappeared during Submit")
+    );
 }
 
 #[test]
@@ -125,7 +147,7 @@ fn test_単独session_node完了事実は子nodeで拒否される() {
         "child".into(),
         NodeKindName::Session,
         1,
-        Some(ExecutionParentRef::delegate_child(test_execution_id(
+        Some(ExecutionParentRef::sequence_child(test_execution_id(
             "root",
         ))),
         NodeExecutionId::new("child".into()).unwrap(),
@@ -1571,11 +1593,30 @@ fn test_session再開_プロセスが居るか不明なnodeとsession以外と�
     // When / Then
     assert!(matches!(
         tree.admit_session_resume(&leaf.node_execution_id, "session-1"),
-        Ok(None)
+        Ok(())
     ));
-    assert!(tree
-        .admit_session_resume(&leaf.node_execution_id, "another-session")
-        .is_err());
+    for (execution, id, expected) in [
+        (
+            &tree,
+            leaf.node_execution_id.clone(),
+            "Session attempt cannot be resumed",
+        ),
+        (
+            &command,
+            command_leaf.node_execution_id.clone(),
+            "Session attempt cannot be resumed",
+        ),
+        (
+            &tree,
+            test_execution_id("missing"),
+            "Session attempt no longer exists",
+        ),
+    ] {
+        assert_eq!(
+            execution.admit_session_resume(&id, "another-session"),
+            Err(WorkflowError::invalid_state(expected))
+        );
+    }
     for presence in [P::Live, P::Unknown] {
         assert_eq!(
             tree.session_resume_action(
@@ -4185,7 +4226,7 @@ fn test_会話の引き継ぎ_前のsessionと作業場所を継ぎ実行木の�
             .unwrap();
         match (recoverable, exists, &launch) {
             (true, true, InheritedSessionLaunch::Continue(call)) => {
-                assert_eq!(call.origin().target(), &next.node_execution_id)
+                assert_eq!(call.node_execution_id(), &next.node_execution_id)
             }
             (_, false, InheritedSessionLaunch::WorktreeUnavailable(reason)) => {
                 assert_eq!(launch.inheriting_node(), Some(&next.node_execution_id));
@@ -4220,7 +4261,7 @@ fn test_会話の引き継ぎ_前のsessionと作業場所を継ぎ実行木の�
         panic!("expected continuation")
     };
     assert_eq!(continuation.session_id, "shared");
-    assert_eq!(continuation.origin().target(), &next.node_execution_id);
+    assert_eq!(continuation.node_execution_id(), &next.node_execution_id);
     assert!(!tree.awaits_call_instruction(&next.node_execution_id));
     let fact = tree
         .attach_inherited_session(&next.node_execution_id, 5.0)
@@ -4238,15 +4279,17 @@ fn test_会話の引き継ぎ_前のsessionと作業場所を継ぎ実行木の�
     assert_eq!(restarts, vec![NodeStart::Leaf(next.clone())]);
     // When: 同じ呼び出しの指示を受け付けた事実を再生する。
     use crate::domain::workflow::value_objects::SessionContinuationAdmittedFact;
-    use crate::domain::workflow::{NodeFactRecord, SessionContinuationOrigin};
+    use crate::domain::workflow::NodeFactRecord;
     tree.record_replayed_fact(&NodeFactRecord {
         meta: fact.meta,
         seq: 7,
         timestamp_ms: 7000,
         fact: NodeFact::SessionContinuationAdmitted(SessionContinuationAdmittedFact {
             session_id: "shared".into(),
-            request_id: SessionContinuationOrigin::Call(next.node_execution_id.clone())
-                .request_id("shared"),
+            request_id: SessionContinuationAdmittedFact::call_request_id(
+                "shared",
+                &next.node_execution_id,
+            ),
         }),
     });
     // Then

@@ -71,12 +71,6 @@ pub(crate) struct TestSessions {
     pub(crate) activated: StdMutex<Vec<String>>,
     pub(crate) rolled_back: StdMutex<Vec<String>>,
     pub(crate) recovered: StdMutex<Vec<String>>,
-    pub(crate) continuations: StdMutex<Vec<(String, String)>>,
-    pub(crate) admitted_continuations: StdMutex<std::collections::BTreeSet<(String, String)>>,
-    pub(crate) continuation_fails: AtomicBool,
-    pub(crate) block_continuation: AtomicBool,
-    pub(crate) continuation_entered: tokio::sync::Notify,
-    pub(crate) continuation_release: tokio::sync::Notify,
     pub(crate) recovery_fails: AtomicBool,
     pub(crate) recovery_started: StdMutex<Option<tokio::sync::oneshot::Sender<()>>>,
     pub(crate) stop_fails: AtomicBool,
@@ -139,33 +133,8 @@ impl NodeSessionService for TestSessions {
         &self,
         continuation: &releashd::test_support::integration::workflow::SessionContinuation,
     ) -> Result<(), WorkflowError> {
-        let session_id = continuation.session_id();
-        let origin = continuation.origin();
-        self.resume(session_id, origin.target()).await?;
-        let instruction = continuation.instruction();
-        if self.block_continuation.load(Ordering::SeqCst) {
-            self.continuation_entered.notify_one();
-            self.continuation_release.notified().await;
-        }
-        if self.continuation_fails.load(Ordering::SeqCst) {
-            return Err(WorkflowError::AgentSessionRejected(
-                "continuation failed".into(),
-            ));
-        }
-        // 本物の port と同じく child ごとに一度だけ受理する。
-        if !self
-            .admitted_continuations
-            .lock()
-            .unwrap()
-            .insert((session_id.to_string(), origin.request_id(session_id)))
-        {
-            return Ok(());
-        }
-        self.continuations
-            .lock()
-            .unwrap()
-            .push((session_id.into(), instruction.into()));
-        Ok(())
+        self.resume(continuation.session_id(), continuation.node_execution_id())
+            .await
     }
 
     async fn resume(

@@ -675,20 +675,10 @@ pub mod sessions {
     pub use crate::domain::agent_session::repository::AgentSessionRepository;
     pub use crate::domain::agent_session::repository::AgentSessionRepositoryError;
     pub use crate::domain::agent_session::repository::VersionedAgentSession;
+    pub use crate::domain::agent_session::test_helpers::resume_launch;
     pub use crate::domain::agent_session::test_helpers::{
         launch_with_options, resume_with_options,
     };
-    pub fn delegate_origin(
-        parent: &str,
-        child: &str,
-    ) -> crate::domain::workflow::SessionContinuationOrigin {
-        use crate::domain::workflow::{NodeExecutionId, SessionContinuationOrigin};
-        SessionContinuationOrigin::DelegateChild {
-            parent: NodeExecutionId::new(parent.into()).unwrap(),
-            child: NodeExecutionId::new(child.into()).unwrap(),
-        }
-    }
-    pub use crate::domain::agent_session::test_helpers::resume_launch;
     pub use crate::usecase::agent_session::agent_session_history::AgentSessionHistoryCandidateDto;
     pub use crate::usecase::agent_session::agent_session_history::AgentSessionHistoryPageDto;
     pub use crate::usecase::agent_session::agent_session_history::AgentSessionHistoryQueryError;
@@ -957,7 +947,7 @@ pub mod workflow {
             .await
     }
     pub use crate::domain::workflow::entities::workflow_execution::{
-        NodePreparation, ReconciliationStep, SubmittedOutput,
+        ReconciliationStep, SubmittedOutput,
     };
 
     pub use crate::adaptor::gateway::workflow::runtime_command_gateway::{
@@ -1016,8 +1006,6 @@ pub mod workflow {
             crate::usecase::workflow::test_helpers::definition(workflow),
         );
     }
-
-    pub use crate::usecase::workflow::execution_progress::TestDelegateInjectionOrigin as DelegateInjectionOrigin;
 
     pub use crate::adaptor::gateway::workflow::workflow_host::command_env;
     pub use crate::domain::workflow::{CommandExit, CommandLaunch, CommandProcessService};
@@ -1195,7 +1183,6 @@ pub mod workflow {
     pub use crate::adaptor::gateway::workflow::worktree_gateway::RepositoryIsolatedWorktreeGateway;
     pub use crate::adaptor::presenter::workflow::workflow_execution_to_view;
     pub use crate::domain::agent_session::ConversationContinuity;
-    pub use crate::domain::workflow::entities::workflow_execution::delegate::DelegateInjection;
     pub use crate::domain::workflow::entities::workflow_execution::AppliedNodeCompletionHandshake;
     pub use crate::domain::workflow::entities::workflow_execution::ExecutionAdvanceDecision;
     pub use crate::domain::workflow::entities::workflow_execution::ExecutionTree as workflow_execution_ExecutionTree;
@@ -1210,7 +1197,7 @@ pub mod workflow {
         SessionContinuation, SessionResumeOwner,
     };
     pub use crate::domain::workflow::entities::workflow_execution::{
-        AttemptRestartGrounds, LeafLaunch,
+        AttemptRestartGrounds, InheritedSessionLaunch, InheritedSessionStart, LeafLaunch,
     };
     pub use crate::domain::workflow::error::{WorkflowError, WorkflowTechnicalFailure};
     pub use crate::domain::workflow::gateway::ManagedWorktreeService;
@@ -1232,10 +1219,8 @@ pub mod workflow {
     pub use crate::domain::workflow::services::routing::RouteDecision;
     pub use crate::domain::workflow::services::secret_masker::mask_sensitive_text;
     pub use crate::domain::workflow::services::test_helpers::{
-        composite_dynamic_fanout_facts, composite_routing_facts, delegated_routing_facts,
-        isolated_delegate_facts, isolated_session_timestamp_facts, retried_delegate_parent_facts,
+        composite_dynamic_fanout_facts, composite_routing_facts, isolated_session_timestamp_facts,
         scoped_dynamic_fanout_facts, session_timestamp_facts, sibling_sequence_timestamp_facts,
-        stop_first_delegate_facts,
     };
     pub use crate::domain::workflow::services::validation::validate;
     pub use crate::domain::workflow::services::validation::ValidationError;
@@ -1254,7 +1239,6 @@ pub mod workflow {
     pub use crate::domain::workflow::value_objects::definition::Rule;
     pub use crate::domain::workflow::value_objects::definition::SchemaDef;
     pub use crate::domain::workflow::value_objects::definition::SequenceSpec;
-    pub use crate::domain::workflow::value_objects::definition::SessionDelegate;
     pub use crate::domain::workflow::value_objects::definition::SessionPermission;
     pub use crate::domain::workflow::value_objects::definition::SessionSpec;
     pub use crate::domain::workflow::value_objects::definition::WorkflowSourceFormat;
@@ -1309,7 +1293,6 @@ pub mod workflow {
     pub use crate::domain::workflow::value_objects::worktree_origin::IsolatedWorktree;
     pub use crate::domain::workflow::{
         NodeDefinitionId, NodeExecutionId, PendingNodeFact, ResolvedWorkflowDefinition,
-        SessionContinuationOrigin,
     };
     pub use crate::usecase::workflow::command::approval::ApprovalCommand;
     pub use crate::usecase::workflow::command::retry_node::ResumeSessionCommand;

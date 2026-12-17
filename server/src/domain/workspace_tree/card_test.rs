@@ -395,13 +395,6 @@ fn test_カード集計_ループ再訪とその子とfanoutの別項目をす�
     for (execution, name, kind, attempt, parent) in [
         ("s1", "session", NodeKindName::Session, 1, None),
         ("s2", "session", NodeKindName::Session, 2, None),
-        (
-            "delegated",
-            "delegated",
-            NodeKindName::Session,
-            1,
-            Some(ExecutionParentRef::delegate_child(test_execution_id("s1"))),
-        ),
         ("c1", "command", NodeKindName::Command, 1, None),
         ("c2", "command", NodeKindName::Command, 2, None),
         ("seq1", "sequence", NodeKindName::Sequence, 1, None),
@@ -498,7 +491,7 @@ fn test_カード集計_ループ再訪とその子とfanoutの別項目をす�
     // When
     let rows = tree.card_executions();
     // Then
-    assert_eq!(rows[0].1.node_count(), 11);
+    assert_eq!(rows[0].1.node_count(), 10);
     assert_eq!(
         rows[0]
             .1
@@ -509,7 +502,6 @@ fn test_カード集計_ループ再訪とその子とfanoutの別項目をす�
         [
             "s1",
             "s2",
-            "delegated",
             "c1",
             "c2",
             "seq1-session",
@@ -520,138 +512,6 @@ fn test_カード集計_ループ再訪とその子とfanoutの別項目をす�
             "item0-retry"
         ]
     );
-}
-
-#[test]
-fn test_カード集計_delegateの各発火と入れ子の部分木を数える() {
-    use crate::domain::workflow::ExecutionParentRef;
-    // Given
-    for kind in [
-        NodeKindName::Session,
-        NodeKindName::Command,
-        NodeKindName::Sequence,
-        NodeKindName::Fanout,
-    ] {
-        let mut tree = WorkspaceTree::empty("/repo");
-        let mut facts = vec![
-            WorkspaceStructureFact::WorkflowStarted {
-                execution_id: "00000000-0000-4000-8000-000000001204".into(),
-                workflow_name: "review".into(),
-                worktree_path: "/repo".into(),
-
-                timestamp: 1.0,
-            },
-            WorkspaceStructureFact::NodeStarted {
-                dynamic_fanout: false,
-                execution_id: "00000000-0000-4000-8000-000000001204".into(),
-                node_execution_id: "parent".into(),
-                node_name: "parent".into(),
-                kind: NodeKindName::Session,
-                attempt: 1,
-                parent: None,
-                timestamp: 2.0,
-            },
-        ];
-        for attempt in 1..=2 {
-            let child = format!("child-{attempt}");
-            facts.push(WorkspaceStructureFact::NodeStarted {
-                dynamic_fanout: false,
-                execution_id: "00000000-0000-4000-8000-000000001204".into(),
-                node_execution_id: child.clone(),
-                node_name: "child".into(),
-                kind,
-                attempt,
-                parent: Some(ExecutionParentRef::delegate_child(test_execution_id(
-                    "parent",
-                ))),
-                timestamp: 3.0,
-            });
-            if kind == NodeKindName::Command {
-                continue;
-            }
-            let session = if kind == NodeKindName::Session {
-                child.clone()
-            } else {
-                let session = format!("session-{attempt}");
-                facts.push(WorkspaceStructureFact::NodeStarted {
-                    dynamic_fanout: false,
-                    execution_id: "00000000-0000-4000-8000-000000001204".into(),
-                    node_execution_id: session.clone(),
-                    node_name: "session".into(),
-                    kind: NodeKindName::Session,
-                    attempt: 1,
-                    parent: Some(if kind == NodeKindName::Sequence {
-                        ExecutionParentRef::sequence_child(test_execution_id(&child))
-                    } else {
-                        ExecutionParentRef::fanout_child(test_execution_id(&child), Some(0), 0)
-                    }),
-                    timestamp: 4.0,
-                });
-                session
-            };
-            for nested_attempt in 1..=2 {
-                let nested = format!("nested-{attempt}-{nested_attempt}");
-                facts.extend([
-                    WorkspaceStructureFact::NodeStarted {
-                        dynamic_fanout: false,
-                        execution_id: "00000000-0000-4000-8000-000000001204".into(),
-                        node_execution_id: nested.clone(),
-                        node_name: "nested".into(),
-                        kind: NodeKindName::Command,
-                        attempt: nested_attempt,
-                        parent: Some(ExecutionParentRef::delegate_child(test_execution_id(
-                            &session,
-                        ))),
-                        timestamp: 5.0,
-                    },
-                    WorkspaceStructureFact::NodeCompleted {
-                        execution_id: "00000000-0000-4000-8000-000000001204".into(),
-                        node_execution_id: nested,
-                        timestamp: 6.0,
-                    },
-                ]);
-            }
-            facts.extend([
-                WorkspaceStructureFact::NodeAgentBound {
-                    execution_id: "00000000-0000-4000-8000-000000001204".into(),
-                    node_execution_id: session.clone(),
-                    session_id: format!("agent-{attempt}"),
-                    timestamp: 4.0,
-                },
-                WorkspaceStructureFact::NodeActivityProjected {
-                    execution_id: "00000000-0000-4000-8000-000000001204".into(),
-                    node_execution_id: session.clone(),
-                    activity: Default::default(),
-                },
-                WorkspaceStructureFact::NodeCompleted {
-                    execution_id: "00000000-0000-4000-8000-000000001204".into(),
-                    node_execution_id: session,
-                    timestamp: 6.0,
-                },
-            ]);
-        }
-        WorkspaceTreeProjector::project(&mut tree, facts).unwrap();
-        tree.record_executions(vec![WorkspaceExecution {
-            unreadable_reason: None,
-            started_at: 0.0,
-            execution_id: "00000000-0000-4000-8000-000000001204".into(),
-            launched_as: ExecutionTreeLaunch::Workflow,
-            worktree_path: "/repo".into(),
-            workflow_name: "review".into(),
-            status: ExecutionStatus::Running,
-            updated_at: 6.0,
-            archive: None,
-            session: None,
-        }]);
-        tree.observe_background_failure("parent", "needs attention");
-        // When
-        let rows = tree.card_executions();
-        // Then
-        assert_eq!(
-            rows[0].1.node_count(),
-            if kind == NodeKindName::Command { 3 } else { 7 }
-        );
-    }
 }
 
 #[test]
@@ -683,40 +543,29 @@ fn test_カード集計_retry履歴とその部分木を除き置き換え後の
                 parent: None,
                 timestamp: 2.0,
             });
-            if kind == NodeKindName::Command {
+            if matches!(kind, NodeKindName::Session | NodeKindName::Command) {
                 continue;
             }
-            let session = format!("{id}-session");
-            facts.push(WorkspaceStructureFact::NodeStarted {
-                dynamic_fanout: false,
-                execution_id: "00000000-0000-4000-8000-000000001204".into(),
-                node_execution_id: session.clone(),
-                node_name: "session".into(),
-                kind: NodeKindName::Session,
-                attempt: 1,
-                parent: Some(match kind {
-                    NodeKindName::Session => {
-                        ExecutionParentRef::delegate_child(test_execution_id(id))
-                    }
-                    NodeKindName::Sequence => {
-                        ExecutionParentRef::sequence_child(test_execution_id(id))
-                    }
-                    _ => ExecutionParentRef::fanout_child(test_execution_id(id), Some(0), 0),
-                }),
-                timestamp: 3.0,
-            });
-            facts.push(WorkspaceStructureFact::NodeStarted {
-                dynamic_fanout: false,
-                execution_id: "00000000-0000-4000-8000-000000001204".into(),
-                node_execution_id: format!("{id}-command"),
-                node_name: "command".into(),
-                kind: NodeKindName::Command,
-                attempt: 1,
-                parent: Some(ExecutionParentRef::delegate_child(test_execution_id(
-                    session,
-                ))),
-                timestamp: 4.0,
-            });
+            for (slot, name, child_kind) in [
+                (0, "session", NodeKindName::Session),
+                (1, "command", NodeKindName::Command),
+            ] {
+                let parent = if kind == NodeKindName::Sequence {
+                    ExecutionParentRef::sequence_child(test_execution_id(id))
+                } else {
+                    ExecutionParentRef::fanout_child(test_execution_id(id), None, slot)
+                };
+                facts.push(WorkspaceStructureFact::NodeStarted {
+                    dynamic_fanout: false,
+                    execution_id: "00000000-0000-4000-8000-000000001204".into(),
+                    node_execution_id: format!("{id}-{name}"),
+                    node_name: name.into(),
+                    kind: child_kind,
+                    attempt: 1,
+                    parent: Some(parent),
+                    timestamp: 3.0 + slot as f64,
+                });
+            }
         }
         facts.extend([
             WorkspaceStructureFact::NodeCompleted {
@@ -746,9 +595,7 @@ fn test_カード集計_retry履歴とその部分木を除き置き換え後の
         // When
         let rows = tree.card_executions();
         // Then
-        let expected = if kind == NodeKindName::Session {
-            vec!["current", "current-session", "current-command"]
-        } else if kind == NodeKindName::Command {
+        let expected = if matches!(kind, NodeKindName::Session | NodeKindName::Command) {
             vec!["current"]
         } else {
             vec!["current-session", "current-command"]

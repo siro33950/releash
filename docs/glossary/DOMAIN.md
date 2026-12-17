@@ -16,14 +16,14 @@ Releash のドメイン横断ユビキタス言語を定義する。この文書
 | WorkflowExecution | WorkflowDefinition から開始された1本の実行木 | workflow / Worktree |
 | NodeDefinition | Node の Interface、kind 固有設定、completion の定義 | workflow / WorkflowDefinition |
 | NodeExecution | NodeDefinition または単独 Session の一回の実行インスタンス | workflow / execution tree |
-| Session | provider CLI と継続対話し、delegate の child を部分木として持てる Node | workflow |
+| Session | provider CLI と継続対話する Node | workflow |
 | Command | 非対話 command を一度実行する葉 Node | workflow |
 | Fanout | children を並列に束ねる合成 Node | workflow |
 | Sequence | children を時系列に束ね、辺を所有する合成 Node | workflow |
-| completion | Node の完了に対する要求の集合。`require: approval` で承認、Session の `delegate` で同一会話内の続行条件を要求する。併記は and で、要求を省略すると本来の完了条件を使う | NodeDefinition / NodeExecution |
+| completion | Node の完了に対する要求の集合。`require: approval` で承認を要求する。要求を省略すると本来の完了条件を使う | NodeDefinition / NodeExecution |
 | 実行木（execution tree） | 実際に開始した NodeExecution が作る再帰木 | Worktree |
 | 辺（edge） | Node completion 後の進行先。Sequence の children エントリが所有する | Sequence |
-| 述語（Predicate） | 辺と completion の判断に使う真偽値の論理式。原子は Artifact の required boolean field への参照で、`and` / `or` で合成する | workflow |
+| 述語（Predicate） | 辺の判断に使う真偽値の論理式。原子は Artifact の required boolean field への参照で、`and` / `or` で合成する | workflow |
 | Artifact | NodeExecution 間で生成・参照される確定した判断材料 | workflow |
 | Contract | input / Artifact を検証する名前付き schema | WorkflowDefinition |
 | Facet | Session の prompt 構成に使う再利用可能な補助部品 | workflow |
@@ -119,15 +119,13 @@ Operation Surface は domain state を所有しない。同じ backend usecase �
 
 WorkflowExecution は木全体の `Running` / `Completed` を所有する。NodeExecution は `Running` / `WaitingApproval` / `Completed` と completion signal を所有する。新しい attempt が古い実行を置き換えると、古い実行は `Completed` になり、新しい実行の ID を保持する。プロセスの在否は状態と別に読み取り、終わっていない Node のプロセスが居ない場合は介入待ちとして分類する。workflow aggregate だけが transition を決める。
 
-Session の delegate は、親 Session が所有する同一 session 継続機構である。Artifact の提出を起点に child を実行し、結果により親の続行・完了を決める。child の NodeExecution は親 Session の部分木であり、発火ごとに新しい NodeExecution と attempt を持つ。親の NodeExecution・attempt・AgentSession は維持する。child の結果、発火回数、注入済みの事実から続行状態を導出し、親 Artifact の `child` は engine が管理する。
-
 ## Session の会話とプロセス
 
 同じ実行木で同じ定義の `singleton` の Session を呼び直すと、親の Sequence を実行し直した場合も、最初の会話と作業場所を引き継ぐ。隔離した worktree も作り直さない。`items` のある Fanout では item ごとに会話を分け、Fanout を実行し直すと新しい会話を始める。サーバは Node の完了時に、この Session のプロセスを止める。実行木の完了時には、利用者が Terminal を開いて起こしたプロセスを止めず、アーカイブ時に止める。次に呼ばれたときにプロセスが居なければ、同じ会話でプロセスを起こす。`transient` では呼び出しごとに会話を始め、Node の完了時にプロセスを止める。
 
 呼び出しごとに行と Artifact が残る。同じ会話を引き継ぐ行の Terminal は、過去の行も含めて現在の会話と一つのプロセスを開く。会話を作り直すと、過去の行も新しい会話を指す。初回だけ facet の指示を送り、以後は今回の入力と提出手順を送る。サーバは受け付けを記録してから書き込む。再起動後は未受付の入力だけを届ける。提出した応答が終わると今回の Node が完了する。提出せずに応答を終えると介入待ちになる。
 
-Resume 操作はない。サーバが不在のプロセスを起こすのは、アーカイブされていない Session の Terminal を開くとき、または workflow が再呼び出しの入力か委任結果を渡すときだけである。再開には定義の model と権限を使う。単独の Session も含め、プロセスが消えると青は黄になり、緑と黄は変わらない。起動後も次の活動までその色を保つ。
+Resume 操作はない。サーバが不在のプロセスを起こすのは、アーカイブされていない Session の Terminal を開くとき、または workflow が再呼び出しの入力を渡すときだけである。再開には定義の model と権限を使う。単独の Session も含め、プロセスが消えると青は黄になり、緑と黄は変わらない。起動後も次の活動までその色を保つ。
 
 provider の会話記録がなければ、singleton の再起動では新しい会話を始める。worktree を失うと再呼び出しは進まない。
 

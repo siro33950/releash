@@ -28,7 +28,6 @@ fn overview_tree(
         process_presence: Default::default(),
         status_classification:
             crate::domain::workspace_tree::WorkspaceNodeStatusClassification::Idle,
-        delegate_waits_for_child: false,
         background_failure: false,
         activity: None,
         error_reason: None,

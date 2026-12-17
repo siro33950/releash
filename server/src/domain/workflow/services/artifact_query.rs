@@ -391,7 +391,7 @@ impl<'a> ArtifactQuery<'a> {
                         .is_some_and(|record| {
                             definition_id(record)
                                 .and_then(|id| query.workflow.node(id))
-                                .is_some_and(ResolvedNodeDefinition::has_child_executions)
+                                .is_some_and(ResolvedNodeDefinition::is_composite)
                         })
                     {
                         return Err(WorkflowError::CorruptStoredState(format!(
@@ -433,7 +433,7 @@ impl<'a> ArtifactQuery<'a> {
         if definition.kind_name() != start.meta.kind {
             return Ok(None);
         }
-        if definition.has_child_executions() {
+        if definition.is_composite() {
             return self.composite_artifact(start, definition, before);
         }
         let records: Vec<_> = self.by_node[start.meta.node_execution_id.as_str()]
@@ -491,7 +491,7 @@ impl<'a> ArtifactQuery<'a> {
         {
             if definition_id(child)
                 .and_then(|id| self.workflow.node(id))
-                .is_some_and(ResolvedNodeDefinition::has_child_executions)
+                .is_some_and(ResolvedNodeDefinition::is_composite)
             {
                 observations.push(Observation::Fact(child));
                 if let Some(output) = self.node_artifact(child, before)? {

@@ -51,7 +51,7 @@ nodes:
 
 | 種別 | 役割 | 形 |
 | --- | --- | --- |
-| Session | provider CLI と継続対話する Node。delegate の子を持てる | `session:` |
+| Session | provider CLI と継続対話する Node | `session:` |
 | Command | shell command を一度実行する葉 Node | `command:` |
 | Fanout | children を並列に束ねる合成子 | `fanout:` |
 | Sequence | children を時系列に束ねる合成子 | `sequence:` |
@@ -66,10 +66,10 @@ Node 共通 field は kind block と同じ階層に書く。
 | --- | --- |
 | `input` | Node が受け取るパラメータのリスト。文字列は型なし、`- name: Contract` は型あり |
 | `artifact` | Node が産出する Artifact の Contract 名。Sequence / Fanout には宣言しない |
-| `completion` | Node の完了に対する要求の map。`require: approval` で承認を要求する。`delegate` は Session の同一会話内の続行条件を指定する。要求しない場合は `completion` を省略する |
+| `completion` | Node の完了に対する要求の map。`require: approval` で承認を要求する。要求しない場合は `completion` を省略する |
 | `worktree` | `shared` / `isolated`。省略時は `shared` で、親の実行worktreeを継承する |
 
-`input` と `artifact` は Node の Interface であり、`inputs` は children エントリまたは Session の `completion.delegate` に置く配線である。本文はパラメータ名を参照し、供給元 Node 名は配線にだけ現れる。
+`input` と `artifact` は Node の Interface であり、`inputs` は children エントリに置く配線である。本文はパラメータ名を参照し、供給元 Node 名は配線にだけ現れる。
 
 ```yaml
 nodes:
@@ -173,7 +173,12 @@ Session が専用の隔離 worktree を持つ場合は、フォルダがなく�
 
 サーバが Session を用意した後にプロセスの起動に失敗した Node は、Retry できない。
 Node の詳細には、押せない状態で Retry が表示される。
-利用者がその行から Terminal を開くと、サーバは「[Session の delegate](#session-の-delegate)」にある会話の記録か作業場所がない場合の規則に従って再開方法を決める。
+利用者がその行から Terminal を開くと、サーバは次の段落にある、会話の記録か作業場所がない場合の規則に従って再開方法を決める。
+
+利用者が Terminal を開いたときに provider の会話の記録か作業場所がなければ、サーバは実行中の実行木の未完了 Node に限り、新しい attempt で最初の指示を送る。
+ただし、Session が親や実行木の worktree を使い、その worktree が失われている場合は、新しい attempt でも作業場所を確保できない。
+この場合、サーバは新しい attempt を作らず、Terminal に会話を再開できないことを表示する。
+利用者が worktree を戻して Terminal を開くと、サーバはその時点の会話の記録と worktree の有無で再開方法を決め直す。
 
 ### Fanout
 
@@ -280,13 +285,11 @@ review:
 
 `completion` を省略した Session は、同一 Node attempt の Submit と provider Stop の二信号が揃ったときに完了する。順序は問わず、一方だけでは完了しない。`completion` に `require: approval` を宣言すると二信号が揃った後に WaitingApproval となり、人間の Approve で完了する。
 
-Session に `completion.delegate` を指定すると、Artifact 提出を起点に child を実行して同じ会話で続行できる。受理条件、評価と上限は次の completion 節に従う。
-
 ### completion
 
 `completion` は全4種の Node で宣言できる要求の map である。`require: approval` は本来の完了条件を満たした後に WaitingApproval となり、人間が承認するまで完了を保留する。要求しない場合は `completion` を省略し、本来の完了条件を満たした時点で完了する。
 
-`completion` を書く場合は要求を一つ以上持つ。空 map、文字列形式、`approval` 以外の `require`、`require` / `delegate` 以外のキーは Error Diagnostic になる。`delegate` は `artifact` を宣言した Session だけが受理する。
+`completion` を書く場合は要求を一つ以上持つ。空 map、文字列形式、`approval` 以外の `require`、`require` 以外のキーは Error Diagnostic になる。
 
 | Node | `completion` 省略 | `require: approval` |
 | --- | --- | --- |
@@ -294,46 +297,6 @@ Session に `completion.delegate` を指定すると、Artifact 提出を起点�
 | Command | process 終了 | 終了後に Approve |
 | Fanout | 全 child が決着 | 全 child 決着後に Approve |
 | Sequence | 終端へ到達 | 終端到達後に Approve |
-
-#### Session の delegate
-
-`delegate` は親 Session が Artifact を提出したときに子 Node を実行し、その結果を同じ provider session へ返す仕組みである。Session は子の実行中も完了せず、結果注入後も同じ NodeExecution・attempt・AgentSession のまま続行する。提出後はいったん provider の turn を終了し、結果の追加入力を受けて作業と再提出を行う。
-
-```yaml
-implement:
-  input: [task, spec]
-  artifact: implementation_result
-  session:
-    provider: codex
-    facets: {instruction: implement}
-  completion:
-    require: approval
-    delegate:
-      child: verify
-      inputs: {task: task, spec: spec, result: implement}
-      when:
-        or: [done, child.complete]
-      max_iterations: 3
-```
-
-`child` / `when` / `max_iterations` は必須、`inputs` は任意である。未知キー、欠落、不正な型、1未満の `max_iterations` は load 時 Error Diagnostic になる。child はカタログ上の Artifact を持つ Node を指す。Command / Sequence / Fanout、または `artifact` 宣言か `worktree: isolated` を持つ Session を指定できる。他の合成子や別の delegate の child と共有できず、親 Session 自身、root、親 Session を部分木に含む Node も指定できない。delegate だけから参照される child も到達可能である。
-
-`inputs` の供給元は親の `input` パラメータ、親 Session の Node 名による親 Artifact（例: `implement.summary` / `implement.child.reason`）、`request` に限る。名前の曖昧さ、存在しない参照先・field、配線先の不一致を load 時に検査する。名前を持たない inline Session は自分の Artifact を Node 名で参照できない。各発火時に親の最新提出と直近の child の結果から解決して渡す。
-
-`when` は required boolean field の参照文字列、または非空の `and` / `or` 配列を持つ map で、再帰的に合成できる。親の提出 field と `child` 以下の field を使い、既存の述語と同じ型検査を受ける。Artifact の提出直後と child 完了直後に評価し、実行時に未解決または非booleanの参照は false とする。提出直後に true なら child を起こさず、false なら child を起こす。child 完了後に true なら親の完了条件が成立し、false なら結果を親に注入して再提出を待つ。いずれの完了も Submit と provider Stop の二信号を必要とする。
-
-`max_iterations` は child の発火回数の上限であり、親の attempt は増えない。N回目の child の結果が false なら結果を注入し、次の親の提出では述語を評価せず child も起こさず完了する。この最終提出にも直近の child の結果を保持し、後続の辺で参照できる。`require: approval` との併記は and であり、delegate の完了条件と二信号が揃った後に WaitingApproval へ移り、Approve により完了する。
-
-engine は親の Artifact に予約キー `child` を合成する。未実行・実行中は `null`、完了後は child の Artifact そのものである。Session / Command の child は `implement.child.complete` のように直接参照する。Sequence は `implement.child.check.complete`、Fanout は items なしなら `implement.child.check.complete`、items ありなら `implement.child.0.complete` のように統合 map を辿る。配線・`when.on`・`switch.on` の参照と型検査はこの合成された形を使う。
-
-child の NodeExecution は親 Session の部分木に発火ごとの行として載り、attempt が増える。プロセスが終了しても完了済み child の Artifact は再利用する。結果が未注入なら、親 Session の再開時にその結果を返す。親 Session は child ごとに結果の送付を一度だけ受理するため、注入済みの事実が残っていなくても再送しない。受理の後・provider に届く前の中断も再送せず、初回指示と同じく人間の介入に委ねる。
-
-利用者が Terminal を開いたときに provider の会話の記録か作業場所がなければ、サーバは実行中の実行木の未完了 Node に限り、新しい attempt で最初の指示を送る。
-ただし、Session が親や実行木の worktree を使い、その worktree が失われている場合は、新しい attempt でも作業場所を確保できない。
-この場合、サーバは新しい attempt を作らず、Terminal に会話を再開できないことを表示する。
-利用者が worktree を戻して Terminal を開くと、サーバはその時点の会話の記録と worktree の有無で再開方法を決め直す。
-
-child の worktree も共通規則に従う。省略または `shared` なら親 Session の実行 worktree を引き継ぐ。`isolated` なら発火ごとの attempt が親 Session の worktree の HEAD から新しい隔離 worktree を作り、child Artifact に `worktree` を合成する。
 
 ### rules と辺
 
@@ -431,8 +394,6 @@ schemas:
 
 `artifact` は Session / Command で Object Contract を参照する。Sequence は child Artifact の統合 map、Fanout は child Artifact の map を engine が組み立てるため、どちらも `artifact` を宣言しない。routing field は `properties` と `required` の両方に必要である。Command の `ok` は宣言なしで boolean routing field として使える。全 Node の Artifact Contract の直下に `worktree` を再宣言しない。Command の Artifact Contract には標準結果 field の `ok` / `exit_code` / `stdout` / `stderr` / `duration` を再宣言しない。
 
-delegate を宣言した Session の Artifact Contract の直下には `child` を宣言しない。engine が child の Artifact schema を合成して参照を検査する。delegate のない Node の `child` field は予約しない。
-
 ### 予約語
 
 次は Node 名に使えない。
@@ -441,8 +402,6 @@ delegate を宣言した Session の Artifact Contract の直下には `child` �
 command session fanout sequence input artifact completion env worktree
 inputs rules items entry children
 ```
-
-`child` は delegate を宣言した Session の Artifact の直下だけで予約する。Node 名や input パラメータ名全体を予約するものではない。
 
 `request` と `items` は input 配線の予約供給元名であり、input パラメータ名には使えない。`request` は `schemas` の Contract 名としても使えない。
 
@@ -460,7 +419,7 @@ engine は隔離 Node の Artifact に `worktree: { branch, path }` を合成す
 
 ## Lua
 
-`.lua` は load 時に一度だけ評価され、YAML と同じ `WorkflowDefinition` を構築する。実行中に Lua は評価されない。chunk は `r.workflow{...}` を返す必要がある。Session の delegate は、構築後の handle に `work.delegate{ child, inputs?, when, max_iterations }` と宣言する。親自身の Artifact は `work` / `work.<field>...`、child の Artifact は `work.child.<field>...` で参照する。
+`.lua` は load 時に一度だけ評価され、YAML と同じ `WorkflowDefinition` を構築する。実行中に Lua は評価されない。chunk は `r.workflow{...}` を返す必要がある。
 
 ```lua
 local r = require("releash")
@@ -498,7 +457,6 @@ return r.workflow{
 | `r.session{ name?, provider, model?, permission?, facets?, artifact?, input?, completion?: { require = r.completion.approval }, worktree? }` | Node |
 | `r.fanout{ name?, children, items?, input?, completion?: { require = r.completion.approval }, worktree? }` | Node |
 | `r.sequence{ name?, entry?, children, input?, completion?: { require = r.completion.approval }, worktree? }` | Node |
-| `work.delegate{ child, inputs?, when, max_iterations }`（Session handle のメソッド） | なし |
 | `r.child{ node, inputs?, rules? }` | Child |
 | `r.next(node)` | Rule |
 | `r.when{ on, on_true, next }`（`on` は Source または Predicate） | Rule |
@@ -517,41 +475,6 @@ return r.workflow{
 | `r.workflow{ name, description, main }` | Workflow |
 
 `completion` は `completion = { require = r.completion.approval }` の table で宣言する。handle を table で包まず直接渡す旧形式は Error Diagnostic になる。`require` の値はこの handle だけを受理し、文字列は受理しない。
-
-`delegate` は Artifact Contract を宣言した Session handle で一度だけ宣言できる。`child` は Node 値、`when` は Source または `r.all` / `r.any` の Predicate、`max_iterations` は1以上の整数で、いずれも必須である。任意の `inputs` は `<パラメータ名> = <Source>` の table で、親 Session の Input、親自身の Artifact 全体または field（`child` 以下を含む）、`r.request` を渡せる。
-
-```lua
-local check = r.session{
-  name = "check",
-  provider = r.provider.codex,
-  facets = { instruction = f.instruction.implement_fix_plan },
-  input = { r.input("result") },
-  artifact = r.schema.object{
-    properties = { complete = r.schema.boolean() },
-    required = { "complete" },
-  },
-}
-local work = r.session{
-  name = "work",
-  provider = r.provider.codex,
-  facets = { instruction = f.instruction.implement_fix_plan },
-  artifact = r.schema.object{
-    properties = { done = r.schema.boolean() },
-    required = { "done" },
-  },
-  completion = { require = r.completion.approval },
-}
-work.delegate{
-  child = check,
-  inputs = { result = work },
-  when = work.child.complete,
-  max_iterations = 3,
-}
-```
-
-`when` は親自身の提出 field（`work.done` など）と `work.child` 以下の field を参照し、各 Ref は required boolean field でなければならない。delegate を宣言した Session の `child` は、child が Session / Command なら直接、Sequence / Fanout なら統合 map を辿る（`work.child.check.complete`、`work.child["0"].complete` など）。`inputs` / `when` は child の Artifact Contract に沿って load 時に型検査される。delegate だけから参照する child も定義に含まれる。
-
-`completion = { require = r.completion.approval }` と delegate の併記は and になる。`completion = { delegate = {...} }` は引き続き `WFS002` で拒否する。同じ handle への二重宣言も `WFS002` / `parse_shape` になる。Session の Artifact Contract 直下に `delegate` field があっても、`work.delegate` はメソッドに解決され、その field を Lua の値参照には使えない。これによる Error Diagnostic の追加や YAML の参照規則の変更はない。
 
 `r.all` / `r.any` は top-level の述語 builder である。要素は1つ以上で、空の builder はネスト内でも YAML と同じ parse/shape の Error Diagnostic になる。`r.when.on` の単一 Source は従来どおり使える。述語内の全 Source は、その辺の自 child の Artifact field を指し、多段 Object や Sequence / Fanout の map を辿れる。論理演算・型検査・欠損または非boolean値を Ref 単位で false とする評価は YAML と同じで、実行中に Lua で評価しない。
 

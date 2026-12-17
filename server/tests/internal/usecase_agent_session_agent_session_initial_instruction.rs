@@ -1,4 +1,3 @@
-use releashd::test_support::integration::sessions::delegate_origin;
 use releashd::test_support::integration::sessions::test_sessions;
 use releashd::test_support::integration::sessions::workflow_location;
 use releashd::test_support::integration::workflow::continuation;
@@ -120,7 +119,7 @@ pub async fn test_agent_session_continuation_session操作lock解放後に送る
             usecase
                 .dispatch_continuation(&continuation(
                     "agent-workflow-locked",
-                    delegate_origin("node-execution-1", "dispatch-locked"),
+                    "node-execution-1",
                     "initial instruction",
                 ))
                 .await
@@ -173,7 +172,7 @@ impl ProviderAgentTerminalInputGateway for ContinuationTerminalInput {
 }
 
 #[tokio::test]
-pub async fn test_delegate_続行指示は識別子ごとに一度だけ送り再送は受理済みとして書かない() {
+pub async fn test_続行指示_続行指示は識別子ごとに一度だけ送り再送は受理済みとして書かない() {
     use releashd::test_support::integration::sessions::AgentSessionInitialInstructionError;
     use releashd::test_support::integration::sessions::AgentSessionInitialInstructionOutcome;
     for fail in [false, true] {
@@ -211,21 +210,13 @@ pub async fn test_delegate_続行指示は識別子ごとに一度だけ送り�
         // When / Then
         assert_eq!(
             usecase
-                .dispatch_continuation(&continuation(
-                    "agent",
-                    delegate_origin("node", "child-1"),
-                    " \n"
-                ))
+                .dispatch_continuation(&continuation("agent", "node", " \n"))
                 .await,
             Err(AgentSessionInitialInstructionError::InvalidInput)
         );
         assert_eq!(
             usecase
-                .dispatch_continuation(&continuation(
-                    "missing",
-                    delegate_origin("node", "child-1"),
-                    "continue"
-                ))
+                .dispatch_continuation(&continuation("missing", "node", "continue"))
                 .await,
             Err(AgentSessionInitialInstructionError::NotFound)
         );
@@ -236,47 +227,26 @@ pub async fn test_delegate_続行指示は識別子ごとに一度だけ送り�
         };
         assert_eq!(
             usecase
-                .dispatch_continuation(&continuation(
-                    "agent",
-                    delegate_origin("node", "child-1"),
-                    "first\n"
-                ))
+                .dispatch_continuation(&continuation("agent", "node", "first\n"))
                 .await
                 .unwrap(),
             first_delivery
         );
         assert_eq!(
             usecase
-                .dispatch_continuation(&continuation(
-                    "agent",
-                    delegate_origin("node", "child-2"),
-                    "second\r\n"
-                ))
-                .await
-                .unwrap(),
-            first_delivery
-        );
-        assert_eq!(
-            usecase
-                .dispatch_continuation(&continuation(
-                    "agent",
-                    delegate_origin("node", "child-1"),
-                    "first again\n"
-                ))
+                .dispatch_continuation(&continuation("agent", "node", "first again\n"))
                 .await
                 .unwrap(),
             AgentSessionInitialInstructionDeliveryOutcome::AlreadyDispatched
         );
         {
             let writes = terminal.writes.lock().unwrap();
-            assert_eq!(writes.len(), 2);
+            assert_eq!(writes.len(), 1);
             assert_eq!(
                 writes[0].0,
                 TerminalSurfaceOwner::session(WorkspaceIdentity::new("/repo"), "agent").unwrap()
             );
-            assert_eq!(writes[1].0, writes[0].0);
             assert_eq!(writes[0].1, "first\n");
-            assert_eq!(writes[1].1, "second\r\n");
         }
         // 受理は terminal への書き込み結果によらず永続化され、再読込後も同じ識別子を拒む。
         let reloaded = test_sessions(
@@ -287,25 +257,10 @@ pub async fn test_delegate_続行指示は識別子ごとに一度だけ送り�
         );
         assert_eq!(
             reloaded
-                .admit_continuation(&continuation(
-                    "agent",
-                    delegate_origin("node", "child-1"),
-                    "continue"
-                ))
+                .admit_continuation(&continuation("agent", "node", "continue"))
                 .await
                 .unwrap(),
             AgentSessionInitialInstructionOutcome::AlreadyAdmitted
-        );
-        assert_eq!(
-            reloaded
-                .admit_continuation(&continuation(
-                    "agent",
-                    delegate_origin("node", "child-3"),
-                    "continue"
-                ))
-                .await
-                .unwrap(),
-            AgentSessionInitialInstructionOutcome::Admitted
         );
     }
 }
@@ -342,11 +297,7 @@ pub async fn test_terminal投入_継続指示は包まずそのまま一回渡�
     // When
     assert_eq!(
         usecase
-            .dispatch_continuation(&continuation(
-                "agent",
-                delegate_origin("node", "initial"),
-                "first\nsecond \r\n\r"
-            ))
+            .dispatch_continuation(&continuation("agent", "node", "first\nsecond \r\n\r"))
             .await
             .unwrap(),
         AgentSessionInitialInstructionDeliveryOutcome::Delivered

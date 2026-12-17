@@ -153,26 +153,6 @@ impl TryFrom<crate::domain::workflow::ChildEntry> for wire::ChildEntryDto {
     }
 }
 
-impl
-    TryFrom<(
-        String,
-        crate::domain::workflow::value_objects::InputSourceRef,
-    )> for wire::ChildInputDto
-{
-    type Error = String;
-    fn try_from(
-        value: (
-            String,
-            crate::domain::workflow::value_objects::InputSourceRef,
-        ),
-    ) -> Result<Self, String> {
-        Ok(Self {
-            parameter: Some(cv(value.0)?),
-            source: Some(cv(value.1.raw().to_string())?),
-        })
-    }
-}
-
 impl TryFrom<crate::domain::workflow::CompletionRequirement> for wire::CompletionRequirementDto {
     type Error = String;
     fn try_from(value: crate::domain::workflow::CompletionRequirement) -> Result<Self, String> {
@@ -479,7 +459,6 @@ impl TryFrom<crate::domain::workflow::NodeCompletion> for wire::NodeCompletionDt
     fn try_from(value: crate::domain::workflow::NodeCompletion) -> Result<Self, String> {
         Ok(Self {
             require: value.require.map(cv).transpose()?,
-            delegate: value.delegate.map(cv).transpose()?,
         })
     }
 }
@@ -752,27 +731,6 @@ impl TryFrom<crate::usecase::git_host::dto::PrAuthorDto> for wire::PrAuthorDto {
     fn try_from(value: crate::usecase::git_host::dto::PrAuthorDto) -> Result<Self, String> {
         Ok(Self {
             login: Some(cv(value.login)?),
-        })
-    }
-}
-
-impl TryFrom<crate::domain::workflow::Predicate<String>> for wire::PredicateDto {
-    type Error = String;
-    fn try_from(value: crate::domain::workflow::Predicate<String>) -> Result<Self, String> {
-        Ok(Self {
-            variant: Some(match value {
-                crate::domain::workflow::Predicate::Ref(value) => {
-                    wire::predicate_dto::Variant::Ref(cv(value)?)
-                }
-                crate::domain::workflow::Predicate::And(and) => {
-                    wire::predicate_dto::Variant::And(wire::PredicateDtoAnd {
-                        and: Some(cv(and)?),
-                    })
-                }
-                crate::domain::workflow::Predicate::Or(or) => {
-                    wire::predicate_dto::Variant::Or(wire::PredicateDtoOr { or: Some(cv(or)?) })
-                }
-            }),
         })
     }
 }
@@ -1095,18 +1053,6 @@ impl TryFrom<crate::domain::workflow::SequenceSpec> for wire::SequenceSpecDto {
         Ok(Self {
             entry: value.entry.map(cv).transpose()?,
             children: Some(cv(value.children)?),
-        })
-    }
-}
-
-impl TryFrom<crate::domain::workflow::SessionDelegate> for wire::SessionDelegateDto {
-    type Error = String;
-    fn try_from(value: crate::domain::workflow::SessionDelegate) -> Result<Self, String> {
-        Ok(Self {
-            child: Some(cv(value.child)?),
-            inputs: Some(cv(value.inputs)?),
-            when: Some(cv(value.when)?),
-            max_iterations: Some(cv(value.max_iterations)?),
         })
     }
 }

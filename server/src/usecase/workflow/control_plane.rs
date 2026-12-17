@@ -484,7 +484,7 @@ impl WorkflowControlPlaneUsecase {
     }
 
     /// 記録を終えた provider の Stop から、実行木を先へ進める。
-    /// 次の Node の起動と、delegate の結果を親の Session へ渡す処理を含む。
+    /// 次の Node の起動を含む。
     /// Stop を受けた provider lifecycle slot の lock を持ったまま呼ばない。
     pub async fn advance_after_provider_stop(
         &self,
