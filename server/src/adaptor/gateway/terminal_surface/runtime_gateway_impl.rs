@@ -1304,23 +1304,45 @@ impl TerminalSurfaceGateway for TerminalSurfaceRuntimeGatewayFor {
         &self,
         runtime_generation: u64,
     ) -> Result<(), TerminalSurfaceGatewayError> {
-        let output_drained = self
+        let (output_drained, native_pty) = self
             .runtimes
             .lock()
             .get(&runtime_generation)
-            .map(|runtime| Arc::clone(&runtime.output_drained))
+            .map(|runtime| {
+                (
+                    Arc::clone(&runtime.output_drained),
+                    runtime.native_pty.clone(),
+                )
+            })
             .ok_or_else(|| {
                 TerminalSurfaceGatewayError::NotFound(format!(
                     "PTY {} not found",
                     runtime_generation
                 ))
             })?;
-        if !wait_for_output_drain(&output_drained) {
+        if wait_for_output_drain(&output_drained) {
+            return Ok(());
+        }
+        let exited = self
+            .registry
+            .lock()
+            .get(runtime_generation)
+            .is_some_and(|surface| surface.process_state.is_exited());
+        if exited {
             log::warn!(
                 "PTY {runtime_generation} output drain timed out; the PTY is still held open"
             );
+            return Ok(());
         }
-        Ok(())
+        log::warn!("PTY {runtime_generation} did not exit after the stop request; force killing");
+        native_pty.force_kill().map_err(pty_failure)?;
+        if wait_for_output_drain(&output_drained) {
+            return Ok(());
+        }
+        Err(io_failure(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            format!("PTY {runtime_generation} did not exit after force kill"),
+        )))
     }
 
     fn remove_runtime(&self, runtime_generation: u64) {
