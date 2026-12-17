@@ -24,7 +24,6 @@ pub(super) fn node(
         status: WorkspaceNodeStatus::Running,
         process_presence: Default::default(),
         status_classification: WorkspaceNodeStatusClassification::Active,
-        delegate_waits_for_child: false,
         background_failure: false,
         activity: (kind == WorkspaceNodeKind::WorkflowSession)
             .then(crate::domain::agent_session::SessionActivity::default),

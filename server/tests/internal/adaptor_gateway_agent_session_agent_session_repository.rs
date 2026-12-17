@@ -655,11 +655,11 @@ pub async fn test_agent_session_repository_続行指示の受理を木の事実�
     seed_workflow_session_facts(
         &store,
         WorkflowSessionFactSeed {
-            workflow_name: "delegate-workflow",
+            workflow_name: "call-workflow",
             request: "implement",
-            worktree_path: "/repo/workflow-delegate",
+            worktree_path: "/repo/workflow-call",
             provider: ProviderKind::Codex,
-            workflow_execution_id: "workflow-delegate",
+            workflow_execution_id: "workflow-call",
             node_execution_id: "workflow-session-node",
             session_id: "workflow-agent-session",
             initial_instruction_admitted: true,
@@ -667,13 +667,6 @@ pub async fn test_agent_session_repository_続行指示の受理を木の事実�
     )
     .await
     .unwrap();
-    use releashd::test_support::integration::workflow::{
-        NodeExecutionId, SessionContinuationOrigin,
-    };
-    let origin = |id: &str| SessionContinuationOrigin::DelegateChild {
-        parent: NodeExecutionId::new("workflow-session-node".into()).unwrap(),
-        child: NodeExecutionId::new(id.into()).unwrap(),
-    };
     let repository = new_repository(&store);
     let mut saved = repository
         .find("workflow-agent-session")
@@ -684,26 +677,24 @@ pub async fn test_agent_session_repository_続行指示の受理を木の事実�
         .session_mut()
         .admit_continuation(&continuation(
             "workflow-agent-session",
-            origin("child-1"),
+            "workflow-session-node",
             "continue",
         ))
         .unwrap();
     repository
-        .save(saved, "delegate-continuation-child-1")
+        .save(saved, "call-continuation-node")
         .await
         .unwrap();
 
-    let records = releashd::test_support::integration::workflow::read_tree_records(
-        &store,
-        "workflow-delegate",
-    )
-    .await
-    .unwrap();
+    let records =
+        releashd::test_support::integration::workflow::read_tree_records(&store, "workflow-call")
+            .await
+            .unwrap();
     assert!(matches!(
         &records.last().unwrap().fact,
         NodeFact::SessionContinuationAdmitted(fact)
             if fact.session_id == "workflow-agent-session"
-                && fact.request_id == "workflow-delegate-continuation-workflow-agent-session-child-1"
+                && fact.request_id == "workflow-call-continuation-workflow-agent-session-workflow-session-node"
                 && records.last().unwrap().meta.node_execution_id == "workflow-session-node"
     ));
     let mut reloaded = repository
@@ -716,22 +707,11 @@ pub async fn test_agent_session_repository_続行指示の受理を木の事実�
             .session_mut()
             .admit_continuation(&continuation(
                 "workflow-agent-session",
-                origin("child-1"),
+                "workflow-session-node",
                 "continue"
             ))
             .unwrap(),
         AgentSessionInitialInstructionOutcome::AlreadyAdmitted
-    );
-    assert_eq!(
-        reloaded
-            .session_mut()
-            .admit_continuation(&continuation(
-                "workflow-agent-session",
-                origin("child-2"),
-                "continue"
-            ))
-            .unwrap(),
-        AgentSessionInitialInstructionOutcome::Admitted
     );
 }
 

@@ -462,7 +462,7 @@ impl Serialize for ChildEntry {
     }
 }
 
-pub(super) struct InputsMap<'a>(pub(super) &'a [(String, InputSourceRef)]);
+struct InputsMap<'a>(&'a [(String, InputSourceRef)]);
 
 impl Serialize for InputsMap<'_> {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
@@ -482,13 +482,7 @@ impl Serialize for InputSourceRef {
     where
         S: Serializer,
     {
-        if self.is_synthesized_node_artifact() {
-            let mut map = serializer.serialize_map(Some(1))?;
-            map.serialize_entry("node_artifact", self.raw())?;
-            map.end()
-        } else {
-            serializer.serialize_str(self.raw())
-        }
+        serializer.serialize_str(self.raw())
     }
 }
 
@@ -765,7 +759,7 @@ where
             if body.inputs.is_some() {
                 return Err(de::Error::custom("duplicate field `inputs`"));
             }
-            body.inputs = Some(map.next_value_seed(InputsMapSeed::Source)?);
+            body.inputs = Some(map.next_value_seed(InputsMapSeed)?);
             Ok(())
         }
         "rules" => set_once(map, &mut body.rules, key),
@@ -775,10 +769,7 @@ where
     }
 }
 
-pub(super) enum InputsMapSeed {
-    Source,
-    DelegateSnapshot,
-}
+struct InputsMapSeed;
 
 impl<'de> de::DeserializeSeed<'de> for InputsMapSeed {
     type Value = Vec<(String, InputSourceRef)>;
@@ -787,7 +778,7 @@ impl<'de> de::DeserializeSeed<'de> for InputsMapSeed {
     where
         D: Deserializer<'de>,
     {
-        struct InputsVisitor(InputsMapSeed);
+        struct InputsVisitor;
 
         impl<'de> de::Visitor<'de> for InputsVisitor {
             type Value = Vec<(String, InputSourceRef)>;
@@ -802,32 +793,7 @@ impl<'de> de::DeserializeSeed<'de> for InputsMapSeed {
             {
                 let mut entries: Vec<(String, InputSourceRef)> = Vec::new();
                 while let Some(parameter) = access.next_key::<String>()? {
-                    let source = match self.0 {
-                        InputsMapSeed::Source => access.next_value::<InputSourceRef>()?,
-                        InputsMapSeed::DelegateSnapshot => {
-                            let value = access.next_value::<Value>()?;
-                            if let Some(map) = value.as_object() {
-                                let raw = map
-                                    .get("node_artifact")
-                                    .and_then(Value::as_str)
-                                    .filter(|_| map.len() == 1)
-                                    .ok_or_else(|| {
-                                        de::Error::custom("invalid node Artifact source snapshot")
-                                    })?;
-                                let source = InputSourceRef::node_artifact(raw);
-                                if !source.is_synthesized_node_artifact()
-                                    || source.field_path().is_none()
-                                {
-                                    return Err(de::Error::custom(
-                                        "invalid synthesized node Artifact source snapshot",
-                                    ));
-                                }
-                                source
-                            } else {
-                                InputSourceRef::deserialize(value).map_err(de::Error::custom)?
-                            }
-                        }
-                    };
+                    let source = access.next_value::<InputSourceRef>()?;
                     if entries.iter().any(|(existing, _)| *existing == parameter) {
                         return Err(de::Error::custom(format!(
                             "inputs parameter '{parameter}' is duplicated"
@@ -839,7 +805,7 @@ impl<'de> de::DeserializeSeed<'de> for InputsMapSeed {
             }
         }
 
-        deserializer.deserialize_map(InputsVisitor(self))
+        deserializer.deserialize_map(InputsVisitor)
     }
 }
 

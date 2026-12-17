@@ -111,7 +111,6 @@ Lua では、builder が返す値を変数に入れ、その値で Node や Cont
 | --- | --- |
 | `r.workflow{ name, description, main }` | workflow |
 | `r.session{ name?, provider, lifetime?, model?, permission?, facets?, artifact?, input?, completion?, worktree? }` | Session |
-| `<Session>.delegate{ child, inputs?, when, max_iterations }` | なし |
 | `r.command{ name?, command, env?, artifact?, input?, completion?, worktree? }` | Node |
 | `r.sequence{ name?, entry?, children, input?, completion?, worktree? }` | Node |
 | `r.fanout{ name?, children, items?, input?, completion?, worktree? }` | Node |
@@ -485,145 +484,6 @@ nodes:
       require: approval
 ```
 
-## delegate
-
-Session の値の `delegate` メソッドで指定します。
-
-```lua
-local implement = r.session{
-  name = "implement",
-  provider = r.provider.codex,
-  facets = { instruction = f.instruction["implement-task"] },
-  input = { task },
-  artifact = implementation,
-  worktree = r.worktree.isolated,
-  completion = { require = r.completion.approval },
-}
-implement.delegate{
-  child = verify,
-  inputs = { result = implement },
-  when = implement.child.complete,
-  max_iterations = 3,
-}
-```
-
-| 引数 | 型 | 必須 | 説明 |
-| --- | --- | --- | --- |
-| `child` | Node | 必須 | 実行する Node。Artifact を持つ Node に限る |
-| `inputs` | table | 任意 | child への配線。親の input、親の Session の値と field（`implement`、`implement.child.<field>`）、`r.request` |
-| `when` | 供給元 / 条件 | 必須 | 完了の条件。`implement.<field>` と `implement.child.<field>` を使う。`r.all{}` / `r.any{}` も使える |
-| `max_iterations` | integer | 必須 | child を実行する回数の上限（1以上） |
-
-- `delegate` は、`artifact` を持つ Session の値で一度だけ呼べます。2回呼ぶと `WFS002` です。
-- `completion = { delegate = ... }` の形は受け付けません（`WFS002`）。
-- 親の Contract に `delegate` という field があっても、`implement.delegate` はメソッドになり、その field の参照には使えません。
-
-翻訳後の YAML（参考）
-
-```lua
-local r = require('releash')
-local f = require('facets')
-local result = r.schema.object{
-  name = 'result',
-  properties = { done = r.schema.boolean(), task = r.schema.string{} },
-  required = { 'done', 'task' },
-}
-local verdict = r.schema.object{
-  name = 'verdict',
-  properties = {
-    complete = r.schema.boolean(),
-    detail = r.schema.object{
-      properties = { clean = r.schema.boolean() },
-      required = { 'clean' },
-    },
-  },
-  required = { 'complete', 'detail' },
-}
-local task = r.input('task')
-local check = r.session{
-  name = 'check',
-  provider = r.provider.codex,
-  facets = { instruction = f.instruction.implement },
-  artifact = verdict,
-  input = { r.input('result') },
-}
-local work = r.session{
-  name = 'work',
-  provider = r.provider.codex,
-  facets = { instruction = f.instruction.implement },
-  artifact = result,
-  input = { task },
-  completion = { require = r.completion.approval },
-}
-local main = r.sequence{ children = { r.child{ node = work, inputs = { task = r.request } } } }
-work.delegate{ child = check, inputs = { result = work }, when = work.child.complete, max_iterations = 3 }
-return r.workflow{ name = 'delegate', description = 'test', main = main }
-```
-
-```yaml
-name: delegate
-description: test
-schemas:
-  result:
-    type: object
-    properties:
-      done:
-        type: boolean
-      task:
-        type: string
-    required:
-      - done
-      - task
-  verdict:
-    type: object
-    properties:
-      complete:
-        type: boolean
-      detail:
-        type: object
-        properties:
-          clean:
-            type: boolean
-        required:
-          - clean
-    required:
-      - complete
-      - detail
-nodes:
-  main:
-    sequence:
-      children:
-        - work:
-            inputs:
-              task: request
-  work:
-    session:
-      provider: codex
-      facets:
-        instruction: implement
-    artifact: result
-    input:
-      - task
-    completion:
-      require: approval
-      delegate:
-        child: check
-        inputs:
-          result: work
-        when: child.complete
-        max_iterations: 3
-  check:
-    session:
-      provider: codex
-      facets:
-        instruction: implement
-    artifact: verdict
-    input:
-      - result
-```
-
-- Lua の `when = work.child.complete` は、YAML では `when: child.complete` になります。YAML は親の Artifact を起点に書くためです。
-
 ## worktree
 
 | 値 | 振る舞い |
@@ -632,7 +492,7 @@ nodes:
 | `r.worktree.isolated` | 親の worktree の HEAD から新しい branch と worktree を作って動く |
 
 - 文字列（`"isolated"`）は受け付けません。
-- 隔離した Node の Artifact は `implement.worktree.branch` / `implement.worktree.path` のように参照できます。例は [delegate](#delegate) の `implement` を参照してください。
+- 隔離した Node の Artifact は、Session の値が `implement` なら `implement.worktree.branch` / `implement.worktree.path` のように参照できます。
 
 ## r.schema
 

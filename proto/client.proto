@@ -691,38 +691,6 @@ message ChildEntryDto {
   optional string name = 1 [json_name = "name", (json_required) = true];
 }
 
-message ChildInputDto {
-  optional string parameter = 1 [json_name = "parameter", (json_required) = true];
-  optional string source = 2 [json_name = "source", (json_required) = true];
-}
-
-message ListChildInputDto {
-  option (json_wrapper) = "items";
-  repeated ChildInputDto items = 1;
-}
-
-message PredicateDto {
-  option (json_untagged) = true;
-  oneof variant {
-    string ref = 1 [json_name = "ref"];
-    PredicateDtoAnd and = 2 [json_name = "and"];
-    PredicateDtoOr or = 3 [json_name = "or"];
-  }
-}
-
-message PredicateDtoAnd {
-  optional ListPredicateDto and = 1 [json_name = "and", (json_required) = true];
-}
-
-message ListPredicateDto {
-  option (json_wrapper) = "items";
-  repeated PredicateDto items = 1;
-}
-
-message PredicateDtoOr {
-  optional ListPredicateDto or = 1 [json_name = "or", (json_required) = true];
-}
-
 message ListChildEntryDto {
   option (json_wrapper) = "items";
   repeated ChildEntryDto items = 1;
@@ -757,8 +725,9 @@ message ListInputParamDto {
 }
 
 message NodeCompletionDto {
+  reserved 2;
+  reserved "delegate";
   optional CompletionRequirementDto require = 1 [json_name = "require", (json_nullable) = true, (json_omit_none) = true];
-  optional SessionDelegateDto delegate = 2 [json_name = "delegate", (json_nullable) = true, (json_omit_none) = true];
 }
 
 message CompletionRequirementDto {
@@ -767,13 +736,6 @@ message CompletionRequirementDto {
     approval = 0 [(json_enum_name) = "approval"];
   }
   optional Value value = 1 [json_name = "value", (json_required) = true];
-}
-
-message SessionDelegateDto {
-  optional string child = 1 [json_name = "child", (json_required) = true];
-  optional ListChildInputDto inputs = 2 [json_name = "inputs", (json_required) = true];
-  optional PredicateDto when = 3 [json_name = "when", (json_required) = true];
-  optional uint32 max_iterations = 4 [json_name = "max_iterations", (json_required) = true];
 }
 
 message ListNodeDefinitionDto {
@@ -1046,8 +1008,8 @@ message WorkspaceTreeItem {
 }
 
 message WorkspaceNode {
-  reserved 19;
-  reserved "has_artifact";
+  reserved 9, 19;
+  reserved "children", "has_artifact";
   optional string session_id = 21 [json_name = "sessionId"];
   optional AgentSessionProviderDto provider = 14 [json_name = "provider"];
   optional NodeProcessPresence process_presence = 13 [json_name = "processPresence", (json_required) = true];
@@ -1058,7 +1020,6 @@ message WorkspaceNode {
   optional WorkspaceContentKind content_kind = 5 [json_name = "contentKind", (json_required) = true];
   optional WorkspaceNodeCapabilitiesDto capabilities = 6 [json_name = "capabilities", (json_required) = true];
   optional WorkspaceWorkflowCapabilities workflow_capabilities = 7 [json_name = "workflowCapabilities", (json_nullable) = true, (json_omit_none) = true];
-  optional ListWorkspaceTreeItem children = 9 [json_name = "children", (json_omit_empty) = true];
   optional ListWorkspaceNode past_attempts = 10 [json_name = "pastAttempts", (json_required) = true];
   optional double updated_at = 12 [json_name = "updatedAt", (json_required) = true];
   optional string execution_id = 15 [json_name = "executionId"];

@@ -216,11 +216,7 @@ pub(crate) fn resolve_node_field_path(
     let mut position = 0;
     let mut visited = HashSet::from([node.name.as_str()]);
     loop {
-        let delegated_child = field_path
-            .segments()
-            .get(position)
-            .is_some_and(|segment| segment == "child" && current.completion.delegate.is_some());
-        if !current.is_composite() && !delegated_child {
+        if !current.is_composite() {
             break;
         }
         if current.is_isolated()
@@ -268,11 +264,6 @@ pub(crate) fn resolve_node_field_path(
 }
 
 fn artifact_child_name<'a>(node: &'a NodeDefinition, key: &str) -> Option<&'a str> {
-    if key == "child" {
-        if let Some(delegate) = &node.completion.delegate {
-            return Some(&delegate.child);
-        }
-    }
     match &node.kind {
         NodeKind::Sequence(sequence) => sequence.child_entry(key),
         NodeKind::Fanout(fanout) => fanout

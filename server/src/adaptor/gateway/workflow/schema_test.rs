@@ -346,17 +346,58 @@ fn test_述語定義の保存_単一参照と合成とネストの構造と遷�
 }
 
 #[test]
-fn test_delegateの保存_不正な生成node参照snapshotを拒否する() {
+fn test_子の配線_重複パラメータと空の供給元を拒否する() {
     // Given
-    for source in [
-        serde_json::json!({"node_artifact": "work.done"}),
-        serde_json::json!({"node_artifact": "main#0..done"}),
-        serde_json::json!({"node_artifact": "main#0", "extra": true}),
-        serde_json::json!({"node_artifact": 1}),
-        serde_json::json!({"unknown": "main#0"}),
-    ] {
-        let snapshot = serde_json::json!({"child": "check", "inputs": {"result": source}, "when": "done", "max_iterations": 3});
+    for inputs in ["{task: request, task: request}", "{task: ' '}"] {
+        let source = format!("name: test\ndescription: test\nnodes:\n  main: {{sequence: {{children: [{{check: {{inputs: {inputs}}}}}]}}}}\n  check: {{command: check}}");
         // When / Then
-        assert!(serde_json::from_value::<domain::SessionDelegate>(snapshot).is_err());
+        assert!(
+            crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(&source).is_err(),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn test_子の配線_保存復元後も宣言順で指示に含める() {
+    // Given
+    let source = "name: ordered\ndescription: test\nnodes:\n  main:\n    sequence:\n      children:\n        - parent: {inputs: {zebra: request, apple: request, middle: request}}\n  parent:\n    session: {provider: codex}\n    input: [zebra, apple, middle]\n";
+    // When
+    let definition: super::WorkflowDefinitionYaml = serde_saphyr::from_str(source).unwrap();
+    let serialized = serde_json::to_string(&definition).unwrap();
+    let restored: super::WorkflowDefinitionYaml = serde_json::from_str(&serialized).unwrap();
+    // Then
+    for definition in [definition.into_content(), restored.into_content()] {
+        let children_inputs = &definition
+            .node_by_name("main")
+            .unwrap()
+            .sequence()
+            .unwrap()
+            .children[0]
+            .inputs;
+        let resolved = definition
+            .load(&mut crate::domain::workflow::entities::workflow_execution::test_helpers::new_definition_id)
+            .unwrap();
+        let parent_entry = &resolved.entry_node().unwrap().sequence().unwrap().children[0];
+        let bindings = crate::domain::workflow::services::reference::resolve_entry_bindings(
+            Some(parent_entry),
+            &crate::domain::workflow::WorkflowValue::String("requested".into()),
+            &Default::default(),
+            &Default::default(),
+        );
+        let prompt = crate::domain::workflow::services::prompt_composition::inject_input_parameters(
+            "check",
+            resolved.node(&parent_entry.node).unwrap(),
+            &bindings,
+        );
+        assert!(prompt.find("## input: zebra").unwrap() < prompt.find("## input: apple").unwrap());
+        assert!(prompt.find("## input: apple").unwrap() < prompt.find("## input: middle").unwrap());
+        assert_eq!(
+            children_inputs
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>(),
+            ["zebra", "apple", "middle"]
+        );
     }
 }

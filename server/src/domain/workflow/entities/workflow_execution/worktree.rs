@@ -106,18 +106,8 @@ impl ExecutionTree {
             }) {
                 return self.apply_pending_advance(&advance, new_id, new_definition_id, timestamp);
             }
-            let starts = ancestors
-                .iter()
-                .filter_map(|id| self.pending_delegate_injection(id))
-                .filter(|injection| ancestors.contains(&injection.child_execution_id))
-                .map(NodeStart::InjectDelegate)
-                .collect::<Vec<_>>();
             return Ok(AppliedAdvance {
-                decision: if starts.is_empty() {
-                    ExecutionAdvanceDecision::Persist
-                } else {
-                    ExecutionAdvanceDecision::StartNodes(starts)
-                },
+                decision: ExecutionAdvanceDecision::Persist,
                 facts: Vec::new(),
             });
         }

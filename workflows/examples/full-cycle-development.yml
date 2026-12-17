@@ -568,7 +568,7 @@ nodes:
   implement_all:
     fanout:
       children:
-      - implement_task:
+      - implement_and_verify:
           inputs:
             task: items
             spec: spec
@@ -576,18 +576,39 @@ nodes:
     input:
     - spec
 
-  implement_task:
+  implement_and_verify:
     worktree: isolated
+    sequence:
+      children:
+      - implement_task:
+          inputs:
+            task: task
+            spec: spec
+            check: verify_task
+          rules:
+          - loop_guard:
+              max_iterations: 3
+              on_exhausted: task_done
+          - next: verify_task
+      - verify_task:
+          inputs:
+            task: task
+            spec: spec
+          rules:
+          - when:
+              on: complete
+              then: task_done
+            next: implement_task
+      - task_done:
+          command: "true"
+    input:
+    - task: implement-task
+    - spec
+
+  implement_task:
     artifact: implement-task-result
-    completion:
-      delegate:
-        child: verify_task
-        inputs:
-          task: task
-          spec: spec
-        when: child.complete
-        max_iterations: 3
     session:
+      lifetime: singleton
       provider: codex
       model: gpt-5.6-sol
       permission: auto
@@ -598,6 +619,7 @@ nodes:
     input:
     - task: implement-task
     - spec
+    - check: implement-task-check-result
 
   verify_task:
     session:
@@ -613,7 +635,7 @@ nodes:
     - spec
     artifact: implement-task-check-result
 
-  # 検証結果（implement_all の添字キーごとの child）と各 task branch の diff を確認し、
+  # 検証結果（implement_all の添字キーごとの verify_task）と各 task branch の diff を確認し、
   # 親 worktree へ統合する。統合は通常の Git 操作（専用構文は持たない）。
   merge_implementations:
     session:

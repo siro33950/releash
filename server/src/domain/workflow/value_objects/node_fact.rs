@@ -72,8 +72,7 @@ pub enum NodeFact {
     ProviderSessionTitleObserved(ProviderSessionTitleObservedFact),
     /// 外部入力: 受理された Submit。
     SubmitReceived(SubmitReceivedFact),
-    DelegateResultInjected(NodeExecutionId),
-    /// 副作用: 親 Session が delegate child の結果の続行指示を受理した。
+    /// 副作用: Session が、会話を引き継いだ呼び出しの今回の指示を受理した。
     SessionContinuationAdmitted(SessionContinuationAdmittedFact),
     /// 副作用: Contract 違反として Submit を拒否した。
     /// 外部入力: provider の Stop。
@@ -489,57 +488,24 @@ pub struct SessionInheritedFact {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionContinuationAdmittedFact {
     pub session_id: String,
-    /// 続行指示の識別子（[`SessionContinuationOrigin::request_id`]）。同じ識別子の再送を session 側で拒む鍵。
+    /// 続行指示の識別子（[`SessionContinuationAdmittedFact::call_request_id`]）。同じ識別子の再送を session 側で拒む鍵。
     pub request_id: String,
 }
 
-/// Session に渡す続きの指示が、何の続きか。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SessionContinuationOrigin {
-    /// delegate の child の結果である。
-    DelegateChild {
-        /// 結果を受け取る、delegate を持つ Session の NodeExecution。
-        parent: super::NodeExecutionId,
-        /// 結果を出した child の NodeExecution。
-        child: super::NodeExecutionId,
-    },
-    /// 会話を引き継いだ呼び出しの、今回の指示である。持つのは今回の NodeExecution。
-    Call(super::NodeExecutionId),
-}
-
-impl SessionContinuationOrigin {
-    /// 指示の対象の NodeExecution。`DelegateChild` は `parent`、`Call` は今回の NodeExecution である。
-    ///
-    /// プロセスを起こす相手も、受け付けを確かめる相手も、この値から決める。
-    pub fn target(&self) -> &super::NodeExecutionId {
-        match self {
-            Self::DelegateChild { parent, .. } => parent,
-            Self::Call(node_execution_id) => node_execution_id,
-        }
-    }
-
-    /// Session `session_id` がこの続きの指示を受け付けたことを記録する識別子を作る。
-    ///
-    /// `DelegateChild` は `workflow-delegate-continuation-<Session の ID>-<child の ID>`、
-    /// `Call` は `workflow-call-continuation-<Session の ID>-<NodeExecution の ID>` である。
-    /// 種類が違えば、同じ NodeExecution でも識別子は違う。
-    pub fn request_id(&self, session_id: &str) -> String {
-        match self {
-            Self::DelegateChild { child, .. } => format!(
-                "workflow-delegate-continuation-{session_id}-{}",
-                child.as_str()
-            ),
-            Self::Call(node) => {
-                format!("workflow-call-continuation-{session_id}-{}", node.as_str())
-            }
-        }
-    }
-}
-
 impl SessionContinuationAdmittedFact {
-    /// この受理が、続きの指示 `origin` の受理かを返す。
-    pub fn admits(&self, origin: &SessionContinuationOrigin) -> bool {
-        self.request_id == origin.request_id(&self.session_id)
+    /// Session `session_id` が、NodeExecution `node_execution_id` への今回の呼び出しの指示を
+    /// 受け付けたことを記録する識別子を作る。
+    /// `workflow-call-continuation-<Session の ID>-<NodeExecution の ID>` である。
+    pub fn call_request_id(session_id: &str, node_execution_id: &NodeExecutionId) -> String {
+        format!(
+            "workflow-call-continuation-{session_id}-{}",
+            node_execution_id.as_str()
+        )
+    }
+
+    /// この受理が、NodeExecution `node_execution_id` への今回の呼び出しの指示の受理かを返す。
+    pub fn admits_call(&self, node_execution_id: &NodeExecutionId) -> bool {
+        self.request_id == Self::call_request_id(&self.session_id, node_execution_id)
     }
 }
 

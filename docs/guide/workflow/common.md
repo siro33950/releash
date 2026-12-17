@@ -79,7 +79,6 @@ Lua の評価の上限は [Lua リファレンスの評価のしかた](./lua.md
 | --- | --- |
 | `worktree` | すべての Node |
 | `ok` / `exit_code` / `stdout` / `stderr` / `duration` | Command |
-| `child` | delegate を指定した Session |
 
 ## facet ファイル
 
@@ -160,12 +159,12 @@ severity は `error` と `info` の2つです。
 
 | コード | severity | 意味 |
 | --- | --- | --- |
-| `WFT001` | error | 真偽の条件、delegate の完了条件が、`required` の boolean field を参照していない |
+| `WFT001` | error | 真偽の条件が、`required` の boolean field を参照していない |
 | `WFT002` | error | 列挙の条件が `required` の string の列挙 field を参照していない、または `cases` の値が列挙値に無い |
 | `WFT003` | error | Fanout で展開する要素の型が、子の input の Contract と一致しない |
 | `WFT004` | error | `artifact` の Contract が object でない |
 | `WFT005` | error | Artifact の Contract に予約された field を宣言した |
-| `WFT006` | error | Artifact を持たない Node の field で分岐した、delegate を指定した Session に `artifact` が無い、delegate の child が Artifact を持たない |
+| `WFT006` | error | Artifact を持たない Node の field で分岐した |
 
 #### control_flow
 
@@ -176,10 +175,9 @@ severity は `error` と `info` の2つです。
 | `WFC003` | error | `next` の誤り（すべての値を書いた `switch` に `next` がある、一部だけの `switch` に `next` が無い、catch-all の `next` が複数ある） |
 | `WFC004` | error | `switch` に `cases` が無い |
 | `WFC005` | error | ループに `loop_guard` が無い、`max_iterations` が1未満 |
-| `WFC006` | error | 同じ Node を複数の Sequence / Fanout や delegate の子にした、`main` を子にした、別の Sequence の子へ外から遷移した |
+| `WFC006` | error | 同じ Node を複数の Sequence / Fanout の子にした、`main` を子にした、別の Sequence の子へ外から遷移した |
 | `WFC007` | error | 同じ Sequence / Fanout に同じ Node を複数回置いた、Fanout のエントリに `rules` を書いた、Lua で同じ Node の値を複数の `r.child{}` に置いた |
 | `WFC008` | error | Sequence / Fanout が children を通じて自分自身を含む |
-| `WFC011` | error | Session 以外の Node に delegate を指定した |
 
 ## Lua 補完ファイル
 

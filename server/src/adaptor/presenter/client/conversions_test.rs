@@ -369,7 +369,6 @@ fn test_session詳細の転送_ドメインの状態と操作可否を既存の�
         status: WorkspaceNodeStatus::Waiting,
         process_presence: NodeProcessPresence::ConfirmedAbsent,
         status_classification: WorkspaceNodeStatusClassification::Attention,
-        delegate_waits_for_child: false,
         background_failure: false,
         activity: None,
         error_reason: Some("needs attention".into()),
@@ -456,24 +455,15 @@ mod workflow_definition {
     }
 
     #[test]
-    fn test_delegate表示dto_配線と述語と上限を含むcompletionを保持する() {
+    fn test_完了要求の転送_承認を保持する() {
         // Given
-        let workflow = crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml("name: test\ndescription: test\nnodes:\n  main: {session: {provider: codex}, artifact: result, completion: {require: approval, delegate: {child: check, inputs: {task: main.task, zebra: main, apple: request}, when: child.ok, max_iterations: 2}}}\n  check: {command: check}").unwrap();
+        let workflow = crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml("name: test\ndescription: test\nnodes:\n  main: {session: {provider: codex}, artifact: result, completion: {require: approval}}").unwrap();
         // When
         let dto = wire::NodeDefinitionDto::try_from(workflow.node_by_name("main").unwrap().clone())
             .unwrap();
         let value = wire::from_message("releash.client.v1.NodeDefinitionDto", &dto).unwrap();
         // Then
         assert_eq!(value["completion"]["require"], "approval");
-        assert_eq!(value["completion"]["delegate"]["child"], "check");
-        assert_eq!(value["completion"]["delegate"]["when"], "child.ok");
-        assert_eq!(value["completion"]["delegate"]["max_iterations"], 2);
-        assert_eq!(
-            value["completion"]["delegate"]["inputs"],
-            serde_json::json!([
-                {"parameter": "task", "source": "main.task"}, {"parameter": "zebra", "source": "main"}, {"parameter": "apple", "source": "request"}
-            ])
-        );
         assert_eq!(
             wire::from_message(
                 "releash.client.v1.NodeDefinitionDto",

@@ -1,5 +1,4 @@
 use releashd::test_support::integration::platform::FailureRecordStore;
-use releashd::test_support::integration::sessions::delegate_origin;
 use releashd::test_support::integration::sessions::session_location;
 use releashd::test_support::integration::sessions::test_sessions;
 use releashd::test_support::integration::sessions::workflow_location;
@@ -2917,16 +2916,12 @@ pub async fn test_workflowのprovider回復_同じnodeを繰り返し再開し�
             persisted.session().provider_session_id(),
             Some("provider-1")
         );
-        port.dispatch_continuation(&continuation(
-            "workflow-agent",
-            delegate_origin("node-1", &format!("child-{round}")),
-            "child result",
-        ))
-        .await
-        .unwrap();
+        port.dispatch_continuation(&continuation("workflow-agent", "node-1", "next input"))
+            .await
+            .unwrap();
     }
     assert_eq!(context.launches.launches.lock().unwrap().len(), 2);
-    assert_eq!(input.0.lock().unwrap().len(), 2);
+    assert_eq!(input.0.lock().unwrap().len(), 1);
     seed_workflow_session_facts(
         &context.store,
         WorkflowSessionFactSeed {
@@ -2954,13 +2949,9 @@ pub async fn test_workflowのprovider回復_同じnodeを繰り返し再開し�
         )
         .await
         .unwrap();
-    port.dispatch_continuation(&continuation(
-        "next-agent",
-        delegate_origin("next-node", "child-1"),
-        "child result",
-    ))
-    .await
-    .unwrap();
+    port.dispatch_continuation(&continuation("next-agent", "next-node", "next input"))
+        .await
+        .unwrap();
     let launches = context.launches.launches.lock().unwrap().len();
     let inputs = input.0.lock().unwrap().len();
     context
@@ -2974,21 +2965,13 @@ pub async fn test_workflowのprovider回復_同じnodeを繰り返し再開し�
         .await
         .unwrap();
     *context.terminal.presence.lock().unwrap() = ManagedPtyPresence::ConfirmedAbsent;
-    port.dispatch_continuation(&continuation(
-        "next-agent",
-        delegate_origin("next-node", "child-1"),
-        "child result",
-    ))
-    .await
-    .unwrap();
-    port.dispatch_continuation(&continuation(
-        "workflow-agent",
-        delegate_origin("node-1", "child-1"),
-        "child result",
-    ))
-    .await
-    .unwrap();
-    assert_eq!(input.0.lock().unwrap().len(), 3);
+    port.dispatch_continuation(&continuation("next-agent", "next-node", "next input"))
+        .await
+        .unwrap();
+    port.dispatch_continuation(&continuation("workflow-agent", "node-1", "next input"))
+        .await
+        .unwrap();
+    assert_eq!(input.0.lock().unwrap().len(), 2);
     assert_eq!(context.launches.launches.lock().unwrap().len(), launches);
     assert_eq!(input.0.lock().unwrap().len(), inputs);
     assert_eq!(

@@ -116,8 +116,6 @@ mod adaptor_gateway_state_subscription_reads;
 mod adaptor_gateway_terminal_surface_runtime_gateway_impl;
 #[path = "internal/adaptor_gateway_workflow_definition_repository.rs"]
 mod adaptor_gateway_workflow_definition_repository;
-#[path = "internal/adaptor_gateway_workflow_delegate_diagnostics.rs"]
-mod adaptor_gateway_workflow_delegate_diagnostics;
 #[path = "internal/adaptor_gateway_workflow_diagnostics.rs"]
 mod adaptor_gateway_workflow_diagnostics;
 #[path = "internal/adaptor_gateway_workflow_diagnostics_gateway.rs"]
@@ -232,8 +230,6 @@ mod usecase_watcher;
 mod usecase_workflow_execution_archive;
 #[path = "internal/usecase_workflow_execution_progress.rs"]
 mod usecase_workflow_execution_progress;
-#[path = "internal/usecase_workflow_execution_progress_delegate.rs"]
-mod usecase_workflow_execution_progress_delegate;
 #[path = "internal/usecase_workflow_execution_progress_isolated_worktree.rs"]
 mod usecase_workflow_execution_progress_isolated_worktree;
 #[path = "internal/usecase_workflow_execution_progress_node_startup.rs"]

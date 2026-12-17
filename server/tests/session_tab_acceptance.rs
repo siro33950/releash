@@ -738,17 +738,39 @@ async fn test_会話タブ_workflow完了とarchiveで閉じる() {
 
 // issues-2119 B-009
 #[tokio::test]
-async fn test_会話タブ_delegateの結果で再起動した親sessionを開く() {
+async fn test_会話タブ_sequenceの辺で再起動したsingletonのsessionを開く() {
     // Given
     let host = Host::new().await;
-    let execution = host.workflow("  main:\n    session: {provider: claude, facets: {instruction: tabs}}\n    artifact: result\n    completion:\n      delegate: {child: check, when: child.passed, max_iterations: 2}\n  check:\n    session: {provider: claude, facets: {instruction: tabs}}\n    artifact: result\n").await;
-    let (parent, session) = host.node(&execution, "main").await;
+    let execution = host
+        .workflow(
+            r#"  main:
+    sequence:
+      children:
+        - work:
+            rules:
+              - loop_guard: {max_iterations: 2, on_exhausted: done}
+              - next: check
+        - check:
+            rules:
+              - when: {on: passed, then: done}
+                next: work
+        - done: {command: "true"}
+  work:
+    session: {provider: claude, lifetime: singleton, facets: {instruction: tabs}}
+    artifact: result
+  check:
+    session: {provider: claude, facets: {instruction: tabs}}
+    artifact: result
+"#,
+        )
+        .await;
+    let (work, session) = host.node(&execution, "work").await;
     host.tabs(&session, 1).await;
     let pid = host.ready(&session, None).await;
-    host.submit(&parent, false).await;
+    host.submit(&work, false).await;
     host.provider(&session, "stop");
-    let (child, child_session) = host.node(&execution, "check").await;
-    host.provider(&session, "exit");
+    let (check, check_session) = host.node(&execution, "check").await;
+    stopped(&pid).await;
     host.availability(
         &session,
         Some(wire::AgentSessionAvailability::Paused as i32),
@@ -756,8 +778,8 @@ async fn test_会話タブ_delegateの結果で再起動した親sessionを開�
     .await;
     host.tabs(&session, 0).await;
     // When
-    host.submit(&child, false).await;
-    host.provider(&child_session, "stop");
+    host.submit(&check, false).await;
+    host.provider(&check_session, "stop");
     host.ready(&session, Some(&pid)).await;
     // Then
     host.availability(&session, Some(wire::AgentSessionAvailability::Open as i32))

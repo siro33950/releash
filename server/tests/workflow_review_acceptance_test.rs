@@ -1,25 +1,22 @@
 #![cfg(debug_assertions)]
 
-use releashd::test_support::workflow_delegate_acceptance::{
-    AcceptanceIngressResult, AcceptanceProvider, NodeExecutionStatus,
-    WorkflowDelegateAcceptanceHost,
+use releashd::test_support::workflow_review_acceptance::{
+    AcceptanceIngressResult, AcceptanceProvider, NodeExecutionStatus, WorkflowReviewAcceptanceHost,
 };
 
 #[tokio::test]
-async fn test_delegate配下のレビュー_cwdと開始終了通知を解決し全提出後のstopで裁定を開始する() {
+async fn test_sequence配下のレビュー_cwdと開始終了通知を解決し全提出後のstopで裁定を開始する() {
     for isolated_parent in [false, true] {
         // Given
         let directory = tempfile::tempdir().unwrap();
-        let host = WorkflowDelegateAcceptanceHost::new(directory.path());
+        let host = WorkflowReviewAcceptanceHost::new(directory.path());
         let workspace = "/repo-worktrees/development";
         let nodes = r#"
   main: {sequence: {children: [impl]}}
-  impl: {sequence: {children: [implement]}}
+  impl: {sequence: {children: [implement, inner_check]}}
   implement:
     session: {provider: codex, facets: {instruction: policy-confirmation}}
     artifact: result
-    completion:
-      delegate: {child: inner_check, when: child.inner_adjudicate.passed, max_iterations: 2}
   inner_check: {sequence: {children: [inner_review, inner_adjudicate]}}
   inner_review: {fanout: {items: [1, 2, 3], children: [reviewer_claude, reviewer_codex]}}
   reviewer_claude:
@@ -37,20 +34,20 @@ schemas:
   result: {type: object, properties: {passed: {type: boolean}}, required: [passed]}
 "#;
         let nodes = if isolated_parent {
-            nodes.replace("  implement:\n", "  implement:\n    worktree: isolated\n")
+            nodes.replace("impl: {sequence:", "impl: {worktree: isolated, sequence:")
         } else {
             nodes.to_string()
         };
         let tree = host.start(&nodes, workspace).await;
-        let parent = host
-            .nodes(&tree)
-            .await
-            .into_iter()
+        let nodes = host.nodes(&tree).await;
+        let scope = nodes.iter().find(|node| node.node_name == "impl").unwrap();
+        let implement = nodes
+            .iter()
             .find(|node| node.node_name == "implement")
             .unwrap();
-        host.submit(parent.id.as_str(), serde_json::json!({"passed": false}))
+        host.submit(implement.id.as_str(), serde_json::json!({"passed": false}))
             .await;
-        host.stop_parent(&tree, &parent).await;
+        host.stop_implementation(&tree, implement).await;
         let reviewers: Vec<_> = host
             .nodes(&tree)
             .await
@@ -86,7 +83,7 @@ schemas:
             assert_eq!(worktree_path, host.launched_cwd(reviewer.id.as_str()));
             assert_eq!(
                 worktree_path,
-                parent
+                scope
                     .inheritance
                     .own_worktree()
                     .map_or(workspace, |worktree| worktree.path.as_str())

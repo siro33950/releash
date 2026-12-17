@@ -1024,17 +1024,14 @@ pub async fn test_sessionタブ購読_背景処理の注意状態の発生と解
     stream.next().await;
 
     // When / Then
-    let key = FailureKey::new(
-        "workflow_delegate_injection",
-        &item.tree_location.node_execution_id,
-    );
+    let key = FailureKey::new("workflow_recovery", &item.tree_location.node_execution_id);
     for expected_classification in ["attention", "idle"] {
         if expected_classification == "attention" {
             recording.observed(
                 &key,
                 WorkFailure {
                     kind: Failure::Technical(TechnicalFailureNature::Other),
-                    message: "delegate injection failed".into(),
+                    message: "session start failed".into(),
                 },
             );
         } else {
@@ -1054,7 +1051,7 @@ pub async fn test_sessionタブ購読_背景処理の注意状態の発生と解
 }
 
 #[tokio::test]
-pub async fn test_sessionタブ購読_子の背景失敗の発生と解消を親の同じ購読へ配信し一覧と一致する() {
+pub async fn test_sessionタブ購読_実行木と子の背景失敗を子の購読へ配信し一覧と一致する() {
     use releashd::test_support::integration::platform::{
         Failure, FailureKey, FailureRecordStore, FailureRecordingUsecase, TechnicalFailureNature,
         WorkFailure,
@@ -1065,7 +1062,7 @@ pub async fn test_sessionタブ購読_子の背景失敗の発生と解消を親
     // Given
     let fixture = Fixture::new();
     let (_directory, store, parent, child) =
-        crate::adaptor_gateway_workspace_tree_repository::delegate_fixture(
+        crate::adaptor_gateway_workspace_tree_repository::sequence_fixture(
             &fixture.path,
             AgentSessionActivity::AwaitingInstruction,
         )
@@ -1079,7 +1076,7 @@ pub async fn test_sessionタブ購読_子の背景失敗の発生と解消を親
     .await
     .unwrap();
     let item = LocalAgentSessionQueryService::new(store.clone())
-        .get("parent-session")
+        .get("child-session")
         .await
         .unwrap()
         .unwrap();
@@ -1120,19 +1117,15 @@ pub async fn test_sessionタブ購読_子の背景失敗の発生と解消を親
     stream.next().await;
 
     // When / Then
-    for failed_target in [
-        child.node_execution_id.as_str(),
-        parent.node_execution_id.as_str(),
-        parent.tree_id.as_str(),
-    ] {
-        let key = FailureKey::new("workflow_delegate_injection", failed_target);
+    for failed_target in [child.node_execution_id.as_str(), parent.tree_id.as_str()] {
+        let key = FailureKey::new("workflow_recovery", failed_target);
         for expected_classification in ["attention", "idle"] {
             if expected_classification == "attention" {
                 recording.observed(
                     &key,
                     WorkFailure {
                         kind: Failure::Technical(TechnicalFailureNature::Other),
-                        message: "delegate injection failed".into(),
+                        message: "session start failed".into(),
                     },
                 );
             } else {
@@ -1158,7 +1151,7 @@ pub async fn test_sessionタブ購読_子の背景失敗の発生と解消を親
                 .nodes()
                 .iter()
                 .find(|node| {
-                    node.node_execution_id.as_deref() == Some(parent.node_execution_id.as_str())
+                    node.node_execution_id.as_deref() == Some(child.node_execution_id.as_str())
                 })
                 .unwrap();
             assert_eq!(
@@ -1921,14 +1914,14 @@ async fn test_実行木概要購読_全worktreeの失敗と解消をworkspace_li
     stream.next().await;
 
     // When / Then
-    let key = FailureKey::new("workflow_delegate_injection", "session-tab");
+    let key = FailureKey::new("workflow_recovery", "session-tab");
     for expected_classification in ["attention", "idle"] {
         if expected_classification == "attention" {
             recording.observed(
                 &key,
                 WorkFailure {
                     kind: Failure::Technical(TechnicalFailureNature::Other),
-                    message: "delegate injection failed".into(),
+                    message: "session start failed".into(),
                 },
             );
         } else {

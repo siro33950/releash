@@ -58,7 +58,7 @@ pub enum NodeCompletionSignal {
 
 /// 実行木上の親参照。root の実行インスタンス以外のすべての NodeExecution が持つ。
 ///
-/// 親は sequence / fanout / delegate を宣言した Session の実行インスタンスを node_execution_id で
+/// 親は sequence / fanout の実行インスタンスを node_execution_id で
 /// 直接指す。ループで同名 node のインスタンスが複数並ぶ実行木でも一意に決まる。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ExecutionParentRef {
@@ -70,7 +70,6 @@ pub struct ExecutionParentRef {
 enum ExecutionParentRelation {
     Sequence,
     Fanout(FanoutSlot),
-    Delegate,
 }
 
 impl ExecutionParentRef {
@@ -95,22 +94,11 @@ impl ExecutionParentRef {
         }
     }
 
-    pub fn delegate_child(parent_id: NodeExecutionId) -> Self {
-        Self {
-            parent_id,
-            relation: ExecutionParentRelation::Delegate,
-        }
-    }
-
     pub fn fanout_slot(&self) -> Option<FanoutSlot> {
         match self.relation {
             ExecutionParentRelation::Fanout(slot) => Some(slot),
             _ => None,
         }
-    }
-
-    pub fn is_delegate_child(&self) -> bool {
-        matches!(self.relation, ExecutionParentRelation::Delegate)
     }
 
     pub fn is_fanout_child(&self) -> bool {

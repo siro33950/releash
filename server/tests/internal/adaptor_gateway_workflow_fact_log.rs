@@ -12,8 +12,6 @@ use releashd::test_support::integration::workflow::pending_single_fact;
 use releashd::test_support::integration::workflow::read_tree_records;
 use releashd::test_support::integration::workflow::reconcile_stored_tree_for_test;
 use releashd::test_support::integration::workflow::resolve_unknown_append;
-use releashd::test_support::integration::workflow::ArtifactProducedFact;
-use releashd::test_support::integration::workflow::ExecutionTreeLaunch;
 use releashd::test_support::integration::workflow::FactLogReadBackend;
 use releashd::test_support::integration::workflow::FactReadError;
 use releashd::test_support::integration::workflow::NodeFact;
@@ -22,10 +20,8 @@ use releashd::test_support::integration::workflow::NodeKindName;
 use releashd::test_support::integration::workflow::PendingFactRow;
 use releashd::test_support::integration::workflow::ProcessExitedFact;
 use releashd::test_support::integration::workflow::SessionAttachedFact;
-use releashd::test_support::integration::workflow::StartedFact;
 use releashd::test_support::integration::workflow::StopReceivedFact;
 use releashd::test_support::integration::workflow::SubmitReceivedFact;
-use releashd::test_support::integration::workflow::TreeRootFact;
 use releashd::test_support::integration::workflow::{
     CommandSpawnedFact, NodeExecutionFailureKind, NodeExecutionId, PendingNodeFact,
     RuntimeFailureObservedFact,
@@ -34,13 +30,10 @@ use std::sync::Arc;
 
 use releashd::test_support::integration::persistence::LocalEventStoreConfig;
 use releashd::test_support::integration::workflow::fold_execution_tree;
+use releashd::test_support::integration::workflow::new_definition_id;
 use releashd::test_support::integration::workflow::ExecutionParentRef;
 use releashd::test_support::integration::workflow::RuntimeExecutionState;
 use releashd::test_support::integration::workflow::SessionExecutionTreeRootFacts;
-use releashd::test_support::integration::workflow::WorkflowDefinitionContent;
-use releashd::test_support::integration::workflow::{
-    new_definition_id, ReconciliationStep, WorkflowValue,
-};
 
 use releashd::test_support::integration::workflow::{node_started, TREE};
 
@@ -622,107 +615,6 @@ pub(crate) mod reconciliation_tests {
 
     async fn row_count(store: &std::sync::Arc<LocalEventStore>) -> usize {
         read_tree_records(store, TREE).await.unwrap().len()
-    }
-
-    #[tokio::test]
-    pub async fn test_delegate復旧_提出だけ保存された木のchild開始を追記し再導出しない() {
-        use releashd::test_support::integration::workflow::ExecutionAdvanceDecision;
-        use releashd::test_support::integration::workflow::PendingAdvance;
-        // Given
-        let (_directory, store) = open_store();
-        let definition: WorkflowDefinitionContent = releashd::test_support::integration::workflow::parse_workflow_yaml("name: delegate\ndescription: test\nnodes:\n  main: {session: {provider: codex}, artifact: result, completion: {delegate: {child: verify, when: child.ok, max_iterations: 2}}}\n  verify: {command: check}\nschemas:\n  result: {type: object, properties: {}, required: []}").unwrap();
-        let definition = definition.load(&mut new_definition_id).unwrap();
-        let definition_id = definition.entry().clone();
-        let parent_meta = test_fact_meta(TREE, "parent");
-        let root = TreeRootFact {
-            repository_root: None,
-            workspace_identity: "/repo".into(),
-            worktree_path: "/repo".into(),
-            request: "please".into(),
-            workflow_name: definition.name().into(),
-            definition: Some(definition),
-
-            launched_as: ExecutionTreeLaunch::Workflow,
-        };
-        for (index, fact) in [
-            NodeFact::Started(StartedFact {
-                definition_id,
-                inheritance: Default::default(),
-                parent: None,
-                root: Some(Box::new(root)),
-            }),
-            NodeFact::SessionAttached(SessionAttachedFact {
-                session_id: "agent".into(),
-                provider_session_id: None,
-                transcript_ref: None,
-                initial_instruction_admitted: false,
-            }),
-            NodeFact::SubmitReceived(SubmitReceivedFact { request_id: None }),
-            NodeFact::ArtifactProduced(ArtifactProducedFact {
-                contract: Some("result".into()),
-                value: WorkflowValue::Object(Default::default()),
-                request_id: None,
-            }),
-        ]
-        .iter()
-        .enumerate()
-        {
-            append_single_fact(&store, &parent_meta, fact, (index as i64 + 1) * 1000)
-                .await
-                .unwrap();
-        }
-        let mut folded = fold_tree_from(&FactLogReadBackend::Live(store.clone()), TREE)
-            .await
-            .unwrap()
-            .unwrap();
-        let advance = PendingAdvance::Delegate {
-            node_execution_id: node_id("parent"),
-        };
-        assert_eq!(
-            folded.aggregate.advances_to_apply(&[]).as_slice(),
-            std::slice::from_ref(&advance)
-        );
-        // When
-        let ReconciliationStep::Applied(applied) = folded
-            .aggregate
-            .apply_reconciliation_advance(
-                &advance,
-                &mut || node_id("child"),
-                &mut new_definition_id,
-                5.0,
-            )
-            .unwrap()
-        else {
-            panic!("expected delegate child start")
-        };
-        append_canonical_events(&store, &applied.facts)
-            .await
-            .unwrap();
-        let restored = fold_tree_from(&FactLogReadBackend::Live(store.clone()), TREE)
-            .await
-            .unwrap()
-            .unwrap();
-        // Then
-        let ExecutionAdvanceDecision::StartNodes(starts) = applied.decision else {
-            panic!()
-        };
-        assert_eq!(starts.len(), 1);
-        assert_eq!(starts[0].node_execution_id().as_str(), "child");
-        assert!(restored.aggregate.advances_to_apply(&[]).is_empty());
-        assert_eq!(
-            restored.aggregate.node_executions,
-            folded.aggregate.node_executions
-        );
-        assert_eq!(
-            read_tree_records(&store, TREE)
-                .await
-                .unwrap()
-                .iter()
-                .filter(|record| record.meta.node_name == "verify"
-                    && matches!(record.fact, NodeFact::Started(_)))
-                .count(),
-            1
-        );
     }
 
     #[tokio::test]

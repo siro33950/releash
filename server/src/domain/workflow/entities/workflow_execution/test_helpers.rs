@@ -162,12 +162,12 @@ pub fn prepared_session(
 
 pub fn continuation(
     session_id: &str,
-    origin: crate::domain::workflow::SessionContinuationOrigin,
+    node_execution_id: &str,
     instruction: &str,
 ) -> SessionContinuation {
     SessionContinuation {
         session_id: session_id.to_owned(),
-        origin,
+        node_execution_id: NodeExecutionId::new(node_execution_id.into()).unwrap(),
         instruction: instruction.to_owned(),
     }
 }

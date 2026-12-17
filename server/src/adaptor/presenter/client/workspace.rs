@@ -238,7 +238,6 @@ fn tree_node(item: &WorkspaceVisibleNode<'_>) -> Result<wire::WorkspaceNode, Str
             can_retry: Some(node.can_retry),
         }),
         workflow_capabilities: workflow_capabilities(item),
-        children: Some(tree_items(&item.children())?),
         past_attempts: Some(wire::ListWorkspaceNode {
             items: past_attempts,
         }),

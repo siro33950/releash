@@ -415,7 +415,7 @@ impl NodeSessionService for RecordingWorkflowAgentSessions {
     }
 
     async fn dispatch_continuation(&self, _: &SessionContinuation) -> Result<(), WorkflowError> {
-        panic!("unexpected delegate continuation")
+        panic!("unexpected continuation")
     }
 
     async fn resume(

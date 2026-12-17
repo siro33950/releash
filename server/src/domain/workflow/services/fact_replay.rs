@@ -566,17 +566,6 @@ fn apply_except_connection(
             );
             Ok(())
         }
-        NodeFact::DelegateResultInjected(child_execution_id) => {
-            let injection =
-                crate::domain::workflow::entities::workflow_execution::DelegateInjection {
-                    node_execution_id: id.clone(),
-                    child_execution_id: child_execution_id.clone(),
-                };
-            aggregate
-                .record_delegate_injected(&injection, timestamp)
-                .map_err(|e| e.to_string())?;
-            Ok(())
-        }
         NodeFact::ApprovalGranted(_) => aggregate.derive_approval_completion(id, timestamp),
         NodeFact::RetryRequested => {
             let _ = aggregate.request_node_retry(id, timestamp);

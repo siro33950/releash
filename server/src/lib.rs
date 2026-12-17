@@ -13,7 +13,7 @@ mod terminal_subscription_acceptance;
 #[cfg(feature = "test-support")]
 mod workflow_control_plane_acceptance;
 #[cfg(feature = "test-support")]
-mod workflow_delegate_acceptance;
+mod workflow_review_acceptance;
 #[cfg(feature = "test-support")]
 mod terminal_surface {
     pub use crate::adaptor::controller::terminal_surface_runtime::{

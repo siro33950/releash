@@ -153,23 +153,11 @@ Node の完了条件は種類ごとに決まっています（[Node](#node) の�
 - 提出コマンドの使い方は、Releash が agent への指示の末尾に書き加えます。定義や facet に書く必要はありません。
 - Contract を宣言した Session では、Contract に合う成果を含む提出だけが受け付けられます。
 
-完了には、次の2つを加えられます。
+完了には、承認を加えられます。
 
 ### 承認
 
 承認を要求した Node は、完了条件を満たした後に承認待ちになり、人が承認すると完了します。4種類どの Node にも指定できます。
-
-### delegate
-
-Session に delegate を指定すると、agent が成果を提出するたびに別の Node（child）を実行し、その結果を同じ会話に返します。
-
-1. agent が成果を提出すると、条件を評価します。true なら child を実行せずに完了へ進み、false なら child を実行します。
-2. child が終わると、もう一度条件を評価します。true なら完了へ進み、false なら child の結果を agent に渡し、agent は作業を続けて再提出します。
-3. child を実行した回数が上限に達した後の提出では、条件を評価せずに完了へ進みます。
-
-- 条件には、提出した成果の field と、直近の child の Artifact の field を使えます。
-- 親の Artifact には、直近の child の Artifact が `child` として入ります。child を実行する前は `null` です。
-- 承認も要求している場合は、delegate の条件が揃った後に承認待ちになります。
 
 ## 起動の失敗と利用者の操作
 
@@ -186,7 +174,6 @@ Command が 0 以外で終了した場合は、`ok: false` の Artifact を出�
 | Approve | 承認待ちの Node を完了させる |
 
 サーバは同じ会話を再開するとき、会話の続きを促す指示を自動では送りません。
-まだ親 Session に渡していない child の結果があれば、再開時に渡します。
 Submit と provider Stop の片方だけ届いていることは Retry の理由になりません。
 
 ## worktree
@@ -218,9 +205,8 @@ Session を起動すると、次の順に空行で区切って連結した一つ
 2. knowledge（参照した順）
 3. instruction
 4. input の値（パラメータごとの見出しと JSON）
-5. delegate の案内（delegate を指定した場合）
-6. 提出する成果の形の説明（Contract を宣言した場合）
-7. 提出コマンドの使い方
+5. 提出する成果の形の説明（Contract を宣言した場合）
+6. 提出コマンドの使い方
 
 - 4 以降は Releash が書き加えます。
 - policy も、system prompt としてではなく、この文章の先頭として渡ります。

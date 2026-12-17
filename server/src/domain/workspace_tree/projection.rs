@@ -185,7 +185,6 @@ pub fn runtime_snapshot_nodes(
             continue;
         };
         node.completion_signals = runtime.completion_signals;
-        node.delegate_waits_for_child = aggregate.delegate_waits_for_child(&runtime.id);
         node.has_artifact = runtime.artifact.is_some();
         node.process_presence = presence_of(runtime);
         node.can_retry =

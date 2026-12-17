@@ -21,7 +21,6 @@ pub(crate) mod tests {
             title: id.to_string(),
             status: WorkspaceNodeStatus::Running,
             status_classification: WorkspaceNodeStatusClassification::Active,
-            delegate_waits_for_child: false,
             background_failure: false,
             activity: (kind == WorkspaceNodeKind::WorkflowSession)
                 .then(crate::domain::agent_session::SessionActivity::default),

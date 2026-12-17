@@ -4427,7 +4427,7 @@ nodes:
             &self,
             _: &SessionContinuation,
         ) -> Result<(), WorkflowError> {
-            panic!("unexpected delegate continuation")
+            panic!("unexpected continuation")
         }
 
         async fn resume(
@@ -4544,7 +4544,7 @@ nodes:
                 &self,
                 _: &SessionContinuation,
             ) -> Result<(), WorkflowError> {
-                panic!("unexpected delegate continuation")
+                panic!("unexpected continuation")
             }
 
             async fn resume(
@@ -4617,7 +4617,7 @@ nodes:
                 &self,
                 _: &SessionContinuation,
             ) -> Result<(), WorkflowError> {
-                panic!("unexpected delegate continuation")
+                panic!("unexpected continuation")
             }
 
             async fn resume(
@@ -4671,7 +4671,7 @@ nodes:
                 &self,
                 _: &SessionContinuation,
             ) -> Result<(), WorkflowError> {
-                panic!("unexpected delegate continuation")
+                panic!("unexpected continuation")
             }
 
             async fn resume(

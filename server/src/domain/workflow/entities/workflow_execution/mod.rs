@@ -8,16 +8,13 @@
 //! 再帰木を成し、合成子（sequence / fanout）の実行インスタンスごとの進行
 //! カーソル・子カウント・子 Artifact は `ScopeRuntime` が所有する。
 
-pub(crate) mod delegate;
-pub use delegate::DelegateInjection;
-use delegate::{DelegatePhase, DelegateRuntime};
 pub mod scope;
 
 mod artifact_replay;
 mod progress;
 pub use progress::{
     AppliedSubmission, InheritedSessionCandidate, InheritedSessionLaunch, InheritedSessionStart,
-    LeafLaunch, NodePreparation, NodeWorktreePreparation, ReconciliationStep, SessionContinuation,
+    LeafLaunch, NodeWorktreePreparation, ReconciliationStep, SessionContinuation,
     StartupRetryRestart, SubmittedOutput,
 };
 mod replayed_facts;
@@ -130,8 +127,6 @@ pub struct ApprovalAttemptTarget {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionResumeAction {
     /// 同じ会話でプロセスを起こす。値は、NodeExecution が接続している Session の ID である。
-    /// プロセスを起こす代わりに delegate の結果を渡すかは、ここでは決めない。プロセスを起こす直前に
-    /// [`ExecutionTree::admit_session_resume`] が決める。
     ResumeConversation { session_id: String },
     /// 新しい attempt に置き換える。
     RestartAttempt,
@@ -471,7 +466,6 @@ pub enum TransitionOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NodeCompletionHandshakeDecision {
     AwaitingSignal,
-    Delegate,
     CompleteAuto,
     RequestApproval,
     AlreadySettled,
@@ -646,7 +640,6 @@ pub struct CompositePreparation {
 pub enum NodeStart {
     Leaf(LeafStart),
     PrepareComposite(CompositePreparation),
-    InjectDelegate(DelegateInjection),
 }
 
 impl NodeStart {
@@ -654,7 +647,6 @@ impl NodeStart {
         match self {
             Self::Leaf(leaf) => &leaf.node_execution_id,
             Self::PrepareComposite(composite) => &composite.node_execution_id,
-            Self::InjectDelegate(injection) => &injection.node_execution_id,
         }
     }
 
@@ -663,7 +655,6 @@ impl NodeStart {
         match self {
             Self::Leaf(leaf) => &leaf.node_name,
             Self::PrepareComposite(composite) => &composite.node_name,
-            Self::InjectDelegate(_) => "delegate injection",
         }
     }
 }
@@ -672,7 +663,7 @@ impl NodeStart {
 fn expect_leaf(start: &NodeStart) -> &LeafStart {
     match start {
         NodeStart::Leaf(leaf) => leaf,
-        NodeStart::PrepareComposite(_) | NodeStart::InjectDelegate(_) => {
+        NodeStart::PrepareComposite(_) => {
             panic!("expected leaf runtime start")
         }
     }
@@ -724,9 +715,6 @@ pub struct AppliedAdvance {
 /// 導出状態にあるが、まだ実行されていない前進（reconciliation の検出結果）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PendingAdvance {
-    Delegate {
-        node_execution_id: NodeExecutionId,
-    },
     /// 完了済みの子からの前進（次の子の started が無い）。
     AfterChild {
         scope_id: NodeExecutionId,
@@ -734,20 +722,15 @@ pub enum PendingAdvance {
         child: NodeDefinitionId,
     },
     /// 合成子は開始済みだが実効 entry の子が未開始。
-    StartEntry {
-        scope_id: NodeExecutionId,
-    },
+    StartEntry { scope_id: NodeExecutionId },
     /// fanout の展開が途中で途切れている（欠けている展開座標がある）。
-    ExpandFanout {
-        scope_id: NodeExecutionId,
-    },
+    ExpandFanout { scope_id: NodeExecutionId },
 }
 
 impl PendingAdvance {
     /// 前進が進める NodeExecution かスコープの ID。
     pub fn scope_id(&self) -> &NodeExecutionId {
         match self {
-            PendingAdvance::Delegate { node_execution_id } => node_execution_id,
             PendingAdvance::StartEntry { scope_id }
             | PendingAdvance::ExpandFanout { scope_id }
             | PendingAdvance::AfterChild { scope_id, .. } => scope_id,
@@ -764,7 +747,6 @@ pub struct ExecutionTree {
     runtime: ExecutionTreeView,
     archive: Option<crate::domain::workflow::ArchiveRequestedFact>,
     pending_restart: Option<PendingRestart>,
-    delegates: HashMap<NodeExecutionId, DelegateRuntime>,
     pending_empty_fanout: Option<NodeExecutionId>,
     replayed: replayed_facts::ReplayedFacts,
     /// NodeExecution と Session の接続と、Session をいま使っている NodeExecution。
@@ -895,7 +877,6 @@ impl ExecutionTree {
             state: RuntimeExecutionState::Running,
             archive: None,
             pending_restart: None,
-            delegates: HashMap::new(),
             pending_empty_fanout: None,
             replayed: Default::default(),
             session_connections: Default::default(),
@@ -1094,22 +1075,7 @@ impl ExecutionTree {
                     "node '{definition_id}' is undefined"
                 ))
             })?;
-        let delegate_parent = parent_scope_id.filter(|id| self.is_delegate_parent(id));
         let attempt = match parent_scope_id {
-            Some(id) if delegate_parent.is_some() => {
-                self.node_executions
-                    .iter()
-                    .filter(|child| {
-                        child
-                            .parent
-                            .as_ref()
-                            .is_some_and(|parent| parent.parent_id == id)
-                    })
-                    .map(|child| child.attempt)
-                    .max()
-                    .unwrap_or(0)
-                    + 1
-            }
             Some(scope_id) => {
                 // sequence の子起動専用（fanout の子は start_fanout_child_instance）。
                 let sequence = self
@@ -1127,13 +1093,7 @@ impl ExecutionTree {
             None => 1,
         };
         let id = new_id();
-        let parent = parent_scope_id.map(|id| {
-            if delegate_parent.is_some() {
-                ExecutionParentRef::delegate_child(id.clone())
-            } else {
-                ExecutionParentRef::sequence_child(id.clone())
-            }
-        });
+        let parent = parent_scope_id.map(|id| ExecutionParentRef::sequence_child(id.clone()));
         self.push_started_node(
             &node,
             attempt,
@@ -1143,9 +1103,6 @@ impl ExecutionTree {
             timestamp,
             facts,
         )?;
-        if let Some(parent_id) = delegate_parent {
-            self.delegate_child_started(parent_id, &id);
-        }
         let bindings = self.resolve_child_bindings(parent_scope_id, &node, None, None);
         match node.kind_name() {
             NodeKindName::Command | NodeKindName::Session => {
@@ -1762,9 +1719,6 @@ impl ExecutionTree {
         let Some(id) = parent_scope_id else {
             return Vec::new();
         };
-        if self.is_delegate_parent(id) {
-            return self.delegate_bindings(id);
-        }
         let Some(scope) = self.scope(id) else {
             return Vec::new();
         };
@@ -1994,16 +1948,13 @@ impl ExecutionTree {
             .scopes
             .retain(|active| active.node_execution_id != scope_id);
 
-        match self.completion_parent(scope.parent_scope_id.as_ref()) {
-            scope::CompletionParent::Delegate(parent_id) => {
-                return self.settle_delegate_child(parent_id, scope_id, effects, timestamp)
-            }
-            scope::CompletionParent::Root => {
+        match scope.parent_scope_id.as_ref() {
+            None => {
                 let _ = self.complete();
                 effects.emit(self.execution_completed_fact(timestamp));
                 self.runtime.updated_at = timestamp;
             }
-            scope::CompletionParent::Scope(parent_scope_id) => {
+            Some(parent_scope_id) => {
                 self.record_child_result_in_scope(
                     parent_scope_id,
                     scope_id,
@@ -2122,17 +2073,14 @@ impl ExecutionTree {
             fanout_children: None,
             state: crate::domain::workflow::NODE_STATUS_COMPLETED.to_string(),
         });
-        match self.completion_parent(parent_scope_id.as_ref()) {
-            scope::CompletionParent::Delegate(parent_id) => {
-                return self.settle_delegate_child(parent_id, node_execution_id, effects, timestamp)
-            }
-            scope::CompletionParent::Root => {
+        match parent_scope_id.as_ref() {
+            None => {
                 // 単独実行の root leaf: workflow 完了。
                 let _ = self.complete();
                 effects.emit(self.execution_completed_fact(timestamp));
                 self.runtime.updated_at = timestamp;
             }
-            scope::CompletionParent::Scope(scope_id) => {
+            Some(scope_id) => {
                 self.record_child_result_in_scope(
                     scope_id,
                     node_execution_id,
@@ -2275,8 +2223,8 @@ impl ExecutionTree {
     /// 利用者が Terminal を開いた、プロセスが居ない Session `session_id` を、だれが起こすかを決める。
     ///
     /// 読み込めない実行木（[`Self::unreadable_reason`]）は `AgentSession` を返す。読み込めない実行木は
-    /// NodeExecution を持たないので、新しい attempt に置き換えることも、delegate の結果を渡すことも
-    /// できない。できるのは同じ会話で起こすことだけで、それを受け付けるかは AgentSession が決める。
+    /// NodeExecution を持たないので、新しい attempt に置き換えることはできない。
+    /// できるのは同じ会話で起こすことだけで、それを受け付けるかは AgentSession が決める。
     /// 実行木を読み込めないときも、その Session を開いて同じ会話を再開できるようにするためである。
     /// 読み込めた実行木は、Session をいま使っている NodeExecution（[`Self::session_current_node`]）を
     /// 入れた `ExecutionTree` を返す。その Session を接続した NodeExecution が無ければ
@@ -2434,7 +2382,6 @@ impl ExecutionTree {
             .as_ref()
             .map(|parent| parent.parent_id.clone());
         let new_attempt = match parent_scope_id.as_ref() {
-            Some(scope_id) if self.is_delegate_parent(scope_id) => target.attempt.saturating_add(1),
             Some(scope_id) => match self.scope_mut(scope_id)?.sequence_mut() {
                 Some(sequence) => sequence.record_child_start(&target.definition_id),
                 // fanout: attempt は slot（lane）が所有する。
@@ -2478,16 +2425,6 @@ impl ExecutionTree {
         )
         .ok()?;
         self.supersede_node_execution(node_execution_id, &new_node_execution_id, timestamp);
-        if let Some(parent_id) = parent_scope_id
-            .as_ref()
-            .filter(|id| self.is_delegate_parent(id))
-        {
-            let parent_id = self.delegate_continuation_parent(parent_id).clone();
-            let state = self.delegates.get_mut(&parent_id)?;
-            state.last_child = Some(new_node_execution_id.clone());
-            state.phase = DelegatePhase::WaitingChild;
-        }
-        self.inherit_pending_delegate_result(node_execution_id, &new_node_execution_id);
         let attempt = self.node_execution(&new_node_execution_id).cloned()?;
         let leaf = self.leaf_start_for(&new_node_execution_id).ok()?;
         Some(RestartedNodeAttempt {
@@ -2979,10 +2916,6 @@ impl ExecutionTree {
             self.runtime.updated_at = timestamp;
             return TransitionOutcome::Applied;
         };
-        if self.is_delegate_parent(&scope_id) {
-            self.runtime.updated_at = timestamp;
-            return TransitionOutcome::Applied;
-        }
         let Some(scope) = self.scope_mut(&scope_id) else {
             return TransitionOutcome::NotApplicable;
         };
@@ -3052,9 +2985,7 @@ impl ExecutionTree {
         if execution.node_name != node_name {
             return TransitionOutcome::Rejected(TransitionRejection::ArtifactNotAccepted);
         }
-        if !self.is_delegate_parent(node_execution_id)
-            && execution.artifact.as_ref() == Some(&value)
-        {
+        if execution.artifact.as_ref() == Some(&value) {
             return TransitionOutcome::AlreadyApplied;
         }
         if execution.kind.is_composite_kind() {
@@ -3071,8 +3002,14 @@ impl ExecutionTree {
             self.runtime.updated_at = timestamp;
             return TransitionOutcome::Applied;
         }
-        self.accept_submitted_artifact(node_execution_id, None, value, contract, timestamp)
-            .unwrap_or(TransitionOutcome::NotApplicable)
+        self.record_pending_result(
+            node_execution_id,
+            None,
+            Some(value),
+            contract,
+            None,
+            timestamp,
+        )
     }
 
     /// 提出された成果を NodeExecution に受け付ける。
@@ -3097,33 +3034,20 @@ impl ExecutionTree {
             .iter()
             .find(|execution| execution.id == node_execution_id)
         {
-            Some(execution) if execution.is_active() => self
-                .accept_submitted_artifact(
-                    node_execution_id,
-                    result,
-                    output.clone(),
-                    Some(contract.clone()),
-                    timestamp,
-                )
-                .unwrap_or(TransitionOutcome::Rejected(
-                    TransitionRejection::ArtifactNotAccepted,
-                )),
+            Some(execution) if execution.is_active() => self.record_pending_result(
+                node_execution_id,
+                result,
+                Some(output.clone()),
+                Some(contract.clone()),
+                None,
+                timestamp,
+            ),
             _ => TransitionOutcome::NotApplicable,
         };
-        match outcome {
-            TransitionOutcome::Applied => {}
-            TransitionOutcome::NotApplicable => {
-                return Err(crate::domain::workflow::WorkflowError::invalid_state(
-                    format!("node execution '{node_execution_id}' disappeared during Submit"),
-                ));
-            }
-            _ => {
-                return Err(crate::domain::workflow::WorkflowError::invalid_state(
-                    format!(
-                        "node execution '{node_execution_id}' cannot accept Artifact in its current state"
-                    ),
-                ));
-            }
+        if outcome != TransitionOutcome::Applied {
+            return Err(crate::domain::workflow::WorkflowError::invalid_state(
+                format!("node execution '{node_execution_id}' disappeared during Submit"),
+            ));
         }
         self.node_fact(
             node_execution_id,
@@ -3519,16 +3443,6 @@ impl ExecutionTree {
             }
             RuntimeNodeExecutionStatus::Running => {}
         }
-        if let Some(state) = self.delegates.get(node_execution_id) {
-            if let Some(decision) = state.handshake(execution.completion_signals) {
-                return decision;
-            }
-        }
-        if self.is_delegate_parent(node_execution_id)
-            && !self.delegates.contains_key(node_execution_id)
-        {
-            return NodeCompletionHandshakeDecision::AwaitingSignal;
-        }
         if !execution.completion_signals.is_ready() {
             return NodeCompletionHandshakeDecision::AwaitingSignal;
         }
@@ -3566,39 +3480,6 @@ impl ExecutionTree {
                 Ok(AppliedNodeCompletionHandshake {
                     advance: None,
                     facts: Vec::new(),
-                    completed: false,
-                })
-            }
-            NodeCompletionHandshakeDecision::Delegate => {
-                let mut facts = Vec::new();
-                let mut starts = Vec::new();
-                if let Some(injection) = self.pending_delegate_injection(node_execution_id) {
-                    starts.push(NodeStart::InjectDelegate(injection));
-                } else if self
-                    .delegates
-                    .get(node_execution_id)
-                    .is_some_and(|state| state.phase == DelegatePhase::StartChild)
-                {
-                    let child = self
-                        .node_execution(node_execution_id)
-                        .and_then(|parent| self.node_definition(&parent.definition_id))
-                        .and_then(|node| node.completion.delegate.as_ref())
-                        .unwrap()
-                        .child
-                        .clone();
-                    self.start_node_instance(
-                        Some(node_execution_id),
-                        &child,
-                        new_id,
-                        new_definition_id,
-                        timestamp,
-                        &mut facts,
-                        &mut starts,
-                    )?;
-                }
-                Ok(AppliedNodeCompletionHandshake {
-                    advance: Some(ExecutionAdvanceDecision::StartNodes(starts)),
-                    facts,
                     completed: false,
                 })
             }
@@ -3749,7 +3630,6 @@ impl ExecutionTree {
     ) -> Result<(), String> {
         match self.decide_node_completion_handshake(node_execution_id) {
             NodeCompletionHandshakeDecision::AwaitingSignal
-            | NodeCompletionHandshakeDecision::Delegate
             | NodeCompletionHandshakeDecision::AlreadySettled
             | NodeCompletionHandshakeDecision::NotApplicable => Ok(()),
             NodeCompletionHandshakeDecision::RequestApproval => {
@@ -3921,17 +3801,6 @@ impl ExecutionTree {
                 }
             }
         }
-        for (id, state) in &self.delegates {
-            if state.phase == DelegatePhase::StartChild
-                && self
-                    .node_execution(id)
-                    .is_some_and(|node| node.status == RuntimeNodeExecutionStatus::Running)
-            {
-                pending.push(PendingAdvance::Delegate {
-                    node_execution_id: id.clone(),
-                });
-            }
-        }
         pending
     }
 
@@ -3949,18 +3818,6 @@ impl ExecutionTree {
         let mut facts = Vec::new();
         let mut starts = Vec::new();
         match advance {
-            PendingAdvance::Delegate { node_execution_id } => {
-                let applied = self.apply_node_completion_handshake(
-                    node_execution_id,
-                    new_id,
-                    new_definition_id,
-                    timestamp,
-                )?;
-                return Ok(AppliedAdvance {
-                    decision: applied.advance.unwrap_or(ExecutionAdvanceDecision::Persist),
-                    facts: applied.facts,
-                });
-            }
             PendingAdvance::AfterChild { scope_id, child } => {
                 self.advance_scope_after_child(
                     scope_id,
@@ -4149,36 +4006,21 @@ impl ExecutionTree {
             definition_id,
             parent.as_ref().map(|parent| &parent.parent_id),
         );
-        let is_restart = retry_predecessor.is_some();
         // 親スコープの進行を再現する。
         if let Some(parent_ref) = parent.as_ref().filter(|_| node.is_some()) {
-            if parent_ref.is_delegate_child() {
-                if is_restart {
-                    let parent_id = self
-                        .delegate_continuation_parent(&parent_ref.parent_id)
-                        .clone();
-                    let state = self.delegates.entry(parent_id).or_default();
-                    state.child_restarted(node_execution_id);
-                } else {
-                    self.delegate_child_started(&parent_ref.parent_id, node_execution_id);
-                }
-            } else {
-                let scope_id = parent_ref.parent_id.clone();
-                let slot_item = parent_ref.fanout_slot().and_then(|slot| {
-                    slot.item_index.and_then(|index| {
-                        self.scope(&scope_id)
-                            .and_then(ScopeRuntime::fanout)
-                            .and_then(|fanout| fanout.items.as_ref())
-                            .and_then(|items| items.get(index).cloned())
-                    })
-                });
-                // retry の replay で旧 slot を差し替えるため、slot の展開座標を
-                // node_executions の親参照から引けるようにしておく。
-                let slot_coordinates: HashMap<
-                    NodeExecutionId,
-                    crate::domain::workflow::FanoutSlot,
-                > = self
-                    .runtime
+            let scope_id = parent_ref.parent_id.clone();
+            let slot_item = parent_ref.fanout_slot().and_then(|slot| {
+                slot.item_index.and_then(|index| {
+                    self.scope(&scope_id)
+                        .and_then(ScopeRuntime::fanout)
+                        .and_then(|fanout| fanout.items.as_ref())
+                        .and_then(|items| items.get(index).cloned())
+                })
+            });
+            // retry の replay で旧 slot を差し替えるため、slot の展開座標を
+            // node_executions の親参照から引けるようにしておく。
+            let slot_coordinates: HashMap<NodeExecutionId, crate::domain::workflow::FanoutSlot> =
+                self.runtime
                     .node_executions
                     .iter()
                     .filter_map(|execution| {
@@ -4189,49 +4031,47 @@ impl ExecutionTree {
                         Some((execution.id.clone(), parent.fanout_slot()?))
                     })
                     .collect();
-                let contract = node.as_ref().and_then(|node| node.artifact.clone());
-                let scope = self
-                    .scope_mut(&scope_id)
-                    .ok_or_else(|| format!("parent scope '{scope_id}' is not active"))?;
-                match (&mut scope.kind, parent_ref.fanout_slot()) {
-                    (ScopeRuntimeKind::Sequence(sequence), _) => {
-                        sequence.replay_child_start(definition_id, attempt);
-                    }
-                    (ScopeRuntimeKind::Fanout(fanout), slot_ref) => {
-                        // retry の replay では同じ展開座標の旧 slot を新しい attempt へ
-                        // 差し替える。
-                        let existing = slot_ref.and_then(|slot_ref| {
-                            fanout.children.iter_mut().find(|slot| {
-                                slot.node_execution_id != node_execution_id
-                                    && slot.state != FanoutChildRuntimeState::Completed
-                                    && slot_coordinates.get(&slot.node_execution_id)
-                                        == Some(&slot_ref)
-                            })
-                        });
-                        match existing {
-                            Some(slot) => {
-                                slot.node_execution_id = node_execution_id.clone();
-                                slot.state = FanoutChildRuntimeState::Running;
-                                slot.result = None;
-                                slot.artifact = None;
-                                slot.token_usage = TokenUsage::default();
-                                slot.attempt = attempt;
-                                slot.completed_at = None;
-                            }
-                            None => {
-                                fanout.children.push(FanoutChildRuntime {
-                                    node_execution_id: node_execution_id.clone(),
-                                    definition_id: definition_id.clone(),
-                                    state: FanoutChildRuntimeState::Running,
-                                    result: None,
-                                    artifact: None,
-                                    contract,
-                                    token_usage: TokenUsage::default(),
-                                    attempt,
-                                    completed_at: None,
-                                    item: slot_item,
-                                });
-                            }
+            let contract = node.as_ref().and_then(|node| node.artifact.clone());
+            let scope = self
+                .scope_mut(&scope_id)
+                .ok_or_else(|| format!("parent scope '{scope_id}' is not active"))?;
+            match (&mut scope.kind, parent_ref.fanout_slot()) {
+                (ScopeRuntimeKind::Sequence(sequence), _) => {
+                    sequence.replay_child_start(definition_id, attempt);
+                }
+                (ScopeRuntimeKind::Fanout(fanout), slot_ref) => {
+                    // retry の replay では同じ展開座標の旧 slot を新しい attempt へ
+                    // 差し替える。
+                    let existing = slot_ref.and_then(|slot_ref| {
+                        fanout.children.iter_mut().find(|slot| {
+                            slot.node_execution_id != node_execution_id
+                                && slot.state != FanoutChildRuntimeState::Completed
+                                && slot_coordinates.get(&slot.node_execution_id) == Some(&slot_ref)
+                        })
+                    });
+                    match existing {
+                        Some(slot) => {
+                            slot.node_execution_id = node_execution_id.clone();
+                            slot.state = FanoutChildRuntimeState::Running;
+                            slot.result = None;
+                            slot.artifact = None;
+                            slot.token_usage = TokenUsage::default();
+                            slot.attempt = attempt;
+                            slot.completed_at = None;
+                        }
+                        None => {
+                            fanout.children.push(FanoutChildRuntime {
+                                node_execution_id: node_execution_id.clone(),
+                                definition_id: definition_id.clone(),
+                                state: FanoutChildRuntimeState::Running,
+                                result: None,
+                                artifact: None,
+                                contract,
+                                token_usage: TokenUsage::default(),
+                                attempt,
+                                completed_at: None,
+                                item: slot_item,
+                            });
                         }
                     }
                 }
@@ -4251,7 +4091,6 @@ impl ExecutionTree {
         )
         .map_err(|reason| format!("node_started was rejected: {reason:?}"))?;
         if let Some(predecessor) = retry_predecessor {
-            self.inherit_pending_delegate_result(&predecessor, node_execution_id);
             self.supersede_node_execution(&predecessor, node_execution_id, timestamp);
         }
         // 合成子ならスコープを生やす。

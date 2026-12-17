@@ -241,7 +241,6 @@ impl WorkspaceTree {
             title: non_empty_or(workflow_name, DEFAULT_WORKFLOW_TITLE),
             status,
             status_classification: WorkspaceNodeStatusClassification::Idle,
-            delegate_waits_for_child: false,
             background_failure: false,
             activity: None,
             error_reason: None,
@@ -354,7 +353,6 @@ impl WorkspaceTree {
             title: node_name.clone(),
             status,
             status_classification: WorkspaceNodeStatusClassification::Idle,
-            delegate_waits_for_child: false,
             background_failure: false,
             activity,
             error_reason: None,
@@ -840,38 +838,9 @@ pub(crate) fn observe_background_failures<'a>(
 }
 
 fn aggregate_status_classifications(nodes: &mut [WorkspaceTreeNode]) {
-    let by_id: std::collections::HashMap<_, _> =
-        nodes.iter().map(|node| (node.id.as_str(), node)).collect();
-    let by_execution: std::collections::HashMap<_, _> = nodes
-        .iter()
-        .filter_map(|node| Some((node.node_execution_id.as_deref()?, node.id.as_str())))
-        .collect();
-    let mut retry_continuations = crate::domain::workflow::entities::workflow_execution::delegate::DelegateContinuations::default();
-    for node in nodes.iter() {
-        if let Some(id) = node.node_execution_id.as_deref() {
-            retry_continuations.record(id, node.retry_predecessor_id.as_deref());
-        }
-    }
-    let continuations: std::collections::HashMap<_, _> = nodes
-        .iter()
-        .filter(|node| node.kind == WorkspaceNodeKind::WorkflowSession)
-        .filter_map(|node| {
-            let execution = node.node_execution_id.as_deref()?;
-            let continuation = retry_continuations.resolve(execution);
-            Some((node.id.as_str(), by_execution.get(continuation).copied()))
-        })
-        .collect();
     let inputs = nodes
         .iter()
-        .map(|node| {
-            let mut input = node.classification_input();
-            if let Some(parent) = node.parent_id.as_deref().and_then(|id| by_id.get(id)) {
-                if let Some(continuation) = continuations.get(parent.id.as_str()) {
-                    input.parent_id = continuation.map(str::to_string);
-                }
-            }
-            input
-        })
+        .map(|node| node.classification_input())
         .collect::<Vec<_>>();
     let classifications = super::WorkspaceNodeClassification::aggregate_all(&inputs);
     for node in nodes {

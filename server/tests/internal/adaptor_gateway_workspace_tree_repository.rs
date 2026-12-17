@@ -1449,34 +1449,7 @@ pub async fn test_workspace_repository読取_実経路で失敗分類を保持�
     }
 }
 
-#[tokio::test]
-pub async fn test_workspace_tree読取_delegate親はworkingの子から青を導出する() {
-    // Given
-    let activity = releashd::test_support::integration::workflow::AgentSessionActivity::Working;
-    // When
-    let status = delegate_parent_status_from_store(activity).await;
-    // Then
-    assert_eq!(
-        status,
-        releashd::test_support::integration::workspace::WorkspaceNodeStatusClassification::Active
-    );
-}
-
-#[tokio::test]
-pub async fn test_workspace_tree読取_delegate親は回答待ちの子から黄を導出する() {
-    // Given
-    let activity =
-        releashd::test_support::integration::workflow::AgentSessionActivity::AwaitingAnswer;
-    // When
-    let status = delegate_parent_status_from_store(activity).await;
-    // Then
-    assert_eq!(
-        status,
-        releashd::test_support::integration::workspace::WorkspaceNodeStatusClassification::Attention
-    );
-}
-
-pub(super) async fn delegate_fixture(
+pub(super) async fn sequence_fixture(
     workspace: &str,
     activity: releashd::test_support::integration::workflow::AgentSessionActivity,
 ) -> (
@@ -1488,37 +1461,25 @@ pub(super) async fn delegate_fixture(
     use releashd::test_support::integration::workflow::append_single_fact;
 
     use releashd::test_support::integration::workflow::AgentActivityObservedFact;
-    use releashd::test_support::integration::workflow::ArtifactProducedFact;
     use releashd::test_support::integration::workflow::NodeFact;
     use releashd::test_support::integration::workflow::NodeFactMeta;
-    use releashd::test_support::integration::workflow::Predicate;
     use releashd::test_support::integration::workflow::SessionAttachedFact;
-    use releashd::test_support::integration::workflow::SessionDelegate;
     use releashd::test_support::integration::workflow::StartedFact;
-    use releashd::test_support::integration::workflow::StopReceivedFact;
-    use releashd::test_support::integration::workflow::SubmitReceivedFact;
     use releashd::test_support::integration::workflow::TreeRootFact;
 
     const TREE: &str = "00000000-0000-4000-8000-000000001958";
     const ROOT: &str = "00000000-0000-4000-8000-000000001957";
     const CHILD: &str = "00000000-0000-4000-8000-000000001959";
     let definition = WorkflowDefinitionContent {
-        name: "delegate".into(),
+        name: "sequence".into(),
         entry: "main".into(),
         nodes: vec![
             NodeDefinition {
                 name: "main".into(),
-                kind: NodeKind::Session(SessionSpec::default()),
-                artifact: Some("result".into()),
-                completion: NodeCompletion {
-                    delegate: Some(SessionDelegate {
-                        child: "verify".into(),
-                        inputs: Vec::new(),
-                        when: Predicate::Ref("child.done".into()),
-                        max_iterations: 2,
-                    }),
-                    ..Default::default()
-                },
+                kind: NodeKind::Sequence(SequenceSpec {
+                    entry: None,
+                    children: vec![ChildEntry::reference("verify")],
+                }),
                 ..Default::default()
             },
             NodeDefinition {
@@ -1529,9 +1490,7 @@ pub(super) async fn delegate_fixture(
         ],
         ..Default::default()
     };
-    use releashd::test_support::integration::workflow::{
-        NodeDefinitionId, NodeExecutionId, WorkflowValue,
-    };
+    use releashd::test_support::integration::workflow::{NodeDefinitionId, NodeExecutionId};
     let definition = definition
         .load(&mut || NodeDefinitionId::new(uuid::Uuid::new_v4().to_string()).unwrap())
         .unwrap();
@@ -1541,7 +1500,7 @@ pub(super) async fn delegate_fixture(
         node_execution_id: NodeExecutionId::new(ROOT.into()).unwrap(),
         parent_id: None,
         node_name: "main".into(),
-        kind: NodeKindName::Session,
+        kind: NodeKindName::Sequence,
         attempt: 1,
     };
     let child = NodeFactMeta {
@@ -1564,7 +1523,7 @@ pub(super) async fn delegate_fixture(
                     workspace_identity: WorkspaceIdentity::new(workspace).as_str().into(),
                     worktree_path: workspace.into(),
                     request: "test".into(),
-                    workflow_name: "delegate".into(),
+                    workflow_name: "sequence".into(),
                     definition: Some(definition),
                     launched_as:
                         releashd::test_support::integration::workflow::ExecutionTreeLaunch::Workflow,
@@ -1572,41 +1531,11 @@ pub(super) async fn delegate_fixture(
             }),
         ),
         (
-            parent.clone(),
-            NodeFact::SessionAttached(SessionAttachedFact {
-                session_id: "parent-session".into(),
-                provider_session_id: None,
-                transcript_ref: None,
-                initial_instruction_admitted: false,
-            }),
-        ),
-        (
-            parent.clone(),
-            NodeFact::SubmitReceived(SubmitReceivedFact { request_id: None }),
-        ),
-        (
-            parent.clone(),
-            NodeFact::ArtifactProduced(ArtifactProducedFact {
-                contract: Some("result".into()),
-                value: WorkflowValue::Object(
-                    [("done".into(), WorkflowValue::Boolean(false))].into(),
-                ),
-                request_id: None,
-            }),
-        ),
-        (
-            parent.clone(),
-            NodeFact::StopReceived(StopReceivedFact {
-                result_summary: None,
-                token_usage: None,
-            }),
-        ),
-        (
             child.clone(),
             NodeFact::Started(StartedFact {
                 inheritance: Default::default(),
                 definition_id: child_definition,
-                parent: Some(ExecutionParentRef::delegate_child(
+                parent: Some(ExecutionParentRef::sequence_child(
                     parent.node_execution_id.clone(),
                 )),
                 root: None,
@@ -1639,61 +1568,6 @@ pub(super) async fn delegate_fixture(
     }
 
     (directory, store, parent, child)
-}
-
-async fn delegate_parent_status_from_store(
-    activity: releashd::test_support::integration::workflow::AgentSessionActivity,
-) -> releashd::test_support::integration::workspace::WorkspaceNodeStatusClassification {
-    let (_directory, store, parent, child) = delegate_fixture("/repo", activity).await;
-    let restored = releashd::test_support::integration::workflow::folded_session_tree(
-        &FactLogReadBackend::Live(store.clone()),
-        &parent.tree_id,
-    )
-    .await;
-    assert!(restored
-        .tree()
-        .aggregate
-        .delegate_waits_for_child(&parent.node_execution_id));
-    assert_eq!(
-        restored
-            .session_of(&child.node_execution_id)
-            .unwrap()
-            .1
-            .activity()
-            .current(),
-        activity
-    );
-    let repository = SqliteWorkspaceTreeRepository::new(
-        store,
-        std::sync::Arc::new(FailureRecordStore::default()),
-    );
-    let node = releashd::test_support::integration::workspace::node_for_execution(
-        &*repository,
-        &releashd::test_support::integration::workspace::WorkspaceIdentity::new("/repo"),
-        parent.node_execution_id.as_str(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    // When
-    let detail = session_detail(
-        &*repository,
-        &WorkspaceIdentity::new("/repo"),
-        &parent.tree_id,
-        parent.node_execution_id.as_str(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    // Then
-    assert_eq!(
-        detail.classification,
-        node.status_classification.as_public_str()
-    );
-    assert_eq!(detail.id, node.id);
-    assert_eq!(detail.title, node.title);
-    assert_eq!(detail.capabilities.can_rename, node.can_rename);
-    node.status_classification
 }
 
 async fn standalone_session_store(
@@ -2179,141 +2053,10 @@ pub async fn test_workspace_tree読取_読まれなくなった木の保持を�
 }
 
 #[tokio::test]
-pub async fn test_sessionタブ分類_delegateの次周回は前の子を保持し明示的なretryだけ履歴にする() {
-    use releashd::test_support::integration::workflow::{
-        ArtifactProducedFact, StartedFact, StopReceivedFact, SubmitReceivedFact,
-    };
-    // Given
-    for retry in [false, true] {
-        let (_directory, store, parent, child) = delegate_fixture(
-            "/repo",
-            releashd::test_support::integration::workflow::AgentSessionActivity::AwaitingAnswer,
-        )
-        .await;
-        let mut facts = if retry {
-            vec![(child.clone(), NodeFact::RetryRequested)]
-        } else {
-            vec![
-                (
-                    child.clone(),
-                    NodeFact::SubmitReceived(SubmitReceivedFact { request_id: None }),
-                ),
-                (
-                    child.clone(),
-                    NodeFact::ArtifactProduced(ArtifactProducedFact {
-                        contract: None,
-                        value: releashd::test_support::integration::workflow::workflow_value_from_json(serde_json::json!({"done": false})),
-                        request_id: None,
-                    }),
-                ),
-                (
-                    child.clone(),
-                    NodeFact::StopReceived(StopReceivedFact {
-                        result_summary: None,
-                        token_usage: None,
-                    }),
-                ),
-                (child.clone(), NodeFact::AgentActivityObserved(AgentActivityObservedFact {
-                    activity: releashd::test_support::integration::workflow::AgentSessionActivity::AwaitingAnswer,
-                })),
-                (
-                    parent.clone(),
-                    NodeFact::DelegateResultInjected(child.node_execution_id.clone()),
-                ),
-                (
-                    parent.clone(),
-                    NodeFact::SubmitReceived(SubmitReceivedFact { request_id: None }),
-                ),
-                (
-                    parent.clone(),
-                    NodeFact::ArtifactProduced(ArtifactProducedFact {
-                        contract: Some("result".into()),
-                        value: releashd::test_support::integration::workflow::workflow_value_from_json(serde_json::json!({"done": false})),
-                        request_id: None,
-                    }),
-                ),
-                (
-                    parent.clone(),
-                    NodeFact::StopReceived(StopReceivedFact {
-                        result_summary: None,
-                        token_usage: None,
-                    }),
-                ),
-            ]
-        };
-        let previous = releashd::test_support::integration::workflow::read_tree_records(
-            &store,
-            &child.tree_id,
-        )
-        .await
-        .unwrap()
-        .into_iter()
-        .find_map(|record| match record.fact {
-            NodeFact::Started(start)
-                if record.meta.node_execution_id == child.node_execution_id =>
-            {
-                Some(start.definition_id)
-            }
-            _ => None,
-        })
-        .unwrap();
-        let mut next = child.clone();
-        next.node_execution_id =
-            releashd::test_support::integration::workflow::NodeExecutionId::new(
-                "00000000-0000-4000-8000-000000001960".into(),
-            )
-            .unwrap();
-        next.attempt = 2;
-        facts.extend([
-            (next.clone(), NodeFact::Started(StartedFact { definition_id: previous, inheritance: Default::default(), parent: Some(ExecutionParentRef::delegate_child(parent.node_execution_id.clone())), root: None })),
-            (next.clone(), releashd::test_support::integration::fixtures::session_attached("next-session")),
-            (next, NodeFact::AgentActivityObserved(AgentActivityObservedFact { activity: releashd::test_support::integration::workflow::AgentSessionActivity::Working })),
-        ]);
-        // When
-        for (index, (meta, fact)) in facts.iter().enumerate() {
-            append_single_fact(&store, meta, fact, 10000 + index as i64 * 1000)
-                .await
-                .unwrap();
-        }
-        let repository = SqliteWorkspaceTreeRepository::new(
-            store,
-            std::sync::Arc::new(FailureRecordStore::default()),
-        );
-        let listed = releashd::test_support::integration::workspace::node_for_execution(
-            &*repository,
-            &WorkspaceIdentity::new("/repo"),
-            parent.node_execution_id.as_str(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        let detail = session_detail(
-            &*repository,
-            &WorkspaceIdentity::new("/repo"),
-            &parent.tree_id,
-            parent.node_execution_id.as_str(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        // Then
-        assert_eq!(
-            detail.classification,
-            if retry { "active" } else { "attention" }
-        );
-        assert_eq!(
-            detail.classification,
-            listed.status_classification.as_public_str()
-        );
-    }
-}
-
-#[tokio::test]
 pub async fn test_会話詳細の合成子_保存事実から部分完了と承認待ちの一覧分類に一致する() {
     use releashd::test_support::integration::workflow::{
-        ArtifactProducedFact, ExecutionTreeLaunch, IsolatedWorktree, NodeFactMeta, Predicate,
-        SessionAttachedFact, SessionDelegate, StartedFact, StopReceivedFact, SubmitReceivedFact,
-        TreeRootFact,
+        ArtifactProducedFact, ExecutionTreeLaunch, IsolatedWorktree, NodeFactMeta, StartedFact,
+        StopReceivedFact, SubmitReceivedFact, TreeRootFact,
     };
     // Given
     for (fanout, count) in [(false, 1), (true, 0), (true, 1), (true, 2)] {
@@ -2332,22 +2075,11 @@ pub async fn test_会話詳細の合成子_保存事実から部分完了と承�
             nodes: vec![
                 NodeDefinition {
                     name: "main".into(),
-                    completion: NodeCompletion {
-                        delegate: Some(SessionDelegate {
-                            child: "scope".into(),
-                            inputs: Vec::new(),
-                            when: Predicate::Ref(
-                                if count == 2 {
-                                    "child.1.passed"
-                                } else {
-                                    "child.judge.passed"
-                                }
-                                .into(),
-                            ),
-                            max_iterations: 2,
-                        }),
-                        ..NodeCompletion::require_approval()
-                    },
+                    kind: NodeKind::Sequence(SequenceSpec {
+                        entry: None,
+                        children: vec![ChildEntry::reference("scope")],
+                    }),
+                    completion: NodeCompletion::require_approval(),
                     ..Default::default()
                 },
                 NodeDefinition {
@@ -2410,60 +2142,28 @@ pub async fn test_会話詳細の合成子_保存事実から部分完了と承�
             )
             .unwrap(),
             node_name: "main".into(),
-            kind: NodeKindName::Session,
+            kind: NodeKindName::Sequence,
             attempt: 1,
             parent_id: None,
         };
-        let mut facts = vec![
-            (
-                meta.clone(),
-                NodeFact::Started(StartedFact {
-                    definition_id: definition.entry().clone(),
-                    root: Some(Box::new(TreeRootFact {
-                        repository_root: Some("/repo".into()),
-                        workspace_identity: "/repo".into(),
-                        worktree_path: "/repo".into(),
-                        request: String::new(),
-                        workflow_name: "composite".into(),
-                        definition: Some(definition),
-                        launched_as: ExecutionTreeLaunch::Workflow,
-                    })),
-                    parent: None,
-                    inheritance: Default::default(),
-                }),
-            ),
-            (
-                meta.clone(),
-                NodeFact::SessionAttached(SessionAttachedFact {
-                    session_id: "parent-session".into(),
-                    provider_session_id: None,
-                    transcript_ref: None,
-                    initial_instruction_admitted: false,
-                }),
-            ),
-            (
-                meta.clone(),
-                NodeFact::SubmitReceived(SubmitReceivedFact { request_id: None }),
-            ),
-            (
-                meta.clone(),
-                NodeFact::ArtifactProduced(ArtifactProducedFact {
-                    contract: None,
-                    value: releashd::test_support::integration::workflow::workflow_value_from_json(
-                        serde_json::json!({"body":"private"}),
-                    ),
-                    request_id: None,
-                }),
-            ),
-            (
-                meta.clone(),
-                NodeFact::StopReceived(StopReceivedFact {
-                    result_summary: None,
-                    token_usage: None,
-                }),
-            ),
-        ];
-        let scope_parent = ExecutionParentRef::delegate_child(
+        let mut facts = vec![(
+            meta.clone(),
+            NodeFact::Started(StartedFact {
+                definition_id: definition.entry().clone(),
+                root: Some(Box::new(TreeRootFact {
+                    repository_root: Some("/repo".into()),
+                    workspace_identity: "/repo".into(),
+                    worktree_path: "/repo".into(),
+                    request: String::new(),
+                    workflow_name: "composite".into(),
+                    definition: Some(definition),
+                    launched_as: ExecutionTreeLaunch::Workflow,
+                })),
+                parent: None,
+                inheritance: Default::default(),
+            }),
+        )];
+        let scope_parent = ExecutionParentRef::sequence_child(
             releashd::test_support::integration::workflow::NodeExecutionId::new(parent.into())
                 .unwrap(),
         );
@@ -2552,6 +2252,7 @@ pub async fn test_会話詳細の合成子_保存事実から部分完了と承�
                         )
                         .unwrap(),
                     ),
+                    kind: NodeKindName::Session,
                     ..meta.clone()
                 };
                 // When
@@ -2957,7 +2658,7 @@ pub async fn test_repository読取_実行木と子nodeの背景失敗が併存�
     // Given
     let workspace = WorkspaceIdentity::new("/repo");
     let (_directory, store, parent, child) =
-        delegate_fixture(workspace.as_str(), AgentSessionActivity::Working).await;
+        sequence_fixture(workspace.as_str(), AgentSessionActivity::Working).await;
     let failures = Arc::new(FailureRecordStore::default());
     for (target, message) in [
         (parent.tree_id.as_str(), "tree repair required"),

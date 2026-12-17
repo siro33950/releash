@@ -65,10 +65,9 @@ mod vocabulary_tests {
                 request_id: None,
             }),
             NodeFact::ApprovalGranted(ApprovalGrantedFact { comment: None }),
-            NodeFact::DelegateResultInjected(NodeExecutionId::new("child-1".into()).unwrap()),
             NodeFact::SessionContinuationAdmitted(SessionContinuationAdmittedFact {
                 session_id: "session-1".into(),
-                request_id: "workflow-delegate-continuation-child-1".into(),
+                request_id: "workflow-call-continuation-session-node".into(),
             }),
             NodeFact::RetryRequested,
             NodeFact::ResumeRequested,
@@ -97,7 +96,6 @@ mod vocabulary_tests {
                 "stop_received",
                 "artifact_produced",
                 "approval_granted",
-                "delegate_result_injected",
                 "session_continuation_admitted",
                 "retry_requested",
                 "resume_requested",
@@ -371,42 +369,6 @@ mod detail_round_trip_tests {
             }),
         });
         assert_eq!(round_trip(fact.clone()), fact);
-    }
-}
-
-#[test]
-fn test_delegate注入事実_未知fieldの型を問わずchildを復元する() {
-    for unknown in [
-        serde_json::json!(42),
-        serde_json::json!(true),
-        serde_json::json!({"nested": [null]}),
-    ] {
-        // Given
-        let detail = serde_json::json!({"childExecutionId": "child-1", "future": unknown});
-        // When
-        let fact = fact_codec::decode("delegate_result_injected", &detail.to_string()).unwrap();
-        // Then
-        assert_eq!(
-            fact,
-            NodeFact::DelegateResultInjected(NodeExecutionId::new("child-1".into()).unwrap())
-        );
-    }
-}
-
-#[test]
-fn test_delegate注入事実_child識別子の欠落と空文字と非文字列を拒否する() {
-    for detail in [
-        "{}",
-        r#"{"childExecutionId":""}"#,
-        r#"{"childExecutionId":42}"#,
-    ] {
-        // Given / When
-        let result = fact_codec::decode("delegate_result_injected", detail);
-        // Then
-        assert!(matches!(
-            result,
-            Err(NodeFactDecodeError::DetailMismatch { .. })
-        ));
     }
 }
 

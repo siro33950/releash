@@ -141,18 +141,6 @@ where
         })
     }
 }
-impl<T> TryFrom<Vec<T>> for wire::ListChildInputDto
-where
-    wire::ChildInputDto: TryFrom<T>,
-    <wire::ChildInputDto as TryFrom<T>>::Error: std::fmt::Display,
-{
-    type Error = String;
-    fn try_from(value: Vec<T>) -> Result<Self, String> {
-        Ok(Self {
-            items: value.into_iter().map(cv).collect::<Result<_, _>>()?,
-        })
-    }
-}
 impl<T> TryFrom<Vec<T>> for wire::ListDiagnosticItem
 where
     wire::DiagnosticItem: TryFrom<T>,
@@ -310,18 +298,6 @@ impl<T> TryFrom<Vec<T>> for wire::ListNotionTaskView
 where
     wire::NotionTaskView: TryFrom<T>,
     <wire::NotionTaskView as TryFrom<T>>::Error: std::fmt::Display,
-{
-    type Error = String;
-    fn try_from(value: Vec<T>) -> Result<Self, String> {
-        Ok(Self {
-            items: value.into_iter().map(cv).collect::<Result<_, _>>()?,
-        })
-    }
-}
-impl<T> TryFrom<Vec<T>> for wire::ListPredicateDto
-where
-    wire::PredicateDto: TryFrom<T>,
-    <wire::PredicateDto as TryFrom<T>>::Error: std::fmt::Display,
 {
     type Error = String;
     fn try_from(value: Vec<T>) -> Result<Self, String> {

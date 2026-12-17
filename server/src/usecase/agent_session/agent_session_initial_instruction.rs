@@ -38,12 +38,12 @@ impl AgentSessionInitialInstructionUsecase {
     }
 
     /// 続きの指示 `continuation` を、その宛先の AgentSession に送る。
-    /// 続きの指示は、delegate の child の結果と、会話を引き継いだ Session への今回の呼び出しの指示である。
+    /// 続きの指示は、会話を引き継いだ Session への今回の呼び出しの指示である。
     /// session 側が続きの指示ごとに受理を永続化してから terminal に書くため、
     /// 同じ続きの指示の再送は書かずに `AlreadyDispatched` を返す。
     /// 受理してよいかは `AgentSession::admit_continuation` が決める。本文が空のとき、
     /// workflow の AgentSession でないとき、`Open` でないとき、AgentSession をいま使っている NodeExecution が
-    /// 指示の対象（`continuation.origin().target()`）でないときは、受理せず、terminal にも書かずに
+    /// 指示の対象（`continuation.node_execution_id()`）でないときは、受理せず、terminal にも書かずに
     /// `InvalidInput` で失敗する。
     pub async fn dispatch_continuation(
         &self,

@@ -339,7 +339,9 @@ pub async fn test_隔離合成子_子開始commitの状態通知は一度だけ�
         .test_prepare_isolated_starts(
             &snapshot.id,
             "/repo",
-            vec![releashd::test_support::integration::workflow::NodePreparation::Composite(starts)],
+            vec![
+                releashd::test_support::integration::workflow::NodeStart::PrepareComposite(starts),
+            ],
         )
         .await
         .unwrap();

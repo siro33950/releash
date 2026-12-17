@@ -26,9 +26,9 @@ pub use definition::{
     EnvironmentVariableName, EnvironmentVariableNameError, FacetRefs, FanoutArtifactKeys,
     FanoutSpec, InputParam, InputParameterRef, InputSourceRef, ItemsSource, NodeCompletion,
     NodeDefinition, NodeKind, NodeKindName, NodeNamespace, NodeNamespaceError, Rule, SchemaDef,
-    SequenceSpec, SessionDelegate, SessionLifetime, SessionPermission, SessionSpec,
-    WorkflowDefinitionContent, WorkflowSourceFormat, WorktreeMode, MAIN_ENTRY_NODE_NAME,
-    MAX_FANOUT_CHILDREN, MAX_NODES_PER_WORKFLOW,
+    SequenceSpec, SessionLifetime, SessionPermission, SessionSpec, WorkflowDefinitionContent,
+    WorkflowSourceFormat, WorktreeMode, MAIN_ENTRY_NODE_NAME, MAX_FANOUT_CHILDREN,
+    MAX_NODES_PER_WORKFLOW,
 };
 pub use execution::{ApprovalTarget, Artifact, ExecutionStatus, ExecutionTree, Fanout};
 pub use execution_metadata::{ExecutionStatusFilter, WorkflowExecutionSummary};
@@ -49,8 +49,8 @@ pub use node_fact::{
     ExecutionTreeLaunch, InheritedWorktree, NodeFact, NodeFactMeta, NodeFactRecord,
     PendingNodeFact, ProcessExitedFact, ProviderSessionTitleObservedFact,
     RuntimeFailureObservedFact, SessionAttachedFact, SessionContinuationAdmittedFact,
-    SessionContinuationOrigin, SessionExecutionTreeRootFacts, SessionInheritedFact,
-    SessionNodeRenamedFact, StartedFact, StopReceivedFact, SubmitReceivedFact, TreeRootFact,
+    SessionExecutionTreeRootFacts, SessionInheritedFact, SessionNodeRenamedFact, StartedFact,
+    StopReceivedFact, SubmitReceivedFact, TreeRootFact,
 };
 pub use node_launch::{
     CommandExit, CommandExitHandling, CommandLaunch, CommandOutput, NodeSessionLaunch,
@@ -60,7 +60,7 @@ pub use predicate::{Predicate, PredicateError};
 pub use resolved_definition::{
     ItemDefinitionRecord, ResolvedChildEntry, ResolvedFanoutSpec, ResolvedInputSource,
     ResolvedItemsSource, ResolvedNodeCompletion, ResolvedNodeDefinition, ResolvedNodeKind,
-    ResolvedRule, ResolvedSequenceSpec, ResolvedSessionDelegate, ResolvedWorkflowDefinition,
+    ResolvedRule, ResolvedSequenceSpec, ResolvedWorkflowDefinition,
 };
 #[cfg(test)]
 pub use runtime_projection::FanoutChildSnapshot;

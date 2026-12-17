@@ -157,57 +157,6 @@ fn test_完了済みworkflow_session_プロセス消失後も緑になる() {
     }
 }
 
-#[test]
-fn test_delegate親_子のactivityを集約する() {
-    // Given
-    let mut records =
-        crate::domain::workflow::services::test_helpers::retried_delegate_parent_facts();
-    let retry = records
-        .iter()
-        .position(|record| matches!(record.fact, NodeFact::RetryRequested))
-        .unwrap();
-    records.truncate(retry);
-    assert!(matches!(
-        records.last().unwrap().fact,
-        NodeFact::AgentActivityObserved(_)
-    ));
-    let mut execution = execution();
-    execution.execution_id.clone_from(&records[0].meta.tree_id);
-    for (activity, expected) in [
-        (
-            crate::domain::agent_session::AgentSessionActivity::Working,
-            WorkspaceNodeStatusClassification::Active,
-        ),
-        (
-            crate::domain::agent_session::AgentSessionActivity::AwaitingAnswer,
-            WorkspaceNodeStatusClassification::Attention,
-        ),
-    ] {
-        // When
-        records.last_mut().unwrap().fact =
-            NodeFact::AgentActivityObserved(AgentActivityObservedFact { activity });
-        let (_, folded) = ExecutionTreeFold::from_records(&execution.execution_id, &records)
-            .unwrap()
-            .unwrap();
-        let projected = runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
-            process_presences: &Default::default(),
-            folded: &folded,
-            session_presences: &Default::default(),
-            workspace_identity: "/repo",
-            execution: &execution,
-        })
-        .unwrap();
-        let parent = projected
-            .iter()
-            .find(|node| {
-                node.node_execution_id.as_deref()
-                    == Some(records[0].meta.node_execution_id.as_str())
-            })
-            .unwrap();
-        // Then
-        assert_eq!(parent.status_classification, expected);
-    }
-}
 pub(crate) mod tests {
     use super::super::*;
     use super::{observed_activity, snapshot, NodeFact};

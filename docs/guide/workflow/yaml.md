@@ -99,7 +99,7 @@ nodes:
 | --- | --- | --- | --- |
 | `input` | list | すべて | 受け取るパラメータ。[input](#input) を参照 |
 | `artifact` | string | Session / Command | Artifact の Contract 名 |
-| `completion` | map | すべて | 承認と delegate。[completion](#completion) を参照 |
+| `completion` | map | すべて | 承認。[completion](#completion) を参照 |
 | `worktree` | string | すべて | `shared`（既定）/ `isolated` |
 | `env` | map | Command | 環境変数。[command](#command) を参照 |
 
@@ -407,50 +407,8 @@ report:
 | field | 型 | 説明 |
 | --- | --- | --- |
 | `require` | string | `approval` だけ。完了条件を満たした後に承認待ちにする |
-| `delegate` | map | Session だけ。下記 |
 
-- `completion` を書く場合は、`require` か `delegate` の少なくとも一方を書きます。空の map は `WFS002` です。
-
-### delegate
-
-```yaml
-implement:
-  session:
-    provider: codex
-    facets:
-      instruction: implement-task
-  input:
-    - task
-  artifact: implementation
-  worktree: isolated
-  completion:
-    require: approval
-    delegate:
-      child: verify
-      inputs:
-        result: implement
-      when: child.complete
-      max_iterations: 3
-verify:
-  session:
-    provider: claude
-    facets:
-      instruction: check-result
-  input:
-    - result
-  artifact: check
-```
-
-| field | 型 | 必須 | 説明 |
-| --- | --- | --- | --- |
-| `child` | string | 必須 | 実行する Node の名前。Artifact を持つ Node に限る |
-| `inputs` | map | 任意 | child への配線。供給元は親の input、親の Artifact（`implement`、`implement.summary`、`implement.child.<field>`）、`request` |
-| `when` | string / map | 必須 | 完了の条件。親の Artifact を起点に書く（`child.complete` など）。`and` / `or` も使える |
-| `max_iterations` | integer | 必須 | child を実行する回数の上限（1以上） |
-
-- `delegate` は `artifact` を宣言した Session にだけ書けます。Session 以外では `WFC011`、`artifact` が無いと `WFT006` です。
-- 親の Artifact の Contract に `child` を宣言できません（`WFT005`）。
-- child に Sequence を指定した場合は `child.<子>.<field>`、`items` なしの Fanout は `child.<キー>.<field>`、`items` ありの Fanout は `child.0.<field>` のように参照します。
+- `completion` を書く場合は、`require` を書きます。空の map は `WFS002` です。
 
 ## worktree
 
@@ -459,7 +417,7 @@ verify:
 | 省略 / `shared` | 親の worktree で動く |
 | `isolated` | 親の worktree の HEAD から新しい branch と worktree を作って動く |
 
-隔離した Node の Artifact は `implement.worktree.branch` / `implement.worktree.path` のように参照できます。例は [delegate](#delegate) の `implement` を参照してください。
+隔離した Node の Artifact は、Node 名が `implement` なら `implement.worktree.branch` / `implement.worktree.path` のように参照できます。
 
 ## schemas
 
@@ -524,19 +482,3 @@ error WFS008 42:11 [workflow=triage, node=rework, field=children]: children entr
 ```
 
 `rules: []` は `apply_rework` の下に置き、`session` と同じ階層に揃えます。
-
-### delegate の when の起点
-
-`delegate.when` は、親の Artifact を起点に書きます。親の Node 名から始めません。
-
-誤り:
-
-```text
-when: implement.child.complete
-```
-
-```text
-error WFT001 39:9 [workflow=implement-with-check, node=implement, field=completion.delegate.when]: node 'implement' completion.delegate.when: routing field 'implement.child.complete' has undeclared segment 1 ('implement')
-```
-
-正しくは `when: child.complete` です。

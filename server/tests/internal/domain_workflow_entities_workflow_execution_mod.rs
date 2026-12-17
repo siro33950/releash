@@ -11,8 +11,11 @@ use releashd::test_support::integration::workflow::NodeKindName;
 use releashd::test_support::integration::workflow::TransitionOutcome;
 use releashd::test_support::integration::workflow::WorkflowDefinitionContent;
 
-#[test]
-pub fn test_正本サンプル_fanout内の隔離sessionがdelegateを発火して成果をmergeへ渡す() {
+fn start_tasks() -> (
+    ExecutionTree,
+    impl FnMut() -> wf::NodeExecutionId,
+    Vec<wf::NodeStart>,
+) {
     // Given
     let source_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../workflows/examples/full-cycle-development.yml");
@@ -104,17 +107,122 @@ pub fn test_正本サンプル_fanout内の隔離sessionがdelegateを発火し�
     let applied = settle_session_leaf(&mut execution, "create-detailed-design", &mut new_id, 5.0);
     assert_eq!(
         started_names(&applied.facts),
-        ["implement_all", "implement_task#0", "implement_task#1",]
+        [
+            "implement_all",
+            "implement_and_verify#0",
+            "implement_and_verify#1"
+        ]
     );
-    let Some(ExecutionAdvanceDecision::StartNodes(implement_leaves)) = applied.advance else {
+    let Some(ExecutionAdvanceDecision::StartNodes(scopes)) = applied.advance else {
         panic!("canonical example must start one implementation leaf per task");
     };
-    assert_eq!(implement_leaves.len(), 2);
+    assert_eq!(scopes.len(), 2);
     assert_ne!(
-        execution.execution_worktree_path(implement_leaves[0].node_execution_id()),
-        execution.execution_worktree_path(implement_leaves[1].node_execution_id())
+        execution.execution_worktree_path(scopes[0].node_execution_id()),
+        execution.execution_worktree_path(scopes[1].node_execution_id())
     );
 
+    let implement_leaves = scopes
+        .iter()
+        .map(|scope| {
+            let prepared = execution
+                .start_prepared_composite(
+                    scope.node_execution_id(),
+                    &mut new_id,
+                    &mut wf::new_definition_id,
+                    5.0,
+                )
+                .unwrap();
+            let ExecutionAdvanceDecision::StartNodes(mut starts) = prepared.decision else {
+                panic!("implementation must start")
+            };
+            assert_eq!(starts.len(), 1);
+            starts.remove(0)
+        })
+        .collect::<Vec<_>>();
+    (execution, new_id, implement_leaves)
+}
+
+#[test]
+pub fn test_正本サンプル_検証結果を同じ会話へ渡し実装を3回で打ち切る() {
+    // Given
+    let (mut execution, mut new_id, implementations) = start_tasks();
+    let mut work = implementations[0].node_execution_id().clone();
+    let session = work.to_string();
+    execution
+        .attach_prepared_session(
+            &wf::prepared_for_node(&execution, &work, session.clone()),
+            6.0,
+        )
+        .unwrap();
+
+    for round in 1..=3 {
+        // When
+        let timestamp = 6.0 + f64::from(round) * 3.0;
+        let check = submit_implementation(&mut execution, &work, 0, &mut new_id, timestamp);
+        let verify = check.node_execution_id();
+        let reason = format!("revise-{round}");
+        assert_eq!(
+            execution.record_pending_result(
+                verify,
+                None,
+                Some(wf::workflow_value_from_json(
+                    serde_json::json!({"task_id":"task-1","complete":false,"reason":reason})
+                )),
+                Some("implement-task-check-result".into()),
+                None,
+                timestamp + 1.0
+            ),
+            TransitionOutcome::Applied
+        );
+        let checked = settle_session_leaf(
+            &mut execution,
+            verify.as_str(),
+            &mut new_id,
+            timestamp + 1.0,
+        );
+        // Then
+        let Some(ExecutionAdvanceDecision::StartNodes(next)) = checked.advance else {
+            panic!("expected next step")
+        };
+        assert_eq!(next.len(), 1);
+        if round == 3 {
+            assert_eq!(next[0].node_name(), "task_done#0");
+            break;
+        }
+        assert_eq!(next[0].node_name(), "implement_task#0");
+        work = next[0].node_execution_id().clone();
+        let leaf = execution.leaf_start_for(&work).unwrap();
+        let Some(wf::LeafLaunch::InheritedSession(candidate)) =
+            execution.leaf_launch(&leaf).unwrap()
+        else {
+            panic!("expected inherited session")
+        };
+        let wf::InheritedSessionStart::Decided(wf::InheritedSessionLaunch::Continue(call)) =
+            execution
+                .inherited_session_start(candidate, wf::NodeProcessPresence::Live)
+                .unwrap()
+        else {
+            panic!("expected continuation")
+        };
+        assert_eq!(call.session_id(), session);
+        assert!(
+            call.instruction().contains(&reason),
+            "{}",
+            call.instruction()
+        );
+        execution
+            .attach_inherited_session(&work, timestamp + 2.0)
+            .unwrap()
+            .unwrap();
+    }
+}
+
+#[test]
+pub fn test_正本サンプル_fanout内の隔離sequenceが実装と検証の成果をmergeへ渡す() {
+    // Given
+    let (mut execution, mut new_id, implement_leaves) = start_tasks();
+    // When
     let mut verify_leaves = Vec::new();
     for (index, leaf) in implement_leaves.iter().enumerate() {
         let id = leaf.node_execution_id();
@@ -125,48 +233,13 @@ pub fn test_正本サンプル_fanout内の隔離sessionがdelegateを発火し�
                 timestamp,
             )
             .unwrap();
-        let node = execution.node_execution(id).unwrap();
-        let output = wf::SubmittedOutput::validate(
-            execution.workflow_definition().unwrap(), &node.definition_id,
-            "implement-task-result".into(),
-            wf::workflow_value_from_json(serde_json::json!({"task_id": format!("task-{}", index + 1), "summary": "implemented"})),
-            &[],
-        ).unwrap();
-        let submitted = execution
-            .accept_submission(
-                id,
-                node.node_name.clone(),
-                node.attempt,
-                execution.connected_session(id).map(str::to_owned),
-                Some(output),
-                &mut new_id,
-                &mut wf::new_definition_id,
-                timestamp,
-            )
-            .unwrap()
-            .unwrap();
-        let stopped = execution
-            .record_provider_stop(
-                id,
-                id.as_str(),
-                &mut new_id,
-                &mut wf::new_definition_id,
-                timestamp,
-            )
-            .unwrap();
-        let Some(ExecutionAdvanceDecision::StartNodes(leaves)) =
-            submitted.advance.or(stopped.advance)
-        else {
-            panic!("implement_task must advance from implement_task to verify_task");
-        };
-        assert_eq!(
-            leaves
-                .iter()
-                .map(|leaf| leaf.node_name())
-                .collect::<Vec<_>>(),
-            [format!("verify_task#{index}")]
-        );
-        verify_leaves.extend(leaves);
+        verify_leaves.push(submit_implementation(
+            &mut execution,
+            id,
+            index,
+            &mut new_id,
+            timestamp,
+        ));
     }
 
     let mut final_started = Vec::new();
@@ -196,7 +269,23 @@ pub fn test_正本サンプル_fanout内の隔離sessionがdelegateを発火し�
             &mut new_id,
             10.0 + index as f64,
         );
-        final_started.extend(started_names(&applied.facts));
+        let Some(ExecutionAdvanceDecision::StartNodes(done)) = applied.advance else {
+            panic!("task completion must start")
+        };
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].node_name(), format!("task_done#{index}"));
+        let completed = execution
+            .apply_command_output(
+                done[0].node_execution_id(),
+                "done".into(),
+                wf::workflow_value_from_json(serde_json::json!({"ok":true})),
+                None,
+                &mut new_id,
+                &mut wf::new_definition_id,
+                12.0 + index as f64,
+            )
+            .unwrap();
+        final_started.extend(started_names(&completed.facts));
     }
 
     // Then
@@ -207,14 +296,14 @@ pub fn test_正本サンプル_fanout内の隔離sessionがdelegateを発火し�
         .filter(|node| {
             matches!(
                 node.node_name.as_str(),
-                "implement_task#0" | "implement_task#1"
+                "implement_and_verify#0" | "implement_and_verify#1"
             )
         })
         .map(|node| node.inheritance.own_worktree().unwrap())
         .collect::<Vec<_>>();
     let expected_results = serde_json::json!({
-        "0": {"task_id": "task-1", "summary": "implemented", "child": {"task_id": "task-1", "complete": true, "reason": "ok"}, "worktree": {"branch": worktrees[0].branch, "path": worktrees[0].path}},
-        "1": {"task_id": "task-2", "summary": "implemented", "child": {"task_id": "task-2", "complete": true, "reason": "ok"}, "worktree": {"branch": worktrees[1].branch, "path": worktrees[1].path}}
+        "0": {"task_done":{"ok":true},"implement_task":{"task_id": "task-1", "summary": "implemented"}, "verify_task": {"task_id": "task-1", "complete": true, "reason": "ok"}, "worktree": {"branch": worktrees[0].branch, "path": worktrees[0].path}},
+        "1": {"task_done":{"ok":true},"implement_task":{"task_id": "task-2", "summary": "implemented"}, "verify_task": {"task_id": "task-2", "complete": true, "reason": "ok"}, "worktree": {"branch": worktrees[1].branch, "path": worktrees[1].path}}
     });
     let merge_id = execution_id_of(&execution, "merge_implementations");
     let merge = execution.leaf_start_for(&merge_id).unwrap();
@@ -266,6 +355,62 @@ pub fn test_正本サンプル_fanout内の隔離sessionがdelegateを発火し�
             .status,
         RuntimeNodeExecutionStatus::Completed
     );
+}
+
+fn submit_implementation(
+    execution: &mut ExecutionTree,
+    id: &wf::NodeExecutionId,
+    index: usize,
+    new_id: &mut dyn FnMut() -> wf::NodeExecutionId,
+    timestamp: f64,
+) -> wf::NodeStart {
+    let node = execution.node_execution(id).unwrap();
+    let output = wf::SubmittedOutput::validate(
+        execution.workflow_definition().unwrap(),
+        &node.definition_id,
+        "implement-task-result".into(),
+        wf::workflow_value_from_json(
+            serde_json::json!({"task_id": format!("task-{}", index + 1), "summary": "implemented"}),
+        ),
+        &[],
+    )
+    .unwrap();
+    let submitted = execution
+        .accept_submission(
+            id,
+            node.node_name.clone(),
+            node.attempt,
+            execution.connected_session(id).map(str::to_owned),
+            Some(output),
+            new_id,
+            &mut wf::new_definition_id,
+            timestamp,
+        )
+        .unwrap()
+        .unwrap();
+    let session_id = execution.connected_session(id).unwrap().to_owned();
+    let stopped = execution
+        .record_provider_stop(
+            id,
+            &session_id,
+            new_id,
+            &mut wf::new_definition_id,
+            timestamp,
+        )
+        .unwrap();
+    let Some(ExecutionAdvanceDecision::StartNodes(mut leaves)) =
+        submitted.advance.or(stopped.advance)
+    else {
+        panic!("expected verification");
+    };
+    assert_eq!(
+        leaves
+            .iter()
+            .map(|leaf| leaf.node_name())
+            .collect::<Vec<_>>(),
+        [format!("verify_task#{index}")]
+    );
+    leaves.remove(0)
 }
 
 fn settle_session_leaf(

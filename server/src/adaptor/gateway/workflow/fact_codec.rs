@@ -112,7 +112,6 @@ pub fn event_type(fact: &NodeFact) -> &'static str {
         NodeFact::ProviderSessionTitleObserved(_) => "provider_session_title_observed",
         NodeFact::SubmitReceived(_) => "submit_received",
         NodeFact::StopReceived(_) => STOP_RECEIVED_EVENT_TYPE,
-        NodeFact::DelegateResultInjected(_) => "delegate_result_injected",
         NodeFact::SessionContinuationAdmitted(_) => "session_continuation_admitted",
         NodeFact::ArtifactProduced(_) => "artifact_produced",
         NodeFact::ApprovalGranted(_) => "approval_granted",
@@ -145,9 +144,6 @@ pub fn encode_detail(fact: &NodeFact) -> Result<String, serde_json::Error> {
         NodeFact::ProviderSessionTitleObserved(fact) => serde_json::to_string(fact),
         NodeFact::SubmitReceived(fact) => serde_json::to_string(fact),
         NodeFact::StopReceived(fact) => serde_json::to_string(fact),
-        NodeFact::DelegateResultInjected(child) => {
-            serde_json::to_string(&serde_json::json!({"childExecutionId": child.as_str()}))
-        }
         NodeFact::SessionContinuationAdmitted(fact) => serde_json::to_string(fact),
         NodeFact::ArtifactProduced(fact) => serde_json::to_string(fact),
         NodeFact::ApprovalGranted(fact) => serde_json::to_string(fact),
@@ -224,20 +220,6 @@ pub fn decode(event_type: &str, detail: &str) -> Result<NodeFact, NodeFactDecode
         }
         "submit_received" => parse(event_type, detail).map(NodeFact::SubmitReceived),
         STOP_RECEIVED_EVENT_TYPE => parse(event_type, detail).map(NodeFact::StopReceived),
-        "delegate_result_injected" => {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Detail {
-                child_execution_id: String,
-            }
-            let detail: Detail = parse(event_type, detail)?;
-            crate::domain::workflow::NodeExecutionId::new(detail.child_execution_id)
-                .map(NodeFact::DelegateResultInjected)
-                .map_err(|_| NodeFactDecodeError::DetailMismatch {
-                    event_type: event_type.into(),
-                    reason: "childExecutionId is required".into(),
-                })
-        }
         "session_continuation_admitted" => {
             parse(event_type, detail).map(NodeFact::SessionContinuationAdmitted)
         }
@@ -687,18 +669,8 @@ payload_serde!(ResolvedRule, StoredResolvedRule);
 #[serde(remote = "ResolvedNodeCompletion", rename_all = "camelCase")]
 struct StoredResolvedNodeCompletion {
     require: Option<CompletionRequirement>,
-    delegate: Option<ResolvedSessionDelegate>,
 }
 payload_serde!(ResolvedNodeCompletion, StoredResolvedNodeCompletion);
-#[derive(Serialize, Deserialize)]
-#[serde(remote = "ResolvedSessionDelegate", rename_all = "camelCase")]
-struct StoredResolvedSessionDelegate {
-    child: NodeDefinitionId,
-    inputs: Vec<(String, ResolvedInputSource)>,
-    when: Predicate<String>,
-    max_iterations: u32,
-}
-payload_serde!(ResolvedSessionDelegate, StoredResolvedSessionDelegate);
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "CompletionRequirement", rename_all = "snake_case")]
 enum StoredRequirement {

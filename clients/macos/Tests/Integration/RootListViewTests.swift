@@ -51,30 +51,28 @@ final class RootListViewTests: IntegrationTestCase {
     updates: [(Releash_Client_V1_WorkspaceStatusClassification.Value, Bool)]
   ) async throws {
     let http = TestHTTPClient()
-    let ids = ["sequence", "fanout", "session"]
-    var items = ids.map { id in
+    let branchIDs = ["sequence", "fanout"]
+    var items = branchIDs.map { id in
       var child = Releash_Client_V1_WorkspaceTreeItem()
       child.node.id = "\(id)-child"
       child.node.title = "\(id) child"
       child.node.contentKind.value = .command
       var item = Releash_Client_V1_WorkspaceTreeItem()
-      switch id {
-      case "sequence":
+      if id == "sequence" {
         item.sequence.id = id
         item.sequence.title = id
         item.sequence.children.items = [child]
-      case "fanout":
+      } else {
         item.fanout.id = id
         item.fanout.title = id
         item.fanout.children.items = [child]
-      default:
-        item.node.id = id
-        item.node.title = id
-        item.node.contentKind.value = .session
-        item.node.children.items = [child]
       }
       return item
     }
+    var session = Releash_Client_V1_WorkspaceTreeItem()
+    session.node.id = "session"
+    session.node.title = "session"
+    session.node.contentKind.value = .session
     var tree = Releash_Client_V1_WorkspaceWorktreeList()
     tree.path = "/repo"
     var repo = Releash_Client_V1_WorkspaceRepositoryList()
@@ -83,8 +81,8 @@ final class RootListViewTests: IntegrationTestCase {
     {
       items[0].sequence.status.value = status
       items[1].fanout.status.value = status
-      items[2].node.status.value = status
-      tree.snapshot.nodes.items = items
+      session.node.status.value = status
+      tree.snapshot.nodes.items = items + [session]
       repo.worktrees.items = [tree]
       var payload = Releash_Client_V1_StatePayload()
       payload.workspaces.repositories.items = [repo]
@@ -98,15 +96,16 @@ final class RootListViewTests: IntegrationTestCase {
       _ expanded: Bool, status: Releash_Client_V1_WorkspaceStatusClassification.Value
     ) async throws {
       try await eventuallyView(host) {
-        ids.allSatisfy { id in
-          host.element("root:\(id)")?.value == String(describing: status)
-            && (host.element("root:\(id)-child") != nil) == expanded
-        }
+        host.element("root:session")?.value == String(describing: status)
+          && branchIDs.allSatisfy { id in
+            host.element("root:\(id)")?.value == String(describing: status)
+              && (host.element("root:\(id)-child") != nil) == expanded
+          }
       }
     }
     try await expectExpansion(initial != .idle, status: initial)
     if let manualExpansion {
-      for id in ids {
+      for id in branchIDs {
         try await host.setRowExpanded("root:\(id)", manualExpansion)
       }
       try await expectExpansion(manualExpansion, status: initial)
@@ -118,7 +117,8 @@ final class RootListViewTests: IntegrationTestCase {
       removed.workspaces.repositories.items = [repo]
       try http.publish(removed, target: "workspaces")
       try await eventuallyView(host) {
-        ids.allSatisfy { host.element("root:\($0)") == nil }
+        host.element("root:session") == nil
+          && branchIDs.allSatisfy { host.element("root:\($0)") == nil }
       }
       try http.publish(payload(initial), target: "workspaces")
       try await expectExpansion(initial != .idle, status: initial)
@@ -446,17 +446,20 @@ final class RootListViewTests: IntegrationTestCase {
     await model.stop()
   }
 
-  @MainActor func testDelegateChildrenAndPastAttemptsExpandIndependently() async throws {
+  @MainActor func testSequenceChildrenAndPastAttemptsExpandIndependently() async throws {
     let http = TestHTTPClient()
     var session = Releash_Client_V1_WorkspaceTreeItem()
     session.node.id = "session"
     session.node.title = "Session"
     session.node.contentKind.value = .session
     var child = Releash_Client_V1_WorkspaceTreeItem()
-    child.node.id = "delegate"
-    child.node.title = "Delegate"
+    child.node.id = "command"
+    child.node.title = "Command"
     child.node.contentKind.value = .command
-    session.node.children.items = [child]
+    var sequence = Releash_Client_V1_WorkspaceTreeItem()
+    sequence.sequence.id = "sequence"
+    sequence.sequence.title = "Sequence"
+    sequence.sequence.children.items = [child]
     var past = Releash_Client_V1_WorkspacePastAttempt()
     past.node.id = "past"
     past.node.title = "Past"
@@ -464,33 +467,33 @@ final class RootListViewTests: IntegrationTestCase {
     session.node.pastAttempts.items = [past]
     var tree = Releash_Client_V1_WorkspaceWorktreeList()
     tree.path = "/repo"
-    tree.snapshot.nodes.items = [session]
+    tree.snapshot.nodes.items = [sequence, session]
     var repo = Releash_Client_V1_WorkspaceRepositoryList()
     repo.worktrees.items = [tree]
     http.state.withLock { $0.repositories = [repo] }
     let model = try await testModel(http)
     let host = await ViewHarness(RootListView(model: model, path: "/repo"))
     defer { host.close() }
-    try await eventuallyView(host) { host.element("root:delegate") != nil }
+    try await eventuallyView(host) { host.element("root:command") != nil }
     XCTAssertNil(host.element("root:past"))
     try await host.press("Past attempts")
     try await eventuallyView(host) { host.element("root:past") != nil }
-    XCTAssertNotNil(host.element("root:delegate"))
-    try await host.setRowExpanded("root:session", false)
-    try await eventuallyView(host) { host.element("root:delegate") == nil }
+    XCTAssertNotNil(host.element("root:command"))
+    try await host.setRowExpanded("root:sequence", false)
+    try await eventuallyView(host) { host.element("root:command") == nil }
     XCTAssertNotNil(host.element("root:past"))
     try await host.press("Past attempts")
     try await eventuallyView(host) { host.element("root:past") == nil }
-    XCTAssertNil(host.element("root:delegate"))
+    XCTAssertNil(host.element("root:command"))
     try await host.press("Past attempts")
     try await eventuallyView(host) { host.element("root:past") != nil }
-    XCTAssertNil(host.element("root:delegate"))
-    try await host.setRowExpanded("root:session", true)
-    try await eventuallyView(host) { host.element("root:delegate") != nil }
+    XCTAssertNil(host.element("root:command"))
+    try await host.setRowExpanded("root:sequence", true)
+    try await eventuallyView(host) { host.element("root:command") != nil }
     XCTAssertNotNil(host.element("root:past"))
     try await host.press("Past attempts")
     try await eventuallyView(host) { host.element("root:past") == nil }
-    XCTAssertNotNil(host.element("root:delegate"))
+    XCTAssertNotNil(host.element("root:command"))
     await model.stop()
   }
 
@@ -588,26 +591,25 @@ final class RootListViewTests: IntegrationTestCase {
     try await eventuallyView(host) { host.element("root:leaf-0") == nil }
     XCTAssertTrue(host.texts().contains("implementation_plan"))
     XCTAssertEqual(http.state.withLock { $0.subscriptions.count }, before)
-    var delegate = Releash_Client_V1_WorkspaceTreeItem()
-    delegate.node.id = "new-delegate"
-    delegate.node.title = "New delegate"
-    delegate.node.contentKind.value = .command
-    var session = Releash_Client_V1_WorkspaceTreeItem()
-    session.node.id = "new-session"
-    session.node.title = "New session"
-    session.node.contentKind.value = .session
-    session.node.children.items = [delegate]
+    var command = Releash_Client_V1_WorkspaceTreeItem()
+    command.node.id = "new-command"
+    command.node.title = "New command"
+    command.node.contentKind.value = .command
+    var sequence = Releash_Client_V1_WorkspaceTreeItem()
+    sequence.sequence.id = "new-sequence"
+    sequence.sequence.title = "New sequence"
+    sequence.sequence.children.items = [command]
     var newFanout = Releash_Client_V1_WorkspaceTreeItem()
     newFanout.fanout.id = "new-fanout"
     newFanout.fanout.title = "New fanout"
-    newFanout.fanout.children.items = [session]
+    newFanout.fanout.children.items = [sequence]
     root.sequence.children.items.append(newFanout)
     tree.snapshot.nodes.items = [root]
     repo.worktrees.items = [tree]
     var payload = Releash_Client_V1_StatePayload()
     payload.workspaces.repositories.items = [repo]
     try http.publish(payload, target: "workspaces")
-    try await eventuallyView(host) { host.element("root:new-delegate") != nil }
+    try await eventuallyView(host) { host.element("root:new-command") != nil }
     XCTAssertNil(host.element("root:leaf-0"))
     XCTAssertTrue(host.texts().contains("implementation_plan"))
     try await host.setRowExpanded("root:parallel", true)

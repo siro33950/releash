@@ -17,7 +17,6 @@ fn node() -> WorkspaceTreeNode {
         title: "Review".to_string(),
         status: WorkspaceNodeStatus::Waiting,
         status_classification: WorkspaceNodeStatusClassification::Attention,
-        delegate_waits_for_child: false,
         background_failure: false,
         activity: Some(Default::default()),
         error_reason: None,

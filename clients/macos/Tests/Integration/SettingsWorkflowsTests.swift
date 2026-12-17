@@ -82,10 +82,6 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     ] {
       XCTAssertTrue(host.texts().contains(text), text + host.debugDump())
     }
-    XCTAssertTrue(
-      host.texts().contains(where: {
-        $0.contains("worker") && $0.contains("retry") && $0.contains("input.task")
-      }))
     for (name, text) in [("check", "echo checked"), ("parallel", "worker"), ("serial", "first")] {
       try await host.press("settings-workflow-node-\(name)")
       try await eventuallyView(host) { host.texts().contains(text) }

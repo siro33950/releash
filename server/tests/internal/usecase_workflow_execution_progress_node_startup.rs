@@ -24,7 +24,6 @@ async fn test_一時失敗の再起動_保存済み実行を読み直しleafと�
                 assert!(matches!(started.leaf_launch(&leaf).unwrap(),Some(releashd::test_support::integration::workflow::LeafLaunch::Session(_))));
                 assert!(!nodes.contains("children"));
             }
-            NodeStart::InjectDelegate(_) => panic!("unexpected delegate injection"),
             NodeStart::PrepareComposite(_) => assert!(nodes.contains("children")),
         }
         fixture.archive_tree(&started.id).await.unwrap();

@@ -425,7 +425,7 @@ extension Releash_Client_V1_WorkspaceTreeItem {
   func displayName(isRoot: Bool) -> String { isRoot ? rootTabTitle : rootTitle }
   var children: [Self] {
     switch variant {
-    case .node(let node): node.children.items
+    case .node: []
     case .sequence(let node): node.children.items
     case .fanout(let node): node.children.items
     case nil: []

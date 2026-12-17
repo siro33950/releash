@@ -63,16 +63,6 @@ releash workflow output submit \\\n  --node-execution {node_execution_id} \\\n  
     )
 }
 
-pub fn delegate_submission_guidance() -> &'static str {
-    "このSessionはdelegateを持つ。提出成功後はいったんturnを終了する。engineがchildの結果を追加入力したら、同じ会話で結果を確認して作業を続行し、同じnode-executionへArtifactを再提出する。childキーはengineが管理するため提出JSONに含めない。"
-}
-
-pub fn delegate_continuation_instruction(
-    artifact: &crate::domain::workflow::WorkflowValue,
-) -> String {
-    format!("delegate childが完了した。以下の親Artifactのchildが今回の結果である。この結果を確認し、同じSessionで作業を続行してArtifactを再提出すること。\n\n{}", artifact.to_compact_json_text())
-}
-
 pub fn artifactless_completion_action(node_execution_id: &NodeExecutionId) -> String {
     let quoted_node_execution_id =
         crate::domain::shell::quote_path_for_shell(node_execution_id.as_str());
@@ -252,8 +242,8 @@ pub fn leaf_prompt(
 
 /// 本文 `body` に、今回の呼び出しの分を足して、Session に届く指示を作る。
 ///
-/// 足すのは、束縛済みパラメータのブロック、delegate の案内（delegate を持つ Node のみ）、
-/// NodeExecution `node_execution_id` への完了時の必須アクションである。足す順と区切りは、ここだけが決める。
+/// 足すのは、束縛済みパラメータのブロックと、NodeExecution `node_execution_id` への完了時の必須アクションである。
+/// 足す順と区切りは、ここだけが決める。
 /// 前に本文があるときだけ、空行で区切る。最初の呼び出しの指示（[`leaf_prompt`]）も、会話を引き継いだ
 /// 呼び出しの指示（[`session_continuation_instruction`]）も、ここを通す。
 fn call_instruction(
@@ -264,12 +254,6 @@ fn call_instruction(
     schemas: &BTreeMap<String, SchemaDef>,
 ) -> String {
     let mut prompt = inject_input_parameters(body, node, bindings);
-    if node.completion.delegate.is_some() {
-        if !prompt.is_empty() {
-            prompt.push_str("\n\n");
-        }
-        prompt.push_str(delegate_submission_guidance());
-    }
     append_completion_action(
         &mut prompt,
         node.artifact.as_deref(),

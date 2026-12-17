@@ -149,7 +149,7 @@ impl crate::usecase::workflow::NodeSessionService for WorkflowNodeSessions {
             }
             crate::domain::agent_session::aggregates::ContinuationDelivery::Required => {}
         }
-        self.resume(continuation.session_id(), continuation.origin().target())
+        self.resume(continuation.session_id(), continuation.node_execution_id())
             .await?;
         self.initial_instruction
             .dispatch_continuation(continuation)

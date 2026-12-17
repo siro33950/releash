@@ -1,12 +1,11 @@
 use super::*;
 use crate::domain::workflow::contract as workflow_contract;
-use crate::domain::workflow::services::prompt_composition::delegate_continuation_instruction;
 use crate::domain::workflow::services::secret_masker;
 use crate::domain::workflow::services::{prompt_composition, reference};
 use crate::domain::workflow::{
     ContractValidationResult, IsolatedWorktree, NodeExecutionFailureKind, NodeExecutionId,
     NodeProcessPresence, NodeSessionLaunch, ResolvedWorkflowDefinition, RuntimeFailureObservedFact,
-    SessionContinuationOrigin, WorkflowError, WorkflowFacetContents, WorkflowValue,
+    WorkflowError, WorkflowFacetContents, WorkflowValue,
 };
 
 /// 起動の再試行で、失敗した NodeExecution をどう起動し直すか。
@@ -36,45 +35,6 @@ pub enum NodeWorktreePreparation {
         worktree: IsolatedWorktree,
         parent_worktree_path: String,
     },
-}
-
-/// 前進が返した起動のうち、準備してから起動するもの。
-#[derive(Debug, Clone, PartialEq)]
-pub enum NodePreparation {
-    /// 葉を起動する。
-    Leaf(LeafStart),
-    /// 専用の worktree を持つ合成子の、子の起動を準備する。
-    Composite(CompositePreparation),
-}
-
-impl NodePreparation {
-    /// 準備する NodeExecution の ID。
-    pub fn node_execution_id(&self) -> &NodeExecutionId {
-        match self {
-            Self::Leaf(leaf) => &leaf.node_execution_id,
-            Self::Composite(composite) => &composite.node_execution_id,
-        }
-    }
-}
-
-impl NodeStart {
-    /// 前進が返した起動 `starts` を、準備してから起動するものと、親の Session へ渡す delegate の結果に分ける。
-    ///
-    /// どちらも `starts` の並びを保つ。
-    pub fn partition(starts: Vec<NodeStart>) -> (Vec<NodePreparation>, Vec<DelegateInjection>) {
-        let mut preparations = Vec::new();
-        let mut injections = Vec::new();
-        for start in starts {
-            match start {
-                NodeStart::Leaf(leaf) => preparations.push(NodePreparation::Leaf(leaf)),
-                NodeStart::PrepareComposite(composite) => {
-                    preparations.push(NodePreparation::Composite(composite))
-                }
-                NodeStart::InjectDelegate(injection) => injections.push(injection),
-            }
-        }
-        (preparations, injections)
-    }
 }
 
 /// 葉の NodeExecution を起動する内容。
@@ -138,16 +98,17 @@ impl InheritedSessionCandidate {
 
 /// Session に渡す続きの指示。
 ///
-/// 続きの指示は、delegate の child の結果と、引き継ぐ相手の Session に渡す今回の呼び出しの指示である。
-/// 宛先の Session、何の続きか（[`SessionContinuationOrigin`]）、指示の本文を、1 つの値に結び付ける。
-/// 本文は、その続きの提出先を書き込んで、実行木が作る（[`ExecutionTree::delegate_continuation`]、
+/// 続きの指示は、引き継ぐ相手の Session に渡す今回の呼び出しの指示である。
+/// 宛先の Session、指示の対象の NodeExecution、指示の本文を、1 つの値に結び付ける。
+/// 本文は、その呼び出しの提出先を書き込んで、実行木が作る（
 /// [`ExecutionTree::absent_inherited_session_launch`]、[`ExecutionTree::inherited_session_start`]）。
 /// 作れるのは実行木だけである。Session に渡す操作も、AgentSession が受理する操作も、この値を
-/// そのまま受け取るので、呼び出し元は、宛先と、何の続きかと、本文を、別の組み合わせに差し替えられない。
+/// そのまま受け取るので、呼び出し元は、宛先と、指示の対象と、本文を、別の組み合わせに差し替えられない。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionContinuation {
     pub(super) session_id: String,
-    pub(super) origin: SessionContinuationOrigin,
+    /// 指示の対象の NodeExecution。会話を引き継いだ、今回の呼び出しの NodeExecution である。
+    pub(super) node_execution_id: NodeExecutionId,
     pub(super) instruction: String,
 }
 
@@ -157,10 +118,19 @@ impl SessionContinuation {
         &self.session_id
     }
 
-    /// 何の続きか。指示の対象の NodeExecution（[`SessionContinuationOrigin::target`]）も、ここから引く。
+    /// 指示の対象の NodeExecution。プロセスを起こす相手も、受け付けを確かめる相手も、この値から決める。
+    pub fn node_execution_id(&self) -> &NodeExecutionId {
+        &self.node_execution_id
+    }
+
+    /// 宛先の Session がこの指示を受け付けたことを記録する識別子。
+    /// 規則は [`crate::domain::workflow::SessionContinuationAdmittedFact::call_request_id`] が持つ。
     /// AgentSession は、これで受理を識別する。
-    pub fn origin(&self) -> &SessionContinuationOrigin {
-        &self.origin
+    pub fn request_id(&self) -> String {
+        crate::domain::workflow::SessionContinuationAdmittedFact::call_request_id(
+            self.session_id(),
+            self.node_execution_id(),
+        )
     }
 
     /// Session に渡す指示の本文。
@@ -243,7 +213,7 @@ impl InheritedSessionLaunch {
     /// 返った NodeExecution について [`ExecutionTree::attach_inherited_session`] を呼ぶ。
     pub fn inheriting_node(&self) -> Option<&NodeExecutionId> {
         match self {
-            Self::Continue(continuation) => Some(continuation.origin.target()),
+            Self::Continue(continuation) => Some(&continuation.node_execution_id),
             Self::WorktreeUnavailable(unavailable) => Some(unavailable.node_execution_id()),
             Self::StartSession(_) => None,
         }
@@ -593,7 +563,7 @@ impl ExecutionTree {
     /// NodeExecution `node_execution_id` への Submit と、成果 `output` を受け付ける。
     ///
     /// Submit の合図を受け付けず、成果も無いときは None を返す。成果があれば成果の事実を足す。
-    /// Submit の合図を受け付けたときと、delegate の親のときは、続けて完了の握手をする。
+    /// Submit の合図を受け付けたときは、続けて完了の握手をする。
     /// 提出先の表示名 `node_name`、attempt、Session は成果の事実に使う。
     /// 成果が提出先の NodeExecution の定義とは別の定義で検証されたものなら、何も変えずに
     /// `WorkflowError::InvalidState`（`submitted output was validated for node definition '<成果の定義の ID>',
@@ -638,7 +608,7 @@ impl ExecutionTree {
                 timestamp,
             )?);
         }
-        let advance = if submit_signal_applied || self.is_delegate_parent(node_execution_id) {
+        let advance = if submit_signal_applied {
             let applied = self.apply_node_completion_handshake(
                 node_execution_id,
                 new_id,
@@ -906,7 +876,7 @@ impl ExecutionTree {
         );
         Ok(SessionContinuation {
             session_id: candidate.session_id,
-            origin: SessionContinuationOrigin::Call(candidate.leaf.node_execution_id),
+            node_execution_id: candidate.leaf.node_execution_id,
             instruction,
         })
     }
@@ -915,7 +885,8 @@ impl ExecutionTree {
     /// まだ受け付けていないかを返す。
     ///
     /// 引き継ぐ相手（[`Self::inheritance_source`]）の Session を接続していて、`Running` で、
-    /// 今回の呼び出しの指示の受理（[`SessionContinuationOrigin::Call`]）が事実に無いときに true を返す。
+    /// 今回の呼び出しの指示の受理（[`crate::domain::workflow::SessionContinuationAdmittedFact::admits_call`]）が
+    /// 事実に無いときに true を返す。
     /// 完了シグナルは見ない。指示を受け付ける前に届いた Stop は、前の呼び出しの間に始まった応答の
     /// 終わりで、今回の指示を受け付けたことにはならない。接続を記録した後、指示を受け付ける前にサーバが止まった
     /// NodeExecution である。作業場所の準備、葉の起動、サーバの起動時の起動し直しは、
@@ -1096,58 +1067,16 @@ impl ExecutionTree {
             .map_err(|error| WorkflowError::InvalidState(error.to_string()))
     }
 
-    /// delegate の子の結果 `injection` を、今親の Session に渡してよいかを決め、渡す内容を返す。
-    ///
-    /// 渡す結果として保留されているのが `injection` でなければ None を返す。
-    /// 渡す内容は、親の Session、何の続きか（`injection` の親と child の
-    /// `SessionContinuationOrigin::DelegateChild`）、指示の本文を持つ。
-    /// 親の Session が無ければ `WorkflowError::InvalidState`（`delegate parent has no provider session`）、
-    /// 親の Artifact が無ければ `WorkflowError::InvalidState`（`delegate parent has no Artifact`）で失敗する。
-    pub fn delegate_continuation(
-        &self,
-        injection: &DelegateInjection,
-    ) -> Result<Option<SessionContinuation>, WorkflowError> {
-        let Some(node) = self
-            .node_execution(&injection.node_execution_id)
-            .filter(|_| {
-                self.pending_delegate_injection(&injection.node_execution_id)
-                    .as_ref()
-                    == Some(injection)
-            })
-        else {
-            return Ok(None);
-        };
-        let session_id = self
-            .connected_session(&node.id)
-            .map(str::to_owned)
-            .ok_or_else(|| {
-                WorkflowError::invalid_state("delegate parent has no provider session")
-            })?;
-        let artifact = node
-            .artifact
-            .as_ref()
-            .ok_or_else(|| WorkflowError::invalid_state("delegate parent has no Artifact"))?;
-        Ok(Some(SessionContinuation {
-            session_id,
-            origin: SessionContinuationOrigin::DelegateChild {
-                parent: injection.node_execution_id.clone(),
-                child: injection.child_execution_id.clone(),
-            },
-            instruction: delegate_continuation_instruction(artifact),
-        }))
-    }
-
     /// Session `session_id` の NodeExecution `node_execution_id` の会話を、今再開してよいかを、実行木の
     /// 状態だけから確かめる。
     ///
     /// 確かめるのは、NodeExecution が、会話の再開を受け付けられる NodeExecution
     /// （[`Self::resumable_session`]）のままであることと、接続している Session が `session_id` であること
     /// である。受け付ける規則は、[`Self::session_resume_action`] と同じ 1 つを通す。
-    /// delegate の結果を渡すかを決めるのは、ここだけである。観測した値は受け取らない。会話を
-    /// 使い続けられるかは、呼び出し元が先に [`Self::session_resume_action`] で、観測した値から決めている。
+    /// 観測した値は受け取らない。会話を使い続けられるかは、呼び出し元が先に
+    /// [`Self::session_resume_action`] で、観測した値から決めている。
     /// プロセスが居るかと、会話が残っているかは、プロセスを起こす直前に AgentSession が確かめ直す
     /// （`AgentSession::workflow_process_action`、`AgentSession::authorize_resume`）。
-    /// 受け付けたら、再開に続けて親の Session へ渡す delegate の結果があれば、それを返す。
     /// NodeExecution が無ければ `WorkflowError::InvalidState`（`Session attempt no longer exists`）、
     /// Session の NodeExecution でないとき、接続している Session が `session_id` でないときは
     /// `WorkflowError::InvalidState`（`Session attempt cannot be resumed`）で失敗する。
@@ -1155,7 +1084,7 @@ impl ExecutionTree {
         &self,
         node_execution_id: &NodeExecutionId,
         session_id: &str,
-    ) -> Result<Option<DelegateInjection>, WorkflowError> {
+    ) -> Result<(), WorkflowError> {
         let cannot_resume = || WorkflowError::invalid_state("Session attempt cannot be resumed");
         let (_, connected) = self
             .resumable_session(node_execution_id)
@@ -1168,7 +1097,7 @@ impl ExecutionTree {
         if connected != session_id {
             return Err(cannot_resume());
         }
-        Ok(self.pending_delegate_injection(node_execution_id))
+        Ok(())
     }
 
     /// 起動の再試行で、同じ attempt の NodeExecution `node_execution_id` をどう起動し直すかを決める。

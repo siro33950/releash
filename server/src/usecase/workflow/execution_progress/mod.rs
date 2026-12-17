@@ -8,7 +8,6 @@ mod activation;
 mod after_commit;
 mod command;
 mod commit;
-mod delegate;
 mod node_start;
 mod startup_retry;
 mod tree;
@@ -262,8 +261,6 @@ fn execution_not_found(execution_id: &str) -> WorkflowError {
 
 #[cfg(feature = "test-support")]
 pub use activation::RuntimeActivationGate as TestActivationGate;
-#[cfg(feature = "test-support")]
-pub use delegate::DelegateInjectionOrigin as TestDelegateInjectionOrigin;
 
 #[cfg(feature = "test-support")]
 impl ExecutionProgressUsecase {
@@ -293,15 +290,6 @@ impl ExecutionProgressUsecase {
         session: &str,
     ) -> Result<(), WorkflowError> {
         self.resume_session_process(tree, node, session).await
-    }
-
-    pub async fn test_inject_delegate(
-        &self,
-        tree: &str,
-        injection: &crate::domain::workflow::entities::workflow_execution::DelegateInjection,
-        origin: TestDelegateInjectionOrigin,
-    ) -> Result<(), WorkflowError> {
-        self.inject_delegate(tree, injection, origin).await
     }
 
     pub async fn test_start_nodes(
