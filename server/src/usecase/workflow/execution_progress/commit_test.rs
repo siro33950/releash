@@ -265,3 +265,26 @@ async fn test_会話の再利用_停止の成否にかかわらず停止処理�
         assert_eq!(*gateway.targets.lock().unwrap(), [next]);
     }
 }
+
+#[tokio::test]
+async fn test_会話の再開_停止処理が終わってから同じsessionのプロセスを起こす() {
+    use super::super::test_helpers::{progress, singleton_start, Case, TREE};
+
+    // Given
+    let (tree, _) = singleton_start();
+    let first = tree.node_executions[1].id.clone();
+    let stop = NewlyTerminalSession {
+        node_execution_id: first.clone(),
+        agent_session_id: "agent".into(),
+    };
+    let (progress, gateway) = progress(tree, Case::Recoverable);
+    // When
+    progress.spawn_session_stops(vec![stop]).await;
+    progress
+        .resume_session_process(TREE, &first, "agent")
+        .await
+        .unwrap();
+    // Then
+    assert_eq!(*gateway.process_calls.lock().unwrap(), ["stop", "resume"]);
+    assert_eq!(*gateway.targets.lock().unwrap(), [first]);
+}

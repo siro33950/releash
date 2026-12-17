@@ -377,3 +377,65 @@ impl TerminalSurfaceEventSink for BlockingSessionSink {
             .unwrap();
     }
 }
+
+#[test]
+pub fn test_ターミナル画面終了_sighupを無視するプロセスも強制終了してから登録簿から削除する() {
+    use releashd::test_support::integration::terminal::kill_runtime_generation;
+    use releashd::test_support::integration::terminal::TerminalProcessLaunch;
+    let data_dir = tempfile::TempDir::new().unwrap();
+    let pid_file = data_dir.path().join("pid");
+    let gateway = TerminalSurfaceRuntimeGatewayFor::new(data_dir.path().to_path_buf());
+    gateway
+        .spawn_runtime(TerminalRuntimeSpawnRequest {
+            runtime_generation: 1,
+            session_key: "session:test".to_string(),
+            rows: 24,
+            cols: 80,
+            cwd: Some(data_dir.path().to_string_lossy().into_owned()),
+            process: Some(
+                TerminalProcessLaunch::new(
+                    "/bin/sh",
+                    vec![
+                        "-c".into(),
+                        format!(
+                            "trap '' HUP; echo $$ > '{}.tmp'; mv '{0}.tmp' '{0}'; exec sleep 30",
+                            pid_file.display()
+                        ),
+                    ],
+                    Vec::new(),
+                )
+                .unwrap(),
+            ),
+            initial_terminal_surface: None,
+        })
+        .unwrap();
+    gateway.insert_surface(TerminalSurface::new_with_session_key(
+        1,
+        "session:test".into(),
+        TerminalSurfaceOwner::session(WorkspaceIdentity::new("/repo"), "session:test").unwrap(),
+        None,
+    ));
+    gateway.start_output_reader(1).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let pid = loop {
+        if let Ok(pid) = std::fs::read_to_string(&pid_file) {
+            break pid.trim().to_owned();
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "process did not start"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+
+    kill_runtime_generation(&gateway, 1).unwrap();
+
+    assert!(gateway.snapshot(1).is_none());
+    let alive = std::process::Command::new("kill")
+        .args(["-0", &pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success();
+    assert!(!alive, "process {pid} survived the stop");
+}

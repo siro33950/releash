@@ -129,12 +129,15 @@ impl ExecutionProgressUsecase {
     /// 再開できる attempt でなければ `WorkflowError::InvalidState` で失敗する。
     /// プロセスを起こしてから、delegate の結果が届いていれば、それを渡す。最後に配信する。
     /// 渡す結果を Session がすでに受理していても、プロセスは起きている。利用者は Terminal を使える。
+    /// Node の終わりで AgentSession を止める処理が残っていれば、終わるのを待ってから起こす
+    /// （[`Self::wait_session_stop`]）。待たずに起こすと、遅れて動いた止める処理が、起こしたプロセスを止める。
     pub(crate) async fn resume_session_process(
         &self,
         execution_id: &str,
         node_execution_id: &NodeExecutionId,
         session_id: &str,
     ) -> Result<(), WorkflowError> {
+        self.wait_session_stop(session_id).await;
         let gate = self.activation_gate(execution_id).await;
         let guard = gate.lock.lock().await;
         let execution = self.load_execution(execution_id).await?;

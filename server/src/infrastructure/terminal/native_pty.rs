@@ -129,6 +129,22 @@ impl NativePtyRuntime {
             .map_err(|error| NativePtyError::io(error, "Failed to kill PTY"))
     }
 
+    /// プロセスグループに SIGKILL を送る。`kill` の SIGHUP で終わらないプロセスを止めるためである。
+    /// 子は session leader として起動するので、プロセスグループの ID は子の PID と同じである。
+    /// 子を回収する前に呼ぶ。回収した後は、PID が別のプロセスに再利用されうる。
+    pub(crate) fn force_kill(&self) -> Result<(), NativePtyError> {
+        #[cfg(unix)]
+        if let Some(pid) = self.pid {
+            if unsafe { libc::killpg(pid as i32, libc::SIGKILL) } != 0 {
+                let error = std::io::Error::last_os_error();
+                if error.raw_os_error() != Some(libc::ESRCH) {
+                    return Err(NativePtyError::io(error, "Failed to force kill PTY"));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn new(
         mut writer: Box<dyn Write + Send>,
         killer: Box<dyn portable_pty::ChildKiller + Send + Sync>,

@@ -196,6 +196,7 @@ pub trait TerminalSurfaceGateway: TerminalSurfaceRepository {
         &self,
         runtime_generation: u64,
     ) -> Result<(), TerminalSurfaceGatewayError>;
+    /// 出力を読み終えるのを待つ。プロセスが終わらなければ強制終了し、それでも終わらなければ失敗する。
     fn wait_runtime_output_drain(
         &self,
         _runtime_generation: u64,
