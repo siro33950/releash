@@ -134,20 +134,49 @@ impl ExecutionProgressUsecase {
             .collect::<Result<std::collections::HashMap<_, _>, WorkflowError>>()?;
         snapshot_before.admit_retry_facts(facts, &presences)?;
         self.trees.append(&id, revision, facts).await?;
-        self.spawn_session_stops(stopped_sessions);
+        self.spawn_session_stops(stopped_sessions).await;
         Ok(worktree_path)
     }
 
-    /// 記録した後に終わった Session を detached task で止める。
+    /// 記録した後に終わった AgentSession を、AgentSession ごとの detached task で止める。
     ///
     /// provider Stop 受理経路は同一 AgentSession の operation lock と provider
-    /// lifecycle slot lock を保持したまま commit するため、Session の停止を
+    /// lifecycle slot lock を保持したまま commit するため、AgentSession の停止を
     /// 同じ call stack で実行すると lock を再取得して deadlock する。
-    fn spawn_session_stops(&self, stops: Vec<NewlyTerminalSession>) {
+    /// task は AgentSession の ID で控える。同じ AgentSession を引き継ぐ次の呼び出しが、
+    /// 止める処理の終わりを待つためである（[`Self::wait_session_stop`]）。控えるのは順序のためで、
+    /// 止める処理の結果は控えない。終わった task は、ここで取り除く。
+    /// 同じ AgentSession を止める task は、同時に 1 つである。AgentSession をいま使っている NodeExecution が
+    /// 終わるのは 1 度で、次の NodeExecution は、その task を待ってから AgentSession を引き継ぐ。
+    async fn spawn_session_stops(&self, stops: Vec<NewlyTerminalSession>) {
         if stops.is_empty() {
             return;
         }
-        tokio::spawn(stop_sessions(self.sessions.clone(), stops));
+        let mut running = self.session_stops.lock().await;
+        running.retain(|_, task| !task.is_finished());
+        for stop in stops {
+            running.insert(
+                stop.agent_session_id.clone(),
+                tokio::spawn(stop_sessions(self.sessions.clone(), vec![stop])),
+            );
+        }
+    }
+
+    /// AgentSession `session_id` を止める task（[`Self::spawn_session_stops`]）が動いていれば、
+    /// 終わるのを待つ。動いていなければ、何も待たない。
+    ///
+    /// 決めるのは順序だけである。止める処理と、同じ AgentSession を引き継ぐ次の呼び出しを、同時に進めない。
+    /// 止める処理が成功したかは、次の呼び出しの前提にしない。止める処理は前の呼び出しの後始末で、
+    /// その失敗は、止める task が記録する。止められなかったプロセスが居れば、次の呼び出しは、
+    /// 利用者が Terminal を開いて起こしたプロセスと同じく、そのプロセスに今回の指示を渡す
+    /// （`ExecutionTree::inherited_session_start`）。
+    pub(super) async fn wait_session_stop(&self, session_id: &str) {
+        let running = self.session_stops.lock().await.remove(session_id);
+        if let Some(task) = running {
+            if let Err(error) = task.await {
+                log::warn!("AgentSession '{session_id}': stop task did not finish: {error}");
+            }
+        }
     }
 
     /// 読んだときの版を指定して必須事実を追記し、実行木の worktree の path を返す。

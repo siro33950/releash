@@ -995,16 +995,20 @@ impl ExecutionTree {
             .find(|execution| execution.id == node_execution_id)
     }
 
-    /// `before` からの変化で、プロセスを止める Session を返す。
+    /// `before` からの変化で、プロセスを止める AgentSession を返す。
     ///
-    /// 定義の `lifetime` が `Transient` の Session は、`before` では進んでいて、今は進まない実行のものを返す。
+    /// `before` では進んでいて、今は進まない Session の NodeExecution が接続している AgentSession を返す。
     /// 該当するのは、完了した実行と、新しい attempt に置き換えられた実行である。
-    /// 定義の `lifetime` が `Singleton` の Session は、Node の完了と置き換えでは返さない。
-    /// `before` では進んでいた実行木が、今は完了しているときに、Session ごとに一度だけ返す。
-    /// 返す NodeExecution は、その Session をいま使っている NodeExecution（[`Self::session_current_node`]）である。
-    /// 呼び出し側は、返った Session のプロセスを止める。
-    /// `Transient` の Session は、`before` で進んでいた NodeExecution だけを、今の実行木から引く。
-    /// `Singleton` の Session は、実行木が完了に変わったときにだけ、NodeExecution を 1 度走査する。
+    /// 定義の `lifetime` は見ない。会話を引き継ぐ定義の NodeExecution の AgentSession も、同じ規則で返す。
+    /// 返すのは、その NodeExecution が、AgentSession をいま使っている NodeExecution
+    /// （[`Self::session_current_node`]）であるものだけである。別の NodeExecution が引き継いだ後の
+    /// AgentSession は返さない。AgentSession を接続していない NodeExecution には、何も返さない。
+    /// 実行木が完了したことでは、何も返さない。完了した NodeExecution の AgentSession のプロセスを、
+    /// 利用者が Terminal を開いて起こしていても、実行木の完了では止めない。
+    /// 別の実行木の `before` には、何も返さない。
+    /// 呼び出し側は、返った AgentSession のプロセスを止める。止める処理と、同じ AgentSession を引き継ぐ
+    /// 次の呼び出しの順序は、呼び出し側が持つ。
+    /// `before` で進んでいた NodeExecution だけを、今の実行木から引く。
     /// 終わった NodeExecution を、記録のたびに走査し直さない。
     pub fn newly_terminal_sessions_since(
         &self,
@@ -1013,39 +1017,25 @@ impl ExecutionTree {
         if self.id != before.id {
             return Vec::new();
         }
-        let is_session = |node: &&RuntimeNodeExecution| node.kind == NodeKindName::Session;
-        let is_transient = |node: &RuntimeNodeExecution| !node.inheritance.reuses_conversation();
-        let stopped = |node: &RuntimeNodeExecution, session_id: &str| NewlyTerminalSession {
-            node_execution_id: node.id.clone(),
-            agent_session_id: session_id.to_owned(),
-        };
-        let transient = before
+        before
             .runtime
             .node_executions
             .iter()
-            .filter(is_session)
-            .filter(|previous| previous.is_active() && is_transient(previous))
+            .filter(|node| node.kind == NodeKindName::Session && node.is_active())
             .filter_map(|previous| {
                 let current = self.node_execution(&previous.id)?;
                 if current.is_active() {
                     return None;
                 }
-                Some(stopped(current, self.connected_session(&current.id)?))
-            });
-        let completed =
-            before.is_active() && matches!(self.state(), RuntimeExecutionState::Completed);
-        let singleton = completed
-            .then(|| self.runtime.node_executions.iter())
-            .into_iter()
-            .flatten()
-            .filter(is_session)
-            .filter(|node| !is_transient(node))
-            .filter_map(|node| {
-                let session_id = self.connected_session(&node.id)?;
-                (self.session_current_node(session_id) == Some(&node.id))
-                    .then(|| stopped(node, session_id))
-            });
-        transient.chain(singleton).collect()
+                let session_id = self.connected_session(&current.id)?;
+                (self.session_current_node(session_id) == Some(&current.id)).then(|| {
+                    NewlyTerminalSession {
+                        node_execution_id: current.id.clone(),
+                        agent_session_id: session_id.to_owned(),
+                    }
+                })
+            })
+            .collect()
     }
 
     /// root node の実行を開始する（起動カスケード）。

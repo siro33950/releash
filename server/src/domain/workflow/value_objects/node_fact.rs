@@ -149,12 +149,13 @@ pub enum ConversationInheritance {
 impl ConversationInheritance {
     /// 提出より前に届いた Stop を、この NodeExecution の完了の握手に数えるか。
     ///
-    /// 会話を引き継ぐ定義の NodeExecution（`Fresh`、`Successor`）では数えない。完了した後も、同じプロセスを
-    /// 次の呼び出しが使う。提出した応答が続いている間に次の呼び出しへ進むと、その応答の Stop が、
-    /// 次の呼び出しに届く。前の呼び出しの間に始まった応答の Stop も、提出より前に届く。どちらも、
+    /// 会話を引き継ぐ定義の NodeExecution（`Fresh`、`Successor`）では数えない。同じ AgentSession を、
+    /// 後の呼び出しが使う。完了するとプロセスを止めるが、利用者が Terminal を開いて起こしたプロセスが
+    /// 居れば、次の呼び出しの指示は、そのプロセスに届く。そのプロセスで始まっていた応答の Stop は、
+    /// 次の呼び出しの提出より前に届く。提出せずに終えた応答の Stop も、提出より前に届く。どちらも、
     /// この呼び出しの提出をした応答の終わりではない。
-    /// 会話を引き継がない定義の NodeExecution（`Never`）では数える。完了するとプロセスを止めるので、
-    /// 後の呼び出しに Stop が届くことは無い。
+    /// 会話を引き継がない定義の NodeExecution（`Never`）では数える。AgentSession を後の呼び出しが
+    /// 使わないので、別の呼び出しの応答の Stop が届くことは無い。
     pub(crate) fn stop_before_submit(&self) -> super::StopBeforeSubmit {
         if self.reuses_conversation() {
             super::StopBeforeSubmit::NotCounted
@@ -166,7 +167,7 @@ impl ConversationInheritance {
     /// 会話を呼び出しの間で再利用する定義の NodeExecution か。
     ///
     /// `Fresh` と `Successor` が当たる。`Never` は当たらない。実際に前の会話を引き継いだかは表さない。
-    /// 行の Terminal の対象、終端になった Session を止める時機、提出より前の Stop の扱いが、この値で分かれる。
+    /// 行の Terminal の対象と、提出より前の Stop の扱いが、この値で分かれる。
     pub(crate) fn reuses_conversation(&self) -> bool {
         match self {
             Self::Never { .. } => false,

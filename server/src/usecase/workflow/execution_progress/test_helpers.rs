@@ -26,6 +26,7 @@ pub(crate) struct Gateway {
     execution: Mutex<ExecutionTree>,
     case: Case,
     pub(crate) facts: Mutex<Vec<PendingNodeFact>>,
+    pub(crate) process_calls: Mutex<Vec<&'static str>>,
     pub(crate) calls: Mutex<Vec<&'static str>>,
     pub(crate) targets: Mutex<Vec<NodeExecutionId>>,
 }
@@ -60,8 +61,14 @@ impl NodeSessionService for Gateway {
         self.calls.lock().unwrap().push("activate");
         Ok(())
     }
-    async fn stop(&self, _: &str, _: &NodeExecutionId) -> Result<(), WorkflowError> {
-        unreachable!()
+    async fn stop(&self, session: &str, _: &NodeExecutionId) -> Result<(), WorkflowError> {
+        assert_eq!(session, "agent");
+        tokio::task::yield_now().await;
+        self.process_calls.lock().unwrap().push("stop");
+        if self.case == Case::Live {
+            return Err(WorkflowError::technical("stop failed"));
+        }
+        Ok(())
     }
     async fn rollback(
         &self,
@@ -157,6 +164,7 @@ impl wf::NodeProcessReader for Gateway {
         _: wf::NodeKindName,
         _: Option<&str>,
     ) -> Result<wf::NodeProcessPresence, WorkflowError> {
+        self.process_calls.lock().unwrap().push("presence");
         Ok(if self.case == Case::Live {
             wf::NodeProcessPresence::Live
         } else {
@@ -220,6 +228,7 @@ pub(crate) fn progress(
         fail_prepare: AtomicBool::new(false),
         case,
         facts: Mutex::default(),
+        process_calls: Mutex::default(),
         calls: Mutex::default(),
         targets: Mutex::default(),
     });
