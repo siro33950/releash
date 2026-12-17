@@ -85,6 +85,7 @@ impl NodeSessionService for Gateway {
 
     async fn resume(&self, session: &str, node: &NodeExecutionId) -> Result<(), WorkflowError> {
         assert_eq!(session, "agent");
+        self.process_calls.lock().unwrap().push("resume");
         self.targets.lock().unwrap().push(node.clone());
         Ok(())
     }
