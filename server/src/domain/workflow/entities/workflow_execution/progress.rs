@@ -128,6 +128,12 @@ impl InheritedSessionCandidate {
     pub fn source(&self) -> &NodeExecutionId {
         &self.source
     }
+
+    /// 引き継ぐ AgentSession の ID。相手の終わりで、この AgentSession を止める処理が残っていれば、
+    /// 呼び出し元は、それが終わるのを待ってから、プロセスが居るかを観測する。
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
 }
 
 /// Session に渡す続きの指示。

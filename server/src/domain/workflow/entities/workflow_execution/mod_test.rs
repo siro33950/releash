@@ -4037,7 +4037,7 @@ fn test_再実行_作業場所が無いときは専用の作業場所を作る�
     }
 }
 
-fn isolated_successor() -> (ExecutionTree, LeafStart, LeafStart) {
+fn isolated_successor() -> (ExecutionTree, ExecutionTree, LeafStart, LeafStart) {
     use crate::domain::workflow::value_objects::SessionLifetime;
     let mut node = fixture::codex_session("main");
     let NodeKind::Session(spec) = &mut node.kind else {
@@ -4061,8 +4061,13 @@ fn isolated_successor() -> (ExecutionTree, LeafStart, LeafStart) {
     foreign.execution_id = "another-tree".into();
     assert_eq!(tree.terminal_session(&foreign), None);
     let before = tree.clone();
-    tree.complete_node_execution(&first.node_execution_id, None, None, 3.0);
-    assert!(tree.newly_terminal_sessions_since(&before).is_empty());
+    for signal in [NodeCompletionSignal::Submit, NodeCompletionSignal::Stop] {
+        tree.record_node_completion_signal(&first.node_execution_id, signal, 3.0);
+    }
+    assert_eq!(
+        tree.complete_node_execution(&first.node_execution_id, None, None, 3.0),
+        TransitionOutcome::Applied
+    );
     let workflow = tree.workflow_definition().unwrap();
     let definition = workflow.node(workflow.entry()).unwrap().clone();
     let request = ConversationInheritanceRequest::Inherit;
@@ -4080,7 +4085,27 @@ fn isolated_successor() -> (ExecutionTree, LeafStart, LeafStart) {
         &mut Vec::new(),
     )
     .unwrap();
-    (tree, first, next)
+    (before, tree, first, next)
+}
+
+#[test]
+fn test_停止対象_singletonの完了後に別の実行が引き継いだら停止しない() {
+    // Given
+    let (before, mut tree, first, next) = isolated_successor();
+    // When
+    let stopped = tree.newly_terminal_sessions_since(&before);
+    tree.attach_inherited_session(&next.node_execution_id, 5.0)
+        .unwrap()
+        .unwrap();
+    // Then
+    assert_eq!(
+        stopped,
+        vec![NewlyTerminalSession {
+            node_execution_id: first.node_execution_id,
+            agent_session_id: "shared".into(),
+        }]
+    );
+    assert!(tree.newly_terminal_sessions_since(&before).is_empty());
 }
 
 #[test]
@@ -4088,7 +4113,7 @@ fn test_隔離作業場所の引き継ぎ_消失後の再試行と再開で専�
     use crate::domain::workflow::NodeProcessPresence::ConfirmedAbsent;
     for retry in [true, false] {
         // Given
-        let (mut tree, _, next) = isolated_successor();
+        let (_, mut tree, _, next) = isolated_successor();
         let id = &next.node_execution_id;
         let presence = ConfirmedAbsent;
         let continuity = ConversationContinuity::WorktreeMissing;
@@ -4126,16 +4151,17 @@ fn test_隔離作業場所の引き継ぎ_消失後の再試行と再開で専�
 }
 
 #[test]
-fn test_singletonの次の呼び出しは前のsessionと作業場所を継ぎ木の完了で停止する() {
+fn test_会話の引き継ぎ_前のsessionと作業場所を継ぎ実行木の完了では停止しない() {
     use crate::domain::workflow::NodeProcessPresence;
     // Given
-    let (mut tree, first, next) = isolated_successor();
+    let (_, mut tree, first, next) = isolated_successor();
     // When
     let Some(LeafLaunch::InheritedSession(candidate)) = tree.leaf_launch(&next).unwrap() else {
         panic!("expected inherited Session")
     };
     // Then
     assert_eq!(candidate.source(), &first.node_execution_id);
+    assert_eq!(candidate.session_id(), "shared");
     let InheritedSessionStart::Absent(absent) = tree
         .inherited_session_start(candidate.clone(), NodeProcessPresence::ConfirmedAbsent)
         .unwrap()
@@ -4225,9 +4251,22 @@ fn test_singletonの次の呼び出しは前のsessionと作業場所を継ぎ�
     });
     // Then
     assert!(tree.leaves_to_restart().unwrap().is_empty());
+    // When
     let before_completion = tree.clone();
-    tree.complete();
+    for signal in [NodeCompletionSignal::Submit, NodeCompletionSignal::Stop] {
+        tree.record_node_completion_signal(&next.node_execution_id, signal, 8.0);
+    }
+    assert_eq!(
+        tree.complete_node_execution(&next.node_execution_id, None, None, 8.0),
+        TransitionOutcome::Applied
+    );
     let stopped = tree.newly_terminal_sessions_since(&before_completion);
+    let before_tree_completion = tree.clone();
+    tree.complete();
+    // Then
+    assert!(tree
+        .newly_terminal_sessions_since(&before_tree_completion)
+        .is_empty());
     assert_eq!(stopped.len(), 1);
     assert_eq!(stopped[0].node_execution_id, next.node_execution_id);
     assert_eq!(stopped[0].agent_session_id, "shared");

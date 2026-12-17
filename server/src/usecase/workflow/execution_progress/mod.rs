@@ -83,6 +83,12 @@ pub struct ExecutionProgressUsecase {
     activation_gates: Arc<Mutex<HashMap<String, Weak<RuntimeActivationGate>>>>,
     startup_retries: Arc<Mutex<HashMap<u64, StartupRetryTask>>>,
     next_startup_retry: Arc<AtomicU64>,
+    /// agent_session_id → NodeExecution の終わりで、その AgentSession を止めている task。
+    ///
+    /// 同じ AgentSession を引き継ぐ次の呼び出しは、この task が終わるのを待ってから始める。
+    /// 控えるのは順序のためで、止める処理の結果は控えない。
+    /// 終わった task は、次に止める task を足すときに取り除く。
+    session_stops: Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>,
     /// node_execution_id → owning workflow execution_id.
     active_command_executions: Arc<Mutex<HashMap<NodeExecutionId, String>>>,
     /// node_execution_id → command completion observer task owned by this workflow runtime.
@@ -142,6 +148,7 @@ impl ExecutionProgressUsecase {
             activation_gates: Arc::new(Mutex::new(HashMap::new())),
             startup_retries: Arc::new(Mutex::new(HashMap::new())),
             next_startup_retry: Arc::new(AtomicU64::new(0)),
+            session_stops: Arc::new(Mutex::new(HashMap::new())),
             active_command_executions: Arc::new(Mutex::new(HashMap::new())),
             command_completion_observers: Arc::new(Mutex::new(HashMap::new())),
             command_shutdown_intents: Arc::new(Mutex::new(HashMap::new())),

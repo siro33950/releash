@@ -239,3 +239,29 @@ async fn test_実行木の記録_適用済みの観測事実も集約を変え�
     assert_eq!(tree, before);
     assert_eq!(repository.saved.lock().unwrap().as_slice(), facts);
 }
+
+#[tokio::test]
+async fn test_会話の再利用_停止の成否にかかわらず停止処理が終わってから同じsessionの在否を観測する()
+{
+    use super::super::test_helpers::{progress, singleton_start, Case, TREE};
+
+    for case in [Case::Recoverable, Case::Live] {
+        // Given
+        let (tree, starts) = singleton_start();
+        let stop = NewlyTerminalSession {
+            node_execution_id: tree.node_executions[1].id.clone(),
+            agent_session_id: "agent".into(),
+        };
+        let next = tree.node_executions.last().unwrap().id.clone();
+        let (progress, gateway) = progress(tree, case);
+        // When
+        progress.spawn_session_stops(vec![stop]).await;
+        progress
+            .start_nodes_once(TREE, "/repo", starts)
+            .await
+            .unwrap();
+        // Then
+        assert_eq!(*gateway.process_calls.lock().unwrap(), ["stop", "presence"]);
+        assert_eq!(*gateway.targets.lock().unwrap(), [next]);
+    }
+}

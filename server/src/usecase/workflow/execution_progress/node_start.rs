@@ -293,11 +293,15 @@ impl ExecutionProgressUsecase {
     /// 何を観測するかと、観測から起動する内容を決める規則は、実行木が持つ
     /// （`ExecutionTree::inherited_session_start`、`ExecutionTree::absent_inherited_session_launch`）。
     /// 観測に失敗したときは、その失敗を返す。呼び出し元は、この葉の起動の失敗として扱う。
+    /// 観測の前に、相手の終わりで AgentSession を止める処理が残っていれば、終わるのを待つ
+    /// （[`Self::wait_session_stop`]）。止める処理と、同じ AgentSession を引き継ぐ起動を、同時に進めない。
+    /// 止める処理が成功したかは問わない。プロセスが居るかは、待った後の観測で決まる。
     async fn inherited_session_launch(
         &self,
         execution: &ExecutionTree,
         candidate: InheritedSessionCandidate,
     ) -> Result<InheritedSessionLaunch, WorkflowError> {
+        self.wait_session_stop(candidate.session_id()).await;
         let presence = crate::usecase::workflow::read_process_presence(
             self.processes.as_ref(),
             execution,
