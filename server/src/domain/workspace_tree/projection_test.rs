@@ -1,5 +1,5 @@
 use self::tests::execution;
-use crate::domain::workflow::{AgentActivityObservedFact, NodeFact};
+use crate::domain::workflow::NodeFact;
 use crate::domain::workspace_tree::test_helpers::{
     observed_activity, projection_records, runtime_node as node, single_node_workflow,
     singleton_session_records, test_definition_id, EXECUTION_ID,
