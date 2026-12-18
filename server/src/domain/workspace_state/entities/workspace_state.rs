@@ -65,9 +65,12 @@ impl WorkspaceState {
     }
 
     /// 実行木に属する Session のタブを、既存の選択を変えずに追加する。
+    ///
+    /// タブを追加するのは、Session をいま使っている行（`NodeSessionUse::Current`）である。
+    /// Session を引き継がれた行は、タブを持たない。
     pub fn add_execution_tabs(&mut self, tree: &crate::domain::workspace_tree::WorkspaceTree) {
         for node in tree.nodes().iter().filter(|node| !node.is_retry_history) {
-            if let Some(session_id) = &node.session_id {
+            if let Some(session_id) = node.session.current() {
                 self.add_session_tab(session_id, &node.id, None);
             }
         }
@@ -77,7 +80,7 @@ impl WorkspaceState {
     pub fn remove_execution_tabs(&mut self, tree: &crate::domain::workspace_tree::WorkspaceTree) {
         for node in tree.nodes() {
             if let Some(panes) = &mut self.panes {
-                panes.remove_session_tab(node.session_id.as_deref(), Some(&node.id));
+                panes.remove_session_tab(node.session.current(), Some(&node.id));
             }
         }
     }

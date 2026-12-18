@@ -329,7 +329,7 @@ fn execution_tree() -> crate::domain::workspace_tree::WorkspaceTree {
         is_retry_history: false,
         completion_signals: NodeCompletionSignalState::Pending,
         has_artifact: false,
-        session_id: None,
+        session: Default::default(),
         model: None,
         provider: None,
         can_rename: false,
@@ -353,12 +353,19 @@ fn execution_tree() -> crate::domain::workspace_tree::WorkspaceTree {
             sibling_order: index as u64,
             kind: WorkspaceNodeKind::WorkflowSession,
             node_execution_id: Some(id.clone()),
+            title: id.clone(),
             node_name: Some(id),
             attempt: Some(1),
-            session_id: session.map(Into::into),
+            session: session
+                .map(|id| crate::domain::workflow::NodeSessionUse::Current(id.into()))
+                .unwrap_or_default(),
             activity: Some(
-                crate::domain::agent_session::SessionActivity::default()
-                    .observed(AgentSessionActivity::Working),
+                session
+                    .map(|_| {
+                        crate::domain::agent_session::SessionActivity::default()
+                            .observed(AgentSessionActivity::Working)
+                    })
+                    .unwrap_or_default(),
             ),
             retry_predecessor_id: (index == 0).then(|| "node-old".into()),
             ..root.clone()
@@ -373,7 +380,7 @@ fn execution_tree() -> crate::domain::workspace_tree::WorkspaceTree {
         node_execution_id: Some("node-old".into()),
         node_name: Some("node-0".into()),
         attempt: Some(1),
-        session_id: Some("old".into()),
+        session: crate::domain::workflow::NodeSessionUse::Current("old".into()),
         activity: Some(
             crate::domain::agent_session::SessionActivity::default()
                 .observed(AgentSessionActivity::Working),
@@ -384,7 +391,7 @@ fn execution_tree() -> crate::domain::workspace_tree::WorkspaceTree {
     assert!(tree
         .nodes()
         .iter()
-        .any(|node| node.is_retry_history && node.session_id.as_deref() == Some("old")));
+        .any(|node| node.is_retry_history && node.session.current() == Some("old")));
     tree
 }
 
@@ -424,6 +431,43 @@ fn test_実行木のタブ増減_retry履歴を除くsessionを持つnodeだけ�
     state.add_execution_tabs(&WorkspaceTree::empty("empty"));
     state.remove_execution_tabs(&WorkspaceTree::empty("empty"));
     assert_eq!(state, original);
+}
+
+#[test]
+fn test_実行木のタブ増減_引き継ぎ先だけを開き引き継ぎ元の未確定タブも閉じる() {
+    use crate::domain::workflow::NodeSessionUse;
+    use crate::domain::workspace_tree::WorkspaceTree;
+    // Given
+    let mut nodes = execution_tree().nodes().to_vec();
+    nodes.retain(|node| matches!(node.id.as_str(), "execution" | "node-1" | "node-2"));
+    let previous = nodes.iter_mut().find(|n| n.id == "node-1").unwrap();
+    previous.session = NodeSessionUse::HandedOver;
+    let tree = WorkspaceTree::restore("workspace", nodes).unwrap();
+    let mut state = WorkspaceState {
+        panes: Some(pane(
+            "pane",
+            vec![
+                tab("previous", PaneTabKind::Session, Some("node-1"), None),
+                tab("current", PaneTabKind::Session, Some("node-2"), None),
+            ],
+            Some("previous"),
+        )),
+        ..Default::default()
+    };
+    // When
+    state.add_execution_tabs(&tree);
+    // Then
+    let (tabs, _) = pane_tabs(state.panes.as_ref().unwrap());
+    assert_eq!(tabs.len(), 2);
+    let previous = tabs.iter().find(|t| t.id == "previous").unwrap();
+    let current = tabs.iter().find(|t| t.id == "current").unwrap();
+    assert_eq!(previous.agent_session_id, None);
+    assert_eq!(current.agent_session_id.as_deref(), Some("two"));
+
+    // When
+    state.remove_execution_tabs(&tree);
+    // Then
+    assert!(pane_tabs(state.panes.as_ref().unwrap()).0.is_empty());
 }
 
 #[test]

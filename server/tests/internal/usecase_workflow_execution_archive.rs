@@ -281,7 +281,10 @@ async fn test_実行木archiveとrestore_sessionタブを増減して選択を�
             .await
             .unwrap()
             .unwrap();
-        assert!(tree.nodes().iter().any(|node| node.session_id.is_some()));
+        assert!(tree
+            .nodes()
+            .iter()
+            .any(|node| node.session.current().is_some()));
         let selected = PaneTab {
             id: "selected".into(),
             kind: PaneTabKind::Terminal,

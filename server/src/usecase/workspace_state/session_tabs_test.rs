@@ -130,7 +130,7 @@ fn execution_tree() -> WorkspaceTree {
         is_retry_history: false,
         completion_signals: NodeCompletionSignalState::Pending,
         has_artifact: false,
-        session_id: None,
+        session: Default::default(),
         model: None,
         provider: None,
         can_rename: false,
@@ -154,12 +154,19 @@ fn execution_tree() -> WorkspaceTree {
             sibling_order: index as u64,
             kind: WorkspaceNodeKind::WorkflowSession,
             node_execution_id: Some(id.clone()),
+            title: id.clone(),
             node_name: Some(id),
             attempt: Some(1),
-            session_id: session.map(Into::into),
+            session: session
+                .map(|id| crate::domain::workflow::NodeSessionUse::Current(id.into()))
+                .unwrap_or_default(),
             activity: Some(
-                crate::domain::agent_session::SessionActivity::default()
-                    .observed(AgentSessionActivity::Working),
+                session
+                    .map(|_| {
+                        crate::domain::agent_session::SessionActivity::default()
+                            .observed(AgentSessionActivity::Working)
+                    })
+                    .unwrap_or_default(),
             ),
             ..root.clone()
         });

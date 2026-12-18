@@ -73,7 +73,11 @@ fn node(kind: WorkspaceNodeKind, status: WorkspaceNodeStatus) -> WorkspaceTreeNo
         is_retry_history: false,
         completion_signals: NodeCompletionSignalState::Pending,
         has_artifact: false,
-        session_id: (kind == WorkspaceNodeKind::WorkflowSession).then(|| "session".into()),
+        session: if kind == WorkspaceNodeKind::WorkflowSession {
+            NodeSessionUse::Current("session".into())
+        } else {
+            NodeSessionUse::NotConnected
+        },
         model: None,
         provider: None,
         can_rename: false,
@@ -98,7 +102,7 @@ fn test_表示状態分類_紐づく前のsessionは青() {
         WorkspaceNodeKind::WorkflowSession,
         WorkspaceNodeStatus::Running,
     );
-    session.session_id = None;
+    session.session = NodeSessionUse::NotConnected;
     session.process_presence = NodeProcessPresence::ConfirmedAbsent;
     session.activity = Some(
         crate::domain::agent_session::SessionActivity::default()
@@ -490,7 +494,6 @@ fn test_部分木の状態分類_子の状態と失敗を反映し過去の試�
         crate::domain::agent_session::SessionActivity::default()
             .observed(AgentSessionActivity::AwaitingInstruction),
     );
-    parent.has_session = true;
     let mut child = parent.clone();
     child.id = "child".into();
     child.parent_id = Some("parent".into());
@@ -569,7 +572,6 @@ fn test_再開後のworkingは初回の活動観測までattentionに分類す�
         WorkspaceNodeStatus::Running,
     )
     .classification_input();
-    session.has_session = true;
     session.process_presence = NodeProcessPresence::Live;
     let working = crate::domain::agent_session::SessionActivity::default()
         .observed(AgentSessionActivity::Working);
@@ -583,4 +585,64 @@ fn test_再開後のworkingは初回の活動観測までattentionに分類す�
         session.session_classification(),
         Some(WorkspaceNodeStatusClassification::Active)
     );
+}
+
+#[test]
+fn test_表示状態分類_引き継がれた完了行は自身と子の状態だけを反映する() {
+    use WorkspaceNodeStatusClassification as C;
+    // Given
+    let mut previous = node(
+        WorkspaceNodeKind::WorkflowSession,
+        WorkspaceNodeStatus::Completed,
+    );
+    previous.session = NodeSessionUse::HandedOver;
+    previous.process_presence = NodeProcessPresence::ConfirmedAbsent;
+    // When
+    let alone = previous.classify_status([]);
+    let with_child = previous.classify_status([C::Attention]);
+    // Then
+    assert_eq!(alone, C::Idle);
+    assert_eq!(with_child, C::Attention);
+}
+
+#[test]
+fn test_行の投影_commandへのsession反映は行を変えずに拒否する() {
+    // Given
+    let mut command = node(
+        WorkspaceNodeKind::WorkflowCommand,
+        WorkspaceNodeStatus::Running,
+    );
+    let before = command.clone();
+    // When
+    let result = command.project_session(WorkspaceNodeSessionProjection::HandedOver);
+    // Then
+    assert_eq!(
+        result,
+        Err(WorkspaceTreeError::InvalidNode(before.id.clone()))
+    );
+    assert_eq!(command, before);
+}
+
+#[test]
+fn test_会話の照合_現在のsessionと実行の両方が一致する行だけを選ぶ() {
+    // Given
+    let mut row = node(
+        WorkspaceNodeKind::WorkflowSession,
+        WorkspaceNodeStatus::Running,
+    );
+    let current = NodeSessionUse::Current("agent".into());
+    let execution_id = "node-execution";
+    for (session, id, execution, expected) in [
+        (current.clone(), "agent", execution_id, true),
+        (current.clone(), "other", execution_id, false),
+        (current, "agent", "other", false),
+        (NodeSessionUse::HandedOver, "agent", execution_id, false),
+        (NodeSessionUse::NotConnected, "agent", execution_id, false),
+    ] {
+        row.session = session;
+        // When
+        let matches = row.uses_session(id, execution);
+        // Then
+        assert_eq!(matches, expected);
+    }
 }

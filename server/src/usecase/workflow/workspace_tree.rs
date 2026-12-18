@@ -76,6 +76,9 @@ pub enum WorkspaceNodeContentDto {
 pub struct WorkspaceSessionNodeContentDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// この行の Node の実行が接続した Session を、後の Node の実行が引き継いだか。
+    /// true のとき、`session_id` は None である。
+    pub session_handed_over: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -352,9 +355,10 @@ impl WorkspaceNodeActionResolver for WorkflowUsecase {
                 "Workspace node cannot be renamed",
             ));
         }
-        let agent_session_id = node
-            .session_id
-            .ok_or_else(|| WorkflowError::invalid_state("Workspace Session Node is not bound"))?;
+        let agent_session_id =
+            node.session.current().map(str::to_owned).ok_or_else(|| {
+                WorkflowError::invalid_state("Workspace Session Node is not bound")
+            })?;
         Ok(WorkspaceSessionNodeRenameTarget { agent_session_id })
     }
 }

@@ -13,9 +13,8 @@ use super::value_objects::{
     WorkspaceStructureFact, WorkspaceTreeError, WorkspaceTreeNode,
 };
 use super::{WorkspaceNodeStatusClassification, WorkspacePublicRoot};
-use crate::domain::agent_session::SessionActivity;
 use crate::domain::workflow::{
-    ExecutionParentRef, ExecutionStatus, NodeCompletionSignalState, NodeKindName,
+    ExecutionParentRef, ExecutionStatus, NodeCompletionSignalState, NodeKindName, NodeSessionUse,
 };
 
 pub(super) const DEFAULT_WORKFLOW_TITLE: &str = "Workflow";
@@ -73,20 +72,20 @@ impl WorkspaceTree {
         &self.nodes
     }
 
-    /// Session `session_id` を対象にしている行のうち、NodeExecution `node_execution_id` の行を返す。
+    /// Session `session_id` をいま使っている行のうち、NodeExecution `node_execution_id` の行を返す。
     ///
-    /// 行を識別するのは NodeExecution である。同じ定義の呼び出しの行は、どれも同じ Session を対象にする
-    /// （`ExecutionTree::terminal_session`）ので、同じ Session を持つ行は複数あってよい。
+    /// Session をいま使っている行（`NodeSessionUse::Current`）は、Session ごとに 1 つである。
+    /// Session を引き継がれた行は返さない。
     /// `node_execution_id` には、AgentSession をいま使っている NodeExecution（`AgentSessionTreeLocation`）を渡す。
+    /// その NodeExecution の行が、その Session をいま使っている行でなければ None を返す。
     pub fn session_node(
         &self,
         session_id: &str,
         node_execution_id: &str,
     ) -> Option<&WorkspaceTreeNode> {
-        self.nodes.iter().find(|node| {
-            node.session_id.as_deref() == Some(session_id)
-                && node.node_execution_id.as_deref() == Some(node_execution_id)
-        })
+        self.nodes
+            .iter()
+            .find(|node| node.uses_session(session_id, node_execution_id))
     }
 
     pub(super) fn validate(&self) -> Result<(), WorkspaceTreeError> {
@@ -110,6 +109,7 @@ impl WorkspaceTree {
                 .unwrap_or_default();
             return Err(WorkspaceTreeError::DuplicateNode(duplicate));
         }
+        self.validate_current_sessions()?;
         let mut node_executions = HashSet::new();
         let mut workflow_executions = HashSet::new();
         let mut sibling_orders = HashSet::new();
@@ -139,7 +139,7 @@ impl WorkspaceTree {
                     return Err(WorkspaceTreeError::InvalidParent(parent.clone()));
                 }
             }
-            if node.session_id.is_some() && !node.is_leaf() {
+            if node.session != NodeSessionUse::NotConnected && !node.is_leaf() {
                 return Err(WorkspaceTreeError::InvalidParent(node.id.clone()));
             }
             if !sibling_orders.insert((node.parent_id.as_deref(), node.sibling_order)) {
@@ -172,6 +172,21 @@ impl WorkspaceTree {
                     .iter()
                     .find(|candidate| candidate.id == parent)
                     .and_then(|candidate| candidate.parent_id.as_deref());
+            }
+        }
+        Ok(())
+    }
+
+    /// Session をいま使っている行（`NodeSessionUse::Current`）が、Session ごとに 1 つであることを確かめる。
+    ///
+    /// 同じ Session をいま使っている行が 2 つあれば、その Session の ID を持つ
+    /// `WorkspaceTreeError::DuplicateCurrentSession` で失敗する。Session を引き継がれた行と、Session を
+    /// 接続していない行は数えない。
+    fn validate_current_sessions(&self) -> Result<(), WorkspaceTreeError> {
+        let mut sessions = HashSet::new();
+        for id in self.nodes.iter().filter_map(|node| node.session.current()) {
+            if !sessions.insert(id) {
+                return Err(WorkspaceTreeError::DuplicateCurrentSession(id.to_owned()));
             }
         }
         Ok(())
@@ -254,7 +269,7 @@ impl WorkspaceTree {
             is_retry_history: false,
             completion_signals,
             has_artifact: false,
-            session_id: None,
+            session: NodeSessionUse::NotConnected,
             model: None,
             provider: None,
             can_rename: false,
@@ -342,19 +357,18 @@ impl WorkspaceTree {
         let status = WorkspaceNodeStatus::Running;
         let completion_signals = NodeCompletionSignalState::default();
 
-        let workspace_kind = WorkspaceNodeKind::from(kind);
-        let activity = (kind == NodeKindName::Session).then(SessionActivity::default);
+        let is_session = kind == NodeKindName::Session;
         let mut node = WorkspaceTreeNode {
             worktree: None,
             id: String::new(),
             parent_id: Some(parent_id),
             sibling_order,
-            kind: workspace_kind,
+            kind: WorkspaceNodeKind::from(kind),
             title: node_name.clone(),
             status,
             status_classification: WorkspaceNodeStatusClassification::Idle,
             background_failure: false,
-            activity,
+            activity: None,
             error_reason: None,
             updated_at_bits: timestamp.to_bits(),
             execution_id: Some(execution_id),
@@ -366,7 +380,7 @@ impl WorkspaceTree {
             is_retry_history: false,
             completion_signals,
             has_artifact: false,
-            session_id: None,
+            session: NodeSessionUse::NotConnected,
             model: None,
             provider: None,
             can_rename: false,
@@ -381,6 +395,9 @@ impl WorkspaceTree {
             command_result: None,
             dynamic_fanout,
         };
+        if is_session {
+            node.project_session(super::WorkspaceNodeSessionProjection::NotConnected)?;
+        }
         node.id = node_identity(
             node.execution_id
                 .as_deref()
@@ -402,7 +419,7 @@ impl WorkspaceTree {
         for node in &mut self.nodes {
             node.can_rename = super::value_objects::session_can_rename(
                 node.kind,
-                node.session_id.is_some(),
+                &node.session,
                 non_rename_public_root_ids.contains(&node.id),
                 node.is_standalone_session_root(),
             );
@@ -519,13 +536,15 @@ impl WorkspaceTree {
 pub struct WorkspaceTreeProjector;
 
 impl WorkspaceTreeProjector {
+    /// 事実 `facts` を、並んだ順に木 `tree` に反映し、検査（`WorkspaceTree::validate`）に通った木を返す。
+    ///
+    /// 木は値で受け取る。事実の反映か検査が失敗したときは、理由だけを返す。呼び出し元は、渡した木も、
+    /// 反映の途中の木も読めない。
     pub fn project(
-        tree: &mut WorkspaceTree,
+        mut tree: WorkspaceTree,
         facts: impl IntoIterator<Item = WorkspaceStructureFact>,
-    ) -> Result<bool, WorkspaceTreeError> {
-        let mut applied_fact = false;
+    ) -> Result<WorkspaceTree, WorkspaceTreeError> {
         for fact in facts {
-            applied_fact = true;
             let timestamp_update =
                 super::value_objects::NodeTimestampObservation::from_structure_fact(&fact).map(
                     |(execution, node, observation)| {
@@ -591,57 +610,16 @@ impl WorkspaceTreeProjector {
                         })?;
                     node.retry_predecessor_id = Some(predecessor_node_execution_id);
                 }
-                WorkspaceStructureFact::NodeAgentBound {
+                WorkspaceStructureFact::NodeSessionProjected {
                     execution_id,
                     node_execution_id,
-                    session_id,
-                    timestamp: _,
-                } => {
-                    let node = tree
-                        .execution_node_mut(&execution_id, &node_execution_id)
-                        .ok_or_else(|| {
-                            WorkspaceTreeError::MissingNodeExecution(node_execution_id.clone())
-                        })?;
-                    node.session_id = Some(session_id);
-                }
-                WorkspaceStructureFact::NodeActivityProjected {
-                    execution_id,
-                    node_execution_id,
-                    activity,
-                } => {
-                    let node = tree
-                        .execution_node_mut(&execution_id, &node_execution_id)
-                        .ok_or_else(|| {
-                            WorkspaceTreeError::MissingNodeExecution(node_execution_id.clone())
-                        })?;
-                    if node.kind != WorkspaceNodeKind::WorkflowSession {
-                        return Err(WorkspaceTreeError::InvalidNode(node.id.clone()));
-                    }
-                    node.activity = Some(activity);
-                }
-                WorkspaceStructureFact::NodeSessionDisplayNameProjected {
-                    execution_id,
-                    node_execution_id,
-                    manual_name,
-                    provider_session_title,
-                } => {
-                    let node = tree
-                        .execution_node_mut(&execution_id, &node_execution_id)
-                        .ok_or_else(|| {
-                            WorkspaceTreeError::MissingNodeExecution(node_execution_id.clone())
-                        })?;
-                    if node.kind != WorkspaceNodeKind::WorkflowSession {
-                        return Err(WorkspaceTreeError::InvalidNode(node.id.clone()));
-                    }
-                    node.title = super::value_objects::session_node_title(
-                        manual_name,
-                        provider_session_title,
-                        node.node_name
-                            .clone()
-                            .ok_or_else(|| WorkspaceTreeError::InvalidNode(node.id.clone()))?,
-                        node.is_standalone_session_root(),
-                    );
-                }
+                    session,
+                } => tree
+                    .execution_node_mut(&execution_id, &node_execution_id)
+                    .ok_or_else(|| {
+                        WorkspaceTreeError::MissingNodeExecution(node_execution_id.clone())
+                    })?
+                    .project_session(session)?,
                 WorkspaceStructureFact::NodeCommandPrepared {
                     execution_id,
                     node_execution_id,
@@ -680,7 +658,7 @@ impl WorkspaceTreeProjector {
                     node_execution_id,
                     timestamp: _,
                 } => update_node_state(
-                    tree,
+                    &mut tree,
                     &execution_id,
                     &node_execution_id,
                     WorkspaceNodeStatus::Completed,
@@ -712,10 +690,7 @@ impl WorkspaceTreeProjector {
         tree.recompute_retry_histories();
         tree.recompute_branch_summaries();
         tree.validate()?;
-        if !applied_fact {
-            return Ok(false);
-        }
-        Ok(true)
+        Ok(tree)
     }
 }
 
@@ -756,7 +731,7 @@ fn node_shape_is_valid(node: &WorkspaceTreeNode) -> bool {
                 && node.node_execution_id.is_none()
                 && node.node_name.is_none()
                 && node.attempt.is_none()
-                && node.session_id.is_none()
+                && node.session == NodeSessionUse::NotConnected
                 && node.display_command.is_none()
                 && node.command_result.is_none()
                 && node.activity.is_none()
@@ -768,7 +743,7 @@ fn node_shape_is_valid(node: &WorkspaceTreeNode) -> bool {
                 && node.attempt.is_some();
             has_execution
                 && structural_shape
-                && node.session_id.is_none()
+                && node.session == NodeSessionUse::NotConnected
                 && node.display_command.is_none()
                 && node.command_result.is_none()
                 && node.activity.is_none()
@@ -780,7 +755,7 @@ fn node_shape_is_valid(node: &WorkspaceTreeNode) -> bool {
                 && has_node_name
                 && node.attempt.is_some()
                 && !node.dynamic_fanout
-                && node.session_id.is_none()
+                && node.session == NodeSessionUse::NotConnected
                 && node.display_command.is_none()
                 && node.command_result.is_none()
                 && node.activity.is_none()
@@ -794,6 +769,11 @@ fn node_shape_is_valid(node: &WorkspaceTreeNode) -> bool {
                 && node.display_command.is_none()
                 && node.command_result.is_none()
                 && node.activity.is_some()
+                && (node.session.current().is_some()
+                    || node.node_name.as_deref().is_some_and(|name| {
+                        let (activity, title) = WorkspaceTreeNode::display_without_session(name);
+                        node.title == title && node.activity == Some(activity)
+                    }))
         }
         WorkspaceNodeKind::WorkflowCommand => {
             node.parent_id.is_some()
@@ -801,7 +781,7 @@ fn node_shape_is_valid(node: &WorkspaceTreeNode) -> bool {
                 && has_node_execution
                 && has_node_name
                 && node.attempt.is_some()
-                && node.session_id.is_none()
+                && node.session == NodeSessionUse::NotConnected
                 && node.activity.is_none()
         }
     }

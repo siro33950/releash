@@ -166,7 +166,8 @@ impl ConversationInheritance {
     /// 会話を呼び出しの間で再利用する定義の NodeExecution か。
     ///
     /// `Fresh` と `Successor` が当たる。`Never` は当たらない。実際に前の会話を引き継いだかは表さない。
-    /// 行の Terminal の対象と、提出より前の Stop の扱いが、この値で分かれる。
+    /// 提出より前の Stop の扱い（[`Self::stop_before_submit`]）が、この値で分かれる。行の Terminal の対象は、
+    /// この値では決まらない。実際の接続（`SessionConnections::use_of`）が決める。
     pub(crate) fn reuses_conversation(&self) -> bool {
         match self {
             Self::Never { .. } => false,

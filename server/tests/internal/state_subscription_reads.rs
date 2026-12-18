@@ -1419,21 +1419,21 @@ pub async fn test_保存済み会話タブの購読_旧参照を解決し一部�
     let ready_node = tree
         .nodes()
         .iter()
-        .find(|node| node.session_id.as_deref() == Some("ready"))
+        .find(|node| node.session.current() == Some("ready"))
         .unwrap()
         .id
         .clone();
     let broken_root_alias = tree
         .nodes()
         .iter()
-        .find(|node| node.session_id.as_deref() == Some("broken-root-alias"))
+        .find(|node| node.session.current() == Some("broken-root-alias"))
         .unwrap()
         .id
         .clone();
     let broken_node = tree
         .nodes()
         .iter()
-        .find(|node| node.session_id.as_deref() == Some("broken"))
+        .find(|node| node.session.current() == Some("broken"))
         .unwrap()
         .id
         .clone();
@@ -1929,7 +1929,7 @@ async fn test_実行木概要購読_全worktreeの失敗と解消をworkspace_li
         }
         let expected = reads.read(&target).await.unwrap();
         assert!(
-            matches!(&expected, StateValue::ExecutionOverview((trees, failures)) if failures.is_empty() && trees.len() == 2 && trees.iter().find(|tree| tree.nodes().iter().any(|node| node.session_id.as_deref() == Some("session-tab"))).unwrap().visible().roots()[0].node().status_classification.as_public_str() == expected_classification)
+            matches!(&expected, StateValue::ExecutionOverview((trees, failures)) if failures.is_empty() && trees.len() == 2 && trees.iter().find(|tree| tree.nodes().iter().any(|node| node.session.current() == Some("session-tab"))).unwrap().visible().roots()[0].node().status_classification.as_public_str() == expected_classification)
         );
         let event = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
             .await

@@ -202,6 +202,8 @@ mod infrastructure_process_search_path;
 mod infrastructure_terminal_shell_integration;
 #[path = "internal/infrastructure_terminal_terminal_emulator.rs"]
 mod infrastructure_terminal_terminal_emulator;
+#[path = "internal/session_inheritance_fixture.rs"]
+mod session_inheritance_fixture;
 #[path = "internal/state_subscription_reads.rs"]
 mod state_subscription_reads;
 #[path = "internal/state_subscription_scenarios.rs"]

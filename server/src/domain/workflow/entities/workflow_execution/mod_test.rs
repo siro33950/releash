@@ -4096,11 +4096,17 @@ fn isolated_successor() -> (ExecutionTree, ExecutionTree, LeafStart, LeafStart) 
     );
     tree.attach_node_session(&first.node_execution_id, "shared".into(), 2.0)
         .unwrap();
-    let node = tree.node_execution(&first.node_execution_id).unwrap();
-    assert_eq!(tree.terminal_session(node), Some("shared"));
-    let mut foreign = node.clone();
-    foreign.execution_id = "another-tree".into();
-    assert_eq!(tree.terminal_session(&foreign), None);
+    assert_eq!(
+        tree.session_connections()
+            .use_of(&first.node_execution_id)
+            .current(),
+        Some("shared")
+    );
+    assert_eq!(
+        tree.session_connections()
+            .use_of(&test_execution_id("missing")),
+        NodeSessionUse::NotConnected
+    );
     let before = tree.clone();
     for signal in [NodeCompletionSignal::Submit, NodeCompletionSignal::Stop] {
         tree.record_node_completion_signal(&first.node_execution_id, signal, 3.0);
@@ -4238,7 +4244,10 @@ fn test_会話の引き継ぎ_前のsessionと作業場所を継ぎ実行木の�
             (false, true, InheritedSessionLaunch::StartSession(_)) => {
                 assert_eq!(launch.inheriting_node(), None);
                 let row = tree.node_execution(&next.node_execution_id).unwrap();
-                assert_eq!(tree.terminal_session(row), Some("shared"));
+                assert_eq!(
+                    tree.session_connections().use_of(&row.id),
+                    NodeSessionUse::NotConnected
+                );
                 assert!(tree.can_retry_node(row, NodeProcessPresence::ConfirmedAbsent));
             }
             _ => panic!("unexpected launch: {launch:?}"),
@@ -4248,12 +4257,20 @@ fn test_会話の引き継ぎ_前のsessionと作業場所を継ぎ実行木の�
     replaced
         .attach_node_session(&next.node_execution_id, "replacement".into(), 5.0)
         .unwrap();
-    for id in [&first.node_execution_id, &next.node_execution_id] {
-        assert_eq!(
-            replaced.terminal_session(replaced.node_execution(id).unwrap()),
-            Some("replacement")
-        );
-    }
+    assert_eq!(
+        replaced
+            .session_connections()
+            .use_of(&first.node_execution_id)
+            .current(),
+        Some("shared")
+    );
+    assert_eq!(
+        replaced
+            .session_connections()
+            .use_of(&next.node_execution_id)
+            .current(),
+        Some("replacement")
+    );
     let InheritedSessionStart::Decided(InheritedSessionLaunch::Continue(continuation)) = tree
         .inherited_session_start(candidate, NodeProcessPresence::Live)
         .unwrap()
@@ -4268,6 +4285,16 @@ fn test_会話の引き継ぎ_前のsessionと作業場所を継ぎ実行木の�
         .unwrap()
         .unwrap();
     assert!(matches!(fact.fact, NodeFact::SessionInherited(_)));
+    assert_eq!(
+        tree.session_connections().use_of(&first.node_execution_id),
+        NodeSessionUse::HandedOver
+    );
+    assert_eq!(
+        tree.session_connections()
+            .use_of(&next.node_execution_id)
+            .current(),
+        Some("shared")
+    );
     assert!(tree.awaits_call_instruction(&next.node_execution_id));
     assert!(tree
         .attach_inherited_session(&next.node_execution_id, 6.0)

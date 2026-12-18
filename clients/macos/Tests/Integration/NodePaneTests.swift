@@ -7,6 +7,28 @@ import XCTest
 @testable import Releash
 
 final class NodePaneTests: IntegrationTestCase {
+  @MainActor func testHandedOverSessionShowsNoticeInsteadOfPreparing() async throws {
+    // Given
+    let http = TestHTTPClient()
+    var detail = Releash_Client_V1_WorkspaceNodeDetailDto()
+    detail.id = "previous"
+    detail.content.session.sessionHandedOver = true
+    http.state.withLock { $0.nodeDetails[detail.id] = detail }
+    let model = try await testModel(http)
+    addTeardownBlock { @MainActor in
+      await model.stop()
+    }
+
+    // When
+    let host = await ViewHarness(
+      NodePane(model: model, path: "/repo", nodeID: detail.id, focused: true))
+    defer { host.close() }
+
+    // Then
+    try await eventuallyView(host) { host.texts().contains("Sessionは後の実行に引き継がれました") }
+    XCTAssertFalse(host.texts().contains("Sessionを準備しています"))
+  }
+
   @MainActor func testNodeTabsSaveAndRestoreTheirSubscriptionsAndContent() async throws {
     // Given
     let http = TestHTTPClient()

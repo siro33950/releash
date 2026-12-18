@@ -41,7 +41,7 @@ fn overview_tree(
         is_retry_history: false,
         completion_signals: Default::default(),
         has_artifact: false,
-        session_id: None,
+        session: Default::default(),
         model: None,
         provider: None,
         can_rename: false,
@@ -69,7 +69,7 @@ fn overview_tree(
     if provider.is_some() {
         child.kind = WorkspaceNodeKind::WorkflowSession;
         child.node_execution_id = Some("session".into());
-        child.session_id = Some("session".into());
+        child.session = crate::domain::workflow::NodeSessionUse::Current("session".into());
         child.activity = Some(
             crate::domain::agent_session::SessionActivity::default().observed(
                 if child_status == WorkspaceNodeStatus::Completed {
@@ -485,6 +485,7 @@ fn test_購読payload_全種類を旧wire型とフィールドへ変換する() 
                 },
                 updated_at: 1.5,
                 content: WorkspaceNodeContentDto::Session(WorkspaceSessionNodeContentDto {
+                    session_handed_over: false,
                     session_id: Some("session".into()),
                 }),
             })),
@@ -520,6 +521,7 @@ fn test_購読payload_全種類を旧wire型とフィールドへ変換する() 
                     content: Some(wire::WorkspaceNodeContentDto {
                         variant: Some(wire::workspace_node_content_dto::Variant::Session(
                             wire::WorkspaceSessionNodeContentDto {
+                                session_handed_over: Some(false),
                                 session_id: Some("session".into()),
                             },
                         )),

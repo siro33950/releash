@@ -1,7 +1,7 @@
 use crate::domain::agent_session::{AgentSessionActivity, SessionActivity};
 use crate::domain::workflow::{
     ExecutionParentRef, ExecutionStatus, NodeCompletionSignalState, NodeExecutionStatus,
-    NodeKindName, NodeProcessPresence,
+    NodeKindName, NodeProcessPresence, NodeSessionUse,
 };
 
 /// Canonical identity used to partition a Workspace query.
@@ -150,7 +150,11 @@ pub struct WorkspaceTreeNode {
     pub is_retry_history: bool,
     pub completion_signals: NodeCompletionSignalState,
     pub has_artifact: bool,
-    pub session_id: Option<String>,
+    /// 行の NodeExecution と、その NodeExecution が接続した Session の関わり。
+    ///
+    /// 行が Terminal、Session が出す表示状態、利用者が Session に付けた名前、名前を付ける操作を持つのは、
+    /// `Current` のときだけである。Session の行でなければ `NotConnected` である。
+    pub session: NodeSessionUse,
     pub model: Option<String>,
     pub provider: Option<crate::domain::provider_lifecycle::ProviderKind>,
     pub can_rename: bool,
@@ -205,6 +209,78 @@ impl WorkspaceTreeNode {
             && self.parent_id == self.execution_id
     }
 
+    /// この行が、Session `session_id` をいま使っている、NodeExecution `node_execution_id` の行か。
+    ///
+    /// 行の `session` が `NodeSessionUse::Current(session_id)` で、行の NodeExecution が
+    /// `node_execution_id` のときだけ真を返す。Session を引き継がれた行と、Session を接続していない行では
+    /// 偽を返す。Session の ID から、会話を持つ行を引く照合は、ここだけが決める。
+    pub fn uses_session(&self, session_id: &str, node_execution_id: &str) -> bool {
+        self.session.current() == Some(session_id)
+            && self.node_execution_id.as_deref() == Some(node_execution_id)
+    }
+
+    /// Session をいま使っていない Session の行が出す、活動と表示する名前。
+    ///
+    /// 活動は既定の値、表示する名前は Node の表示名 `node_name` である。Session を接続していない行と、
+    /// Session を引き継がれた行は、どちらもこの値を出す。この値を決めるのは、ここだけである。
+    /// [`Self::project_session`] は、この値を行に設定する。復元した行の検査は、行がこの値を持つかを比べる。
+    /// 名前は借りて返す。行に設定する側だけが、所有する文字列を作る。
+    pub(super) fn display_without_session(node_name: &str) -> (SessionActivity, &str) {
+        (SessionActivity::default(), node_name)
+    }
+
+    /// Session の行に、NodeExecution と Session の関わり `session` と、いま使っている Session の状態を反映する。
+    ///
+    /// 行の `session`、`activity`、`title` を、ここだけが一緒に決める。
+    /// `Current` では、`session` を `NodeSessionUse::Current` にし、活動を渡された値にし、表示する名前を
+    /// `session_node_title` で決める。
+    /// `NotConnected` と `HandedOver` では、`session` をその値にし、活動を既定の値にし、表示する名前を
+    /// Node の表示名（`node_name`）にする。Session を引き継がれた行は、その Session の活動も、利用者が
+    /// 付けた名前も持たない。
+    /// Session の行でなければ、何も変えずに `WorkspaceTreeError::InvalidNode` で失敗する。
+    pub(super) fn project_session(
+        &mut self,
+        session: WorkspaceNodeSessionProjection,
+    ) -> Result<(), WorkspaceTreeError> {
+        use WorkspaceNodeSessionProjection as Projection;
+        if self.kind != WorkspaceNodeKind::WorkflowSession {
+            return Err(WorkspaceTreeError::InvalidNode(self.id.clone()));
+        }
+        let name = self
+            .node_name
+            .as_deref()
+            .ok_or_else(|| WorkspaceTreeError::InvalidNode(self.id.clone()))?;
+        let (usage, activity, title) = match session {
+            Projection::Current {
+                session_id,
+                activity,
+                manual_name,
+                provider_session_title,
+            } => (
+                NodeSessionUse::Current(session_id),
+                activity,
+                session_node_title(
+                    manual_name,
+                    provider_session_title,
+                    name.to_owned(),
+                    self.is_standalone_session_root(),
+                ),
+            ),
+            Projection::NotConnected => {
+                let (activity, title) = Self::display_without_session(name);
+                (NodeSessionUse::NotConnected, activity, title.to_owned())
+            }
+            Projection::HandedOver => {
+                let (activity, title) = Self::display_without_session(name);
+                (NodeSessionUse::HandedOver, activity, title.to_owned())
+            }
+        };
+        self.session = usage;
+        self.activity = Some(activity);
+        self.title = title;
+        Ok(())
+    }
+
     pub(super) fn classify_status(
         &self,
         children: impl IntoIterator<Item = WorkspaceNodeStatusClassification>,
@@ -223,7 +299,7 @@ impl WorkspaceTreeNode {
             process_presence: self.process_presence,
             background_failure: self.background_failure,
             activity: self.activity,
-            has_session: self.session_id.is_some(),
+            session: self.session.clone(),
             completion_signals: self.completion_signals,
             hidden: self.is_retry_history,
         }
@@ -246,6 +322,29 @@ pub struct WorkspaceExecution {
     pub archive: Option<crate::domain::workflow::ExecutionTreeArchiveRecord>,
     /// Session として起動した実行木の session。
     pub session: Option<crate::domain::agent_session::aggregates::AgentSession>,
+}
+
+/// Session の行に反映する、NodeExecution と Session の関わりと、いま使っている Session の状態。
+///
+/// Session の活動、利用者が付けた名前、provider が付けた題を持つのは、`Current` だけである。
+/// Session を接続していない行と、Session を引き継がれた行に、Session の状態を渡す値は作れない。
+/// 実行木の接続と Session の状態から作るのは、`FoldedExecutionTree::session_projection_of` である。
+#[derive(Debug, Clone, PartialEq)]
+pub enum WorkspaceNodeSessionProjection {
+    /// NodeExecution は、Session を接続していない。
+    NotConnected,
+    /// NodeExecution は、接続した Session をいま使っている。
+    Current {
+        session_id: String,
+        /// Session の活動と、会話を再開してからその活動を観測したか。
+        activity: SessionActivity,
+        /// 利用者が Session に付けた名前。
+        manual_name: Option<String>,
+        /// provider が付けた会話の題。
+        provider_session_title: Option<String>,
+    },
+    /// NodeExecution が接続した Session を、別の NodeExecution が引き継いだ。
+    HandedOver,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -279,22 +378,13 @@ pub enum WorkspaceStructureFact {
         node_execution_id: String,
         predecessor_node_execution_id: String,
     },
-    NodeAgentBound {
+    /// Session の行に、NodeExecution と Session の関わりと、いま使っている Session の状態を反映する。
+    /// 行への反映は `WorkspaceTreeNode::project_session` が決める。
+    /// 時刻は運ばない。行の更新時刻は、`NodeStarted` などの、時刻を観測した事実が決める。
+    NodeSessionProjected {
         execution_id: String,
         node_execution_id: String,
-        session_id: String,
-        timestamp: f64,
-    },
-    NodeActivityProjected {
-        execution_id: String,
-        node_execution_id: String,
-        activity: SessionActivity,
-    },
-    NodeSessionDisplayNameProjected {
-        execution_id: String,
-        node_execution_id: String,
-        manual_name: Option<String>,
-        provider_session_title: Option<String>,
+        session: WorkspaceNodeSessionProjection,
     },
     NodeCommandPrepared {
         execution_id: String,
@@ -328,6 +418,8 @@ pub enum WorkspaceTreeError {
     DuplicateNode(String),
     DuplicateNodeExecution(String),
     DuplicateSiblingOrder(String),
+    /// 同じ Session をいま使っている行が 2 つある。値は Session の ID である。
+    DuplicateCurrentSession(String),
     MissingParent(String),
     MissingWorkflow(String),
     MissingNodeExecution(String),
@@ -346,6 +438,9 @@ impl std::fmt::Display for WorkspaceTreeError {
             }
             Self::DuplicateSiblingOrder(id) => {
                 write!(formatter, "duplicate Workspace sibling order: {id}")
+            }
+            Self::DuplicateCurrentSession(id) => {
+                write!(formatter, "duplicate Workspace current Session: {id}")
             }
             Self::MissingParent(id) => write!(formatter, "Workspace parent is missing: {id}"),
             Self::MissingWorkflow(id) => write!(formatter, "Workspace Workflow is missing: {id}"),
@@ -381,12 +476,25 @@ pub(crate) struct WorkspaceNodeClassification {
     pub background_failure: bool,
     /// Session の活動と、会話を再開してからその活動を観測したか。Session の行だけが持つ。
     pub activity: Option<SessionActivity>,
-    pub has_session: bool,
+    /// 行の NodeExecution と、その NodeExecution が接続した Session の関わり。
+    pub session: NodeSessionUse,
     pub completion_signals: NodeCompletionSignalState,
     pub hidden: bool,
 }
 
 impl WorkspaceNodeClassification {
+    /// 行の表示状態を決める。Node が出す表示状態、Session が出す表示状態
+    /// （[`Self::session_classification`]）、子の行の表示状態 `children` のうち、最も重いものである。
+    ///
+    /// Node が出す表示状態は、次の順に決める。
+    /// 1. バックグラウンドの失敗がある行と、承認待ちの行は `Attention`。
+    /// 2. 完了した行は `Idle`。
+    /// 3. プロセスが居ない（`ConfirmedAbsent`）Command の行は `Attention`。
+    /// 4. Session をいま使っている（`NodeSessionUse::Current`）Session の行は、プロセスが居なければ
+    ///    `Attention`。活動が `AwaitingInstruction` で、completion signal が `Pending` か `StopReceived` のときも
+    ///    `Attention`。それ以外は `Active`。
+    /// 5. それ以外は `Active`。Session を接続していない行と、Session を引き継がれた
+    ///    （`NodeSessionUse::HandedOver`）行は、ここに当たる。
     pub(crate) fn classify(
         &self,
         children: impl IntoIterator<Item = WorkspaceNodeStatusClassification>,
@@ -402,7 +510,9 @@ impl WorkspaceNodeClassification {
             && self.process_presence == NodeProcessPresence::ConfirmedAbsent
         {
             C::Attention
-        } else if self.kind == WorkspaceNodeKind::WorkflowSession && self.has_session {
+        } else if self.kind == WorkspaceNodeKind::WorkflowSession
+            && self.session.current().is_some()
+        {
             match (
                 self.process_presence,
                 self.activity.map(SessionActivity::current),
@@ -427,9 +537,11 @@ impl WorkspaceNodeClassification {
 
     /// 行のうち、Session が出す表示状態を決める。Session の行でなければ None を返す。
     ///
-    /// Session をまだ接続していない行は `Active` にする。
-    /// 接続している行は、活動から決める。`Working` は `Active`、`AwaitingAnswer` は `Attention`、
-    /// `AwaitingInstruction` は `Idle` である。
+    /// Session を引き継がれた行（`NodeSessionUse::HandedOver`）は None を返す。その Session が出す表示状態は、
+    /// Session をいま使っている NodeExecution の行にだけ出る。
+    /// Session をまだ接続していない行（`NodeSessionUse::NotConnected`）は `Active` にする。
+    /// Session をいま使っている行（`NodeSessionUse::Current`）は、活動から決める。`Working` は `Active`、
+    /// `AwaitingAnswer` は `Attention`、`AwaitingInstruction` は `Idle` である。
     /// ただし、活動が `Working` でも、プロセスが居ない（`ConfirmedAbsent`）行と、会話を再開してから
     /// 活動をまだ観測していない（`SessionActivity::predates_resume`）行は、`Attention` にする。
     /// 応答の途中でプロセスが居なくなり、その後まだ動いていない Session だからである。
@@ -440,8 +552,10 @@ impl WorkspaceNodeClassification {
         if self.kind != WorkspaceNodeKind::WorkflowSession {
             return None;
         }
-        if !self.has_session {
-            return Some(C::Active);
+        match self.session {
+            NodeSessionUse::HandedOver => return None,
+            NodeSessionUse::NotConnected => return Some(C::Active),
+            NodeSessionUse::Current(_) => {}
         }
         let activity = self.activity.unwrap_or_default();
         Some(match activity.current() {
@@ -510,13 +624,20 @@ pub(crate) fn session_node_title(
         .unwrap_or(node_name)
 }
 
+/// 行に、利用者が Session に名前を付ける操作を出すかを決める。
+///
+/// 出すのは、Session をいま使っている（`NodeSessionUse::Current`）Session の行である。Session を
+/// 接続していない行と、Session を引き継がれた行には出さない。
+/// 実行を代表する行（`public_root`）には、単独の Session の行（`standalone`）のときだけ出す。
 pub(crate) fn session_can_rename(
     kind: WorkspaceNodeKind,
-    has_session: bool,
+    session: &NodeSessionUse,
     public_root: bool,
     standalone: bool,
 ) -> bool {
-    kind == WorkspaceNodeKind::WorkflowSession && has_session && (!public_root || standalone)
+    kind == WorkspaceNodeKind::WorkflowSession
+        && session.current().is_some()
+        && (!public_root || standalone)
 }
 
 pub(super) fn observes_node(
@@ -531,7 +652,6 @@ pub(super) fn observes_node(
 #[derive(Clone, Copy)]
 pub(crate) enum NodeTimestampObservation {
     Started(f64),
-    Bound(f64),
     Prepared(f64),
     Artifact(f64),
     Approval(f64),
@@ -569,12 +689,6 @@ impl NodeTimestampObservation {
                 timestamp,
                 ..
             } => (execution_id, node_execution_id, Self::Started(*timestamp)),
-            F::NodeAgentBound {
-                execution_id,
-                node_execution_id,
-                timestamp,
-                ..
-            } => (execution_id, node_execution_id, Self::Bound(*timestamp)),
             F::NodeCommandPrepared {
                 execution_id,
                 node_execution_id,
@@ -607,7 +721,6 @@ impl NodeTimestampObservation {
     pub(crate) fn timestamp(self) -> f64 {
         match self {
             Self::Started(time)
-            | Self::Bound(time)
             | Self::Prepared(time)
             | Self::Artifact(time)
             | Self::Approval(time)

@@ -119,7 +119,7 @@ impl<'a> WorkspaceVisibleNode<'a> {
     /// Session として起動した実行を代表する節のとき、その session。
     pub(crate) fn session(&self) -> Option<&'a AgentSession> {
         let root = self.root?;
-        let session_id = self.node.session_id.as_deref()?;
+        let session_id = self.node.session.current()?;
         self.visible
             .tree
             .executions()

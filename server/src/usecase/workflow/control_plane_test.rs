@@ -170,12 +170,15 @@ async fn test_セッションの再開と再試行_親の隔離作業場所を�
 }
 
 #[tokio::test]
-async fn test_セッションの再試行_前回の会話が表示されても未接続の今回の起動をやり直せる() {
+async fn test_セッションの再試行_引き継ぎ前で未接続の今回の起動をやり直せる() {
     // Given
     let (tree, starts) = sessions::singleton_start();
     let current = tree.node_executions.last().unwrap();
     assert!(tree.connected_session(&current.id).is_none());
-    assert_eq!(tree.terminal_session(current), Some("agent"));
+    assert_eq!(
+        tree.session_connections().use_of(&current.id),
+        crate::domain::workflow::NodeSessionUse::NotConnected
+    );
     let previous = current.id.clone();
     let attempt = current.attempt;
     let (progress, gateway) = sessions::progress(tree, Case::Lost);

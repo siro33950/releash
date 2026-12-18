@@ -37,7 +37,7 @@ fn node() -> WorkspaceTreeNode {
         is_retry_history: false,
         completion_signals: Default::default(),
         has_artifact: false,
-        session_id: None,
+        session: Default::default(),
         model: None,
         provider: None,
         can_rename: false,
@@ -200,7 +200,7 @@ fn standalone_session_is_a_public_node_root_with_backend_lifecycle_capabilities(
         WorkspaceNodeKind::WorkflowSession,
         "Codex Session",
     );
-    session.session_id = Some("session-ref".to_string());
+    session.session = crate::domain::workflow::NodeSessionUse::Current("session-ref".to_string());
     let mut tree = WorkspaceTree::restore("/repo", vec![owner, session]).unwrap();
     tree.record_executions(vec![session_execution(execution_id, "session-ref")]);
 
@@ -211,6 +211,7 @@ fn standalone_session_is_a_public_node_root_with_backend_lifecycle_capabilities(
     assert_eq!(json[0]["id"], execution_id);
     assert_eq!(json[0]["contentKind"], "session");
     assert_eq!(json[0]["sessionId"], "session-ref");
+    assert_eq!(json[0]["sessionHandedOver"], false);
     assert_eq!(json[0]["workflowCapabilities"]["canArchive"], true);
     assert_eq!(json[0]["workflowCapabilities"]["archiveStopsProcess"], true);
 }
@@ -899,7 +900,7 @@ fn test_実行サマリー_行の状態とnode数を配信する() {
         crate::domain::agent_session::SessionActivity::default()
             .observed(crate::domain::agent_session::AgentSessionActivity::Working),
     );
-    active.session_id = Some("active-session".into());
+    active.session = crate::domain::workflow::NodeSessionUse::Current("active-session".into());
     let mut idle = child_node(
         "idle",
         "session",
@@ -908,7 +909,7 @@ fn test_実行サマリー_行の状態とnode数を配信する() {
         "Idle",
     );
     idle.sibling_order = 1;
-    idle.session_id = Some("idle-session".into());
+    idle.session = crate::domain::workflow::NodeSessionUse::Current("idle-session".into());
     idle.activity = Some(
         crate::domain::agent_session::SessionActivity::default()
             .observed(crate::domain::agent_session::AgentSessionActivity::AwaitingInstruction),
@@ -979,6 +980,7 @@ fn test_実行木の転送_nodeの実行識別とartifactとmodelと合成node�
     session.attempt = Some(2);
     session.has_artifact = true;
     session.model = Some("test-model".into());
+    session.session = crate::domain::workflow::NodeSessionUse::HandedOver;
     let tree = WorkspaceTree::restore("/repo", vec![owner, sequence, fanout, session]).unwrap();
     // When
     let json = nodes_json(&tree);
@@ -988,6 +990,8 @@ fn test_実行木の転送_nodeの実行識別とartifactとmodelと合成node�
     let node = &json[0]["children"][0]["children"][0];
     assert_eq!(node["executionId"], "execution");
     assert_eq!(node["nodeExecutionId"], "visit");
+    assert_eq!(node["sessionHandedOver"], true);
+    assert!(node["sessionId"].is_null());
     assert_eq!(node["nodeName"], "review");
     assert_eq!(node["artifactCount"], 1);
     assert_eq!(node["model"], "test-model");

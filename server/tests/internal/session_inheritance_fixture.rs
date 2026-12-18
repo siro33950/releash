@@ -1,0 +1,160 @@
+use releashd::test_support::integration::{
+    persistence::{LocalEventStore, LocalEventStoreConfig},
+    platform::RetryLimiter,
+    workflow::{
+        append_single_fact, new_definition_id, parse_workflow_yaml, ConversationInheritance,
+        ExecutionParentRef, ExecutionTreeLaunch, InheritedWorktree, IsolatedWorktree,
+        NodeExecutionId, NodeFact, NodeFactMeta, NodeKindName, SessionAttachedFact,
+        SessionInheritedFact, StartedFact, StopReceivedFact, SubmitReceivedFact, TreeRootFact,
+    },
+};
+use std::sync::Arc;
+
+pub const TREE: &str = "00000000-0000-4000-8000-000000001916";
+
+pub struct SessionInheritance {
+    pub store: Arc<LocalEventStore>,
+    pub first: NodeFactMeta,
+    pub next: NodeFactMeta,
+    pub started: NodeFact,
+    pub inherited: NodeFact,
+}
+
+pub async fn connected_session(
+    directory: &tempfile::TempDir,
+    repository_root: &str,
+    worktree_path: &str,
+    yaml: &str,
+    isolated: Option<IsolatedWorktree>,
+) -> SessionInheritance {
+    let store = LocalEventStore::open(LocalEventStoreConfig::production(
+        directory.path().join("sessions"),
+        Arc::new(RetryLimiter::new()),
+    ))
+    .unwrap();
+    let definition = parse_workflow_yaml(yaml)
+        .unwrap()
+        .load(&mut new_definition_id)
+        .unwrap();
+    let root = NodeFactMeta {
+        tree_id: TREE.into(),
+        node_execution_id: NodeExecutionId::new(TREE.into()).unwrap(),
+        parent_id: None,
+        node_name: "main".into(),
+        kind: NodeKindName::Sequence,
+        attempt: 1,
+    };
+    let first = NodeFactMeta {
+        tree_id: TREE.into(),
+        node_execution_id: NodeExecutionId::new("child".into()).unwrap(),
+        parent_id: Some(root.node_execution_id.clone()),
+        node_name: "impl".into(),
+        kind: NodeKindName::Session,
+        attempt: 1,
+    };
+    let child = StartedFact {
+        definition_id: definition.ids_by_display_name("impl")[0].clone(),
+        parent: Some(ExecutionParentRef::sequence_child(
+            root.node_execution_id.clone(),
+        )),
+        inheritance: ConversationInheritance::Fresh { worktree: None },
+        root: None,
+    };
+    let start = NodeFact::Started(StartedFact {
+        definition_id: definition.entry().clone(),
+        parent: None,
+        inheritance: ConversationInheritance::Never {
+            worktree: isolated.clone(),
+        },
+        root: Some(Box::new(TreeRootFact {
+            repository_root: Some(repository_root.into()),
+            workspace_identity: worktree_path.into(),
+            worktree_path: worktree_path.into(),
+            request: "test".into(),
+            workflow_name: "workflow".into(),
+            launched_as: ExecutionTreeLaunch::Workflow,
+            definition: Some(definition),
+        })),
+    });
+    let attached = NodeFact::SessionAttached(SessionAttachedFact {
+        session_id: "agent".into(),
+        provider_session_id: None,
+        transcript_ref: None,
+        initial_instruction_admitted: true,
+    });
+    append_single_fact(&store, &root, &start, 1).await.unwrap();
+    append_single_fact(&store, &first, &NodeFact::Started(child.clone()), 2)
+        .await
+        .unwrap();
+    append_single_fact(&store, &first, &attached, 3)
+        .await
+        .unwrap();
+    let next = NodeFactMeta {
+        node_execution_id: NodeExecutionId::new("next".into()).unwrap(),
+        attempt: 2,
+        ..first.clone()
+    };
+    let source = first.node_execution_id.clone();
+    let started = NodeFact::Started(StartedFact {
+        inheritance: ConversationInheritance::Successor {
+            source: source.clone(),
+            worktree: isolated.map_or(InheritedWorktree::Root, InheritedWorktree::Ancestor),
+        },
+        ..child
+    });
+    let inherited = NodeFact::SessionInherited(SessionInheritedFact {
+        session_id: "agent".into(),
+        source,
+    });
+    SessionInheritance {
+        store,
+        first,
+        next,
+        started,
+        inherited,
+    }
+}
+
+pub async fn completed_session(
+    directory: &tempfile::TempDir,
+    repository_root: &str,
+    worktree_path: &str,
+) -> SessionInheritance {
+    let fixture = connected_session(
+        directory,
+        repository_root,
+        worktree_path,
+        "name: workflow
+description: test
+nodes:
+  main:
+    sequence:
+      children:
+      - impl:
+          rules:
+          - loop_guard: {max_iterations: 2, on_exhausted: end}
+          - next: impl
+      - end
+  end:
+    command: true
+  impl:
+    session:
+      provider: codex
+      lifetime: singleton
+",
+        None,
+    )
+    .await;
+    for fact in [
+        NodeFact::SubmitReceived(SubmitReceivedFact { request_id: None }),
+        NodeFact::StopReceived(StopReceivedFact {
+            result_summary: None,
+            token_usage: None,
+        }),
+    ] {
+        append_single_fact(&fixture.store, &fixture.first, &fact, 4)
+            .await
+            .unwrap();
+    }
+    fixture
+}

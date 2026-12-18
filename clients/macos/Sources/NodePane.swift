@@ -15,9 +15,11 @@ struct NodePane: View {
       if let detail {
         if case .command(let command) = detail.content.variant {
           CommandPane(model: model, path: path, detail: detail, command: command)
-        } else if case .session = detail.content.variant {
+        } else if case .session(let session) = detail.content.variant {
           if detail.hasErrorReason {
             Text(detail.errorReason).foregroundStyle(.red).textSelection(.enabled)
+          } else if session.sessionHandedOver {
+            Text("Sessionは後の実行に引き継がれました").foregroundStyle(.secondary)
           } else {
             Text("Sessionを準備しています").foregroundStyle(.secondary)
           }

@@ -43,8 +43,8 @@ impl FoldedExecutionTree {
         &self.tree
     }
 
-    /// Session の ID ごとの、Session の状態。行の活動と表示名は、行の Terminal が対象にする Session
-    /// （[`Self::terminal_session_of`]）の状態から引く。読み込めない実行木では空である。
+    /// Session の ID ごとの、Session の状態。行の活動と表示名は、行の NodeExecution がいま使っている
+    /// Session の状態から引く（[`Self::session_projection_of`]）。読み込めない実行木では空である。
     pub fn sessions(&self) -> &HashMap<String, Arc<SessionFactsView>> {
         &self.sessions
     }
@@ -61,17 +61,39 @@ impl FoldedExecutionTree {
         Some((session_id, self.sessions.get(session_id)?.as_ref()))
     }
 
-    /// NodeExecution `node` の Terminal が対象にする Session の ID と、その状態を返す。
+    /// NodeExecution `node_execution_id` の行に反映する、Session の関わりと状態を返す。
     ///
-    /// 対象にする Session は、実行木が決める（`ExecutionTree::terminal_session`）。行の活動と表示名は、
-    /// ここから引く。同じ定義の呼び出しの行は、会話が新しく始まった後も、どれも同じ Session の状態を得る。
-    /// 対象にする Session が無いときは None を返す。
-    pub fn terminal_session_of(
+    /// 関わりは、実行木の接続が決める（`SessionConnections::use_of`）。
+    /// いま使っている（`NodeSessionUse::Current`）ときは、その Session の状態（[`Self::sessions`]）から、
+    /// 活動、利用者が付けた名前、provider が付けた題を入れた `Current` を返す。Session の状態が無いときは、
+    /// 活動を既定の値に、名前と題を None にする。
+    /// Session を接続していない NodeExecution には `NotConnected` を、Session を引き継がれた NodeExecution には
+    /// `HandedOver` を返す。引き継がれた NodeExecution の行は、その Session の活動も、名前も得ない。
+    pub fn session_projection_of(
         &self,
-        node: &crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecution,
-    ) -> Option<(&str, &SessionFactsView)> {
-        let session_id = self.tree.aggregate.terminal_session(node)?;
-        Some((session_id, self.sessions.get(session_id)?.as_ref()))
+        node_execution_id: &NodeExecutionId,
+    ) -> super::WorkspaceNodeSessionProjection {
+        use super::WorkspaceNodeSessionProjection as Projection;
+        use crate::domain::workflow::NodeSessionUse;
+        match self
+            .tree
+            .aggregate
+            .session_connections()
+            .use_of(node_execution_id)
+        {
+            NodeSessionUse::NotConnected => Projection::NotConnected,
+            NodeSessionUse::HandedOver => Projection::HandedOver,
+            NodeSessionUse::Current(session_id) => {
+                let facts = self.sessions.get(&session_id);
+                Projection::Current {
+                    session_id,
+                    activity: facts.map(|f| f.activity()).unwrap_or_default(),
+                    manual_name: facts.and_then(|f| f.manual_name().map(str::to_owned)),
+                    provider_session_title: facts
+                        .and_then(|f| f.provider_session_title().map(str::to_owned)),
+                }
+            }
+        }
     }
 
     /// Session `session_id` の AgentSession の項目を決める（`session_fields_from_facts`）。
@@ -164,3 +186,7 @@ impl ExecutionTreeFold {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "execution_fold_test.rs"]
+mod execution_fold_tests;

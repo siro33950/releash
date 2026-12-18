@@ -1,7 +1,9 @@
 use crate::domain::workflow::services::test_helpers::execution_id as test_execution_id;
+use crate::domain::workspace_tree::WorkspaceNodeSessionProjection;
 mod workspace_tree_tests {
     use super::super::*;
-    use super::test_execution_id;
+    use super::{test_execution_id, WorkspaceNodeSessionProjection};
+    use crate::domain::agent_session::SessionActivity;
     use crate::domain::workspace_tree::{WorkspaceCommandResult, WorkspaceTreeVisibilityPolicy};
 
     #[test]
@@ -24,8 +26,8 @@ mod workspace_tree_tests {
                 // Given
                 let execution_id = "00000000-0000-4000-8000-000000000743";
                 let mut tree = WorkspaceTree::empty("/repo");
-                WorkspaceTreeProjector::project(
-                    &mut tree,
+                tree = WorkspaceTreeProjector::project(
+                    tree,
                     [
                         WorkspaceStructureFact::WorkflowStarted {
                             execution_id: execution_id.to_string(),
@@ -49,8 +51,8 @@ mod workspace_tree_tests {
                 .unwrap();
 
                 // When
-                WorkspaceTreeProjector::project(
-                    &mut tree,
+                tree = WorkspaceTreeProjector::project(
+                    tree,
                     [WorkspaceStructureFact::NodeArtifactProduced {
                         execution_id: execution_id.to_string(),
                         node_execution_id: "artifact-node".to_string(),
@@ -164,7 +166,7 @@ mod workspace_tree_tests {
             facts.push(fact);
         }
         let mut tree = WorkspaceTree::empty("/repo");
-        WorkspaceTreeProjector::project(&mut tree, facts).unwrap();
+        tree = WorkspaceTreeProjector::project(tree, facts).unwrap();
         tree.nodes()
             .iter()
             .find(|node| node.node_execution_id.as_deref() == Some("branch"))
@@ -271,7 +273,7 @@ mod workspace_tree_tests {
         ];
 
         // When
-        WorkspaceTreeProjector::project(&mut tree, facts).unwrap();
+        tree = WorkspaceTreeProjector::project(tree, facts).unwrap();
 
         // Then
         for node_execution_id in ["inner-fanout", "outer-sequence"] {
@@ -293,8 +295,8 @@ mod workspace_tree_tests {
             ("00000000-0000-4000-8000-00000000000a", "seq-a"),
             ("00000000-0000-4000-8000-00000000000b", "seq-b"),
         ] {
-            WorkspaceTreeProjector::project(
-                &mut tree,
+            tree = WorkspaceTreeProjector::project(
+                tree,
                 [
                     WorkspaceStructureFact::WorkflowStarted {
                         execution_id: execution_id.to_string(),
@@ -335,8 +337,8 @@ mod workspace_tree_tests {
     fn sequence_branch_propagates_child_updated_at_to_workflow_root() {
         let execution_id = "00000000-0000-4000-8000-000000000001";
         let mut tree = WorkspaceTree::empty("/repo");
-        WorkspaceTreeProjector::project(
-            &mut tree,
+        tree = WorkspaceTreeProjector::project(
+            tree,
             [
                 WorkspaceStructureFact::WorkflowStarted {
                     execution_id: execution_id.to_string(),
@@ -390,8 +392,8 @@ mod workspace_tree_tests {
     fn workspace_tree_projector_owns_parentage_identity_and_occurrence_order() {
         let execution_id = "00000000-0000-4000-8000-000000000001";
         let mut tree = WorkspaceTree::empty("/repo");
-        WorkspaceTreeProjector::project(
-            &mut tree,
+        tree = WorkspaceTreeProjector::project(
+            tree,
             [
                 WorkspaceStructureFact::WorkflowStarted {
                     execution_id: execution_id.to_string(),
@@ -436,11 +438,12 @@ mod workspace_tree_tests {
     }
 
     #[test]
-    fn test_行の投影_同じ会話を複数の呼び出しから引ける() {
+    fn test_行の投影_引き継ぎ後は新しい行だけが会話を持つ() {
+        // Given
         let execution_id = "00000000-0000-4000-8000-0000000000c1";
         let mut tree = WorkspaceTree::empty("/repo");
-        WorkspaceTreeProjector::project(
-            &mut tree,
+        tree = WorkspaceTreeProjector::project(
+            tree,
             [
                 WorkspaceStructureFact::WorkflowStarted {
                     execution_id: execution_id.to_string(),
@@ -469,41 +472,81 @@ mod workspace_tree_tests {
                     parent: None,
                     timestamp: 3.0,
                 },
-                WorkspaceStructureFact::NodeAgentBound {
+                WorkspaceStructureFact::NodeSessionProjected {
                     execution_id: execution_id.to_string(),
                     node_execution_id: "node-a".to_string(),
-                    session_id: "session".to_string(),
-                    timestamp: 4.0,
+                    session: WorkspaceNodeSessionProjection::Current {
+                        session_id: "session".to_string(),
+                        activity: SessionActivity::default().observed(
+                            crate::domain::agent_session::AgentSessionActivity::AwaitingAnswer,
+                        ),
+                        manual_name: Some("計画".into()),
+                        provider_session_title: None,
+                    },
                 },
             ],
         )
         .unwrap();
 
-        WorkspaceTreeProjector::project(
-            &mut tree,
-            [WorkspaceStructureFact::NodeAgentBound {
-                execution_id: execution_id.to_string(),
-                node_execution_id: "node-b".to_string(),
-                session_id: "session".to_string(),
-                timestamp: 5.0,
-            }],
+        // When
+        tree = WorkspaceTreeProjector::project(
+            tree,
+            [
+                WorkspaceStructureFact::NodeSessionProjected {
+                    execution_id: execution_id.into(),
+                    node_execution_id: "node-a".into(),
+                    session: WorkspaceNodeSessionProjection::HandedOver,
+                },
+                workflow_session_binding("session", execution_id, "node-b"),
+            ],
         )
         .unwrap();
-        for id in ["node-a", "node-b"] {
-            assert_eq!(
-                tree.session_node("session", id)
-                    .unwrap()
-                    .execution_id
-                    .as_deref(),
-                Some(execution_id)
-            );
+        // Then
+        assert!(tree.session_node("session", "node-a").is_none());
+        assert!(tree.session_node("session", "node-b").is_some());
+        let old = tree
+            .nodes()
+            .iter()
+            .find(|n| n.node_execution_id.as_deref() == Some("node-a"))
+            .unwrap();
+        assert_eq!(old.session, NodeSessionUse::HandedOver);
+        assert_eq!(old.title, "plan");
+        assert_eq!(old.activity, Some(SessionActivity::default()));
+        assert!(!old.can_rename);
+    }
+
+    #[test]
+    fn test_行の復元_未接続または引き継がれた行に名前や活動が残れば拒否する() {
+        // Given
+        let tree = two_execution_session_tree();
+        for usage in [NodeSessionUse::NotConnected, NodeSessionUse::HandedOver] {
+            for stale_name in [true, false] {
+                let mut nodes = tree.nodes().to_vec();
+                let row = nodes
+                    .iter_mut()
+                    .find(|n| n.node_execution_id.as_deref() == Some("node-a"))
+                    .unwrap();
+                row.session = usage.clone();
+                if stale_name {
+                    row.title = "計画".into();
+                } else {
+                    row.activity = Some(SessionActivity::default().observed(
+                        crate::domain::agent_session::AgentSessionActivity::AwaitingAnswer,
+                    ));
+                }
+                let id = row.id.clone();
+                // When
+                let error = WorkspaceTree::restore("/repo", nodes).unwrap_err();
+                // Then
+                assert_eq!(error, WorkspaceTreeError::InvalidNode(id));
+            }
         }
     }
 
     fn two_execution_session_tree() -> WorkspaceTree {
         let mut tree = WorkspaceTree::empty("/repo");
-        WorkspaceTreeProjector::project(
-            &mut tree,
+        tree = WorkspaceTreeProjector::project(
+            tree,
             [
                 WorkspaceStructureFact::WorkflowStarted {
                     execution_id: "00000000-0000-4000-8000-0000000000a1".to_string(),
@@ -549,49 +592,46 @@ mod workspace_tree_tests {
         session_id: &str,
         execution_id: &str,
         node_execution_id: &str,
-        updated_at: f64,
     ) -> WorkspaceStructureFact {
-        WorkspaceStructureFact::NodeAgentBound {
+        WorkspaceStructureFact::NodeSessionProjected {
             execution_id: execution_id.to_string(),
             node_execution_id: node_execution_id.to_string(),
-            session_id: session_id.to_string(),
-            timestamp: updated_at,
+            session: WorkspaceNodeSessionProjection::Current {
+                session_id: session_id.to_string(),
+                activity: Default::default(),
+                manual_name: None,
+                provider_session_title: None,
+            },
         }
     }
 
     #[test]
     fn workflow_session_binding_rejects_an_execution_and_node_from_different_runs() {
-        let mut tree = two_execution_session_tree();
+        let tree = two_execution_session_tree();
 
         let error = WorkspaceTreeProjector::project(
-            &mut tree,
+            tree,
             [workflow_session_binding(
                 "crossed-session",
                 "00000000-0000-4000-8000-0000000000a1",
                 "node-b",
-                5.0,
             )],
         )
         .unwrap_err();
 
         assert!(matches!(error, WorkspaceTreeError::MissingNodeExecution(_)));
-        assert!(tree
-            .nodes()
-            .iter()
-            .all(|node| node.session_id.as_deref() != Some("crossed-session")));
     }
 
     #[test]
     fn workflow_session_binding_binds_a_matching_execution_and_node_pair() {
         let mut tree = two_execution_session_tree();
 
-        WorkspaceTreeProjector::project(
-            &mut tree,
+        tree = WorkspaceTreeProjector::project(
+            tree,
             [workflow_session_binding(
                 "matched-session",
                 "00000000-0000-4000-8000-0000000000b1",
                 "node-b",
-                5.0,
             )],
         )
         .unwrap();
@@ -605,53 +645,42 @@ mod workspace_tree_tests {
     }
 
     #[test]
-    fn test_行の投影_同じsessionの別の行を追加しても元の実行は変わらない() {
+    fn test_行の投影_実行木をまたぐ同じsessionの重複を拒否する() {
+        // Given
         let mut tree = two_execution_session_tree();
-        WorkspaceTreeProjector::project(
-            &mut tree,
+        tree = WorkspaceTreeProjector::project(
+            tree,
             [workflow_session_binding(
                 "rebound-session",
                 "00000000-0000-4000-8000-0000000000a1",
                 "node-a",
-                5.0,
             )],
         )
         .unwrap();
 
-        WorkspaceTreeProjector::project(
-            &mut tree,
+        // When
+        let error = WorkspaceTreeProjector::project(
+            tree,
             [workflow_session_binding(
                 "rebound-session",
                 "00000000-0000-4000-8000-0000000000b1",
                 "node-b",
-                6.0,
             )],
         )
-        .unwrap();
+        .unwrap_err();
+        // Then
         assert_eq!(
-            tree.session_node("rebound-session", "node-b")
-                .unwrap()
-                .execution_id
-                .as_deref(),
-            Some("00000000-0000-4000-8000-0000000000b1")
+            error,
+            WorkspaceTreeError::DuplicateCurrentSession("rebound-session".into())
         );
-        let node = tree.session_node("rebound-session", "node-a").unwrap();
-        assert_eq!(
-            node.execution_id.as_deref(),
-            Some("00000000-0000-4000-8000-0000000000a1")
-        );
-        assert_eq!(node.node_execution_id.as_deref(), Some("node-a"));
-        assert_eq!(node.status, WorkspaceNodeStatus::Running);
-        assert_eq!(node.error_reason, None);
-        assert_eq!(node.updated_at_bits, 5.0f64.to_bits());
     }
 
     #[test]
     fn completed_workflow_session_keeps_agent_session_binding() {
         let execution_id = "00000000-0000-4000-8000-000000000001";
         let mut workflow_tree = WorkspaceTree::empty("/repo");
-        WorkspaceTreeProjector::project(
-            &mut workflow_tree,
+        workflow_tree = WorkspaceTreeProjector::project(
+            workflow_tree,
             [
                 WorkspaceStructureFact::WorkflowStarted {
                     execution_id: execution_id.to_string(),
@@ -670,11 +699,15 @@ mod workspace_tree_tests {
                     parent: None,
                     timestamp: 2.0,
                 },
-                WorkspaceStructureFact::NodeAgentBound {
+                WorkspaceStructureFact::NodeSessionProjected {
                     execution_id: execution_id.to_string(),
                     node_execution_id: "node-execution".to_string(),
-                    session_id: "workflow-session".to_string(),
-                    timestamp: 3.0,
+                    session: WorkspaceNodeSessionProjection::Current {
+                        session_id: "workflow-session".to_string(),
+                        activity: Default::default(),
+                        manual_name: None,
+                        provider_session_title: None,
+                    },
                 },
                 WorkspaceStructureFact::NodeCompleted {
                     execution_id: execution_id.to_string(),
@@ -693,8 +726,8 @@ mod workspace_tree_tests {
     fn archive_visibility_hides_only_workflow_branch() {
         let execution_id = "00000000-0000-4000-8000-000000000001";
         let mut tree = WorkspaceTree::empty("/repo");
-        WorkspaceTreeProjector::project(
-            &mut tree,
+        tree = WorkspaceTreeProjector::project(
+            tree,
             [WorkspaceStructureFact::WorkflowStarted {
                 execution_id: execution_id.to_string(),
                 workflow_name: "review".to_string(),
@@ -873,9 +906,9 @@ mod workspace_tree_tests {
 
         // When
         let mut first = WorkspaceTree::empty("/repo");
-        WorkspaceTreeProjector::project(&mut first, facts.clone()).unwrap();
+        first = WorkspaceTreeProjector::project(first, facts.clone()).unwrap();
         let mut second = WorkspaceTree::empty("/repo");
-        WorkspaceTreeProjector::project(&mut second, facts).unwrap();
+        second = WorkspaceTreeProjector::project(second, facts).unwrap();
 
         // Then
         assert_looping_fanout_projection(&first);
@@ -902,7 +935,7 @@ mod workspace_tree_tests {
 
         // When
         let mut tree = WorkspaceTree::empty("/repo");
-        WorkspaceTreeProjector::project(&mut tree, facts).unwrap();
+        tree = WorkspaceTreeProjector::project(tree, facts).unwrap();
 
         // Then
         assert_looping_fanout_projection(&tree);
@@ -931,8 +964,8 @@ mod workspace_tree_tests {
         let execution_id = "00000000-0000-4000-8000-000000000149";
         let mut tree = WorkspaceTree::empty("/repo");
 
-        WorkspaceTreeProjector::project(
-            &mut tree,
+        tree = WorkspaceTreeProjector::project(
+            tree,
             [
                 WorkspaceStructureFact::WorkflowStarted {
                     execution_id: execution_id.to_string(),
@@ -1007,8 +1040,8 @@ mod workspace_tree_tests {
     fn artifact_item_fanout_without_started_children_has_an_empty_branch() {
         let execution_id = "00000000-0000-4000-8000-000000000151";
         let mut tree = WorkspaceTree::empty("/repo");
-        WorkspaceTreeProjector::project(
-            &mut tree,
+        tree = WorkspaceTreeProjector::project(
+            tree,
             [
                 WorkspaceStructureFact::WorkflowStarted {
                     execution_id: execution_id.to_string(),
@@ -1042,8 +1075,8 @@ mod workspace_tree_tests {
             .iter()
             .any(|node| node.parent_id.as_deref() == Some(fanout_id.as_str())));
 
-        WorkspaceTreeProjector::project(
-            &mut tree,
+        tree = WorkspaceTreeProjector::project(
+            tree,
             [
                 WorkspaceStructureFact::NodeStarted {
                     dynamic_fanout: false,
@@ -1089,8 +1122,8 @@ mod workspace_tree_tests {
     fn fanout_occurrences_are_distinct_and_children_stay_nested_in_event_order() {
         let execution_id = "00000000-0000-4000-8000-000000000152";
         let mut tree = WorkspaceTree::empty("/repo");
-        WorkspaceTreeProjector::project(
-            &mut tree,
+        tree = WorkspaceTreeProjector::project(
+            tree,
             [
                 WorkspaceStructureFact::WorkflowStarted {
                     execution_id: execution_id.to_string(),
@@ -1191,8 +1224,8 @@ mod workspace_tree_tests {
         // Given
         let execution_id = "00000000-0000-4000-8000-000000000153";
         let mut tree = WorkspaceTree::empty("/repo");
-        WorkspaceTreeProjector::project(
-            &mut tree,
+        tree = WorkspaceTreeProjector::project(
+            tree,
             [
                 WorkspaceStructureFact::WorkflowStarted {
                     execution_id: execution_id.to_string(),
@@ -1211,11 +1244,15 @@ mod workspace_tree_tests {
                     parent: None,
                     timestamp: 2.0,
                 },
-                WorkspaceStructureFact::NodeAgentBound {
+                WorkspaceStructureFact::NodeSessionProjected {
                     execution_id: execution_id.to_string(),
                     node_execution_id: "plan".to_string(),
-                    session_id: "plan-session".to_string(),
-                    timestamp: 2.0,
+                    session: WorkspaceNodeSessionProjection::Current {
+                        session_id: "plan-session".to_string(),
+                        activity: Default::default(),
+                        manual_name: None,
+                        provider_session_title: None,
+                    },
                 },
                 WorkspaceStructureFact::NodeCompleted {
                     execution_id: execution_id.to_string(),
@@ -1321,8 +1358,8 @@ mod workspace_tree_tests {
         let execution_id = "00000000-0000-4000-8000-000000000150";
         let mut tree = WorkspaceTree::empty("/repo");
 
-        WorkspaceTreeProjector::project(
-            &mut tree,
+        tree = WorkspaceTreeProjector::project(
+            tree,
             [
                 WorkspaceStructureFact::WorkflowStarted {
                     execution_id: execution_id.to_string(),
@@ -1351,8 +1388,8 @@ mod workspace_tree_tests {
     fn workflow_root_order_matches_the_audit_golden() {
         let mut tree = WorkspaceTree::empty("/repo");
 
-        WorkspaceTreeProjector::project(
-            &mut tree,
+        tree = WorkspaceTreeProjector::project(
+            tree,
             [
                 WorkspaceStructureFact::WorkflowStarted {
                     execution_id: "00000000-0000-4000-8000-000000000002".to_string(),
@@ -1393,8 +1430,8 @@ mod workspace_tree_tests {
     fn repeated_command_occurrence_tree() -> WorkspaceTree {
         let execution_id = "00000000-0000-4000-8000-000000000011";
         let mut tree = WorkspaceTree::empty("/repo");
-        WorkspaceTreeProjector::project(
-            &mut tree,
+        tree = WorkspaceTreeProjector::project(
+            tree,
             [
                 WorkspaceStructureFact::WorkflowStarted {
                     execution_id: execution_id.to_string(),
@@ -1498,8 +1535,8 @@ mod workspace_tree_tests {
     fn repeated_session_occurrences_keep_distinct_session_detail_and_lookup() {
         let execution_id = "00000000-0000-4000-8000-000000000013";
         let mut tree = WorkspaceTree::empty("/repo");
-        WorkspaceTreeProjector::project(
-            &mut tree,
+        tree = WorkspaceTreeProjector::project(
+            tree,
             [
                 WorkspaceStructureFact::WorkflowStarted {
                     execution_id: execution_id.to_string(),
@@ -1518,11 +1555,15 @@ mod workspace_tree_tests {
                     parent: None,
                     timestamp: 2.0,
                 },
-                WorkspaceStructureFact::NodeAgentBound {
+                WorkspaceStructureFact::NodeSessionProjected {
                     execution_id: execution_id.to_string(),
                     node_execution_id: "session-occurrence-1".to_string(),
-                    session_id: "stored-session-1".to_string(),
-                    timestamp: 2.0,
+                    session: WorkspaceNodeSessionProjection::Current {
+                        session_id: "stored-session-1".to_string(),
+                        activity: Default::default(),
+                        manual_name: None,
+                        provider_session_title: None,
+                    },
                 },
                 WorkspaceStructureFact::NodeCompleted {
                     execution_id: execution_id.to_string(),
@@ -1539,11 +1580,15 @@ mod workspace_tree_tests {
                     parent: None,
                     timestamp: 4.0,
                 },
-                WorkspaceStructureFact::NodeAgentBound {
+                WorkspaceStructureFact::NodeSessionProjected {
                     execution_id: execution_id.to_string(),
                     node_execution_id: "session-occurrence-2".to_string(),
-                    session_id: "stored-session-2".to_string(),
-                    timestamp: 4.0,
+                    session: WorkspaceNodeSessionProjection::Current {
+                        session_id: "stored-session-2".to_string(),
+                        activity: Default::default(),
+                        manual_name: None,
+                        provider_session_title: None,
+                    },
                 },
             ],
         )
@@ -1556,8 +1601,8 @@ mod workspace_tree_tests {
             .session_node("stored-session-2", "session-occurrence-2")
             .unwrap();
         assert_ne!(first.id, second.id);
-        assert_eq!(first.session_id.as_deref(), Some("stored-session-1"));
-        assert_eq!(second.session_id.as_deref(), Some("stored-session-2"));
+        assert_eq!(first.session.current(), Some("stored-session-1"));
+        assert_eq!(second.session.current(), Some("stored-session-2"));
         assert_eq!(first.status, WorkspaceNodeStatus::Completed);
         assert_eq!(second.status, WorkspaceNodeStatus::Running);
     }
@@ -1567,8 +1612,8 @@ mod workspace_tree_tests {
         let standalone_id = "00000000-0000-4000-8000-000000000014";
         let workflow_id = "00000000-0000-4000-8000-000000000015";
         let mut tree = WorkspaceTree::empty("/repo");
-        WorkspaceTreeProjector::project(
-            &mut tree,
+        tree = WorkspaceTreeProjector::project(
+            tree,
             [
                 WorkspaceStructureFact::WorkflowStarted {
                     execution_id: standalone_id.to_string(),
@@ -1587,11 +1632,15 @@ mod workspace_tree_tests {
                     parent: None,
                     timestamp: 2.0,
                 },
-                WorkspaceStructureFact::NodeSessionDisplayNameProjected {
+                WorkspaceStructureFact::NodeSessionProjected {
                     execution_id: standalone_id.to_string(),
                     node_execution_id: standalone_id.to_string(),
-                    manual_name: None,
-                    provider_session_title: Some("Provider title".to_string()),
+                    session: WorkspaceNodeSessionProjection::Current {
+                        session_id: standalone_id.to_string(),
+                        activity: Default::default(),
+                        manual_name: None,
+                        provider_session_title: Some("Provider title".to_string()),
+                    },
                 },
                 WorkspaceStructureFact::WorkflowStarted {
                     execution_id: workflow_id.to_string(),
@@ -1610,11 +1659,15 @@ mod workspace_tree_tests {
                     parent: None,
                     timestamp: 4.0,
                 },
-                WorkspaceStructureFact::NodeSessionDisplayNameProjected {
+                WorkspaceStructureFact::NodeSessionProjected {
                     execution_id: workflow_id.to_string(),
                     node_execution_id: "workflow-session".to_string(),
-                    manual_name: None,
-                    provider_session_title: Some("Hidden provider title".to_string()),
+                    session: WorkspaceNodeSessionProjection::Current {
+                        session_id: "workflow-session".to_string(),
+                        activity: Default::default(),
+                        manual_name: None,
+                        provider_session_title: Some("Hidden provider title".to_string()),
+                    },
                 },
             ],
         )
@@ -1634,13 +1687,17 @@ mod workspace_tree_tests {
         assert_eq!(standalone.title, "Provider title");
         assert_eq!(workflow_session.title, "plan");
 
-        WorkspaceTreeProjector::project(
-            &mut tree,
-            [WorkspaceStructureFact::NodeSessionDisplayNameProjected {
+        tree = WorkspaceTreeProjector::project(
+            tree,
+            [WorkspaceStructureFact::NodeSessionProjected {
                 execution_id: standalone_id.to_string(),
                 node_execution_id: standalone_id.to_string(),
-                manual_name: Some("Manual name".to_string()),
-                provider_session_title: Some("Updated provider title".to_string()),
+                session: WorkspaceNodeSessionProjection::Current {
+                    session_id: standalone_id.to_string(),
+                    activity: Default::default(),
+                    manual_name: Some("Manual name".to_string()),
+                    provider_session_title: Some("Updated provider title".to_string()),
+                },
             }],
         )
         .unwrap();
@@ -1656,8 +1713,8 @@ mod workspace_tree_tests {
     fn test_session表示名_親ありで実行idとnode実行idが同じsessionは単独rootにしない() {
         let execution_id = "00000000-0000-4000-8000-000000000018";
         let mut tree = WorkspaceTree::empty("/repo");
-        WorkspaceTreeProjector::project(
-            &mut tree,
+        tree = WorkspaceTreeProjector::project(
+            tree,
             [
                 WorkspaceStructureFact::WorkflowStarted {
                     execution_id: execution_id.to_string(),
@@ -1688,11 +1745,15 @@ mod workspace_tree_tests {
                     ))),
                     timestamp: 3.0,
                 },
-                WorkspaceStructureFact::NodeSessionDisplayNameProjected {
+                WorkspaceStructureFact::NodeSessionProjected {
                     execution_id: execution_id.to_string(),
                     node_execution_id: execution_id.to_string(),
-                    manual_name: None,
-                    provider_session_title: Some("Hidden provider title".to_string()),
+                    session: WorkspaceNodeSessionProjection::Current {
+                        session_id: execution_id.to_string(),
+                        activity: Default::default(),
+                        manual_name: None,
+                        provider_session_title: Some("Hidden provider title".to_string()),
+                    },
                 },
             ],
         )
@@ -1712,8 +1773,8 @@ mod workspace_tree_tests {
     fn test_session表示名変更可否_session_bind後だけ真になる() {
         let execution_id = "00000000-0000-4000-8000-000000000016";
         let mut tree = WorkspaceTree::empty("/repo");
-        WorkspaceTreeProjector::project(
-            &mut tree,
+        tree = WorkspaceTreeProjector::project(
+            tree,
             [
                 WorkspaceStructureFact::WorkflowStarted {
                     execution_id: execution_id.to_string(),
@@ -1758,13 +1819,17 @@ mod workspace_tree_tests {
             WorkspaceNodeStatusClassification::Active
         );
 
-        WorkspaceTreeProjector::project(
-            &mut tree,
-            [WorkspaceStructureFact::NodeAgentBound {
+        tree = WorkspaceTreeProjector::project(
+            tree,
+            [WorkspaceStructureFact::NodeSessionProjected {
                 execution_id: execution_id.to_string(),
                 node_execution_id: "session-node".to_string(),
-                session_id: "agent-session".to_string(),
-                timestamp: 4.0,
+                session: WorkspaceNodeSessionProjection::Current {
+                    session_id: "agent-session".to_string(),
+                    activity: Default::default(),
+                    manual_name: None,
+                    provider_session_title: None,
+                },
             }],
         )
         .unwrap();
@@ -1787,8 +1852,8 @@ mod workspace_tree_tests {
         for kind in [NodeKindName::Sequence, NodeKindName::Fanout] {
             let execution_id = format!("00000000-0000-4000-8000-00000000002{}", kind as u8);
             let mut tree = WorkspaceTree::empty("/repo");
-            WorkspaceTreeProjector::project(
-                &mut tree,
+            tree = WorkspaceTreeProjector::project(
+                tree,
                 [
                     WorkspaceStructureFact::WorkflowStarted {
                         execution_id: execution_id.clone(),
@@ -1831,8 +1896,8 @@ mod workspace_tree_tests {
                 "{kind:?}"
             );
 
-            WorkspaceTreeProjector::project(
-                &mut tree,
+            tree = WorkspaceTreeProjector::project(
+                tree,
                 [WorkspaceStructureFact::NodeStarted {
                     dynamic_fanout: false,
                     execution_id: execution_id.clone(),
@@ -1862,8 +1927,8 @@ mod workspace_tree_tests {
     fn missing_session_keeps_node_but_returns_no_unusable_session_id() {
         let execution_id = "00000000-0000-4000-8000-000000000012";
         let mut tree = WorkspaceTree::empty("/repo");
-        WorkspaceTreeProjector::project(
-            &mut tree,
+        tree = WorkspaceTreeProjector::project(
+            tree,
             [
                 WorkspaceStructureFact::WorkflowStarted {
                     execution_id: execution_id.to_string(),
@@ -1890,15 +1955,15 @@ mod workspace_tree_tests {
             .iter()
             .find(|node| node.node_execution_id.as_deref() == Some("missing-session"))
             .unwrap();
-        assert_eq!(node.session_id, None);
+        assert_eq!(node.session.current(), None);
     }
 
     #[test]
     fn test_背景処理の失敗_対象の要対応と理由を既存状態へ反映する() {
         // Given
         let mut tree = WorkspaceTree::empty("/repo");
-        WorkspaceTreeProjector::project(
-            &mut tree,
+        tree = WorkspaceTreeProjector::project(
+            tree,
             [WorkspaceStructureFact::WorkflowStarted {
                 execution_id: "00000000-0000-4000-8000-000000000743".into(),
                 workflow_name: "review".into(),
@@ -1981,7 +2046,7 @@ mod workspace_tree_tests {
                 timestamp: 4.0,
             },
         ];
-        WorkspaceTreeProjector::project(&mut tree, facts).unwrap();
+        tree = WorkspaceTreeProjector::project(tree, facts).unwrap();
         tree.observe_background_failure("failed-leaf", "repair");
         for id in ["failed-leaf", "inner-fanout", "outer-sequence"] {
             let node = tree

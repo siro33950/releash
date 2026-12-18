@@ -30,7 +30,6 @@ impl ExecutionTree {
             pending_empty_fanout: None,
             replayed: Default::default(),
             session_connections: Default::default(),
-            terminal_sessions: HashMap::new(),
             runtime: ExecutionTreeView {
                 id: tree_id.to_string(),
                 workflow_name: root.workflow_name.clone(),

@@ -218,8 +218,8 @@ impl WorkflowUsecase {
 ///
 /// 読むのは、NodeExecution 自身が接続した Session（`ExecutionTree::connected_session`）の process である。
 /// 新しい attempt に置き換えてよいかと、相手の Session に入力を渡せるかを決めるのに使う。
-/// 行の表示が読む process（`ExecutionTree::terminal_session`）は、行の Terminal が対象にする Session の
-/// もので、別の問いである。まだ Session を接続していない NodeExecution は、自分の process を持たない。
+/// 行の表示も、NodeExecution 自身が接続した Session の process を読む。
+/// まだ Session を接続していない NodeExecution は、自分の process を持たない。
 /// NodeExecution が無いときは、process は無いものとして既定の値を返す。
 /// 読めないときは `processes` の失敗をそのまま返す。
 pub(crate) fn read_process_presence(
