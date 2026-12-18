@@ -579,7 +579,8 @@ pub fn node_detail(node: WorkspaceTreeNode, archive_stops_process: bool) -> Work
         }
         WorkspaceNodeKind::WorkflowSession => {
             WorkspaceNodeContentDto::Session(WorkspaceSessionNodeContentDto {
-                session_id: node.session_id,
+                session_id: node.session.current().map(str::to_owned),
+                session_handed_over: node.session.handed_over(),
             })
         }
     };

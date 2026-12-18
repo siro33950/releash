@@ -230,7 +230,7 @@ pub async fn test_session読取_子sessionにもrootのarchiveとrestoreを反�
     }
 }
 
-const ISOLATED_TREE: &str = "00000000-0000-4000-8000-000000001916";
+use crate::session_inheritance_fixture::TREE as ISOLATED_TREE;
 
 async fn isolated_session(
     directory: &tempfile::TempDir,
@@ -240,42 +240,13 @@ async fn isolated_session(
     NodeFactMeta,
     [releashd::test_support::integration::workflow::NodeFact; 2],
 ) {
-    use releashd::test_support::integration::workflow::{
-        append_single_fact, read_tree_records, seed_workflow_session_facts,
-        ConversationInheritance, InheritedWorktree, IsolatedWorktree, NodeExecutionId, NodeFact,
-        SessionInheritedFact, StartedFact, WorkflowSessionFactSeed,
-    };
-    let open = |name: &str| {
-        LocalEventStore::open(LocalEventStoreConfig::production(
-            directory.path().join(name),
-            std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
-        ))
-        .unwrap()
-    };
-    let template = open("template");
-    seed_workflow_session_facts(
-        &template,
-        WorkflowSessionFactSeed {
-            workflow_name: "workflow",
-            request: "test",
-            worktree_path: "/repo",
-            provider: releashd::test_support::integration::providers::ProviderKind::Codex,
-            workflow_execution_id: ISOLATED_TREE,
-            node_execution_id: "child",
-            session_id: "agent",
-            initial_instruction_admitted: true,
-        },
-    )
-    .await
-    .unwrap();
-    let store = open("sessions");
-    let mut records = read_tree_records(&template, ISOLATED_TREE).await.unwrap();
-    let isolated = IsolatedWorktree::for_attempt("/repo", &records[0].meta.node_execution_id, 1);
-    let NodeFact::Started(root) = &mut records[0].fact else {
-        panic!("missing root start")
-    };
-    use releashd::test_support::integration::workflow::{new_definition_id, parse_workflow_yaml};
-    let definition = parse_workflow_yaml(
+    use releashd::test_support::integration::workflow::{IsolatedWorktree, NodeExecutionId};
+    let root = NodeExecutionId::new(ISOLATED_TREE.into()).unwrap();
+    let isolated = IsolatedWorktree::for_attempt("/repo", &root, 1);
+    let fixture = crate::session_inheritance_fixture::connected_session(
+        directory,
+        "/repo",
+        "/repo",
         "name: workflow
 description: test
 nodes:
@@ -291,49 +262,15 @@ nodes:
       model: model-a
       permission: bypass
 ",
+        Some(isolated.clone()),
     )
-    .unwrap()
-    .load(&mut new_definition_id)
-    .unwrap();
-    root.definition_id = definition.entry().clone();
-    let child_id = definition.ids_by_display_name("impl")[0].clone();
-    let header = root.root.as_mut().unwrap();
-    header.repository_root = Some("/repo".into());
-    header.definition = Some(definition);
-    root.inheritance = ConversationInheritance::Never {
-        worktree: Some(isolated.clone()),
-    };
-    let NodeFact::Started(child) = &mut records[1].fact else {
-        panic!("missing child start")
-    };
-    child.definition_id = child_id;
-    child.inheritance = ConversationInheritance::Fresh { worktree: None };
-    let child = child.clone();
-    for record in &records {
-        append_single_fact(&store, &record.meta, &record.fact, record.timestamp_ms)
-            .await
-            .unwrap();
-    }
-    let next = NodeFactMeta {
-        node_execution_id: NodeExecutionId::new("next".into()).unwrap(),
-        attempt: 2,
-        ..records[1].meta.clone()
-    };
-    let source = records[1].meta.node_execution_id.clone();
-    let inheritance = [
-        NodeFact::Started(StartedFact {
-            inheritance: ConversationInheritance::Successor {
-                source: source.clone(),
-                worktree: InheritedWorktree::Ancestor(isolated.clone()),
-            },
-            ..child
-        }),
-        NodeFact::SessionInherited(SessionInheritedFact {
-            session_id: "agent".into(),
-            source,
-        }),
-    ];
-    (store, isolated, next, inheritance)
+    .await;
+    (
+        fixture.store,
+        isolated,
+        fixture.next,
+        [fixture.started, fixture.inherited],
+    )
 }
 
 pub(super) async fn rejected_session_inheritance(

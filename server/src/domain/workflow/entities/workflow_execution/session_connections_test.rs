@@ -104,3 +104,19 @@ fn test_セッション接続_使用中の二重接続と不正な引き継ぎ�
     );
     assert_eq!(connections.session_of(&target), None);
 }
+
+#[test]
+fn test_会話の引き継ぎ_接続した会話を別の実行が引き継いだ場合だけ真を返す() {
+    use super::NodeSessionUse;
+    // Given
+    for (usage, expected) in [
+        (NodeSessionUse::NotConnected, false),
+        (NodeSessionUse::Current("agent".into()), false),
+        (NodeSessionUse::HandedOver, true),
+    ] {
+        // When
+        let handed_over = usage.handed_over();
+        // Then
+        assert_eq!(handed_over, expected);
+    }
+}

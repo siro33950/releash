@@ -1222,7 +1222,7 @@ pub async fn test_session選択_記録済みsessionとnodeのdtoを返し対象�
     let expected = tree
         .nodes()
         .iter()
-        .find(|node| node.session_id.as_deref() == Some("selection-session"))
+        .find(|node| node.session.current() == Some("selection-session"))
         .unwrap()
         .id
         .clone();
@@ -1231,7 +1231,7 @@ pub async fn test_session選択_記録済みsessionとnodeのdtoを返し対象�
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(selected.session_id.as_deref(), Some("selection-session"));
+    assert_eq!(selected.session.current(), Some("selection-session"));
     assert_eq!(selected.id, expected);
     assert!(repository
         .load_node_by_session_id(&workspace, "missing")

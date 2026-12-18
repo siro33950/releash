@@ -1292,7 +1292,8 @@ pub mod workflow {
     pub use crate::domain::workflow::value_objects::state::RuntimeExecutionState;
     pub use crate::domain::workflow::value_objects::worktree_origin::IsolatedWorktree;
     pub use crate::domain::workflow::{
-        NodeDefinitionId, NodeExecutionId, PendingNodeFact, ResolvedWorkflowDefinition,
+        NodeDefinitionId, NodeExecutionId, NodeSessionUse, PendingNodeFact,
+        ResolvedWorkflowDefinition,
     };
     pub use crate::usecase::workflow::command::approval::ApprovalCommand;
     pub use crate::usecase::workflow::command::retry_node::ResumeSessionCommand;
@@ -1320,6 +1321,31 @@ pub mod workflow {
     pub use crate::usecase::workflow::workspace_tree::WorkspaceNodeContentDto;
 }
 pub mod workspace {
+    pub async fn rename_session_node(
+        resolver: std::sync::Arc<super::workflow::WorkflowUsecase>,
+        store: std::sync::Arc<super::persistence::LocalEventStore>,
+        runtime: std::sync::Arc<super::workflow::WorkflowRuntimeUsecase>,
+        worktree_path: &str,
+        node_id: &str,
+        name: &str,
+    ) -> Result<(), super::workflow::WorkflowError> {
+        use crate::usecase::workflow::{
+            RenameWorkspaceSessionNodeCommand, WorkspaceNodeCommandUsecase,
+        };
+        use std::sync::Arc;
+        let rename = crate::usecase::agent_session::AgentSessionRenameUsecase::new(
+            Arc::new(super::sessions::LocalAgentSessionRepository::new(store)),
+            crate::test_support::state_subscription::test_subscriptions(),
+        );
+        WorkspaceNodeCommandUsecase::new(resolver, runtime, Arc::new(rename))
+            .rename_workspace_session_node(RenameWorkspaceSessionNodeCommand {
+                worktree_path: worktree_path.into(),
+                node_id: node_id.into(),
+                name: name.into(),
+            })
+            .await
+    }
+
     pub use crate::adaptor::gateway::workspace_tree::query_service::StandaloneReferences;
     pub use crate::domain::workspace_tree::entities::standalone_reference;
     pub use crate::usecase::workspace_state::session_tabs::SessionTabsUsecase;

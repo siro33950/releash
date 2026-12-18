@@ -102,6 +102,40 @@ impl std::fmt::Display for SessionConnectionError {
     }
 }
 
+/// NodeExecution と、その NodeExecution が接続した Session の関わり。
+///
+/// Session の会話を持つのは、その Session をいま使っている NodeExecution（`Current`）だけである。
+/// Session ごとに 1 つである。Node の表の行は、この値で、Terminal、Session が出す表示状態、利用者が
+/// Session に付けた名前を持つかを決める。
+/// 決めるのは [`SessionConnections::use_of`] だけである。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum NodeSessionUse {
+    /// Session を接続していない。
+    #[default]
+    NotConnected,
+    /// 接続した Session を、いま使っている。値は、その Session の ID である。
+    Current(String),
+    /// 接続した Session を、別の NodeExecution が引き継いだ。
+    HandedOver,
+}
+
+impl NodeSessionUse {
+    /// いま使っている Session の ID を返す。`Current` でなければ None を返す。
+    pub fn current(&self) -> Option<&str> {
+        match self {
+            Self::Current(id) => Some(id),
+            Self::NotConnected | Self::HandedOver => None,
+        }
+    }
+
+    /// 接続した Session を、別の NodeExecution が引き継いだか。`HandedOver` のときだけ真を返す。
+    ///
+    /// 真のとき、[`Self::current`] は None を返す。API に出す「引き継がれたか」は、この値である。
+    pub fn handed_over(&self) -> bool {
+        matches!(self, Self::HandedOver)
+    }
+}
+
 /// 1 本の実行木の中で、どの NodeExecution がどの Session を接続しているかと、Session をいま使っている
 /// NodeExecution。実行木（`ExecutionTree`）の状態の一部である。
 ///
@@ -127,6 +161,24 @@ impl SessionConnections {
     /// 無ければ None を返す。
     pub fn current_node(&self, session_id: &str) -> Option<&NodeExecutionId> {
         self.current_nodes.get(session_id)
+    }
+
+    /// NodeExecution `node_execution_id` と、その NodeExecution が接続した Session の関わりを返す。
+    ///
+    /// Session を接続していなければ `NotConnected` を返す。接続した Session をいま使っている
+    /// NodeExecution（[`Self::current_node`]）が、この NodeExecution なら `Current` を、別の NodeExecution なら
+    /// `HandedOver` を返す。
+    /// 引き継ぎ（[`Self::inherit`]）を受け付けると、相手は `HandedOver` に、引き継いだ NodeExecution は
+    /// `Current` になる。新しい Session を最初に接続（[`Self::attach`]）しても、別の Session を使っている
+    /// NodeExecution の値は変わらない。
+    pub fn use_of(&self, node_execution_id: &NodeExecutionId) -> NodeSessionUse {
+        match self.session_of(node_execution_id) {
+            None => NodeSessionUse::NotConnected,
+            Some(id) if self.current_node(id) == Some(node_execution_id) => {
+                NodeSessionUse::Current(id.to_owned())
+            }
+            Some(_) => NodeSessionUse::HandedOver,
+        }
     }
 
     /// Session `session_id` を、NodeExecution `node_execution_id` に最初に接続する。接続したら true を返す。

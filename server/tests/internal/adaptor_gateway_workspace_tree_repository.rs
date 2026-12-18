@@ -896,7 +896,7 @@ pub async fn test_workspace_tree読み出し_報告実例の後方辺fanout既�
         loaded_session.node_execution_id,
         Some(waiting_execution_id.to_string())
     );
-    assert_eq!(loaded_session.session_id, Some(session_id.to_string()));
+    assert_eq!(loaded_session.session.current(), Some(session_id));
     assert_eq!(rows_after, rows_before);
 }
 
@@ -1243,7 +1243,7 @@ pub async fn test_workspace_tree読み出し_sessionの二重接続を拒否し�
     let attached: Vec<_> = tree
         .nodes()
         .iter()
-        .filter(|row| row.session_id.is_some())
+        .filter(|row| row.session.current().is_some())
         .collect();
     assert_eq!(attached.len(), 1);
     assert_eq!(
@@ -1251,7 +1251,7 @@ pub async fn test_workspace_tree読み出し_sessionの二重接続を拒否し�
         Some(format!("{execution_id}-plan"))
     );
     assert_eq!(
-        attached[0].session_id,
+        attached[0].session.current().map(str::to_owned),
         Some(format!("{execution_id}-session"))
     );
 }
@@ -1301,7 +1301,7 @@ pub async fn public_session_root_id_loads_the_session_node_instead_of_the_intern
         releashd::test_support::integration::workspace::WorkspaceNodeKind::WorkflowSession
     );
     assert_eq!(node.node_execution_id.as_deref(), Some("agent-session-1"));
-    assert_eq!(node.session_id.as_deref(), Some("agent-session-1"));
+    assert_eq!(node.session.current(), Some("agent-session-1"));
     assert!(!node.can_retry);
 }
 
@@ -1366,7 +1366,7 @@ pub async fn test_workspace_tree_repository_workspace同定子がworktreeと異�
         Some("agent-session-workspace-identity")
     );
     assert_eq!(
-        node.session_id.as_deref(),
+        node.session.current(),
         Some("agent-session-workspace-identity")
     );
 }
@@ -2949,4 +2949,59 @@ pub async fn test_全実行木読取_同じworkspaceの破損木と正常木を�
             connectrpc::ErrorCode::Internal
         );
     }
+}
+
+#[tokio::test]
+async fn test_行の復元_開始だけでは会話は移らず引き継ぎの追記で移る() {
+    use crate::session_inheritance_fixture::{completed_session, SessionInheritance};
+    // Given
+    let directory = tempfile::tempdir().unwrap();
+    let SessionInheritance {
+        store,
+        next,
+        started,
+        inherited,
+        ..
+    } = completed_session(&directory, "/repo", "/repo").await;
+    let repository =
+        SqliteWorkspaceTreeRepository::new(store.clone(), Arc::new(FailureRecordStore::default()));
+    let identity = WorkspaceIdentity::new("/repo");
+
+    // When
+    append_single_fact(&store, &next, &started, 4)
+        .await
+        .unwrap();
+    let tree = repository
+        .load_trees(std::slice::from_ref(&identity))
+        .await
+        .remove(0)
+        .unwrap();
+    // Then
+    assert!(tree.session_node("agent", "child").unwrap().can_rename);
+    let row = tree
+        .nodes()
+        .iter()
+        .find(|node| node.node_execution_id.as_deref() == Some("next"))
+        .unwrap();
+    assert_eq!(row.session, wf::NodeSessionUse::NotConnected);
+    assert!(!row.can_rename);
+
+    // When
+    append_single_fact(&store, &next, &inherited, 4)
+        .await
+        .unwrap();
+    let tree = repository
+        .load_trees(std::slice::from_ref(&identity))
+        .await
+        .remove(0)
+        .unwrap();
+    // Then
+    assert!(tree.session_node("agent", "next").unwrap().can_rename);
+    let row = tree
+        .nodes()
+        .iter()
+        .find(|node| node.node_execution_id.as_deref() == Some("child"))
+        .unwrap();
+    assert_eq!(row.session, wf::NodeSessionUse::HandedOver);
+    assert!(!row.can_rename);
 }

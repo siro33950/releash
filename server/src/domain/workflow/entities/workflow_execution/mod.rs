@@ -21,7 +21,8 @@ mod replayed_facts;
 mod runtime_failure;
 mod session_connections;
 pub use session_connections::{
-    ReplayedFact, SessionConnectionError, SessionConnections, StartedSession, StartedWorkplace,
+    NodeSessionUse, ReplayedFact, SessionConnectionError, SessionConnections, StartedSession,
+    StartedWorkplace,
 };
 mod terminal_replay;
 pub(crate) mod worktree;
@@ -756,10 +757,6 @@ pub struct ExecutionTree {
     /// 接続を持つのは、これだけである。NodeExecution も Fanout の slot も、接続を持たない。
     /// 実行木の中でも外でも、接続はここから読む（[`Self::connected_session`]）。
     session_connections: crate::domain::workflow::SessionConnections,
-    /// 会話を引き継ぐ定義の ID ごとの、その定義の NodeExecution が最後に接続した Session の ID。
-    /// その定義の NodeExecution の Terminal が対象にする Session である（[`Self::terminal_session`]）。
-    /// 接続から導く値で、接続を変える 3 つの操作が、接続と一緒に進める（`advance_terminal_session`）。
-    terminal_sessions: HashMap<NodeDefinitionId, String>,
 }
 
 /// Read-only runtime view exposed by the aggregate.
@@ -880,7 +877,6 @@ impl ExecutionTree {
             pending_empty_fanout: None,
             replayed: Default::default(),
             session_connections: Default::default(),
-            terminal_sessions: HashMap::new(),
             runtime: ExecutionTreeView {
                 id: restore.id,
                 workflow_name: restore.workflow.name().to_string(),
@@ -2709,12 +2705,6 @@ impl ExecutionTree {
         {
             return Ok(None);
         }
-        Self::advance_terminal_session(
-            &mut self.terminal_sessions,
-            &self.runtime.node_executions,
-            &self.session_connections,
-            node_execution_id,
-        );
         self.runtime.updated_at = timestamp;
         self.node_fact(
             node_execution_id,
@@ -2754,12 +2744,6 @@ impl ExecutionTree {
             .replay_connection(record, |id| Self::started_session(nodes, id))?;
         if replayed.connected() {
             self.runtime.updated_at = timestamp;
-            Self::advance_terminal_session(
-                &mut self.terminal_sessions,
-                &self.runtime.node_executions,
-                replayed.connections(),
-                &record.meta.node_execution_id,
-            );
         }
         Ok(replayed)
     }
@@ -2805,33 +2789,6 @@ impl ExecutionTree {
                     .map(|node| node.map(|node| &node.inheritance)),
                 ),
             })
-    }
-
-    /// NodeExecution `node_execution_id` を Session に接続した後に、その定義の NodeExecution の Terminal が
-    /// 対象にする Session を、接続した Session に進める。
-    ///
-    /// 会話を引き継がない NodeExecution（`ConversationInheritance::Never`）では、何も変えない。
-    /// 接続を変える 3 つの操作（[`Self::attach_node_session`]、[`Self::attach_inherited_session`]、
-    /// [`Self::replay_session_connection`]）が、接続を変えた直後に通す。記録するときも再生するときも
-    /// 同じ関数を通るので、同じ事実からは、同じ値になる。
-    pub(super) fn advance_terminal_session(
-        terminal_sessions: &mut HashMap<NodeDefinitionId, String>,
-        node_executions: &[RuntimeNodeExecution],
-        connections: &crate::domain::workflow::SessionConnections,
-        node_execution_id: &NodeExecutionId,
-    ) {
-        let Some(node) = node_executions
-            .iter()
-            .find(|node| node.id == node_execution_id)
-        else {
-            return;
-        };
-        if !node.inheritance.reuses_conversation() {
-            return;
-        }
-        if let Some(session_id) = connections.session_of(node_execution_id) {
-            terminal_sessions.insert(node.definition_id.clone(), session_id.to_owned());
-        }
     }
 
     /// Command の起動を NodeExecution に記録する。

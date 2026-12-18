@@ -7,6 +7,26 @@ import XCTest
 @testable import Releash
 
 final class RootListViewTests: XCTestCase {
+  @MainActor func testHandedOverSessionDoesNotOpenPendingTab() async throws {
+    // Given
+    let model = try await testModel(TestHTTPClient())
+    addTeardownBlock { @MainActor in
+      await model.stop()
+    }
+    model.selectWorktree("/repo")
+    try await eventually { model.layoutLoaded }
+    var row = Releash_Client_V1_WorkspaceTreeItem()
+    row.node.id = "previous"
+    row.node.contentKind.value = .session
+    row.node.sessionHandedOver = true
+
+    // When
+    model.openRoot(row)
+
+    // Then
+    XCTAssertTrue(try model.panes.layout().tabs.isEmpty)
+  }
+
   @MainActor func testEachRootOpensItsKindAndPendingWorkflowWaitsForItsRoot() async throws {
     let http = TestHTTPClient()
     let model = try await testModel(http)

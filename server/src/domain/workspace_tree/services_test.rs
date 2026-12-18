@@ -35,7 +35,7 @@ pub(crate) mod tests {
             is_retry_history: false,
             completion_signals: NodeCompletionSignalState::Pending,
             has_artifact: false,
-            session_id: None,
+            session: Default::default(),
             model: None,
             provider: None,
             can_rename: false,

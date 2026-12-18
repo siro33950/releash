@@ -407,35 +407,6 @@ impl ExecutionTree {
         self.session_connections.session_of(node_execution_id)
     }
 
-    /// NodeExecution `node` の Terminal が対象にする Session の ID を返す。
-    ///
-    /// 会話を引き継がない NodeExecution（`ConversationInheritance::Never`）では、自分が接続している
-    /// Session（[`Self::connected_session`]）である。
-    /// 会話を引き継ぐ定義の NodeExecution（`Fresh`、`Successor`）では、同じ定義の ID を持つ NodeExecution が
-    /// 最後に接続した Session である。同じ定義の NodeExecution は、どれも同じ値を返す。
-    /// 会話が新しく始まって、新しい Session が接続された後は、それより前の NodeExecution も、
-    /// 新しい Session を返す。まだ Session を接続していない NodeExecution も、同じ値を返す。
-    /// 定義は読まない。会話を引き継ぐ定義かは、開始の事実が記録した値（`inheritance`）で分かる。
-    /// 対象にする Session が無いときは None を返す。
-    /// 別の実行木の NodeExecution（`node.execution_id` が、この実行木の ID と違う）にも None を返す。
-    /// 同じ定義を実行した別の実行木の NodeExecution に、この実行木の Session を返さない。
-    /// 行の投影は、走査している NodeExecution をそのまま渡す。ID から NodeExecution を探し直さないので、
-    /// NodeExecution を走査しない。
-    /// 値は、接続を変える操作が接続と一緒に進めたものを引く。
-    /// 接続（[`Self::connected_session`]）は変えない。Session をいま使っている NodeExecution
-    /// （[`Self::session_current_node`]）も変えない。
-    pub fn terminal_session(&self, node: &RuntimeNodeExecution) -> Option<&str> {
-        if node.execution_id != self.id {
-            return None;
-        }
-        if !node.inheritance.reuses_conversation() {
-            return self.connected_session(&node.id);
-        }
-        self.terminal_sessions
-            .get(&node.definition_id)
-            .map(String::as_str)
-    }
-
     /// 実行木が接続している Session の ID と、その Session をいま使っている NodeExecution の ID を返す。
     ///
     /// Session ごとに一度だけ返す。いま使っている NodeExecution は [`Self::session_current_node`] である。
@@ -972,12 +943,6 @@ impl ExecutionTree {
         if inherited != Ok(true) {
             return Err(invalid());
         }
-        Self::advance_terminal_session(
-            &mut self.terminal_sessions,
-            &self.runtime.node_executions,
-            &self.session_connections,
-            node_execution_id,
-        );
         self.runtime.updated_at = timestamp;
         Ok(Some(fact))
     }

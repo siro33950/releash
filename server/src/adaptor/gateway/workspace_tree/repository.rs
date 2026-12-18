@@ -258,10 +258,11 @@ impl SqliteWorkspaceTreeRepository {
             nodes.extend(self.tree_nodes(workspace, folded, record)?);
             facts.push(execution_summary_fact(record));
         }
-        let mut tree =
+        let tree =
             WorkspaceTree::restore(workspace.to_string(), nodes).map_err(invariant_query_error)?;
-        WorkspaceTreeProjector::project(&mut tree, facts).map_err(invariant_query_error)?;
-        Ok(Some(tree))
+        WorkspaceTreeProjector::project(tree, facts)
+            .map(Some)
+            .map_err(invariant_query_error)
     }
 }
 
@@ -304,10 +305,10 @@ impl WorkspaceTreeRepository for SqliteWorkspaceTreeRepository {
         }
         let mut trees = Vec::with_capacity(workspaces.len());
         for (workspace, (nodes, executions, facts)) in workspaces {
-            let mut tree = WorkspaceTree::restore(workspace, nodes)
+            let tree = WorkspaceTree::restore(workspace, nodes)
                 .map_err(invariant_query_error)
                 .map_err(repository_error)?;
-            WorkspaceTreeProjector::project(&mut tree, facts)
+            let mut tree = WorkspaceTreeProjector::project(tree, facts)
                 .map_err(invariant_query_error)
                 .map_err(repository_error)?;
             tree.record_executions(executions);
@@ -387,10 +388,7 @@ impl WorkspaceTreeRepository for SqliteWorkspaceTreeRepository {
         let nodes = self.tree_nodes(&workspace, folded, record)?;
         Ok(nodes
             .iter()
-            .find(|node| {
-                node.node_execution_id.as_deref() == Some(node_execution_id.as_str())
-                    && node.session_id.as_deref() == Some(session_id)
-            })
+            .find(|node| node.uses_session(session_id, node_execution_id.as_str()))
             .map(|node| {
                 let mut selected = node.clone();
                 selected.id = WorkspacePublicRoot::for_node(&nodes, &node.id)

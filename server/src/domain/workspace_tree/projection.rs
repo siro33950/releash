@@ -23,8 +23,9 @@ pub struct RuntimeSnapshotNodeProjection<'a> {
         crate::domain::workflow::NodeProcessPresence,
     >,
     /// Session の ID ごとの、プロセスが居るかを観測した値。Session のプロセスは 1 つなので、観測も
-    /// Session ごとに 1 つだけ持つ。行は、Terminal が対象にする Session（`ExecutionTree::terminal_session`）の
-    /// 値を引く。同じ Session を対象にする行は、どれも同じ値を引く。
+    /// Session ごとに 1 つだけ持つ。行は、その NodeExecution が接続した Session
+    /// （`ExecutionTree::connected_session`）の値を引く。Session を引き継がれた NodeExecution の行も、
+    /// 自分が接続した Session の値を引く。
     pub session_presences:
         &'a std::collections::HashMap<String, crate::domain::workflow::NodeProcessPresence>,
     pub workspace_identity: &'a str,
@@ -52,7 +53,7 @@ pub fn runtime_snapshot_nodes(
     } = input;
     let presence_of =
         |node: &crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecution| {
-            match folded.tree().aggregate.terminal_session(node) {
+            match folded.tree().aggregate.connected_session(&node.id) {
                 Some(session_id) => session_presences.get(session_id),
                 None => process_presences.get(&node.id),
             }
@@ -98,27 +99,11 @@ pub fn runtime_snapshot_nodes(
                 predecessor_node_execution_id: predecessor.to_string(),
             });
         }
-        if let Some(session_id) = folded.tree().aggregate.terminal_session(node) {
-            facts.push(F::NodeAgentBound {
-                execution_id: execution_id.to_string(),
-                node_execution_id: node.id.to_string(),
-                session_id: session_id.to_string(),
-                timestamp: node.started_at,
-            });
-        }
         if node.kind == crate::domain::workflow::NodeKindName::Session {
-            let session = folded.terminal_session_of(node).map(|(_, facts)| facts);
-            facts.push(F::NodeActivityProjected {
+            facts.push(F::NodeSessionProjected {
                 execution_id: execution_id.to_string(),
                 node_execution_id: node.id.to_string(),
-                activity: session.map(|facts| facts.activity()).unwrap_or_default(),
-            });
-            facts.push(F::NodeSessionDisplayNameProjected {
-                execution_id: execution_id.to_string(),
-                node_execution_id: node.id.to_string(),
-                manual_name: session.and_then(|facts| facts.manual_name().map(str::to_owned)),
-                provider_session_title: session
-                    .and_then(|facts| facts.provider_session_title().map(str::to_owned)),
+                session: folded.session_projection_of(&node.id),
             });
         }
         if let Some(display_command) = &node.display_command {
@@ -162,7 +147,7 @@ pub fn runtime_snapshot_nodes(
                     node_execution_id: node.id.to_string(),
                     timestamp,
                 },
-                T::Started(_) | T::Bound(_) | T::Prepared(_) => {
+                T::Started(_) | T::Prepared(_) => {
                     unreachable!("snapshot emits only artifact and state after start")
                 }
             };
@@ -175,8 +160,8 @@ pub fn runtime_snapshot_nodes(
         status: execution.status,
         updated_at: f64::from_bits(execution.updated_at_bits),
     });
-    let mut tree = WorkspaceTree::empty(workspace_identity);
-    WorkspaceTreeProjector::project(&mut tree, facts).map_err(|error| error.to_string())?;
+    let mut tree = WorkspaceTreeProjector::project(WorkspaceTree::empty(workspace_identity), facts)
+        .map_err(|error| error.to_string())?;
     for runtime in node_executions
         .iter()
         .filter(|runtime| runtime.execution_id == execution_id)

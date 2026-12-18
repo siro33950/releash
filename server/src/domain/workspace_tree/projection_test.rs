@@ -1,24 +1,15 @@
-use crate::domain::workflow::{AgentActivityObservedFact, NodeFact};
+use self::tests::execution;
+use crate::domain::workflow::NodeFact;
+use crate::domain::workspace_tree::test_helpers::{
+    observed_activity, projection_records, runtime_node as node, single_node_workflow,
+    singleton_session_records, test_definition_id, EXECUTION_ID,
+};
 use crate::domain::workspace_tree::ExecutionTreeFold;
 
-fn observed_activity(
-    activity: crate::domain::agent_session::AgentSessionActivity,
-) -> Vec<NodeFact> {
-    vec![NodeFact::AgentActivityObserved(AgentActivityObservedFact {
-        activity,
-    })]
-}
-
-use self::tests::{execution, node, EXECUTION_ID};
-use crate::domain::workflow::NodeDefinitionId;
-
-fn test_definition_id() -> NodeDefinitionId {
-    NodeDefinitionId::new("00000000-0000-4000-8000-000000000001").unwrap()
-}
 use super::*;
 use crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecutionStatus;
 use crate::domain::workflow::services::test_helpers::execution_id as test_execution_id;
-use crate::domain::workflow::{NodeKindName, WorkflowDefinitionContent};
+use crate::domain::workflow::NodeKindName;
 use crate::domain::workspace_tree::{WorkspaceNodeStatus, WorkspaceNodeStatusClassification};
 
 #[test]
@@ -88,7 +79,7 @@ fn test_未紐づけsession_プロセス不在判定でも青になる() {
         .find(|node| node.node_execution_id.as_deref() == Some("leaf"))
         .unwrap();
     // Then
-    assert_eq!(session.session_id, None);
+    assert_eq!(session.session.current(), None);
     assert_eq!(
         session.process_presence,
         NodeProcessPresence::ConfirmedAbsent
@@ -159,8 +150,8 @@ fn test_完了済みworkflow_session_プロセス消失後も緑になる() {
 
 pub(crate) mod tests {
     use super::super::*;
+    use super::{node, test_definition_id, test_execution_id, EXECUTION_ID};
     use super::{observed_activity, snapshot, NodeFact};
-    use super::{test_definition_id, test_execution_id};
     use crate::domain::local_event::WorkflowExecutionMetadataRecord;
     use crate::domain::workflow::entities::workflow_execution::{
         RuntimeNodeExecution, RuntimeNodeExecutionStatus,
@@ -175,37 +166,7 @@ pub(crate) mod tests {
         WorkspaceTreeNode,
     };
 
-    pub(super) const EXECUTION_ID: &str = "00000000-0000-4000-8000-000000000901";
     const OTHER_EXECUTION_ID: &str = "00000000-0000-4000-8000-000000000902";
-
-    pub(super) fn node(
-        id: &str,
-        execution_id: &str,
-        status: RuntimeNodeExecutionStatus,
-    ) -> RuntimeNodeExecution {
-        RuntimeNodeExecution {
-            superseded_by: None,
-            inheritance: Default::default(),
-            id: test_execution_id(id),
-            definition_id: test_definition_id(),
-            execution_id: execution_id.to_string(),
-            node_name: "test".to_string(),
-            kind: NodeKindName::Command,
-            attempt: 1,
-            status,
-            display_command: Some("cargo test".to_string()),
-            shell: None,
-            cwd: None,
-            artifact: None,
-            result_summary: None,
-            token_usage: None,
-
-            parent: None,
-            completion_signals: NodeCompletionSignalState::Pending,
-            started_at: 2.0,
-            completed_at: None,
-        }
-    }
 
     pub(super) fn execution() -> WorkflowExecutionMetadataRecord {
         WorkflowExecutionMetadataRecord {
@@ -1041,20 +1002,6 @@ fn session_kind(model: Option<&str>) -> crate::domain::workflow::NodeKind {
     })
 }
 
-fn single_node_workflow(kind: crate::domain::workflow::NodeKind) -> WorkflowDefinitionContent {
-    WorkflowDefinitionContent {
-        name: "test".into(),
-        description: "test".into(),
-        entry: "test".into(),
-        nodes: vec![crate::domain::workflow::NodeDefinition {
-            name: "test".into(),
-            kind,
-            ..Default::default()
-        }],
-        ..Default::default()
-    }
-}
-
 #[test]
 fn test_sessionノード_providerとmodelを定義から配る() {
     // Given
@@ -1168,67 +1115,6 @@ fn test_session起動失敗理由_session未紐づけなら行に載り紐づけ
     }
 }
 
-fn projection_definition(
-    nodes: &[crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecution],
-) -> crate::domain::workflow::ResolvedWorkflowDefinition {
-    use crate::domain::workflow::*;
-    let mut definitions = Vec::<NodeDefinition>::new();
-    for n in nodes {
-        if definitions.iter().any(|d| d.name == n.node_name) {
-            continue;
-        }
-        let mut children: Vec<_> = nodes
-            .iter()
-            .filter(|c| c.parent.as_ref().is_some_and(|p| p.parent_id == n.id))
-            .map(|c| ChildEntry::reference(&c.node_name))
-            .collect();
-        if n.kind.is_composite_kind() && children.is_empty() {
-            definitions.push(NodeDefinition {
-                name: "child".into(),
-                ..Default::default()
-            });
-            children.push(ChildEntry::reference("child"));
-        }
-        let kind = match n.kind {
-            NodeKindName::Session => NodeKind::Session(Default::default()),
-            NodeKindName::Command => NodeKind::Command(CommandSpec {
-                command: n.display_command.clone().unwrap(),
-                env: Default::default(),
-            }),
-            NodeKindName::Sequence => NodeKind::Sequence(SequenceSpec {
-                entry: None,
-                children,
-            }),
-            NodeKindName::Fanout => NodeKind::Fanout(FanoutSpec {
-                items: None,
-                children,
-            }),
-        };
-        definitions.push(NodeDefinition {
-            name: n.node_name.clone(),
-            kind,
-            worktree: n
-                .inheritance
-                .worktree_to_create()
-                .map(|_| WorktreeMode::Isolated),
-            completion: if n.status == RuntimeNodeExecutionStatus::WaitingApproval {
-                NodeCompletion::require_approval()
-            } else {
-                Default::default()
-            },
-            ..Default::default()
-        });
-    }
-    WorkflowDefinitionContent {
-        name: "workflow".into(),
-        entry: nodes[0].node_name.clone(),
-        nodes: definitions,
-        ..Default::default()
-    }
-    .load(&mut entities::workflow_execution::test_helpers::new_definition_id)
-    .unwrap()
-}
-
 fn snapshot(
     nodes: &[crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecution],
     ids: &[&str],
@@ -1255,141 +1141,56 @@ fn snapshot(
     view
 }
 
-fn projection_records(
-    nodes: &[crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecution],
-    ids: &[&str],
-    sessions: &std::collections::HashMap<String, Vec<NodeFact>>,
-    definition: Option<&crate::domain::workflow::ResolvedWorkflowDefinition>,
-    updated_at: f64,
-    failures: &std::collections::HashMap<crate::domain::workflow::NodeExecutionId, String>,
-) -> Vec<crate::domain::workflow::NodeFactRecord> {
-    use crate::domain::workflow::services::test_helpers::session_attached;
-    use crate::domain::workflow::*;
-    let workflow = definition
-        .cloned()
-        .unwrap_or_else(|| projection_definition(nodes));
-
-    let mut records = Vec::new();
-    let mut session_ids = ids.iter();
-    for node in nodes {
-        let meta = NodeFactMeta {
-            tree_id: node.execution_id.clone(),
-            node_execution_id: node.id.clone(),
-            parent_id: node.parent.as_ref().map(|p| p.parent_id.clone()),
-            kind: node.kind,
-            node_name: node.node_name.clone(),
-            attempt: node.attempt,
-        };
-        let root = records.is_empty().then(|| {
-            Box::new(TreeRootFact {
-                repository_root: Some("/repo".into()),
-                workspace_identity: "/repo".into(),
-                worktree_path: "/repo".into(),
-                request: String::new(),
-                workflow_name: "workflow".into(),
-                launched_as: ExecutionTreeLaunch::Workflow,
-                definition: Some(workflow.clone()),
-            })
-        });
-        let mut push = |fact, time: f64| {
-            records.push(NodeFactRecord {
-                meta: meta.clone(),
-                seq: records.len() as i64 + 1,
-                timestamp_ms: (time * 1000.) as i64,
-                fact,
-            })
-        };
-        push(
-            NodeFact::Started(StartedFact {
-                root,
-                definition_id: workflow.ids_by_display_name(&node.node_name).pop().unwrap(),
-                inheritance: node.inheritance.clone(),
-                parent: node.parent.clone(),
-            }),
-            node.started_at,
-        );
-        if let Some(command) = &node.display_command {
-            push(
-                NodeFact::CommandSpawned(CommandSpawnedFact {
-                    display_command: command.clone(),
-                    shell: None,
-                    cwd: None,
-                }),
-                node.started_at,
-            );
-        }
-        let session_id = if node.kind == NodeKindName::Session {
-            session_ids.next()
-        } else {
-            None
-        };
-        if let Some(id) = session_id {
-            push(session_attached(id), node.started_at);
-        }
-        push_result_facts(node, updated_at, &mut push);
-        if let Some(facts) = session_id.and_then(|id| sessions.get(*id)) {
-            for fact in facts {
-                push(fact.clone(), updated_at);
-            }
-        }
-        if let Some(reason) = failures.get(&node.id) {
-            push(
-                NodeFact::RuntimeFailureObserved(RuntimeFailureObservedFact {
-                    reason: reason.clone(),
-                    failure_kind: NodeExecutionFailureKind::InfrastructureCrash,
-                }),
-                updated_at,
-            );
-        }
-    }
-    records
+#[test]
+fn test_プロセスの観測_引き継ぐ前の後続行は自身の不在を反映してretryできる() {
+    use crate::domain::workflow::NodeProcessPresence::{ConfirmedAbsent, Live};
+    // Given
+    let fixture = singleton_session_records();
+    let target = fixture.target;
+    let (_, folded) = ExecutionTreeFold::from_records(EXECUTION_ID, &fixture.records)
+        .unwrap()
+        .unwrap();
+    // When
+    let nodes = runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
+        folded: &folded,
+        process_presences: &[(target.clone(), ConfirmedAbsent)].into(),
+        session_presences: &[("agent".into(), Live)].into(),
+        workspace_identity: "/repo",
+        execution: &execution(),
+    })
+    .unwrap();
+    // Then
+    let row = nodes
+        .iter()
+        .find(|n| n.node_execution_id.as_deref() == Some(target.as_str()))
+        .unwrap();
+    assert_eq!(row.process_presence, ConfirmedAbsent);
+    assert!(row.can_retry);
 }
 
-fn push_result_facts(
-    node: &crate::domain::workflow::entities::workflow_execution::RuntimeNodeExecution,
-    updated_at: f64,
-    push: &mut impl FnMut(NodeFact, f64),
-) {
-    use crate::domain::workflow::*;
-    let end = node.completed_at.unwrap_or(updated_at);
-    let settling = node.status != RuntimeNodeExecutionStatus::Running;
-    let session_complete = node.kind == NodeKindName::Session && settling;
-    if node.completion_signals == NodeCompletionSignalState::SubmitReceived || session_complete {
-        push(
-            NodeFact::SubmitReceived(SubmitReceivedFact { request_id: None }),
-            end,
-        );
-    }
-    if let Some(value) = &node.artifact {
-        push(
-            NodeFact::ArtifactProduced(ArtifactProducedFact {
-                value: value.clone(),
-                contract: None,
-                request_id: None,
-            }),
-            end,
-        );
-    }
-    if node.completion_signals == NodeCompletionSignalState::StopReceived || session_complete {
-        push(
-            NodeFact::StopReceived(StopReceivedFact {
-                result_summary: None,
-                token_usage: None,
-            }),
-            end,
-        );
-    }
-    if node.superseded_by.is_some() {
-        push(NodeFact::RetryRequested, end);
-    } else if node.kind == NodeKindName::Command && settling {
-        push(
-            NodeFact::ProcessExited(ProcessExitedFact {
-                exit_code: Some(0),
-                result_summary: None,
-                failure_reason: None,
-                failure_kind: None,
-            }),
-            end,
-        );
-    }
+#[test]
+fn test_プロセスの観測_引き継がれた行は接続したsessionの観測値を使う() {
+    use crate::domain::workflow::NodeProcessPresence::{ConfirmedAbsent, Live};
+    // Given
+    let mut fixture = singleton_session_records();
+    let source = fixture.source;
+    fixture.records.push(fixture.inherited);
+    let (_, folded) = ExecutionTreeFold::from_records(EXECUTION_ID, &fixture.records)
+        .unwrap()
+        .unwrap();
+    // When
+    let nodes = runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
+        folded: &folded,
+        process_presences: &[(source.clone(), ConfirmedAbsent)].into(),
+        session_presences: &[("agent".into(), Live)].into(),
+        workspace_identity: "/repo",
+        execution: &execution(),
+    })
+    .unwrap();
+    // Then
+    let row = nodes
+        .iter()
+        .find(|n| n.node_execution_id.as_deref() == Some(source.as_str()))
+        .unwrap();
+    assert_eq!(row.process_presence, Live);
 }

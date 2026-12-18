@@ -308,6 +308,7 @@ fn test_node詳細の転送_分類と実行識別とmodelと過去の試行の�
         },
         updated_at: 124.0,
         content: WorkspaceNodeContentDto::Session(WorkspaceSessionNodeContentDto {
+            session_handed_over: false,
             session_id: None,
         }),
     };
@@ -382,7 +383,7 @@ fn test_session詳細の転送_ドメインの状態と操作可否を既存の�
         is_retry_history: false,
         completion_signals: S::Pending,
         has_artifact: true,
-        session_id: Some("session".into()),
+        session: crate::domain::workflow::NodeSessionUse::Current("session".into()),
         model: Some("test-model".into()),
         provider: None,
         can_rename: true,
@@ -398,6 +399,26 @@ fn test_session詳細の転送_ドメインの状態と操作可否を既存の�
         worktree: None,
         dynamic_fanout: false,
     };
+    for (session, expected) in [
+        (crate::domain::workflow::NodeSessionUse::NotConnected, false),
+        (crate::domain::workflow::NodeSessionUse::HandedOver, true),
+    ] {
+        let mut row = node.clone();
+        row.session = session;
+        let dto = crate::usecase::workflow::WorkspaceSessionNodeContentDto {
+            session_id: None,
+            session_handed_over: expected,
+        };
+        // When
+        let message = wire::WorkspaceNodeDetailDto::try_from((row, false)).unwrap();
+        let content = wire::WorkspaceSessionNodeContentDto::try_from(dto).unwrap();
+        // Then
+        assert_eq!(content.session_handed_over, Some(expected));
+        assert_eq!(
+            message.content.unwrap().variant,
+            Some(wire::workspace_node_content_dto::Variant::Session(content))
+        );
+    }
     {
         // When
         let message = wire::WorkspaceNodeDetailDto::try_from((node, true)).unwrap();
@@ -410,7 +431,7 @@ fn test_session詳細の転送_ドメインの状態と操作可否を既存の�
             "model": "test-model", "pastAttempts": [], "executionId": "execution", "archiveStopsProcess": true,
             "hasArtifact": true, "errorReason": "needs attention", "updatedAt": 124.0,
             "capabilities": {"canRename": true, "canApprove": true, "canRetry": false},
-            "content": {"kind": "session", "sessionId": "session"}
+            "content": {"kind": "session", "sessionId": "session", "sessionHandedOver": false}
         });
         assert_eq!(actual, expected);
     }

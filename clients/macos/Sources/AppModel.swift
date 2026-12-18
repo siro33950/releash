@@ -812,7 +812,7 @@ extension AppModel {
   func openRoot(_ root: Releash_Client_V1_WorkspaceTreeItem) {
     guard let kind = root.rootKind else { return }
     if kind == .session {
-      guard case .node(let node) = root.variant else { return }
+      guard case .node(let node) = root.variant, !node.sessionHandedOver else { return }
       let tab =
         node.hasSessionID
         ? panes.openSession(id: node.sessionID, nodeID: root.rootID, title: node.title)

@@ -30,7 +30,7 @@ fn node() -> WorkspaceTreeNode {
         is_retry_history: false,
         completion_signals: Default::default(),
         has_artifact: false,
-        session_id: None,
+        session: Default::default(),
         model: None,
         provider: None,
         can_rename: false,
@@ -70,11 +70,15 @@ fn child_node(
 
 #[test]
 fn test_workflow_session_node_detail_session_surfaceを公開する() {
+    // Given
     let mut workflow_session = node();
-    workflow_session.session_id = Some("agent-session-1".to_string());
+    workflow_session.session =
+        crate::domain::workflow::NodeSessionUse::Current("agent-session-1".to_string());
 
+    // When
     let detail = serde_json::to_value(node_detail(workflow_session, false)).unwrap();
-
+    // Then
+    assert_eq!(detail["content"]["sessionHandedOver"], false);
     assert_eq!(
         detail["content"]["kind"],
         serde_json::Value::String("session".to_string())
@@ -91,7 +95,8 @@ fn workflow_node_detail_exposes_backend_owned_signal_and_capabilities_without_at
     workflow_session.node_execution_id = Some("node-execution-1".to_string());
     workflow_session.execution_id = Some("execution-1".to_string());
     workflow_session.node_name = Some("Review".to_string());
-    workflow_session.session_id = Some("agent-session-1".to_string());
+    workflow_session.session =
+        crate::domain::workflow::NodeSessionUse::Current("agent-session-1".to_string());
     workflow_session.completion_signals =
         crate::domain::workflow::NodeCompletionSignalState::StopReceived;
     workflow_session.has_artifact = false;
@@ -262,4 +267,31 @@ fn test_node詳細_node実行idと名前とmodelを配る() {
     assert_eq!(detail.node_execution_id.as_deref(), Some("visit-1"));
     assert_eq!(detail.node_name.as_deref(), Some("review"));
     assert_eq!(detail.model.as_deref(), Some("model"));
+}
+
+#[test]
+fn test_行の詳細_引き継がれた行は成果物を残しsessionのidを返さない() {
+    // Given
+    let mut previous = node();
+    previous.session = crate::domain::workflow::NodeSessionUse::HandedOver;
+    previous.has_artifact = true;
+    // When
+    let detail = node_detail(previous, false);
+    // Then
+    assert!(detail.has_artifact);
+    assert!(
+        matches!(detail.content, WorkspaceNodeContentDto::Session(session) if session.session_id.is_none() && session.session_handed_over)
+    );
+}
+
+#[test]
+fn test_行の詳細_未接続の行は引き継ぎ済みではない() {
+    // Given
+    let pending = node();
+    // When
+    let detail = node_detail(pending, false);
+    // Then
+    assert!(
+        matches!(detail.content, WorkspaceNodeContentDto::Session(session) if !session.session_handed_over && session.session_id.is_none())
+    );
 }

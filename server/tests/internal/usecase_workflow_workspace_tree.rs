@@ -432,3 +432,126 @@ pub async fn test_実行木一覧保持_query失敗では直前の結果を残�
     assert!(forgotten.value.is_none());
     assert!(forgotten.error.is_some());
 }
+
+#[tokio::test]
+async fn test_会話の名前変更_引き継ぎ元の操作を拒否し引き継ぎ先から変更できる() {
+    use crate::session_inheritance_fixture::{completed_session, SessionInheritance};
+    use releashd::test_support::integration::{
+        platform::{
+            build_workflow_services_with_repository_worktrees, FailureRecordStore,
+            WorkflowEditorDependencies,
+        },
+        repository::AppConfigRepository,
+        sessions::{AgentSessionRepository, LocalAgentSessionRepository},
+        settings::AppConfig,
+        workflow::{
+            append_single_fact, recording_runtime, ExecutionTreeArchiveFactRepository,
+            ExecutionTreeFactRepository, NoopEditorLauncherGateway, NoopEditorSettingsGateway,
+            WorkflowNodeProcesses,
+        },
+        workspace::{
+            rename_session_node, ExecutionReads, SqliteWorkspaceTreeRepository,
+            WorkspaceTreeRepository,
+        },
+    };
+    // Given
+    let (repo_dir, repo) = create_test_repo();
+    create_initial_commit(&repo);
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("managed-worktree");
+    repo.worktree("managed-worktree", &path, None).unwrap();
+    let path = path.canonicalize().unwrap();
+    let worktree = path.to_str().unwrap();
+    let config = Arc::new(AppConfig::new(
+        Default::default(),
+        directory.path().join("config.toml"),
+    ));
+    let mut settings = config.load().unwrap();
+    let repository_root = repo_dir.path().canonicalize().unwrap();
+    let repository_root = repository_root.to_str().unwrap();
+    assert!(settings.add_repo_path(repository_root));
+    config.save(settings).unwrap();
+    let SessionInheritance {
+        store,
+        next,
+        started,
+        inherited,
+        ..
+    } = completed_session(&directory, repository_root, worktree).await;
+    for fact in [started, inherited] {
+        append_single_fact(&store, &next, &fact, 5).await.unwrap();
+    }
+    let resolver = Arc::new(build_workflow_services_with_repository_worktrees(
+        Arc::new(FailureRecordStore::default()),
+        Arc::new(build_repository_usecase()),
+        config,
+        ExecutionReads::new(store.clone()),
+        Arc::new(WorkflowNodeProcesses::default()),
+        WorkflowEditorDependencies {
+            settings: Arc::new(NoopEditorSettingsGateway),
+            launcher: Arc::new(NoopEditorLauncherGateway),
+            workflows_dir: directory.path().join("workflows"),
+        },
+    ));
+    let repository =
+        SqliteWorkspaceTreeRepository::new(store.clone(), Arc::new(FailureRecordStore::default()));
+    let tree = repository
+        .load_trees(&[WorkspaceIdentity::new(worktree)])
+        .await
+        .remove(0)
+        .unwrap();
+    let previous = tree
+        .nodes()
+        .iter()
+        .find(|n| n.node_execution_id.as_deref() == Some("child"))
+        .unwrap();
+    let current = tree.session_node("agent", "next").unwrap();
+    let runtime = Arc::new(recording_runtime(
+        Arc::new(ExecutionTreeFactRepository::new(Some(store.clone()))),
+        Arc::new(ExecutionTreeArchiveFactRepository::new(store.clone())),
+        Arc::new(crate::workflow_execution_test_services::TestWorktrees::default()),
+    ));
+    let sessions = LocalAgentSessionRepository::new(store.clone());
+
+    // When
+    let rejected = rename_session_node(
+        resolver.clone(),
+        store.clone(),
+        runtime.clone(),
+        worktree,
+        &previous.id,
+        "旧名",
+    )
+    .await;
+    // Then
+    assert!(
+        matches!(rejected, Err(WorkflowError::InvalidState(_))),
+        "{rejected:?}"
+    );
+    assert_eq!(
+        sessions
+            .find("agent")
+            .await
+            .unwrap()
+            .unwrap()
+            .session()
+            .manual_name(),
+        None
+    );
+
+    // When
+    rename_session_node(resolver, store, runtime, worktree, &current.id, "計画")
+        .await
+        .unwrap();
+    // Then
+    assert_eq!(
+        sessions
+            .find("agent")
+            .await
+            .unwrap()
+            .unwrap()
+            .session()
+            .manual_name(),
+        Some("計画")
+    );
+}

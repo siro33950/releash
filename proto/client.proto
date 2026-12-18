@@ -949,6 +949,9 @@ message WorkspaceNodeContentDto {
 
 message WorkspaceSessionNodeContentDto {
   optional string session_id = 1 [json_name = "sessionId", (json_nullable) = true, (json_omit_none) = true];
+  // この行の Node の実行が接続した Session を、後の Node の実行が引き継いだか。
+  // true の行は session_id を持たず、後でも届かない。画面は、Session の準備中とは出さない。
+  optional bool session_handed_over = 2 [json_name = "sessionHandedOver", (json_required) = true];
 }
 
 message WorkspaceSequenceNodeContentDto {}
@@ -1028,6 +1031,9 @@ message WorkspaceNode {
   optional string model = 20 [json_name = "model"];
   // この Node と過去の試行のうち、Artifact を持つものの数。
   optional uint32 artifact_count = 22 [json_name = "artifactCount", (json_required) = true];
+  // この行の Node の実行が接続した Session を、後の Node の実行が引き継いだか。
+  // true の行は session_id を持たない。画面は、この行を開いても Session のタブを開かない。
+  optional bool session_handed_over = 23 [json_name = "sessionHandedOver", (json_required) = true];
 }
 
 message WorkspaceWorkflowCapabilities {

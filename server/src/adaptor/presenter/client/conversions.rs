@@ -1440,7 +1440,8 @@ impl TryFrom<(crate::domain::workspace_tree::WorkspaceTreeNode, bool)>
             content: Some(wire::WorkspaceNodeContentDto {
                 variant: Some(wire::workspace_node_content_dto::Variant::Session(
                     wire::WorkspaceSessionNodeContentDto {
-                        session_id: node.session_id,
+                        session_id: node.session.current().map(str::to_owned),
+                        session_handed_over: Some(node.session.handed_over()),
                     },
                 )),
             }),
@@ -1505,6 +1506,7 @@ impl TryFrom<crate::usecase::workflow::WorkspaceSessionNodeContentDto>
     ) -> Result<Self, String> {
         Ok(Self {
             session_id: value.session_id.map(cv).transpose()?,
+            session_handed_over: Some(value.session_handed_over),
         })
     }
 }

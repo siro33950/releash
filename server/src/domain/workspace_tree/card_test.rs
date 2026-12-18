@@ -1,6 +1,7 @@
 use crate::domain::workflow::services::test_helpers::execution_id as test_execution_id;
 use crate::domain::workflow::ExecutionTreeLaunch;
 use crate::domain::workflow::{ExecutionStatus, NodeKindName};
+use crate::domain::workspace_tree::WorkspaceNodeSessionProjection;
 use crate::domain::workspace_tree::{
     WorkspaceExecution, WorkspaceStructureFact, WorkspaceTreeProjector,
 };
@@ -35,7 +36,7 @@ fn test_カード集計_実行木単位で過去の試行と構造nodeとarchive
             timestamp: 2.0,
         });
     }
-    WorkspaceTreeProjector::project(&mut tree, facts).unwrap();
+    tree = WorkspaceTreeProjector::project(tree, facts).unwrap();
     tree.record_executions(vec![WorkspaceExecution {
         unreadable_reason: None,
         started_at: 0.0,
@@ -48,8 +49,8 @@ fn test_カード集計_実行木単位で過去の試行と構造nodeとarchive
         archive: None,
         session: None,
     }]);
-    WorkspaceTreeProjector::project(
-        &mut tree,
+    tree = WorkspaceTreeProjector::project(
+        tree,
         [
             WorkspaceStructureFact::NodeCompleted {
                 execution_id: id.into(),
@@ -92,8 +93,8 @@ fn test_カード集計_archive済みの実行木は行に含めない() {
     // Given
     let id = "00000000-0000-4000-8000-000000001204";
     let mut tree = WorkspaceTree::empty("/repo");
-    WorkspaceTreeProjector::project(
-        &mut tree,
+    tree = WorkspaceTreeProjector::project(
+        tree,
         [WorkspaceStructureFact::WorkflowStarted {
             execution_id: id.into(),
             workflow_name: "review".into(),
@@ -128,8 +129,8 @@ fn test_カード集計_session行を先に並べる() {
     let workflow = "00000000-0000-4000-8000-000000001205";
     let session = "00000000-0000-4000-8000-000000001206";
     let mut tree = WorkspaceTree::empty("/repo");
-    WorkspaceTreeProjector::project(
-        &mut tree,
+    tree = WorkspaceTreeProjector::project(
+        tree,
         [
             WorkspaceStructureFact::WorkflowStarted {
                 execution_id: workflow.into(),
@@ -155,11 +156,16 @@ fn test_カード集計_session行を先に並べる() {
                 parent: None,
                 timestamp: 2.0,
             },
-            WorkspaceStructureFact::NodeSessionDisplayNameProjected {
+            WorkspaceStructureFact::NodeSessionProjected {
                 execution_id: session.into(),
                 node_execution_id: session.into(),
-                manual_name: Some("作業session".into()),
-                provider_session_title: None,
+                session: WorkspaceNodeSessionProjection::Current {
+                    session_id: session.into(),
+                    activity: crate::domain::agent_session::SessionActivity::default()
+                        .observed(crate::domain::agent_session::AgentSessionActivity::Working),
+                    manual_name: Some("作業session".into()),
+                    provider_session_title: None,
+                },
             },
         ],
     )
@@ -222,8 +228,8 @@ fn test_カード集計_launched_asで種別と題名と状態を揃える() {
     // Given
     let id = "00000000-0000-4000-8000-000000001204";
     let mut tree = WorkspaceTree::empty("/repo");
-    WorkspaceTreeProjector::project(
-        &mut tree,
+    tree = WorkspaceTreeProjector::project(
+        tree,
         [
             WorkspaceStructureFact::WorkflowStarted {
                 execution_id: id.into(),
@@ -242,27 +248,20 @@ fn test_カード集計_launched_asで種別と題名と状態を揃える() {
                 parent: None,
                 timestamp: 2.0,
             },
-            WorkspaceStructureFact::NodeSessionDisplayNameProjected {
+            WorkspaceStructureFact::NodeSessionProjected {
                 execution_id: id.into(),
                 node_execution_id: id.into(),
-                manual_name: Some("作業session".into()),
-                provider_session_title: None,
+                session: WorkspaceNodeSessionProjection::Current {
+                    session_id: "agent".into(),
+                    activity: Default::default(),
+                    manual_name: Some("作業session".into()),
+                    provider_session_title: None,
+                },
             },
             WorkspaceStructureFact::NodeCompleted {
                 execution_id: id.into(),
                 node_execution_id: id.into(),
                 timestamp: 3.0,
-            },
-            WorkspaceStructureFact::NodeAgentBound {
-                execution_id: id.into(),
-                node_execution_id: id.into(),
-                session_id: "agent".into(),
-                timestamp: 2.0,
-            },
-            WorkspaceStructureFact::NodeActivityProjected {
-                execution_id: id.into(),
-                node_execution_id: id.into(),
-                activity: Default::default(),
             },
         ],
     )
@@ -314,8 +313,8 @@ fn test_カード集計_子のないworkflowもownerの状態で行に含める(
     // Given
     let id = "00000000-0000-4000-8000-000000001204";
     let mut tree = WorkspaceTree::empty("/repo");
-    WorkspaceTreeProjector::project(
-        &mut tree,
+    tree = WorkspaceTreeProjector::project(
+        tree,
         [WorkspaceStructureFact::WorkflowStarted {
             execution_id: id.into(),
             workflow_name: "review".into(),
@@ -347,8 +346,8 @@ fn test_カード集計_子のないworkflowもownerの状態で行に含める(
         rows[0].1.root.owner().status_classification
     );
     drop(rows);
-    WorkspaceTreeProjector::project(
-        &mut tree,
+    tree = WorkspaceTreeProjector::project(
+        tree,
         [
             WorkspaceStructureFact::NodeStarted {
                 dynamic_fanout: false,
@@ -475,7 +474,7 @@ fn test_カード集計_ループ再訪とその子とfanoutの別項目をす�
             timestamp: 2.0,
         });
     }
-    WorkspaceTreeProjector::project(&mut tree, facts).unwrap();
+    tree = WorkspaceTreeProjector::project(tree, facts).unwrap();
     tree.record_executions(vec![WorkspaceExecution {
         unreadable_reason: None,
         started_at: 0.0,
@@ -579,7 +578,7 @@ fn test_カード集計_retry履歴とその部分木を除き置き換え後の
                 predecessor_node_execution_id: "past".into(),
             },
         ]);
-        WorkspaceTreeProjector::project(&mut tree, facts).unwrap();
+        tree = WorkspaceTreeProjector::project(tree, facts).unwrap();
         tree.record_executions(vec![WorkspaceExecution {
             unreadable_reason: None,
             started_at: 0.0,
