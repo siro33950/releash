@@ -60,7 +60,7 @@ pub const FN_ANY: u32 = 20;
 pub(super) struct LuaDocument {
     pub yaml: String,
     pub name: String,
-    pub node_paths: BTreeMap<String, String>,
+    pub node_paths: BTreeMap<String, Option<String>>,
     pub node_locations: BTreeMap<String, LuaSourceLocation>,
 }
 #[cfg(feature = "test-support")]
@@ -152,7 +152,7 @@ pub(super) fn render(
                 field: None,
             }
         })?;
-    evaluation.host.build(workflow_index)
+    evaluation.host.build(workflow_index, limits.memory_bytes)
 }
 
 fn map_evaluation_error(error: LuaFailure) -> LuaWorkflowError {
@@ -586,8 +586,12 @@ impl WorkflowLuaHost {
         Ok(())
     }
 
-    fn build(self, workflow_index: usize) -> Result<LuaDocument, LuaWorkflowError> {
-        WorkflowGraphBuilder::new(self).build(workflow_index)
+    fn build(
+        self,
+        workflow_index: usize,
+        source_bytes: usize,
+    ) -> Result<LuaDocument, LuaWorkflowError> {
+        WorkflowGraphBuilder::new(self, source_bytes).build(workflow_index)
     }
 }
 

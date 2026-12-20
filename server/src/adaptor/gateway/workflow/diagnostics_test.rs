@@ -898,3 +898,33 @@ nodes:
         assert_eq!(item.span.as_ref().unwrap().start_line, 7);
     }
 }
+
+#[test]
+fn test_形の診断_messageは位置を含まず位置はspanだけが持つ() {
+    // Given
+    let source = r#"name: scalar
+description: scalar schema
+schemas:
+  payload:
+    type: object
+    properties:
+      foo: boolean
+nodes:
+  main:
+    command: printf ok
+"#;
+
+    // When
+    let diagnosis = diagnose_workflow_source(source, Some("scalar"));
+
+    // Then
+    let [item] = diagnosis.diagnostics.as_slice() else {
+        panic!("expected one diagnostic: {:?}", diagnosis.diagnostics);
+    };
+    assert_eq!(item.code, "WFS002");
+    assert_eq!(
+        item.message,
+        "workflow shape error: properties.foo: scalar schema supports only 'string', got 'boolean'"
+    );
+    assert_eq!(item.span.as_ref().map(|span| span.start_line), Some(5));
+}

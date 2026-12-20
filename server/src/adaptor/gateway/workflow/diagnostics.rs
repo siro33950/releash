@@ -1147,7 +1147,9 @@ fn deserialize_error_diagnostic(
     span_map: &YamlSpanMap,
     workflow_name_hint: Option<&str>,
 ) -> DiagnosticItem {
-    let message = error.to_string();
+    let mut options = serde_saphyr::RenderOptions::new(&UnlocatedMessage);
+    options.snippets = serde_saphyr::SnippetMode::Off;
+    let message = error.render_with_options(options);
     let code = if message.contains("duplicate") || message.contains("is duplicated") {
         "WFS006"
     } else if message.contains("children entry") || message.contains("inputs source") {
@@ -1177,6 +1179,28 @@ fn deserialize_error_diagnostic(
         format!("workflow shape error: {message}"),
     )
     .workflow(workflow_name_hint.unwrap_or("<unknown>"))
+}
+
+struct UnlocatedMessage;
+
+impl serde_saphyr::Localizer for UnlocatedMessage {
+    fn attach_location<'a>(
+        &self,
+        base: std::borrow::Cow<'a, str>,
+        _: serde_saphyr::Location,
+    ) -> std::borrow::Cow<'a, str> {
+        base
+    }
+}
+
+impl serde_saphyr::MessageFormatter for UnlocatedMessage {
+    fn localizer(&self) -> &dyn serde_saphyr::Localizer {
+        self
+    }
+
+    fn format_message<'a>(&self, err: &'a serde_saphyr::Error) -> std::borrow::Cow<'a, str> {
+        serde_saphyr::DefaultMessageFormatter.format_message(err)
+    }
 }
 
 fn validation_error_to_diagnostic(

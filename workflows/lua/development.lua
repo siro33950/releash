@@ -41,25 +41,25 @@ local choose_design = choose('design')
 local design = r.session{
   name = 'design', provider = r.provider.claude, permission = 'auto',
   facets = { instruction = f.instruction['builtin-design'] },
-  input = { r.input('goal'), r.input('plan') }, artifact = report
+  input = { r.input('goal'), r.input('plan'), r.input('investigate') }, artifact = report
 }
 local choose_implement = choose('implement')
 local implement = r.session{
   name = 'implement', provider = r.provider.claude, permission = 'auto',
   facets = { policy = f.policy.coding, instruction = f.instruction['builtin-implement'] },
-  input = { r.input('goal'), r.input('plan') }, artifact = report
+  input = { r.input('goal'), r.input('plan'), r.input('investigate'), r.input('design') }, artifact = report
 }
 local choose_verify = choose('verify')
 local verify = r.session{
   name = 'verify', provider = r.provider.claude, permission = 'auto',
   facets = { instruction = f.instruction['builtin-verify'] },
-  input = { r.input('goal'), r.input('plan') }, artifact = report
+  input = { r.input('goal'), r.input('plan'), r.input('investigate'), r.input('design'), r.input('implement') }, artifact = report
 }
 local choose_correctness = choose('correctness')
 local correctness = r.session{
   name = 'correctness', provider = r.provider.claude, permission = 'read-only',
   facets = { instruction = f.instruction['builtin-correctness'] },
-  input = { r.input('goal'), r.input('plan') }, artifact = report
+  input = { r.input('goal'), r.input('plan'), r.input('investigate'), r.input('design'), r.input('implement'), r.input('verify') }, artifact = report
 }
 local main = r.sequence{ children = {
   r.child{ node = analyze, inputs = { goal = r.request } },
@@ -68,16 +68,16 @@ local main = r.sequence{ children = {
   r.child{ node = investigate, inputs = { goal = r.request, plan = analyze } },
   r.child{ node = choose_design, inputs = { selected = analyze.design },
     rules = { r.when{ on = choose_design.run, on_true = design, next = choose_implement } } },
-  r.child{ node = design, inputs = { goal = r.request, plan = analyze } },
+  r.child{ node = design, inputs = { goal = r.request, plan = analyze, investigate = investigate } },
   r.child{ node = choose_implement, inputs = { selected = analyze.implement },
     rules = { r.when{ on = choose_implement.run, on_true = implement, next = choose_verify } } },
-  r.child{ node = implement, inputs = { goal = r.request, plan = analyze } },
+  r.child{ node = implement, inputs = { goal = r.request, plan = analyze, investigate = investigate, design = design } },
   r.child{ node = choose_verify, inputs = { selected = analyze.verify },
     rules = { r.when{ on = choose_verify.run, on_true = verify, next = choose_correctness } } },
-  r.child{ node = verify, inputs = { goal = r.request, plan = analyze } },
+  r.child{ node = verify, inputs = { goal = r.request, plan = analyze, investigate = investigate, design = design, implement = implement } },
   r.child{ node = choose_correctness, inputs = { selected = analyze.correctness },
     rules = { r.when{ on = choose_correctness.run, on_true = correctness, next = finish } } },
-  r.child{ node = correctness, inputs = { goal = r.request, plan = analyze } },
+  r.child{ node = correctness, inputs = { goal = r.request, plan = analyze, investigate = investigate, design = design, implement = implement, verify = verify } },
   r.child{ node = finish },
 } }
 return r.workflow{ name = 'development', description = '依頼を分析し、必要な工程を選んで実行する。', main = main }

@@ -4,7 +4,7 @@
   "items": [
     {
       "code": "WFS002",
-      "message": "workflow shape error: error: line 5 column 5: properties.foo: scalar schema supports only 'string', got 'boolean'\n --> <input>:5:5\n  |\n3 | schemas:\n4 |   payload:\n5 |     type: object\n  |     ^ properties.foo: scalar schema supports only 'string', got 'boolean'\n6 |     properties:\n7 |       foo: boolean\n  |",
+      "message": "workflow shape error: properties.foo: scalar schema supports only 'string', got 'boolean'",
       "severity": "error",
       "span": {
         "end_col": 6,
@@ -17,7 +17,7 @@
     },
     {
       "code": "WFS002",
-      "message": "workflow shape error: error: line 5 column 5: properties.nested: properties.child: scalar schema supports only 'string', got 'result'\n --> <input>:5:5\n  |\n3 | schemas:\n4 |   payload:\n5 |     type: object\n  |     ^ properties.nested: properties.child: scalar schema supports only 'string', got 'result'\n6 |     properties:\n7 |       nested:\n  |",
+      "message": "workflow shape error: properties.nested: properties.child: scalar schema supports only 'string', got 'result'",
       "severity": "error",
       "span": {
         "end_col": 6,

@@ -65,6 +65,7 @@ nodes:
       - design:
           inputs:
             goal: request
+            investigate: investigate
             plan: analyze
       - choose-implement:
           inputs:
@@ -76,7 +77,9 @@ nodes:
               then: implement
       - implement:
           inputs:
+            design: design
             goal: request
+            investigate: investigate
             plan: analyze
       - choose-verify:
           inputs:
@@ -88,7 +91,10 @@ nodes:
               then: verify
       - verify:
           inputs:
+            design: design
             goal: request
+            implement: implement
+            investigate: investigate
             plan: analyze
       - choose-correctness:
           inputs:
@@ -100,8 +106,12 @@ nodes:
               then: correctness
       - correctness:
           inputs:
+            design: design
             goal: request
+            implement: implement
+            investigate: investigate
             plan: analyze
+            verify: verify
       - finish
   analyze:
     artifact: plan
@@ -141,6 +151,7 @@ nodes:
     input:
     - goal
     - plan
+    - investigate
     session:
       facets:
         instruction: builtin-design
@@ -158,6 +169,8 @@ nodes:
     input:
     - goal
     - plan
+    - investigate
+    - design
     session:
       facets:
         instruction: builtin-implement
@@ -176,6 +189,9 @@ nodes:
     input:
     - goal
     - plan
+    - investigate
+    - design
+    - implement
     session:
       facets:
         instruction: builtin-verify
@@ -193,6 +209,10 @@ nodes:
     input:
     - goal
     - plan
+    - investigate
+    - design
+    - implement
+    - verify
     session:
       facets:
         instruction: builtin-correctness
