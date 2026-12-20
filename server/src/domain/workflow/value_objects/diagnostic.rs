@@ -42,6 +42,23 @@ pub enum DiagnosticStage {
     ControlFlow,
 }
 
+impl DiagnosticStage {
+    /// Diagnostic の code が属する段階を返す。
+    /// 接頭辞が `WFR`・`WFU`・`FAC` なら `Resolve`、`WFT` なら `Typecheck`、
+    /// `WFC` なら `ControlFlow`、それ以外は `ParseShape` にする。
+    pub fn for_code(code: &str) -> Self {
+        if code.starts_with("WFR") || code.starts_with("WFU") || code.starts_with("FAC") {
+            DiagnosticStage::Resolve
+        } else if code.starts_with("WFT") {
+            DiagnosticStage::Typecheck
+        } else if code.starts_with("WFC") {
+            DiagnosticStage::ControlFlow
+        } else {
+            DiagnosticStage::ParseShape
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 /// 診断の対象となるソース内の位置。
 pub struct DiagnosticSpan {

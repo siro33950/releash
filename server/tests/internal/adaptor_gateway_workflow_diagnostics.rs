@@ -28,29 +28,20 @@ return r.workflow{ name = 'nonobject-leaf', description = 'test', main = main }
 "#;
 
     // When
-    let diagnosis =
-        diagnose_lua_workflow_source("nonobject-leaf.lua", source, tmp.path(), tmp.path(), None);
+    let diagnosis = diagnose_lua_workflow_source("nonobject-leaf.lua", source, tmp.path(), None);
 
     // Then
-    assert!(diagnosis.workflow.is_none());
-    assert_eq!(
-        diagnosis.diagnostics.len(),
-        1,
-        "{:?}",
-        diagnosis.diagnostics
-    );
+    assert_eq!(diagnosis.diagnostics.len(), 1);
     let diagnostic = &diagnosis.diagnostics[0];
-    assert_eq!(diagnostic.code, "WFR003");
-    assert_eq!(diagnostic.stage, DiagnosticStage::Resolve);
+    assert_eq!(diagnostic.code, "WFT004");
+    assert_eq!(diagnostic.stage, DiagnosticStage::Typecheck);
     assert_eq!(diagnostic.severity, Severity::Error);
-    assert_eq!(
-        diagnostic.message,
-        "artifact field 'bad' cannot be read from a non-object schema"
-    );
+    assert_eq!(diagnostic.node_name.as_deref(), Some("bad"));
+    assert_eq!(diagnostic.span.as_ref().unwrap().start_line, 2);
 }
 
 #[test]
-pub fn test_sequence宣言の診断_luaの入れ子とrequire先のartifact位置を指す() {
+pub fn test_sequence宣言の診断_luaの入れ子とrequire先のbuilder位置を指す() {
     // Given
     let tmp = tempfile::tempdir().unwrap();
     let component = r#"local r = require("releash")
@@ -82,47 +73,24 @@ end
         (imported, "parts/sequence.lua", 0),
     ] {
         // When
-        let diagnosis = diagnose_lua_workflow_source(
-            "review.lua",
-            source,
-            tmp.path(),
-            tmp.path(),
-            Some("review"),
-        );
+        let diagnosis =
+            diagnose_lua_workflow_source("review.lua", source, tmp.path(), Some("review"));
 
         // Then
-        assert_eq!(
-            diagnosis.diagnostics.len(),
-            2,
-            "{:?}",
-            diagnosis.diagnostics
-        );
-        for (node, line, col) in [("nested", 11 + offset, 5), ("main", 15 + offset, 5)] {
-            let diagnostic = diagnosis
-                .diagnostics
-                .iter()
-                .find(|item| item.node_name.as_deref() == Some(node))
-                .unwrap();
-            assert_eq!(diagnostic.code, "WFS008");
-            assert_eq!(diagnostic.stage, DiagnosticStage::ParseShape);
-            assert_eq!(diagnostic.severity, Severity::Error);
-            assert_eq!(diagnostic.field.as_deref(), Some("artifact"));
-            assert_eq!(
-                diagnostic.span,
-                Some(DiagnosticSpan {
-                    source: Some(expected_source.to_string()),
-                    start_line: line,
-                    start_col: col,
-                    end_line: line,
-                    end_col: col + 8,
-                })
-            );
-        }
+        assert_eq!(diagnosis.diagnostics.len(), 1);
+        let diagnostic = &diagnosis.diagnostics[0];
+        assert_eq!(diagnostic.code, "WFS002");
+        assert_eq!(diagnostic.message, "unknown field 'artifact'");
+        assert_eq!(diagnostic.stage, DiagnosticStage::ParseShape);
+        assert_eq!(diagnostic.severity, Severity::Error);
+        let span = diagnostic.span.as_ref().unwrap();
+        assert_eq!(span.source.as_deref(), Some(expected_source));
+        assert_eq!(span.start_line, 4 + offset);
     }
 }
 
 #[test]
-pub fn test_sequence宣言の診断_yamlとluaでoutputとartifactを同じcodeとstageで拒否する() {
+pub fn test_sequence宣言の診断_yamlの宣言とluaの未知の項目を区別する() {
     // Given
     let tmp = tempfile::tempdir().unwrap();
     let cases = [
@@ -163,16 +131,11 @@ return r.workflow{{ name = "{name}", description = "test", main = r.sequence{{
 
         // When
         let yaml_diagnosis = diagnose_workflow_source(yaml, None);
-        let lua_diagnosis = diagnose_lua_workflow_source(
-            &format!("{name}.lua"),
-            &lua,
-            tmp.path(),
-            tmp.path(),
-            None,
-        );
+        let lua_diagnosis =
+            diagnose_lua_workflow_source(&format!("{name}.lua"), &lua, tmp.path(), None);
 
         // Then
-        for diagnosis in [&yaml_diagnosis, &lua_diagnosis] {
+        for (diagnosis, code) in [(&yaml_diagnosis, code), (&lua_diagnosis, "WFS002")] {
             let errors: Vec<_> = diagnosis
                 .diagnostics
                 .iter()
@@ -194,22 +157,20 @@ return r.workflow{{ name = "{name}", description = "test", main = r.sequence{{
                     .unwrap()
                     + 1
             );
-            assert_eq!(diagnostic.message, lua_diagnosis.diagnostics[0].message);
-            let diagnostic = &lua_diagnosis.diagnostics[0];
-            assert_eq!(diagnostic.field.as_deref(), Some("artifact"));
-            assert_eq!(diagnostic.node_name.as_deref(), Some("main"));
             assert_eq!(
-                diagnostic.span,
-                Some(DiagnosticSpan {
-                    source: Some(format!("{name}.lua")),
-                    start_line: 5,
-                    start_col: 5,
-                    end_line: 5,
-                    end_col: 13,
-                })
+                lua_diagnosis.diagnostics[0].message,
+                "unknown field 'artifact'"
+            );
+            assert_eq!(
+                lua_diagnosis.diagnostics[0]
+                    .span
+                    .as_ref()
+                    .unwrap()
+                    .start_line,
+                4
             );
         }
-        for (extension, source) in [("yml", yaml), ("lua", lua.as_str())] {
+        for (extension, source, code) in [("yml", yaml, code), ("lua", lua.as_str(), "WFS002")] {
             let path = tmp.path().join(format!("{name}.{extension}"));
             std::fs::write(&path, source).unwrap();
             let error =
@@ -284,7 +245,7 @@ pub fn test_fanout多段参照の診断_yamlとluaの配線とitemsを診断ゼ�
         let diagnosis = if extension == "yml" {
             diagnose_workflow_source(source, None)
         } else {
-            diagnose_lua_workflow_source(&filename, source, tmp.path(), tmp.path(), None)
+            diagnose_lua_workflow_source(&filename, source, tmp.path(), None)
         };
         let loaded =
             releashd::test_support::integration::workflow::load_workflow(&path, tmp.path());
@@ -340,7 +301,7 @@ return r.workflow{ name = 'fanout-map-routing', description = 'Fanout routing', 
         let diagnosis = if extension == "yml" {
             diagnose_workflow_source(source, None)
         } else {
-            diagnose_lua_workflow_source(&filename, source, tmp.path(), tmp.path(), None)
+            diagnose_lua_workflow_source(&filename, source, tmp.path(), None)
         };
         let loaded =
             releashd::test_support::integration::workflow::load_workflow(&path, tmp.path());
@@ -413,6 +374,13 @@ fn predicate_lua(on: &str) -> String {
     PREDICATE_LUA.replace(NESTED_LUA, on)
 }
 
+fn switch_lua(on: &str) -> String {
+    predicate_lua(on).replace("r.when{", "r.switch{").replace(
+        "on_true = done, next = fix",
+        "cases = { yes = done }, next = fix",
+    )
+}
+
 #[test]
 pub fn test_lua参照解決の診断_変換不能な値は利用箇所ごとの理由とfieldでloadを拒否する() {
     // Given
@@ -430,16 +398,7 @@ pub fn test_lua参照解決の診断_変換不能な値は利用箇所ごとの�
         }
     }
     for value in ["true", "42", "'passed'", "{}", NESTED_LUA] {
-        cases.push((
-            predicate_lua(value)
-                .replace("r.when{", "r.switch{")
-                .replace(
-                    "on_true = done, next = fix",
-                    "cases = { yes = done }, next = fix",
-                ),
-            "field 'on' must be Source",
-            "on",
-        ));
+        cases.push((switch_lua(value), "field 'on' must be Source", "on"));
         cases.push((
             PREDICATE_LUA.replace(
                 "node = judge, rules = {",
@@ -485,22 +444,27 @@ pub fn test_lua参照解決の診断_変換不能な値は利用箇所ごとの�
 }
 
 #[test]
-pub fn test_lua述語の診断_自childのartifact_field以外はresolveでloadを拒否する() {
+pub fn test_lua述語の診断_自分の子の成果物の項目以外は形の誤りとして拒否する() {
     // Given
     let directory = tempfile::tempdir().unwrap();
     for reference in [
         "done.ok",
+        "done.passed",
         "judge",
         "r.request",
         "r.items",
         "r.input('value')",
     ] {
         for expression in [
-            reference.to_string(),
-            format!("r.all{{ judge.passed, r.any{{ {reference} }} }}"),
+            predicate_lua(reference),
+            predicate_lua(&format!("r.all{{ judge.passed, r.any{{ {reference} }} }}")),
+            switch_lua(reference).replace(
+                "command = \"done\"",
+                "command = \"done\", artifact = result",
+            ),
         ] {
             let path = directory.path().join("scope.lua");
-            std::fs::write(&path, predicate_lua(&expression)).unwrap();
+            std::fs::write(&path, &expression).unwrap();
             // When
             let result = releashd::test_support::integration::workflow::load_workflow(
                 &path,
@@ -515,8 +479,8 @@ pub fn test_lua述語の診断_自childのartifact_field以外はresolveでload�
             };
             assert_eq!(diagnostics.len(), 1, "{expression}: {diagnostics:?}");
             let diagnostic = &diagnostics[0];
-            assert_eq!(diagnostic.code, "WFR003", "{expression}");
-            assert_eq!(diagnostic.stage, DiagnosticStage::Resolve);
+            assert_eq!(diagnostic.code, "WFS002", "{expression}");
+            assert_eq!(diagnostic.stage, DiagnosticStage::ParseShape);
             assert_eq!(diagnostic.severity, Severity::Error);
             assert_eq!(
                 diagnostic.message,
@@ -552,15 +516,15 @@ pub fn test_述語の表面間同値性_受理と全真理値の遷移が一致�
         ),
         ("legacy flag", "judge['legacy flag']"),
     ] {
+        // When
         let yaml = diagnose_workflow_source(&predicate_yaml(yaml_on), None);
         let lua = diagnose_lua_workflow_source(
             "predicate-routing.lua",
             &predicate_lua(lua_on),
             directory.path(),
-            directory.path(),
             None,
         );
-        // When / Then
+        // Then
         for diagnosis in [&yaml, &lua] {
             assert!(
                 diagnosis.diagnostics.is_empty(),
@@ -583,6 +547,7 @@ pub fn test_述語の表面間同値性_受理と全真理値の遷移が一致�
                     for diagnosis in [&yaml, &lua] {
                         let workflow = diagnosis.workflow.as_ref().unwrap().load(&mut releashd::test_support::integration::workflow::new_definition_id).unwrap();
                         let sequence = workflow.entry_node().unwrap().sequence().unwrap();
+                        // When
                         let target = route_in_scope(
                             &workflow,
                             sequence,
@@ -591,6 +556,7 @@ pub fn test_述語の表面間同値性_受理と全真理値の遷移が一致�
                             &HashMap::new(),
                         )
                         .unwrap();
+                        // Then
                         assert_eq!(
                             target,
                             RouteDecision::TransitionTo(
@@ -623,9 +589,10 @@ pub fn test_述語の表面間同値性_空と型とrequiredとpathの診断が�
         ("{or: [passed, passed.flag]}", "r.any{ judge.passed, judge.passed.flag }"),
         ("{or: [passed, {and: [details.text, details.optional, details.unknown]}]}", "r.any{ judge.passed, r.all{ judge.details.text, judge.details.optional, judge.details.unknown } }"),
     ] {
+        // When
         let yaml = diagnose_workflow_source(&predicate_yaml(yaml_on), None);
-        let lua = diagnose_lua_workflow_source("predicate-routing.lua", &predicate_lua(lua_on), directory.path(), directory.path(), None);
-        // When / Then
+        let lua = diagnose_lua_workflow_source("predicate-routing.lua", &predicate_lua(lua_on), directory.path(), None);
+        // Then
         assert!(yaml.has_errors(), "{yaml_on}");
         assert!(lua.has_errors(), "{lua_on}");
         let signature = |diagnosis: &WorkflowSourceDiagnostics| diagnosis.diagnostics.iter().map(|diagnostic| (diagnostic.code.clone(), diagnostic.stage, diagnostic.message.clone())).collect::<Vec<_>>();
@@ -904,13 +871,8 @@ pub fn test_completion診断_yamlとluaの同じ誤りはcode_stageと各表面�
             let yaml_source = format!("name: completion\ndescription: test\nnodes:\n{body}\n");
             // When
             let yaml = diagnose_workflow_source(&yaml_source, None);
-            let lua = diagnose_lua_workflow_source(
-                "completion.lua",
-                &lua_source,
-                directory.path(),
-                directory.path(),
-                None,
-            );
+            let lua =
+                diagnose_lua_workflow_source("completion.lua", &lua_source, directory.path(), None);
             // Then
             let lua_message = match message {
                 "completion map contains an unsupported key" => {
@@ -961,7 +923,7 @@ pub fn test_completion診断_全node種別でyamlとluaが同じ要求の有無�
             let lua_source = format!("local r = require('releash')\nlocal f = require('facets')\nreturn r.workflow{{ name = 'completion', description = 'test', main = {} }}", lua_kind.replace("%COMPLETION%", lua_completion));
             // When
             let yaml = diagnose_workflow_source(&yaml_source, None);
-            let lua = diagnose_lua_workflow_source("completion.lua", &lua_source, directory.path(), directory.path(), None);
+            let lua = diagnose_lua_workflow_source("completion.lua", &lua_source, directory.path(), None);
             // Then
             assert!(yaml.diagnostics.is_empty(), "{:?}", yaml.diagnostics);
             assert!(lua.diagnostics.is_empty(), "{:?}", lua.diagnostics);
@@ -998,13 +960,7 @@ return r.workflow{{name = 'isolation', description = 'test', main = r.sequence{{
         // When
         let diagnoses = [
             diagnose_workflow_source(&yaml, None),
-            diagnose_lua_workflow_source(
-                "isolation.lua",
-                &lua,
-                directory.path(),
-                directory.path(),
-                None,
-            ),
+            diagnose_lua_workflow_source("isolation.lua", &lua, directory.path(), None),
         ];
 
         // Then
@@ -1050,15 +1006,16 @@ pub fn test_隔離定義_値域外のyaml値とluaの文字列や他のhandleを
             "{value}"
         );
     }
+
+    // Given
     for value in ["'isolated'", "42", "true", "{}", "r.provider.codex"] {
         let source = format!("local r = require('releash')\nreturn r.workflow{{name = 'invalid', description = 'test', main = r.command{{command = 'true', worktree = {value}}}}}");
-        let diagnosis = diagnose_lua_workflow_source(
-            "invalid.lua",
-            &source,
-            directory.path(),
-            directory.path(),
-            None,
-        );
+
+        // When
+        let diagnosis =
+            diagnose_lua_workflow_source("invalid.lua", &source, directory.path(), None);
+
+        // Then
         assert!(diagnosis.workflow.is_none(), "{value}");
         assert!(
             diagnosis
@@ -1093,13 +1050,7 @@ return r.workflow{name = 'references', description = 'test', main = r.sequence{c
     // When
     let diagnoses = [
         diagnose_workflow_source(yaml, None),
-        diagnose_lua_workflow_source(
-            "references.lua",
-            lua,
-            directory.path(),
-            directory.path(),
-            None,
-        ),
+        diagnose_lua_workflow_source("references.lua", lua, directory.path(), None),
     ];
 
     // Then
@@ -1331,7 +1282,6 @@ return r.workflow{{
                 "permission.lua",
                 &lua,
                 tmp.path(),
-                tmp.path(),
                 Some("permission"),
             );
             // Then
@@ -1358,22 +1308,24 @@ return r.workflow{{
 
     #[test]
     pub fn test_診断_yamlとluaのsession_permission_4値をerrorなしで受理する() {
+        // Given
         let tmp = TempDir::new().unwrap();
         setup_facet(tmp.path(), "instructions", "test", "test instruction");
 
         for permission in ["manual", "auto", "bypass", "read-only"] {
+            // When
             let yaml = diagnose_workflow_source(&permission_yaml(permission), Some("permission"));
-            assert!(
-                !yaml.has_errors(),
-                "YAML {permission} produced diagnostics: {:?}",
-                yaml.diagnostics
-            );
             let lua = diagnose_lua_workflow_source(
                 "permission.lua",
                 &permission_lua(permission),
                 tmp.path(),
-                tmp.path(),
                 Some("permission"),
+            );
+            // Then
+            assert!(
+                !yaml.has_errors(),
+                "YAML {permission} produced diagnostics: {:?}",
+                yaml.diagnostics
             );
             assert!(
                 !lua.has_errors(),
@@ -1385,18 +1337,20 @@ return r.workflow{{
 
     #[test]
     pub fn test_診断_yamlとluaの不正permissionは同じwfs002でfield位置を示す() {
+        // Given
         let tmp = TempDir::new().unwrap();
         setup_facet(tmp.path(), "instructions", "test", "test instruction");
 
         for invalid in ["unknown", "acceptEdits", "danger-full-access"] {
+            // When
             let yaml = diagnose_workflow_source(&permission_yaml(invalid), Some("permission"));
             let lua = diagnose_lua_workflow_source(
                 "permission.lua",
                 &permission_lua(invalid),
                 tmp.path(),
-                tmp.path(),
                 Some("permission"),
             );
+            // Then
             let yaml_item = yaml.diagnostics.first().unwrap();
             let lua_item = lua.diagnostics.first().unwrap();
 
@@ -1416,17 +1370,19 @@ return r.workflow{{
 
     #[test]
     pub fn test_診断_yamlとluaの非文字列permissionは同じwfs002でfield位置を示す() {
+        // Given
         let tmp = TempDir::new().unwrap();
         setup_facet(tmp.path(), "instructions", "test", "test instruction");
 
+        // When
         let yaml = diagnose_workflow_source(&permission_yaml("5"), Some("permission"));
         let lua = diagnose_lua_workflow_source(
             "permission.lua",
             &permission_lua_value("5"),
             tmp.path(),
-            tmp.path(),
             Some("permission"),
         );
+        // Then
         let yaml_item = yaml.diagnostics.first().unwrap();
         let lua_item = lua.diagnostics.first().unwrap();
 
@@ -1444,9 +1400,11 @@ return r.workflow{{
 
     #[test]
     pub fn test_診断_childrenインラインsessionの不正permissionはtop_levelとluaに一致する() {
+        // Given
         let tmp = TempDir::new().unwrap();
         setup_facet(tmp.path(), "instructions", "test", "test instruction");
 
+        // When
         let top_level =
             diagnose_workflow_source(&permission_yaml("acceptEdits"), Some("permission"));
         let inline_child = diagnose_workflow_source(
@@ -1461,10 +1419,10 @@ return r.workflow{{
             "permission.lua",
             &inline_child_permission_lua("acceptEdits"),
             tmp.path(),
-            tmp.path(),
             Some("permission"),
         );
 
+        // Then
         let top_level_item = top_level.diagnostics.first().unwrap();
         let inline_child_item = inline_child.diagnostics.first().unwrap();
         let named_inline_child_item = named_inline_child.diagnostics.first().unwrap();
@@ -2060,7 +2018,8 @@ nodes:
     }
 
     #[test]
-    pub fn reference_diagnostics_ignore_unreferenced_broken_facet_inventory() {
+    pub fn test_参照診断_参照しない種類のファセット一覧が壊れていても成功する() {
+        // Given
         let tmp = TempDir::new().unwrap();
         fs::write(tmp.path().join("policies"), "not a directory").unwrap();
         setup_facet(tmp.path(), "knowledge", "known", "known content");
@@ -2081,13 +2040,17 @@ nodes:
             ..Default::default()
         };
 
-        let diagnostics = diagnose_workflow_facet_references(&workflow, tmp.path()).unwrap();
+        // When
+        let diagnostics =
+            diagnose_workflow_facet_references(&Default::default(), &workflow, tmp.path()).unwrap();
 
+        // Then
         assert!(diagnostics.is_empty());
     }
 
     #[test]
-    pub fn reference_diagnostics_propagate_referenced_broken_facet_inventory_error() {
+    pub fn test_参照診断_参照する種類のファセット一覧を読めないと入出力エラーを返す() {
+        // Given
         let tmp = TempDir::new().unwrap();
         fs::write(tmp.path().join("policies"), "not a directory").unwrap();
         let workflow = WorkflowDefinitionYaml {
@@ -2107,8 +2070,11 @@ nodes:
             ..Default::default()
         };
 
-        let error = diagnose_workflow_facet_references(&workflow, tmp.path()).unwrap_err();
+        // When
+        let error = diagnose_workflow_facet_references(&Default::default(), &workflow, tmp.path())
+            .unwrap_err();
 
+        // Then
         assert!(matches!(
             error,
             releashd::test_support::integration::workflow::FacetError::Io(_)
@@ -2116,7 +2082,8 @@ nodes:
     }
 
     #[test]
-    pub fn reference_diagnostics_short_circuit_broken_inventory_for_builtin_facet() {
+    pub fn test_参照診断_組み込みファセットなら一覧を読めなくても成功する() {
+        // Given
         let tmp = TempDir::new().unwrap();
         fs::write(tmp.path().join("knowledge"), "not a directory").unwrap();
         let workflow = WorkflowDefinitionYaml {
@@ -2136,8 +2103,11 @@ nodes:
             ..Default::default()
         };
 
-        let diagnostics = diagnose_workflow_facet_references(&workflow, tmp.path()).unwrap();
+        // When
+        let diagnostics =
+            diagnose_workflow_facet_references(&Default::default(), &workflow, tmp.path()).unwrap();
 
+        // Then
         assert!(diagnostics.is_empty());
     }
 
@@ -2975,10 +2945,7 @@ nodes:
 
         // Then
         let usages = report.facet_usage.get("policy/coding").unwrap();
-        for (workflow, node) in [
-            ("02_implement-existing-spec", "implement_task"),
-            ("05_review-fix", "implement_fix_plan"),
-        ] {
+        for (workflow, node) in [("simple", "implement"), ("review-fix", "fix")] {
             assert!(usages.iter().any(|usage| usage.workflow_name == workflow
                 && usage.node_name == node
                 && usage.slot == "policy"));
@@ -3329,8 +3296,10 @@ nodes:
     }
 
     #[test]
-    pub fn lua_and_yaml_domain_errors_keep_the_same_diagnostic_identity() {
+    pub fn test_コマンドの診断_空のコマンドはluaとyamlで同じエラーになる() {
+        // Given
         let tmp = TempDir::new().unwrap();
+        // When
         let yaml = diagnose_workflow_source(
             r#"
 name: review
@@ -3351,9 +3320,9 @@ return r.workflow{
 }
 "#,
             tmp.path(),
-            tmp.path(),
             Some("review"),
         );
+        // Then
         let yaml_error = yaml
             .diagnostics
             .iter()
@@ -3375,8 +3344,10 @@ return r.workflow{
     }
 
     #[test]
-    pub fn test_command_env_yamlとluaが同じworkflow_definitionになる() {
+    pub fn test_コマンドの環境変数_yamlとluaが同じworkflow_definitionになる() {
+        // Given
         let tmp = TempDir::new().unwrap();
+        // When
         let yaml = diagnose_workflow_source(
             r#"name: env-equivalence
 description: env equivalence
@@ -3426,17 +3397,18 @@ return r.workflow{
 }
 "#,
             tmp.path(),
-            tmp.path(),
             Some("env-equivalence"),
         );
 
+        // Then
         assert!(!yaml.has_errors(), "{:?}", yaml.diagnostics);
         assert!(!lua.has_errors(), "{:?}", lua.diagnostics);
         assert_eq!(yaml.workflow, lua.workflow);
     }
 
     #[test]
-    pub fn test_command_env_yamlとluaが同じ参照error_codeを返す() {
+    pub fn test_コマンドの環境変数_yamlとluaが同じ参照error_codeを返す() {
+        // Given
         let tmp = TempDir::new().unwrap();
         let cases = [
             (
@@ -3587,14 +3559,15 @@ return r.workflow{
         ];
 
         for (name, yaml_source, lua_source, expected_code) in cases {
+            // When
             let yaml = diagnose_workflow_source(yaml_source, Some(name));
             let lua = diagnose_lua_workflow_source(
                 &format!("{name}.lua"),
                 lua_source,
                 tmp.path(),
-                tmp.path(),
                 Some(name),
             );
+            // Then
             assert!(yaml.has_errors(), "{name}: {:?}", yaml.diagnostics);
             assert!(lua.has_errors(), "{name}: {:?}", lua.diagnostics);
             let expected_stage = expected_stage_for_code(expected_code);
@@ -3616,7 +3589,8 @@ return r.workflow{
     }
 
     #[test]
-    pub fn test_command_env_command以外のnodeとenvというnode名を拒否する() {
+    pub fn test_コマンドの環境変数_command以外のnodeとenvというnode名を拒否する() {
+        // Given
         let tmp = TempDir::new().unwrap();
         for (kind, body, lua_node) in [
             (
@@ -3638,7 +3612,9 @@ return r.workflow{
             let source = format!(
                 "name: {kind}-env\ndescription: invalid env\nnodes:\n  main:\n    {body}\n  worker:\n    command: true\n"
             );
+            // When
             let diagnosis = diagnose_workflow_source(&source, None);
+            // Then
             assert!(
                 diagnosis
                     .diagnostics
@@ -3649,15 +3625,16 @@ return r.workflow{
             );
             assert!(diagnosis.workflow.is_none());
 
+            // When
             let lua = diagnose_lua_workflow_source(
                 &format!("{kind}-env.lua"),
                 &format!(
                     "local r = require(\"releash\")\nreturn r.workflow{{ name = \"{kind}-env\", description = \"invalid env\", main = {lua_node} }}"
                 ),
                 tmp.path(),
-                tmp.path(),
                 Some(&format!("{kind}-env")),
             );
+            // Then
             assert!(
                 lua.diagnostics.iter().any(|item| item.code == "WFS002"),
                 "{kind}: {:?}",
@@ -3668,26 +3645,29 @@ return r.workflow{
 
         for reserved_name in ["env", "session"] {
             let workflow_name = format!("{reserved_name}-node-name");
+            // When
             let node_name = diagnose_workflow_source(
                 &format!(
                     "name: {workflow_name}\ndescription: reserved node name\nnodes:\n  main:\n    command: true\n  {reserved_name}:\n    command: true\n"
                 ),
                 None,
             );
+            // Then
             assert!(node_name.diagnostics.iter().any(|item| {
                 item.code == "WFR004" && item.node_name.as_deref() == Some(reserved_name)
             }));
             assert!(node_name.workflow.is_none());
 
+            // When
             let lua_node_name = diagnose_lua_workflow_source(
                 &format!("{workflow_name}.lua"),
                 &format!(
                     "local r = require(\"releash\")\nlocal child = r.command{{ name = \"{reserved_name}\", command = \"true\" }}\nreturn r.workflow{{\n  name = \"{workflow_name}\", description = \"reserved node name\",\n  main = r.sequence{{ children = {{ r.child{{ node = child }} }} }},\n}}\n"
                 ),
                 tmp.path(),
-                tmp.path(),
                 Some(&workflow_name),
             );
+            // Then
             assert!(lua_node_name
                 .diagnostics
                 .iter()
@@ -3731,12 +3711,8 @@ return r.workflow{
         .unwrap();
 
         // When
-        let loaded = load_workflows_in_scope(
-            tmp.path(),
-            tmp.path(),
-            DiagnosticScope::ReachableFromDirectory,
-        )
-        .unwrap();
+        let loaded =
+            load_workflows_in_scope(tmp.path(), DiagnosticScope::ReachableFromDirectory).unwrap();
         let report = diagnose_directory(tmp.path()).unwrap();
 
         // Then
@@ -3745,11 +3721,11 @@ return r.workflow{
                 .iter()
                 .find(|(workflow_name, _)| workflow_name == name)
                 .unwrap_or_else(|| panic!("{name} の診断 load 結果"));
-            let Ok((workflow, source_diagnostics, _)) = result else {
+            let Ok(loaded) = result else {
                 panic!("{name} は診断時に正常 load されるべき: {result:?}");
             };
-            assert_eq!(workflow.name, name);
-            assert!(source_diagnostics.is_empty(), "{source_diagnostics:?}");
+            assert_eq!(loaded.workflow.name, name);
+            assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
             assert!(!report.items.iter().any(|item| {
                 item.workflow_name.as_deref() == Some(name) && item.severity == Severity::Error
             }));
@@ -3804,12 +3780,8 @@ return r.workflow{
         .unwrap();
 
         // When
-        let loaded = load_workflows_in_scope(
-            tmp.path(),
-            tmp.path(),
-            DiagnosticScope::ReachableFromDirectory,
-        )
-        .unwrap();
+        let loaded =
+            load_workflows_in_scope(tmp.path(), DiagnosticScope::ReachableFromDirectory).unwrap();
         let report = diagnose_directory(tmp.path()).unwrap();
 
         // Then
@@ -3831,25 +3803,26 @@ return r.workflow{
             .iter()
             .find(|(name, _)| name == "healthy")
             .expect("healthy の診断 load 結果");
-        let Ok((healthy, source_diagnostics, _)) = healthy_result else {
+        let Ok(loaded) = healthy_result else {
             panic!("healthy は正常 load されるべき: {healthy_result:?}");
         };
-        assert_eq!(healthy.name, "healthy");
-        assert!(source_diagnostics.is_empty(), "{source_diagnostics:?}");
+        assert_eq!(loaded.workflow.name, "healthy");
+        assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
         assert!(!report.items.iter().any(|item| {
             item.workflow_name.as_deref() == Some("healthy") && item.severity == Severity::Error
         }));
     }
 
     #[test]
-    pub fn lua_component_error_uses_workflow_relative_source_and_line() {
+    pub fn test_lua診断_部品のエラーは定義からの相対パスと行を指す() {
+        // Given
         let tmp = TempDir::new().unwrap();
         std::fs::write(
             tmp.path().join("component.lua"),
             r#"
 local r = require("releash")
 return function()
-  local child = r.command{ command = "echo" }
+  local child = r.command{ command = "" }
   local invalid = child.missing
   return child
 end
@@ -3857,6 +3830,7 @@ end
         )
         .unwrap();
 
+        // When
         let diagnosis = diagnose_lua_workflow_source(
             "review.lua",
             r#"
@@ -3866,22 +3840,23 @@ return require("releash").workflow{
 }
 "#,
             tmp.path(),
-            tmp.path(),
             Some("review"),
         );
+        // Then
         let diagnostic = diagnosis
             .diagnostics
             .iter()
-            .find(|item| item.code == "WFR003")
+            .find(|item| item.code == "WFS006")
             .expect("component reference diagnostic");
         let span = diagnostic.span.as_ref().expect("component source span");
 
         assert_eq!(span.source.as_deref(), Some("component.lua"));
-        assert_eq!(span.start_line, 5);
+        assert_eq!(span.start_line, 4);
     }
 
     #[test]
     pub fn test_多段参照診断_yamlとluaでcode_stage_messageが一致する() {
+        // Given
         let tmp = TempDir::new().unwrap();
         let cases = [
             (
@@ -4563,14 +4538,15 @@ return r.workflow{ name = "items-non-object", description = "items non-object", 
         ];
 
         for (name, code, yaml_source, lua_source) in cases {
+            // When
             let yaml = diagnose_workflow_source(yaml_source, Some(name));
             let lua = diagnose_lua_workflow_source(
                 &format!("{name}.lua"),
                 lua_source,
                 tmp.path(),
-                tmp.path(),
                 Some(name),
             );
+            // Then
             let yaml_item = yaml
                 .diagnostics
                 .iter()
@@ -4611,4 +4587,301 @@ fn test_診断_builtin由来だけにwfi000を付ける() {
             builtin.name
         );
     }
+}
+
+fn assert_same_diagnostics(lua: &WorkflowSourceDiagnostics, yaml: &WorkflowSourceDiagnostics) {
+    let mut expected = yaml.diagnostics.iter().collect::<Vec<_>>();
+    for item in &lua.diagnostics {
+        let index = expected
+            .iter()
+            .position(|other| {
+                item.code == other.code
+                    && item.stage == other.stage
+                    && item.message == other.message
+                    && item.severity == other.severity
+            })
+            .unwrap_or_else(|| panic!("Lua: {item:?}, YAML: {expected:?}"));
+        expected.swap_remove(index);
+    }
+    assert!(expected.is_empty(), "{expected:?}");
+}
+
+#[test]
+fn test_lua診断_別のsequenceの子への遷移と空のcommandを各builder行で報告する() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let source = r#"local r=require('releash')
+local a=r.command{name='inner_a',command='true'}
+local b=r.command{name='inner_b',command='true'}
+local group=r.sequence{name='group',children={r.child{node=a,rules={}},r.child{node=b,rules={}}}}
+local first=r.command{name='first',command=''}
+local main=r.sequence{children={r.child{node=first,rules={r.next(b)}},r.child{node=group}}}
+return r.workflow{name='sample',description='test',main=main}"#;
+    let yaml="name: sample\ndescription: test\nnodes:\n  main: {sequence: {children: [{first: {rules: [{next: inner_b}]}}, group]}}\n  first: {command: ''}\n  group: {sequence: {children: [{inner_a: {rules: []}}, {inner_b: {rules: []}}]}}\n  inner_a: {command: 'true'}\n  inner_b: {command: 'true'}";
+    // When
+    let lua = diagnose_lua_workflow_source("sample.lua", source, dir.path(), Some("sample"));
+    let expected = diagnose_workflow_source(yaml, None);
+    // Then
+    assert_eq!(lua.diagnostics.len(), 4, "{:?}", lua.diagnostics);
+    assert_eq!(expected.diagnostics.len(), 4);
+    assert_same_diagnostics(&lua, &expected);
+    for item in lua.diagnostics {
+        let line = match (item.code.as_str(), item.node_name.as_deref()) {
+            ("WFC006" | "WFC001", Some("group")) => 4,
+            ("WFC001", Some("inner_b")) => 3,
+            ("WFS006", Some("first")) => 5,
+            _ => panic!("{item:?}"),
+        };
+        assert_eq!(item.span.unwrap().start_line, line);
+    }
+}
+
+#[test]
+fn test_facet診断_欠損参照はluaだけsessionの行を持つ() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.lua"),"local r=require('releash')\nlocal f=require('facets')\nlocal main=r.session{provider=r.provider.codex,facets={policy=f.policy.missing}}\nreturn r.workflow{name='a',description='test',main=main}").unwrap();
+    std::fs::write(dir.path().join("b.yml"),"name: b\ndescription: test\nnodes:\n  main: {session: {provider: codex, facets: {policy: missing}}}").unwrap();
+    // When
+    let report =
+        releashd::test_support::integration::workflow::diagnose_directory(dir.path()).unwrap();
+    // Then
+    assert_eq!(report.items.len(), 2, "{:?}", report.items);
+    for item in report.items {
+        assert_eq!(item.code, "FAC002");
+        assert_eq!(item.stage, DiagnosticStage::Resolve);
+        assert_eq!(item.node_name.as_deref(), Some("main"));
+        assert_eq!(item.field.as_deref(), Some("policy"));
+        assert_eq!(
+            item.span.map(|s| s.start_line),
+            (item.workflow_name.as_deref() == Some("a")).then_some(3)
+        );
+    }
+}
+
+#[test]
+fn test_lua変換_同名の遷移先を区別し配列を含む無名contractを共有する() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let source = r#"local r=require('releash')
+local function result(name)
+ return r.schema.object{name=name,properties={files=r.schema.array{items=r.schema.object{properties={path=r.schema.string{}}}}}}
+end
+local a=r.command{name='work',command='first',artifact=result()}
+local b=r.command{name='work',command='second',artifact=result()}
+local c=r.command{name='endnode',command='last',artifact=result('named')}
+local main=r.sequence{children={r.child{node=a,rules={r.next(b)}},r.child{node=b,rules={r.next(c)}}}}
+return r.workflow{name='sample',description='test',main=main}"#;
+    // When
+    let result = diagnose_lua_workflow_source("sample.lua", source, dir.path(), None);
+    // Then
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let wf = result.workflow.unwrap();
+    let children = &wf.root_sequence().unwrap().children;
+    assert_ne!(children[0].name, children[1].name);
+    let first = wf.node_by_name(&children[0].name).unwrap();
+    let second = wf.node_by_name(&children[1].name).unwrap();
+    assert!(first.artifact.is_some());
+    assert_eq!(first.artifact, second.artifact);
+    assert_ne!(first.artifact, wf.node_by_name("endnode").unwrap().artifact);
+}
+
+#[test]
+fn test_lua診断_同名の契約をyamlと同じ診断で拒否する() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let source = r#"local r=require('releash')
+local a=r.schema.object{name='out',properties={p=r.schema.string{}}}
+local b=r.schema.object{name='out',properties={q=r.schema.string{}}}
+local first=r.command{name='first',command='true',artifact=a}
+local second=r.command{name='second',command='true',artifact=b}
+local main=r.sequence{children={r.child{node=first},r.child{node=second}}}
+return r.workflow{name='sample',description='test',main=main}"#;
+    let compact = "name: sample\ndescription: test\nschemas:\n  out: {type: object, properties: {p: string}}\n  out: {type: object, properties: {q: string}}\nnodes:\n  main: {sequence: {children: [first, second]}}\n  first: {command: 'true', artifact: out}\n  second: {command: 'true', artifact: out}";
+    let yaml = r#"name: sample
+description: test
+schemas:
+  out:
+    properties:
+      q: string
+    type: object
+  out:
+    properties:
+      p: string
+    type: object
+nodes:
+  main: {sequence: {children: [first, second]}}
+  first: {command: 'true', artifact: out}
+  second: {command: 'true', artifact: out}
+"#;
+    // When
+    let lua = diagnose_lua_workflow_source("sample.lua", source, dir.path(), Some("sample"));
+    let expected = diagnose_workflow_source(yaml, None);
+    let compact_result = diagnose_workflow_source(compact, None);
+    // Then
+    assert!(expected.has_errors(), "{expected:?}");
+    assert_same_diagnostics(&lua, &expected);
+    assert_eq!(lua.diagnostics.len(), compact_result.diagnostics.len());
+    for (item, other) in lua.diagnostics.iter().zip(compact_result.diagnostics) {
+        assert!(item.node_name.is_none());
+        let span = item.span.as_ref().unwrap();
+        assert_eq!(span.source.as_deref(), Some("sample.lua"));
+        assert_eq!(span.start_line, 6);
+        assert_eq!(item.code, other.code);
+        assert_eq!(item.stage, other.stage);
+        assert_eq!(item.severity, other.severity);
+        for message in [&item.message, &other.message] {
+            assert!(message.contains("duplicate mapping key: out"), "{message}");
+        }
+    }
+}
+
+#[test]
+fn test_起点の診断_luaの必須引数の省略とyamlの起点欠落を区別する() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let source = "local r=require('releash')\nreturn r.workflow{name='sample',description='test'}";
+    let yaml = "name: sample\ndescription: test\nnodes:\n  other: {command: 'true'}";
+    // When
+    let lua = diagnose_lua_workflow_source("sample.lua", source, dir.path(), Some("sample"));
+    let yaml = diagnose_workflow_source(yaml, None);
+    // Then
+    assert_eq!(lua.diagnostics.len(), 1);
+    let item = &lua.diagnostics[0];
+    assert_eq!(item.code, "WFS002");
+    assert_eq!(item.stage, DiagnosticStage::ParseShape);
+    assert_eq!(item.field.as_deref(), Some("main"));
+    assert!(
+        yaml.diagnostics
+            .iter()
+            .any(|d| d.code == "WFR006" && d.stage == DiagnosticStage::Resolve),
+        "{yaml:?}"
+    );
+}
+
+#[test]
+fn test_lua診断_明示名が無名の子の内部名と重なってもyamlの名前検査に委ねる() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let source = r#"local r=require('releash')
+local first=r.command{name='main#1',command='true'}
+local second=r.command{command='true'}
+return r.workflow{name='sample',description='test',main=r.sequence{children={r.child{node=first},r.child{node=second}}}}"#;
+    let yaml = r#"name: sample
+description: test
+nodes:
+  main: {sequence: {children: ['main#1', {command: 'true'}]}}
+  'main#1': {command: 'true'}
+"#;
+    // When
+    let lua = diagnose_lua_workflow_source("sample.lua", source, dir.path(), None);
+    let expected = diagnose_workflow_source(yaml, None);
+    // Then
+    assert!(expected.has_errors());
+    assert_same_diagnostics(&lua, &expected);
+}
+
+#[test]
+fn test_lua診断_無名の子の環境変数名が不正なら子の宣言行を指す() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let source = r#"local r=require('releash')
+local text=r.input('text')
+local child=r.command{command='true',input={text},env={['BAD-NAME']=text}}
+local main=r.sequence{children={r.child{node=child}}}
+return r.workflow{name='sample',description='test',main=main}"#;
+    let yaml = r#"name: sample
+description: test
+nodes:
+  main:
+    sequence:
+      children:
+        - command: 'true'
+          input: [text]
+          env: {BAD-NAME: text}
+"#;
+    // When
+    let lua = diagnose_lua_workflow_source("sample.lua", source, dir.path(), None);
+    let expected = diagnose_workflow_source(yaml, None);
+    // Then
+    assert_same_diagnostics(&lua, &expected);
+    assert_eq!(lua.diagnostics.len(), 1);
+    let item = &lua.diagnostics[0];
+    assert_eq!(item.node_name.as_deref(), Some("main#0"));
+    let span = item.span.as_ref().unwrap();
+    assert_eq!(span.source.as_deref(), Some("sample.lua"));
+    assert_eq!(span.start_line, 3);
+}
+
+fn workflow_with_two_contracts(second: &str) -> String {
+    format!(
+        r#"local r=require('releash')
+local a=r.schema.object{{properties={{p=r.schema.string{{}}}}}}
+local b=r.schema.object{{{second}}}
+local first=r.command{{name='first',command='true',artifact=a}}
+local second=r.command{{name='second',command='true',artifact=b}}
+return r.workflow{{name='sample',description='test',main=r.sequence{{children={{r.child{{node=first}},r.child{{node=second}}}}}}}}"#
+    )
+}
+
+#[test]
+fn test_lua契約_中身の異なる無名契約を別々に登録する() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let source = workflow_with_two_contracts("properties={q=r.schema.string{}}");
+    // When
+    let result = diagnose_lua_workflow_source("sample.lua", &source, dir.path(), None);
+    // Then
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let wf = result.workflow.unwrap();
+    assert_eq!(wf.schemas.len(), 2);
+    let a = wf.node_by_name("first").unwrap().artifact.as_ref().unwrap();
+    let b = wf
+        .node_by_name("second")
+        .unwrap()
+        .artifact
+        .as_ref()
+        .unwrap();
+    assert_ne!(a, b);
+    assert_ne!(wf.schemas[a], wf.schemas[b]);
+}
+
+#[test]
+fn test_lua契約_生成名に重なる明示名を保ち無名契約に別の名前を付ける() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let source = workflow_with_two_contracts("name='schema-1',properties={p=r.schema.string{}}");
+    // When
+    let result = diagnose_lua_workflow_source("sample.lua", &source, dir.path(), None);
+    // Then
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let wf = result.workflow.unwrap();
+    assert_eq!(wf.schemas.len(), 2);
+    let a = wf.node_by_name("first").unwrap().artifact.as_ref().unwrap();
+    let b = wf
+        .node_by_name("second")
+        .unwrap()
+        .artifact
+        .as_ref()
+        .unwrap();
+    assert_ne!(a, b);
+    assert_eq!(b, "schema-1");
+    assert_eq!(wf.schemas[a], wf.schemas[b]);
+}
+
+#[test]
+fn test_lua契約_配列の要素と子の入力に別々に作った同じ無名契約を使える() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let source = r#"local r=require('releash')
+local function topic() return r.schema.object{properties={label=r.schema.string{}},required={'label'}} end
+local scan=r.command{command='scan',artifact=r.schema.object{properties={topics=r.schema.array{items=topic()}},required={'topics'}}}
+local worker=r.command{command='work',input={r.input('topic',topic())}}
+local spread=r.fanout{items=scan.topics,children={r.child{node=worker,inputs={topic=r.items}}}}
+return r.workflow{name='sample',description='test',main=r.sequence{children={r.child{node=scan},r.child{node=spread}}}}"#;
+    // When
+    let result = diagnose_lua_workflow_source("sample.lua", source, dir.path(), None);
+    // Then
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    assert_eq!(result.workflow.unwrap().schemas.len(), 2);
 }

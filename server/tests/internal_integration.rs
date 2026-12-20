@@ -134,8 +134,6 @@ mod adaptor_gateway_workflow_facet;
 mod adaptor_gateway_workflow_facet_repository;
 #[path = "internal/adaptor_gateway_workflow_fact_log.rs"]
 mod adaptor_gateway_workflow_fact_log;
-#[path = "internal/adaptor_gateway_workflow_lua_field_span.rs"]
-mod adaptor_gateway_workflow_lua_field_span;
 #[path = "internal/adaptor_gateway_workflow_lua_mod.rs"]
 mod adaptor_gateway_workflow_lua_mod;
 #[path = "internal/adaptor_gateway_workflow_lua_stubs.rs"]

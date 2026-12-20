@@ -12,8 +12,9 @@ use crate::domain::provider_lifecycle::ProviderKind;
 use crate::domain::workflow::value_objects::{
     is_reserved_node_name, ChildEntry, CommandSpec, EnvironmentVariableName, FacetRefs, FanoutSpec,
     InputParam, InputParameterRef, InputSourceRef, ItemsSource, NodeCompletion, NodeDefinition,
-    NodeKind, NodeNamespace, Predicate, Rule, SchemaDef, SequenceSpec, SessionLifetime,
-    SessionPermission, SessionSpec, WorkflowDefinitionContent, WorktreeMode, MAIN_ENTRY_NODE_NAME,
+    NodeKind, NodeNamespace, NodeNamespaceError, Predicate, Rule, SchemaDef, SequenceSpec,
+    SessionLifetime, SessionPermission, SessionSpec, WorkflowDefinitionContent, WorktreeMode,
+    MAIN_ENTRY_NODE_NAME,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -909,7 +910,10 @@ impl CatalogNormalizer {
     where
         E: de::Error,
     {
-        self.namespace.register(name).map(|_| ()).map_err(E::custom)
+        self.namespace
+            .register_explicit(name)
+            .map(|_| ())
+            .map_err(|error: NodeNamespaceError| E::custom(error))
     }
 
     fn normalize_children<E>(

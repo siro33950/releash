@@ -105,7 +105,7 @@ nodes:
 
 - 種類を決める field が無い、または2つ以上あると `WFS003` になります。
 - Node の直下に `inputs` / `rules` を書くと `WFS007` になります。これらは Sequence / Fanout の children のエントリに書きます。
-- Sequence / Fanout に `artifact` を書くと、Sequence では `WFS008`、Fanout では `WFT004` になります。
+- Sequence / Fanout に `artifact` を書くと `WFS008` です。
 
 ## session
 

@@ -39,6 +39,13 @@ impl YamlSpanMap {
         Ok(map)
     }
 
+    pub(super) fn positions(&self) -> impl Iterator<Item = (&str, &DiagnosticSpan)> {
+        self.key_spans
+            .iter()
+            .chain(&self.value_spans)
+            .map(|(path, span)| (path.as_str(), span))
+    }
+
     pub(crate) fn value_span(&self, path: &str) -> Option<DiagnosticSpan> {
         self.value_spans.get(path).cloned()
     }
@@ -48,20 +55,7 @@ impl YamlSpanMap {
     }
 
     pub(crate) fn nearest_span(&self, path: &str) -> Option<DiagnosticSpan> {
-        let mut current = path.to_string();
-        loop {
-            if let Some(span) = self
-                .value_span(&current)
-                .or_else(|| self.key_span(&current))
-            {
-                return Some(span);
-            }
-            let Some(parent) = parent_path(&current) else {
-                break;
-            };
-            current = parent;
-        }
-        self.value_span("")
+        ancestors(path).find_map(|key| self.value_span(key).or_else(|| self.key_span(key)))
     }
 
     pub fn field_span(&self, path: &str) -> Option<DiagnosticSpan> {
@@ -150,7 +144,7 @@ fn parse_sequence(
             cursor.bump();
             return Ok(());
         }
-        parse_node(cursor, format!("{path}[{index}]"), map)?;
+        parse_node(cursor, index_path(&path, index), map)?;
         index += 1;
     }
 }
@@ -170,7 +164,7 @@ fn skip_presentation_events(cursor: &mut EventCursor<'_>) {
     }
 }
 
-fn child_path(parent: &str, key: &str) -> String {
+pub(super) fn child_path(parent: &str, key: &str) -> String {
     if parent.is_empty() {
         key.to_string()
     } else {
@@ -178,17 +172,22 @@ fn child_path(parent: &str, key: &str) -> String {
     }
 }
 
-fn parent_path(path: &str) -> Option<String> {
+pub(super) fn index_path(parent: &str, index: usize) -> String {
+    format!("{parent}[{index}]")
+}
+
+pub(super) fn ancestors(path: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(Some(path), |path| parent_path(path))
+}
+
+fn parent_path(path: &str) -> Option<&str> {
     if path.is_empty() {
         return None;
     }
     if let Some(prefix) = path.strip_suffix(']') {
-        let start = prefix.rfind('[')?;
-        return Some(prefix[..start].to_string());
+        return prefix.rsplit_once('[').map(|(parent, _)| parent);
     }
-    path.rsplit_once('.')
-        .map(|(parent, _)| parent.to_string())
-        .or_else(|| Some(String::new()))
+    Some(path.rsplit_once('.').map_or("", |(parent, _)| parent))
 }
 
 fn diagnostic_span(span: &ParserSpan) -> Option<DiagnosticSpan> {

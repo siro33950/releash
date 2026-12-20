@@ -376,3 +376,26 @@ fn test_session_lifetimeは指定できる値だけを受け付ける() {
         "invalid session lifetime 'Singleton'; expected one of: transient, singleton"
     );
 }
+
+#[test]
+fn test_名前空間_重複したラベルには登録済みの接尾辞を避けた名前を割り当てる() {
+    // Given
+    let mut names = NodeNamespace::default();
+    names.register("work-2").unwrap();
+    // When
+    let first = names.register_distinct("work");
+    let second = names.register_distinct("work");
+    names.register_explicit("work-4").unwrap();
+    let third = names.register_distinct("work");
+    let duplicate = names.register("work-3");
+    let explicit_duplicate = names.register_explicit("work-5");
+    let children = names.register_distinct("children");
+    // Then
+    assert_eq!(first, "work");
+    assert_eq!(second, "work-3");
+    assert_eq!(third, "work-5");
+    assert!(duplicate.is_err());
+    assert!(explicit_duplicate.is_err());
+    assert!(names.contains(&second));
+    assert_eq!(children, "children");
+}

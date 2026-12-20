@@ -56,18 +56,18 @@ pub fn resolve_workflow_by_name(
             let result = (|| {
                 let content =
                     std::fs::read_to_string(&path).map_err(super::storage::StorageError::from)?;
-                let diagnosis = super::storage::diagnose_workflow_file(
-                    &path,
-                    &content,
-                    workflows_dir,
-                    facets_base_dir,
-                );
-                let workflow = super::storage::diagnosed_workflow(diagnosis)?;
-                if workflow.name != workflow_name {
+                let diagnosis =
+                    super::storage::diagnose_workflow_file(&path, &content, workflows_dir);
+                let loaded = super::storage::diagnosed_workflow(diagnosis)?;
+                if loaded.workflow.name != workflow_name {
                     return Ok(None);
                 }
-                super::storage::resolve_and_validate_workflow_facets(&workflow, facets_base_dir)?;
-                Ok::<_, super::storage::StorageError>(Some(workflow))
+                super::storage::resolve_and_validate_workflow_facets(
+                    &loaded.workflow,
+                    facets_base_dir,
+                    &loaded.node_spans,
+                )?;
+                Ok::<_, super::storage::StorageError>(Some(loaded.workflow))
             })();
             match result {
                 Ok(Some(workflow)) => matches.push((path.display().to_string(), workflow)),

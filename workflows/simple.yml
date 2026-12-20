@@ -1,0 +1,40 @@
+name: simple
+description: 小規模な変更を実装して検証する。
+schemas:
+  report:
+    properties:
+      summary: string
+    required:
+    - summary
+    type: object
+nodes:
+  main:
+    sequence:
+      children:
+      - implement:
+          inputs:
+            goal: request
+      - verify:
+          inputs:
+            goal: request
+            implement: implement
+  implement:
+    artifact: report
+    input:
+    - goal
+    session:
+      facets:
+        instruction: builtin-implement
+        policy: coding
+      permission: auto
+      provider: claude
+  verify:
+    artifact: report
+    input:
+    - goal
+    - implement
+    session:
+      facets:
+        instruction: builtin-verify
+      permission: auto
+      provider: claude

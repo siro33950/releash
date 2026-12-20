@@ -8,20 +8,6 @@ use crate::domain::workflow::validation::{self, ValidationError};
 use crate::domain::workflow::WorkflowDefinitionContent;
 use crate::usecase::workflow::diagnostic_dto::DiagnosticItem;
 
-const BUILTIN_01_AUTHOR_SPEC: &str = include_str!("../../../../../workflows/01_author-spec.yml");
-const BUILTIN_02_IMPLEMENT_EXISTING_SPEC: &str =
-    include_str!("../../../../../workflows/02_implement-existing-spec.yml");
-const BUILTIN_03_FULL_REVIEW: &str = include_str!("../../../../../workflows/03_full-review.yml");
-const BUILTIN_04_REVIEW_FIX_POLICY: &str =
-    include_str!("../../../../../workflows/04_review-fix-policy.yml");
-const BUILTIN_04_REVIEW_FIX_POLICY_MANUAL: &str =
-    include_str!("../../../../../workflows/04_review-fix-policy-manual.yml");
-const BUILTIN_05_REVIEW_FIX: &str = include_str!("../../../../../workflows/05_review-fix.yml");
-const BUILTIN_06_HANDLE_PR_REVIEW: &str =
-    include_str!("../../../../../workflows/06_handle-pr-review.yml");
-const BUILTIN_06_HANDLE_PR_REVIEW_MANUAL: &str =
-    include_str!("../../../../../workflows/06_handle-pr-review-manual.yml");
-
 struct BuiltinEntry {
     filename: &'static str,
     content: &'static str,
@@ -30,44 +16,29 @@ struct BuiltinEntry {
 
 const BUILTINS: &[BuiltinEntry] = &[
     BuiltinEntry {
-        filename: "01_author-spec.yml",
-        content: BUILTIN_01_AUTHOR_SPEC,
-        description: "Issue、Story、または自由文RequestからRequirements・Behavior・Designを順番に作成し、検証・検討・修正の1回パスを経て、最後に人間が完成Specをレビューする。",
+        filename: "development.yml",
+        content: include_str!("../../../../../workflows/development.yml"),
+        description: "依頼を分析し、必要な工程を選んで実行する。",
     },
     BuiltinEntry {
-        filename: "02_implement-existing-spec.yml",
-        content: BUILTIN_02_IMPLEMENT_EXISTING_SPEC,
-        description: "既存Specを入力として、並列タスク分解・fanout実装・一括検証ゲートを全Task完了までループし、Human checkpointで承認する。",
+        filename: "simple.yml",
+        content: include_str!("../../../../../workflows/simple.yml"),
+        description: "小規模な変更を実装して検証する。",
     },
     BuiltinEntry {
-        filename: "03_full-review.yml",
-        content: BUILTIN_03_FULL_REVIEW,
-        description: "既存Specを入力として、FullReview（6観点×2モデル）と検証を実行し、open Threadを提示して完了する。",
+        filename: "bugfix.yml",
+        content: include_str!("../../../../../workflows/bugfix.yml"),
+        description: "不具合を再現し、回帰テストを追加してから修正と検証を行う。",
     },
     BuiltinEntry {
-        filename: "04_review-fix-policy.yml",
-        content: BUILTIN_04_REVIEW_FIX_POLICY,
-        description: "open Review Threadの修正方針を1つのSessionで順に決定し、完了を報告する。",
+        filename: "review.yml",
+        content: include_str!("../../../../../workflows/review.yml"),
+        description: "正しさとテストの観点から並行してレビューし、指摘をまとめる。",
     },
     BuiltinEntry {
-        filename: "04_review-fix-policy-manual.yml",
-        content: BUILTIN_04_REVIEW_FIX_POLICY_MANUAL,
-        description: "open Review Threadの修正方針を1つのSessionで1件ずつ人間と合意しながら決定し、Human checkpointで承認する。",
-    },
-    BuiltinEntry {
-        filename: "05_review-fix.yml",
-        content: BUILTIN_05_REVIEW_FIX,
-        description: "決定済み方針に基づき修正計画の作成と実装を行い、open Threadが解消するまで最大5回繰り返して完了する。",
-    },
-    BuiltinEntry {
-        filename: "06_handle-pr-review.yml",
-        content: BUILTIN_06_HANDLE_PR_REVIEW,
-        description: "現在のブランチに紐づくPRの未解決review commentを取り込み、修正方針を1つのSessionで順に決定して修正し、人間の確認後にcommit、push、replyを行う。",
-    },
-    BuiltinEntry {
-        filename: "06_handle-pr-review-manual.yml",
-        content: BUILTIN_06_HANDLE_PR_REVIEW_MANUAL,
-        description: "現在のブランチに紐づくPRの未解決review commentを取り込み、修正・返信方針を1つのSessionで1件ずつ人間と合意しながら決定して修正し、確認後にcommit、push、replyを行う。",
+        filename: "review-fix.yml",
+        content: include_str!("../../../../../workflows/review-fix.yml"),
+        description: "レビューの指摘ごとに対応方針を決め、修正して再検証する。",
     },
 ];
 
@@ -173,7 +144,9 @@ pub fn load_builtin_workflow_resolved(
         filename: entry.filename,
         source: err,
     })?;
-    if let Err(err) = storage::resolve_and_validate_workflow_facets(&wf, base_facets_dir) {
+    if let Err(err) =
+        storage::resolve_and_validate_workflow_facets(&wf, base_facets_dir, &Default::default())
+    {
         return Err(match err {
             storage::StorageError::FacetResolution(source) => BuiltinError::FacetResolution {
                 filename: entry.filename,
@@ -235,6 +208,70 @@ struct BuiltinFacetEntry {
 }
 
 const BUILTIN_FACETS: &[BuiltinFacetEntry] = &[
+    BuiltinFacetEntry {
+        kind: FacetKind::Instruction,
+        key: "builtin-analyze",
+        content: include_str!("../../../../../workflows/facets/instructions/builtin-analyze.md"),
+    },
+    BuiltinFacetEntry {
+        kind: FacetKind::Instruction,
+        key: "builtin-investigate",
+        content: include_str!(
+            "../../../../../workflows/facets/instructions/builtin-investigate.md"
+        ),
+    },
+    BuiltinFacetEntry {
+        kind: FacetKind::Instruction,
+        key: "builtin-design",
+        content: include_str!("../../../../../workflows/facets/instructions/builtin-design.md"),
+    },
+    BuiltinFacetEntry {
+        kind: FacetKind::Instruction,
+        key: "builtin-implement",
+        content: include_str!("../../../../../workflows/facets/instructions/builtin-implement.md"),
+    },
+    BuiltinFacetEntry {
+        kind: FacetKind::Instruction,
+        key: "builtin-verify",
+        content: include_str!("../../../../../workflows/facets/instructions/builtin-verify.md"),
+    },
+    BuiltinFacetEntry {
+        kind: FacetKind::Instruction,
+        key: "builtin-reproduce",
+        content: include_str!("../../../../../workflows/facets/instructions/builtin-reproduce.md"),
+    },
+    BuiltinFacetEntry {
+        kind: FacetKind::Instruction,
+        key: "builtin-regression",
+        content: include_str!("../../../../../workflows/facets/instructions/builtin-regression.md"),
+    },
+    BuiltinFacetEntry {
+        kind: FacetKind::Instruction,
+        key: "builtin-fix",
+        content: include_str!("../../../../../workflows/facets/instructions/builtin-fix.md"),
+    },
+    BuiltinFacetEntry {
+        kind: FacetKind::Instruction,
+        key: "builtin-correctness",
+        content: include_str!(
+            "../../../../../workflows/facets/instructions/builtin-correctness.md"
+        ),
+    },
+    BuiltinFacetEntry {
+        kind: FacetKind::Instruction,
+        key: "builtin-coverage",
+        content: include_str!("../../../../../workflows/facets/instructions/builtin-coverage.md"),
+    },
+    BuiltinFacetEntry {
+        kind: FacetKind::Instruction,
+        key: "builtin-merge",
+        content: include_str!("../../../../../workflows/facets/instructions/builtin-merge.md"),
+    },
+    BuiltinFacetEntry {
+        kind: FacetKind::Instruction,
+        key: "builtin-decide",
+        content: include_str!("../../../../../workflows/facets/instructions/builtin-decide.md"),
+    },
     BuiltinFacetEntry {
         kind: FacetKind::Policy,
         key: "coding",

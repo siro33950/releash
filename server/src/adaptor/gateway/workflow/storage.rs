@@ -127,7 +127,6 @@ trait WorkflowDefinitionLoader {
         path: &Path,
         content: &str,
         workflows_dir: &Path,
-        facets_base_dir: &Path,
     ) -> diagnostics::WorkflowSourceDiagnostics;
 }
 
@@ -139,7 +138,6 @@ impl WorkflowDefinitionLoader for YamlWorkflowDefinitionLoader {
         path: &Path,
         content: &str,
         _workflows_dir: &Path,
-        _facets_base_dir: &Path,
     ) -> diagnostics::WorkflowSourceDiagnostics {
         diagnostics::diagnose_workflow_source(
             content,
@@ -156,7 +154,6 @@ impl WorkflowDefinitionLoader for LuaWorkflowDefinitionLoader {
         path: &Path,
         content: &str,
         workflows_dir: &Path,
-        facets_base_dir: &Path,
     ) -> diagnostics::WorkflowSourceDiagnostics {
         diagnostics::diagnose_lua_workflow_source(
             path.file_name()
@@ -164,7 +161,6 @@ impl WorkflowDefinitionLoader for LuaWorkflowDefinitionLoader {
                 .unwrap_or("<unknown>.lua"),
             content,
             workflows_dir,
-            facets_base_dir,
             path.file_stem().and_then(|stem| stem.to_str()),
         )
     }
@@ -174,13 +170,13 @@ pub fn diagnose_workflow_file(
     path: &Path,
     content: &str,
     workflows_dir: &Path,
-    facets_base_dir: &Path,
 ) -> diagnostics::WorkflowSourceDiagnostics {
     let loader: &dyn WorkflowDefinitionLoader = match workflow_source_format(path) {
         Some(WorkflowSourceFormat::Yaml) => &YamlWorkflowDefinitionLoader,
         Some(WorkflowSourceFormat::Lua) => &LuaWorkflowDefinitionLoader,
         None => {
             return diagnostics::WorkflowSourceDiagnostics {
+                node_spans: Default::default(),
                 workflow: None,
                 diagnostics: vec![DiagnosticItem::new(
                     "WFS002",
@@ -192,7 +188,7 @@ pub fn diagnose_workflow_file(
             };
         }
     };
-    loader.diagnose(path, content, workflows_dir, facets_base_dir)
+    loader.diagnose(path, content, workflows_dir)
 }
 
 /// workflow 定義ファイルを読み込み、facet 参照を解決した上で validation する。
@@ -210,11 +206,10 @@ pub fn load_workflow(
         path,
         &content,
         path.parent().unwrap_or_else(|| Path::new(".")),
-        facets_base_dir,
     );
-    let workflow = diagnosed_workflow(diagnosis)?;
-    let _ = resolve_and_validate_workflow_facets(&workflow, facets_base_dir)?;
-    Ok(workflow)
+    let loaded = diagnosed_workflow(diagnosis)?;
+    resolve_and_validate_workflow_facets(&loaded.workflow, facets_base_dir, &loaded.node_spans)?;
+    Ok(loaded.workflow)
 }
 
 pub fn workflow_files(dir: &Path) -> Result<Vec<(String, std::path::PathBuf)>, StorageError> {
@@ -239,9 +234,10 @@ pub fn workflow_files(dir: &Path) -> Result<Vec<(String, std::path::PathBuf)>, S
 pub fn resolve_and_validate_workflow_facets(
     workflow: &WorkflowDefinitionContent,
     facets_base_dir: &Path,
+    spans: &diagnostics::NodeSpans,
 ) -> Result<Vec<(String, facet::FacetContents)>, StorageError> {
     let reference_diagnostics =
-        diagnostics::diagnose_workflow_facet_references(workflow, facets_base_dir)?;
+        diagnostics::diagnose_workflow_facet_references(spans, workflow, facets_base_dir)?;
     if reference_diagnostics
         .iter()
         .any(|item| item.severity == Severity::Error)
@@ -317,11 +313,11 @@ pub(crate) fn workflow_source_format(path: &Path) -> Option<WorkflowSourceFormat
 
 pub(super) fn diagnosed_workflow(
     diagnosis: diagnostics::WorkflowSourceDiagnostics,
-) -> Result<WorkflowDefinitionContent, StorageError> {
+) -> Result<diagnostics::LoadedWorkflowDiagnostics, StorageError> {
     if diagnosis.has_errors() {
         return Err(StorageError::Diagnostics(diagnosis.diagnostics));
     }
-    diagnosis.workflow.ok_or_else(|| {
+    diagnosis.into_loaded(false).map_err(|_| {
         StorageError::Diagnostics(vec![DiagnosticItem::new(
             "WFS001",
             Severity::Error,

@@ -1,0 +1,74 @@
+name: bugfix
+description: 不具合を再現し、回帰テストを追加してから修正と検証を行う。
+schemas:
+  report:
+    properties:
+      summary: string
+    required:
+    - summary
+    type: object
+nodes:
+  main:
+    sequence:
+      children:
+      - reproduce:
+          inputs:
+            goal: request
+      - regression:
+          inputs:
+            goal: request
+            reproduce: reproduce
+      - fix:
+          inputs:
+            goal: request
+            regression: regression
+            reproduce: reproduce
+      - verify:
+          inputs:
+            fix: fix
+            goal: request
+            regression: regression
+            reproduce: reproduce
+  reproduce:
+    artifact: report
+    input:
+    - goal
+    session:
+      facets:
+        instruction: builtin-reproduce
+      permission: auto
+      provider: claude
+  regression:
+    artifact: report
+    input:
+    - goal
+    - reproduce
+    session:
+      facets:
+        instruction: builtin-regression
+      permission: auto
+      provider: claude
+  fix:
+    artifact: report
+    input:
+    - goal
+    - reproduce
+    - regression
+    session:
+      facets:
+        instruction: builtin-fix
+        policy: coding
+      permission: auto
+      provider: claude
+  verify:
+    artifact: report
+    input:
+    - goal
+    - reproduce
+    - regression
+    - fix
+    session:
+      facets:
+        instruction: builtin-verify
+      permission: auto
+      provider: claude

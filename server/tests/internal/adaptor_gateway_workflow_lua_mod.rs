@@ -9,7 +9,6 @@ use releashd::test_support::integration::platform::LuaTableKey;
 use releashd::test_support::integration::workflow::handle;
 use releashd::test_support::integration::workflow::load_lua_workflow;
 use releashd::test_support::integration::workflow::test_handle_index;
-use releashd::test_support::integration::workflow::LuaFacetCatalog;
 use releashd::test_support::integration::workflow::LuaWorkflowDefinition;
 use releashd::test_support::integration::workflow::LuaWorkflowError;
 use releashd::test_support::integration::workflow::Predicate;
@@ -29,12 +28,7 @@ use releashd::test_support::integration::workflow::MAX_HOST_ARENA_ENTRIES;
 
 fn load_unconsumed_source(source: &str) -> Result<LuaWorkflowDefinition, LuaWorkflowError> {
     let directory = tempfile::tempdir().unwrap();
-    load_lua_workflow(
-        "review.lua",
-        source,
-        directory.path(),
-        LuaFacetCatalog::default(),
-    )
+    load_lua_workflow("review.lua", source, directory.path())
 }
 
 #[test]
@@ -76,7 +70,7 @@ return r.workflow{ name = 'example', description = 'example', main = main }
 }
 
 #[test]
-pub fn test_lua未消費参照_sequenceの未知のchildとfieldを添字アクセス行で拒否する() {
+pub fn test_lua未消費参照_sequenceの未使用のfieldは定義に含めない() {
     // Given
     for path in ["s.missing.ok", "s.check.missing", "s.check.ok.missing"] {
         let source = format!(
@@ -89,17 +83,9 @@ return r.workflow{{ name = 'example', description = 'example', main = s }}
         );
 
         // When
-        let error = load_unconsumed_source(&source).unwrap_err();
-
+        let loaded = load_unconsumed_source(&source).unwrap();
         // Then
-        assert_eq!(error.code, "WFR003", "{path}");
-        assert_eq!(
-            error.location,
-            Some(LuaSourceLocation {
-                source: "review.lua".to_string(),
-                line: 4,
-            })
-        );
+        assert_eq!(loaded.workflow.nodes.len(), 2);
     }
 }
 
@@ -137,20 +123,18 @@ return r.workflow{ name = 'example', description = 'example', main = r.fanout{ c
 }
 
 #[test]
-pub fn test_lua未消費参照_inputのcontractを従来どおり検証する() {
+pub fn test_lua未消費参照_未使用のinputは定義に含めない() {
     // Given
-    for (contract, field, accepted) in [
+    for (contract, field) in [
         (
             ", r.schema.object{ properties = { valid = r.schema.boolean() } }",
             "valid",
-            true,
         ),
         (
             ", r.schema.object{ properties = { valid = r.schema.boolean() } }",
             "missing",
-            false,
         ),
-        ("", "missing", true),
+        ("", "missing"),
     ] {
         let source = format!(
             r#"local r = require('releash')
@@ -164,13 +148,7 @@ return r.workflow{{ name = 'example', description = 'example', main = r.command{
         let result = load_unconsumed_source(&source);
 
         // Then
-        if accepted {
-            assert!(result.is_ok(), "{result:?}");
-        } else {
-            let error = result.unwrap_err();
-            assert_eq!(error.code, "WFR003");
-            assert_eq!(error.location.unwrap().line, 3);
-        }
+        assert!(result.unwrap().workflow.schemas.is_empty());
     }
 }
 
@@ -202,24 +180,12 @@ return r.workflow{{ name = 'example', description = 'example', main = main }}
 }
 
 #[test]
-pub fn test_lua未消費参照_fanoutの未知キーと非正準添字と非objectを拒否する() {
+pub fn test_lua未消費参照_fanoutの未使用のfieldは定義に含めない() {
     // Given
-    for (items, path, message) in [
-        (
-            "",
-            "fan.missing.ok",
-            "artifact field 'missing' does not exist",
-        ),
-        (
-            "items = {'one'},",
-            "fan['007'].ok",
-            "artifact field '007' does not exist",
-        ),
-        (
-            "",
-            "fan.check.ok.missing",
-            "artifact field 'missing' cannot be read from a non-object schema",
-        ),
+    for (items, path) in [
+        ("", "fan.missing.ok"),
+        ("items = {'one'},", "fan['007'].ok"),
+        ("", "fan.check.ok.missing"),
     ] {
         let source = format!(
             r#"local r = require('releash')
@@ -231,12 +197,9 @@ return r.workflow{{ name = 'example', description = 'example', main = fan }}
         );
 
         // When
-        let error = load_unconsumed_source(&source).unwrap_err();
-
+        let loaded = load_unconsumed_source(&source).unwrap();
         // Then
-        assert_eq!(error.code, "WFR003");
-        assert_eq!(error.message, message);
-        assert_eq!(error.location.unwrap().line, 4);
+        assert_eq!(loaded.workflow.nodes.len(), 2);
     }
 }
 
@@ -281,10 +244,16 @@ return {expression}
                     workflows_dir: directory.path(),
                     limits: LuaLimits::default(),
                 },
-                WorkflowLuaHost::new(LuaFacetCatalog::default()),
-            )
-            .unwrap();
+                WorkflowLuaHost::new(),
+            );
             // Then
+            if builder != "child" && value != "source" {
+                let error = evaluation.err().expect("条件には成果物の項目が必要");
+                assert_eq!(error.category.as_deref(), Some("WFS002"));
+                assert_eq!(error.location.unwrap().line, 5);
+                continue;
+            }
+            let evaluation = evaluation.unwrap();
             let host = evaluation.host;
             let index = match builder {
                 "child" => {
@@ -360,7 +329,7 @@ fn predicate_budget_host(expression: &str) -> (WorkflowLuaHost, LuaData) {
             workflows_dir: directory.path(),
             limits: LuaLimits::default(),
         },
-        WorkflowLuaHost::new(LuaFacetCatalog::default()),
+        WorkflowLuaHost::new(),
     )
     .unwrap();
     (evaluation.host, evaluation.value)
@@ -449,10 +418,17 @@ pub fn test_lua単一参照のwhen_rule一件だけ計上してbaseの容量境�
             assert_eq!(result.unwrap(), handle(HANDLE_RULE, 0));
             assert_eq!(host.arena_entries(), before + 1);
             assert_eq!(host.test_rules().len(), 1);
-            let RuleDraft::When { on, on_true, next } = &host.test_rules()[0] else {
+            let RuleDraft::When {
+                on,
+                on_true,
+                next,
+                predicate_size,
+            } = &host.test_rules()[0]
+            else {
                 panic!("expected when rule");
             };
             assert_eq!(*on, Predicate::Ref(source_index));
+            assert_eq!(*predicate_size, 1);
             assert_eq!((*on_true, *next), (1, 2));
         } else {
             let error = result.unwrap_err();
@@ -569,10 +545,17 @@ pub fn test_lua述語再利用_合成とwhenは複製全体と一件を計上し
                     assert_eq!(host.test_predicate_entries(), predicate_entries + size);
                     assert_eq!(host.test_predicates().len(), 2);
                     assert_eq!(host.test_rules().len(), 1);
-                    let RuleDraft::When { on, on_true, next } = &host.test_rules()[0] else {
+                    let RuleDraft::When {
+                        on,
+                        on_true,
+                        next,
+                        predicate_size,
+                    } = &host.test_rules()[0]
+                    else {
                         panic!("expected when rule");
                     };
                     assert_eq!(*on, predicate);
+                    assert_eq!(*predicate_size, size);
                     assert_eq!((*on_true, *next), (1, 2));
                 } else {
                     assert_eq!(result.unwrap(), handle(HANDLE_PREDICATE, 2));
@@ -607,25 +590,25 @@ pub fn test_lua述語再利用_合成とwhenは複製全体と一件を計上し
 #[test]
 pub fn test_lua述語_不正な要素と自child以外の参照起点を拒否する() {
     // Given
-    for (expression, code) in [
-        ("r.all{ true }", "WFS002"),
-        ("r.any{ 'passed' }", "WFS002"),
-        ("r.all{ 3 }", "WFS002"),
-        ("r.any{ {} }", "WFS002"),
-        ("r.all{ judge.passed, r.any{ false } }", "WFS002"),
-        ("r.all{ field = judge.passed }", "WFS002"),
-        ("r.all{ judge.passed, r.any{ done.ok } }", "WFR003"),
-        ("r.any{ judge.passed, r.request }", "WFR003"),
-        ("r.all{ judge.passed, r.items }", "WFR003"),
-        ("r.any{ r.input('value') }", "WFR003"),
-        ("r.any{ r.input('value', r.schema.object{properties = {passed = r.schema.boolean()}, required = {'passed'}}).passed }", "WFR003"),
-        ("r.all{ judge }", "WFR003"),
+    for expression in [
+        "r.all{ true }",
+        "r.any{ 'passed' }",
+        "r.all{ 3 }",
+        "r.any{ {} }",
+        "r.all{ judge.passed, r.any{ false } }",
+        "r.all{ field = judge.passed }",
+        "r.all{ judge.passed, r.any{ done.ok } }",
+        "r.any{ judge.passed, r.request }",
+        "r.all{ judge.passed, r.items }",
+        "r.any{ r.input('value') }",
+        "r.any{ r.input('value', r.schema.object{properties = {passed = r.schema.boolean()}, required = {'passed'}}).passed }",
+        "r.all{ judge }",
     ] {
         let source = PREDICATE_SOURCE.replace(PREDICATE_EXPRESSION, expression);
         // When
         let error = load_unconsumed_source(&source).unwrap_err();
         // Then
-        assert_eq!(error.code, code, "{expression}: {error:?}");
+        assert_eq!(error.code, "WFS002", "{expression}: {error:?}");
     }
 }
 
@@ -682,7 +665,6 @@ pub(crate) mod tests {
     use releashd::test_support::integration::platform::LuaLimits;
     use releashd::test_support::integration::workflow::load_lua_workflow;
     use releashd::test_support::integration::workflow::load_lua_workflow_with_limits;
-    use releashd::test_support::integration::workflow::LuaFacetCatalog;
     use releashd::test_support::integration::workflow::LuaWorkflowDefinition;
     use releashd::test_support::integration::workflow::LuaWorkflowError;
     use releashd::test_support::integration::workflow::NodeCompletion;
@@ -693,12 +675,7 @@ pub(crate) mod tests {
 
     fn load(source: &str) -> Result<LuaWorkflowDefinition, LuaWorkflowError> {
         let directory = TempDir::new().unwrap();
-        load_lua_workflow(
-            "review.lua",
-            source,
-            directory.path(),
-            LuaFacetCatalog::default(),
-        )
+        load_lua_workflow("review.lua", source, directory.path())
     }
 
     #[test]
@@ -729,8 +706,13 @@ return r.workflow{
     }
 
     #[test]
-    pub fn rejects_same_node_value_in_multiple_children() {
-        let error = load(
+    pub fn test_lua定義_同じ子の再利用を共通検査で拒否する() {
+        // Given
+        use releashd::test_support::integration::workflow::{load_workflow, StorageError};
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("review.lua");
+        std::fs::write(
+            &path,
             r#"
 local r = require("releash")
 local child = r.command{ command = "echo" }
@@ -742,9 +724,14 @@ return r.workflow{
 }
 "#,
         )
-        .unwrap_err();
-
-        assert_eq!(error.code, "WFC007");
+        .unwrap();
+        // When
+        let result = load_workflow(&path, directory.path());
+        // Then
+        let Err(StorageError::Diagnostics(errors)) = result else {
+            panic!("{result:?}")
+        };
+        assert!(errors.iter().any(|e| e.code == "WFC007"), "{errors:?}");
     }
 
     #[test]
@@ -817,23 +804,20 @@ return r.workflow{{ name = "review", description = "Review", main = r.session{{ 
     }
 
     #[test]
-    pub fn maps_require_failures_and_non_workflow_returns_to_spec_codes() {
+    pub fn test_lua定義_require失敗と不正な戻り値を別の診断にする() {
+        // Given
         let directory = TempDir::new().unwrap();
+        // When
         let require_error = load_lua_workflow(
             "review.lua",
             "local value = require('../outside')\nreturn value",
             directory.path(),
-            LuaFacetCatalog::default(),
         )
         .unwrap_err();
-        let return_error = load_lua_workflow(
-            "review.lua",
-            "return {}",
-            directory.path(),
-            LuaFacetCatalog::default(),
-        )
-        .unwrap_err();
+        let return_error =
+            load_lua_workflow("review.lua", "return {}", directory.path()).unwrap_err();
 
+        // Then
         assert_eq!(require_error.code, "WFS011");
         assert_eq!(require_error.location.unwrap().line, 1);
         assert_eq!(return_error.code, "WFS010");
@@ -841,9 +825,9 @@ return r.workflow{{ name = "review", description = "Review", main = r.session{{ 
     }
 
     #[test]
-    pub fn rejects_unknown_artifact_field_at_index_line() {
-        let error = load(
-            r#"
+    pub fn test_lua定義_未使用のfieldを読み飛ばす() {
+        // Given
+        let source = r#"
 local r = require("releash")
 local child = r.command{
   command = "echo",
@@ -851,22 +835,18 @@ local child = r.command{
 }
 local invalid = child.missing
 return r.workflow{ name = "review", description = "Review", main = child }
-"#,
-        )
-        .unwrap_err();
-
-        assert_eq!(error.code, "WFR003");
-        let location = error.location.unwrap();
-        assert_eq!(location.source, "review.lua");
-        assert_eq!(location.line, 7);
+"#;
+        // When
+        let loaded = load(source).unwrap();
+        // Then
+        assert_eq!(loaded.workflow.entry_node().unwrap().name, "main");
     }
 
     #[test]
-    pub fn rejects_unknown_facet_at_reference_line() {
+    pub fn test_lua定義_未解決のfacet名を共通検査に渡す() {
+        // Given
         let directory = TempDir::new().unwrap();
-        let error = load_lua_workflow(
-            "review.lua",
-            r#"
+        let source = r#"
 local r = require("releash")
 local f = require("facets")
 local child = r.session{
@@ -874,20 +854,27 @@ local child = r.session{
   facets = { instruction = f.instruction.missing },
 }
 return r.workflow{ name = "review", description = "Review", main = child }
-"#,
-            directory.path(),
-            LuaFacetCatalog::default(),
-        )
-        .unwrap_err();
-
-        assert_eq!(error.code, "WFR900");
-        let location = error.location.unwrap();
-        assert_eq!(location.source, "review.lua");
-        assert_eq!(location.line, 6);
+"#;
+        // When
+        let loaded = load_lua_workflow("review.lua", source, directory.path()).unwrap();
+        // Then
+        assert_eq!(
+            loaded
+                .workflow
+                .entry_node()
+                .unwrap()
+                .session()
+                .unwrap()
+                .facets
+                .instruction
+                .as_deref(),
+            Some("missing")
+        );
     }
 
     #[test]
-    pub fn reports_reference_error_at_required_component_file_and_line() {
+    pub fn test_lua定義_require先の未使用の参照を読み飛ばす() {
+        // Given
         let directory = TempDir::new().unwrap();
         let component = directory.path().join("component.lua");
         fs::write(
@@ -903,29 +890,20 @@ end
         )
         .unwrap();
 
-        let error = load_lua_workflow(
-            "review.lua",
-            r#"
+        let source = r#"
 local r = require("releash")
 local component = require("component")
 return r.workflow{ name = "review", description = "Review", main = component() }
-"#,
-            directory.path(),
-            LuaFacetCatalog::default(),
-        )
-        .unwrap_err();
-        let location = error.location.unwrap();
-
-        assert_eq!(error.code, "WFR003");
-        assert_eq!(
-            location.source,
-            fs::canonicalize(component).unwrap().to_string_lossy()
-        );
-        assert_eq!(location.line, 5);
+"#;
+        // When
+        let loaded = load_lua_workflow("review.lua", source, directory.path()).unwrap();
+        // Then
+        assert_eq!(loaded.workflow.entry_node().unwrap().name, "main");
     }
 
     #[test]
-    pub fn require_component_function_creates_independent_nodes() {
+    pub fn test_lua定義_同じ部品の呼び出しごとに独立した子を作る() {
+        // Given
         let directory = TempDir::new().unwrap();
         fs::write(
             directory.path().join("component.lua"),
@@ -941,6 +919,7 @@ end
 "#,
         )
         .unwrap();
+        // When
         let loaded = load_lua_workflow(
             "review.lua",
             r#"
@@ -955,10 +934,10 @@ return r.workflow{
 }
 "#,
             directory.path(),
-            LuaFacetCatalog::default(),
         )
         .unwrap();
 
+        // Then
         assert_eq!(loaded.workflow.nodes.len(), 5);
         assert_eq!(
             loaded
@@ -967,7 +946,7 @@ return r.workflow{
                 .iter()
                 .map(|node| node.name.as_str())
                 .collect::<Vec<_>>(),
-            ["main", "main#0", "main#0#0", "main#1", "main#1#0"]
+            ["main", "main#0#0", "main#0", "main#1#0", "main#1"]
         );
         assert_eq!(
             loaded.workflow.node_by_name("main#0").unwrap().completion,
@@ -981,8 +960,10 @@ return r.workflow{
     }
 
     #[test]
-    pub fn builds_schema_fanout_items_and_scoped_item_wiring() {
+    pub fn test_lua定義_配列の契約とfanoutの要素の配線を読み込む() {
+        // Given
         let directory = TempDir::new().unwrap();
+        // When
         let loaded = load_lua_workflow(
             "review.lua",
             r#"
@@ -1026,13 +1007,10 @@ return r.workflow{
 }
 "#,
             directory.path(),
-            LuaFacetCatalog {
-                instruction: vec!["review".to_string()],
-                ..LuaFacetCatalog::default()
-            },
         )
         .unwrap();
 
+        // Then
         assert_eq!(
             loaded
                 .workflow
@@ -1040,7 +1018,7 @@ return r.workflow{
                 .iter()
                 .map(|node| node.name.as_str())
                 .collect::<Vec<_>>(),
-            ["main", "main#0", "main#1", "main#1#0"]
+            ["main", "node", "main#1#0", "main#1"]
         );
         let validation_errors =
             releashd::test_support::integration::workflow::validate_all(&loaded.workflow);
@@ -1049,9 +1027,57 @@ return r.workflow{
     }
 
     #[test]
+    pub fn test_lua定義_遷移先にだけ使う二つの無名ノードに連番の名前を付ける() {
+        // Given
+        let source = r#"
+local r = require("releash")
+local check = r.command{ name = "check", command = "check" }
+local yes = r.command{ command = "yes" }
+local no = r.command{ command = "no" }
+return r.workflow{ name = "review", description = "Review", main = r.sequence{ children = {
+  r.child{ node = check, rules = {
+    r.when{ on = check.ok, on_true = yes, next = no },
+  } },
+} } }
+"#;
+
+        // When
+        let loaded = load(source).unwrap();
+
+        // Then
+        let main = loaded.workflow.root_sequence().unwrap();
+        let Some([Rule::When { then, next, .. }]) = main.children[0].rules.as_deref() else {
+            panic!("expected a when rule");
+        };
+        let mut targets = [then.as_str(), next.as_str()];
+        targets.sort_unstable();
+        assert_eq!(targets, ["node", "node-2"]);
+        assert_eq!(
+            loaded
+                .workflow
+                .node_by_name(then)
+                .unwrap()
+                .command_spec()
+                .unwrap()
+                .command,
+            "yes"
+        );
+        assert_eq!(
+            loaded
+                .workflow
+                .node_by_name(next)
+                .unwrap()
+                .command_spec()
+                .unwrap()
+                .command,
+            "no"
+        );
+    }
+
+    #[test]
     pub fn test_lua多段参照_whenとswitchを共有domain検証へ渡せる() {
-        let loaded = load(
-            r#"
+        // Given
+        let source = r#"
 local r = require("releash")
 local route = r.schema.object{ properties = {
   flag = r.schema.boolean(),
@@ -1072,19 +1098,20 @@ return r.workflow{ name = "routing", description = "routing", main = r.sequence{
   r.child{ node = yes },
   r.child{ node = no },
 } } }
-"#,
-        )
-        .unwrap();
+"#;
+        // When
+        let loaded = load(source).unwrap();
 
         let errors = releashd::test_support::integration::workflow::validate_all(&loaded.workflow);
 
+        // Then
         assert!(errors.is_empty(), "{errors:#?}");
     }
 
     #[test]
-    pub fn rejects_input_source_from_outer_composite_scope() {
-        let error = load(
-            r#"
+    pub fn test_lua定義_範囲外のinputを共通検査で拒否する() {
+        // Given
+        let source = r#"
 local r = require("releash")
 local outer = r.input("outer")
 local leaf = r.command{ command = "echo", input = { r.input("value") } }
@@ -1098,14 +1125,24 @@ return r.workflow{
     children = { r.child{ node = inner } },
   },
 }
-"#,
-        )
-        .unwrap_err();
-
-        assert_eq!(error.code, "WFR007");
-        let location = error.location.unwrap();
-        assert_eq!(location.source, "review.lua");
-        assert_eq!(location.line, 6);
+"#;
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join("review.lua");
+        fs::write(&path, source).unwrap();
+        // When
+        let result =
+            releashd::test_support::integration::workflow::load_workflow(&path, directory.path());
+        // Then
+        let Err(releashd::test_support::integration::workflow::StorageError::Diagnostics(errors)) =
+            result
+        else {
+            panic!("{result:?}")
+        };
+        assert!(
+            errors.iter().any(|e| e.code == "WFR007"
+                && e.severity == releashd::test_support::integration::workflow::Severity::Error),
+            "{errors:?}"
+        );
     }
 
     #[test]
@@ -1166,6 +1203,7 @@ return r.workflow{ name = "wiring", description = "wiring", main = r.sequence{ c
                 serde_json::json!({"payload": {"nested": {"title": "resolved"}}}),
             ),
         )]);
+        // When
         let bindings = wf::resolve_entry_bindings(
             Some(
                 &definition
@@ -1196,9 +1234,9 @@ return r.workflow{ name = "wiring", description = "wiring", main = r.sequence{ c
     }
 
     #[test]
-    pub fn rejects_untyped_input_field_in_child_wiring_at_the_index_line() {
-        let error = load(
-            r#"
+    pub fn test_lua配線_型なしinputのfieldを保持する() {
+        // Given
+        let source = r#"
 local r = require("releash")
 local payload = r.input("payload")
 local leaf = r.command{ command = "echo", input = { r.input("value") } }
@@ -1209,19 +1247,22 @@ return r.workflow{
     children = { r.child{ node = leaf, inputs = { value = payload.message } } },
   },
 }
-"#,
-        )
-        .unwrap_err();
-
-        assert_eq!(error.code, "WFR003");
-        assert_eq!(error.message, "input does not declare a contract");
-        assert_eq!(error.location.unwrap().line, 9);
+"#;
+        // When
+        let loaded = load(source).unwrap();
+        // Then
+        assert_eq!(
+            loaded.workflow.root_sequence().unwrap().children[0].inputs[0]
+                .1
+                .raw(),
+            "payload.message"
+        );
     }
 
     #[test]
-    pub fn test_lua_child配線_owner外の型なしinput_fieldをindex行のwfr003で拒否する() {
-        let error = load(
-            r#"
+    pub fn test_lua配線_範囲外の型なしinputを共通検査で拒否する() {
+        // Given
+        let source = r#"
 local r = require("releash")
 local payload = r.input("payload")
 local leaf = r.command{ command = "echo", input = { r.input("value") } }
@@ -1231,43 +1272,55 @@ return r.workflow{
     children = { r.child{ node = leaf, inputs = { value = payload.message } } },
   },
 }
-"#,
-        )
-        .unwrap_err();
-
-        assert_eq!(error.code, "WFR003");
-        assert_eq!(error.message, "input does not declare a contract");
-        assert_eq!(error.location.unwrap().line, 8);
+"#;
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join("review.lua");
+        fs::write(&path, source).unwrap();
+        // When
+        let result =
+            releashd::test_support::integration::workflow::load_workflow(&path, directory.path());
+        // Then
+        let Err(releashd::test_support::integration::workflow::StorageError::Diagnostics(errors)) =
+            result
+        else {
+            panic!("{result:?}")
+        };
+        assert!(
+            errors.iter().any(|e| e.code == "WFR007"
+                && e.severity == releashd::test_support::integration::workflow::Severity::Error),
+            "{errors:?}"
+        );
     }
 
     #[test]
-    pub fn rejects_named_main_node() {
-        let error = load(
-            r#"
+    pub fn test_lua定義_名前付きの起点もmainとして読み込む() {
+        // Given
+        let source = r#"
 local r = require("releash")
 return r.workflow{
   name = "review", description = "Review",
   main = r.command{ name = "root", command = "true" },
 }
-"#,
-        )
-        .unwrap_err();
-
-        assert_eq!(error.code, "WFS006");
-        assert_eq!(error.location.unwrap().line, 5);
+"#;
+        // When
+        let loaded = load(source).unwrap();
+        // Then
+        assert_eq!(loaded.workflow.entry_node().unwrap().name, "main");
     }
 
     #[test]
-    pub fn rejects_missing_main_with_existing_resolve_diagnostic() {
-        let error = load(
-            r#"
+    pub fn test_lua定義_mainの省略は必須引数の診断になる() {
+        // Given
+        let source = r#"
 local r = require("releash")
 return r.workflow{ name = "review", description = "Review" }
-"#,
-        )
-        .unwrap_err();
-
-        assert_eq!(error.code, "WFR006");
+"#;
+        // When
+        let error = load(source).unwrap_err();
+        // Then
+        assert_eq!(error.code, "WFS002");
+        assert_eq!(error.field.as_deref(), Some("main"));
+        assert_eq!(error.message, "missing required field 'main'");
         let location = error.location.unwrap();
         assert_eq!(location.source, "review.lua");
         assert_eq!(location.line, 3);
@@ -1294,9 +1347,9 @@ return r.workflow{ name = "review", description = "Review", main = child }
     }
 
     #[test]
-    pub fn test_lua未消費参照_存在しない段をwfr003で拒否する() {
-        let error = load(
-            r#"
+    pub fn test_lua未消費参照_多段の未使用の参照を読み飛ばす() {
+        // Given
+        let source = r#"
 local r = require("releash")
 local child = r.command{
   command = "echo",
@@ -1306,19 +1359,17 @@ local child = r.command{
 }
 local invalid = child.nested.missing
 return r.workflow{ name = "review", description = "Review", main = child }
-"#,
-        )
-        .unwrap_err();
-
-        assert_eq!(error.code, "WFR003");
-        assert_eq!(error.message, "artifact field 'missing' does not exist");
-        assert_eq!(error.location.unwrap().line, 9);
+"#;
+        // When
+        let loaded = load(source).unwrap();
+        // Then
+        assert_eq!(loaded.workflow.entry_node().unwrap().name, "main");
     }
 
     #[test]
     pub fn test_lua消費済み参照_多段artifactとinputを共有domain検証へ渡す() {
-        let loaded = load(
-            r#"
+        // Given
+        let source = r#"
 local r = require("releash")
 local text = r.schema.string{}
 local payload = r.schema.object{
@@ -1341,11 +1392,12 @@ return r.workflow{
     r.child{ node = target, inputs = { input = source.payload } },
   } },
 }
-"#,
-        )
-        .unwrap();
+"#;
+        // When
+        let loaded = load(source).unwrap();
 
         let errors = releashd::test_support::integration::workflow::validate_all(&loaded.workflow);
+        // Then
         assert!(errors.is_empty(), "{errors:#?}");
         let target = loaded.workflow.node_by_name("target").unwrap();
         assert_eq!(
@@ -1362,9 +1414,9 @@ return r.workflow{
     }
 
     #[test]
-    pub fn rejects_non_field_fanout_items_at_the_builder_line() {
-        let error = load(
-            r#"
+    pub fn test_lua定義_fanoutのitemsにfieldなしの参照を渡すと宣言行で拒否する() {
+        // Given
+        let source = r#"
 local r = require("releash")
 local source = r.command{ command = "source" }
 local child = r.command{ command = "child" }
@@ -1378,18 +1430,21 @@ return r.workflow{
     r.child{ node = source }, r.child{ node = spread },
   } },
 }
-"#,
-        )
-        .unwrap_err();
-
-        assert_eq!(error.code, "WFR003");
-        assert_eq!(error.location.unwrap().line, 5);
+"#;
+        // When
+        let loaded = load(source).unwrap_err();
+        // Then
+        assert_eq!(loaded.location.as_ref().unwrap().line, 5);
+        assert_eq!(loaded.code, "WFS002");
+        assert!(loaded.message.contains(
+            "fanout.items must be a literal array or a <node>.<field> Artifact reference"
+        ));
     }
 
     #[test]
-    pub fn rejects_fanout_items_with_a_non_reference_segment() {
-        let error = load(
-            r#"
+    pub fn test_lua定義_fanoutのitemsに不正なfield名を使うと拒否する() {
+        // Given
+        let source = r#"
 local r = require("releash")
 local source = r.command{
   name = "source",
@@ -1410,12 +1465,14 @@ return r.workflow{
     r.child{ node = source }, r.child{ node = spread },
   } },
 }
-"#,
-        )
-        .unwrap_err();
-
-        assert_eq!(error.code, "WFR003");
-        assert_eq!(error.message, "invalid fanout items field path");
+"#;
+        // When
+        let loaded = load(source).unwrap_err();
+        // Then
+        assert_eq!(loaded.code, "WFS002");
+        assert!(loaded.message.contains(
+            "fanout.items must be a literal array or a <node>.<field> Artifact reference"
+        ));
     }
 
     #[test]
@@ -1597,7 +1654,8 @@ return r.workflow{
     }
 
     #[test]
-    pub fn runtime_modules_ignore_missing_or_stale_editor_stubs() {
+    pub fn test_lua定義_補完ファイルがなくても古くても同じ定義を読み込む() {
+        // Given
         let directory = TempDir::new().unwrap();
         let source = r#"
 local r = require("releash")
@@ -1610,12 +1668,8 @@ return r.workflow{
   },
 }
 "#;
-        let catalog = || LuaFacetCatalog {
-            instruction: vec!["live".to_string()],
-            ..LuaFacetCatalog::default()
-        };
-        let without_stubs =
-            load_lua_workflow("review.lua", source, directory.path(), catalog()).unwrap();
+
+        let without_stubs = load_lua_workflow("review.lua", source, directory.path()).unwrap();
         fs::create_dir_all(directory.path().join(".releash")).unwrap();
         fs::write(
             directory.path().join(".releash/releash.lua"),
@@ -1628,14 +1682,16 @@ return r.workflow{
         )
         .unwrap();
 
-        let with_stale_stubs =
-            load_lua_workflow("review.lua", source, directory.path(), catalog()).unwrap();
+        // When
+        let with_stale_stubs = load_lua_workflow("review.lua", source, directory.path()).unwrap();
 
+        // Then
         assert_eq!(with_stale_stubs.workflow, without_stubs.workflow);
     }
 
     #[test]
-    pub fn repeated_loads_of_the_same_file_group_are_deterministic() {
+    pub fn test_lua定義_同じファイル群を繰り返し読むと同じ定義になる() {
+        // Given
         let directory = TempDir::new().unwrap();
         fs::write(
             directory.path().join("component.lua"),
@@ -1659,28 +1715,20 @@ return r.workflow{
 }
 "#;
 
-        let first = load_lua_workflow(
-            "review.lua",
-            source,
-            directory.path(),
-            LuaFacetCatalog::default(),
-        )
-        .unwrap();
-        let second = load_lua_workflow(
-            "review.lua",
-            source,
-            directory.path(),
-            LuaFacetCatalog::default(),
-        )
-        .unwrap();
+        // When
+        let first = load_lua_workflow("review.lua", source, directory.path()).unwrap();
+        let second = load_lua_workflow("review.lua", source, directory.path()).unwrap();
 
+        // Then
         assert_eq!(second.workflow, first.workflow);
     }
 
     #[test]
-    pub fn rejects_definitions_that_exhaust_the_host_arena_budget() {
+    pub fn test_lua容量制限_builderの総数が上限を超える定義を拒否する() {
+        // Given
         let directory = TempDir::new().unwrap();
 
+        // When
         let error = load_lua_workflow(
             "review.lua",
             r#"
@@ -1694,18 +1742,20 @@ return r.workflow{
 }
 "#,
             directory.path(),
-            LuaFacetCatalog::default(),
         )
         .unwrap_err();
 
+        // Then
         assert_eq!(error.code, "WFS010");
         assert!(error.message.contains("builder values"));
     }
 
     #[test]
-    pub fn rejects_a_single_child_whose_inputs_exhaust_the_arena_budget() {
+    pub fn test_lua容量制限_一つの子のinputsで上限を超える定義を拒否する() {
+        // Given
         let directory = TempDir::new().unwrap();
 
+        // When
         let error = load_lua_workflow(
             "review.lua",
             r#"
@@ -1725,22 +1775,23 @@ return r.workflow{
 }
 "#,
             directory.path(),
-            LuaFacetCatalog::default(),
         )
         .unwrap_err();
 
+        // Then
         assert_eq!(error.code, "WFS010");
         assert!(error.message.contains("builder values"));
     }
 
     #[test]
-    pub fn resource_limits_are_reported_as_wfs010_without_poisoning_following_loads() {
+    pub fn test_lua容量制限_命令数とメモリの上限を超えても次の読み込みは成功する() {
+        // Given
         let directory = TempDir::new().unwrap();
+        // When
         let infinite = load_lua_workflow_with_limits(
             "infinite.lua",
             "while true do end",
             directory.path(),
-            LuaFacetCatalog::default(),
             LuaLimits {
                 memory_bytes: 64 * 1024 * 1024,
                 instructions: 20_000,
@@ -1751,7 +1802,6 @@ return r.workflow{
             "oversized.lua",
             "return string.rep('x', 16777216)",
             directory.path(),
-            LuaFacetCatalog::default(),
             LuaLimits {
                 memory_bytes: 4 * 1024 * 1024,
                 instructions: 50_000_000,
@@ -1768,9 +1818,9 @@ return r.workflow{
 }
 "#,
             directory.path(),
-            LuaFacetCatalog::default(),
         );
 
+        // Then
         assert_eq!(infinite.code, "WFS010");
         assert!(infinite.message.contains("instruction limit"));
         assert_eq!(oversized.code, "WFS010");
@@ -1795,17 +1845,7 @@ local main = r.sequence{ children = {
 return r.workflow{ name = 'fields', description = 'test', main = main }
 "#;
     let directory = tempfile::tempdir().unwrap();
-    let load = |source: &str| {
-        load_lua_workflow(
-            "fields.lua",
-            source,
-            directory.path(),
-            LuaFacetCatalog {
-                policy: vec!["coding".into()],
-                ..Default::default()
-            },
-        )
-    };
+    let load = |source: &str| load_lua_workflow("fields.lua", source, directory.path());
     // When
     let loaded = load(source).unwrap();
     let call = load(&source.replace("local yes", "work.check{}\nlocal yes")).unwrap_err();
@@ -1832,4 +1872,192 @@ pub fn test_luaの完了要求_未知のキーがあれば承認の有無によ�
             "completion map only accepts the key 'require'"
         );
     }
+}
+
+#[test]
+pub fn test_builtin変換_luaから生成したyamlが同梱した定義と一致する() {
+    // Given
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../workflows/lua");
+    let root = dir.parent().unwrap();
+    for name in ["development", "simple", "bugfix", "review", "review-fix"] {
+        let file = format!("{name}.lua");
+        let source = std::fs::read_to_string(dir.join(&file)).unwrap();
+        let yaml = std::fs::read_to_string(root.join(format!("{name}.yml"))).unwrap();
+        // When
+        let loaded = load_lua_workflow(&file, &source, &dir).unwrap();
+        // Then
+        assert_eq!(loaded.yaml, yaml, "{name}");
+        assert_eq!(loaded.workflow.name, name);
+    }
+}
+
+#[test]
+pub fn test_lua変換_深いcontractの展開を容量エラーで打ち切る() {
+    // Given
+    let source = r#"local r=require('releash')
+local item=r.schema.string{}
+for i=1,1000 do item=r.schema.array{items=item} end
+return r.workflow{name='deep',description='test',main=r.command{command='true',artifact=item}}"#;
+    // When
+    let error = load_unconsumed_source(source).unwrap_err();
+    // Then
+    assert_eq!(error.code, "WFS010");
+    assert_eq!(error.message, "schema expansion limit exceeded");
+}
+
+#[test]
+pub fn test_lua定義_128キビバイトを超える定義を読み込んで一覧に表示する() {
+    use releashd::test_support::integration::workflow::{
+        WorkflowDefinitionFileQueryService, WorkflowDefinitionQueryService,
+    };
+    // Given
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("example.lua");
+    let source = format!(
+        r#"local r = require('releash')
+return r.workflow{{ name = 'example', description = 'large definition', main = r.sequence{{
+  children = {{ r.child{{ node = r.command{{ name = 'check', command = 'true' }} }} }},
+}} }}
+--{}
+"#,
+        " ".repeat(128 * 1024)
+    );
+    std::fs::write(&path, &source).unwrap();
+
+    // When
+    let loaded =
+        releashd::test_support::integration::workflow::load_workflow(&path, tmp.path()).unwrap();
+    let summaries = WorkflowDefinitionFileQueryService::new(tmp.path(), tmp.path())
+        .list_workflows(&[])
+        .unwrap();
+
+    // Then
+    assert!(source.len() > 128 * 1024);
+    assert_eq!(loaded.name, "example");
+    let custom: Vec<_> = summaries
+        .iter()
+        .filter(|summary| !summary.builtin)
+        .collect();
+    assert_eq!(custom.len(), 1);
+    assert_eq!(custom[0].name, "example");
+    assert_eq!(custom[0].description, "large definition");
+}
+
+#[test]
+pub fn test_lua定義_無名の子の入れ子が展開上限を超えると評価エラーを返す() {
+    // Given
+    let source = r#"local r=require('releash')
+local node=r.command{command='true'}
+for i=1,100 do node=r.sequence{children={r.child{node=node}}} end
+return r.workflow{name='review',description='test',main=node}"#;
+    // When
+    let error = load_unconsumed_source(source).unwrap_err();
+    // Then
+    assert_eq!(error.code, "WFS010");
+    assert_eq!(error.message, "node nesting limit exceeded");
+}
+
+#[test]
+fn test_lua容量制限_入力を持つ子の再利用で展開上限を超えたら拒否する() {
+    // Given
+    let source = r#"local r=require('releash')
+local inputs={}
+for i=1,100 do inputs['key'..i]=r.request end
+local child=r.child{node=r.command{command='true'},inputs=inputs}
+local children={}
+for i=1,991 do children[i]=child end
+return r.workflow{name='review',description='test',main=r.sequence{children=children}}"#;
+    // When
+    let error = load_unconsumed_source(source).unwrap_err();
+    // Then
+    assert_eq!(error.code, "WFS010");
+    assert_eq!(error.message, "child expansion limit exceeded");
+}
+
+#[test]
+fn test_lua契約_名前を付けたオブジェクトを二十段入れ子にしても読み込める() {
+    // Given
+    let source = r#"local r=require('releash')
+local item=r.schema.string{}
+for i=1,20 do item=r.schema.object{name='level'..i,properties={value=item}} end
+return r.workflow{name='review',description='test',main=r.command{command='true',artifact=item}}"#;
+    // When
+    let loaded = load_unconsumed_source(source).unwrap();
+    // Then
+    assert_eq!(loaded.workflow.schemas.len(), 20);
+}
+
+#[test]
+fn test_lua容量制限_名前付き契約を複数の項目で再利用しても展開量を制限する() {
+    // Given
+    let source = r#"local r=require('releash')
+local item=r.schema.string{}
+for i=1,20 do item=r.schema.object{name='level'..i,properties={left=item,right=item}} end
+return r.workflow{name='review',description='test',main=r.command{command='true',artifact=item}}"#;
+    // When
+    let error = load_unconsumed_source(source).unwrap_err();
+    // Then
+    assert_eq!(error.code, "WFS010");
+    assert_eq!(error.message, "schema expansion limit exceeded");
+}
+
+#[test]
+fn test_lua容量制限_再利用した分岐の選択肢を展開数に含める() {
+    // Given
+    let source = r#"local r=require('releash')
+local judge=r.command{command='judge'}
+local done=r.command{command='done'}
+local cases={}
+for i=1,100 do cases[i]=done end
+local rule=r.switch{on=judge.exit_code,cases=cases}
+local rules={}
+for i=1,991 do rules[i]=rule end
+local main=r.sequence{children={r.child{node=judge,rules=rules},r.child{node=done}}}
+return r.workflow{name='review',description='test',main=main}"#;
+    // When
+    let error = load_unconsumed_source(source).unwrap_err();
+    // Then
+    assert_eq!(error.code, "WFS010");
+    assert_eq!(error.message, "child expansion limit exceeded");
+}
+
+#[test]
+fn test_lua容量制限_再利用した条件式の全要素を展開数に含める() {
+    // Given
+    let source = r#"local r=require('releash')
+local judge=r.command{command='judge'}
+local done=r.command{command='done'}
+local terms={}
+for i=1,98 do terms[i]=judge.ok end
+local rule=r.when{on=r.all{r.any(terms),judge.ok},on_true=done,next=done}
+local rules={}
+for i=1,981 do rules[i]=rule end
+local main=r.sequence{children={r.child{node=judge,rules=rules},r.child{node=done}}}
+return r.workflow{name='review',description='test',main=main}"#;
+    // When
+    let error = load_unconsumed_source(source).unwrap_err();
+    // Then
+    assert_eq!(error.code, "WFS010");
+    assert_eq!(error.message, "child expansion limit exceeded");
+}
+
+#[test]
+fn test_lua容量制限_同じ子を繰り返すときも参照ごとに条件式を数える() {
+    // Given
+    let source = r#"local r=require('releash')
+local judge=r.command{command='judge'}
+local done=r.command{command='done'}
+local terms={}
+for i=1,98 do terms[i]=judge.ok end
+local rule=r.when{on=r.all{r.any(terms),judge.ok},on_true=done,next=done}
+local child=r.child{node=judge,rules={rule}}
+local children={}
+for i=1,971 do children[i]=child end
+children[972]=r.child{node=done}
+return r.workflow{name='review',description='test',main=r.sequence{children=children}}"#;
+    // When
+    let error = load_unconsumed_source(source).unwrap_err();
+    // Then
+    assert_eq!(error.code, "WFS010");
+    assert_eq!(error.message, "child expansion limit exceeded");
 }

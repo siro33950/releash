@@ -1,0 +1,55 @@
+name: review
+description: 正しさとテストの観点から並行してレビューし、指摘をまとめる。
+schemas:
+  report:
+    properties:
+      summary: string
+    required:
+    - summary
+    type: object
+nodes:
+  main:
+    sequence:
+      children:
+      - reviews
+      - merge:
+          inputs:
+            goal: request
+            reports: reviews
+  reviews:
+    fanout:
+      children:
+      - correctness:
+          inputs:
+            goal: request
+      - coverage:
+          inputs:
+            goal: request
+  merge:
+    artifact: report
+    input:
+    - goal
+    - reports
+    session:
+      facets:
+        instruction: builtin-merge
+      permission: read-only
+      provider: claude
+  correctness:
+    artifact: report
+    input:
+    - goal
+    session:
+      facets:
+        instruction: builtin-correctness
+      permission: read-only
+      provider: claude
+  coverage:
+    artifact: report
+    input:
+    - goal
+    session:
+      facets:
+        instruction: builtin-coverage
+      permission: read-only
+      provider: claude

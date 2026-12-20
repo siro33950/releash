@@ -230,16 +230,13 @@ fn test_builtin解決失敗_entityと一覧の失敗に保持し他の定義を�
     let repository = WorkflowDefinitionFileRepository::new(dir.path(), dir.path());
     let query = WorkflowDefinitionFileQueryService::new(dir.path(), dir.path());
     // When
-    let definition = repository.get("02_implement-existing-spec").unwrap();
+    let definition = repository.get("simple").unwrap();
     let summaries = query.list_workflows(&[]).unwrap();
     // Then
     assert_eq!(definition.source(), &WorkflowSource::Builtin);
     let failure = WorkFailure::from_error(definition.content().unwrap_err());
     assert!(failure.message.contains("missing"), "{failure:?}");
-    let builtin = summaries
-        .iter()
-        .find(|row| row.name == "02_implement-existing-spec")
-        .unwrap();
+    let builtin = summaries.iter().find(|row| row.name == "simple").unwrap();
     assert!(builtin.builtin);
     assert_eq!(builtin.failure.as_ref(), Some(&failure));
     assert!(summaries

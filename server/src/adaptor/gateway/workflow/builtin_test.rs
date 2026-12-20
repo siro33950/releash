@@ -18,23 +18,29 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn test_builtin_workflow_sessionは明示したclaude_providerを使う() {
-        let source = builtin_workflow_source("03_full-review").unwrap();
-
+    fn test_組み込み定義_レビューのsessionはclaudeを明示する() {
+        // Given
+        let name = "review";
+        // When
+        let source = builtin_workflow_source(name).unwrap();
+        // Then
         assert!(source.contains("provider: claude"));
     }
 
     #[test]
-    fn test_builtin_workflow_8本58sessionのpermissionは全件autoである() {
+    fn test_組み込み定義_レビュー専用のsessionを読み取り専用にする() {
+        // Given
         let mut session_count = 0;
 
         for entry in BUILTINS {
             let name = entry.filename.strip_suffix(".yml").unwrap();
+            // When
             let workflow: crate::domain::workflow::WorkflowDefinitionContent =
                 crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(
                     builtin_workflow_source(name).unwrap(),
                 )
                 .unwrap();
+            // Then
             for node in workflow.nodes {
                 let NodeKind::Session(session) = node.kind else {
                     continue;
@@ -42,7 +48,13 @@ pub(crate) mod tests {
                 session_count += 1;
                 assert_eq!(
                     session.permission,
-                    Some(SessionPermission::Auto),
+                    Some(
+                        if matches!(node.name.as_str(), "correctness" | "coverage" | "merge") {
+                            SessionPermission::ReadOnly
+                        } else {
+                            SessionPermission::Auto
+                        }
+                    ),
                     "{}:{}",
                     entry.filename,
                     node.name
@@ -50,6 +62,6 @@ pub(crate) mod tests {
             }
         }
 
-        assert_eq!(session_count, 58);
+        assert_eq!(session_count, 18);
     }
 }

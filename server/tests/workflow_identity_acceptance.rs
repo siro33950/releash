@@ -102,10 +102,15 @@ impl Workflow {
     }
 
     async fn start(&self, name: &str) -> String {
+        self.start_with_request(name, None).await
+    }
+
+    async fn start_with_request(&self, name: &str, request: Option<String>) -> String {
         self.client
             .start_workflow(rpc::StartWorkflowRequest {
                 workflow_name: Some(name.into()),
                 worktree_path: Some(self.path.clone()),
+                request,
                 ..Default::default()
             })
             .await
@@ -291,7 +296,7 @@ fn row<'a>(rows: &'a Value, name: &str) -> &'a Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn test_定義一覧に各builtinが診断エラーなしで出る() {
+async fn test_定義一覧_組み込み五件だけが診断エラーなしで出る() {
     // Given
     let workflow = Workflow::new("listing", "nodes:\n  main: {command: 'printf ok'}\n").await;
     // When
@@ -307,16 +312,15 @@ async fn test_定義一覧に各builtinが診断エラーなしで出る() {
     };
     let items = report.items.unwrap().items;
     // Then
-    for name in [
-        "01_author-spec",
-        "02_implement-existing-spec",
-        "03_full-review",
-        "04_review-fix-policy",
-        "04_review-fix-policy-manual",
-        "05_review-fix",
-        "06_handle-pr-review",
-        "06_handle-pr-review-manual",
-    ] {
+    let expected = ["development", "simple", "bugfix", "review", "review-fix"];
+    let names = definitions
+        .items
+        .iter()
+        .filter(|d| d.builtin == Some(true))
+        .map(|d| d.name.as_deref().unwrap())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(names, expected.into_iter().collect());
+    for name in expected {
         let definition = definitions
             .items
             .iter()
@@ -609,4 +613,97 @@ exec cat
         .submit(nodes[0]["id"].as_str().unwrap(), "final")
         .await;
     assert_eq!(workflow.artifact(&id, "finish").await, artifact);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_定義形式の実行_yamlとluaで実行順と各ノードの成果が一致する() {
+    // Given
+    let workflow = Workflow::new(
+        "wired",
+        r#"schemas:
+  report:
+    type: object
+    properties: {text: string}
+    required: [text]
+nodes:
+  main:
+    sequence:
+      entry: produce
+      children:
+        - consume:
+            inputs: {text: produce.text}
+            rules: []
+        - produce:
+            inputs: {text: request}
+            rules: [{next: consume}]
+  produce:
+    input: [text]
+    env: {TEXT: text}
+    command: 'printf ''{"text":"processed-%s"}'' "$TEXT"'
+    artifact: report
+  consume:
+    input: [text]
+    env: {TEXT: text}
+    command: 'printf ''{"text":"%s"}'' "$TEXT"'
+    artifact: report
+"#,
+    )
+    .await;
+    fs::write(
+        workflow.home.path().join("workflows/wired-lua.lua"),
+        r#"local r=require('releash')
+local report=r.schema.object{name='report',properties={text=r.schema.string{}},required={'text'}}
+local function command(name,script)
+  local text=r.input('text')
+  return r.command{name=name,input={text},env={TEXT=text},command=script,artifact=report}
+end
+local produce=command('produce',[[printf '{"text":"processed-%s"}' "$TEXT"]])
+local consume=command('consume',[[printf '{"text":"%s"}' "$TEXT"]])
+return r.workflow{name='wired-lua',description='acceptance',main=r.sequence{entry=produce,children={
+  r.child{node=consume,inputs={text=produce.text},rules={}},
+  r.child{node=produce,inputs={text=r.request},rules={r.next(consume)}},
+}}}"#,
+    )
+    .unwrap();
+    // When
+    let mut runs = Vec::new();
+    for name in ["wired", "wired-lua"] {
+        let id = workflow
+            .start_with_request(name, Some("sample".into()))
+            .await;
+        workflow.finished(&id).await;
+        let state = workflow.status(&id).await;
+        let mut outputs = Vec::new();
+        for node in state["nodeExecutions"].as_array().unwrap() {
+            let name = node["nodeName"].as_str().unwrap();
+            let mut artifact = workflow.artifact(&id, name).await;
+            if name == "main" {
+                for child in artifact.as_object_mut().unwrap().values_mut() {
+                    child.as_object_mut().unwrap().remove("duration");
+                }
+            } else {
+                artifact.as_object_mut().unwrap().remove("duration");
+            }
+            outputs.push((name.to_string(), artifact));
+        }
+        runs.push(outputs);
+    }
+    // Then
+    for outputs in &runs {
+        assert_eq!(
+            outputs
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>(),
+            ["main", "produce", "consume"]
+        );
+        let (main, commands) = outputs.split_first().unwrap();
+        assert_eq!(main.1.as_object().unwrap().len(), commands.len());
+        for (name, artifact) in commands {
+            assert_eq!(main.1[name.as_str()], *artifact);
+            assert_eq!(artifact["ok"], true);
+            assert_eq!(artifact["text"], "processed-sample");
+        }
+    }
+    assert_eq!(runs[0], runs[1]);
 }
