@@ -124,6 +124,10 @@ pub enum ValidationError {
     SequenceArtifactDeclaration {
         node: String,
     },
+    /// fanout の Artifact は engine が slot ごとの map として組み立てるため宣言できない。
+    FanoutArtifactDeclaration {
+        node: String,
+    },
     /// fanout.items の Artifact field 参照が解決できない。
     InvalidFanoutItemsReference {
         node: String,
@@ -281,6 +285,12 @@ impl fmt::Display for ValidationError {
                     "sequence node '{node}' cannot declare an artifact: the engine merges child Artifacts"
                 )
             }
+            Self::FanoutArtifactDeclaration { node } => {
+                write!(
+                    f,
+                    "fanout node '{node}' cannot declare an artifact: the engine builds the slot map"
+                )
+            }
             Self::InvalidFanoutItemsReference {
                 node,
                 reference,
@@ -414,6 +424,79 @@ impl fmt::Display for ValidationError {
 }
 
 impl std::error::Error for ValidationError {}
+
+impl ValidationError {
+    /// この失敗を表す Diagnostic の code を返す。
+    /// 同じ内容の誤りは、定義を YAML で書いても Lua で書いても同じ code になる。
+    /// `FanoutArtifactDeclaration` は `SequenceArtifactDeclaration` と同じ `WFS008` にする。
+    pub fn diagnostic_code(&self) -> &'static str {
+        match self {
+            ValidationError::EmptyName
+            | ValidationError::InvalidChars { .. }
+            | ValidationError::EmptyNodes
+            | ValidationError::DuplicateNode { .. }
+            | ValidationError::EmptyCommand { .. }
+            | ValidationError::TooManyNodes { .. }
+            | ValidationError::TooManyFanoutChildren { .. } => "WFS006",
+            ValidationError::EmptyChildren { .. }
+            | ValidationError::SequenceArtifactDeclaration { .. }
+            | ValidationError::FanoutArtifactDeclaration { .. } => "WFS008",
+            ValidationError::MissingEntryNode { .. } => "WFR006",
+            ValidationError::ReservedNodeName { .. } => "WFR004",
+            ValidationError::UnknownRuleTarget { .. }
+            | ValidationError::UnknownChildNode { .. }
+            | ValidationError::SequenceEntryNotChild { .. } => "WFR001",
+            ValidationError::InvalidFanoutItemsReference { .. } => "WFR003",
+            ValidationError::FanoutInputMismatch { .. } => "WFT003",
+            ValidationError::ChildReferenceViolation { .. } => "WFC006",
+            ValidationError::DuplicateChildReference { .. }
+            | ValidationError::RulesOnFanoutChildEntry { .. } => "WFC007",
+            ValidationError::CompositeInclusionCycle { .. } => "WFC008",
+            ValidationError::InvalidInputWiring(violation) => match violation.kind {
+                InputWiringKind::AmbiguousSource => "WFR008",
+                _ => "WFR007",
+            },
+            ValidationError::ReservedInputParameterName { .. } => "WFR008",
+            ValidationError::UnknownSchemaRef { .. } => "WFR002",
+            ValidationError::InvalidSchemaRef { .. } => "WFR002",
+            ValidationError::InvalidSchema { kind, .. } => match kind {
+                InvalidSchemaKind::UnknownSchemaReference => "WFR002",
+                InvalidSchemaKind::InvalidDeclaration => "WFS002",
+            },
+            ValidationError::InvalidArtifactReference { kind, .. } => match kind {
+                InvalidArtifactReferenceKind::ReservedArtifactName => "WFR004",
+                InvalidArtifactReferenceKind::UnknownParameter
+                | InvalidArtifactReferenceKind::UnknownField
+                | InvalidArtifactReferenceKind::InvalidInputRef => "WFR003",
+            },
+            ValidationError::InvalidEnvironmentReference { kind, .. } => match kind {
+                InvalidEnvironmentReferenceKind::UnknownParameter
+                | InvalidEnvironmentReferenceKind::UnknownField
+                | InvalidEnvironmentReferenceKind::InvalidInputRef => "WFR003",
+            },
+            ValidationError::InvalidArtifactSchema { .. } => "WFT004",
+            ValidationError::ReservedArtifactField { .. } => "WFT005",
+            ValidationError::InvalidRules { kind, .. } => match kind {
+                InvalidRuleKind::WhenFieldNotBoolean => "WFT001",
+                InvalidRuleKind::SwitchFieldNotEnum | InvalidRuleKind::SwitchUnknownCase => {
+                    "WFT002"
+                }
+                InvalidRuleKind::DiscriminatorWithoutArtifact => "WFT006",
+                InvalidRuleKind::SwitchMissingCases => "WFC004",
+                InvalidRuleKind::LoopGuardMaxIterations
+                | InvalidRuleKind::CycleWithoutLoopGuard => "WFC005",
+                InvalidRuleKind::MultipleNextCatchAll
+                | InvalidRuleKind::SwitchExhaustiveHasNext
+                | InvalidRuleKind::SwitchRequiresNext => "WFC003",
+                InvalidRuleKind::MultipleDiscriminators
+                | InvalidRuleKind::MultipleLoopGuards
+                | InvalidRuleKind::StandaloneNextWithDiscriminator => "WFC002",
+            },
+            ValidationError::UnreachableNode { .. } => "WFC001",
+            ValidationError::MissingFacet { .. } => "WFR900",
+        }
+    }
+}
 
 fn reference_error_to_validation_error(error: reference::ReferenceResolveError) -> ValidationError {
     match error {
@@ -1097,14 +1180,25 @@ fn inclusion_cycle_from<'a>(
     dfs(start, start, graph, &mut path, &mut visited).then_some(path)
 }
 
-/// sequence の artifact 宣言を拒否する。
-fn collect_sequence_artifact_errors(workflow: &WorkflowDefinitionContent) -> Vec<ValidationError> {
+/// sequence と fanout の `artifact` 宣言を、宣言した Node ごとに失敗として全件集める。
+/// sequence は `SequenceArtifactDeclaration`、fanout は `FanoutArtifactDeclaration` にする。
+fn collect_composite_artifact_errors(workflow: &WorkflowDefinitionContent) -> Vec<ValidationError> {
     workflow
         .nodes
         .iter()
-        .filter(|node| node.artifact.is_some() && node.is_sequence())
-        .map(|node| ValidationError::SequenceArtifactDeclaration {
-            node: node.name.clone(),
+        .filter(|node| node.artifact.is_some())
+        .filter_map(|node| {
+            if node.is_sequence() {
+                Some(ValidationError::SequenceArtifactDeclaration {
+                    node: node.name.clone(),
+                })
+            } else if node.is_fanout() {
+                Some(ValidationError::FanoutArtifactDeclaration {
+                    node: node.name.clone(),
+                })
+            } else {
+                None
+            }
         })
         .collect()
 }
@@ -1188,7 +1282,7 @@ pub fn validate(workflow: &WorkflowDefinitionContent) -> Result<(), ValidationEr
     {
         return Err(err);
     }
-    if let Some(err) = collect_sequence_artifact_errors(workflow)
+    if let Some(err) = collect_composite_artifact_errors(workflow)
         .into_iter()
         .next()
     {
@@ -1235,7 +1329,6 @@ pub fn validate_schema_refs(workflow: &WorkflowDefinitionContent) -> Result<(), 
             node.artifact.as_deref(),
             &node.input,
             node.is_command(),
-            node.is_fanout(),
             workflow,
         )?;
     }
@@ -1313,12 +1406,15 @@ fn validate_schema_def(
     Ok(())
 }
 
+/// Node の `artifact` と `input` が参照する Contract を検査する。
+/// `artifact` の Contract は、宣言済みの Object で、予約 field を持たないものに限る。
+/// Node の種類が `artifact` を宣言できるかは決めない。それは
+/// `collect_composite_artifact_errors` が決める。
 fn validate_node_schema_refs(
     node_name: &str,
     artifact: Option<&str>,
     input: &[InputParam],
     is_command: bool,
-    is_fanout: bool,
     workflow: &WorkflowDefinitionContent,
 ) -> Result<(), ValidationError> {
     if let Some(contract) = artifact {
@@ -1332,7 +1428,7 @@ fn validate_node_schema_refs(
                     slot: "artifact",
                     key: contract.to_string(),
                 })?;
-        if is_fanout || !matches!(schema, SchemaDef::Object { .. }) {
+        if !matches!(schema, SchemaDef::Object { .. }) {
             return Err(ValidationError::InvalidArtifactSchema {
                 node: node_name.to_string(),
                 contract: contract.to_string(),
@@ -1543,7 +1639,7 @@ pub fn validate_all(workflow: &WorkflowDefinitionContent) -> Vec<ValidationError
     errors.extend(collect_children_wiring_errors(workflow));
     errors.extend(collect_fanout_items_errors(workflow));
     errors.extend(collect_reserved_parameter_errors(workflow));
-    errors.extend(collect_sequence_artifact_errors(workflow));
+    errors.extend(collect_composite_artifact_errors(workflow));
 
     for node in &workflow.nodes {
         if let Err(e) = validate_node_kind_fields(node) {

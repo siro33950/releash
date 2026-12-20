@@ -1,0 +1,56 @@
+name: review-fix
+description: レビューの指摘ごとに対応方針を決め、修正して再検証する。
+schemas:
+  report:
+    properties:
+      summary: string
+    required:
+    - summary
+    type: object
+nodes:
+  main:
+    sequence:
+      children:
+      - decide:
+          inputs:
+            goal: request
+      - fix:
+          inputs:
+            decide: decide
+            goal: request
+      - verify:
+          inputs:
+            decide: decide
+            fix: fix
+            goal: request
+  decide:
+    artifact: report
+    input:
+    - goal
+    session:
+      facets:
+        instruction: builtin-decide
+      permission: auto
+      provider: claude
+  fix:
+    artifact: report
+    input:
+    - goal
+    - decide
+    session:
+      facets:
+        instruction: builtin-fix
+        policy: coding
+      permission: auto
+      provider: claude
+  verify:
+    artifact: report
+    input:
+    - goal
+    - decide
+    - fix
+    session:
+      facets:
+        instruction: builtin-verify
+      permission: auto
+      provider: claude

@@ -1,0 +1,202 @@
+name: development
+description: 依頼を分析し、必要な工程を選んで実行する。
+schemas:
+  decision:
+    properties:
+      run:
+        type: boolean
+    required:
+    - run
+    type: object
+  plan:
+    properties:
+      correctness:
+        type: boolean
+      design:
+        type: boolean
+      implement:
+        type: boolean
+      investigate:
+        type: boolean
+      summary: string
+      verify:
+        type: boolean
+    required:
+    - correctness
+    - design
+    - implement
+    - investigate
+    - summary
+    - verify
+    type: object
+  report:
+    properties:
+      summary: string
+    required:
+    - summary
+    type: object
+nodes:
+  main:
+    sequence:
+      children:
+      - analyze:
+          inputs:
+            goal: request
+      - choose-investigate:
+          inputs:
+            selected: analyze.investigate
+          rules:
+          - next: choose-design
+            when:
+              "on": run
+              then: investigate
+      - investigate:
+          inputs:
+            goal: request
+            plan: analyze
+      - choose-design:
+          inputs:
+            selected: analyze.design
+          rules:
+          - next: choose-implement
+            when:
+              "on": run
+              then: design
+      - design:
+          inputs:
+            goal: request
+            plan: analyze
+      - choose-implement:
+          inputs:
+            selected: analyze.implement
+          rules:
+          - next: choose-verify
+            when:
+              "on": run
+              then: implement
+      - implement:
+          inputs:
+            goal: request
+            plan: analyze
+      - choose-verify:
+          inputs:
+            selected: analyze.verify
+          rules:
+          - next: choose-correctness
+            when:
+              "on": run
+              then: verify
+      - verify:
+          inputs:
+            goal: request
+            plan: analyze
+      - choose-correctness:
+          inputs:
+            selected: analyze.correctness
+          rules:
+          - next: finish
+            when:
+              "on": run
+              then: correctness
+      - correctness:
+          inputs:
+            goal: request
+            plan: analyze
+      - finish
+  analyze:
+    artifact: plan
+    input:
+    - goal
+    session:
+      facets:
+        instruction: builtin-analyze
+      permission: auto
+      provider: claude
+  choose-investigate:
+    artifact: decision
+    command: printf '{"run":%s}' "$SELECTED"
+    env:
+      SELECTED: selected
+    input:
+    - selected
+  investigate:
+    artifact: report
+    input:
+    - goal
+    - plan
+    session:
+      facets:
+        instruction: builtin-investigate
+      permission: auto
+      provider: claude
+  choose-design:
+    artifact: decision
+    command: printf '{"run":%s}' "$SELECTED"
+    env:
+      SELECTED: selected
+    input:
+    - selected
+  design:
+    artifact: report
+    input:
+    - goal
+    - plan
+    session:
+      facets:
+        instruction: builtin-design
+      permission: auto
+      provider: claude
+  choose-implement:
+    artifact: decision
+    command: printf '{"run":%s}' "$SELECTED"
+    env:
+      SELECTED: selected
+    input:
+    - selected
+  implement:
+    artifact: report
+    input:
+    - goal
+    - plan
+    session:
+      facets:
+        instruction: builtin-implement
+        policy: coding
+      permission: auto
+      provider: claude
+  choose-verify:
+    artifact: decision
+    command: printf '{"run":%s}' "$SELECTED"
+    env:
+      SELECTED: selected
+    input:
+    - selected
+  verify:
+    artifact: report
+    input:
+    - goal
+    - plan
+    session:
+      facets:
+        instruction: builtin-verify
+      permission: auto
+      provider: claude
+  choose-correctness:
+    artifact: decision
+    command: printf '{"run":%s}' "$SELECTED"
+    env:
+      SELECTED: selected
+    input:
+    - selected
+  correctness:
+    artifact: report
+    input:
+    - goal
+    - plan
+    session:
+      facets:
+        instruction: builtin-correctness
+      permission: read-only
+      provider: claude
+  finish:
+    command: "true"

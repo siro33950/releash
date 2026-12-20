@@ -436,29 +436,14 @@ fn test_述語の回帰_builtinと正本サンプルの各辺は単一参照の�
 }
 
 #[test]
-fn test_completion移行_builtin8本と正本サンプルが診断なしで既存の承認要求を保持する() {
+fn test_completion移行_builtin5本と正本サンプルが診断なしで既存の承認要求を保持する() {
     // Given
     for (name, expected) in [
-        ("01_author-spec", vec!["final_review"]),
-        (
-            "02_implement-existing-spec",
-            vec!["implementation_confirmation"],
-        ),
-        ("03_full-review", vec![]),
-        ("04_review-fix-policy", vec![]),
-        (
-            "04_review-fix-policy-manual",
-            vec!["decide_fix_policies_manual", "policy_confirmation"],
-        ),
-        ("05_review-fix", vec![]),
-        ("06_handle-pr-review", vec!["pr_review_confirmation"]),
-        (
-            "06_handle-pr-review-manual",
-            vec![
-                "decide_pr_review_fix_policies_manual",
-                "pr_review_confirmation",
-            ],
-        ),
+        ("development", vec![]),
+        ("simple", vec![]),
+        ("bugfix", vec![]),
+        ("review", vec![]),
+        ("review-fix", vec![]),
         (
             "full-cycle-development",
             vec!["implementation_confirmation", "spec_confirmation"],
@@ -680,218 +665,6 @@ nodes:
 }
 
 #[test]
-fn validation_error_code_stage_uses_typed_variants() {
-    let cases = vec![
-        (
-            validation::ValidationError::InvalidSchema {
-                schema: "list".to_string(),
-                kind: InvalidSchemaKind::UnknownSchemaReference,
-                reason: "renamed wording".to_string(),
-            },
-            "WFR002",
-            DiagnosticStage::Resolve,
-        ),
-        (
-            validation::ValidationError::InvalidSchema {
-                schema: "bad".to_string(),
-                kind: InvalidSchemaKind::InvalidDeclaration,
-                reason: "renamed wording".to_string(),
-            },
-            "WFS002",
-            DiagnosticStage::ParseShape,
-        ),
-        (
-            validation::ValidationError::InvalidArtifactReference {
-                reference: "request".to_string(),
-                kind: InvalidArtifactReferenceKind::ReservedArtifactName,
-                reason: "renamed wording".to_string(),
-            },
-            "WFR004",
-            DiagnosticStage::Resolve,
-        ),
-        (
-            validation::ValidationError::InvalidArtifactReference {
-                reference: "item".to_string(),
-                kind: InvalidArtifactReferenceKind::UnknownParameter,
-                reason: "renamed wording".to_string(),
-            },
-            "WFR003",
-            DiagnosticStage::Resolve,
-        ),
-        (
-            validation::ValidationError::CompositeInclusionCycle {
-                node: "part".to_string(),
-                cycle: "part -> part".to_string(),
-            },
-            "WFC008",
-            DiagnosticStage::ControlFlow,
-        ),
-        (
-            validation::ValidationError::InvalidInputWiring(Box::new(
-                validation::InputWiringViolation {
-                    node: "main".to_string(),
-                    child: "consume".to_string(),
-                    parameter: "spec".to_string(),
-                    source: "ghost".to_string(),
-                    kind: validation::InputWiringKind::UnknownSource,
-                    reason: "renamed wording".to_string(),
-                },
-            )),
-            "WFR007",
-            DiagnosticStage::Resolve,
-        ),
-        (
-            validation::ValidationError::InvalidArtifactReference {
-                reference: "plan.field".to_string(),
-                kind: InvalidArtifactReferenceKind::UnknownField,
-                reason: "renamed wording".to_string(),
-            },
-            "WFR003",
-            DiagnosticStage::Resolve,
-        ),
-        (
-            validation::ValidationError::InvalidArtifactReference {
-                reference: "bad ref".to_string(),
-                kind: InvalidArtifactReferenceKind::InvalidInputRef,
-                reason: "renamed wording".to_string(),
-            },
-            "WFR003",
-            DiagnosticStage::Resolve,
-        ),
-        (
-            validation::ValidationError::InvalidRules {
-                node: "route".to_string(),
-                kind: InvalidRuleKind::WhenFieldNotBoolean,
-                reason: "renamed wording".to_string(),
-            },
-            "WFT001",
-            DiagnosticStage::Typecheck,
-        ),
-        (
-            validation::ValidationError::InvalidRules {
-                node: "route".to_string(),
-                kind: InvalidRuleKind::SwitchFieldNotEnum,
-                reason: "renamed wording".to_string(),
-            },
-            "WFT002",
-            DiagnosticStage::Typecheck,
-        ),
-        (
-            validation::ValidationError::InvalidRules {
-                node: "route".to_string(),
-                kind: InvalidRuleKind::SwitchUnknownCase,
-                reason: "renamed wording".to_string(),
-            },
-            "WFT002",
-            DiagnosticStage::Typecheck,
-        ),
-        (
-            validation::ValidationError::InvalidRules {
-                node: "route".to_string(),
-                kind: InvalidRuleKind::DiscriminatorWithoutArtifact,
-                reason: "renamed wording".to_string(),
-            },
-            "WFT006",
-            DiagnosticStage::Typecheck,
-        ),
-        (
-            validation::ValidationError::InvalidRules {
-                node: "route".to_string(),
-                kind: InvalidRuleKind::SwitchMissingCases,
-                reason: "renamed wording".to_string(),
-            },
-            "WFC004",
-            DiagnosticStage::ControlFlow,
-        ),
-        (
-            validation::ValidationError::InvalidRules {
-                node: "route".to_string(),
-                kind: InvalidRuleKind::CycleWithoutLoopGuard,
-                reason: "renamed wording".to_string(),
-            },
-            "WFC005",
-            DiagnosticStage::ControlFlow,
-        ),
-        (
-            validation::ValidationError::InvalidRules {
-                node: "route".to_string(),
-                kind: InvalidRuleKind::LoopGuardMaxIterations,
-                reason: "renamed wording".to_string(),
-            },
-            "WFC005",
-            DiagnosticStage::ControlFlow,
-        ),
-        (
-            validation::ValidationError::InvalidRules {
-                node: "route".to_string(),
-                kind: InvalidRuleKind::SwitchRequiresNext,
-                reason: "renamed wording".to_string(),
-            },
-            "WFC003",
-            DiagnosticStage::ControlFlow,
-        ),
-        (
-            validation::ValidationError::InvalidRules {
-                node: "route".to_string(),
-                kind: InvalidRuleKind::SwitchExhaustiveHasNext,
-                reason: "renamed wording".to_string(),
-            },
-            "WFC003",
-            DiagnosticStage::ControlFlow,
-        ),
-        (
-            validation::ValidationError::InvalidRules {
-                node: "route".to_string(),
-                kind: InvalidRuleKind::MultipleNextCatchAll,
-                reason: "renamed wording".to_string(),
-            },
-            "WFC003",
-            DiagnosticStage::ControlFlow,
-        ),
-        (
-            validation::ValidationError::InvalidRules {
-                node: "route".to_string(),
-                kind: InvalidRuleKind::MultipleDiscriminators,
-                reason: "renamed wording".to_string(),
-            },
-            "WFC002",
-            DiagnosticStage::ControlFlow,
-        ),
-        (
-            validation::ValidationError::InvalidRules {
-                node: "route".to_string(),
-                kind: InvalidRuleKind::MultipleLoopGuards,
-                reason: "renamed wording".to_string(),
-            },
-            "WFC002",
-            DiagnosticStage::ControlFlow,
-        ),
-        (
-            validation::ValidationError::InvalidRules {
-                node: "route".to_string(),
-                kind: InvalidRuleKind::StandaloneNextWithDiscriminator,
-                reason: "renamed wording".to_string(),
-            },
-            "WFC002",
-            DiagnosticStage::ControlFlow,
-        ),
-        (
-            validation::ValidationError::UnreachableNode {
-                node: "orphan".to_string(),
-            },
-            "WFC001",
-            DiagnosticStage::ControlFlow,
-        ),
-    ];
-
-    for (error, expected_code, expected_stage) in cases {
-        let (code, stage) = validation_error_code_stage(&error);
-        assert_eq!(code, expected_code, "wrong code for {error:?}");
-        assert_eq!(stage, expected_stage, "wrong stage for {error:?}");
-    }
-}
-
-#[test]
 fn deserialize_error_diagnostic_classifies_error_messages() {
     let span_map = YamlSpanMap::parse("name: sample\nnodes: {}\n").unwrap();
     let cases = [
@@ -1070,5 +843,58 @@ fn test_完了要求_未知のキーはnodeの種類によらずcompletionの誤
             "{:?}",
             result.diagnostics
         );
+    }
+}
+
+#[test]
+fn test_定義診断_合成子のartifact宣言を種類ごとに同じ段階で拒否する() {
+    // Given
+    let source = r#"name: sample
+description: test
+schemas:
+  out: {type: object, properties: {ok: {type: boolean}}}
+nodes:
+  main: {sequence: {children: [fan, seq]}}
+  fan: {fanout: {children: [first]}, artifact: out}
+  seq: {sequence: {children: [second]}, artifact: out}
+  first: {command: 'true'}
+  second: {command: 'true'}"#;
+    // When
+    let result = diagnose_workflow_source(source, None);
+    // Then
+    assert_eq!(result.diagnostics.len(), 2, "{:?}", result.diagnostics);
+    for (node, item) in ["fan", "seq"].into_iter().zip(result.diagnostics) {
+        assert_eq!(item.code, "WFS008");
+        assert_eq!(item.stage, DiagnosticStage::ParseShape);
+        assert_eq!(item.severity, Severity::Error);
+        assert_eq!(item.field.as_deref(), Some("artifact"));
+        assert_eq!(item.node_name.as_deref(), Some(node));
+    }
+}
+
+#[test]
+fn test_契約診断_区切り文字を含む項目の配列が未定義の契約を指すと項目の行を返す() {
+    // Given
+    for field in ["file.names", "file.properties.names", "file%2E[0]"] {
+        let yaml = r#"name: sample
+description: test
+schemas:
+  payload:
+    type: object
+    properties:
+      FIELD: {type: array, items: missing}
+nodes:
+  main: {command: 'true'}
+"#
+        .replace("FIELD", field);
+        // When
+        let result = diagnose_workflow_source(&yaml, None);
+        // Then
+        let item = result
+            .diagnostics
+            .iter()
+            .find(|item| item.code == "WFR002")
+            .unwrap();
+        assert_eq!(item.span.as_ref().unwrap().start_line, 7);
     }
 }

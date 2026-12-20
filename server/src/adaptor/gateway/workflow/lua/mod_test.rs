@@ -30,7 +30,7 @@ fn test_lua参照パス_分岐とルートを正しい段順に復元する() {
 #[test]
 fn test_lua参照パス_共有しても参照ごとの位置を保持する() {
     for kind in [HANDLE_NODE, HANDLE_INPUT] {
-        let mut host = WorkflowLuaHost::new(LuaFacetCatalog::default());
+        let mut host = WorkflowLuaHost::new();
         let root = LuaHostHandle {
             kind: kind.to_string(),
             index: 0,
@@ -65,7 +65,7 @@ fn test_lua参照パス_共有しても参照ごとの位置を保持する() {
 #[test]
 fn test_lua参照パス_深いチェーンを線形に保持してarena上限で拒否する() {
     for kind in [HANDLE_NODE, HANDLE_INPUT] {
-        let mut host = WorkflowLuaHost::new(LuaFacetCatalog::default());
+        let mut host = WorkflowLuaHost::new();
         let mut current = LuaHostHandle {
             kind: kind.to_string(),
             index: 0,
@@ -85,12 +85,6 @@ fn test_lua参照パス_深いチェーンを線形に保持してarena上限で
         let path = host.sources[current.index].path();
         assert_eq!(host.source_paths.parents.len(), depth + 3);
         assert_eq!(host.source_paths.fields(path), vec!["field"; depth]);
-        host.mark_source_consumed(current.index);
-        assert!(host
-            .sources
-            .iter()
-            .skip(2)
-            .all(|source| host.source_paths.contains(source.path())));
         let error = host.index(&current, "field", location.clone()).unwrap_err();
         assert_eq!(error.category, "WFS010");
         assert_eq!(error.location, Some(location));
@@ -108,7 +102,7 @@ fn test_lua容量検査_一件と述語サイズの追加は上限ちょうど�
     };
     for additional in [1, 7] {
         for (total, accepted) in [(99_999, true), (100_000, true), (100_001, false)] {
-            let mut host = WorkflowLuaHost::new(LuaFacetCatalog::default());
+            let mut host = WorkflowLuaHost::new();
             let current = total - additional;
             host.predicate_entries = current - host.arena_entries();
             // When
@@ -134,7 +128,7 @@ fn test_lua容量検査_一件と述語サイズの追加は上限ちょうど�
 #[test]
 fn test_lua容量検査_追加件数の算術上限を超えても拒否する() {
     // Given
-    let host = WorkflowLuaHost::new(LuaFacetCatalog::default());
+    let host = WorkflowLuaHost::new();
     let location = LuaSourceLocation {
         source: "budget.lua".to_string(),
         line: 3,
@@ -171,7 +165,7 @@ fn test_lua容量検査_空述語と入口の容量エラーの優先順位を�
                 "Lua definition exceeded the limit of 100000 builder values",
             ),
         ] {
-            let mut host = WorkflowLuaHost::new(LuaFacetCatalog::default());
+            let mut host = WorkflowLuaHost::new();
             host.predicate_entries = current - host.arena_entries();
             // When
             let error = host
@@ -190,44 +184,4 @@ fn test_lua容量検査_空述語と入口の容量エラーの優先順位を�
             assert!(host.predicates.is_empty());
         }
     }
-}
-
-#[test]
-fn source_pathsは供給元と段が同じ別sourceをprefixまで消費済みにする() {
-    // Given
-    let mut paths = SourcePaths::new();
-    let root = paths.root(SourceRoot::Node(3));
-    let same_prefix = paths.child(root, "a");
-    let same_prefix_from_another_reference = paths.child(root, "a");
-    let consumed_source = paths.child(same_prefix, "b");
-    let sibling = paths.child(same_prefix, "c");
-
-    // When
-    paths.mark(consumed_source);
-
-    // Then
-    assert!(paths.contains(consumed_source));
-    assert!(paths.contains(same_prefix));
-    assert!(paths.contains(same_prefix_from_another_reference));
-    assert!(!paths.contains(sibling));
-}
-
-#[test]
-fn source_pathsは深いsourceの各段を線形個のpathとして追跡する() {
-    // Given
-    const DEPTH: usize = 10_000;
-    let mut paths = SourcePaths::new();
-    let mut path = paths.root(SourceRoot::Input(7));
-    let mut prefixes = Vec::with_capacity(DEPTH);
-    for index in 0..DEPTH {
-        path = paths.child(path, &format!("field{index}"));
-        prefixes.push(path);
-    }
-
-    // When
-    paths.mark(path);
-
-    // Then
-    assert_eq!(paths.parents.len(), DEPTH + 3);
-    assert!(prefixes.into_iter().all(|path| paths.contains(path)));
 }

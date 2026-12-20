@@ -83,7 +83,7 @@ Lua の評価の上限は [Lua リファレンスの評価のしかた](./lua.md
 ## facet ファイル
 
 - `policies/`、`knowledge/`、`instructions/` に `<key>.md` として置きます。
-- key が名前の規則に違反すると `FAC001` です。存在しない facet を参照すると、YAML では `FAC002`、Lua では `WFR900` です。
+- key が名前の規則に違反すると `FAC001` です。存在しない facet を参照すると `FAC002` です。
 - facet の description は、本文で最初の空でない行です。行頭が `# ` なら、それを除いた見出しを使います。description は facet の一覧と Lua の補完に表示されます。
 - 本文の `{{ パラメータ名 }}` / `{{ パラメータ名.field }}` は、その facet を参照する Session の input の値に置き換わります。
   - `{{ }}` の中身が参照の書き方になっていないと `FAC003` です。
@@ -107,7 +107,7 @@ error WFR003 31:5 [workflow=summarize-request, node=print_summary, field=env]: c
 1 error, 0 info
 ```
 
-各行は、severity、コード、位置、対象（workflow・Node・facet・field）、メッセージの順です。YAML は誤りをすべて報告し、Lua は最初の誤りだけを報告します。
+各行は、severity、コード、位置、対象（workflow・Node・facet・field）、メッセージの順です。診断は最初の誤りで止まらず、見つけた誤りをまとめて報告します。Lua の定義が報告する定義の内容の誤りは、同じ内容の YAML と同じです。ただし、後の検査の前提を崩す誤りがあると、その先の検査は行いません。たとえば、未知の field や名前に使えない文字があって定義を読み込めないとき、`main` の Node が無いとき、Node の数が上限を超えたときです。Contract の宣言の誤りと、Node の `artifact`・`input` に書いた Contract の指定の誤り（宣言していない名前、object でない `artifact`、予約された field など）は、合わせて最初に見つけた1件だけを報告します。Fanout の要素と子の input の型の不一致（`WFT003`）のような配線の型の誤りは、見つけた分を報告します。そのため、誤りを直すと別の誤りが報告されることがあります。Lua の書き方の誤り（`WFS002`、`WFS009`、`WFS010`、`WFS011`）があると評価がその誤りで止まるため、その場合の Diagnostic は1件です。
 
 ### コードの分類
 
@@ -130,25 +130,25 @@ severity は `error` と `info` の2つです。
 | `WFS001` | error | YAML の構文誤り、または定義ファイルを読み込めない |
 | `WFS002` | error | 未知の field、値の形の誤り（mapping / list、`completion`、`permission`、`env`、条件、Contract の宣言）、Lua の builder の引数の誤り、対応しない拡張子 |
 | `WFS003` | error | Node の種類を決める field がちょうど一つでない、一つの rule に `when` / `switch` / `loop_guard` を複数書いた |
-| `WFS006` | error | 名前の誤り（文字種、重複、Lua の `name` とファイル名の不一致、`main` に付けた名前）、`nodes` が空、`command` が空、Node 数や Fanout の children 数の上限超過 |
+| `WFS006` | error | 名前の誤り（文字種、重複、Lua の `name` とファイル名の不一致）、`nodes` が空、`command` が空、Node 数や Fanout の children 数の上限超過 |
 | `WFS007` | error | Node の直下に `rules` / `inputs` を書いた |
-| `WFS008` | error | children のエントリの形の誤り、`children` が空、Sequence に `artifact` を書いた、`inputs` の形の誤り |
+| `WFS008` | error | children のエントリの形の誤り、`children` が空、Sequence / Fanout に `artifact` を書いた、`inputs` の形の誤り |
 | `WFS009` | error | Lua の構文誤り |
-| `WFS010` | error | Lua の評価エラー（実行時エラー、上限超過、`r.workflow{}` を返さない、facet の一覧を読めない） |
+| `WFS010` | error | Lua の評価エラー（実行時エラー、上限超過、`r.workflow{}` を返さない） |
 | `WFS011` | error | Lua の `require` を解決できない |
 
 #### resolve
 
 | コード | severity | 意味 |
 | --- | --- | --- |
-| `WFR001` | error | 存在しない Node を参照した（children、遷移先、`entry`）。Lua では同じ Sequence の子でない遷移先も含む |
+| `WFR001` | error | 存在しない Node を参照した（children、遷移先、`entry`）。`entry` がその Sequence の子でない場合を含む |
 | `WFR002` | error | 存在しない、または不正な Contract を参照した |
-| `WFR003` | error | 参照の誤り（`{{ }}`、`env`、`items`、辿れない field、Contract を持たない input の field） |
+| `WFR003` | error | 参照の誤り（`{{ }}`、`env`、`items`、辿れない field） |
 | `WFR004` | error | 予約語や予約された名前を使った（Node 名、`RELEASH_` で始まる環境変数名） |
 | `WFR006` | error | `main` が無い |
 | `WFR007` | error | 配線の誤り（供給元が無い・範囲外・Artifact を持たない、配線先が宣言された input でない） |
 | `WFR008` | error | 配線の供給元が兄弟の Node と親のパラメータの両方に一致して曖昧、または `request` / `items` をパラメータ名にした |
-| `WFR900` | error | Session に facet の参照が無い。Lua では存在しない facet の参照も含む |
+| `WFR900` | error | Session に facet の参照が無い |
 | `FAC000` | info | builtin の facet である |
 | `FAC001` | error | facet の key が名前の規則に違反している |
 | `FAC002` | error | 存在しない facet を参照した |
@@ -176,7 +176,7 @@ severity は `error` と `info` の2つです。
 | `WFC004` | error | `switch` に `cases` が無い |
 | `WFC005` | error | ループに `loop_guard` が無い、`max_iterations` が1未満 |
 | `WFC006` | error | 同じ Node を複数の Sequence / Fanout の子にした、`main` を子にした、別の Sequence の子へ外から遷移した |
-| `WFC007` | error | 同じ Sequence / Fanout に同じ Node を複数回置いた、Fanout のエントリに `rules` を書いた、Lua で同じ Node の値を複数の `r.child{}` に置いた |
+| `WFC007` | error | 同じ Sequence / Fanout に同じ Node を複数回置いた、Fanout のエントリに `rules` を書いた |
 | `WFC008` | error | Sequence / Fanout が children を通じて自分自身を含む |
 
 ## Lua 補完ファイル
@@ -190,6 +190,6 @@ Lua の定義を LuaLS で補完するためのファイルを、Releash が wor
 | `.releash/facets/<種類>/<key>.md` | builtin facet の本文の写し（補完から本文を開くため） |
 | `.luarc.json` | LuaLS の設定。無い場合だけ作る |
 
-- 作るのは、アプリの起動時と、Settings の「Automation」で facet を保存・削除したときです。
-- ファイルを直接置いた facet は、次に作り直すまで `.releash/facets.lua` に反映されません。
+- 作るのは、サーバの起動時だけです。
+- Settings の「Automation」で保存・削除した facet と、ファイルを直接置いた facet は、次にサーバを起動するまで `.releash/facets.lua` に反映されません。
 - これらは補完のためのファイルです。定義の読み込みと実行には使われません。

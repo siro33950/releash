@@ -2,13 +2,13 @@ use crate::adaptor::gateway::workflow::builtin;
 use crate::adaptor::gateway::workflow::facet::{self, FacetKind};
 use crate::adaptor::gateway::workflow::lua;
 use crate::adaptor::gateway::workflow::schema::WorkflowDefinitionYaml;
-use crate::adaptor::gateway::workflow::span_map::YamlSpanMap;
+use crate::adaptor::gateway::workflow::span_map::{child_path, index_path, YamlSpanMap};
 use crate::adaptor::gateway::workflow::workflow_host::prompt_rendering;
-use crate::domain::workflow::validation;
-use crate::domain::workflow::validation::{
-    InvalidArtifactReferenceKind, InvalidEnvironmentReferenceKind, InvalidRuleKind,
-    InvalidSchemaKind,
+use crate::domain::workflow::services::facet_loading::{
+    facet_references, missing_facet_references,
 };
+use crate::domain::workflow::validation;
+use crate::domain::workflow::validation::InvalidRuleKind;
 use crate::domain::workflow::SessionPermission;
 use crate::domain::workflow::{NodeKind, Rule, WorkflowDefinitionContent};
 use crate::usecase::workflow::diagnostic_dto::{
@@ -16,7 +16,6 @@ use crate::usecase::workflow::diagnostic_dto::{
     FacetUsageEntry, Severity,
 };
 use std::collections::{HashMap, HashSet};
-use std::convert::Infallible;
 use std::path::Path;
 
 const ALL_FACET_KINDS: [FacetKind; 3] = [
@@ -103,17 +102,43 @@ pub enum DiagnosticScope {
     ReachableFromDirectory,
 }
 
-type LoadedWorkflowDiagnostics =
-    Result<(WorkflowDefinitionContent, Vec<DiagnosticItem>, bool), Vec<DiagnosticItem>>;
-type NamedWorkflowDiagnostics = (String, LoadedWorkflowDiagnostics);
+pub(super) type NodeSpans = HashMap<String, DiagnosticSpan>;
+#[derive(Debug)]
+pub struct LoadedWorkflowDiagnostics {
+    pub workflow: WorkflowDefinitionContent,
+    pub diagnostics: Vec<DiagnosticItem>,
+    builtin: bool,
+    pub(super) node_spans: NodeSpans,
+}
+
+type NamedWorkflowDiagnostics = (
+    String,
+    Result<LoadedWorkflowDiagnostics, Vec<DiagnosticItem>>,
+);
 
 #[derive(Debug, Clone)]
 pub struct WorkflowSourceDiagnostics {
     pub workflow: Option<WorkflowDefinitionContent>,
+    pub(crate) node_spans: NodeSpans,
     pub diagnostics: Vec<DiagnosticItem>,
 }
 
 impl WorkflowSourceDiagnostics {
+    pub(super) fn into_loaded(
+        self,
+        builtin: bool,
+    ) -> Result<LoadedWorkflowDiagnostics, Vec<DiagnosticItem>> {
+        match self.workflow {
+            Some(workflow) => Ok(LoadedWorkflowDiagnostics {
+                workflow,
+                diagnostics: self.diagnostics,
+                builtin,
+                node_spans: self.node_spans,
+            }),
+            None => Err(self.diagnostics),
+        }
+    }
+
     pub fn has_errors(&self) -> bool {
         self.diagnostics
             .iter()
@@ -129,6 +154,7 @@ pub fn diagnose_workflow_source(
         Ok(span_map) => span_map,
         Err(error) => {
             return WorkflowSourceDiagnostics {
+                node_spans: Default::default(),
                 workflow: None,
                 diagnostics: vec![DiagnosticItem::new(
                     "WFS001",
@@ -154,6 +180,7 @@ pub fn diagnose_workflow_source(
     {
         normalize_invalid_source_workflow_name(&mut diagnostics, workflow_name_hint);
         return WorkflowSourceDiagnostics {
+            node_spans: Default::default(),
             workflow: None,
             diagnostics,
         };
@@ -168,6 +195,7 @@ pub fn diagnose_workflow_source(
                 workflow_name_hint,
             ));
             return WorkflowSourceDiagnostics {
+                node_spans: Default::default(),
                 workflow: None,
                 diagnostics,
             };
@@ -176,6 +204,7 @@ pub fn diagnose_workflow_source(
 
     diagnostics.extend(diagnose_workflow_definition(&workflow, Some(&span_map)));
     WorkflowSourceDiagnostics {
+        node_spans: Default::default(),
         workflow: Some(workflow),
         diagnostics,
     }
@@ -192,37 +221,32 @@ pub(crate) fn diagnose_workflow_definition(
     items
 }
 
+pub(super) fn diagnose_rendered(
+    loaded: &lua::LuaDocument,
+    hint: Option<&str>,
+) -> WorkflowSourceDiagnostics {
+    let mut result = diagnose_workflow_source(&loaded.yaml, hint);
+    if result.workflow.is_none() {
+        loaded.assign_node_names(&mut result.diagnostics);
+    }
+    result
+}
+
 pub fn diagnose_lua_workflow_source(
     source_name: &str,
     source: &str,
     workflows_dir: &Path,
-    facets_base_dir: &Path,
     workflow_name_hint: Option<&str>,
 ) -> WorkflowSourceDiagnostics {
-    let catalog = match lua::facet_catalog(facets_base_dir) {
-        Ok(catalog) => catalog,
-        Err(error) => {
-            return WorkflowSourceDiagnostics {
-                workflow: None,
-                diagnostics: vec![DiagnosticItem::new(
-                    "WFS010",
-                    Severity::Error,
-                    DiagnosticStage::ParseShape,
-                    Some(lua_span(source_name, 1)),
-                    format!("facet index could not be loaded: {error}"),
-                )
-                .workflow(workflow_name_hint.unwrap_or("<unknown>"))],
-            };
-        }
-    };
-    let loaded = match lua::load_lua_workflow(source_name, source, workflows_dir, catalog) {
+    let base = std::fs::canonicalize(workflows_dir).ok();
+    let loaded = match lua::render(source_name, source, workflows_dir, Default::default()) {
         Ok(loaded) => loaded,
         Err(error) => {
-            let stage = stage_for_code(&error.code);
+            let stage = DiagnosticStage::for_code(&error.code);
             let span = error
                 .location
                 .as_ref()
-                .map(|location| lua_location_span(location, workflows_dir));
+                .map(|location| lua_location_span(location, base.as_deref()));
             let mut item =
                 DiagnosticItem::new(error.code, Severity::Error, stage, span, error.message)
                     .workflow(workflow_name_hint.unwrap_or("<unknown>"));
@@ -230,44 +254,36 @@ pub fn diagnose_lua_workflow_source(
                 item = item.field(field);
             }
             return WorkflowSourceDiagnostics {
+                node_spans: Default::default(),
                 workflow: None,
                 diagnostics: vec![item],
             };
         }
     };
-    let mut diagnostics = diagnose_workflow_definition(&loaded.workflow, None);
-    for item in &mut diagnostics {
-        let location = item
+    let mut result = diagnose_rendered(&loaded, workflow_name_hint);
+    result.node_spans = loaded
+        .node_locations
+        .iter()
+        .map(|(node, location)| (node.clone(), lua_location_span(location, base.as_deref())))
+        .collect();
+    for item in &mut result.diagnostics {
+        item.span = item
             .node_name
             .as_ref()
-            .and_then(|node| loaded.node_locations.get(node))
-            .or_else(|| loaded.node_locations.get("main"));
-        if let Some(location) = location {
-            item.span = Some(lua_location_span(location, workflows_dir));
-            if item.code == "WFS008" && item.field.as_deref() == Some("artifact") {
-                if let Some(mut span) = item
-                    .node_name
-                    .as_ref()
-                    .and_then(|node| loaded.node_artifact_spans.get(node))
-                    .cloned()
-                {
-                    span.source = lua_location_span(location, workflows_dir).source;
-                    item.span = Some(span);
-                }
-            }
-        }
+            .and_then(|name| result.node_spans.get(name))
+            .or_else(|| result.node_spans.get("main"))
+            .cloned();
     }
-    if workflow_name_hint.is_some_and(|name| name != loaded.workflow.name) {
-        let location = loaded.node_locations.get("main");
-        diagnostics.push(
+    if workflow_name_hint.is_some_and(|name| name != loaded.name) {
+        result.diagnostics.push(
             DiagnosticItem::new(
                 "WFS006",
                 Severity::Error,
                 DiagnosticStage::ParseShape,
-                location.map(|location| lua_location_span(location, workflows_dir)),
+                result.node_spans.get("main").cloned(),
                 format!(
                     "Lua workflow name '{}' must match file name '{}'",
-                    loaded.workflow.name,
+                    loaded.name,
                     workflow_name_hint.unwrap_or("<unknown>")
                 ),
             )
@@ -275,12 +291,8 @@ pub fn diagnose_lua_workflow_source(
             .field("name"),
         );
     }
-    WorkflowSourceDiagnostics {
-        workflow: Some(loaded.workflow),
-        diagnostics,
-    }
+    result
 }
-
 fn lua_span(source: &str, line: usize) -> DiagnosticSpan {
     DiagnosticSpan {
         source: Some(source.to_string()),
@@ -293,13 +305,11 @@ fn lua_span(source: &str, line: usize) -> DiagnosticSpan {
 
 fn lua_location_span(
     location: &crate::infrastructure::lua::LuaSourceLocation,
-    workflows_dir: &Path,
+    base: Option<&Path>,
 ) -> DiagnosticSpan {
     let source = Path::new(&location.source);
     let display_source = if source.is_absolute() {
-        std::fs::canonicalize(workflows_dir)
-            .ok()
-            .and_then(|base| source.strip_prefix(base).ok())
+        base.and_then(|base| source.strip_prefix(base).ok())
             .map(|relative| relative.to_string_lossy().into_owned())
             .unwrap_or_else(|| location.source.clone())
     } else {
@@ -392,7 +402,7 @@ fn parse_shape_diagnostics(
     // deserialize エラー分類（WFS006）として報告される。
     for (node_name, node) in nodes {
         let node_name = node_name.as_str();
-        let node_path = format!("nodes.{node_name}");
+        let node_path = child_path("nodes", node_name);
         let Some(node_obj) = node.as_object() else {
             diagnostics.push(
                 DiagnosticItem::new(
@@ -676,7 +686,7 @@ fn check_children_shape(
         return;
     };
     for (index, element) in elements.iter().enumerate() {
-        let element_path = format!("{owner_path}.children[{index}]");
+        let element_path = index_path(&format!("{owner_path}.children"), index);
         if element.is_string() {
             continue;
         }
@@ -760,7 +770,7 @@ fn check_children_shape(
             );
             continue;
         }
-        let entry_path = format!("{element_path}.{first_key}");
+        let entry_path = child_path(&element_path, first_key);
         let Some(body) = element_obj
             .get(first_key)
             .and_then(serde_json::Value::as_object)
@@ -986,7 +996,7 @@ fn check_command_env_shape(
         return;
     };
     for (name, reference) in entries {
-        let entry_path = format!("{env_path}.{name}");
+        let entry_path = child_path(&env_path, name);
         if let Err(error) = crate::domain::workflow::EnvironmentVariableName::new(name) {
             let (code, stage) = match &error {
                 crate::domain::workflow::EnvironmentVariableNameError::Invalid(_) => {
@@ -1052,7 +1062,7 @@ fn check_rules_shape(
     diagnostics: &mut Vec<DiagnosticItem>,
 ) {
     for (rule_index, rule) in rules.iter().enumerate() {
-        let rule_path = format!("{base_path}.rules[{rule_index}]");
+        let rule_path = index_path(&format!("{base_path}.rules"), rule_index);
         let Some(rule_obj) = rule.as_object() else {
             continue;
         };
@@ -1115,11 +1125,7 @@ fn check_allowed_fields(
         if allowed.contains(&key.as_str()) {
             continue;
         }
-        let field_path = if path.is_empty() {
-            key.to_string()
-        } else {
-            format!("{path}.{key}")
-        };
+        let field_path = child_path(path, key);
         let mut item = DiagnosticItem::new(
             "WFS002",
             Severity::Error,
@@ -1178,7 +1184,8 @@ fn validation_error_to_diagnostic(
     error: &validation::ValidationError,
     span_map: Option<&YamlSpanMap>,
 ) -> DiagnosticItem {
-    let (code, stage) = validation_error_code_stage(error);
+    let code = error.diagnostic_code();
+    let stage = DiagnosticStage::for_code(code);
     let (node_name, field) = validation_error_context(error);
     let span = span_map.and_then(|map| span_for_validation_error(wf, error, map));
     let mut item = DiagnosticItem::new(code, Severity::Error, stage, span, error.to_string())
@@ -1190,89 +1197,6 @@ fn validation_error_to_diagnostic(
         item = item.field(field);
     }
     item
-}
-
-fn validation_error_code_stage(
-    error: &validation::ValidationError,
-) -> (&'static str, DiagnosticStage) {
-    use validation::ValidationError;
-    let code = match error {
-        ValidationError::EmptyName
-        | ValidationError::InvalidChars { .. }
-        | ValidationError::EmptyNodes
-        | ValidationError::DuplicateNode { .. }
-        | ValidationError::EmptyCommand { .. }
-        | ValidationError::TooManyNodes { .. }
-        | ValidationError::TooManyFanoutChildren { .. } => "WFS006",
-        ValidationError::EmptyChildren { .. }
-        | ValidationError::SequenceArtifactDeclaration { .. } => "WFS008",
-        ValidationError::MissingEntryNode { .. } => "WFR006",
-        ValidationError::ReservedNodeName { .. } => "WFR004",
-        ValidationError::UnknownRuleTarget { .. }
-        | ValidationError::UnknownChildNode { .. }
-        | ValidationError::SequenceEntryNotChild { .. } => "WFR001",
-        ValidationError::InvalidFanoutItemsReference { .. } => "WFR003",
-        ValidationError::FanoutInputMismatch { .. } => "WFT003",
-        ValidationError::ChildReferenceViolation { .. } => "WFC006",
-        ValidationError::DuplicateChildReference { .. }
-        | ValidationError::RulesOnFanoutChildEntry { .. } => "WFC007",
-        ValidationError::CompositeInclusionCycle { .. } => "WFC008",
-        ValidationError::InvalidInputWiring(violation) => match violation.kind {
-            validation::InputWiringKind::AmbiguousSource => "WFR008",
-            _ => "WFR007",
-        },
-        ValidationError::ReservedInputParameterName { .. } => "WFR008",
-        ValidationError::UnknownSchemaRef { .. } => "WFR002",
-        ValidationError::InvalidSchemaRef { .. } => "WFR002",
-        ValidationError::InvalidSchema { kind, .. } => match kind {
-            InvalidSchemaKind::UnknownSchemaReference => "WFR002",
-            InvalidSchemaKind::InvalidDeclaration => "WFS002",
-        },
-        ValidationError::InvalidArtifactReference { kind, .. } => match kind {
-            InvalidArtifactReferenceKind::ReservedArtifactName => "WFR004",
-            InvalidArtifactReferenceKind::UnknownParameter
-            | InvalidArtifactReferenceKind::UnknownField
-            | InvalidArtifactReferenceKind::InvalidInputRef => "WFR003",
-        },
-        ValidationError::InvalidEnvironmentReference { kind, .. } => match kind {
-            InvalidEnvironmentReferenceKind::UnknownParameter
-            | InvalidEnvironmentReferenceKind::UnknownField
-            | InvalidEnvironmentReferenceKind::InvalidInputRef => "WFR003",
-        },
-        ValidationError::InvalidArtifactSchema { .. } => "WFT004",
-        ValidationError::ReservedArtifactField { .. } => "WFT005",
-        ValidationError::InvalidRules { kind, .. } => match kind {
-            InvalidRuleKind::WhenFieldNotBoolean => "WFT001",
-            InvalidRuleKind::SwitchFieldNotEnum | InvalidRuleKind::SwitchUnknownCase => "WFT002",
-            InvalidRuleKind::DiscriminatorWithoutArtifact => "WFT006",
-            InvalidRuleKind::SwitchMissingCases => "WFC004",
-            InvalidRuleKind::LoopGuardMaxIterations | InvalidRuleKind::CycleWithoutLoopGuard => {
-                "WFC005"
-            }
-            InvalidRuleKind::MultipleNextCatchAll
-            | InvalidRuleKind::SwitchExhaustiveHasNext
-            | InvalidRuleKind::SwitchRequiresNext => "WFC003",
-            InvalidRuleKind::MultipleDiscriminators
-            | InvalidRuleKind::MultipleLoopGuards
-            | InvalidRuleKind::StandaloneNextWithDiscriminator => "WFC002",
-        },
-        ValidationError::UnreachableNode { .. } => "WFC001",
-        ValidationError::MissingFacet { .. } => "WFR900",
-    };
-    (code, stage_for_code(code))
-}
-
-/// Diagnostic code の接頭辞から段を決める。接頭辞と段の対応はこの関数だけが持つ。
-fn stage_for_code(code: &str) -> DiagnosticStage {
-    if code.starts_with("WFR") || code.starts_with("WFU") || code.starts_with("FAC") {
-        DiagnosticStage::Resolve
-    } else if code.starts_with("WFT") {
-        DiagnosticStage::Typecheck
-    } else if code.starts_with("WFC") {
-        DiagnosticStage::ControlFlow
-    } else {
-        DiagnosticStage::ParseShape
-    }
 }
 
 fn span_for_validation_error(
@@ -1323,8 +1247,9 @@ fn child_entry_base_paths(wf: &WorkflowDefinitionContent, entry_name: &str) -> V
         };
         for (index, entry) in children.iter().enumerate() {
             if entry.name == entry_name {
-                let element = format!("nodes.{}.{kind_key}.children[{index}]", node.name);
-                bases.push(format!("{element}.{entry_name}"));
+                let owner = child_path("nodes", &node.name);
+                let element = index_path(&format!("{owner}.{kind_key}.children"), index);
+                bases.push(child_path(&element, entry_name));
                 bases.push(element);
             }
         }
@@ -1365,26 +1290,26 @@ fn invalid_rule_suffix(
     match kind {
         InvalidRuleKind::WhenFieldNotBoolean => {
             entry_rule_index(wf, entry_name, |rule| matches!(rule, Rule::When { .. }))
-                .map(|index| format!("rules[{index}].when.on"))
+                .map(|index| format!("{}.when.on", index_path("rules", index)))
         }
         InvalidRuleKind::SwitchFieldNotEnum
         | InvalidRuleKind::SwitchUnknownCase
         | InvalidRuleKind::SwitchMissingCases => {
             entry_rule_index(wf, entry_name, |rule| matches!(rule, Rule::Switch { .. }))
-                .map(|index| format!("rules[{index}].switch.on"))
+                .map(|index| format!("{}.switch.on", index_path("rules", index)))
         }
         InvalidRuleKind::SwitchExhaustiveHasNext | InvalidRuleKind::SwitchRequiresNext => {
             entry_rule_index(wf, entry_name, |rule| matches!(rule, Rule::Switch { .. }))
-                .map(|index| format!("rules[{index}].next"))
+                .map(|index| format!("{}.next", index_path("rules", index)))
         }
         InvalidRuleKind::LoopGuardMaxIterations => entry_rule_index(wf, entry_name, |rule| {
             matches!(rule, Rule::LoopGuard { .. })
         })
-        .map(|index| format!("rules[{index}].loop_guard.max_iterations")),
+        .map(|index| format!("{}.loop_guard.max_iterations", index_path("rules", index))),
         InvalidRuleKind::DiscriminatorWithoutArtifact => entry_rule_index(wf, entry_name, |rule| {
             matches!(rule, Rule::When { .. } | Rule::Switch { .. })
         })
-        .map(|index| format!("rules[{index}]")),
+        .map(|index| index_path("rules", index)),
         InvalidRuleKind::MultipleDiscriminators
         | InvalidRuleKind::MultipleLoopGuards
         | InvalidRuleKind::MultipleNextCatchAll
@@ -1424,7 +1349,7 @@ fn node_base_path(wf: &WorkflowDefinitionContent, node_name: &str) -> Option<Str
     wf.nodes
         .iter()
         .find(|node| node.name == node_name)
-        .map(|node| format!("nodes.{}", node.name))
+        .map(|node| child_path("nodes", &node.name))
 }
 
 fn node_field_path(wf: &WorkflowDefinitionContent, node_name: &str, field: &str) -> Option<String> {
@@ -1471,7 +1396,7 @@ fn diagnose_with_scope(
     let mut facet_summaries: HashMap<String, DiagnosticSummary> = HashMap::new();
     let mut facet_usage: HashMap<String, Vec<FacetUsageEntry>> = HashMap::new();
 
-    let workflows = load_workflows_in_scope(workflows_dir, facets_base_dir, scope)?;
+    let workflows = load_workflows_in_scope(workflows_dir, scope)?;
 
     // --- 全ファセットキーのセットを構築（参照存在チェック用） ---
     let all_facet_keys = match scope {
@@ -1479,7 +1404,7 @@ fn diagnose_with_scope(
         DiagnosticScope::ReachableFromDirectory => workflows
             .iter()
             .filter_map(|(_, result)| result.as_ref().ok())
-            .flat_map(|(workflow, _, _)| collect_reachable_facet_keys(workflow, facets_base_dir))
+            .flat_map(|loaded| collect_reachable_facet_keys(&loaded.workflow, facets_base_dir))
             .collect(),
     };
 
@@ -1497,8 +1422,8 @@ fn diagnose_with_scope(
                     );
                 }
             }
-            Ok((wf, source_diagnostics, builtin)) => {
-                for item in source_diagnostics {
+            Ok(loaded) => {
+                for item in &loaded.diagnostics {
                     add_diagnostic(
                         &mut items,
                         &mut workflow_summaries,
@@ -1507,8 +1432,7 @@ fn diagnose_with_scope(
                     );
                 }
                 diagnose_workflow(
-                    wf,
-                    *builtin,
+                    loaded,
                     name,
                     &all_facet_keys,
                     &mut items,
@@ -1524,7 +1448,7 @@ fn diagnose_with_scope(
             result
                 .as_ref()
                 .ok()
-                .map(|(workflow, _, _)| (workflow.name.as_str(), workflow))
+                .map(|loaded| (loaded.workflow.name.as_str(), &loaded.workflow))
         })
         .collect();
 
@@ -1622,9 +1546,9 @@ fn collect_referenced_facet_keys(
 ) -> Result<HashSet<String>, facet::FacetError> {
     let mut checked = HashSet::new();
     let mut existing = HashSet::new();
-    try_for_each_workflow_facet_ref(workflow, |kind, key| {
-        collect_existing_facet_key(&mut checked, &mut existing, kind, key, base_dir)
-    })?;
+    for (_, kind, key) in facet_references(workflow) {
+        collect_existing_facet_key(&mut checked, &mut existing, kind, key, base_dir)?;
+    }
     Ok(existing)
 }
 
@@ -1634,48 +1558,15 @@ fn collect_reachable_facet_keys(
 ) -> HashSet<String> {
     let mut checked = HashSet::new();
     let mut existing = HashSet::new();
-    for_each_workflow_facet_ref(workflow, |kind, key| {
+    for (_, kind, key) in facet_references(workflow) {
         let facet_id = format!("{}/{}", kind.canonical_name(), key);
         if checked.insert(facet_id.clone())
             && matches!(facet::facet_exists(kind, key, base_dir), Ok(true))
         {
             existing.insert(facet_id);
         }
-    });
-    existing
-}
-
-/// 失敗しない走査。`try_for_each_workflow_facet_ref` と同じ順序で参照を訪れる。
-fn for_each_workflow_facet_ref(
-    workflow: &WorkflowDefinitionContent,
-    mut visit: impl FnMut(FacetKind, &str),
-) {
-    try_for_each_workflow_facet_ref(workflow, |kind, key| {
-        visit(kind, key);
-        Ok::<(), Infallible>(())
-    })
-    .unwrap();
-}
-
-fn try_for_each_workflow_facet_ref<E>(
-    workflow: &WorkflowDefinitionContent,
-    mut visit: impl FnMut(FacetKind, &str) -> Result<(), E>,
-) -> Result<(), E> {
-    for node in &workflow.nodes {
-        let Some(session) = node.session() else {
-            continue;
-        };
-        if let Some(key) = session.facets.policy.as_deref() {
-            visit(FacetKind::Policy, key)?;
-        }
-        for key in &session.facets.knowledge {
-            visit(FacetKind::Knowledge, key)?;
-        }
-        if let Some(key) = session.facets.instruction.as_deref() {
-            visit(FacetKind::Instruction, key)?;
-        }
     }
-    Ok(())
+    existing
 }
 
 fn collect_existing_facet_key(
@@ -1698,6 +1589,7 @@ fn collect_existing_facet_key(
 /// どちらでも欠損した参照名・node・slot を失わない。facet inventory 自体を読めない場合は
 /// I/O error を欠損参照へ誤分類せず、そのまま caller へ伝搬する。
 pub fn diagnose_workflow_facet_references(
+    spans: &NodeSpans,
     workflow: &WorkflowDefinitionContent,
     facets_base_dir: &Path,
 ) -> Result<Vec<DiagnosticItem>, facet::FacetError> {
@@ -1708,6 +1600,7 @@ pub fn diagnose_workflow_facet_references(
     check_workflow_facet_references(
         workflow,
         &workflow.name,
+        spans,
         &all_facet_keys,
         &mut items,
         &mut workflow_summaries,
@@ -1721,7 +1614,6 @@ pub fn diagnose_workflow_facet_references(
 /// builtin workflow を追加する。
 pub fn load_workflows_in_scope(
     dir: &Path,
-    facets_base_dir: &Path,
     scope: DiagnosticScope,
 ) -> Result<Vec<NamedWorkflowDiagnostics>, super::storage::StorageError> {
     let mut results = Vec::new();
@@ -1731,13 +1623,8 @@ pub fn load_workflows_in_scope(
     for (name, path) in super::storage::workflow_files(dir)? {
         let result = match std::fs::read_to_string(&path) {
             Ok(content) => {
-                let diagnosis =
-                    super::storage::diagnose_workflow_file(&path, &content, dir, facets_base_dir);
-                if let Some(workflow) = diagnosis.workflow {
-                    Ok((workflow, diagnosis.diagnostics, false))
-                } else {
-                    Err(diagnosis.diagnostics)
-                }
+                let diagnosis = super::storage::diagnose_workflow_file(&path, &content, dir);
+                diagnosis.into_loaded(false)
             }
             Err(error) => Err(vec![DiagnosticItem::new(
                 "WFS001",
@@ -1759,11 +1646,7 @@ pub fn load_workflows_in_scope(
                 match builtin::builtin_workflow_source(&summary.name) {
                     Some(source) => {
                         let diagnosis = diagnose_workflow_source(source, Some(&summary.name));
-                        let result = if let Some(workflow) = diagnosis.workflow {
-                            Ok((workflow, diagnosis.diagnostics, true))
-                        } else {
-                            Err(diagnosis.diagnostics)
-                        };
+                        let result = diagnosis.into_loaded(true);
                         results.push((summary.name, result));
                     }
                     None => results.push((
@@ -1811,9 +1694,11 @@ fn validation_error_context(e: &validation::ValidationError) -> (Option<String>,
         ValidationError::SequenceEntryNotChild { node, .. } => {
             (Some(node.clone()), Some("sequence.entry".to_string()))
         }
-        ValidationError::SequenceArtifactDeclaration { node } => {
+        ValidationError::FanoutArtifactDeclaration { node }
+        | ValidationError::SequenceArtifactDeclaration { node } => {
             (Some(node.clone()), Some("artifact".to_string()))
         }
+
         ValidationError::InvalidFanoutItemsReference { node, .. }
         | ValidationError::FanoutInputMismatch { node, .. } => {
             (Some(node.clone()), Some("fanout.items".to_string()))
@@ -1875,8 +1760,7 @@ fn invalid_rule_field_name(kind: InvalidRuleKind) -> &'static str {
 }
 
 fn diagnose_workflow(
-    wf: &WorkflowDefinitionContent,
-    builtin: bool,
+    loaded: &LoadedWorkflowDiagnostics,
     name: &str,
     all_facet_keys: &HashSet<String>,
     items: &mut Vec<DiagnosticItem>,
@@ -1884,7 +1768,7 @@ fn diagnose_workflow(
     facet_usage: &mut HashMap<String, Vec<FacetUsageEntry>>,
 ) {
     // ビルトイン info
-    if builtin {
+    if loaded.builtin {
         let item = DiagnosticItem::new(
             "WFI000",
             Severity::Info,
@@ -1897,8 +1781,9 @@ fn diagnose_workflow(
     }
 
     check_workflow_facet_references(
-        wf,
+        &loaded.workflow,
         name,
+        &loaded.node_spans,
         all_facet_keys,
         items,
         workflow_summaries,
@@ -1909,119 +1794,40 @@ fn diagnose_workflow(
 fn check_workflow_facet_references(
     wf: &WorkflowDefinitionContent,
     name: &str,
+    spans: &NodeSpans,
     all_facet_keys: &HashSet<String>,
     items: &mut Vec<DiagnosticItem>,
     workflow_summaries: &mut HashMap<String, DiagnosticSummary>,
     facet_usage: &mut HashMap<String, Vec<FacetUsageEntry>>,
 ) {
-    for node in &wf.nodes {
-        // ファセット参照の存在チェック + usage 記録
-        FacetRefCheckContext::new(name, all_facet_keys, items, workflow_summaries, facet_usage)
-            .check_node(
-                &node.name,
-                &FacetRefs {
-                    policy: node
-                        .session()
-                        .and_then(|session| session.facets.policy.as_deref()),
-                    knowledge: node
-                        .session()
-                        .map(|session| session.facets.knowledge.as_slice())
-                        .unwrap_or_default(),
-                    instruction: node
-                        .session()
-                        .and_then(|session| session.facets.instruction.as_deref()),
-                },
-            );
+    for missing in missing_facet_references(wf, |kind, key| {
+        all_facet_keys.contains(&format!("{}/{}", kind.canonical_name(), key))
+    }) {
+        let code = missing.diagnostic_code();
+        let slot = missing.kind.canonical_name();
+        let item = DiagnosticItem::new(
+            code,
+            Severity::Error,
+            DiagnosticStage::for_code(code),
+            spans.get(&missing.node).cloned(),
+            missing.to_string(),
+        )
+        .workflow(name)
+        .node(missing.node)
+        .facet(missing.key, slot.to_owned())
+        .field(slot);
+        add_diagnostic(items, workflow_summaries, name, item);
     }
-}
-
-pub struct FacetRefs<'a> {
-    policy: Option<&'a str>,
-    knowledge: &'a [String],
-    instruction: Option<&'a str>,
-}
-
-/// 複数の facet 参照を 1 つの node スコープで一括検査するためのコンテキスト。
-///
-/// 旧 `check_single_facet_ref` は 9 引数で都度 sink / 一覧 / workflow 名を渡していたが、
-/// それらは「`diagnose_workflow` の 1 走行を通じて共有される」性質のもの。
-/// このコンテキストにまとめて `ctx.check(node, slot, kind, key)` の形で呼び出すことで、
-/// 凝集度を上げ `#[allow(clippy::too_many_arguments)]` を不要にする。
-struct FacetRefCheckContext<'a> {
-    workflow_name: &'a str,
-    all_facet_keys: &'a HashSet<String>,
-    items: &'a mut Vec<DiagnosticItem>,
-    workflow_summaries: &'a mut HashMap<String, DiagnosticSummary>,
-    facet_usage: &'a mut HashMap<String, Vec<FacetUsageEntry>>,
-}
-
-impl<'a> FacetRefCheckContext<'a> {
-    fn new(
-        workflow_name: &'a str,
-        all_facet_keys: &'a HashSet<String>,
-        items: &'a mut Vec<DiagnosticItem>,
-        workflow_summaries: &'a mut HashMap<String, DiagnosticSummary>,
-        facet_usage: &'a mut HashMap<String, Vec<FacetUsageEntry>>,
-    ) -> Self {
-        Self {
-            workflow_name,
-            all_facet_keys,
-            items,
-            workflow_summaries,
-            facet_usage,
-        }
-    }
-
-    /// 単一の facet 参照について usage 記録と存在チェックを行う。
-    fn check(&mut self, node_name: &str, slot: &str, kind: FacetKind, key: &str) {
-        let facet_id = format!("{}/{}", kind.canonical_name(), key);
-
-        self.facet_usage
-            .entry(facet_id.clone())
+    for (node, kind, key) in facet_references(wf) {
+        let slot = kind.canonical_name();
+        facet_usage
+            .entry(format!("{slot}/{key}"))
             .or_default()
             .push(FacetUsageEntry {
-                workflow_name: self.workflow_name.to_string(),
-                node_name: node_name.to_string(),
-                slot: slot.to_string(),
+                workflow_name: name.to_owned(),
+                node_name: node.to_owned(),
+                slot: slot.to_owned(),
             });
-
-        if !self.all_facet_keys.contains(&facet_id) {
-            let item = DiagnosticItem::new(
-                "FAC002",
-                Severity::Error,
-                DiagnosticStage::Resolve,
-                None,
-                format!(
-                    "node '{}' が存在しないファセット '{}' ({}) を参照しています",
-                    node_name,
-                    key,
-                    kind.canonical_name()
-                ),
-            )
-            .workflow(self.workflow_name.to_string())
-            .node(node_name.to_string())
-            .facet(key.to_string(), kind.canonical_name().to_string())
-            .field(slot.to_string());
-            add_diagnostic(
-                self.items,
-                self.workflow_summaries,
-                self.workflow_name,
-                item,
-            );
-        }
-    }
-
-    /// 1 つの node が持つ全 facet ref を一括検査する。
-    fn check_node(&mut self, node_name: &str, facet_refs: &FacetRefs<'_>) {
-        if let Some(key) = facet_refs.policy {
-            self.check(node_name, "policy", FacetKind::Policy, key);
-        }
-        for key in facet_refs.knowledge {
-            self.check(node_name, "knowledge", FacetKind::Knowledge, key);
-        }
-        if let Some(key) = facet_refs.instruction {
-            self.check(node_name, "instruction", FacetKind::Instruction, key);
-        }
     }
 }
 

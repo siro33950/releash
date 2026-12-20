@@ -64,106 +64,31 @@ const RELEASH_STUB: &str = r#"---@meta
 
 ---@class ReleashPredicate
 ---@class ReleashSource
+---@class ReleashArtifactField: ReleashSource
+---@field [string] ReleashArtifactField
 ---@class ReleashNode: ReleashSource
+---@field [string] ReleashArtifactField
 ---@class ReleashSession: ReleashNode
 ---@class ReleashChild
 ---@class ReleashRule
 ---@class ReleashInput: ReleashSource
+---@field [string] ReleashInput
+---@class ReleashInputDeclaration: ReleashInput
 ---@class ReleashSchema
----@class ReleashFacet
+---@class ReleashObjectSchema: ReleashSchema
 ---@class ReleashProvider
 ---@class ReleashWorktree
 ---@class ReleashWorktreeModule
 ---@field shared ReleashWorktree
 ---@field isolated ReleashWorktree
 ---@class ReleashCompletionRequirement
----@class ReleashCompletion
----@field require ReleashCompletionRequirement
 ---@class ReleashWorkflow
 
+---@alias ReleashLiteral boolean | number | string | ReleashLiteral[] | table<string, ReleashLiteral> # numbers must be finite
 ---@alias ReleashPermission "manual" | "auto" | "bypass" | "read-only"
 
----@class ReleashCommandOptions
----@field name? string
----@field command string
----@field env? table<string, ReleashSource>
----@field artifact? ReleashSchema
----@field input? ReleashInput[]
----@field completion? ReleashCompletion
----@field worktree? ReleashWorktree
-
----@class ReleashSessionFacets
----@field policy? ReleashFacet
----@field knowledge? ReleashFacet[]
----@field instruction? ReleashFacet
-
----@class ReleashSessionOptions
----@field name? string
----@field provider ReleashProvider
----@field model? string
----@field permission? ReleashPermission
----@field lifetime? "transient"|"singleton"
----@field facets? ReleashSessionFacets
----@field artifact? ReleashSchema
----@field input? ReleashInput[]
----@field completion? ReleashCompletion
----@field worktree? ReleashWorktree
-
----@class ReleashChildOptions
----@field node ReleashNode
----@field inputs? table<string, ReleashSource>
----@field rules? ReleashRule[]
-
----@class ReleashFanoutOptions
----@field name? string
----@field children ReleashChild[]
----@field items? ReleashSource|table
----@field artifact? ReleashSchema
----@field input? ReleashInput[]
----@field completion? ReleashCompletion
----@field worktree? ReleashWorktree
-
----@class ReleashSequenceOptions
----@field name? string
----@field entry? ReleashNode
----@field children ReleashChild[]
----@field input? ReleashInput[]
----@field completion? ReleashCompletion
----@field worktree? ReleashWorktree
-
----@class ReleashWhenOptions
----@field on ReleashSource|ReleashPredicate
----@field on_true ReleashNode
----@field next ReleashNode
-
----@class ReleashSwitchOptions
----@field on ReleashSource
----@field cases table<string|integer|boolean, ReleashNode>
----@field next? ReleashNode
-
----@class ReleashLoopGuardOptions
----@field max_iterations integer
----@field on_exhausted ReleashNode
-
----@class ReleashObjectSchemaOptions
----@field name? string
----@field properties table<string, ReleashSchema>
----@field required? string[]
-
----@class ReleashArraySchemaOptions
----@field name? string
----@field items ReleashSchema
-
----@class ReleashStringSchemaOptions
----@field enum? string[]
-
----@class ReleashWorkflowOptions
----@field name string
----@field description string
----@field main ReleashNode
-
----@class ReleashSchemaModule
----@field object fun(options: ReleashObjectSchemaOptions): ReleashSchema
+{options}---@class ReleashSchemaModule
+---@field object fun(options: ReleashObjectSchemaOptions): ReleashObjectSchema
 ---@field array fun(options: ReleashArraySchemaOptions): ReleashSchema
 ---@field string fun(options: ReleashStringSchemaOptions): ReleashSchema
 ---@field boolean fun(): ReleashSchema
@@ -185,11 +110,11 @@ const RELEASH_STUB: &str = r#"---@meta
 ---@field child fun(options: ReleashChildOptions): ReleashChild
 ---@field next fun(node: ReleashNode): ReleashRule
 ---@field when fun(options: ReleashWhenOptions): ReleashRule
----@field all fun(elements: (ReleashSource|ReleashPredicate)[]): ReleashPredicate
----@field any fun(elements: (ReleashSource|ReleashPredicate)[]): ReleashPredicate
+---@field all fun(elements: (ReleashArtifactField|ReleashPredicate)[]): ReleashPredicate
+---@field any fun(elements: (ReleashArtifactField|ReleashPredicate)[]): ReleashPredicate
 ---@field switch fun(options: ReleashSwitchOptions): ReleashRule
 ---@field loop_guard fun(options: ReleashLoopGuardOptions): ReleashRule
----@field input fun(name: string, contract?: ReleashSchema): ReleashInput
+---@field input fun(name: string, contract?: ReleashSchema): ReleashInputDeclaration
 ---@field request ReleashSource
 ---@field items ReleashSource
 ---@field completion ReleashCompletionModule
@@ -215,7 +140,10 @@ pub fn generate_editor_support(workflows_dir: &Path) -> Result<(), StubGeneratio
     fs::create_dir_all(workflows_dir)?;
     let generated_dir = workflows_dir.join(".releash");
     fs::create_dir_all(&generated_dir)?;
-    write_if_changed(&generated_dir.join("releash.lua"), RELEASH_STUB)?;
+    write_if_changed(
+        &generated_dir.join("releash.lua"),
+        &RELEASH_STUB.replace("{options}", &super::options::declarations()),
+    )?;
     generate_builtin_facet_documents(workflows_dir)?;
     let facets = generate_facet_stub(workflows_dir)?;
     write_if_changed(&generated_dir.join("facets.lua"), &facets)?;

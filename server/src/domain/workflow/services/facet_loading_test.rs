@@ -52,3 +52,75 @@ fn test_sessionが参照するfacetの本文と欠損と未定義の参照() {
         }
     }
 }
+
+fn workflow_with_shared_facets() -> WorkflowDefinitionContent {
+    WorkflowDefinitionContent {
+        nodes: ["first", "second"]
+            .map(|name| NodeDefinition {
+                name: name.into(),
+                kind: NodeKind::Session(SessionSpec {
+                    facets: FacetRefs {
+                        policy: Some("p".into()),
+                        knowledge: vec!["ok".into(), "k".into()],
+                        instruction: Some("i".into()),
+                    },
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .into(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn test_参照列挙_共有するfacetも各ノードの定義順と種類順に返す() {
+    // Given
+    let workflow = workflow_with_shared_facets();
+    // When
+    let references = facet_references(&workflow);
+    // Then
+    assert_eq!(
+        references,
+        [
+            ("first", FacetKind::Policy, "p"),
+            ("first", FacetKind::Knowledge, "ok"),
+            ("first", FacetKind::Knowledge, "k"),
+            ("first", FacetKind::Instruction, "i"),
+            ("second", FacetKind::Policy, "p"),
+            ("second", FacetKind::Knowledge, "ok"),
+            ("second", FacetKind::Knowledge, "k"),
+            ("second", FacetKind::Instruction, "i"),
+        ]
+    );
+}
+
+#[test]
+fn test_参照検査_欠損した種類と参照元を定義順に返す() {
+    // Given
+    let workflow = workflow_with_shared_facets();
+    // When
+    let errors = missing_facet_references(&workflow, |kind, key| {
+        (kind, key) == (FacetKind::Knowledge, "ok")
+    });
+    // Then
+    assert_eq!(
+        errors
+            .iter()
+            .map(|e| (e.node.as_str(), e.kind, e.key.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("first", FacetKind::Policy, "p"),
+            ("first", FacetKind::Knowledge, "k"),
+            ("first", FacetKind::Instruction, "i"),
+            ("second", FacetKind::Policy, "p"),
+            ("second", FacetKind::Knowledge, "k"),
+            ("second", FacetKind::Instruction, "i")
+        ]
+    );
+    assert_eq!(errors[0].diagnostic_code(), "FAC002");
+    assert_eq!(
+        errors[0].to_string(),
+        "node 'first' が存在しないファセット 'p' (policy) を参照しています"
+    );
+}

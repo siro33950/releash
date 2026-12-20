@@ -920,6 +920,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn test_検証_fanoutのartifact宣言はobjectでも拒否する() {
+        // Given
+        let mut root = fanout_node("main", vec![ChildEntry::reference("leaf")], None);
+        root.artifact = Some("result".into());
+        let mut wf = workflow(vec![root, command_node("leaf", "true")]);
+        wf.schemas.insert("result".into(), object_schema(&["note"]));
+        // When
+        let errors = validate_all(&wf);
+        // Then
+        assert!(
+            matches!(errors.as_slice(),[ValidationError::FanoutArtifactDeclaration{node}] if node=="main")
+        );
+        assert_eq!(errors[0].diagnostic_code(), "WFS008");
+        assert!(errors[0]
+            .to_string()
+            .contains("fanout node 'main' cannot declare an artifact"));
+    }
+
+    #[test]
     fn test_検証_sequenceのartifact宣言を拒否する() {
         let mut root = sequence_node("main", vec![ChildEntry::reference("leaf")]);
         root.artifact = Some("result".to_string());
@@ -1358,4 +1377,224 @@ pub(crate) mod tests {
 fn test_workflow開始_nodeがなければ従来の拒否理由を返す() {
     let error = validate_workflow_shape(&WorkflowDefinitionContent::default()).unwrap_err();
     assert_eq!(error.to_string(), "Workflow has no nodes");
+}
+
+#[test]
+fn test_定義検査_失敗の種類から診断コードと段階を決める() {
+    use crate::domain::workflow::value_objects::diagnostic::DiagnosticStage;
+    // Given
+    let cases = vec![
+        (
+            ValidationError::FanoutArtifactDeclaration { node: "fan".into() },
+            "WFS008",
+            DiagnosticStage::ParseShape,
+        ),
+        (
+            ValidationError::InvalidSchema {
+                schema: "list".to_string(),
+                kind: InvalidSchemaKind::UnknownSchemaReference,
+                reason: "renamed wording".to_string(),
+            },
+            "WFR002",
+            DiagnosticStage::Resolve,
+        ),
+        (
+            ValidationError::InvalidSchema {
+                schema: "bad".to_string(),
+                kind: InvalidSchemaKind::InvalidDeclaration,
+                reason: "renamed wording".to_string(),
+            },
+            "WFS002",
+            DiagnosticStage::ParseShape,
+        ),
+        (
+            ValidationError::InvalidArtifactReference {
+                reference: "request".to_string(),
+                kind: InvalidArtifactReferenceKind::ReservedArtifactName,
+                reason: "renamed wording".to_string(),
+            },
+            "WFR004",
+            DiagnosticStage::Resolve,
+        ),
+        (
+            ValidationError::InvalidArtifactReference {
+                reference: "item".to_string(),
+                kind: InvalidArtifactReferenceKind::UnknownParameter,
+                reason: "renamed wording".to_string(),
+            },
+            "WFR003",
+            DiagnosticStage::Resolve,
+        ),
+        (
+            ValidationError::CompositeInclusionCycle {
+                node: "part".to_string(),
+                cycle: "part -> part".to_string(),
+            },
+            "WFC008",
+            DiagnosticStage::ControlFlow,
+        ),
+        (
+            ValidationError::InvalidInputWiring(Box::new(InputWiringViolation {
+                node: "main".to_string(),
+                child: "consume".to_string(),
+                parameter: "spec".to_string(),
+                source: "ghost".to_string(),
+                kind: InputWiringKind::UnknownSource,
+                reason: "renamed wording".to_string(),
+            })),
+            "WFR007",
+            DiagnosticStage::Resolve,
+        ),
+        (
+            ValidationError::InvalidArtifactReference {
+                reference: "plan.field".to_string(),
+                kind: InvalidArtifactReferenceKind::UnknownField,
+                reason: "renamed wording".to_string(),
+            },
+            "WFR003",
+            DiagnosticStage::Resolve,
+        ),
+        (
+            ValidationError::InvalidArtifactReference {
+                reference: "bad ref".to_string(),
+                kind: InvalidArtifactReferenceKind::InvalidInputRef,
+                reason: "renamed wording".to_string(),
+            },
+            "WFR003",
+            DiagnosticStage::Resolve,
+        ),
+        (
+            ValidationError::InvalidRules {
+                node: "route".to_string(),
+                kind: InvalidRuleKind::WhenFieldNotBoolean,
+                reason: "renamed wording".to_string(),
+            },
+            "WFT001",
+            DiagnosticStage::Typecheck,
+        ),
+        (
+            ValidationError::InvalidRules {
+                node: "route".to_string(),
+                kind: InvalidRuleKind::SwitchFieldNotEnum,
+                reason: "renamed wording".to_string(),
+            },
+            "WFT002",
+            DiagnosticStage::Typecheck,
+        ),
+        (
+            ValidationError::InvalidRules {
+                node: "route".to_string(),
+                kind: InvalidRuleKind::SwitchUnknownCase,
+                reason: "renamed wording".to_string(),
+            },
+            "WFT002",
+            DiagnosticStage::Typecheck,
+        ),
+        (
+            ValidationError::InvalidRules {
+                node: "route".to_string(),
+                kind: InvalidRuleKind::DiscriminatorWithoutArtifact,
+                reason: "renamed wording".to_string(),
+            },
+            "WFT006",
+            DiagnosticStage::Typecheck,
+        ),
+        (
+            ValidationError::InvalidRules {
+                node: "route".to_string(),
+                kind: InvalidRuleKind::SwitchMissingCases,
+                reason: "renamed wording".to_string(),
+            },
+            "WFC004",
+            DiagnosticStage::ControlFlow,
+        ),
+        (
+            ValidationError::InvalidRules {
+                node: "route".to_string(),
+                kind: InvalidRuleKind::CycleWithoutLoopGuard,
+                reason: "renamed wording".to_string(),
+            },
+            "WFC005",
+            DiagnosticStage::ControlFlow,
+        ),
+        (
+            ValidationError::InvalidRules {
+                node: "route".to_string(),
+                kind: InvalidRuleKind::LoopGuardMaxIterations,
+                reason: "renamed wording".to_string(),
+            },
+            "WFC005",
+            DiagnosticStage::ControlFlow,
+        ),
+        (
+            ValidationError::InvalidRules {
+                node: "route".to_string(),
+                kind: InvalidRuleKind::SwitchRequiresNext,
+                reason: "renamed wording".to_string(),
+            },
+            "WFC003",
+            DiagnosticStage::ControlFlow,
+        ),
+        (
+            ValidationError::InvalidRules {
+                node: "route".to_string(),
+                kind: InvalidRuleKind::SwitchExhaustiveHasNext,
+                reason: "renamed wording".to_string(),
+            },
+            "WFC003",
+            DiagnosticStage::ControlFlow,
+        ),
+        (
+            ValidationError::InvalidRules {
+                node: "route".to_string(),
+                kind: InvalidRuleKind::MultipleNextCatchAll,
+                reason: "renamed wording".to_string(),
+            },
+            "WFC003",
+            DiagnosticStage::ControlFlow,
+        ),
+        (
+            ValidationError::InvalidRules {
+                node: "route".to_string(),
+                kind: InvalidRuleKind::MultipleDiscriminators,
+                reason: "renamed wording".to_string(),
+            },
+            "WFC002",
+            DiagnosticStage::ControlFlow,
+        ),
+        (
+            ValidationError::InvalidRules {
+                node: "route".to_string(),
+                kind: InvalidRuleKind::MultipleLoopGuards,
+                reason: "renamed wording".to_string(),
+            },
+            "WFC002",
+            DiagnosticStage::ControlFlow,
+        ),
+        (
+            ValidationError::InvalidRules {
+                node: "route".to_string(),
+                kind: InvalidRuleKind::StandaloneNextWithDiscriminator,
+                reason: "renamed wording".to_string(),
+            },
+            "WFC002",
+            DiagnosticStage::ControlFlow,
+        ),
+        (
+            ValidationError::UnreachableNode {
+                node: "orphan".to_string(),
+            },
+            "WFC001",
+            DiagnosticStage::ControlFlow,
+        ),
+    ];
+
+    for (error, expected_code, expected_stage) in cases {
+        // When
+        let code = error.diagnostic_code();
+        let stage = DiagnosticStage::for_code(code);
+        // Then
+        assert_eq!(code, expected_code, "wrong code for {error:?}");
+        assert_eq!(stage, expected_stage, "wrong stage for {error:?}");
+    }
 }

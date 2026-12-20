@@ -404,7 +404,8 @@ pub fn delete_open_workflow_in_editor_builtin_guard() {
 /// [02] schema 境界: `storage::load_workflow` は load 経路で facet を解決し、
 /// gateway read model として検証する。
 #[test]
-pub fn load_workflow_resolves_facets_into_gateway_read_model() {
+pub fn test_定義読込_方針と指示の本文を取得する() {
+    // Given
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path();
     let policies = dir.join("policies");
@@ -427,9 +428,11 @@ nodes:
 "#;
     let file_path = dir.join("facet-load-test.yml");
     std::fs::write(&file_path, yaml).unwrap();
+    // When
     let wf = load_workflow(&file_path, dir).unwrap();
-    let resolved = resolve_and_validate_workflow_facets(&wf, dir).unwrap();
+    let resolved = resolve_and_validate_workflow_facets(&wf, dir, &Default::default()).unwrap();
     let contents = &resolved.iter().find(|(name, _)| name == "main").unwrap().1;
+    // Then
     assert_eq!(contents.policy.as_deref(), Some("POLICY_BODY"));
     assert_eq!(contents.instruction.as_deref(), Some("INSTRUCTION_BODY"));
 }
@@ -438,7 +441,8 @@ nodes:
 /// が通常の top-level node（fanout child を含む）の read model に解決済みで
 /// 格納されることを担保する。
 #[test]
-pub fn load_workflow_resolves_all_three_facets_for_node_and_child() {
+pub fn test_定義読込_親と子が参照する三種類のファセットの本文を取得する() {
+    // Given
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path();
     let policies = dir.join("policies");
@@ -496,10 +500,12 @@ nodes:
 "#;
     let file_path = dir.join("facet-all.yml");
     std::fs::write(&file_path, yaml).unwrap();
+    // When
     let wf = load_workflow(&file_path, dir).unwrap();
-    let resolved = resolve_and_validate_workflow_facets(&wf, dir).unwrap();
+    let resolved = resolve_and_validate_workflow_facets(&wf, dir, &Default::default()).unwrap();
 
     let lead_contents = &resolved.iter().find(|(name, _)| name == "lead").unwrap().1;
+    // Then
     assert_eq!(lead_contents.policy.as_deref(), Some("POLICY"));
     assert_eq!(
         lead_contents.knowledge,
@@ -895,7 +901,6 @@ pub fn test_定義一覧_壊れた定義の失敗をvalidationとして残す() 
         &directory.path().join("broken.yml"),
         "[broken",
         directory.path(),
-        directory.path(),
     );
     // When
     let rows = WorkflowDefinitionFileQueryService::new(directory.path(), directory.path())
@@ -931,4 +936,25 @@ fn seed_workflow(
         )
         .unwrap(),
     )
+}
+
+#[test]
+fn test_定義読込_luaの欠損したファセットは参照元のセッションの行を指す() {
+    // Given
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("sample.lua");
+    fs::write(&path,r#"local r=require('releash')
+local f=require('facets')
+local agent=r.session{provider=r.provider.codex,facets={instruction=f.instruction.missing}}
+return r.workflow{name='sample',description='test',main=r.sequence{children={r.child{node=agent}}}}"#).unwrap();
+    // When
+    let result = load_workflow(&path, dir.path());
+    // Then
+    let Err(StorageError::Diagnostics(items)) = result else {
+        panic!("{result:?}")
+    };
+    let item = items.iter().find(|item| item.code == "FAC002").unwrap();
+    let span = item.span.as_ref().unwrap();
+    assert_eq!(span.source.as_deref(), Some("sample.lua"));
+    assert_eq!(span.start_line, 3);
 }

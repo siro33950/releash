@@ -419,7 +419,7 @@ engine は隔離 Node の Artifact に `worktree: { branch, path }` を合成す
 
 ## Lua
 
-`.lua` は load 時に一度だけ評価され、YAML と同じ `WorkflowDefinition` を構築する。実行中に Lua は評価されない。chunk は `r.workflow{...}` を返す必要がある。
+`.lua` は load 時に一度だけ評価され、YAML と同じ `WorkflowDefinition` を構築する。Lua は YAML と同じ定義を生成するだけであり、構築した定義は YAML と同じ検査を通る。同じ定義上の誤りは、YAML でも Lua でも同じ `code`・`stage`・`message` の Diagnostic になる。実行中に Lua は評価されない。chunk は `r.workflow{...}` を返す必要がある。
 
 ```lua
 local r = require("releash")
@@ -502,7 +502,16 @@ local materialize_requirements = r.command{
 }
 ```
 
-Node、Input、`r.request`、`r.items` は値参照として配線する。`node.field...` と Contract 付き Input の `input.field...` は Object を各段に沿って辿る Source になり、YAML と同じ多段 field path の解決規則を使う。Lua の child `inputs` では、Contract を持たない Input の `input.field...` を `WFR003`（`input does not declare a contract`）として拒否する。`r.request` と `r.items` に field はない。children の要素はすべて `r.child{}` で書き、同じ Node 値を複数の child に置くことはできない。部品は Sequence を返す関数として作り、再利用時は関数を再度呼んで独立した Node 群を得る。
+Node、Input、`r.request`、`r.items` は値参照として配線する。`node.field...` と Contract 付き Input の `input.field...` は Object を各段に沿って辿る Source になり、YAML と同じ多段 field path の解決規則を使う。`r.request` と `r.items` に field はない。children の要素はすべて `r.child{}` で書く。同じ Node 値を同じ Sequence / Fanout に複数回置いた定義は、YAML で同じ Node を複数回置いた定義と同じ `WFC007` になる。部品は Sequence を返す関数として作り、再利用時は関数を再度呼んで独立した Node 群を得る。
+
+Node の同一性は builder が返した値で決まり、`name` はラベルである。複数の Node に同じ `name` を付けても重複の Error にはならず、それぞれが互いに違う名前を持つ別の Node として読み込まれる。名前を付けない Contract のうち中身が同じものは、1 つの Contract として読み込まれる。名前を付けた Contract はまとめない。
+
+Lua の定義だけに出る Diagnostic は、次の 2 種類に限る。定義の内容について Lua だけが行う検査は無い。
+
+- Lua の書き方の誤り: `WFS002`（builder の引数の誤り。未知の項目、必須の項目の省略、値の形の誤り。`r.when` / `r.switch` の `on` に、その辺の自 child の Artifact field 以外の参照を渡した場合を含む）、`WFS009`（構文）、`WFS010`（評価）、`WFS011`（`require`）
+- `name` とファイル名の不一致: `WFS006`
+
+Lua の書き方の誤りがあると、評価はその誤りで止まり、Diagnostic は 1 件になる。評価を終えた定義の内容の誤りは、同じ内容の YAML の定義と同じものを報告する。ある誤りがその先の検査を止める場合も、YAML の定義と同じである。Node を指す Diagnostic の位置は、その Node を作った builder を書いた Lua の行である。Node を指さない Diagnostic の位置は、`main` の Node を作った builder の行である。
 
 `require` は workflows ディレクトリ配下だけを探索し、合成後は単一の定義になる。評価環境は外部 I/O を持たず、命令数とメモリ量に上限がある。`.releash/releash.lua`、`.releash/facets.lua`、`.luarc.json` は LuaLS の補完用生成物にすぎず、load と実行の正本ではない。
 

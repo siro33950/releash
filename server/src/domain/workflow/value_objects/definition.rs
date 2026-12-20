@@ -133,6 +133,7 @@ impl std::fmt::Display for NodeNamespaceError {
 #[derive(Debug, Clone, Default)]
 pub struct NodeNamespace {
     names: BTreeSet<String>,
+    next_suffix: BTreeMap<String, usize>,
 }
 
 impl NodeNamespace {
@@ -166,6 +167,25 @@ impl NodeNamespace {
             "{owner}{}{child_index}",
             Self::SYNTHESIZED_SEPARATOR
         ))
+    }
+
+    /// ラベルを Node の名前として登録し、登録した名前を返す。
+    /// 同じ名前が登録済みなら、登録済みのどの名前とも違う名前を割り当てて登録する。
+    /// ラベルが Node の名前に使える形なら、割り当てる名前も使える形にする。
+    /// ラベルが予約語かどうかは決めない。
+    pub fn register_distinct(&mut self, label: impl Into<String>) -> String {
+        let label = label.into();
+        if self.names.insert(label.clone()) {
+            return label;
+        }
+        let suffix = self.next_suffix.entry(label.clone()).or_insert(2);
+        loop {
+            let candidate = format!("{label}-{suffix}");
+            *suffix += 1;
+            if self.names.insert(candidate.clone()) {
+                return candidate;
+            }
+        }
     }
 
     #[cfg(test)]
@@ -243,7 +263,7 @@ impl WorkflowDefinitionContent {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SchemaDef {
     Object {
         properties: BTreeMap<String, SchemaDef>,

@@ -1099,7 +1099,6 @@ pub mod workflow {
     pub use crate::adaptor::gateway::workflow::fact_log::FactReadError;
     pub use crate::adaptor::gateway::workflow::fact_log::PendingFactRow;
     pub use crate::adaptor::gateway::workflow::fact_log::{append_facts, append_single_fact};
-    pub use crate::adaptor::gateway::workflow::lua::field_span::MAX_SPAN_SOURCE_BYTES;
     pub use crate::adaptor::gateway::workflow::lua::handle;
     pub use crate::adaptor::gateway::workflow::lua::load_lua_workflow;
     pub use crate::adaptor::gateway::workflow::lua::load_lua_workflow_with_limits;
@@ -1107,7 +1106,6 @@ pub mod workflow {
     pub use crate::adaptor::gateway::workflow::lua::stubs::generate_editor_support;
     pub use crate::adaptor::gateway::workflow::lua::stubs::LUARC;
     pub use crate::adaptor::gateway::workflow::lua::test_handle_index;
-    pub use crate::adaptor::gateway::workflow::lua::LuaFacetCatalog;
     pub use crate::adaptor::gateway::workflow::lua::LuaWorkflowDefinition;
     pub use crate::adaptor::gateway::workflow::lua::LuaWorkflowError;
     pub use crate::adaptor::gateway::workflow::lua::RuleDraft;

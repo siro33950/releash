@@ -94,21 +94,40 @@ nodes:
     }
 
     #[test]
-    fn parent_path_handles_sequence_indices_and_dotted_keys() {
-        assert_eq!(parent_path("rules[0]").as_deref(), Some("rules"));
+    fn test_位置の照合_配列の添字とキーを一段ずつ戻る() {
+        // Given
+        let path = index_path(&index_path("nodes.main.rules", 0), 1);
+        let cases = [
+            "rules[0]",
+            "nodes.main.rules[0].when.on",
+            "schemas.review.properties.status",
+            "name",
+            "",
+        ];
+        // When
+        let paths = ancestors(&path).collect::<Vec<_>>();
+        let parents = cases.map(parent_path);
+        // Then
         assert_eq!(
-            parent_path("nodes.main.rules[0]").as_deref(),
-            Some("nodes.main.rules")
+            paths,
+            [
+                "nodes.main.rules[0][1]",
+                "nodes.main.rules[0]",
+                "nodes.main.rules",
+                "nodes.main",
+                "nodes",
+                ""
+            ]
         );
         assert_eq!(
-            parent_path("nodes.main.rules[0].when.on").as_deref(),
-            Some("nodes.main.rules[0].when")
+            parents,
+            [
+                Some("rules"),
+                Some("nodes.main.rules[0].when"),
+                Some("schemas.review.properties"),
+                Some(""),
+                None
+            ]
         );
-        assert_eq!(
-            parent_path("schemas.review.properties.status").as_deref(),
-            Some("schemas.review.properties")
-        );
-        assert_eq!(parent_path("name").as_deref(), Some(""));
-        assert_eq!(parent_path("").as_deref(), None);
     }
 }

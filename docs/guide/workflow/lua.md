@@ -76,7 +76,10 @@ return r.workflow{
 | 命令数 | 50,000,000 |
 | builder で作る値の数 | 100,000 |
 
-- 構文の誤りは `WFS009` です。評価は最初の誤りで止まるため、Diagnostic は1件ずつ出ます。
+- 構文の誤りは `WFS009` です。
+- Lua の書き方の誤り（`WFS002`、`WFS009`、`WFS010`、`WFS011`）があると、評価はその誤りで止まり、Diagnostic は1件出ます。
+- 評価が終わった定義の内容の誤りは、同じ内容の YAML と同じものが報告されます。ある誤りがその先の検査を止める場合も、YAML と同じです（[共通リファレンスの Diagnostic](./common.md#見る場所)）。
+- Node を指す Diagnostic の位置は、その Node を作った builder を書いた行です。Node を指さない Diagnostic の位置は、`main` の Node を作った builder の行です。
 
 ## require
 
@@ -100,10 +103,12 @@ local f = require("facets")
 Lua では、builder が返す値を変数に入れ、その値で Node や Contract を参照します。
 
 - Node の `name` は任意です。付けた名前は Diagnostic と UI に表示され、YAML の Node 名と同じ規則に従います。
-- `name` を付けない Node には `<親の名前>#<番号>` の名前が付きます。
+- `name` を付けずに `children` に置いた Node には `<親の名前>#<番号>` の名前が付きます。ただし、ほかの Node の `inputs` や Fanout の `items` の供給元にした Node と、`children` に置かず遷移先や `entry` にだけ使った Node には、`node`、`node-2` のような名前が付きます。
+- `entry` には、その Sequence の `children` に置いた Node を渡します。それ以外の Node を渡すと `WFR001` です。遷移先に別の Sequence / Fanout の子を渡すと `WFC006` です。この2つの誤りがある定義では、渡した Node に `name` が無いと、`children` に置いてあっても `node`、`node-2` のような名前になることがあります。
 - `name` を付けない Contract には `schema-<番号>` の名前が付きます。Diagnostic のメッセージにはこの名前が出ます。
-- `r.workflow{}` の `main` に渡す Node には `name` を付けません。付けると `WFS006` です。
-- 同じ Node の値は、一つの `r.child{}` にしか置けません（`WFC007`）。同じ部品を複数使う場合は、[関数で部品を作る](#関数で部品を作る) を参照してください。
+- `name` を付けない Contract のうち中身が同じものは、1つの Contract として読み込まれます。`name` を付けた Contract はまとめられません。
+- `r.workflow{}` の `main` に渡した Node は、`name` を付けていても `main` という名前で読み込まれます。
+- 同じ Node の値は、一つの `r.child{}` にしか置けません。同じ Sequence / Fanout に2回置くと `WFC007`、2つの Sequence / Fanout に置くと `WFC006` です。同じ部品を複数使う場合は、[関数で部品を作る](#関数で部品を作る) を参照してください。
 
 ## API 一覧
 
@@ -155,7 +160,7 @@ return r.workflow{
 | --- | --- | --- | --- |
 | `name` | string | 必須 | workflow 名。ファイル名（拡張子を除く）と一致させる。違うと `WFS006` |
 | `description` | string | 必須 | 一覧に表示する説明 |
-| `main` | Node | 必須 | 実行を始める Node。`name` を付けない |
+| `main` | Node | 必須 | 実行を始める Node。`main` という名前で読み込まれる |
 
 ## r.session
 
@@ -228,7 +233,7 @@ local make_plan = r.session{
 | `completion` | table | 任意 | [承認](#承認) を参照 |
 | `worktree` | worktree | 任意 | [worktree](#worktree) を参照 |
 
-- `facets` には少なくとも一つの facet が必要です。`-` を含む key は `f.instruction["make-plan"]` のように書きます。存在しない facet を参照すると `WFR900` です。
+- `facets` には少なくとも一つの facet が必要です。`-` を含む key は `f.instruction["make-plan"]` のように書きます。存在しない facet を参照すると `FAC002` です。
 - `permission` の各値の意味と provider CLI の起動オプションは、[YAML リファレンスの session](./yaml.md#session) と同じです。
 
 ## r.command
@@ -257,7 +262,7 @@ local count_steps = r.command{
 | `worktree` | worktree | 任意 | [worktree](#worktree) を参照 |
 
 - `env` の値には、同じ Node の `input` に入れた input だけを使えます。`r.input` の値以外を渡すと `WFS002` です。
-- field を辿る input には、Contract を付けてください（`r.input("plan", plan)`）。
+- input の field も渡せます（`plan.summary`）。Contract を付けた input（`r.input("plan", plan)`）では、field が Contract にあるかを診断が確かめます。
 - 環境変数名の規則と、`command` の中の `{{ }}` の注意は、[YAML リファレンスの command](./yaml.md#command) と同じです。
 
 ## r.sequence
@@ -342,7 +347,7 @@ local checks = r.fanout{
 
 - `items` には input を直接渡せません。Artifact の配列 field を渡します。
 - 要素は、子の `inputs` に `r.items` で渡します。
-- 要素を型付きの input で受ける場合は、配列の要素と input に同じ Contract の値を使います（`file_path`）。`r.schema.string{}` を別々に呼ぶと別の Contract になり、`WFT003` になります。
+- 要素を型付きの input で受ける場合は、配列の要素と input に同じ Contract の値を使います（`file_path`）。配列の要素と input の Contract は名前で比べられ、名前が違うと `WFT003` です。`name` を付けない Contract は、中身が同じなら1つの Contract になります。
 - Artifact の参照は、`items` なしなら `checks.lint.ok`、`items` ありなら `review_files["0"].approved` です。
 
 ## r.child
@@ -388,7 +393,6 @@ local rework = r.sequence{
 | input の値 / `<input>.<field>...` | 親の Sequence / Fanout 自身の input |
 | `r.items` | `items` を持つ Fanout の展開中の要素 |
 
-- Contract を付けていない input の field を渡すと `WFR003` です。
 - 配線先は、子が `input` で宣言したパラメータでなければなりません（`WFR007`）。
 
 ## rules
@@ -439,8 +443,7 @@ r.child{
 <!-- 翻訳後の YAML: 未記載。releash workflow export（#1753）の出力で確認してから記載する -->
 
 - `r.all{}` は全部が true、`r.any{}` はどれかが true のときに true です。要素には field と `r.all{}` / `r.any{}` を混ぜて入れ子にできます。空にすると `WFS002` です。
-- 遷移先（`r.next` の引数、`on_true`、`next`、`cases` の値、`on_exhausted`）は、同じ Sequence の子の Node でなければなりません（`WFR001`）。
-- field の型の条件、`next` を書く・書かないの規則、一つの `rules` に置ける数、ループの `loop_guard` は、[YAML リファレンスの rules](./yaml.md#rules) と同じです。
+- 遷移先（`r.next` の引数、`on_true`、`next`、`cases` の値、`on_exhausted`）の規則、field の型の条件、`next` を書く・書かないの規則、一つの `rules` に置ける数、ループの `loop_guard` は、[YAML リファレンスの rules](./yaml.md#rules) と同じです。
 
 ## 承認
 
@@ -588,7 +591,7 @@ return r.workflow{
 
 <!-- 翻訳後の YAML: 未記載。releash workflow export（#1753）の出力で確認してから記載する -->
 
-- 関数を呼ぶたびに別の Node ができるので、名前が重ならないように引数から名前を作ります。名前が重なると `WFS006` です。
+- 関数を呼ぶたびに別の Node ができます。同じ `name` を付けた Node は、互いに違う名前を持つ別の Node として読み込まれます。Diagnostic と UI で見分けるには、引数から名前を作ります。
 
 ## 誤りやすい点
 
@@ -599,27 +602,3 @@ return r.workflow{
 ```text
 error WFS002 summarize-request.lua:6:1 [workflow=summarize-request]: builder expects exactly one table argument
 ```
-
-### 別々に作った Contract
-
-同じ型のつもりでも、builder を別々に呼ぶと別の Contract になります。
-
-誤り:
-
-```text
-local file_list = r.schema.object{
-  name = "file-list",
-  properties = {
-    files = r.schema.array{ items = r.schema.string{} },
-  },
-  required = { "files" },
-}
-
-local path = r.input("path", r.schema.string{})
-```
-
-```text
-error WFT003 review-each.lua:33:1 [workflow=review-each, node=review_files, field=fanout.items]: fanout node 'review_files' items do not match child 'review_one' input: items element Contract 'schema-0' does not match parameter 'path' Contract 'schema-5'
-```
-
-正しい書き方は [r.fanout](#rfanout) の `file_path` です。

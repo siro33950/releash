@@ -57,7 +57,7 @@ final class SettingsTests: XCTestCase {
     let navigation = app.checkBoxes["settings-navigation-Workflows"]
     XCTAssertTrue(navigation.waitForExistence(timeout: 10), app.debugDescription)
     navigation.click()
-    let row = app.descendants(matching: .any)["settings-workflow-01_author-spec"].firstMatch
+    let row = app.descendants(matching: .any)["settings-workflow-development"].firstMatch
     XCTAssertTrue(row.waitForExistence(timeout: 10), app.debugDescription)
     row.click()
     let node = app.descendants(matching: .any)["settings-workflow-node-main"].firstMatch

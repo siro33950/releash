@@ -24,8 +24,6 @@ pub(crate) mod tests {
     }
 
     impl LuaHost for TestHost {
-        fn source_loaded(&mut self, _name: &str, _source: &str) {}
-
         fn module(&self, name: &str) -> Option<LuaModule> {
             (name == "test").then(|| LuaModule {
                 members: BTreeMap::from([("value".to_string(), LuaModuleValue::Function(1))]),
