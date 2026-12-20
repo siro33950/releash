@@ -21,7 +21,7 @@ impl LuaDocument {
                 continue;
             };
             if let Some(name) = ancestors(path).find_map(|key| self.node_paths.get(key)) {
-                *node = Some(name);
+                *node = name.as_ref();
             }
         }
         for item in diagnostics {
@@ -46,10 +46,11 @@ pub(super) struct WorkflowGraphBuilder {
     inline: HashMap<usize, (usize, usize)>,
     reserved: HashSet<String>,
     expanded: usize,
+    source_bytes: std::cell::Cell<usize>,
 }
 
 impl WorkflowGraphBuilder {
-    pub(super) fn new(host: WorkflowLuaHost) -> Self {
+    pub(super) fn new(host: WorkflowLuaHost, source_bytes: usize) -> Self {
         let reserved = host.schemas.iter().filter_map(|s| s.name.clone()).collect();
         Self {
             host,
@@ -61,6 +62,7 @@ impl WorkflowGraphBuilder {
             inline: HashMap::new(),
             reserved,
             expanded: 0,
+            source_bytes: source_bytes.into(),
         }
     }
 
@@ -102,6 +104,13 @@ impl WorkflowGraphBuilder {
             }
         }
         nodes.0.reverse();
+        let mut node_paths = BTreeMap::new();
+        for (id, path) in paths {
+            node_paths
+                .entry(path)
+                .and_modify(|name| *name = None)
+                .or_insert_with(|| Some(self.names[&id].clone()));
+        }
         self.schemas.sort_by(|a, b| a.0.cmp(&b.0));
         #[derive(serde::Serialize)]
         struct Document<'a> {
@@ -122,10 +131,7 @@ impl WorkflowGraphBuilder {
             yaml,
             name: workflow.name,
             node_locations: locations,
-            node_paths: paths
-                .into_iter()
-                .map(|(id, path)| (path, self.names[&id].clone()))
-                .collect(),
+            node_paths,
         })
     }
 
@@ -267,7 +273,7 @@ impl WorkflowGraphBuilder {
             NodeDraftKind::Command { command, env } => {
                 let mut v = json!({"command":command});
                 for (key, source) in env {
-                    v["env"][key] = self.source(source).into();
+                    v["env"][key] = self.source(source)?.into();
                 }
                 v
             }
@@ -299,7 +305,7 @@ impl WorkflowGraphBuilder {
                 if let Some(items) = items {
                     spec["items"] = match items {
                         FanoutItemsDraft::Literal(v) => Value::Array(v),
-                        FanoutItemsDraft::Source(id) => self.source(id).into(),
+                        FanoutItemsDraft::Source(id) => self.source(id)?.into(),
                     };
                 }
                 Value::Object([("fanout".to_owned(), spec)].into_iter().collect())
@@ -336,20 +342,35 @@ impl WorkflowGraphBuilder {
         Ok(result)
     }
 
-    fn source(&self, index: usize) -> String {
+    fn source(&self, index: usize) -> Result<String, LuaWorkflowError> {
         let (mut name, path) = match &self.host.sources[index] {
-            SourceDraft::Request => return "request".into(),
-            SourceDraft::Items => return "items".into(),
-            SourceDraft::Node { node, path, .. } => (self.names[node].clone(), *path),
+            SourceDraft::Request => ("request".to_owned(), None),
+            SourceDraft::Items => ("items".to_owned(), None),
+            SourceDraft::Node { node, path, .. } => (self.names[node].clone(), Some(*path)),
             SourceDraft::Input { input, path, .. } => {
-                (self.host.inputs[*input].name.clone(), *path)
+                (self.host.inputs[*input].name.clone(), Some(*path))
             }
         };
-        for field in self.host.source_paths.fields(path) {
+        for field in path
+            .map(|path| self.host.source_paths.fields(path))
+            .into_iter()
+            .flatten()
+        {
             name.push('.');
             name.push_str(&field);
         }
-        name
+        self.charge_source_bytes(name.len())?;
+        Ok(name)
+    }
+
+    fn charge_source_bytes(&self, len: usize) -> Result<(), LuaWorkflowError> {
+        let remaining = self
+            .source_bytes
+            .get()
+            .checked_sub(len)
+            .ok_or_else(|| build_error("WFS010", "source expansion limit exceeded", None))?;
+        self.source_bytes.set(remaining);
+        Ok(())
     }
 
     fn children(
@@ -367,7 +388,7 @@ impl WorkflowGraphBuilder {
                 let is_inline = inline.is_some();
                 let mut body = inline.unwrap_or_else(|| json!({}));
                 for (key, source) in &child.inputs {
-                    body["inputs"][key] = self.source(*source).into();
+                    body["inputs"][key] = self.source(*source)?.into();
                 }
                 if let Some(rules) = &child.rules {
                     body["rules"] = Value::Array(
@@ -550,7 +571,9 @@ impl WorkflowGraphBuilder {
             Some(SourceDraft::Node { node, path, .. })
                 if *node == child_node && !self.host.source_paths.is_root(*path) =>
             {
-                Ok(self.host.source_paths.fields(*path).join("."))
+                let field = self.host.source_paths.fields(*path).join(".");
+                self.charge_source_bytes(field.len())?;
+                Ok(field)
             }
             invalid => Err(build_error(
                 "WFS002",

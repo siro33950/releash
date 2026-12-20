@@ -11,7 +11,7 @@ fn test_無名契約_ハッシュ値が重なっても異なる契約を残し�
             kind: SchemaDraftKind::Integer,
         });
     }
-    let mut builder = WorkflowGraphBuilder::new(host);
+    let mut builder = WorkflowGraphBuilder::new(host, usize::MAX);
     let hash = builder.anonymous.hasher().hash_one(SchemaDef::Integer);
     builder.schemas.push(("other".into(), SchemaDef::Boolean));
     builder.anonymous.insert(hash, vec![0]);
@@ -41,9 +41,15 @@ fn test_診断位置_複数の診断に座標ごとの子を割り当て位置�
         .into(),
         name: "sample".into(),
         node_paths: BTreeMap::from([
-            ("nodes.main".into(), "main".into()),
-            ("nodes.main.sequence.children[0]".into(), "main#0".into()),
-            ("nodes.main.sequence.children[1]".into(), "main#1".into()),
+            ("nodes.main".into(), Some("main".into())),
+            (
+                "nodes.main.sequence.children[0]".into(),
+                Some("main#0".into()),
+            ),
+            (
+                "nodes.main.sequence.children[1]".into(),
+                Some("main#1".into()),
+            ),
         ]),
         node_locations: BTreeMap::new(),
     };
@@ -124,7 +130,7 @@ fn test_lua容量制限_子の展開が上限ちょうどなら許し一件超�
             command: "true".into(),
             env: Vec::new(),
         }));
-        WorkflowGraphBuilder::new(host)
+        WorkflowGraphBuilder::new(host, usize::MAX)
     };
     let mut at_limit = graph(MAX_HOST_ARENA_ENTRIES);
     let mut over_limit = graph(MAX_HOST_ARENA_ENTRIES + 1);
@@ -138,4 +144,100 @@ fn test_lua容量制限_子の展開が上限ちょうどなら許し一件超�
     let error = rejected.unwrap_err();
     assert_eq!(error.code, "WFS010");
     assert_eq!(error.message, "child expansion limit exceeded");
+}
+
+#[test]
+fn test_診断位置_名前付きnodeと無名の子のpathが重なっても他のnodeの名前で上書きしない() {
+    // Given
+    let source = r#"local r = require("releash")
+local named = r.command{ name = "main.sequence.children[0]", command = "named" }
+return r.workflow{
+  name = "collision", description = "path collision",
+  main = r.sequence{ children = {
+    r.child{ node = r.command{ command = "inline" } },
+    r.child{ node = named },
+  } },
+}
+"#;
+    let document = render(
+        "collision.lua",
+        source,
+        &std::env::temp_dir(),
+        Default::default(),
+    )
+    .unwrap();
+
+    // When
+    let diagnosis = super::super::super::diagnostics::diagnose_rendered(&document, None);
+
+    // Then
+    let names: Vec<_> = diagnosis
+        .diagnostics
+        .iter()
+        .map(|item| item.node_name.as_deref())
+        .collect();
+    assert_eq!(names, [Some("main.sequence.children[0]")]);
+}
+
+#[test]
+fn test_lua容量制限_参照文字列の合計が上限ちょうどなら許し超えたら拒否する() {
+    // Given
+    let builder = |limit: usize| {
+        let host = WorkflowLuaHost::new();
+        let request = host.request_source;
+        (WorkflowGraphBuilder::new(host, limit), request)
+    };
+    let (at_limit, request) = builder("request".len() * 2);
+    let (over_limit, _) = builder("request".len() * 2 - 1);
+
+    // When
+    let accepted = [at_limit.source(request), at_limit.source(request)];
+    let rejected = [over_limit.source(request), over_limit.source(request)];
+
+    // Then
+    assert_eq!(accepted, [Ok("request".into()), Ok("request".into())]);
+    assert_eq!(rejected[0], Ok("request".into()));
+    let error = rejected[1].clone().unwrap_err();
+    assert_eq!(error.code, "WFS010");
+    assert_eq!(error.message, "source expansion limit exceeded");
+}
+
+#[test]
+fn test_lua容量制限_ruleの参照文字列も合計が上限ちょうどなら許し超えたら拒否する() {
+    // Given
+    let location = LuaSourceLocation {
+        source: "review.lua".into(),
+        line: 4,
+    };
+    let builder = |limit: usize| {
+        let mut host = WorkflowLuaHost::new();
+        let root = host.source_paths.root(SourceRoot::Node(0));
+        let path = host.source_paths.child(root, "status");
+        host.sources.push(SourceDraft::Node {
+            node: 0,
+            path,
+            location: location.clone(),
+        });
+        let source = host.sources.len() - 1;
+        (WorkflowGraphBuilder::new(host, limit), source)
+    };
+    let (at_limit, source) = builder("status".len() * 2);
+    let (over_limit, _) = builder("status".len() * 2 - 1);
+
+    // When
+    let accepted = [
+        at_limit.rule_field(source, 0, &location),
+        at_limit.rule_field(source, 0, &location),
+    ];
+    let rejected = [
+        over_limit.rule_field(source, 0, &location),
+        over_limit.rule_field(source, 0, &location),
+    ];
+
+    // Then
+    assert_eq!(accepted, [Ok("status".into()), Ok("status".into())]);
+    assert_eq!(rejected[0], Ok("status".into()));
+    let error = rejected[1].clone().unwrap_err();
+    assert_eq!(error.code, "WFS010");
+    assert_eq!(error.message, "source expansion limit exceeded");
 }
