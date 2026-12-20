@@ -359,13 +359,18 @@ impl WorkflowGraphBuilder {
             name.push('.');
             name.push_str(&field);
         }
+        self.charge_source_bytes(name.len())?;
+        Ok(name)
+    }
+
+    fn charge_source_bytes(&self, len: usize) -> Result<(), LuaWorkflowError> {
         let remaining = self
             .source_bytes
             .get()
-            .checked_sub(name.len())
+            .checked_sub(len)
             .ok_or_else(|| build_error("WFS010", "source expansion limit exceeded", None))?;
         self.source_bytes.set(remaining);
-        Ok(name)
+        Ok(())
     }
 
     fn children(
@@ -566,7 +571,9 @@ impl WorkflowGraphBuilder {
             Some(SourceDraft::Node { node, path, .. })
                 if *node == child_node && !self.host.source_paths.is_root(*path) =>
             {
-                Ok(self.host.source_paths.fields(*path).join("."))
+                let field = self.host.source_paths.fields(*path).join(".");
+                self.charge_source_bytes(field.len())?;
+                Ok(field)
             }
             invalid => Err(build_error(
                 "WFS002",

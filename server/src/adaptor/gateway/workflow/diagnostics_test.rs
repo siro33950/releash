@@ -928,3 +928,30 @@ nodes:
     );
     assert_eq!(item.span.as_ref().map(|span| span.start_line), Some(5));
 }
+
+#[test]
+fn test_診断_alias先の型違いはmessageに位置を含めない() {
+    // Given
+    let source = r#"name: alias-type
+description: alias type mismatch
+nodes:
+  first: &first
+    command: printf ok
+  second:
+    command: *first
+"#;
+
+    // When
+    let diagnosis = diagnose_workflow_source(source, None);
+
+    // Then
+    let messages: Vec<_> = diagnosis
+        .diagnostics
+        .iter()
+        .map(|item| (item.code.as_str(), item.message.as_str()))
+        .collect();
+    assert_eq!(
+        messages,
+        [("WFS002", "workflow shape error: expected string scalar")]
+    );
+}

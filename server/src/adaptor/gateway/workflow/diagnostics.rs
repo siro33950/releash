@@ -1199,7 +1199,19 @@ impl serde_saphyr::MessageFormatter for UnlocatedMessage {
     }
 
     fn format_message<'a>(&self, err: &'a serde_saphyr::Error) -> std::borrow::Cow<'a, str> {
-        serde_saphyr::DefaultMessageFormatter.format_message(err)
+        match err {
+            serde_saphyr::Error::AliasError { msg, .. } => {
+                static LOCATION_SUFFIX: std::sync::LazyLock<regex::Regex> =
+                    std::sync::LazyLock::new(|| {
+                        regex::Regex::new(
+                            r"(?: at line \d+, column \d+| \(defined at line \d+, column \d+\))+$",
+                        )
+                        .unwrap()
+                    });
+                LOCATION_SUFFIX.replace(msg, "")
+            }
+            _ => serde_saphyr::DefaultMessageFormatter.format_message(err),
+        }
     }
 }
 

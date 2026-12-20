@@ -201,3 +201,43 @@ fn test_lua容量制限_参照文字列の合計が上限ちょうどなら許�
     assert_eq!(error.code, "WFS010");
     assert_eq!(error.message, "source expansion limit exceeded");
 }
+
+#[test]
+fn test_lua容量制限_ruleの参照文字列も合計が上限ちょうどなら許し超えたら拒否する() {
+    // Given
+    let location = LuaSourceLocation {
+        source: "review.lua".into(),
+        line: 4,
+    };
+    let builder = |limit: usize| {
+        let mut host = WorkflowLuaHost::new();
+        let root = host.source_paths.root(SourceRoot::Node(0));
+        let path = host.source_paths.child(root, "status");
+        host.sources.push(SourceDraft::Node {
+            node: 0,
+            path,
+            location: location.clone(),
+        });
+        let source = host.sources.len() - 1;
+        (WorkflowGraphBuilder::new(host, limit), source)
+    };
+    let (at_limit, source) = builder("status".len() * 2);
+    let (over_limit, _) = builder("status".len() * 2 - 1);
+
+    // When
+    let accepted = [
+        at_limit.rule_field(source, 0, &location),
+        at_limit.rule_field(source, 0, &location),
+    ];
+    let rejected = [
+        over_limit.rule_field(source, 0, &location),
+        over_limit.rule_field(source, 0, &location),
+    ];
+
+    // Then
+    assert_eq!(accepted, [Ok("status".into()), Ok("status".into())]);
+    assert_eq!(rejected[0], Ok("status".into()));
+    let error = rejected[1].clone().unwrap_err();
+    assert_eq!(error.code, "WFS010");
+    assert_eq!(error.message, "source expansion limit exceeded");
+}
