@@ -55,6 +55,8 @@ impl std::error::Error for TerminalSurfaceGatewayError {}
 pub enum TerminalSurfaceInputUnavailableCause {
     StaleAttachment,
     PendingCapacityExceeded,
+    /// プロセスが貼り付けを受け付けるまで預かる貼り付けの量が、上限を超える。
+    HeldPasteCapacityExceeded,
 }
 
 impl TerminalSurfaceInputUnavailableCause {
@@ -62,6 +64,7 @@ impl TerminalSurfaceInputUnavailableCause {
         match self {
             Self::StaleAttachment => "Terminal input attachment is no longer active",
             Self::PendingCapacityExceeded => "Terminal input reorder buffer is full",
+            Self::HeldPasteCapacityExceeded => "Terminal paste hold buffer is full",
         }
     }
 }
@@ -185,6 +188,34 @@ pub trait TerminalSurfaceGateway: TerminalSurfaceRepository {
         data: &str,
     ) -> Result<(), TerminalSurfaceGatewayError>;
     fn write(&self, session_key: &str, data: &str) -> Result<(), TerminalSurfaceGatewayError>;
+    /// `text` を、Terminal の中のプログラムへ一つの貼り付けとして書き、Enter で確定する。
+    ///
+    /// 今のプロセスが貼り付けを受け付けていれば、すぐに書く。まだなら `text` を預かり、
+    /// プロセスが貼り付けを受け付けた時点で書く。どちらも成功を返す。呼び出しは、書くまで待たない。
+    /// 貼り付けを受け付けているかは、今のプロセスが、起動してから Terminal に知らせた内容で決まる。
+    /// 前のプロセスが知らせた内容は使わない。
+    /// 知らせた内容として使うのは、`TerminalSurfaceRegistry` が `text` を受け取った時点で、実装が
+    /// `TerminalSurfaceRegistry` に反映し終えている出力までである。プロセスが出したが、まだ反映して
+    /// いない出力は使わない。一度に読んだ出力の中で受け付けが切り替わったときは、その出力の末尾の
+    /// 状態を反映する。
+    /// 預かった `text` が複数あれば、預かった順に書く。書くのは、それぞれ 1 回である。
+    /// 書く前にプロセスが終わったら、預かった `text` は捨てる。
+    /// 預かった `text` を書くときに書き込みが失敗したら、その `text` は捨てる。書き直さない。
+    /// 預かるか、いつ書くか、いつ捨てるかは、`TerminalSurfaceRegistry` が決める
+    /// （`submit_paste`、`observe_paste_acceptance`、`mark_exited`、`remove`）。実装は、
+    /// その型を持って、判断を委ねる。書く先は、その型が返した世代のプロセスだけである。
+    /// Terminal Surface が無いときは `NotFound`、プロセスが終わっていて書き込めないときは
+    /// `InvalidOperation` で失敗する。[`Self::write`] と同じである。どちらも、書き込み先のプロセスを
+    /// `TerminalSurfaceRegistry::write_target` で決める。その Terminal Surface のプロセスへ
+    /// すでに預かっている `text` があり、預かると本文の合計が上限を超えるときは、
+    /// `InputUnavailable(HeldPasteCapacityExceeded)` で失敗する。上限は、プロセスごとに掛かる。
+    /// 空の `text` は、書かず、預からず、成功を返す。Terminal Surface が無いときと、プロセスが
+    /// 終わっているときの失敗は、空の `text` でも同じである。
+    fn submit_paste(
+        &self,
+        session_key: &str,
+        text: &str,
+    ) -> Result<(), TerminalSurfaceGatewayError>;
     /// 寸法が変わらない resize は何もせず `Unchanged` を返す。
     fn resize(
         &self,

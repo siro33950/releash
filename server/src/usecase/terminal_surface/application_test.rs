@@ -343,3 +343,26 @@ fn test_terminal復元点_新規surfaceの画面の値を写す() {
         && !snapshot.is_exited)
     );
 }
+
+#[test]
+fn test_貼り付け_所有者の端末に渡し終了処理後は受け付けない() {
+    // Given
+    let gateway = Arc::new(crate::usecase::terminal_surface::test_helpers::FakePtyGateway::new());
+    let application = make_application(gateway.clone());
+    let owner = TerminalSurfaceOwner::session(WorkspaceIdentity::new("/repo"), "session").unwrap();
+
+    // When
+    application.submit_paste(&owner, "first").unwrap();
+    application.shutdown().unwrap();
+    let result = application.submit_paste(&owner, "second");
+
+    // Then
+    assert!(matches!(
+        result,
+        Err(super::UsecaseError::InvalidOperation(_))
+    ));
+    assert_eq!(
+        *gateway.pastes.lock(),
+        [(owner.stable_key(), "first".into())]
+    );
+}

@@ -5,7 +5,7 @@ use std::fmt::Write;
 const KEYBOARD_STACK_LIMIT: usize = 16;
 
 #[derive(Default)]
-pub(super) struct TerminalInputModes {
+pub(crate) struct TerminalInputModes {
     parser: Parser,
     parameters: Vec<u32>,
     prefix: Option<char>,
@@ -26,14 +26,15 @@ struct KeyboardMode {
 }
 
 impl TerminalInputModes {
-    pub(super) fn apply(&mut self, output: &str) {
+    pub(crate) fn apply(&mut self, output: &str) -> Option<bool> {
+        let mut paste = None;
         for ch in output.chars() {
             let previous = self.parser.state;
             let function = self.parser.feed(ch);
             if matches!(function, Some(Function::Ris)) {
                 self.mouse_tracking = Some(0);
                 self.alternate_scroll = Some(true);
-                self.paste = Some(false);
+                paste = Some(false);
                 self.alternate = false;
                 self.keyboards = Default::default();
             }
@@ -48,7 +49,7 @@ impl TerminalInputModes {
                     State::Ground,
                     '@'..='~',
                 ) => {
-                    self.dispatch(ch);
+                    self.dispatch(ch, &mut paste);
                     self.parameters.clear();
                 }
                 (State::CsiEntry, State::CsiParam, '<'..='?') => self.prefix = Some(ch),
@@ -75,9 +76,11 @@ impl TerminalInputModes {
                 _ => {}
             }
         }
+        self.paste = paste.or(self.paste);
+        paste
     }
 
-    fn dispatch(&mut self, final_char: char) {
+    fn dispatch(&mut self, final_char: char, paste: &mut Option<bool>) {
         if self.has_intermediate {
             return;
         }
@@ -94,7 +97,7 @@ impl TerminalInputModes {
                     }
                     1004 => self.focus = Some(enabled),
                     1007 => self.alternate_scroll = Some(enabled),
-                    2004 => self.paste = Some(enabled),
+                    2004 => *paste = Some(enabled),
                     47 | 1047 | 1049 => self.alternate = enabled,
                     _ => {}
                 }

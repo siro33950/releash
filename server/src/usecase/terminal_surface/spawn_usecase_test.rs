@@ -315,6 +315,17 @@ impl TerminalSurfaceGateway for MockGateway {
         Ok(())
     }
 
+    fn submit_paste(
+        &self,
+        session_key: &str,
+        text: &str,
+    ) -> Result<(), TerminalSurfaceGatewayError> {
+        if !text.is_empty() {
+            self.write(session_key, text)?;
+        }
+        Ok(())
+    }
+
     fn resize(
         &self,
         _session_key: &str,

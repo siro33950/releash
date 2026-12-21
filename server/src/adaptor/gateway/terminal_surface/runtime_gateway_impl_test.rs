@@ -431,6 +431,13 @@ fn journal_output_context(
         }),
     };
     let context = TerminalOutputReaderContext {
+        native_pty: NativePtyRuntime::from_parts(
+            Box::new(std::io::sink()),
+            Box::new(MockKiller {
+                killed: Default::default(),
+            }),
+            Box::new(MockResizer { rows: 24, cols: 80 }),
+        ),
         shell_observation: Default::default(),
         osc7: Default::default(),
         event_sink: None,
@@ -756,7 +763,7 @@ fn test_流量停止_実processorの出力で高水位を超えると後続出�
     context.event_sink = Some(sink);
     hub.subscribe_output("journal-key", "client", 0);
     let (send, commands) = mpsc::sync_channel(4);
-    let worker = std::thread::spawn(move || run_output_processor(commands, context));
+    let worker = std::thread::spawn(move || run_output_processor(commands, &context));
     // When
     waits.recv_timeout(Duration::from_secs(1)).unwrap();
     let units = 7 * crate::infrastructure::terminal::output_batcher::OUTPUT_BATCH_MAX_CODE_UNITS;
@@ -1398,25 +1405,7 @@ fn test_shell終了_前面処理ありの観測を更新し終了後の観測は
     let (gateway, sink) = shell_gateway();
     observe_test_shell(&gateway, "/last");
     assert!(gateway.shell_state(1).unwrap().has_foreground_process);
-    let context = {
-        let runtimes = gateway.runtimes.lock();
-        let runtime = &runtimes[&1];
-        TerminalOutputReaderContext {
-            event_sink: gateway.event_sink.clone(),
-            event_order: runtime.event_order.clone(),
-            registry: gateway.registry.clone(),
-            runtime_generation: 1,
-            terminal_surface: runtime.terminal_surface.clone(),
-            checkpoint_scheduler: None,
-            session_key: runtime.session_key.clone(),
-            output_drained: runtime.output_drained.clone(),
-            checkpoint_journal: None,
-            journal_enabled: false,
-            first_provider_byte_started_at: Instant::now(),
-            osc7: runtime.native_pty.osc7.clone(),
-            shell_observation: runtime.shell_observation.clone(),
-        }
-    };
+    let context = output_context(&gateway);
     // When
     publish_terminal_exit(&context, Some(0));
     observe_test_shell(&gateway, "/ignored");
@@ -1440,4 +1429,378 @@ fn test_shell終了_前面処理ありの観測を更新し終了後の観測は
             }
         ] if state.cwd.as_deref() == Some("/last") && !state.has_foreground_process
     ));
+}
+
+fn output_context(gateway: &TerminalSurfaceRuntimeGatewayFor) -> TerminalOutputReaderContext {
+    let runtimes = gateway.runtimes.lock();
+    let runtime = &runtimes[&1];
+    TerminalOutputReaderContext {
+        native_pty: runtime.native_pty.clone(),
+        event_sink: gateway.event_sink.clone(),
+        event_order: runtime.event_order.clone(),
+        registry: gateway.registry.clone(),
+        runtime_generation: 1,
+        terminal_surface: runtime.terminal_surface.clone(),
+        checkpoint_scheduler: None,
+        session_key: runtime.session_key.clone(),
+        output_drained: runtime.output_drained.clone(),
+        checkpoint_journal: None,
+        journal_enabled: false,
+        first_provider_byte_started_at: Instant::now(),
+        osc7: runtime.native_pty.osc7.clone(),
+        shell_observation: runtime.shell_observation.clone(),
+    }
+}
+
+struct PasteWriter {
+    written: mpsc::Sender<Vec<u8>>,
+    release: Option<mpsc::Receiver<()>>,
+}
+
+impl std::io::Write for PasteWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.written.send(data.to_vec()).unwrap();
+        if let Some(release) = self.release.take() {
+            release.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn paste_session(
+    release: Option<mpsc::Receiver<()>>,
+) -> (
+    TerminalSurfaceRuntimeGateway,
+    TerminalOutputReaderContext,
+    mpsc::Receiver<Vec<u8>>,
+) {
+    let gateway = TerminalSurfaceRuntimeGateway::default();
+    let killed = insert_test_session(&gateway, 1, "key", None, None);
+    let (written, input) = mpsc::channel();
+    gateway.runtimes.lock().get_mut(&1).unwrap().native_pty = NativePtyRuntime::from_parts(
+        Box::new(PasteWriter { written, release }),
+        Box::new(MockKiller { killed }),
+        Box::new(MockResizer { rows: 24, cols: 80 }),
+    );
+    let context = output_context(&gateway);
+    (gateway, context, input)
+}
+
+fn receive_output(
+    context: &TerminalOutputReaderContext,
+    modes: &mut TerminalInputModes,
+    data: String,
+) {
+    if let Some(accepting) = modes.apply(&data) {
+        apply_paste_acceptance(context, accepting);
+    }
+    publish_terminal_output(context, data);
+}
+
+#[test]
+fn test_貼り付け_復元したモードを使わず現行の受付通知後に順番に確定する() {
+    // Given
+    let (gateway, context, input) = paste_session(None);
+    let mut modes = TerminalInputModes::default();
+    *context.terminal_surface.lock() = NativeTerminalEmulator::restore(
+        &NativeTerminalCheckpoint {
+            replay: "\x1b[?2004h".into(),
+            sequence: 0,
+            cols: 80,
+            rows: 24,
+        },
+        TERMINAL_SURFACE_SCROLLBACK_ROWS,
+    );
+    receive_output(&context, &mut modes, "startup\x1b[?20".into());
+    gateway.submit_paste("key", "a\nb").unwrap();
+    gateway.submit_paste("key", "c").unwrap();
+    gateway.write("key", "before").unwrap();
+
+    // When
+    receive_output(&context, &mut modes, "04h".into());
+    gateway.write("key", "after-split").unwrap();
+    receive_output(&context, &mut modes, "\x1b[?2004l".into());
+    gateway.submit_paste("key", "d").unwrap();
+    gateway.write("key", "paused").unwrap();
+    receive_output(&context, &mut modes, "\x1b[?2004h\x1b[?2004h".into());
+    gateway.submit_paste("key", "e").unwrap();
+    receive_output(&context, &mut modes, "\x1b[?2004l".into());
+    gateway.submit_paste("key", "discard").unwrap();
+    publish_terminal_exit(&context, Some(0));
+    let after = gateway.write("key", "after");
+    let late = gateway.submit_paste("key", "late");
+    drop(context);
+    drop(gateway);
+    let writes = input.into_iter().flatten().collect::<Vec<_>>();
+
+    // Then
+    assert_eq!(
+        writes,
+        concat!(
+            "before",
+            "\x1b[200~a\nb\x1b[201~\r",
+            "\x1b[200~c\x1b[201~\r",
+            "after-splitpaused",
+            "\x1b[200~d\x1b[201~\r",
+            "\x1b[200~e\x1b[201~\r",
+        )
+        .as_bytes()
+    );
+    assert!(after.is_err());
+    assert!(matches!(
+        late,
+        Err(TerminalSurfaceGatewayError::InvalidOperation(_))
+    ));
+}
+
+#[test]
+fn test_貼り付け_預かりの上限超過を入力不能として返す() {
+    // Given
+    let gateway = TerminalSurfaceRuntimeGateway::default();
+    insert_test_session(&gateway, 1, "key", None, None);
+    gateway.submit_paste("key", "first").unwrap();
+
+    // When
+    let result = gateway.submit_paste("key", &"x".repeat(1024 * 1024));
+
+    // Then
+    assert!(matches!(
+        result,
+        Err(TerminalSurfaceGatewayError::InputUnavailable(
+            TerminalSurfaceInputUnavailableCause::HeldPasteCapacityExceeded
+        ))
+    ));
+}
+
+fn fill_input_queue(context: &TerminalOutputReaderContext, input: &mpsc::Receiver<Vec<u8>>) {
+    context.native_pty.write(b"start").unwrap();
+    assert_eq!(
+        input.recv_timeout(Duration::from_secs(2)).unwrap(),
+        b"start"
+    );
+    loop {
+        if let Err(error) = context.native_pty.write(b"x") {
+            assert_eq!(error.kind, std::io::ErrorKind::WouldBlock);
+            break;
+        }
+    }
+}
+
+#[test]
+fn test_貼り付け_入力キュー満杯で書けなかった保留分を再送しない() {
+    // Given
+    crate::test_support::install_capturing_logger();
+    let failed_writes = || {
+        crate::test_support::captured_error_messages()
+            .iter()
+            .filter(|message| {
+                message.starts_with("failed to write held paste to PTY 1:")
+                    && message.contains("PTY input queue is full")
+            })
+            .count()
+    };
+    let before = failed_writes();
+    let (release, wait) = mpsc::channel();
+    let (gateway, context, input) = paste_session(Some(wait));
+    let mut modes = TerminalInputModes::default();
+    gateway.submit_paste("key", "discard").unwrap();
+    fill_input_queue(&context, &input);
+
+    // When
+    receive_output(&context, &mut modes, "\x1b[?2004h".into());
+    let first = failed_writes();
+    release.send(()).unwrap();
+    let queued = input.recv_timeout(Duration::from_secs(2)).unwrap();
+    receive_output(&context, &mut modes, "\x1b[?2004l".into());
+    gateway.submit_paste("key", "next").unwrap();
+    receive_output(&context, &mut modes, "\x1b[?2004h".into());
+    drop(context);
+    drop(gateway);
+    let writes = input.into_iter().flatten().collect::<Vec<_>>();
+
+    // Then
+    assert_eq!(first, before + 1);
+    assert_eq!(failed_writes(), first);
+    assert!(!queued.is_empty());
+    assert!(queued.iter().all(|byte| *byte == b'x'));
+    assert_eq!(writes, b"\x1b[200~next\x1b[201~\r");
+}
+
+#[test]
+fn test_貼り付け_即時書き込みの失敗を返し次の受付で再送しない() {
+    // Given
+    let (release, wait) = mpsc::channel();
+    let (gateway, context, input) = paste_session(Some(wait));
+    let mut modes = TerminalInputModes::default();
+    receive_output(&context, &mut modes, "\x1b[?2004h".into());
+    fill_input_queue(&context, &input);
+
+    // When
+    let result = gateway.submit_paste("key", "discard");
+    release.send(()).unwrap();
+    let queued = input.recv_timeout(Duration::from_secs(2)).unwrap();
+    receive_output(&context, &mut modes, "\x1b[?2004l".into());
+    receive_output(&context, &mut modes, "\x1b[?2004h".into());
+    drop(context);
+    drop(gateway);
+    let writes = input.into_iter().flatten().collect::<Vec<_>>();
+
+    // Then
+    assert!(matches!(
+        result,
+        Err(TerminalSurfaceGatewayError::Technical(_))
+    ));
+    assert!(queued.iter().all(|byte| *byte == b'x'));
+    assert!(writes.is_empty());
+}
+
+struct ControlledPtyReader {
+    ready: mpsc::Sender<()>,
+    chunks: mpsc::Receiver<&'static [u8]>,
+}
+
+impl std::io::Read for ControlledPtyReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.ready.send(()).unwrap();
+        match self.chunks.recv() {
+            Ok(mut chunk) => chunk.read(buf),
+            Err(_) => Ok(0),
+        }
+    }
+}
+
+fn start_controlled_reader(
+    context: TerminalOutputReaderContext,
+) -> (mpsc::Sender<&'static [u8]>, mpsc::Receiver<()>) {
+    let (ready, reads) = mpsc::channel();
+    let (send, chunks) = mpsc::channel();
+    let output = NativePtyOutput::from_parts(
+        Box::new(ControlledPtyReader { ready, chunks }),
+        Box::new(MockKiller {
+            killed: Default::default(),
+        }),
+    );
+    spawn_output_reader(output, context);
+    reads.recv_timeout(Duration::from_secs(2)).unwrap();
+    (send, reads)
+}
+
+#[test]
+fn test_端末出力_集約が使用中でも通常出力を読み進め受付の反映前に作業場所を取り込む() {
+    // Given
+    let (gateway, context, _input) = paste_session(None);
+    let osc7 = context.osc7.clone();
+    let (send, reads) = start_controlled_reader(context);
+    let registry = gateway.registry.lock();
+
+    // When
+    send.send(b"startup").unwrap();
+    reads.recv_timeout(Duration::from_secs(2)).unwrap();
+    send.send(b"\x1b]7;file:///work\x07\x1b[?2004h").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while osc7.lock().cwd.is_none() && Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    let observed = osc7.lock().observation();
+    drop(registry);
+    reads.recv_timeout(Duration::from_secs(2)).unwrap();
+
+    // Then
+    assert_eq!(observed, (Some("/work".into()), true));
+}
+
+#[test]
+fn test_貼り付け_受付停止を読んだ後は出力の公開前でも次の受付まで預かる() {
+    // Given
+    let (gateway, mut context, input) = paste_session(None);
+    let terminal = context.terminal_surface.clone();
+    let (waiting, _waits) = mpsc::channel();
+    let (events, published) = mpsc::channel();
+    context.event_sink = Some(Arc::new(FlowControlledSink {
+        hub: Arc::new(
+            crate::adaptor::presenter::terminal_event_hub::TerminalSurfaceEventHub::with_flags(
+                8, true,
+            ),
+        ),
+        waiting,
+        events,
+    }));
+    let (send, reads) = start_controlled_reader(context);
+    let timeout = Duration::from_secs(2);
+    let emit = |data: &'static [u8]| {
+        send.send(data).unwrap();
+        // 次の read に入った時点で、直前の出力を公開キューへ送り終えている。
+        reads.recv_timeout(timeout).unwrap();
+    };
+    emit(b"\x1b[?2004h");
+    published.recv_timeout(timeout).unwrap();
+    gateway.submit_paste("key", "active").unwrap();
+    gateway.write("key", "running").unwrap();
+
+    // When
+    let checkpoint = terminal.lock();
+    emit(b"\x1b[?2004l");
+    gateway.submit_paste("key", "held").unwrap();
+    gateway.write("key", "paused").unwrap();
+    drop(checkpoint);
+    published.recv_timeout(timeout).unwrap();
+    gateway.write("key", "published").unwrap();
+    let checkpoint = terminal.lock();
+    emit(b"\x1b[?2004h\x1b[?2004l");
+    gateway.submit_paste("key", "second").unwrap();
+    gateway.write("key", "still-paused").unwrap();
+    emit(b"\x1b[?2004h");
+    gateway.write("key", "resumed").unwrap();
+    drop(checkpoint);
+    drop(send);
+    drop(gateway);
+    let writes = input.into_iter().flatten().collect::<Vec<_>>();
+
+    // Then
+    assert_eq!(
+        writes,
+        concat!(
+            "\x1b[200~active\x1b[201~\r",
+            "runningpausedpublishedstill-paused",
+            "\x1b[200~held\x1b[201~\r",
+            "\x1b[200~second\x1b[201~\r",
+            "resumed",
+        )
+        .as_bytes()
+    );
+}
+
+#[test]
+fn test_貼り付け_復元点の未完了な受付開始を現行プロセスの出力で完結させない() {
+    // Given
+    let (gateway, context, input) = paste_session(None);
+    let mut previous = NativeTerminalEmulator::new(80, 24, TERMINAL_SURFACE_SCROLLBACK_ROWS);
+    previous.apply("\x1b[?1004h\x1b[?2004");
+    let checkpoint = previous.snapshot(1);
+    let terminal = context.terminal_surface.clone();
+    *terminal.lock() =
+        NativeTerminalEmulator::restore(&checkpoint, TERMINAL_SURFACE_SCROLLBACK_ROWS);
+    let output = NativePtyOutput::from_parts(
+        Box::new(std::io::Cursor::new(b"h")),
+        Box::new(MockKiller {
+            killed: Default::default(),
+        }),
+    );
+    gateway.submit_paste("key", "held").unwrap();
+
+    // When
+    spawn_output_reader(output, context);
+    drop(gateway);
+    let writes = input.into_iter().flatten().collect::<Vec<_>>();
+    let replay = terminal.lock().snapshot(2).replay;
+
+    // Then
+    assert!(checkpoint.replay.ends_with("\u{9b}?2004"));
+    assert!(writes.is_empty());
+    assert!(replay.contains("\x1b[?1004h"));
+    assert!(replay.contains("\x1b[?2004h"));
 }

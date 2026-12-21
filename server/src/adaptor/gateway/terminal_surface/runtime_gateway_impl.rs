@@ -6,8 +6,9 @@ use std::time::{Duration, Instant};
 
 use crate::domain::terminal_surface::entities::{
     TerminalSurface, TerminalSurfaceInputIngressError, TerminalSurfaceInputIngressRegistry,
-    TerminalSurfaceRegistry, TerminalSurfaceSpawnReservation, TerminalSurfaceSpawnReservationError,
-    TerminalSurfaceSummary,
+    TerminalSurfacePaste, TerminalSurfacePasteError, TerminalSurfaceRegistry,
+    TerminalSurfaceSpawnReservation, TerminalSurfaceSpawnReservationError, TerminalSurfaceSummary,
+    TerminalSurfaceWriteTargetError,
 };
 use crate::domain::terminal_surface::gateway::TerminalResizeOutcome;
 use crate::domain::terminal_surface::gateway::{
@@ -33,6 +34,7 @@ use crate::infrastructure::terminal::terminal_emulator::{
     NativeTerminalCheckpoint, NativeTerminalCheckpointRecord, NativeTerminalEmulator,
     TerminalCheckpointFileStore,
 };
+use crate::infrastructure::terminal::terminal_input_modes::TerminalInputModes;
 use crate::infrastructure::terminal::utf8_decoder::decode_utf8_chunk;
 use crate::usecase::failure::WorkFailure;
 
@@ -355,6 +357,7 @@ impl TerminalSurfaceEventOrder {
 }
 
 struct TerminalOutputReaderContext {
+    native_pty: NativePtyRuntime,
     event_sink: Option<Arc<dyn TerminalSurfaceEventSink>>,
     event_order: Arc<TerminalSurfaceEventOrder>,
     registry: Arc<Mutex<TerminalSurfaceRegistry>>,
@@ -376,6 +379,41 @@ enum TerminalOutputCommand {
 }
 
 const OUTPUT_READER_QUEUE_CAPACITY: usize = 256;
+
+fn write_target_error(
+    session_key: &str,
+    error: TerminalSurfaceWriteTargetError,
+) -> TerminalSurfaceGatewayError {
+    match error {
+        TerminalSurfaceWriteTargetError::NotFound => TerminalSurfaceGatewayError::NotFound(
+            format!("Terminal Surface not found for owner {session_key}"),
+        ),
+        TerminalSurfaceWriteTargetError::NotWritable => {
+            TerminalSurfaceGatewayError::InvalidOperation(format!(
+                "Terminal Surface is not writable for owner {session_key}"
+            ))
+        }
+    }
+}
+
+fn write_paste(
+    native: &NativePtyRuntime,
+    paste: TerminalSurfacePaste,
+) -> Result<(), TerminalSurfaceGatewayError> {
+    native
+        .write(format!("\x1b[200~{}\x1b[201~\r", paste.into_text()).as_bytes())
+        .map_err(pty_failure)
+}
+
+fn apply_paste_acceptance(context: &TerminalOutputReaderContext, accepting: bool) {
+    let mut registry = context.registry.lock();
+    let generation = context.runtime_generation;
+    for paste in registry.observe_paste_acceptance(generation, accepting) {
+        if let Err(error) = write_paste(&context.native_pty, paste) {
+            log::error!("failed to write held paste to PTY {generation}: {error:?}");
+        }
+    }
+}
 
 fn publish_terminal_output(context: &TerminalOutputReaderContext, data: String) {
     let data: Arc<str> = Arc::from(data);
@@ -466,7 +504,7 @@ fn publish_terminal_exit(context: &TerminalOutputReaderContext, exit_code: Optio
 
 fn run_output_processor(
     receiver: mpsc::Receiver<TerminalOutputCommand>,
-    context: TerminalOutputReaderContext,
+    context: &TerminalOutputReaderContext,
 ) {
     let mut batcher = TerminalOutputBatcher::default();
     loop {
@@ -484,24 +522,24 @@ fn run_output_processor(
             Ok(TerminalOutputCommand::Data { data }) => {
                 let now = Instant::now();
                 for ready in batcher.push(now, data) {
-                    publish_terminal_output(&context, ready);
+                    publish_terminal_output(context, ready);
                 }
             }
             Ok(TerminalOutputCommand::Exit(exit_code)) => {
                 if let Some(ready) = batcher.flush() {
-                    publish_terminal_output(&context, ready);
+                    publish_terminal_output(context, ready);
                 }
-                publish_terminal_exit(&context, exit_code);
+                publish_terminal_exit(context, exit_code);
                 break;
             }
             Err(None) => {
                 if let Some(ready) = batcher.flush_due(Instant::now()) {
-                    publish_terminal_output(&context, ready);
+                    publish_terminal_output(context, ready);
                 }
             }
             Err(Some(())) => {
                 if let Some(ready) = batcher.flush() {
-                    publish_terminal_output(&context, ready);
+                    publish_terminal_output(context, ready);
                 }
                 break;
             }
@@ -514,18 +552,17 @@ fn run_output_processor(
 
 fn spawn_output_reader(mut output: NativePtyOutput, context: TerminalOutputReaderContext) {
     let (sender, receiver) = mpsc::sync_channel(OUTPUT_READER_QUEUE_CAPACITY);
-    let osc7 = context.osc7.clone();
-    let first_provider_byte_started_at = context.first_provider_byte_started_at;
-    let event_sink = context.event_sink.clone();
-    let session_key = context.session_key.clone();
-    std::thread::spawn(move || run_output_processor(receiver, context));
+    let context = Arc::new(context);
+    let processor = context.clone();
+    std::thread::spawn(move || run_output_processor(receiver, &processor));
     std::thread::spawn(move || {
         let mut buf = [0u8; 4096];
         let mut pending = Vec::new();
+        let mut modes = TerminalInputModes::default();
         let mut first_provider_byte_recorded = false;
         loop {
-            if let Some(sink) = &event_sink {
-                sink.wait_output(&session_key);
+            if let Some(sink) = &context.event_sink {
+                sink.wait_output(&context.session_key);
             }
             match output.read(&mut buf) {
                 Ok(0) => break,
@@ -534,15 +571,15 @@ fn spawn_output_reader(mut output: NativePtyOutput, context: TerminalOutputReade
                         first_provider_byte_recorded = true;
                         crate::infrastructure::telemetry::metrics::record_terminal_launch(
                             crate::infrastructure::telemetry::metrics::TerminalLaunch::FirstProviderByte,
-                            first_provider_byte_started_at.elapsed(),
+                            context.first_provider_byte_started_at.elapsed(),
                         );
                     }
-                    osc7.lock().feed(&buf[..n]);
-                    if let Some(filtered) = process_pty_output(&buf[..n], &mut pending) {
-                        if sender
-                            .send(TerminalOutputCommand::Data { data: filtered })
-                            .is_err()
-                        {
+                    context.osc7.lock().feed(&buf[..n]);
+                    if let Some(data) = process_pty_output(&buf[..n], &mut pending) {
+                        if let Some(accepting) = modes.apply(&data) {
+                            apply_paste_acceptance(&context, accepting);
+                        }
+                        if sender.send(TerminalOutputCommand::Data { data }).is_err() {
                             return;
                         }
                     }
@@ -687,20 +724,11 @@ impl TerminalSurfaceRuntimeGatewayFor {
         session_key: &str,
         data: &str,
     ) -> Result<(), TerminalSurfaceGatewayError> {
-        let runtime_generation = {
-            let registry = self.registry.lock();
-            let surface = registry.find_by_session_key(session_key).ok_or_else(|| {
-                TerminalSurfaceGatewayError::NotFound(format!(
-                    "Terminal Surface not found for owner {session_key}"
-                ))
-            })?;
-            if surface.ensure_writable().is_err() {
-                return Err(TerminalSurfaceGatewayError::InvalidOperation(format!(
-                    "Terminal Surface is not writable for owner {session_key}"
-                )));
-            }
-            surface.runtime_generation.value()
-        };
+        let runtime_generation = self
+            .registry
+            .lock()
+            .write_target(session_key)
+            .map_err(|error| write_target_error(session_key, error))?;
         let runtimes = self.runtimes.lock();
         let runtime = runtimes.get(&runtime_generation).ok_or_else(|| {
             TerminalSurfaceGatewayError::NotFound(format!("PTY {} not found", runtime_generation))
@@ -997,7 +1025,7 @@ impl TerminalSurfaceGateway for TerminalSurfaceRuntimeGatewayFor {
         let order = event_order.clone();
         let sink = self.event_sink.clone();
         crate::infrastructure::terminal::shell_observer::spawn(
-            native,
+            native.clone(),
             move || {
                 active_registry
                     .lock()
@@ -1018,6 +1046,7 @@ impl TerminalSurfaceGateway for TerminalSurfaceRuntimeGatewayFor {
         spawn_output_reader(
             output,
             TerminalOutputReaderContext {
+                native_pty: native,
                 event_sink: self.event_sink.clone(),
                 event_order,
                 registry: Arc::clone(&self.registry),
@@ -1189,6 +1218,38 @@ impl TerminalSurfaceGateway for TerminalSurfaceRuntimeGatewayFor {
 
     fn write(&self, session_key: &str, data: &str) -> Result<(), TerminalSurfaceGatewayError> {
         self.write_runtime(session_key, data)
+    }
+
+    fn submit_paste(
+        &self,
+        session_key: &str,
+        text: &str,
+    ) -> Result<(), TerminalSurfaceGatewayError> {
+        let text = text.to_owned();
+        let runtimes = self.runtimes.lock();
+        let mut registry = self.registry.lock();
+        let paste = registry
+            .submit_paste(session_key, text)
+            .map_err(|error| match error {
+                TerminalSurfacePasteError::WriteTarget(error) => {
+                    write_target_error(session_key, error)
+                }
+                TerminalSurfacePasteError::HeldCapacityExceeded => {
+                    TerminalSurfaceGatewayError::InputUnavailable(
+                        TerminalSurfaceInputUnavailableCause::HeldPasteCapacityExceeded,
+                    )
+                }
+            })?;
+        if let Some(paste) = paste {
+            let runtime = runtimes.get(&paste.runtime_generation()).ok_or_else(|| {
+                TerminalSurfaceGatewayError::NotFound(format!(
+                    "PTY {} not found",
+                    paste.runtime_generation()
+                ))
+            })?;
+            write_paste(&runtime.native_pty, paste)?;
+        }
+        Ok(())
     }
 
     fn resize(

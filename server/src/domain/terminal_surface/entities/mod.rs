@@ -8,7 +8,9 @@ pub use terminal_surface_input_ingress::{
     TerminalSurfaceInputIngressError, TerminalSurfaceInputIngressRegistry,
 };
 pub use terminal_surface_registry::{
-    TerminalSurfaceRegistry, TerminalSurfaceSpawnReservation, TerminalSurfaceSpawnReservationError,
+    TerminalSurfacePaste, TerminalSurfacePasteError, TerminalSurfaceRegistry,
+    TerminalSurfaceSpawnReservation, TerminalSurfaceSpawnReservationError,
+    TerminalSurfaceWriteTargetError,
 };
 pub use terminal_surface_runtime_lifecycle::{
     TerminalSurfaceMutationRejected, TerminalSurfaceRuntimeLifecycle,

@@ -26,6 +26,8 @@ pub struct FakePtyGateway {
     pub checkpoint_keys: Mutex<Vec<String>>,
     pub list_summaries_calls: Mutex<usize>,
     pub resizes: Mutex<Vec<(String, u16, u16)>>,
+    pub(crate) paste_result: Result<(), TerminalSurfaceGatewayError>,
+    pub(crate) pastes: Mutex<Vec<(String, String)>>,
     pub(crate) writes: Mutex<Vec<(String, String)>>,
     input_ingress: Mutex<TerminalSurfaceInputIngressRegistry>,
     pub(crate) surface: Option<TerminalSurface>,
@@ -48,6 +50,8 @@ impl FakePtyGateway {
             checkpoint_keys: Default::default(),
             list_summaries_calls: Mutex::new(0),
             resizes: Mutex::new(Vec::new()),
+            paste_result: Ok(()),
+            pastes: Mutex::new(Vec::new()),
             writes: Mutex::new(Vec::new()),
             input_ingress: Mutex::new(TerminalSurfaceInputIngressRegistry::default()),
             surface: None,
@@ -240,6 +244,17 @@ impl TerminalSurfaceGateway for FakePtyGateway {
             .lock()
             .push((session_key.to_string(), data.to_string()));
         Ok(())
+    }
+
+    fn submit_paste(
+        &self,
+        session_key: &str,
+        text: &str,
+    ) -> Result<(), TerminalSurfaceGatewayError> {
+        self.pastes
+            .lock()
+            .push((session_key.to_owned(), text.to_owned()));
+        self.paste_result.clone()
     }
 
     fn resize(

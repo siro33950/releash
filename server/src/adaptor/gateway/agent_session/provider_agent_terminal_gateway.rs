@@ -109,7 +109,7 @@ impl ProviderAgentTerminalInputGateway for TerminalSurfaceApplication {
             .chars()
             .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
             .collect();
-        self.write(owner, &format!("\u{1b}[200~{instruction}\u{1b}[201~\r"))
+        self.submit_paste(owner, &instruction)
             .map_err(map_terminal_error)
     }
 }

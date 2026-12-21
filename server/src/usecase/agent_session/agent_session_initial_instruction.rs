@@ -41,6 +41,13 @@ impl AgentSessionInitialInstructionUsecase {
     /// 続きの指示は、会話を引き継いだ Session への今回の呼び出しの指示である。
     /// session 側が続きの指示ごとに受理を永続化してから terminal に書くため、
     /// 同じ続きの指示の再送は書かずに `AlreadyDispatched` を返す。
+    /// 指示は、provider の画面が入力を受け付けていればすぐに、まだなら受け付けた時点で、会話に入力される
+    /// （`ProviderAgentTerminalInputGateway::write_instruction`）。プロセスを起こした直後でも同じである。
+    /// `Delivered` は、渡したか、受け付けた時点で渡すように預けたことを表す。
+    /// `write_instruction` の失敗は、理由を問わず `DeliveryUnknown` にし、受理は取り消さず、
+    /// 指示を渡し直さない。Terminal が無いとき、プロセスが終わっているとき、預かりの上限を超えるときの、
+    /// 書いていないことが確かな失敗も同じである。受理を永続化した後の失敗を渡し直さないのは、
+    /// #2189 より前からの扱いで、#2189 は変えない。
     /// 受理してよいかは `AgentSession::admit_continuation` が決める。本文が空のとき、
     /// workflow の AgentSession でないとき、`Open` でないとき、AgentSession をいま使っている NodeExecution が
     /// 指示の対象（`continuation.node_execution_id()`）でないときは、受理せず、terminal にも書かずに

@@ -82,6 +82,10 @@ impl AgentSessionUsecase {
     }
 
     /// 指定した Session に Thread の内容を一つの指示として送る。
+    ///
+    /// 成功は、指示を会話に入力したか、provider の画面が入力を受け付けた時点で入力するように
+    /// 預けたことを表す（`AgentSessionService::send_thread`）。預けた指示は、入力する前にプロセスが
+    /// 終わると、入力されない。
     pub(crate) async fn send_thread(
         &self,
         session_id: &str,

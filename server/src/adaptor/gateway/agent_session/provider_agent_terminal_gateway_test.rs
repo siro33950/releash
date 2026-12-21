@@ -56,7 +56,7 @@ fn application_with_gateway(
 }
 
 #[test]
-fn test_指示入力_複数行を包んで一回の書き込みで確定する() {
+fn test_指示入力_複数行を一つの本文として宛先に渡す() {
     // Given
     let owner =
         TerminalSurfaceOwner::session(WorkspaceIdentity::new("/repo"), "agent-session-1").unwrap();
@@ -70,10 +70,10 @@ fn test_指示入力_複数行を包んで一回の書き込みで確定する()
 
     // Then
     assert_eq!(
-        *gateway.writes.lock(),
+        *gateway.pastes.lock(),
         vec![(
             owner.stable_key(),
-            "\u{1b}[200~  修正してください\n次の行\n末尾の空白  \u{1b}[201~\r".to_string()
+            "  修正してください\n次の行\n末尾の空白  ".to_string()
         )]
     );
 }
@@ -91,15 +91,10 @@ fn test_指示入力_本文の制御文字を除き改行とtabを保持する()
     application.write_instruction(&owner, instruction).unwrap();
 
     // Then
-    let writes = gateway.writes.lock();
+    let writes = gateway.pastes.lock();
     assert_eq!(writes.len(), 1);
     assert_eq!(writes[0].0, owner.stable_key());
-    let content = writes[0]
-        .1
-        .strip_prefix("\u{1b}[200~")
-        .unwrap()
-        .strip_suffix("\u{1b}[201~\r")
-        .unwrap();
+    let content = writes[0].1.as_str();
     assert_eq!(content, "本文[201~操作\n\t続き");
     assert!(content
         .chars()
@@ -107,7 +102,7 @@ fn test_指示入力_本文の制御文字を除き改行とtabを保持する()
 }
 
 #[test]
-fn test_指示入力_末尾の改行を除いて確定用の改行を一つ付ける() {
+fn test_指示入力_末尾の改行を除いた本文を渡す() {
     for instruction in [
         "修正してください\r",
         "修正してください\n",
@@ -126,11 +121,8 @@ fn test_指示入力_末尾の改行を除いて確定用の改行を一つ付�
 
         // Then
         assert_eq!(
-            *gateway.writes.lock(),
-            vec![(
-                owner.stable_key(),
-                "\u{1b}[200~修正してください\u{1b}[201~\r".to_string()
-            )],
+            *gateway.pastes.lock(),
+            vec![(owner.stable_key(), "修正してください".to_string())],
             "instruction: {instruction:?}"
         );
     }
@@ -331,5 +323,47 @@ fn test_terminal失敗_全ての性質とメッセージを操作と起動で保
             )
         );
         assert_eq!(spawn, ProviderAgentTerminalGatewayError::Technical(failure));
+    }
+}
+
+#[test]
+fn test_指示入力_制御文字だけなら空の本文と宛先を渡し結果を変換する() {
+    use crate::domain::terminal_surface::gateway::TerminalSurfaceGatewayError;
+
+    for (result, expected) in [
+        (Ok(()), Ok(())),
+        (
+            Err(TerminalSurfaceGatewayError::InvalidOperation(
+                "exited".into(),
+            )),
+            Err(ProviderAgentTerminalGatewayError::InvalidOperation(
+                "exited".into(),
+            )),
+        ),
+        (
+            Err(TerminalSurfaceGatewayError::NotFound("missing".into())),
+            Err(ProviderAgentTerminalGatewayError::NotFound(
+                "missing".into(),
+            )),
+        ),
+    ] {
+        // Given
+        let owner =
+            TerminalSurfaceOwner::session(WorkspaceIdentity::new("/repo"), "agent-session-1")
+                .unwrap();
+        let mut gateway = FakePtyGateway::new();
+        gateway.paste_result = result;
+        let gateway = Arc::new(gateway);
+        let application = application_with_gateway(gateway.clone());
+
+        // When
+        let actual = application.write_instruction(&owner, "\x1b\r\n");
+
+        // Then
+        assert_eq!(
+            *gateway.pastes.lock(),
+            [(owner.stable_key(), String::new())]
+        );
+        assert_eq!(actual, expected);
     }
 }

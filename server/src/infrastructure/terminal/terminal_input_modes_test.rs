@@ -1,20 +1,36 @@
 use super::*;
 
 #[test]
+fn test_入力モード_同じ出力で貼り付け受付が切り替わると最後の状態を返す() {
+    // Given
+    let mut modes = TerminalInputModes::default();
+
+    // When
+    let enabled = modes.apply("\x1b[?2004l\x1b[?2004h");
+    let disabled = modes.apply("\x1b[?2004h\x1b[?2004l");
+
+    // Then
+    assert_eq!(enabled, Some(true));
+    assert_eq!(disabled, Some(false));
+}
+
+#[test]
 fn test_入力モード_複合設定と追跡方式を最後の指定通り保持する() {
     // Given
     let mut modes = TerminalInputModes::default();
     // When
-    modes.apply("\x1b[?1000;1002;1003;1006;2004;1004h\x1b[?1007l");
+    let enabled = modes.apply("\x1b[?1000;1002;1003;1006;2004;1004h\x1b[?1007l");
     // Then
+    assert_eq!(enabled, Some(true));
     assert_eq!(modes.mouse_tracking, Some(1003));
     assert_eq!(modes.mouse_encoding, Some(1006));
     assert_eq!(modes.alternate_scroll, Some(false));
     assert_eq!(modes.focus, Some(true));
     assert_eq!(modes.paste, Some(true));
     // When
-    modes.apply("\x1b[?1002l\x1b[?1006l\x1b[?1004;2004l\x1b[?1007h");
+    let disabled = modes.apply("\x1b[?1002l\x1b[?1006l\x1b[?1004;2004l\x1b[?1007h");
     // Then
+    assert_eq!(disabled, Some(false));
     assert_eq!(modes.mouse_tracking, Some(0));
     assert_eq!(modes.mouse_encoding, Some(0));
     assert_eq!(modes.alternate_scroll, Some(true));
@@ -45,9 +61,12 @@ fn test_入力モード_文字列制御内や取消された設定を適用し�
     // Given
     let mut modes = TerminalInputModes::default();
     // When
-    modes.apply("\x1b]title[?1003h\x07\x1bPq[?2004h\x1b\\\x1b_foo[>7u\x1b\\");
-    modes.apply("\x1b[?1004\x18h\x1b[?1003:2h\x1b[?1003 h\x1b[?1003$h");
+    let string = modes.apply("\x1b]title[?1003h\x07\x1bPq[?2004h\x1b\\\x1b_foo[>7u\x1b\\");
+    let cancelled =
+        modes.apply("\x1b[?2004\x18h\x1b[?1004\x18h\x1b[?1003:2h\x1b[?1003 h\x1b[?1003$h");
     // Then
+    assert_eq!(string, None);
+    assert_eq!(cancelled, None);
     assert_eq!(modes.mouse_tracking, None);
     assert_eq!(modes.focus, None);
     assert_eq!(modes.paste, None);
@@ -123,13 +142,15 @@ fn test_入力モード_ソフトリセットは保持しハードリセット�
     let mut modes = TerminalInputModes::default();
     modes.apply("\x1b[?1003;1006;1004;2004h\x1b[?1007l\x1b[>7u");
     // When
-    modes.apply("\x1b[!p");
+    let soft = modes.apply("\x1b[!p");
     // Then
+    assert_eq!(soft, None);
     assert_eq!(modes.mouse_tracking, Some(1003));
     assert_eq!(modes.keyboards[0].flags, 7);
     // When
-    modes.apply("\x1bc");
+    let hard = modes.apply("\x1bc");
     // Then
+    assert_eq!(hard, Some(false));
     assert_eq!(modes.mouse_tracking, Some(0));
     assert_eq!(modes.alternate_scroll, Some(true));
     assert_eq!(modes.paste, Some(false));
