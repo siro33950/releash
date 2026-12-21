@@ -58,7 +58,16 @@ pub trait ProviderAgentTerminalGateway: Send + Sync {
 }
 
 pub trait ProviderAgentTerminalInputGateway: Send + Sync {
-    /// 指示全体を一つの入力として渡し、確定する。
+    /// 指示 `instruction` の全体を、`owner` の Terminal の provider へ一つの入力として渡し、確定する。
+    ///
+    /// provider の画面が入力を受け付けていれば、すぐに渡す。まだなら、受け付けた時点で渡す。
+    /// プロセスを起こした直後でも、指示は入力欄に下書きとして残らず、会話に入力される。
+    /// 成功は、渡したか、受け付けた時点で渡すように預けたことを表す。呼び出しは、渡すまで待たない。
+    /// 渡すのは 1 回である。渡す前にプロセスが終わったら、指示は渡らない。
+    /// Terminal が無いとき、プロセスが終わっているとき、預かっている指示の量が上限を超えるときは
+    /// 失敗する。
+    /// 制御文字だけの指示のように、渡す中身が無い指示は、何も渡さず、成功を返す。Terminal が無いときと、
+    /// プロセスが終わっているときは、その指示でも失敗する。
     fn write_instruction(
         &self,
         owner: &TerminalSurfaceOwner,

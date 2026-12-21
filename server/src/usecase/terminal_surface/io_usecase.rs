@@ -4,6 +4,7 @@ use crate::usecase::terminal_surface::error::UsecaseError;
 use crate::domain::shell::join_quoted_paths;
 use crate::domain::terminal_surface::TerminalSurfaceOwner;
 
+#[cfg(feature = "test-support")]
 pub fn write<G: TerminalSurfaceGateway + ?Sized>(
     manager: &G,
     owner: &TerminalSurfaceOwner,
@@ -11,6 +12,18 @@ pub fn write<G: TerminalSurfaceGateway + ?Sized>(
 ) -> Result<(), UsecaseError> {
     manager
         .write(&owner.stable_key(), data)
+        .map_err(UsecaseError::from)
+}
+
+/// `owner` の Terminal の中のプログラムへ、`text` を一つの貼り付けとして書き、Enter で確定する
+/// （`TerminalSurfaceGateway::submit_paste`）。
+pub fn submit_paste<G: TerminalSurfaceGateway + ?Sized>(
+    manager: &G,
+    owner: &TerminalSurfaceOwner,
+    text: &str,
+) -> Result<(), UsecaseError> {
+    manager
+        .submit_paste(&owner.stable_key(), text)
         .map_err(UsecaseError::from)
 }
 

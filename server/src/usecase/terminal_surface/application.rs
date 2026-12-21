@@ -342,6 +342,7 @@ impl TerminalSurfaceApplication {
         )
     }
 
+    #[cfg(feature = "test-support")]
     pub(crate) fn write(
         &self,
         owner: &TerminalSurfaceOwner,
@@ -349,6 +350,19 @@ impl TerminalSurfaceApplication {
     ) -> Result<(), UsecaseError> {
         let _admission = self.admit_mutation()?;
         super::io_usecase::write(self.gateway.as_ref(), owner, data)
+    }
+
+    /// `owner` の Terminal の中のプログラムへ、`text` を一つの貼り付けとして書き、Enter で確定する。
+    ///
+    /// プログラムが貼り付けを受け付けていれば、すぐに書く。まだなら預かり、受け付けた時点で書く
+    /// （`TerminalSurfaceGateway::submit_paste`）。
+    pub(crate) fn submit_paste(
+        &self,
+        owner: &TerminalSurfaceOwner,
+        text: &str,
+    ) -> Result<(), UsecaseError> {
+        let _admission = self.admit_mutation()?;
+        super::io_usecase::submit_paste(self.gateway.as_ref(), owner, text)
     }
 
     pub(crate) fn write_attached(

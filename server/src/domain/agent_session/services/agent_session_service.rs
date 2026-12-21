@@ -31,6 +31,10 @@ impl AgentSessionService {
     }
 
     /// Open の Session に、同じ Workspace に属する Thread を一つの指示として送る。
+    ///
+    /// 指示は、provider の画面が入力を受け付けていればすぐに、まだなら受け付けた時点で、会話に入力される
+    /// （`ProviderAgentTerminalInputGateway::write_instruction`）。成功は、入力したか、受け付けた時点で
+    /// 入力するように預けたことを表す。預けた指示は、入力する前にプロセスが終わると、入力されない。
     pub(crate) fn send_thread(
         &self,
         session: &AgentSession,

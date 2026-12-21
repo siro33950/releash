@@ -1879,3 +1879,81 @@ async fn test_会話の再開_前回と今回から同じ会話を並行して�
     assert_eq!(launches(), before + 1);
     host.shutdown().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_会話の再開_完了直後の再呼び出しで続きの指示を自動で確定する() {
+    // Given
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().to_str().unwrap();
+    let host = host(root.path(), 5);
+    let executable = root.path().join("bin/claude-workflow-fixture");
+    let script = std::fs::read_to_string(&executable).unwrap();
+    std::fs::write(
+        &executable,
+        script
+            .replace(
+                "initial_instruction=\n",
+                "initial_instruction=\nexport RELEASH_FIXTURE_STOP_ACK=\"$0.stop-ack\"\n",
+            )
+            .replacen(
+                "else\n",
+                r#"else
+  echo waiting-for-paste-gate
+  IFS= read -r first
+  if [ "$first" != "enable-paste" ]; then echo premature-input; exit 1; fi
+"#,
+                1,
+            ),
+    )
+    .unwrap();
+
+    let id = host.start_session_workflow(path, true).await.unwrap();
+    let session = wait_for_leaf_session_attachment(&host, &id, 0).await;
+    let first = leaf_nodes(&host.execution(&id).await.unwrap().unwrap())[0].clone();
+    let target = owner(path, &session);
+    let mut terminal = host
+        .terminal()
+        .subscribe("initial".into(), target.clone())
+        .await
+        .unwrap();
+    receive_until(&mut terminal, "releash-fixture-input-complete-0").await;
+    associate_provider_session(&host, &mut terminal, &target, "provider-session-1").await;
+
+    // When
+    host.submit(&first.id).await.unwrap();
+    emit_provider_stop(&host, &mut terminal, &target, "provider-session-1").await;
+    let current = wait_for_leaf_session_attachment(&host, &id, 1).await;
+    let next = leaf_nodes(&wait_for_node_count(&host, &id, 3).await)[1].clone();
+
+    let stop_ack = executable.with_extension("stop-ack");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !stop_ack.try_exists().unwrap() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("Stop RPC must complete before the provider accepts paste");
+    let mut resumed = host
+        .terminal()
+        .subscribe("resumed".into(), target.clone())
+        .await
+        .unwrap();
+    receive_until(&mut resumed, "waiting-for-paste-gate").await;
+    host.terminal()
+        .write(target.clone(), "enable-paste\r")
+        .unwrap();
+    let output = receive_until_all(&mut resumed, &["releash-fixture-input-complete-0"]).await;
+    host.terminal().write(target, "end-probe\r").unwrap();
+    let tail = receive_until_all(&mut resumed, &[":end-probe"]).await;
+    host.shutdown().await.unwrap();
+
+    // Then
+    assert_eq!(session, current);
+    let received = output.split_once("received-0:").unwrap().1;
+    assert!(
+        received.contains("acceptance initial instruction"),
+        "{received}"
+    );
+    assert_eq!(received.matches(&next.id).count(), 1, "{received}");
+    assert!(tail.contains("received-1:end-probe"), "{tail}");
+}

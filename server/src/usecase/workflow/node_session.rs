@@ -71,6 +71,8 @@ pub trait NodeSessionService: Send + Sync {
     /// 確かめるのは、受け付けを記録する AgentSession の操作（`AgentSession::admit_continuation`）で、
     /// 対象と受け付けの識別子を、同じ値から導く。Session は、続きの指示ごとに受け付けを
     /// 記録してから指示を書き込む。受け付けの識別子は `SessionContinuation::request_id` が作る。
+    /// 書き込んだ指示は、provider の画面が入力を受け付けていればすぐに、まだなら受け付けた時点で、
+    /// 会話に入力される。プロセスを起こした直後でも、利用者が起こした直後のプロセスでも同じである。
     /// 同じ続きの指示の再送では、指示をもう一度は書き込まずに成功を返す。
     /// 指示の書き込みに失敗して届いたかどうか分からないときも、成功を返す。
     /// 指示が空のとき、Session が見つからないとき、Session が workflow の指示を受け付けない

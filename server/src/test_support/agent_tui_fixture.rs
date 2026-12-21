@@ -188,7 +188,7 @@ pub fn run_process() {
     if plan.alternate_screen {
         print!("\x1b[?1049h");
     }
-    print!("\x1b[2J\x1b[H{} 日本語🙂\r\n", plan.label);
+    print!("\x1b[?2004h\x1b[2J\x1b[H{} 日本語🙂\r\n", plan.label);
     std::io::stdout().flush().expect("flush fixture header");
 
     for index in 0..plan.input_lines {
@@ -300,7 +300,14 @@ fn execute_fixture_command(
     command: &FixtureLifecycleCommand,
     payload: &FixtureLifecyclePayload,
 ) -> std::process::Output {
-    let mut child = Command::new(&command.executable)
+    let mut process = Command::new(&command.executable);
+    #[cfg(unix)]
+    if env::var_os("RELEASH_FIXTURE_STOP_ACK").is_some() {
+        use std::os::unix::process::CommandExt;
+        // Stop の応答が戻る前に、サーバが provider のプロセスグループを終了する。
+        process.process_group(0);
+    }
+    let mut child = process
         .args(&command.arguments)
         .envs(command.environment.iter().map(|(key, value)| (key, value)))
         .stdin(Stdio::piped())
@@ -357,6 +364,10 @@ async fn send_provider_signal(provider: &str) -> Result<(), String> {
     std::io::stdin()
         .read_to_end(&mut payload)
         .expect("read provider payload");
+    let stop_ack = env::var_os("RELEASH_FIXTURE_STOP_ACK").filter(|_| {
+        serde_json::from_slice::<serde_json::Value>(&payload)
+            .is_ok_and(|value| value["hook_event_name"] == "Stop")
+    });
     let discovery: serde_json::Value = serde_json::from_slice(
         &std::fs::read(
             std::path::Path::new(&variable("RELEASH_DATA_DIR")?).join("client-api.json"),
@@ -403,7 +414,12 @@ async fn send_provider_signal(provider: &str) -> Result<(), String> {
     .expect("convert provider signal response");
     match response.rejected {
         Some(rejected) => Err(format!("failed_precondition: {}", rejected.reason)),
-        None => Ok(()),
+        None => {
+            if let Some(path) = stop_ack {
+                std::fs::File::create_new(path).map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        }
     }
 }
 
