@@ -188,6 +188,44 @@ pub fn test_provider起動設定_claudeのnewとresumeをstructured_root_process
 }
 
 #[test]
+pub fn test_provider起動設定_claudeの新規起動と再開で5_6のモデル指定を保つ() {
+    use releashd::test_support::integration::sessions::resume_with_options;
+
+    // Given
+    let directory = tempdir().unwrap();
+    let spec = ProviderLaunchSpec::for_provider(
+        ProviderKind::Claude,
+        context(),
+        "releash",
+        Some(directory.path()),
+        serde_json::Value::Null,
+    )
+    .unwrap();
+    for model in ["claude-opus-5-6", "claude-sonnet-5-6"] {
+        let options = || ProviderLaunchOptions::new(Some(model.to_owned()), None);
+        // When
+        let new = spec
+            .terminal_process(
+                "claude",
+                launch_with_options(InitialSessionLaunch::New, options()),
+            )
+            .unwrap();
+        let resumed = spec
+            .terminal_process("claude", resume_with_options("session-1", options()))
+            .unwrap();
+        // Then
+        assert!(new
+            .arguments()
+            .ends_with(&["--model".to_owned(), model.to_owned()]));
+        assert!(resumed.arguments().starts_with(new.arguments()));
+        assert_eq!(
+            &resumed.arguments()[new.arguments().len()..],
+            ["--resume", "session-1"]
+        );
+    }
+}
+
+#[test]
 pub fn test_provider起動設定_claudeの初回指示を起動時promptとして渡す() {
     let directory = tempdir().unwrap();
     let spec = ProviderLaunchSpec::for_provider(

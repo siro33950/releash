@@ -207,7 +207,7 @@ local task = r.input("task")
 local make_plan = r.session{
   name = "make_plan",
   provider = r.provider.claude,
-  model = "sonnet",
+  model = "claude-sonnet-5-6",
   permission = "auto",
   facets = {
     policy = f.policy.planner,
@@ -225,7 +225,7 @@ local make_plan = r.session{
 | --- | --- | --- | --- |
 | `name` | string | 任意 | Node 名 |
 | `provider` | provider | 必須 | `r.provider.claude` / `r.provider.codex` |
-| `model` | string | 任意 | provider CLI にそのまま渡すモデル名 |
+| `model` | string | 任意 | provider CLI にそのまま渡すモデル名。Claude Opus 5.6 は `claude-opus-5-6`、Sonnet 5.6 は `claude-sonnet-5-6` |
 | `permission` | string | 任意 | `"manual"` / `"auto"` / `"bypass"` / `"read-only"` |
 | `facets` | table | 下記 | `policy`（facet 1つ）、`knowledge`（facet のリスト）、`instruction`（facet 1つ） |
 | `input` | input のリスト | 任意 | 受け取るパラメータ |

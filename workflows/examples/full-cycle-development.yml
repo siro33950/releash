@@ -375,7 +375,7 @@ nodes:
   write_requirements:
     session:
       provider: claude
-      model: claude-opus-5
+      model: claude-opus-5-6
       permission: auto
       facets:
         policy: planning
@@ -387,7 +387,7 @@ nodes:
   write_behavior:
     session:
       provider: claude
-      model: claude-opus-5
+      model: claude-opus-5-6
       permission: auto
       facets:
         policy: planning
@@ -403,7 +403,7 @@ nodes:
   refine_requirements:
     session:
       provider: claude
-      model: claude-opus-5
+      model: claude-opus-5-6
       permission: auto
       facets:
         policy: planning
@@ -417,7 +417,7 @@ nodes:
   behavior_report:
     session:
       provider: claude
-      model: claude-opus-5
+      model: claude-opus-5-6
       permission: auto
       facets:
         policy: planning
@@ -429,7 +429,7 @@ nodes:
   write_design:
     session:
       provider: claude
-      model: claude-opus-5
+      model: claude-opus-5-6
       permission: auto
       facets:
         policy: planning
@@ -447,7 +447,7 @@ nodes:
   refine_behavior:
     session:
       provider: claude
-      model: claude-opus-5
+      model: claude-opus-5-6
       permission: auto
       facets:
         policy: planning
@@ -463,7 +463,7 @@ nodes:
   design_report:
     session:
       provider: claude
-      model: claude-opus-5
+      model: claude-opus-5-6
       permission: auto
       facets:
         policy: planning
@@ -475,7 +475,7 @@ nodes:
   spec_confirmation:
     session:
       provider: claude
-      model: claude-opus-5
+      model: claude-opus-5-6
       permission: auto
       facets:
         policy: planning
@@ -624,7 +624,7 @@ nodes:
   verify_task:
     session:
       provider: claude
-      model: claude-opus-5
+      model: claude-opus-5-6
       permission: auto
       facets:
         policy: coding
@@ -640,7 +640,7 @@ nodes:
   merge_implementations:
     session:
       provider: claude
-      model: claude-opus-5
+      model: claude-opus-5-6
       permission: bypass
       facets:
         policy: coding
@@ -652,7 +652,7 @@ nodes:
   check_integration:
     session:
       provider: claude
-      model: claude-opus-5
+      model: claude-opus-5-6
       permission: auto
       facets:
         policy: coding
@@ -833,7 +833,7 @@ nodes:
   full_review_acceptance_opus:
     session:
       provider: claude
-      model: claude-opus-5
+      model: claude-opus-5-6
       permission: auto
       facets:
         policy: reviewing
@@ -855,7 +855,7 @@ nodes:
   full_review_structure_opus:
     session:
       provider: claude
-      model: claude-opus-5
+      model: claude-opus-5-6
       permission: auto
       facets:
         policy: reviewing
@@ -877,7 +877,7 @@ nodes:
   full_review_quality_opus:
     session:
       provider: claude
-      model: claude-opus-5
+      model: claude-opus-5-6
       permission: auto
       facets:
         policy: reviewing
@@ -899,7 +899,7 @@ nodes:
   full_review_test_opus:
     session:
       provider: claude
-      model: claude-opus-5
+      model: claude-opus-5-6
       permission: auto
       facets:
         policy: reviewing
@@ -921,7 +921,7 @@ nodes:
   full_review_security_opus:
     session:
       provider: claude
-      model: claude-opus-5
+      model: claude-opus-5-6
       permission: auto
       facets:
         policy: reviewing
@@ -943,7 +943,7 @@ nodes:
   full_review_architecture_opus:
     session:
       provider: claude
-      model: claude-opus-5
+      model: claude-opus-5-6
       permission: auto
       facets:
         policy: reviewing
@@ -980,7 +980,7 @@ nodes:
   verify_full_review_opus:
     session:
       provider: claude
-      model: claude-opus-5
+      model: claude-opus-5-6
       permission: auto
       facets:
         policy: reviewing
@@ -1147,7 +1147,7 @@ nodes:
   verify_fix:
     session:
       provider: claude
-      model: claude-opus-5
+      model: claude-opus-5-6
       permission: auto
       facets:
         policy: reviewing
@@ -1161,7 +1161,7 @@ nodes:
   merge_fixes:
     session:
       provider: claude
-      model: claude-opus-5
+      model: claude-opus-5-6
       permission: bypass
       facets:
         policy: coding

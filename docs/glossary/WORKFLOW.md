@@ -255,7 +255,7 @@ record_revision:
 review:
   session:
     provider: claude
-    model: claude-opus-4-1
+    model: claude-opus-5-6
     permission: auto
     facets:
       policy: reviewing

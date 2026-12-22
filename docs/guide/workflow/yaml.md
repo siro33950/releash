@@ -150,7 +150,7 @@ nodes:
 make_plan:
   session:
     provider: claude
-    model: sonnet
+    model: claude-sonnet-5-6
     permission: auto
     facets:
       policy: planner
@@ -165,7 +165,7 @@ make_plan:
 | field | 型 | 必須 | 説明 |
 | --- | --- | --- | --- |
 | `provider` | string | 必須 | `claude` / `codex` |
-| `model` | string | 任意 | provider CLI にそのまま渡すモデル名 |
+| `model` | string | 任意 | provider CLI にそのまま渡すモデル名。Claude Opus 5.6 は `claude-opus-5-6`、Sonnet 5.6 は `claude-sonnet-5-6` |
 | `permission` | string | 任意 | `manual` / `auto` / `bypass` / `read-only` |
 | `facets.policy` | string | 下記 | policy facet の key（1つ） |
 | `facets.knowledge` | list | 下記 | knowledge facet の key（複数可、この順で連結） |
