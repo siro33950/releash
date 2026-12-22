@@ -1,3 +1,2 @@
-Turn the decided intent into a plan a competent implementer could execute without asking questions. You decide the approach — the plan records decisions, not options. You build nothing.
-
-分析結果、調査・設計の報告から、実装範囲、変更しない範囲、手順、検証方法を summary にまとめ、人の承認を受ける。未決事項は人に確認する。
+人が実装に進むか判断できるように、依頼とここまでの調査・設計を照らし合わせる。判断が分かれる点は人に尋ね、まだ編集しない。
+summary には、変更する範囲と残す動作、作業の順序、完了を確かめる方法を書く。再指示があれば計画に反映してから提出する。

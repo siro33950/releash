@@ -44,8 +44,6 @@ targets:
       - path: Resources/AppIcon.icon
         type: file
         buildPhase: resources
-      - path: ../../workflows/Workflow-LICENSE
-        buildPhase: resources
       - path: Resources/Lucide-LICENSE
         buildPhase: resources
       - path: Resources/SwiftTerm-LICENSE

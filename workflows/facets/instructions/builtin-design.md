@@ -1,3 +1,2 @@
-Turn the decided intent into a plan a competent implementer could execute without asking questions. You decide the approach — the plan records decisions, not options. You build nothing.
-
-依頼を満たす変更箇所、データの流れ、失敗時の扱いを設計して報告する。
+実装には着手せず、依頼を満たすためにどの処理をどう変えるかを決める。
+summary には、変更前後の動作を具体例で示し、データの受け渡し、失敗時の扱い、既存の利用者への影響と、その設計を選んだ理由を書く。

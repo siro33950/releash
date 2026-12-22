@@ -1,13 +1,3 @@
-**Fix the root cause, not the symptom:**
-
-2. **Implement Single Fix**
-   - Address the root cause identified
-   - ONE change at a time
-   - No "while I'm here" improvements
-   - No bundled refactoring
-
-前工程で特定した原因または対応すると決めた指摘に限って修正する。
-回帰テストの期待値を保つ。
-修正したファイルと各変更の理由を報告する。
-
-回帰テストを変更しない。
+承認された原因と修正案に沿って不具合を直す。回帰テストには触れない。
+再修正では直近の検証結果を確認する。想定した原因と合わない事実があれば、別の修正を重ねずに報告する。
+summary に変更箇所、再現条件で動作が変わる理由、残る懸念を書く。
