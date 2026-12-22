@@ -3,12 +3,18 @@ local approval = { require = r.completion.approval }
 local report = r.schema.object{
   name = 'report', properties = { summary = r.schema.string{} }, required = { 'summary' }
 }
-local check = r.schema.object{
-  name = 'check', properties = {
-    summary = r.schema.string{},
+local function check_schema(name, with_observation)
+  local properties = {
+    summary = r.schema.string{}, feedback = r.schema.string{},
     result = r.schema.string{ enum = { 'pass', 'fix', 'investigate', 'blocked' } },
-  }, required = { 'summary', 'result' }
-}
+  }
+  local required = { 'summary', 'feedback', 'result' }
+  if with_observation then
+    properties.observation = r.schema.string{}
+    required[#required + 1] = 'observation'
+  end
+  return r.schema.object{ name = name, properties = properties, required = required }
+end
 
 -- 成功した検証だけを成果物の承認に回す。未解決時は別の判断点で止める。
 local summary = r.input('summary')
@@ -31,5 +37,6 @@ end
 local function acceptance(verified)
   return r.child{ node = accept, inputs = { summary = verified.summary }, rules = {} }
 end
-return { approval = approval, report = report, check = check, accept = accept,
+return { approval = approval, report = report, accept = accept,
+  check = check_schema('check', false), bug_check = check_schema('bug_check', true),
   unresolved = unresolved, guard = guard, outcome = outcome, acceptance = acceptance }

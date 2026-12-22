@@ -1,8 +1,10 @@
 name: bugfix
 description: 不具合を再現し、回帰テストを追加してから修正と検証を行う。
 schemas:
-  check:
+  bug_check:
     properties:
+      feedback: string
+      observation: string
       result:
         enum:
         - pass
@@ -12,8 +14,20 @@ schemas:
         type: string
       summary: string
     required:
+    - feedback
+    - observation
     - result
     - summary
+    type: object
+  diagnosis:
+    properties:
+      cause: string
+      summary: string
+      test: string
+    required:
+    - cause
+    - summary
+    - test
     type: object
   report:
     properties:
@@ -38,23 +52,20 @@ nodes:
       - reproduce:
           inputs:
             goal: request
-            verify: verify
+            observation: verify.observation
       - regression:
           inputs:
+            evidence: reproduce.summary
             goal: request
-            reproduce: reproduce
       - fix:
           inputs:
-            goal: request
-            regression: regression
-            reproduce: reproduce
-            verify: verify
+            failures: verify.feedback
+            task: regression.summary
       - verify:
           inputs:
-            fix: fix
             goal: request
-            regression: regression
-            reproduce: reproduce
+            hypothesis: regression.cause
+            regression: regression.test
           rules:
           - switch:
               cases:
@@ -85,7 +96,7 @@ nodes:
     artifact: report
     input:
     - goal
-    - verify
+    - observation
     session:
       facets:
         instruction: builtin-reproduce
@@ -93,12 +104,12 @@ nodes:
       permission: auto
       provider: claude
   regression:
-    artifact: report
+    artifact: diagnosis
     completion:
       require: approval
     input:
     - goal
-    - reproduce
+    - evidence
     session:
       facets:
         instruction: builtin-regression
@@ -108,10 +119,8 @@ nodes:
   fix:
     artifact: report
     input:
-    - goal
-    - reproduce
-    - regression
-    - verify
+    - task
+    - failures
     session:
       facets:
         instruction: builtin-bug-fix
@@ -120,12 +129,11 @@ nodes:
       permission: auto
       provider: claude
   verify:
-    artifact: check
+    artifact: bug_check
     input:
     - goal
-    - reproduce
     - regression
-    - fix
+    - hypothesis
     session:
       facets:
         instruction: builtin-bug-verify

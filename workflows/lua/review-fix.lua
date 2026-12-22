@@ -4,8 +4,8 @@ local c = require('checks')
 local report = c.report
 
 local decision = r.schema.object{
-  name = 'decision', properties = { summary = r.schema.string{}, apply = r.schema.boolean() },
-  required = { 'summary', 'apply' }
+  name = 'decision', properties = { summary = r.schema.string{}, changes = r.schema.string{}, apply = r.schema.boolean() },
+  required = { 'summary', 'changes', 'apply' }
 }
 local finish = r.command{ name = 'finish', command = 'true' }
 local decide = r.session{
@@ -19,19 +19,19 @@ local fix = r.session{
   name = 'fix', provider = r.provider.claude, permission = 'auto',
   lifetime = 'singleton',
   facets = { policy = f.policy.coding, instruction = f.instruction['builtin-fix'] },
-  input = { r.input('goal'), r.input('decide'), r.input('verify') }, artifact = report
+  input = { r.input('task'), r.input('findings') }, artifact = report
 }
 local verify = r.session{
   name = 'verify', provider = r.provider.claude, permission = 'auto',
   facets = { instruction = f.instruction['builtin-review-verify'] },
-  input = { r.input('goal'), r.input('decide'), r.input('fix') }, artifact = c.check
+  input = { r.input('criteria') }, artifact = c.check
 }
 local main = r.sequence{ children = {
   r.child{ node = decide, inputs = { goal = r.request },
     rules = { r.when{ on = decide.apply, on_true = fix, next = finish } } },
-  r.child{ node = fix, inputs = { goal = r.request, decide = decide, verify = verify },
+  r.child{ node = fix, inputs = { task = decide.changes, findings = verify.feedback },
     rules = { c.guard(), r.next(verify) } },
-  r.child{ node = verify, inputs = { goal = r.request, decide = decide, fix = fix },
+  r.child{ node = verify, inputs = { criteria = decide.changes },
     rules = { c.outcome(verify, fix) } },
   c.acceptance(verify),
   r.child{ node = c.unresolved, rules = {} },

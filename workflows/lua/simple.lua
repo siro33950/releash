@@ -7,17 +7,17 @@ local implement = r.session{
   name = 'implement', provider = r.provider.claude, permission = 'auto',
   lifetime = 'singleton',
   facets = { policy = f.policy.coding, instruction = f.instruction['builtin-implement'] },
-  input = { r.input('goal'), r.input('verify') }, artifact = report
+  input = { r.input('task'), r.input('failures') }, artifact = report
 }
 local verify = r.session{
   name = 'verify', provider = r.provider.claude, permission = 'auto',
   facets = { instruction = f.instruction['builtin-verify'] },
-  input = { r.input('goal'), r.input('implement') }, artifact = c.check
+  input = { r.input('goal') }, artifact = c.check
 }
 local main = r.sequence{ children = {
-  r.child{ node = implement, inputs = { goal = r.request, verify = verify },
+  r.child{ node = implement, inputs = { task = r.request, failures = verify.feedback },
     rules = { c.guard(), r.next(verify) } },
-  r.child{ node = verify, inputs = { goal = r.request, implement = implement },
+  r.child{ node = verify, inputs = { goal = r.request },
     rules = { c.outcome(verify, implement) } },
   c.acceptance(verify),
   r.child{ node = c.unresolved },

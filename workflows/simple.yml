@@ -3,6 +3,7 @@ description: 小規模な変更を実装して検証する。
 schemas:
   check:
     properties:
+      feedback: string
       result:
         enum:
         - pass
@@ -12,6 +13,7 @@ schemas:
         type: string
       summary: string
     required:
+    - feedback
     - result
     - summary
     type: object
@@ -27,8 +29,8 @@ nodes:
       children:
       - implement:
           inputs:
-            goal: request
-            verify: verify
+            failures: verify.feedback
+            task: request
           rules:
           - loop_guard:
               max_iterations: 3
@@ -37,7 +39,6 @@ nodes:
       - verify:
           inputs:
             goal: request
-            implement: implement
           rules:
           - switch:
               cases:
@@ -54,8 +55,8 @@ nodes:
   implement:
     artifact: report
     input:
-    - goal
-    - verify
+    - task
+    - failures
     session:
       facets:
         instruction: builtin-implement
@@ -67,7 +68,6 @@ nodes:
     artifact: check
     input:
     - goal
-    - implement
     session:
       facets:
         instruction: builtin-verify

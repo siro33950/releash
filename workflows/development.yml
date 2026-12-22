@@ -3,6 +3,7 @@ description: 依頼を分析し、必要な工程を選んで実行する。
 schemas:
   check:
     properties:
+      feedback: string
       result:
         enum:
         - pass
@@ -12,6 +13,7 @@ schemas:
         type: string
       summary: string
     required:
+    - feedback
     - result
     - summary
     type: object
@@ -32,6 +34,7 @@ schemas:
         type: boolean
       investigate:
         type: boolean
+      question: string
       summary: string
       verify:
         type: boolean
@@ -40,6 +43,7 @@ schemas:
     - design
     - implement
     - investigate
+    - question
     - summary
     - verify
     type: object
@@ -47,6 +51,14 @@ schemas:
     properties:
       summary: string
     required:
+    - summary
+    type: object
+  work:
+    properties:
+      criteria: string
+      summary: string
+    required:
+    - criteria
     - summary
     type: object
 nodes:
@@ -66,8 +78,7 @@ nodes:
               then: investigate
       - investigate:
           inputs:
-            goal: request
-            plan: analyze
+            question: analyze.question
       - choose-design:
           inputs:
             selected: analyze.design
@@ -78,9 +89,8 @@ nodes:
               then: design
       - design:
           inputs:
-            goal: request
-            investigate: investigate
-            plan: analyze
+            evidence: investigate.summary
+            goal: analyze.summary
       - choose-implement:
           inputs:
             selected: analyze.implement
@@ -91,18 +101,14 @@ nodes:
               then: plan
       - plan:
           inputs:
-            analyze: analyze
-            design: design
-            goal: request
-            investigate: investigate
+            design: design.summary
+            evidence: investigate.summary
+            goal: analyze.summary
       - implement:
           inputs:
-            correctness: correctness
-            design: design
-            goal: request
-            investigate: investigate
-            plan: plan
-            verify: verify
+            failures: verify.feedback
+            findings: correctness.feedback
+            task: plan.summary
           rules:
           - loop_guard:
               max_iterations: 3
@@ -110,11 +116,8 @@ nodes:
           - next: verify
       - verify:
           inputs:
-            design: design
-            goal: request
-            implement: implement
-            investigate: investigate
-            plan: plan
+            criteria: plan.criteria
+            goal: analyze.summary
           rules:
           - switch:
               cases:
@@ -125,12 +128,8 @@ nodes:
               "on": result
       - correctness:
           inputs:
-            design: design
-            goal: request
-            implement: implement
-            investigate: investigate
-            plan: plan
-            verify: verify
+            goal: analyze.summary
+            plan: plan.summary
           rules:
           - switch:
               cases:
@@ -155,10 +154,7 @@ nodes:
               then: verify-only
       - verify-only:
           inputs:
-            design: design
-            goal: request
-            investigate: investigate
-            plan: analyze
+            goal: analyze.summary
       - choose-correctness:
           inputs:
             selected: analyze.correctness
@@ -169,11 +165,7 @@ nodes:
               then: review-only
       - review-only:
           inputs:
-            design: design
-            goal: request
-            investigate: investigate
-            plan: analyze
-            verify: verify-only
+            goal: analyze.summary
       - finish
   analyze:
     artifact: plan
@@ -195,8 +187,7 @@ nodes:
   investigate:
     artifact: report
     input:
-    - goal
-    - plan
+    - question
     session:
       facets:
         instruction: builtin-investigate
@@ -213,8 +204,7 @@ nodes:
     artifact: report
     input:
     - goal
-    - plan
-    - investigate
+    - evidence
     session:
       facets:
         instruction: builtin-design
@@ -229,13 +219,12 @@ nodes:
     input:
     - selected
   plan:
-    artifact: report
+    artifact: work
     completion:
       require: approval
     input:
     - goal
-    - analyze
-    - investigate
+    - evidence
     - design
     session:
       facets:
@@ -246,12 +235,9 @@ nodes:
   implement:
     artifact: report
     input:
-    - goal
-    - plan
-    - investigate
-    - design
-    - verify
-    - correctness
+    - task
+    - failures
+    - findings
     session:
       facets:
         instruction: builtin-implement
@@ -263,10 +249,7 @@ nodes:
     artifact: check
     input:
     - goal
-    - plan
-    - investigate
-    - design
-    - implement
+    - criteria
     session:
       facets:
         instruction: builtin-verify
@@ -277,10 +260,6 @@ nodes:
     input:
     - goal
     - plan
-    - investigate
-    - design
-    - implement
-    - verify
     session:
       facets:
         instruction: builtin-correctness
@@ -306,12 +285,9 @@ nodes:
     input:
     - selected
   verify-only:
-    artifact: check
+    artifact: report
     input:
     - goal
-    - plan
-    - investigate
-    - design
     session:
       facets:
         instruction: builtin-verify
@@ -328,10 +304,6 @@ nodes:
     artifact: report
     input:
     - goal
-    - plan
-    - investigate
-    - design
-    - verify
     session:
       facets:
         instruction: builtin-correctness

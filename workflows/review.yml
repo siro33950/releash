@@ -30,18 +30,17 @@ nodes:
               then: extended
       - reviews:
           inputs:
-            target: gather
+            target: gather.summary
           rules:
           - next: merge
       - extended:
           inputs:
-            target: gather
+            target: gather.summary
       - merge:
           inputs:
             extended: extended
-            goal: request
             reports: reviews
-            target: gather
+            target: gather.summary
   gather:
     artifact: target
     input:
@@ -56,11 +55,9 @@ nodes:
       children:
       - reviews-correctness:
           inputs:
-            goal: request
             target: target
       - reviews-coverage:
           inputs:
-            goal: request
             target: target
     input:
     - target
@@ -69,22 +66,18 @@ nodes:
       children:
       - extended-correctness:
           inputs:
-            goal: request
             target: target
       - extended-coverage:
           inputs:
-            goal: request
             target: target
       - extended-security:
           inputs:
-            goal: request
             target: target
     input:
     - target
   merge:
     artifact: report
     input:
-    - goal
     - target
     - reports
     - extended
@@ -96,7 +89,6 @@ nodes:
   reviews-correctness:
     artifact: report
     input:
-    - goal
     - target
     session:
       facets:
@@ -106,7 +98,6 @@ nodes:
   reviews-coverage:
     artifact: report
     input:
-    - goal
     - target
     session:
       facets:
@@ -116,7 +107,6 @@ nodes:
   extended-correctness:
     artifact: report
     input:
-    - goal
     - target
     session:
       facets:
@@ -126,7 +116,6 @@ nodes:
   extended-coverage:
     artifact: report
     input:
-    - goal
     - target
     session:
       facets:
@@ -136,7 +125,6 @@ nodes:
   extended-security:
     artifact: report
     input:
-    - goal
     - target
     session:
       facets:

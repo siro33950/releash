@@ -77,6 +77,106 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn test_組み込み定義_担当ごとに必要な入力だけを渡す() {
+        // Given
+        for (name, expected) in [
+            (
+                "development",
+                &[
+                    ("analyze", "goal=request"),
+                    ("investigate", "question=analyze.question"),
+                    (
+                        "design",
+                        "evidence=investigate.summary goal=analyze.summary",
+                    ),
+                    (
+                        "plan",
+                        "design=design.summary evidence=investigate.summary goal=analyze.summary",
+                    ),
+                    (
+                        "implement",
+                        "failures=verify.feedback findings=correctness.feedback task=plan.summary",
+                    ),
+                    ("verify", "criteria=plan.criteria goal=analyze.summary"),
+                    ("correctness", "goal=analyze.summary plan=plan.summary"),
+                    ("verify-only", "goal=analyze.summary"),
+                    ("review-only", "goal=analyze.summary"),
+                ][..],
+            ),
+            (
+                "simple",
+                &[
+                    ("implement", "failures=verify.feedback task=request"),
+                    ("verify", "goal=request"),
+                ][..],
+            ),
+            (
+                "review",
+                &[
+                    ("gather", "goal=request"),
+                    ("reviews", "target=gather.summary"),
+                    ("extended", "target=gather.summary"),
+                    (
+                        "merge",
+                        "extended=extended reports=reviews target=gather.summary",
+                    ),
+                    ("reviews-correctness", "target=target"),
+                    ("reviews-coverage", "target=target"),
+                    ("extended-correctness", "target=target"),
+                    ("extended-coverage", "target=target"),
+                    ("extended-security", "target=target"),
+                ][..],
+            ),
+            (
+                "review-fix",
+                &[
+                    ("decide", "goal=request"),
+                    ("fix", "findings=verify.feedback task=decide.changes"),
+                    ("verify", "criteria=decide.changes"),
+                ][..],
+            ),
+            (
+                "bugfix",
+                &[
+                    ("reproduce", "goal=request observation=verify.observation"),
+                    ("regression", "evidence=reproduce.summary goal=request"),
+                    ("fix", "failures=verify.feedback task=regression.summary"),
+                    (
+                        "verify",
+                        "goal=request hypothesis=regression.cause regression=regression.test",
+                    ),
+                ][..],
+            ),
+        ] {
+            let workflow = crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(
+                builtin_workflow_source(name).unwrap(),
+            )
+            .unwrap();
+            // When
+            let children = workflow
+                .nodes
+                .iter()
+                .flat_map(|node| match &node.kind {
+                    NodeKind::Sequence(s) => s.children.as_slice(),
+                    NodeKind::Fanout(f) => f.children.as_slice(),
+                    _ => &[],
+                })
+                .collect::<Vec<_>>();
+            // Then
+            for &(node, inputs) in expected {
+                let child = children.iter().find(|child| child.name == node).unwrap();
+                let mut actual = child
+                    .inputs
+                    .iter()
+                    .map(|(key, source)| format!("{key}={}", source.raw()))
+                    .collect::<Vec<_>>();
+                actual.sort();
+                assert_eq!(actual.join(" "), inputs, "{name}: {node}");
+            }
+        }
+    }
+
+    #[test]
     fn test_組み込み定義_担当の会話だけを再利用し検証とレビューは独立させる() {
         use crate::domain::workflow::SessionLifetime;
         // Given
