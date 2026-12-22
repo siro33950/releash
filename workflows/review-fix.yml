@@ -1,6 +1,33 @@
 name: review-fix
 description: レビューの指摘ごとに対応方針を決め、修正して再検証する。
 schemas:
+  check:
+    properties:
+      feedback: string
+      result:
+        enum:
+        - pass
+        - fix
+        - investigate
+        - blocked
+        type: string
+      summary: string
+    required:
+    - feedback
+    - result
+    - summary
+    type: object
+  decision:
+    properties:
+      apply:
+        type: boolean
+      changes: string
+      summary: string
+    required:
+    - apply
+    - changes
+    - summary
+    type: object
   report:
     properties:
       summary: string
@@ -14,43 +41,82 @@ nodes:
       - decide:
           inputs:
             goal: request
+          rules:
+          - next: finish
+            when:
+              "on": apply
+              then: fix
       - fix:
           inputs:
-            decide: decide
-            goal: request
+            findings: verify.feedback
+            task: decide.changes
+          rules:
+          - loop_guard:
+              max_iterations: 3
+              on_exhausted: unresolved
+          - next: verify
       - verify:
           inputs:
-            decide: decide
-            fix: fix
-            goal: request
+            criteria: decide.changes
+          rules:
+          - switch:
+              cases:
+                blocked: unresolved
+                fix: fix
+                investigate: unresolved
+                pass: accept
+              "on": result
+      - accept:
+          inputs:
+            summary: verify.summary
+          rules: []
+      - unresolved:
+          rules: []
+      - finish
   decide:
-    artifact: report
+    artifact: decision
+    completion:
+      require: approval
     input:
     - goal
     session:
       facets:
         instruction: builtin-decide
-      permission: auto
+      lifetime: singleton
+      permission: read-only
       provider: claude
   fix:
     artifact: report
     input:
-    - goal
-    - decide
+    - task
+    - findings
     session:
       facets:
         instruction: builtin-fix
         policy: coding
+      lifetime: singleton
       permission: auto
       provider: claude
   verify:
-    artifact: report
+    artifact: check
     input:
-    - goal
-    - decide
-    - fix
+    - criteria
     session:
       facets:
-        instruction: builtin-verify
+        instruction: builtin-review-verify
       permission: auto
       provider: claude
+  accept:
+    command: printf '%s\n' "$SUMMARY"
+    completion:
+      require: approval
+    env:
+      SUMMARY: summary
+    input:
+    - summary
+  unresolved:
+    command: "echo '未解決: 直前の報告を確認してください。承認すると未解決のまま終了します。' >&2; exit 1"
+    completion:
+      require: approval
+  finish:
+    command: "true"

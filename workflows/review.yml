@@ -7,49 +7,127 @@ schemas:
     required:
     - summary
     type: object
+  target:
+    properties:
+      security:
+        type: boolean
+      summary: string
+    required:
+    - security
+    - summary
+    type: object
 nodes:
   main:
     sequence:
       children:
-      - reviews
-      - merge:
+      - gather:
           inputs:
             goal: request
+          rules:
+          - next: reviews
+            when:
+              "on": security
+              then: extended
+      - reviews:
+          inputs:
+            target: gather.summary
+          rules:
+          - next: merge
+      - extended:
+          inputs:
+            target: gather.summary
+      - merge:
+          inputs:
+            extended: extended
             reports: reviews
+            target: gather.summary
+  gather:
+    artifact: target
+    input:
+    - goal
+    session:
+      facets:
+        instruction: builtin-gather
+      permission: read-only
+      provider: claude
   reviews:
     fanout:
       children:
-      - correctness:
+      - reviews-correctness:
           inputs:
-            goal: request
-      - coverage:
+            target: target
+      - reviews-coverage:
           inputs:
-            goal: request
+            target: target
+    input:
+    - target
+  extended:
+    fanout:
+      children:
+      - extended-correctness:
+          inputs:
+            target: target
+      - extended-coverage:
+          inputs:
+            target: target
+      - extended-security:
+          inputs:
+            target: target
+    input:
+    - target
   merge:
     artifact: report
     input:
-    - goal
+    - target
     - reports
+    - extended
     session:
       facets:
         instruction: builtin-merge
       permission: read-only
       provider: claude
-  correctness:
+  reviews-correctness:
     artifact: report
     input:
-    - goal
+    - target
     session:
       facets:
         instruction: builtin-correctness
       permission: read-only
       provider: claude
-  coverage:
+  reviews-coverage:
     artifact: report
     input:
-    - goal
+    - target
     session:
       facets:
         instruction: builtin-coverage
+      permission: read-only
+      provider: claude
+  extended-correctness:
+    artifact: report
+    input:
+    - target
+    session:
+      facets:
+        instruction: builtin-correctness
+      permission: read-only
+      provider: claude
+  extended-coverage:
+    artifact: report
+    input:
+    - target
+    session:
+      facets:
+        instruction: builtin-coverage
+      permission: read-only
+      provider: claude
+  extended-security:
+    artifact: report
+    input:
+    - target
+    session:
+      facets:
+        instruction: builtin-security
       permission: read-only
       provider: claude
