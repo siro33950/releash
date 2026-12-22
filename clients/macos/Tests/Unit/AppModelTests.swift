@@ -348,6 +348,36 @@ final class AppModelTests: XCTestCase {
     XCTAssertTrue(saved.state.readFailures.isEmpty)
     await model.stop()
   }
+
+  @MainActor func test_購読開始_停止後に開始が成功した購読をもう一度停止する() async throws {
+    // Given
+    let http = TestHTTPClient()
+    let model = try await testModel(http)
+    http.state.withLock { $0.deferredTerminalMethod = "StartStateSubscription" }
+    let subscriber = model.subscribe("session-tab", ["agent"]) { _ in }
+    try await eventually { http.state.withLock { $0.pendingTerminal != nil } }
+    let start = try XCTUnwrap(http.requests("StartStateSubscription").last)
+    let id = try Releash_Client_V1_StartStateSubscriptionRequest(
+      serializedBytes: start.message ?? Data()
+    ).subscriptionID
+    func stops() -> Int {
+      http.requests("StopStateSubscription").filter {
+        (try? Releash_Client_V1_StopStateSubscriptionRequest(serializedBytes: $0.message ?? Data())
+          .subscriptionID) == id
+      }.count
+    }
+    // When
+    model.unsubscribe(subscriber)
+    try await eventually { stops() == 1 }
+    let release = try XCTUnwrap(http.state.withLock { $0.pendingTerminal })
+    release(
+      HTTPResponse(
+        code: .ok, headers: ["content-type": ["application/proto"]], message: Data(), trailers: [:],
+        error: nil, tracingInfo: .init(httpStatus: 200)))
+    // Then
+    try await eventually { stops() == 2 }
+    await model.stop()
+  }
 }
 
 extension AppModelTests {
@@ -1187,6 +1217,7 @@ extension AppModelTests {
   }
 
   @MainActor func testStaleSaveIsDroppedAndServerLayoutIsReloaded() async throws {
+    // Given
     let http = TestHTTPClient()
     let model = try await testModel(http)
     let path = "/repo/a"
@@ -1198,7 +1229,9 @@ extension AppModelTests {
     server.paneLayout = serverLayout.message
     server.etag = "1"
     http.state.withLock { $0.layouts[path] = server }
+    // When
     model.editLayout { $0 = testLayout(.session) }
+    // Then
     try await eventually { model.pendingSaves[path] == nil && model.layout == serverLayout }
     XCTAssertEqual(http.state.withLock { $0.layouts[path] }, server)
     XCTAssertNil(model.failure)

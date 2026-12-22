@@ -26,20 +26,6 @@ async fn test_provider_availability_controller_blocking操作中もasync_runtime
 }
 
 #[test]
-fn test_agent_session_controller_成功応答は状態を持たないunitである() {
-    let unit: crate::adaptor::presenter::client::Unit = ().try_into().unwrap();
-    let response = crate::adaptor::presenter::client::CommandResult {
-        command: Some(
-            crate::adaptor::presenter::client::command_result::Command::OpenAgentSession(unit),
-        ),
-    };
-    assert!(matches!(
-        response.command,
-        Some(crate::adaptor::presenter::client::command_result::Command::OpenAgentSession(_))
-    ));
-}
-
-#[test]
 fn test_agent_session_controller_provider未選択と未知値を起動前に拒否する() {
     assert_eq!(
         parse_provider("claude", ProviderParseOperation::Start).unwrap(),

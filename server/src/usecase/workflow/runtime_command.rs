@@ -93,19 +93,47 @@ impl WorkflowRuntimeUsecase {
     }
 
     /// プロセスが居ない Session を起こす。同じ会話で起こすか、新しい attempt を作るかは実行木が決める。
-    /// 返すのは、だれが起こすかである（`ExecutionTree::session_resume_owner`）。`AgentSession` のときは、
-    /// 何もしていない。
+    /// 返すのは、実行木が行ったことである。`LeftToAgentSession` のときは、何もしていない。
+    /// 新しい attempt に置き換えたときは、新しい attempt の起動が、自動の再試行を含めて終わるまで待ち、
+    /// 実行木が起動の失敗を記録していないかを確かめる（`WorkflowControlPlaneUsecase::settle_restarted_attempt`）。
+    /// 記録していたときと、確かめられなかったときは、その失敗を入れた `AttemptNotStarted` を返す。
+    /// 待つあいだ、worktree の削除を止めないように、worktree の変更の印は、待つ前に離す。
+    /// 新しい attempt に置き換えたときは、置き換えた Session を止める処理の終わりも待ってから戻る
+    /// （`WorkflowControlPlaneUsecase::wait_session_stop`）。置き換えは、置き換えた Session を、別の task で
+    /// 止める。その停止を、この操作が戻る前に記録させるためである。呼び出し元は、置き換えたと答えた
+    /// この操作が戻るまでに記録された停止を、置き換えに伴う停止として扱う（`AgentSessionOpenings::conclude`）。
+    /// この操作の失敗は、新しい attempt に置き換える前の失敗だけである。
     pub async fn resume_session(
         &self,
         command: ResumeSessionCommand,
-    ) -> Result<
-        crate::domain::workflow::entities::workflow_execution::SessionResumeOwner,
-        WorkflowError,
-    > {
-        let _mutation = self
+    ) -> Result<crate::usecase::agent_session::SessionResumeOutcome, WorkflowError> {
+        use crate::usecase::agent_session::SessionResumeOutcome;
+        let execution_id = command.execution_id.clone();
+        let session_id = command.session_id.clone();
+        let mutation = self
             .begin_execution_tree_mutation(&command.execution_id)
             .await?;
-        self.control_plane.resume_session(command).await
+        let outcome = self.control_plane.resume_session(command).await;
+        drop(mutation);
+        let outcome = match outcome? {
+            SessionResumeOutcome::AttemptRestarted { restarted } => match self
+                .control_plane
+                .settle_restarted_attempt(&execution_id, &restarted)
+                .await
+            {
+                Ok(()) => SessionResumeOutcome::AttemptRestarted { restarted },
+                Err(failure) => SessionResumeOutcome::AttemptNotStarted { failure },
+            },
+            outcome => outcome,
+        };
+        if matches!(
+            outcome,
+            SessionResumeOutcome::AttemptRestarted { .. }
+                | SessionResumeOutcome::AttemptNotStarted { .. }
+        ) {
+            self.control_plane.wait_session_stop(&session_id).await;
+        }
+        Ok(outcome)
     }
 
     pub async fn resolve_approval(&self, command: ApprovalCommand) -> Result<(), WorkflowError> {
@@ -198,6 +226,7 @@ fn provider_stop_error(
         | WorkflowError::Diagnostics(_)
         | WorkflowError::InvalidState(_)
         | WorkflowError::SessionResumeRejected(_)
+        | WorkflowError::RestartedAttemptNotStarted(_)
         | WorkflowError::NotFound(_)
         | WorkflowError::UnauthorizedApprovalTarget(_) => {
             crate::usecase::provider_lifecycle::ProviderLifecycleIngressUsecaseError::InvalidInput
@@ -257,10 +286,7 @@ impl crate::usecase::agent_session::AgentSessionExecutionTreeLifecycle for Workf
         &self,
         tree_id: &str,
         session_id: &str,
-    ) -> Result<
-        crate::domain::workflow::entities::workflow_execution::SessionResumeOwner,
-        WorkflowError,
-    > {
+    ) -> Result<crate::usecase::agent_session::SessionResumeOutcome, WorkflowError> {
         self.resume_session(ResumeSessionCommand {
             execution_id: tree_id.to_string(),
             session_id: session_id.to_string(),
@@ -285,6 +311,7 @@ fn map_started_execution_tree_error(
         | WorkflowError::Diagnostics(_)
         | WorkflowError::InvalidState(_)
         | WorkflowError::SessionResumeRejected(_)
+        | WorkflowError::RestartedAttemptNotStarted(_)
         | WorkflowError::NotFound(_)
         | WorkflowError::UnauthorizedApprovalTarget(_)
         | WorkflowError::Conflict(_)

@@ -19,6 +19,7 @@ use crate::domain::workflow::{
     ManagedWorktreeService, WorkflowDefinition, WorkflowDefinitionName,
     WorkflowDefinitionRepository,
 };
+use crate::domain::workspace_state::WorkspaceStateRepository;
 use crate::domain::workspace_tree::WorkspaceIdentity;
 use crate::domain::workspace_tree::{WorkspaceNodeStatusClassification, WorkspaceTreeRepository};
 use crate::infrastructure::local_api::LocalApiServer;
@@ -510,12 +511,13 @@ impl WorkflowControlPlaneAcceptanceHost {
             crate::adaptor::gateway::workspace_tree::execution_reads::ExecutionReads::new(
                 store.clone(),
             );
-        let session_tabs = crate::usecase::workspace_state::session_tabs::SessionTabsUsecase::new(
-            Arc::new(
-                crate::adaptor::gateway::workspace_state::WorkspaceStateStore::with_store(
-                    store.clone(),
-                ),
+        let workspace_state = Arc::new(
+            crate::adaptor::gateway::workspace_state::WorkspaceStateStore::with_store(
+                store.clone(),
             ),
+        );
+        let session_tabs = crate::usecase::workspace_state::session_tabs::SessionTabsUsecase::new(
+            workspace_state.clone(),
             crate::adaptor::gateway::workspace_tree::SqliteWorkspaceTreeRepository::with_reads(
                 execution_reads.clone(),
                 work.failures.clone(),
@@ -642,20 +644,38 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
         let mut dependencies =
             crate::acceptance_test_support::build_client_dependencies(config.data_dir.clone());
         dependencies.daemon = daemon;
+        dependencies.workspace_state_store = Some(workspace_state.clone());
         dependencies.workflow_runtime_usecase = Some(runtime.clone());
         dependencies.agent_session_lifecycle_usecase = Some(composition.lifecycle.clone());
         dependencies.workspace_node_command_usecase = Some(workspace_node_commands.clone());
         let mut dispatch = crate::adaptor::controller::client::ClientCommandDispatch::new(
             dependencies.daemon.clone(),
-        );
+        )
+        .with_state_publisher(terminal.subscriptions());
         dispatch.register_dependencies(&dependencies);
         let presenter = terminal.presenter();
-        let state = terminal.subscriptions().with_reads(
-            Arc::new(AcceptanceWorkflowStateReads(workflow_read.clone())),
-            None,
-            vec![],
-            String::new(),
+        let subscriptions = terminal.subscriptions();
+        let openings = Arc::new(
+            crate::usecase::agent_session::AgentSessionOpeningUsecase::new(
+                Arc::new(crate::adaptor::gateway::identity::RandomIdentityIssuer),
+                composition.sessions.clone(),
+                composition.lifecycle.clone(),
+                subscriptions.clone(),
+            ),
         );
+        let state = subscriptions
+            .with_session_openings(openings.clone())
+            .with_reads(
+                Arc::new(AcceptanceWorkflowStateReads(
+                    workflow_read.clone(),
+                    composition.read.clone(),
+                    openings,
+                    workspace_state,
+                )),
+                None,
+                vec![],
+                String::new(),
+            );
         let subscriptions = terminal.terminal_subscriptions();
         let client = crate::adaptor::controller::api::ClientApiDeps::new(
             Arc::new(dispatch),
@@ -994,7 +1014,68 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
             .map_err(|error| format!("{error:?}"))
     }
 
-    pub async fn resume_session_node(&self, node_execution_id: &str) -> Result<(), String> {
+    pub async fn place_session_tab(&self, path: &str, session: &str) {
+        use crate::adaptor::presenter::client as wire;
+        let mut state = self.workspace_state(path).await;
+        state.pane_layout = Some(wire::PaneLayout {
+            node: Some(wire::pane_layout::Node::Pane(wire::Pane {
+                id: "work".into(),
+                tabs: vec![
+                    wire::PaneTab {
+                        id: "selected".into(),
+                        kind: wire::PaneTabKind::Session as i32,
+                        agent_session_id: Some(session.into()),
+                        ..Default::default()
+                    },
+                    wire::PaneTab {
+                        id: "terminal".into(),
+                        kind: wire::PaneTabKind::Terminal as i32,
+                        ..Default::default()
+                    },
+                ],
+                active_tab: Some("selected".into()),
+            })),
+        });
+        crate::adaptor::presenter::client_calls::call(
+            &self.client(),
+            wire::command_request::Command::SaveWorkspaceState(wire::SaveWorkspaceStateRequest {
+                worktree_name: Some(path.into()),
+                state: Some(state),
+            }),
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn workspace_state(
+        &self,
+        path: &str,
+    ) -> crate::adaptor::presenter::client::WorkspaceStateDto {
+        use crate::adaptor::presenter::client as wire;
+        let snapshot = crate::client_api_acceptance::read_snapshot(
+            &self.client(),
+            "workspace-state",
+            vec![path.into(), path.into()],
+        )
+        .await
+        .unwrap();
+        let Some(wire::state_payload::Value::WorkspaceState(state)) = snapshot.value else {
+            panic!("expected workspace state")
+        };
+        state.value.unwrap()
+    }
+
+    pub async fn subscribe_workspace_pane(
+        &self,
+        path: &str,
+    ) -> crate::client_api_acceptance::WorkspacePaneSubscription {
+        crate::client_api_acceptance::WorkspacePaneSubscription::start(&self.client(), path).await
+    }
+
+    pub async fn subscribe_session_node(
+        &self,
+        node_execution_id: &str,
+    ) -> Result<crate::client_api_acceptance::SessionTabSubscription, String> {
         let execution_id = crate::adaptor::gateway::workflow::fact_log::FactLogReadBackend::Live(
             self.store.clone(),
         )
@@ -1014,7 +1095,14 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
             .find(|node| node.id.as_str() == node_execution_id)
             .and_then(|node| node.session_id.as_deref())
             .ok_or("session missing")?;
-        self.call("open_agent_session",serde_json::json!({"agentSessionId":session_id,"callerRequestId":format!("open-{node_execution_id}")})).await.map(|_| ())
+        crate::client_api_acceptance::SessionTabSubscription::start(&self.client(), session_id)
+            .await
+    }
+    pub async fn resume_session_node(&self, node_execution_id: &str) -> Result<(), String> {
+        self.subscribe_session_node(node_execution_id)
+            .await?
+            .wait_ready()
+            .await
     }
 
     pub async fn archive_agent_session(&self, agent_session_id: &str) -> Result<(), String> {
@@ -1341,7 +1429,12 @@ impl From<NodeExecutionResponse> for AcceptanceNodeExecution {
 #[path = "workflow_control_plane_acceptance_test.rs"]
 mod workflow_control_plane_acceptance_tests;
 
-struct AcceptanceWorkflowStateReads(Arc<crate::usecase::workflow::WorkflowUsecase>);
+struct AcceptanceWorkflowStateReads(
+    Arc<crate::usecase::workflow::WorkflowUsecase>,
+    Arc<crate::usecase::agent_session::AgentSessionReadUsecase>,
+    Arc<crate::usecase::agent_session::AgentSessionOpeningUsecase>,
+    Arc<dyn WorkspaceStateRepository>,
+);
 #[async_trait::async_trait]
 impl crate::usecase::state_subscription::StateSubscriptionRead for AcceptanceWorkflowStateReads {
     async fn read(
@@ -1353,6 +1446,13 @@ impl crate::usecase::state_subscription::StateSubscriptionRead for AcceptanceWor
     > {
         use crate::usecase::state_subscription::{StateReadError, StateValue, SubscriptionTarget};
         let result = match target {
+            SubscriptionTarget::WorkspaceState(name, path) => {
+                return crate::usecase::state_subscription::WorkspaceStateReads::read_workspace_state(&self.0,self.3.as_ref(),name,path).await;
+            }
+            SubscriptionTarget::SessionTab(id) => {
+                return crate::agent_session_tui_acceptance::read_session_tab(&self.1, &self.2, id)
+                    .await
+            }
             SubscriptionTarget::WorkflowExecution(id) => self
                 .0
                 .get_execution_state(id)

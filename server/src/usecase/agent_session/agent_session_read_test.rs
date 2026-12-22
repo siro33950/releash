@@ -2,13 +2,12 @@ use crate::domain::agent_session::aggregates::{AgentSessionAvailability, Managed
 use crate::usecase::agent_session::agent_session_read::AgentSessionGarbageCollectionPort;
 use std::sync::{Arc, Mutex};
 
+use crate::usecase::agent_session::test_helpers::session_item as item;
 use crate::usecase::agent_session::{
     AgentSessionGarbageCollectionOutcome, AgentSessionItemDto, AgentSessionLifecycleDto,
-    AgentSessionLifecycleUsecaseError, AgentSessionOperationsDto, AgentSessionQueryError,
-    AgentSessionQueryService, AgentSessionReadUsecase, AgentSessionReadUsecaseError,
-    AgentSessionTreeLocationDto,
+    AgentSessionLifecycleUsecaseError, AgentSessionQueryError, AgentSessionQueryService,
+    AgentSessionReadUsecase, AgentSessionReadUsecaseError,
 };
-use crate::usecase::provider_dto::AgentSessionProviderDto;
 
 struct MutableSessionQuery {
     items: Arc<Mutex<Vec<AgentSessionItemDto>>>,
@@ -61,29 +60,6 @@ impl AgentSessionGarbageCollectionPort for RemovingGarbageCollector {
             return Ok(AgentSessionGarbageCollectionOutcome::GarbageCollected);
         }
         Ok(AgentSessionGarbageCollectionOutcome::Retained)
-    }
-}
-
-fn item(id: &str) -> AgentSessionItemDto {
-    AgentSessionItemDto {
-        id: id.to_string(),
-        workspace_identity: "/repo".to_string(),
-        worktree_path: "/repo/worktree".to_string(),
-        workspace_worktree_path: "/repo/worktree".to_string(),
-        provider: AgentSessionProviderDto::Claude,
-        tree_location: AgentSessionTreeLocationDto {
-            tree_id: id.to_string(),
-            node_execution_id: id.to_string(),
-        },
-        lifecycle: AgentSessionLifecycleDto::Open,
-        provider_session_id: None,
-        transcript_ref: None,
-        operations: AgentSessionOperationsDto {
-            can_archive: true,
-            can_restore: false,
-            can_delete: false,
-        },
-        terminal_presence: None,
     }
 }
 

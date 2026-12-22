@@ -8,9 +8,6 @@ import XCTest
 @testable import Releash
 
 final class SessionTabPaneTests: IntegrationTestCase {
-  private final class OpenLifetime: Sendable {}
-  @TaskLocal private static var openLifetime: OpenLifetime?
-
   private func sessionRow() -> Releash_Client_V1_WorkspaceTreeItem {
     var row = Releash_Client_V1_WorkspaceTreeItem()
     row.node.id = "attached-node"
@@ -20,16 +17,39 @@ final class SessionTabPaneTests: IntegrationTestCase {
     return row
   }
 
-  @MainActor func test_配置復元_準備中のタブに会話が届いても起動しない() async throws {
+  @MainActor private func reselectSession(
+    http: TestHTTPClient, select: () async throws -> Void
+  ) async throws {
+    // Given
+    func subscriptionID() -> String? {
+      http.state.withLock {
+        $0.subscriptions.last { $0.target == "session-tab" && $0.args == ["agent"] }?.subscriptionID
+      }
+    }
+    let previous = try XCTUnwrap(subscriptionID())
+    // When
+    try await select()
+    // Then
+    try await eventually {
+      guard let current = subscriptionID(), current != previous else { return false }
+      return http.requests("StopStateSubscription").contains {
+        (try? Releash_Client_V1_StopStateSubscriptionRequest(serializedBytes: $0.message ?? Data())
+          .subscriptionID) == previous
+      }
+    }
+  }
+
+  @MainActor func test_配置復元_準備中のタブに会話が届くと購読する() async throws {
     // Given
     let http = TestHTTPClient()
     var detail = Releash_Client_V1_WorkspaceNodeDetailDto()
     detail.id = "node"
     detail.content.session = Releash_Client_V1_WorkspaceSessionNodeContentDto()
     var snapshot = Releash_Client_V1_SessionTabSnapshot()
-    snapshot.session.id = "agent"
-    snapshot.session.availability = .paused
-    snapshot.session.workspaceWorktreePath = "/repo"
+    snapshot.session.item.id = "agent"
+    snapshot.session.item.availability = .paused
+    snapshot.session.pending = .init()
+    snapshot.session.item.workspaceWorktreePath = "/repo"
     http.state.withLock {
       $0.nodeDetails["node"] = detail
       $0.sessionTabs["agent"] = snapshot
@@ -51,100 +71,17 @@ final class SessionTabPaneTests: IntegrationTestCase {
     payload.nodeDetail.value = detail
     try http.publish(payload, target: "node-detail")
     // Then
-    try await eventuallyView(host) { host.texts().contains("Sessionは停止しています") }
+    try await eventually {
+      http.state.withLock {
+        $0.subscriptions.contains { $0.target == "session-tab" && $0.args == ["agent"] }
+      }
+    }
+    try await eventuallyView(host) { host.element("session-pending") != nil }
     XCTAssertEqual(try model.panes.layout().tabs.first?.agentSessionID, "agent")
-    XCTAssertTrue(http.requests("OpenAgentSession").isEmpty)
     await model.stop()
   }
 
-  @MainActor func test_会話タブ_再表示の成功後に届いた古い起動失敗を表示しない() async throws {
-    // Given
-    let http = TestHTTPClient()
-    var snapshot = Releash_Client_V1_SessionTabSnapshot()
-    snapshot.session.id = "agent"
-    snapshot.session.workspaceWorktreePath = "/repo"
-    snapshot.session.availability = .paused
-    http.state.withLock {
-      $0.sessionTabs["agent"] = snapshot
-      $0.deferOpenSession = true
-    }
-    let model = try await testModel(http)
-    model.selectWorktree("/repo")
-    try await eventually { model.layoutLoaded }
-    // 最初の要求の Task が継承した値は、応答の処理を終えるまで解放されない。
-    weak var firstOpen: OpenLifetime?
-    Self.$openLifetime.withValue(OpenLifetime()) {
-      firstOpen = Self.openLifetime
-      model.openRoot(sessionRow())
-    }
-    let tab = try XCTUnwrap(model.panes.controller.allTabIds.first)
-    let host = await ViewHarness(
-      SessionTabPane(model: model, tabID: tab, sessionID: "agent", focused: true))
-    defer { host.close() }
-    try await eventually { http.state.withLock { $0.pendingOpenSession != nil } }
-    let respond = try XCTUnwrap(http.state.withLock { $0.pendingOpenSession })
-    http.state.withLock { $0.deferOpenSession = false }
-    // When
-    model.openRoot(sessionRow())
-    try await eventuallyView(host) {
-      http.requests("OpenAgentSession").count == 2 && model.panes.sessionOpenRequests[tab] == nil
-        && host.texts().contains("Sessionは停止しています")
-    }
-    XCTAssertNotNil(firstOpen)
-    respond(
-      HTTPResponse(
-        code: .unavailable, headers: [:], message: nil, trailers: [:],
-        error: ConnectError(code: .unavailable, message: "OpenAgentSession failed"),
-        tracingInfo: nil))
-    // Then
-    try await eventually { firstOpen == nil }
-    XCTAssertNil(model.panes.sessionOpenFailures[tab])
-    XCTAssertFalse(host.texts().contains("OpenAgentSession failed"))
-    await model.stop()
-  }
-
-  @MainActor func test_会話タブ_停止中にNodeから開き直すと停止表示を保つ() async throws {
-    // Given
-    let http = TestHTTPClient()
-    var snapshot = Releash_Client_V1_SessionTabSnapshot()
-    snapshot.session.id = "agent"
-    snapshot.session.workspaceWorktreePath = "/repo"
-    snapshot.session.availability = .paused
-    snapshot.node.id = "node"
-    snapshot.node.content.session.sessionID = "agent"
-    http.state.withLock { $0.sessionTabs["agent"] = snapshot }
-    let model = try await testModel(http)
-    model.selectWorktree("/repo")
-    try await eventually { model.layoutLoaded }
-    XCTAssertTrue(model.panes.controller.allTabIds.isEmpty)
-    var root = Releash_Client_V1_WorkspaceTreeItem()
-    root.node.id = "node"
-    root.node.sessionID = "agent"
-    root.node.contentKind.value = .session
-    // When
-    model.openRoot(root)
-    let tab = try XCTUnwrap(model.panes.controller.allTabIds.first)
-    let host = await ViewHarness(
-      SessionTabPane(model: model, tabID: tab, sessionID: "agent", focused: true))
-    defer { host.close() }
-    // Then
-    try await eventuallyView(host) {
-      host.texts().contains("Sessionは停止しています")
-    }
-    try await eventually { http.requests("OpenAgentSession").count == 1 }
-    // When
-    model.openRoot(root)
-    // Then
-    try await eventually { http.requests("OpenAgentSession").count == 2 }
-    for _ in 0..<20 {
-      try await Task.sleep(for: .milliseconds(50))
-      XCTAssertEqual(model.panes.controller.allTabIds, [tab])
-      XCTAssertTrue(host.texts().contains("Sessionは停止しています"))
-    }
-    await model.stop()
-  }
-
-  @MainActor func test_会話タブ購読_利用可否未設定で端末と購読を解放する() async throws {
+  @MainActor func test_会話タブ購読_判定中で端末と購読を解放する() async throws {
     // Given
     let http = TestHTTPClient()
     var session = Releash_Client_V1_AgentSessionItemDto()
@@ -155,8 +92,9 @@ final class SessionTabPaneTests: IntegrationTestCase {
     node.content.session.sessionID = "agent"
     http.state.withLock {
       var snapshot = Releash_Client_V1_SessionTabSnapshot()
-      snapshot.session = session
-      snapshot.session.workspaceWorktreePath = "/repo"
+      snapshot.session.item = session
+      snapshot.session.ready = .init()
+      snapshot.session.item.workspaceWorktreePath = "/repo"
       snapshot.node = node
       $0.sessionTabs["agent"] = snapshot
     }
@@ -167,13 +105,16 @@ final class SessionTabPaneTests: IntegrationTestCase {
     model.openRoot(sessionRow())
     let tab = try XCTUnwrap(model.panes.controller.allTabIds.first)
     let host = await ViewHarness(
-      AnyView(SessionTabPane(model: model, tabID: tab, sessionID: "agent", focused: true)))
+      AnyView(
+        SessionTabPane(model: model, tabID: tab, sessionID: "agent", focused: true, selected: true))
+    )
     // Then
     try await eventuallyView(host) { host.element("terminal:agent") != nil }
-    session.clearAvailability()
+    session.availability = .indeterminate
     var payload = Releash_Client_V1_StatePayload()
-    payload.sessionTab.session = session
-    payload.sessionTab.session.workspaceWorktreePath = "/repo"
+    payload.sessionTab.session.item = session
+    payload.sessionTab.session.pending = .init()
+    payload.sessionTab.session.item.workspaceWorktreePath = "/repo"
     payload.sessionTab.node = node
     // When
     try http.publish(payload, target: "session-tab")
@@ -200,7 +141,7 @@ final class SessionTabPaneTests: IntegrationTestCase {
 
   @MainActor func test_会話タブ購読_状態別の表示と自動再開後の出力を反映する() async throws {
     for (availability, message) in [
-      (Releash_Client_V1_AgentSessionAvailability.paused, "Sessionは停止しています"),
+      (Releash_Client_V1_AgentSessionAvailability.paused, "起動失敗"),
       (.indeterminate, "Sessionを開けるか判定できません"),
       (.archived, "SessionはArchiveされています"),
     ] {
@@ -215,8 +156,10 @@ final class SessionTabPaneTests: IntegrationTestCase {
       node.content.session.sessionID = "agent"
       http.state.withLock {
         var snapshot = Releash_Client_V1_SessionTabSnapshot()
-        snapshot.session = session
-        snapshot.session.workspaceWorktreePath = "/repo"
+        snapshot.session.item = session
+        snapshot.session.access =
+          availability == .archived ? .archived(.init()) : .failed(.with { $0.reason = message })
+        snapshot.session.item.workspaceWorktreePath = "/repo"
         snapshot.node = node
         $0.sessionTabs["agent"] = snapshot
         $0.terminalReplay = "resumed-output"
@@ -228,16 +171,16 @@ final class SessionTabPaneTests: IntegrationTestCase {
       model.openRoot(sessionRow())
       let tab = try XCTUnwrap(model.panes.controller.allTabIds.first)
       let host = await ViewHarness(
-        SessionTabPane(model: model, tabID: tab, sessionID: "agent", focused: true))
+        SessionTabPane(model: model, tabID: tab, sessionID: "agent", focused: true, selected: true))
       // Then
       try await eventuallyView(host) { host.texts().contains(message) }
       XCTAssertNil(host.element("terminal:agent"))
-      try await eventually { !http.requests("OpenAgentSession").isEmpty }
       if availability == .paused {
         var payload = Releash_Client_V1_StatePayload()
         session.availability = .open
-        payload.sessionTab.session = session
-        payload.sessionTab.session.workspaceWorktreePath = "/repo"
+        payload.sessionTab.session.item = session
+        payload.sessionTab.session.ready = .init()
+        payload.sessionTab.session.item.workspaceWorktreePath = "/repo"
         payload.sessionTab.node = node
         // When
         try http.publish(payload, target: "session-tab")
@@ -250,7 +193,6 @@ final class SessionTabPaneTests: IntegrationTestCase {
         }
         // Then
         try await eventuallyView(host) { host.texts().contains { $0.contains("resumed-output") } }
-        XCTAssertEqual(http.requests("OpenAgentSession").count, 1)
         payload.sessionTab = .init()
         // When
         try http.publish(payload, target: "session-tab")
@@ -269,9 +211,10 @@ final class SessionTabPaneTests: IntegrationTestCase {
     // Given
     let http = TestHTTPClient()
     var snapshot = Releash_Client_V1_SessionTabSnapshot()
-    snapshot.session.id = "agent"
-    snapshot.session.workspaceWorktreePath = "/repo"
-    snapshot.session.availability = .open
+    snapshot.session.item.id = "agent"
+    snapshot.session.item.workspaceWorktreePath = "/repo"
+    snapshot.session.item.availability = .open
+    snapshot.session.ready = .init()
     snapshot.node.id = "node"
     snapshot.node.title = "Before"
     snapshot.node.classification.value = .active
@@ -283,7 +226,9 @@ final class SessionTabPaneTests: IntegrationTestCase {
     model.openRoot(sessionRow())
     let tab = try XCTUnwrap(model.panes.controller.allTabIds.first)
     let host = await ViewHarness(
-      AnyView(SessionTabPane(model: model, tabID: tab, sessionID: "agent", focused: true)))
+      AnyView(
+        SessionTabPane(model: model, tabID: tab, sessionID: "agent", focused: true, selected: true))
+    )
     defer { host.close() }
     // Then
     try await eventuallyView(host) { host.element("terminal:agent") != nil }
@@ -298,10 +243,12 @@ final class SessionTabPaneTests: IntegrationTestCase {
     for (availability, message) in [
       (Releash_Client_V1_AgentSessionAvailability.indeterminate, "Sessionを開けるか判定できません"),
       (.archived, "SessionはArchiveされています"),
-      (.paused, "Sessionは停止しています"),
+      (.paused, "起動失敗"),
     ] {
       // Given
-      snapshot.session.availability = availability
+      snapshot.session.item.availability = availability
+      snapshot.session.access =
+        availability == .archived ? .archived(.init()) : .failed(.with { $0.reason = message })
       snapshot.node.title = "After"
       snapshot.node.classification.value = .idle
       var payload = Releash_Client_V1_StatePayload()
@@ -324,11 +271,12 @@ final class SessionTabPaneTests: IntegrationTestCase {
     // Given
     let http = TestHTTPClient()
     var snapshot = Releash_Client_V1_SessionTabSnapshot()
-    snapshot.session.id = "agent"
-    snapshot.session.workspaceWorktreePath = "/repo"
-    snapshot.session.treeLocation.treeID = "tree"
-    snapshot.session.availability = .paused
-    snapshot.session.operations.canArchive = true
+    snapshot.session.item.id = "agent"
+    snapshot.session.item.workspaceWorktreePath = "/repo"
+    snapshot.session.item.treeLocation.treeID = "tree"
+    snapshot.session.item.availability = .paused
+    snapshot.session.pending = .init()
+    snapshot.session.item.operations.canArchive = true
     snapshot.node.id = "node"
     snapshot.node.title = "Session title"
     snapshot.node.archiveStopsProcess = true
@@ -399,13 +347,13 @@ final class SessionTabPaneTests: IntegrationTestCase {
     // Then
     try await eventually { http.requests("ArchiveWorkspaceWorkflowExecution").count == 2 }
     // Given
-    snapshot.session.operations.canArchive = false
+    snapshot.session.item.operations.canArchive = false
     payload.sessionTab = snapshot
     // When
     try http.publish(payload, target: "session-tab")
     // Then
     try await eventually {
-      model.panes.sessionSnapshots.values.first?.session.operations.canArchive == false
+      model.panes.sessionSnapshots.values.first?.session.item.operations.canArchive == false
     }
     // When
     try await host.menu("Session title", selecting: "Rename") {
@@ -425,12 +373,12 @@ final class SessionTabPaneTests: IntegrationTestCase {
     // Given
     let http = TestHTTPClient()
     var snapshot = Releash_Client_V1_SessionTabSnapshot()
-    snapshot.session.id = "agent"
-    snapshot.session.workspaceWorktreePath = "/repo"
-    snapshot.session.availability = .paused
+    snapshot.session.item.id = "agent"
+    snapshot.session.item.workspaceWorktreePath = "/repo"
+    snapshot.session.item.availability = .paused
+    snapshot.session.failed.reason = "起動失敗"
     http.state.withLock {
       $0.sessionTabs["agent"] = snapshot
-      $0.failedMethod = "OpenAgentSession"
     }
     let model = try await testModel(http)
     model.selectWorktree("/repo")
@@ -440,10 +388,12 @@ final class SessionTabPaneTests: IntegrationTestCase {
     let tab = try XCTUnwrap(model.panes.controller.allTabIds.first)
     // When
     let host = await ViewHarness(
-      AnyView(SessionTabPane(model: model, tabID: tab, sessionID: "agent", focused: true)))
+      AnyView(
+        SessionTabPane(model: model, tabID: tab, sessionID: "agent", focused: true, selected: true))
+    )
     defer { host.close() }
     // Then
-    try await eventuallyView(host) { host.texts().contains("OpenAgentSession failed") }
+    try await eventuallyView(host) { host.texts().contains("起動失敗") }
     // Given
     var payload = Releash_Client_V1_StatePayload()
     snapshot.node.title = "Updated"
@@ -452,61 +402,166 @@ final class SessionTabPaneTests: IntegrationTestCase {
     try http.publish(payload, target: "session-tab")
     // Then
     try await eventually { model.panes.controller.tab(tab)?.title == "Updated" }
-    XCTAssertTrue(host.texts().contains("OpenAgentSession failed"))
+    XCTAssertTrue(host.texts().contains("起動失敗"))
     // Given
-    snapshot.session.availability = .open
+    snapshot.session.item.availability = .open
+    snapshot.session.ready = .init()
     payload.sessionTab = snapshot
     // When
     try http.publish(payload, target: "session-tab")
     // Then
     try await eventuallyView(host) {
-      host.element("terminal:agent") != nil && !host.texts().contains("OpenAgentSession failed")
+      host.element("terminal:agent") != nil && !host.texts().contains("起動失敗")
     }
     await model.stop()
   }
 
-  @MainActor func test_会話タブ_同じ状態の再表示で起動が成功すると以前の失敗を消す() async throws {
+  @MainActor func test_会話タブ_再購読の配信を待ち成功後に古い失敗を表示しない() async throws {
+    // Given
     let http = TestHTTPClient()
     var snapshot = Releash_Client_V1_SessionTabSnapshot()
-    snapshot.session.id = "agent"
-    snapshot.session.workspaceWorktreePath = "/repo"
-    snapshot.session.availability = .paused
-    http.state.withLock {
-      $0.sessionTabs["agent"] = snapshot
-      $0.failedMethod = "OpenAgentSession"
+    snapshot.session.item.id = "agent"
+    snapshot.session.item.workspaceWorktreePath = "/repo"
+    snapshot.session.item.availability = .paused
+    snapshot.session.failed.reason = "起動失敗"
+    http.state.withLock { $0.sessionTabs["agent"] = snapshot }
+    let model = try await testModel(http)
+    model.selectWorktree("/repo")
+    try await eventually { model.layoutLoaded }
+    model.openRoot(sessionRow())
+    let host = await ViewHarness(WorkspacePaneView(model: model))
+    defer { host.close() }
+    try await eventuallyView(host) { host.texts().contains("Sessionを開けませんでした") }
+    let old = try XCTUnwrap(
+      http.state.withLock { state in
+        state.subscriptions.last { $0.target == "session-tab" }
+      })
+    http.state.withLock { _ = $0.deferredInitialTargets.insert("session-tab") }
+    // When
+    try await host.press("開き直す")
+    // Then
+    try await eventually {
+      http.state.withLock { state in
+        state.subscriptions.contains {
+          $0.target == "session-tab" && $0.subscriptionID != old.subscriptionID
+        }
+      }
     }
+    XCTAssertTrue(host.texts().contains("起動失敗"))
+    // Given
+    let current = try XCTUnwrap(
+      http.state.withLock { state in
+        state.subscriptions.last { $0.target == "session-tab" }
+      })
+    let stream = try XCTUnwrap(http.state.withLock { $0.streams.last })
+    var event = Releash_Client_V1_StateSubscriptionEvent()
+    event.subscriptionID = current.subscriptionID
+    event.snapshot.sessionTab = snapshot
+    event.snapshot.sessionTab.session.pending = .init()
+    // When
+    try TestHTTPClient.send(event, on: stream)
+    // Then
+    try await eventuallyView(host) { host.element("session-pending") != nil }
+    // Given
+    event.snapshot.sessionTab.session.item.availability = .open
+    event.snapshot.sessionTab.session.ready = .init()
+    // When
+    try TestHTTPClient.send(event, on: stream)
+    // Then
+    try await eventuallyView(host) { host.element("terminal:agent") != nil }
+    // Given
+    var stale = Releash_Client_V1_StateSubscriptionEvent()
+    stale.subscriptionID = old.subscriptionID
+    stale.snapshot.sessionTab = snapshot
+    var received = false
+    // When
+    try TestHTTPClient.send(stale, on: stream)
+    let marker = model.subscribe("releash-base", ["/repo"]) { _ in received = true }
+    defer { model.unsubscribe(marker) }
+    // Then
+    try await eventually { received }
+    XCTAssertNotNil(host.element("terminal:agent"))
+    XCTAssertFalse(host.texts().contains("起動失敗"))
+    await model.stop()
+  }
+
+  @MainActor func test_会話タブ_表示中の会話をNode面で選び直すと同じタブで再購読する() async throws {
+    // Given
+    let http = TestHTTPClient()
+    var snapshot = Releash_Client_V1_SessionTabSnapshot()
+    snapshot.session.item.id = "agent"
+    snapshot.session.item.workspaceWorktreePath = "/repo"
+    snapshot.session.item.availability = .paused
+    snapshot.session.failed.reason = "起動失敗"
+    var tree = Releash_Client_V1_WorkspaceWorktreeList()
+    tree.path = "/repo"
+    tree.snapshot.nodes.items = [sessionRow()]
+    var repo = Releash_Client_V1_WorkspaceRepositoryList()
+    repo.path = "/repo"
+    repo.worktrees.items = [tree]
+    http.state.withLock {
+      $0.repositories = [repo]
+      $0.sessionTabs["agent"] = snapshot
+    }
+    let model = try await testModel(http)
+    model.selectWorktree("/repo")
+    try await eventually { model.layoutLoaded }
+    let host = await ViewHarness(
+      VStack {
+        RootListView(model: model, path: "/repo")
+        WorkspacePaneView(model: model)
+      })
+    defer { host.close() }
+    try await eventuallyView(host) { host.element("root:attached-node") != nil }
+    try await host.press("root:attached-node")
+    let tab = try XCTUnwrap(model.panes.controller.allTabIds.first)
+    try await eventuallyView(host) { host.texts().contains("Sessionを開けませんでした") }
+    snapshot.session.failed.reason = "再選択後の失敗"
+    http.state.withLock { $0.sessionTabs["agent"] = snapshot }
+    // When
+    try await reselectSession(http: http) { try await host.press("root:attached-node") }
+    // Then
+    try await eventuallyView(host) { host.texts().contains("再選択後の失敗") }
+    XCTAssertEqual(model.panes.controller.allTabIds, [tab])
+    await model.stop()
+  }
+
+  @MainActor func test_会話タブ_購読を共有していても開き直す操作と再選択で再購読する() async throws {
+    // Given
+    let http = TestHTTPClient()
+    var snapshot = Releash_Client_V1_SessionTabSnapshot()
+    snapshot.session.item.id = "agent"
+    snapshot.session.item.workspaceWorktreePath = "/repo"
+    snapshot.session.item.availability = .paused
+    snapshot.session.failed.reason = "起動失敗"
+    http.state.withLock { $0.sessionTabs["agent"] = snapshot }
     let model = try await testModel(http)
     model.selectWorktree("/repo")
     try await eventually { model.layoutLoaded }
     model.openRoot(sessionRow())
     let tab = try XCTUnwrap(model.panes.controller.allTabIds.first)
-    let host = await ViewHarness(
-      AnyView(SessionTabPane(model: model, tabID: tab, sessionID: "agent", focused: true)))
+    let host = await ViewHarness(WorkspacePaneView(model: model))
     defer { host.close() }
-    try await eventuallyView(host) { host.texts().contains("OpenAgentSession failed") }
-    let content = try XCTUnwrap(host.window.contentView as? NSHostingView<AnyView>)
-    host.window.contentView = NSView()
-    try await eventually { model.panes.sessionSnapshots[tab] == nil }
-    http.state.withLock {
-      $0.failedMethod = nil
-      $0.deferOpenSession = true
-    }
-    host.window.contentView = content
-    model.openRoot(sessionRow())
-    try await eventuallyView(host) {
-      http.state.withLock { $0.pendingOpenSession != nil }
-        && host.texts().contains("OpenAgentSession failed")
-    }
-    let respond = try XCTUnwrap(http.state.withLock { $0.pendingOpenSession })
-    respond(
-      HTTPResponse(
-        code: .ok, headers: ["content-type": ["application/proto"]], message: Data(),
-        trailers: [:], error: nil, tracingInfo: .init(httpStatus: 200)))
-    try await eventuallyView(host) {
-      host.texts().contains("Sessionは停止しています")
-        && !host.texts().contains("OpenAgentSession failed")
-    }
-    XCTAssertEqual(http.requests("OpenAgentSession").count, 2)
+    try await eventuallyView(host) { host.texts().contains("Sessionを開けませんでした") }
+    let shared = model.subscribe("session-tab", ["agent"]) { _ in }
+    defer { model.unsubscribe(shared) }
+    snapshot.session.failed.reason = "再試行失敗"
+    http.state.withLock { $0.sessionTabs["agent"] = snapshot }
+    // When
+    try await host.press("開き直す")
+    // Then
+    try await eventuallyView(host) { host.texts().contains("再試行失敗") }
+    // Given
+    let other = try XCTUnwrap(model.panes.controller.createTab(title: "other"))
+    model.panes.controller.selectTab(other)
+    try await eventuallyView(host) { !host.texts().contains("再試行失敗") }
+    snapshot.session.pending = .init()
+    http.state.withLock { $0.sessionTabs["agent"] = snapshot }
+    // When
+    model.panes.controller.selectTab(tab)
+    // Then
+    try await eventuallyView(host) { host.element("session-pending") != nil }
+    XCTAssertFalse(host.texts().contains("再試行失敗"))
     await model.stop()
   }
 
@@ -542,9 +597,10 @@ final class SessionTabPaneTests: IntegrationTestCase {
     try await eventuallyView(host) { host.texts().contains("Provider could not start") }
     // Given
     var snapshot = Releash_Client_V1_SessionTabSnapshot()
-    snapshot.session.id = "agent"
-    snapshot.session.workspaceWorktreePath = "/repo"
-    snapshot.session.availability = .open
+    snapshot.session.item.id = "agent"
+    snapshot.session.item.workspaceWorktreePath = "/repo"
+    snapshot.session.item.availability = .open
+    snapshot.session.ready = .init()
     snapshot.node.title = "Ready"
     snapshot.node.classification.value = .active
     http.state.withLock { $0.sessionTabs["agent"] = snapshot }
@@ -555,7 +611,6 @@ final class SessionTabPaneTests: IntegrationTestCase {
     try http.publish(payload, target: "node-detail")
     // Then
     try await eventuallyView(host) { host.element("terminal:agent") != nil }
-    XCTAssertEqual(http.requests("OpenAgentSession").count, 1)
     XCTAssertFalse(
       http.state.withLock { $0.subscriptions.contains { $0.target == "agent-session" } })
     XCTAssertEqual(model.panes.controller.allTabIds, [tab])
@@ -585,27 +640,25 @@ final class SessionTabPaneTests: IntegrationTestCase {
     let attachment = try XCTUnwrap(
       model.terminalAttachment(path: "/repo", id: "agent", agent: true))
     // When
-    for count in 2...4 {
-      model.openRoot(root)
-      try await eventually { http.requests("OpenAgentSession").count == count }
+    for _ in 2...4 {
+      try await reselectSession(http: http) { model.openRoot(root) }
       try http.publish(payload, target: "node-detail")
     }
     // Then
     try await eventuallyView(host) { host.element("terminal:agent") != nil }
     XCTAssertEqual(model.panes.controller.allTabIds, [tab])
-    XCTAssertEqual(http.requests("OpenAgentSession").count, 4)
-    for request in http.requests("OpenAgentSession") {
-      let open = try Releash_Client_V1_OpenAgentSessionRequest(
-        serializedBytes: XCTUnwrap(request.message))
-      XCTAssertEqual(open.agentSessionID, snapshot.session.id)
-    }
     XCTAssertEqual(
       model.terminalAttachment(path: "/repo", id: "agent", agent: true), attachment)
+    let latest = try XCTUnwrap(
+      http.state.withLock {
+        $0.subscriptions.last { $0.target == "session-tab" && $0.args == ["agent"] }
+      })
+    XCTAssertNotEqual(latest.subscriptionID, session.subscriptionID)
     // When
     model.panes.controller.closeTab(tab)
     // Then
     try await eventually {
-      stopped(session.subscriptionID) && stopped(terminal.subscriptionID)
+      stopped(latest.subscriptionID) && stopped(terminal.subscriptionID)
         && model.terminalAttachment(path: "/repo", id: "agent", agent: true) == nil
     }
     await model.stop()
@@ -616,9 +669,10 @@ final class SessionTabPaneTests: IntegrationTestCase {
       // Given
       let http = TestHTTPClient()
       var snapshot = Releash_Client_V1_SessionTabSnapshot()
-      snapshot.session.id = "agent"
-      snapshot.session.workspaceWorktreePath = "/repo"
-      snapshot.session.availability = .open
+      snapshot.session.item.id = "agent"
+      snapshot.session.item.workspaceWorktreePath = "/repo"
+      snapshot.session.item.availability = .open
+      snapshot.session.ready = .init()
       snapshot.node.title = "Ready"
       var detail = Releash_Client_V1_WorkspaceNodeDetailDto()
       detail.id = "node"
@@ -653,9 +707,8 @@ final class SessionTabPaneTests: IntegrationTestCase {
       root.node.contentKind.value = .session
       model.openRoot(root)
       try await eventuallyView(host) { host.texts().contains("Sessionを準備しています") }
-      let opens = http.requests("OpenAgentSession").count
       let subscriptions = http.state.withLock {
-        $0.subscriptions.filter { $0.target == "session-tab" || $0.target == "terminal" }
+        $0.subscriptions.filter { $0.target == "terminal" }
       }
       let preparing = try XCTUnwrap(
         http.state.withLock { $0.subscriptions.last { $0.target == "node-detail" } })
@@ -681,7 +734,7 @@ final class SessionTabPaneTests: IntegrationTestCase {
       }
       // When
       for _ in 0..<3 {
-        model.openRoot(root)
+        try await reselectSession(http: http) { model.openRoot(root) }
         try http.publish(payload, target: "node-detail")
       }
       // Then
@@ -690,17 +743,11 @@ final class SessionTabPaneTests: IntegrationTestCase {
       XCTAssertEqual(model.panes.controller.allPaneIds, [first, second])
       XCTAssertEqual(model.panes.controller.focusedPaneId, first)
       XCTAssertEqual(model.panes.controller.selectedTab(inPane: first)?.id, existing)
-      try await eventually { http.requests("OpenAgentSession").count == opens + 4 }
-      for request in http.requests("OpenAgentSession").dropFirst(opens) {
-        let open = try Releash_Client_V1_OpenAgentSessionRequest(
-          serializedBytes: XCTUnwrap(request.message))
-        XCTAssertEqual(open.agentSessionID, snapshot.session.id)
-      }
       XCTAssertEqual(
         model.terminalAttachment(path: "/repo", id: "agent", agent: true), attachment)
       XCTAssertEqual(
         http.state.withLock {
-          $0.subscriptions.filter { $0.target == "session-tab" || $0.target == "terminal" }
+          $0.subscriptions.filter { $0.target == "terminal" }
         }, subscriptions)
       XCTAssertTrue(http.requests("ArchiveWorkspaceWorkflowExecution").isEmpty)
       try await eventually {
@@ -722,9 +769,10 @@ final class SessionTabPaneTests: IntegrationTestCase {
     // Given: 会話 "agent" は開ける状態で、画面はまだタブを持たない
     let http = TestHTTPClient()
     var snapshot = Releash_Client_V1_SessionTabSnapshot()
-    snapshot.session.id = "agent"
-    snapshot.session.workspaceWorktreePath = "/repo"
-    snapshot.session.availability = .open
+    snapshot.session.item.id = "agent"
+    snapshot.session.item.workspaceWorktreePath = "/repo"
+    snapshot.session.item.availability = .open
+    snapshot.session.ready = .init()
     snapshot.node.title = "Ready"
     http.state.withLock { $0.sessionTabs["agent"] = snapshot }
     let model = try await testModel(http)
@@ -750,7 +798,6 @@ final class SessionTabPaneTests: IntegrationTestCase {
           && $0.subscriptions.contains { $0.target == "terminal" && $0.args == ["/repo", "agent"] }
       }
     }
-    XCTAssertTrue(http.requests("OpenAgentSession").isEmpty)
     // When: 起動の応答が届き、画面がその会話のタブを選ぶ（startSession の後半）
     var selection = Releash_Client_V1_SessionSelection()
     selection.agentSessionID = "agent"
@@ -775,14 +822,69 @@ final class SessionTabPaneTests: IntegrationTestCase {
     await model.stop()
   }
 
+  @MainActor func test_会話タブ_同じタブで後継に替わると元の購読と端末を解放する() async throws {
+    // Given: 会話 "agent" のタブを持つ配置が復元され、端末が表示されている
+    let http = TestHTTPClient()
+    for id in ["agent", "agent2"] {
+      var snapshot = Releash_Client_V1_SessionTabSnapshot()
+      snapshot.session.item.id = id
+      snapshot.session.item.workspaceWorktreePath = "/repo"
+      snapshot.session.item.availability = .open
+      snapshot.session.ready = .init()
+      snapshot.node.title = id
+      http.state.withLock { $0.sessionTabs[id] = snapshot }
+    }
+    let model = try await testModel(http)
+    model.selectWorktree("/repo")
+    try await eventually { model.layoutLoaded }
+    let host = await ViewHarness(WorkspacePaneView(model: model))
+    defer { host.close() }
+    let first = PaneTab(id: "session-agent", kind: .session, agentSessionID: "agent")
+    var payload = Releash_Client_V1_StatePayload()
+    payload.workspaceState.value.paneLayout =
+      PaneLayout.pane(id: "pane", tabs: [first], active: first.id).message
+    payload.workspaceState.value.etag = "1"
+    http.state.withLock { $0.layouts["/repo"] = payload.workspaceState.value }
+    try http.publish(payload, target: "workspace-state")
+    try await eventuallyView(host) { host.element("terminal:agent") != nil }
+    let old = try XCTUnwrap(
+      http.state.withLock { state in
+        state.subscriptions.last { $0.target == "session-tab" && $0.args == ["agent"] }
+      })
+    let successor = PaneTab(id: first.id, kind: .session, agentSessionID: "agent2")
+    payload.workspaceState.value.paneLayout =
+      PaneLayout.pane(id: "pane", tabs: [successor], active: first.id).message
+    payload.workspaceState.value.etag = "2"
+    http.state.withLock { $0.layouts["/repo"] = payload.workspaceState.value }
+    // When
+    try http.publish(payload, target: "workspace-state")
+    // Then
+    try await eventuallyView(host) { host.element("terminal:agent2") != nil }
+    try await eventually {
+      model.terminalAttachment(path: "/repo", id: "agent", agent: true) == nil
+        && http.requests("StopStateSubscription").contains {
+          (try? Releash_Client_V1_StopStateSubscriptionRequest(
+            serializedBytes: $0.message ?? Data()
+          ).subscriptionID) == old.subscriptionID
+        }
+    }
+    XCTAssertTrue(
+      http.state.withLock {
+        $0.subscriptions.contains { $0.target == "session-tab" && $0.args == ["agent2"] }
+      })
+    XCTAssertEqual(try model.panes.layout().tabs.map(\.id), [first.id])
+    await model.stop()
+  }
+
   @MainActor func test_サーバが足した会話タブ_既にタブがあるpaneへの復元でも中身を表示する() async throws {
     // Given: 会話 "agent" のタブを持つ配置が復元され、端末が表示されている
     let http = TestHTTPClient()
     for id in ["agent", "agent2"] {
       var snapshot = Releash_Client_V1_SessionTabSnapshot()
-      snapshot.session.id = id
-      snapshot.session.workspaceWorktreePath = "/repo"
-      snapshot.session.availability = .open
+      snapshot.session.item.id = id
+      snapshot.session.item.workspaceWorktreePath = "/repo"
+      snapshot.session.item.availability = .open
+      snapshot.session.ready = .init()
       snapshot.node.title = id
       http.state.withLock { $0.sessionTabs[id] = snapshot }
     }
@@ -844,9 +946,10 @@ final class SessionTabPaneTests: IntegrationTestCase {
     try await eventuallyView(host) { host.texts().contains("Sessionを準備しています") }
     // Given
     var snapshot = Releash_Client_V1_SessionTabSnapshot()
-    snapshot.session.id = "agent"
-    snapshot.session.workspaceWorktreePath = "/repo"
-    snapshot.session.availability = .open
+    snapshot.session.item.id = "agent"
+    snapshot.session.item.workspaceWorktreePath = "/repo"
+    snapshot.session.item.availability = .open
+    snapshot.session.ready = .init()
     snapshot.node.title = "Ready"
     http.state.withLock { $0.sessionTabs["agent"] = snapshot }
     root.node.sessionID = "agent"
@@ -890,9 +993,10 @@ final class SessionTabPaneTests: IntegrationTestCase {
         detail.nodeExecutionID = "internal-session-node"
         detail.content.session = Releash_Client_V1_WorkspaceSessionNodeContentDto()
         var snapshot = Releash_Client_V1_SessionTabSnapshot()
-        snapshot.session.id = "agent-session"
-        snapshot.session.availability = .open
-        snapshot.session.workspaceWorktreePath = "/repo"
+        snapshot.session.item.id = "agent-session"
+        snapshot.session.item.availability = .open
+        snapshot.session.ready = .init()
+        snapshot.session.item.workspaceWorktreePath = "/repo"
         snapshot.node.title = "Ready"
         http.state.withLock {
           $0.nodeDetails["session-tree"] = detail

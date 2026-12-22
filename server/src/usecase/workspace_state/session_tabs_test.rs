@@ -327,7 +327,7 @@ async fn test_session追従_事実の順に更新して保存通知し空の事�
     // Then
     let (version, saved) = repository.read("workspace").await.unwrap();
     let mut expected = WorkspaceState::default();
-    expected.add_session_tab("session", "session", None);
+    expected.add_session_tab("session", "session", None, &[]);
     assert_eq!(saved, Some(expected.clone()));
     assert_eq!(
         changes.try_recv().unwrap(),
@@ -413,7 +413,7 @@ async fn test_session追従_対象外の事実だけなら配置を読まず対�
     let (version, saved) = repository.read("workspace").await.unwrap();
     assert_eq!(version.value(), 1);
     let mut expected = WorkspaceState::default();
-    expected.add_session_tab("session", "session", None);
+    expected.add_session_tab("session", "session", None, &[]);
     assert_eq!(saved, Some(expected));
     assert_eq!(
         changes.try_recv().unwrap(),
@@ -469,7 +469,10 @@ async fn test_sessionタブ追加_指定paneへ保存し対象workspaceの購読
         .await
         .unwrap();
     // When
-    usecase.add_session(&session, Some("second")).await.unwrap();
+    usecase
+        .add_session(&session, Some("second"), &[])
+        .await
+        .unwrap();
     // Then
     let (version, saved) = repository.read("workspace").await.unwrap();
     let saved = saved.unwrap();
@@ -494,7 +497,10 @@ async fn test_sessionタブ追加_指定paneへ保存し対象workspaceの購読
     );
     assert!(changes.try_recv().is_err());
     // When
-    usecase.add_session(&session, Some("first")).await.unwrap();
+    usecase
+        .add_session(&session, Some("first"), &[])
+        .await
+        .unwrap();
     // Then
     assert_eq!(
         repository.read("workspace").await.unwrap(),

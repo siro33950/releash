@@ -1225,7 +1225,7 @@ fn test_workspace購読payload_設定未保存のsession配置を転送する() 
     use crate::domain::workspace_state::WorkspaceState;
     // Given
     let mut state = WorkspaceState::default();
-    state.add_session_tab("session", "node", None);
+    state.add_session_tab("session", "node", None, &[]);
     // When
     let actual = payload(&StateValue::WorkspaceState(
         crate::domain::local_event::StreamVersion::zero(),
@@ -1628,4 +1628,61 @@ fn test_変更一覧_同じpathでも側ごとの行数を転送する() {
         (summary.additions, summary.deletions, summary.trashed_files),
         (3, 4, 0)
     );
+}
+
+#[test]
+fn test_会話タブ_判定中と未開始は待機を返し失敗には理由を付ける() {
+    use crate::domain::agent_session::aggregates::{
+        AgentSessionAccess as A, AgentSessionOpenFailure as F,
+    };
+    use crate::domain::workflow::entities::workflow_execution::SessionResumeRejection;
+    use crate::usecase::agent_session::AgentSessionLifecycleUsecaseError as Error;
+    use wire::session_tab_session::Access;
+    // Given
+    let cases = [
+        (
+            F::Procedure(Error::Workflow(
+                SessionResumeRejection::Unrecoverable.into(),
+            )),
+            "会話または作業場所がないため、会話を再開できません",
+        ),
+        (
+            F::SuccessorNotStarted(Some(Error::Workflow(
+                crate::domain::workflow::WorkflowError::RestartedAttemptNotStarted(
+                    "provider spawn failed".into(),
+                ),
+            ))),
+            "provider spawn failed",
+        ),
+        (
+            F::Procedure(Error::NotFound),
+            "The AgentSession is no longer available.",
+        ),
+        (F::Indeterminate, "Sessionを開けるか判定できません"),
+        (
+            F::Archived,
+            "タブを開いたときにSessionがArchiveされていました",
+        ),
+        (
+            F::SuccessorNotStarted(None),
+            "新しいattemptのSessionを起動できませんでした",
+        ),
+    ];
+    // When
+    let failures = cases.map(|(reason, expected)| (session_access(&A::Failed(reason)), expected));
+    let pending = [A::Opening, A::Unopened].map(|access| session_access(&access));
+    let ready = session_access(&A::Ready);
+    let archived = session_access(&A::Archived);
+    // Then
+    for (access, expected) in failures {
+        let Access::Failed(failure) = access else {
+            panic!("expected failure")
+        };
+        assert_eq!(failure.reason, expected);
+    }
+    for access in pending {
+        assert!(matches!(access, Access::Pending(_)));
+    }
+    assert!(matches!(ready, Access::Ready(_)));
+    assert!(matches!(archived, Access::Archived(_)));
 }

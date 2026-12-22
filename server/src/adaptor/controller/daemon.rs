@@ -643,63 +643,75 @@ pub async fn compose(
         daemon: daemon.clone(),
         process_port: exit_sender,
     };
-    let state_subscriptions = state_subscriptions.with_reads(
-        Arc::new(
-            adaptor::gateway::state_subscription_reads::StateSubscriptionReads(
-                usecase::state_subscription::WorkspaceStateReads {
-                    pull_request: pull_request_usecase.clone(),
-                    daemon: daemon.clone(),
-                    usage: provider_usage.clone(),
-                    repository: git_usecase.clone(),
-                    repository_config: repository_config_usecase.clone(),
-                    workflow: workflow_usecase.clone(),
-                    workspaces: dependencies
-                        .app_state
-                        .as_ref()
-                        .unwrap()
-                        .workspace_list
-                        .clone(),
-                    sessions: dependencies.agent_session_read_usecase.clone().unwrap(),
-                    history: dependencies
-                        .agent_session_history_read_usecase
-                        .clone()
-                        .unwrap(),
-                    providers: dependencies.provider_availability_usecase.clone().unwrap(),
-                    git_host: dependencies
-                        .app_state
-                        .as_ref()
-                        .unwrap()
-                        .git_host_usecase
-                        .clone(),
-                    workspace_state: dependencies.workspace_state_store.clone().unwrap(),
-                    review: review_usecase_for_reads,
-                    comments: review_comment_usecase_for_reads,
-                    session_comments: session_review_usecase,
-                    data_dir: reads_data_dir,
-                    review_comments_dir,
-                    workflows_dir: workflows_dir.clone(),
-                    app_config: app_config_usecase,
-                    notion: dependencies
-                        .app_state
-                        .as_ref()
-                        .unwrap()
-                        .notion_usecase
-                        .clone(),
-                    editor_settings,
-                    editor_scanner: Arc::new(
-                        adaptor::gateway::external_editor::MacInstalledEditorGateway,
-                    ),
-                    hook_health: dependencies
-                        .provider_hook_health_read_usecase
-                        .clone()
-                        .unwrap(),
-                },
+    let session_openings = Arc::new(usecase::agent_session::AgentSessionOpeningUsecase::new(
+        Arc::new(adaptor::gateway::identity::RandomIdentityIssuer),
+        dependencies.agent_session_usecase.clone().unwrap(),
+        dependencies
+            .agent_session_lifecycle_usecase
+            .clone()
+            .unwrap(),
+        state_subscriptions.clone(),
+    ));
+    let state_subscriptions = state_subscriptions
+        .with_reads(
+            Arc::new(
+                adaptor::gateway::state_subscription_reads::StateSubscriptionReads(
+                    usecase::state_subscription::WorkspaceStateReads {
+                        pull_request: pull_request_usecase.clone(),
+                        daemon: daemon.clone(),
+                        usage: provider_usage.clone(),
+                        repository: git_usecase.clone(),
+                        repository_config: repository_config_usecase.clone(),
+                        workflow: workflow_usecase.clone(),
+                        workspaces: dependencies
+                            .app_state
+                            .as_ref()
+                            .unwrap()
+                            .workspace_list
+                            .clone(),
+                        sessions: dependencies.agent_session_read_usecase.clone().unwrap(),
+                        session_openings: session_openings.clone(),
+                        history: dependencies
+                            .agent_session_history_read_usecase
+                            .clone()
+                            .unwrap(),
+                        providers: dependencies.provider_availability_usecase.clone().unwrap(),
+                        git_host: dependencies
+                            .app_state
+                            .as_ref()
+                            .unwrap()
+                            .git_host_usecase
+                            .clone(),
+                        workspace_state: dependencies.workspace_state_store.clone().unwrap(),
+                        review: review_usecase_for_reads,
+                        comments: review_comment_usecase_for_reads,
+                        session_comments: session_review_usecase,
+                        data_dir: reads_data_dir,
+                        review_comments_dir,
+                        workflows_dir: workflows_dir.clone(),
+                        app_config: app_config_usecase,
+                        notion: dependencies
+                            .app_state
+                            .as_ref()
+                            .unwrap()
+                            .notion_usecase
+                            .clone(),
+                        editor_settings,
+                        editor_scanner: Arc::new(
+                            adaptor::gateway::external_editor::MacInstalledEditorGateway,
+                        ),
+                        hook_health: dependencies
+                            .provider_hook_health_read_usecase
+                            .clone()
+                            .unwrap(),
+                    },
+                ),
             ),
-        ),
-        Some(dependencies.watcher.clone()),
-        history_paths,
-        hook_health_markers,
-    );
+            Some(dependencies.watcher.clone()),
+            history_paths,
+            hook_health_markers,
+        )
+        .with_session_openings(session_openings);
     client_dispatch.register_dependencies(&dependencies);
     let client_dispatch = Arc::new(client_dispatch);
 

@@ -218,6 +218,11 @@ import SwiftProtobuf
     }
     return id
   }
+  func restartSessionSubscription(_ sessionID: String) {
+    let key = subscriptionKey("session-tab", [sessionID])
+    guard targets[key] != nil, let clientID else { return }
+    perform { try await self.register(key, clientID: clientID) }
+  }
   func unsubscribe(_ subscriber: UUID) {
     guard let key = subscriberKeys.removeValue(forKey: subscriber) else { return }
     callbacks[key]?.removeValue(forKey: subscriber)
@@ -227,14 +232,22 @@ import SwiftProtobuf
     callbacks.removeValue(forKey: key)
     lastPayloads.removeValue(forKey: key)
     guard let id = subscriptionIDs.remove(key), let client, clientID != nil else { return }
+    perform { try await self.stopSubscription(id, client: client) }
+  }
+  private func stopSubscription(
+    _ id: String, client: any Releash_Client_V1_ClientServiceClientInterface
+  ) async throws {
     var request = Releash_Client_V1_StopStateSubscriptionRequest()
     request.subscriptionID = id
-    perform {
-      _ = try await client.stopStateSubscription(request: request, headers: self.headers).result
-        .get()
-    }
+    _ = try await client.stopStateSubscription(request: request, headers: headers).result.get()
   }
   private func receive(_ payload: Releash_Client_V1_StatePayload, key: String) {
+    if case .sessionTab(let tab) = payload.value, tab.hasSession,
+      !tab.session.hasItem || tab.session.access == nil
+    {
+      failure = "Sessionの購読データが不正です"
+      return
+    }
     var cached = payload
     if case .directory(let delta) = payload.value, delta.delta {
       guard case .directory(var snapshot) = lastPayloads[key]?.value else {
@@ -271,9 +284,7 @@ import SwiftProtobuf
     let reservation = subscriptionIDs.reserve(key)
     do {
       if let previous = reservation.previous {
-        var stop = Releash_Client_V1_StopStateSubscriptionRequest()
-        stop.subscriptionID = previous
-        _ = try await client.stopStateSubscription(request: stop, headers: headers).result.get()
+        try await stopSubscription(previous, client: client)
       }
       guard self.clientID == clientID, targets[key] != nil,
         subscriptionIDs.key(for: reservation.id) == key
@@ -284,6 +295,9 @@ import SwiftProtobuf
       request.args = args
       request.subscriptionID = reservation.id
       _ = try await client.startStateSubscription(request: request, headers: headers).result.get()
+      if subscriptionIDs.key(for: reservation.id) != key {
+        try await stopSubscription(reservation.id, client: client)
+      }
     } catch {
       if subscriptionIDs.key(for: reservation.id) == key {
         targets.removeValue(forKey: key)
@@ -813,12 +827,15 @@ extension AppModel {
     guard let kind = root.rootKind else { return }
     if kind == .session {
       guard case .node(let node) = root.variant, !node.sessionHandedOver else { return }
+      let visible = panes.controller.allPaneIds.compactMap {
+        panes.controller.selectedTab(inPane: $0)?.id
+      }
       let tab =
         node.hasSessionID
         ? panes.openSession(id: node.sessionID, nodeID: root.rootID, title: node.title)
         : panes.openPendingSession(id: root.rootID, title: node.title)
-      if let tab, let sessionID = panes.tab(tab)?.agentSessionID {
-        requestSessionOpen(sessionID, tab: tab)
+      if let tab, visible.contains(tab), let sessionID = panes.tab(tab)?.agentSessionID {
+        restartSessionSubscription(sessionID)
       }
       savePaneLayout()
     } else {

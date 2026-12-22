@@ -1732,13 +1732,43 @@ async fn test_会話の起動_接続後の起動失敗は再試行を拒み端�
     let id = host.start_session_workflow(path, false).await.unwrap();
     let first = failed_start(&host, &id).await;
     std::fs::remove_file(blocker).unwrap();
+    // When
+    let retry = host.retry(&id, &first.id).await;
+    // Then
     assert!(first.agent_session_id.is_some());
     assert!(!first.can_retry);
-    assert!(host.retry(&id, &first.id).await.is_err());
+    assert!(retry.is_err());
     // When
-    host.resume_session_node(&first.id).await.unwrap();
+    host.place_session_tab(path, first.agent_session_id.as_deref().unwrap())
+        .await;
+    let mut layout = host.subscribe_workspace_pane(path).await;
+    let original = layout.snapshot().await;
     // Then
-    assert_replacement_instruction(&host, path, &id, &first).await;
+    use releashd::test_support::integration::client_protocol::wire::PaneTabKind;
+    assert_eq!(original.id, "work");
+    assert_eq!(original.active_tab.as_deref(), Some("selected"));
+    assert_eq!(original.tabs.len(), 2);
+    assert_eq!(original.tabs[0].id, "selected");
+    assert_eq!(original.tabs[0].kind, PaneTabKind::Session as i32);
+    assert_eq!(original.tabs[0].agent_session_id, first.agent_session_id);
+    assert_eq!(original.tabs[1].id, "terminal");
+    assert_eq!(original.tabs[1].kind, PaneTabKind::Terminal as i32);
+    // When
+    let mut tab = host.subscribe_session_node(&first.id).await.unwrap();
+    let access = tab.next().await.unwrap().access;
+    // Then
+    assert!(matches!(access, Some(releashd::test_support::integration::client_protocol::wire::session_tab_session::Access::Pending(_))));
+    let successor = assert_replacement_instruction(&host, path, &id, &first).await;
+    let pane = layout.change().await;
+    let mut expected = original;
+    expected.tabs[0].agent_session_id = Some(successor);
+    assert_eq!(pane, expected);
+    assert!(pane
+        .tabs
+        .iter()
+        .all(|tab| tab.agent_session_id != first.agent_session_id));
+    drop(layout);
+    drop(tab);
     host.shutdown().await.unwrap();
 }
 
@@ -1767,7 +1797,7 @@ async fn assert_replacement_instruction(
     path: &str,
     id: &str,
     first: &AcceptanceNodeExecution,
-) {
+) -> String {
     let session = wait_for_leaf_session_attachment(host, id, 1).await;
     let next = leaf_nodes(&host.execution(id).await.unwrap().unwrap())[1].clone();
     assert_ne!(first.agent_session_id.as_deref(), Some(session.as_str()));
@@ -1801,6 +1831,7 @@ async fn assert_replacement_instruction(
     ] {
         assert_eq!(received.matches(part).count(), 1, "{received}");
     }
+    session
 }
 
 #[tokio::test(flavor = "multi_thread")]

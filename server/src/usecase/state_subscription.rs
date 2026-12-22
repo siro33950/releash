@@ -8,7 +8,7 @@ pub(crate) use error::SubscriptionError;
 use parking_lot::Mutex;
 use std::sync::Arc;
 pub(crate) use target::{StateChangeSource, SubscriptionTarget, WatchRequirement};
-pub(crate) use value::StateValue;
+pub(crate) use value::{SessionTabSession, StateValue};
 
 pub trait StateSubscriptionOutput: Send + Sync {
     #[cfg(any(test, feature = "test-support"))]
@@ -66,6 +66,7 @@ pub struct StateChange {
 }
 
 pub struct ReadWorker {
+    pub(crate) publishing: Arc<tokio::sync::Mutex<()>>,
     pub usecase: StateSubscriptionUsecase,
     pub target: SubscriptionTarget,
     pub changes: tokio::sync::broadcast::Receiver<StateChange>,
@@ -76,6 +77,48 @@ pub(crate) enum ReadSignal {
     Change(StateChange),
     Periodic,
     Lagged,
+}
+
+/// 購読されている対象の値を読み直す worker の、usecase が持つ側。
+struct TargetWorker {
+    /// 手放すと、worker が止まる。
+    _cancel: tokio::sync::oneshot::Sender<()>,
+    /// 対象の値を読んでから配信するまでの排他。
+    ///
+    /// worker の読み直し（`StateSubscriptionUsecase::refresh_read`）と、すでに購読されている対象を
+    /// 読む購読の開始（`StateSubscriptionUsecase::publish_fresh`）が取る。配信する値が、前の配信より
+    /// 後に読み始めた値であるようにするためである。対象ごとに持ち、ほかの対象の読み取りを待たせない。
+    publishing: Arc<tokio::sync::Mutex<()>>,
+}
+
+/// 登録した購読。配信を始める前に手放すと、登録を戻す（`StateSubscriptionUsecase::stop_claimed`）。
+///
+/// 購読の開始が、登録の後で失敗したときと、途中で打ち切られたときに、配信の無い購読の登録を残さない
+/// ためである。配信を始めたら、[`Self::keep`] で登録を残す。
+/// 登録を戻すのは、購読の停止と同じ手順である。配信の予約を、この開始が取れたときだけ戻す。購読の停止が
+/// 先に予約を取っていれば、その停止が登録を戻しているので、何もしない。同じ登録を、2 回戻さないためである。
+#[must_use]
+struct StartedSubscription<'a> {
+    usecase: &'a StateSubscriptionUsecase,
+    client: &'a str,
+    target: &'a SubscriptionTarget,
+    delivery: &'a dyn StateSubscriptionDelivery,
+    /// 同じ対象をすでに購読している client が居て、最初の値を読まずに登録した。
+    joined: bool,
+}
+
+impl StartedSubscription<'_> {
+    fn keep(self) {
+        std::mem::forget(self);
+    }
+}
+
+impl Drop for StartedSubscription<'_> {
+    fn drop(&mut self) {
+        let _ = self
+            .usecase
+            .stop_claimed(self.client, self.target, self.delivery);
+    }
 }
 
 struct ReadStartPermit<'a> {
@@ -108,8 +151,8 @@ pub struct StateSubscriptionUsecase {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) test_repository_paths: Option<Arc<parking_lot::RwLock<Vec<String>>>>,
     watchers: Option<Arc<crate::usecase::watcher::WatcherUsecase>>,
-    workers:
-        Arc<Mutex<std::collections::HashMap<SubscriptionTarget, tokio::sync::oneshot::Sender<()>>>>,
+    session_openings: Option<Arc<crate::usecase::agent_session::AgentSessionOpeningUsecase>>,
+    workers: Arc<Mutex<std::collections::HashMap<SubscriptionTarget, TargetWorker>>>,
     starts: Arc<tokio::sync::Mutex<()>>,
     starting_target: Arc<Mutex<Option<SubscriptionTarget>>>,
     watches: Arc<Mutex<std::collections::HashMap<WatchRequirement, u64>>>,
@@ -138,6 +181,7 @@ impl StateSubscriptionUsecase {
             history_paths: vec![],
             hook_health_markers: String::new(),
             watchers: None,
+            session_openings: None,
             workers: Default::default(),
             watches: Default::default(),
             pending_watch_stops: Default::default(),
@@ -162,19 +206,120 @@ impl StateSubscriptionUsecase {
         self
     }
 
+    /// Session の配信の購読が始まったときに、AgentSession を使える状態にする usecase を持たせる。
+    pub fn with_session_openings(
+        mut self,
+        session_openings: Arc<crate::usecase::agent_session::AgentSessionOpeningUsecase>,
+    ) -> Self {
+        self.session_openings = Some(session_openings);
+        self
+    }
+
+    /// 対象 `target` の購読を始める。
+    ///
+    /// Session の配信では、最初の読み取りより前に、AgentSession を使える状態にする試みを始めるかを決める
+    /// （[`Self::begin_session_opening`]）。始めた試みを走らせるかは、購読を登録できたか
+    /// （[`Self::start_read_locked`] が成功したか）で決まる。
+    /// 登録できる前に、購読の開始が失敗するか、打ち切られると、始めた試みは、走らずに取り消される
+    /// （`BegunAgentSessionOpening`）。登録できたら、試みは、必ず走る（`RegisteredAgentSessionOpening`）。
+    /// 最初の値を読めなかったときも、その失敗を配信できれば、購読は登録され、試みは走る。
+    /// 試みを始めるかを決めてから、走らせるか取り消すかが決まるまでは、開始と停止を直列にする排他
+    /// （`starts`）のなかで行う。同じ Session の別の購読の開始が、試みを始めるかを決めるときに在る試みは、
+    /// 走ると決まった試みだけである。
+    /// 試みを走らせるのは、最初の値を配信して、配信を始めた後である。試みが走っていることを表す値を、
+    /// 結末より先に配信するためである。
+    /// 登録した購読は、配信を始める前に、購読の開始が失敗するか、打ち切られると、戻す
+    /// （[`StartedSubscription`]）。このときも、走ると決まった試みは、走る。購読を始めた直後に止めたときと
+    /// 同じである。
+    /// Session の配信の購読が、同じ対象をすでに購読している client に合流したときは、配信を始める前に、
+    /// 今の値を読んで配信する（[`Self::publish_fresh`]）。配信に保存されている値は、始めた試みより前の値で
+    /// あり得るためである。この読み取りは、`starts` を手放してから行う。ほかの対象の開始と停止を、この
+    /// 読み取りで待たせないためである。購読は登録してあるので、そのあいだに、対象が購読されていない対象に
+    /// なることは無い。
     pub async fn start_subscription(
         &self,
         client: &str,
         target: &SubscriptionTarget,
         delivery: &dyn StateSubscriptionDelivery,
     ) -> Result<(), StateReadError> {
-        let _start = self.starts.lock().await;
-        self.start_read_locked(client, target).await?;
-        if let Err(error) = delivery.start() {
-            let _ = self.stop(client, target);
-            return Err(error);
+        let start = self.starts.lock().await;
+        let opening = self.begin_session_opening(target);
+        let started = self.start_read_locked(client, target, delivery).await?;
+        let _opening =
+            opening.map(crate::usecase::agent_session::BegunAgentSessionOpening::registered);
+        if started.joined && matches!(target, SubscriptionTarget::SessionTab(_)) {
+            drop(start);
+            self.publish_fresh(target).await?;
         }
+        delivery.start()?;
+        started.keep();
         Ok(())
+    }
+
+    /// すでに購読されている対象 `target` の今の値を読んで、購読しているすべての client に配信する。
+    ///
+    /// 読んでから配信するまで、その対象の worker と同じ排他を取る（`TargetWorker::publishing`）。worker が
+    /// 先に読み始めていた値が、ここで読んだ値より後に配信されないようにするためである。
+    /// 配信するのは、読み終えたときの worker が、排他を取った worker と同じときだけである。worker は、
+    /// 対象の最後の購読が止まると外れ、次の最初の購読で作り直される。読むあいだに、購読が止まって
+    /// 作り直されたときは、読んだ値を配信しない。作り直した後の購読に、それより前に読んだ値を配信しない
+    /// ためである。worker が同じかを確かめてから配信し終えるまで、worker の表の排他を持つ。そのあいだに、
+    /// worker の取り外しと登録は進まない。worker が居ないときは、読まない。
+    async fn publish_fresh(&self, target: &SubscriptionTarget) -> Result<(), StateReadError> {
+        let convert = StateReadError::from_error;
+        let reads = self
+            .reads
+            .clone()
+            .ok_or_else(|| convert(SubscriptionError::UnknownTarget))?;
+        let Some(publishing) = self.publishing(target) else {
+            return Ok(());
+        };
+        let _held = publishing.clone().lock_owned().await;
+        let value = reads.read(target).await;
+        self.publish_current(target, &publishing, value)
+            .map_err(convert)
+    }
+
+    fn publish_current(
+        &self,
+        target: &SubscriptionTarget,
+        publishing: &Arc<tokio::sync::Mutex<()>>,
+        value: Result<StateValue, StateReadError>,
+    ) -> Result<(), SubscriptionError> {
+        let Some(_worker) = self.lock_current_worker(target, publishing) else {
+            return Ok(());
+        };
+        self.publish_read(target, value, false)
+    }
+
+    fn lock_current_worker(
+        &self,
+        target: &SubscriptionTarget,
+        publishing: &Arc<tokio::sync::Mutex<()>>,
+    ) -> Option<
+        parking_lot::MutexGuard<'_, std::collections::HashMap<SubscriptionTarget, TargetWorker>>,
+    > {
+        let workers = self.workers.lock();
+        if !Arc::ptr_eq(&workers.get(target)?.publishing, publishing) {
+            return None;
+        }
+        Some(workers)
+    }
+
+    /// Session の配信（`SessionTab`）の購読が始まるときに、AgentSession を使える状態にする試みを始めるかを
+    /// 決める（`AgentSessionOpeningUsecase::begin`）。そのほかの対象では、None を返す。
+    ///
+    /// 呼ぶのは、最初の読み取りより前である。最初に配信する値が、始めた試みを表すようにするためである。
+    /// 同じ対象をすでに購読している client が居ても呼ぶ。始めるかは、試みの記録が決める。
+    /// 試みは裏で走るので、購読の開始と停止を待たせない。
+    fn begin_session_opening(
+        &self,
+        target: &SubscriptionTarget,
+    ) -> Option<crate::usecase::agent_session::BegunAgentSessionOpening> {
+        match (&self.session_openings, target) {
+            (Some(openings), SubscriptionTarget::SessionTab(id)) => openings.begin(id),
+            _ => None,
+        }
     }
 
     pub async fn stop_subscription(
@@ -184,6 +329,19 @@ impl StateSubscriptionUsecase {
         delivery: &dyn StateSubscriptionDelivery,
     ) -> Result<(), SubscriptionError> {
         let _start = self.starts.lock().await;
+        self.stop_claimed(client, target, delivery)
+    }
+
+    /// 配信 `delivery` の予約を取れたときだけ、その購読の登録を戻す（[`stop_delivery`]）。
+    ///
+    /// 購読の停止と、配信を始める前に終わった購読の開始（[`StartedSubscription`]）の、どちらも、この手順で
+    /// 登録を戻す。予約を取れるのは 1 回だけなので、同じ登録を 2 回戻さない。
+    fn stop_claimed(
+        &self,
+        client: &str,
+        target: &SubscriptionTarget,
+        delivery: &dyn StateSubscriptionDelivery,
+    ) -> Result<(), SubscriptionError> {
         stop_delivery(
             delivery,
             || self.stop(client, target),
@@ -191,18 +349,29 @@ impl StateSubscriptionUsecase {
         )
     }
 
-    async fn start_read_locked(
-        &self,
-        client: &str,
-        target: &SubscriptionTarget,
-    ) -> Result<(), StateReadError> {
+    /// 最初の値を読み、購読を登録して、読んだ値を配信する。返すのは、登録した購読である。
+    ///
+    /// 同じ対象をすでに購読している client が居れば、読まずに登録だけをする
+    /// （[`StartedSubscription::joined`]）。配信に保存されている値が、この購読の最初の値になる。
+    async fn start_read_locked<'a>(
+        &'a self,
+        client: &'a str,
+        target: &'a SubscriptionTarget,
+        delivery: &'a dyn StateSubscriptionDelivery,
+    ) -> Result<StartedSubscription<'a>, StateReadError> {
         let convert = StateReadError::from_error;
         let reads = self
             .reads
             .clone()
             .ok_or_else(|| convert(SubscriptionError::UnknownTarget))?;
         if self.join_active(client, target).map_err(convert)? {
-            return Ok(());
+            return Ok(StartedSubscription {
+                usecase: self,
+                client,
+                target,
+                delivery,
+                joined: true,
+            });
         }
         *self.starting_target.lock() = Some(target.clone());
         let _permit = ReadStartPermit {
@@ -218,24 +387,36 @@ impl StateSubscriptionUsecase {
         if let Err(error) = self.start(client, target) {
             return Err(convert(error));
         }
+        let started = StartedSubscription {
+            usecase: self,
+            client,
+            target,
+            delivery,
+            joined: false,
+        };
         let failures = self.reconcile_watches();
         self.apply_watch_failures(target, failures).await;
         if !self.clients.lock().contains_key(client) {
             return Err(convert(SubscriptionError::StreamEnded));
         }
-        if let Err(error) = self.publish_read(target, value, true) {
-            let _ = self.stop(client, target);
-            return Err(convert(error));
-        }
+        self.publish_read(target, value, true).map_err(convert)?;
         let mut workers = self.workers.lock();
         if workers.contains_key(target) {
-            return Ok(());
+            return Ok(started);
         }
         let (cancel, cancelled) = tokio::sync::oneshot::channel();
-        workers.insert(target.clone(), cancel);
+        let publishing = Arc::new(tokio::sync::Mutex::new(()));
+        workers.insert(
+            target.clone(),
+            TargetWorker {
+                _cancel: cancel,
+                publishing: publishing.clone(),
+            },
+        );
         if self
             .driver
             .send(ReadWorker {
+                publishing,
                 usecase: self.clone(),
                 target: target.clone(),
                 changes,
@@ -245,15 +426,24 @@ impl StateSubscriptionUsecase {
         {
             workers.remove(target);
             drop(workers);
-            let _ = self.stop(client, target);
             return Err(convert(SubscriptionError::StreamEnded));
         }
-        Ok(())
+        drop(workers);
+        Ok(started)
+    }
+
+    /// 対象 `target` の値を読んでから配信するまでの排他を返す。worker が居なければ None を返す。
+    fn publishing(&self, target: &SubscriptionTarget) -> Option<Arc<tokio::sync::Mutex<()>>> {
+        self.workers
+            .lock()
+            .get(target)
+            .map(|worker| worker.publishing.clone())
     }
 
     pub(crate) async fn refresh_read(
         &self,
         target: &SubscriptionTarget,
+        publishing: &Arc<tokio::sync::Mutex<()>>,
         signal: ReadSignal,
         changes: &mut tokio::sync::broadcast::Receiver<StateChange>,
     ) {
@@ -295,6 +485,10 @@ impl StateSubscriptionUsecase {
                 Err(TryRecvError::Empty | TryRecvError::Closed) => break,
             }
         }
+        let _held = publishing.lock().await;
+        if self.lock_current_worker(target, publishing).is_none() {
+            return;
+        }
         let reads = self.reads.as_ref().expect("subscription reads");
         let refresh = if refresh_external {
             reads.refresh_external(target).await
@@ -309,7 +503,7 @@ impl StateSubscriptionUsecase {
             Err(error) => Err(error),
         };
         self.apply_watch_failures(target, failures).await;
-        let publication = self.publish_read(target, result, false);
+        let publication = self.publish_current(target, publishing, result);
         if let Err(error) = publication {
             log::error!("State publication failed: {error}");
         }
@@ -434,7 +628,7 @@ impl StateSubscriptionUsecase {
         }
         let mut workers = self.workers.lock();
         let active = self.active_targets();
-        workers.retain(|target, _cancel| {
+        workers.retain(|target, _worker| {
             if active.contains(target) {
                 true
             } else {

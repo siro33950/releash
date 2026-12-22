@@ -325,3 +325,83 @@ async fn test_node起動再試行_restartとstartに共通の20秒期限を適�
         assert!(store.records(target).is_empty());
     }
 }
+
+#[tokio::test]
+async fn test_起動の再試行_同じ実行木の対象だけを待ち打ち切りでも待機を終える() {
+    // Given
+    let (progress, _) = super::super::test_helpers::lost_session();
+    let origin = failed("one");
+    let id = origin.id.clone();
+    progress
+        .schedule_startup_retries("tree", "/repo", vec![origin])
+        .await;
+    // When
+    let other_tree = futures_util::poll!(Box::pin(progress.wait_startup_retries("other", &id)));
+    let other_node = futures_util::poll!(Box::pin(
+        progress.wait_startup_retries("tree", &failed("two").id)
+    ));
+    let wait = progress.wait_startup_retries("tree", &id);
+    tokio::pin!(wait);
+    let pending = futures_util::poll!(&mut wait).is_pending();
+    progress
+        .startup_retries
+        .lock()
+        .await
+        .values()
+        .next()
+        .unwrap()
+        .handle
+        .abort();
+    let completed = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        wait.await;
+        progress.wait_startup_retries("tree", &id).await;
+    })
+    .await;
+    // Then
+    assert!(other_tree.is_ready());
+    assert!(other_node.is_ready());
+    assert!(pending);
+    assert!(completed.is_ok());
+    // When
+    progress
+        .schedule_startup_retries("next", "/repo", vec![failed("two")])
+        .await;
+    let retained = progress
+        .startup_retries
+        .lock()
+        .await
+        .values()
+        .any(|task| task.execution_id == "tree" && task.handle.is_finished());
+    progress.shutdown_startup_retries().await;
+    // Then
+    assert!(retained);
+    assert!(progress.startup_retries.lock().await.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_起動の再試行_同じ起動で失敗した別のnodeの再試行も終わるまで待つ() {
+    // Given
+    let (progress, _) = super::super::test_helpers::lost_session();
+    let mut first = failed("first");
+    first.kind = Failure::Technical(TechnicalFailureNature::Other);
+    let second = failed("second");
+    let first_id = first.id.clone();
+    let second_id = second.id.clone();
+    progress
+        .schedule_startup_retries("tree", "/repo", vec![first, second])
+        .await;
+    // When
+    let wait = progress.wait_startup_retries("tree", &first_id);
+    tokio::pin!(wait);
+    let before = futures_util::poll!(&mut wait);
+    tokio::task::yield_now().await;
+    let after = futures_util::poll!(&mut wait);
+    let other = futures_util::poll!(Box::pin(progress.wait_startup_retries("tree", &second_id)));
+    progress.shutdown_startup_retries().await;
+    let completed = futures_util::poll!(&mut wait);
+    // Then
+    assert!(completed.is_ready());
+    assert!(before.is_pending());
+    assert!(after.is_pending());
+    assert!(other.is_pending());
+}

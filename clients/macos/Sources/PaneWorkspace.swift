@@ -2,8 +2,6 @@ import Bonsplit
 import SwiftUI
 
 @MainActor @Observable final class PaneWorkspace: @preconcurrency BonsplitDelegate {
-  var sessionOpenFailures: [TabID: String] = [:]
-  var sessionOpenRequests: [TabID: UUID] = [:]
   var sessionSnapshots: [TabID: Releash_Client_V1_SessionTabSnapshot] = [:]
   var renamingSession: Releash_Client_V1_SessionTabSnapshot?
   var archivingSession: Releash_Client_V1_SessionTabSnapshot?
@@ -325,10 +323,6 @@ import SwiftUI
     }
   }
 
-  func requestedSession(_ id: TabID, nodeID: String) -> Bool {
-    pendingSessionTabs[nodeID] == id && tabs[id.id.uuidString]?.nodeID == nodeID
-  }
-
   @discardableResult
   func openPendingSession(id nodeID: String, title: String) -> TabID? {
     pendingSessionTabs = pendingSessionTabs.filter { controller.allTabIds.contains($0.value) }
@@ -371,8 +365,6 @@ import SwiftUI
   }
 
   func splitTabBar(_ controller: BonsplitController, didCloseTab id: TabID, fromPane pane: PaneID) {
-    sessionOpenFailures[id] = nil
-    sessionOpenRequests[id] = nil
     fileDrafts[id] = nil
     tabs.removeValue(forKey: id.id.uuidString)
     pendingSessionTabs = pendingSessionTabs.filter { $0.value != id }
@@ -530,7 +522,8 @@ struct WorkspacePaneView: View {
       {
         SessionTabPane(
           model: model, tabID: tab.id, sessionID: sessionID,
-          focused: model.panes.isFocused(tab.id, in: pane)
+          focused: model.panes.isFocused(tab.id, in: pane),
+          selected: model.panes.controller.selectedTab(inPane: pane)?.id == tab.id
         ).id(sessionID)
       } else if model.layoutLoaded, let value = model.panes.tab(tab.id), let nodeID = value.nodeID,
         let path = model.selectedWorktree, value.kind == .session || value.kind == .command

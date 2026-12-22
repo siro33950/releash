@@ -12,6 +12,8 @@ pub enum AgentSessionLifecycleUsecaseError {
     StorageUnavailable,
     Launch(crate::domain::agent_session::ProviderAgentLaunchGatewayError),
     Terminal(crate::domain::agent_session::ProviderAgentTerminalGatewayError),
+    /// Session のタブ配置を変えられなかった。
+    SessionTabs(crate::domain::workspace_state::WorkspaceStateError),
     Corrupt,
 }
 
@@ -26,7 +28,10 @@ impl AgentSessionLifecycleUsecaseError {
             )
             | Self::Terminal(
                 crate::domain::agent_session::ProviderAgentTerminalGatewayError::Technical(failure),
-            ) => Some(failure),
+            )
+            | Self::SessionTabs(crate::domain::workspace_state::WorkspaceStateError::Technical(
+                failure,
+            )) => Some(failure),
             Self::Workflow(_)
             | Self::Store(_)
             | Self::NotFound
@@ -35,6 +40,10 @@ impl AgentSessionLifecycleUsecaseError {
             | Self::Conflict(_)
             | Self::StorageUnavailable
             | Self::Corrupt
+            | Self::SessionTabs(
+                crate::domain::workspace_state::WorkspaceStateError::InvalidLayout
+                | crate::domain::workspace_state::WorkspaceStateError::VersionConflict,
+            )
             | Self::Launch(
                 crate::domain::agent_session::ProviderAgentLaunchGatewayError::InvalidInput,
             )

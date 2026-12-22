@@ -418,9 +418,10 @@ final class SessionHistoryViewTests: IntegrationTestCase {
       http.state.withLock {
         $0.history.items.items = [candidate("再開する相談")]
         $0.sessionTabs["agent-session"] = .with {
-          $0.session.id = "agent-session"
-          $0.session.workspaceWorktreePath = "/repo"
-          $0.session.availability = .paused
+          $0.session.item.id = "agent-session"
+          $0.session.item.workspaceWorktreePath = "/repo"
+          $0.session.item.availability = .paused
+          $0.session.pending = .init()
           $0.node.title = "再開する相談"
         }
       }

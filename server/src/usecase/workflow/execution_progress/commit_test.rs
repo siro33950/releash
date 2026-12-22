@@ -288,3 +288,39 @@ async fn test_会話の再開_停止処理が終わってから同じsessionの�
     assert_eq!(*gateway.process_calls.lock().unwrap(), ["stop", "resume"]);
     assert_eq!(*gateway.targets.lock().unwrap(), [first]);
 }
+
+#[tokio::test]
+async fn test_会話の停止_正常終了でも異常終了でも同じ会話を待つ両方の呼び出しが進む() {
+    use std::sync::atomic::Ordering;
+    for panic in [false, true] {
+        // Given
+        let (progress, gateway) = super::super::test_helpers::lost_session();
+        gateway.block_stop.store(true, Ordering::SeqCst);
+        gateway.panic_stop.store(panic, Ordering::SeqCst);
+        progress
+            .spawn_session_stops(vec![NewlyTerminalSession {
+                agent_session_id: "agent".into(),
+                node_execution_id: NodeExecutionId::new("node".into()).unwrap(),
+            }])
+            .await;
+        gateway.blocked.notified().await;
+        // When
+        let first = progress.wait_session_stop("agent");
+        let second = progress.wait_session_stop("agent");
+        tokio::pin!(first, second);
+        let a = futures_util::poll!(&mut first);
+        let b = futures_util::poll!(&mut second);
+        gateway.release.notify_one();
+        let completed = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            tokio::join!(first, second)
+        })
+        .await;
+        // Then
+        assert!(a.is_pending() && b.is_pending());
+        assert!(completed.is_ok());
+        assert_eq!(
+            gateway.process_calls.lock().unwrap().contains(&"stop"),
+            !panic
+        );
+    }
+}

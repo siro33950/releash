@@ -151,6 +151,7 @@ impl From<&crate::domain::workflow::error::WorkflowError> for Failure {
             E::IncompatibleStoredEvent(_)
             | E::InvalidState(_)
             | E::SessionResumeRejected(_)
+            | E::RestartedAttemptNotStarted(_)
             | E::AgentSessionRejected(_) => Failure::Business(BusinessFailure::Other),
             E::Validation(_) | E::NoNodes | E::Diagnostics(_) => {
                 Failure::Business(BusinessFailure::Other)
@@ -316,6 +317,7 @@ impl From<&crate::usecase::agent_session::AgentSessionLifecycleUsecaseError> for
             E::Store(error) | E::Conflict(error) => Self::from(error),
             E::Launch(error) => Self::from(error),
             E::Terminal(error) => Self::from(error),
+            E::SessionTabs(error) => Self::from(error),
             E::NotFound | E::InvalidOperation | E::ProviderUnavailable => {
                 Self::Business(BusinessFailure::Other)
             }

@@ -175,7 +175,7 @@ impl crate::usecase::agent_session::AgentSessionExecutionTreeLifecycle
         tree_id: &str,
         session_id: &str,
     ) -> Result<
-        crate::domain::workflow::entities::workflow_execution::SessionResumeOwner,
+        crate::usecase::agent_session::SessionResumeOutcome,
         crate::domain::workflow::WorkflowError,
     > {
         let target = self.target().map_err(RegistrarError::workflow)?;

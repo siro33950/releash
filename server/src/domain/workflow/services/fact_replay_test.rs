@@ -2299,7 +2299,7 @@ mod process_observation_tests {
             let view = fold.view().unwrap();
             // Then
             assert_eq!(
-                view.runtime_failure_reasons.get(TREE).map(String::as_str),
+                view.runtime_failure_reasons.get(TREE).map(AsRef::as_ref),
                 Some(reason)
             );
             assert_eq!(
@@ -2392,7 +2392,7 @@ mod process_observation_tests {
         // Then
         let view = fold.view().unwrap();
         assert_eq!(
-            view.runtime_failure_reasons.get(TREE).map(String::as_str),
+            view.runtime_failure_reasons.get(TREE).map(AsRef::as_ref),
             Some("activation failed")
         );
         assert_eq!(
@@ -2408,7 +2408,18 @@ mod process_observation_tests {
         )
         .unwrap();
         // Then
-        assert!(fold.view().unwrap().runtime_failure_reasons.is_empty());
+        let attached_view = fold.view().unwrap();
+        assert!(attached_view.runtime_failure_reasons.is_empty());
+        assert_eq!(
+            attached_view
+                .aggregate
+                .ensure_restarted_attempt_started(&test_execution_id(TREE)),
+            Err(
+                crate::domain::workflow::WorkflowError::RestartedAttemptNotStarted(
+                    "activation failed".into()
+                )
+            )
+        );
         assert_eq!(
             fold.view().unwrap(),
             fold_execution_tree(TREE, &log.records).unwrap().unwrap()
@@ -2432,7 +2443,7 @@ mod process_observation_tests {
         // Then
         let view = fold.view().unwrap();
         assert_eq!(
-            view.runtime_failure_reasons.get(TREE).map(String::as_str),
+            view.runtime_failure_reasons.get(TREE).map(AsRef::as_ref),
             Some("activation failed after completion")
         );
         assert_eq!(
@@ -2788,6 +2799,45 @@ fn test_終端事実_定義の変更や後続の事実に依存せず最初の�
             .all(|node| !node.status.is_active()));
         assert!(tree.aggregate.advances_to_apply(&[]).is_empty());
     }
+}
+
+#[test]
+fn test_再試行の復元_タブの引き継ぎと投影が同じ先行実行を参照する() {
+    // Given
+    let mut log = FactLog::new();
+    let root = meta("root", None, "main", NodeKindName::Sequence, 1);
+    let old = meta("old", Some("root"), "work", NodeKindName::Session, 1);
+    let new = meta("new", Some("root"), "work", NodeKindName::Session, 2);
+    log.push(
+        root.clone(),
+        started_root(TreeRootFact {
+            launched_as: ExecutionTreeLaunch::Workflow,
+            ..session_root().without_definition()
+        }),
+    );
+    log.push_child(
+        old.clone(),
+        ExecutionParentRef::sequence_child(test_execution_id("root")),
+    );
+    log.push(old.clone(), attached("previous"));
+    log.push(old, NodeFact::RetryRequested);
+    log.push_child(
+        new,
+        ExecutionParentRef::sequence_child(test_execution_id("root")),
+    );
+    log.push(root, NodeFact::ExecutionCompleted);
+    // When
+    let tree = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
+    let successor = test_execution_id("new");
+    let predecessors = predecessors_by_successor(tree.aggregate.node_executions());
+    let sessions = tree.aggregate.superseded_sessions(&successor);
+    // Then
+    assert_eq!(predecessors[&successor].as_str(), "old");
+    assert_eq!(
+        tree.aggregate.connected_session(predecessors[&successor]),
+        Some("previous")
+    );
+    assert_eq!(sessions, ["previous"]);
 }
 
 #[test]

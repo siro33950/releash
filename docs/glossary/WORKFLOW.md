@@ -175,9 +175,10 @@ Session が専用の隔離 worktree を持つ場合は、フォルダがなく�
 Node の詳細には、押せない状態で Retry が表示される。
 利用者がその行から Terminal を開くと、サーバは次の段落にある、会話の記録か作業場所がない場合の規則に従って再開方法を決める。
 
+Terminal を開くときとは、`docs/glossary/DOMAIN.md` の「Session の会話とプロセス」が定めるとおり、client が Session のタブを表示して、その Session の配信の購読を始めるときである。
 利用者が Terminal を開いたときに provider の会話の記録か作業場所がなければ、サーバは実行中の実行木の未完了 Node に限り、新しい attempt で最初の指示を送る。
 ただし、Session が親や実行木の worktree を使い、その worktree が失われている場合は、新しい attempt でも作業場所を確保できない。
-この場合、サーバは新しい attempt を作らず、Terminal に会話を再開できないことを表示する。
+この場合、サーバは新しい attempt を作らず、Session のタブが、Session を開けなかったことと、その理由を表示する。
 利用者が worktree を戻して Terminal を開くと、サーバはその時点の会話の記録と worktree の有無で再開方法を決め直す。
 
 ### Fanout

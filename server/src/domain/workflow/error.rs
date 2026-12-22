@@ -28,6 +28,9 @@ pub enum WorkflowError {
     SessionResumeRejected(
         crate::domain::workflow::entities::workflow_execution::SessionResumeRejection,
     ),
+    /// 実行木が、Session の再開で置き換えた attempt の起動の失敗を、記録している。
+    /// 中身は、実行木が記録した失敗の理由である。
+    RestartedAttemptNotStarted(String),
 }
 
 /// 技術的な失敗の中身。失敗を生んだ外側が作り、応答や失敗の記録に変える外側が読む。
@@ -119,6 +122,7 @@ impl std::fmt::Display for WorkflowError {
                 write!(f, "unauthorized_approval_target: {msg}")
             }
             Self::SessionResumeRejected(rejection) => write!(f, "invalid_state: {rejection}"),
+            Self::RestartedAttemptNotStarted(reason) => write!(f, "invalid_state: {reason}"),
         }
     }
 }

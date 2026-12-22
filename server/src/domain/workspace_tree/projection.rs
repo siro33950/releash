@@ -197,7 +197,7 @@ pub fn runtime_snapshot_nodes(
             .get(&runtime.id)
             .filter(|_| session_not_attached)
         {
-            node.error_reason = Some(reason.clone());
+            node.error_reason = Some(reason.to_string());
         }
     }
     let archive_stops_process = node_executions

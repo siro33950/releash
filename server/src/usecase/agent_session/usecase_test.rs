@@ -308,6 +308,89 @@ mod memory_tests {
     }
 
     #[tokio::test]
+    async fn test_再開中の停止_保存後もタブを保ち置換しなかったときだけ閉じる() {
+        use crate::domain::agent_session::aggregates::{
+            AgentSessionAccess, AgentSessionOpenFailure,
+        };
+        use crate::domain::agent_session::{
+            aggregates::AgentSessionOpenOutcome, repository::VersionedAgentSession,
+        };
+        use crate::domain::workspace_state::WorkspaceStateError;
+        use crate::domain::workspace_state::{WorkspaceState, WorkspaceStateRepository};
+        use crate::usecase::agent_session::AgentSessionLifecycleUsecaseError;
+        use crate::usecase::workspace_state::test_support::MemoryWorkspaceStateRepository;
+        for (replaced, fail) in [(true, false), (false, false), (false, true)] {
+            // Given
+            let repository = Arc::new(FailingSaveRepository::new(session()));
+            repository
+                .save_success
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            let tabs = Arc::new(MemoryWorkspaceStateRepository::default());
+            let mut opened = WorkspaceState::default();
+            opened.add_session_tab("session", "session", None, &[]);
+            tabs.save(
+                "/repo",
+                opened.clone(),
+                crate::domain::local_event::StreamVersion::zero(),
+            )
+            .await
+            .unwrap();
+            let sessions = tab_usecase(repository.clone(), tabs.clone());
+            let trial = sessions.begin_opening("session").unwrap();
+            let started = sessions.start_opening(&trial);
+            let mut changed = repository.snapshot().session().clone();
+            changed
+                .associate_provider_session("provider", None)
+                .unwrap();
+            changed.observe_provider_process_exit(Some(0));
+            // When
+            sessions
+                .save_if_changed(VersionedAgentSession::restored(changed, 1), "exit")
+                .await
+                .unwrap();
+            // Then
+            assert_eq!(tabs.read("/repo").await.unwrap().1, Some(opened.clone()));
+            // When
+            if fail {
+                *tabs.next_save_error.lock() = Some(WorkspaceStateError::InvalidLayout);
+            }
+            sessions
+                .conclude_opening(
+                    &trial,
+                    Ok(if replaced {
+                        AgentSessionOpenOutcome::Restarted
+                    } else {
+                        AgentSessionOpenOutcome::Attached
+                    }),
+                )
+                .await;
+            // Then
+            assert!(started);
+            if fail {
+                assert_eq!(
+                    sessions.opening_access(
+                        "session",
+                        crate::domain::agent_session::aggregates::AgentSessionAvailability::Paused
+                    ),
+                    AgentSessionAccess::Failed(AgentSessionOpenFailure::Procedure(
+                        AgentSessionLifecycleUsecaseError::SessionTabs(
+                            WorkspaceStateError::InvalidLayout
+                        )
+                    ))
+                );
+            }
+            assert_eq!(
+                tabs.read("/repo").await.unwrap().1,
+                Some(if replaced || fail {
+                    opened
+                } else {
+                    WorkspaceState::default()
+                })
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn test_session保存_保存した事実だけ追従しタブ保存失敗でもsession保存は成功する() {
         use crate::domain::agent_session::repository::VersionedAgentSession;
         use crate::domain::workspace_state::{
@@ -322,7 +405,7 @@ mod memory_tests {
                 .store(save_success, std::sync::atomic::Ordering::SeqCst);
             let tabs = Arc::new(MemoryWorkspaceStateRepository::default());
             let mut opened = WorkspaceState::default();
-            opened.add_session_tab("session", "session", None);
+            opened.add_session_tab("session", "session", None, &[]);
             tabs.save(
                 "/repo",
                 opened.clone(),
@@ -379,7 +462,7 @@ mod memory_tests {
             ),
         );
         let mut opened = WorkspaceState::default();
-        opened.add_session_tab("session", "session", None);
+        opened.add_session_tab("session", "session", None, &[]);
         tabs.save(
             "/repo",
             opened.clone(),
@@ -420,7 +503,7 @@ mod memory_tests {
                 }
                 let tabs = Arc::new(crate::usecase::workspace_state::test_support::MemoryWorkspaceStateRepository::default());
                 let mut opened = WorkspaceState::default();
-                opened.add_session_tab("session", "session", None);
+                opened.add_session_tab("session", "session", None, &[]);
                 tabs.save(
                     "/repo",
                     opened.clone(),
@@ -473,7 +556,7 @@ mod memory_tests {
             ),
         );
         let mut opened = WorkspaceState::default();
-        opened.add_session_tab("session", "session", None);
+        opened.add_session_tab("session", "session", None, &[]);
         tabs.save(
             "/repo",
             opened.clone(),
@@ -512,7 +595,7 @@ mod memory_tests {
             ),
         );
         let mut opened = WorkspaceState::default();
-        opened.add_session_tab("session", "session", None);
+        opened.add_session_tab("session", "session", None, &[]);
         tabs.save(
             "/repo",
             opened,
@@ -562,7 +645,7 @@ mod memory_tests {
             let saved = tabs.read("/repo").await.unwrap().1;
             if result == AgentSessionRecoveryResult::Succeeded {
                 let mut expected = WorkspaceState::default();
-                expected.add_session_tab("session", "session", None);
+                expected.add_session_tab("session", "session", None, &[]);
                 assert_eq!(saved, Some(expected));
                 assert_eq!(repository.snapshot().revision(), 2);
             } else {

@@ -18,7 +18,10 @@ use crate::usecase::workflow::work_failure_error;
 
 pub(super) struct StartupRetryTask {
     execution_id: String,
+    /// この再試行が起動し直す、起動に失敗した NodeExecution。
+    origins: Vec<NodeExecutionId>,
     cancel: tokio::sync::watch::Sender<bool>,
+    finished: tokio::sync::watch::Receiver<()>,
     handle: tokio::task::JoinHandle<()>,
 }
 
@@ -208,7 +211,10 @@ impl ExecutionProgressUsecase {
             let execution_id = execution_id.to_string();
             let worktree_path = worktree_path.to_string();
             let owner = execution_id.clone();
+            let origins = failed.iter().map(|failure| failure.id.clone()).collect();
+            let (running, finished) = tokio::sync::watch::channel(());
             let handle = tokio::spawn(async move {
+                let _running = running;
                 let retry = StartupRetry {
                     usecase: &usecase,
                     execution_id: &execution_id,
@@ -240,7 +246,9 @@ impl ExecutionProgressUsecase {
                 task_id,
                 StartupRetryTask {
                     execution_id: owner,
+                    origins,
                     cancel,
+                    finished,
                     handle,
                 },
             );
@@ -288,14 +296,31 @@ impl ExecutionProgressUsecase {
 
     #[cfg(feature = "test-support")]
     pub async fn test_wait_startup_retries(&self) {
+        self.wait_startup_retries_where(|_| true).await;
+    }
+
+    /// 実行木 `execution_id` の NodeExecution `origin` の起動に失敗して始まった再試行が走っていれば、
+    /// 終わるまで待つ。再試行は、1 回の起動（`start_nodes`）で失敗した NodeExecution をまとめて起動し直し、
+    /// 最後に残った失敗を 1 度だけ記録する。待つのは、`origin` を含む再試行の全体である。同じ起動で
+    /// 失敗した、ほかの NodeExecution の起動し直しも、終わるまで待つ。ほかの起動で始まった再試行は待たない。
+    /// `origin` の起動（`start_nodes`）が戻った後で呼ぶ。再試行は、起動が戻る前に登録される。
+    pub(crate) async fn wait_startup_retries(&self, execution_id: &str, origin: &NodeExecutionId) {
+        self.wait_startup_retries_where(|task| {
+            task.execution_id == execution_id && task.origins.contains(origin)
+        })
+        .await;
+    }
+
+    /// `awaited` が選ぶ再試行が走っていれば、どれも終わるまで待つ。
+    async fn wait_startup_retries_where(&self, awaited: impl Fn(&StartupRetryTask) -> bool) {
         loop {
             let completion = self
                 .startup_retries
                 .lock()
                 .await
                 .values()
-                .next()
-                .map(|task| task.cancel.subscribe());
+                .find(|task| awaited(task) && task.finished.has_changed().is_ok())
+                .map(|task| task.finished.clone());
             let Some(mut completion) = completion else {
                 break;
             };

@@ -185,9 +185,10 @@ final class PaneOpenAcceptanceTests: IntegrationTestCase {
         ("agent-session", "Accepted Session"), ("workflow-session", "Workflow Session"),
       ] {
         state.sessionTabs[id] = .with {
-          $0.session.id = id
-          $0.session.workspaceWorktreePath = "/repo/a"
-          $0.session.availability = .open
+          $0.session.item.id = id
+          $0.session.item.workspaceWorktreePath = "/repo/a"
+          $0.session.item.availability = .open
+          $0.session.ready = .init()
           $0.node.id = id == "agent-session" ? "session-tree" : "workflow-execution"
           $0.node.title = title
           $0.node.content.session.sessionID = id

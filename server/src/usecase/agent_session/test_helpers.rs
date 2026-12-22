@@ -231,8 +231,7 @@ pub fn provider_runtime(
 pub struct RecordingStartedExecutionTrees {
     pub operation_lock: Arc<tokio::sync::Mutex<()>>,
     pub tree_ids: Mutex<Vec<String>>,
-    pub resume_owner:
-        Option<crate::domain::workflow::entities::workflow_execution::SessionResumeOwner>,
+    pub resume_outcome: Option<crate::usecase::agent_session::SessionResumeOutcome>,
     pub resume_requests: Mutex<Vec<(String, String)>>,
     pub failure: Option<StartedExecutionTreeRegistrationError>,
 }
@@ -288,18 +287,18 @@ impl crate::usecase::agent_session::agent_session_launch::AgentSessionExecutionT
         tree_id: &str,
         session_id: &str,
     ) -> Result<
-        crate::domain::workflow::entities::workflow_execution::SessionResumeOwner,
+        crate::usecase::agent_session::SessionResumeOutcome,
         crate::domain::workflow::WorkflowError,
     > {
-        use crate::domain::workflow::entities::workflow_execution::SessionResumeOwner;
+        use crate::usecase::agent_session::SessionResumeOutcome;
         self.resume_requests
             .lock()
             .unwrap()
             .push((tree_id.into(), session_id.into()));
         Ok(self
-            .resume_owner
+            .resume_outcome
             .clone()
-            .unwrap_or(SessionResumeOwner::AgentSession))
+            .unwrap_or(SessionResumeOutcome::LeftToAgentSession))
     }
 
     async fn restore_execution_tree(
@@ -955,3 +954,128 @@ pub fn idempotent_launch_request(caller_request_id: &str) -> AgentSessionLaunchR
 }
 
 pub use crate::domain::agent_session::test_helpers::{session_location, workflow_location};
+
+#[cfg(test)]
+pub(crate) struct ResumeFixture {
+    pub repository: Arc<FailingSaveRepository>,
+    pub sessions: Arc<AgentSessionUsecase>,
+    pub lifecycle: super::AgentSessionLifecycleUsecase,
+    pub trees: Arc<RecordingStartedExecutionTrees>,
+    pub launches: Arc<RecordingLaunchGateway>,
+    pub terminal: Arc<BlockingLaunchTerminal>,
+}
+
+#[cfg(test)]
+pub(crate) fn resume_fixture(result: super::SessionResumeOutcome) -> ResumeFixture {
+    use super::AgentSessionLifecycleUsecase;
+    use crate::domain::agent_session::test_helpers::workflow_location;
+    use crate::usecase::test_helpers::{TestCredentials, TestIdentity};
+    let mut session = AgentSession::create(
+        "agent",
+        WorkspaceIdentity::new("/repo"),
+        "/repo",
+        ProviderKind::Claude,
+        Default::default(),
+        workflow_location("tree", "node"),
+    )
+    .unwrap();
+    session
+        .associate_provider_session("conversation", None)
+        .unwrap();
+    let terminal = Arc::new(BlockingLaunchTerminal {
+        presence: std::sync::Mutex::new(ManagedPtyPresence::ConfirmedAbsent),
+        spawn_entered: Default::default(),
+        spawn_release: Default::default(),
+        spawns: Default::default(),
+        deletes: Default::default(),
+    });
+    let repository = Arc::new(FailingSaveRepository::new(session));
+    let sessions = Arc::new(AgentSessionUsecase::new(
+        repository.clone(),
+        Arc::new(FakeThreadRepository::default()),
+        AgentSessionService::new(
+            terminal.clone(),
+            Arc::new(RecordingTerminalInput::default()),
+        ),
+        crate::usecase::workspace_state::test_support::test_session_tabs(),
+    ));
+    let trees = Arc::new(RecordingStartedExecutionTrees {
+        resume_outcome: Some(result),
+        ..Default::default()
+    });
+    let launches = Arc::new(RecordingLaunchGateway::default());
+    let lifecycle = AgentSessionLifecycleUsecase::new(
+        Arc::new(TestIdentity),
+        sessions.clone(),
+        Arc::new(ProviderLifecycleUsecase::new(
+            Arc::new(TestCredentials),
+            Arc::new(RecordingLifecycleEvents::default()),
+        )),
+        provider_runtime(
+            Arc::new(FixedAvailability {
+                available: true,
+                checks: Default::default(),
+            }),
+            launches.clone(),
+            terminal.clone(),
+        ),
+        hook_health_usecase(),
+        crate::test_support::state_subscription::test_subscriptions(),
+        trees.clone(),
+        crate::usecase::workspace_tree::test_support::TestWorkspaceTreeRepository::new(),
+        Arc::new(crate::usecase::workflow::test_helpers::TestWorkflowServices),
+    );
+
+    ResumeFixture {
+        repository,
+        sessions,
+        lifecycle,
+        trees,
+        launches,
+        terminal,
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn failed_opening(
+    subscriptions: crate::usecase::state_subscription::StateSubscriptionUsecase,
+) -> super::AgentSessionOpeningUsecase {
+    let fixture = resume_fixture(super::SessionResumeOutcome::AttemptNotStarted {
+        failure: crate::domain::workflow::WorkflowError::RestartedAttemptNotStarted("spawn".into()),
+    });
+    super::AgentSessionOpeningUsecase::new(
+        Arc::new(crate::usecase::test_helpers::TestIdentity),
+        fixture.sessions,
+        Arc::new(fixture.lifecycle),
+        subscriptions,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn session_item(id: &str) -> super::AgentSessionItemDto {
+    use super::{
+        AgentSessionItemDto, AgentSessionLifecycleDto, AgentSessionOperationsDto,
+        AgentSessionTreeLocationDto,
+    };
+    use crate::usecase::provider_dto::AgentSessionProviderDto;
+    AgentSessionItemDto {
+        id: id.to_string(),
+        workspace_identity: "/repo".to_string(),
+        worktree_path: "/repo/worktree".to_string(),
+        workspace_worktree_path: "/repo/worktree".to_string(),
+        provider: AgentSessionProviderDto::Claude,
+        tree_location: AgentSessionTreeLocationDto {
+            tree_id: id.to_string(),
+            node_execution_id: id.to_string(),
+        },
+        lifecycle: AgentSessionLifecycleDto::Open,
+        provider_session_id: None,
+        transcript_ref: None,
+        operations: AgentSessionOperationsDto {
+            can_archive: true,
+            can_restore: false,
+            can_delete: false,
+        },
+        terminal_presence: None,
+    }
+}

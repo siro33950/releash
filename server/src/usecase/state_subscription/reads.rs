@@ -1,4 +1,4 @@
-use super::StateValue;
+use super::{SessionTabSession, StateValue};
 use crate::domain::{failure::TechnicalFailure, workspace_state::WorkspaceStateRepository};
 use crate::usecase::state_subscription::SubscriptionTarget;
 use crate::usecase::{
@@ -168,6 +168,8 @@ pub struct WorkspaceStateReads {
     pub workflow: Arc<WorkflowUsecase>,
     pub workspaces: Arc<WorkspaceListUsecase>,
     pub sessions: Arc<AgentSessionReadUsecase>,
+    /// Session の配信の購読を受けて、AgentSession を使える状態にする。
+    pub session_openings: Arc<crate::usecase::agent_session::AgentSessionOpeningUsecase>,
     pub history: Arc<AgentSessionHistoryReadUsecase>,
     pub providers: Arc<ProviderAvailabilityUsecase>,
     pub git_host: Arc<GitHostUsecase>,
@@ -187,6 +189,24 @@ pub struct WorkspaceStateReads {
 }
 
 impl WorkspaceStateReads {
+    pub(crate) async fn read_workspace_state(
+        workflow: &WorkflowUsecase,
+        repository: &dyn WorkspaceStateRepository,
+        name: &str,
+        path: &str,
+    ) -> Result<StateValue, StateReadError> {
+        let (version, state, failures, migration_failure) = workflow
+            .load_workspace_state(repository, name, path)
+            .await
+            .map_err(error)?;
+        Ok(StateValue::WorkspaceState(
+            version,
+            state,
+            failures,
+            migration_failure,
+        ))
+    }
+
     pub async fn read(&self, target: &SubscriptionTarget) -> Result<StateValue, StateReadError> {
         use SubscriptionTarget as T;
         match target {
@@ -266,6 +286,9 @@ impl WorkspaceStateReads {
                         .map_err(error)?,
                     None => None,
                 };
+                let session = session.map(|(item, availability)| {
+                    SessionTabSession::observed(item, availability, &self.session_openings)
+                });
                 return Ok(StateValue::SessionTab {
                     session,
                     node: node.map(Box::new),
@@ -304,17 +327,13 @@ impl WorkspaceStateReads {
                 ))
             }
             T::WorkspaceState(name, path) => {
-                let (version, state, failures, migration_failure) = self
-                    .workflow
-                    .load_workspace_state(self.workspace_state.as_ref(), name, path)
-                    .await
-                    .map_err(error)?;
-                return Ok(StateValue::WorkspaceState(
-                    version,
-                    state,
-                    failures,
-                    migration_failure,
-                ));
+                return Self::read_workspace_state(
+                    &self.workflow,
+                    self.workspace_state.as_ref(),
+                    name,
+                    path,
+                )
+                .await;
             }
             T::RepositoryGroupState(path) => {
                 return Ok(StateValue::RepositoryGroupState(

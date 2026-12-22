@@ -143,9 +143,10 @@ impl ExecutionProgressUsecase {
     /// provider Stop 受理経路は同一 AgentSession の operation lock と provider
     /// lifecycle slot lock を保持したまま commit するため、AgentSession の停止を
     /// 同じ call stack で実行すると lock を再取得して deadlock する。
-    /// task は AgentSession の ID で控える。同じ AgentSession を引き継ぐ次の呼び出しが、
-    /// 止める処理の終わりを待つためである（[`Self::wait_session_stop`]）。控えるのは順序のためで、
-    /// 止める処理の結果は控えない。終わった task は、ここで取り除く。
+    /// task が終わったことを知らせる受け口を、AgentSession の ID で控える。同じ AgentSession を引き継ぐ
+    /// 次の呼び出しと、Session の再開が、止める処理の終わりを待つためである（[`Self::wait_session_stop`]）。
+    /// task は、送り口を持ち、終わるときに手放す。受け口は、送り口が手放されたことで、終わったと知る。
+    /// 控えるのは順序のためで、止める処理の結果は控えない。終わった task の受け口は、ここで取り除く。
     /// 同じ AgentSession を止める task は、同時に 1 つである。AgentSession をいま使っている NodeExecution が
     /// 終わるのは 1 度で、次の NodeExecution は、その task を待ってから AgentSession を引き継ぐ。
     async fn spawn_session_stops(&self, stops: Vec<NewlyTerminalSession>) {
@@ -153,12 +154,23 @@ impl ExecutionProgressUsecase {
             return;
         }
         let mut running = self.session_stops.lock().await;
-        running.retain(|_, task| !task.is_finished());
+        running.retain(|_, finished| finished.has_changed().is_ok());
         for stop in stops {
-            running.insert(
-                stop.agent_session_id.clone(),
-                tokio::spawn(stop_sessions(self.sessions.clone(), vec![stop])),
-            );
+            let (stopping, finished) = tokio::sync::watch::channel(());
+            running.insert(stop.agent_session_id.clone(), finished);
+            let sessions = self.sessions.clone();
+            let session_id = stop.agent_session_id.clone();
+            let task = tokio::spawn(stop_sessions(sessions, vec![stop]));
+            tokio::spawn(async move {
+                let _stopping = stopping;
+                let _ = crate::common::telemetry::warn_on_failure(
+                    task,
+                    "Stopping AgentSession",
+                    &session_id,
+                    |_| true,
+                )
+                .await;
+            });
         }
     }
 
@@ -170,12 +182,14 @@ impl ExecutionProgressUsecase {
     /// その失敗は、止める task が記録する。止められなかったプロセスが居れば、次の呼び出しは、
     /// 利用者が Terminal を開いて起こしたプロセスと同じく、そのプロセスに今回の指示を渡す
     /// （`ExecutionTree::inherited_session_start`）。
-    pub(super) async fn wait_session_stop(&self, session_id: &str) {
-        let running = self.session_stops.lock().await.remove(session_id);
-        if let Some(task) = running {
-            if let Err(error) = task.await {
-                log::warn!("AgentSession '{session_id}': stop task did not finish: {error}");
-            }
+    /// Session の再開（`WorkflowRuntimeUsecase::resume_session`）も、新しい attempt に置き換えたときに、
+    /// 戻る前に、これで待つ。置き換えた AgentSession の停止を、再開の操作が戻る前に記録させるためである。
+    /// 同じ task を、いくつの呼び出しが待ってもよい。待つ側は、受け口の写しを取って待ち、控えを
+    /// 取り除かない。どの呼び出しも、task が終わるまで進まない。
+    pub(crate) async fn wait_session_stop(&self, session_id: &str) {
+        let finished = self.session_stops.lock().await.get(session_id).cloned();
+        if let Some(mut finished) = finished {
+            while finished.changed().await.is_ok() {}
         }
     }
 

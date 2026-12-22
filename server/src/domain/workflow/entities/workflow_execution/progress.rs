@@ -744,7 +744,8 @@ impl ExecutionTree {
             tree_id,
             &leaf.node_execution_id,
             initial_instruction,
-        ))
+        )
+        .succeeding(self.superseded_sessions(&leaf.node_execution_id)))
     }
 
     /// 引き継ぐ相手がある葉 `candidate` について、相手の Session を続けて使うと今決められるかを、

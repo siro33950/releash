@@ -71,83 +71,72 @@ mod error_tests {
 #[tokio::test]
 async fn test_sessionを開く_実行木が再開を担うときはproviderを直接起動しない() {
     use super::*;
-    use crate::domain::agent_session::aggregates::AgentSession;
-    use crate::domain::agent_session::services::AgentSessionService;
-    use crate::domain::agent_session::test_helpers::workflow_location;
-    use crate::domain::provider_lifecycle::ProviderKind;
-    use crate::domain::workflow::entities::workflow_execution::SessionResumeOwner;
-    use crate::domain::workflow::NodeExecutionId;
-    use crate::domain::workspace_tree::WorkspaceIdentity;
+    use crate::domain::agent_session::aggregates::AgentSessionOpenFailure;
+    use crate::domain::workflow::WorkflowError;
     use crate::usecase::agent_session::test_helpers::*;
-    use crate::usecase::test_helpers::{TestCredentials, TestIdentity};
+    use crate::usecase::agent_session::SessionResumeOutcome;
+    for (result, expected) in [
+        (
+            SessionResumeOutcome::ConversationResumed,
+            Ok(AgentSessionOpenOutcome::Resumed),
+        ),
+        (
+            SessionResumeOutcome::AttemptRestarted {
+                restarted: crate::domain::workflow::NodeExecutionId::new("next".into()).unwrap(),
+            },
+            Ok(AgentSessionOpenOutcome::Restarted),
+        ),
+        (
+            SessionResumeOutcome::AttemptNotStarted {
+                failure: WorkflowError::RestartedAttemptNotStarted("spawn".into()),
+            },
+            Err(AgentSessionOpenFailure::SuccessorNotStarted(Some(
+                AgentSessionLifecycleUsecaseError::Workflow(
+                    WorkflowError::RestartedAttemptNotStarted("spawn".into()),
+                ),
+            ))),
+        ),
+    ] {
+        // Given
+        let ResumeFixture {
+            lifecycle,
+            trees,
+            launches,
+            terminal,
+            ..
+        } = resume_fixture(result);
+        // When
+        let outcome = lifecycle.open("agent", "open").await;
 
+        // Then
+        assert_eq!(outcome, expected);
+        assert_eq!(
+            trees.resume_requests.lock().unwrap().as_slice(),
+            &[("tree".to_owned(), "agent".to_owned())]
+        );
+        assert!(launches.launches.lock().unwrap().is_empty());
+        assert_eq!(terminal.spawns.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
+async fn test_sessionを開く_存在しなければ再開も起動もせず不在を返す() {
+    use super::*;
+    use crate::usecase::agent_session::{test_helpers::resume_fixture, SessionResumeOutcome};
     // Given
-    let mut session = AgentSession::create(
-        "agent",
-        WorkspaceIdentity::new("/repo"),
-        "/repo",
-        ProviderKind::Claude,
-        Default::default(),
-        workflow_location("tree", "node"),
-    )
-    .unwrap();
-    session
-        .associate_provider_session("conversation", None)
-        .unwrap();
-    let terminal = Arc::new(BlockingLaunchTerminal {
-        presence: std::sync::Mutex::new(ManagedPtyPresence::ConfirmedAbsent),
-        spawn_entered: Default::default(),
-        spawn_release: Default::default(),
-        spawns: Default::default(),
-        deletes: Default::default(),
-    });
-    let sessions = Arc::new(AgentSessionUsecase::new(
-        Arc::new(FailingSaveRepository::new(session)),
-        Arc::new(FakeThreadRepository::default()),
-        AgentSessionService::new(
-            terminal.clone(),
-            Arc::new(RecordingTerminalInput::default()),
-        ),
-        crate::usecase::workspace_state::test_support::test_session_tabs(),
-    ));
-    let trees = Arc::new(RecordingStartedExecutionTrees {
-        resume_owner: Some(SessionResumeOwner::ExecutionTree(
-            NodeExecutionId::new("node".into()).unwrap(),
-        )),
-        ..Default::default()
-    });
-    let launches = Arc::new(RecordingLaunchGateway::default());
-    let lifecycle = AgentSessionLifecycleUsecase::new(
-        Arc::new(TestIdentity),
-        sessions,
-        Arc::new(ProviderLifecycleUsecase::new(
-            Arc::new(TestCredentials),
-            Arc::new(RecordingLifecycleEvents::default()),
-        )),
-        provider_runtime(
-            Arc::new(FixedAvailability {
-                available: true,
-                checks: Default::default(),
-            }),
-            launches.clone(),
-            terminal.clone(),
-        ),
-        hook_health_usecase(),
-        crate::test_support::state_subscription::test_subscriptions(),
-        trees.clone(),
-        crate::usecase::workspace_tree::test_support::TestWorkspaceTreeRepository::new(),
-        Arc::new(crate::usecase::workflow::test_helpers::TestWorkflowServices),
-    );
-
+    let fixture = resume_fixture(SessionResumeOutcome::ConversationResumed);
+    *fixture.repository.stored.lock().unwrap() = None;
     // When
-    let outcome = lifecycle.open("agent", "open").await.unwrap();
-
+    let result = fixture.lifecycle.open("agent", "open").await;
     // Then
-    assert_eq!(outcome, AgentSessionOpenOutcome::Resumed);
+    assert_eq!(result, Ok(AgentSessionOpenOutcome::Absent));
+    assert!(fixture.trees.resume_requests.lock().unwrap().is_empty());
+    assert!(fixture.launches.launches.lock().unwrap().is_empty());
     assert_eq!(
-        trees.resume_requests.lock().unwrap().as_slice(),
-        &[("tree".to_owned(), "agent".to_owned())]
+        fixture
+            .terminal
+            .spawns
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
     );
-    assert!(launches.launches.lock().unwrap().is_empty());
-    assert_eq!(terminal.spawns.load(std::sync::atomic::Ordering::SeqCst), 0);
 }

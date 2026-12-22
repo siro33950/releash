@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use super::*;
 use crate::domain::workflow::services::event_replay;
@@ -13,7 +14,7 @@ pub(crate) struct ReplayedFacts {
     /// Session の引き継ぎ（`SessionInherited`）は、プロセスを起動していないので数えない。
     started_processes: HashSet<NodeExecutionId>,
     /// 起動か実行の失敗（`RuntimeFailureObserved`）が記録された NodeExecution。
-    runtime_failures: HashSet<NodeExecutionId>,
+    runtime_failures: HashMap<NodeExecutionId, Arc<str>>,
     /// process の終了（`ProcessExited`）が、その後の起動か会話の再開で打ち消されずに残っている NodeExecution。
     exited_processes: HashSet<NodeExecutionId>,
     /// 今回の呼び出しの指示の受理が記録された NodeExecution。
@@ -30,6 +31,14 @@ pub(crate) struct ReplayedFacts {
 }
 
 impl ReplayedFacts {
+    pub(super) fn ensure_started(&self, id: &NodeExecutionId) -> Result<(), WorkflowError> {
+        match self.runtime_failures.get(id) {
+            Some(reason) => Err(WorkflowError::RestartedAttemptNotStarted(
+                reason.to_string(),
+            )),
+            None => Ok(()),
+        }
+    }
     pub(super) fn call_admitted(&self, node_execution_id: &NodeExecutionId) -> bool {
         self.continued_sessions.contains(node_execution_id)
     }
@@ -40,7 +49,8 @@ impl ExecutionTree {
     ///
     /// 事実の再生は、実行木の全部の事実を記録した順に渡す。実行木の終端の後の事実も渡す。
     /// 覚えるものは [`ReplayedFacts`] の各項目である。
-    pub(crate) fn record_replayed_fact(&mut self, record: &NodeFactRecord) {
+    /// 失敗の事実なら、表示にも使うために記録した理由を返す。
+    pub(crate) fn record_replayed_fact(&mut self, record: &NodeFactRecord) -> Option<Arc<str>> {
         let replayed = &mut self.replayed;
         let node_execution_id = &record.meta.node_execution_id;
         match &record.fact {
@@ -54,8 +64,12 @@ impl ExecutionTree {
             NodeFact::ProcessExited(_) => {
                 replayed.exited_processes.insert(node_execution_id.clone());
             }
-            NodeFact::RuntimeFailureObserved(_) => {
-                replayed.runtime_failures.insert(node_execution_id.clone());
+            NodeFact::RuntimeFailureObserved(failure) => {
+                let reason = Arc::<str>::from(failure.reason.as_str());
+                replayed
+                    .runtime_failures
+                    .insert(node_execution_id.clone(), reason.clone());
+                return Some(reason);
             }
             NodeFact::SessionContinuationAdmitted(fact)
                 if self.session_connections.session_of(node_execution_id)
@@ -73,6 +87,7 @@ impl ExecutionTree {
             }
             _ => {}
         }
+        None
     }
 
     /// 再生した Artifact の記録が持つ契約 `contract` を、NodeExecution `node_execution_id` の契約として覚える。
@@ -114,7 +129,7 @@ impl ExecutionTree {
             .filter(|node| {
                 matches!(node.kind, NodeKindName::Session | NodeKindName::Command)
                     && node.status == RuntimeNodeExecutionStatus::Running
-                    && !replayed.runtime_failures.contains(&node.id)
+                    && !replayed.runtime_failures.contains_key(&node.id)
                     && (self.awaits_call_instruction(&node.id)
                         || (node.completion_signals != NodeCompletionSignalState::StopReceived
                             && self.connected_session(&node.id).is_none()

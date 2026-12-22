@@ -45,7 +45,8 @@ final class NodePaneTests: IntegrationTestCase {
     commandNode.content.command.result.stdout = "saved command output"
     http.state.withLock {
       var snapshot = Releash_Client_V1_SessionTabSnapshot()
-      snapshot.session = session
+      snapshot.session.item = session
+      snapshot.session.pending = .init()
       snapshot.node = sessionNode
       $0.sessionTabs["agent"] = snapshot
       $0.nodeDetails = ["session-node": sessionNode, "command-node": commandNode]
@@ -94,7 +95,7 @@ final class NodePaneTests: IntegrationTestCase {
         }
       }
       try await eventuallyView(host) {
-        host.texts().contains("Sessionは停止しています")
+        host.element("session-pending") != nil
           && host.value(host.element("command-stdout")) == "saved command output"
       }
       XCTAssertTrue(
