@@ -480,6 +480,7 @@ final class SessionTabPaneTests: IntegrationTestCase {
     defer { model.unsubscribe(marker) }
     // Then
     try await eventually { received }
+    await host.refresh()
     XCTAssertNotNil(host.element("terminal:agent"))
     XCTAssertFalse(host.texts().contains("起動失敗"))
     await model.stop()

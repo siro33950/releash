@@ -337,10 +337,11 @@ impl ExecutionProgressUsecase {
     }
 
     pub(super) async fn shutdown_startup_retries(&self) {
-        let tasks = std::mem::take(&mut *self.startup_retries.lock().await);
-        for task in tasks.values() {
+        for task in self.startup_retries.lock().await.values() {
             task.cancel.send_replace(true);
         }
+        self.wait_startup_retries_where(|_| true).await;
+        let tasks = std::mem::take(&mut *self.startup_retries.lock().await);
         for (_, task) in tasks {
             if let Err(error) = task.handle.await {
                 log::warn!(

@@ -397,9 +397,19 @@ async fn test_起動の再試行_同じ起動で失敗した別のnodeの再試�
     tokio::task::yield_now().await;
     let after = futures_util::poll!(&mut wait);
     let other = futures_util::poll!(Box::pin(progress.wait_startup_retries("tree", &second_id)));
-    progress.shutdown_startup_retries().await;
-    let completed = futures_util::poll!(&mut wait);
+    let shutdown = progress.shutdown_startup_retries();
+    tokio::pin!(shutdown);
+    assert!(futures_util::poll!(&mut shutdown).is_pending());
+    let late_wait = progress.wait_startup_retries("tree", &first_id);
+    tokio::pin!(late_wait);
     // Then
+    assert!(futures_util::poll!(&mut late_wait).is_pending());
+    // When
+    shutdown.await;
+    let completed = futures_util::poll!(&mut wait);
+    let late_completed = futures_util::poll!(&mut late_wait);
+    // Then
+    assert!(late_completed.is_ready());
     assert!(completed.is_ready());
     assert!(before.is_pending());
     assert!(after.is_pending());
