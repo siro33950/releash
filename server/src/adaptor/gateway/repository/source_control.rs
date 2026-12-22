@@ -126,9 +126,11 @@ pub(super) fn worktree_branch(worktree: &str) -> Result<WorktreeBranch, GitError
                 return Ok(WorktreeBranch {
                     name,
                     state: BranchState::Tracking(Tracking {
-                        upstream: git_operation::run(|| upstream.name())?
-                            .ok_or_else(|| GitError::rule("Invalid upstream name"))?
-                            .into(),
+                        upstream: std::str::from_utf8(git_operation::run(|| {
+                            upstream.name_bytes()
+                        })?)
+                        .map_err(|_| GitError::rule("Invalid upstream name"))?
+                        .into(),
                         ahead: ahead as u32,
                         behind: behind as u32,
                     }),
@@ -173,7 +175,8 @@ pub(super) fn line_changes(worktree: &str) -> Result<LineChanges, GitError> {
     options
         .include_untracked(true)
         .recurse_untracked_dirs(true)
-        .show_untracked_content(true);
+        .show_untracked_content(true)
+        .update_index(false);
     let unstaged =
         git_operation::run(|| repo.diff_index_to_workdir(Some(&index), Some(&mut options)))?;
     Ok(LineChanges {

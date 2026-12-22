@@ -65,7 +65,9 @@ pub fn get_git_status(repo_path: &str) -> Result<Vec<FileStatus>, GitError> {
 
 fn collect_git_status(repo: &Repository) -> Result<Vec<FileStatus>, GitError> {
     let mut opts = StatusOptions::new();
-    opts.include_untracked(true).recurse_untracked_dirs(true);
+    opts.include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .update_index(false);
 
     #[cfg(any(test, feature = "test-support"))]
     STATUS_WALK_COUNT.with(|count| count.set(count.get() + 1));

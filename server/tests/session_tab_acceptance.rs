@@ -364,7 +364,10 @@ done
     }
 
     fn provider(&self, session: &str, command: &str) {
-        std::fs::write(self.root.path().join(format!("{session}.command")), command).unwrap();
+        let path = self.root.path().join(format!("{session}.command"));
+        let pending = path.with_extension("pending");
+        std::fs::write(&pending, command).unwrap();
+        std::fs::rename(pending, path).unwrap();
     }
 
     async fn layout(&self) -> wire::WorkspaceStateDto {

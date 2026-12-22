@@ -141,14 +141,14 @@ pub fn binary_by_attributes(file_path: &str) -> Result<bool, CodeError> {
     let repo = discover_repo(path)?;
     let relative_path = open_relative(path, &repo)?;
     let flags = AttrCheckFlags::FILE_THEN_INDEX;
-    let binary = AttrValue::from_string(git_operation::run(|| {
-        repo.get_attr(relative_path, "binary", flags)
+    let binary = AttrValue::from_bytes(git_operation::run(|| {
+        repo.get_attr_bytes(relative_path, "binary", flags)
     })?);
     if matches!(binary, AttrValue::True) {
         return Ok(true);
     }
-    let diff = AttrValue::from_string(git_operation::run(|| {
-        repo.get_attr(relative_path, "diff", flags)
+    let diff = AttrValue::from_bytes(git_operation::run(|| {
+        repo.get_attr_bytes(relative_path, "diff", flags)
     })?);
     Ok(matches!(
         diff,

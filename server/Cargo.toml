@@ -39,7 +39,7 @@ avt = "0.18.0"
 parking_lot = { version = "0.12.5", features = ["arc_lock", "send_guard"] }
 notify-debouncer-mini = "0.7"
 base64 = "0.23"
-git2 = "0.21"
+git2 = "0.22"
 thiserror = "2"
 regex = "1"
 toml = "1.1"

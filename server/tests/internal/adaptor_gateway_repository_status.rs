@@ -14,6 +14,26 @@ pub fn test_差分行数_各操作の停止をゼロ行に変えず後続へ進�
     // When / Then
     assert_stops_at_each_checkpoint(|| get_repository_status_scan(dir.path().to_str().unwrap()));
 }
+#[test]
+pub fn test_状態取得_statの古いindexを書き換えない() {
+    // Given
+    let (dir, repo) = create_test_repo();
+    create_initial_commit(&repo);
+    crate::test_support_git::add_and_commit(&repo, "file", "same\n", "file");
+    std::fs::File::options()
+        .write(true)
+        .open(dir.path().join("file"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1))
+        .unwrap();
+    let index = repo.path().join("index");
+    let before = std::fs::read(&index).unwrap();
+    // When
+    get_repository_status_scan(dir.path().to_str().unwrap()).unwrap();
+    // Then
+    assert_eq!(std::fs::read(index).unwrap(), before);
+}
+
 pub(crate) mod status_gateway_tests {
     use super::*;
 
