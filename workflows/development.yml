@@ -1,6 +1,20 @@
 name: development
 description: 依頼を分析し、必要な工程を選んで実行する。
 schemas:
+  check:
+    properties:
+      result:
+        enum:
+        - pass
+        - fix
+        - investigate
+        - blocked
+        type: string
+      summary: string
+    required:
+    - result
+    - summary
+    type: object
   decision:
     properties:
       run:
@@ -74,13 +88,63 @@ nodes:
           - next: choose-verify
             when:
               "on": run
-              then: implement
-      - implement:
+              then: plan
+      - plan:
           inputs:
+            analyze: analyze
             design: design
             goal: request
             investigate: investigate
-            plan: analyze
+      - implement:
+          inputs:
+            correctness: correctness
+            design: design
+            goal: request
+            investigate: investigate
+            plan: plan
+            verify: verify
+          rules:
+          - loop_guard:
+              max_iterations: 3
+              on_exhausted: unresolved
+          - next: verify
+      - verify:
+          inputs:
+            design: design
+            goal: request
+            implement: implement
+            investigate: investigate
+            plan: plan
+          rules:
+          - switch:
+              cases:
+                blocked: unresolved
+                fix: implement
+                investigate: unresolved
+                pass: correctness
+              "on": result
+      - correctness:
+          inputs:
+            design: design
+            goal: request
+            implement: implement
+            investigate: investigate
+            plan: plan
+            verify: verify
+          rules:
+          - switch:
+              cases:
+                blocked: unresolved
+                fix: implement
+                investigate: unresolved
+                pass: accept
+              "on": result
+      - accept:
+          inputs:
+            summary: correctness.summary
+          rules: []
+      - unresolved:
+          rules: []
       - choose-verify:
           inputs:
             selected: analyze.verify
@@ -88,12 +152,11 @@ nodes:
           - next: choose-correctness
             when:
               "on": run
-              then: verify
-      - verify:
+              then: verify-only
+      - verify-only:
           inputs:
             design: design
             goal: request
-            implement: implement
             investigate: investigate
             plan: analyze
       - choose-correctness:
@@ -103,15 +166,14 @@ nodes:
           - next: finish
             when:
               "on": run
-              then: correctness
-      - correctness:
+              then: review-only
+      - review-only:
           inputs:
             design: design
             goal: request
-            implement: implement
             investigate: investigate
             plan: analyze
-            verify: verify
+            verify: verify-only
       - finish
   analyze:
     artifact: plan
@@ -120,7 +182,8 @@ nodes:
     session:
       facets:
         instruction: builtin-analyze
-      permission: auto
+      lifetime: singleton
+      permission: read-only
       provider: claude
   choose-investigate:
     artifact: decision
@@ -137,7 +200,7 @@ nodes:
     session:
       facets:
         instruction: builtin-investigate
-      permission: auto
+      permission: read-only
       provider: claude
   choose-design:
     artifact: decision
@@ -155,7 +218,8 @@ nodes:
     session:
       facets:
         instruction: builtin-design
-      permission: auto
+      lifetime: singleton
+      permission: read-only
       provider: claude
   choose-implement:
     artifact: decision
@@ -164,6 +228,21 @@ nodes:
       SELECTED: selected
     input:
     - selected
+  plan:
+    artifact: report
+    completion:
+      require: approval
+    input:
+    - goal
+    - analyze
+    - investigate
+    - design
+    session:
+      facets:
+        instruction: builtin-plan
+      lifetime: singleton
+      permission: read-only
+      provider: claude
   implement:
     artifact: report
     input:
@@ -171,12 +250,54 @@ nodes:
     - plan
     - investigate
     - design
+    - verify
+    - correctness
     session:
       facets:
         instruction: builtin-implement
         policy: coding
+      lifetime: singleton
       permission: auto
       provider: claude
+  verify:
+    artifact: check
+    input:
+    - goal
+    - plan
+    - investigate
+    - design
+    - implement
+    session:
+      facets:
+        instruction: builtin-verify
+      permission: auto
+      provider: claude
+  correctness:
+    artifact: check
+    input:
+    - goal
+    - plan
+    - investigate
+    - design
+    - implement
+    - verify
+    session:
+      facets:
+        instruction: builtin-correctness
+      permission: read-only
+      provider: claude
+  accept:
+    command: printf '%s\n' "$SUMMARY"
+    completion:
+      require: approval
+    env:
+      SUMMARY: summary
+    input:
+    - summary
+  unresolved:
+    command: "echo '未解決: 直前の報告を確認してください。承認すると未解決のまま終了します。' >&2; exit 1"
+    completion:
+      require: approval
   choose-verify:
     artifact: decision
     command: printf '{"run":%s}' "$SELECTED"
@@ -184,14 +305,13 @@ nodes:
       SELECTED: selected
     input:
     - selected
-  verify:
-    artifact: report
+  verify-only:
+    artifact: check
     input:
     - goal
     - plan
     - investigate
     - design
-    - implement
     session:
       facets:
         instruction: builtin-verify
@@ -204,14 +324,13 @@ nodes:
       SELECTED: selected
     input:
     - selected
-  correctness:
+  review-only:
     artifact: report
     input:
     - goal
     - plan
     - investigate
     - design
-    - implement
     - verify
     session:
       facets:

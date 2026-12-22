@@ -439,11 +439,11 @@ fn test_述語の回帰_builtinと正本サンプルの各辺は単一参照の�
 fn test_completion移行_builtin5本と正本サンプルが診断なしで既存の承認要求を保持する() {
     // Given
     for (name, expected) in [
-        ("development", vec![]),
-        ("simple", vec![]),
-        ("bugfix", vec![]),
+        ("development", vec!["accept", "plan", "unresolved"]),
+        ("simple", vec!["accept", "unresolved"]),
+        ("bugfix", vec!["accept", "regression", "unresolved"]),
         ("review", vec![]),
-        ("review-fix", vec![]),
+        ("review-fix", vec!["accept", "decide", "unresolved"]),
         (
             "full-cycle-development",
             vec!["implementation_confirmation", "spec_confirmation"],

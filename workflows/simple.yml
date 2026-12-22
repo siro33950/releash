@@ -1,6 +1,20 @@
 name: simple
 description: 小規模な変更を実装して検証する。
 schemas:
+  check:
+    properties:
+      result:
+        enum:
+        - pass
+        - fix
+        - investigate
+        - blocked
+        type: string
+      summary: string
+    required:
+    - result
+    - summary
+    type: object
   report:
     properties:
       summary: string
@@ -14,22 +28,43 @@ nodes:
       - implement:
           inputs:
             goal: request
+            verify: verify
+          rules:
+          - loop_guard:
+              max_iterations: 3
+              on_exhausted: unresolved
+          - next: verify
       - verify:
           inputs:
             goal: request
             implement: implement
+          rules:
+          - switch:
+              cases:
+                blocked: unresolved
+                fix: implement
+                investigate: unresolved
+                pass: accept
+              "on": result
+      - accept:
+          inputs:
+            summary: verify.summary
+          rules: []
+      - unresolved
   implement:
     artifact: report
     input:
     - goal
+    - verify
     session:
       facets:
         instruction: builtin-implement
         policy: coding
+      lifetime: singleton
       permission: auto
       provider: claude
   verify:
-    artifact: report
+    artifact: check
     input:
     - goal
     - implement
@@ -38,3 +73,15 @@ nodes:
         instruction: builtin-verify
       permission: auto
       provider: claude
+  accept:
+    command: printf '%s\n' "$SUMMARY"
+    completion:
+      require: approval
+    env:
+      SUMMARY: summary
+    input:
+    - summary
+  unresolved:
+    command: "echo '未解決: 直前の報告を確認してください。承認すると未解決のまま終了します。' >&2; exit 1"
+    completion:
+      require: approval

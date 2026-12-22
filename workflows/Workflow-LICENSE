@@ -1,0 +1,60 @@
+Releash builtin workflow instructions include excerpts adapted from:
+
+https://github.com/coleam00/Archon/tree/c5eb094945aacf66d590668eb843f5a9f4b07b9f
+Copyright (c) 2025-2026 Cole Medin
+  .archon/workflows/sdlc/ship/archon-ship.yaml
+  .archon/workflows/sdlc/investigate/commands/investigate.md
+  .archon/workflows/sdlc/plan/commands/plan.md
+  .archon/workflows/sdlc/triage/commands/triage.md
+  .archon/workflows/sdlc/implement/commands/implement.md
+  .archon/workflows/sdlc/review/commands/review-code.md
+
+https://github.com/nrslib/takt/tree/5637b1e6c905c1237dd4c0019ea902186addbe2c
+Copyright (c) 2026 Masanobu Naruse
+  builtins/ja/workflows/simple.yaml
+  builtins/ja/workflows/pure.yaml
+  builtins/ja/workflows/review.yaml
+  builtins/ja/workflows/review-fix.yaml
+  builtins/ja/facets/instructions/scenario-based-fix-plan-from-review-resolution.md
+  builtins/ja/facets/instructions/scenario-based-fix-replan.md
+  builtins/ja/facets/instructions/scenario-based-supervise-review-resolution.md
+  builtins/ja/facets/instructions/simple-implement-after-tests.md
+  builtins/ja/facets/instructions/simple-implement.md
+  builtins/ja/facets/instructions/simple-plan.md
+  builtins/ja/facets/instructions/simple-review-coding.md
+  builtins/ja/facets/instructions/simple-supervise.md
+  builtins/ja/facets/instructions/simple-write-tests-first.md
+  builtins/ja/facets/instructions/implement-after-tests.md
+  builtins/ja/facets/instructions/review-coding.md
+  builtins/ja/facets/instructions/supervise.md
+  builtins/ja/facets/instructions/fix.md
+  builtins/ja/facets/instructions/review-test.md
+  builtins/ja/facets/partials/instructions/base-fix-plan-from-review-resolution.md
+  builtins/ja/facets/partials/instructions/supervise-review-resolution.md
+  builtins/ja/facets/partials/instructions/base-write-tests-first.md
+  builtins/ja/facets/partials/instructions/use-relevant-skills.md
+  builtins/ja/facets/partials/instructions/security-review-focus.md
+
+https://github.com/obra/superpowers/tree/522986dabe61efd8bee711a6ffe30df679cf6195
+Copyright (c) 2025 Jesse Vincent
+  skills/systematic-debugging/SKILL.md
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

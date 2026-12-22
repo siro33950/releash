@@ -1,11 +1,35 @@
 name: bugfix
 description: 不具合を再現し、回帰テストを追加してから修正と検証を行う。
 schemas:
+  check:
+    properties:
+      result:
+        enum:
+        - pass
+        - fix
+        - investigate
+        - blocked
+        type: string
+      summary: string
+    required:
+    - result
+    - summary
+    type: object
   report:
     properties:
       summary: string
     required:
     - summary
+    type: object
+  retry:
+    properties:
+      result:
+        enum:
+        - fix
+        - investigate
+        type: string
+    required:
+    - result
     type: object
 nodes:
   main:
@@ -14,6 +38,7 @@ nodes:
       - reproduce:
           inputs:
             goal: request
+            verify: verify
       - regression:
           inputs:
             goal: request
@@ -23,29 +48,61 @@ nodes:
             goal: request
             regression: regression
             reproduce: reproduce
+            verify: verify
       - verify:
           inputs:
             fix: fix
             goal: request
             regression: regression
             reproduce: reproduce
+          rules:
+          - switch:
+              cases:
+                blocked: unresolved
+                fix: retry
+                investigate: retry
+                pass: accept
+              "on": result
+      - retry:
+          inputs:
+            result: verify.result
+          rules:
+          - loop_guard:
+              max_iterations: 2
+              on_exhausted: unresolved
+          - next: unresolved
+            switch:
+              cases:
+                fix: fix
+                investigate: reproduce
+              "on": result
+      - accept:
+          inputs:
+            summary: verify.summary
+          rules: []
+      - unresolved
   reproduce:
     artifact: report
     input:
     - goal
+    - verify
     session:
       facets:
         instruction: builtin-reproduce
+      lifetime: singleton
       permission: auto
       provider: claude
   regression:
     artifact: report
+    completion:
+      require: approval
     input:
     - goal
     - reproduce
     session:
       facets:
         instruction: builtin-regression
+      lifetime: singleton
       permission: auto
       provider: claude
   fix:
@@ -54,14 +111,16 @@ nodes:
     - goal
     - reproduce
     - regression
+    - verify
     session:
       facets:
-        instruction: builtin-fix
+        instruction: builtin-bug-fix
         policy: coding
+      lifetime: singleton
       permission: auto
       provider: claude
   verify:
-    artifact: report
+    artifact: check
     input:
     - goal
     - reproduce
@@ -69,6 +128,25 @@ nodes:
     - fix
     session:
       facets:
-        instruction: builtin-verify
+        instruction: builtin-bug-verify
       permission: auto
       provider: claude
+  retry:
+    artifact: retry
+    command: printf '{"result":"%s"}' "$RESULT"
+    env:
+      RESULT: result
+    input:
+    - result
+  accept:
+    command: printf '%s\n' "$SUMMARY"
+    completion:
+      require: approval
+    env:
+      SUMMARY: summary
+    input:
+    - summary
+  unresolved:
+    command: "echo '未解決: 直前の報告を確認してください。承認すると未解決のまま終了します。' >&2; exit 1"
+    completion:
+      require: approval

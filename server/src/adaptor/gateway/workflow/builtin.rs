@@ -210,6 +210,38 @@ struct BuiltinFacetEntry {
 const BUILTIN_FACETS: &[BuiltinFacetEntry] = &[
     BuiltinFacetEntry {
         kind: FacetKind::Instruction,
+        key: "builtin-bug-fix",
+        content: include_str!("../../../../../workflows/facets/instructions/builtin-bug-fix.md"),
+    },
+    BuiltinFacetEntry {
+        kind: FacetKind::Instruction,
+        key: "builtin-bug-verify",
+        content: include_str!("../../../../../workflows/facets/instructions/builtin-bug-verify.md"),
+    },
+    BuiltinFacetEntry {
+        kind: FacetKind::Instruction,
+        key: "builtin-gather",
+        content: include_str!("../../../../../workflows/facets/instructions/builtin-gather.md"),
+    },
+    BuiltinFacetEntry {
+        kind: FacetKind::Instruction,
+        key: "builtin-plan",
+        content: include_str!("../../../../../workflows/facets/instructions/builtin-plan.md"),
+    },
+    BuiltinFacetEntry {
+        kind: FacetKind::Instruction,
+        key: "builtin-review-verify",
+        content: include_str!(
+            "../../../../../workflows/facets/instructions/builtin-review-verify.md"
+        ),
+    },
+    BuiltinFacetEntry {
+        kind: FacetKind::Instruction,
+        key: "builtin-security",
+        content: include_str!("../../../../../workflows/facets/instructions/builtin-security.md"),
+    },
+    BuiltinFacetEntry {
+        kind: FacetKind::Instruction,
         key: "builtin-analyze",
         content: include_str!("../../../../../workflows/facets/instructions/builtin-analyze.md"),
     },
