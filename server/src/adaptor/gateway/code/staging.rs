@@ -16,7 +16,8 @@ pub fn git_stage(repo_path: &str, paths: Vec<String>) -> Result<(), CodeError> {
         let mut opts = StatusOptions::new();
         opts.include_untracked(true)
             .recurse_untracked_dirs(true)
-            .renames_index_to_workdir(true);
+            .renames_index_to_workdir(true)
+            .update_index(false);
         let statuses = git_operation::run(|| repo.statuses(Some(&mut opts)))?;
         statuses
             .iter()

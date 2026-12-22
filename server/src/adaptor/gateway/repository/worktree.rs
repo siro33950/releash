@@ -81,7 +81,9 @@ pub fn path_to_worktree_identity(path: &Path) -> Result<String, GitError> {
 /// 算出条件（`StatusOptions`）を 1 箇所に集約し、経路ごとの差異を排除する。
 fn count_dirty_entries(repo: &Repository) -> Result<u32, GitError> {
     let mut opts = StatusOptions::new();
-    opts.include_untracked(true).recurse_untracked_dirs(true);
+    opts.include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .update_index(false);
     let statuses = git_operation::run(|| repo.statuses(Some(&mut opts)))?;
     Ok(statuses
         .iter()
@@ -285,7 +287,6 @@ fn create_worktree_with_before_add(
                 wt_name,
                 &names
                     .iter()
-                    .flatten()
                     .copied()
                     .chain(failed_names.iter().map(String::as_str))
                     .collect::<Vec<_>>(),

@@ -13,7 +13,7 @@ pub fn list_branches(repo_path: &str) -> Result<Vec<Branch>, GitError> {
     let local_branches = git_operation::run(|| repo.branches(Some(BranchType::Local)))?;
     for branch in local_branches {
         let (branch, _) = branch?;
-        if let Some(name) = git_operation::run(|| branch.name())? {
+        if let Ok(name) = std::str::from_utf8(git_operation::run(|| branch.name_bytes())?) {
             result.push(Branch::local(name));
         }
     }
@@ -21,7 +21,7 @@ pub fn list_branches(repo_path: &str) -> Result<Vec<Branch>, GitError> {
     let remote_branches = git_operation::run(|| repo.branches(Some(BranchType::Remote)))?;
     for branch in remote_branches {
         let (branch, _) = branch?;
-        if let Some(name) = git_operation::run(|| branch.name())? {
+        if let Ok(name) = std::str::from_utf8(git_operation::run(|| branch.name_bytes())?) {
             if name.ends_with("/HEAD") {
                 continue;
             }
