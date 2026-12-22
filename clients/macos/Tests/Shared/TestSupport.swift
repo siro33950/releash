@@ -75,6 +75,7 @@ final class TestHTTPClient: HTTPClientInterface {
     var deferGitPush = false
     var pendingGitPush: (@Sendable (HTTPResponse) -> Void)?
     var deferredTerminalMethod: String?
+    var deferredSubscriptionTarget: String?
     var pendingTerminal: (@Sendable (HTTPResponse) -> Void)?
   }
   let state = Mutex(State())
@@ -122,6 +123,15 @@ final class TestHTTPClient: HTTPClientInterface {
       }
       if method == "GitPush", state.withLock({ $0.deferGitPush }) {
         state.withLock { $0.pendingGitPush = onResponse }
+        return Cancelable(cancel: {})
+      }
+      if method == "StartStateSubscription",
+        let target = state.withLock({ $0.deferredSubscriptionTarget }),
+        try Releash_Client_V1_StartStateSubscriptionRequest(
+          serializedBytes: request.message ?? Data()
+        ).target == target
+      {
+        state.withLock { $0.pendingTerminal = onResponse }
         return Cancelable(cancel: {})
       }
       if state.withLock({ $0.deferredTerminalMethod == method }) {

@@ -353,12 +353,13 @@ final class AppModelTests: XCTestCase {
     // Given
     let http = TestHTTPClient()
     let model = try await testModel(http)
-    http.state.withLock { $0.deferredTerminalMethod = "StartStateSubscription" }
+    http.state.withLock { $0.deferredSubscriptionTarget = "session-tab" }
     let subscriber = model.subscribe("session-tab", ["agent"]) { _ in }
     try await eventually { http.state.withLock { $0.pendingTerminal != nil } }
-    let start = try XCTUnwrap(http.requests("StartStateSubscription").last)
-    let id = try Releash_Client_V1_StartStateSubscriptionRequest(
-      serializedBytes: start.message ?? Data()
+    let id = try XCTUnwrap(
+      http.requests("StartStateSubscription").map {
+        try Releash_Client_V1_StartStateSubscriptionRequest(serializedBytes: $0.message ?? Data())
+      }.last { $0.target == "session-tab" }
     ).subscriptionID
     func stops() -> Int {
       http.requests("StopStateSubscription").filter {
