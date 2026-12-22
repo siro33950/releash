@@ -125,13 +125,17 @@ WorkflowExecution は木全体の `Running` / `Completed` を所有する。Node
 
 呼び出しごとに行と Artifact が残る。会話の Terminal、Session が出す色、利用者が Session に付けた名前を持つのは、その会話を最後に使った呼び出しの行だけである。次の呼び出しが会話を引き継ぐと、持つ行はその呼び出しの行に替わる。引き継ぐまでは、前の呼び出しの行が持つ。それより前の行は Terminal を開かず、その呼び出しの Artifact を出す。会話を作り直すと、新しい会話は作り直した呼び出しの行が持ち、前の会話は前の行が持ち続ける。初回だけ facet の指示を送り、以後は今回の入力と提出手順を送る。サーバは受け付けを記録してから書き込む。再起動後は未受付の入力だけを届ける。提出した応答が終わると今回の Node が完了する。提出せずに応答を終えると介入待ちになる。
 
-Resume 操作はない。サーバが不在のプロセスを起こすのは、アーカイブされていない Session の Terminal を開くとき、または workflow が再呼び出しの入力を渡すときだけである。再開には定義の model と権限を使う。単独の Session も含め、プロセスが消えると青は黄になり、緑と黄は変わらない。起動後も次の活動までその色を保つ。
+Resume 操作はない。サーバが不在のプロセスを起こすのは、アーカイブされていない Session の Terminal を開くとき、または workflow が再呼び出しの入力を渡すときだけである。
+Terminal を開くときとは、client が Session のタブを表示して、その Session の配信の購読を始めるときである。
+利用者が Node の行から Session を選んだとき、アプリの再起動でタブが戻ったとき、利用者がタブか worktree を切り替えたとき、タブの「開き直す」を押したとき、client がサーバにつなぎ直したときの、どれも含む。
+client は、プロセスを起こすことをサーバに求めない。
+再開には定義の model と権限を使う。単独の Session も含め、プロセスが消えると青は黄になり、緑と黄は変わらない。起動後も次の活動までその色を保つ。
 
 provider の会話記録がなければ、singleton の再起動では新しい会話を始める。worktree を失うと再呼び出しは進まない。
 
 利用者が Terminal を開いたときに provider の会話の記録か作業場所がなければ、サーバは実行中の実行木の未完了 Node に限り、新しい attempt で最初の指示を送る。
 ただし、Session が親や実行木の worktree を使い、その worktree が失われている場合は、新しい attempt でも作業場所を確保できない。
-この場合、サーバは新しい attempt を作らず、Terminal に会話を再開できないことを表示する。
+この場合、サーバは新しい attempt を作らず、Session のタブが、Session を開けなかったことと、その理由を表示する。
 利用者が worktree を戻して Terminal を開くと、サーバはその時点の会話の記録と worktree の有無で再開方法を決め直す。
 会話の記録がない単独の Session は、サーバが取り除く。
 
@@ -146,6 +150,13 @@ Node の詳細には、押せない状態で Retry が表示される。
 ### AgentSession
 
 AgentSession は provider、provider session identity、opaque transcript reference、Terminal ownership、open / paused / archived lifecycle、および agent の活動状態を持つ。活動状態は `Working` / `AwaitingAnswer` / `AwaitingInstruction` の3値であり、lifecycle とは独立して AgentSession が所有する。NodeExecution / WorkflowExecution はこの活動状態を持たない。conversation 本文と provider UI は provider CLI / transcript が所有する。単独 Session の lifecycle も実行木から分離した別の作業モデルにはしない。
+
+サーバは、Terminal を開くときに、AgentSession を使える状態にする試みを始め、AgentSession ごとに、その試みの記録を持つ。
+記録が持つのは、試みが終わっていないことと、できずに終わったことと、その理由である。
+使える状態になった AgentSession は、記録を持たない。
+この記録は agent_session が所有し、lifecycle と活動状態とは別に持つ。
+Session のタブは、プロセスが居るかと、この記録から、Terminal を出すか、Terminal が出るまでの表示を出すか、Session を開けなかった理由を出すかを決める。
+記録は保存しない。サーバが再起動すると、記録は無くなる。
 
 ### 隔離 worktree
 

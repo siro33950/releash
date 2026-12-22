@@ -21,7 +21,7 @@ final class SessionTabTests: XCTestCase {
       workspace.controller.selectedTab(inPane: workspace.controller.allPaneIds[0])?.id, tab)
     // Given
     var snapshot = Releash_Client_V1_SessionTabSnapshot()
-    snapshot.session.id = "agent"
+    snapshot.session.item.id = "agent"
     snapshot.node.title = "Renamed Session"
     for state in [Releash_Client_V1_WorkspaceStatusClassification.Value.attention, .active, .idle] {
       // Given
@@ -334,9 +334,9 @@ final class SessionTabTests: XCTestCase {
     let http = TestHTTPClient()
     let model = try await testModel(http)
     var snapshot = Releash_Client_V1_SessionTabSnapshot()
-    snapshot.session.workspaceWorktreePath = "/repo"
-    snapshot.session.treeLocation.treeID = "tree"
-    snapshot.session.operations.canArchive = true
+    snapshot.session.item.workspaceWorktreePath = "/repo"
+    snapshot.session.item.treeLocation.treeID = "tree"
+    snapshot.session.item.operations.canArchive = true
     snapshot.node.id = "node"
     snapshot.node.archiveStopsProcess = true
     // When
@@ -362,7 +362,7 @@ final class SessionTabTests: XCTestCase {
     // Then
     try await eventually { http.requests("ArchiveWorkspaceWorkflowExecution").count == 2 }
     // Given
-    snapshot.session.operations.canArchive = false
+    snapshot.session.item.operations.canArchive = false
     snapshot.node.archiveStopsProcess = true
     // When
     model.requestArchiveSessionTab(snapshot)
@@ -384,7 +384,7 @@ final class SessionTabTests: XCTestCase {
     XCTAssertEqual(archive.worktreePath, "/repo")
     // Given
     snapshot.node.archiveStopsProcess = false
-    snapshot.session.operations.canArchive = true
+    snapshot.session.item.operations.canArchive = true
     http.state.withLock { $0.failedMethod = "ArchiveWorkspaceWorkflowExecution" }
     // When
     model.requestArchiveSessionTab(snapshot)
@@ -397,5 +397,28 @@ final class SessionTabTests: XCTestCase {
     // Then
     try await eventually { model.failure == "RenameWorkspaceSessionNode failed" }
     await model.stop()
+  }
+
+  @MainActor func test_会話タブ購読_会話の情報か利用状態が欠けた配信を拒否する() async throws {
+    for missingItem in [true, false] {
+      // Given
+      let http = TestHTTPClient()
+      var tab = Releash_Client_V1_SessionTabSnapshot()
+      if missingItem {
+        tab.session.ready = .init()
+      } else {
+        tab.session.item.id = "agent"
+      }
+      http.state.withLock { $0.sessionTabs["agent"] = tab }
+      let model = try await testModel(http)
+      var received = false
+      // When
+      let subscription = model.subscribe("session-tab", ["agent"]) { _ in received = true }
+      // Then
+      try await eventually { model.failure == "Sessionの購読データが不正です" }
+      XCTAssertFalse(received)
+      model.unsubscribe(subscription)
+      await model.stop()
+    }
   }
 }

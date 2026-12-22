@@ -6,50 +6,64 @@ struct SessionTabPane: View {
   let tabID: TabID
   let sessionID: String
   let focused: Bool
+  let selected: Bool
   @State private var snapshot = Releash_Client_V1_SessionTabSnapshot()
   @State private var subscription: UUID?
 
   var body: some View {
     VStack {
-      if let failure = model.panes.sessionOpenFailures[tabID] {
-        Text(failure).foregroundStyle(.red).textSelection(.enabled)
-      }
-      switch snapshot.session.availability {
-      case .open:
+      switch snapshot.session.access {
+      case .ready:
         TerminalPane(
           session: model.terminal(
-            path: snapshot.session.workspaceWorktreePath, id: sessionID, agent: true),
+            path: snapshot.session.item.workspaceWorktreePath, id: sessionID, agent: true),
           focused: focused)
-      case .paused:
-        Text("Sessionは停止しています")
+      case .failed(let failure):
+        Text("Sessionを開けませんでした")
+        Text(failure.reason)
+        Button("開き直す") { subscribe() }
       case .archived: Text("SessionはArchiveされています")
-      case .indeterminate: Text("Sessionを開けるか判定できません")
-      default: ProgressView()
+      case .pending, nil: ProgressView().accessibilityIdentifier("session-pending")
       }
     }.frame(maxWidth: .infinity, maxHeight: .infinity)
-      .task {
-        subscription = model.subscribe("session-tab", [sessionID]) { payload in
-          if case .sessionTab(let value) = payload.value {
-            if snapshot.hasSession && (!value.hasSession || value.session.availability != .open) {
-              model.releaseAgentTerminal(
-                path: snapshot.session.workspaceWorktreePath, id: sessionID)
-            }
-            if value.hasSession && value.session.availability == .open {
-              model.panes.sessionOpenFailures[tabID] = nil
-            }
-            snapshot = value
-            model.panes.updateSession(tabID, snapshot: value)
-          }
-        }
+      .onAppear { subscribe() }
+      .onChange(of: selected) { _, visible in
+        if visible { subscribe() }
       }
       .onDisappear {
         if let subscription { model.unsubscribe(subscription) }
         subscription = nil
-        model.panes.sessionSnapshots.removeValue(forKey: tabID)
-        if snapshot.hasSession, !model.panes.controller.allTabIds.contains(tabID) {
-          model.releaseAgentTerminal(path: snapshot.session.workspaceWorktreePath, id: sessionID)
+        if model.panes.sessionSnapshots[tabID]?.session.item.id == sessionID {
+          model.panes.sessionSnapshots.removeValue(forKey: tabID)
+        }
+        if model.panes.tab(tabID)?.agentSessionID != sessionID
+          || !model.panes.controller.allTabIds.contains(tabID)
+        {
+          releaseTerminal()
         }
       }
+  }
+
+  private func releaseTerminal() {
+    if case .ready = snapshot.session.access {
+      model.releaseAgentTerminal(path: snapshot.session.item.workspaceWorktreePath, id: sessionID)
+    }
+  }
+
+  private func subscribe() {
+    if let subscription {
+      model.unsubscribe(subscription)
+      model.restartSessionSubscription(sessionID)
+    }
+    subscription = model.subscribe("session-tab", [sessionID]) { payload in
+      guard case .sessionTab(let value) = payload.value else { return }
+      switch value.session.access {
+      case .ready: break
+      case .pending, .failed, .archived, nil: releaseTerminal()
+      }
+      snapshot = value
+      model.panes.updateSession(tabID, snapshot: value)
+    }
   }
 }
 
@@ -65,7 +79,7 @@ struct SessionTabMenu: View {
           model.panes.renamingSession = snapshot
         }
       }
-      if snapshot.session.operations.canArchive {
+      if snapshot.session.item.operations.canArchive {
         Button("Archive") {
           model.requestArchiveSessionTab(snapshot)
         }
@@ -75,27 +89,8 @@ struct SessionTabMenu: View {
 }
 
 extension AppModel {
-  func requestSessionOpen(_ sessionID: String, tab: TabID) {
-    guard let client else { return }
-    let workspace = panes
-    let id = UUID()
-    workspace.sessionOpenRequests[tab] = id
-    Task {
-      var request = Releash_Client_V1_OpenAgentSessionRequest()
-      request.agentSessionID = sessionID
-      request.callerRequestID = id.uuidString
-      let result = await client.openAgentSession(request: request, headers: headers).result
-      guard workspace.sessionOpenRequests[tab] == id else { return }
-      workspace.sessionOpenRequests[tab] = nil
-      do {
-        _ = try result.get()
-        workspace.sessionOpenFailures[tab] = nil
-      } catch { workspace.sessionOpenFailures[tab] = failureMessage(error) }
-    }
-  }
-
   func requestArchiveSessionTab(_ snapshot: Releash_Client_V1_SessionTabSnapshot) {
-    guard snapshot.hasNode, snapshot.session.operations.canArchive else { return }
+    guard snapshot.hasNode, snapshot.session.item.operations.canArchive else { return }
     if snapshot.node.archiveStopsProcess {
       panes.archivingSession = snapshot
     } else {
@@ -111,7 +106,7 @@ extension AppModel {
   func renameSessionTab(_ snapshot: Releash_Client_V1_SessionTabSnapshot, name: String) {
     guard let client else { return }
     var request = Releash_Client_V1_RenameWorkspaceSessionNodeRequest()
-    request.worktreePath = snapshot.session.workspaceWorktreePath
+    request.worktreePath = snapshot.session.item.workspaceWorktreePath
     request.nodeID = snapshot.node.id
     request.name = name
     perform {
@@ -123,8 +118,8 @@ extension AppModel {
   func archiveSessionTab(_ snapshot: Releash_Client_V1_SessionTabSnapshot) {
     guard let client else { return }
     var request = Releash_Client_V1_ArchiveWorkspaceWorkflowExecutionRequest()
-    request.worktreePath = snapshot.session.workspaceWorktreePath
-    request.executionID = snapshot.session.treeLocation.treeID
+    request.worktreePath = snapshot.session.item.workspaceWorktreePath
+    request.executionID = snapshot.session.item.treeLocation.treeID
     perform {
       _ = try await client.archiveWorkspaceWorkflowExecution(
         request: request, headers: self.headers

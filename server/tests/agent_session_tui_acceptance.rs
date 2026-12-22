@@ -217,7 +217,9 @@ impl AgentSessionTuiAcceptanceHost {
                 .map_err(|error| error.to_string())?;
         match tab.get_mut("session").map(serde_json::Value::take) {
             None | Some(serde_json::Value::Null) => Ok(None),
-            Some(session) => serde_json::from_value(session).map_err(|e| e.to_string()),
+            Some(mut session) => {
+                serde_json::from_value(session["item"].take()).map_err(|e| e.to_string())
+            }
         }
     }
 
@@ -289,12 +291,11 @@ impl AgentSessionTuiAcceptanceHost {
         Ok(selection.agent_session_id)
     }
 
-    async fn resume_session_node(&self, node_execution_id: &str) -> Result<(), String> {
-        self.composition
-            .resume_session_node(node_execution_id)
+    async fn session_tab(&self, id: &str) -> SessionTabSubscription {
+        SessionTabSubscription::start(&self.client, id)
             .await
+            .unwrap()
     }
-
     async fn delete(&self, agent_session_id: &str, caller_request_id: &str) -> Result<(), String> {
         self.invoke(
             "delete_agent_session",
@@ -303,42 +304,6 @@ impl AgentSessionTuiAcceptanceHost {
                 "callerRequestId": caller_request_id,
             }),
         )
-    }
-
-    async fn wait_until_availability(
-        &self,
-        agent_session_id: &str,
-        expected: AcceptanceAgentSessionAvailability,
-    ) -> Result<(), String> {
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                if self.get(agent_session_id).await.is_ok_and(|session| {
-                    session.is_some_and(|session| session.availability == expected)
-                }) {
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .map_err(|_| format!("timed out waiting for AgentSession lifecycle {expected:?}"))
-    }
-
-    async fn wait_until_removed(&self, agent_session_id: &str) -> Result<(), String> {
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                if self
-                    .get(agent_session_id)
-                    .await
-                    .is_ok_and(|session| session.is_none())
-                {
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .map_err(|_| "timed out waiting for AgentSession removal".to_string())
     }
 
     async fn wait_until_exited(
@@ -739,17 +704,23 @@ async fn emit_raw_hook_payload(
 #[tokio::test(flavor = "multi_thread")]
 async fn test_atui_030_provider選択からarchive_restore_deleteまで旧messageなしで成立する() {
     for provider in [AcceptanceProvider::Claude, AcceptanceProvider::Codex] {
+        // Given
         let root = tempfile::TempDir::new().unwrap();
         let workspace = root.path().join("worktree");
         std::fs::create_dir_all(&workspace).unwrap();
         let workspace = workspace.to_string_lossy().into_owned();
         let (host, _, _) = host(root.path(), 8);
 
-        assert!(host.available_providers().contains(&provider));
+        // When
+        let providers = host.available_providers();
+        // Then
+        assert!(providers.contains(&provider));
+        // When
         let session_id = host
             .launch_standalone("workspace-1", &workspace, provider, 24, 80, "launch")
             .await
             .unwrap();
+        // Then
         assert_eq!(
             host.get(&session_id).await.unwrap().unwrap().tree_location,
             AcceptanceAgentSessionTreeLocation {
@@ -757,6 +728,7 @@ async fn test_atui_030_provider選択からarchive_restore_deleteまで旧messag
                 node_execution_id: session_id.clone(),
             }
         );
+        // Given
         let terminal_owner = owner("workspace-1", &session_id);
         use releashd::test_support::client_api_acceptance::rpc;
         let client_id = format!("terminal-wire-{session_id}");
@@ -772,6 +744,7 @@ async fn test_atui_030_provider選択からarchive_restore_deleteまで旧messag
             .message::<rpc::StateSubscriptionEvent>()
             .await
             .unwrap();
+        // When
         host.client
             .start_state_subscription(rpc::StartStateSubscriptionRequest {
                 client_id: client_id.clone(),
@@ -791,30 +764,37 @@ async fn test_atui_030_provider選択からarchive_restore_deleteまで旧messag
         .unwrap()
         .unwrap()
         .to_owned_message();
+        // Then
         assert!(matches!(
             snapshot.event,
             Some(rpc::state_subscription_event::Event::Snapshot(_))
         ));
         drop(stream);
 
+        // Given
         let mut attached = host
             .terminal()
             .subscribe("acceptance-first".to_string(), terminal_owner.clone())
             .await
             .unwrap();
         receive_until(&mut attached, fixture_label(provider)).await;
+        // When
         host.terminal()
             .write(terminal_owner.clone(), "permission-approved\r")
             .unwrap();
+        // Then
         receive_until(&mut attached, "received-0:permission-approved").await;
         drop(attached);
 
+        // When
         let mut reloaded = host
             .terminal()
             .subscribe("acceptance-reload".to_string(), terminal_owner.clone())
             .await
             .unwrap();
+        // Then
         receive_until(&mut reloaded, "received-0:permission-approved").await;
+        // Given
         emit_session_start(
             &host,
             &mut reloaded,
@@ -824,21 +804,23 @@ async fn test_atui_030_provider選択からarchive_restore_deleteまで旧messag
         )
         .await;
 
+        let mut tab = host.session_tab(&session_id).await;
+        tab.wait_ready().await.unwrap();
+        // When
         host.archive(&session_id).await.unwrap();
-        assert_eq!(
-            host.get(&session_id).await.unwrap().unwrap().availability,
-            AcceptanceAgentSessionAvailability::Archived
-        );
-        assert_eq!(
-            host.restore(&session_id, 24, 80, "restore").await.unwrap(),
-            session_id
-        );
-        assert_eq!(
-            host.get(&session_id).await.unwrap().unwrap().availability,
-            AcceptanceAgentSessionAvailability::Paused
-        );
+        // Then
+        wait_availability(&mut tab, Availability::Archived).await;
+        // When
+        let restored = host.restore(&session_id, 24, 80, "restore").await.unwrap();
+        // Then
+        assert_eq!(restored, session_id);
+        wait_availability(&mut tab, Availability::Paused).await;
+        drop(tab);
         assert!(host.terminal().get(terminal_owner.clone()).is_err());
-        host.resume_session_node(&session_id).await.unwrap();
+        // When
+        let mut resumed = host.session_tab(&session_id).await;
+        // Then
+        resumed.wait_ready().await.unwrap();
         assert!(
             !host
                 .terminal()
@@ -846,9 +828,23 @@ async fn test_atui_030_provider選択からarchive_restore_deleteまで旧messag
                 .unwrap()
                 .is_exited
         );
+        // Given
         host.archive(&session_id).await.unwrap();
-        host.delete(&session_id, "delete").await.unwrap();
-        assert!(host.get(&session_id).await.unwrap().is_none());
+        // When
+        let response = host
+            .client
+            .delete_agent_session(rpc::DeleteAgentSessionRequest {
+                agent_session_id: Some(session_id.clone()),
+                caller_request_id: Some("delete".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .into_owned();
+        // Then
+        assert_eq!(response, rpc::Unit::default());
+        resumed.wait_removed().await.unwrap();
+        drop(resumed);
         assert!(host.terminal().get(terminal_owner).is_err());
         host.shutdown().await.unwrap();
     }
@@ -906,6 +902,7 @@ async fn test_atui_030_workflow初期指示は一度だけで追加質問もterm
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_atui_030_subagentを無視し複数turnのstop後もagent_sessionとptyを維持する() {
+    // Given
     let root = tempfile::TempDir::new().unwrap();
     let workspace = root.path().join("worktree");
     std::fs::create_dir_all(&workspace).unwrap();
@@ -930,6 +927,7 @@ async fn test_atui_030_subagentを無視し複数turnのstop後もagent_session�
         .unwrap();
     receive_until(&mut terminal, fixture_label(AcceptanceProvider::Claude)).await;
 
+    // When
     emit_raw_hook_payload(
         &host,
         &mut terminal,
@@ -942,14 +940,18 @@ async fn test_atui_030_subagentを無視し複数turnのstop後もagent_session�
         }),
     )
     .await;
-    assert!(host
-        .get(&session_id)
-        .await
-        .unwrap()
-        .unwrap()
-        .provider_session_id
-        .is_none());
+    // Then
+    assert!(
+        !host
+            .terminal()
+            .get(terminal_owner.clone())
+            .unwrap()
+            .is_exited
+    );
+    let initial = host.get(&session_id).await.unwrap().unwrap();
+    assert!(initial.provider_session_id.is_none());
 
+    // Given
     emit_session_start(
         &host,
         &mut terminal,
@@ -958,6 +960,7 @@ async fn test_atui_030_subagentを無視し複数turnのstop後もagent_session�
         "root-session",
     )
     .await;
+    // When
     for turn in 1..=2 {
         emit_raw_hook_payload(
             &host,
@@ -973,10 +976,10 @@ async fn test_atui_030_subagentを無視し複数turnのstop後もagent_session�
         .await;
     }
 
-    assert_eq!(
-        host.get(&session_id).await.unwrap().unwrap().availability,
-        AcceptanceAgentSessionAvailability::Open
-    );
+    // Then
+    let item = host.get(&session_id).await.unwrap().unwrap();
+    assert_eq!(item.provider_session_id.as_deref(), Some("root-session"));
+    assert_eq!(item.availability, AcceptanceAgentSessionAvailability::Open);
     assert!(
         !host
             .terminal()
@@ -984,15 +987,18 @@ async fn test_atui_030_subagentを無視し複数turnのstop後もagent_session�
             .unwrap()
             .is_exited
     );
+    // When
     host.terminal()
         .write(terminal_owner, "follow-up-after-stops\r")
         .unwrap();
+    // Then
     receive_until(&mut terminal, "received-4:follow-up-after-stops").await;
     host.shutdown().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_atui_030_hook配送失敗でもhealthを記録せずprocessと後続送信を維持する() {
+    // Given
     let root = tempfile::TempDir::new().unwrap();
     let workspace = root.path().join("worktree");
     std::fs::create_dir_all(&workspace).unwrap();
@@ -1024,7 +1030,7 @@ async fn test_atui_030_hook配送失敗でもhealthを記録せずprocessと後�
         "hook-health-root",
     )
     .await;
-
+    // When
     host.stop_local_api().unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
     emit_raw_hook_payload(
@@ -1039,6 +1045,7 @@ async fn test_atui_030_hook配送失敗でもhealthを記録せずprocessと後�
     )
     .await;
 
+    // Then
     let warnings = host.hook_warnings().unwrap();
     assert_eq!(
         warnings.len(),
@@ -1047,10 +1054,12 @@ async fn test_atui_030_hook配送失敗でもhealthを記録せずprocessと後�
         host.hook_health_marker_contents().unwrap()
     );
     assert!(host.hook_health_marker_contents().unwrap().is_empty());
+    let item = host.get(&session_id).await.unwrap().unwrap();
     assert_eq!(
-        host.get(&session_id).await.unwrap().unwrap().availability,
-        AcceptanceAgentSessionAvailability::Open
+        item.provider_session_id.as_deref(),
+        Some("hook-health-root")
     );
+    assert_eq!(item.availability, AcceptanceAgentSessionAvailability::Open);
     assert!(
         !host
             .terminal()
@@ -1059,6 +1068,7 @@ async fn test_atui_030_hook配送失敗でもhealthを記録せずprocessと後�
             .is_exited
     );
 
+    // When
     host.restart_local_api().unwrap();
     emit_raw_hook_payload(
         &host,
@@ -1071,11 +1081,14 @@ async fn test_atui_030_hook配送失敗でもhealthを記録せずprocessと後�
         }),
     )
     .await;
+    // Then
     assert!(host.hook_warnings().unwrap().is_empty());
 
+    // When
     host.terminal()
         .write(terminal_owner, "follow-up-after-hook-recovery\r")
         .unwrap();
+    // Then
     receive_until(&mut terminal, "received-3:follow-up-after-hook-recovery").await;
     host.shutdown().await.unwrap();
 }
@@ -1183,6 +1196,7 @@ async fn test_atui_030_provider利用不可とduplicate所有を永続境界で�
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_atui_030_process終了はprovider_idの有無に応じてpausedまたはgcになる() {
+    // Given
     let root = tempfile::TempDir::new().unwrap();
     let workspace = root.path().join("worktree");
     std::fs::create_dir_all(&workspace).unwrap();
@@ -1211,26 +1225,24 @@ async fn test_atui_030_process終了はprovider_idの有無に応じてpausedま
         fixture_label(AcceptanceProvider::Claude),
     )
     .await;
-    emit_session_start(
-        &host,
-        &mut paused_terminal,
-        &paused_owner,
-        &paused,
-        "resume-id",
-    )
-    .await;
+    let mut tab = host.session_tab(&paused).await;
+    tab.wait_ready().await.unwrap();
+    // When
+    send_session_start(&host, &mut paused_terminal, &paused_owner, "resume-id").await;
+    // Then
     host.wait_until_exited("workspace-1", &paused)
         .await
         .unwrap();
-    host.wait_until_availability(&paused, AcceptanceAgentSessionAvailability::Paused)
-        .await
-        .unwrap();
-    assert_eq!(
-        host.get(&paused).await.unwrap().unwrap().availability,
-        AcceptanceAgentSessionAvailability::Paused
-    );
-    host.resume_session_node(&paused).await.unwrap();
+    let item = wait_availability(&mut tab, Availability::Paused).await;
+    assert_eq!(item.provider_session_id.as_deref(), Some("resume-id"));
+    drop(tab);
+    // When
+    let mut resumed = host.session_tab(&paused).await;
+    // Then
+    resumed.wait_ready().await.unwrap();
+    drop(resumed);
 
+    // Given
     let gc = host
         .launch_standalone(
             "workspace-1",
@@ -1249,11 +1261,15 @@ async fn test_atui_030_process終了はprovider_idの有無に応じてpausedま
         .await
         .unwrap();
     receive_until(&mut gc_terminal, fixture_label(AcceptanceProvider::Codex)).await;
+    let mut gc_tab = host.session_tab(&gc).await;
+    gc_tab.wait_ready().await.unwrap();
+    // When
     host.terminal()
         .write(gc_owner.clone(), "exit-now\r")
         .unwrap();
-    host.wait_until_removed(&gc).await.unwrap();
-    assert!(host.get(&gc).await.unwrap().is_none());
+    // Then
+    gc_tab.wait_removed().await.unwrap();
+    drop(gc_tab);
     host.shutdown().await.unwrap();
 }
 
@@ -1323,13 +1339,13 @@ async fn test_atui_030_provider履歴はmetadataだけを列挙し新しいsessi
         &deleted,
         "claude-history",
     )
-    // When
     .await;
-    // Then
     host.archive(&deleted).await.unwrap();
     host.delete(&deleted, "deleted-delete").await.unwrap();
 
+    // When
     let candidates = host.list_history(&workspace, 10).await.unwrap();
+    // Then
     assert_eq!(candidates.len(), 2);
     assert!(candidates.iter().any(|candidate| {
         candidate.provider == AcceptanceProvider::Claude
@@ -1340,6 +1356,7 @@ async fn test_atui_030_provider履歴はmetadataだけを列挙し新しいsessi
             && candidate.provider_session_id == "codex-history"
     }));
 
+    // When
     let resumed_claude = host
         .resume_history(
             "workspace-1",
@@ -1352,17 +1369,14 @@ async fn test_atui_030_provider履歴はmetadataだけを列挙し新しいsessi
         )
         .await
         .unwrap();
+    // Then
     assert_ne!(resumed_claude, deleted);
-    let resumed_claude = host.get(&resumed_claude).await.unwrap().unwrap();
-    assert_eq!(
-        resumed_claude.availability,
-        AcceptanceAgentSessionAvailability::Open
-    );
-    assert_eq!(
-        resumed_claude.provider_session_id.as_deref(),
-        Some("claude-history")
-    );
+    let item = host.get(&resumed_claude).await.unwrap().unwrap();
+    assert_eq!(item.id, resumed_claude);
+    assert_eq!(item.availability, AcceptanceAgentSessionAvailability::Open);
+    assert_eq!(item.provider_session_id.as_deref(), Some("claude-history"));
 
+    // When
     let resumed_codex = host
         .resume_history(
             "workspace-1",
@@ -1375,21 +1389,18 @@ async fn test_atui_030_provider履歴はmetadataだけを列挙し新しいsessi
         )
         .await
         .unwrap();
-    assert_eq!(
-        host.get(&resumed_codex)
-            .await
-            .unwrap()
-            .unwrap()
-            .provider_session_id
-            .as_deref(),
-        Some("codex-history")
-    );
+    // Then
+    let item = host.get(&resumed_codex).await.unwrap().unwrap();
+    assert_eq!(item.id, resumed_codex);
+    assert_eq!(item.availability, AcceptanceAgentSessionAvailability::Open);
+    assert_eq!(item.provider_session_id.as_deref(), Some("codex-history"));
     assert!(host.list_history(&workspace, 10).await.unwrap().is_empty());
     host.shutdown().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_atui_030_provider_id不明でも確認なしで停止してarchiveし明示deleteできる() {
+    // Given
     let root = tempfile::TempDir::new().unwrap();
     let workspace = root.path().join("worktree");
     std::fs::create_dir_all(&workspace).unwrap();
@@ -1408,22 +1419,30 @@ async fn test_atui_030_provider_id不明でも確認なしで停止してarchive
         .unwrap();
     let terminal_owner = owner("workspace-1", &session_id);
 
-    assert!(host.delete(&session_id, "open-delete").await.is_err());
+    let mut tab = host.session_tab(&session_id).await;
+    tab.wait_ready().await.unwrap();
+    // When
+    let result = host.delete(&session_id, "open-delete").await;
+    // Then
+    assert!(result.is_err());
+    // When
     host.archive(&session_id).await.unwrap();
-    assert_eq!(
-        host.get(&session_id).await.unwrap().unwrap().availability,
-        AcceptanceAgentSessionAvailability::Archived
-    );
+    // Then
+    wait_availability(&mut tab, Availability::Archived).await;
     assert!(host.terminal().get(terminal_owner.clone()).is_err());
 
+    // When
     host.delete(&session_id, "unknown-id-delete").await.unwrap();
-    assert!(host.get(&session_id).await.unwrap().is_none());
+    // Then
+    tab.wait_removed().await.unwrap();
+    drop(tab);
     assert!(host.terminal().get(terminal_owner).is_err());
     host.shutdown().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_atui_030_provider実行fileが無くてもrestoreできresumeだけ失敗する() {
+    // Given
     let root = tempfile::TempDir::new().unwrap();
     let workspace = root.path().join("worktree");
     std::fs::create_dir_all(&workspace).unwrap();
@@ -1455,21 +1474,43 @@ async fn test_atui_030_provider実行fileが無くてもrestoreできresumeだ�
         "restore-failure-provider-id",
     )
     .await;
+    let mut tab = host.session_tab(&session_id).await;
+    tab.wait_ready().await.unwrap();
+    // When
     host.archive(&session_id).await.unwrap();
+    // Then
+    wait_availability(&mut tab, Availability::Archived).await;
+    // Given
     std::fs::remove_file(root.path().join("bin/claude-fixture")).unwrap();
 
-    assert_eq!(
-        host.restore(&session_id, 24, 80, "restore-without-provider")
-            .await
-            .unwrap(),
-        session_id
-    );
+    // When
+    let restored = host
+        .restore(&session_id, 24, 80, "restore-without-provider")
+        .await
+        .unwrap();
+    // Then
+    assert_eq!(restored, session_id);
     assert!(host.terminal().get(terminal_owner).is_err());
-    assert!(host.resume_session_node(&session_id).await.is_err());
-    assert_eq!(
-        host.get(&session_id).await.unwrap().unwrap().availability,
-        AcceptanceAgentSessionAvailability::Paused
-    );
+    wait_availability(&mut tab, Availability::Paused).await;
+    // When
+    let mut retry = host.session_tab(&session_id).await;
+    // Then
+    for subscription in [&mut retry, &mut tab] {
+        loop {
+            use releashd::test_support::integration::client_protocol::wire::session_tab_session::Access;
+            let session = subscription.next().await.unwrap();
+            assert_eq!(
+                session.item.unwrap().availability,
+                Some(Availability::Paused as i32)
+            );
+            match session.access {
+                Some(Access::Pending(_)) => continue,
+                Some(Access::Failed(_)) => break,
+                other => panic!("expected failed session: {other:?}"),
+            }
+        }
+    }
+    drop((retry, tab));
     host.shutdown().await.unwrap();
 }
 
@@ -1590,4 +1631,25 @@ async fn test_履歴_B014_B015_題がないClaude履歴は最初の指示か短�
         assert_eq!(item["label"], expected);
     }
     host.shutdown().await.unwrap();
+}
+
+use releashd::test_support::client_api_acceptance::SessionTabSubscription;
+use releashd::test_support::integration::client_protocol::wire::{
+    AgentSessionAvailability as Availability, AgentSessionItemDto,
+};
+
+async fn wait_availability(
+    tab: &mut SessionTabSubscription,
+    expected: Availability,
+) -> AgentSessionItemDto {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let item = tab.next().await.unwrap().item.unwrap();
+            if item.availability == Some(expected as i32) {
+                return item;
+            }
+        }
+    })
+    .await
+    .unwrap()
 }

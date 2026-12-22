@@ -28,7 +28,8 @@ pub struct FoldedTree {
     pub aggregate: ExecutionTreeAggregate,
     /// root started に記録された木の実行構成。
     pub root: TreeRootFact,
-    pub runtime_failure_reasons: HashMap<NodeExecutionId, String>,
+    /// 表示中の理由だけを参照する。起動成功で表示を外しても、失敗の事実は実行木に残る。
+    pub runtime_failure_reasons: HashMap<NodeExecutionId, std::sync::Arc<str>>,
 }
 
 /// 1 tree 分の事実行列から実行木の状態を導出する。
@@ -144,7 +145,7 @@ impl TreeFold {
                 record.meta.tree_id
             ));
         }
-        self.folded.aggregate.record_replayed_fact(record);
+        let failure_reason = self.folded.aggregate.record_replayed_fact(record);
         let before_terminal = !self.terminal_seen;
         let follows_submit = match self.pending_submit.take() {
             Some(submit) => {
@@ -161,29 +162,24 @@ impl TreeFold {
             NodeFact::ArchiveRequested(_) | NodeFact::RestoreRequested
         );
         // 中止の後に Session の起動の準備の失敗が観測されることがあるため、終端の後でも記録する。
-        if let (NodeKindName::Session, NodeFact::RuntimeFailureObserved(failure)) =
-            (record.meta.kind, &record.fact)
-        {
-            self.folded.runtime_failure_reasons.insert(
-                record.meta.node_execution_id.clone(),
-                failure.reason.clone(),
-            );
+        if let Some(reason) = failure_reason {
+            if record.meta.kind == NodeKindName::Session
+                || (before_terminal && record.meta.kind == NodeKindName::Command)
+            {
+                self.folded
+                    .runtime_failure_reasons
+                    .insert(record.meta.node_execution_id.clone(), reason);
+            }
         }
         if before_terminal || tree_archive {
-            match (record.meta.kind, &record.fact) {
-                (NodeKindName::Command, NodeFact::RuntimeFailureObserved(failure)) => {
-                    self.folded.runtime_failure_reasons.insert(
-                        record.meta.node_execution_id.clone(),
-                        failure.reason.clone(),
-                    );
-                }
+            if matches!(
+                (record.meta.kind, &record.fact),
                 (NodeKindName::Command, NodeFact::CommandSpawned(_))
-                | (NodeKindName::Session, NodeFact::SessionAttached(_)) => {
-                    self.folded
-                        .runtime_failure_reasons
-                        .remove(&record.meta.node_execution_id);
-                }
-                _ => {}
+                    | (NodeKindName::Session, NodeFact::SessionAttached(_))
+            ) {
+                self.folded
+                    .runtime_failure_reasons
+                    .remove(&record.meta.node_execution_id);
             }
             if let NodeFact::ArtifactProduced(fact) = &record.fact {
                 if let Some(contract) = &fact.contract {

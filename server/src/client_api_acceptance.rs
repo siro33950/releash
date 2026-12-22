@@ -242,13 +242,19 @@ pub async fn read_current_branch(
     read_state(client, &target.to_string()).await
 }
 
-pub async fn read_state(
+use crate::adaptor::presenter::client as wire;
+use futures_util::{Stream, StreamExt};
+use std::pin::Pin;
+
+type Events = Pin<
+    Box<dyn Stream<Item = Result<rpc::StateSubscriptionEvent, connectrpc::ConnectError>> + Send>,
+>;
+
+async fn subscribe(
     client: &NativeClient,
-    target: &str,
-) -> Result<serde_json::Value, connectrpc::ConnectError> {
-    let target = crate::usecase::state_subscription::SubscriptionTarget::parse(target)
-        .map_err(crate::adaptor::presenter::connect::classified_error)?;
-    let (name, args) = target.parts();
+    name: &str,
+    args: Vec<String>,
+) -> Result<(String, Events), connectrpc::ConnectError> {
     let client_id = uuid::Uuid::new_v4().to_string();
     let mut stream = client
         .open_state_stream(rpc::OpenStateStreamRequest {
@@ -262,15 +268,162 @@ pub async fn read_state(
             client_id: client_id.clone(),
             subscription_id: client_id.clone(),
             target: name.into(),
-            args: args.clone(),
+            args,
             ..Default::default()
         })
         .await?;
-    let item = stream
-        .message::<rpc::StateSubscriptionEvent>()
-        .await?
-        .unwrap()
-        .to_owned_message();
+
+    let events = futures_util::stream::try_unfold(stream, |mut stream| async move {
+        let event = stream.message::<rpc::StateSubscriptionEvent>().await?;
+        Ok(event.map(|item| (item.to_owned_message(), stream)))
+    });
+    Ok((client_id, Box::pin(events)))
+}
+
+#[derive(Debug)]
+enum SubscriptionPayload {
+    Bookmark,
+    Snapshot(wire::StatePayload),
+    Change(wire::StatePayload),
+}
+
+async fn next_payload(events: &mut Events, name: &str) -> Result<SubscriptionPayload, String> {
+    use wire::state_subscription_event::Event;
+    let message = events
+        .next()
+        .await
+        .ok_or_else(|| format!("{name} stream ended"))?
+        .map_err(|error| error.to_string())?;
+    let event: wire::StateSubscriptionEvent =
+        crate::adaptor::presenter::connect_wire::to_wire(&message)
+            .map_err(|error| error.to_string())?;
+    match event.event {
+        Some(Event::Bookmark(_)) => Ok(SubscriptionPayload::Bookmark),
+        Some(Event::Snapshot(value)) => Ok(SubscriptionPayload::Snapshot(value)),
+        Some(Event::Change(change)) => change
+            .payload
+            .map(SubscriptionPayload::Change)
+            .ok_or_else(|| format!("missing {name} payload")),
+        other => Err(format!("unexpected {name} event: {other:?}")),
+    }
+}
+
+pub struct WorkspacePaneSubscription(Events);
+
+impl WorkspacePaneSubscription {
+    pub(crate) async fn start(client: &NativeClient, path: &str) -> Self {
+        let (_, events) = subscribe(client, "workspace-state", vec![path.into(), path.into()])
+            .await
+            .unwrap();
+        Self(events)
+    }
+
+    pub async fn snapshot(&mut self) -> wire::Pane {
+        self.next_pane(true).await
+    }
+
+    pub async fn change(&mut self) -> wire::Pane {
+        self.next_pane(false).await
+    }
+
+    async fn next_pane(&mut self, initial: bool) -> wire::Pane {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let payload = match next_payload(&mut self.0, "workspace").await.unwrap() {
+                    SubscriptionPayload::Bookmark => continue,
+                    SubscriptionPayload::Snapshot(value) if initial => value,
+                    SubscriptionPayload::Change(value) if !initial => value,
+                    other => panic!("unexpected workspace event (initial: {initial}): {other:?}"),
+                };
+                let Some(wire::state_payload::Value::WorkspaceState(state)) = payload.value else {
+                    panic!("expected workspace state")
+                };
+                let Some(wire::pane_layout::Node::Pane(pane)) =
+                    state.value.unwrap().pane_layout.unwrap().node
+                else {
+                    panic!("expected one pane")
+                };
+                return pane;
+            }
+        })
+        .await
+        .expect("workspace pane timed out")
+    }
+}
+
+pub struct SessionTabSubscription(Events);
+
+impl SessionTabSubscription {
+    pub async fn start(client: &NativeClient, id: &str) -> Result<Self, String> {
+        let (_, events) = subscribe(client, "session-tab", vec![id.into()])
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(Self(events))
+    }
+
+    pub async fn next(&mut self) -> Result<wire::SessionTabSession, String> {
+        self.next_session()
+            .await?
+            .ok_or_else(|| "missing session".to_string())
+    }
+
+    pub async fn wait_removed(&mut self) -> Result<(), String> {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while self.next_session().await?.is_some() {}
+            Ok(())
+        })
+        .await
+        .map_err(|_| "timed out waiting for AgentSession removal".to_string())?
+    }
+
+    async fn next_tab(&mut self) -> Result<Option<wire::SessionTabSnapshot>, String> {
+        let payload = match next_payload(&mut self.0, "session").await? {
+            SubscriptionPayload::Bookmark => return Ok(None),
+            SubscriptionPayload::Snapshot(value) | SubscriptionPayload::Change(value) => value,
+        };
+        match payload.value {
+            Some(wire::state_payload::Value::SessionTab(tab)) => Ok(Some(tab)),
+            _ => Err("missing session tab".into()),
+        }
+    }
+
+    async fn next_session(&mut self) -> Result<Option<wire::SessionTabSession>, String> {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                if let Some(tab) = self.next_tab().await? {
+                    return Ok(tab.session);
+                }
+            }
+        })
+        .await
+        .map_err(|_| "session tab timed out".to_string())?
+    }
+
+    pub async fn wait_ready(&mut self) -> Result<(), String> {
+        use wire::session_tab_session::Access;
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let session = self.next().await?;
+                match session.access {
+                    Some(Access::Pending(_)) => continue,
+                    Some(Access::Ready(_)) => return Ok(()),
+                    Some(Access::Failed(failure)) => return Err(failure.reason),
+                    _ => return Err("expected ready session".into()),
+                }
+            }
+        })
+        .await
+        .map_err(|_| "session readiness timed out".to_string())?
+    }
+}
+
+pub(crate) async fn read_snapshot(
+    client: &NativeClient,
+    name: &str,
+    args: Vec<String>,
+) -> Result<wire::StatePayload, connectrpc::ConnectError> {
+    let (client_id, mut stream) = subscribe(client, name, args).await?;
+    let item = stream.next().await.unwrap()?;
     // 毎回の読み取りを最新にするため、snapshot を受け取ったら購読を止めて worker を解放する。
     client
         .stop_state_subscription(rpc::StopStateSubscriptionRequest {
@@ -289,8 +442,17 @@ pub async fn read_state(
         }
         _ => panic!("snapshot or failure"),
     };
-    use crate::adaptor::presenter::{client as wire, connect_wire::to_wire};
-    let payload: wire::StatePayload = to_wire(payload.as_ref())?;
+    crate::adaptor::presenter::connect_wire::to_wire(payload.as_ref())
+}
+
+pub async fn read_state(
+    client: &NativeClient,
+    target: &str,
+) -> Result<serde_json::Value, connectrpc::ConnectError> {
+    let target = crate::usecase::state_subscription::SubscriptionTarget::parse(target)
+        .map_err(crate::adaptor::presenter::connect::classified_error)?;
+    let (name, args) = target.parts();
+    let payload = read_snapshot(client, name, args).await?;
     let value = match payload.value.unwrap() {
         wire::state_payload::Value::WorkflowExecution(value) => {
             wire::from_message("releash.client.v1.NullableWorkflowExecutionView", &value)
@@ -326,3 +488,7 @@ pub async fn read_state(
 }
 
 use crate::adaptor::presenter::client_calls::call;
+
+#[cfg(test)]
+#[path = "client_api_acceptance_test.rs"]
+mod client_api_acceptance_tests;

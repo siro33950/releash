@@ -22,7 +22,12 @@ pub(crate) struct Gateway {
     pub(crate) missing: Mutex<Option<String>>,
     pub(crate) observed: Mutex<Vec<String>>,
     pub(crate) instructions: Mutex<Vec<String>>,
-    fail_prepare: AtomicBool,
+    pub(crate) retry_failure: AtomicBool,
+    pub(crate) panic_stop: AtomicBool,
+    pub(crate) block_stop: AtomicBool,
+    pub(crate) blocked: tokio::sync::Notify,
+    pub(crate) release: tokio::sync::Notify,
+    pub(crate) fail_prepare: AtomicBool,
     execution: Mutex<ExecutionTree>,
     case: Case,
     pub(crate) facts: Mutex<Vec<PendingNodeFact>>,
@@ -49,6 +54,20 @@ impl NodeSessionService for Gateway {
             .lock()
             .unwrap()
             .push(launch.initial_instruction().to_owned());
+        if self.retry_failure.load(Ordering::SeqCst) {
+            if self.calls.lock().unwrap().len() == 1 {
+                return Err(WorkflowError::Technical(
+                    crate::domain::failure::TechnicalFailure {
+                        nature: crate::domain::failure::TechnicalFailureNature::Transient,
+                        message: "first failure".into(),
+                    }
+                    .into(),
+                ));
+            }
+            self.blocked.notify_one();
+            self.release.notified().await;
+            return Err(WorkflowError::technical("last failure"));
+        }
         if self.fail_prepare.load(Ordering::SeqCst) {
             return Err(WorkflowError::technical("preparation failed"));
         }
@@ -63,7 +82,12 @@ impl NodeSessionService for Gateway {
     }
     async fn stop(&self, session: &str, _: &NodeExecutionId) -> Result<(), WorkflowError> {
         assert_eq!(session, "agent");
+        if self.block_stop.load(Ordering::SeqCst) {
+            self.blocked.notify_one();
+            self.release.notified().await;
+        }
         tokio::task::yield_now().await;
+        assert!(!self.panic_stop.load(Ordering::SeqCst), "stop panic");
         self.process_calls.lock().unwrap().push("stop");
         if self.case == Case::Live {
             return Err(WorkflowError::technical("stop failed"));
@@ -133,13 +157,24 @@ impl ExecutionTreeRepository for Gateway {
         facts: &[PendingNodeFact],
     ) -> Result<ExecutionTreeRevision, WorkflowError> {
         let mut tree = self.execution.lock().unwrap();
+        let mut saved = self.facts.lock().unwrap();
         for record in facts {
+            if matches!(record.fact, NodeFact::RetryRequested) {
+                tree.request_node_retry(&record.meta.node_execution_id, record.timestamp);
+            }
+            tree.record_replayed_fact(&wf::NodeFactRecord {
+                meta: record.meta.clone(),
+                fact: record.fact.clone(),
+                seq: saved.len() as i64 + 1,
+                timestamp_ms: (record.timestamp * 1000.) as i64,
+            });
+            saved.push(record.clone());
             if let NodeFact::Started(start) = &record.fact {
                 tree.replay_started_fact(&record.meta, start, record.timestamp)
                     .unwrap();
             }
         }
-        self.facts.lock().unwrap().extend_from_slice(facts);
+
         Ok(ExecutionTreeRevision::new(2))
     }
 }
@@ -226,6 +261,11 @@ pub(crate) fn progress(
         missing: Mutex::new((case == Case::Missing).then(|| "/repo".into())),
         observed: Mutex::default(),
         instructions: Mutex::default(),
+        retry_failure: Default::default(),
+        panic_stop: Default::default(),
+        block_stop: Default::default(),
+        blocked: Default::default(),
+        release: Default::default(),
         fail_prepare: AtomicBool::new(false),
         case,
         facts: Mutex::default(),
@@ -264,4 +304,24 @@ pub(crate) async fn fail_preparation(
     assert!(facts.iter().any(|record| {
         matches!(&record.fact, NodeFact::RuntimeFailureObserved(f) if f.reason.contains("preparation failed"))
     }));
+}
+
+pub(crate) fn lost_session() -> (ExecutionProgressUsecase, Arc<Gateway>) {
+    let mut agent = fixture::codex_session("main");
+    let wf::NodeKind::Session(spec) = &mut agent.kind else {
+        unreachable!()
+    };
+    spec.facets.instruction = Some("implement".into());
+    let definition = fixture::workflow("wf", vec![agent])
+        .load(&mut new_definition_id)
+        .unwrap();
+    let mut restore = ExecutionTreeRestore::started(TREE.into(), definition);
+    restore.worktree_path = "/repo".into();
+    let mut tree = ExecutionTree::restore_runtime(restore);
+    tree.start_root(&mut id_source(), &mut new_definition_id, 1.)
+        .unwrap();
+    let node = tree.node_executions[0].id.clone();
+    tree.attach_prepared_session(&prepared_for_node(&tree, &node, "agent".into()), 1.5)
+        .unwrap();
+    progress(tree, Case::Lost)
 }

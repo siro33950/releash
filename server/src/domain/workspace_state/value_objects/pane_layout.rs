@@ -85,6 +85,51 @@ impl PaneLayout {
         }
     }
 
+    /// Session `succeeds` のうち、タブが在る最初の Session のタブを、Session `session_id` のタブにする。
+    ///
+    /// そのタブは、pane、並びの位置、選択、タブの ID を保ったまま、`session_id` のタブになる。
+    /// `session_id` のタブと、同じ Node `node_id` の Session 未確定のタブが別に在れば、そのタブを除く。
+    /// 除いたタブが選択中なら、その pane の選択は `remove_session_tab` と同じ規則で移す。
+    /// `succeeds` の、ほかの Session のタブも除く。置き換えられた Session のタブを、残さないためである。
+    /// `succeeds` のどの Session のタブも無ければ、何も変えない。
+    /// 返すのは、タブを継いだかである。
+    #[must_use]
+    pub(in crate::domain::workspace_state) fn succeed_session_tab(
+        &mut self,
+        succeeds: &[String],
+        session_id: &str,
+        node_id: &str,
+    ) -> bool {
+        let Some(previous) = succeeds.iter().find(|id| self.contains_session(id)) else {
+            return false;
+        };
+        self.remove_session_tab(Some(session_id), Some(node_id));
+        let replaced = self.replace_session(previous, session_id);
+        for id in succeeds {
+            self.remove_session_tab(Some(id), None);
+        }
+        replaced
+    }
+    fn replace_session(&mut self, previous: &str, session_id: &str) -> bool {
+        match &mut self.0 {
+            PaneLayoutNode::Pane { tabs, .. } => {
+                let Some(tab) = tabs
+                    .iter_mut()
+                    .find(|t| t.agent_session_id.as_deref() == Some(previous))
+                else {
+                    return false;
+                };
+                tab.agent_session_id = Some(session_id.into());
+                tab.node_id = None;
+                true
+            }
+            PaneLayoutNode::Split { first, second, .. } => {
+                first.replace_session(previous, session_id)
+                    || second.replace_session(previous, session_id)
+            }
+        }
+    }
+
     fn find_pane_mut(&mut self, target: &str) -> Option<&mut Self> {
         if matches!(&self.0, PaneLayoutNode::Pane { id, .. } if id == target) {
             return Some(self);

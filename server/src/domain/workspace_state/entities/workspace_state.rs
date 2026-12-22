@@ -26,9 +26,23 @@ impl Default for WorkspaceState {
 impl WorkspaceState {
     /// 同じ Node の Session 未確定の Session タブに関連付け、無ければ追加する。既存の選択は変えない。
     /// 追加する先は ID が `pane` の pane である。`pane` が `None` か、配置に無い pane のときは、先頭の pane に追加する。
-    pub fn add_session_tab(&mut self, session_id: &str, node_id: &str, pane: Option<&str>) {
+    /// `succeeds` は、タブを継がせる候補の Session で、新しい順である。候補のうちタブが在る Session が在れば、
+    /// 追加も関連付けもせずに、タブが在る最初の Session のタブを、`session_id` のタブにし、ほかの候補のタブを
+    /// 除く（`PaneLayout::succeed_session_tab`）。新しい attempt の Session が、置き換えられた Session の
+    /// タブを継ぐために使う。
+    /// どの候補のタブも無ければ、候補が無いときと同じに、関連付けるか追加する。候補のタブが、まだ配置に
+    /// 保存されていないときも、起動した Session のタブを出すためである。
+    pub fn add_session_tab(
+        &mut self,
+        session_id: &str,
+        node_id: &str,
+        pane: Option<&str>,
+        succeeds: &[String],
+    ) {
         let panes = self.panes.get_or_insert_with(empty_panes);
-        panes.add_session_tab(session_id, node_id, pane);
+        if !panes.succeed_session_tab(succeeds, session_id, node_id) {
+            panes.add_session_tab(session_id, node_id, pane);
+        }
     }
 
     /// 指定された Session のタブを削除する。
@@ -52,6 +66,7 @@ impl WorkspaceState {
                     session.id(),
                     session.tree_location().node_execution_id(),
                     None,
+                    &[],
                 );
             }
             None => {}
@@ -64,14 +79,19 @@ impl WorkspaceState {
         session_tab_change(event).is_some()
     }
 
-    /// 実行木に属する Session のタブを、既存の選択を変えずに追加する。
+    /// 復元した実行木に属する Session のタブを、既存の選択を変えずに追加する。
     ///
-    /// タブを追加するのは、Session をいま使っている行（`NodeSessionUse::Current`）である。
-    /// Session を引き継がれた行は、タブを持たない。
+    /// タブを追加するのは、完了していない Node の行のうち、Session をいま使っている行
+    /// （`NodeSessionUse::Current`）である。完了した Node の行は、Session をいま使っていても、タブを持たない。
+    /// 過去の attempt の行と、Session を引き継がれた行も、タブを持たない。
     pub fn add_execution_tabs(&mut self, tree: &crate::domain::workspace_tree::WorkspaceTree) {
-        for node in tree.nodes().iter().filter(|node| !node.is_retry_history) {
-            if let Some(session_id) = node.session.current() {
-                self.add_session_tab(session_id, &node.id, None);
+        for node in tree.nodes() {
+            if !node.is_retry_history
+                && node.status != crate::domain::workspace_tree::WorkspaceNodeStatus::Completed
+            {
+                if let Some(id) = node.session.current() {
+                    self.add_session_tab(id, &node.id, None, &[]);
+                }
             }
         }
     }

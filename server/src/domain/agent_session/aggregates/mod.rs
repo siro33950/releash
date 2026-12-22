@@ -1,4 +1,5 @@
 pub(crate) mod agent_session;
+mod agent_session_openings;
 
 pub(crate) mod provider_registry;
 
@@ -10,6 +11,10 @@ pub(crate) use agent_session::{
     AgentSessionRecoveryResult, AgentSessionRemovalAuthorization, AgentSessionTreeLocation,
     AgentSessionTreeLocationError, AuthorizedResume, ContinuationDelivery, ManagedPtyPresence,
 };
+pub(crate) use agent_session_openings::{
+    AgentSessionAccess, AgentSessionOpeningTrial, AgentSessionOpenings, AgentSessionWithheldExit,
+};
+pub use agent_session_openings::{AgentSessionOpenFailure, AgentSessionOpenOutcome};
 pub(crate) use provider_registry::{
     ProviderAvailability, ProviderExecutable, ProviderRegistry, ProviderRegistryEntry,
     ProviderUnavailableReason, ResolvedProviderExecutable,

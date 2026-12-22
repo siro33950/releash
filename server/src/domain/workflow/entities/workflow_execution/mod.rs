@@ -235,11 +235,15 @@ pub fn predecessors_by_successor(
 ) -> HashMap<&NodeExecutionId, &NodeExecutionId> {
     executions
         .iter()
-        .filter_map(|node| Some((node.superseded_by.as_ref()?, &node.id)))
+        .filter_map(RuntimeNodeExecution::replacement)
         .collect()
 }
 
 impl RuntimeNodeExecution {
+    fn replacement(&self) -> Option<(&NodeExecutionId, &NodeExecutionId)> {
+        Some((self.superseded_by.as_ref()?, &self.id))
+    }
+
     /// 今も進む実行か。
     ///
     /// 完了した実行は進まない。新しい attempt に置き換えられた実行も、完了した実行である。
@@ -2238,6 +2242,63 @@ impl ExecutionTree {
             .ok_or_else(|| {
                 crate::domain::workflow::WorkflowError::NotFound(format!("Session {session_id}"))
             })
+    }
+
+    /// Session の再開で作った attempt `restarted` の起動が、失敗を記録していないかを確かめる。
+    ///
+    /// `restarted` から `superseded_by` をたどった、いちばん新しい attempt を見る。起動の再試行は、attempt を
+    /// 置き換えるためである。その attempt が、失敗を記録していなければ、成功する。記録していれば、その理由を
+    /// 入れた `WorkflowError::RestartedAttemptNotStarted` で失敗する。
+    /// Session のプロセスが起動したかは、ここでは決めない。Session を接続しているかも、見ない。Session の
+    /// 接続は起動より前に記録され、起動の失敗は記録できないことがあるためである。起動したことは、Session を
+    /// 起動する手順が、起動したときに知らせる。失敗の記録が無いまま起動していないことは、その知らせを
+    /// 受け取る側が表す（`AgentSessionOpenFailure::SuccessorNotStarted`）。
+    /// 呼ぶのは、起動と、起動の自動の再試行が終わった後である。
+    /// `restarted` が実行木に無ければ `WorkflowError::NotFound` で失敗する。
+    pub fn ensure_restarted_attempt_started(
+        &self,
+        restarted: &NodeExecutionId,
+    ) -> Result<(), crate::domain::workflow::WorkflowError> {
+        use crate::domain::workflow::WorkflowError;
+        let mut current = restarted;
+        loop {
+            let node = self
+                .node_execution(current)
+                .ok_or_else(|| WorkflowError::NotFound(format!("NodeExecution {current}")))?;
+            match &node.superseded_by {
+                Some(next) => current = next,
+                None => return self.replayed.ensure_started(current),
+            }
+        }
+    }
+
+    /// NodeExecution `node_execution_id` が後を継いだ attempt が接続した Session の ID を、新しい順に返す。
+    ///
+    /// 後を継いだ attempt は、`superseded_by` が `node_execution_id` を指す NodeExecution である。その
+    /// NodeExecution が後を継いだ attempt も、同じようにたどる。Session を接続していない attempt は飛ばす。
+    /// 後を継いだ attempt が無ければ、空である。
+    /// たどるたびに、この実行木の NodeExecution を探す。後を継いだ attempt を引く索引は持たない。置き換えの
+    /// 関係を表すのは、`superseded_by` だけにするためである。探すのは、Session の起動 1 回につき 1 度である。
+    /// 起動する Session が、どの Session の後を継ぐかとして、Session を起動する内容に入れる
+    /// （`NodeSessionLaunch::succeeded_sessions`）。
+    pub fn superseded_sessions(&self, node_execution_id: &NodeExecutionId) -> Vec<String> {
+        let mut current = node_execution_id;
+        let mut sessions = Vec::new();
+        for (successor, previous) in self
+            .node_executions
+            .iter()
+            .rev()
+            .filter_map(RuntimeNodeExecution::replacement)
+        {
+            if successor != current {
+                continue;
+            }
+            if let Some(session) = self.connected_session(previous) {
+                sessions.push(session.to_owned());
+            }
+            current = previous;
+        }
+        sessions
     }
 
     /// 会話の再開を受け付けられる NodeExecution `node_execution_id` と、接続している Session の ID を返す。

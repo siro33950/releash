@@ -4341,3 +4341,66 @@ fn test_会話の引き継ぎ_前のsessionと作業場所を継ぎ実行木の�
     assert_eq!(stopped[0].node_execution_id, next.node_execution_id);
     assert_eq!(stopped[0].agent_session_id, "shared");
 }
+
+#[test]
+fn test_再開_未接続の再試行を飛ばして先行会話を集め最新の失敗を返す() {
+    use crate::domain::workflow::{NodeExecutionFailureKind, NodeFactRecord};
+    // Given
+    let (mut tree, leaf) = session_tree();
+    let mut current = leaf.node_execution_id.clone();
+    // When
+    for (index, id) in ["second", "third", "fourth"].into_iter().enumerate() {
+        let next = test_execution_id(id);
+        tree.restart_node_attempt_at(
+            &current,
+            next.clone(),
+            ConversationInheritanceRequest::Inherit,
+            2.0 + index as f64,
+        )
+        .unwrap()
+        .unwrap();
+        current = next;
+        if index == 1 {
+            tree.attach_node_session(&current, "session-3".into(), 3.5)
+                .unwrap();
+        }
+    }
+    // Then
+    assert!(tree
+        .ensure_restarted_attempt_started(&leaf.node_execution_id)
+        .is_ok());
+    // When
+    let failure = tree
+        .observe_runtime_failure(
+            &current,
+            "spawn".into(),
+            NodeExecutionFailureKind::InfrastructureCrash,
+            6.0,
+        )
+        .unwrap()
+        .unwrap()
+        .fact;
+    tree.record_replayed_fact(&NodeFactRecord {
+        meta: failure.meta,
+        seq: 7,
+        timestamp_ms: 6000,
+        fact: failure.fact,
+    });
+    // Then
+    assert_eq!(
+        tree.superseded_sessions(&test_execution_id("second")),
+        ["session-1"]
+    );
+    assert_eq!(
+        tree.superseded_sessions(&current),
+        ["session-3", "session-1"]
+    );
+    assert_eq!(
+        tree.ensure_restarted_attempt_started(&leaf.node_execution_id),
+        Err(WorkflowError::RestartedAttemptNotStarted("spawn".into()))
+    );
+    assert!(matches!(
+        tree.ensure_restarted_attempt_started(&test_execution_id("missing")),
+        Err(WorkflowError::NotFound(_))
+    ));
+}

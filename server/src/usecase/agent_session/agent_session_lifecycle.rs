@@ -17,15 +17,8 @@ use crate::usecase::state_subscription::{StateChangeSource, StateSubscriptionUse
 
 use super::{AgentSessionExecutionTreeLifecycle, AgentSessionUsecase, ProviderAgentRuntime};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AgentSessionOpenOutcome {
-    Attached,
-    Resumed,
-    Restored,
-    Archived,
-    Indeterminate,
-    GarbageCollected,
-}
+use crate::domain::agent_session::aggregates::AgentSessionOpenFailure;
+pub use crate::domain::agent_session::aggregates::AgentSessionOpenOutcome;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentSessionGarbageCollectionOutcome {
@@ -93,48 +86,79 @@ impl AgentSessionLifecycleUsecase {
         Ok((presence, session.session().availability(presence)))
     }
 
-    /// 利用者が Terminal を開いた AgentSession を、使える状態にする。
+    /// AgentSession を、使える状態にする。
     ///
+    /// 呼ぶのは、Session の配信の購読が始まったときの試み（`AgentSessionOpeningUsecase`）である。
     /// 何をするかは `AgentSession::open_action` が決める。プロセスが居ないときは、実行木に、
     /// この AgentSession を起こさせる（`AgentSessionExecutionTreeLifecycle::resume_session`）。実行木は、AgentSession をいま使っている NodeExecution を
-    /// 自分で引き、同じ会話で起こすか、新しい attempt を作るかを決める。どちらもできないときは、実行木が
-    /// 受け付けなかった理由を、型のまま返す（`Workflow(WorkflowError::SessionResumeRejected(..))`）。
-    /// 同じ会話で起こせず、新しい attempt も作れないときの理由は `SessionResumeRejection::Unrecoverable` である。
-    /// presenter は、この理由から、会話を再開できないことを利用者に伝える。
-    /// 実行木が、AgentSession が起こすと答えたとき（`SessionResumeOwner::AgentSession`。読み込めない実行木）は、
+    /// 自分で引き、同じ会話で起こすか、新しい attempt を作るかを決める。同じ会話で起こしたときは `Resumed`、
+    /// 新しい attempt を作って、実行木が起動の失敗を記録していないときは `Restarted` を返す。新しい attempt の
+    /// 起動が、自動の再試行を含めて終わるまで、戻らない。
+    /// 実行木が、何もしていないと答えたとき（`SessionResumeOutcome::LeftToAgentSession`。読み込めない実行木）は、
     /// 実行木に頼らずに、同じ会話で起こす（[`Self::resume_without_execution_tree`]）。
     /// provider の会話が記録されていない単独の AgentSession は、取り除いて `GarbageCollected` を返す。
-    /// Archive されているときと、プロセスが居るかどうかを確かめられないときは、今までどおり、
-    /// 何もせずに `Archived` と `Indeterminate` を返す。
+    /// AgentSession が無いときは、何もせずに `Absent` を返す。取り除かれた AgentSession のタブの購読が、
+    /// 取り除いた後に始まることがあるためである。
+    ///
+    /// 使える状態にできなかったときは、理由を返す（`AgentSessionOpenFailure`）。
+    /// - Archive されているときは、何もせずに `Archived` を返す。
+    /// - プロセスが居るかを確かめられないときは、何もせずに `Indeterminate` を返す。
+    /// - 実行木が、新しい attempt に置き換えた後で、起動を終えられなかったか、起動の失敗を記録したとき
+    ///   （`SessionResumeOutcome::AttemptNotStarted`）は、実行木の失敗を入れた `SuccessorNotStarted` を返す。
+    ///   実行木が失敗を記録したときの失敗は `Workflow(WorkflowError::RestartedAttemptNotStarted(..))` である。
+    /// - そのほかの失敗は、`Procedure` に入れて返す。新しい attempt に置き換える前の失敗である。実行木が
+    ///   受け付けなかった理由は、型のまま入れる（`Workflow(WorkflowError::SessionResumeRejected(..))`）。
+    ///   同じ会話で起こせず、新しい attempt も作れないときの理由は `SessionResumeRejection::Unrecoverable`
+    ///   である。presenter は、この理由から、会話を再開できないことを利用者に伝える。
     pub async fn open(
         &self,
         agent_session_id: &str,
         caller_request_id: &str,
-    ) -> Result<AgentSessionOpenOutcome, AgentSessionLifecycleUsecaseError> {
-        let (action, tree_id) = self
+    ) -> Result<AgentSessionOpenOutcome, AgentSessionOpenFailure<AgentSessionLifecycleUsecaseError>>
+    {
+        use AgentSessionOpenFailure::Procedure;
+        let (action, tree_id) = match self
             .open_action_locked(agent_session_id, caller_request_id)
-            .await?;
+            .await
+        {
+            Err(AgentSessionLifecycleUsecaseError::NotFound) => {
+                return Ok(AgentSessionOpenOutcome::Absent)
+            }
+            action => action.map_err(Procedure)?,
+        };
         match action {
             AgentSessionOpenAction::Process(AgentSessionProcessAction::Attach) => {
                 Ok(AgentSessionOpenOutcome::Attached)
             }
             AgentSessionOpenAction::Process(AgentSessionProcessAction::Resume) => {
+                use crate::usecase::agent_session::SessionResumeOutcome;
                 match self
                     .execution_trees
                     .resume_session(&tree_id, agent_session_id)
                     .await
-                    .map_err(map_workflow_error)?
+                    .map_err(|error| Procedure(map_workflow_error(error)))?
                 {
-                    crate::domain::workflow::entities::workflow_execution::SessionResumeOwner::ExecutionTree(_) => {}
-                    crate::domain::workflow::entities::workflow_execution::SessionResumeOwner::AgentSession => {
+                    SessionResumeOutcome::ConversationResumed => {
+                        Ok(AgentSessionOpenOutcome::Resumed)
+                    }
+                    SessionResumeOutcome::AttemptRestarted { .. } => {
+                        Ok(AgentSessionOpenOutcome::Restarted)
+                    }
+                    SessionResumeOutcome::AttemptNotStarted { failure } => {
+                        Err(AgentSessionOpenFailure::SuccessorNotStarted(Some(
+                            map_workflow_error(failure),
+                        )))
+                    }
+                    SessionResumeOutcome::LeftToAgentSession => {
                         self.resume_without_execution_tree(agent_session_id, caller_request_id)
-                            .await?
+                            .await
+                            .map_err(Procedure)?;
+                        Ok(AgentSessionOpenOutcome::Resumed)
                     }
                 }
-                Ok(AgentSessionOpenOutcome::Resumed)
             }
-            AgentSessionOpenAction::RemainArchived => Ok(AgentSessionOpenOutcome::Archived),
-            AgentSessionOpenAction::Indeterminate => Ok(AgentSessionOpenOutcome::Indeterminate),
+            AgentSessionOpenAction::RemainArchived => Err(AgentSessionOpenFailure::Archived),
+            AgentSessionOpenAction::Indeterminate => Err(AgentSessionOpenFailure::Indeterminate),
             AgentSessionOpenAction::GarbageCollect => Ok(AgentSessionOpenOutcome::GarbageCollected),
         }
     }

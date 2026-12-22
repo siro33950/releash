@@ -133,6 +133,26 @@ impl<T: StartedExecutionTreeRegistrar + WorktreeMutationAdmission> AgentSessionL
 {
 }
 
+/// プロセスが居ない Session を起こす手順（[`AgentSessionExecutionTreeLifecycle::resume_session`]）で、
+/// 実行木の usecase が行ったこと。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionResumeOutcome {
+    /// 実行木は何もしていない（`SessionResumeOwner::AgentSession`）。呼び出し元が、AgentSession に起こさせる。
+    LeftToAgentSession,
+    /// 実行木が、同じ会話で起こした。
+    ConversationResumed,
+    /// 実行木が、Session をいま使っている NodeExecution を、新しい attempt `restarted` に置き換えた。
+    /// 新しい attempt の起動は、失敗を記録していない。
+    AttemptRestarted {
+        restarted: crate::domain::workflow::NodeExecutionId,
+    },
+    /// 実行木が、Session をいま使っている NodeExecution を、新しい attempt に置き換えたが、新しい attempt の
+    /// 起動を終えられなかったか、起動の失敗を記録した。`failure` は、その失敗である。
+    AttemptNotStarted {
+        failure: crate::domain::workflow::WorkflowError,
+    },
+}
+
 /// AgentSession の usecase が使う、実行木の usecase（`WorkflowRuntimeUsecase`）の口。
 ///
 /// usecase の構造体を trait で抽象化したものである（docs/architecture/USECASE.md「DI への組み込み」）。
@@ -154,17 +174,17 @@ pub trait AgentSessionExecutionTreeLifecycle: WorktreeMutationAdmission {
     /// 手順を組み立てるのは実行木の usecase である（`WorkflowRuntimeUsecase::resume_session`）。
     /// 実行木は、操作を受け付ける時点で、その Session をいま使っている NodeExecution を引く。
     /// その NodeExecution について、同じ会話で起こすか、新しい attempt を作るかを決める。
-    /// どちらもできないときは、実行木の失敗を返す。
-    /// 返すのは、だれが起こすかである（`ExecutionTree::session_resume_owner`）。`AgentSession` のときは、
-    /// 実行木は何もしていない。呼び出し元が、AgentSession に起こさせる。
+    /// どちらもできないときは、実行木の失敗を返す。失敗で返るのは、新しい attempt に置き換える前の失敗だけである。
+    /// 返すのは、実行木が行ったことである。`LeftToAgentSession` のときは、実行木は何もしていない。
+    /// 呼び出し元が、AgentSession に起こさせる。`AttemptRestarted` は、実行木が、新しい attempt の起動の失敗を
+    /// 記録していないときだけ返る。新しい attempt に置き換えた後で、起動を終えられなかったときと、起動の失敗を
+    /// 記録したときは、その失敗を入れた `AttemptNotStarted` を返す。
+    /// 新しい attempt に置き換えたときは、置き換えた Session の停止を記録し終えてから戻る。
     async fn resume_session(
         &self,
         tree_id: &str,
         session_id: &str,
-    ) -> Result<
-        crate::domain::workflow::entities::workflow_execution::SessionResumeOwner,
-        crate::domain::workflow::WorkflowError,
-    >;
+    ) -> Result<SessionResumeOutcome, crate::domain::workflow::WorkflowError>;
 }
 
 #[derive(Clone)]
@@ -301,6 +321,9 @@ struct PreparedAgentSessionLaunch {
     cols: u16,
     caller_request_id: String,
     pane: Option<String>,
+    /// 起動する Session が後を継ぐ Session。workflow の Node の起動だけが持つ
+    /// （`NodeSessionLaunch::succeeded_sessions`）。
+    succeeded_sessions: Vec<String>,
 }
 
 struct DurableAgentSessionLaunch {
@@ -544,7 +567,7 @@ impl AgentSessionLaunchUsecase {
             node_launch.initial_instruction().to_owned(),
         )
         .map_err(|_| AgentSessionLaunchUsecaseError::InvalidInput)?;
-        let pending = self
+        let mut pending = self
             .prepare_new_session(
                 agent_session_id.clone(),
                 AgentSessionLaunchRequest {
@@ -564,6 +587,7 @@ impl AgentSessionLaunchUsecase {
                 launch,
             )
             .await?;
+        pending.succeeded_sessions = node_launch.succeeded_sessions().to_vec();
         let prepared_node = pending
             .durable
             .prepared_node
@@ -874,6 +898,7 @@ impl AgentSessionLaunchUsecase {
             cols,
             caller_request_id: caller_request_id.to_string(),
             pane,
+            succeeded_sessions: Vec::new(),
         })
     }
 
@@ -888,6 +913,7 @@ impl AgentSessionLaunchUsecase {
             cols,
             caller_request_id,
             pane,
+            succeeded_sessions,
         } = pending;
         let DurableAgentSessionLaunch {
             operation: _operation,
@@ -898,7 +924,14 @@ impl AgentSessionLaunchUsecase {
         } = durable;
         let initial_hook_warning = prepared.initial_hook_warning();
         if let Err(error) = self
-            .spawn_session_with_tab(&created, prepared, rows, cols, pane.as_deref())
+            .spawn_session_with_tab(
+                &created,
+                prepared,
+                rows,
+                cols,
+                pane.as_deref(),
+                &succeeded_sessions,
+            )
             .await
         {
             self.rollback_failed_new_launch_preserving_cause(&created, &armed, &caller_request_id)
@@ -915,6 +948,18 @@ impl AgentSessionLaunchUsecase {
     }
 
     /// Session のプロセスを起動し、その Session のタブを保存する。`pane` は、タブを開く pane の ID である。
+    ///
+    /// `succeeded_sessions` は、起動する Session が後を継いだ attempt の Session である。そのうち、AgentSession を
+    /// 使える状態にする試みの記録が在る Session（`AgentSessionUsecase::opening_predecessors`）を、タブを
+    /// 継がせる候補として、タブ配置に渡す。記録が在る Session のタブは、停止の事実を預かられて残っているか、
+    /// できなかったことを出している。候補のタブをどうするかは、タブ配置が決める
+    /// （`WorkspaceState::add_session_tab`）。タブを足すことと、継がせることは、1 回の配置の保存で行う。
+    /// プロセスを起動し、配置を保存できたら、候補の後を継ぐ Session が起動したことを、試みの記録に知らせる
+    /// （`AgentSessionUsecase::successor_started`）。記録は、起動の事実だけを受け取る。タブ配置が何を
+    /// 変えたかは、受け取らない。
+    /// 候補を選んだ時点が、境である。選んだときに試みの記録が無かった Session は、タブ配置にも、試みの記録にも
+    /// 渡さない。その Session で、選んだ後に始まった試みは、後を継ぐ Session が起動した後に始まった試みと
+    /// 同じに扱う。その試みは、利用者が Node 面でその Session を選んだときと同じ結末で終わる。
     async fn spawn_session_with_tab(
         &self,
         created: &VersionedAgentSession,
@@ -922,6 +967,7 @@ impl AgentSessionLaunchUsecase {
         rows: u16,
         cols: u16,
         pane: Option<&str>,
+        succeeded_sessions: &[String],
     ) -> Result<(), AgentSessionLaunchUsecaseError> {
         self.terminal
             .spawn(
@@ -933,10 +979,13 @@ impl AgentSessionLaunchUsecase {
             )
             .inspect_err(|error| record_terminal_spawn_failure(created.session().id(), error))
             .map_err(AgentSessionLaunchUsecaseError::Terminal)?;
+        let predecessors = self.sessions.opening_predecessors(succeeded_sessions);
         self.session_tabs
-            .add_session(created.session(), pane)
+            .add_session(created.session(), pane, &predecessors)
             .await
-            .map_err(map_tab_error)
+            .map_err(map_tab_error)?;
+        self.sessions.successor_started(&predecessors);
+        Ok(())
     }
 
     pub async fn resume_history(
@@ -1035,7 +1084,7 @@ impl AgentSessionLaunchUsecase {
             .map_err(map_session_error)?;
         if let Err(error) = self
             .session_tabs
-            .add_session(associated.session(), None)
+            .add_session(associated.session(), None, &[])
             .await
         {
             log::warn!("failed to save the Session tab after history resume: {error:?}");

@@ -124,7 +124,8 @@ pub mod client_api_acceptance {
         connect_client, read_current_branch, read_state, request_client, rpc, Branch, BranchState,
         ClientApiAcceptanceHost, ClientEndpoint, CommitMessage, ConflictKind, Continuation,
         DiagnosticReport, DiagnosticSpan, DiagnosticStage, GitError, GitGateway, GitService,
-        LineChanges, NativeClient, OperationKind, Push, RebaseProgress, Severity, WorktreeBranch,
+        LineChanges, NativeClient, OperationKind, Push, RebaseProgress, SessionTabSubscription,
+        Severity, WorktreeBranch,
     };
 }
 

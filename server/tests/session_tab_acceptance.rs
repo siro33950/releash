@@ -430,28 +430,66 @@ done
         );
     }
 
-    async fn availability(&self, session: &str, expected: Option<i32>) {
+    async fn running_session(&self, session: &str) -> StateStream {
         let mut stream = subscribe_state(&self.socket, "session-tab", vec![session.into()]).await;
-        expect_state(&mut stream, "session availability", |value| {
-            matches!(value, wire::state_payload::Value::SessionTab(tab) if tab.session.as_ref().and_then(|s| s.availability) == expected)
-        }).await;
+        expect_state(&mut stream, "running session", |value| {
+            let wire::state_payload::Value::SessionTab(tab) = value else {
+                return false;
+            };
+            tab.session.as_ref().is_some_and(|s| {
+                matches!(s.access, Some(wire::session_tab_session::Access::Ready(_)))
+                    && s.item.as_ref().and_then(|item| item.availability)
+                        == Some(wire::AgentSessionAvailability::Open as i32)
+            })
+        })
+        .await;
+        stream
     }
 
-    async fn reopen(&self, session: &str, mut previous: wire::WorkspaceStateDto) {
+    async fn expect_exit(mut stream: StateStream, removed: bool) {
+        expect_state(&mut stream, "session exit", |value| {
+            let wire::state_payload::Value::SessionTab(tab) = value else {
+                return false;
+            };
+            if removed {
+                tab.session.is_none()
+            } else {
+                tab.session
+                    .as_ref()
+                    .and_then(|s| s.item.as_ref()?.availability)
+                    == Some(wire::AgentSessionAvailability::Paused as i32)
+            }
+        })
+        .await;
+    }
+
+    async fn reopen(&self, session: &str, mut previous: wire::WorkspaceStateDto) -> StateStream {
         previous.etag = self.layout().await.etag;
         self.command(C::SaveWorkspaceState(wire::SaveWorkspaceStateRequest {
             worktree_name: Some(self.worktree.clone()),
             state: Some(previous),
         }))
         .await;
-        self.open_session(session).await;
+        self.running_session(session).await
     }
 
     async fn open_session(&self, session: &str) {
-        self.command(C::OpenAgentSession(wire::OpenAgentSessionRequest {
-            agent_session_id: Some(session.into()),
-            caller_request_id: Some(uuid::Uuid::new_v4().to_string()),
-        }))
+        let mut stream = subscribe_state(&self.socket, "session-tab", vec![session.into()]).await;
+        expect_state(&mut stream, "session opening", |value| {
+            let wire::state_payload::Value::SessionTab(tab) = value else {
+                return false;
+            };
+            tab.session.as_ref().is_some_and(|s| {
+                s.item.is_some()
+                    && matches!(
+                        s.access,
+                        Some(
+                            wire::session_tab_session::Access::Pending(_)
+                                | wire::session_tab_session::Access::Ready(_)
+                        )
+                    )
+            })
+        })
         .await;
     }
 
@@ -584,6 +622,7 @@ async fn test_会話タブ_provider終了と消失で閉じ再接続でも開か
         }
         let session = host.standalone().await;
         host.tabs(&session, 1).await;
+        let stream = host.running_session(&session).await;
         // When
         host.provider(
             &session,
@@ -593,16 +632,8 @@ async fn test_会話タブ_provider終了と消失で閉じ再接続でも開か
                 exit
             },
         );
-        host.availability(
-            &session,
-            if exit == "without-conversation" {
-                None
-            } else {
-                Some(wire::AgentSessionAvailability::Paused as i32)
-            },
-        )
-        .await;
         // Then
+        Host::expect_exit(stream, exit == "without-conversation").await;
         host.tabs(&session, 0).await;
         if exit == "without-conversation" {
             let mut workspaces = subscribe_workspaces(&host.socket).await;
@@ -633,28 +664,22 @@ async fn test_会話タブ_停止中の明示表示を保ちresumeで一つ開�
         host.tabs(&session, 1).await;
         let layout = host.layout().await;
         let pid = host.ready(&session, None).await;
+        let stream = host.running_session(&session).await;
         host.provider(&session, "exit");
-        host.availability(
-            &session,
-            Some(wire::AgentSessionAvailability::Paused as i32),
-        )
-        .await;
+        Host::expect_exit(stream, false).await;
         host.tabs(&session, 0).await;
         if reopen {
             // When
-            host.reopen(&session, layout).await;
+            let _stream = host.reopen(&session, layout).await;
             // Then
             host.tabs(&session, 1).await;
-            host.availability(&session, Some(wire::AgentSessionAvailability::Open as i32))
-                .await;
             host.assert_single_tab_remains(&session).await;
         }
         // When
         host.open_session(&session).await;
         host.ready(&session, Some(&pid)).await;
         // Then
-        host.availability(&session, Some(wire::AgentSessionAvailability::Open as i32))
-            .await;
+        drop(host.running_session(&session).await);
         host.tabs(&session, 1).await;
         if reopen {
             host.assert_single_tab_remains(&session).await;
@@ -689,21 +714,20 @@ async fn test_会話タブ_workflow完了とarchiveで閉じる() {
         host.tabs(&session, 1).await;
         let layout = host.layout().await;
         if action == "reopen-archive" {
+            let stream = host.running_session(&session).await;
             host.provider(&session, "exit");
-            host.availability(
-                &session,
-                Some(wire::AgentSessionAvailability::Paused as i32),
-            )
-            .await;
+            Host::expect_exit(stream, false).await;
             host.tabs(&session, 0).await;
-            host.reopen(&session, layout).await;
+            let _stream = host.reopen(&session, layout).await;
             host.tabs(&session, 1).await;
         }
         // When
         match action {
             "complete" => {
+                let stream = host.running_session(&session).await;
                 host.submit(&node, true).await;
                 host.provider(&session, "stop");
+                Host::expect_exit(stream, false).await;
             }
             _ => host.archive(&execution).await,
         }
@@ -715,11 +739,6 @@ async fn test_会話タブ_workflow完了とarchiveで閉じる() {
             expect_state(&mut execution_state, "execution ended", |state| {
             matches!(state, wire::state_payload::Value::WorkflowExecution(state) if state.value.as_ref().and_then(|view| view.status.as_ref()).and_then(|status| status.value) == Some(expected))
         }).await;
-            host.availability(
-                &session,
-                Some(wire::AgentSessionAvailability::Paused as i32),
-            )
-            .await;
         }
         host.tabs(&session, 0).await;
         if let Some(second) = &second {
@@ -767,23 +786,19 @@ async fn test_会話タブ_sequenceの辺で再起動したsingletonのsession�
     let (work, session) = host.node(&execution, "work").await;
     host.tabs(&session, 1).await;
     let pid = host.ready(&session, None).await;
+    let stream = host.running_session(&session).await;
     host.submit(&work, false).await;
     host.provider(&session, "stop");
     let (check, check_session) = host.node(&execution, "check").await;
     stopped(&pid).await;
-    host.availability(
-        &session,
-        Some(wire::AgentSessionAvailability::Paused as i32),
-    )
-    .await;
+    Host::expect_exit(stream, false).await;
     host.tabs(&session, 0).await;
     // When
     host.submit(&check, false).await;
     host.provider(&check_session, "stop");
     host.ready(&session, Some(&pid)).await;
     // Then
-    host.availability(&session, Some(wire::AgentSessionAvailability::Open as i32))
-        .await;
+    drop(host.running_session(&session).await);
     host.tabs(&session, 1).await;
     host.finish().await;
 }

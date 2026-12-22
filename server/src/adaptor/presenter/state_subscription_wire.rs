@@ -32,11 +32,13 @@ pub fn payload(value: &StateValue) -> Result<wire::StatePayload, connectrpc::Con
                     .map_err(crate::adaptor::presenter::connect::command_error)?,
             ),
             StateValue::SessionTab { session, node } => {
-                let session: Option<wire::AgentSessionItemDto> = session.clone().map(crate::adaptor::presenter::client::value).transpose()
-                    .map_err(crate::adaptor::presenter::connect::command_error)?;
+                let session = session.as_ref().map(|session| {
+                    let item: wire::AgentSessionItemDto = crate::adaptor::presenter::client::value((session.item().clone(), session.availability()))?;
+                    Ok::<_, crate::adaptor::presenter::client::CommandFailure>(wire::SessionTabSession { item: Some(item), access: Some(session_access(session.access())) })
+                }).transpose().map_err(crate::adaptor::presenter::connect::command_error)?;
                 let node: Option<wire::WorkspaceNodeDetailDto> = node.as_deref().cloned().map(crate::adaptor::presenter::client::value).transpose()
                     .map_err(crate::adaptor::presenter::connect::command_error)?;
-                wire::state_payload::Value::SessionTab(wire::SessionTabSnapshot { session, node: node.map(Box::new) })
+                wire::state_payload::Value::SessionTab(wire::SessionTabSnapshot { node: node.map(Box::new), session })
             },
             StateValue::SessionHistory(value) => wire::state_payload::Value::SessionHistory(
                 crate::adaptor::presenter::client::value(value.clone())
@@ -514,5 +516,43 @@ fn source_control_change(
         } as i32,
         additions: lines.additions,
         deletions: lines.deletions,
+    }
+}
+
+fn session_access(
+    access: &crate::domain::agent_session::aggregates::AgentSessionAccess<
+        crate::usecase::agent_session::AgentSessionLifecycleUsecaseError,
+    >,
+) -> wire::session_tab_session::Access {
+    use crate::domain::agent_session::aggregates::{
+        AgentSessionAccess as A, AgentSessionOpenFailure as F,
+    };
+    use crate::domain::workflow::{
+        entities::workflow_execution::SessionResumeRejection, WorkflowError,
+    };
+    use crate::usecase::agent_session::AgentSessionLifecycleUsecaseError as Error;
+    use wire::session_tab_session::Access;
+    match access {
+        A::Ready => Access::Ready(Default::default()),
+        A::Opening | A::Unopened => Access::Pending(Default::default()),
+        A::Archived => Access::Archived(Default::default()),
+        A::Failed(failure) => Access::Failed(wire::AgentSessionAccessFailed {
+            reason: match failure {
+                F::Archived => "タブを開いたときにSessionがArchiveされていました".into(),
+                F::Indeterminate => "Sessionを開けるか判定できません".into(),
+                F::SuccessorNotStarted(None) => {
+                    "新しいattemptのSessionを起動できませんでした".into()
+                }
+                F::Procedure(Error::Workflow(WorkflowError::SessionResumeRejected(
+                    SessionResumeRejection::Unrecoverable,
+                ))) => "会話または作業場所がないため、会話を再開できません".into(),
+                F::SuccessorNotStarted(Some(Error::Workflow(
+                    WorkflowError::RestartedAttemptNotStarted(reason),
+                ))) => reason.clone(),
+                F::SuccessorNotStarted(Some(error)) | F::Procedure(error) => {
+                    super::provider_tui::lifecycle_error(error.clone()).to_string()
+                }
+            },
+        }),
     }
 }

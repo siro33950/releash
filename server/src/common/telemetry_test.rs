@@ -53,3 +53,27 @@ async fn test_診断の包み_未解決の理由と処理失敗を一緒に観�
     assert_eq!(result, outcome);
     assert_eq!(observed, Some(outcome));
 }
+
+#[tokio::test]
+async fn test_警告の包み_対象の失敗だけ識別子と原因を一度記録し結果をそのまま返す() {
+    // Given
+    crate::test_support::install_capturing_logger();
+    let id = "telemetry-warning-test";
+    let should_warn = |cause: &&str| *cause == "cause";
+    let failure = Err::<(), _>("cause");
+    let skipped = Err::<(), _>("skipped");
+    // When
+    let ok = warn_on_failure(async { Ok::<_, &str>(42) }, "open", id, should_warn).await;
+    let ignored = warn_on_failure(async { skipped }, "open", id, should_warn).await;
+    let error = warn_on_failure(async { failure }, "open", id, should_warn).await;
+    // Then
+    assert_eq!(ok, Ok(42));
+    assert_eq!(ignored, skipped);
+    assert_eq!(error, failure);
+    let warnings: Vec<_> = crate::test_support::captured_warning_messages()
+        .into_iter()
+        .filter(|message| message.contains(id))
+        .collect();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("cause"));
+}

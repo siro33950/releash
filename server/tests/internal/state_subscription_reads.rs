@@ -408,7 +408,7 @@ impl Fixture {
                 Arc::new(releashd::test_support::integration::workflow::StoredWorkspaceWorktreePathQuery::new(root.join("data"), Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()))),
             ), comments.clone(),
         ));
-        let reads = WorkspaceStateReads {
+        let reads = WorkspaceStateReads { session_openings:super::usecase_agent_session_agent_session_lifecycle::session_openings(subscriptions.clone()),
             pull_request: Arc::new(releashd::test_support::integration::platform::pull_request_with_provider(config.clone(), git_host.clone(), issues.clone())),
             daemon: releashd::test_support::integration::daemon::DaemonUsecase::test_with_repository(
                 releashd::test_support::integration::daemon::serving(),
@@ -1340,23 +1340,35 @@ pub async fn test_sessionタブ購読_idだけでavailabilityと操作可否を�
     *fixture.sessions.item.lock() = Some(item.clone());
     // When / Then
     let value = reads.read(&T::SessionTab("session".into())).await.unwrap();
+    let StateValue::SessionTab {
+        session: Some(session),
+        node: None,
+    } = value
+    else {
+        panic!("missing session")
+    };
+    assert_eq!(session.item(), &item.clone());
+    assert_eq!(session.availability(), AgentSessionAvailability::Open);
     assert_eq!(
-        value,
-        StateValue::SessionTab {
-            session: Some((item.clone(), AgentSessionAvailability::Open)),
-            node: None
-        }
+        session.access(),
+        &releashd::test_support::integration::sessions::AgentSessionAccess::Ready
     );
     let mut archived = item;
     archived.lifecycle = AgentSessionLifecycleDto::Archived;
     *fixture.sessions.item.lock() = Some(archived.clone());
     let value = reads.read(&T::SessionTab("session".into())).await.unwrap();
+    let StateValue::SessionTab {
+        session: Some(session),
+        node: None,
+    } = value
+    else {
+        panic!("missing session")
+    };
+    assert_eq!(session.item(), &archived);
+    assert_eq!(session.availability(), AgentSessionAvailability::Archived);
     assert_eq!(
-        value,
-        StateValue::SessionTab {
-            session: Some((archived, AgentSessionAvailability::Archived)),
-            node: None
-        }
+        session.access(),
+        &releashd::test_support::integration::sessions::AgentSessionAccess::Archived
     );
     *fixture.sessions.item.lock() = None;
     assert_eq!(
@@ -1793,7 +1805,7 @@ async fn test_workspace状態購読_sessionタブ追加を設定未保存のま�
     stream.next().await.unwrap();
     stream.next().await.unwrap();
     let mut expected = WorkspaceState::default();
-    expected.add_session_tab("session", "node", None);
+    expected.add_session_tab("session", "node", None, &[]);
     // When
     save_workspace_state(
         fixture.reads.workspace_state.as_ref(),

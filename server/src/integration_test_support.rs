@@ -592,7 +592,13 @@ pub mod review {
     pub use crate::domain::code::value_objects::review::ReviewBase;
 }
 pub mod sessions {
+    pub use crate::domain::agent_session::aggregates::AgentSessionOpenFailure;
+    pub type AgentSessionAccess = crate::domain::agent_session::aggregates::AgentSessionAccess<
+        crate::usecase::agent_session::AgentSessionLifecycleUsecaseError,
+    >;
     pub use crate::domain::agent_session::{AcceptedActivityObservation, SessionActivityRecording};
+    pub type AgentSessionOpeningUsecase = crate::usecase::agent_session::AgentSessionOpeningUsecase;
+    pub use crate::usecase::agent_session::agent_session_launch::SessionResumeOutcome;
     pub fn resume_options(session: &AgentSession) -> ProviderLaunchOptions {
         authorized_resume(session).launch().options().clone()
     }
@@ -1192,7 +1198,7 @@ pub mod workflow {
     pub use crate::domain::workflow::entities::workflow_execution::WorkflowDefaults;
     pub use crate::domain::workflow::entities::workflow_execution::{
         test_helpers::{continuation, node_session_launch, prepared_session},
-        SessionContinuation, SessionResumeOwner,
+        SessionContinuation,
     };
     pub use crate::domain::workflow::entities::workflow_execution::{
         AttemptRestartGrounds, InheritedSessionLaunch, InheritedSessionStart, LeafLaunch,

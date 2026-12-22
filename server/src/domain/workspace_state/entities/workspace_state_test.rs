@@ -105,8 +105,8 @@ fn test_sessionタブ追加_別paneのpendingへ束ね選択と順序を保持�
         .unwrap(),
     );
     // When
-    state.add_session_tab("session", "node", Some("first"));
-    state.add_session_tab("session", "node", Some("first"));
+    state.add_session_tab("session", "node", Some("first"), &[]);
+    state.add_session_tab("session", "node", Some("first"), &[]);
     // Then
     match state.panes.as_ref().unwrap().view() {
         PaneLayoutView::Split {
@@ -156,7 +156,7 @@ fn test_sessionタブ追加_既存sessionが別paneにあればpendingも変更�
     );
     let previous = state.clone();
     // When
-    state.add_session_tab("session", "node", Some("first"));
+    state.add_session_tab("session", "node", Some("first"), &[]);
     // Then
     assert_eq!(state, previous);
 }
@@ -178,8 +178,8 @@ fn test_sessionタブ追加_末尾に追加し全paneの選択と既存タブを
         .unwrap(),
     );
     // When
-    state.add_session_tab("new", "node", None);
-    state.add_session_tab("new", "node", None);
+    state.add_session_tab("new", "node", None, &[]);
+    state.add_session_tab("new", "node", None, &[]);
     // Then
     match state.panes.as_ref().unwrap().view() {
         PaneLayoutView::Split {
@@ -293,7 +293,7 @@ fn test_配置初期化_未保存だけ空paneを作り設定を保持する() {
     missing.panes = None;
     missing.remove_session_tab("missing");
     assert!(missing.panes.is_none());
-    missing.add_session_tab("session", "node", None);
+    missing.add_session_tab("session", "node", None, &[]);
     let (tabs, active) = pane_tabs(missing.panes.as_ref().unwrap());
     assert_eq!(tabs.len(), 1);
     assert_eq!(active, None);
@@ -571,7 +571,7 @@ fn test_session追従_再開で追加しpendingを関連付け既存タブと選
             ..WorkspaceState::default()
         };
         let mut expected = state.clone();
-        expected.add_session_tab("session", "node", None);
+        expected.add_session_tab("session", "node", None, &[]);
         // When
         state.follow_session(&session, &AgentSessionLifecycleEvent::Resumed);
         state.follow_session(&session, &AgentSessionLifecycleEvent::Resumed);
@@ -586,7 +586,7 @@ fn test_session追従_再開で追加しpendingを関連付け既存タブと選
         ..WorkspaceState::default()
     };
     let mut expected = state.clone();
-    expected.add_session_tab("session", "node", None);
+    expected.add_session_tab("session", "node", None, &[]);
     state.follow_session(&session, &AgentSessionLifecycleEvent::Resumed);
     assert_eq!(state, expected);
 }
@@ -681,7 +681,7 @@ fn test_sessionタブ追加_指定paneと省略不在時の先頭paneへ追加�
             ..WorkspaceState::default()
         };
         // When
-        state.add_session_tab("new", "node", target);
+        state.add_session_tab("new", "node", target, &[]);
         // Then
         let PaneLayoutView::Split {
             first,
@@ -734,7 +734,7 @@ fn test_sessionタブ追加_別nodeの未確定タブと確定済みタブには
             ..WorkspaceState::default()
         };
         // When
-        state.add_session_tab("new", "node", Some("second"));
+        state.add_session_tab("new", "node", Some("second"), &[]);
         // Then
         let PaneLayoutView::Split {
             first: actual,
@@ -752,4 +752,80 @@ fn test_sessionタブ追加_別nodeの未確定タブと確定済みタブには
         assert_eq!(tabs[0].node_id, None);
         assert_eq!(active, None);
     }
+}
+
+#[test]
+fn test_後継タブ_新しい候補の位置と選択を保ち重複と未確定を除く() {
+    // Given
+    let first = pane(
+        "first",
+        vec![
+            tab("old", PaneTabKind::Session, None, Some("a")),
+            tab("pending", PaneTabKind::Session, Some("node"), None),
+            tab("duplicate", PaneTabKind::Session, None, Some("c")),
+            tab("terminal", PaneTabKind::Terminal, None, None),
+        ],
+        Some("old"),
+    );
+    let second = pane(
+        "second",
+        vec![
+            tab("kept", PaneTabKind::Session, None, Some("b")),
+            tab("also-b", PaneTabKind::Session, None, Some("b")),
+        ],
+        Some("kept"),
+    );
+    let mut state = WorkspaceState {
+        panes: Some(
+            PaneLayout::split("split".into(), SplitAxis::Horizontal, 0.5, first, second).unwrap(),
+        ),
+        ..Default::default()
+    };
+    // When
+    state.add_session_tab(
+        "c",
+        "node",
+        None,
+        &["missing".into(), "b".into(), "a".into()],
+    );
+    // Then
+    let PaneLayoutView::Split { first, second, .. } = state.panes.as_ref().unwrap().view() else {
+        panic!("expected split")
+    };
+    assert_eq!(
+        first,
+        &pane(
+            "first",
+            vec![tab("terminal", PaneTabKind::Terminal, None, None)],
+            Some("terminal")
+        )
+    );
+    assert_eq!(
+        second,
+        &pane(
+            "second",
+            vec![tab("kept", PaneTabKind::Session, None, Some("c"))],
+            Some("kept")
+        )
+    );
+}
+
+#[test]
+fn test_実行木復元_現在のsessionでも完了したnodeのタブは追加しない() {
+    use crate::domain::workspace_tree::{WorkspaceNodeStatus, WorkspaceTree};
+    // Given
+    let mut nodes = execution_tree().nodes().to_vec();
+    nodes
+        .iter_mut()
+        .find(|node| node.session.current() == Some("two"))
+        .unwrap()
+        .status = WorkspaceNodeStatus::Completed;
+    let tree = WorkspaceTree::restore("workspace", nodes).unwrap();
+    let mut state = WorkspaceState::default();
+    // When
+    state.add_execution_tabs(&tree);
+    // Then
+    let (tabs, _) = pane_tabs(state.panes.as_ref().unwrap());
+    assert_eq!(tabs.len(), 1);
+    assert_eq!(tabs[0].agent_session_id.as_deref(), Some("one"));
 }

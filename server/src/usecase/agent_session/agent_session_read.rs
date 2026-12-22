@@ -142,7 +142,8 @@ fn map_lifecycle_error(error: AgentSessionLifecycleUsecaseError) -> AgentSession
         error @ (AgentSessionLifecycleUsecaseError::Workflow(_)
         | AgentSessionLifecycleUsecaseError::Conflict(_)
         | AgentSessionLifecycleUsecaseError::Launch(_)
-        | AgentSessionLifecycleUsecaseError::Terminal(_)) => {
+        | AgentSessionLifecycleUsecaseError::Terminal(_)
+        | AgentSessionLifecycleUsecaseError::SessionTabs(_)) => {
             AgentSessionReadUsecaseError::Lifecycle(error)
         }
         AgentSessionLifecycleUsecaseError::StorageUnavailable => {

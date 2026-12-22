@@ -1,6 +1,28 @@
 use super::*;
 use crate::usecase::test_helpers::state_subscription::*;
 
+impl StateSubscriptionUsecase {
+    async fn refresh_for_test(
+        &self,
+        target: &SubscriptionTarget,
+        signal: ReadSignal,
+        changes: &mut tokio::sync::broadcast::Receiver<StateChange>,
+    ) {
+        let publishing = self
+            .workers
+            .lock()
+            .entry(target.clone())
+            .or_insert_with(|| TargetWorker {
+                _cancel: tokio::sync::oneshot::channel().0,
+                publishing: Default::default(),
+            })
+            .publishing
+            .clone();
+        self.refresh_read(target, &publishing, signal, changes)
+            .await;
+    }
+}
+
 #[tokio::test]
 async fn test_購読手順_通知を取りこぼしたときは変更を反映してから読む() {
     // Given
@@ -36,7 +58,7 @@ async fn test_購読手順_通知を取りこぼしたときは変更を反映�
 
     // When
     usecase
-        .refresh_read(&target, ReadSignal::Lagged, &mut changes)
+        .refresh_for_test(&target, ReadSignal::Lagged, &mut changes)
         .await;
 
     // Then
@@ -931,15 +953,14 @@ async fn test_購読連携_usecaseが配信開始と失敗時の読取停止を�
             assert!(
                 matches!(result, Err(StateReadError { source: StateReadFailure::Subscription(error), .. }) if *error == SubscriptionError::UnknownTarget)
             );
-            assert_eq!(*delivery.calls.lock(), vec!["start"]);
         } else {
             result.unwrap();
             usecase
                 .stop_subscription("client", &target, &delivery)
                 .await
                 .unwrap();
-            assert_eq!(*delivery.calls.lock(), vec!["start", "claim", "finish"]);
         }
+        assert_eq!(*delivery.calls.lock(), vec!["start", "claim", "finish"]);
         assert!(usecase.active_targets().is_empty());
         assert_eq!(usecase.test_worker_count(), 0);
     }
@@ -1042,12 +1063,12 @@ async fn test_監視失敗_別購読で検出してもworkspacesの要素へ届�
             false,
         )
         .unwrap();
+    // Then
     assert!(output
         .failures
         .lock()
         .iter()
         .any(|(target, _)| target == &branch));
-    // Then
     let values = output.update_values.lock();
     let StateValue::Workspaces(failed) = &values[0] else {
         panic!("workspace list must remain a value")
@@ -1064,11 +1085,14 @@ async fn test_監視失敗_別購読で検出してもworkspacesの要素へ届�
         .lock()
         .iter()
         .all(|(target, _)| *target != SubscriptionTarget::Workspaces));
+    // When
     subscriptions.apply_watch_failures(&branch, vec![]).await;
+    // Then
     assert_eq!(
         output.update_values.lock().last(),
         Some(&StateValue::Workspaces(list.clone()))
     );
+    // When
     let files =
         WatchRequirement::Files("/workflows".into(), StateChangeSource::WorkflowDefinitions);
     subscriptions
@@ -1082,11 +1106,14 @@ async fn test_監視失敗_別購読で検出してもworkspacesの要素へ届�
             )],
         )
         .await;
+    // Then
     assert_eq!(
         output.failures.lock().last().unwrap().0,
         SubscriptionTarget::Workflows
     );
+    // When
     subscriptions.apply_watch_failures(&branch, vec![]).await;
+    // Then
     assert_eq!(
         output.update_values.lock().last(),
         Some(&StateValue::Workflows(vec![]))
@@ -1171,7 +1198,7 @@ async fn test_監視対象読み取り失敗_reconcileから該当repositoryだ�
     let mut changes = subscriptions.changes.subscribe();
     // When
     subscriptions
-        .refresh_read(
+        .refresh_for_test(
             &SubscriptionTarget::Workspaces,
             ReadSignal::Lagged,
             &mut changes,
@@ -1279,7 +1306,7 @@ async fn test_ファイル監視_読取中の失敗は張り直し成功まで�
     let pending = tokio::spawn(async move {
         let mut changes = refreshing.changes.subscribe();
         refreshing
-            .refresh_read(
+            .refresh_for_test(
                 &SubscriptionTarget::Workflows,
                 ReadSignal::Lagged,
                 &mut changes,
@@ -1310,7 +1337,7 @@ async fn test_ファイル監視_読取中の失敗は張り直し成功まで�
     files.fail_start.store(true, Ordering::SeqCst);
     let mut changes = subscriptions.changes.subscribe();
     subscriptions
-        .refresh_read(&target, ReadSignal::Periodic, &mut changes)
+        .refresh_for_test(&target, ReadSignal::Periodic, &mut changes)
         .await;
     // Then
     assert_eq!(files.attempts.load(Ordering::SeqCst), 2);
@@ -1325,7 +1352,7 @@ async fn test_ファイル監視_読取中の失敗は張り直し成功まで�
     // When
     files.fail_start.store(false, Ordering::SeqCst);
     subscriptions
-        .refresh_read(&target, ReadSignal::Periodic, &mut changes)
+        .refresh_for_test(&target, ReadSignal::Periodic, &mut changes)
         .await;
     // Then
     assert_eq!(files.attempts.load(Ordering::SeqCst), 3);
@@ -1424,7 +1451,7 @@ async fn test_ファイル監視_稼働中の失敗を配信し張り直しで�
         assert_eq!(output.failures.lock().last().unwrap().1, first_message);
         let mut changes = subscriptions.changes.subscribe();
         subscriptions
-            .refresh_read(&target, ReadSignal::Periodic, &mut changes)
+            .refresh_for_test(&target, ReadSignal::Periodic, &mut changes)
             .await;
         assert_eq!(files.callbacks.lock().len(), 2);
         assert!(subscriptions.watch_failures.lock().is_empty());
@@ -1568,7 +1595,7 @@ fn test_ファイル監視_失敗と張り直しの配信順序を排他で保�
                     .block_on(async {
                         let mut changes = second_subscriptions.changes.subscribe();
                         second_subscriptions
-                            .refresh_read(
+                            .refresh_for_test(
                                 &SubscriptionTarget::Workflows,
                                 ReadSignal::Periodic,
                                 &mut changes,
@@ -1633,12 +1660,17 @@ async fn test_実行概要購読_失敗中だけ定期再取得し配信成功�
         .start_subscription("client", &target, &FakeDelivery)
         .await
         .unwrap();
-    let _worker = workers.recv().await.unwrap();
+    let worker = workers.recv().await.unwrap();
     let mut changes = usecase.changes.subscribe();
     assert_eq!(output.failures.lock().len(), 1);
     // When / Then
     usecase
-        .refresh_read(&target, ReadSignal::Periodic, &mut changes)
+        .refresh_read(
+            &target,
+            &worker.publishing,
+            ReadSignal::Periodic,
+            &mut changes,
+        )
         .await;
     assert_eq!(output.failures.lock().len(), 2);
     reads.0.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -1653,22 +1685,42 @@ async fn test_実行概要購読_失敗中だけ定期再取得し配信成功�
         )
         .is_err());
     usecase
-        .refresh_read(&target, ReadSignal::Periodic, &mut changes)
+        .refresh_read(
+            &target,
+            &worker.publishing,
+            ReadSignal::Periodic,
+            &mut changes,
+        )
         .await;
     assert_eq!(
         *output.update_values.lock(),
         vec![StateValue::ExecutionOverview((vec![], vec![]))]
     );
     usecase
-        .refresh_read(&target, ReadSignal::Periodic, &mut changes)
+        .refresh_read(
+            &target,
+            &worker.publishing,
+            ReadSignal::Periodic,
+            &mut changes,
+        )
         .await;
     assert_eq!(output.update_values.lock().len(), 1);
     reads.0.store(true, std::sync::atomic::Ordering::SeqCst);
     usecase
-        .refresh_read(&target, ReadSignal::Lagged, &mut changes)
+        .refresh_read(
+            &target,
+            &worker.publishing,
+            ReadSignal::Lagged,
+            &mut changes,
+        )
         .await;
     usecase
-        .refresh_read(&target, ReadSignal::Periodic, &mut changes)
+        .refresh_read(
+            &target,
+            &worker.publishing,
+            ReadSignal::Periodic,
+            &mut changes,
+        )
         .await;
     assert_eq!(output.failures.lock().len(), 4);
     usecase
@@ -1677,7 +1729,12 @@ async fn test_実行概要購読_失敗中だけ定期再取得し配信成功�
         .unwrap();
     assert!(!*usecase.execution_overview_read_failed.lock());
     usecase
-        .refresh_read(&target, ReadSignal::Periodic, &mut changes)
+        .refresh_read(
+            &target,
+            &worker.publishing,
+            ReadSignal::Periodic,
+            &mut changes,
+        )
         .await;
     assert_eq!(output.failures.lock().len(), 4);
 }
@@ -1718,7 +1775,7 @@ async fn test_実行概要購読_部分失敗も定期再取得し全件回復�
         .start_subscription("client", &target, &FakeDelivery)
         .await
         .unwrap();
-    let _worker = workers.recv().await.unwrap();
+    let worker = workers.recv().await.unwrap();
     let mut changes = usecase.changes.subscribe();
     // When / Then
     assert!(
@@ -1726,7 +1783,12 @@ async fn test_実行概要購読_部分失敗も定期再取得し全件回復�
     );
     for _ in 0..2 {
         usecase
-            .refresh_read(&target, ReadSignal::Periodic, &mut changes)
+            .refresh_read(
+                &target,
+                &worker.publishing,
+                ReadSignal::Periodic,
+                &mut changes,
+            )
             .await;
     }
     assert_eq!(reads.0.load(std::sync::atomic::Ordering::SeqCst), 2);
@@ -1779,4 +1841,353 @@ async fn test_notion購読_初回取得中にclientが閉じたら開始の対�
     assert!(reads.retained.lock().contains(&other));
     assert_eq!(*reads.releases.lock(), vec![target]);
     assert_eq!(subscriptions.test_worker_count(), 0);
+}
+
+use crate::domain::agent_session::aggregates::{AgentSessionAccess, AgentSessionAvailability};
+use crate::usecase::agent_session::AgentSessionOpeningUsecase;
+
+struct SessionReads {
+    openings: Arc<AgentSessionOpeningUsecase>,
+    gate: Option<GatedReads>,
+}
+
+#[async_trait::async_trait]
+impl StateSubscriptionRead for SessionReads {
+    async fn read(&self, target: &SubscriptionTarget) -> Result<StateValue, StateReadError> {
+        let SubscriptionTarget::SessionTab(id) = target else {
+            panic!("expected session tab")
+        };
+        let mut availability = AgentSessionAvailability::Paused;
+        if let Some(gate) = &self.gate {
+            availability = match gate.reads() {
+                0 => AgentSessionAvailability::Paused,
+                1 => AgentSessionAvailability::Open,
+                _ => AgentSessionAvailability::Archived,
+            };
+            gate.read(target).await?;
+        }
+        let item = crate::usecase::agent_session::test_helpers::session_item(id);
+        Ok(StateValue::SessionTab {
+            session: Some(SessionTabSession::observed(
+                item,
+                availability,
+                &self.openings,
+            )),
+            node: None,
+        })
+    }
+    fn repositories(&self) -> Vec<String> {
+        vec![]
+    }
+}
+
+fn session_subscriptions(
+    output: Arc<RecordingOutput>,
+    gate: Option<GatedReads>,
+) -> (StateSubscriptionUsecase, Arc<SessionReads>) {
+    let subscriptions = StateSubscriptionUsecase::new_with_output(
+        output,
+        crate::test_support::state_subscription::pending_read_driver(),
+    );
+    let openings = Arc::new(crate::usecase::agent_session::test_helpers::failed_opening(
+        subscriptions.clone(),
+    ));
+    let reads = Arc::new(SessionReads {
+        openings: openings.clone(),
+        gate,
+    });
+    (
+        subscriptions.with_session_openings(openings).with_reads(
+            reads.clone(),
+            None,
+            vec![],
+            String::new(),
+        ),
+        reads,
+    )
+}
+
+#[tokio::test]
+async fn test_session購読_登録失敗で取り消し登録できたら試みを走らせる() {
+    // Given
+    let output = Arc::new(RecordingOutput::default());
+    let (subscriptions, reads) = session_subscriptions(output.clone(), None);
+    let openings = &reads.openings;
+    let target = SubscriptionTarget::SessionTab("agent".into());
+    subscriptions.open_client("a".into()).unwrap();
+    output
+        .fail_initial
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    // When
+    let failed = subscriptions
+        .start_subscription("a", &target, &FakeDelivery)
+        .await;
+    // Then
+    assert!(failed.is_err());
+    assert_eq!(
+        openings.access("agent", AgentSessionAvailability::Paused),
+        AgentSessionAccess::Unopened
+    );
+    // Given
+    output
+        .fail_initial
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let mut changes = subscriptions.changes();
+    // When
+    subscriptions
+        .start_subscription("a", &target, &FakeDelivery)
+        .await
+        .unwrap();
+    let change = tokio::time::timeout(std::time::Duration::from_secs(2), changes.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    // Then
+    assert!(matches!(change, StateChangeSource::SessionOpening(id) if id == "agent"));
+    assert!(matches!(
+        openings.access("agent", AgentSessionAvailability::Paused),
+        AgentSessionAccess::Failed(_)
+    ));
+}
+
+#[tokio::test]
+async fn test_session購読_合流時に読み直し同じworkerが残るときだけ配信する() {
+    for replace in [false, true] {
+        // Given
+        let output = Arc::new(RecordingOutput::default());
+        let (subscriptions, reader) =
+            session_subscriptions(output.clone(), Some(GatedReads::default()));
+        let reads = reader.gate.as_ref().unwrap();
+        let target = SubscriptionTarget::SessionTab("agent".into());
+        for client in ["a", "b", "c"] {
+            subscriptions.open_client(client.into()).unwrap();
+        }
+        subscriptions
+            .start_subscription("a", &target, &FakeDelivery)
+            .await
+            .unwrap();
+        assert!(matches!(
+            output.initial_values.lock().as_slice(),
+            [StateValue::SessionTab { session: Some(session), .. }] if session.access() == &AgentSessionAccess::Opening
+        ));
+        // When
+        let join = subscriptions.start_subscription("b", &target, &FakeDelivery);
+        tokio::pin!(join);
+        tokio::select! {
+            result = &mut join => panic!("early join: {result:?}"),
+            _ = reads.blocked.notified() => {}
+        }
+        if replace {
+            for client in ["a", "b"] {
+                subscriptions
+                    .stop_subscription(client, &target, &FakeDelivery)
+                    .await
+                    .unwrap();
+            }
+            subscriptions
+                .start_subscription("c", &target, &FakeDelivery)
+                .await
+                .unwrap();
+        }
+        reads.release.notify_one();
+        join.await.unwrap();
+        // Then
+        assert_eq!(reads.reads(), if replace { 3 } else { 2 });
+        if replace {
+            assert!(output.update_values.lock().is_empty());
+        } else {
+            assert!(matches!(
+                output.update_values.lock().as_slice(),
+                [StateValue::SessionTab { session: Some(session), .. }] if session.access() == &AgentSessionAccess::Ready
+            ));
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_session購読_読み直しの後に合流を配信し交代したworkerの値は捨てる() {
+    for replace in [false, true] {
+        // Given
+        let output = Arc::new(RecordingOutput::default());
+        let (mut subscriptions, reader) =
+            session_subscriptions(output.clone(), Some(GatedReads::default()));
+        let (driver, mut workers) = tokio::sync::mpsc::unbounded_channel();
+        subscriptions.driver = driver;
+        let gate = reader.gate.as_ref().unwrap();
+        let target = SubscriptionTarget::SessionTab("agent".into());
+        for client in ["a", "b"] {
+            subscriptions.open_client(client.into()).unwrap();
+        }
+        subscriptions
+            .start_subscription("a", &target, &FakeDelivery)
+            .await
+            .unwrap();
+        let mut worker = workers.try_recv().unwrap();
+        // When
+        let refresh = worker.usecase.refresh_read(
+            &worker.target,
+            &worker.publishing,
+            ReadSignal::Lagged,
+            &mut worker.changes,
+        );
+        tokio::pin!(refresh);
+        tokio::select! {
+            _ = &mut refresh => panic!("refresh finished before read"),
+            _ = gate.blocked.notified() => {}
+        }
+        if replace {
+            subscriptions
+                .stop_subscription("a", &target, &FakeDelivery)
+                .await
+                .unwrap();
+        }
+        let join = subscriptions.start_subscription("b", &target, &FakeDelivery);
+        tokio::pin!(join);
+        let joined = futures_util::poll!(&mut join);
+        let pending = joined.is_pending();
+        gate.release.notify_one();
+        refresh.await;
+        match joined {
+            std::task::Poll::Ready(result) => result.unwrap(),
+            std::task::Poll::Pending => join.await.unwrap(),
+        }
+        // Then
+        assert_eq!(pending, !replace);
+        assert_eq!(gate.reads(), 3);
+        let updates = output.update_values.lock();
+        if replace {
+            assert!(updates.is_empty());
+        } else {
+            assert!(matches!(updates.as_slice(), [
+                StateValue::SessionTab { session: Some(first), .. },
+                StateValue::SessionTab { session: Some(last), .. }
+            ] if first.access() == &AgentSessionAccess::Ready && last.access() == &AgentSessionAccess::Archived));
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_session購読_合流の配信開始に失敗したら合流分だけを一度取り消す() {
+    #[derive(Default)]
+    struct Rejected(Mutex<Vec<&'static str>>);
+    impl StateSubscriptionDelivery for Rejected {
+        fn start(&self) -> Result<Option<usize>, StateReadError> {
+            self.0.lock().push("start");
+            Err(StateReadError::from_error(SubscriptionError::UnknownTarget))
+        }
+        fn claim(&self) -> bool {
+            let mut calls = self.0.lock();
+            let available = !calls.contains(&"claim");
+            calls.push("claim");
+            available
+        }
+        fn finish(
+            &self,
+            _: &std::collections::HashSet<SubscriptionTarget>,
+        ) -> Result<(), SubscriptionError> {
+            self.0.lock().push("finish");
+            Ok(())
+        }
+    }
+    for stop_first in [false, true] {
+        // Given
+        let (mut subscriptions, reader) =
+            session_subscriptions(Arc::default(), Some(GatedReads::default()));
+        let (driver, _workers) = tokio::sync::mpsc::unbounded_channel();
+        subscriptions.driver = driver;
+        let gate = reader.gate.as_ref().unwrap();
+        let target = SubscriptionTarget::SessionTab("agent".into());
+        subscriptions.open_client("a".into()).unwrap();
+        subscriptions
+            .start_subscription("a", &target, &FakeDelivery)
+            .await
+            .unwrap();
+        let delivery = Rejected::default();
+        // When
+        let join = subscriptions.start_subscription("a", &target, &delivery);
+        tokio::pin!(join);
+        tokio::select! {
+            result = &mut join => panic!("early join: {result:?}"),
+            _ = gate.blocked.notified() => {}
+        }
+        if stop_first {
+            subscriptions
+                .stop_subscription("a", &target, &delivery)
+                .await
+                .unwrap();
+        }
+        let before_failure = subscriptions.clients.lock()["a"][&target];
+        gate.release.notify_one();
+        let result = join.await;
+        // Then
+        assert!(result.is_err());
+        if stop_first {
+            assert_eq!(before_failure, 1);
+            assert_eq!(*delivery.0.lock(), ["claim", "finish", "start", "claim"]);
+        } else {
+            assert_eq!(before_failure, 2);
+            assert_eq!(*delivery.0.lock(), ["start", "claim", "finish"]);
+        }
+        assert_eq!(subscriptions.clients.lock()["a"][&target], 1);
+        assert!(subscriptions.workers.lock().contains_key(&target));
+        // When
+        subscriptions
+            .stop_subscription("a", &target, &FakeDelivery)
+            .await
+            .unwrap();
+        // Then
+        assert!(!subscriptions.workers.lock().contains_key(&target));
+    }
+}
+
+#[tokio::test]
+async fn test_session購読_停止したworkerは登録の空白中も交代後も読み直さない() {
+    // Given
+    let output = Arc::new(RecordingOutput::default());
+    let (mut subscriptions, reader) =
+        session_subscriptions(output.clone(), Some(GatedReads::default()));
+    let gate = reader.gate.as_ref().unwrap();
+    let (driver, mut workers) = tokio::sync::mpsc::unbounded_channel();
+    subscriptions.driver = driver;
+    let target = SubscriptionTarget::SessionTab("agent".into());
+    subscriptions.open_client("a".into()).unwrap();
+    subscriptions
+        .start_subscription("a", &target, &FakeDelivery)
+        .await
+        .unwrap();
+    let mut old = workers.try_recv().unwrap();
+    subscriptions
+        .stop_subscription("a", &target, &FakeDelivery)
+        .await
+        .unwrap();
+    gate.release.notify_one();
+    // When
+    subscriptions.start("a", &target).unwrap();
+    subscriptions
+        .refresh_read(
+            &target,
+            &old.publishing,
+            ReadSignal::Lagged,
+            &mut old.changes,
+        )
+        .await;
+    subscriptions.stop("a", &target).unwrap();
+    subscriptions
+        .start_subscription("a", &target, &FakeDelivery)
+        .await
+        .unwrap();
+    let current = workers.try_recv().unwrap();
+    let held = current.publishing.lock().await;
+    let stale = subscriptions.refresh_read(
+        &target,
+        &old.publishing,
+        ReadSignal::Lagged,
+        &mut old.changes,
+    );
+    let completed = futures_util::poll!(Box::pin(stale)).is_ready();
+    drop(held);
+    // Then
+    assert!(completed);
+    assert_eq!(gate.reads(), 2);
+    assert!(output.update_values.lock().is_empty());
 }

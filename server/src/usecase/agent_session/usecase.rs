@@ -4,9 +4,11 @@ use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
 use crate::domain::agent_session::aggregates::{
-    AgentSession, AgentSessionInitialInstructionOutcome, AgentSessionLifecycleEvent,
-    AgentSessionMutationOutcome, AgentSessionProcessExitOutcome, AgentSessionRecoveryResult,
-    ManagedPtyPresence,
+    AgentSession, AgentSessionAccess, AgentSessionAvailability,
+    AgentSessionInitialInstructionOutcome, AgentSessionLifecycleEvent, AgentSessionMutationOutcome,
+    AgentSessionOpenFailure, AgentSessionOpenOutcome, AgentSessionOpeningTrial,
+    AgentSessionOpenings, AgentSessionProcessExitOutcome, AgentSessionRecoveryResult,
+    AgentSessionWithheldExit, ManagedPtyPresence,
 };
 use crate::domain::agent_session::repository::{
     AgentSessionRepository, AgentSessionRepositoryError, VersionedAgentSession,
@@ -18,6 +20,9 @@ use crate::domain::provider_lifecycle::ProviderKind;
 use crate::domain::provider_lifecycle::ScopedProviderLifecycleEvent;
 use crate::domain::workspace_tree::WorkspaceIdentity;
 use crate::usecase::workspace_state::session_tabs::SessionTabsUsecase;
+
+use super::agent_session_lifecycle_error::map_session_error;
+use super::AgentSessionLifecycleUsecaseError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentSessionUsecaseError {
@@ -62,6 +67,7 @@ pub struct AgentSessionUsecase {
     threads: Arc<dyn ThreadRepository>,
     service: AgentSessionService,
     session_tabs: SessionTabsUsecase,
+    openings: Arc<parking_lot::Mutex<AgentSessionOpenings<AgentSessionLifecycleUsecaseError>>>,
 }
 
 impl AgentSessionUsecase {
@@ -78,7 +84,89 @@ impl AgentSessionUsecase {
             threads,
             service,
             session_tabs,
+            openings: Arc::default(),
         }
+    }
+
+    /// AgentSession `agent_session_id` を使える状態にする試みを、始めるかを決める
+    /// （`AgentSessionOpenings::begin`）。始めると決まったら、その試みを返す。
+    ///
+    /// サーバが AgentSession を使える状態にする試みの記録は、この usecase が持ち、この usecase のメソッド
+    /// だけが変える。試みの開始、取り消し、結末は `AgentSessionOpeningUsecase` が、後を継ぐ Session の起動は
+    /// `AgentSessionLaunchUsecase` が、ここへ知らせる。Session に起きた事実は、この usecase が保存したときに
+    /// 反映する。
+    pub(crate) fn begin_opening(&self, agent_session_id: &str) -> Option<AgentSessionOpeningTrial> {
+        self.openings.lock().begin(agent_session_id)
+    }
+
+    /// 始めた試み `trial` を、走らせずに取り消す（`AgentSessionOpenings::abandon`）。
+    pub(crate) fn abandon_opening(&self, trial: &AgentSessionOpeningTrial) {
+        self.openings.lock().abandon(trial);
+    }
+
+    /// 始めた試み `trial` を、走らせてよいかを返す（`AgentSessionOpenings::start`）。
+    #[must_use]
+    pub(crate) fn start_opening(&self, trial: &AgentSessionOpeningTrial) -> bool {
+        self.openings.lock().start(trial)
+    }
+
+    /// AgentSession `agent_session_id` を、利用者が使えるかを返す（`AgentSessionOpenings::access`）。
+    pub(crate) fn opening_access(
+        &self,
+        agent_session_id: &str,
+        availability: AgentSessionAvailability,
+    ) -> AgentSessionAccess<AgentSessionLifecycleUsecaseError> {
+        self.openings.lock().access(agent_session_id, availability)
+    }
+
+    /// 試み `trial` の手順の結末 `result` を記録する（`AgentSessionOpenings::conclude`）。
+    ///
+    /// 記録が、預かっていた停止の事実を返したら、その事実にタブ配置を追従させ、追従できたかを記録に返す
+    /// （`AgentSessionOpenings::settle_withheld_exit`）。Session の操作の排他を取れなかったときは、
+    /// 追従させずに、排他の失敗を、追従できなかった理由として返す。
+    /// 結末を記録してから、追従できたかを返すまでを、Session の操作の排他のなかで行う。そのあいだに、
+    /// Session の再開と停止が記録されないようにするためである。
+    /// 預かっていた停止の事実が無ければ、排他を取れなくても、結末は `result` のまま記録する。
+    pub(crate) async fn conclude_opening(
+        &self,
+        trial: &AgentSessionOpeningTrial,
+        result: Result<
+            AgentSessionOpenOutcome,
+            AgentSessionOpenFailure<AgentSessionLifecycleUsecaseError>,
+        >,
+    ) {
+        let operation = self.lock_operation(trial.agent_session_id()).await;
+        let Some(withheld) = self.openings.lock().conclude(trial, result) else {
+            return;
+        };
+        let delivered = match &operation {
+            Ok(_) => self.follow_withheld_exit(&withheld).await,
+            Err(error) => Err(map_session_error(error.clone())),
+        };
+        self.openings
+            .lock()
+            .settle_withheld_exit(withheld, delivered);
+    }
+
+    /// 試み `trial` の手順が、失敗 `failure` で終わったことを記録する（`AgentSessionOpenings::fail`）。
+    pub(crate) fn fail_opening(
+        &self,
+        trial: &AgentSessionOpeningTrial,
+        failure: AgentSessionLifecycleUsecaseError,
+    ) {
+        self.openings.lock().fail(trial, failure);
+    }
+
+    /// 起動する Session が後を継いだ attempt の Session `candidates` のうち、試みの記録が在るものを返す
+    /// （`AgentSessionOpenings::predecessors`）。
+    pub(crate) fn opening_predecessors(&self, candidates: &[String]) -> Vec<String> {
+        self.openings.lock().predecessors(candidates)
+    }
+
+    /// AgentSession `predecessors` の後を継ぐ Session が起動したことを、試みの記録に反映する
+    /// （`AgentSessionOpenings::successor_started`）。
+    pub(crate) fn successor_started(&self, predecessors: &[String]) {
+        self.openings.lock().successor_started(predecessors);
     }
 
     /// 指定した Session に Thread の内容を一つの指示として送る。
@@ -323,7 +411,8 @@ impl AgentSessionUsecase {
         Ok(outcome)
     }
 
-    /// Archive 済みの Session を削除し、その Session のタブを閉じる。
+    /// Archive 済みの Session を削除し、その Session のタブを閉じる。Session を使える状態にする試みの記録も
+    /// 消す（`AgentSessionOpenings::forget`）。
     pub async fn delete(
         &self,
         agent_session_id: &str,
@@ -339,11 +428,13 @@ impl AgentSessionUsecase {
             .remove(session, authorization, caller_request_id)
             .await
             .map_err(map_repository_error)?;
+        self.openings.lock().forget(agent_session_id);
         self.close_removed_session_tab(&removed).await;
         Ok(())
     }
 
-    /// 会話を始めずに process が無くなった Session を削除し、その Session のタブを閉じる。
+    /// 会話を始めずに process が無くなった Session を削除し、その Session のタブを閉じる。Session を使える
+    /// 状態にする試みの記録も消す（`AgentSessionOpenings::forget`）。
     pub async fn garbage_collect(
         &self,
         agent_session_id: &str,
@@ -360,6 +451,7 @@ impl AgentSessionUsecase {
             .remove(session, authorization, caller_request_id)
             .await
             .map_err(map_repository_error)?;
+        self.openings.lock().forget(agent_session_id);
         self.close_removed_session_tab(&removed).await;
         Ok(())
     }
@@ -412,17 +504,36 @@ impl AgentSessionUsecase {
     }
 
     /// 保存した事実にタブ配置を追従させる。追従の失敗は警告として記録し、Session の操作を失敗にしない。
+    /// 事実は、先に試みの記録に反映する（`AgentSessionOpenings::observe`）。追従させるのは、記録が返した
+    /// 事実である。記録が預かった停止の事実は、試みの結末で追従させる（[`Self::conclude_opening`]）。
     async fn follow_in_session_tabs(
         &self,
         session: &AgentSession,
         events: &[AgentSessionLifecycleEvent],
     ) {
-        if let Err(error) = self.session_tabs.follow_session(session, events).await {
+        let events = self.openings.lock().observe(session.id(), events);
+        if let Err(error) = self.session_tabs.follow_session(session, &events).await {
             log::warn!(
                 "failed to follow AgentSession '{}' facts in the Session tabs: {error:?}",
                 session.id()
             );
         }
+    }
+
+    /// 試みの記録が返した、預かっていた停止の事実 `withheld` に、タブ配置を追従させる。
+    /// 事実は、試みの記録に通さない。記録が、渡すと決めて返した事実だからである。
+    async fn follow_withheld_exit(
+        &self,
+        withheld: &AgentSessionWithheldExit,
+    ) -> Result<(), AgentSessionLifecycleUsecaseError> {
+        let session = self
+            .required(withheld.agent_session_id())
+            .await
+            .map_err(map_session_error)?;
+        self.session_tabs
+            .follow_session(session.session(), std::slice::from_ref(withheld.exit()))
+            .await
+            .map_err(AgentSessionLifecycleUsecaseError::SessionTabs)
     }
 
     /// 削除した Session のタブを閉じる。失敗は警告として記録し、Session の削除を失敗にしない。

@@ -67,8 +67,6 @@ final class TestHTTPClient: HTTPClientInterface {
     var failedSubscriptionTargets: [String: Int] = [:]
     var subscriptionFailureCode: Code = .internalError
     var pendingCreation: (@Sendable (HTTPResponse) -> Void)?
-    var deferOpenSession = false
-    var pendingOpenSession: (@Sendable (HTTPResponse) -> Void)?
     var deferCreation = false
     var deferSave = false
     var pendingSave: (@Sendable (HTTPResponse) -> Void)?
@@ -128,10 +126,6 @@ final class TestHTTPClient: HTTPClientInterface {
       }
       if state.withLock({ $0.deferredTerminalMethod == method }) {
         state.withLock { $0.pendingTerminal = onResponse }
-        return Cancelable(cancel: {})
-      }
-      if method == "OpenAgentSession", state.withLock({ $0.deferOpenSession }) {
-        state.withLock { $0.pendingOpenSession = onResponse }
         return Cancelable(cancel: {})
       }
       if method == "CreateWorktrees", state.withLock({ $0.deferCreation }) {

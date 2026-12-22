@@ -187,6 +187,8 @@ pub enum StateChangeSource {
     Repository(Vec<String>),
     Worktree(String),
     WorkspaceList,
+    /// AgentSession を使える状態にする試みの記録の変化。中身は AgentSession の ID。
+    SessionOpening(String),
     WorkspaceState(String),
     RepositoryGroupState(String),
     Providers,
@@ -251,6 +253,7 @@ impl SubscriptionTarget {
                 _ => false,
             },
             C::WorkspaceList => matches!(self, Self::Workspaces | Self::SessionTab(_)),
+            C::SessionOpening(id) => matches!(self, Self::SessionTab(i) if i == id),
             C::WorkspaceState(name) => matches!(self, Self::WorkspaceState(n, _) if n == name),
             C::ProviderHistory => matches!(self, Self::SessionHistory(..)),
             C::Providers => matches!(self, Self::Providers | Self::ProviderAvailability),

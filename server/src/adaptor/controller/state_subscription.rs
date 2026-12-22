@@ -29,7 +29,12 @@ pub(crate) fn drive(ticks: Ticks) -> tokio::sync::mpsc::UnboundedSender<ReadWork
                         };
                         worker
                             .usecase
-                            .refresh_read(&worker.target, signal, &mut worker.changes)
+                            .refresh_read(
+                                &worker.target,
+                                &worker.publishing,
+                                signal,
+                                &mut worker.changes,
+                            )
                             .await;
                     }
                 };

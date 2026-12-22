@@ -291,6 +291,7 @@ impl ConnectFailure for crate::domain::workflow::error::WorkflowError {
             Self::IncompatibleStoredEvent(_)
             | Self::InvalidState(_)
             | Self::SessionResumeRejected(_)
+            | Self::RestartedAttemptNotStarted(_)
             | Self::AgentSessionRejected(_) => connectrpc::ErrorCode::FailedPrecondition,
             Self::NoNodes | Self::Validation(_) | Self::Diagnostics(_) => {
                 connectrpc::ErrorCode::InvalidArgument
@@ -439,6 +440,7 @@ impl ConnectFailure for crate::usecase::agent_session::AgentSessionLifecycleUsec
             Self::StorageUnavailable => connectrpc::ErrorCode::Unavailable,
             Self::Launch(error) => error.connect_code(),
             Self::Terminal(error) => error.connect_code(),
+            Self::SessionTabs(error) => error.connect_code(),
             Self::Corrupt => connectrpc::ErrorCode::DataLoss,
         }
     }

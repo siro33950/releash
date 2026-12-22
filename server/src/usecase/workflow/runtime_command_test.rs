@@ -261,6 +261,59 @@ pub(crate) mod tests {
             crate::test_support::state_subscription::test_subscriptions(),
         )
     }
+
+    #[tokio::test]
+    async fn test_会話の再開_自動再試行の最終失敗と置き換えた会話の停止を待つ() {
+        use crate::usecase::agent_session::SessionResumeOutcome;
+        use crate::usecase::workflow::execution_progress::test_helpers as sessions;
+        use std::sync::atomic::Ordering;
+        for retry in [true, false] {
+            // Given
+            let (progress, gateway) = sessions::lost_session();
+            gateway.retry_failure.store(retry, Ordering::SeqCst);
+            gateway.block_stop.store(!retry, Ordering::SeqCst);
+            let mut runtime = test_runtime();
+            runtime.progress = progress.clone();
+            runtime.control_plane = WorkflowControlPlaneUsecase::new(
+                crate::test_support::retry::test_retrying(),
+                progress,
+                crate::test_support::terminal_config(""),
+            );
+            // When
+            let result = runtime.resume_session(ResumeSessionCommand {
+                execution_id: sessions::TREE.into(),
+                session_id: "agent".into(),
+            });
+            tokio::pin!(result);
+            tokio::select! {
+                outcome = &mut result => panic!("returned early: {outcome:?}"),
+                _ = gateway.blocked.notified() => {},
+                _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => panic!("not blocked"),
+            }
+            // Then
+            assert!(futures_util::poll!(&mut result).is_pending());
+            // When
+            gateway.release.notify_one();
+            let outcome = result.await.unwrap();
+            // Then
+            assert!(gateway.process_calls.lock().unwrap().contains(&"stop"));
+            if retry {
+                assert_eq!(*gateway.calls.lock().unwrap(), ["prepare", "prepare"]);
+                let SessionResumeOutcome::AttemptNotStarted {
+                    failure: WorkflowError::RestartedAttemptNotStarted(reason),
+                } = outcome
+                else {
+                    panic!("expected failure: {outcome:?}")
+                };
+                assert!(reason.contains("last failure"), "{reason}");
+            } else {
+                assert!(matches!(
+                    outcome,
+                    SessionResumeOutcome::AttemptRestarted { .. }
+                ));
+            }
+        }
+    }
     #[tokio::test]
     async fn test_provider停止_記録では進めず返した処理で実行木を進める() {
         use crate::domain::workflow::entities::workflow_execution::{

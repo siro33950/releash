@@ -163,7 +163,10 @@ async fn test_セッションの再開と再試行_親の隔離作業場所を�
             control.retry_node(retry_command()).await.unwrap();
             assert_eq!(gateway.calls.lock().unwrap().last(), Some(&"activate"));
         } else {
-            control.resume_session(resume()).await.unwrap();
+            assert_eq!(
+                control.resume_session(resume()).await.unwrap(),
+                SessionResumeOutcome::ConversationResumed
+            );
             assert_eq!(*gateway.targets.lock().unwrap(), [node]);
         }
     }
@@ -216,4 +219,30 @@ async fn test_セッションの再試行_引き継ぎ前で未接続の今回�
         "--node-execution {}",
         started.meta.node_execution_id
     )));
+}
+
+#[tokio::test]
+async fn test_再開した起動の確認_開始できなかった理由を実行木から返す() {
+    // Given
+    let (progress, gateway) = sessions::lost_session();
+    gateway
+        .fail_prepare
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let plane = control(progress);
+    let SessionResumeOutcome::AttemptRestarted { restarted } = plane
+        .resume_session(ResumeSessionCommand {
+            execution_id: TREE.into(),
+            session_id: "agent".into(),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected restart")
+    };
+    // When
+    let result = plane.settle_restarted_attempt(TREE, &restarted).await;
+    // Then
+    assert!(
+        matches!(result,Err(WorkflowError::RestartedAttemptNotStarted(reason)) if reason.contains("preparation failed"))
+    );
 }

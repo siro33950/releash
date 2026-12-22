@@ -226,6 +226,7 @@ pub(crate) fn lifecycle_error(error: AgentSessionLifecycleUsecaseError) -> AppEr
         AgentSessionLifecycleUsecaseError::Store(_) => {
             AppError::new("Releash could not access saved AgentSession data. Try again.")
         }
+        AgentSessionLifecycleUsecaseError::SessionTabs(error) => AppError::from(error),
         AgentSessionLifecycleUsecaseError::Corrupt => {
             provider_tui_coded_error(ProviderTuiCodedError::AgentSessionCorrupt)
         }

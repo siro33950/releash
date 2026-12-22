@@ -4,6 +4,7 @@ pub(crate) mod agent_session_initial_instruction;
 pub(crate) mod agent_session_launch;
 pub(crate) mod agent_session_lifecycle;
 pub(crate) mod agent_session_lifecycle_error;
+mod agent_session_opening;
 pub(crate) mod agent_session_query;
 pub(crate) mod agent_session_read;
 mod agent_session_rename;
@@ -24,7 +25,7 @@ pub(crate) use agent_session_initial_instruction::AgentSessionInitialInstruction
 pub(crate) use agent_session_launch::{
     AgentSessionExecutionTreeLifecycle, AgentSessionHistoryResumeRequest,
     AgentSessionLaunchRequest, AgentSessionLaunchUsecase, ProviderAgentRuntime,
-    StartedExecutionTreeRegistrar, StartedExecutionTreeRegistrationError,
+    SessionResumeOutcome, StartedExecutionTreeRegistrar, StartedExecutionTreeRegistrationError,
     WorktreeMutationAdmission,
 };
 pub(crate) use agent_session_launch::{AgentSessionLaunchUsecaseError, LaunchRetention};
@@ -32,6 +33,7 @@ pub(crate) use agent_session_lifecycle::{
     AgentSessionGarbageCollectionOutcome, AgentSessionLifecycleUsecase, AgentSessionOpenOutcome,
 };
 pub(crate) use agent_session_lifecycle_error::AgentSessionLifecycleUsecaseError;
+pub(crate) use agent_session_opening::{AgentSessionOpeningUsecase, BegunAgentSessionOpening};
 pub(crate) use agent_session_query::{
     AgentSessionItemDto, AgentSessionLifecycleDto, AgentSessionOperationsDto,
     AgentSessionQueryError, AgentSessionQueryService, AgentSessionTreeLocationDto,

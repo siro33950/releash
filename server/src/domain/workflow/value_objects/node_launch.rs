@@ -62,6 +62,7 @@ pub struct NodeSessionLaunch {
     execution_tree_id: ExecutionTreeId,
     node_execution_id: NodeExecutionId,
     initial_instruction: String,
+    succeeded_sessions: Vec<String>,
 }
 
 impl NodeSessionLaunch {
@@ -85,7 +86,15 @@ impl NodeSessionLaunch {
             execution_tree_id,
             node_execution_id: node_execution_id.clone(),
             initial_instruction,
+            succeeded_sessions: Vec::new(),
         }
+    }
+
+    /// 宛先の NodeExecution が後を継いだ attempt の Session `sessions` を持たせる。
+    /// 渡すのは実行木である（`ExecutionTree::superseded_sessions`）。
+    pub(in crate::domain::workflow) fn succeeding(mut self, sessions: Vec<String>) -> Self {
+        self.succeeded_sessions = sessions;
+        self
     }
 
     /// 実行木が属する worktree の path。Session の所属を決める。
@@ -118,6 +127,12 @@ impl NodeSessionLaunch {
     /// 起動する Session を接続する NodeExecution。
     pub fn node_execution_id(&self) -> &NodeExecutionId {
         &self.node_execution_id
+    }
+
+    /// 宛先の NodeExecution が後を継いだ attempt が接続した Session の ID。新しい順である
+    /// （`ExecutionTree::superseded_sessions`）。起動する Session が、どの Session の後を継ぐかを表す。
+    pub fn succeeded_sessions(&self) -> &[String] {
+        &self.succeeded_sessions
     }
 
     /// Session に最初に渡す指示。

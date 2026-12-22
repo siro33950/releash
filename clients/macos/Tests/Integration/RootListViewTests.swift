@@ -287,9 +287,10 @@ final class RootListViewTests: IntegrationTestCase {
     XCTAssertEqual(request.nodeID, "session-root")
     XCTAssertEqual(request.name, "Renamed title")
     var tabSnapshot = Releash_Client_V1_SessionTabSnapshot()
-    tabSnapshot.session.id = "agent-session"
-    tabSnapshot.session.workspaceWorktreePath = "/repo"
-    tabSnapshot.session.availability = .paused
+    tabSnapshot.session.item.id = "agent-session"
+    tabSnapshot.session.item.workspaceWorktreePath = "/repo"
+    tabSnapshot.session.item.availability = .paused
+    tabSnapshot.session.pending = .init()
     tabSnapshot.node.title = "Renamed title"
     var tabPayload = Releash_Client_V1_StatePayload()
     tabPayload.sessionTab = tabSnapshot

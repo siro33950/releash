@@ -1469,3 +1469,110 @@ async fn test_履歴再開_作業場所の観測に失敗すると保存も起�
     assert_eq!(states.read_calls.load(Ordering::SeqCst), 0);
     assert!(terminal.spawns.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn test_後継の起動_試みがあるタブだけを継ぎ配置の保存後に記録を消す() {
+    use super::*;
+    use crate::domain::agent_session::{
+        aggregates::AgentSession, test_helpers::session_location, PreparedProviderLaunch,
+    };
+    use crate::domain::terminal_surface::value_objects::terminal_process_launch::TerminalProcessLaunch;
+    use crate::domain::workspace_state::{
+        WorkspaceState, WorkspaceStateError, WorkspaceStateRepository,
+    };
+    use crate::usecase::agent_session::test_helpers::*;
+    use crate::usecase::workspace_state::{
+        session_tabs::SessionTabsUsecase, test_support::MemoryWorkspaceStateRepository,
+    };
+    for fail in [true, false] {
+        // Given
+        let session = AgentSession::create(
+            "new",
+            WorkspaceIdentity::new("/repo"),
+            "/repo",
+            ProviderKind::Claude,
+            Default::default(),
+            session_location("new"),
+        )
+        .unwrap();
+        let repo = Arc::new(FailingSaveRepository::new(session));
+        let mut launch = launch_usecase(
+            repo.clone(),
+            Arc::new(FixedAvailability {
+                available: true,
+                checks: Default::default(),
+            }),
+            Arc::default(),
+            Arc::default(),
+        );
+        let tabs = Arc::new(MemoryWorkspaceStateRepository::default());
+        launch.session_tabs = SessionTabsUsecase::new(
+            tabs.clone(),
+            crate::usecase::workspace_tree::test_support::TestWorkspaceTreeRepository::new(),
+            crate::test_support::state_subscription::test_subscriptions(),
+        );
+        use crate::domain::workspace_state::value_objects::pane_layout::{
+            PaneLayout, PaneTab, PaneTabKind,
+        };
+        let layout = |id: &str| WorkspaceState {
+            panes: Some(
+                PaneLayout::pane(
+                    "pane".into(),
+                    vec![
+                        PaneTab {
+                            id: "session-other".into(),
+                            kind: PaneTabKind::Session,
+                            node_id: None,
+                            agent_session_id: Some("other".into()),
+                        },
+                        PaneTab {
+                            id: "session-old".into(),
+                            kind: PaneTabKind::Session,
+                            node_id: None,
+                            agent_session_id: Some(id.into()),
+                        },
+                    ],
+                    Some("session-old".into()),
+                )
+                .unwrap(),
+            ),
+            ..Default::default()
+        };
+        let candidates = ["other".to_string(), "old".to_string()];
+        tabs.save(
+            "/repo",
+            layout("old"),
+            crate::domain::local_event::StreamVersion::zero(),
+        )
+        .await
+        .unwrap();
+        let trial = launch.sessions.begin_opening("old").unwrap();
+        let started = launch.sessions.start_opening(&trial);
+        if fail {
+            *tabs.next_save_error.lock() = Some(WorkspaceStateError::InvalidLayout);
+        }
+        let prepared = PreparedProviderLaunch::new(
+            TerminalProcessLaunch::new("/opt/bin/provider", vec![], vec![]).unwrap(),
+            None,
+            None,
+        );
+        // When
+        let result = launch
+            .spawn_session_with_tab(&repo.snapshot(), prepared, 24, 80, None, &candidates)
+            .await;
+        // Then
+        assert!(started);
+        let remaining = launch.sessions.opening_predecessors(&candidates);
+        if fail {
+            assert!(result.is_err());
+            assert_eq!(remaining, ["old"]);
+        } else {
+            result.unwrap();
+            assert!(remaining.is_empty());
+        }
+        assert_eq!(
+            tabs.read("/repo").await.unwrap().1,
+            Some(layout(if fail { "old" } else { "new" }))
+        );
+    }
+}

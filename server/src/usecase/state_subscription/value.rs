@@ -1,11 +1,57 @@
-use crate::domain::agent_session::aggregates::AgentSessionAvailability;
+use crate::domain::agent_session::aggregates::{AgentSessionAccess, AgentSessionAvailability};
 use crate::usecase::{
-    agent_session::{AgentSessionHistoryPageDto, AgentSessionItemDto},
+    agent_session::{
+        AgentSessionHistoryPageDto, AgentSessionItemDto, AgentSessionLifecycleUsecaseError,
+        AgentSessionOpeningUsecase,
+    },
     provider_dto::AgentSessionProviderDto,
     repository_dto::BranchDto,
     workflow::{diagnostic_dto::DiagnosticReport, WorkspaceNodeDetailDto},
     workspace_tree::WorkspaceList,
 };
+
+/// Session のタブに配信する AgentSession。
+///
+/// プロセスが居るか（`availability`）と、利用者が使えるか（`access`）を、1 回の観測から決めた組として持つ。
+/// 作るのは [`Self::observed`] だけである。`access` は、渡された `availability` から、試みの記録が決める
+/// （`AgentSessionOpeningUsecase::access`）。食い違う 2 つの値を持つ組は、作れない。
+/// Session のタブが出すものと、Terminal の扱いは、`access` で決める。
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionTabSession {
+    item: AgentSessionItemDto,
+    availability: AgentSessionAvailability,
+    access: AgentSessionAccess<AgentSessionLifecycleUsecaseError>,
+}
+
+impl SessionTabSession {
+    /// AgentSession `item` と、観測した `availability` から、配信する値を作る。
+    pub fn observed(
+        item: AgentSessionItemDto,
+        availability: AgentSessionAvailability,
+        openings: &AgentSessionOpeningUsecase,
+    ) -> Self {
+        let access = openings.access(&item.id, availability);
+        Self {
+            item,
+            availability,
+            access,
+        }
+    }
+
+    pub fn item(&self) -> &AgentSessionItemDto {
+        &self.item
+    }
+
+    /// プロセスが居るか。
+    pub fn availability(&self) -> AgentSessionAvailability {
+        self.availability
+    }
+
+    /// 利用者が使えるか。
+    pub fn access(&self) -> &AgentSessionAccess<AgentSessionLifecycleUsecaseError> {
+        &self.access
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum StateValue {
@@ -22,7 +68,8 @@ pub enum StateValue {
     ),
     NodeDetail(Option<WorkspaceNodeDetailDto>),
     SessionTab {
-        session: Option<(AgentSessionItemDto, AgentSessionAvailability)>,
+        /// AgentSession が無いときは None である。
+        session: Option<SessionTabSession>,
         node: Option<Box<(crate::domain::workspace_tree::WorkspaceTreeNode, bool)>>,
     },
     SessionHistory(AgentSessionHistoryPageDto),

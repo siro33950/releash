@@ -39,7 +39,6 @@ use releashd::test_support::integration::providers::ScopedProviderLifecycleEvent
 use releashd::test_support::integration::sessions::AgentSessionLifecycle;
 use releashd::test_support::integration::sessions::AgentSessionLifecycleUsecase;
 use releashd::test_support::integration::sessions::AgentSessionLifecycleUsecaseError;
-use releashd::test_support::integration::sessions::AgentSessionOpenOutcome;
 use releashd::test_support::integration::sessions::AgentSessionRepository;
 use releashd::test_support::integration::sessions::AgentSessionRepositoryError;
 use releashd::test_support::integration::sessions::AgentSessionUsecase;
@@ -56,6 +55,9 @@ use releashd::test_support::integration::sessions::ProviderSessionLaunch;
 use releashd::test_support::integration::sessions::ResolvedProviderExecutable;
 use releashd::test_support::integration::sessions::StartedExecutionTreeRegistrationError;
 use releashd::test_support::integration::sessions::VersionedAgentSession;
+use releashd::test_support::integration::sessions::{
+    AgentSessionOpenFailure, AgentSessionOpenOutcome, SessionResumeOutcome,
+};
 use releashd::test_support::integration::terminal::TerminalProcessLaunch;
 use releashd::test_support::integration::terminal::TerminalSurfaceOwner;
 use releashd::test_support::integration::workflow::seed_workflow_session_facts;
@@ -143,11 +145,9 @@ impl releashd::test_support::integration::sessions::AgentSessionExecutionTreeLif
         &self,
         _tree_id: &str,
         _session_id: &str,
-    ) -> Result<
-        releashd::test_support::integration::workflow::SessionResumeOwner,
-        releashd::test_support::integration::workflow::WorkflowError,
-    > {
-        Ok(releashd::test_support::integration::workflow::SessionResumeOwner::AgentSession)
+    ) -> Result<SessionResumeOutcome, releashd::test_support::integration::workflow::WorkflowError>
+    {
+        Ok(SessionResumeOutcome::LeftToAgentSession)
     }
 
     async fn restore_execution_tree(
@@ -551,6 +551,19 @@ struct LifecycleTestContext {
     execution_trees: Arc<RecordingExecutionTrees>,
 }
 
+pub(super) fn session_openings(
+    subscriptions: releashd::test_support::integration::subscriptions::StateSubscriptionUsecase,
+) -> Arc<releashd::test_support::integration::sessions::AgentSessionOpeningUsecase> {
+    let context = setup();
+    Arc::new(
+        releashd::test_support::integration::sessions::AgentSessionOpeningUsecase::new(
+            Arc::new(releashd::test_support::integration::platform::RandomIdentityIssuer),
+            context.sessions,
+            context.lifecycle,
+            subscriptions,
+        ),
+    )
+}
 fn setup() -> LifecycleTestContext {
     setup_with_lifecycle_events(Arc::new(NoopLifecycleEvents))
 }
@@ -582,11 +595,13 @@ pub async fn test_worktree削除中_sessionのopen_resume_restore_deleteを副�
     // When / Then
     assert_eq!(
         context.lifecycle.open(id, "open").await,
-        Err(AgentSessionLifecycleUsecaseError::Conflict(
-            (releashd::test_support::integration::workflow::WorkflowError::Conflict(
-                "worktree deletion is in progress".into()
-            ))
-            .into()
+        Err(AgentSessionOpenFailure::Procedure(
+            AgentSessionLifecycleUsecaseError::Conflict(
+                (releashd::test_support::integration::workflow::WorkflowError::Conflict(
+                    "worktree deletion is in progress".into()
+                ))
+                .into()
+            )
         ))
     );
     assert_eq!(
@@ -1369,7 +1384,9 @@ pub async fn test_workflow所有agent_session停止_provider未確定でもgcせ
         lifecycle
             .open("workflow-agent-unknown", "open-workflow-agent-unknown")
             .await,
-        Err(AgentSessionLifecycleUsecaseError::InvalidOperation)
+        Err(AgentSessionOpenFailure::Procedure(
+            AgentSessionLifecycleUsecaseError::InvalidOperation
+        ))
     );
     assert_eq!(
         lifecycle
@@ -1711,8 +1728,8 @@ pub async fn test_agent_session_open_liveと生死不明では既存状態を破
     );
     *terminal.presence.lock().unwrap() = ManagedPtyPresence::Unknown;
     assert_eq!(
-        lifecycle.open("agent-open", "open-unknown").await.unwrap(),
-        AgentSessionOpenOutcome::Indeterminate
+        lifecycle.open("agent-open", "open-unknown").await,
+        Err(AgentSessionOpenFailure::Indeterminate)
     );
     assert!(sessions.find("agent-open").await.unwrap().is_some());
     assert!(launches.launches.lock().unwrap().is_empty());
@@ -1749,7 +1766,7 @@ pub async fn test_agent_session_open_known_idの再開失敗はlifecycleを変�
 
     assert_eq!(
         lifecycle.open("agent-known", "open-known").await,
-        Err(AgentSessionLifecycleUsecaseError::Terminal(
+        Err(AgentSessionOpenFailure::Procedure(AgentSessionLifecycleUsecaseError::Terminal(
             releashd::test_support::integration::sessions::ProviderAgentTerminalGatewayError::Technical(
                 releashd::test_support::integration::platform::TechnicalFailure {
                     nature: releashd::test_support::integration::platform::TechnicalFailureNature::Other,
@@ -1757,7 +1774,7 @@ pub async fn test_agent_session_open_known_idの再開失敗はlifecycleを変�
                 }
             )
         ))
-    );
+    ));
     assert_eq!(
         sessions
             .find("agent-known")
@@ -2382,12 +2399,8 @@ pub async fn test_agent_session_restoreはprocessを起動せずpausedになり�
     archive_session(&context.store, "restore-agent").await;
     for request in ["reselect-tab", "reopen-app"] {
         assert_eq!(
-            context
-                .lifecycle
-                .open("restore-agent", request)
-                .await
-                .unwrap(),
-            AgentSessionOpenOutcome::Archived
+            context.lifecycle.open("restore-agent", request).await,
+            Err(AgentSessionOpenFailure::Archived)
         );
         assert_eq!(
             context
@@ -2727,11 +2740,11 @@ pub async fn test_provider回復_openでも在否不明なら待機し不在な�
     for (presence, expected) in [
         (
             ManagedPtyPresence::Unknown,
-            AgentSessionOpenOutcome::Indeterminate,
+            Err(AgentSessionOpenFailure::Indeterminate),
         ),
         (
             ManagedPtyPresence::ConfirmedAbsent,
-            AgentSessionOpenOutcome::Resumed,
+            Ok(AgentSessionOpenOutcome::Resumed),
         ),
     ] {
         // Given
@@ -2755,7 +2768,7 @@ pub async fn test_provider回復_openでも在否不明なら待機し不在な�
             .unwrap();
         *context.terminal.presence.lock().unwrap() = presence;
         // When
-        let outcome = context.lifecycle.open("agent", "recover").await.unwrap();
+        let outcome = context.lifecycle.open("agent", "recover").await;
         // Then
         assert_eq!(outcome, expected);
         let launches = context.launches.launches.lock().unwrap();

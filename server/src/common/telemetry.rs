@@ -48,6 +48,19 @@ pub(crate) async fn observe_result_async<T>(
     result
 }
 
+pub(crate) async fn warn_on_failure<T, E: std::fmt::Debug>(
+    operation: impl std::future::Future<Output = Result<T, E>>,
+    operation_name: &str,
+    id: &str,
+    should_warn: impl FnOnce(&E) -> bool,
+) -> Result<T, E> {
+    operation.await.inspect_err(|error| {
+        if should_warn(error) {
+            log::warn!("{operation_name} {id} failed: {error:?}");
+        }
+    })
+}
+
 #[cfg(test)]
 #[path = "telemetry_test.rs"]
 mod telemetry_tests;

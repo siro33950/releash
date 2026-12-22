@@ -306,17 +306,28 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
             url: format!("http://127.0.0.1:{}", client_binding.port()),
             token: client_binding.terminal_bearer_token().to_string(),
         };
-        let subscriptions = subscriptions.with_reads(
-            Arc::new(AcceptanceSessionReads {
-                sessions: composition.read.clone(),
-                history: composition.history_read.clone(),
-                providers: composition.provider_availability.clone(),
-                hook_health: composition.hook_health_read.clone(),
-            }),
-            None,
-            vec![],
-            String::new(),
+        let openings = Arc::new(
+            crate::usecase::agent_session::AgentSessionOpeningUsecase::new(
+                Arc::new(crate::adaptor::gateway::identity::RandomIdentityIssuer),
+                composition.sessions.clone(),
+                composition.lifecycle.clone(),
+                subscriptions.clone(),
+            ),
         );
+        let subscriptions = subscriptions
+            .with_session_openings(openings.clone())
+            .with_reads(
+                Arc::new(AcceptanceSessionReads {
+                    openings,
+                    sessions: composition.read.clone(),
+                    history: composition.history_read.clone(),
+                    providers: composition.provider_availability.clone(),
+                    hook_health: composition.hook_health_read.clone(),
+                }),
+                None,
+                vec![],
+                String::new(),
+            );
         let client_router = crate::adaptor::controller::api::build_router(
             crate::adaptor::controller::api::auth::ClientTokens {
                 operator: client_binding.client_bearer_token(),
@@ -455,37 +466,6 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
             .map_err(|error| error.to_string())
     }
 
-    pub async fn resume_session_node(&self, node_execution_id: &str) -> Result<(), String> {
-        let backend = crate::adaptor::gateway::workflow::fact_log::FactLogReadBackend::Live(
-            self.store.clone(),
-        );
-        let execution_id = backend
-            .tree_id_for_node(node_execution_id)
-            .await
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| format!("Node execution not found: {node_execution_id}"))?;
-        let tree =
-            crate::adaptor::gateway::workflow::fact_log::fold_tree_from(&backend, &execution_id)
-                .await
-                .map_err(|error| error.to_string())?
-                .ok_or("tree missing")?;
-        let node = crate::domain::workflow::NodeExecutionId::new(node_execution_id.to_string())
-            .map_err(|error| error.to_string())?;
-        let session_id = tree
-            .aggregate
-            .connected_session(&node)
-            .map(str::to_owned)
-            .ok_or("session missing")?;
-        self.runtime
-            .resume_session(crate::usecase::workflow::command::ResumeSessionCommand {
-                execution_id,
-                session_id,
-            })
-            .await
-            .map(|_| ())
-            .map_err(|error| error.to_string())
-    }
-
     pub async fn wait_until_exited(
         &self,
         workspace_identity: &str,
@@ -586,6 +566,7 @@ fn provider_kind(provider: AcceptanceProvider) -> ProviderKind {
 }
 
 struct AcceptanceSessionReads {
+    openings: Arc<crate::usecase::agent_session::AgentSessionOpeningUsecase>,
     sessions: Arc<AgentSessionReadUsecase>,
     history: Arc<AgentSessionHistoryReadUsecase>,
     providers: Arc<crate::usecase::agent_session::ProviderAvailabilityUsecase>,
@@ -603,18 +584,7 @@ impl crate::usecase::state_subscription::StateSubscriptionRead for AcceptanceSes
         use crate::usecase::state_subscription::SubscriptionTarget as T;
         use crate::usecase::state_subscription::{StateReadError, StateValue};
         match target {
-            T::SessionTab(id) => self
-                .sessions
-                .get(id)
-                .await
-                .map(|session| StateValue::SessionTab {
-                    session,
-                    node: None,
-                })
-                .map_err(|e| StateReadError {
-                    message: format!("{e:?}"),
-                    source: e.into(),
-                }),
+            T::SessionTab(id) => read_session_tab(&self.sessions, &self.openings, id).await,
             T::SessionHistory(path, count, search) => self
                 .history
                 .list(crate::usecase::agent_session::AgentSessionHistoryRequest {
@@ -671,4 +641,32 @@ impl crate::usecase::state_subscription::StateSubscriptionRead for AcceptanceSes
     fn repositories(&self) -> Vec<String> {
         vec![]
     }
+}
+
+pub(crate) async fn read_session_tab(
+    sessions: &AgentSessionReadUsecase,
+    openings: &crate::usecase::agent_session::AgentSessionOpeningUsecase,
+    id: &str,
+) -> Result<
+    crate::usecase::state_subscription::StateValue,
+    crate::usecase::state_subscription::StateReadError,
+> {
+    use crate::usecase::state_subscription::{StateReadError, StateValue};
+    sessions
+        .get(id)
+        .await
+        .map(|session| StateValue::SessionTab {
+            session: session.map(|(item, availability)| {
+                crate::usecase::state_subscription::SessionTabSession::observed(
+                    item,
+                    availability,
+                    openings,
+                )
+            }),
+            node: None,
+        })
+        .map_err(|e| StateReadError {
+            message: format!("{e:?}"),
+            source: e.into(),
+        })
 }

@@ -12,6 +12,7 @@ use crate::domain::workflow::services::secret_masker as workflow_secret_masker;
 use crate::domain::workflow::{
     ExecutionTreeId, ExecutionTreeRevision, NodeExecutionId, PendingNodeFact, WorkflowError,
 };
+use crate::usecase::agent_session::SessionResumeOutcome;
 
 use super::command::{
     ApprovalCommand, ResumeSessionCommand, RetryNodeCommand, SubmitOutputArtifact,
@@ -55,6 +56,14 @@ fn auto_approval_request(after: &DomainExecutionTree) -> Option<ApprovalCommand>
         node_execution_id: Some(target.id.clone()),
         comment: None,
     })
+}
+
+/// 置き換えて保存した、新しい attempt。
+struct RestartedAttempt {
+    /// 新しい attempt。
+    id: NodeExecutionId,
+    /// 新しい attempt の起動を始めた結果。
+    started: Result<(), WorkflowError>,
 }
 
 #[derive(Clone)]
@@ -358,19 +367,27 @@ impl WorkflowControlPlaneUsecase {
                 worktree_exists,
             },
         )
-        .await
+        .await?
+        .started
     }
 
-    /// 利用者が Terminal を開いた、プロセスが居ない Session `session_id` を起こす。
+    /// 利用者が開いた、プロセスが居ない Session `session_id` を起こす。
     ///
-    /// だれが起こすかは `ExecutionTree::session_resume_owner` が決める。実行木が起こすときは、起こしてから
-    /// その値を返す。AgentSession が起こすときは、何もせずにその値を返す。呼び出し元が AgentSession に起こさせる。
+    /// だれが起こすかは `ExecutionTree::session_resume_owner` が決める。AgentSession が起こすときは、何もせずに
+    /// `LeftToAgentSession` を返す。呼び出し元が AgentSession に起こさせる。
+    /// 実行木が起こすときは、同じ会話で起こすか、新しい attempt に置き換えるかを
+    /// `ExecutionTree::session_resume_action` が決める。同じ会話で起こしたら `ConversationResumed` を返す。
+    /// 新しい attempt に置き換えたら、新しい attempt の起動を始めて、新しい attempt を入れた
+    /// `AttemptRestarted` を返す。新しい attempt の起動の失敗は、Node の失敗として実行木に記録され、
+    /// この操作の失敗にはならない。起動できたかは、[`Self::settle_restarted_attempt`] で確かめる。
+    /// 置き換えを保存した後で、起動を始める処理が失敗したときは、その失敗を入れた `AttemptNotStarted` を
+    /// 返す。この操作の失敗は、置き換えを保存する前の失敗だけである。
     /// 読み込めない実行木でも、だれが起こすかを決められるように、実行木は読み込めるかを確かめずに読む。
     /// 版の競合でやり直すたびに、その Session をいま使っている NodeExecution を引き直す。
     pub async fn resume_session(
         &self,
         command: ResumeSessionCommand,
-    ) -> Result<SessionResumeOwner, WorkflowError> {
+    ) -> Result<SessionResumeOutcome, WorkflowError> {
         let tree_id = ExecutionTreeId::new(command.execution_id)?;
         super::command::retry_control_plane_conflicts(&self.retrying, &command.session_id, || {
             self.resume_session_once(&tree_id, &command.session_id)
@@ -382,7 +399,7 @@ impl WorkflowControlPlaneUsecase {
         &self,
         tree_id: &ExecutionTreeId,
         session_id: &str,
-    ) -> Result<SessionResumeOwner, WorkflowError> {
+    ) -> Result<SessionResumeOutcome, WorkflowError> {
         let (current, revision) = self
             .progress
             .find_execution_revision(tree_id.as_str())
@@ -392,7 +409,7 @@ impl WorkflowControlPlaneUsecase {
             })?;
         let owner = current.session_resume_owner(session_id)?;
         let SessionResumeOwner::ExecutionTree(node_execution_id) = &owner else {
-            return Ok(owner);
+            return Ok(SessionResumeOutcome::LeftToAgentSession);
         };
         let presence = self.node_process_presence(&current, node_execution_id)?;
         let path = current
@@ -408,27 +425,65 @@ impl WorkflowControlPlaneUsecase {
             ConversationContinuity::observed(conversation_recoverable, worktree_exists);
         match current.session_resume_action(node_execution_id, presence, continuity)? {
             SessionResumeAction::RestartAttempt => {
-                self.restart_node_attempt(
-                    current,
-                    revision,
-                    tree_id.to_string(),
-                    node_execution_id,
-                    AttemptRestartGrounds::UnresumableSession {
-                        presence,
-                        continuity,
+                let restarted = self
+                    .restart_node_attempt(
+                        current,
+                        revision,
+                        tree_id.to_string(),
+                        node_execution_id,
+                        AttemptRestartGrounds::UnresumableSession {
+                            presence,
+                            continuity,
+                        },
+                    )
+                    .await?;
+                Ok(match restarted.started {
+                    Ok(()) => SessionResumeOutcome::AttemptRestarted {
+                        restarted: restarted.id,
                     },
-                )
-                .await?
+                    Err(failure) => SessionResumeOutcome::AttemptNotStarted { failure },
+                })
             }
             SessionResumeAction::ResumeConversation { session_id } => {
                 self.progress
                     .resume_session_process(tree_id.as_str(), node_execution_id, &session_id)
-                    .await?
+                    .await?;
+                Ok(SessionResumeOutcome::ConversationResumed)
             }
         }
-        Ok(owner)
     }
 
+    /// 実行木が AgentSession `session_id` を止める処理を始めていれば、終わるまで待つ
+    /// （`ExecutionProgressUsecase::wait_session_stop`）。始めていなければ、何も待たない。
+    pub async fn wait_session_stop(&self, session_id: &str) {
+        self.progress.wait_session_stop(session_id).await;
+    }
+
+    /// Session の再開で作った attempt `restarted` の起動が、失敗を記録していないかを確かめる。
+    ///
+    /// `restarted` の起動の自動の再試行が走っていれば、終わるまで待つ。その後で実行木を読み、
+    /// `ExecutionTree::ensure_restarted_attempt_started` に確かめさせる。失敗を記録していれば、その理由を入れた
+    /// `WorkflowError::RestartedAttemptNotStarted` で失敗する。
+    pub async fn settle_restarted_attempt(
+        &self,
+        execution_id: &str,
+        restarted: &NodeExecutionId,
+    ) -> Result<(), WorkflowError> {
+        self.progress
+            .wait_startup_retries(execution_id, restarted)
+            .await;
+        let (tree, _) = self
+            .progress
+            .find_execution_revision(execution_id)
+            .await?
+            .ok_or_else(|| {
+                WorkflowError::NotFound(format!("Workflow execution not found: {execution_id}"))
+            })?;
+        tree.ensure_restarted_attempt_started(restarted)
+    }
+
+    /// NodeExecution を新しい attempt に置き換えて保存し、新しい attempt の起動を始める。
+    /// 返すのは、新しい attempt と、起動を始めた結果である。失敗で返るのは、置き換えを保存する前の失敗だけである。
     async fn restart_node_attempt(
         &self,
         current: DomainExecutionTree,
@@ -436,7 +491,7 @@ impl WorkflowControlPlaneUsecase {
         execution_id: String,
         node_execution_id: &NodeExecutionId,
         grounds: AttemptRestartGrounds,
-    ) -> Result<(), WorkflowError> {
+    ) -> Result<RestartedAttempt, WorkflowError> {
         let timestamp = self.progress.clock.now();
         let mut candidate = current.clone();
         let restarted = candidate.restart_attempt(
@@ -455,15 +510,16 @@ impl WorkflowControlPlaneUsecase {
             facts: restarted.facts,
         };
         self.commit_control_plane(&commit).await?;
-        self.finish_control_plane_commit(
-            &worktree_path,
-            &commit.after.id,
-            Some(ExecutionAdvanceDecision::StartNodes(vec![NodeStart::Leaf(
-                restarted.leaf,
-            )])),
-        )
-        .await?;
-        Ok(())
+        let start = NodeStart::Leaf(restarted.leaf);
+        let id = start.node_execution_id().clone();
+        let started = self
+            .finish_control_plane_commit(
+                &worktree_path,
+                &commit.after.id,
+                Some(ExecutionAdvanceDecision::StartNodes(vec![start])),
+            )
+            .await;
+        Ok(RestartedAttempt { id, started })
     }
 
     /// provider の Stop を実行木に記録する。実行木を先へ進める処理と、provider lifecycle の event の記録は行わない。

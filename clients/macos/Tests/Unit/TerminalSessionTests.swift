@@ -557,7 +557,9 @@ extension TerminalSessionTests {
     // Given
     let http = TestHTTPClient()
     var tab = Releash_Client_V1_SessionTabSnapshot()
-    tab.session.id = "deleted"
+    tab.session.item.id = "deleted"
+    tab.session.item.availability = .paused
+    tab.session.pending = .init()
     http.state.withLock { $0.sessionTabs["deleted"] = tab }
     let model = try await testModel(http)
     var receivedSession = false
@@ -574,7 +576,6 @@ extension TerminalSessionTests {
       model.terminalAttachment(path: "/repo", id: "deleted", agent: true))
     let stream = http.state.withLock { state in
       state.sessionTabs.removeValue(forKey: "deleted")
-      state.failedMethod = "OpenAgentSession"
       var repo = Releash_Client_V1_WorkspaceRepositoryList()
       repo.path = "/recovered"
       state.repositories = [repo]

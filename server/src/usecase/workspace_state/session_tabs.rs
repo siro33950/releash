@@ -33,16 +33,20 @@ impl SessionTabsUsecase {
 
     /// Session のタブを追加して保存し、配置の購読へ通知する。
     /// `pane` は、タブを追加する先の pane の ID である。指定が無ければ `None` を渡す。
+    /// `succeeds` は、タブを継がせる候補の Session の ID である（`WorkspaceState::add_session_tab`）。
+    /// 継がせないときは、空を渡す。
     pub async fn add_session(
         &self,
         session: &AgentSession,
         pane: Option<&str>,
+        succeeds: &[String],
     ) -> Result<(), WorkspaceStateError> {
         self.update(session.workspace().as_str(), |state| {
             state.add_session_tab(
                 session.id(),
                 session.tree_location().node_execution_id(),
                 pane,
+                succeeds,
             );
         })
         .await

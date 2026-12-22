@@ -1,0 +1,117 @@
+use super::*;
+use std::time::Duration;
+
+fn delayed_tab(session: wire::SessionTabSession) -> SessionTabSubscription {
+    let events = futures_util::stream::once(async move {
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        let tab = wire::SessionTabSnapshot {
+            session: Some(session),
+            node: None,
+        };
+        let payload = wire::StatePayload {
+            value: Some(wire::state_payload::Value::SessionTab(tab)),
+        };
+        crate::adaptor::presenter::connect_wire::to_rpc(&wire::StateSubscriptionEvent {
+            subscription_id: "agent".into(),
+            event: Some(wire::state_subscription_event::Event::Snapshot(payload)),
+        })
+    })
+    .chain(futures_util::stream::pending());
+    SessionTabSubscription(Box::pin(events))
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_会話の起動待ち_途中で待機中の配信が届いても開始から十秒で打ち切る() {
+    // Given
+    let mut tab = delayed_tab(wire::SessionTabSession {
+        item: Some(wire::AgentSessionItemDto {
+            availability: Some(wire::AgentSessionAvailability::Paused as i32),
+            ..Default::default()
+        }),
+        access: Some(wire::session_tab_session::Access::Pending(
+            Default::default(),
+        )),
+    });
+    let start = tokio::time::Instant::now();
+    // When
+    let result = tab.wait_ready().await;
+    // Then
+    assert_eq!(result.unwrap_err(), "session readiness timed out");
+    assert_eq!(start.elapsed(), Duration::from_secs(10));
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_会話の削除待ち_途中で配信が届いても開始から十秒で打ち切る() {
+    // Given
+    let mut tab = delayed_tab(open_session());
+    let start = tokio::time::Instant::now();
+    // When
+    let result = tab.wait_removed().await;
+    // Then
+    assert!(result.is_err());
+    assert_eq!(start.elapsed(), Duration::from_secs(10));
+}
+
+fn bookmark_then_change(session: Option<wire::SessionTabSession>) -> SessionTabSubscription {
+    use wire::state_subscription_event::Event;
+    let tab = wire::SessionTabSnapshot {
+        session,
+        node: None,
+    };
+    let payload = wire::StatePayload {
+        value: Some(wire::state_payload::Value::SessionTab(tab)),
+    };
+    let events = [
+        Event::Bookmark(wire::Unit {}),
+        Event::Change(wire::StateChange {
+            payload: Some(payload),
+        }),
+    ];
+    SessionTabSubscription(Box::pin(futures_util::stream::iter(
+        events.into_iter().map(|event| {
+            crate::adaptor::presenter::connect_wire::to_rpc(&wire::StateSubscriptionEvent {
+                subscription_id: "agent".into(),
+                event: Some(event),
+            })
+        }),
+    )))
+}
+
+fn open_session() -> wire::SessionTabSession {
+    wire::SessionTabSession {
+        item: Some(wire::AgentSessionItemDto {
+            availability: Some(wire::AgentSessionAvailability::Open as i32),
+            ..Default::default()
+        }),
+        access: Some(wire::session_tab_session::Access::Ready(Default::default())),
+    }
+}
+
+#[tokio::test]
+async fn test_会話タブの購読_ブックマークを読み飛ばし次の変更を返す() {
+    // Given
+    let archived = wire::SessionTabSession {
+        item: Some(wire::AgentSessionItemDto {
+            availability: Some(wire::AgentSessionAvailability::Archived as i32),
+            ..Default::default()
+        }),
+        access: Some(wire::session_tab_session::Access::Archived(
+            Default::default(),
+        )),
+    };
+    let mut tab = bookmark_then_change(Some(archived.clone()));
+    // When
+    let result = tab.next().await;
+    // Then
+    assert_eq!(result, Ok(archived));
+}
+
+#[tokio::test]
+async fn test_会話タブの購読_会話が削除されたら以前の状態を返さない() {
+    // Given
+    let mut tab = bookmark_then_change(None);
+    // When
+    let result = tab.next().await;
+    // Then
+    assert_eq!(result.unwrap_err(), "missing session");
+}
