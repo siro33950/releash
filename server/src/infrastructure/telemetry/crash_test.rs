@@ -3,7 +3,9 @@ use crate::infrastructure::telemetry::test_helpers::{install_test_exporter, TEST
 use opentelemetry::logs::AnyValue;
 use opentelemetry::Key;
 
-use opentelemetry_sdk::logs::SdkLogRecord;
+use opentelemetry_sdk::logs::{
+    in_memory_exporter::LogDataWithResource, InMemoryLogExporter, SdkLogRecord,
+};
 
 fn any_value_to_string(value: &AnyValue) -> String {
     match value {
@@ -24,6 +26,13 @@ fn body(record: &SdkLogRecord) -> Option<String> {
     record.body().map(any_value_to_string)
 }
 
+// panic hook はプロセス全体で共有するので、並行する別のテストの panic の記録も届く。
+fn emitted_logs(exporter: &InMemoryLogExporter, bodies: &[&str]) -> Vec<LogDataWithResource> {
+    let mut logs = exporter.get_emitted_logs().unwrap();
+    logs.retain(|log| body(&log.record).is_some_and(|body| bodies.contains(&body.as_str())));
+    logs
+}
+
 #[test]
 fn test_rust_panic_hook_有効時にpanicをotlp_logへ送る() {
     // Given
@@ -34,7 +43,7 @@ fn test_rust_panic_hook_有効時にpanicをotlp_logへ送る() {
     assert!(std::panic::catch_unwind(|| panic!("desktop panic test")).is_err());
     provider.force_flush().unwrap();
     // Then
-    let logs = exporter.get_emitted_logs().unwrap();
+    let logs = emitted_logs(&exporter, &["desktop panic test"]);
     assert_eq!(logs.len(), 1);
     assert_eq!(
         attr(&logs[0].record, "exception.source").as_deref(),
@@ -108,7 +117,7 @@ fn report_error_emits_when_gate_is_enabled_and_scrubs_attributes() {
     );
     provider.force_flush().unwrap();
 
-    let logs = exporter.get_emitted_logs().unwrap();
+    let logs = emitted_logs(&exporter, &["panic at [path] token=[redacted]"]);
     assert_eq!(logs.len(), 1);
     assert_eq!(
         body(&logs[0].record).as_deref(),
@@ -149,7 +158,7 @@ fn crash_reporting_gate_allows_runtime_reopt_in_only_when_configured() {
     report_error("rust", "panic", "after opt-in", None);
     provider.force_flush().unwrap();
 
-    let logs = exporter.get_emitted_logs().unwrap();
+    let logs = emitted_logs(&exporter, &["before opt-in", "after opt-in"]);
     assert_eq!(logs.len(), 1);
     assert_eq!(body(&logs[0].record).as_deref(), Some("after opt-in"));
     reset_for_tests();
@@ -172,7 +181,7 @@ fn crash_reporting_opt_out_stops_existing_configured_provider() {
     report_error("rust", "panic", "after opt-out", None);
     provider.force_flush().unwrap();
 
-    let logs = exporter.get_emitted_logs().unwrap();
+    let logs = emitted_logs(&exporter, &["before opt-out", "after opt-out"]);
     assert_eq!(logs.len(), 1);
     assert_eq!(body(&logs[0].record).as_deref(), Some("before opt-out"));
     reset_for_tests();

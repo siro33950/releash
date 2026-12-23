@@ -547,16 +547,16 @@ impl WorkflowControlPlaneAcceptanceHost {
         use crate::adaptor::gateway::{
             app_config::{config_models::ReleashConfig, AppConfig},
             workflow::{
-                runtime_resolver::AppConfigManagedWorktreeResolver,
+                worktree_gateway::AppConfigManagedWorktreeResolver,
                 WorkflowDefinitionFileRepository,
             },
         };
         let data_dir = root.join("releash-data");
         let workflows = data_dir.join("acceptance-workflows");
         std::fs::create_dir_all(&workflows).map_err(|e| e.to_string())?;
-        std::fs::write(workflows.join(format!("{AUTO_CODEX_WORKFLOW}.yml")), format!(
-            "name: {AUTO_CODEX_WORKFLOW}\ndescription: Codex session\nnodes:\n  main:\n    session: {{provider: codex, facets: {{instruction: policy-confirmation}}}}\n"
-        )).map_err(|e| e.to_string())?;
+        std::fs::write(workflows.join(format!("{AUTO_CODEX_WORKFLOW}.yml")),
+            "description: Codex session\nnodes:\n  main:\n    session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}\n"
+        ).map_err(|e| e.to_string())?;
         let mut config = ReleashConfig::default();
         config
             .app
@@ -573,9 +573,7 @@ impl WorkflowControlPlaneAcceptanceHost {
                 claude_config_dir: root.join("claude-home"),
                 codex_home: root.join("codex-home"),
             },
-            Arc::new(WorkflowDefinitionFileRepository::new(
-                &workflows, &workflows,
-            )),
+            Arc::new(WorkflowDefinitionFileRepository),
             Arc::new(AppConfigManagedWorktreeResolver::new(
                 Arc::new(crate::adaptor::controller::wiring::build_repository_usecase()),
                 app,
