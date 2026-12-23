@@ -1,4 +1,5 @@
 const { retryCommit, requireSuccessfulCI } = require('./nightly-state.cjs');
+const { onlyUnacquired } = require('./rerun-unacquired.cjs');
 const { execFileSync } = require('node:child_process');
 const { readFileSync, appendFileSync } = require('node:fs');
 
@@ -56,12 +57,13 @@ async function main(
     run('git', 'push', 'origin', 'HEAD:main');
   }
   appendFileSync(process.env.GITHUB_OUTPUT, `sha=${sha}\n`);
-  const deadline = Date.now() + 45 * 60 * 1000;
+  const deadline = Date.now() + 5 * 60 * 60 * 1000;
   while (Date.now() < deadline) {
     const runs = api(`repos/${repo}/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=${sha}`).workflow_runs;
     if (runs.some(run => run.conclusion === 'success')) return;
-    if (runs.length && runs.every(run => run.status === 'completed')) throw new Error(`CI failed for ${sha}`);
-    await new Promise(resolve => setTimeout(resolve, 15000));
+    if (runs.length && runs.every(run => run.status === 'completed')
+        && !runs.some(run => onlyUnacquired(api, repo, run.id))) throw new Error(`CI failed for ${sha}`);
+    await new Promise(resolve => setTimeout(resolve, 60000));
   }
   throw new Error(`CI did not succeed for ${sha}`);
 }
