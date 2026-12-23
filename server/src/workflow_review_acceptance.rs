@@ -253,7 +253,7 @@ impl WorkflowReviewAcceptanceHost {
                 armed.provider(),
                 armed.scope().clone(),
                 provider_session_id,
-                None,
+                Some("/provider/rollout.jsonl"),
             )
             .unwrap(),
         )

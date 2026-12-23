@@ -1,12 +1,17 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderLifecycleInputError {
     Empty(&'static str),
+    /// Codex の開始の signal に、会話の記録への参照が無い。
+    MissingTranscript,
 }
 
 impl std::fmt::Display for ProviderLifecycleInputError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Empty(field) => write!(formatter, "{field} must not be empty"),
+            Self::MissingTranscript => {
+                formatter.write_str("Codex session start requires transcript_ref")
+            }
         }
     }
 }

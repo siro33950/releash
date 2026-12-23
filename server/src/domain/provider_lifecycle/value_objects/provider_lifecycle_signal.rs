@@ -33,6 +33,15 @@ pub enum ProviderLifecycleSignalKind {
 }
 
 impl ProviderLifecycleSignal {
+    /// 開始の signal を作る。開始の signal を作る入口は、ここだけである。
+    ///
+    /// `binding_id`、`provider_session_id`、`transcript_ref` のどれかが空のときは、`Empty` で失敗する。
+    /// この確認は、次の確認より先に行う。
+    ///
+    /// provider が Codex で、会話の記録への参照 `transcript_ref` が無いときは、`MissingTranscript` で失敗する。
+    /// Codex は、会話を保存しないスレッドの開始通知に参照を入れない。
+    /// その通知の会話の ID を Session に関連付けると、Session は、自分の会話の開始通知と Stop を
+    /// 受け付けなくなる。そのため、参照の無い Codex の開始の signal は作れない。
     pub fn session_started(
         binding_id: impl Into<String>,
         provider: ProviderKind,
@@ -40,7 +49,7 @@ impl ProviderLifecycleSignal {
         provider_session_id: impl Into<String>,
         transcript_ref: Option<&str>,
     ) -> Result<Self, ProviderLifecycleInputError> {
-        Self::new(
+        let signal = Self::new(
             binding_id,
             provider,
             scope,
@@ -48,7 +57,11 @@ impl ProviderLifecycleSignal {
                 provider_session_id: non_empty(provider_session_id.into(), "provider_session_id")?,
                 transcript_ref: optional_non_empty(transcript_ref, "transcript_ref")?,
             },
-        )
+        )?;
+        if provider == ProviderKind::Codex && transcript_ref.is_none() {
+            return Err(ProviderLifecycleInputError::MissingTranscript);
+        }
+        Ok(signal)
     }
 
     pub fn stop_observed(
@@ -165,3 +178,7 @@ impl ProviderLifecycleSignal {
         )
     }
 }
+
+#[cfg(test)]
+#[path = "provider_lifecycle_signal_test.rs"]
+mod provider_lifecycle_signal_tests;

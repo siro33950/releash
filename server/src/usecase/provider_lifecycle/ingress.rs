@@ -108,6 +108,10 @@ pub trait ProviderPayloadReceiver: Send + Sync {
         scope: &crate::domain::provider_lifecycle::ProviderLifecycleScope,
         payload: &[u8],
     ) -> Result<ProviderLifecycleIngressResult, ProviderLifecycleIngressUsecaseError>;
+    /// provider の通知を解釈し、Session に反映する。
+    ///
+    /// Session に反映しない通知（`ProviderPayloadInterpretation` の `Signal` 以外）は、何も変えずに
+    /// `(Ignored, false)` を返す。反映する通知は、signal を受けた結果と、その signal が開始通知かを返す。
     async fn receive_payload(
         &self,
         slot_id: &ProviderLifecycleSlotId,
@@ -407,7 +411,8 @@ impl ProviderPayloadReceiver for ProviderLifecycleIngressUsecase {
             .interpret(input.provider, input.binding_id, input.scope, input.payload)
             .map_err(ProviderLifecycleIngressUsecaseError::Payload)?
         {
-            ProviderPayloadInterpretation::Subagent => {
+            ProviderPayloadInterpretation::Subagent
+            | ProviderPayloadInterpretation::SessionStartWithoutTranscript => {
                 Ok((ProviderLifecycleIngressResult::Ignored, false))
             }
             ProviderPayloadInterpretation::Signal(signal) => {

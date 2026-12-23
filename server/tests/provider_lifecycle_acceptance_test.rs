@@ -481,7 +481,7 @@ async fn test_providerライフサイクル受入_両providerがatui_020とatui_
             vec![raw(payload(
                 "SessionStart",
                 &format!("{name}-session-missing-stop"),
-                None,
+                Some(&transcript_ref),
             ))],
         );
         let facts = host
@@ -513,7 +513,7 @@ async fn test_providerライフサイクル受入_両providerがatui_020とatui_
                 vec![raw(payload(
                     "SessionStart",
                     &format!("{name}-session-{scenario}"),
-                    None,
+                    Some(&transcript_ref),
                 ))],
             );
             assert_rejected_without_ledger_change(
@@ -574,7 +574,7 @@ async fn test_providerライフサイクル受入_両providerがatui_020とatui_
             vec![raw(payload(
                 "SessionStart",
                 &format!("{name}-session-invalid"),
-                None,
+                Some(&transcript_ref),
             ))],
         );
         assert_rejected_without_ledger_change(
@@ -619,7 +619,7 @@ async fn test_providerライフサイクル受入_両providerがatui_020とatui_
             vec![raw(payload(
                 "SessionStart",
                 &format!("{name}-session-stale"),
-                None,
+                Some(&transcript_ref),
             ))],
         );
         assert_rejected_without_ledger_change(
@@ -640,7 +640,7 @@ async fn test_providerライフサイクル受入_両providerがatui_020とatui_
             vec![raw(payload(
                 "SessionStart",
                 &format!("{name}-session-expired"),
-                None,
+                Some(&transcript_ref),
             ))],
         );
         assert_rejected_without_ledger_change(
@@ -689,7 +689,7 @@ async fn test_providerライフサイクル受入_両providerがatui_020とatui_
             vec![raw(payload(
                 "SessionStart",
                 &format!("{name}-session-previous-launch"),
-                None,
+                Some(&transcript_ref),
             ))],
         );
         assert_rejected_without_ledger_change(
@@ -736,7 +736,7 @@ async fn test_providerライフサイクル受入_両providerがatui_020とatui_
             vec![raw(payload(
                 "SessionStart",
                 &format!("{name}-session-provider-mismatch"),
-                None,
+                Some(&transcript_ref),
             ))],
         );
         assert_rejected_without_ledger_change(

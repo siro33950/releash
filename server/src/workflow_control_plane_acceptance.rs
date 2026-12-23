@@ -521,7 +521,8 @@ pub struct WorkflowControlPlaneAcceptanceHost {
         Arc<dyn crate::domain::terminal_surface::gateway::TerminalSurfaceEventCancellation>,
     provider_sessions: Arc<AgentSessionUsecase>,
     provider_launch: Arc<AgentSessionLaunchUsecase>,
-    provider_launch_bindings: Arc<crate::usecase::provider_lifecycle::ProviderLifecycleUsecase>,
+    pub provider_ingress: Arc<crate::usecase::provider_lifecycle::ProviderLifecycleIngressUsecase>,
+    pub provider_launch_bindings: Arc<crate::usecase::provider_lifecycle::ProviderLifecycleUsecase>,
     provider_lifecycle: Arc<AgentSessionLifecycleUsecase>,
     _runtime: Arc<WorkflowRuntimeUsecase>,
     local_api: Arc<LocalApiServer>,
@@ -532,6 +533,61 @@ pub struct WorkflowControlPlaneAcceptanceHost {
 
 impl WorkflowControlPlaneAcceptanceHost {
     pub fn start(config: AgentSessionTuiAcceptanceConfig) -> Result<Self, String> {
+        Self::start_with_repositories(
+            config,
+            Arc::new(AcceptanceWorkflowDefinitionResolver),
+            Arc::new(AcceptanceManagedWorktreeResolver),
+        )
+    }
+
+    pub fn start_codex(
+        root: &std::path::Path,
+        executable: std::path::PathBuf,
+    ) -> Result<Self, String> {
+        use crate::adaptor::gateway::{
+            app_config::{config_models::ReleashConfig, AppConfig},
+            workflow::{
+                runtime_resolver::AppConfigManagedWorktreeResolver,
+                WorkflowDefinitionFileRepository,
+            },
+        };
+        let data_dir = root.join("releash-data");
+        let workflows = data_dir.join("acceptance-workflows");
+        std::fs::create_dir_all(&workflows).map_err(|e| e.to_string())?;
+        std::fs::write(workflows.join(format!("{AUTO_CODEX_WORKFLOW}.yml")), format!(
+            "name: {AUTO_CODEX_WORKFLOW}\ndescription: Codex session\nnodes:\n  main:\n    session: {{provider: codex, facets: {{instruction: policy-confirmation}}}}\n"
+        )).map_err(|e| e.to_string())?;
+        let mut config = ReleashConfig::default();
+        config
+            .app
+            .last_repo_paths
+            .push(root.to_string_lossy().into_owned());
+        let app = Arc::new(AppConfig::new(config, data_dir.join("releash.toml")));
+        Self::start_with_repositories(
+            AgentSessionTuiAcceptanceConfig {
+                data_dir,
+                claude_executable: None,
+                codex_executable: Some(executable),
+                provider_search_path: None,
+                provider_refresh_search_path: None,
+                claude_config_dir: root.join("claude-home"),
+                codex_home: root.join("codex-home"),
+            },
+            Arc::new(WorkflowDefinitionFileRepository::new(
+                &workflows, &workflows,
+            )),
+            Arc::new(AppConfigManagedWorktreeResolver::new(
+                Arc::new(crate::adaptor::controller::wiring::build_repository_usecase()),
+                app,
+            )),
+        )
+    }
+
+    fn start_with_repositories(
+        config: AgentSessionTuiAcceptanceConfig,
+        definitions: Arc<dyn WorkflowDefinitionRepository>,
+        worktrees: Arc<dyn ManagedWorktreeService>,
+    ) -> Result<Self, String> {
         let work = crate::terminal_surface::initialize_background_work_for_acceptance();
         std::fs::create_dir_all(&config.data_dir).map_err(|error| error.to_string())?;
         let store = LocalEventStore::open(LocalEventStoreConfig::production(
@@ -660,7 +716,7 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
             Arc::new(crate::adaptor::gateway::workflow::ExecutionTreeArchiveFactRepository::new(store.clone())),
             Arc::new(crate::usecase::worktree_operation::WorktreeOperations::new(Arc::new(crate::adaptor::gateway::repository::worktree_operation::FileWorktreeOperationLocks::new(&config.data_dir)))),
             session_tabs, composition.availability_reader.clone(), facets,
-            Arc::new(AcceptanceWorkflowDefinitionResolver), Arc::new(AcceptanceManagedWorktreeResolver)
+            definitions, worktrees
         ));
         let workspace_node_commands = Arc::new(WorkspaceNodeCommandUsecase::new(
             Arc::new(AcceptanceWorkspaceNodeActionResolver(store.clone())),
@@ -766,6 +822,7 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
             exit_observer_cancellation,
             provider_sessions: composition.sessions,
             provider_launch: composition.launch,
+            provider_ingress: composition.lifecycle_ingress,
             provider_launch_bindings: composition.provider_lifecycle,
             provider_lifecycle: composition.lifecycle,
             _runtime: runtime,
@@ -1232,6 +1289,17 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
             .map_err(|error| error.to_string())
     }
 
+    pub async fn provider_session_id(&self, agent_session_id: &str) -> Option<String> {
+        self.provider_sessions
+            .find(agent_session_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .session()
+            .provider_session_id()
+            .map(str::to_owned)
+    }
+
     pub async fn agent_session_lifecycle(
         &self,
         agent_session_id: &str,
@@ -1310,6 +1378,7 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
             exit_observer_cancellation,
             provider_sessions,
             provider_launch,
+            provider_ingress,
             provider_launch_bindings,
             provider_lifecycle,
             _runtime,
@@ -1335,6 +1404,7 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
             retrying,
             provider_sessions,
             provider_launch,
+            provider_ingress,
             provider_launch_bindings,
             provider_lifecycle,
             terminal,

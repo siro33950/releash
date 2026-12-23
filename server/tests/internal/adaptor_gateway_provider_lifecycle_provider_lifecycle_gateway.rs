@@ -639,7 +639,7 @@ pub async fn test_providerライフサイクル永続化_invalid_capabilityとdo
         ProviderKind::Codex,
         persistence_scope(),
         "codex-session-1",
-        None,
+        Some("/provider/rollout.jsonl"),
     )
     .unwrap();
     assert_eq!(
@@ -656,7 +656,7 @@ pub async fn test_providerライフサイクル永続化_invalid_capabilityとdo
         ProviderKind::Codex,
         persistence_scope(),
         "codex-session-1",
-        None,
+        Some("/provider/rollout.jsonl"),
     )
     .unwrap();
     assert_eq!(
@@ -709,7 +709,7 @@ pub async fn test_providerライフサイクル再設定_同一slotの旧binding
         ProviderKind::Codex,
         previous_scope,
         "codex-session-stale",
-        None,
+        Some("/provider/rollout.jsonl"),
     )
     .unwrap();
     assert_eq!(
@@ -988,7 +988,7 @@ async fn test_provider停止_永続化後の処理が同じsessionの操作lock�
                 ProviderKind::Codex,
                 scope.clone(),
                 "provider-session",
-                None,
+                Some("/provider/rollout.jsonl"),
             )
             .unwrap(),
         )
@@ -1018,4 +1018,125 @@ async fn test_provider停止_永続化後の処理が同じsessionの操作lock�
         result.expect("永続化後の処理がSession操作lockを再取得して完了する"),
         Ok(ProviderLifecycleIngressResult::Applied)
     );
+}
+
+#[tokio::test]
+async fn test_codex開始通知_会話ファイルのパスなしの通知が先に届いても本来の会話が紐付きstopを受け入れる(
+) {
+    use releashd::test_support::{
+        agent_session_tui_acceptance::AcceptanceProvider,
+        integration::providers::{self, ProviderPayloadReceiver},
+        workflow_control_plane_acceptance::WorkflowControlPlaneAcceptanceHost,
+    };
+    use std::os::unix::fs::PermissionsExt;
+
+    // Given
+    let root = tempdir().unwrap();
+    git2::Repository::init(root.path()).unwrap();
+    let executable = root.path().join("codex");
+    fs::write(&executable, "#!/bin/sh\nexec cat\n").unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+    let host = WorkflowControlPlaneAcceptanceHost::start_codex(root.path(), executable).unwrap();
+    let tree = host
+        .start_auto_workflow(root.path().to_str().unwrap(), AcceptanceProvider::Codex)
+        .await
+        .unwrap();
+    let execution = host.execution_direct(&tree).await.unwrap().unwrap();
+    let session = execution.node_executions[0]
+        .agent_session_id
+        .as_deref()
+        .unwrap();
+    let ingress = &host.provider_ingress;
+    let lifecycle = &host.provider_launch_bindings;
+    let slot = providers::ProviderLifecycleSlotId::new("slot").unwrap();
+    let scope = ProviderLifecycleScope::new(session).unwrap();
+    let armed = lifecycle
+        .arm(slot.clone(), ProviderKind::Codex, scope.clone())
+        .await
+        .unwrap();
+    let input = |payload: &'static [u8]| providers::ProviderPayloadInput {
+        provider: ProviderKind::Codex,
+        binding_id: armed.binding_id(),
+        scope: scope.clone(),
+        payload,
+    };
+    let bound = || host.provider_session_id(session);
+
+    // When
+    let pathless_start = ingress
+        .receive_payload(
+            &slot,
+            armed.capability(),
+            input(
+                br#"{
+                    "session_id":"other-thread",
+                    "transcript_path":null,
+                    "cwd":"/codex/memories",
+                    "hook_event_name":"SessionStart",
+                    "model":"gpt-5",
+                    "permission_mode":"default",
+                    "source":"startup"
+                }"#,
+            ),
+        )
+        .await;
+    let bound_after_pathless_start = bound().await;
+    let conversation_start = ingress
+        .receive_payload(
+            &slot,
+            armed.capability(),
+            input(
+                br#"{
+                    "session_id":"conversation",
+                    "transcript_path":"/codex/sessions/rollout-conversation.jsonl",
+                    "cwd":"/repo/worktree",
+                    "hook_event_name":"SessionStart",
+                    "model":"gpt-5",
+                    "permission_mode":"default",
+                    "source":"startup"
+                }"#,
+            ),
+        )
+        .await
+        .map(|(result, _)| result);
+    let bound_after_conversation_start = bound().await;
+    let stop = ingress
+        .receive_payload(
+            &slot,
+            armed.capability(),
+            input(
+                br#"{
+                    "session_id":"conversation",
+                    "turn_id":"turn-1",
+                    "transcript_path":"/codex/sessions/rollout-conversation.jsonl",
+                    "cwd":"/repo/worktree",
+                    "hook_event_name":"Stop",
+                    "model":"gpt-5",
+                    "permission_mode":"default",
+                    "stop_hook_active":false,
+                    "last_assistant_message":null
+                }"#,
+            ),
+        )
+        .await
+        .map(|(result, _)| result);
+
+    // Then
+    assert_eq!(
+        (
+            pathless_start,
+            bound_after_pathless_start,
+            conversation_start,
+            bound_after_conversation_start,
+            stop,
+        ),
+        (
+            Ok((ProviderLifecycleIngressResult::Ignored, false)),
+            None,
+            Ok(ProviderLifecycleIngressResult::Applied),
+            Some("conversation".to_string()),
+            Ok(ProviderLifecycleIngressResult::Applied),
+        )
+    );
+    host.shutdown().await.unwrap();
 }

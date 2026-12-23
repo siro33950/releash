@@ -88,7 +88,7 @@ mod provider_lifecycle_ingress_tests {
                     ProviderKind::Codex,
                     scope.clone(),
                     "codex-session-1",
-                    None,
+                    Some("/provider/rollout.jsonl"),
                 )
                 .unwrap(),
             )
@@ -302,7 +302,7 @@ mod provider_lifecycle_ingress_tests {
                 ProviderKind::Codex,
                 scope.clone(),
                 "provider",
-                None,
+                Some("/provider/rollout.jsonl"),
             )
             .unwrap(),
             ProviderLifecycleSignal::stop_observed(
@@ -396,7 +396,7 @@ mod provider_lifecycle_ingress_tests {
                     ProviderKind::Codex,
                     scope.clone(),
                     format!("provider-{agent_session_id}"),
-                    None,
+                    Some("/provider/rollout.jsonl"),
                 )
                 .unwrap(),
             )
@@ -522,7 +522,7 @@ mod provider_lifecycle_ingress_tests {
                     ProviderKind::Codex,
                     scope.clone(),
                     "codex-session-activity-save-failure",
-                    None,
+                    Some("/provider/rollout.jsonl"),
                 )
                 .unwrap(),
             )
@@ -950,7 +950,7 @@ mod provider_lifecycle_ingress_tests {
                     ProviderKind::Codex,
                     scope,
                     "codex-session-1",
-                    None,
+                    Some("/provider/rollout.jsonl"),
                 )
                 .unwrap(),
             )
@@ -1029,7 +1029,7 @@ mod provider_lifecycle_ingress_tests {
                     ProviderKind::Codex,
                     scope.clone(),
                     "codex-session-wrong",
-                    None,
+                    Some("/provider/rollout.jsonl"),
                 )
                 .unwrap(),
             )
@@ -1048,7 +1048,7 @@ mod provider_lifecycle_ingress_tests {
                     ProviderKind::Codex,
                     scope,
                     "codex-session-correct",
-                    None,
+                    Some("/provider/rollout.jsonl"),
                 )
                 .unwrap(),
             )
@@ -1423,7 +1423,7 @@ mod provider_lifecycle_usecase_tests {
             armed.provider(),
             armed.scope().clone(),
             provider_session_id,
-            None,
+            Some("/provider/rollout.jsonl"),
         )
         .unwrap()
     }

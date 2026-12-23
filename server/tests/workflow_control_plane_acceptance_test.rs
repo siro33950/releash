@@ -1988,3 +1988,100 @@ async fn test_会話の再開_完了直後の再呼び出しで続きの指示�
     assert_eq!(received.matches(&next.id).count(), 1, "{received}");
     assert!(tail.contains("received-1:end-probe"), "{tail}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_codex開始通知_パスなしの通知が前後に届いても本来の会話で完了し再開する() {
+    // Given
+    let root = tempfile::TempDir::new().unwrap();
+    git2::Repository::init(root.path()).unwrap();
+    let worktree = root.path().canonicalize().unwrap();
+    let worktree = worktree.to_string_lossy();
+    let executable = install_fixture_executable(
+        root.path(),
+        "codex-workflow-fixture",
+        AcceptanceProvider::Codex,
+        8,
+    );
+    let host =
+        WorkflowControlPlaneAcceptanceHost::start_codex(root.path(), executable.clone()).unwrap();
+    let script = std::fs::read_to_string(&executable).unwrap();
+    std::fs::write(
+        &executable,
+        script.replace(
+            "initial_instruction=\n",
+            r#"initial_instruction=
+printf '%s\n' "$@" > "$0.args"
+"#,
+        ),
+    )
+    .unwrap();
+    let execution_id = host
+        .start_auto_workflow(&worktree, AcceptanceProvider::Codex)
+        .await
+        .unwrap();
+    let running = host.execution(&execution_id).await.unwrap().unwrap();
+    let node = &leaf_nodes(&running)[0];
+    let session = node.agent_session_id.as_deref().unwrap();
+    let owner = owner(&worktree, session);
+    let mut terminal = host
+        .terminal()
+        .subscribe("codex-start".into(), owner.clone())
+        .await
+        .unwrap();
+    receive_until(&mut terminal, "codex-workflow-fixture 日本語").await;
+    let pathless = serde_json::json!({
+        "session_id": "other-thread",
+        "transcript_path": null,
+        "hook_event_name": "SessionStart"
+    });
+
+    // When
+    send_hook(&host, &mut terminal, &owner, pathless.clone()).await;
+    // Then
+    assert_eq!(host.provider_session_id(session).await, None);
+
+    // When
+    associate_provider_session(&host, &mut terminal, &owner, "conversation").await;
+    // Then
+    assert_eq!(
+        host.provider_session_id(session).await.as_deref(),
+        Some("conversation")
+    );
+
+    // When
+    send_hook(&host, &mut terminal, &owner, pathless).await;
+    // Then
+    assert_eq!(
+        host.provider_session_id(session).await.as_deref(),
+        Some("conversation")
+    );
+
+    // When
+    host.submit(&node.id).await.unwrap();
+    emit_provider_stop(&host, &mut terminal, &owner, "conversation").await;
+    // Then
+    wait_for_execution_status(
+        &host,
+        &execution_id,
+        AcceptanceWorkflowExecutionStatus::Completed,
+    )
+    .await;
+    wait_for_agent_session_lifecycle(&host, session, AcceptanceAgentSessionAvailability::Paused)
+        .await;
+
+    // When
+    host.resume_session_node(&node.id).await.unwrap();
+    let mut resumed = host
+        .terminal()
+        .subscribe("codex-resume".into(), owner.clone())
+        .await
+        .unwrap();
+    host.terminal()
+        .write(owner, "resumed-session-input\r")
+        .unwrap();
+    // Then
+    receive_until(&mut resumed, "received-0:resumed-session-input").await;
+    let args = std::fs::read_to_string(executable.with_extension("args")).unwrap();
+    assert!(args.ends_with("resume\nconversation\n"), "{args}");
+    host.shutdown().await.unwrap();
+}
