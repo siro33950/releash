@@ -2073,11 +2073,14 @@ printf '%s\n' "$@" > "$0.args"
     host.resume_session_node(&node.id).await.unwrap();
     let mut resumed = host
         .terminal()
-        .subscribe("codex-resume".into(), owner)
+        .subscribe("codex-resume".into(), owner.clone())
         .await
         .unwrap();
+    host.terminal()
+        .write(owner, "resumed-session-input\r")
+        .unwrap();
     // Then
-    receive_until(&mut resumed, "codex-workflow-fixture 日本語").await;
+    receive_until(&mut resumed, "received-0:resumed-session-input").await;
     let args = std::fs::read_to_string(executable.with_extension("args")).unwrap();
     assert!(args.ends_with("resume\nconversation\n"), "{args}");
     host.shutdown().await.unwrap();
