@@ -33,16 +33,41 @@ fn test_data_dir解決_明示指定と環境変数と既定の優先順() {
 fn test_workflow保存先_指定されたディレクトリを使い空指定は既定へ戻る() {
     // Given
     let _lock = crate::test_support::TEST_ENV_LOCK.lock();
-    let expected = PathBuf::from("default/workflows");
+    let expected = std::env::current_dir().unwrap().join("default/workflows");
     let _empty = crate::test_support::EnvVarGuard::set_value("RELEASH_WORKFLOWS_DIR", "");
     // When / Then
-    assert_eq!(resolve_workflows_dir(expected.clone()), expected);
+    assert_eq!(resolve_workflows_dir(expected.clone()).unwrap(), expected);
+    let _relative =
+        crate::test_support::EnvVarGuard::set_value("RELEASH_WORKFLOWS_DIR", "custom/workflows");
+    assert_eq!(
+        resolve_workflows_dir(expected.clone()).unwrap(),
+        std::env::current_dir().unwrap().join("custom/workflows")
+    );
     let _directory =
         crate::test_support::EnvVarGuard::set_value("RELEASH_WORKFLOWS_DIR", "/isolated/workflows");
     assert_eq!(
-        resolve_workflows_dir(expected.clone()),
+        resolve_workflows_dir(expected.clone()).unwrap(),
         PathBuf::from("/isolated/workflows")
     );
     std::env::remove_var("RELEASH_WORKFLOWS_DIR");
-    assert_eq!(resolve_workflows_dir(expected.clone()), expected);
+    assert_eq!(resolve_workflows_dir(expected.clone()).unwrap(), expected);
+}
+
+#[test]
+fn test_同梱定義_アプリ内はresourcesでそれ以外はリポジトリを使う() {
+    // Given
+    let app = PathBuf::from("/Releash.app/Contents/Helpers/releashd");
+    let standalone = PathBuf::from("/target/debug/releashd");
+    // When
+    let bundled = builtin_directory(&app);
+    let repository = builtin_directory(&standalone);
+    // Then
+    assert_eq!(
+        bundled,
+        PathBuf::from("/Releash.app/Contents/Resources/workflows")
+    );
+    assert_eq!(
+        repository,
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../workflows")
+    );
 }

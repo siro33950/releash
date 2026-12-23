@@ -1,3 +1,4 @@
+mod catalog;
 mod contract;
 pub(crate) mod definition;
 pub mod diagnostic;
@@ -32,7 +33,7 @@ pub use definition::{
 };
 pub use execution::{ApprovalTarget, Artifact, ExecutionStatus, ExecutionTree, Fanout};
 pub use execution_metadata::{ExecutionStatusFilter, WorkflowExecutionSummary};
-pub use facet::{FacetContents, FacetKey, FacetKind, WorkflowFacetContents};
+pub use facet::{FacetContents, FacetKind, FacetPath, InvalidFacetPath, WorkflowFacetContents};
 pub use failure::{FailureDisposition, NodeExecutionFailureKind};
 pub use field_path::FieldPath;
 pub use ids::{
@@ -74,6 +75,7 @@ pub use worktree_origin::{
     isolated_worktree_owner, IsolatedWorktree, WorktreeInheritance, WorktreeInventoryEntry,
 };
 
-pub use diagnostic::DiagnosticsDirectory;
+pub use catalog::{CatalogEntry, DefinitionFile, WorkflowCatalog};
+pub use diagnostic::{DiagnosticsDirectory, WorkflowDiagnosticsTarget};
 pub use directory::WorkflowDirectory;
-pub use source::WorkflowSource;
+pub use source::{DefinitionOrigin, DefinitionOrigins, OriginDirectory, OriginFile};

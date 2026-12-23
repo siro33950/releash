@@ -1,4 +1,3 @@
-name: multi-segment-when-terminal-type
 description: nested when reference resolves to a required string
 schemas:
   output:

@@ -1,5 +1,4 @@
 local r = require('releash')
-local f = require('facets')
 local c = require('checks')
 local report = c.report
 
@@ -11,19 +10,19 @@ local finish = r.command{ name = 'finish', command = 'true' }
 local decide = r.session{
   name = 'decide', provider = r.provider.claude, permission = 'read-only',
   lifetime = 'singleton',
-  facets = { instruction = f.instruction['builtin-decide'] },
+  facets = { instruction = 'facets/instructions/builtin-decide.md' },
   completion = c.approval,
   input = { r.input('goal') }, artifact = decision
 }
 local fix = r.session{
   name = 'fix', provider = r.provider.claude, permission = 'auto',
   lifetime = 'singleton',
-  facets = { policy = f.policy.coding, instruction = f.instruction['builtin-fix'] },
+  facets = { policy = 'facets/policies/coding.md', instruction = 'facets/instructions/builtin-fix.md' },
   input = { r.input('task'), r.input('findings') }, artifact = report
 }
 local verify = r.session{
   name = 'verify', provider = r.provider.claude, permission = 'auto',
-  facets = { instruction = f.instruction['builtin-review-verify'] },
+  facets = { instruction = 'facets/instructions/builtin-review-verify.md' },
   input = { r.input('criteria') }, artifact = c.check
 }
 local main = r.sequence{ children = {
@@ -37,4 +36,4 @@ local main = r.sequence{ children = {
   r.child{ node = c.unresolved, rules = {} },
   r.child{ node = finish },
 } }
-return r.workflow{ name = 'review-fix', description = 'レビューの指摘ごとに対応方針を決め、修正して再検証する。', main = main }
+return r.workflow{ description = 'レビューの指摘ごとに対応方針を決め、修正して再検証する。', main = main }

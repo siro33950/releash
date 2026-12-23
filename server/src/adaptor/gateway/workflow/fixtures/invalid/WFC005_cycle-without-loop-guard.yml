@@ -1,4 +1,3 @@
-name: cycle-without-loop-guard
 description: cycle must have loop_guard
 nodes:
   main:

@@ -118,8 +118,6 @@ mod adaptor_gateway_terminal_surface_runtime_gateway_impl;
 mod adaptor_gateway_workflow_definition_repository;
 #[path = "internal/adaptor_gateway_workflow_diagnostics.rs"]
 mod adaptor_gateway_workflow_diagnostics;
-#[path = "internal/adaptor_gateway_workflow_diagnostics_gateway.rs"]
-mod adaptor_gateway_workflow_diagnostics_gateway;
 #[path = "internal/adaptor_gateway_workflow_directory_service.rs"]
 mod adaptor_gateway_workflow_directory_service;
 #[path = "internal/adaptor_gateway_workflow_event_repository.rs"]
@@ -128,8 +126,6 @@ mod adaptor_gateway_workflow_event_repository;
 mod adaptor_gateway_workflow_execution_archive_repository;
 #[path = "internal/adaptor_gateway_workflow_execution_projection_repository.rs"]
 mod adaptor_gateway_workflow_execution_projection_repository;
-#[path = "internal/adaptor_gateway_workflow_facet.rs"]
-mod adaptor_gateway_workflow_facet;
 #[path = "internal/adaptor_gateway_workflow_facet_repository.rs"]
 mod adaptor_gateway_workflow_facet_repository;
 #[path = "internal/adaptor_gateway_workflow_fact_log.rs"]
@@ -138,16 +134,10 @@ mod adaptor_gateway_workflow_fact_log;
 mod adaptor_gateway_workflow_lua_mod;
 #[path = "internal/adaptor_gateway_workflow_lua_stubs.rs"]
 mod adaptor_gateway_workflow_lua_stubs;
-#[path = "internal/adaptor_gateway_workflow_runtime_resolver.rs"]
-mod adaptor_gateway_workflow_runtime_resolver;
 #[path = "internal/adaptor_gateway_workflow_secret_source_gateway.rs"]
 mod adaptor_gateway_workflow_secret_source_gateway;
 #[path = "internal/adaptor_gateway_workflow_startup_repository.rs"]
 mod adaptor_gateway_workflow_startup_repository;
-#[path = "internal/adaptor_gateway_workflow_storage.rs"]
-mod adaptor_gateway_workflow_storage;
-#[path = "internal/adaptor_gateway_workflow_summary_query.rs"]
-mod adaptor_gateway_workflow_summary_query;
 #[path = "internal/adaptor_gateway_workflow_worktree_context.rs"]
 mod adaptor_gateway_workflow_worktree_context;
 #[path = "internal/adaptor_gateway_workflow_worktree_gateway.rs"]

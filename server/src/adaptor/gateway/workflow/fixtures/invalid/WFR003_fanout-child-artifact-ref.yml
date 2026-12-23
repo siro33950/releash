@@ -1,4 +1,3 @@
-name: fanout-child-artifact-ref
 description: child artifacts are available only through the parent array
 schemas:
   text: string

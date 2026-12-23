@@ -1,4 +1,3 @@
-name: multi-segment-switch-non-object
 description: nested switch reference traverses a scalar
 schemas:
   output:

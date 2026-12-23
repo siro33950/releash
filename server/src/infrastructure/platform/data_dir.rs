@@ -69,11 +69,23 @@ pub fn resolve_data_dir(explicit: Option<PathBuf>) -> Result<PathBuf, String> {
         .ok_or_else(|| "OS data directory is unavailable".to_string())
 }
 
-pub fn resolve_workflows_dir(default: PathBuf) -> PathBuf {
-    std::env::var_os("RELEASH_WORKFLOWS_DIR")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or(default)
+pub fn resolve_workflows_dir(default: PathBuf) -> std::io::Result<PathBuf> {
+    std::path::absolute(
+        std::env::var_os("RELEASH_WORKFLOWS_DIR")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or(default),
+    )
+}
+
+/// 同梱した builtin の workflow 定義と Facet を置いたディレクトリを返す。
+pub(crate) fn builtin_directory(executable: &std::path::Path) -> std::path::PathBuf {
+    if let Some(contents) = executable.parent().and_then(std::path::Path::parent) {
+        if contents.ends_with("Contents") {
+            return contents.join("Resources/workflows");
+        }
+    }
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../workflows")
 }
 
 #[cfg(test)]

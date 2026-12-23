@@ -10,10 +10,8 @@
 
 use crate::adaptor::gateway::workflow::{
     definition_repository::WorkflowDefinitionFileRepository,
-    diagnostics_gateway::WorkflowDiagnosticsFileGateway,
     execution_projection_repository::WorkflowExecutionProjectionLogRepository,
     facet_repository::WorkflowFacetFileRepository,
-    summary_query::{FacetFileQueryService, WorkflowDefinitionFileQueryService},
 };
 use crate::adaptor::gateway::workspace_tree::execution_reads::ExecutionReads;
 use std::sync::Arc;
@@ -175,15 +173,6 @@ pub(crate) fn build_workspace_node_command_usecase(
     WorkspaceNodeCommandUsecase::new(resolver, workflows, session_renames)
 }
 
-/// Test helper using the same mandatory canonical store wiring as production.
-#[cfg(any(test, feature = "test-support"))]
-pub fn build_workflow_usecase(
-    data_dir: impl Into<std::path::PathBuf>,
-    workflows_dir: Option<std::path::PathBuf>,
-) -> WorkflowUsecase {
-    build_workflow_usecase_and_store(data_dir, workflows_dir).0
-}
-
 /// Test composition hook that exposes the single writer owned by the workflow
 /// services. Integration tests that exercise canonical runtime commits must
 /// reuse this writer instead of opening a competing writer for the same DB.
@@ -191,6 +180,7 @@ pub fn build_workflow_usecase(
 pub fn build_workflow_usecase_and_store(
     data_dir: impl Into<std::path::PathBuf>,
     workflows_dir: Option<std::path::PathBuf>,
+    builtin_dir: std::path::PathBuf,
 ) -> (WorkflowUsecase, Arc<LocalEventStore>) {
     let data_dir = data_dir.into();
     let local_event_store = LocalEventStore::open(LocalEventStoreConfig::production(
@@ -206,6 +196,7 @@ pub fn build_workflow_usecase_and_store(
         ExecutionReads::new(local_event_store.clone()),
         None,
         workflows_dir,
+        builtin_dir,
     );
     (workflow_usecase, local_event_store)
 }
@@ -214,6 +205,7 @@ pub struct WorkflowEditorDependencies {
     pub settings: Arc<dyn crate::domain::external_editor::EditorSettingsGateway>,
     pub launcher: Arc<dyn crate::domain::external_editor::EditorLauncherGateway>,
     pub workflows_dir: std::path::PathBuf,
+    pub builtin_dir: std::path::PathBuf,
 }
 
 pub fn build_workflow_services_with_repository_worktrees(
@@ -235,6 +227,7 @@ pub fn build_workflow_services_with_repository_worktrees(
         execution_reads,
         Some(processes),
         Some(editor.workflows_dir),
+        editor.builtin_dir,
     )
 }
 
@@ -249,12 +242,12 @@ pub fn build_workflow_services_with_gateways(
     execution_reads: Arc<ExecutionReads>,
     processes: Option<Arc<dyn crate::domain::workflow::NodeProcessReader>>,
     workflows_dir: Option<std::path::PathBuf>,
+    builtin_dir: std::path::PathBuf,
 ) -> WorkflowUsecase {
     let store = execution_reads.store.clone();
     let workflows_dir =
         workflows_dir.unwrap_or_else(WorkflowDefinitionFileRepository::default_workflows_dir);
-    let facets_base_dir =
-        crate::adaptor::gateway::workflow::facet::resolve_facets_base_dir(&workflows_dir);
+    let origins = definition_origins(&workflows_dir, builtin_dir);
     let execution_archives = Arc::new(ExecutionTreeArchiveFactRepository::new(store.clone()));
     let mut workspace_nodes =
         crate::adaptor::gateway::workspace_tree::SqliteWorkspaceTreeRepository::with_reads(
@@ -272,11 +265,8 @@ pub fn build_workflow_services_with_gateways(
     Arc::get_mut(&mut workspace_query)
         .expect("new workspace query service")
         .processes = processes.clone();
-    let definitions = Arc::new(WorkflowDefinitionFileRepository::new(
-        workflows_dir.clone(),
-        facets_base_dir.clone(),
-    ));
-    let facets = Arc::new(WorkflowFacetFileRepository::new(facets_base_dir.clone()));
+    let definitions = Arc::new(WorkflowDefinitionFileRepository);
+    let facets = Arc::new(WorkflowFacetFileRepository);
     let execution_projection =
         Arc::new(WorkflowExecutionProjectionLogRepository::new(store.clone()));
     let trees = Arc::new(
@@ -284,20 +274,12 @@ pub fn build_workflow_services_with_gateways(
             Some(store.clone()),
         ),
     );
-    let diagnostics = Arc::new(WorkflowDiagnosticsFileGateway::new(
-        workflows_dir.clone(),
-        facets_base_dir.clone(),
-    ));
     WorkflowUsecase::new(
         trees,
         processes,
-        Arc::new(WorkflowDefinitionFileQueryService::new(
-            workflows_dir.clone(),
-            facets_base_dir.clone(),
-        )),
-        Arc::new(FacetFileQueryService::new(facets_base_dir.clone())),
         definitions,
         facets,
+        origins,
         worktrees.clone(),
         editor_settings,
         editor_launcher,
@@ -306,11 +288,21 @@ pub fn build_workflow_services_with_gateways(
                 workflows_dir,
             ),
         ),
-        diagnostics,
         execution_archives.clone(),
         workspace_nodes,
         workspace_query,
         execution_projection,
+    )
+}
+
+/// 利用者の定義ディレクトリ `workflows_dir` と、同梱した builtin のディレクトリから、出所の並びを作る。
+fn definition_origins(
+    workflows_dir: &std::path::Path,
+    builtin_dir: std::path::PathBuf,
+) -> crate::domain::workflow::DefinitionOrigins {
+    crate::domain::workflow::DefinitionOrigins::new(
+        crate::domain::workflow::WorkflowDirectory::new(workflows_dir.to_path_buf()),
+        builtin_dir,
     )
 }
 
@@ -320,6 +312,7 @@ pub fn build_workflow_runtime_usecase(
     deps: WorkflowRuntimeCommandGatewayDeps,
     daemon: Arc<crate::adaptor::gateway::daemon::InMemoryDaemonRepository>,
     workflows_dir: std::path::PathBuf,
+    builtin_dir: std::path::PathBuf,
 ) -> Result<
     (
         WorkflowRuntimeUsecase,
@@ -328,12 +321,20 @@ pub fn build_workflow_runtime_usecase(
     crate::domain::workflow::WorkflowError,
 > {
     let worktrees = Arc::new(
-        crate::adaptor::gateway::workflow::runtime_resolver::AppConfigManagedWorktreeResolver::new(
+        crate::adaptor::gateway::workflow::worktree_gateway::AppConfigManagedWorktreeResolver::new(
             deps.git_usecase.clone(),
             deps.app_config.clone(),
         ),
     );
-    build_workflow_runtime_with_worktrees(retrying, app, deps, daemon, workflows_dir, worktrees)
+    build_workflow_runtime_with_worktrees(
+        retrying,
+        app,
+        deps,
+        daemon,
+        workflows_dir,
+        builtin_dir,
+        worktrees,
+    )
 }
 
 pub(crate) fn build_workflow_runtime_with_worktrees(
@@ -342,6 +343,7 @@ pub(crate) fn build_workflow_runtime_with_worktrees(
     deps: WorkflowRuntimeCommandGatewayDeps,
     daemon: Arc<crate::adaptor::gateway::daemon::InMemoryDaemonRepository>,
     workflows_dir: std::path::PathBuf,
+    builtin_dir: std::path::PathBuf,
     worktrees: Arc<dyn ManagedWorktreeService>,
 ) -> Result<
     (
@@ -359,13 +361,9 @@ pub(crate) fn build_workflow_runtime_with_worktrees(
     };
     use crate::usecase::workflow::startup::WorkflowStartupUsecase;
     let operations = deps.git_usecase.worktree_operations();
-    let facets_base_dir =
-        crate::adaptor::gateway::workflow::facet::resolve_facets_base_dir(&workflows_dir);
-    let facets = Arc::new(WorkflowFacetFileRepository::new(facets_base_dir.clone()));
-    let definitions = Arc::new(WorkflowDefinitionFileRepository::new(
-        workflows_dir,
-        facets_base_dir,
-    ));
+    let origins = definition_origins(&workflows_dir, builtin_dir);
+    let facets = Arc::new(WorkflowFacetFileRepository);
+    let definitions = Arc::new(WorkflowDefinitionFileRepository);
     let store = app.store.clone().ok_or_else(|| {
         crate::domain::workflow::WorkflowError::technical("fact store unavailable")
     })?;
@@ -393,6 +391,7 @@ pub(crate) fn build_workflow_runtime_with_worktrees(
         processes: deps.node_processes,
         isolated_worktrees: deps.isolated_worktrees,
         facets: facets.clone(),
+        origins,
         clock: runtime.clone(),
         secrets: runtime.clone(),
         node_execution_ids: Arc::new(NodeExecutionIds),

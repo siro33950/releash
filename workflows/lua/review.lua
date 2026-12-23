@@ -1,5 +1,4 @@
 local r = require('releash')
-local f = require('facets')
 local report = r.schema.object{
   name = 'report', properties = { summary = r.schema.string{} }, required = { 'summary' }
 }
@@ -10,7 +9,7 @@ local target = r.schema.object{
 }
 local gather = r.session{
   name = 'gather', provider = r.provider.claude, permission = 'read-only',
-  facets = { instruction = f.instruction['builtin-gather'] },
+  facets = { instruction = 'facets/instructions/builtin-gather.md' },
   input = { r.input('goal') }, artifact = target
 }
 local function reviewers(name, include_security)
@@ -18,7 +17,7 @@ local function reviewers(name, include_security)
   local function reviewer(role)
     local node = r.session{
       name = name .. '-' .. role, provider = r.provider.claude, permission = 'read-only',
-      facets = { instruction = f.instruction['builtin-' .. role] },
+      facets = { instruction = 'facets/instructions/builtin-' .. role .. '.md' },
       input = { r.input('target') }, artifact = report
     }
     return r.child{ node = node, inputs = { target = target } }
@@ -31,7 +30,7 @@ local reviews = reviewers('reviews', false)
 local extended = reviewers('extended', true)
 local merge = r.session{
   name = 'merge', provider = r.provider.claude, permission = 'read-only',
-  facets = { instruction = f.instruction['builtin-merge'] },
+  facets = { instruction = 'facets/instructions/builtin-merge.md' },
   input = { r.input('target'), r.input('reports'), r.input('extended') }, artifact = report
 }
 local main = r.sequence{ children = {
@@ -41,4 +40,4 @@ local main = r.sequence{ children = {
   r.child{ node = extended, inputs = { target = gather.summary } },
   r.child{ node = merge, inputs = { target = gather.summary, reports = reviews, extended = extended } },
 } }
-return r.workflow{ name = 'review', description = '正しさとテストの観点から並行してレビューし、指摘をまとめる。', main = main }
+return r.workflow{ description = '正しさとテストの観点から並行してレビューし、指摘をまとめる。', main = main }

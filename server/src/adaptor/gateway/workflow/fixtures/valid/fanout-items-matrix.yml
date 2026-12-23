@@ -1,4 +1,3 @@
-name: fanout-items-matrix
 description: valid fanout matrix with literal items
 schemas:
   target:

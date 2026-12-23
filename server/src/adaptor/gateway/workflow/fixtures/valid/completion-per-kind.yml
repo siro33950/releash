@@ -1,4 +1,3 @@
-name: completion-per-kind
 description: completion approval on command, fanout, and session nodes
 nodes:
   main:

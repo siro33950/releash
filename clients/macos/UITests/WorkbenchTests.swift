@@ -35,7 +35,6 @@ final class WorkbenchTests: XCTestCase {
     try fixture.writeWorkflow(
       "e2e-relaunch",
       """
-      name: e2e-relaunch
       description: E2E fixture
       nodes:
         main:
@@ -119,7 +118,6 @@ final class WorkbenchTests: XCTestCase {
     try fixture.writeWorkflow(
       "e2e-running",
       """
-      name: e2e-running
       description: E2E fixture
       nodes:
         main:
@@ -478,7 +476,6 @@ extension WorkbenchTests {
     try fixture.writeWorkflow(
       "command-tab-e2e",
       """
-      name: command-tab-e2e
       description: Command tab regression
       nodes:
         main:
@@ -530,7 +527,6 @@ extension WorkbenchTests {
     try fixture.writeWorkflow(
       "node-tree-e2e",
       """
-      name: node-tree-e2e
       description: Node tree regression
       nodes:
         main:
@@ -540,7 +536,7 @@ extension WorkbenchTests {
         observe:
           session:
             provider: claude
-            facets: {instruction: node-tree-e2e}
+            facets: {instruction: instructions/node-tree-e2e.md}
       """)
     var request = Releash_Client_V1_StartWorkflowRequest()
     request.workflowName = "node-tree-e2e"

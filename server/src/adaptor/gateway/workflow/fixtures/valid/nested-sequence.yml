@@ -1,4 +1,3 @@
-name: nested-sequence
 description: a sequence can reference another sequence as a child
 nodes:
   main:

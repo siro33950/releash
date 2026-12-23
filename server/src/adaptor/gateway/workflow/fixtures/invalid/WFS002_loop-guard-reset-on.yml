@@ -1,4 +1,3 @@
-name: reset-on-probe
 description: probe
 nodes:
   main:

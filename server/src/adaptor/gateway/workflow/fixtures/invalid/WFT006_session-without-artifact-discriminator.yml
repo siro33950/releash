@@ -1,4 +1,3 @@
-name: session-without-artifact-discriminator
 description: A Session without an Artifact cannot discriminate routes
 nodes:
   main:

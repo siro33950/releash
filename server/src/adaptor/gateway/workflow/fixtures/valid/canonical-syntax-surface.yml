@@ -1,4 +1,3 @@
-name: canonical-syntax-surface
 description: canonical Contract, reference, permission, facet, completion, sequence, fanout, and routing surface
 schemas:
   text: string

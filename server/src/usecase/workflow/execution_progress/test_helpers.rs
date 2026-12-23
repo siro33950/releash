@@ -279,10 +279,11 @@ pub(crate) fn progress(
         gateway.clone(),
     );
     let facets = Arc::new(crate::usecase::workflow::test_helpers::FakeFacetRepository::default());
-    facets.facets.lock().unwrap().insert(
-        (wf::FacetKind::Instruction, "implement".into()),
-        "implement now".into(),
-    );
+    facets
+        .facets
+        .lock()
+        .unwrap()
+        .insert("implement".into(), "implement now".into());
     progress.facets = facets;
     progress.sessions = gateway.clone();
     progress.processes = gateway.clone();

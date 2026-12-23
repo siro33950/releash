@@ -37,7 +37,7 @@ final class SettingsWorkflowsTests: XCTestCase {
     state.selectFacetKind("knowledge", model)
     // Then
     try await eventually {
-      state.workflow != nil && state.workflow?.hasValue == false
+      state.workflow?.value.diagnostics.first?.code == "WFS001"
         && state.facets.items.first?.kind == "knowledge"
     }
     // When
@@ -56,7 +56,7 @@ final class SettingsWorkflowsTests: XCTestCase {
           .subscriptionID
       }
       return http.state.withLock {
-        $0.subscriptions.filter { targets.contains($0.target) && $0.target != "workflows" }
+        $0.subscriptions.filter { targets.contains($0.target) }
           .allSatisfy {
             stopped.contains($0.subscriptionID)
           }
@@ -66,7 +66,11 @@ final class SettingsWorkflowsTests: XCTestCase {
     payload = .init()
     payload.workflows.items = []
     try http.publish(payload, target: "workflows")
-    try await eventually { model.workflows.isEmpty }
+    try await eventually { model.workflowNames == ["01_author-spec", "broken", "builtin-flow"] }
+    payload = .init()
+    payload.workflowNames.items = ["new"]
+    try http.publish(payload, target: "workflow-names")
+    try await eventually { model.workflowNames == ["new"] }
     XCTAssertEqual(state.workflows, saved)
     state.subscribe(model)
     try await eventually { state.workflows.items.isEmpty }
@@ -81,7 +85,7 @@ final class SettingsWorkflowsTests: XCTestCase {
     let state = WorkflowsSettingsState()
     // When
     await state.openWorkflow("01_author-spec", model)
-    await state.openFacet("knowledge", "guide", model)
+    await state.openFacet("guide", model)
     await state.openDirectory(model)
     // Then
     let workflow = try Releash_Client_V1_OpenWorkflowInEditorRequest(
@@ -89,8 +93,7 @@ final class SettingsWorkflowsTests: XCTestCase {
     XCTAssertEqual(workflow.name, "01_author-spec")
     let facet = try Releash_Client_V1_OpenFacetInEditorRequest(
       serializedBytes: XCTUnwrap(http.requests("OpenFacetInEditor").last?.message))
-    XCTAssertEqual(facet.kind, "knowledge")
-    XCTAssertEqual(facet.key, "guide")
+    XCTAssertEqual(facet.path, "guide")
     let directory = try Releash_Client_V1_OpenWorkflowDirectoryInEditorRequest(
       serializedBytes: XCTUnwrap(http.requests("OpenWorkflowDirectoryInEditor").last?.message))
     XCTAssertEqual(try directory.serializedData(), Data())
@@ -100,7 +103,7 @@ final class SettingsWorkflowsTests: XCTestCase {
       http.state.withLock { $0.failedMethod = method }
       switch method {
       case "OpenWorkflowInEditor": await state.openWorkflow("01_author-spec", model)
-      case "OpenFacetInEditor": await state.openFacet("policy", "coding", model)
+      case "OpenFacetInEditor": await state.openFacet("coding", model)
       default: await state.openDirectory(model)
       }
       // Then

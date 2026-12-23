@@ -50,9 +50,9 @@ private struct SessionWorkflowItems: View {
       Text("Workflow")
     } else {
       Menu("Workflow") {
-        ForEach(model.workflows, id: \.name) { workflow in
-          Button(workflow.name) {
-            model.perform { try await model.startWorkflow(name: workflow.name, path: path) }
+        ForEach(model.workflowNames, id: \.self) { name in
+          Button(name) {
+            model.perform { try await model.startWorkflow(name: name, path: path) }
           }
         }
       }

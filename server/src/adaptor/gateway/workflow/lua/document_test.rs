@@ -1,5 +1,7 @@
 use super::*;
-use crate::usecase::workflow::diagnostic_dto::{DiagnosticSpan, DiagnosticStage, Severity};
+use crate::domain::workflow::value_objects::diagnostic::{
+    DiagnosticSpan, DiagnosticStage, Severity,
+};
 
 #[test]
 fn test_無名契約_ハッシュ値が重なっても異なる契約を残し同じ契約だけを再利用する() {
@@ -39,7 +41,7 @@ fn test_診断位置_複数の診断に座標ごとの子を割り当て位置�
         - command: check
 "#
         .into(),
-        name: "sample".into(),
+
         node_paths: BTreeMap::from([
             ("nodes.main".into(), Some("main".into())),
             (
@@ -152,7 +154,7 @@ fn test_診断位置_名前付きnodeと無名の子のpathが重なっても他
     let source = r#"local r = require("releash")
 local named = r.command{ name = "main.sequence.children[0]", command = "named" }
 return r.workflow{
-  name = "collision", description = "path collision",
+  description = "path collision",
   main = r.sequence{ children = {
     r.child{ node = r.command{ command = "inline" } },
     r.child{ node = named },

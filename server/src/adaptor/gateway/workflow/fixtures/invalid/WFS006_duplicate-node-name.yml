@@ -1,4 +1,3 @@
-name: duplicate-node-name
 description: two nodes must not share the same name
 nodes:
   main:

@@ -194,14 +194,12 @@ final class PaneOpenAcceptanceTests: IntegrationTestCase {
           $0.node.content.session.sessionID = id
         }
       }
-      state.workflows.items = ["acceptance-flow", "other-flow"].map { name in
-        .with { $0.name = name }
-      }
+      state.workflowNames.items = ["acceptance-flow", "other-flow"]
     }
     let model = try await testModel(http)
     model.providers = [.with { $0.value = .codex }, .with { $0.value = .claude }]
     model.selectWorktree("/repo/a")
-    try await eventually { model.layoutLoaded && model.workflows.count == 2 }
+    try await eventually { model.layoutLoaded && model.workflowNames.count == 2 }
     try model.panes.restore(
       .split(
         id: "split", axis: .horizontal, ratio: 0.5,

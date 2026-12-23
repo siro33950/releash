@@ -258,3 +258,30 @@ impl ManagedWorktreeService for PassthroughManagedWorktreeGateway {
         normalize_worktree_filter_path(worktree_path).map_err(WorkflowError::technical)
     }
 }
+
+pub struct AppConfigManagedWorktreeResolver {
+    usecase: Arc<GitUsecase>,
+    config: Arc<dyn AppConfigRepository>,
+}
+
+impl AppConfigManagedWorktreeResolver {
+    pub fn new(usecase: Arc<GitUsecase>, config: Arc<dyn AppConfigRepository>) -> Self {
+        Self { usecase, config }
+    }
+}
+
+#[async_trait::async_trait]
+impl ManagedWorktreeService for AppConfigManagedWorktreeResolver {
+    async fn resolve(&self, worktree_path: &str) -> Result<String, WorkflowError> {
+        canonicalize_managed_worktree_path(
+            Arc::clone(&self.usecase),
+            Arc::clone(&self.config),
+            worktree_path.to_string(),
+        )
+        .await
+        .map_err(|error| match error {
+            ManagedWorktreeFailure::Technical(error) => error,
+            ManagedWorktreeFailure::Rejected(message) => WorkflowError::validation(message),
+        })
+    }
+}

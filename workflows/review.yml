@@ -1,4 +1,3 @@
-name: review
 description: 正しさとテストの観点から並行してレビューし、指摘をまとめる。
 schemas:
   report:
@@ -47,7 +46,7 @@ nodes:
     - goal
     session:
       facets:
-        instruction: builtin-gather
+        instruction: facets/instructions/builtin-gather.md
       permission: read-only
       provider: claude
   reviews:
@@ -83,7 +82,7 @@ nodes:
     - extended
     session:
       facets:
-        instruction: builtin-merge
+        instruction: facets/instructions/builtin-merge.md
       permission: read-only
       provider: claude
   reviews-correctness:
@@ -92,7 +91,7 @@ nodes:
     - target
     session:
       facets:
-        instruction: builtin-correctness
+        instruction: facets/instructions/builtin-correctness.md
       permission: read-only
       provider: claude
   reviews-coverage:
@@ -101,7 +100,7 @@ nodes:
     - target
     session:
       facets:
-        instruction: builtin-coverage
+        instruction: facets/instructions/builtin-coverage.md
       permission: read-only
       provider: claude
   extended-correctness:
@@ -110,7 +109,7 @@ nodes:
     - target
     session:
       facets:
-        instruction: builtin-correctness
+        instruction: facets/instructions/builtin-correctness.md
       permission: read-only
       provider: claude
   extended-coverage:
@@ -119,7 +118,7 @@ nodes:
     - target
     session:
       facets:
-        instruction: builtin-coverage
+        instruction: facets/instructions/builtin-coverage.md
       permission: read-only
       provider: claude
   extended-security:
@@ -128,6 +127,6 @@ nodes:
     - target
     session:
       facets:
-        instruction: builtin-security
+        instruction: facets/instructions/builtin-security.md
       permission: read-only
       provider: claude

@@ -30,13 +30,15 @@ impl ProgressFixture {
             app.clone(),
             retrying.clone(),
         ));
-        let facets = Arc::new(workflow::WorkflowFacetFileRepository::new(
-            directory.join("workflows"),
-        ));
+        let facets = Arc::new(workflow::WorkflowFacetFileRepository);
         let definitions = Arc::new(workflow::FakeDefinitionRepository::default());
         let daemon = daemon::serving();
         let progress =
             workflow::ExecutionProgressUsecase::new(workflow::ExecutionProgressDependencies {
+                origins: workflow::DefinitionOrigins::new(
+                    workflow::WorkflowDirectory::new(directory.join("workflows")),
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../workflows"),
+                ),
                 retrying,
                 trees: Arc::new(workflow::ExecutionTreeFactRepository::new(Some(
                     store.clone(),

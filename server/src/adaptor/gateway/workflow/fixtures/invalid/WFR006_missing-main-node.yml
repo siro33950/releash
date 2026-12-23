@@ -1,4 +1,3 @@
-name: missing-main-node
 description: nodes must declare a main root node
 nodes:
   prepare:

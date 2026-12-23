@@ -1,5 +1,4 @@
 local r = require('releash')
-local f = require('facets')
 local c = require('checks')
 local report = c.report
 
@@ -16,7 +15,7 @@ local selection = r.schema.object{
 }
 local analyze = r.session{
   name = 'analyze', lifetime = 'singleton', provider = r.provider.claude, permission = 'read-only',
-  facets = { instruction = f.instruction['builtin-analyze'] },
+  facets = { instruction = 'facets/instructions/builtin-analyze.md' },
   input = { r.input('goal') }, artifact = selection
 }
 local decision = r.schema.object{
@@ -33,13 +32,13 @@ local finish = r.command{ name = 'finish', command = 'true' }
 local choose_investigate = choose('investigate')
 local investigate = r.session{
   name = 'investigate', provider = r.provider.claude, permission = 'read-only',
-  facets = { instruction = f.instruction['builtin-investigate'] },
+  facets = { instruction = 'facets/instructions/builtin-investigate.md' },
   input = { r.input('question') }, artifact = report
 }
 local choose_design = choose('design')
 local design = r.session{
   name = 'design', lifetime = 'singleton', provider = r.provider.claude, permission = 'read-only',
-  facets = { instruction = f.instruction['builtin-design'] },
+  facets = { instruction = 'facets/instructions/builtin-design.md' },
   input = { r.input('goal'), r.input('evidence') }, artifact = report
 }
 local choose_implement = choose('implement')
@@ -47,12 +46,12 @@ local choose_verify = choose('verify')
 local choose_correctness = choose('correctness')
 local verify_only = r.session{
   name = 'verify-only', provider = r.provider.claude, permission = 'auto',
-  facets = { instruction = f.instruction['builtin-verify'] },
+  facets = { instruction = 'facets/instructions/builtin-verify.md' },
   input = { r.input('goal') }, artifact = report
 }
 local review_only = r.session{
   name = 'review-only', provider = r.provider.claude, permission = 'read-only',
-  facets = { instruction = f.instruction['builtin-correctness'] },
+  facets = { instruction = 'facets/instructions/builtin-correctness.md' },
   input = { r.input('goal') }, artifact = report
 }
 local work = r.schema.object{
@@ -62,24 +61,24 @@ local work = r.schema.object{
 local plan = r.session{
   name = 'plan', provider = r.provider.claude, permission = 'read-only',
   lifetime = 'singleton',
-  facets = { instruction = f.instruction['builtin-plan'] },
+  facets = { instruction = 'facets/instructions/builtin-plan.md' },
   completion = c.approval,
   input = { r.input('goal'), r.input('evidence'), r.input('design') }, artifact = work
 }
 local implement = r.session{
   name = 'implement', provider = r.provider.claude, permission = 'auto',
   lifetime = 'singleton',
-  facets = { policy = f.policy.coding, instruction = f.instruction['builtin-implement'] },
+  facets = { policy = 'facets/policies/coding.md', instruction = 'facets/instructions/builtin-implement.md' },
   input = { r.input('task'), r.input('failures'), r.input('findings') }, artifact = report
 }
 local verify = r.session{
   name = 'verify', provider = r.provider.claude, permission = 'auto',
-  facets = { instruction = f.instruction['builtin-verify'] },
+  facets = { instruction = 'facets/instructions/builtin-verify.md' },
   input = { r.input('goal'), r.input('criteria') }, artifact = c.check
 }
 local correctness = r.session{
   name = 'correctness', provider = r.provider.claude, permission = 'read-only',
-  facets = { instruction = f.instruction['builtin-correctness'] },
+  facets = { instruction = 'facets/instructions/builtin-correctness.md' },
   input = { r.input('goal'), r.input('plan') }, artifact = c.check
 }
 local main = r.sequence{ children = {
@@ -110,4 +109,4 @@ local main = r.sequence{ children = {
   r.child{ node = review_only, inputs = { goal = analyze.summary } },
   r.child{ node = finish },
 } }
-return r.workflow{ name = 'development', description = '依頼を分析し、必要な工程を選んで実行する。', main = main }
+return r.workflow{ description = '依頼を分析し、必要な工程を選んで実行する。', main = main }

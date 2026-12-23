@@ -174,7 +174,7 @@ fn acceptance_session_node(
             model: None,
             permission: None,
             facets: FacetRefs {
-                instruction: Some("policy-confirmation".to_string()),
+                instruction: Some("facets/instructions/policy-confirmation.md".to_string()),
                 ..FacetRefs::default()
             },
         }),
@@ -187,14 +187,51 @@ fn acceptance_session_node(
 
 #[async_trait::async_trait]
 impl WorkflowDefinitionRepository for AcceptanceWorkflowDefinitionResolver {
-    fn get(&self, key: &str) -> Result<WorkflowDefinition, WorkflowError> {
-        Err(WorkflowError::NotFound(key.into()))
+    async fn catalog(
+        &self,
+        origins: &crate::domain::workflow::DefinitionOrigins,
+    ) -> Result<crate::domain::workflow::WorkflowCatalog, WorkflowError> {
+        let dir = &origins.directories()[0];
+        Ok(crate::domain::workflow::WorkflowCatalog::new(
+            [
+                AUTO_CLAUDE_WORKFLOW,
+                AUTO_CODEX_WORKFLOW,
+                AUTO_CHAIN_CLAUDE_WORKFLOW,
+                AUTO_CHAIN_CODEX_WORKFLOW,
+                APPROVAL_CLAUDE_WORKFLOW,
+                APPROVAL_CODEX_WORKFLOW,
+                APPROVAL_FANOUT_CLAUDE_WORKFLOW,
+                APPROVAL_FANOUT_CODEX_WORKFLOW,
+                DEFAULT_CAP_FANOUT_CLAUDE_WORKFLOW,
+                ARTIFACT_CLAUDE_WORKFLOW,
+                ARTIFACT_CODEX_WORKFLOW,
+                APPROVAL_ARTIFACT_CLAUDE_WORKFLOW,
+                APPROVAL_ARTIFACT_CODEX_WORKFLOW,
+                "singleton-loop",
+                "retry-agent",
+                "isolated-retry-agent",
+            ]
+            .into_iter()
+            .map(|name| dir.child(&format!("{name}.yml")).unwrap())
+            .collect(),
+        ))
     }
-
-    fn find(&self, _: Option<&str>) -> Result<Option<WorkflowDefinition>, WorkflowError> {
-        Ok(None)
+    async fn get(
+        &self,
+        entry: &crate::domain::workflow::CatalogEntry,
+    ) -> Result<WorkflowDefinition, WorkflowError> {
+        let content = self
+            .get_content_by_name(&WorkflowDefinitionName::new(entry.name())?)
+            .await?;
+        Ok(WorkflowDefinition::restore(entry.clone(), |_| {
+            crate::domain::workflow::ParsedDefinition::Valid {
+                content,
+                node_spans: Default::default(),
+            }
+        }))
     }
-
+}
+impl AcceptanceWorkflowDefinitionResolver {
     async fn get_content_by_name(
         &self,
         name: &WorkflowDefinitionName,
@@ -579,7 +616,7 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
         use crate::usecase::workflow::execution_progress::{
             ExecutionProgressDependencies, ExecutionProgressUsecase,
         };
-        let facets = Arc::new(WorkflowFacetFileRepository::new(workflows_dir.clone()));
+        let facets = Arc::new(WorkflowFacetFileRepository);
         let gateway = Arc::new(WorkflowRuntimeCommandGateway::new(
             dependencies.clone(),
             work.retrying.clone(),
@@ -587,6 +624,10 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
         let isolated =
             Arc::new(crate::adaptor::gateway::workflow::RepositoryIsolatedWorktreeGateway);
         let progress = ExecutionProgressUsecase::new(ExecutionProgressDependencies {
+            origins: crate::domain::workflow::DefinitionOrigins::new(
+                crate::domain::workflow::WorkflowDirectory::new(workflows_dir.clone()),
+                crate::test_support::integration::workflow::builtin_directory(),
+            ),
             retrying: work.retrying.clone(),
             trees: Arc::new(ExecutionTreeFactRepository::new(Some(store.clone()))),
             sessions: Arc::new(crate::usecase::agent_session::WorkflowNodeSessions::new(

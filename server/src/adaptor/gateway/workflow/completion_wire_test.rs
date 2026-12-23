@@ -54,7 +54,9 @@ fn test_completion保存形式_要求をmapにし要求なしはnodeから省略
         };
         // When
         let serialized = serde_json::to_value(&workflow).unwrap();
-        let restored: WorkflowDefinitionYaml = serde_json::from_value(serialized.clone()).unwrap();
+        let mut restored: WorkflowDefinitionYaml =
+            serde_json::from_value(serialized.clone()).unwrap();
+        restored.name = workflow.name.clone();
         // Then
         assert_eq!(serialized["nodes"]["main"], expected);
         assert_eq!(restored.into_content(), workflow.into_content());

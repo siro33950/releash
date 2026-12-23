@@ -24,10 +24,10 @@ pub(crate) mod tests {
     }
 
     impl LuaHost for TestHost {
-        fn module(&self, name: &str) -> Option<LuaModule> {
-            (name == "test").then(|| LuaModule {
+        fn module(&self, name: &str) -> Result<Option<LuaModule>, String> {
+            Ok((name == "test").then(|| LuaModule {
                 members: BTreeMap::from([("value".to_string(), LuaModuleValue::Function(1))]),
-            })
+            }))
         }
 
         fn call(

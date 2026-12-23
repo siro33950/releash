@@ -1,4 +1,3 @@
-name: unknown-input-source
 description: an inputs source that resolves to nothing is rejected
 nodes:
   main:

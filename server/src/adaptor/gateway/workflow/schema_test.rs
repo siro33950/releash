@@ -108,7 +108,7 @@ fn workflow_definition_yaml_preserves_fanout_child_and_items() {
 fn test_workflow定義の変換_loop_guardとfanoutのitemと子を往復する() {
     // Given
     let source = serde_json::json!({
-        "name": "wf", "description": "",
+         "description": "",
         "nodes": {
             "main": {"sequence":{"children":[{"fix":{"rules":[{"loop_guard":{"max_iterations":2,"on_exhausted":"done"}}]}}]}},
             "fix": {"fanout":{"children":["worker"],"items":[{"path":"src/lib.rs"}]}},
@@ -156,7 +156,7 @@ fn test_workflow定義の変換_loop_guardとfanoutのitemと子を往復する(
 #[test]
 fn test_workflow定義の変換_contract付き入力とfacetを既存の形式で保存する() {
     // Given
-    let source = serde_json::json!({"name":"wf","description":"desc","schemas":{"plan":{"type":"object"}},"nodes":{"implement":{"session":{"provider":"claude","facets":{"instruction":"inst"}},"artifact":"plan","input":[{"item":"plan"}]}}});
+    let source = serde_json::json!({"description":"desc","schemas":{"plan":{"type":"object"}},"nodes":{"implement":{"session":{"provider":"claude","facets":{"instruction":"inst"}},"artifact":"plan","input":[{"item":"plan"}]}}});
     // When
     let definition: super::WorkflowDefinitionYaml = serde_json::from_value(source.clone()).unwrap();
     // Then
@@ -166,7 +166,6 @@ fn test_workflow定義の変換_contract付き入力とfacetを既存の形式�
 #[test]
 fn test_command_env_空mapを省略し既存snapshotを空mapとして読む() {
     let snapshot = r#"{
-            "name":"wf",
             "description":"",
             "nodes":{"main":{"command":"true"}}
         }"#;
@@ -191,7 +190,7 @@ fn test_command_env_空mapを省略し既存snapshotを空mapとして読む() {
 #[test]
 fn test_command_env_宣言をdefinition_snapshotで往復する() {
     let workflow = crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(
-        r#"name: wf
+        r#"
 description: test
 nodes:
   main:
@@ -211,9 +210,9 @@ nodes:
         nodes: workflow.nodes.clone(),
     })
     .unwrap();
-    let restored = serde_json::from_str::<super::WorkflowDefinitionYaml>(&serialized)
-        .unwrap()
-        .into_content();
+    let mut restored = serde_json::from_str::<super::WorkflowDefinitionYaml>(&serialized).unwrap();
+    restored.name = workflow.name.clone();
+    let restored = restored.into_content();
 
     assert_eq!(restored, workflow);
     assert_eq!(
@@ -250,9 +249,10 @@ fn test_述語定義の保存_workflow全体の現在形式を再読込できる
             nodes: workflow.nodes.clone(),
         })
         .unwrap();
-        let restored = serde_json::from_str::<super::WorkflowDefinitionYaml>(&serialized)
-            .unwrap()
-            .into_content();
+        let mut restored =
+            serde_json::from_str::<super::WorkflowDefinitionYaml>(&serialized).unwrap();
+        restored.name = workflow.name.clone();
+        let restored = restored.into_content();
         // Then
         assert_eq!(restored, workflow);
     }
@@ -349,7 +349,7 @@ fn test_述語定義の保存_単一参照と合成とネストの構造と遷�
 fn test_子の配線_重複パラメータと空の供給元を拒否する() {
     // Given
     for inputs in ["{task: request, task: request}", "{task: ' '}"] {
-        let source = format!("name: test\ndescription: test\nnodes:\n  main: {{sequence: {{children: [{{check: {{inputs: {inputs}}}}}]}}}}\n  check: {{command: check}}");
+        let source = format!("\ndescription: test\nnodes:\n  main: {{sequence: {{children: [{{check: {{inputs: {inputs}}}}}]}}}}\n  check: {{command: check}}");
         // When / Then
         assert!(
             crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml(&source).is_err(),
@@ -361,7 +361,7 @@ fn test_子の配線_重複パラメータと空の供給元を拒否する() {
 #[test]
 fn test_子の配線_保存復元後も宣言順で指示に含める() {
     // Given
-    let source = "name: ordered\ndescription: test\nnodes:\n  main:\n    sequence:\n      children:\n        - parent: {inputs: {zebra: request, apple: request, middle: request}}\n  parent:\n    session: {provider: codex}\n    input: [zebra, apple, middle]\n";
+    let source = "\ndescription: test\nnodes:\n  main:\n    sequence:\n      children:\n        - parent: {inputs: {zebra: request, apple: request, middle: request}}\n  parent:\n    session: {provider: codex}\n    input: [zebra, apple, middle]\n";
     // When
     let definition: super::WorkflowDefinitionYaml = serde_saphyr::from_str(source).unwrap();
     let serialized = serde_json::to_string(&definition).unwrap();

@@ -1,4 +1,3 @@
-name: multi-segment-template-missing
 description: nested template reference has a missing intermediate field
 schemas:
   document:

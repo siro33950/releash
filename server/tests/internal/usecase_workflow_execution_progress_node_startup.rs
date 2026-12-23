@@ -6,9 +6,9 @@ use releashd::test_support::integration::workflow::NodeStart;
 #[tokio::test]
 async fn test_一時失敗の再起動_保存済み実行を読み直しleafと合成子を再構築する() {
     for nodes in [
-        "  main: {session: {provider: codex, facets: {instruction: policy-confirmation}}}",
-        "  main: {worktree: isolated, sequence: {children: [work]}}\n  work: {session: {provider: codex, facets: {instruction: policy-confirmation}}}",
-        "  main: {worktree: isolated, fanout: {children: [work]}}\n  work: {session: {provider: codex, facets: {instruction: policy-confirmation}}}",
+        "  main: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}",
+        "  main: {worktree: isolated, sequence: {children: [work]}}\n  work: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}",
+        "  main: {worktree: isolated, fanout: {children: [work]}}\n  work: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}",
     ] {
         // Given
         let fixture = Fixture::new(0);
@@ -63,7 +63,7 @@ async fn test_起動再試行登録_読込の一時失敗をやり直し停止�
         let fixture = Fixture::new(0);
         let started = fixture
             .persist_started(
-                "  main: {session: {provider: codex, facets: {instruction: policy-confirmation}}}",
+                "  main: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}",
                 "/repo",
             )
             .await;
@@ -111,4 +111,57 @@ async fn test_起動再試行登録_読込の一時失敗をやり直し停止�
             !should_start
         );
     }
+}
+
+#[tokio::test]
+async fn test_node開始_ファセットの未定義参照を診断と同じコードと文言で返す() {
+    use releashd::test_support::integration::workflow::WorkflowError;
+    // Given
+    let fixture = Fixture::new(0);
+    let dir = fixture._directory.path().join("workflows");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("review.md"), "{{ unknown }}").unwrap();
+    let started = fixture
+        .persist_started(
+            "  main: {session: {provider: codex, facets: {instruction: review.md}}}",
+            "/repo",
+        )
+        .await;
+    let progress = &fixture.host.progress;
+    let start = progress
+        .test_restart_for_startup_retry(
+            &started.id,
+            "/repo",
+            &started.node_executions[0].id,
+            AttemptProgress::Continue,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    // When
+    let result = progress
+        .test_start_nodes(&started.id, "/repo", vec![start])
+        .await;
+    let error = result.unwrap_err();
+    let reason = releashd::test_support::integration::workflow::NodeExecutionFailureKind::runtime_failure_reason(&error);
+    // Then
+    let message = "Artifact参照 'unknown' が不正です: `{{ ... }}` references must be declared input parameter names";
+    assert_eq!(
+        reason,
+        format!("workflow runtime activation failed: workflow_diagnostics: WFR003: {message} node=main facet=instruction/review.md")
+    );
+    let WorkflowError::Diagnostics(items) = error else {
+        panic!("expected diagnostics")
+    };
+    assert_eq!(items.len(), 1);
+    let item = &items[0];
+    assert_eq!(item.code, "WFR003");
+    assert_eq!(item.message, message);
+    assert_eq!(item.node_name.as_deref(), Some("main"));
+    let facet = item.facet.as_ref().unwrap();
+    assert_eq!(
+        (facet.kind.canonical_name(), facet.path.as_str()),
+        ("instruction", "review.md")
+    );
+    assert!(fixture.sessions.prepared.lock().unwrap().is_empty());
 }

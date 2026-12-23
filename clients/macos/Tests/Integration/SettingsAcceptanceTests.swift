@@ -198,9 +198,9 @@ final class SettingsAcceptanceTests: IntegrationTestCase {
     http.state.withLock {
       $0.diagnostics.items.items[2].severity.value = .error
       $0.diagnostics.items.items[3].severity.value = .error
-      $0.diagnostics.workflowSummaries.entries["01_author-spec"]?.infoCount = 0
-      $0.diagnostics.workflowSummaries.entries["broken"] = .with { $0.errorCount = 1 }
-      $0.diagnostics.facetSummaries.entries["policy/coding"] = .with { $0.errorCount = 1 }
+      $0.diagnostics.workflows[1].summary.infoCount = 0
+      $0.diagnostics.workflows[2].summary = .with { $0.errorCount = 1 }
+      $0.diagnostics.facets[0].summary = .with { $0.errorCount = 1 }
       $0.diagnostics.total.errorCount = 3
       $0.diagnostics.total.infoCount = 1
     }

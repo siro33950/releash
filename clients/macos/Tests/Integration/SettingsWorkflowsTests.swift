@@ -16,28 +16,30 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     // Then
     try await eventuallyView(host) {
       host.element("settings-workflow-01_author-spec")?.label
-        == "01_author-spec, 実行中, error: 1"
+        == "01_author-spec, user, 01_author-spec.lua, 実行中, error: 1"
     }
     XCTAssertEqual(
       host.element("settings-workflow-builtin-flow")?.label,
-      "builtin-flow, builtin")
-    XCTAssertEqual(host.element("settings-workflow-broken")?.label, "broken")
+      "builtin-flow, builtin, builtin-flow.yml")
+    XCTAssertEqual(
+      host.element("settings-workflow-broken")?.label, "broken, user, broken.yml, error: 1")
     XCTAssertNotNil(host.element("error: 0"))
     XCTAssertNotNil(host.element("info: 0"))
     // When
     var payload = Releash_Client_V1_StatePayload()
     payload.workflows = http.state.withLock { $0.workflows }
     payload.workflows.items[1].description_p = "一覧の更新"
-    payload.workflows.items[1].builtin = true
+    payload.workflows.items[1].origin = .builtin
     try http.publish(payload, target: "workflows")
     payload = .init()
     payload.diagnostics = http.state.withLock { $0.diagnostics }
-    payload.diagnostics.workflowSummaries.entries["01_author-spec"]?.errorCount = 7
+    payload.diagnostics.workflows[1].origin = .builtin
+    payload.diagnostics.workflows[1].summary.errorCount = 7
     try http.publish(payload, target: "diagnostics")
     // Then
     try await eventuallyView(host) {
       host.element("settings-workflow-01_author-spec")?.label
-        == "01_author-spec, builtin, 実行中, error: 7"
+        == "01_author-spec, builtin, 01_author-spec.lua, 実行中, error: 7"
     }
     // When
     http.state.withLock { $0.failedMethod = "OpenWorkflowDirectoryInEditor" }
@@ -50,6 +52,188 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
       host.element("settings-open-workflows-directory")?.enabled == false
     }
     await model.stop()
+  }
+
+  @MainActor func test_重複した定義_両方のファイルを示し外部編集の失敗を受け取る() async throws {
+    // Given
+    let http = TestHTTPClient()
+    http.state.withLock { state in
+      let summary = Releash_Client_V1_WorkflowSummaryDto.with {
+        $0.name = "01_author-spec"
+        $0.origin = .user
+        $0.duplicated = true
+        $0.description_p = ""
+        $0.isRunning = false
+        $0.files = ["01_author-spec.lua", "01_author-spec.yml"].map { path in
+          .with {
+            $0.origin = .user
+            $0.path = path
+          }
+        }
+      }
+      let broken = Releash_Client_V1_WorkflowSummaryDto.with {
+        $0.name = "broken"
+        $0.origin = .user
+        $0.description_p = ""
+        $0.isRunning = false
+        $0.sourceFormat.value = .yaml
+        $0.files = [
+          .with {
+            $0.origin = .user
+            $0.path = "broken.yml"
+          }
+        ]
+      }
+      state.workflows.items = [summary, broken]
+      let diagnostics: [Releash_Client_V1_DiagnosticItem] = summary.files.map { file in
+        .with {
+          $0.code = "WFS006"
+          $0.severity.value = .error
+          $0.stage.value = .parseShape
+          $0.workflowName = summary.name
+          $0.file = file
+          $0.field = "name"
+          $0.message = "workflow name '\(summary.name)' is duplicated"
+        }
+      }
+      state.workflowDetails[summary.name] = .with {
+        $0.value.name = summary.name
+        $0.value.origin = summary.origin
+        $0.value.duplicated = summary.duplicated
+        $0.value.description_p = summary.description_p
+        $0.value.nodes.items = []
+        $0.value.files = summary.files
+        $0.value.diagnostics = diagnostics
+      }
+      let counts = Releash_Client_V1_DiagnosticSummary.with {
+        $0.errorCount = 2
+        $0.infoCount = 0
+      }
+      state.diagnostics.items.items = diagnostics
+      state.diagnostics.items.items.append(
+        .with {
+          $0.code = "WFS001"
+          $0.severity.value = .error
+          $0.stage.value = .parseShape
+          $0.workflowName = broken.name
+          $0.file = broken.files[0]
+          $0.message = "ワークフロー 'broken' の読み込みに失敗: Permission denied (os error 13)"
+        })
+      state.diagnostics.total.errorCount = 3
+      state.diagnostics.total.infoCount = 0
+      state.diagnostics.workflows = [
+        .with {
+          $0.name = summary.name
+          $0.origin = summary.origin
+          $0.files = summary.files
+          $0.summary = counts
+        },
+        .with {
+          $0.name = broken.name
+          $0.origin = broken.origin
+          $0.files = broken.files
+          $0.summary.errorCount = 1
+          $0.summary.infoCount = 0
+        },
+      ]
+      state.failedMethod = "OpenWorkflowInEditor"
+    }
+    let model = try await testModel(http)
+    addTeardownBlock { @MainActor in
+      await model.stop()
+    }
+    // When
+    let host = await ViewHarness(WorkflowsSettingsView(model: model))
+    defer { host.close() }
+    // Then
+    try await eventuallyView(host) {
+      host.element("settings-workflow-01_author-spec")?.label.contains("error: 2") == true
+    }
+    let row = try XCTUnwrap(host.element("settings-workflow-01_author-spec"))
+    XCTAssertTrue(row.label.contains("名前が重複"))
+    XCTAssertTrue(row.label.contains("01_author-spec.lua"))
+    XCTAssertTrue(row.label.contains("01_author-spec.yml"))
+    try await eventuallyView(host) {
+      host.element("error: 3") != nil && host.element("info: 0") != nil
+    }
+    // When
+    try await host.press("settings-workflow-01_author-spec")
+    // Then
+    try await eventuallyView(host) {
+      host.texts().contains("名前が重複")
+        && host.texts().contains {
+          $0.contains("01_author-spec.lua") && $0.contains("01_author-spec.yml")
+        }
+    }
+    let texts = host.texts()
+    XCTAssertEqual(texts.filter { $0 == "WFS006 / error / parse_shape" }.count, 2)
+    XCTAssertTrue(texts.contains("user / 01_author-spec.lua"))
+    XCTAssertTrue(texts.contains("user / 01_author-spec.yml"))
+    XCTAssertFalse(texts.contains("利用者の定義"))
+    XCTAssertNil(host.element("settings-workflow-node-review"))
+    // When
+    try await host.press("settings-open-workflow-in-editor")
+    // Then
+    try await eventually { model.failure == "OpenWorkflowInEditor failed" }
+  }
+
+  @MainActor func test_形式のない定義_重複していなければ一覧と詳細に重複を表示しない() async throws {
+    // Given
+    let http = TestHTTPClient()
+    testWorkflowSettings(http)
+    http.state.withLock { state in
+      state.workflows.items[1].clearSourceFormat()
+      state.workflowDetails["01_author-spec"]?.value.clearSourceFormat()
+    }
+    let model = try await testModel(http)
+    addTeardownBlock { @MainActor in
+      await model.stop()
+    }
+    let host = await ViewHarness(WorkflowsSettingsView(model: model))
+    defer { host.close() }
+    // When
+    try await eventuallyView(host) { host.element("settings-workflow-01_author-spec") != nil }
+    let row = try XCTUnwrap(host.element("settings-workflow-01_author-spec"))
+    // Then
+    XCTAssertFalse(row.label.contains("名前が重複"))
+    // When
+    try await host.press("settings-workflow-01_author-spec")
+    // Then
+    try await eventuallyView(host) { host.element("settings-diagnostic-WFE001") != nil }
+    XCTAssertFalse(host.texts().contains("名前が重複"))
+  }
+
+  @MainActor func test_定義詳細_同名でも出所かファイルが違う診断は表示しない() async throws {
+    // Given
+    let http = TestHTTPClient()
+    testWorkflowSettings(http)
+    http.state.withLock { state in
+      var hidden = state.diagnostics.items.items[0]
+      hidden.code = "WFS006"
+      hidden.file.origin = .builtin
+      state.diagnostics.items.items.append(hidden)
+      var other = state.diagnostics.items.items[0]
+      other.code = "WFS002"
+      other.file.path = "01_author-spec.yml"
+      state.diagnostics.items.items.append(other)
+    }
+    let model = try await testModel(http)
+    addTeardownBlock { @MainActor in
+      await model.stop()
+    }
+    let state = WorkflowsSettingsState()
+    let host = await ViewHarness(WorkflowsSettingsView(model: model, state: state))
+    defer { host.close() }
+    try await eventually {
+      state.diagnostics.items.items.suffix(2).map(\.code) == ["WFS006", "WFS002"]
+    }
+    try await eventuallyView(host) { host.element("settings-workflow-01_author-spec") != nil }
+    // When
+    try await host.press("settings-workflow-01_author-spec")
+    // Then
+    try await eventuallyView(host) { host.element("settings-diagnostic-WFE001") != nil }
+    XCTAssertNil(host.element("settings-diagnostic-WFS006"))
+    XCTAssertNil(host.element("settings-diagnostic-WFS002"))
   }
 
   @MainActor func test_定義詳細_Nodeの内容と診断を表示し購読更新とFacetへの往復に追従する() async throws {
@@ -96,13 +280,12 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     var payload = Releash_Client_V1_StatePayload()
     payload.workflow = http.state.withLock { $0.workflowDetails["01_author-spec"]! }
     payload.workflow.value.description_p = "詳細の更新"
-    payload.workflow.value.builtin = true
+    payload.workflow.value.origin = .builtin
+    payload.workflow.value.files[0].origin = .builtin
+    payload.workflow.value.diagnostics[0].file.origin = .builtin
+    payload.workflow.value.diagnostics[0].message = "診断の更新"
+    payload.workflow.value.diagnostics[0].stage.value = .UNRECOGNIZED(99)
     try http.publish(payload, target: "workflow", args: ["01_author-spec"])
-    payload = .init()
-    payload.diagnostics = http.state.withLock { $0.diagnostics }
-    payload.diagnostics.items.items[0].message = "診断の更新"
-    payload.diagnostics.items.items[0].stage.value = .UNRECOGNIZED(99)
-    try http.publish(payload, target: "diagnostics")
     // Then
     try await eventuallyView(host) {
       host.texts().contains("詳細の更新") && host.texts().contains("診断の更新")
@@ -120,9 +303,9 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     XCTAssertNotNil(host.element("settings-diagnostic-WFE003"))
     XCTAssertNil(host.element("settings-diagnostic-WFE001"))
     XCTAssertNotNil(host.element("settings-open-facet-in-editor"))
-    XCTAssertFalse(
+    XCTAssertTrue(
       http.state.withLock {
-        $0.subscriptions.contains { $0.target == "facet" || $0.target == "workflow-source" }
+        $0.subscriptions.contains { $0.target == "facet" && $0.args == ["policy", "coding"] }
       })
     // When
     http.state.withLock { $0.failedMethod = "OpenFacetInEditor" }
@@ -131,10 +314,10 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     try await eventually { model.failure == "OpenFacetInEditor failed" }
     // When
     payload = .init()
-    payload.facets = http.state.withLock { $0.facets["policy"]! }
-    payload.facets.items[1].description_p = "Facetの更新"
-    payload.facets.items[1].builtin = true
-    try http.publish(payload, target: "facets", args: ["policy"])
+    payload.facet = http.state.withLock { $0.facetDetails[["policy", "coding"]]! }
+    payload.facet.value.content = "Facetの更新"
+    payload.facet.value.origin = .builtin
+    try http.publish(payload, target: "facet", args: ["policy", "coding"])
     // Then
     try await eventuallyView(host) {
       host.texts().contains("Facetの更新") && host.element("settings-open-facet-in-editor") == nil
@@ -184,7 +367,7 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     await model.stop()
   }
 
-  @MainActor func test_解釈できない定義_診断だけを表示する() async throws {
+  @MainActor func test_読めない利用者定義_診断と編集操作を表示しnodeは表示しない() async throws {
     // Given
     let http = TestHTTPClient()
     testWorkflowSettings(http)
@@ -195,9 +378,14 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     // When
     try await host.press("settings-workflow-broken")
     // Then
-    try await eventuallyView(host) { host.element("settings-diagnostic-WFE002") != nil }
-    XCTAssertTrue(host.texts().contains("解釈できない定義"))
-    XCTAssertNil(host.element("settings-open-workflow-in-editor"))
+    try await eventuallyView(host) { host.element("settings-diagnostic-WFS001") != nil }
+    for text in [
+      "WFS001 / error / parse_shape", "user / broken.yml",
+      "ワークフロー 'broken' の読み込みに失敗: Permission denied (os error 13)",
+    ] {
+      XCTAssertTrue(host.texts().contains(text), text + host.debugDump())
+    }
+    XCTAssertNotNil(host.element("settings-open-workflow-in-editor"))
     XCTAssertNil(host.element("settings-workflow-node-review"))
     XCTAssertFalse(host.texts().contains(where: { $0.contains("01_author-spec.lua:") }))
     await model.stop()
@@ -215,11 +403,11 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     try await host.press("Facet")
     // Then
     try await eventuallyView(host) {
-      host.element("settings-facet-policy-coding")?.label == "coding, error: 3"
+      host.element("settings-facet-policy-coding")?.label == "coding, policy, user, error: 3"
     }
     XCTAssertEqual(
       host.element("settings-facet-policy-builtin-facet")?.label,
-      "builtin-facet, builtin")
+      "builtin-facet, policy, builtin")
     for kind in ["knowledge", "instruction", "policy"] {
       // When
       try await host.press(kind)
@@ -234,5 +422,53 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     }
     XCTAssertNil(host.element("settings-open-facet-in-editor"))
     await model.stop()
+  }
+
+  @MainActor func test_優先された定義とFacetを示し一覧の切替で購読を止める() async throws {
+    // Given
+    let http = TestHTTPClient()
+    testWorkflowSettings(http)
+    http.state.withLock { state in
+      state.workflows.items[0].hiddenBy = [
+        .with {
+          $0.origin = .user
+          $0.path = "builtin-flow.lua"
+        }
+      ]
+      state.facets["policy"]?.items[1].hidden = .with {
+        $0.origin = .builtin
+        $0.path = "coding"
+      }
+    }
+    let model = try await testModel(http)
+    addTeardownBlock { @MainActor in
+      await model.stop()
+    }
+    let host = await ViewHarness(WorkflowsSettingsView(model: model))
+    defer { host.close() }
+    // When
+    try await eventuallyView(host) { host.element("settings-workflow-builtin-flow") != nil }
+    let row = try XCTUnwrap(host.element("settings-workflow-builtin-flow"))
+    // Then
+    XCTAssertTrue(row.label.contains("優先: builtin-flow.lua"))
+    XCTAssertFalse(row.enabled)
+    XCTAssertFalse(http.state.withLock { $0.subscriptions.contains { $0.target == "facets" } })
+    // When
+    try await host.press("Facet")
+    // Then
+    try await eventuallyView(host) {
+      host.element("settings-facet-policy-coding")?.label.contains("builtin の coding より優先") == true
+    }
+    let id = try XCTUnwrap(
+      http.state.withLock { $0.subscriptions.first { $0.target == "facets" }?.subscriptionID })
+    // When
+    try await host.press("定義")
+    // Then
+    try await eventually {
+      http.requests("StopStateSubscription").contains {
+        (try? Releash_Client_V1_StopStateSubscriptionRequest(serializedBytes: $0.message ?? Data())
+          .subscriptionID) == id
+      }
+    }
   }
 }

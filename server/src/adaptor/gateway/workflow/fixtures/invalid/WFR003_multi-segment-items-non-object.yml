@@ -1,4 +1,3 @@
-name: multi-segment-items-non-object
 description: nested fanout items reference traverses a scalar
 schemas:
   output:

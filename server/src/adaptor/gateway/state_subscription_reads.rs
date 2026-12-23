@@ -27,6 +27,11 @@ impl StateSubscriptionRead for StateSubscriptionReads {
                 | T::FilteredIssues(..)
                 | T::Workspaces
                 | T::Workflows
+                | T::WorkflowNames
+                | T::Workflow(_)
+                | T::Facets(_)
+                | T::Facet(..)
+                | T::Diagnostics
                 | T::SessionTab(_)
                 | T::SessionHistory(..)
                 | T::ArchivedHistory(..)

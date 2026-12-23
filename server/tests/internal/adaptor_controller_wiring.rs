@@ -94,6 +94,7 @@ pub async fn test_worktree削除一覧_本番runtime配線で受理した削除�
         },
         releashd::test_support::integration::daemon::serving(),
         root.join("workflows"),
+        releashd::test_support::integration::workflow::builtin_directory(),
     )
     .unwrap();
     let rows = || {
@@ -150,8 +151,8 @@ pub(crate) mod tests {
     use releashd::test_support::integration::workflow::PassthroughManagedWorktreeGateway;
     use std::sync::Arc;
 
-    #[test]
-    pub fn test_診断read_usecase_適用済みdirectoryを診断する() {
+    #[tokio::test]
+    pub async fn test_診断read_usecase_適用済みdirectoryを診断する() {
         // Given
         let data = tempfile::tempdir().unwrap();
         let workflows = tempfile::tempdir().unwrap();
@@ -170,11 +171,11 @@ pub(crate) mod tests {
         let report = read
             .diagnose_all(
                 releashd::test_support::integration::workflow::WorkflowDiagnosticsTarget::AppliedConfigDirectory,
-            )
+            ).await
             .unwrap();
 
         // Then
-        assert!(report.workflow_summaries.contains_key("configured"));
+        assert!(report.workflows.iter().any(|w| w.name == "configured"));
     }
 
     async fn seed_b006_execution(store: &Arc<LocalEventStore>, workspace: &str) {
@@ -229,6 +230,7 @@ pub(crate) mod tests {
             releashd::test_support::integration::workspace::ExecutionReads::new(store.clone()),
             None,
             None,
+            releashd::test_support::integration::workflow::builtin_directory(),
         );
         let tree = workflow
             .retained_workspace_trees(&[workflow.resolve_worktree_path(&workspace).await.unwrap()])
@@ -266,16 +268,16 @@ async fn test_workflow開始_本番runtime配線で隔離したfacet本文をses
     let workflows_dir = root.join("workflows");
     let facet_key = "isolated-runtime-facet-2012";
     let instruction = "instruction from isolated workflow directory";
-    std::fs::create_dir_all(workflows_dir.join("instructions")).unwrap();
+    std::fs::create_dir_all(workflows_dir.join("facets/instructions")).unwrap();
     std::fs::write(
         workflows_dir
-            .join("instructions")
+            .join("facets/instructions")
             .join(format!("{facet_key}.md")),
         instruction,
     )
     .unwrap();
     std::fs::write(workflows_dir.join("isolated-runtime.yml"), format!(
-        "name: isolated-runtime\ndescription: isolated runtime fixture\nnodes:\n  main:\n    session:\n      provider: claude\n      facets:\n        instruction: {facet_key}\n"
+        "\ndescription: isolated runtime fixture\nnodes:\n  main:\n    session:\n      provider: claude\n      facets:\n        instruction: facets/instructions/{facet_key}.md\n"
     )).unwrap();
     let captured = root.join("initial-instruction");
     let executable = root.join("claude-fixture");
@@ -356,6 +358,7 @@ async fn test_workflow開始_本番runtime配線で隔離したfacet本文をses
         },
         releashd::test_support::integration::daemon::serving(),
         workflows_dir.clone(),
+        releashd::test_support::integration::workflow::builtin_directory(),
     )
     .unwrap();
     let runtime = Arc::new(runtime);

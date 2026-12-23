@@ -518,13 +518,13 @@ done
         } else {
             self.root.path().join("config/releash/workflows")
         };
-        std::fs::create_dir_all(workflows.join("instructions")).unwrap();
+        std::fs::create_dir_all(workflows.join("facets/instructions")).unwrap();
         std::fs::write(
-            workflows.join("instructions/tabs.md"),
+            workflows.join("facets/instructions/tabs.md"),
             "Exercise session tabs.",
         )
         .unwrap();
-        std::fs::write(workflows.join(format!("{name}.yml")), format!("name: {name}\ndescription: Session tab acceptance\nschemas:\n  result: {{type: object, properties: {{passed: {{type: boolean}}}}, required: [passed]}}\nnodes:\n{nodes}")).unwrap();
+        std::fs::write(workflows.join(format!("{name}.yml")), format!("\ndescription: Session tab acceptance\nschemas:\n  result: {{type: object, properties: {{passed: {{type: boolean}}}}, required: [passed]}}\nnodes:\n{nodes}")).unwrap();
         let result = self
             .command(C::StartWorkflow(wire::StartWorkflowRequest {
                 workflow_name: Some(name.into()),
@@ -699,9 +699,9 @@ async fn test_会話タブ_workflow完了とarchiveで閉じる() {
         let mut host = Host::new().await;
         let archive = action.ends_with("archive");
         let nodes = if archive {
-            "  main: {fanout: {children: [first, second]}}\n  first:\n    session: {provider: claude, facets: {instruction: tabs}}\n    artifact: result\n  second:\n    session: {provider: claude, facets: {instruction: tabs}}\n    artifact: result\n"
+            "  main: {fanout: {children: [first, second]}}\n  first:\n    session: {provider: claude, facets: {instruction: facets/instructions/tabs.md}}\n    artifact: result\n  second:\n    session: {provider: claude, facets: {instruction: facets/instructions/tabs.md}}\n    artifact: result\n"
         } else {
-            "  main:\n    session: {provider: claude, facets: {instruction: tabs}}\n    artifact: result\n"
+            "  main:\n    session: {provider: claude, facets: {instruction: facets/instructions/tabs.md}}\n    artifact: result\n"
         };
         let execution = host.workflow(nodes).await;
         let (node, session) = host
@@ -778,10 +778,10 @@ async fn test_会話タブ_sequenceの辺で再起動したsingletonのsession�
                 next: work
         - done: {command: "true"}
   work:
-    session: {provider: claude, lifetime: singleton, facets: {instruction: tabs}}
+    session: {provider: claude, lifetime: singleton, facets: {instruction: facets/instructions/tabs.md}}
     artifact: result
   check:
-    session: {provider: claude, facets: {instruction: tabs}}
+    session: {provider: claude, facets: {instruction: facets/instructions/tabs.md}}
     artifact: result
 "#,
         )
@@ -854,7 +854,7 @@ async fn test_会話タブ_pane指定の起動で指定したpaneに開く() {
     host.finish().await;
 }
 
-const SEQUENCE: &str = "  main: {sequence: {children: [first, second]}}\n  first:\n    session: {provider: claude, facets: {instruction: tabs}}\n    artifact: result\n  second:\n    session: {provider: claude, facets: {instruction: tabs}}\n    artifact: result\n";
+const SEQUENCE: &str = "  main: {sequence: {children: [first, second]}}\n  first:\n    session: {provider: claude, facets: {instruction: facets/instructions/tabs.md}}\n    artifact: result\n  second:\n    session: {provider: claude, facets: {instruction: facets/instructions/tabs.md}}\n    artifact: result\n";
 
 async fn expect_rows(host: &Host, ids: &[&str], visible: bool) {
     let mut stream = subscribe_workspaces(&host.socket).await;

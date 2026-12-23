@@ -465,9 +465,19 @@ pub async fn compose(
         repository_state.clone(),
         code_usecase.clone(),
     ));
+    let executable = std::env::current_exe()
+        .map_err(|error| format!("failed to locate daemon executable: {error}"))?;
+    let builtin_dir = infrastructure::platform::data_dir::builtin_directory(&executable);
+    if !builtin_dir.is_dir() {
+        return Err(format!(
+            "builtin workflows directory unavailable: {}",
+            builtin_dir.display()
+        )
+        .into());
+    }
     let workflows_dir = infrastructure::platform::data_dir::resolve_workflows_dir(
         adaptor::gateway::workflow::WorkflowDefinitionFileRepository::default_workflows_dir(),
-    );
+    )?;
     if let Err(error) = adaptor::gateway::workflow::lua::generate_editor_support(&workflows_dir) {
         log::warn!("Lua editor support generation failed at startup: {error}");
     }
@@ -493,6 +503,7 @@ pub async fn compose(
                 settings: editor_settings.clone(),
                 launcher: editor_launcher.clone(),
                 workflows_dir: workflows_dir.clone(),
+                builtin_dir: builtin_dir.clone(),
             },
         );
     let workflow_usecase = Arc::new(workflow_usecase);
@@ -560,6 +571,7 @@ pub async fn compose(
             },
             daemon_repository.clone(),
             workflows_dir.clone(),
+            builtin_dir,
         )
         .map_err(|error| format!("workflow recovery admission failed: {error}"))?;
     let workflow_runtime_usecase = Arc::new(workflow_runtime_usecase);

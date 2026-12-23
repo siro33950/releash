@@ -1,249 +1,546 @@
-use releashd::test_support::integration::workflow::WorkflowDefinitionRepository;
-use releashd::test_support::integration::workflow::{
-    WorkflowDefinitionFileQueryService, WorkflowDefinitionQueryService, WorkflowSource,
-};
-#[cfg(unix)]
-#[test]
-pub fn test_workflow探索失敗_定義とsourceをbuiltinへ変換しない() {
+use releashd::test_support::integration::workflow::*;
+#[tokio::test]
+async fn test_目録_利用者の重複と隠れた同梱定義を区別する() {
     // Given
     let dir = tempfile::tempdir().unwrap();
-    let repository = WorkflowDefinitionFileRepository::new(dir.path(), dir.path());
-    let name = releashd::test_support::integration::workflow::list_builtin_workflows()[0]
-        .name
-        .clone();
-    let path = dir.path().join(format!("{name}.yml"));
-    std::os::unix::fs::symlink(&path, &path).unwrap();
+    let origins = DefinitionOrigins::new(
+        WorkflowDirectory::new(dir.path().into()),
+        builtin_directory(),
+    );
+    let repo = WorkflowDefinitionFileRepository;
+    std::fs::create_dir(dir.path().join("parts")).unwrap();
+    for name in [
+        "parts/helper.lua",
+        "simple.lua",
+        "simple.yml",
+        "ignored.yaml",
+        "bad name.yml",
+    ] {
+        std::fs::write(
+            dir.path().join(name),
+            "description: ok\nnodes: {main: {command: echo}}",
+        )
+        .unwrap();
+    }
     // When
-    let definition = repository.get(&name);
+    let catalog = repo.catalog(&origins).await.unwrap();
+    let simple = catalog.get("simple").unwrap();
+    let definition = repo.get(simple).await.unwrap();
     // Then
-    assert!(definition.is_err());
+    assert!(catalog.find("helper").is_none() && catalog.find("ignored").is_none());
+    assert_eq!(simple.files().len(), 2);
+    assert_eq!(simple.origin(), DefinitionOrigin::User);
+    assert_eq!(
+        catalog
+            .entries()
+            .iter()
+            .find(|entry| entry.name() == "simple" && entry.origin() == DefinitionOrigin::Builtin)
+            .unwrap()
+            .hidden_by(),
+        simple.files()
+    );
+    assert!(
+        matches!(definition.editor_paths(),Err(WorkflowError::Diagnostics(errors)) if errors.len()==2)
+    );
+    assert_eq!(
+        catalog.get("bad name").unwrap().diagnostics()[0].code,
+        "WFS006"
+    );
 }
-
-#[test]
-pub fn test_workflow探索_定義がないと未設定を返す() {
+#[tokio::test]
+async fn test_定義読込_読めないファイルと不正な内容を不在と区別する() {
     // Given
     let dir = tempfile::tempdir().unwrap();
-    let repository = WorkflowDefinitionFileRepository::new(dir.path(), dir.path());
+    let origins = DefinitionOrigins::new(
+        WorkflowDirectory::new(dir.path().into()),
+        builtin_directory(),
+    );
+    let repo = WorkflowDefinitionFileRepository;
+    std::fs::write(dir.path().join("simple.yml"), [255]).unwrap();
+    std::fs::write(
+        dir.path().join("old.yml"),
+        "name: old\nbuiltin: true\ndescription: old\nnodes: {main: {command: echo}}",
+    )
+    .unwrap();
     // When
-    let definition = repository.find(Some("missing")).unwrap();
-    assert!(repository.find(None).unwrap().is_none());
+    let catalog = repo.catalog(&origins).await.unwrap();
+    // Then
     assert!(matches!(
-        repository.get("missing"),
+        repo.get(catalog.get("simple").unwrap())
+            .await
+            .unwrap()
+            .content(),
+        Err(WorkflowError::Diagnostics(items)) if items.len()==1 && items[0].code=="WFS001"
+            && items[0].severity == Severity::Error
+            && items[0].stage == DiagnosticStage::ParseShape
+            && items[0].facet.is_none()
+            && items[0].file.as_ref().unwrap().relative_path()=="simple.yml" && items[0].message.starts_with("ワークフロー 'simple' の読み込みに失敗: ")
+    ));
+    assert!(
+        matches!(repo.get(catalog.get("old").unwrap()).await.unwrap().content(),Err(WorkflowError::Diagnostics(errors)) if errors.len()==2 && errors.iter().all(|item|item.code=="WFS002"))
+    );
+    assert!(matches!(
+        catalog.get("none"),
         Err(WorkflowError::NotFound(_))
     ));
-    // Then
-    assert!(definition.is_none());
-}
-use releashd::test_support::integration::workflow::WorkflowDefinitionFileRepository;
-
-use releashd::test_support::integration::workflow::WorkflowError;
-
-use std::fs;
-
-use tempfile::TempDir;
-
-fn seed_instruction_facet(facets: &TempDir) {
-    let instructions = facets.path().join("instructions");
-    fs::create_dir_all(&instructions).unwrap();
-    fs::write(instructions.join("implement.md"), "Implement.").unwrap();
-}
-
-fn source(name: &str) -> String {
-    format!(
-        r#"# keep this comment
-name: {name}
-description: source workflow
-nodes:
-  main:
-    session:
-      provider: claude
-      facets:
-        instruction: implement
-"#
-    )
-}
-
-#[test]
-pub fn test_定義取得と一覧_builtinと同名の利用者ファイルはfile由来() {
-    // Given
-    let workflows = TempDir::new().unwrap();
-    let facets = TempDir::new().unwrap();
-    seed_instruction_facet(&facets);
-    let repository = WorkflowDefinitionFileRepository::new(workflows.path(), facets.path());
-    let query = WorkflowDefinitionFileQueryService::new(workflows.path(), facets.path());
-    let name = releashd::test_support::integration::workflow::list_builtin_workflows()[0]
-        .name
-        .clone();
-    let text = source(&name);
-    fs::write(workflows.path().join(format!("{name}.yml")), &text).unwrap();
-    // When
-    let definition = repository.get(&name).unwrap();
-    let summaries = query.list_workflows(&[]).unwrap();
-    // Then
-    assert!(
-        matches!(definition.source(), WorkflowSource::File { path } if path == &workflows.path().join(format!("{name}.yml")))
-    );
-    assert_eq!(
-        summaries
-            .iter()
-            .filter(|summary| summary.name == name)
-            .count(),
-        1
-    );
-    assert!(
-        !summaries
-            .iter()
-            .find(|summary| summary.name == name)
-            .unwrap()
-            .builtin
-    );
-}
-
-#[test]
-fn test_定義取得_同梱定義はbuiltin由来() {
-    // Given
-    let dir = TempDir::new().unwrap();
-    let repository = WorkflowDefinitionFileRepository::new(dir.path(), dir.path());
-    let query = WorkflowDefinitionFileQueryService::new(dir.path(), dir.path());
-    let name = releashd::test_support::integration::workflow::list_builtin_workflows()[0]
-        .name
-        .clone();
-    // When
-    let definition = repository.get(&name).unwrap();
-    // Then
-    assert_eq!(definition.source(), &WorkflowSource::Builtin);
-    assert!(definition.content().is_ok());
-    assert!(
-        query
-            .list_workflows(&[])
-            .unwrap()
-            .iter()
-            .find(|summary| summary.name == name)
-            .unwrap()
-            .builtin
-    );
-}
-
-#[test]
-fn test_定義取得_解釈できない利用者ファイルはentityの失敗に残る() {
-    // Given
-    let dir = TempDir::new().unwrap();
-    let repository = WorkflowDefinitionFileRepository::new(dir.path(), dir.path());
-    let query = WorkflowDefinitionFileQueryService::new(dir.path(), dir.path());
-    fs::write(dir.path().join("invalid.yml"), "nodes: [").unwrap();
-    // When
-    let definition = repository.get("invalid").unwrap();
-    // Then
-    assert!(matches!(definition.source(), WorkflowSource::File { .. }));
-    let error = definition.content().unwrap_err();
-    assert!(matches!(error, WorkflowError::Diagnostics(_)));
-    let summaries = query.list_workflows(&[]).unwrap();
-    let summary = summaries
-        .iter()
-        .find(|summary| summary.name == "invalid")
-        .unwrap();
-    assert_eq!(summary.description, "Invalid workflow definition");
-    assert_eq!(
-        summary.failure,
-        Some(releashd::test_support::integration::platform::WorkFailure::from_error(error))
-    );
-}
-
-#[test]
-fn test_定義取得_読めない利用者ファイルは失敗を持つentityになる() {
-    // Given
-    let dir = TempDir::new().unwrap();
-    let name = releashd::test_support::integration::workflow::list_builtin_workflows()[0]
-        .name
-        .clone();
-    let path = dir.path().join(format!("{name}.yml"));
-    fs::create_dir(&path).unwrap();
-    let repository = WorkflowDefinitionFileRepository::new(dir.path(), dir.path());
-    let query = WorkflowDefinitionFileQueryService::new(dir.path(), dir.path());
-    // When
-    let definition = repository.get(&name).unwrap();
-    // Then
-    assert!(
-        matches!(definition.source(), WorkflowSource::File { path: source } if source == &path)
-    );
+    let missing = origins
+        .with_user_directory(&DiagnosticsDirectory::new(dir.path().join("missing")).unwrap());
     assert!(matches!(
-        definition.content(),
+        repo.catalog(&missing).await,
+        Err(WorkflowError::NotFound(_))
+    ));
+    let invalid = origins
+        .with_user_directory(&DiagnosticsDirectory::new(dir.path().join("old.yml")).unwrap());
+    assert!(matches!(
+        repo.catalog(&invalid).await,
         Err(WorkflowError::Technical(_))
     ));
-    assert!(query
-        .list_workflows(&[])
-        .unwrap()
-        .iter()
-        .find(|row| row.name == name)
-        .unwrap()
-        .failure
-        .is_some());
 }
 
-#[test]
-fn test_workflow一覧_同名のyamlとluaを一行に畳む() {
+#[tokio::test]
+async fn test_目録_ディレクトリへのリンクを除き切れたリンクの定義も登録する() {
+    use std::os::unix::fs::symlink;
     // Given
-    let dir = TempDir::new().unwrap();
-    fs::write(
-        dir.path().join("duplicated.yml"),
-        "name: duplicated\ndescription: YAML duplicate\nnodes:\n  main: {command: 'true'}\n",
+    let dir = tempfile::tempdir().unwrap();
+    let origins = DefinitionOrigins::new(
+        WorkflowDirectory::new(dir.path().into()),
+        dir.path().join("builtin"),
+    );
+    let repo = WorkflowDefinitionFileRepository;
+    std::fs::create_dir(dir.path().join("parts")).unwrap();
+    std::fs::write(
+        dir.path().join("parts/source.yml"),
+        "description: linked\nnodes: {main: {command: echo}}",
     )
     .unwrap();
-    fs::write(
-        dir.path().join("duplicated.lua"),
-        r#"
-local r = require("releash")
-return r.workflow{
-  name = "duplicated", description = "Lua duplicate",
-  main = r.command{ command = "true" },
-}
-"#,
-    )
-    .unwrap();
-    let query = WorkflowDefinitionFileQueryService::new(dir.path(), dir.path());
+    symlink("parts/source.yml", dir.path().join("alias.yml")).unwrap();
+    symlink("parts", dir.path().join("directory.yml")).unwrap();
+    symlink("missing", dir.path().join("broken.yml")).unwrap();
+    let _socket = std::os::unix::net::UnixListener::bind(dir.path().join("socket.lua")).unwrap();
+    symlink("socket.lua", dir.path().join("socket-link.yml")).unwrap();
+
     // When
-    let list = query.list_workflows(&[]).unwrap();
-    let matches = list
-        .iter()
-        .filter(|row| row.name == "duplicated")
-        .collect::<Vec<_>>();
+    let catalog = repo.catalog(&origins).await.unwrap();
+    let entry = catalog.get("alias").unwrap();
+    let definition = repo.get(entry).await.unwrap();
+
     // Then
-    assert_eq!(matches.len(), 1);
-    assert_eq!(
-        matches[0].description,
-        releashd::test_support::integration::workflow::DUPLICATE_NAME_DESCRIPTION
+    assert_eq!(catalog.entries().len(), 2);
+    assert!(catalog.find("directory").is_none());
+    assert!(catalog.find("socket").is_none());
+    assert!(catalog.find("socket-link").is_none());
+    assert!(
+        matches!(repo.get(catalog.get("broken").unwrap()).await.unwrap().content(),Err(WorkflowError::Diagnostics(items)) if items[0].code=="WFS001")
+    );
+    assert_eq!(entry.files()[0].file().relative_path(), "alias.yml");
+    assert_eq!(definition.content().unwrap().name, "alias");
+    assert_eq!(definition.content().unwrap().description, "linked");
+}
+
+#[tokio::test]
+async fn test_目録_循環リンクの定義だけに読取失敗を返す() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let origins = DefinitionOrigins::new(
+        WorkflowDirectory::new(dir.path().into()),
+        dir.path().join("builtin"),
+    );
+    std::os::unix::fs::symlink("loop.yml", dir.path().join("loop.yml")).unwrap();
+
+    // When
+    let catalog = WorkflowDefinitionFileRepository
+        .catalog(&origins)
+        .await
+        .unwrap();
+    let definition = WorkflowDefinitionFileRepository
+        .get(catalog.get("loop").unwrap())
+        .await
+        .unwrap();
+
+    // Then
+    assert!(
+        matches!(definition.content(),Err(WorkflowError::Diagnostics(items)) if items[0].code=="WFS001")
     );
 }
 
-#[test]
-fn test_builtin解決失敗_entityと一覧の失敗に保持し他の定義を返す() {
-    use releashd::test_support::integration::platform::WorkFailure;
+#[tokio::test]
+async fn test_目録_対象外の循環リンクがあっても定義を取得できる() {
     // Given
-    let dir = TempDir::new().unwrap();
-    fs::create_dir(dir.path().join("policies")).unwrap();
-    fs::write(dir.path().join("policies/coding.md"), "Use {{ missing }}").unwrap();
-    fs::write(
-        dir.path().join("healthy.yml"),
-        "name: healthy\ndescription: Healthy\nnodes:\n  main: {command: 'true'}\n",
+    let dir = tempfile::tempdir().unwrap();
+    let origins = DefinitionOrigins::new(
+        WorkflowDirectory::new(dir.path().into()),
+        dir.path().join("builtin"),
+    );
+    let repo = WorkflowDefinitionFileRepository;
+    std::os::unix::fs::symlink("loop.yaml", dir.path().join("loop.yaml")).unwrap();
+    std::fs::write(
+        dir.path().join("valid.yml"),
+        "description: valid\nnodes: {main: {command: echo}}",
     )
     .unwrap();
-    let repository = WorkflowDefinitionFileRepository::new(dir.path(), dir.path());
-    let query = WorkflowDefinitionFileQueryService::new(dir.path(), dir.path());
+
     // When
-    let definition = repository.get("simple").unwrap();
-    let summaries = query.list_workflows(&[]).unwrap();
+    let catalog = repo.catalog(&origins).await.unwrap();
+    let definition = repo.get(catalog.get("valid").unwrap()).await.unwrap();
+
     // Then
-    assert_eq!(definition.source(), &WorkflowSource::Builtin);
-    let failure = WorkFailure::from_error(definition.content().unwrap_err());
-    assert!(failure.message.contains("missing"), "{failure:?}");
-    let builtin = summaries.iter().find(|row| row.name == "simple").unwrap();
-    assert!(builtin.builtin);
-    assert_eq!(builtin.failure.as_ref(), Some(&failure));
-    assert!(summaries
-        .iter()
-        .any(|row| row.name == "healthy" && row.failure.is_none()));
-    assert_eq!(
-        summaries.len(),
-        releashd::test_support::integration::workflow::list_builtin_workflows().len() + 1
-    );
+    assert_eq!(catalog.entries().len(), 1);
+    assert_eq!(definition.content().unwrap().name, "valid");
+}
+
+#[test]
+fn test_組み込み定義_prレビューの取得で全ページを要求する() {
+    // Given / When
+    let instruction = std::fs::read_to_string(
+        builtin_directory().join("facets/instructions/import_pr_review_comments.md"),
+    )
+    .unwrap();
+
+    // Then
+    assert!(instruction.contains("reviewThreads(first:, after: endCursor)"));
+    assert!(instruction.contains("comments(first:, after: endCursor)"));
+    assert!(instruction.contains("pageInfo.hasNextPage"));
+    assert!(instruction.contains("pageInfo.endCursor"));
+    assert!(instruction.contains("全件取得できない場合は、取得できない状況と原因を具体的に提示し"));
+    assert!(instruction.contains("解決するまで完了を提出しない"));
+}
+
+#[test]
+fn test_組み込み定義_レビューのsessionはclaudeを明示する() {
+    // Given
+    let name = "review";
+    // When
+    let source = std::fs::read_to_string(builtin_directory().join(format!("{name}.yml"))).unwrap();
+    // Then
+    assert!(source.contains("provider: claude"));
+}
+
+#[test]
+fn test_組み込み定義_レビュー専用のsessionを読み取り専用にする() {
+    // Given
+    let mut session_count = 0;
+    for name in ["development", "simple", "bugfix", "review", "review-fix"] {
+        let path = builtin_directory().join(format!("{name}.yml"));
+        // When
+        let workflow = parse_workflow_yaml(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        // Then
+        for node in workflow.nodes {
+            let NodeKind::Session(session) = node.kind else {
+                continue;
+            };
+            session_count += 1;
+            assert_eq!(
+                session.permission,
+                Some(
+                    if name == "review"
+                        || matches!(
+                            node.name.as_str(),
+                            "correctness"
+                                | "review-only"
+                                | "plan"
+                                | "analyze"
+                                | "investigate"
+                                | "design"
+                                | "decide"
+                        )
+                    {
+                        SessionPermission::ReadOnly
+                    } else {
+                        SessionPermission::Auto
+                    }
+                ),
+                "{}:{}",
+                path.display(),
+                node.name
+            );
+        }
+    }
+    assert_eq!(session_count, 25);
+}
+
+#[test]
+fn test_組み込み定義_担当ごとに必要な入力だけを渡す() {
+    // Given
+    for (name, expected) in [
+        (
+            "development",
+            &[
+                ("analyze", "goal=request"),
+                ("investigate", "question=analyze.question"),
+                (
+                    "design",
+                    "evidence=investigate.summary goal=analyze.summary",
+                ),
+                (
+                    "plan",
+                    "design=design.summary evidence=investigate.summary goal=analyze.summary",
+                ),
+                (
+                    "implement",
+                    "failures=verify.feedback findings=correctness.feedback task=plan.summary",
+                ),
+                ("verify", "criteria=plan.criteria goal=analyze.summary"),
+                ("correctness", "goal=analyze.summary plan=plan.summary"),
+                ("verify-only", "goal=analyze.summary"),
+                ("review-only", "goal=analyze.summary"),
+            ][..],
+        ),
+        (
+            "simple",
+            &[
+                ("implement", "failures=verify.feedback task=request"),
+                ("verify", "goal=request"),
+            ][..],
+        ),
+        (
+            "review",
+            &[
+                ("gather", "goal=request"),
+                ("reviews", "target=gather.summary"),
+                ("extended", "target=gather.summary"),
+                (
+                    "merge",
+                    "extended=extended reports=reviews target=gather.summary",
+                ),
+                ("reviews-correctness", "target=target"),
+                ("reviews-coverage", "target=target"),
+                ("extended-correctness", "target=target"),
+                ("extended-coverage", "target=target"),
+                ("extended-security", "target=target"),
+            ][..],
+        ),
+        (
+            "review-fix",
+            &[
+                ("decide", "goal=request"),
+                ("fix", "findings=verify.feedback task=decide.changes"),
+                ("verify", "criteria=decide.changes"),
+            ][..],
+        ),
+        (
+            "bugfix",
+            &[
+                ("reproduce", "goal=request observation=verify.observation"),
+                ("regression", "evidence=reproduce.summary goal=request"),
+                ("fix", "failures=verify.feedback task=regression.summary"),
+                (
+                    "verify",
+                    "goal=request hypothesis=regression.cause regression=regression.test",
+                ),
+            ][..],
+        ),
+    ] {
+        let workflow = parse_workflow_yaml(
+            &std::fs::read_to_string(builtin_directory().join(format!("{name}.yml"))).unwrap(),
+        )
+        .unwrap();
+        // When
+        let children = workflow
+            .nodes
+            .iter()
+            .flat_map(|node| match &node.kind {
+                NodeKind::Sequence(s) => s.children.as_slice(),
+                NodeKind::Fanout(f) => f.children.as_slice(),
+                _ => &[],
+            })
+            .collect::<Vec<_>>();
+        // Then
+        for &(node, inputs) in expected {
+            let child = children.iter().find(|child| child.name == node).unwrap();
+            let mut actual = child
+                .inputs
+                .iter()
+                .map(|(key, source)| format!("{key}={}", source.raw()))
+                .collect::<Vec<_>>();
+            actual.sort();
+            assert_eq!(actual.join(" "), inputs, "{name}: {node}");
+        }
+    }
+}
+
+#[test]
+fn test_組み込み定義_担当の会話だけを再利用し検証とレビューは独立させる() {
+    // Given
+    for (name, expected) in [
+        (
+            "development",
+            vec!["analyze", "design", "implement", "plan"],
+        ),
+        ("simple", vec!["implement"]),
+        ("bugfix", vec!["fix", "regression", "reproduce"]),
+        ("review", vec![]),
+        ("review-fix", vec!["decide", "fix"]),
+    ] {
+        // When
+        let workflow = parse_workflow_yaml(
+            &std::fs::read_to_string(builtin_directory().join(format!("{name}.yml"))).unwrap(),
+        )
+        .unwrap();
+        let mut actual = workflow
+            .nodes
+            .iter()
+            .filter(|node| {
+                node.session()
+                    .is_some_and(|s| s.lifetime == SessionLifetime::Singleton)
+            })
+            .map(|node| node.name.as_str())
+            .collect::<Vec<_>>();
+        actual.sort_unstable();
+        // Then
+        assert_eq!(actual, expected, "{name}");
+    }
+}
+
+#[test]
+fn test_組み込み定義_結果から修正先と承認対象を選び上限では未解決にする() {
+    use serde_json::json;
+    // Given
+    for (name, from, value, attempts, expected) in [
+        ("simple", "verify", json!({"result":"pass"}), 1, "accept"),
+        ("simple", "verify", json!({"result":"fix"}), 2, "implement"),
+        ("simple", "verify", json!({"result":"fix"}), 3, "unresolved"),
+        (
+            "bugfix",
+            "verify",
+            json!({"result":"investigate"}),
+            1,
+            "retry",
+        ),
+        (
+            "bugfix",
+            "verify",
+            json!({"result":"investigate"}),
+            3,
+            "unresolved",
+        ),
+        ("bugfix", "verify", json!({"result":"fix"}), 1, "retry"),
+        (
+            "bugfix",
+            "retry",
+            json!({"ok":true,"result":"fix"}),
+            1,
+            "fix",
+        ),
+        (
+            "bugfix",
+            "retry",
+            json!({"ok":true,"result":"investigate"}),
+            1,
+            "reproduce",
+        ),
+        (
+            "bugfix",
+            "verify",
+            json!({"result":"blocked"}),
+            1,
+            "unresolved",
+        ),
+        (
+            "development",
+            "choose-implement",
+            json!({"run":true}),
+            0,
+            "plan",
+        ),
+        (
+            "development",
+            "choose-implement",
+            json!({"run":false}),
+            0,
+            "choose-verify",
+        ),
+        (
+            "development",
+            "correctness",
+            json!({"result":"fix"}),
+            1,
+            "implement",
+        ),
+        ("development", "implement", json!({}), 1, "verify"),
+        (
+            "development",
+            "verify",
+            json!({"result":"pass"}),
+            1,
+            "correctness",
+        ),
+        (
+            "development",
+            "correctness",
+            json!({"result":"pass"}),
+            1,
+            "accept",
+        ),
+        (
+            "development",
+            "correctness",
+            json!({"result":"fix"}),
+            3,
+            "unresolved",
+        ),
+        (
+            "development",
+            "verify-only",
+            json!({"result":"fix"}),
+            0,
+            "choose-correctness",
+        ),
+        (
+            "development",
+            "choose-correctness",
+            json!({"run":true}),
+            0,
+            "review-only",
+        ),
+        (
+            "development",
+            "choose-correctness",
+            json!({"run":false}),
+            0,
+            "finish",
+        ),
+        ("review", "gather", json!({"security":true}), 0, "extended"),
+        ("review", "gather", json!({"security":false}), 0, "reviews"),
+        ("review-fix", "decide", json!({"apply":false}), 0, "finish"),
+        ("review-fix", "decide", json!({"apply":true}), 0, "fix"),
+        (
+            "review-fix",
+            "verify",
+            json!({"result":"fix"}),
+            3,
+            "unresolved",
+        ),
+    ] {
+        let workflow = parse_workflow_yaml(
+            &std::fs::read_to_string(builtin_directory().join(format!("{name}.yml"))).unwrap(),
+        )
+        .unwrap()
+        .load(&mut new_definition_id)
+        .unwrap();
+        let id = |key: &str| workflow.ids_by_display_name(key)[0].clone();
+        let mut counts: std::collections::HashMap<_, u32> = ["implement", "fix"]
+            .into_iter()
+            .flat_map(|key| workflow.ids_by_display_name(key))
+            .map(|key| (key, attempts))
+            .collect();
+        if name == "bugfix" {
+            counts.insert(id("retry"), attempts.saturating_sub(1));
+        }
+        let artifact = workflow_value_from_json(value);
+        // When
+        let result = route_in_scope(
+            &workflow,
+            workflow.entry_node().unwrap().sequence().unwrap(),
+            &id(from),
+            Some(&artifact),
+            &counts,
+        )
+        .unwrap();
+        // Then
+        assert_eq!(
+            result,
+            RouteDecision::TransitionTo(id(expected)),
+            "{name}: {from}"
+        );
+    }
 }

@@ -1,4 +1,3 @@
-name: reserved-parameter-name
 description: a node cannot declare an input parameter named request
 nodes:
   main:

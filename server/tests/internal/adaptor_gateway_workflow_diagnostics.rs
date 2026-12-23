@@ -24,7 +24,7 @@ local bad = r.command{ name = 'bad', command = 'check', artifact = r.schema.stri
 local part = r.sequence{ name = 'part', children = { r.child{ node = bad } } }
 local main = r.sequence{ children = { r.child{ node = part } } }
 local ref = main.part.bad.ok
-return r.workflow{ name = 'nonobject-leaf', description = 'test', main = main }
+return r.workflow{ description = 'test', main = main }
 "#;
 
     // When
@@ -34,6 +34,7 @@ return r.workflow{ name = 'nonobject-leaf', description = 'test', main = main }
     assert_eq!(diagnosis.diagnostics.len(), 1);
     let diagnostic = &diagnosis.diagnostics[0];
     assert_eq!(diagnostic.code, "WFT004");
+    assert!(diagnostic.facet.is_none());
     assert_eq!(diagnostic.stage, DiagnosticStage::Typecheck);
     assert_eq!(diagnostic.severity, Severity::Error);
     assert_eq!(diagnostic.node_name.as_deref(), Some("bad"));
@@ -65,9 +66,9 @@ end
     std::fs::create_dir(tmp.path().join("parts")).unwrap();
     std::fs::write(tmp.path().join("parts/sequence.lua"), component).unwrap();
     let inline = format!(
-        "local component = (function()\n{component}\nend)()\nlocal r = require('releash')\nreturn r.workflow{{ name = 'review', description = 'test', main = component() }}"
+        "local component = (function()\n{component}\nend)()\nlocal r = require('releash')\nreturn r.workflow{{ description = 'test', main = component() }}"
     );
-    let imported = "local r = require('releash')\nreturn r.workflow{ name = 'review', description = 'test', main = require('parts.sequence')() }";
+    let imported = "local r = require('releash')\nreturn r.workflow{ description = 'test', main = require('parts.sequence')() }";
     for (source, expected_source, offset) in [
         (inline.as_str(), "review.lua", 1),
         (imported, "parts/sequence.lua", 0),
@@ -122,7 +123,7 @@ pub fn test_sequence宣言の診断_yamlの宣言とluaの未知の項目を区�
             r#"local r = require("releash")
 local result = r.schema.object{{ name = "result", properties = {{ passed = r.schema.boolean() }}, required = {{ "passed" }} }}
 local check = r.command{{ name = "check", command = "check", artifact = result }}
-return r.workflow{{ name = "{name}", description = "test", main = r.sequence{{
+return r.workflow{{ description = "test", main = r.sequence{{
     {option},
     children = {{ r.child{{ node = check }} }},
 }} }}
@@ -176,9 +177,10 @@ return r.workflow{{ name = "{name}", description = "test", main = r.sequence{{
             let error =
                 releashd::test_support::integration::workflow::load_workflow(&path, tmp.path())
                     .unwrap_err();
+            std::fs::remove_file(&path).unwrap();
             assert!(
                 matches!(error,
-                    releashd::test_support::integration::workflow::StorageError::Diagnostics(ref items)
+                    releashd::test_support::integration::workflow::WorkflowError::Diagnostics(ref items)
                         if items.iter().any(|item| item.code == code && item.stage == DiagnosticStage::ParseShape)
                 ),
                 "{error:?}"
@@ -225,7 +227,7 @@ local seq = r.sequence{ name = 'seq', children = { r.child{ node = nested_fan } 
 local consume = r.command{ name = 'consume', command = 'consume', input = { r.input('all'), r.input('slot'), r.input('named'), r.input('indexed'), r.input('nested') } }
 local worker = r.command{ name = 'worker', command = 'work', input = { r.input('item') } }
 local expand = r.fanout{ name = 'expand', items = seq.nested_fan.nested_a.tasks, children = { r.child{ node = worker } } }
-return r.workflow{ name = 'fanout-map-references', description = 'Fanout references', main = r.sequence{ children = {
+return r.workflow{ description = 'Fanout references', main = r.sequence{ children = {
   r.child{ node = fan }, r.child{ node = indexed }, r.child{ node = seq },
   r.child{ node = consume, inputs = { all = fan, slot = fan.a, named = fan.a.passed, indexed = indexed['0'].passed, nested = seq.nested_fan.nested_a.passed } },
   r.child{ node = expand },
@@ -249,6 +251,7 @@ pub fn test_fanout多段参照の診断_yamlとluaの配線とitemsを診断ゼ�
         };
         let loaded =
             releashd::test_support::integration::workflow::load_workflow(&path, tmp.path());
+        std::fs::remove_file(&path).unwrap();
 
         // Then
         assert!(
@@ -284,7 +287,7 @@ local nested_fan = r.fanout{ name = 'nested_fan', children = { r.child{ node = n
 local seq = r.sequence{ name = 'seq', children = { r.child{ node = nested_fan } } }
 local ready = r.command{ name = 'ready', command = 'ready' }
 local finished = r.command{ name = 'finished', command = 'finished' }
-return r.workflow{ name = 'fanout-map-routing', description = 'Fanout routing', main = r.sequence{ children = {
+return r.workflow{ description = 'Fanout routing', main = r.sequence{ children = {
   r.child{ node = fan, rules = { r.when{ on = fan.a.passed, on_true = indexed, next = finished } } },
   r.child{ node = indexed, rules = { r.switch{ on = indexed['0'].verdict, cases = { READY = classifier, HOLD = finished } } } },
   r.child{ node = classifier, rules = { r.switch{ on = classifier.classify.verdict, cases = { READY = seq, HOLD = finished } } } },
@@ -305,6 +308,7 @@ return r.workflow{ name = 'fanout-map-routing', description = 'Fanout routing', 
         };
         let loaded =
             releashd::test_support::integration::workflow::load_workflow(&path, tmp.path());
+        std::fs::remove_file(&path).unwrap();
 
         // Then
         assert!(
@@ -334,7 +338,7 @@ pub fn test_lua容量の診断_述語再利用の上限超過は位置を保持�
 local judge = r.command{ command = 'judge' }
 local predicate = r.all{ judge.ok }
 for i = 1, 30 do predicate = r.all{ predicate, predicate } end
-return r.workflow{ name = 'budget', description = 'test', main = judge }
+return r.workflow{ description = 'test', main = judge }
 "#,
     )
     .unwrap();
@@ -342,7 +346,7 @@ return r.workflow{ name = 'budget', description = 'test', main = judge }
     let result =
         releashd::test_support::integration::workflow::load_workflow(&path, directory.path());
     // Then
-    let Err(releashd::test_support::integration::workflow::StorageError::Diagnostics(diagnostics)) =
+    let Err(releashd::test_support::integration::workflow::WorkflowError::Diagnostics(diagnostics)) =
         result
     else {
         panic!("{result:?}");
@@ -415,7 +419,7 @@ pub fn test_lua参照解決の診断_変換不能な値は利用箇所ごとの�
         let result =
             releashd::test_support::integration::workflow::load_workflow(&path, directory.path());
         // Then
-        let Err(releashd::test_support::integration::workflow::StorageError::Diagnostics(
+        let Err(releashd::test_support::integration::workflow::WorkflowError::Diagnostics(
             diagnostics,
         )) = result
         else {
@@ -471,7 +475,7 @@ pub fn test_lua述語の診断_自分の子の成果物の項目以外は形の�
                 directory.path(),
             );
             // Then
-            let Err(releashd::test_support::integration::workflow::StorageError::Diagnostics(
+            let Err(releashd::test_support::integration::workflow::WorkflowError::Diagnostics(
                 diagnostics,
             )) = result
             else {
@@ -684,8 +688,9 @@ pub fn test_述語の表面間同値性_空と不正な要素と配列以外は�
                 &path,
                 directory.path(),
             );
+            std::fs::remove_file(&path).unwrap();
             // Then
-            let Err(releashd::test_support::integration::workflow::StorageError::Diagnostics(
+            let Err(releashd::test_support::integration::workflow::WorkflowError::Diagnostics(
                 diagnostics,
             )) = result
             else {
@@ -738,6 +743,7 @@ pub fn test_述語の表面間同値性_sequenceとfanoutの異なるslotを合�
             std::fs::write(&path, source).unwrap();
             // When
             let workflow = releashd::test_support::integration::workflow::load_workflow(&path, directory.path()).unwrap().load(&mut releashd::test_support::integration::workflow::new_definition_id).unwrap();
+            std::fs::remove_file(&path).unwrap();
             let sequence = workflow.entry_node().unwrap().sequence().unwrap();
             // Then
             for first in [false, true] {
@@ -792,7 +798,9 @@ pub fn test_述語の実loader_不正なshapeと参照を両表面でloadしな�
                 matches!(
                     result,
                     Err(
-                        releashd::test_support::integration::workflow::StorageError::Diagnostics(_)
+                        releashd::test_support::integration::workflow::WorkflowError::Diagnostics(
+                            _
+                        )
                     )
                 ),
                 "{result:?}"
@@ -861,14 +869,14 @@ pub fn test_completion診断_yamlとluaの同じ誤りはcode_stageと各表面�
             "completion require must be approval",
         ),
     ] {
-        let lua_source = format!("local r = require('releash')\nreturn r.workflow{{ name = 'completion', description = 'test', main = r.command{{\n  command = 'true',\n  completion = {lua_value},\n}} }}");
+        let lua_source = format!("local r = require('releash')\nreturn r.workflow{{ description = 'test', main = r.command{{\n  command = 'true',\n  completion = {lua_value},\n}} }}");
         let yaml_bodies = [
             format!("  main:\n    command: 'true'\n    completion: {yaml_value}"),
             format!("  main:\n    sequence:\n      children:\n        - leaf:\n            command: 'true'\n            completion: {yaml_value}"),
             format!("  main:\n    fanout:\n      children:\n        - command: 'true'\n          completion: {yaml_value}"),
         ];
         for body in yaml_bodies {
-            let yaml_source = format!("name: completion\ndescription: test\nnodes:\n{body}\n");
+            let yaml_source = format!("\ndescription: test\nnodes:\n{body}\n");
             // When
             let yaml = diagnose_workflow_source(&yaml_source, None);
             let lua =
@@ -911,7 +919,7 @@ pub fn test_completion診断_全node種別でyamlとluaが同じ要求の有無�
     )
     .unwrap();
     for (yaml_kind, lua_kind) in [
-        ("session: {provider: claude, facets: {instruction: test}}", "r.session{ provider = r.provider.claude, facets = {instruction = f.instruction.test}, %COMPLETION% }"),
+        ("session: {provider: claude, facets: {instruction: test}}", "r.session{ provider = r.provider.claude, facets = {instruction = 'test'}, %COMPLETION% }"),
         ("command: 'true'", "r.command{ command = 'true', %COMPLETION% }"),
         ("fanout: {children: [{leaf: {command: 'true'}}]}", "r.fanout{ children = {r.child{node = r.command{name = 'leaf', command = 'true'}}}, %COMPLETION% }"),
         ("sequence: {children: [{leaf: {command: 'true'}}]}", "r.sequence{ children = {r.child{node = r.command{name = 'leaf', command = 'true'}}}, %COMPLETION% }"),
@@ -919,8 +927,8 @@ pub fn test_completion診断_全node種別でyamlとluaが同じ要求の有無�
         for required in [false, true] {
             let yaml_completion = if required { "\n    completion: {require: approval}" } else { "" };
             let lua_completion = if required { "completion = { require = r.completion.approval }" } else { "" };
-            let yaml_source = format!("name: completion\ndescription: test\nnodes:\n  main:\n    {yaml_kind}{yaml_completion}\n");
-            let lua_source = format!("local r = require('releash')\nlocal f = require('facets')\nreturn r.workflow{{ name = 'completion', description = 'test', main = {} }}", lua_kind.replace("%COMPLETION%", lua_completion));
+            let yaml_source = format!("\ndescription: test\nnodes:\n  main:\n    {yaml_kind}{yaml_completion}\n");
+            let lua_source = format!("local r = require('releash')\n\nreturn r.workflow{{ description = 'test', main = {} }}", lua_kind.replace("%COMPLETION%", lua_completion));
             // When
             let yaml = diagnose_workflow_source(&yaml_source, None);
             let lua = diagnose_lua_workflow_source("completion.lua", &lua_source, directory.path(), None);
@@ -946,14 +954,14 @@ pub fn test_隔離定義_yamlとluaの全node種別でmodeを受理する() {
     )
     .unwrap();
     for mode in ["shared", "isolated"] {
-        let yaml = format!("name: isolation\ndescription: test\nnodes:\n  main: {{worktree: {mode}, sequence: {{children: [group]}}}}\n  group: {{worktree: {mode}, fanout: {{children: [agent, check]}}}}\n  agent: {{worktree: {mode}, session: {{provider: codex, facets: {{instruction: test}}}}}}\n  check: {{worktree: {mode}, command: 'true'}}");
+        let yaml = format!("\ndescription: test\nnodes:\n  main: {{worktree: {mode}, sequence: {{children: [group]}}}}\n  group: {{worktree: {mode}, fanout: {{children: [agent, check]}}}}\n  agent: {{worktree: {mode}, session: {{provider: codex, facets: {{instruction: test}}}}}}\n  check: {{worktree: {mode}, command: 'true'}}");
         let lua = format!(
             r#"local r = require('releash')
-local f = require('facets')
-local agent = r.session{{name = 'agent', provider = r.provider.codex, facets = {{instruction = f.instruction.test}}, worktree = r.worktree.{mode}}}
+
+local agent = r.session{{name = 'agent', provider = r.provider.codex, facets = {{instruction = 'test'}}, worktree = r.worktree.{mode}}}
 local check = r.command{{name = 'check', command = 'true', worktree = r.worktree.{mode}}}
 local group = r.fanout{{name = 'group', worktree = r.worktree.{mode}, children = {{r.child{{node = agent}}, r.child{{node = check}}}}}}
-return r.workflow{{name = 'isolation', description = 'test', main = r.sequence{{worktree = r.worktree.{mode}, children = {{r.child{{node = group}}}}}}}}
+return r.workflow{{description = 'test', main = r.sequence{{worktree = r.worktree.{mode}, children = {{r.child{{node = group}}}}}}}}
 "#
         );
 
@@ -991,7 +999,8 @@ pub fn test_隔離定義_値域外のyaml値とluaの文字列や他のhandleを
     )
     .unwrap();
     for value in ["unknown", "42", "true", "[]", "{}", "null"] {
-        let source = format!("name: invalid\ndescription: test\nnodes:\n  main: {{command: 'true', worktree: {value}}}");
+        let source =
+            format!("\ndescription: test\nnodes:\n  main: {{command: 'true', worktree: {value}}}");
 
         // When
         let diagnosis = diagnose_workflow_source(&source, None);
@@ -1009,7 +1018,7 @@ pub fn test_隔離定義_値域外のyaml値とluaの文字列や他のhandleを
 
     // Given
     for value in ["'isolated'", "42", "true", "{}", "r.provider.codex"] {
-        let source = format!("local r = require('releash')\nreturn r.workflow{{name = 'invalid', description = 'test', main = r.command{{command = 'true', worktree = {value}}}}}");
+        let source = format!("local r = require('releash')\nreturn r.workflow{{description = 'test', main = r.command{{command = 'true', worktree = {value}}}}}");
 
         // When
         let diagnosis =
@@ -1030,7 +1039,7 @@ pub fn test_隔離定義_値域外のyaml値とluaの文字列や他のhandleを
 #[test]
 pub fn test_隔離定義_合成子とcontractなしsessionを経由してworktreeを参照する() {
     // Given
-    let yaml = "name: references\ndescription: test\nnodes:\n  main:\n    sequence:\n      children:\n        - seq\n        - report: {inputs: {path: seq.work.worktree.path, branch: seq.worktree.branch}}\n  seq: {worktree: isolated, sequence: {children: [work]}}\n  work: {worktree: isolated, session: {provider: codex, facets: {instruction: test}}}\n  report: {input: [path, branch], command: 'echo {{ path }}', env: {BRANCH: branch}}";
+    let yaml = "\ndescription: test\nnodes:\n  main:\n    sequence:\n      children:\n        - seq\n        - report: {inputs: {path: seq.work.worktree.path, branch: seq.worktree.branch}}\n  seq: {worktree: isolated, sequence: {children: [work]}}\n  work: {worktree: isolated, session: {provider: codex, facets: {instruction: test}}}\n  report: {input: [path, branch], command: 'echo {{ path }}', env: {BRANCH: branch}}";
     let directory = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(directory.path().join("instructions")).unwrap();
     std::fs::write(
@@ -1039,12 +1048,12 @@ pub fn test_隔離定義_合成子とcontractなしsessionを経由してworktre
     )
     .unwrap();
     let lua = r#"local r = require('releash')
-local f = require('facets')
-local work = r.session{name = 'work', provider = r.provider.codex, facets = {instruction = f.instruction.test}, worktree = r.worktree.isolated}
+
+local work = r.session{name = 'work', provider = r.provider.codex, facets = {instruction = 'test'}, worktree = r.worktree.isolated}
 local seq = r.sequence{name = 'seq', worktree = r.worktree.isolated, children = {r.child{node = work}}}
 local path = seq.work.worktree.path
 local branch = seq.worktree.branch
-return r.workflow{name = 'references', description = 'test', main = r.sequence{children = {r.child{node = seq}}}}
+return r.workflow{description = 'test', main = r.sequence{children = {r.child{node = seq}}}}
 "#;
 
     // When
@@ -1064,18 +1073,12 @@ return r.workflow{name = 'references', description = 'test', main = r.sequence{c
     }
 }
 pub(crate) mod tests {
+    use super::{diagnose_all, diagnose_directory, usage};
 
-    use releashd::test_support::integration::workflow::collect_all_facet_keys;
     use releashd::test_support::integration::workflow::definition_FacetRefs as FacetRefs;
-    use releashd::test_support::integration::workflow::diagnose_all;
-    use releashd::test_support::integration::workflow::diagnose_directory;
     use releashd::test_support::integration::workflow::diagnose_lua_workflow_source;
-    use releashd::test_support::integration::workflow::diagnose_workflow_facet_references;
     use releashd::test_support::integration::workflow::diagnose_workflow_source;
-    use releashd::test_support::integration::workflow::load_workflows_in_scope;
     use releashd::test_support::integration::workflow::CommandSpec;
-    use releashd::test_support::integration::workflow::DiagnosticReport;
-    use releashd::test_support::integration::workflow::DiagnosticScope;
     use releashd::test_support::integration::workflow::DiagnosticStage;
     use releashd::test_support::integration::workflow::FacetKind;
     use releashd::test_support::integration::workflow::NodeDefinition;
@@ -1084,7 +1087,6 @@ pub(crate) mod tests {
     use releashd::test_support::integration::workflow::Severity;
     use releashd::test_support::integration::workflow::WorkflowDefinitionContent as WorkflowDefinitionYaml;
     use releashd::test_support::integration::workflow::YamlSpanMap;
-    use std::collections::HashSet;
     use std::path::Path;
 
     use releashd::test_support::integration::workflow::FanoutSpec;
@@ -1106,26 +1108,6 @@ pub(crate) mod tests {
             name: name.to_string(),
             kind: NodeKind::Session(SessionSpec {
                 facets,
-                ..Default::default()
-            }),
-            ..NodeDefinition::default()
-        }
-    }
-
-    fn make_session_node(
-        name: &str,
-        policy: Option<&str>,
-        knowledge: &[&str],
-        instruction: Option<&str>,
-    ) -> NodeDefinition {
-        NodeDefinition {
-            name: name.to_string(),
-            kind: NodeKind::Session(SessionSpec {
-                facets: FacetRefs {
-                    policy: policy.map(str::to_string),
-                    knowledge: knowledge.iter().map(|key| (*key).to_string()).collect(),
-                    instruction: instruction.map(str::to_string),
-                },
                 ..Default::default()
             }),
             ..NodeDefinition::default()
@@ -1172,14 +1154,18 @@ pub(crate) mod tests {
     }
 
     fn setup_facet(dir: &Path, kind: &str, key: &str, content: &str) {
-        let facet_dir = dir.join(kind);
-        fs::create_dir_all(&facet_dir).unwrap();
-        fs::write(facet_dir.join(format!("{key}.md")), content).unwrap();
+        let path = if kind == "policies" && key == "coding" {
+            dir.join("facets/policies/coding.md")
+        } else {
+            dir.join(key)
+        };
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
     }
 
     fn permission_yaml(permission: &str) -> String {
         format!(
-            r#"name: permission
+            r#"
 description: permission contract
 nodes:
   main:
@@ -1195,10 +1181,10 @@ nodes:
     fn permission_lua(permission: &str) -> String {
         format!(
             r#"local r = require("releash")
-local f = require("facets")
+
 return r.workflow{{
-  name = "permission", description = "permission contract",
-  main = r.session{{ provider = r.provider.claude, permission = "{permission}", facets = {{ instruction = f.instruction.test }} }},
+  description = "permission contract",
+  main = r.session{{ provider = r.provider.claude, permission = "{permission}", facets = {{ instruction = 'test' }} }},
 }}
 "#
         )
@@ -1207,10 +1193,10 @@ return r.workflow{{
     fn permission_lua_value(permission: &str) -> String {
         format!(
             r#"local r = require("releash")
-local f = require("facets")
+
 return r.workflow{{
-  name = "permission", description = "permission contract",
-  main = r.session{{ provider = r.provider.claude, permission = {permission}, facets = {{ instruction = f.instruction.test }} }},
+  description = "permission contract",
+  main = r.session{{ provider = r.provider.claude, permission = {permission}, facets = {{ instruction = 'test' }} }},
 }}
 "#
         )
@@ -1218,7 +1204,7 @@ return r.workflow{{
 
     fn inline_child_permission_yaml(permission: &str) -> String {
         format!(
-            r#"name: permission
+            r#"
 description: permission contract
 nodes:
   main:
@@ -1235,7 +1221,7 @@ nodes:
 
     fn named_inline_child_permission_yaml(permission: &str) -> String {
         format!(
-            r#"name: permission
+            r#"
 description: permission contract
 nodes:
   main:
@@ -1254,10 +1240,10 @@ nodes:
     fn inline_child_permission_lua(permission: &str) -> String {
         format!(
             r#"local r = require("releash")
-local f = require("facets")
-local child = r.session{{ provider = r.provider.claude, permission = "{permission}", facets = {{ instruction = f.instruction.test }} }}
+
+local child = r.session{{ provider = r.provider.claude, permission = "{permission}", facets = {{ instruction = 'test' }} }}
 return r.workflow{{
-  name = "permission", description = "permission contract",
+  description = "permission contract",
   main = r.sequence{{ children = {{ r.child{{ node = child }} }} }},
 }}
 "#
@@ -1457,660 +1443,24 @@ return r.workflow{{
     }
 
     #[test]
-    pub fn test_診断_指定directory経路はbuiltin_workflowを列挙しない() {
+    fn test_指定ディレクトリ_参照したファイルだけを診断する() {
         // Given
         let tmp = TempDir::new().unwrap();
-        fs::write(
-            tmp.path().join("custom.yml"),
-            r#"name: custom
-description: custom workflow
-nodes:
-  main:
-    command: printf ok
-"#,
-        )
-        .unwrap();
-        let builtin_names: HashSet<_> =
-            releashd::test_support::integration::workflow::list_builtin_workflows()
-                .into_iter()
-                .map(|summary| summary.name)
-                .collect();
-
-        // When
-        let directory_report = diagnose_directory(tmp.path()).unwrap();
-        let all_report = diagnose_all(tmp.path(), tmp.path()).unwrap();
-
-        // Then
-        assert!(directory_report
-            .workflow_summaries
-            .keys()
-            .all(|name| !builtin_names.contains(name)));
-        assert!(directory_report.items.iter().all(|item| item
-            .workflow_name
-            .as_ref()
-            .is_none_or(|name| !builtin_names.contains(name))));
-
-        assert!(all_report
-            .workflow_summaries
-            .keys()
-            .any(|name| builtin_names.contains(name)));
-        assert!(all_report.items.iter().any(|item| item
-            .workflow_name
-            .as_ref()
-            .is_some_and(|name| builtin_names.contains(name))));
-    }
-
-    #[test]
-    pub fn test_診断_指定directory経路は参照されないfacetを列挙しない() {
-        // Given
-        let tmp = TempDir::new().unwrap();
-        setup_facet(tmp.path(), "policies", "unused", "unused policy");
-        fs::write(
-            tmp.path().join("custom.yml"),
-            r#"name: custom
-description: custom workflow
-nodes:
-  main:
-    command: printf ok
-"#,
-        )
-        .unwrap();
-
+        fs::write(tmp.path().join("simple.yml"),"description: custom\nnodes:\n  main: {session: {provider: codex, facets: {policy: custom, instruction: missing, knowledge: [../bad, facets/policies/coding.md]}}}").unwrap();
+        fs::write(tmp.path().join("custom"), "{{ bad ref }}").unwrap();
+        fs::write(tmp.path().join("unused"), "unused").unwrap();
         // When
         let report = diagnose_directory(tmp.path()).unwrap();
-
         // Then
-        assert!(!report.facet_summaries.contains_key("policy/unused"));
-        assert!(report
-            .items
-            .iter()
-            .all(|item| item.facet_key.as_deref() != Some("unused")));
-    }
-
-    #[test]
-    pub fn test_診断_指定directory経路はfacets配下の参照済みcustom_facetを判定対象に含める() {
-        // Given
-        let tmp = TempDir::new().unwrap();
-        setup_facet(
-            &tmp.path().join("facets"),
-            "instructions",
-            "custom-instruction",
-            "custom instruction",
-        );
-        let workflow = WorkflowDefinitionYaml {
-            name: "canonical-custom-facet".to_string(),
-            description: "canonical custom facet diagnostic".to_string(),
-            entry: "main".to_string(),
-            schemas: Default::default(),
-            nodes: vec![make_node("main", Some("custom-instruction"))],
-        };
-        save_workflow_yaml(tmp.path(), &workflow);
-
-        // When
-        let report = diagnose_directory(tmp.path()).unwrap();
-
-        // Then
-        assert!(!report.items.iter().any(|item| {
-            item.code == "FAC002" && item.facet_key.as_deref() == Some("custom-instruction")
-        }));
-        assert!(report
-            .facet_summaries
-            .contains_key("instruction/custom-instruction"));
-        assert!(report
-            .facet_usage
-            .contains_key("instruction/custom-instruction"));
-    }
-
-    #[test]
-    pub fn test_診断_指定directory経路はfacets配下のdisk本文をbuiltinより優先する() {
-        // Given
-        let tmp = TempDir::new().unwrap();
-        let builtin_instruction =
-            releashd::test_support::integration::workflow::list_builtin_facet_keys(
-                FacetKind::Instruction,
-            )[0]
-            .to_string();
-        setup_facet(
-            &tmp.path().join("facets"),
-            "instructions",
-            &builtin_instruction,
-            "{{ bad ref }}",
-        );
-        let workflow = WorkflowDefinitionYaml {
-            name: "builtin-override".to_string(),
-            description: "disk facet overrides builtin".to_string(),
-            entry: "main".to_string(),
-            schemas: Default::default(),
-            nodes: vec![make_node("main", Some(&builtin_instruction))],
-        };
-        save_workflow_yaml(tmp.path(), &workflow);
-
-        // When
-        let report = diagnose_directory(tmp.path()).unwrap();
-
-        // Then
-        assert!(report.items.iter().any(|item| {
-            item.code == "FAC003" && item.facet_key.as_deref() == Some(&builtin_instruction)
-        }));
-    }
-
-    #[test]
-    pub fn test_診断_指定directory経路は不正参照があっても他のcustomとbuiltin_facetを保持する() {
-        // Given
-        let tmp = TempDir::new().unwrap();
-        setup_facet(
-            &tmp.path().join("facets"),
-            "instructions",
-            "custom-instruction",
-            "{{ bad ref }}",
-        );
-        let builtin_knowledge =
-            releashd::test_support::integration::workflow::list_builtin_facet_keys(
-                FacetKind::Knowledge,
-            )[0]
-            .to_string();
-        let workflow = WorkflowDefinitionYaml {
-            name: "mixed-references".to_string(),
-            description: "mixed valid and invalid references".to_string(),
-            entry: "main".to_string(),
-            schemas: Default::default(),
-            nodes: vec![make_session_node(
-                "main",
-                Some("Bad.Key"),
-                &[&builtin_knowledge],
-                Some("custom-instruction"),
-            )],
-        };
-        save_workflow_yaml(tmp.path(), &workflow);
-
-        // When
-        let report = diagnose_directory(tmp.path()).unwrap();
-
-        // Then
-        assert!(report
-            .items
-            .iter()
-            .any(|item| { item.code == "FAC002" && item.facet_key.as_deref() == Some("Bad.Key") }));
-        for valid_key in [&builtin_knowledge, "custom-instruction"] {
-            assert!(!report.items.iter().any(|item| {
-                item.code == "FAC002" && item.facet_key.as_deref() == Some(valid_key)
-            }));
+        assert_eq!(report.workflows.len(), 2);
+        assert_eq!(report.workflows[1].hidden_by, report.workflows[0].files);
+        assert_eq!(report.facets.len(), 2);
+        assert_eq!(report.facets[0].path.as_str(), "custom");
+        assert_eq!(report.facets[0].summary.error_count, 1);
+        for code in ["FAC001", "FAC002", "FAC003", "FAC000"] {
+            assert!(report.items.iter().any(|i| i.code == code), "{report:?}");
         }
-        assert!(report
-            .facet_summaries
-            .contains_key("instruction/custom-instruction"));
-        assert!(report
-            .facet_usage
-            .contains_key("instruction/custom-instruction"));
-        assert!(report.items.iter().any(|item| {
-            item.code == "FAC003" && item.facet_key.as_deref() == Some("custom-instruction")
-        }));
-        assert!(report.items.iter().any(|item| {
-            item.code == "FAC000" && item.facet_key.as_deref() == Some(&builtin_knowledge)
-        }));
     }
-
-    #[test]
-    pub fn test_診断_指定directory経路は一部inventoryのio失敗を返す() {
-        // Given
-        let tmp = TempDir::new().unwrap();
-        let facets_dir = tmp.path().join("facets");
-        fs::create_dir_all(&facets_dir).unwrap();
-        fs::write(facets_dir.join("policies"), "not a directory").unwrap();
-        setup_facet(&facets_dir, "knowledge", "known", "{{ bad ref }}");
-        let workflow = WorkflowDefinitionYaml {
-            name: "broken-inventory".to_string(),
-            description: "one broken facet inventory".to_string(),
-            entry: "main".to_string(),
-            schemas: Default::default(),
-            nodes: vec![make_session_node(
-                "main",
-                Some("custom-policy"),
-                &["known"],
-                None,
-            )],
-        };
-        save_workflow_yaml(tmp.path(), &workflow);
-        // When
-        let result = diagnose_directory(tmp.path());
-        // Then
-        assert!(matches!(
-            result,
-            Err(releashd::test_support::integration::workflow::StorageError::FacetResolution(_))
-        ));
-    }
-
-    #[test]
-    pub fn test_診断_指定directory経路は不正keyと同居するknowledge_facetを保持する() {
-        // Given
-        let tmp = TempDir::new().unwrap();
-        setup_facet(tmp.path(), "knowledge", "team-guide", "{{ bad ref }}");
-        let workflow = WorkflowDefinitionYaml {
-            name: "mixed-knowledge".to_string(),
-            description: "valid knowledge and invalid instruction".to_string(),
-            entry: "main".to_string(),
-            schemas: Default::default(),
-            nodes: vec![make_session_node(
-                "main",
-                None,
-                &["team-guide"],
-                Some("setup.v2"),
-            )],
-        };
-        save_workflow_yaml(tmp.path(), &workflow);
-
-        // When
-        let report = diagnose_directory(tmp.path()).unwrap();
-
-        // Then
-        let missing_refs = report
-            .items
-            .iter()
-            .filter(|item| item.code == "FAC002")
-            .collect::<Vec<_>>();
-        assert_eq!(missing_refs.len(), 1);
-        assert_eq!(missing_refs[0].facet_key.as_deref(), Some("setup.v2"));
-        assert!(report.facet_summaries.contains_key("knowledge/team-guide"));
-        assert!(report.facet_usage.contains_key("knowledge/team-guide"));
-        assert!(report.items.iter().any(|item| {
-            item.code == "FAC003" && item.facet_key.as_deref() == Some("team-guide")
-        }));
-    }
-
-    #[test]
-    pub fn test_診断_指定directory経路のfac002集合はall_available経路と一致する() {
-        // Given
-        let tmp = TempDir::new().unwrap();
-        setup_facet(
-            tmp.path(),
-            "instructions",
-            "real-instruction",
-            "{{ bad ref }}",
-        );
-        let workflow = WorkflowDefinitionYaml {
-            name: "scope-parity".to_string(),
-            description: "facet reference parity".to_string(),
-            entry: "main".to_string(),
-            schemas: Default::default(),
-            nodes: vec![make_session_node(
-                "main",
-                Some("-bad"),
-                &[],
-                Some("real-instruction"),
-            )],
-        };
-        save_workflow_yaml(tmp.path(), &workflow);
-
-        // When
-        let directory_report = diagnose_directory(tmp.path()).unwrap();
-        let all_available_report = diagnose_all(tmp.path(), tmp.path()).unwrap();
-        let fac002_keys = |report: &DiagnosticReport| {
-            report
-                .items
-                .iter()
-                .filter(|item| item.code == "FAC002")
-                .filter_map(|item| item.facet_key.clone())
-                .collect::<HashSet<_>>()
-        };
-
-        // Then
-        assert_eq!(
-            fac002_keys(&directory_report),
-            fac002_keys(&all_available_report)
-        );
-        assert_eq!(
-            fac002_keys(&directory_report),
-            HashSet::from(["-bad".to_string()])
-        );
-        assert!(directory_report
-            .facet_summaries
-            .contains_key("instruction/real-instruction"));
-        assert!(directory_report
-            .facet_usage
-            .contains_key("instruction/real-instruction"));
-        assert!(directory_report.items.iter().any(|item| {
-            item.code == "FAC003" && item.facet_key.as_deref() == Some("real-instruction")
-        }));
-    }
-
-    #[test]
-    pub fn test_診断_指定directory経路は直下inventory破損時は失敗を返す() {
-        // Given
-        let tmp = TempDir::new().unwrap();
-        fs::write(tmp.path().join("policies"), "not a directory").unwrap();
-        setup_facet(tmp.path(), "knowledge", "known", "{{ bad ref }}");
-        let workflow = WorkflowDefinitionYaml {
-            name: "cross-kind-degrade".to_string(),
-            description: "broken policy inventory and healthy knowledge".to_string(),
-            entry: "main".to_string(),
-            schemas: Default::default(),
-            nodes: vec![make_session_node(
-                "main",
-                Some("custom-policy"),
-                &["known"],
-                None,
-            )],
-        };
-        save_workflow_yaml(tmp.path(), &workflow);
-        // When
-        let result = diagnose_directory(tmp.path());
-        // Then
-        assert!(matches!(
-            result,
-            Err(releashd::test_support::integration::workflow::StorageError::FacetResolution(_))
-        ));
-    }
-
-    #[test]
-    pub fn test_診断_指定directory経路で実体のない参照facetをfac002にする() {
-        // Given
-        let tmp = TempDir::new().unwrap();
-        let workflow = WorkflowDefinitionYaml {
-            name: "missing-facet".to_string(),
-            description: "missing facet reference".to_string(),
-            entry: "main".to_string(),
-            schemas: Default::default(),
-            nodes: vec![make_session_node("main", Some("missing-policy"), &[], None)],
-        };
-        save_workflow_yaml(tmp.path(), &workflow);
-
-        // When
-        let report = diagnose_directory(tmp.path()).unwrap();
-        let item = report
-            .items
-            .iter()
-            .find(|item| {
-                item.code == "FAC002" && item.facet_key.as_deref() == Some("missing-policy")
-            })
-            .expect("missing Facet reference must produce FAC002");
-
-        // Then
-        assert_eq!(item.severity, Severity::Error);
-        assert_eq!(item.stage, DiagnosticStage::Resolve);
-        assert_eq!(item.workflow_name.as_deref(), Some("missing-facet"));
-        assert_eq!(item.node_name.as_deref(), Some("main"));
-        assert_eq!(item.facet_key.as_deref(), Some("missing-policy"));
-        assert_eq!(item.facet_kind.as_deref(), Some("policy"));
-        assert_eq!(item.field.as_deref(), Some("policy"));
-        assert!(item.message.contains("missing-policy"));
-        let usage = report.facet_usage.get("policy/missing-policy").unwrap();
-        assert_eq!(usage.len(), 1);
-        assert_eq!(usage[0].workflow_name, "missing-facet");
-        assert_eq!(usage[0].node_name, "main");
-        assert_eq!(usage[0].slot, "policy");
-    }
-
-    #[test]
-    pub fn test_診断_指定directory経路はfacet本文の不正template構文をfac003にする() {
-        // Given
-        let tmp = TempDir::new().unwrap();
-        setup_facet(
-            &tmp.path().join("facets"),
-            "instructions",
-            "invalid-template",
-            "{{ bad ref }}",
-        );
-        let workflow = WorkflowDefinitionYaml {
-            name: "facet-syntax".to_string(),
-            description: "invalid Facet template syntax".to_string(),
-            entry: "main".to_string(),
-            schemas: Default::default(),
-            nodes: vec![make_node("main", Some("invalid-template"))],
-        };
-        save_workflow_yaml(tmp.path(), &workflow);
-
-        // When
-        let report = diagnose_directory(tmp.path()).unwrap();
-
-        // Then
-        assert!(report.items.iter().any(|item| {
-            item.code == "FAC003" && item.facet_key.as_deref() == Some("invalid-template")
-        }));
-        assert!(
-            report
-                .facet_summaries
-                .get("instruction/invalid-template")
-                .unwrap()
-                .error_count
-                > 0
-        );
-    }
-
-    #[test]
-    pub fn test_診断_指定directory経路はworkflow文脈と不整合なfacet本文をwfr003にする() {
-        // Given
-        let tmp = TempDir::new().unwrap();
-        setup_facet(
-            &tmp.path().join("facets"),
-            "instructions",
-            "invalid-reference",
-            "Use {{ missing_node }}",
-        );
-        let workflow = WorkflowDefinitionYaml {
-            name: "facet-reference".to_string(),
-            description: "invalid Facet template reference".to_string(),
-            entry: "main".to_string(),
-            schemas: Default::default(),
-            nodes: vec![make_node("main", Some("invalid-reference"))],
-        };
-        save_workflow_yaml(tmp.path(), &workflow);
-
-        // When
-        let report = diagnose_directory(tmp.path()).unwrap();
-
-        // Then
-        assert!(report.items.iter().any(|item| {
-            item.code == "WFR003"
-                && item.workflow_name.as_deref() == Some("facet-reference")
-                && item.node_name.as_deref() == Some("main")
-                && item.facet_key.as_deref() == Some("invalid-reference")
-        }));
-        assert!(
-            report
-                .facet_summaries
-                .get("instruction/invalid-reference")
-                .unwrap()
-                .error_count
-                > 0
-        );
-    }
-
-    #[test]
-    pub fn test_診断_指定directory経路は直下の参照済みcustom_facetを判定対象に含める() {
-        // Given
-        let tmp = TempDir::new().unwrap();
-        setup_facet(
-            tmp.path(),
-            "instructions",
-            "custom-instruction",
-            "custom instruction",
-        );
-        let workflow = WorkflowDefinitionYaml {
-            name: "custom-facet".to_string(),
-            description: "custom facet diagnostic".to_string(),
-            entry: "main".to_string(),
-            schemas: Default::default(),
-            nodes: vec![make_node("main", Some("custom-instruction"))],
-        };
-        save_workflow_yaml(tmp.path(), &workflow);
-
-        // When
-        let report = diagnose_directory(tmp.path()).unwrap();
-
-        // Then
-        assert!(!report.items.iter().any(|item| {
-            item.code == "FAC002" && item.facet_key.as_deref() == Some("custom-instruction")
-        }));
-        assert!(report
-            .facet_summaries
-            .contains_key("instruction/custom-instruction"));
-        assert!(report
-            .facet_usage
-            .contains_key("instruction/custom-instruction"));
-    }
-
-    #[test]
-    pub fn test_診断_指定directory経路は参照済みbuiltin_facetを判定対象に含める() {
-        // Given
-        let tmp = TempDir::new().unwrap();
-        let builtin_instruction =
-            releashd::test_support::integration::workflow::list_builtin_facet_keys(
-                FacetKind::Instruction,
-            )[0]
-            .to_string();
-        let workflow = WorkflowDefinitionYaml {
-            name: "builtin-facet".to_string(),
-            description: "builtin facet diagnostic".to_string(),
-            entry: "main".to_string(),
-            schemas: Default::default(),
-            nodes: vec![make_node("main", Some(&builtin_instruction))],
-        };
-        save_workflow_yaml(tmp.path(), &workflow);
-
-        // When
-        let report = diagnose_directory(tmp.path()).unwrap();
-
-        // Then
-        assert!(!report.items.iter().any(|item| {
-            item.code == "FAC002" && item.facet_key.as_deref() == Some(&builtin_instruction)
-        }));
-        assert!(report.items.iter().any(|item| {
-            item.code == "FAC000"
-                && item.facet_kind.as_deref() == Some("instruction")
-                && item.facet_key.as_deref() == Some(&builtin_instruction)
-        }));
-    }
-
-    #[test]
-    pub fn test_診断_指定directoryで不正permission宣言がwfs002になる() {
-        // Given
-        let tmp = TempDir::new().unwrap();
-        fs::write(
-            tmp.path().join("permission.yml"),
-            permission_yaml("unknown"),
-        )
-        .unwrap();
-
-        // When
-        let report = diagnose_directory(tmp.path()).unwrap();
-        let item = report
-            .items
-            .iter()
-            .find(|item| item.code == "WFS002")
-            .expect("WFS002 diagnostic");
-
-        // Then
-        assert_eq!(item.stage, DiagnosticStage::ParseShape);
-        assert_eq!(item.field.as_deref(), Some("permission"));
-        assert_eq!(item.span.as_ref().unwrap().start_line, 7);
-    }
-
-    #[test]
-    pub fn collect_all_facet_keys_preserves_healthy_kinds_when_one_inventory_fails() {
-        // Given
-        let tmp = TempDir::new().unwrap();
-        fs::write(tmp.path().join("policies"), "not a directory").unwrap();
-        setup_facet(tmp.path(), "knowledge", "known", "known content");
-        // When
-        let result = collect_all_facet_keys(tmp.path());
-        // Then
-        assert!(result.is_err());
-    }
-
-    #[test]
-    pub fn test_参照診断_参照しない種類のファセット一覧が壊れていても成功する() {
-        // Given
-        let tmp = TempDir::new().unwrap();
-        fs::write(tmp.path().join("policies"), "not a directory").unwrap();
-        setup_facet(tmp.path(), "knowledge", "known", "known content");
-        let workflow = WorkflowDefinitionYaml {
-            name: "knowledge-only".to_string(),
-            description: "knowledge-only diagnostic".to_string(),
-            nodes: vec![NodeDefinition {
-                name: "main".to_string(),
-                kind: NodeKind::Session(SessionSpec {
-                    facets: FacetRefs {
-                        knowledge: vec!["known".to_string()],
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                }),
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-
-        // When
-        let diagnostics =
-            diagnose_workflow_facet_references(&Default::default(), &workflow, tmp.path()).unwrap();
-
-        // Then
-        assert!(diagnostics.is_empty());
-    }
-
-    #[test]
-    pub fn test_参照診断_参照する種類のファセット一覧を読めないと入出力エラーを返す() {
-        // Given
-        let tmp = TempDir::new().unwrap();
-        fs::write(tmp.path().join("policies"), "not a directory").unwrap();
-        let workflow = WorkflowDefinitionYaml {
-            name: "custom-policy".to_string(),
-            description: "custom policy diagnostic".to_string(),
-            nodes: vec![NodeDefinition {
-                name: "main".to_string(),
-                kind: NodeKind::Session(SessionSpec {
-                    facets: FacetRefs {
-                        policy: Some("custom-policy".to_string()),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                }),
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-
-        // When
-        let error = diagnose_workflow_facet_references(&Default::default(), &workflow, tmp.path())
-            .unwrap_err();
-
-        // Then
-        assert!(matches!(
-            error,
-            releashd::test_support::integration::workflow::FacetError::Io(_)
-        ));
-    }
-
-    #[test]
-    pub fn test_参照診断_組み込みファセットなら一覧を読めなくても成功する() {
-        // Given
-        let tmp = TempDir::new().unwrap();
-        fs::write(tmp.path().join("knowledge"), "not a directory").unwrap();
-        let workflow = WorkflowDefinitionYaml {
-            name: "builtin-knowledge".to_string(),
-            description: "builtin knowledge diagnostic".to_string(),
-            nodes: vec![NodeDefinition {
-                name: "main".to_string(),
-                kind: NodeKind::Session(SessionSpec {
-                    facets: FacetRefs {
-                        knowledge: vec!["releash-thread-cli".to_string()],
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                }),
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-
-        // When
-        let diagnostics =
-            diagnose_workflow_facet_references(&Default::default(), &workflow, tmp.path()).unwrap();
-
-        // Then
-        assert!(diagnostics.is_empty());
-    }
-
     fn fixture_dir(kind: &str) -> std::path::PathBuf {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("src/adaptor/gateway/workflow/fixtures")
@@ -2219,7 +1569,8 @@ nodes:
             let filename = path.file_name().and_then(|name| name.to_str()).unwrap();
             let expected_code = filename.split('_').next().unwrap();
             let source = fs::read_to_string(&path).unwrap();
-            let diagnosis = diagnose_workflow_source(&source, Some(filename));
+            let diagnosis =
+                diagnose_workflow_source(&source, path.file_stem().and_then(|s| s.to_str()));
             let matching = diagnosis
                 .diagnostics
                 .iter()
@@ -2252,7 +1603,7 @@ nodes:
             assert!(
                 matches!(
                     load_error,
-                    releashd::test_support::integration::workflow::StorageError::Diagnostics(ref items)
+                    releashd::test_support::integration::workflow::WorkflowError::Diagnostics(ref items)
                         if items.iter().any(|item| item.code == expected_code)
                 ),
                 "loader rejection for {} did not preserve expected code {expected_code}: {load_error:?}",
@@ -2269,7 +1620,7 @@ nodes:
         fs::write(
             wf_dir.join("file-stem.yml"),
             r#"
-name: yaml-name
+
 description: invalid workflow with mismatched name
 nodes:
   main:
@@ -2283,10 +1634,12 @@ nodes:
         .unwrap();
 
         // When
-        let report = diagnose_all(wf_dir, wf_dir).unwrap();
+        let report = diagnose_all(wf_dir).unwrap();
         let summary = report
-            .workflow_summaries
-            .get("file-stem")
+            .workflows
+            .iter()
+            .find(|row| row.name == "file-stem")
+            .map(|row| &row.summary)
             .expect("invalid workflow summary must use file stem");
         let items = report
             .items
@@ -2326,14 +1679,16 @@ nodes:
         save_workflow_yaml(wf_dir, &wf);
 
         // When
-        let report = diagnose_all(wf_dir, wf_dir).unwrap();
+        let report = diagnose_all(wf_dir).unwrap();
         for reference in ["missing_node", "item"] {
             assert!(
                 report.items.iter().any(|item| item.code == "WFR003"
                     && item.workflow_name.as_deref() == Some("semantic-template")
                     && item.node_name.as_deref() == Some("main")
-                    && item.facet_key.as_deref() == Some("bad")
-                    && item.field.as_deref() == Some("content")
+                    && item.facet.as_ref().is_some_and(|facet| facet.kind
+                        == FacetKind::Instruction
+                        && facet.path == "bad")
+                    && item.field.as_deref() == Some("instruction")
                     && item.message.contains(reference)
                     && item.span.is_some()),
                 "expected semantic facet diagnostic for '{reference}', got: {:?}",
@@ -2341,18 +1696,24 @@ nodes:
             );
         }
         let workflow_summary = report
-            .workflow_summaries
-            .get("semantic-template")
+            .workflows
+            .iter()
+            .find(|row| row.name == "semantic-template")
+            .map(|row| &row.summary)
             .expect("semantic facet errors must count toward workflow summary");
         // Then
         assert!(workflow_summary.error_count >= 2);
-        let facet_summary = report
-            .facet_summaries
-            .get("instruction/bad")
-            .expect("semantic facet errors must count toward facet summary");
-        assert!(facet_summary.error_count >= 2);
+        assert_eq!(
+            report
+                .facets
+                .iter()
+                .find(|f| f.path.as_str() == "bad")
+                .unwrap()
+                .summary
+                .error_count,
+            0
+        );
     }
-
     #[test]
     pub fn invalid_rule_span_points_to_specific_rule_field() {
         let source =
@@ -2400,7 +1761,7 @@ nodes:
         fs::write(wf_dir.join("broken.yml"), "invalid: yaml: [[[").unwrap();
 
         // When
-        let report = diagnose_all(&wf_dir, &wf_dir).unwrap();
+        let report = diagnose_all(&wf_dir).unwrap();
         // Then
         assert!(
             report
@@ -2438,7 +1799,7 @@ nodes:
         save_workflow_yaml(wf_dir, &wf);
 
         // When
-        let report = diagnose_all(wf_dir, wf_dir).unwrap();
+        let report = diagnose_all(wf_dir).unwrap();
         let missing = report
             .items
             .iter()
@@ -2447,8 +1808,9 @@ nodes:
         // Then
         assert_eq!(missing.workflow_name.as_deref(), Some("test-wf"));
         assert_eq!(missing.node_name.as_deref(), Some("main"));
-        assert_eq!(missing.facet_key.as_deref(), Some("missing-knowledge"));
-        assert_eq!(missing.facet_kind.as_deref(), Some("knowledge"));
+        let facet = missing.facet.as_ref().unwrap();
+        assert_eq!(facet.path, "missing-knowledge");
+        assert_eq!(facet.kind, FacetKind::Knowledge);
         assert_eq!(missing.field.as_deref(), Some("knowledge"));
         assert!(missing.message.contains("missing-knowledge"));
     }
@@ -2478,7 +1840,7 @@ nodes:
         save_workflow_yaml(wf_dir, &wf);
 
         // When
-        let report = diagnose_all(wf_dir, wf_dir).unwrap();
+        let report = diagnose_all(wf_dir).unwrap();
         // Then
         assert!(
             report.items.iter().any(|i| i.severity == Severity::Error
@@ -2511,7 +1873,7 @@ nodes:
         save_workflow_yaml(wf_dir, &wf);
 
         // When
-        let report = diagnose_all(wf_dir, wf_dir).unwrap();
+        let report = diagnose_all(wf_dir).unwrap();
         // Then
         assert!(
             report.items.iter().any(|i| i.severity == Severity::Error
@@ -2548,7 +1910,7 @@ nodes:
         save_workflow_yaml(wf_dir, &wf);
 
         // When
-        let report = diagnose_all(wf_dir, wf_dir).unwrap();
+        let report = diagnose_all(wf_dir).unwrap();
         // Then
         assert!(
             report.items.iter().any(|i| i.severity == Severity::Error
@@ -2602,12 +1964,15 @@ nodes:
         save_workflow_yaml(wf_dir, &wf);
 
         // When
-        let report = diagnose_all(wf_dir, wf_dir).unwrap();
+        let report = diagnose_all(wf_dir).unwrap();
         // Then
         assert!(
-            !report.facet_usage.contains_key("contracts/input-contract"),
+            !report
+                .facets
+                .iter()
+                .any(|f| f.path.as_str() == "input-contract"),
             "schemas Contract must not be tracked as facet usage: {:?}",
-            report.facet_usage
+            report.facets
         );
     }
 
@@ -2639,7 +2004,7 @@ nodes:
         save_workflow_yaml(wf_dir, &wf);
 
         // When
-        let report = diagnose_all(wf_dir, wf_dir).unwrap();
+        let report = diagnose_all(wf_dir).unwrap();
         // Then
         assert!(
             report.items.iter().any(|i| i.severity == Severity::Error
@@ -2685,7 +2050,7 @@ nodes:
         save_workflow_yaml(wf_dir, &wf);
 
         // When
-        let report = diagnose_all(wf_dir, wf_dir).unwrap();
+        let report = diagnose_all(wf_dir).unwrap();
         let rule_target_errors = report
             .items
             .iter()
@@ -2738,7 +2103,7 @@ nodes:
         save_workflow_yaml(wf_dir, &wf);
 
         // When
-        let report = diagnose_all(wf_dir, wf_dir).unwrap();
+        let report = diagnose_all(wf_dir).unwrap();
         // Then
         assert!(
             report.items.iter().any(|i| i.code == "WFC001"
@@ -2772,7 +2137,7 @@ nodes:
         save_workflow_yaml(wf_dir, &wf);
 
         // When
-        let report = diagnose_all(wf_dir, wf_dir).unwrap();
+        let report = diagnose_all(wf_dir).unwrap();
         // Then
         for node_name in ["node2", "node3"] {
             assert!(
@@ -2793,7 +2158,7 @@ nodes:
         let wf_dir = tmp.path();
 
         // When
-        let report = diagnose_all(wf_dir, wf_dir).unwrap();
+        let report = diagnose_all(wf_dir).unwrap();
         // Then
         assert!(report
             .items
@@ -2808,7 +2173,7 @@ nodes:
         let wf_dir = tmp.path();
 
         // When
-        let report = diagnose_all(wf_dir, wf_dir).unwrap();
+        let report = diagnose_all(wf_dir).unwrap();
         let errors: Vec<_> = report
             .items
             .iter()
@@ -2828,7 +2193,7 @@ nodes:
         let wf_dir = tmp.path();
 
         // When
-        let report = diagnose_all(wf_dir, wf_dir).unwrap();
+        let report = diagnose_all(wf_dir).unwrap();
         // Then
         assert!(report
             .items
@@ -2852,26 +2217,53 @@ nodes:
         save_workflow_yaml(wf_dir, &wf);
 
         // When
-        let report = diagnose_all(wf_dir, wf_dir).unwrap();
+        let report = diagnose_all(wf_dir).unwrap();
         // Then
         assert!(report.items.iter().any(|i| i.severity == Severity::Error
-            && i.facet_key.as_deref() == Some("bad")
+            && i.facet.as_ref().is_some_and(|facet| facet.path == "bad")
             && i.message.contains("未定義のテンプレート変数 '{{spec..b}}'")));
     }
 
     #[test]
-    pub fn diagnose_request_reference_ok() {
+    pub fn test_ファセット診断_宣言した入力を本文で参照すると定義とファセットにエラーがない() {
         // Given
         let tmp = TempDir::new().unwrap();
         let wf_dir = tmp.path();
-        setup_facet(wf_dir, "instructions", "good", "Request: {{ request }}");
+        setup_facet(wf_dir, "instructions", "good", "Request: {{ task }}");
+        fs::write(
+            wf_dir.join("good-template.yml"),
+            r#"description: test
+nodes:
+  main:
+    sequence:
+      children:
+        - work:
+            inputs: { task: request }
+  work:
+    input: [task]
+    session:
+      provider: claude
+      facets: { instruction: good }
+"#,
+        )
+        .unwrap();
 
         // When
-        let report = diagnose_all(wf_dir, wf_dir).unwrap();
+        let report = diagnose_all(wf_dir).unwrap();
+
         // Then
-        assert!(!report.items.iter().any(|i| i.severity == Severity::Error
-            && i.facet_key.as_deref() == Some("good")
-            && i.message.contains("未定義のテンプレート変数")));
+        let workflow = report
+            .workflows
+            .iter()
+            .find(|workflow| workflow.name == "good-template")
+            .expect("good-template must be diagnosed");
+        assert_eq!(workflow.summary.error_count, 0, "{:?}", report.items);
+        let good = report
+            .facets
+            .iter()
+            .find(|facet| facet.path.as_str() == "good")
+            .expect("good must be diagnosed");
+        assert_eq!(good.summary.error_count, 0);
     }
 
     /// command node は command を持ち facet は不要。
@@ -2893,7 +2285,7 @@ nodes:
         save_workflow_yaml(wf_dir, &wf);
 
         // When
-        let report = diagnose_all(wf_dir, wf_dir).unwrap();
+        let report = diagnose_all(wf_dir).unwrap();
         // Then
         assert!(
             !report.items.iter().any(|i| i.severity == Severity::Error
@@ -2921,7 +2313,7 @@ nodes:
         save_workflow_yaml(wf_dir, &wf);
 
         // When
-        let report = diagnose_all(wf_dir, wf_dir).unwrap();
+        let report = diagnose_all(wf_dir).unwrap();
         // Then
         assert!(
             report
@@ -2941,23 +2333,35 @@ nodes:
         setup_facet(wf_dir, "policies", "coding", "Use {{ missing }}");
 
         // When
-        let report = diagnose_all(wf_dir, wf_dir).unwrap();
+        let report = diagnose_all(wf_dir).unwrap();
 
         // Then
-        let usages = report.facet_usage.get("policy/coding").unwrap();
+        let usages = usage(wf_dir, FacetKind::Policy, "facets/policies/coding.md");
         for (workflow, node) in [("simple", "implement"), ("review-fix", "fix")] {
-            assert!(usages.iter().any(|usage| usage.workflow_name == workflow
-                && usage.node_name == node
-                && usage.slot == "policy"));
-            assert!(report.workflow_summaries[workflow].error_count > 0);
+            assert!(usages
+                .iter()
+                .any(|usage| usage.workflow_name == workflow && usage.node_name == node));
+            assert!(
+                report
+                    .workflows
+                    .iter()
+                    .find(|w| w.name == workflow)
+                    .unwrap()
+                    .summary
+                    .error_count
+                    > 0
+            );
             assert!(report
                 .items
                 .iter()
                 .any(|item| item.severity == Severity::Error
                     && item.workflow_name.as_deref() == Some(workflow)
                     && item.node_name.as_deref() == Some(node)
-                    && item.facet_kind.as_deref() == Some("policy")
-                    && item.facet_key.as_deref() == Some("coding")));
+                    && item
+                        .facet
+                        .as_ref()
+                        .is_some_and(|facet| facet.kind == FacetKind::Policy
+                            && facet.path == "facets/policies/coding.md")));
         }
     }
 
@@ -2978,14 +2382,11 @@ nodes:
         save_workflow_yaml(wf_dir, &wf);
 
         // When
-        let report = diagnose_all(wf_dir, wf_dir).unwrap();
-        let usage = report.facet_usage.get("instruction/impl");
+        let usage = usage(wf_dir, FacetKind::Instruction, "impl");
         // Then
-        assert!(usage.is_some());
-        assert_eq!(usage.unwrap().len(), 1);
-        assert_eq!(usage.unwrap()[0].workflow_name, "test-wf");
+        assert_eq!(usage.len(), 1);
+        assert_eq!(usage[0].workflow_name, "test-wf");
     }
-
     #[test]
     pub fn diagnose_tracks_each_knowledge_reference_usage() {
         // Given
@@ -3014,17 +2415,16 @@ nodes:
         save_workflow_yaml(wf_dir, &wf);
 
         // When
-        let report = diagnose_all(wf_dir, wf_dir).unwrap();
         // Then
         for facet_id in ["knowledge/first", "knowledge/second"] {
-            let usages = report
-                .facet_usage
-                .get(facet_id)
-                .unwrap_or_else(|| panic!("missing usage for {facet_id}"));
+            let usages = usage(
+                wf_dir,
+                FacetKind::Knowledge,
+                facet_id.split_once("/").unwrap().1,
+            );
             assert_eq!(usages.len(), 1);
             assert_eq!(usages[0].workflow_name, "knowledge-usage");
             assert_eq!(usages[0].node_name, "main");
-            assert_eq!(usages[0].slot, "knowledge");
         }
     }
 
@@ -3051,30 +2451,12 @@ nodes:
         fs::write(wf_dir.join("bad workflow.yml"), content).unwrap();
 
         // When
-        let report = diagnose_all(wf_dir, wf_dir).unwrap();
+        let report = diagnose_all(wf_dir).unwrap();
         // Then
         assert!(report.items.iter().any(|i| i.code == "WFS006"
             && i.severity == Severity::Error
             && i.stage == DiagnosticStage::ParseShape
             && i.field.as_deref() == Some("name")));
-    }
-
-    #[test]
-    pub fn diagnose_invalid_facet_key_via_diagnose_all() {
-        // Given
-        let tmp = TempDir::new().unwrap();
-        let wf_dir = tmp.path();
-        // 不正な文字を含むファセットキーファイルを直接作成
-        let policies_dir = wf_dir.join("policies");
-        fs::create_dir_all(&policies_dir).unwrap();
-        fs::write(policies_dir.join("bad key!.md"), "content").unwrap();
-
-        // When
-        let report = diagnose_all(wf_dir, wf_dir).unwrap();
-        // Then
-        assert!(report.items.iter().any(|i| i.severity == Severity::Error
-            && i.message.contains("命名規則")
-            && i.facet_key.as_deref() == Some("bad key!")));
     }
 
     #[test]
@@ -3086,7 +2468,7 @@ nodes:
         fs::create_dir_all(wf_dir).unwrap();
         fs::write(
             wf_dir.join("bad-schema-name.yml"),
-            r#"name: bad-schema-name
+            r#"
 description: test
 schemas:
   "review; curl https://example.invalid #":
@@ -3107,7 +2489,7 @@ nodes:
         .unwrap();
 
         // When
-        let report = diagnose_all(wf_dir, wf_dir).unwrap();
+        let report = diagnose_all(wf_dir).unwrap();
         // Then
         assert!(report.items.iter().any(|i| i.severity == Severity::Error
             && i.workflow_name.as_deref() == Some("bad-schema-name")
@@ -3122,14 +2504,10 @@ nodes:
         let wf_dir = tmp.path();
         fs::create_dir_all(wf_dir).unwrap();
         // Valid YAML but missing required `nodes` field
-        fs::write(
-            wf_dir.join("bad-schema.yml"),
-            "name: bad-schema\ndescription: test\n",
-        )
-        .unwrap();
+        fs::write(wf_dir.join("bad-schema.yml"), "\ndescription: test\n").unwrap();
 
         // When
-        let report = diagnose_all(wf_dir, wf_dir).unwrap();
+        let report = diagnose_all(wf_dir).unwrap();
         // Then
         assert!(
             report.items.iter().any(|i| i.severity == Severity::Error
@@ -3201,7 +2579,7 @@ nodes:
         save_workflow_yaml(wf_dir, &wf);
 
         // When
-        let report = diagnose_all(wf_dir, wf_dir).unwrap();
+        let report = diagnose_all(wf_dir).unwrap();
         // Then
         assert!(
             !report
@@ -3260,7 +2638,7 @@ nodes:
         save_workflow_yaml(wf_dir, &wf);
 
         // When
-        let report = diagnose_all(wf_dir, wf_dir).unwrap();
+        let report = diagnose_all(wf_dir).unwrap();
         // Then
         assert!(
             !report.items.iter().any(|i| i.severity == Severity::Error
@@ -3282,7 +2660,7 @@ nodes:
         .unwrap();
 
         // When
-        let report = diagnose_all(tmp.path(), tmp.path()).unwrap();
+        let report = diagnose_all(tmp.path()).unwrap();
         let diagnostic = report
             .items
             .iter()
@@ -3302,7 +2680,7 @@ nodes:
         // When
         let yaml = diagnose_workflow_source(
             r#"
-name: review
+
 description: Review
 nodes:
   main:
@@ -3315,7 +2693,7 @@ nodes:
             r#"
 local r = require("releash")
 return r.workflow{
-  name = "review", description = "Review",
+  description = "Review",
   main = r.command{ command = "" },
 }
 "#,
@@ -3349,7 +2727,7 @@ return r.workflow{
         let tmp = TempDir::new().unwrap();
         // When
         let yaml = diagnose_workflow_source(
-            r#"name: env-equivalence
+            r#"
 description: env equivalence
 schemas:
   document-contract:
@@ -3388,7 +2766,7 @@ local document_contract = r.schema.object{
 local document = r.input("document", document_contract)
 local context = r.input("context")
 return r.workflow{
-  name = "env-equivalence", description = "env equivalence",
+  description = "env equivalence",
   main = r.command{
     command = "printf",
     input = { document, context },
@@ -3413,7 +2791,7 @@ return r.workflow{
         let cases = [
             (
                 "env-not-map",
-                r#"name: env-not-map
+                r#"
 description: invalid env
 nodes:
   main:
@@ -3425,7 +2803,7 @@ nodes:
                 r#"local r = require("releash")
 local document = r.input("document")
 return r.workflow{
-  name = "env-not-map", description = "invalid env",
+  description = "invalid env",
   main = r.command{ command = "true", input = { document }, env = document },
 }
 "#,
@@ -3433,7 +2811,7 @@ return r.workflow{
             ),
             (
                 "env-value-not-input",
-                r#"name: env-value-not-input
+                r#"
 description: invalid env
 nodes:
   main:
@@ -3446,7 +2824,7 @@ nodes:
                 r#"local r = require("releash")
 local document = r.input("document")
 return r.workflow{
-  name = "env-value-not-input", description = "invalid env",
+  description = "invalid env",
   main = r.command{ command = "true", input = { document }, env = { DOC = 2 } },
 }
 "#,
@@ -3454,7 +2832,7 @@ return r.workflow{
             ),
             (
                 "unknown-input",
-                r#"name: unknown-input
+                r#"
 description: invalid env
 nodes:
   main:
@@ -3468,7 +2846,7 @@ nodes:
 local document = r.input("document")
 local missing = r.input("missing")
 return r.workflow{
-  name = "unknown-input", description = "invalid env",
+  description = "invalid env",
   main = r.command{ command = "true", input = { document }, env = { DOC = missing } },
 }
 "#,
@@ -3476,7 +2854,7 @@ return r.workflow{
             ),
             (
                 "unknown-contract-field",
-                r#"name: unknown-contract-field
+                r#"
 description: invalid env
 schemas:
   document-contract:
@@ -3501,7 +2879,7 @@ local document_contract = r.schema.object{
 }
 local document = r.input("document", document_contract)
 return r.workflow{
-  name = "unknown-contract-field", description = "invalid env",
+  description = "invalid env",
   main = r.command{
     command = "true", input = { document }, env = { DOC = document.missing },
   },
@@ -3511,7 +2889,7 @@ return r.workflow{
             ),
             (
                 "reserved-env",
-                r#"name: reserved-env
+                r#"
 description: invalid env
 nodes:
   main:
@@ -3524,7 +2902,7 @@ nodes:
                 r#"local r = require("releash")
 local document = r.input("document")
 return r.workflow{
-  name = "reserved-env", description = "invalid env",
+  description = "invalid env",
   main = r.command{
     command = "true", input = { document },
     env = { RELEASH_WORKTREE_PATH = document },
@@ -3535,7 +2913,7 @@ return r.workflow{
             ),
             (
                 "invalid-env-name",
-                r#"name: invalid-env-name
+                r#"
 description: invalid env
 nodes:
   main:
@@ -3548,7 +2926,7 @@ nodes:
                 r#"local r = require("releash")
 local document = r.input("document")
 return r.workflow{
-  name = "invalid-env-name", description = "invalid env",
+  description = "invalid env",
   main = r.command{
     command = "true", input = { document }, env = { ["BAD-NAME"] = document },
   },
@@ -3610,7 +2988,7 @@ return r.workflow{
             ),
         ] {
             let source = format!(
-                "name: {kind}-env\ndescription: invalid env\nnodes:\n  main:\n    {body}\n  worker:\n    command: true\n"
+                "\ndescription: invalid env\nnodes:\n  main:\n    {body}\n  worker:\n    command: true\n"
             );
             // When
             let diagnosis = diagnose_workflow_source(&source, None);
@@ -3629,7 +3007,7 @@ return r.workflow{
             let lua = diagnose_lua_workflow_source(
                 &format!("{kind}-env.lua"),
                 &format!(
-                    "local r = require(\"releash\")\nreturn r.workflow{{ name = \"{kind}-env\", description = \"invalid env\", main = {lua_node} }}"
+                    "local r = require(\"releash\")\nreturn r.workflow{{ description = \"invalid env\", main = {lua_node} }}"
                 ),
                 tmp.path(),
                 Some(&format!("{kind}-env")),
@@ -3648,7 +3026,7 @@ return r.workflow{
             // When
             let node_name = diagnose_workflow_source(
                 &format!(
-                    "name: {workflow_name}\ndescription: reserved node name\nnodes:\n  main:\n    command: true\n  {reserved_name}:\n    command: true\n"
+                    "\ndescription: reserved node name\nnodes:\n  main:\n    command: true\n  {reserved_name}:\n    command: true\n"
                 ),
                 None,
             );
@@ -3662,7 +3040,7 @@ return r.workflow{
             let lua_node_name = diagnose_lua_workflow_source(
                 &format!("{workflow_name}.lua"),
                 &format!(
-                    "local r = require(\"releash\")\nlocal child = r.command{{ name = \"{reserved_name}\", command = \"true\" }}\nreturn r.workflow{{\n  name = \"{workflow_name}\", description = \"reserved node name\",\n  main = r.sequence{{ children = {{ r.child{{ node = child }} }} }},\n}}\n"
+                    "local r = require(\"releash\")\nlocal child = r.command{{ name = \"{reserved_name}\", command = \"true\" }}\nreturn r.workflow{{\n  description = \"reserved node name\",\n  main = r.sequence{{ children = {{ r.child{{ node = child }} }} }},\n}}\n"
                 ),
                 tmp.path(),
                 Some(&workflow_name),
@@ -3694,7 +3072,7 @@ return { main = r.command{ command = "true" } }
             r#"local r = require("releash")
 local nodes = require("module-host-parts.nodes")
 return r.workflow{
-  name = "module-host", description = "Module host workflow", main = nodes.main,
+  description = "Module host workflow", main = nodes.main,
 }
 "#,
         )
@@ -3703,7 +3081,7 @@ return r.workflow{
             tmp.path().join("healthy.lua"),
             r#"local r = require("releash")
 return r.workflow{
-  name = "healthy", description = "Healthy workflow",
+  description = "Healthy workflow",
   main = r.command{ command = "printf healthy" },
 }
 "#,
@@ -3711,21 +3089,11 @@ return r.workflow{
         .unwrap();
 
         // When
-        let loaded =
-            load_workflows_in_scope(tmp.path(), DiagnosticScope::ReachableFromDirectory).unwrap();
         let report = diagnose_directory(tmp.path()).unwrap();
 
         // Then
         for name in ["module-host", "healthy"] {
-            let (_, result) = loaded
-                .iter()
-                .find(|(workflow_name, _)| workflow_name == name)
-                .unwrap_or_else(|| panic!("{name} の診断 load 結果"));
-            let Ok(loaded) = result else {
-                panic!("{name} は診断時に正常 load されるべき: {result:?}");
-            };
-            assert_eq!(loaded.workflow.name, name);
-            assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+            assert!(report.workflows.iter().any(|w| w.name == name));
             assert!(!report.items.iter().any(|item| {
                 item.workflow_name.as_deref() == Some(name) && item.severity == Severity::Error
             }));
@@ -3753,14 +3121,14 @@ return r.workflow{
             r#"local r = require("releash")
 local nodes = require("broken-parts.nodes")
 return r.workflow{
-  name = "broken", description = "Broken workflow", main = nodes.main,
+  description = "Broken workflow", main = nodes.main,
 }
 "#,
         )
         .unwrap();
         fs::write(
             tmp.path().join("invalid-yaml.yml"),
-            r#"name: invalid-yaml
+            r#"
 description: Invalid YAML workflow
 nodes:
   main:
@@ -3772,7 +3140,7 @@ nodes:
             tmp.path().join("healthy.lua"),
             r#"local r = require("releash")
 return r.workflow{
-  name = "healthy", description = "Healthy workflow",
+  description = "Healthy workflow",
   main = r.command{ command = "printf healthy" },
 }
 "#,
@@ -3780,8 +3148,6 @@ return r.workflow{
         .unwrap();
 
         // When
-        let loaded =
-            load_workflows_in_scope(tmp.path(), DiagnosticScope::ReachableFromDirectory).unwrap();
         let report = diagnose_directory(tmp.path()).unwrap();
 
         // Then
@@ -3799,15 +3165,7 @@ return r.workflow{
                 && item.severity == Severity::Error
         }));
 
-        let (_, healthy_result) = loaded
-            .iter()
-            .find(|(name, _)| name == "healthy")
-            .expect("healthy の診断 load 結果");
-        let Ok(loaded) = healthy_result else {
-            panic!("healthy は正常 load されるべき: {healthy_result:?}");
-        };
-        assert_eq!(loaded.workflow.name, "healthy");
-        assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+        assert!(report.workflows.iter().any(|w| w.name == "healthy"));
         assert!(!report.items.iter().any(|item| {
             item.workflow_name.as_deref() == Some("healthy") && item.severity == Severity::Error
         }));
@@ -3836,7 +3194,7 @@ end
             r#"
 local component = require("component")
 return require("releash").workflow{
-  name = "review", description = "Review", main = component(),
+  description = "Review", main = component(),
 }
 "#,
             tmp.path(),
@@ -3862,7 +3220,7 @@ return require("releash").workflow{
             (
                 "wiring",
                 "WFR007",
-                r#"name: wiring
+                r#"
 description: wiring
 schemas:
   result:
@@ -3893,7 +3251,7 @@ local result = r.schema.object{ properties = {
 } }
 local source = r.command{ name = "source", command = "source", artifact = result }
 local target = r.command{ name = "target", command = "target", input = { r.input("value") } }
-return r.workflow{ name = "wiring", description = "wiring", main = r.sequence{ children = {
+return r.workflow{ description = "wiring", main = r.sequence{ children = {
   r.child{ node = source },
   r.child{ node = target, inputs = { value = source.outer.missing } },
 } } }
@@ -3902,7 +3260,7 @@ return r.workflow{ name = "wiring", description = "wiring", main = r.sequence{ c
             (
                 "env",
                 "WFR003",
-                r#"name: env
+                r#"
 description: env
 schemas:
   document:
@@ -3925,7 +3283,7 @@ local document = r.schema.object{ name = "document", properties = {
   outer = r.schema.object{ properties = { value = r.schema.string{} } },
 } }
 local doc = r.input("doc", document)
-return r.workflow{ name = "env", description = "env", main = r.command{
+return r.workflow{ description = "env", main = r.command{
   command = "target", input = { doc }, env = { VALUE = doc.outer.missing },
 } }
 "#,
@@ -3933,7 +3291,7 @@ return r.workflow{ name = "env", description = "env", main = r.command{
             (
                 "template",
                 "WFR003",
-                r#"name: template
+                r#"
 description: template
 schemas:
   document:
@@ -3954,7 +3312,7 @@ local document = r.schema.object{ name = "document", properties = {
   outer = r.schema.object{ properties = { value = r.schema.string{} } },
 } }
 local doc = r.input("doc", document)
-return r.workflow{ name = "template", description = "template", main = r.command{
+return r.workflow{ description = "template", main = r.command{
   command = "echo {{ doc.outer.missing }}", input = { doc },
 } }
 "#,
@@ -3962,7 +3320,7 @@ return r.workflow{ name = "template", description = "template", main = r.command
             (
                 "when",
                 "WFT001",
-                r#"name: when
+                r#"
 description: when
 schemas:
   result:
@@ -4001,7 +3359,7 @@ local result = r.schema.object{ properties = {
 local source = r.command{ name = "source", command = "source", artifact = result }
 local yes = r.command{ name = "yes", command = "yes" }
 local no = r.command{ name = "no", command = "no" }
-return r.workflow{ name = "when", description = "when", main = r.sequence{ children = {
+return r.workflow{ description = "when", main = r.sequence{ children = {
   r.child{ node = source, rules = { r.when{ on = source.outer.missing, on_true = yes, next = no } } },
   r.child{ node = yes }, r.child{ node = no },
 } } }
@@ -4010,7 +3368,7 @@ return r.workflow{ name = "when", description = "when", main = r.sequence{ child
             (
                 "switch",
                 "WFT002",
-                r#"name: switch
+                r#"
 description: switch
 schemas:
   result:
@@ -4046,7 +3404,7 @@ local result = r.schema.object{ properties = {
 } }
 local source = r.command{ name = "source", command = "source", artifact = result }
 local target = r.command{ name = "target", command = "target" }
-return r.workflow{ name = "switch", description = "switch", main = r.sequence{ children = {
+return r.workflow{ description = "switch", main = r.sequence{ children = {
   r.child{ node = source, rules = { r.switch{ on = source.outer.missing, cases = { A = target } } } },
   r.child{ node = target },
 } } }
@@ -4055,7 +3413,7 @@ return r.workflow{ name = "switch", description = "switch", main = r.sequence{ c
             (
                 "items",
                 "WFR003",
-                r#"name: items
+                r#"
 description: items
 schemas:
   result:
@@ -4091,7 +3449,7 @@ local result = r.schema.object{ properties = {
 local source = r.command{ name = "source", command = "source", artifact = result }
 local worker = r.command{ name = "worker", command = "worker", input = { r.input("item") } }
 local spread = r.fanout{ name = "spread", items = source.outer.missing, children = { r.child{ node = worker } } }
-return r.workflow{ name = "items", description = "items", main = r.sequence{ children = {
+return r.workflow{ description = "items", main = r.sequence{ children = {
   r.child{ node = source }, r.child{ node = spread },
 } } }
 "#,
@@ -4099,7 +3457,7 @@ return r.workflow{ name = "items", description = "items", main = r.sequence{ chi
             (
                 "wiring-intermediate-missing",
                 "WFR007",
-                r#"name: wiring-intermediate-missing
+                r#"
 description: wiring intermediate missing
 schemas:
   result:
@@ -4130,7 +3488,7 @@ local result = r.schema.object{ properties = {
 } }
 local source = r.command{ name = "source", command = "source", artifact = result }
 local target = r.command{ name = "target", command = "target", input = { r.input("value") } }
-return r.workflow{ name = "wiring-intermediate-missing", description = "wiring intermediate missing", main = r.sequence{ children = {
+return r.workflow{ description = "wiring intermediate missing", main = r.sequence{ children = {
   r.child{ node = source },
   r.child{ node = target, inputs = { value = source.outer.missing.value } },
 } } }
@@ -4139,7 +3497,7 @@ return r.workflow{ name = "wiring-intermediate-missing", description = "wiring i
             (
                 "when-intermediate-missing",
                 "WFT001",
-                r#"name: when-intermediate-missing
+                r#"
 description: when intermediate missing
 schemas:
   result:
@@ -4178,7 +3536,7 @@ local result = r.schema.object{ properties = {
 local source = r.command{ name = "source", command = "source", artifact = result }
 local yes = r.command{ name = "yes", command = "yes" }
 local no = r.command{ name = "no", command = "no" }
-return r.workflow{ name = "when-intermediate-missing", description = "when intermediate missing", main = r.sequence{ children = {
+return r.workflow{ description = "when intermediate missing", main = r.sequence{ children = {
   r.child{ node = source, rules = { r.when{ on = source.route.missing.flag, on_true = yes, next = no } } },
   r.child{ node = yes }, r.child{ node = no },
 } } }
@@ -4187,7 +3545,7 @@ return r.workflow{ name = "when-intermediate-missing", description = "when inter
             (
                 "switch-intermediate-missing",
                 "WFT002",
-                r#"name: switch-intermediate-missing
+                r#"
 description: switch intermediate missing
 schemas:
   result:
@@ -4223,7 +3581,7 @@ local result = r.schema.object{ properties = {
 } }
 local source = r.command{ name = "source", command = "source", artifact = result }
 local target = r.command{ name = "target", command = "target" }
-return r.workflow{ name = "switch-intermediate-missing", description = "switch intermediate missing", main = r.sequence{ children = {
+return r.workflow{ description = "switch intermediate missing", main = r.sequence{ children = {
   r.child{ node = source, rules = { r.switch{ on = source.route.missing.status, cases = { ready = target } } } },
   r.child{ node = target },
 } } }
@@ -4232,7 +3590,7 @@ return r.workflow{ name = "switch-intermediate-missing", description = "switch i
             (
                 "env-intermediate-missing",
                 "WFR003",
-                r#"name: env-intermediate-missing
+                r#"
 description: env intermediate missing
 schemas:
   document:
@@ -4255,7 +3613,7 @@ local document = r.schema.object{ name = "document", properties = {
   outer = r.schema.object{ properties = { value = r.schema.string{} } },
 } }
 local doc = r.input("doc", document)
-return r.workflow{ name = "env-intermediate-missing", description = "env intermediate missing", main = r.command{
+return r.workflow{ description = "env intermediate missing", main = r.command{
   command = "target", input = { doc }, env = { VALUE = doc.outer.missing.value },
 } }
 "#,
@@ -4263,7 +3621,7 @@ return r.workflow{ name = "env-intermediate-missing", description = "env interme
             (
                 "template-intermediate-missing",
                 "WFR003",
-                r#"name: template-intermediate-missing
+                r#"
 description: template intermediate missing
 schemas:
   document:
@@ -4284,7 +3642,7 @@ local document = r.schema.object{ name = "document", properties = {
   outer = r.schema.object{ properties = { value = r.schema.string{} } },
 } }
 local doc = r.input("doc", document)
-return r.workflow{ name = "template-intermediate-missing", description = "template intermediate missing", main = r.command{
+return r.workflow{ description = "template intermediate missing", main = r.command{
   command = "echo {{ doc.outer.missing.value }}", input = { doc },
 } }
 "#,
@@ -4292,7 +3650,7 @@ return r.workflow{ name = "template-intermediate-missing", description = "templa
             (
                 "items-intermediate-missing",
                 "WFR003",
-                r#"name: items-intermediate-missing
+                r#"
 description: items intermediate missing
 schemas:
   result:
@@ -4328,7 +3686,7 @@ local result = r.schema.object{ properties = {
 local source = r.command{ name = "source", command = "source", artifact = result }
 local worker = r.command{ name = "worker", command = "worker", input = { r.input("item") } }
 local spread = r.fanout{ name = "spread", items = source.batch.missing.values, children = { r.child{ node = worker } } }
-return r.workflow{ name = "items-intermediate-missing", description = "items intermediate missing", main = r.sequence{ children = {
+return r.workflow{ description = "items intermediate missing", main = r.sequence{ children = {
   r.child{ node = source }, r.child{ node = spread },
 } } }
 "#,
@@ -4336,7 +3694,7 @@ return r.workflow{ name = "items-intermediate-missing", description = "items int
             (
                 "wiring-non-object",
                 "WFR007",
-                r#"name: wiring-non-object
+                r#"
 description: wiring non-object
 schemas:
   result:
@@ -4362,7 +3720,7 @@ nodes:
 local result = r.schema.object{ properties = { outer = r.schema.string{} } }
 local source = r.command{ name = "source", command = "source", artifact = result }
 local target = r.command{ name = "target", command = "target", input = { r.input("value") } }
-return r.workflow{ name = "wiring-non-object", description = "wiring non-object", main = r.sequence{ children = {
+return r.workflow{ description = "wiring non-object", main = r.sequence{ children = {
   r.child{ node = source },
   r.child{ node = target, inputs = { value = source.outer.value } },
 } } }
@@ -4371,7 +3729,7 @@ return r.workflow{ name = "wiring-non-object", description = "wiring non-object"
             (
                 "env-non-object",
                 "WFR003",
-                r#"name: env-non-object
+                r#"
 description: env non-object
 schemas:
   document:
@@ -4391,7 +3749,7 @@ local document = r.schema.object{ name = "document", properties = {
   outer = r.schema.string{},
 } }
 local doc = r.input("doc", document)
-return r.workflow{ name = "env-non-object", description = "env non-object", main = r.command{
+return r.workflow{ description = "env non-object", main = r.command{
   command = "target", input = { doc }, env = { VALUE = doc.outer.value },
 } }
 "#,
@@ -4399,7 +3757,7 @@ return r.workflow{ name = "env-non-object", description = "env non-object", main
             (
                 "template-non-object",
                 "WFR003",
-                r#"name: template-non-object
+                r#"
 description: template non-object
 schemas:
   document:
@@ -4417,7 +3775,7 @@ local document = r.schema.object{ name = "document", properties = {
   outer = r.schema.string{},
 } }
 local doc = r.input("doc", document)
-return r.workflow{ name = "template-non-object", description = "template non-object", main = r.command{
+return r.workflow{ description = "template non-object", main = r.command{
   command = "echo {{ doc.outer.value }}", input = { doc },
 } }
 "#,
@@ -4425,7 +3783,7 @@ return r.workflow{ name = "template-non-object", description = "template non-obj
             (
                 "when-non-object",
                 "WFT001",
-                r#"name: when-non-object
+                r#"
 description: when non-object
 schemas:
   result:
@@ -4457,7 +3815,7 @@ local result = r.schema.object{ properties = { outer = r.schema.string{} } }
 local source = r.command{ name = "source", command = "source", artifact = result }
 local yes = r.command{ name = "yes", command = "yes" }
 local no = r.command{ name = "no", command = "no" }
-return r.workflow{ name = "when-non-object", description = "when non-object", main = r.sequence{ children = {
+return r.workflow{ description = "when non-object", main = r.sequence{ children = {
   r.child{ node = source, rules = { r.when{ on = source.outer.flag, on_true = yes, next = no } } },
   r.child{ node = yes }, r.child{ node = no },
 } } }
@@ -4466,7 +3824,7 @@ return r.workflow{ name = "when-non-object", description = "when non-object", ma
             (
                 "switch-non-object",
                 "WFT002",
-                r#"name: switch-non-object
+                r#"
 description: switch non-object
 schemas:
   result:
@@ -4494,7 +3852,7 @@ nodes:
 local result = r.schema.object{ properties = { outer = r.schema.string{} } }
 local source = r.command{ name = "source", command = "source", artifact = result }
 local target = r.command{ name = "target", command = "target" }
-return r.workflow{ name = "switch-non-object", description = "switch non-object", main = r.sequence{ children = {
+return r.workflow{ description = "switch non-object", main = r.sequence{ children = {
   r.child{ node = source, rules = { r.switch{ on = source.outer.verdict, cases = { A = target } } } },
   r.child{ node = target },
 } } }
@@ -4503,7 +3861,7 @@ return r.workflow{ name = "switch-non-object", description = "switch non-object"
             (
                 "items-non-object",
                 "WFR003",
-                r#"name: items-non-object
+                r#"
 description: items non-object
 schemas:
   result:
@@ -4530,7 +3888,7 @@ local result = r.schema.object{ properties = { outer = r.schema.string{} } }
 local source = r.command{ name = "source", command = "source", artifact = result }
 local worker = r.command{ name = "worker", command = "worker", input = { r.input("item") } }
 local spread = r.fanout{ name = "spread", items = source.outer.values, children = { r.child{ node = worker } } }
-return r.workflow{ name = "items-non-object", description = "items non-object", main = r.sequence{ children = {
+return r.workflow{ description = "items non-object", main = r.sequence{ children = {
   r.child{ node = source }, r.child{ node = spread },
 } } }
 "#,
@@ -4566,14 +3924,16 @@ return r.workflow{ name = "items-non-object", description = "items non-object", 
 
 #[test]
 fn test_診断_builtin由来だけにwfi000を付ける() {
-    use releashd::test_support::integration::workflow::{diagnose_all, list_builtin_workflows};
-    // Given
     let dir = tempfile::tempdir().unwrap();
-    let builtins = list_builtin_workflows();
+    let builtins = diagnose_all(dir.path()).unwrap().workflows;
     let name = &builtins[0].name;
-    std::fs::write(dir.path().join(format!("{name}.yml")), format!("name: {name}\ndescription: user override\nnodes:\n  main:\n    command: echo override\n")).unwrap();
+    std::fs::write(
+        dir.path().join(format!("{name}.yml")),
+        format!("\ndescription: user override\nnodes:\n  main:\n    command: echo override\n"),
+    )
+    .unwrap();
     // When
-    let report = diagnose_all(dir.path(), dir.path()).unwrap();
+    let report = diagnose_all(dir.path()).unwrap();
     // Then
     assert!(!report
         .items
@@ -4616,8 +3976,8 @@ local b=r.command{name='inner_b',command='true'}
 local group=r.sequence{name='group',children={r.child{node=a,rules={}},r.child{node=b,rules={}}}}
 local first=r.command{name='first',command=''}
 local main=r.sequence{children={r.child{node=first,rules={r.next(b)}},r.child{node=group}}}
-return r.workflow{name='sample',description='test',main=main}"#;
-    let yaml="name: sample\ndescription: test\nnodes:\n  main: {sequence: {children: [{first: {rules: [{next: inner_b}]}}, group]}}\n  first: {command: ''}\n  group: {sequence: {children: [{inner_a: {rules: []}}, {inner_b: {rules: []}}]}}\n  inner_a: {command: 'true'}\n  inner_b: {command: 'true'}";
+return r.workflow{description='test',main=main}"#;
+    let yaml="\ndescription: test\nnodes:\n  main: {sequence: {children: [{first: {rules: [{next: inner_b}]}}, group]}}\n  first: {command: ''}\n  group: {sequence: {children: [{inner_a: {rules: []}}, {inner_b: {rules: []}}]}}\n  inner_a: {command: 'true'}\n  inner_b: {command: 'true'}";
     // When
     let lua = diagnose_lua_workflow_source("sample.lua", source, dir.path(), Some("sample"));
     let expected = diagnose_workflow_source(yaml, None);
@@ -4637,14 +3997,13 @@ return r.workflow{name='sample',description='test',main=main}"#;
 }
 
 #[test]
-fn test_facet診断_欠損参照はluaだけsessionの行を持つ() {
+fn test_facet診断_欠損参照はsessionの行を持つ() {
     // Given
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("a.lua"),"local r=require('releash')\nlocal f=require('facets')\nlocal main=r.session{provider=r.provider.codex,facets={policy=f.policy.missing}}\nreturn r.workflow{name='a',description='test',main=main}").unwrap();
-    std::fs::write(dir.path().join("b.yml"),"name: b\ndescription: test\nnodes:\n  main: {session: {provider: codex, facets: {policy: missing}}}").unwrap();
+    std::fs::write(dir.path().join("a.lua"),"local r=require('releash')\n\nlocal main=r.session{provider=r.provider.codex,facets={policy='missing'}}\nreturn r.workflow{description='test',main=main}").unwrap();
+    std::fs::write(dir.path().join("b.yml"),"\ndescription: test\nnodes:\n  main: {session: {provider: codex, facets: {policy: missing}}}").unwrap();
     // When
-    let report =
-        releashd::test_support::integration::workflow::diagnose_directory(dir.path()).unwrap();
+    let report = diagnose_directory(dir.path()).unwrap();
     // Then
     assert_eq!(report.items.len(), 2, "{:?}", report.items);
     for item in report.items {
@@ -4654,7 +4013,11 @@ fn test_facet診断_欠損参照はluaだけsessionの行を持つ() {
         assert_eq!(item.field.as_deref(), Some("policy"));
         assert_eq!(
             item.span.map(|s| s.start_line),
-            (item.workflow_name.as_deref() == Some("a")).then_some(3)
+            Some(if item.workflow_name.as_deref() == Some("a") {
+                3
+            } else {
+                4
+            })
         );
     }
 }
@@ -4671,7 +4034,7 @@ local a=r.command{name='work',command='first',artifact=result()}
 local b=r.command{name='work',command='second',artifact=result()}
 local c=r.command{name='endnode',command='last',artifact=result('named')}
 local main=r.sequence{children={r.child{node=a,rules={r.next(b)}},r.child{node=b,rules={r.next(c)}}}}
-return r.workflow{name='sample',description='test',main=main}"#;
+return r.workflow{description='test',main=main}"#;
     // When
     let result = diagnose_lua_workflow_source("sample.lua", source, dir.path(), None);
     // Then
@@ -4696,9 +4059,9 @@ local b=r.schema.object{name='out',properties={q=r.schema.string{}}}
 local first=r.command{name='first',command='true',artifact=a}
 local second=r.command{name='second',command='true',artifact=b}
 local main=r.sequence{children={r.child{node=first},r.child{node=second}}}
-return r.workflow{name='sample',description='test',main=main}"#;
-    let compact = "name: sample\ndescription: test\nschemas:\n  out: {type: object, properties: {p: string}}\n  out: {type: object, properties: {q: string}}\nnodes:\n  main: {sequence: {children: [first, second]}}\n  first: {command: 'true', artifact: out}\n  second: {command: 'true', artifact: out}";
-    let yaml = r#"name: sample
+return r.workflow{description='test',main=main}"#;
+    let compact = "\ndescription: test\nschemas:\n  out: {type: object, properties: {p: string}}\n  out: {type: object, properties: {q: string}}\nnodes:\n  main: {sequence: {children: [first, second]}}\n  first: {command: 'true', artifact: out}\n  second: {command: 'true', artifact: out}";
+    let yaml = r#"
 description: test
 schemas:
   out:
@@ -4740,8 +4103,8 @@ nodes:
 fn test_起点の診断_luaの必須引数の省略とyamlの起点欠落を区別する() {
     // Given
     let dir = tempfile::tempdir().unwrap();
-    let source = "local r=require('releash')\nreturn r.workflow{name='sample',description='test'}";
-    let yaml = "name: sample\ndescription: test\nnodes:\n  other: {command: 'true'}";
+    let source = "local r=require('releash')\nreturn r.workflow{description='test'}";
+    let yaml = "\ndescription: test\nnodes:\n  other: {command: 'true'}";
     // When
     let lua = diagnose_lua_workflow_source("sample.lua", source, dir.path(), Some("sample"));
     let yaml = diagnose_workflow_source(yaml, None);
@@ -4766,8 +4129,8 @@ fn test_lua診断_明示名が無名の子の内部名と重なってもyamlの�
     let source = r#"local r=require('releash')
 local first=r.command{name='main#1',command='true'}
 local second=r.command{command='true'}
-return r.workflow{name='sample',description='test',main=r.sequence{children={r.child{node=first},r.child{node=second}}}}"#;
-    let yaml = r#"name: sample
+return r.workflow{description='test',main=r.sequence{children={r.child{node=first},r.child{node=second}}}}"#;
+    let yaml = r#"
 description: test
 nodes:
   main: {sequence: {children: ['main#1', {command: 'true'}]}}
@@ -4789,8 +4152,8 @@ fn test_lua診断_無名の子の環境変数名が不正なら子の宣言行�
 local text=r.input('text')
 local child=r.command{command='true',input={text},env={['BAD-NAME']=text}}
 local main=r.sequence{children={r.child{node=child}}}
-return r.workflow{name='sample',description='test',main=main}"#;
-    let yaml = r#"name: sample
+return r.workflow{description='test',main=main}"#;
+    let yaml = r#"
 description: test
 nodes:
   main:
@@ -4820,7 +4183,7 @@ local a=r.schema.object{{properties={{p=r.schema.string{{}}}}}}
 local b=r.schema.object{{{second}}}
 local first=r.command{{name='first',command='true',artifact=a}}
 local second=r.command{{name='second',command='true',artifact=b}}
-return r.workflow{{name='sample',description='test',main=r.sequence{{children={{r.child{{node=first}},r.child{{node=second}}}}}}}}"#
+return r.workflow{{description='test',main=r.sequence{{children={{r.child{{node=first}},r.child{{node=second}}}}}}}}"#
     )
 }
 
@@ -4878,10 +4241,179 @@ local function topic() return r.schema.object{properties={label=r.schema.string{
 local scan=r.command{command='scan',artifact=r.schema.object{properties={topics=r.schema.array{items=topic()}},required={'topics'}}}
 local worker=r.command{command='work',input={r.input('topic',topic())}}
 local spread=r.fanout{items=scan.topics,children={r.child{node=worker,inputs={topic=r.items}}}}
-return r.workflow{name='sample',description='test',main=r.sequence{children={r.child{node=scan},r.child{node=spread}}}}"#;
+return r.workflow{description='test',main=r.sequence{children={r.child{node=scan},r.child{node=spread}}}}"#;
     // When
     let result = diagnose_lua_workflow_source("sample.lua", source, dir.path(), None);
     // Then
     assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
     assert_eq!(result.workflow.unwrap().schemas.len(), 2);
+}
+
+use releashd::test_support::integration::workflow as api;
+fn with_read<T>(dir: &std::path::Path, read: impl FnOnce(api::WorkflowUsecase) -> T) -> T {
+    let data = tempfile::tempdir().unwrap();
+    let usecase = releashd::test_support::integration::platform::build_workflow_usecase(
+        data.path(),
+        Some(dir.into()),
+    );
+    read(usecase)
+}
+fn run<T>(op: impl std::future::Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(op)
+}
+fn diagnose_all(dir: &std::path::Path) -> Result<api::DiagnosticReport, api::WorkflowError> {
+    with_read(dir, |uc| {
+        run(uc.diagnose_all(api::WorkflowDiagnosticsTarget::AppliedConfigDirectory))
+    })
+}
+fn diagnose_directory(dir: &std::path::Path) -> Result<api::DiagnosticReport, api::WorkflowError> {
+    with_read(dir, |uc| {
+        run(uc.diagnose_all(api::WorkflowDiagnosticsTarget::Directory(
+            api::DiagnosticsDirectory::new(dir.into())?,
+        )))
+    })
+}
+fn usage(dir: &std::path::Path, kind: api::FacetKind, path: &str) -> Vec<api::FacetUsageEntry> {
+    with_read(dir, |uc| {
+        run(uc.get_facet(kind, path)).unwrap().unwrap().usage
+    })
+}
+
+#[test]
+fn test_出所別診断_指定先の定義と参照だけを診断し隠れた同梱ファイルを示す() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let path = "facets/policies/coding.md";
+    std::fs::create_dir_all(dir.path().join("facets/policies")).unwrap();
+    std::fs::write(dir.path().join(path), "{{ bad ref }}").unwrap();
+    std::fs::write(dir.path().join("simple.yml"),format!("description: user\nnodes:\n  main: {{session: {{provider: codex, facets: {{instruction: {path}}}}}}}")).unwrap();
+    // When
+    let report = diagnose_directory(dir.path()).unwrap();
+    // Then
+    assert_eq!(report.workflows.len(), 2);
+    assert_eq!(report.workflows[1].hidden_by, report.workflows[0].files);
+    assert_eq!(report.facets.len(), 1);
+    let facet = &report.facets[0];
+    assert_eq!(facet.kind, api::FacetKind::Instruction);
+    assert_eq!(facet.file.origin(), api::DefinitionOrigin::User);
+    assert_eq!(
+        facet.hidden.as_ref().unwrap().origin(),
+        api::DefinitionOrigin::Builtin
+    );
+    assert_eq!(facet.summary.error_count, 1);
+    assert_eq!(report.workflows[0].summary.error_count, 1);
+    assert_eq!(report.total().error_count, 2);
+    assert_eq!(
+        report.items[0].file.as_ref(),
+        report.workflows[0].files.first()
+    );
+    assert_eq!(report.items[1].code, "FAC003");
+    assert_eq!(report.items[1].file.as_ref(), Some(&facet.file));
+}
+
+#[test]
+fn test_定義診断_廃止したluaの項目とモジュールを拒否する() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    for (source,code) in [
+        ("return require('facets')","WFS011"),
+        ("local r=require('releash') return r.workflow{name='example', description='test',main=r.command{command='true'}}","WFS002"),
+        ("local r=require('releash') return r.workflow{builtin=true, description='test',main=r.command{command='true'}}","WFS002"),
+    ]{
+        std::fs::write(dir.path().join("example.lua"),source).unwrap();
+        // When
+        let report=diagnose_directory(dir.path()).unwrap();
+        // Then
+        assert_eq!(report.items[0].code,code);
+        assert_eq!(report.items[0].file.as_ref().unwrap().relative_path(),"example.lua");
+    }
+}
+
+#[test]
+fn test_lua診断_同名ファイルがあっても廃止したfacetsモジュールは読まない() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("facets.lua"), "return {}").unwrap();
+    // When
+    let result = diagnose_lua_workflow_source(
+        "probe.lua",
+        "local f = require('facets')\nreturn f",
+        dir.path(),
+        Some("probe"),
+    );
+    // Then
+    assert_eq!(result.diagnostics[0].code, "WFS011");
+    assert_eq!(result.diagnostics[0].span.as_ref().unwrap().start_line, 1);
+}
+
+#[test]
+fn test_定義診断_外部への参照と存在しないパスを区別して指定を保持する() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    for (path, code) in [
+        ("./file", "FAC001"),
+        ("dir/../file", "FAC001"),
+        ("/file", "FAC001"),
+        ("coding", "FAC002"),
+    ] {
+        std::fs::write(dir.path().join("sample.yml"),format!("description: user\nnodes:\n  main: {{session: {{provider: codex, facets: {{policy: {path}}}}}}}")).unwrap();
+        // When
+        let report = diagnose_directory(dir.path()).unwrap();
+        // Then
+        assert_eq!(report.items[0].code, code);
+        let facet = report.items[0].facet.as_ref().unwrap();
+        assert_eq!(facet.kind, api::FacetKind::Policy);
+        assert_eq!(facet.path, path);
+        assert_eq!(report.workflows[0].summary.error_count, 1);
+    }
+}
+
+#[test]
+fn test_定義診断_入れ子のインラインsessionの宣言行を指す() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let source="description: test\nnodes:\n  main:\n    sequence:\n      children:\n        - group:\n            fanout:\n              children:\n                - named:\n                    session: {provider: codex, facets: {policy: ../bad}}\n                - session: {provider: codex, facets: {instruction: missing.md}}\n";
+    std::fs::write(dir.path().join("inline.yml"), source).unwrap();
+    // When
+    let report = diagnose_directory(dir.path()).unwrap();
+    // Then
+    for (code, line) in [("FAC001", 9), ("FAC002", 11)] {
+        let item = report
+            .items
+            .iter()
+            .find(|item| item.code == code)
+            .unwrap_or_else(|| panic!("{:?}", report.items));
+        assert_eq!(item.span.as_ref().unwrap().start_line, line);
+    }
+}
+
+#[test]
+fn test_定義診断_無名sessionのアンカーとエイリアスをそれぞれの行で報告する() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let source = "description: test
+nodes:
+  main:
+    sequence:
+      children:
+        - &task
+          session: {provider: codex, facets: {instruction: missing.md}}
+        - *task
+";
+    std::fs::write(dir.path().join("inline.yml"), source).unwrap();
+    // When
+    let report = diagnose_directory(dir.path()).unwrap();
+    // Then
+    let mut lines: Vec<_> = report
+        .items
+        .iter()
+        .filter(|item| item.code == "FAC002")
+        .map(|item| item.span.as_ref().unwrap().start_line)
+        .collect();
+    lines.sort_unstable();
+    assert_eq!(lines, [7, 8]);
 }

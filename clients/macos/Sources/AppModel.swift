@@ -61,7 +61,7 @@ import SwiftProtobuf
   var connected = false
   var reconnecting = false
   var layoutLoaded = false
-  var workflows: [Releash_Client_V1_WorkflowSummaryDto] = []
+  var workflowNames: [String] = []
   var providerUsage: [Releash_Client_V1_ProviderUsageEntry] = []
   var hookHealth = Releash_Client_V1_ProviderHookHealthSnapshot()
   var hookSubscriptionFailure: String?
@@ -161,8 +161,8 @@ import SwiftProtobuf
           }
         })
       rootSubscriptions.append(
-        subscribe("workflows") { [weak self] payload in
-          if case .workflows(let list) = payload.value { self?.workflows = list.items }
+        subscribe("workflow-names") { [weak self] payload in
+          if case .workflowNames(let list) = payload.value { self?.workflowNames = list.items }
         })
       rootSubscriptions.append(
         subscribe("providers") { [weak self] payload in

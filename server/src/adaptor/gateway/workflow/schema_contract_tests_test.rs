@@ -15,7 +15,7 @@ pub(crate) mod tests {
             ("lifetime: singleton", SessionLifetime::Singleton),
             ("lifetime: transient", SessionLifetime::Transient),
         ] {
-            let yaml = format!("name: example\ndescription: example\nnodes:\n  main:\n    session:\n      provider: codex\n      {field}\n");
+            let yaml = format!("\ndescription: example\nnodes:\n  main:\n    session:\n      provider: codex\n      {field}\n");
             // When
             let definition: WorkflowDefinitionYaml = serde_saphyr::from_str(&yaml).unwrap();
             let serialized = serde_saphyr::to_string(&definition).unwrap();
@@ -29,7 +29,7 @@ pub(crate) mod tests {
     #[test]
     fn test_workflow_session_providerを必須とする() {
         let with_provider = r#"
-name: provider-session
+
 description: Provider session
 nodes:
   main:
@@ -37,7 +37,7 @@ nodes:
       provider: codex
 "#;
         let missing_provider = r#"
-name: missing-provider
+
 description: Missing Provider
 nodes:
   main:
@@ -52,7 +52,7 @@ nodes:
     #[test]
     fn parse_session_node() {
         let yaml = r#"
-name: session-only
+
 description: 単一セッション
 nodes:
   main:
@@ -74,7 +74,7 @@ nodes:
     #[test]
     fn session_knowledge_accepts_scalar_and_sequence_and_preserves_order() {
         let yaml = r#"
-name: knowledge-shapes
+
 description: knowledge scalar and sequence
 nodes:
   main:
@@ -154,7 +154,7 @@ nodes:
     #[test]
     fn session_knowledge_rejects_non_string_sequence_elements() {
         let yaml = r#"
-name: invalid-knowledge
+
 description: invalid knowledge element
 nodes:
   main:
@@ -172,7 +172,7 @@ nodes:
     #[test]
     fn test_schema契約_completion承認のsession_nodeをパースする() {
         let yaml = r#"
-name: approval-only
+
 description: 承認セッション
 nodes:
   main:
@@ -196,7 +196,7 @@ nodes:
     #[test]
     fn parse_command_node() {
         let yaml = r#"
-name: command-only
+
 description: command node
 nodes:
   main:
@@ -214,7 +214,7 @@ nodes:
     #[test]
     fn 純直列_無名commandエントリは合成内部名でカタログへ正規化され隣接辺で進む() {
         let yaml = r#"
-name: pure-serial
+
 description: unnamed command entries
 nodes:
   main:
@@ -235,7 +235,8 @@ nodes:
             ]
         );
         assert_eq!(wf.nodes[1].command(), Some("cargo test --workspace"));
-        let wf = wf.into_content();
+        let mut wf = wf.into_content();
+        wf.name = "sequence".into();
         assert!(crate::domain::workflow::validation::validate(&wf).is_ok());
 
         // 隣接辺: 先頭 → 次 → 終端。
@@ -264,7 +265,7 @@ nodes:
     #[test]
     fn 無名エントリ入り定義は正規形serializeを経てroundtripする() {
         let yaml = r#"
-name: unnamed-roundtrip
+
 description: unnamed entries survive the event wire shape
 nodes:
   main:
@@ -293,7 +294,7 @@ nodes:
     #[test]
     fn インライン宣言はカタログ参照へ正規化され直書きと同じ正規形になる() {
         let inline = r#"
-name: inline-sugar
+
 description: inline declaration
 nodes:
   main:
@@ -303,7 +304,7 @@ nodes:
           command: "cargo check"
 "#;
         let expanded = r#"
-name: inline-sugar
+
 description: inline declaration
 nodes:
   main:
@@ -326,7 +327,7 @@ nodes:
     #[test]
     fn インライン宣言の名前がカタログと衝突したら拒否される() {
         let yaml = r#"
-name: inline-collision
+
 description: duplicate inline name
 nodes:
   main:
@@ -351,7 +352,7 @@ nodes:
         // カタログ直書きは main の1つだけで、残りは全てインライン宣言。
         // 正規化がカタログへ登録するため、総数 = 1 + インライン数で上限を超える。
         let mut yaml = String::from(
-            "name: inline-bomb\ndescription: inline nodes exceed the guard\nnodes:\n  main:\n    sequence:\n      children:\n",
+            "\ndescription: inline nodes exceed the guard\nnodes:\n  main:\n    sequence:\n      children:\n",
         );
         for index in 0..MAX_NODES_PER_WORKFLOW {
             yaml.push_str(&format!(
@@ -361,7 +362,9 @@ nodes:
 
         let wf: WorkflowDefinitionYaml = serde_saphyr::from_str(&yaml).unwrap();
         assert_eq!(wf.nodes.len(), MAX_NODES_PER_WORKFLOW + 1);
-        assert!(validation::validate_all(&wf.into_content())
+        let mut wf = wf.into_content();
+        wf.name = "nested".into();
+        assert!(validation::validate_all(&wf)
             .iter()
             .any(|error| matches!(error, validation::ValidationError::TooManyNodes { .. })));
     }
@@ -369,7 +372,7 @@ nodes:
     #[test]
     fn parse_fanout_node_with_artifact_items() {
         let yaml = r#"
-name: fanout
+
 description: fanout test
 nodes:
   main:
@@ -410,7 +413,7 @@ nodes:
     #[test]
     fn parse_fanout_children_and_literal_items() {
         let yaml = r#"
-name: fanout
+
 description: fanout test
 nodes:
   main:
@@ -449,7 +452,7 @@ nodes:
         for items in ["source", "source.", "source..nested", "request"] {
             let yaml = format!(
                 r#"
-name: invalid-items
+
 description: invalid
 nodes:
   main:
@@ -473,7 +476,7 @@ nodes:
     #[test]
     fn parse_rules_tagged_enum_shapes() {
         let yaml = r#"
-name: rules
+
 description: rules test
 nodes:
   main:
@@ -538,7 +541,7 @@ nodes:
     #[test]
     fn rejects_rule_with_multiple_discriminators() {
         let yaml = r#"
-name: invalid-rule
+
 description: invalid
 nodes:
   main:
@@ -569,7 +572,7 @@ nodes:
     #[test]
     fn rejects_when_without_sibling_next() {
         let yaml = r#"
-name: invalid-when
+
 description: invalid
 nodes:
   main:
@@ -593,7 +596,7 @@ nodes:
     #[test]
     fn rejects_missing_kind_block() {
         let yaml = r#"
-name: invalid
+
 description: invalid
 nodes:
   main:
@@ -608,7 +611,7 @@ nodes:
     #[test]
     fn rejects_multiple_kind_blocks() {
         let yaml = r#"
-name: invalid
+
 description: invalid
 nodes:
   main:
@@ -625,7 +628,7 @@ nodes:
     #[test]
     fn schemas_accept_scalar_string_contract() {
         let yaml = r#"
-name: scalar-schema
+
 description: valid
 schemas:
   request_text: string
@@ -666,7 +669,7 @@ nodes:
     #[test]
     fn deserializeは未知fieldとkeywordを拒否する() {
         let known = r#"
-name: strict-grammar
+
 description: known values
 schemas:
   review:

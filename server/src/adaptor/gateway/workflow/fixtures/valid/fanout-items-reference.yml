@@ -1,4 +1,3 @@
-name: fanout-items-reference
 description: valid fanout with artifact field items
 schemas:
   target:

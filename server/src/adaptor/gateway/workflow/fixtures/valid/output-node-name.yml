@@ -1,4 +1,3 @@
-name: output-node-name
 description: output is a valid catalog and named child entry name
 nodes:
   main:

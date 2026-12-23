@@ -1,4 +1,3 @@
-name: sequence-pure-serial
 description: pure serial sequence of unnamed command entries chained by adjacency
 nodes:
   main:

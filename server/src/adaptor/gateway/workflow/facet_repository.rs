@@ -1,37 +1,70 @@
-use std::path::PathBuf;
+use crate::domain::workflow::{
+    DefinitionOrigin, DefinitionOrigins, Facet, FacetPath, FacetRepository, OriginFile,
+    WorkflowError,
+};
 
-use super::facet as gateway_facet;
-use crate::domain::workflow::{Facet, FacetKey, FacetKind, FacetRepository, WorkflowError};
+#[derive(Debug, Clone, Default)]
+pub struct WorkflowFacetFileRepository;
 
-#[derive(Debug, Clone)]
-pub struct WorkflowFacetFileRepository {
-    base_dir: PathBuf,
-}
-
-impl WorkflowFacetFileRepository {
-    pub fn new(base_dir: impl Into<PathBuf>) -> Self {
-        Self {
-            base_dir: base_dir.into(),
-        }
-    }
-}
-
+#[async_trait::async_trait]
 impl FacetRepository for WorkflowFacetFileRepository {
-    fn get(&self, kind: FacetKind, key: &str) -> Result<Facet, WorkflowError> {
-        let key = FacetKey::new(key)?;
-        let (source, content) =
-            gateway_facet::load_facet_with_source(kind, key.as_str(), &self.base_dir).map_err(
-                |error| match error {
-                    gateway_facet::FacetError::NotFound { key, .. } => WorkflowError::NotFound(key),
-                    error => WorkflowError::technical(error.to_string()),
-                },
-            )?;
-        Ok(Facet::restore(
-            kind,
-            key,
-            self.base_dir.clone(),
-            source,
-            content,
-        ))
+    async fn locate(
+        &self,
+        origins: &DefinitionOrigins,
+        path: &FacetPath,
+    ) -> Result<std::collections::BTreeSet<DefinitionOrigin>, WorkflowError> {
+        let dirs = origins.directories();
+        let path = path.clone();
+        crate::common::operation_context::spawn_blocking(move || {
+            let mut found = std::collections::BTreeSet::new();
+            for dir in dirs {
+                let file = dir.facet(&path);
+                match std::fs::metadata(file.location()) {
+                    Ok(metadata) if metadata.is_file() => {
+                        found.insert(dir.origin());
+                    }
+                    Ok(_) => {}
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                        ) => {}
+                    Err(error) => {
+                        return Err(WorkflowError::technical(format!(
+                            "failed to locate facet {}: {error}",
+                            file.location().display()
+                        )))
+                    }
+                }
+            }
+            Ok(found)
+        })
+        .await
+        .map_err(|error| WorkflowError::technical(error.to_string()))?
+    }
+
+    async fn get(&self, file: &OriginFile) -> Result<Facet, WorkflowError> {
+        let file = file.clone();
+        crate::common::operation_context::spawn_blocking(move || {
+            let location = file.location();
+            let read_error = |error: std::io::Error| {
+                WorkflowError::technical(format!(
+                    "failed to read facet {}: {error}",
+                    location.display()
+                ))
+            };
+            let directory = file.directory().canonicalize().map_err(read_error)?;
+            let canonical = location.canonicalize().map_err(read_error)?;
+            if !canonical.starts_with(&directory) {
+                return Err(WorkflowError::technical(format!(
+                    "facet outside workflow directory: {}",
+                    location.display()
+                )));
+            }
+            let content = std::fs::read_to_string(&canonical).map_err(read_error)?;
+            Ok(Facet::restore(file, content))
+        })
+        .await
+        .map_err(|error| WorkflowError::technical(error.to_string()))?
     }
 }

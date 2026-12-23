@@ -14,7 +14,6 @@ use serde_json::json;
 
 pub(crate) mod stubs;
 
-use super::facet::FacetKind;
 use super::predicate_wire::PredicateShapeError;
 
 pub(crate) use stubs::generate_editor_support;
@@ -30,8 +29,6 @@ pub const HANDLE_PREDICATE: &str = "predicate";
 const HANDLE_INPUT: &str = "input";
 pub const HANDLE_SOURCE: &str = "source";
 const HANDLE_SCHEMA: &str = "schema";
-const HANDLE_FACET: &str = "facet";
-const HANDLE_FACET_INDEX: &str = "facet_index";
 const HANDLE_WORKFLOW: &str = "workflow";
 const HANDLE_PROVIDER: &str = "provider";
 const HANDLE_WORKTREE: &str = "worktree";
@@ -59,7 +56,6 @@ pub const FN_ANY: u32 = 20;
 
 pub(super) struct LuaDocument {
     pub yaml: String,
-    pub name: String,
     pub node_paths: BTreeMap<String, Option<String>>,
     pub node_locations: BTreeMap<String, LuaSourceLocation>,
 }
@@ -102,7 +98,10 @@ pub fn load_lua_workflow_with_limits(
     limits: LuaLimits,
 ) -> Result<LuaWorkflowDefinition, LuaWorkflowError> {
     let doc = render(source_name, source, workflows_dir, limits)?;
-    let result = super::diagnostics::diagnose_rendered(&doc, None);
+    let result = super::diagnostics::diagnose_rendered(
+        &doc,
+        Path::new(source_name).file_stem().and_then(|n| n.to_str()),
+    );
     if let Some(workflow) = result.workflow {
         return Ok(LuaWorkflowDefinition {
             workflow,
@@ -364,14 +363,7 @@ enum SchemaDraftKind {
 }
 
 #[derive(Debug, Clone)]
-struct FacetDraft {
-    kind: FacetKind,
-    key: String,
-}
-
-#[derive(Debug, Clone)]
 struct WorkflowDraft {
-    name: String,
     description: String,
     main: usize,
 }
@@ -387,9 +379,7 @@ pub struct WorkflowLuaHost {
     sources: Vec<SourceDraft>,
     source_paths: SourcePaths,
     schemas: Vec<SchemaDraft>,
-    facets: Vec<FacetDraft>,
     workflows: Vec<WorkflowDraft>,
-    facet_module: LuaModule,
 
     request_source: usize,
     items_source: usize,
@@ -402,7 +392,7 @@ impl Default for WorkflowLuaHost {
 }
 impl WorkflowLuaHost {
     pub fn new() -> Self {
-        let mut host = Self {
+        Self {
             nodes: Vec::new(),
             children: Vec::new(),
             rules: Vec::new(),
@@ -412,32 +402,9 @@ impl WorkflowLuaHost {
             sources: vec![SourceDraft::Request, SourceDraft::Items],
             source_paths: SourcePaths::new(),
             schemas: Vec::new(),
-            facets: Vec::new(),
             workflows: Vec::new(),
-            facet_module: LuaModule::default(),
             request_source: 0,
             items_source: 1,
-        };
-        host.facet_module = host.make_facet_module();
-        host
-    }
-
-    fn make_facet_module(&self) -> LuaModule {
-        LuaModule {
-            members: BTreeMap::from([
-                (
-                    "instruction".to_string(),
-                    LuaModuleValue::Data(handle(HANDLE_FACET_INDEX, 0)),
-                ),
-                (
-                    "policy".to_string(),
-                    LuaModuleValue::Data(handle(HANDLE_FACET_INDEX, 1)),
-                ),
-                (
-                    "knowledge".to_string(),
-                    LuaModuleValue::Data(handle(HANDLE_FACET_INDEX, 2)),
-                ),
-            ]),
         }
     }
 
@@ -563,7 +530,6 @@ impl WorkflowLuaHost {
             + self.inputs.len()
             + self.sources.len()
             + self.schemas.len()
-            + self.facets.len()
             + self.workflows.len()
     }
 
@@ -596,11 +562,11 @@ impl WorkflowLuaHost {
 }
 
 impl LuaHost for WorkflowLuaHost {
-    fn module(&self, name: &str) -> Option<LuaModule> {
+    fn module(&self, name: &str) -> Result<Option<LuaModule>, String> {
         match name {
-            "releash" => Some(self.releash_module()),
-            "facets" => Some(self.facet_module.clone()),
-            _ => None,
+            "releash" => Ok(Some(self.releash_module())),
+            "facets" => Err("module 'facets' could not be resolved".into()),
+            _ => Ok(None),
         }
     }
 
@@ -647,23 +613,6 @@ impl LuaHost for WorkflowLuaHost {
         location: LuaSourceLocation,
     ) -> Result<LuaData, LuaHostError> {
         self.ensure_arena_budget(1, &location)?;
-        if handle.kind == HANDLE_FACET_INDEX {
-            let kind = match handle.index {
-                0 => FacetKind::Instruction,
-                1 => FacetKind::Policy,
-                2 => FacetKind::Knowledge,
-                _ => return Err(host_error("WFS002", "invalid facet index", location)),
-            };
-            let index = self.facets.len();
-            self.facets.push(FacetDraft {
-                kind,
-                key: key.to_string(),
-            });
-            return Ok(LuaData::Handle(LuaHostHandle {
-                kind: HANDLE_FACET.to_string(),
-                index,
-            }));
-        }
         let (node, parent_path) = match handle.kind.as_str() {
             HANDLE_NODE => (
                 handle.index,
@@ -813,53 +762,14 @@ impl WorkflowLuaHost {
         location: &LuaSourceLocation,
     ) -> Result<FacetRefs, LuaHostError> {
         options::SESSION_FACETS.check(table, location)?;
-        let policy = self.optional_facet(table, "policy", location)?;
-        let instruction = self.optional_facet(table, "instruction", location)?;
-        let knowledge = match optional_table(table, "knowledge") {
-            None => Vec::new(),
-            Some(values) => values
-                .as_array()
-                .ok_or_else(|| type_error("knowledge", "array", location))?
-                .into_iter()
-                .map(|value| {
-                    let index = expect_handle(value, HANDLE_FACET)
-                        .map_err(|_| type_error("knowledge", "matching Facet", location))?;
-                    self.facet_key(index, "knowledge", location)
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-        };
+        let policy = optional_string(table, "policy");
+        let instruction = optional_string(table, "instruction");
+        let knowledge = optional_string_array(table, "knowledge", location)?.unwrap_or_default();
         Ok(FacetRefs {
             policy,
             knowledge,
             instruction,
         })
-    }
-
-    fn optional_facet(
-        &self,
-        table: &LuaTableData,
-        field: &str,
-        location: &LuaSourceLocation,
-    ) -> Result<Option<String>, LuaHostError> {
-        optional_handle(table, field)
-            .map(|index| self.facet_key(index, field, location))
-            .transpose()
-    }
-
-    fn facet_key(
-        &self,
-        index: usize,
-        field: &str,
-        location: &LuaSourceLocation,
-    ) -> Result<String, LuaHostError> {
-        let facet = self
-            .facets
-            .get(index)
-            .ok_or_else(|| type_error(field, "matching Facet", location))?;
-        if options::SESSION_FACETS.facet_kind(field) != Some(facet.kind) {
-            return Err(type_error(field, "matching Facet", location));
-        }
-        Ok(facet.key.clone())
     }
 
     fn call_fanout(
@@ -1278,15 +1188,10 @@ impl WorkflowLuaHost {
     ) -> Result<LuaData, LuaHostError> {
         let table = one_table(arguments, &location)?;
         options::WORKFLOW.check(&table, &location)?;
-        let name = checked_string(&table, "name");
         let description = checked_string(&table, "description");
         let index = self.workflows.len();
         let main = checked_handle(&table, "main");
-        self.workflows.push(WorkflowDraft {
-            name,
-            description,
-            main,
-        });
+        self.workflows.push(WorkflowDraft { description, main });
         Ok(handle(HANDLE_WORKFLOW, index))
     }
 

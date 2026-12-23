@@ -86,12 +86,9 @@ pub fn test_completionのstub_要求tableと承認handleの型を区別する() 
 
 pub(crate) mod tests {
 
-    use releashd::test_support::integration::workflow::facet_document_url;
     use releashd::test_support::integration::workflow::generate_editor_support;
-    use releashd::test_support::integration::workflow::FacetKind;
     use releashd::test_support::integration::workflow::LUARC;
     use std::fs;
-    use std::path::Path;
     use tempfile::TempDir;
 
     #[test]
@@ -105,67 +102,24 @@ pub(crate) mod tests {
 
         // When
         generate_editor_support(directory.path()).unwrap();
-        let first = fs::read_to_string(directory.path().join(".releash/facets.lua")).unwrap();
-        let builtin_path = directory.path().join(".releash/facets/policies/coding.md");
-        let first_builtin = fs::read_to_string(&builtin_path).unwrap();
+        let first = fs::read_to_string(directory.path().join(".releash/releash.lua")).unwrap();
         generate_editor_support(directory.path()).unwrap();
-
         // Then
+        assert!(first.contains("---@class ReleashNode: ReleashSource"));
+        assert!(first.contains("---@field sequence fun(options: ReleashSequenceOptions)"));
+        assert!(first.contains("---@field workflow fun(options: ReleashWorkflowOptions)"));
+        assert!(first.contains("---@field on_true ReleashNode"));
+        assert!(first.contains("---@field env? table<string, ReleashInput>"));
+        assert!(!first.contains("---@field equals ReleashNode"));
         assert_eq!(
-            fs::read_to_string(directory.path().join(".luarc.json")).unwrap(),
-            "{\"custom\":true}"
-        );
-        assert_eq!(
-            fs::read_to_string(directory.path().join(".releash/facets.lua")).unwrap(),
+            fs::read_to_string(directory.path().join(".releash/releash.lua")).unwrap(),
             first
         );
-        assert_eq!(fs::read_to_string(&builtin_path).unwrap(), first_builtin);
         assert_eq!(
-            first_builtin,
-            releashd::test_support::integration::workflow::get_builtin_facet(
-                FacetKind::Policy,
-                "coding"
-            )
-            .unwrap()
+            fs::read_to_string(directory.path().join(".luarc.json")).unwrap(),
+            r#"{"custom":true}"#
         );
-        assert!(first.contains("custom ReleashFacet Custom facet"));
-        assert!(first.contains(&format!(
-            "file://{}",
-            instructions.join("custom.md").display()
-        )));
-        assert!(first.contains(&format!("file://{}", builtin_path.display())));
-        let releash = fs::read_to_string(directory.path().join(".releash/releash.lua")).unwrap();
-        assert!(releash.contains("---@class ReleashNode: ReleashSource"));
-        assert!(releash.contains("---@field sequence fun(options: ReleashSequenceOptions)"));
-        assert!(releash.contains("---@field workflow fun(options: ReleashWorkflowOptions)"));
-        assert!(releash.contains("---@field on_true ReleashNode"));
-        assert!(releash.contains("---@field env? table<string, ReleashInput>"));
-        assert!(!releash.contains("---@field equals ReleashNode"));
     }
-
-    #[test]
-    pub fn test_lua補完_無効なfacetキーを出力しない() {
-        // Given
-        let dir = tempfile::tempdir().unwrap();
-        let policies = dir.path().join("policies");
-        fs::create_dir_all(&policies).unwrap();
-        let invalid_keys = ["bad key!", "bad\nkey", "bad\\"];
-        for key in invalid_keys {
-            fs::write(policies.join(format!("{key}.md")), "invalid policy").unwrap();
-        }
-        fs::write(policies.join("valid-policy.md"), "valid policy").unwrap();
-
-        // When
-        generate_editor_support(dir.path()).unwrap();
-        let stub = fs::read_to_string(dir.path().join(".releash/facets.lua")).unwrap();
-
-        // Then
-        assert!(stub.contains("---@field [\"valid-policy\"] ReleashFacet "));
-        for key in invalid_keys {
-            assert!(!stub.contains(key));
-        }
-    }
-
     #[test]
     pub fn test_編集支援生成_permission補完を4値unionに限定する() {
         // Given
@@ -192,87 +146,6 @@ pub(crate) mod tests {
         assert_eq!(
             permission_fields,
             vec!["---@field permission? ReleashPermission"]
-        );
-    }
-
-    #[test]
-    pub fn facet_links_percent_encode_paths_with_spaces() {
-        let directory = TempDir::new().unwrap();
-        let base = directory.path().join("Application Support");
-        let instructions = base.join("instructions");
-        fs::create_dir_all(&instructions).unwrap();
-        fs::write(instructions.join("custom.md"), "# Custom facet\nBody").unwrap();
-
-        generate_editor_support(&base).unwrap();
-
-        let facets = fs::read_to_string(base.join(".releash/facets.lua")).unwrap();
-        assert!(facets.contains("Application%20Support"));
-        assert!(!facets.contains("Application Support"));
-    }
-
-    #[test]
-    pub fn facet_document_url_absolutizes_relative_paths() {
-        let url = facet_document_url(Path::new("releash/workflows/policies/coding.md")).unwrap();
-
-        assert!(url.starts_with("file:///"), "{url}");
-        assert!(
-            url.ends_with("/releash/workflows/policies/coding.md"),
-            "{url}"
-        );
-    }
-
-    #[test]
-    pub fn test_lua補完_組み込みと同名のfacetは利用者の文書にリンクする() {
-        // Given
-        let directory = TempDir::new().unwrap();
-        let policies = directory.path().join("policies");
-        fs::create_dir_all(&policies).unwrap();
-        let custom_path = policies.join("coding.md");
-        fs::write(&custom_path, "# Custom coding\nBody").unwrap();
-
-        // When
-        generate_editor_support(directory.path()).unwrap();
-
-        // Then
-        let facets = fs::read_to_string(directory.path().join(".releash/facets.lua")).unwrap();
-        let generated_builtin = directory.path().join(".releash/facets/policies/coding.md");
-        assert!(facets.contains("coding ReleashFacet Custom coding"));
-        assert!(facets.contains(&format!("file://{}", custom_path.display())));
-        assert!(!facets.contains(&format!("file://{}", generated_builtin.display())));
-    }
-
-    #[test]
-    pub fn generated_builtin_document_is_not_a_runtime_facet_source() {
-        let directory = TempDir::new().unwrap();
-        generate_editor_support(directory.path()).unwrap();
-        let generated_builtin = directory.path().join(".releash/facets/policies/coding.md");
-        let expected = releashd::test_support::integration::workflow::get_builtin_facet(
-            FacetKind::Policy,
-            "coding",
-        )
-        .unwrap()
-        .to_string();
-
-        fs::write(&generated_builtin, "stale generated content").unwrap();
-        assert_eq!(
-            releashd::test_support::integration::workflow::load_facet(
-                FacetKind::Policy,
-                "coding",
-                directory.path()
-            )
-            .unwrap(),
-            expected
-        );
-
-        fs::remove_file(generated_builtin).unwrap();
-        assert_eq!(
-            releashd::test_support::integration::workflow::load_facet(
-                FacetKind::Policy,
-                "coding",
-                directory.path()
-            )
-            .unwrap(),
-            expected
         );
     }
 
@@ -307,18 +180,18 @@ fn builder_workflow(builder: &str, args: &str) -> String {
         _ => "local main=value",
     };
     let subject = if builder == "switch" && !args.contains("next=") {
-        "r.session{provider=r.provider.codex,facets={policy=f.policy.coding},artifact=r.schema.object{required={'status'},properties={status=r.schema.string{enum={'yes'}}}}}"
+        "r.session{provider=r.provider.codex,facets={policy='coding'},artifact=r.schema.object{required={'status'},properties={status=r.schema.string{enum={'yes'}}}}}"
     } else {
         "r.command{command='true',artifact=result}"
     };
     let finish = if builder == "workflow" {
         ""
     } else {
-        "return r.workflow{name='probe',description='test',main=main}"
+        "return r.workflow{description='test',main=main}"
     };
     format!(
         r#"local r=require('releash')
-local f=require('facets')
+
 local schema=r.schema.string{{}}
 local input=r.input('doc')
 local result=r.schema.object{{required={{'flag','status'}},properties={{values=r.schema.array{{items=schema}},flag=r.schema.boolean(),status=r.schema.string{{enum={{'yes','1','false'}}}}}}}}
@@ -335,17 +208,11 @@ local value={call}
 #[test]
 pub fn test_lua補完_生成した各項目の値と省略可否を実際のbuilderで確かめる() {
     // Given
-    use releashd::test_support::integration::workflow::{load_workflow, Severity, StorageError};
+    use releashd::test_support::integration::workflow::{load_workflow, Severity, WorkflowError};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("probe.lua");
-    for (folder, key) in [
-        ("instructions", "work"),
-        ("knowledge", "info"),
-        ("policies", "coding"),
-    ] {
-        let base = dir.path().join(folder);
-        std::fs::create_dir_all(&base).unwrap();
-        std::fs::write(base.join(format!("{key}.md")), "# Example").unwrap();
+    for path in ["work", "info", "coding"] {
+        std::fs::write(dir.path().join(path), "# Example").unwrap();
     }
     // When
     generate_editor_support(dir.path()).unwrap();
@@ -399,7 +266,9 @@ pub fn test_lua補完_生成した各項目の値と省略可否を実際のbuil
                 let (name, kind) = l.trim_start_matches("---@field ").split_once(' ').unwrap();
                 let name_only = name.trim_end_matches('?');
                 let value = match kind {
-                    "string" if builder == "workflow" && name_only == "name" => "'probe'",
+                    "string" if builder == "facets" && name_only == "instruction" => "'work'",
+                    "string" if builder == "facets" => "'coding'",
+                    "string[]" if builder == "facets" => "{'info'}",
                     "string" => "'text'",
                     "integer # 0..4294967295" => "2",
                     "ReleashSchema" if name_only == "artifact" => "result",
@@ -411,10 +280,7 @@ pub fn test_lua補完_生成した各項目の値と省略可否を実際のbuil
                     "ReleashWorktree" => "r.worktree.shared",
                     "ReleashCompletion" => "{require=r.completion.approval}",
                     "ReleashCompletionRequirement" => "r.completion.approval",
-                    "ReleashSessionFacets" => "{policy=f.policy.coding}",
-                    "ReleashFacet" if name_only == "instruction" => "f.instruction.work",
-                    "ReleashFacet" => "f.policy.coding",
-                    "ReleashFacet[]" => "{f.knowledge.info}",
+                    "ReleashSessionFacets" => "{policy='coding'}",
                     "ReleashChild[]" => "{r.child{node=node}}",
                     "ReleashRule[]" => "{r.next(done)}",
                     "ReleashInputDeclaration[]" => "{input}",
@@ -446,7 +312,7 @@ pub fn test_lua補完_生成した各項目の値と省略可否を実際のbuil
             let source = builder_workflow(builder, &args);
             std::fs::write(&path, source).unwrap();
             load_workflow(&path, dir.path()).map_err(|error| match error {
-                StorageError::Diagnostics(items) => items
+                WorkflowError::Diagnostics(items) => items
                     .into_iter()
                     .find(|item| item.severity == Severity::Error)
                     .expect("load failure must report an error"),
@@ -533,18 +399,10 @@ pub fn test_lua補完_生成した各項目の値と省略可否を実際のbuil
                     (&["subject.flag", "r.any{subject.flag}"], &["schema"])
                 }
                 "ReleashArtifactField" => (&["subject.status"], &["schema"]),
-                "ReleashFacet" if name == "instruction" => {
-                    (&[], &["f.policy.coding", "f.knowledge.info"])
+                "string[]" if builder == "facets" => {
+                    (&["{}", "{'work','coding'}"], &["{false}", "false"])
                 }
-                "ReleashFacet" => (&[], &["f.instruction.work", "f.knowledge.info"]),
-                "ReleashFacet[]" => (
-                    &["{}"],
-                    &[
-                        "{false}",
-                        "{f.instruction.work}",
-                        "{f.knowledge.info,f.policy.coding}",
-                    ],
-                ),
+                "string" if builder == "facets" => (&["'info'"], &["false"]),
                 "ReleashChild[]" => (&[], &["{false}"]),
                 "string[]" if name == "enum" => (&["{'one','two'}"], &["{false}"]),
                 "ReleashInputDeclaration[]" => (
@@ -640,43 +498,34 @@ pub fn test_lua補完_生成した各項目の値と省略可否を実際のbuil
 }
 
 #[test]
-fn test_lua補完_各facetの型がsessionの対応する項目と一致する() {
+fn test_lua補完_パスと配列を宣言する() {
     // Given
     let dir = tempfile::tempdir().unwrap();
-    let kinds = [
-        ("instruction", "instructions", "ReleashInstructionFacet", ""),
-        ("policy", "policies", "ReleashPolicyFacet", ""),
-        ("knowledge", "knowledge", "ReleashKnowledgeFacet", "[]"),
-    ];
-    for (_, folder, _, _) in kinds {
-        let path = dir.path().join(folder);
-        std::fs::create_dir_all(&path).unwrap();
-        std::fs::write(path.join("example.md"), "# Example").unwrap();
-    }
     // When
-    generate_editor_support(dir.path()).unwrap();
-    let facets = std::fs::read_to_string(dir.path().join(".releash/facets.lua")).unwrap();
-    let stub = std::fs::read_to_string(dir.path().join(".releash/releash.lua")).unwrap();
+    releashd::test_support::integration::workflow::generate_editor_support(dir.path()).unwrap();
     // Then
-    assert!(facets.starts_with("---@meta\n\n---@class ReleashFacet\n\n"));
-    for (field, _, kind, suffix) in kinds {
-        assert!(stub.contains(&format!("---@field {field}? ReleashFacet{suffix}\n")));
-
-        assert!(facets.contains(&format!("---@field {field} {kind}s\n")));
-        let section = facets
-            .split_once(&format!("---@class {kind}s\n"))
-            .unwrap()
-            .1
-            .split("\n\n")
-            .next()
-            .unwrap();
-        assert!(
-            section.contains("---@field example ReleashFacet "),
-            "{section}"
-        );
+    let stub = std::fs::read_to_string(dir.path().join(".releash/releash.lua")).unwrap();
+    let fields = stub
+        .split_once("---@class ReleashWorkflowOptions\n")
+        .unwrap()
+        .1
+        .lines()
+        .take_while(|line| line.starts_with("---@field "))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        fields,
+        ["---@field description string", "---@field main ReleashNode"]
+    );
+    for field in [
+        "policy? string",
+        "instruction? string",
+        "knowledge? string[]",
+    ] {
+        assert!(stub.contains(field));
     }
+    assert!(!dir.path().join(".releash/facets.lua").exists());
+    assert!(!dir.path().join(".releash/facets").exists());
 }
-
 #[test]
 fn test_lua補完_成果物の項目を要求するbuilderは戻り値を使わなくても不正な参照を拒否する() {
     // Given
@@ -704,7 +553,7 @@ fn test_lua補完_成果物の項目を要求するbuilderは戻り値を使わ�
 local input=r.input('doc')
 local node=r.command{{command='true'}}
 {expression}
-return r.workflow{{name='probe',description='test',main=node}}"#
+return r.workflow{{description='test',main=node}}"#
             );
             // When
             let result = load_lua_workflow("probe.lua", &source, dir.path());

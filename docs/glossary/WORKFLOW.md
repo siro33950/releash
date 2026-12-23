@@ -17,14 +17,32 @@
 
 合成Nodeの成果とSessionのWorkflow上の完了は定義と事実から再導出するため、定義を解釈できない実行の完了・成果を推定で補わない。Session自体の表示・接続・provider sessionの再開は、そのSessionの接続情報と個別の事実から行う。
 
+## 定義ファイル
+
+workflow 定義と facet のファイルは、利用者の定義ディレクトリか builtin にある。この2つを出所と呼ぶ。利用者の定義ディレクトリは、サーバが利用者の定義と facet を読むディレクトリである。builtin は、Releash に同梱された定義と facet である。
+
+### workflow の名前
+
+- 出所の直下にある `.yml` と `.lua` だけが workflow 定義である。サブディレクトリの `.yml` と `.lua` は定義として扱わない。
+- workflow の名前は、定義ファイルの拡張子を除いたファイル名である。先頭は ASCII 英数字、2文字目以降は ASCII 英数字・`-`・`_` だけを使う。規則に合わないファイル名の定義は `WFS006` になる。
+- 2つの出所に同じ名前の定義がある場合は、利用者の定義ディレクトリの定義を使い、builtin の定義は隠れる。利用者の定義に誤りがある場合も、builtin の定義は使わない。
+- 同じ出所の直下に同じ名前の `.yml` と `.lua` がある場合は、名前の重複として2つのファイルのそれぞれが `WFS006` になる。重複した定義は起動できない。
+
+### facet の参照
+
+定義は、facet をパスで参照する。facet のパスは、出所の直下を起点とする相対パスである（例: `facets/policies/coding.md`）。YAML と Lua に同じパスを書くと、同じファイルを参照する。
+
+- パスは、利用者の定義ディレクトリ、builtin の順に探し、先に見つかったファイルの本文を使う。builtin の定義に書かれたパスも同じ順で探す。
+- パスは書いたとおりに探す。フォルダの名前と拡張子は補わない。どちらの出所にもファイルが無いパスは `FAC002` になる。
+- 空の文字列、`./` か `../` で始まる指定、`..` を含む指定、絶対パスは `FAC001` になる。
+- facet の種類（policy / knowledge / instruction）は、パスを書いた Session の `facets` の欄で決まる。ファイルを置いたフォルダの名前は種類に関わらない。
+
 ## YAML
 
 ### トップレベルと `main`
 
 ```yaml
-name: full-cycle-development
 description: 入力収集から実装とレビューまでを実行する
-schemas: {}
 nodes:
   main:
     sequence:
@@ -36,9 +54,7 @@ nodes:
       provider: claude
 ```
 
-- `name`: 必須。一意な非空 workflow 名。先頭は ASCII 英数字、2文字目以降は ASCII 英数字・`-`・`_` だけを使う。
 - `description`: 必須の文字列。
-- `builtin`: 任意。保存された user 定義の builtin 判定はコード側が所有する。
 - `schemas`: 任意。名前付き Contract の map。
 - `nodes`: 必須かつ非空。Node 名をキーにした map。配列ではない。
 - root は `nodes.main` という規約で決まる。`main` が無ければ Diagnostic になる。
@@ -258,10 +274,10 @@ review:
     model: claude-opus-4-1
     permission: auto
     facets:
-      policy: reviewing
+      policy: facets/policies/reviewing.md
       knowledge:
-        - releash-review
-      instruction: review-diff
+        - facets/knowledge/releash-review.md
+      instruction: facets/instructions/review-diff.md
   artifact: review_verdict
   completion:
     require: approval
@@ -270,7 +286,7 @@ review:
 - `provider`: 必須。`claude` または `codex`。
 - `model`: 任意。指定した値を変換せず provider CLI の起動設定として渡す。`permission` の指定または省略によって意味は変わらない。
 - `permission`: 任意。Releash が所有する provider 非依存の4値だけを受理し、provider ごとの起動フラグ列へ写像する。
-- `facets`: `policy` / `knowledge` / `instruction` の参照。Session は少なくとも一つの facet 参照を必要とする。
+- `facets`: `policy` / `knowledge` / `instruction` の欄に [facet のパス](#facet-の参照) を書く。`policy` と `instruction` は1つ、`knowledge` は複数書ける。Session は少なくとも一つの facet 参照を必要とする。
 - `artifact`: Submit に添付できる Artifact の Contract。宣言時は検証済み Artifact を含む Submit だけが有効。
 
 | `permission` | 意味 | claude | codex |
@@ -424,11 +440,10 @@ engine は隔離 Node の Artifact に `worktree: { branch, path }` を合成す
 
 ```lua
 local r = require("releash")
-local f = require("facets")
 
 local implement = r.session{
   provider = r.provider.claude,
-  facets = { instruction = f.instruction.implement_fix_plan },
+  facets = { instruction = "facets/instructions/implement_fix_plan.md" },
   artifact = r.schema.object{
     name = "review_verdict",
     properties = { approved = r.schema.boolean() },
@@ -444,7 +459,6 @@ local main = r.sequence{
 }
 
 return r.workflow{
-  name = "fix",
   description = "Implement a fix plan",
   main = main,
 }
@@ -473,7 +487,9 @@ return r.workflow{
 | `r.schema.object{ name?, properties, required? }` | Schema |
 | `r.schema.array{ name?, items }` | Schema |
 | `r.schema.string{ enum? }` / `boolean()` / `integer()` / `number()` | Schema |
-| `r.workflow{ name, description, main }` | Workflow |
+| `r.workflow{ description, main }` | Workflow |
+
+`facets` は `policy` / `knowledge` / `instruction` を持つ table である。`policy` と `instruction` には [facet のパス](#facet-の参照) の文字列を、`knowledge` にはその文字列のリストを渡す。
 
 `completion` は `completion = { require = r.completion.approval }` の table で宣言する。handle を table で包まず直接渡す旧形式は Error Diagnostic になる。`require` の値はこの handle だけを受理し、文字列は受理しない。
 
@@ -507,14 +523,16 @@ Node、Input、`r.request`、`r.items` は値参照として配線する。`node
 
 Node の同一性は builder が返した値で決まり、`name` はラベルである。複数の Node に同じ `name` を付けても重複の Error にはならず、それぞれが互いに違う名前を持つ別の Node として読み込まれる。名前を付けない Contract のうち中身が同じものは、1 つの Contract として読み込まれる。名前を付けた Contract はまとめない。
 
-Lua の定義だけに出る Diagnostic は、次の 2 種類に限る。定義の内容について Lua だけが行う検査は無い。
+Lua の定義だけに出る Diagnostic は、Lua の書き方の誤りに限る。定義の内容について Lua だけが行う検査は無い。
 
-- Lua の書き方の誤り: `WFS002`（builder の引数の誤り。未知の項目、必須の項目の省略、値の形の誤り。`r.when` / `r.switch` の `on` に、その辺の自 child の Artifact field 以外の参照を渡した場合を含む）、`WFS009`（構文）、`WFS010`（評価）、`WFS011`（`require`）
-- `name` とファイル名の不一致: `WFS006`
+- `WFS002`（builder の引数の誤り。未知の項目、必須の項目の省略、値の形の誤り。`r.when` / `r.switch` の `on` に、その辺の自 child の Artifact field 以外の参照を渡した場合を含む）
+- `WFS009`（構文）
+- `WFS010`（評価）
+- `WFS011`（`require`）
 
 Lua の書き方の誤りがあると、評価はその誤りで止まり、Diagnostic は 1 件になる。評価を終えた定義の内容の誤りは、同じ内容の YAML の定義と同じものを報告する。ある誤りがその先の検査を止める場合も、YAML の定義と同じである。Node を指す Diagnostic の位置は、その Node を作った builder を書いた Lua の行である。Node を指さない Diagnostic の位置は、`main` の Node を作った builder の行である。
 
-`require` は workflows ディレクトリ配下だけを探索し、合成後は単一の定義になる。評価環境は外部 I/O を持たず、命令数とメモリ量に上限がある。`.releash/releash.lua`、`.releash/facets.lua`、`.luarc.json` は LuaLS の補完用生成物にすぎず、load と実行の正本ではない。
+`require` は workflows ディレクトリ配下だけを探索し、合成後は単一の定義になる。評価環境は外部 I/O を持たず、命令数とメモリ量に上限がある。`.releash/releash.lua` と `.luarc.json` は LuaLS の補完用生成物にすぎず、load と実行の正本ではない。
 
 ## Diagnostic
 

@@ -1,4 +1,3 @@
-name: when-on-enum
 description: when.on must be boolean
 schemas:
   verdict:

@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 pub(crate) mod output_limit;
-pub(crate) mod prompt_rendering;
 
 #[derive(Clone)]
 pub struct WorkflowRuntimeDependencies {

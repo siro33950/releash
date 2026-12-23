@@ -1,4 +1,3 @@
-name: fanout-child-transition
 description: fanout child cannot be a normal transition target
 nodes:
   main:

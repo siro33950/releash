@@ -1,4 +1,3 @@
-name: multi-segment-wiring-non-object
 description: nested wiring traverses a scalar
 schemas:
   output:

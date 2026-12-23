@@ -91,13 +91,16 @@ releash workflow diagnostics [--dir <PATH>] [--json]
 
 | 引数 | 説明 |
 |---|---|
-| `--dir <PATH>` | 診断対象の workflow source directory。相対 path は CLI を実行した directory 基準で解決する。Facet base は `<PATH>/facets` が directory ならそこ、無ければ `<PATH>`。省略時は適用済み Workflow の config directory |
+| `--dir <PATH>` | 診断対象の workflow source directory。相対 path は CLI を実行した directory 基準で解決する。`<PATH>` の直下の定義と、そこから参照する Facet を診断する。Facet の path は `<PATH>`、builtin の順に探す。省略時は適用済み Workflow の config directory と builtin |
 | `--json` | 診断結果 JSON をそのまま出力する |
 
-既定の出力は 1 診断 1 行で、空行のあとに件数を出します。位置と対象は、値がある場合だけ出ます。
+既定の出力は、診断の対象にした定義と Facet を 1 行ずつ出し、続けて 1 診断 1 行を出し、空行のあとに件数を出します。`<origin>` は `user` か `builtin` です。`--dir` を付けた場合、`user` の file と path は `<PATH>` からの相対 path です。隠れた builtin は、`hidden by` の後に優先された file を出します。位置と対象は、値がある場合だけ出ます。
 
 ```text
-<severity> <code> <source>:<line>:<col> [workflow=<name>, node=<name>, facet=<kind>/<key>, field=<field>]: <message>
+workflow <name> <origin>:<file> [hidden by <origin>:<file>]
+facet <kind> <origin>:<path>
+<origin>:<path> hidden by <origin>:<path>
+<severity> <code> <source>:<line>:<col> [workflow=<name>, node=<name>, field=<field>, facet=<kind>/<path>, <origin>:<file>]: <message>
 
 <n> error, <m> info
 ```
@@ -106,10 +109,10 @@ releash workflow diagnostics [--dir <PATH>] [--json]
 
 | キー | 内容 |
 |---|---|
-| `items` | 診断の配列。要素は `code`、`severity`（`error` / `info`）、`stage`（`parse_shape` / `resolve` / `typecheck` / `control_flow`）、`message` と、値がある場合だけ `span`（`source`、`start_line`、`start_col`、`end_line`、`end_col`）、`workflow_name`、`node_name`、`facet_key`、`facet_kind`、`field` |
-| `workflow_summaries` | workflow 名 → `{ "error_count", "info_count" }` |
-| `facet_summaries` | `"<kind>/<key>"` → `{ "error_count", "info_count" }` |
-| `facet_usage` | Facet key → 参照元 `{ "workflow_name", "node_name", "slot" }` の配列 |
+| `items` | 診断の配列。要素は `code`、`severity`（`error` / `info`）、`stage`（`parse_shape` / `resolve` / `typecheck` / `control_flow`）、`message` と、値がある場合だけ `span`（`source`、`start_line`、`start_col`、`end_line`、`end_col`）、`workflow_name`、`node_name`、`facet_path`、`facet_kind`、`field`、`file`（`origin`、`path`） |
+| `total` | 全体の件数 `{ "error_count", "info_count" }` |
+| `workflows` | 対象にした定義と、隠れた builtin の定義の配列。要素は `name`、`origin`、`files`（`origin`、`path` の配列）、`hiddenBy`（優先された定義の file の配列）、`summary`（`error_count`、`info_count`） |
+| `facets` | 対象にした定義が参照する Facet の配列。要素は `path`、`kind`、`origin`、`summary` と、同じ path の builtin が隠れた場合だけ `hidden`（`origin`、`path`） |
 
 終了コードは、severity `error` の診断が 1 件以上あれば 3、0 件なら 0 です。`--dir` が存在しない場合はサーバの `not_found` で終了コード 1 です。
 

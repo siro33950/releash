@@ -129,7 +129,7 @@ impl fmt::Display for LuaHostError {
 impl std::error::Error for LuaHostError {}
 
 pub trait LuaHost {
-    fn module(&self, name: &str) -> Option<LuaModule>;
+    fn module(&self, name: &str) -> Result<Option<LuaModule>, String>;
 
     fn call(
         &mut self,
@@ -343,6 +343,12 @@ fn install_require<H: LuaHost + 'static>(
             return lua.registry_value::<Value>(key);
         }
         let location = caller_location(lua);
+        // 借用 guard を分岐へ持ち込むと、file module の評価中に host 関数が
+        // borrow_mut() へ入り二重借用になる。lookup 結果は必ず先に束縛する。
+        let host_module = host.borrow().module(&module_name);
+        let host_module = host_module.map_err(|message| {
+            callback_failure(LuaFailureKind::Require, Some(location.clone()), message)
+        })?;
         if !loading.borrow_mut().insert(module_name.clone()) {
             return Err(callback_failure(
                 LuaFailureKind::Require,
@@ -351,9 +357,6 @@ fn install_require<H: LuaHost + 'static>(
             ));
         }
 
-        // 借用 guard を分岐へ持ち込むと、file module の評価中に host 関数が
-        // borrow_mut() へ入り二重借用になる。lookup 結果は必ず先に束縛する。
-        let host_module = host.borrow().module(&module_name);
         let result = match host_module {
             Some(module) => module_to_lua(lua, module, Rc::clone(&host)),
             None => load_file_module(lua, &base_dir, &module_name, location.clone()),

@@ -3,9 +3,8 @@ use super::*;
 fn report(items: Vec<DiagnosticItem>) -> DiagnosticReport {
     DiagnosticReport {
         items,
-        workflow_summaries: HashMap::new(),
-        facet_summaries: HashMap::new(),
-        facet_usage: HashMap::new(),
+        workflows: vec![],
+        facets: vec![],
     }
 }
 
@@ -18,8 +17,8 @@ fn item(severity: Severity) -> DiagnosticItem {
         message: "diagnostic".into(),
         workflow_name: None,
         node_name: None,
-        facet_key: None,
-        facet_kind: None,
+        file: None,
+        facet: None,
         field: None,
     }
 }
@@ -65,21 +64,88 @@ fn test_診断全体件数_定義とfacetの両方に関わる診断を一度だ
     // Given
     let mut diagnostic = item(Severity::Error);
     diagnostic.workflow_name = Some("workflow".into());
-    diagnostic.facet_key = Some("policy".into());
-    diagnostic.facet_kind = Some("policy".into());
-    let mut report = report(vec![diagnostic]);
+    diagnostic.facet = Some(DiagnosticFacet {
+        kind: FacetKind::Policy,
+        path: "policy".into(),
+    });
+    let report = report(vec![diagnostic]);
     let summary = DiagnosticSummary {
         error_count: 1,
         info_count: 0,
     };
-    report
-        .workflow_summaries
-        .insert("workflow".into(), summary.clone());
-    report
-        .facet_summaries
-        .insert("policy/policy".into(), summary.clone());
     // When
     let total = report.total();
     // Then
     assert_eq!(total, summary);
+}
+
+#[test]
+fn test_診断対象_指定先で利用者の出所を置き換え同梱定義を除く() {
+    // Given
+    let applied = DefinitionOrigins::new(
+        crate::domain::workflow::WorkflowDirectory::new("/user".into()),
+        "/builtin".into(),
+    );
+    let target =
+        WorkflowDiagnosticsTarget::Directory(DiagnosticsDirectory::new("/other".into()).unwrap());
+    // When
+    let [user, builtin] = target.origins(&applied).directories();
+    // Then
+    assert_eq!(user.path(), Path::new("/other"));
+    assert_eq!(builtin.path(), Path::new("/builtin"));
+    assert!(target.diagnoses(DefinitionOrigin::User));
+    assert!(!target.diagnoses(DefinitionOrigin::Builtin));
+    assert!(WorkflowDiagnosticsTarget::AppliedConfigDirectory.diagnoses(DefinitionOrigin::Builtin));
+}
+#[test]
+fn test_診断段階_同梱定義の情報は解決段階である() {
+    // Given
+    let code = "WFI000";
+    // When
+    let stage = DiagnosticStage::for_code(code);
+    // Then
+    assert_eq!(stage, DiagnosticStage::Resolve);
+}
+
+#[test]
+fn test_診断表示_持っている対象だけをノードとfacetとファイルの順に添える() {
+    // Given
+    use crate::domain::workflow::{DefinitionOrigins, WorkflowDirectory};
+    let origins = DefinitionOrigins::new(WorkflowDirectory::new("/user".into()), "/builtin".into());
+    let node = || Some("main".to_string());
+    let facet = || {
+        Some(DiagnosticFacet {
+            kind: FacetKind::Policy,
+            path: "review".into(),
+        })
+    };
+    let items = [
+        item(Severity::Error),
+        DiagnosticItem {
+            node_name: node(),
+            ..item(Severity::Error)
+        },
+        DiagnosticItem {
+            facet: facet(),
+            ..item(Severity::Error)
+        },
+        DiagnosticItem {
+            node_name: node(),
+            facet: facet(),
+            file: Some(origins.directories()[0].child("wf.yml").unwrap()),
+            ..item(Severity::Error)
+        },
+    ];
+    // When
+    let texts = items.map(|item| item.to_string());
+    // Then
+    assert_eq!(
+        texts,
+        [
+            "E001: diagnostic",
+            "E001: diagnostic node=main",
+            "E001: diagnostic facet=policy/review",
+            "E001: diagnostic node=main facet=policy/review (/user/wf.yml)",
+        ]
+    );
 }

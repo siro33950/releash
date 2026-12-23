@@ -20,24 +20,20 @@ pub(crate) mod test_support;
 mod workspace_node_command;
 pub(crate) mod workspace_tree;
 
-pub mod diagnostic_dto;
-pub mod diagnostics_query;
-pub mod summary_query;
-pub use diagnostics_query::{WorkflowDiagnosticsQueryService, WorkflowDiagnosticsTarget};
-pub use summary_query::{
-    FacetQueryService, FacetSummaryDto, WorkflowDefinitionQueryService, WorkflowSummaryDto,
-};
-
 use crate::domain::external_editor::{EditorLauncherGateway, EditorSettingsGateway};
+use crate::domain::workflow::services::diagnosis;
+use crate::domain::workflow::services::facet_loading::{FacetReferences, ReferencedFacet};
+use crate::domain::workflow::value_objects::diagnostic::{DiagnosticItem, DiagnosticReport};
 use crate::domain::workflow::{
-    ExecutionStatusFilter, ExecutionTree, ExecutionTreeArchiveRepository, ExecutionTreeId,
-    ExecutionTreeRepository, FacetKind, FacetRepository, ManagedWorktreeService, NodeProcessReader,
-    WorkflowDefinition, WorkflowDefinitionName, WorkflowDefinitionRepository,
-    WorkflowDirectoryService, WorkflowError,
+    CatalogEntry, DefinitionOrigins, ExecutionStatusFilter, ExecutionTree,
+    ExecutionTreeArchiveRepository, ExecutionTreeId, ExecutionTreeRepository, FacetKind,
+    FacetRepository, ManagedWorktreeService, NodeProcessReader, WorkflowDefinition,
+    WorkflowDefinitionRepository, WorkflowDiagnosticsTarget, WorkflowDirectoryService,
+    WorkflowError,
 };
 
 use definition::WorkflowDefinitionUsecase;
-use facet::WorkflowFacetUsecase;
+use facet::{resolve_definition_facets, resolve_facets, WorkflowFacetUsecase};
 pub use node_session::NodeSessionService;
 pub(crate) use output::WorkflowOutputUsecase;
 pub use runtime_command::WorkflowRuntimeUsecase;
@@ -55,6 +51,9 @@ pub(crate) use workspace_tree::{
 #[derive(Clone)]
 pub struct WorkflowUsecase {
     definitions: std::sync::Arc<dyn WorkflowDefinitionRepository>,
+    facets: std::sync::Arc<dyn FacetRepository>,
+    /// サーバが今使っている、定義と Facet を探す出所の並び。
+    origins: DefinitionOrigins,
     trees: std::sync::Arc<dyn ExecutionTreeRepository>,
     processes: Option<std::sync::Arc<dyn NodeProcessReader>>,
     definition_commands: WorkflowDefinitionUsecase,
@@ -73,9 +72,6 @@ pub struct WorkflowUsecase {
             >,
         >,
     >,
-    diagnostics: std::sync::Arc<dyn WorkflowDiagnosticsQueryService>,
-    definition_query: std::sync::Arc<dyn WorkflowDefinitionQueryService>,
-    facet_query: std::sync::Arc<dyn FacetQueryService>,
 }
 
 impl WorkflowUsecase {
@@ -84,15 +80,13 @@ impl WorkflowUsecase {
     pub fn new(
         trees: std::sync::Arc<dyn ExecutionTreeRepository>,
         processes: Option<std::sync::Arc<dyn NodeProcessReader>>,
-        definition_query: std::sync::Arc<dyn WorkflowDefinitionQueryService>,
-        facet_query: std::sync::Arc<dyn FacetQueryService>,
         definitions: std::sync::Arc<dyn WorkflowDefinitionRepository>,
         facets: std::sync::Arc<dyn FacetRepository>,
+        origins: DefinitionOrigins,
         worktrees: std::sync::Arc<dyn ManagedWorktreeService>,
         editor_settings: std::sync::Arc<dyn EditorSettingsGateway>,
         editor_launcher: std::sync::Arc<dyn EditorLauncherGateway>,
         directory_service: std::sync::Arc<dyn WorkflowDirectoryService>,
-        diagnostics: std::sync::Arc<dyn WorkflowDiagnosticsQueryService>,
         execution_archives: std::sync::Arc<dyn ExecutionTreeArchiveRepository>,
         workspace_nodes: std::sync::Arc<dyn crate::domain::workspace_tree::WorkspaceTreeRepository>,
         workspace_query: std::sync::Arc<dyn crate::usecase::workspace_tree::WorkspaceQueryService>,
@@ -100,15 +94,22 @@ impl WorkflowUsecase {
     ) -> Self {
         let definition_commands = WorkflowDefinitionUsecase::new(
             definitions.clone(),
+            origins.clone(),
             editor_settings.clone(),
             editor_launcher.clone(),
             directory_service,
         );
-        let facet_commands =
-            WorkflowFacetUsecase::new(facets.clone(), editor_settings, editor_launcher);
+        let facet_commands = WorkflowFacetUsecase::new(
+            facets.clone(),
+            origins.clone(),
+            editor_settings,
+            editor_launcher,
+        );
         let output = WorkflowOutputUsecase::new(node_artifacts);
         Self {
             definitions,
+            facets,
+            origins,
             trees,
             processes,
             definition_commands,
@@ -119,19 +120,58 @@ impl WorkflowUsecase {
             workspace_nodes,
             workspace_query,
             retained_trees: Default::default(),
-            diagnostics,
-            definition_query,
-            facet_query,
         }
     }
 
-    /// 実行状況を取得し、定義一覧の読み取りへ渡す。
-    pub async fn list_workflow_summaries(&self) -> Result<Vec<WorkflowSummaryDto>, WorkflowError> {
+    /// 目録の定義を全件、実行が続いているかとともに返す。隠れた定義も含む。
+    ///
+    /// 並びは `WorkflowCatalog::entries` の順である。
+    pub async fn list_workflow_summaries(
+        &self,
+    ) -> Result<Vec<(WorkflowDefinition, bool)>, WorkflowError> {
         let running = self
             .workspace_query
             .execution_summaries(None, Some(ExecutionStatusFilter::Active))
             .await?;
-        self.definition_query.list_workflows(&running)
+        let catalog = self.definitions.catalog(&self.origins).await?;
+        Ok(self
+            .get_definitions(catalog.entries())
+            .await?
+            .into_iter()
+            .map(|definition| {
+                let is_running = definition.is_running(&running);
+                (definition, is_running)
+            })
+            .collect())
+    }
+
+    /// 目録の定義 `entries` を、順に取得する。
+    async fn get_definitions<'a>(
+        &self,
+        entries: impl IntoIterator<Item = &'a CatalogEntry>,
+    ) -> Result<Vec<WorkflowDefinition>, WorkflowError> {
+        let mut definitions = Vec::new();
+        for entry in entries {
+            definitions.push(self.definitions.get(entry).await?);
+        }
+        Ok(definitions)
+    }
+
+    /// サーバが今使っている出所の、隠れていない定義から Facet への参照を集める。
+    async fn facet_references(&self) -> Result<FacetReferences, WorkflowError> {
+        let catalog = self.definitions.catalog(&self.origins).await?;
+        let definitions = self.get_definitions(catalog.used()).await?;
+        Ok(FacetReferences::new(&definitions))
+    }
+
+    /// 参照 `references` の Facet を解決し、参照と組にして返す。本文を読むのは、`references` のパスだけである。
+    async fn referenced_facets(
+        &self,
+        references: FacetReferences,
+    ) -> Result<Vec<ReferencedFacet>, WorkflowError> {
+        let facets =
+            resolve_facets(references.paths(), &self.origins, self.facets.as_ref()).await?;
+        Ok(references.resolve(&facets))
     }
 
     /// 指定した実行木の状態を取得する。
@@ -167,25 +207,66 @@ impl WorkflowUsecase {
         self.worktrees.resolve(worktree_path).await
     }
 
-    /// 定義を取得し、存在しない場合は空を返す。
-    pub fn get_workflow(
+    /// 名前 `name` で使われる定義を、その定義の Diagnostic とともに取得する。その名前の定義が無ければ None を返す。
+    ///
+    /// 一覧と同じ目録から選ぶので、一覧に出た名前では、一覧と同じ出所の同じファイルの定義を返す。
+    /// 内容を解釈できなかった定義も返す。Diagnostic は、起動と診断と同じ
+    /// `WorkflowDefinition::diagnostics` が決める。
+    pub async fn get_workflow(
         &self,
-        file_stem: &str,
-    ) -> Result<Option<WorkflowDefinition>, WorkflowError> {
-        let name = WorkflowDefinitionName::new(file_stem.to_string())?;
-        self.definitions.find(Some(name.as_str()))
+        name: &str,
+    ) -> Result<Option<(WorkflowDefinition, Vec<DiagnosticItem>)>, WorkflowError> {
+        let catalog = self.definitions.catalog(&self.origins).await?;
+        let Some(entry) = catalog.find(name) else {
+            return Ok(None);
+        };
+        let definition = self.definitions.get(entry).await?;
+        let facets = resolve_definition_facets(
+            std::slice::from_ref(&definition),
+            &self.origins,
+            self.facets.as_ref(),
+        )
+        .await?;
+        let diagnostics = definition.diagnostics(&facets);
+        Ok(Some((definition, diagnostics)))
     }
 
-    /// 指定した種類の Facet 一覧を取得する。
-    pub fn list_facet_summaries(
+    /// 起動する workflow を選ぶための、workflow の名前の一覧を返す。
+    ///
+    /// 名前ごとに 1 件で、その名前で使われる定義（`WorkflowCatalog::used`）の名前である。
+    /// 隠れた定義の分は無い。定義ファイルは解釈しない。
+    pub async fn list_workflow_names(&self) -> Result<Vec<String>, WorkflowError> {
+        let catalog = self.definitions.catalog(&self.origins).await?;
+        Ok(catalog
+            .used()
+            .into_iter()
+            .map(|entry| entry.name().to_string())
+            .collect())
+    }
+
+    /// 隠れていない定義から種類 `kind` で参照された Facet の一覧を取得する。
+    pub async fn list_facets(
         &self,
         kind: FacetKind,
-    ) -> Result<Vec<FacetSummaryDto>, WorkflowError> {
-        self.facet_query.list_facet_summaries(kind)
+    ) -> Result<Vec<ReferencedFacet>, WorkflowError> {
+        let references = self.facet_references().await?.of_kind(kind);
+        self.referenced_facets(references).await
     }
 
-    pub fn open_workflow_in_editor(&self, name: &str) -> Result<(), WorkflowError> {
-        self.definition_commands.open_in_editor(name)
+    /// 隠れていない定義から種類 `kind` で参照された、パス `path` の Facet を取得する。
+    ///
+    /// その種類でどの定義からも参照されていなければ None を返す。
+    pub async fn get_facet(
+        &self,
+        kind: FacetKind,
+        path: &str,
+    ) -> Result<Option<ReferencedFacet>, WorkflowError> {
+        let references = self.facet_references().await?.only(kind, path);
+        Ok(self.referenced_facets(references).await?.pop())
+    }
+
+    pub async fn open_workflow_in_editor(&self, name: &str) -> Result<(), WorkflowError> {
+        self.definition_commands.open_in_editor(name).await
     }
 
     /// サーバの定義フォルダを外部エディタで開く。
@@ -193,16 +274,25 @@ impl WorkflowUsecase {
         self.definition_commands.open_directory_in_editor()
     }
 
-    pub fn open_facet_in_editor(&self, kind: FacetKind, key: &str) -> Result<(), WorkflowError> {
-        self.facet_commands.open_in_editor(kind, key)
+    /// パス `path` で使われる Facet を外部エディタで開く。
+    pub async fn open_facet_in_editor(&self, path: &str) -> Result<(), WorkflowError> {
+        self.facet_commands.open_in_editor(path).await
     }
 
-    /// 指定した対象の診断を取得する。
-    pub fn diagnose_all(
+    /// 対象 `target` の定義と Facet を診断し、その結果を返す。
+    ///
+    /// 定義と Facet は、一覧、詳細、起動と同じ目録と同じ Facet の解決で決める。
+    /// 利用者が指定したディレクトリの診断では、そのディレクトリを利用者の定義ディレクトリとして扱う。
+    pub async fn diagnose_all(
         &self,
         target: WorkflowDiagnosticsTarget,
-    ) -> Result<diagnostic_dto::DiagnosticReport, WorkflowError> {
-        self.diagnostics.diagnose_all(target)
+    ) -> Result<DiagnosticReport, WorkflowError> {
+        let origins = target.origins(&self.origins);
+        let catalog = self.definitions.catalog(&origins).await?;
+        let definitions = self.get_definitions(catalog.diagnosed(&target)).await?;
+        let facets =
+            resolve_definition_facets(&definitions, &origins, self.facets.as_ref()).await?;
+        Ok(diagnosis::report(&target, &catalog, &definitions, &facets))
     }
 
     pub async fn get_output(

@@ -1,4 +1,3 @@
-name: loop-guard
 description: a reachable cycle is bounded by loop_guard
 nodes:
   main:

@@ -15,20 +15,20 @@ async fn test_sequence配下のレビュー_cwdと開始終了通知を解決し
   main: {sequence: {children: [impl]}}
   impl: {sequence: {children: [implement, inner_check]}}
   implement:
-    session: {provider: codex, facets: {instruction: policy-confirmation}}
+    session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}
     artifact: result
   inner_check: {sequence: {children: [inner_review, inner_adjudicate]}}
   inner_review: {fanout: {items: [1, 2, 3], children: [reviewer_claude, reviewer_codex]}}
   reviewer_claude:
     input: [item]
-    session: {provider: claude, facets: {instruction: policy-confirmation}}
+    session: {provider: claude, facets: {instruction: facets/instructions/policy-confirmation.md}}
     artifact: result
   reviewer_codex:
     input: [item]
-    session: {provider: codex, facets: {instruction: policy-confirmation}}
+    session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}
     artifact: result
   inner_adjudicate:
-    session: {provider: codex, facets: {instruction: policy-confirmation}}
+    session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}
     artifact: result
 schemas:
   result: {type: object, properties: {passed: {type: boolean}}, required: [passed]}

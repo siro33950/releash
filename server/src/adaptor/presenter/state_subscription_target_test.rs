@@ -79,6 +79,7 @@ fn test_automation購読対象_facet種別を検証して往復する() {
     // Given / When / Then
     for (name, args, target) in [
         ("workflows", vec![], SubscriptionTarget::Workflows),
+        ("workflow-names", vec![], SubscriptionTarget::WorkflowNames),
         (
             "workflow",
             vec!["dev"],
@@ -88,6 +89,11 @@ fn test_automation購読対象_facet種別を検証して往復する() {
             "facets",
             vec!["policy"],
             SubscriptionTarget::Facets(FacetKind::Policy),
+        ),
+        (
+            "facet",
+            vec!["policy", "rules/coding.md"],
+            SubscriptionTarget::Facet(FacetKind::Policy, "rules/coding.md".into()),
         ),
         ("diagnostics", vec![], SubscriptionTarget::Diagnostics),
     ] {
@@ -104,6 +110,7 @@ fn test_automation購読対象_facet種別を検証して往復する() {
     }
     for (name, args) in [
         ("workflows", vec!["extra"]),
+        ("workflow-names", vec!["extra"]),
         ("workflow", vec![]),
         ("facets", vec!["policies"]),
         ("facets", vec!["Policy"]),

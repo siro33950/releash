@@ -34,7 +34,8 @@ fn report(with_error: bool) -> wire::DiagnosticReport {
             message: Some("invalid session permission 'unknown'".into()),
             workflow_name: Some("fixture".into()),
             node_name: Some("main".into()),
-            facet_key: None,
+            facet_path: None,
+            file: None,
             facet_kind: None,
             field: Some("permission".into()),
         }]
@@ -43,15 +44,17 @@ fn report(with_error: bool) -> wire::DiagnosticReport {
     };
     wire::DiagnosticReport {
         items: Some(wire::ListDiagnosticItem { items }),
-        workflow_summaries: Some(wire::MapDiagnosticSummary {
-            entries: [("fixture".to_string(), summary(errors))].into(),
-        }),
-        facet_summaries: Some(wire::MapDiagnosticSummary {
-            entries: Default::default(),
-        }),
-        facet_usage: Some(wire::MapListFacetUsageEntry {
-            entries: Default::default(),
-        }),
+        workflows: vec![wire::DiagnosedWorkflow {
+            name: "fixture".into(),
+            origin: 1,
+            files: vec![wire::OriginFile {
+                origin: 1,
+                path: "fixture.yml".into(),
+            }],
+            hidden_by: vec![],
+            summary: Some(summary(errors)),
+        }],
+        facets: vec![],
         total: Some(summary(errors)),
     }
 }
@@ -73,11 +76,10 @@ fn report_json(with_error: bool) -> serde_json::Value {
         serde_json::json!([])
     };
     serde_json::json!({
-        "facet_summaries": {},
-        "facet_usage": {},
+        "facets": [],
         "items": items,
         "total": {"error_count": errors, "info_count": 0},
-        "workflow_summaries": {"fixture": {"error_count": errors, "info_count": 0}}
+        "workflows":[{"name":"fixture","origin":"user","files":[{"origin":"user","path":"fixture.yml"}],"hiddenBy":[],"summary":{"error_count":errors,"info_count":0}}]
     })
 }
 
@@ -198,7 +200,30 @@ fn test_診断cli_dir指定の要求を送りreportをそのままjsonで出しe
 #[test]
 fn test_診断cli_dir省略時はdir無しで要求し人向け表示にdiagnosticと件数を出す() {
     // Given
-    let server = diagnostics_server(None, Ok(report(true)));
+    let mut data = report(true);
+    let user = data.workflows[0].files[0].clone();
+    data.items.as_mut().unwrap().items[0].file = Some(user.clone());
+    data.workflows.push(wire::DiagnosedWorkflow {
+        name: "fixture".into(),
+        origin: wire::DefinitionOrigin::Builtin as i32,
+        files: vec![wire::OriginFile {
+            origin: wire::DefinitionOrigin::Builtin as i32,
+            path: "fixture.lua".into(),
+        }],
+        hidden_by: vec![user],
+        summary: Some(summary(0)),
+    });
+    data.facets.push(wire::DiagnosedFacet {
+        path: "coding.md".into(),
+        kind: "policy".into(),
+        origin: wire::DefinitionOrigin::User as i32,
+        hidden: Some(wire::OriginFile {
+            origin: wire::DefinitionOrigin::Builtin as i32,
+            path: "coding.md".into(),
+        }),
+        summary: Some(summary(0)),
+    });
+    let server = diagnostics_server(None, Ok(data));
 
     // When
     let output = server.run(&["workflow", "diagnostics"]);
@@ -207,7 +232,17 @@ fn test_診断cli_dir省略時はdir無しで要求し人向け表示にdiagnost
     assert_eq!(output.status.code(), Some(3));
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(serde_json::from_str::<serde_json::Value>(&stdout).is_err());
-    assert!(stdout.lines().any(|line| line.contains("WFS002")));
+    assert!(stdout
+        .lines()
+        .any(|line| line.contains("WFS002") && line.contains("user:fixture.yml")));
+    for expected in [
+        "workflow fixture user:fixture.yml",
+        "workflow fixture builtin:fixture.lua hidden by user:fixture.yml",
+        "facet policy user:coding.md",
+        "builtin:coding.md hidden by user:coding.md",
+    ] {
+        assert!(stdout.lines().any(|line| line == expected), "{stdout}");
+    }
     assert!(stdout.lines().any(|line| line.starts_with("1 error, ")));
     assert_eq!(server.finish().len(), 2);
 }

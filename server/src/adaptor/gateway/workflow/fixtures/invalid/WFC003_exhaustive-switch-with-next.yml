@@ -1,4 +1,3 @@
-name: exhaustive-switch-with-next
 description: exhaustive switch rejects a redundant next catch-all
 schemas:
   route:

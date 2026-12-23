@@ -1,4 +1,3 @@
-name: node-rules
 description: node definitions cannot declare rules directly
 nodes:
   main:

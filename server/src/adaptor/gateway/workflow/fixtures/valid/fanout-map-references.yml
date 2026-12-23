@@ -1,4 +1,3 @@
-name: fanout-map-references
 description: Fanout slot maps support named, indexed and nested input and items references
 schemas:
   text: string
