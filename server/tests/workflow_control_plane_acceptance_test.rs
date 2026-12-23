@@ -483,7 +483,7 @@ async fn test_会話の再開_パスが加わった開始通知とパスあり�
         let path = root.path().to_str().unwrap();
         let host = host(root.path(), 4);
         let session = host
-            .launch_manual_agent_session(path, AcceptanceProvider::Codex, "resume-hook")
+            .launch_manual_agent_session(path, AcceptanceProvider::Claude, "resume-hook")
             .await
             .unwrap();
         let target = owner(path, &session);
@@ -492,7 +492,7 @@ async fn test_会話の再開_パスが加わった開始通知とパスあり�
             .subscribe("initial".into(), target.clone())
             .await
             .unwrap();
-        receive_until(&mut terminal, "codex-workflow-fixture 日本語").await;
+        receive_until(&mut terminal, "claude-workflow-fixture 日本語").await;
         let mut payload = serde_json::json!({
             "hook_event_name": "SessionStart", "session_id": "provider-session-1"
         });
@@ -540,7 +540,7 @@ async fn test_会話の再開_開始通知でパスが加わるとstopのパス�
         let path = root.path().to_str().unwrap();
         let host = host(root.path(), 8);
         let id = host
-            .start_auto_chain_workflow(path, AcceptanceProvider::Codex)
+            .start_auto_chain_workflow(path, AcceptanceProvider::Claude)
             .await
             .unwrap();
         let session = wait_for_leaf_session_attachment(&host, &id, 0).await;
@@ -551,7 +551,7 @@ async fn test_会話の再開_開始通知でパスが加わるとstopのパス�
             .subscribe("initial".into(), target.clone())
             .await
             .unwrap();
-        receive_until(&mut terminal, "codex-workflow-fixture 日本語").await;
+        receive_until(&mut terminal, "claude-workflow-fixture 日本語").await;
         let conversation = "provider-session-1";
         write_hook(
             &host,
