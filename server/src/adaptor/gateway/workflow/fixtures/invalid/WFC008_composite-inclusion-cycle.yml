@@ -1,4 +1,3 @@
-name: composite-inclusion-cycle
 description: a sequence must not contain itself through its children
 nodes:
   main:

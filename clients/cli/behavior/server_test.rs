@@ -200,6 +200,7 @@ fn test_cli_app内の引数なし実行_symlink経由でも隣のサーバ起動
         let app = root.join("Launch Target.app");
         let macos = app.join("Contents/MacOS");
         std::fs::create_dir_all(&macos).unwrap();
+        std::fs::create_dir_all(app.join("Contents/Resources/workflows")).unwrap();
         let cli = macos.join("releash");
         std::fs::copy(env!("CARGO_BIN_EXE_releash"), &cli).unwrap();
         let backend = Path::new(env!("CARGO_BIN_EXE_releash")).with_file_name("releashd");

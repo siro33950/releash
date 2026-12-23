@@ -1,4 +1,3 @@
-name: reserved-artifact-name
 description: request is a reserved artifact name and cannot be declared in schemas
 schemas:
   request:

@@ -48,11 +48,9 @@ async fn test_実行指示_有効な定義を開始し不正な名前やcontract
     // Given
     let runtime =
         crate::usecase::workflow::runtime_command::runtime_command_tests::tests::test_runtime();
-    let repo = tempfile::tempdir().unwrap();
-    git2::Repository::init(repo.path()).unwrap();
     let mut command = StartExecutionCommand {
         workflow_name: "wf".into(),
-        worktree_path: repo.path().to_str().unwrap().into(),
+        worktree_path: "/tmp/wt".into(),
         request: None,
     };
     // When / Then
@@ -60,7 +58,7 @@ async fn test_実行指示_有効な定義を開始し不正な名前やcontract
     command.workflow_name = "bad name!".into();
     assert!(matches!(
         runtime.start_execution(command).await,
-        Err(WorkflowError::Validation(_))
+        Err(WorkflowError::Diagnostics(items)) if items[0].code=="WFS006"
     ));
     let submit = SubmitOutputCommand {
         node_execution_id: "node-execution-1".into(),

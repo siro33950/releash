@@ -1,4 +1,3 @@
-name: multiple-next-catch-all
 description: only one next catch-all is allowed
 nodes:
   main:

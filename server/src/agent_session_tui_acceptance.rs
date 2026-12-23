@@ -267,6 +267,7 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
                 },
                 crate::adaptor::gateway::daemon::serving(),
                 data_dir.join("acceptance-workflows"),
+                crate::test_support::integration::workflow::builtin_directory(),
                 Arc::new(
                     crate::workflow_control_plane_acceptance::AcceptanceManagedWorktreeResolver,
                 ),

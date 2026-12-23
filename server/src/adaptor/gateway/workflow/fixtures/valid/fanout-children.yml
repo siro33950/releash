@@ -1,4 +1,3 @@
-name: fanout-children
 description: valid fanout with multiple top-level children
 nodes:
   main:

@@ -1,7 +1,7 @@
 pub(crate) mod tests {
     use super::super::diagnostics_target;
+    use crate::domain::workflow::WorkflowDiagnosticsTarget;
     use crate::domain::workflow::{DiagnosticsDirectory, WorkflowError};
-    use crate::usecase::workflow::WorkflowDiagnosticsTarget;
     use std::path::PathBuf;
 
     #[test]

@@ -1,4 +1,3 @@
-name: sequence-entry-not-first
 description: sequence entry starts from a child that is not first in the list
 nodes:
   main:

@@ -1,4 +1,3 @@
-name: fanout-child-entry-rules
 description: fanout child entries cannot declare rules
 nodes:
   main:

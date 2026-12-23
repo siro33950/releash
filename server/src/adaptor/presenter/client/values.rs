@@ -177,18 +177,6 @@ where
         })
     }
 }
-impl<T> TryFrom<Vec<T>> for wire::ListFacetUsageEntry
-where
-    wire::FacetUsageEntry: TryFrom<T>,
-    <wire::FacetUsageEntry as TryFrom<T>>::Error: std::fmt::Display,
-{
-    type Error = String;
-    fn try_from(value: Vec<T>) -> Result<Self, String> {
-        Ok(Self {
-            items: value.into_iter().map(cv).collect::<Result<_, _>>()?,
-        })
-    }
-}
 impl<T> TryFrom<Vec<T>> for wire::ListFanoutView
 where
     wire::FanoutView: TryFrom<T>,
@@ -406,66 +394,6 @@ where
     type Error = String;
     fn try_from(value: wire::Liststring) -> Result<Self, String> {
         value.items.into_iter().map(cv).collect()
-    }
-}
-impl<T> TryFrom<std::collections::BTreeMap<String, T>> for wire::MapDiagnosticSummary
-where
-    wire::DiagnosticSummary: TryFrom<T>,
-    <wire::DiagnosticSummary as TryFrom<T>>::Error: std::fmt::Display,
-{
-    type Error = String;
-    fn try_from(value: std::collections::BTreeMap<String, T>) -> Result<Self, String> {
-        Ok(Self {
-            entries: value
-                .into_iter()
-                .map(|(key, value)| Ok((key, cv(value)?)))
-                .collect::<Result<_, String>>()?,
-        })
-    }
-}
-impl<T> TryFrom<std::collections::HashMap<String, T>> for wire::MapDiagnosticSummary
-where
-    wire::DiagnosticSummary: TryFrom<T>,
-    <wire::DiagnosticSummary as TryFrom<T>>::Error: std::fmt::Display,
-{
-    type Error = String;
-    fn try_from(value: std::collections::HashMap<String, T>) -> Result<Self, String> {
-        Ok(Self {
-            entries: value
-                .into_iter()
-                .map(|(key, value)| Ok((key, cv(value)?)))
-                .collect::<Result<_, String>>()?,
-        })
-    }
-}
-impl<T> TryFrom<std::collections::BTreeMap<String, T>> for wire::MapListFacetUsageEntry
-where
-    wire::ListFacetUsageEntry: TryFrom<T>,
-    <wire::ListFacetUsageEntry as TryFrom<T>>::Error: std::fmt::Display,
-{
-    type Error = String;
-    fn try_from(value: std::collections::BTreeMap<String, T>) -> Result<Self, String> {
-        Ok(Self {
-            entries: value
-                .into_iter()
-                .map(|(key, value)| Ok((key, cv(value)?)))
-                .collect::<Result<_, String>>()?,
-        })
-    }
-}
-impl<T> TryFrom<std::collections::HashMap<String, T>> for wire::MapListFacetUsageEntry
-where
-    wire::ListFacetUsageEntry: TryFrom<T>,
-    <wire::ListFacetUsageEntry as TryFrom<T>>::Error: std::fmt::Display,
-{
-    type Error = String;
-    fn try_from(value: std::collections::HashMap<String, T>) -> Result<Self, String> {
-        Ok(Self {
-            entries: value
-                .into_iter()
-                .map(|(key, value)| Ok((key, cv(value)?)))
-                .collect::<Result<_, String>>()?,
-        })
     }
 }
 impl<T> TryFrom<std::collections::BTreeMap<String, T>> for wire::MapListstring

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde_saphyr::granit_parser::{Event, Parser, ScanError, Span as ParserSpan};
 
-use crate::usecase::workflow::diagnostic_dto::DiagnosticSpan;
+use crate::domain::workflow::value_objects::diagnostic::DiagnosticSpan;
 
 #[derive(Debug, Clone, Default)]
 pub struct YamlSpanMap {

@@ -278,7 +278,7 @@ pub(crate) fn archive_fixture_with_resolver(
 }
 
 pub(crate) async fn archive_workflow(fixture: &ArchiveFixture) -> String {
-    let workflow = workflow::parse_workflow_yaml("name: archive\ndescription: test\nnodes:\n  main: {session: {provider: codex, facets: {instruction: policy-confirmation}}}").unwrap();
+    let workflow = workflow::parse_workflow_yaml("name: archive\ndescription: test\nnodes:\n  main: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}").unwrap();
     Box::pin(
         fixture
             .host

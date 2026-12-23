@@ -4,12 +4,12 @@ use crate::domain::agent_session::ProviderAvailabilityReader;
 use crate::domain::workflow::entities::workflow_execution::ExecutionTree;
 use crate::domain::workflow::services::validation::validate_workflow_shape;
 use crate::domain::workflow::{
-    ExecutionTreeRepository, FacetRepository, IsolatedWorktreeService, ManagedWorktreeService,
-    NodeDefinitionIdSource, WorkflowDefinitionName, WorkflowDefinitionRepository, WorkflowError,
+    DefinitionOrigins, ExecutionTreeRepository, FacetRepository, IsolatedWorktreeService,
+    ManagedWorktreeService, NodeDefinitionIdSource, WorkflowDefinitionRepository, WorkflowError,
 };
 use crate::domain::workspace_tree::WorkspaceIdentity;
 use crate::usecase::workflow::execution_progress::ExecutionProgressUsecase;
-use crate::usecase::workflow::facet::load_workflow_facet_contents;
+use crate::usecase::workflow::facet::resolve_definition_facets;
 
 use super::preflight::WorkflowRuntimeCommandPreflight;
 
@@ -28,6 +28,7 @@ pub(crate) struct WorkflowStartExecutionUsecase {
     definition_ids: Arc<dyn NodeDefinitionIdSource>,
     providers: Arc<dyn ProviderAvailabilityReader>,
     facets: Arc<dyn FacetRepository>,
+    origins: DefinitionOrigins,
     isolated_worktrees: Arc<dyn IsolatedWorktreeService>,
     trees: Arc<dyn ExecutionTreeRepository>,
     preflight: WorkflowRuntimeCommandPreflight,
@@ -42,6 +43,7 @@ impl WorkflowStartExecutionUsecase {
         definition_ids: Arc<dyn NodeDefinitionIdSource>,
         providers: Arc<dyn ProviderAvailabilityReader>,
         facets: Arc<dyn FacetRepository>,
+        origins: DefinitionOrigins,
         isolated_worktrees: Arc<dyn IsolatedWorktreeService>,
         trees: Arc<dyn ExecutionTreeRepository>,
     ) -> Self {
@@ -52,6 +54,7 @@ impl WorkflowStartExecutionUsecase {
             definition_ids,
             providers,
             facets,
+            origins,
             isolated_worktrees,
             trees,
             preflight: WorkflowRuntimeCommandPreflight,
@@ -60,8 +63,12 @@ impl WorkflowStartExecutionUsecase {
 
     /// 実行木を開始し、その ID を返す。
     ///
+    /// 起動する定義は、目録が `workflow_name` の名前で使うと決めた定義である。
+    /// 名前の規則に合わないファイル名の定義も目録から選び、その定義の Diagnostic で失敗する。
+    /// 利用者の定義ディレクトリに同じ名前の定義があれば、誤りがあっても builtin の定義は使わない。
     /// 定義の検査と provider の確認は、事実を追記する前に済ませる。
-    /// Session が参照する Facet を読めることも、事実を追記する前に確かめる。
+    /// Session が参照する Facet を読めることと、本文が定義に合うことは、定義の検査
+    /// （`WorkflowDefinition::startable_content`）が、事実を追記する前に確かめる。
     /// どれかが失敗したら、何も記録せずに失敗を返す。
     /// 開始の事実を追記した後に Node の失敗を記録できなかったときは、失敗を返す。
     /// このとき実行木は記録済みである。
@@ -72,13 +79,22 @@ impl WorkflowStartExecutionUsecase {
         self.preflight.validate_start_execution(&command)?;
         let worktree_path = self.worktrees.resolve(&command.worktree_path).await?;
         let worktree_path = WorkspaceIdentity::new(worktree_path).as_str().to_string();
-        let workflow_name = WorkflowDefinitionName::new(command.workflow_name)?;
-        let content = self.definitions.get_content_by_name(&workflow_name).await?;
+        let catalog = self.definitions.catalog(&self.origins).await?;
+        let definition = self
+            .definitions
+            .get(catalog.get(&command.workflow_name)?)
+            .await?;
+        let facets = resolve_definition_facets(
+            std::slice::from_ref(&definition),
+            &self.origins,
+            self.facets.as_ref(),
+        )
+        .await?;
+        let content = definition.startable_content(&facets)?;
 
-        validate_workflow_shape(&content)?;
+        validate_workflow_shape(content)?;
         let workflow = content.load(&mut || self.definition_ids.next_id())?;
         workflow.ensure_providers_available(&|provider| self.providers.is_available(provider))?;
-        load_workflow_facet_contents(&workflow, self.facets.as_ref())?;
         let repository_root = self
             .isolated_worktrees
             .repository_root(&worktree_path)

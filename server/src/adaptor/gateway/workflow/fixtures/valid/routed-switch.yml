@@ -1,4 +1,3 @@
-name: routed-switch
 description: valid switch routing
 schemas:
   verdict:

@@ -1,4 +1,3 @@
-name: multi-segment-switch-terminal-type
 description: nested switch reference resolves to a required boolean
 schemas:
   output:

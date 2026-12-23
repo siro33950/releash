@@ -1,4 +1,3 @@
-name: command-result-routing
 description: command reserved ok field drives a typed boolean route
 nodes:
   main:

@@ -8,9 +8,9 @@ pub struct WorkflowSubmitArtifactInput {
     pub value: crate::domain::workflow::WorkflowValue,
 }
 
-pub use crate::usecase::workflow::diagnostic_dto::{
-    DiagnosticItem, DiagnosticReport, DiagnosticSpan, DiagnosticStage, DiagnosticSummary,
-    FacetUsageEntry, Severity,
+pub use crate::domain::workflow::services::facet_loading::FacetUsageEntry;
+pub use crate::domain::workflow::value_objects::diagnostic::{
+    DiagnosticItem, DiagnosticReport, DiagnosticSpan, DiagnosticStage, DiagnosticSummary, Severity,
 };
 
 #[derive(Debug, Clone)]

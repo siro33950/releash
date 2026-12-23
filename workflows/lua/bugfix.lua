@@ -1,12 +1,11 @@
 local r = require('releash')
-local f = require('facets')
 local c = require('checks')
 local report = c.report
 
 local reproduce = r.session{
   name = 'reproduce', provider = r.provider.claude, permission = 'auto',
   lifetime = 'singleton',
-  facets = { instruction = f.instruction['builtin-reproduce'] },
+  facets = { instruction = 'facets/instructions/builtin-reproduce.md' },
   input = { r.input('goal'), r.input('observation') }, artifact = report
 }
 local diagnosis = r.schema.object{
@@ -16,19 +15,19 @@ local diagnosis = r.schema.object{
 local regression = r.session{
   name = 'regression', provider = r.provider.claude, permission = 'auto',
   lifetime = 'singleton',
-  facets = { instruction = f.instruction['builtin-regression'] },
+  facets = { instruction = 'facets/instructions/builtin-regression.md' },
   completion = c.approval,
   input = { r.input('goal'), r.input('evidence') }, artifact = diagnosis
 }
 local fix = r.session{
   name = 'fix', provider = r.provider.claude, permission = 'auto',
   lifetime = 'singleton',
-  facets = { policy = f.policy.coding, instruction = f.instruction['builtin-bug-fix'] },
+  facets = { policy = 'facets/policies/coding.md', instruction = 'facets/instructions/builtin-bug-fix.md' },
   input = { r.input('task'), r.input('failures') }, artifact = report
 }
 local verify = r.session{
   name = 'verify', provider = r.provider.claude, permission = 'auto',
-  facets = { instruction = f.instruction['builtin-bug-verify'] },
+  facets = { instruction = 'facets/instructions/builtin-bug-verify.md' },
   input = { r.input('goal'), r.input('regression'), r.input('hypothesis') }, artifact = c.bug_check
 }
 -- 原因の再調査と同じ方針での再修正に、共通のやり直し回数を適用する。
@@ -53,4 +52,4 @@ local main = r.sequence{ children = {
   c.acceptance(verify),
   r.child{ node = c.unresolved },
 } }
-return r.workflow{ name = 'bugfix', description = '不具合を再現し、回帰テストを追加してから修正と検証を行う。', main = main }
+return r.workflow{ description = '不具合を再現し、回帰テストを追加してから修正と検証を行う。', main = main }

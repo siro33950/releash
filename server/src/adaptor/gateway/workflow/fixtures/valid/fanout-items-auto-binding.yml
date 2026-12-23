@@ -1,4 +1,3 @@
-name: fanout-items-auto-binding
 description: fanout child with exactly one input parameter auto-binds items without explicit inputs
 schemas:
   target: string

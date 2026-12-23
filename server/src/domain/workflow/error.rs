@@ -110,7 +110,7 @@ impl std::fmt::Display for WorkflowError {
             Self::Diagnostics(items) => {
                 let messages = items
                     .iter()
-                    .map(|item| format!("{}: {}", item.code, item.message))
+                    .map(ToString::to_string)
                     .collect::<Vec<_>>()
                     .join("; ");
                 write!(f, "workflow_diagnostics: {messages}")

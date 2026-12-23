@@ -486,21 +486,37 @@ pub(crate) mod tests {
 
     #[test]
     fn test_本文検証_宣言済みパラメータ名のみ参照できる() {
+        // Given
         let node = command_node_with_params(
             "delete",
             "rm -f -- '{{ spec }}/behavior.md'",
             vec![untyped("spec")],
         );
-        let errors =
-            validate_template_references_for_node(&node, &BTreeMap::new(), node.command().unwrap());
+        let mut errors = Vec::new();
+        // When
+        validate_node_template_content(
+            &node.input,
+            &BTreeMap::new(),
+            node.command().unwrap(),
+            &mut errors,
+        );
+        // Then
         assert!(errors.is_empty());
     }
 
     #[test]
     fn test_本文検証_未宣言の参照を拒否する() {
+        // Given
         let node = command_node_with_params("echo", "echo '{{ item }}'", vec![untyped("task")]);
-        let errors =
-            validate_template_references_for_node(&node, &BTreeMap::new(), node.command().unwrap());
+        let mut errors = Vec::new();
+        // When
+        validate_node_template_content(
+            &node.input,
+            &BTreeMap::new(),
+            node.command().unwrap(),
+            &mut errors,
+        );
+        // Then
         assert!(errors.iter().any(|error| matches!(
             error,
             ReferenceResolveError::UnknownParameter { name } if name == "item"
@@ -1166,12 +1182,19 @@ mod reference_path_test {
         let schemas = BTreeMap::from([("document".to_string(), nested_parameter_schema())]);
 
         // When
-        let valid =
-            validate_template_references_for_node(&node, &schemas, "command {{ doc.outer.leaf }}");
-        let invalid = validate_template_references_for_node(
-            &node,
+        let mut valid = Vec::new();
+        validate_node_template_content(
+            &node.input,
+            &schemas,
+            "command {{ doc.outer.leaf }}",
+            &mut valid,
+        );
+        let mut invalid = Vec::new();
+        validate_node_template_content(
+            &node.input,
             &schemas,
             "{{ doc.outer.missing }} {{ doc.scalar.leaf }}",
+            &mut invalid,
         );
 
         // Then
@@ -1194,10 +1217,12 @@ mod reference_path_test {
         );
 
         // When
-        let errors = validate_template_references_for_node(
-            &node,
+        let mut errors = Vec::new();
+        validate_node_template_content(
+            &node.input,
             &BTreeMap::new(),
             "{{ doc }} {{ doc.field }} {{ doc.any.depth }}",
+            &mut errors,
         );
 
         // Then

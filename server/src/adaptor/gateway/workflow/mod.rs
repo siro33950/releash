@@ -7,15 +7,13 @@ mod completion_wire;
 mod execution_parent_wire;
 mod predicate_wire;
 
-pub(crate) mod builtin;
 pub(crate) mod definition_repository;
 pub(crate) mod diagnostics;
-pub(crate) mod diagnostics_gateway;
 pub(crate) mod directory_service;
 pub(crate) mod event_log_writer;
 pub(crate) mod execution_archive_repository;
 pub(crate) mod execution_projection_repository;
-pub(crate) mod facet;
+
 pub(crate) mod facet_repository;
 pub(crate) mod fact_codec;
 pub(crate) mod fact_log;
@@ -23,7 +21,7 @@ pub(crate) mod failure_wire;
 pub(crate) mod lua;
 pub(crate) mod node_process;
 pub(crate) mod runtime_command_gateway;
-pub(crate) mod runtime_resolver;
+
 pub(crate) mod schema;
 #[cfg(test)]
 mod schema_contract_tests;
@@ -32,7 +30,6 @@ pub(crate) mod span_map;
 pub(crate) mod startup_repository;
 pub(crate) mod storage;
 pub(crate) mod stored_definition;
-pub(crate) mod summary_query;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod test_support;
 pub(crate) mod workflow_host;

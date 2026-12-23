@@ -488,6 +488,7 @@ async fn test_会話の名前変更_引き継ぎ元の操作を拒否し引き�
         ExecutionReads::new(store.clone()),
         Arc::new(WorkflowNodeProcesses::default()),
         WorkflowEditorDependencies {
+            builtin_dir: releashd::test_support::integration::workflow::builtin_directory(),
             settings: Arc::new(NoopEditorSettingsGateway),
             launcher: Arc::new(NoopEditorLauncherGateway),
             workflows_dir: directory.path().join("workflows"),

@@ -53,47 +53,6 @@ fn validate_execution_id_table_accepts_uuid_and_rejects_invalid_inputs() {
 }
 
 #[test]
-fn parse_facet_kind_unknown_returns_error() {
-    assert!(parse_facet_kind("unknown").is_err());
-    assert!(parse_facet_kind("").is_err());
-}
-
-/// Gherkin: parse_facet_kind を経由する ClientService の入口は 3種それぞれの種別指定で
-/// 正常経路に到達する（種別解決層）
-#[test]
-fn parse_facet_kind_resolves_all_three_kinds_for_command_routing() {
-    for kind in ["policy", "knowledge", "instruction"] {
-        assert!(
-            parse_facet_kind(kind).is_ok(),
-            "kind '{kind}' should be accepted"
-        );
-    }
-}
-
-#[test]
-fn validate_template_variables_artifact_refs_ok() {
-    assert!(validate_template_variables("Use {{ request }} and {{ plan.summary }}").is_ok());
-}
-
-#[test]
-fn validate_template_variables_invalid_ref_fails() {
-    let result = validate_template_variables("Use {{ bad ref }}");
-    assert!(result.is_err());
-    assert!(result.unwrap_err().contains("bad ref"));
-}
-
-#[test]
-fn validate_template_variables_no_vars_ok() {
-    assert!(validate_template_variables("No variables here").is_ok());
-}
-
-#[test]
-fn test_template変数検証_0段と多段の参照を受理する() {
-    let result = validate_template_variables("{{ goal }} and {{ goal.a.b }}");
-    assert!(result.is_ok());
-}
-
-#[test]
 fn duplicate_workflow_rejects_invalid_name() {
     let result = crate::domain::workflow::validation::validate_name("bad name!");
     assert!(result.is_err());
@@ -105,10 +64,4 @@ fn validation_errors_return_stable_kind_prefix_for_commands() {
         .map_err(validation_error_string)
         .unwrap_err();
     assert!(err.starts_with("validation_error:"));
-}
-
-#[test]
-fn duplicate_facet_rejects_invalid_key() {
-    let result = crate::adaptor::gateway::workflow::facet::validate_facet_key("../evil");
-    assert!(result.is_err());
 }

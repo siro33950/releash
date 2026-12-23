@@ -5,26 +5,22 @@ use crate::adaptor::controller::state::AppState;
 pub(crate) async fn diagnose_workflow_directory_shared(
     state: &AppState,
     dir: Option<String>,
-) -> Result<crate::usecase::workflow::diagnostic_dto::DiagnosticReport, AppError> {
+) -> Result<crate::domain::workflow::value_objects::diagnostic::DiagnosticReport, AppError> {
     let target = diagnostics_target(dir).map_err(AppError::from_failure)?;
-    let usecase = state.workflow_usecase.clone();
-    crate::adaptor::controller::client::worktree_mutation::spawn_blocking(move || {
-        usecase.diagnose_all(target).map_err(AppError::from_failure)
-    })
-    .await
-    .map_err(|error| {
-        AppError::from_failure(crate::domain::failure::TechnicalFailure::from(error))
-    })?
+    state
+        .workflow_usecase
+        .diagnose_all(target)
+        .await
+        .map_err(AppError::from_failure)
 }
 
 fn diagnostics_target(
     dir: Option<String>,
 ) -> Result<
-    crate::usecase::workflow::WorkflowDiagnosticsTarget,
+    crate::domain::workflow::WorkflowDiagnosticsTarget,
     crate::domain::workflow::WorkflowError,
 > {
-    use crate::domain::workflow::DiagnosticsDirectory;
-    use crate::usecase::workflow::WorkflowDiagnosticsTarget;
+    use crate::domain::workflow::{DiagnosticsDirectory, WorkflowDiagnosticsTarget};
     match dir {
         None => Ok(WorkflowDiagnosticsTarget::AppliedConfigDirectory),
         Some(dir) => {

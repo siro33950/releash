@@ -1,4 +1,3 @@
-name: switch-on-optional-enum
 description: switch routing fields must be required by their Contract
 schemas:
   verdict:

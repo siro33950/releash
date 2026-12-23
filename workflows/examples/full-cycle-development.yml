@@ -2,7 +2,6 @@
 # collect_inputs で spec_dir を確定し、authoring（仕様策定）→ implementation（実装）→
 # review（レビューと修正）を子 sequence として束ねる。定義を跨ぐ参照は持たず、部品は
 # input パラメータを持つ sequence として親の children に置く。構文の正本は ../syntax.md。
-name: full-cycle-development
 description: 入力収集で spec_dir を確定し、authoring（仕様策定）→ implementation（実装）→ review（full-review・fix-policy・review-fix）を Human checkpoint 付きで一気通貫に実行する。
 
 schemas:
@@ -258,8 +257,8 @@ nodes:
       model: gpt-5.6-sol
       permission: auto
       facets:
-        policy: planning
-        instruction: collect_inputs
+        policy: facets/policies/planning.md
+        instruction: facets/instructions/collect_inputs.md
     input:
     - goal
     artifact: collected-inputs
@@ -378,9 +377,9 @@ nodes:
       model: claude-opus-5
       permission: auto
       facets:
-        policy: planning
-        knowledge: spec-requirements
-        instruction: write_requirements
+        policy: facets/policies/planning.md
+        knowledge: facets/knowledge/spec-requirements.md
+        instruction: facets/instructions/write_requirements.md
     input:
     - spec
 
@@ -390,12 +389,12 @@ nodes:
       model: claude-opus-5
       permission: auto
       facets:
-        policy: planning
+        policy: facets/policies/planning.md
         knowledge:
-        - spec-requirements
-        - spec-behavior
-        - releash-thread-cli
-        instruction: write_behavior
+        - facets/knowledge/spec-requirements.md
+        - facets/knowledge/spec-behavior.md
+        - facets/knowledge/releash-thread-cli.md
+        instruction: facets/instructions/write_behavior.md
     input:
     - spec
     artifact: behavior-authoring-result
@@ -406,11 +405,11 @@ nodes:
       model: claude-opus-5
       permission: auto
       facets:
-        policy: planning
+        policy: facets/policies/planning.md
         knowledge:
-        - spec-requirements
-        - releash-thread-cli
-        instruction: refine_requirements
+        - facets/knowledge/spec-requirements.md
+        - facets/knowledge/releash-thread-cli.md
+        instruction: facets/instructions/refine_requirements.md
     input:
     - spec
 
@@ -420,8 +419,8 @@ nodes:
       model: claude-opus-5
       permission: auto
       facets:
-        policy: planning
-        instruction: behavior_report
+        policy: facets/policies/planning.md
+        instruction: facets/instructions/behavior_report.md
     input:
     - spec
     - result
@@ -432,13 +431,13 @@ nodes:
       model: claude-opus-5
       permission: auto
       facets:
-        policy: planning
+        policy: facets/policies/planning.md
         knowledge:
-        - spec-requirements
-        - spec-behavior
-        - spec-design
-        - releash-thread-cli
-        instruction: write_design
+        - facets/knowledge/spec-requirements.md
+        - facets/knowledge/spec-behavior.md
+        - facets/knowledge/spec-design.md
+        - facets/knowledge/releash-thread-cli.md
+        instruction: facets/instructions/write_design.md
     input:
     - spec
     - behavior
@@ -450,12 +449,12 @@ nodes:
       model: claude-opus-5
       permission: auto
       facets:
-        policy: planning
+        policy: facets/policies/planning.md
         knowledge:
-        - spec-requirements
-        - spec-behavior
-        - releash-thread-cli
-        instruction: refine_behavior
+        - facets/knowledge/spec-requirements.md
+        - facets/knowledge/spec-behavior.md
+        - facets/knowledge/releash-thread-cli.md
+        instruction: facets/instructions/refine_behavior.md
     input:
     - spec
     - behavior
@@ -466,8 +465,8 @@ nodes:
       model: claude-opus-5
       permission: auto
       facets:
-        policy: planning
-        instruction: design_report
+        policy: facets/policies/planning.md
+        instruction: facets/instructions/design_report.md
     input:
     - spec
     - result
@@ -478,13 +477,13 @@ nodes:
       model: claude-opus-5
       permission: auto
       facets:
-        policy: planning
+        policy: facets/policies/planning.md
         knowledge:
-        - spec-requirements
-        - spec-behavior
-        - spec-design
-        - releash-thread-cli
-        instruction: spec_confirmation
+        - facets/knowledge/spec-requirements.md
+        - facets/knowledge/spec-behavior.md
+        - facets/knowledge/spec-design.md
+        - facets/knowledge/releash-thread-cli.md
+        instruction: facets/instructions/spec_confirmation.md
     input:
     - spec
     completion:
@@ -552,13 +551,13 @@ nodes:
       model: gpt-5.6-sol
       permission: auto
       facets:
-        policy: planning
+        policy: facets/policies/planning.md
         knowledge:
-        - spec-requirements
-        - spec-behavior
-        - spec-design
-        - implement-task
-        instruction: create_detailed_design
+        - facets/knowledge/spec-requirements.md
+        - facets/knowledge/spec-behavior.md
+        - facets/knowledge/spec-design.md
+        - facets/knowledge/implement-task.md
+        instruction: facets/instructions/create_detailed_design.md
     input:
     - spec
     artifact: implement-tasks
@@ -613,9 +612,9 @@ nodes:
       model: gpt-5.6-sol
       permission: auto
       facets:
-        policy: coding
-        knowledge: implement-task
-        instruction: implement
+        policy: facets/policies/coding.md
+        knowledge: facets/knowledge/implement-task.md
+        instruction: facets/instructions/implement.md
     input:
     - task: implement-task
     - spec
@@ -627,9 +626,9 @@ nodes:
       model: claude-opus-5
       permission: auto
       facets:
-        policy: coding
-        knowledge: implement-task
-        instruction: check_implementation_task
+        policy: facets/policies/coding.md
+        knowledge: facets/knowledge/implement-task.md
+        instruction: facets/instructions/check_implementation_task.md
     input:
     - task
     - spec
@@ -643,8 +642,8 @@ nodes:
       model: claude-opus-5
       permission: bypass
       facets:
-        policy: coding
-        instruction: merge_implementations
+        policy: facets/policies/coding.md
+        instruction: facets/instructions/merge_implementations.md
     input:
     - spec
     - results
@@ -655,12 +654,12 @@ nodes:
       model: claude-opus-5
       permission: auto
       facets:
-        policy: coding
+        policy: facets/policies/coding.md
         knowledge:
-        - spec-requirements
-        - spec-behavior
-        - spec-design
-        instruction: check_integration
+        - facets/knowledge/spec-requirements.md
+        - facets/knowledge/spec-behavior.md
+        - facets/knowledge/spec-design.md
+        instruction: facets/instructions/check_integration.md
     input:
     - spec
     - results
@@ -672,8 +671,8 @@ nodes:
       model: gpt-5.6-sol
       permission: auto
       facets:
-        policy: coding
-        instruction: fix_integration
+        policy: facets/policies/coding.md
+        instruction: facets/instructions/fix_integration.md
     input:
     - spec
     - check
@@ -684,8 +683,8 @@ nodes:
       model: gpt-5.6-sol
       permission: manual
       facets:
-        policy: coding
-        instruction: implementation_report
+        policy: facets/policies/coding.md
+        instruction: facets/instructions/implementation_report.md
     input:
     - spec
     - check
@@ -836,9 +835,9 @@ nodes:
       model: claude-opus-5
       permission: auto
       facets:
-        policy: reviewing
-        knowledge: releash-thread-cli
-        instruction: review-acceptance
+        policy: facets/policies/reviewing.md
+        knowledge: facets/knowledge/releash-thread-cli.md
+        instruction: facets/instructions/review-acceptance.md
     input:
     - spec
   full_review_acceptance_codex:
@@ -847,9 +846,9 @@ nodes:
       model: gpt-5.6-sol
       permission: auto
       facets:
-        policy: reviewing
-        knowledge: releash-thread-cli
-        instruction: review-acceptance
+        policy: facets/policies/reviewing.md
+        knowledge: facets/knowledge/releash-thread-cli.md
+        instruction: facets/instructions/review-acceptance.md
     input:
     - spec
   full_review_structure_opus:
@@ -858,9 +857,9 @@ nodes:
       model: claude-opus-5
       permission: auto
       facets:
-        policy: reviewing
-        knowledge: releash-thread-cli
-        instruction: review-structure
+        policy: facets/policies/reviewing.md
+        knowledge: facets/knowledge/releash-thread-cli.md
+        instruction: facets/instructions/review-structure.md
     input:
     - spec
   full_review_structure_codex:
@@ -869,9 +868,9 @@ nodes:
       model: gpt-5.6-sol
       permission: auto
       facets:
-        policy: reviewing
-        knowledge: releash-thread-cli
-        instruction: review-structure
+        policy: facets/policies/reviewing.md
+        knowledge: facets/knowledge/releash-thread-cli.md
+        instruction: facets/instructions/review-structure.md
     input:
     - spec
   full_review_quality_opus:
@@ -880,9 +879,9 @@ nodes:
       model: claude-opus-5
       permission: auto
       facets:
-        policy: reviewing
-        knowledge: releash-thread-cli
-        instruction: review-quality
+        policy: facets/policies/reviewing.md
+        knowledge: facets/knowledge/releash-thread-cli.md
+        instruction: facets/instructions/review-quality.md
     input:
     - spec
   full_review_quality_codex:
@@ -891,9 +890,9 @@ nodes:
       model: gpt-5.6-sol
       permission: auto
       facets:
-        policy: reviewing
-        knowledge: releash-thread-cli
-        instruction: review-quality
+        policy: facets/policies/reviewing.md
+        knowledge: facets/knowledge/releash-thread-cli.md
+        instruction: facets/instructions/review-quality.md
     input:
     - spec
   full_review_test_opus:
@@ -902,9 +901,9 @@ nodes:
       model: claude-opus-5
       permission: auto
       facets:
-        policy: reviewing
-        knowledge: releash-thread-cli
-        instruction: review-test
+        policy: facets/policies/reviewing.md
+        knowledge: facets/knowledge/releash-thread-cli.md
+        instruction: facets/instructions/review-test.md
     input:
     - spec
   full_review_test_codex:
@@ -913,9 +912,9 @@ nodes:
       model: gpt-5.6-sol
       permission: auto
       facets:
-        policy: reviewing
-        knowledge: releash-thread-cli
-        instruction: review-test
+        policy: facets/policies/reviewing.md
+        knowledge: facets/knowledge/releash-thread-cli.md
+        instruction: facets/instructions/review-test.md
     input:
     - spec
   full_review_security_opus:
@@ -924,9 +923,9 @@ nodes:
       model: claude-opus-5
       permission: auto
       facets:
-        policy: reviewing
-        knowledge: releash-thread-cli
-        instruction: review-security
+        policy: facets/policies/reviewing.md
+        knowledge: facets/knowledge/releash-thread-cli.md
+        instruction: facets/instructions/review-security.md
     input:
     - spec
   full_review_security_codex:
@@ -935,9 +934,9 @@ nodes:
       model: gpt-5.6-sol
       permission: auto
       facets:
-        policy: reviewing
-        knowledge: releash-thread-cli
-        instruction: review-security
+        policy: facets/policies/reviewing.md
+        knowledge: facets/knowledge/releash-thread-cli.md
+        instruction: facets/instructions/review-security.md
     input:
     - spec
   full_review_architecture_opus:
@@ -946,9 +945,9 @@ nodes:
       model: claude-opus-5
       permission: auto
       facets:
-        policy: reviewing
-        knowledge: releash-thread-cli
-        instruction: review-architecture
+        policy: facets/policies/reviewing.md
+        knowledge: facets/knowledge/releash-thread-cli.md
+        instruction: facets/instructions/review-architecture.md
     input:
     - spec
   full_review_architecture_codex:
@@ -957,9 +956,9 @@ nodes:
       model: gpt-5.6-sol
       permission: auto
       facets:
-        policy: reviewing
-        knowledge: releash-thread-cli
-        instruction: review-architecture
+        policy: facets/policies/reviewing.md
+        knowledge: facets/knowledge/releash-thread-cli.md
+        instruction: facets/instructions/review-architecture.md
     input:
     - spec
 
@@ -983,9 +982,9 @@ nodes:
       model: claude-opus-5
       permission: auto
       facets:
-        policy: reviewing
-        knowledge: releash-thread-cli
-        instruction: full-review-verify-and-classify
+        policy: facets/policies/reviewing.md
+        knowledge: facets/knowledge/releash-thread-cli.md
+        instruction: facets/instructions/full-review-verify-and-classify.md
     input:
     - spec
   verify_full_review_codex:
@@ -994,9 +993,9 @@ nodes:
       model: gpt-5.6-sol
       permission: auto
       facets:
-        policy: reviewing
-        knowledge: releash-thread-cli
-        instruction: full-review-verify-and-classify
+        policy: facets/policies/reviewing.md
+        knowledge: facets/knowledge/releash-thread-cli.md
+        instruction: facets/instructions/full-review-verify-and-classify.md
     input:
     - spec
 
@@ -1025,13 +1024,13 @@ nodes:
       model: gpt-5.6-sol
       permission: auto
       facets:
-        policy: triage
+        policy: facets/policies/triage.md
         knowledge:
-        - spec-requirements
-        - spec-behavior
-        - spec-design
-        - releash-thread-cli
-        instruction: decide_fix_policy
+        - facets/knowledge/spec-requirements.md
+        - facets/knowledge/spec-behavior.md
+        - facets/knowledge/spec-design.md
+        - facets/knowledge/releash-thread-cli.md
+        instruction: facets/instructions/decide_fix_policy.md
     input:
     - thread: thread-reference
     - spec
@@ -1042,13 +1041,13 @@ nodes:
       model: gpt-5.6-sol
       permission: auto
       facets:
-        policy: reviewing
+        policy: facets/policies/reviewing.md
         knowledge:
-        - spec-requirements
-        - spec-behavior
-        - spec-design
-        - releash-thread-cli
-        instruction: check_fix_policy_consistency
+        - facets/knowledge/spec-requirements.md
+        - facets/knowledge/spec-behavior.md
+        - facets/knowledge/spec-design.md
+        - facets/knowledge/releash-thread-cli.md
+        instruction: facets/instructions/check_fix_policy_consistency.md
     input:
     - spec
     artifact: policy-consistency-result
@@ -1070,13 +1069,13 @@ nodes:
       model: gpt-5.6-sol
       permission: auto
       facets:
-        policy: triage
+        policy: facets/policies/triage.md
         knowledge:
-        - spec-requirements
-        - spec-behavior
-        - spec-design
-        - releash-thread-cli
-        instruction: correct_fix_policy
+        - facets/knowledge/spec-requirements.md
+        - facets/knowledge/spec-behavior.md
+        - facets/knowledge/spec-design.md
+        - facets/knowledge/releash-thread-cli.md
+        instruction: facets/instructions/correct_fix_policy.md
     input:
     - task: policy-correction-task
     - spec
@@ -1089,13 +1088,13 @@ nodes:
       model: gpt-5.6-sol
       permission: auto
       facets:
-        policy: reviewing
+        policy: facets/policies/reviewing.md
         knowledge:
-        - spec-requirements
-        - spec-behavior
-        - spec-design
-        - releash-thread-cli
-        instruction: create_fix_plan
+        - facets/knowledge/spec-requirements.md
+        - facets/knowledge/spec-behavior.md
+        - facets/knowledge/spec-design.md
+        - facets/knowledge/releash-thread-cli.md
+        instruction: facets/instructions/create_fix_plan.md
     input:
     - spec
     - consistency
@@ -1137,9 +1136,9 @@ nodes:
       model: gpt-5.6-sol
       permission: auto
       facets:
-        policy: coding
-        knowledge: releash-thread-cli
-        instruction: implement_fix_task
+        policy: facets/policies/coding.md
+        knowledge: facets/knowledge/releash-thread-cli.md
+        instruction: facets/instructions/implement_fix_task.md
     input:
     - task
     - spec
@@ -1150,9 +1149,9 @@ nodes:
       model: claude-opus-5
       permission: auto
       facets:
-        policy: reviewing
-        knowledge: releash-thread-cli
-        instruction: verify_fix
+        policy: facets/policies/reviewing.md
+        knowledge: facets/knowledge/releash-thread-cli.md
+        instruction: facets/instructions/verify_fix.md
     input:
     - task
     - spec
@@ -1164,8 +1163,8 @@ nodes:
       model: claude-opus-5
       permission: bypass
       facets:
-        policy: coding
-        instruction: merge_fixes
+        policy: facets/policies/coding.md
+        instruction: facets/instructions/merge_fixes.md
     input:
     - spec
     - results
@@ -1176,9 +1175,9 @@ nodes:
       model: gpt-5.6-sol
       permission: auto
       facets:
-        policy: reporting
-        knowledge: releash-thread-cli
-        instruction: implementation_confirmation
+        policy: facets/policies/reporting.md
+        knowledge: facets/knowledge/releash-thread-cli.md
+        instruction: facets/instructions/implementation_confirmation.md
     input:
     - spec
     completion:

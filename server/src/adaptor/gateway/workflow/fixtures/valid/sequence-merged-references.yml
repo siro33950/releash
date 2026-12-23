@@ -1,4 +1,3 @@
-name: sequence-merged-references
 description: Sequence maps support wiring, when, switch and fanout items
 schemas:
   text: string

@@ -1,4 +1,3 @@
-name: multiple-discriminators
 description: only one discriminator rule is allowed
 schemas:
   verdict:

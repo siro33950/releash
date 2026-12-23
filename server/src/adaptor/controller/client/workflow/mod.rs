@@ -1,11 +1,6 @@
 pub(crate) mod shared;
 pub(crate) use shared::register_shared;
 
-#[cfg(any(test, feature = "test-support"))]
-use crate::adaptor::gateway::workflow::facet::FacetKind;
-#[cfg(any(test, feature = "test-support"))]
-use std::path::Path;
-
 pub(crate) mod definition;
 pub(crate) mod diagnostics;
 pub(crate) mod facet;
@@ -16,32 +11,6 @@ pub(crate) mod session_errors;
 
 #[cfg(test)]
 use self::session_errors::redacted_workflow_tab_error;
-
-#[cfg(any(test, feature = "test-support"))]
-fn parse_facet_kind(kind: &str) -> Result<FacetKind, String> {
-    kind.parse()
-        .map_err(|_| format!("Unknown facet kind: {kind}"))
-}
-
-// ---- ファセットコマンドの内部実装（テスト可能な純粋関数として切り出し） ----
-//
-// ClientService の入口はこれらの inner 関数に委譲する。インテグレーションを
-// テンポラリディレクトリ上で再現することで、3 種それぞれの正常経路到達と、
-// 廃止済み種別および未知種別での I/O 非発生を直接検証できるようにする。
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn list_facets_inner(kind: &str, base_dir: &Path) -> Result<Vec<String>, String> {
-    let facet_kind = parse_facet_kind(kind)?;
-    crate::adaptor::gateway::workflow::facet::list_facets(facet_kind, base_dir)
-        .map_err(|e| e.to_string())
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn get_facet_inner(kind: &str, key: &str, base_dir: &Path) -> Result<String, String> {
-    let facet_kind = parse_facet_kind(kind)?;
-    crate::adaptor::gateway::workflow::facet::load_facet(facet_kind, key, base_dir)
-        .map_err(|e| e.to_string())
-}
 
 #[cfg(test)]
 fn validation_error_string(
@@ -59,18 +28,3 @@ fn validation_error_string(
 #[cfg(test)]
 #[path = "mod_test.rs"]
 mod mod_tests;
-
-#[cfg(test)]
-fn validate_template_variables(content: &str) -> Result<(), String> {
-    let errors =
-        crate::adaptor::gateway::workflow::workflow_host::prompt_rendering::find_undefined_template_variables(
-            content,
-        );
-    if !errors.is_empty() {
-        return Err(format!(
-            "未定義のテンプレート変数が含まれています: {}",
-            errors.join(", ")
-        ));
-    }
-    Ok(())
-}

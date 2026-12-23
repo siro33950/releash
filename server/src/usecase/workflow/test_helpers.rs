@@ -62,62 +62,61 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
 pub struct FakeFacetRepository {
-    pub facets: Mutex<HashMap<(FacetKind, String), String>>,
-    pub builtin_keys: Mutex<std::collections::HashSet<(FacetKind, String)>>,
+    pub located: Mutex<Vec<DefinitionOrigins>>,
+    pub read: Mutex<Vec<OriginFile>>,
+    pub unreadable_user: Mutex<std::collections::HashSet<String>>,
+    pub facets: Mutex<HashMap<String, String>>,
+    pub builtin_paths: Mutex<std::collections::HashSet<String>>,
 }
 
-impl FakeFacetRepository {
-    pub fn get_saved(&self, kind: FacetKind, key: &str) -> Option<String> {
+use crate::domain::workflow::{
+    CatalogEntry, DefinitionOrigin, DefinitionOrigins, Facet, FacetPath, OriginFile,
+    ParsedDefinition, WorkflowCatalog, WorkflowDirectory,
+};
+pub fn test_origins() -> DefinitionOrigins {
+    DefinitionOrigins::new(
+        WorkflowDirectory::new("/workflows".into()),
+        "/builtin".into(),
+    )
+}
+#[async_trait::async_trait]
+impl FacetRepository for FakeFacetRepository {
+    async fn locate(
+        &self,
+        origins: &DefinitionOrigins,
+        path: &FacetPath,
+    ) -> Result<std::collections::BTreeSet<DefinitionOrigin>, WorkflowError> {
+        self.located.lock().unwrap().push(origins.clone());
+        let mut found = std::collections::BTreeSet::new();
+        if self.builtin_paths.lock().unwrap().contains(path.as_str()) {
+            found.insert(DefinitionOrigin::Builtin);
+        }
+        if self.unreadable_user.lock().unwrap().contains(path.as_str())
+            || (found.is_empty() && self.facets.lock().unwrap().contains_key(path.as_str()))
+        {
+            found.insert(DefinitionOrigin::User);
+        }
+        Ok(found)
+    }
+    async fn get(&self, file: &OriginFile) -> Result<Facet, WorkflowError> {
+        self.read.lock().unwrap().push(file.clone());
+        if file.origin() == DefinitionOrigin::User
+            && self
+                .unreadable_user
+                .lock()
+                .unwrap()
+                .contains(file.relative_path())
+        {
+            return Err(WorkflowError::technical("unreadable user facet"));
+        }
         self.facets
             .lock()
             .unwrap()
-            .get(&(kind, key.to_string()))
-            .cloned()
+            .get(file.relative_path())
+            .map(|content| Facet::restore(file.clone(), content.clone()))
+            .ok_or_else(|| WorkflowError::NotFound(file.relative_path().into()))
     }
 }
-
-impl FacetRepository for FakeFacetRepository {
-    fn get(
-        &self,
-        kind: FacetKind,
-        key: &str,
-    ) -> Result<crate::domain::workflow::Facet, WorkflowError> {
-        let content = self
-            .get_saved(kind, key)
-            .ok_or_else(|| WorkflowError::NotFound(key.into()))?;
-        if self
-            .builtin_keys
-            .lock()
-            .unwrap()
-            .contains(&(kind, key.into()))
-        {
-            return Ok(crate::domain::workflow::Facet::restore(
-                kind,
-                crate::domain::workflow::FacetKey::new(key)?,
-                "/workflows".into(),
-                crate::domain::workflow::WorkflowSource::Builtin,
-                content,
-            ));
-        }
-        Ok(facet(kind, key, content))
-    }
-}
-
-pub(crate) fn facet(kind: FacetKind, key: &str, content: String) -> crate::domain::workflow::Facet {
-    use crate::domain::workflow::{Facet, FacetKey, WorkflowSource};
-    Facet::restore(
-        kind,
-        FacetKey::new(key).unwrap(),
-        "/workflows".into(),
-        WorkflowSource::File {
-            path: std::path::PathBuf::from("/workflows")
-                .join(kind.dir_name())
-                .join(format!("{key}.md")),
-        },
-        content,
-    )
-}
-
 #[cfg(test)]
 pub(crate) mod startup {
     use crate::domain::workflow::entities::workflow_execution::ExecutionTree;
@@ -276,6 +275,8 @@ pub(crate) mod startup {
 use crate::domain::workflow::{WorkflowDefinition, WorkflowDefinitionRepository};
 #[derive(Default)]
 pub struct FakeDefinitionRepository {
+    pub catalog_origins: Mutex<Vec<DefinitionOrigins>>,
+    pub reads: Mutex<Vec<CatalogEntry>>,
     pub definitions: Mutex<HashMap<String, WorkflowDefinition>>,
     pub read_error: Mutex<Option<String>>,
 }
@@ -291,48 +292,31 @@ impl FakeDefinitionRepository {
 
 #[async_trait::async_trait]
 impl WorkflowDefinitionRepository for FakeDefinitionRepository {
-    async fn get_content_by_name(
-        &self,
-        name: &crate::domain::workflow::WorkflowDefinitionName,
-    ) -> Result<crate::domain::workflow::WorkflowDefinitionContent, WorkflowError> {
+    async fn catalog(&self, origins: &DefinitionOrigins) -> Result<WorkflowCatalog, WorkflowError> {
+        self.catalog_origins.lock().unwrap().push(origins.clone());
         if let Some(message) = self.read_error.lock().unwrap().as_ref() {
             return Err(WorkflowError::technical(message.clone()));
         }
-        let definitions = self.definitions.lock().unwrap();
-        let mut matching = definitions
-            .values()
-            .filter_map(|d| d.content().ok())
-            .filter(|d| d.name == name.as_str());
-        let content = matching
-            .next()
-            .ok_or_else(|| WorkflowError::NotFound(name.as_str().into()))?;
-        if matching.next().is_some() {
-            return Err(WorkflowError::validation(format!(
-                "duplicate workflow name '{}'",
-                name.as_str()
-            )));
-        }
-        Ok(content.clone())
+        Ok(WorkflowCatalog::new(
+            self.definitions
+                .lock()
+                .unwrap()
+                .values()
+                .flat_map(|d| d.entry().files().iter().map(|f| f.file().clone()))
+                .collect(),
+        ))
     }
-    fn get(&self, name: &str) -> Result<WorkflowDefinition, WorkflowError> {
-        if let Some(message) = self.read_error.lock().unwrap().as_ref() {
-            return Err(WorkflowError::technical(message.clone()));
-        }
+    async fn get(&self, entry: &CatalogEntry) -> Result<WorkflowDefinition, WorkflowError> {
+        self.reads.lock().unwrap().push(entry.clone());
         self.definitions
             .lock()
             .unwrap()
-            .get(name)
+            .values()
+            .find(|definition| definition.entry().files() == entry.files())
             .cloned()
-            .ok_or_else(|| WorkflowError::NotFound(name.into()))
-    }
-    fn find(&self, name: Option<&str>) -> Result<Option<WorkflowDefinition>, WorkflowError> {
-        match name.map(|name| self.get(name)) {
-            None | Some(Err(WorkflowError::NotFound(_))) => Ok(None),
-            Some(result) => result.map(Some),
-        }
+            .ok_or_else(|| WorkflowError::NotFound(entry.name().into()))
     }
 }
-
 #[cfg(test)]
 impl FakeDefinitionRepository {
     pub fn seed(&self, name: &str, definition: crate::domain::workflow::WorkflowDefinition) {
@@ -346,16 +330,15 @@ impl FakeDefinitionRepository {
 pub(crate) fn definition(
     content: crate::domain::workflow::WorkflowDefinitionContent,
 ) -> WorkflowDefinition {
-    WorkflowDefinition::restore(
-        "/workflows".into(),
-        crate::domain::workflow::WorkflowSource::File {
-            path: format!("/workflows/{}.yml", content.name).into(),
-        },
-        crate::domain::workflow::WorkflowSourceFormat::Yaml,
-        Ok(content),
-    )
+    let file = test_origins().directories()[0]
+        .child(&format!("{}.yml", content.name))
+        .unwrap();
+    let entry = WorkflowCatalog::new(vec![file]).entries()[0].clone();
+    WorkflowDefinition::restore(entry, |_| ParsedDefinition::Valid {
+        content,
+        node_spans: Default::default(),
+    })
 }
-
 pub(crate) fn test_progress(
     trees: std::sync::Arc<dyn crate::domain::workflow::ExecutionTreeRepository>,
     state_changes: crate::usecase::state_subscription::StateSubscriptionUsecase,
@@ -369,6 +352,7 @@ pub(crate) fn test_progress(
 
     let services = Arc::new(TestWorkflowServices);
     ExecutionProgressUsecase::new(ExecutionProgressDependencies {
+        origins: test_origins(),
         retrying,
         trees,
         sessions: Arc::new(UnusedSessions),
@@ -606,4 +590,23 @@ impl ProviderLifecycleEventRepository for TestWorkflowServices {
     ) -> Result<Vec<ScopedProviderLifecycleEvent>, ProviderLifecycleRepositoryError> {
         Ok(Vec::new())
     }
+}
+
+#[cfg(test)]
+pub(crate) fn unreadable(name: &str, error: &str) -> ParsedDefinition {
+    use crate::domain::workflow::value_objects::diagnostic::{
+        DiagnosticItem, DiagnosticStage, Severity,
+    };
+    ParsedDefinition::Invalid(vec![DiagnosticItem {
+        code: "WFS001".into(),
+        severity: Severity::Error,
+        stage: DiagnosticStage::ParseShape,
+        span: None,
+        message: format!("ワークフロー '{name}' の読み込みに失敗: {error}"),
+        workflow_name: None,
+        node_name: None,
+        facet: None,
+        field: None,
+        file: None,
+    }])
 }

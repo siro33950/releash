@@ -1,4 +1,3 @@
-name: multi-segment-items-non-array
 description: nested fanout items resolves to a scalar
 schemas:
   output:

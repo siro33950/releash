@@ -14,7 +14,6 @@ Lua の定義は、読み込むときに YAML と同じ定義へ変換されま�
 
 ```lua
 local r = require("releash")
-local f = require("facets")
 
 local summary = r.schema.object{
   name = "summary",
@@ -26,7 +25,7 @@ local task = r.input("task")
 local summarize = r.session{
   name = "summarize",
   provider = r.provider.claude,
-  facets = { instruction = f.instruction.summarize },
+  facets = { instruction = "facets/instructions/summarize.md" },
   input = { task },
   artifact = summary,
 }
@@ -40,7 +39,6 @@ local print_summary = r.command{
 }
 
 return r.workflow{
-  name = "summarize-request",
   description = "request を要約し、要約文を出力する",
   main = r.sequence{
     children = {
@@ -53,7 +51,7 @@ return r.workflow{
 
 <!-- 翻訳後の YAML: 未記載。releash workflow export（#1753）の出力で確認してから記載する -->
 
-この定義は facet `instructions/summarize.md` を参照します。
+この定義は、workflows ディレクトリの `facets/instructions/summarize.md` を参照します。
 
 ```markdown
 # request を要約する
@@ -85,16 +83,15 @@ return r.workflow{
 
 ```lua
 local r = require("releash")
-local f = require("facets")
 ```
 
 | モジュール | 内容 |
 | --- | --- |
 | `releash` | builder。この文書では `r` と呼ぶ |
-| `facets` | facet の一覧。この文書では `f` と呼ぶ |
 | それ以外 | workflows ディレクトリ配下の Lua ファイル。`require("dev.test_and_fix")` は `dev/test_and_fix.lua` を読む |
 
 - 自分で書いたモジュールは、workflows ディレクトリの中だけから読めます。見つからないと `WFS011` です。
+- `require("facets")` は `WFS011` です。facet は、[r.session](#rsession) の `facets` にパスの文字列を書いて参照します。
 - workflows ディレクトリ直下の `.lua` は workflow 定義として読み込まれます。モジュールはサブディレクトリに置きます。
 - モジュールが互いに `require` し合うと、エラーになります。
 
@@ -114,7 +111,7 @@ Lua では、builder が返す値を変数に入れ、その値で Node や Cont
 
 | API | 戻り値 |
 | --- | --- |
-| `r.workflow{ name, description, main }` | workflow |
+| `r.workflow{ description, main }` | workflow |
 | `r.session{ name?, provider, lifetime?, model?, permission?, facets?, artifact?, input?, completion?, worktree? }` | Session |
 | `r.command{ name?, command, env?, artifact?, input?, completion?, worktree? }` | Node |
 | `r.sequence{ name?, entry?, children, input?, completion?, worktree? }` | Node |
@@ -134,7 +131,6 @@ Lua では、builder が返す値を変数に入れ、その値で Node や Cont
 | `r.schema.array{ name?, items }` | Contract |
 | `r.schema.string{ enum? }` | Contract |
 | `r.schema.boolean()` / `r.schema.integer()` / `r.schema.number()` | Contract |
-| `f.policy.<key>` / `f.knowledge.<key>` / `f.instruction.<key>` | facet |
 
 - builder は table を1つ受け取ります。`r.schema.string()` のように引数なしで呼ぶと `WFS002` です。
 - 表にない引数を渡すと `WFS002` です。
@@ -143,7 +139,6 @@ Lua では、builder が返す値を変数に入れ、その値で Node や Cont
 
 ```lua
 return r.workflow{
-  name = "plan-and-count",
   description = "計画を立て、手順の数を数える",
   main = r.sequence{
     children = {
@@ -158,35 +153,35 @@ return r.workflow{
 
 | 引数 | 型 | 必須 | 説明 |
 | --- | --- | --- | --- |
-| `name` | string | 必須 | workflow 名。ファイル名（拡張子を除く）と一致させる。違うと `WFS006` |
 | `description` | string | 必須 | 一覧に表示する説明 |
 | `main` | Node | 必須 | 実行を始める Node。`main` という名前で読み込まれる |
+
+- workflow の名前は、拡張子を除いたファイル名です。`name` や `builtin` を渡すと `WFS002` です。
+- [既存の定義をファイル名とパスに移行する手順](./migrate-facet-paths.md)
 
 ## r.session
 
 `lifetime` は `r.session` の引数に書きます。同じ実行木で担当ごとに会話を続けるには、`lifetime` に `singleton` を指定します。`transient` を指定するか省略すると、呼び出すたびに新しい会話が始まります。それ以外の値は Error の Diagnostic になります。
 
-次の例では、計画担当、実装担当、レビュー担当の順に進み、レビューから計画に戻ります。Sequence の辺で戻っても、各担当は自分の前回の会話を引き継ぎます。例を使うには、各担当の指示を `instructions/plan.md`、`instructions/implement.md`、`instructions/review.md` に用意してください。
+次の例では、計画担当、実装担当、レビュー担当の順に進み、レビューから計画に戻ります。Sequence の辺で戻っても、各担当は自分の前回の会話を引き継ぎます。例を使うには、workflows ディレクトリの `facets/instructions/` に、各担当の指示を `plan.md`、`implement.md`、`review.md` として用意してください。
 
 ```lua
 local r = require("releash")
-local f = require("facets")
 local plan = r.session{
   name = "plan", provider = r.provider.claude, lifetime = "singleton",
-  facets = { instruction = f.instruction.plan },
+  facets = { instruction = "facets/instructions/plan.md" },
 }
 local implement = r.session{
   name = "implement", provider = r.provider.claude, lifetime = "singleton",
-  facets = { instruction = f.instruction.implement },
+  facets = { instruction = "facets/instructions/implement.md" },
 }
 local review = r.session{
   name = "review", provider = r.provider.claude, lifetime = "singleton",
-  facets = { instruction = f.instruction.review },
+  facets = { instruction = "facets/instructions/review.md" },
 }
 local done = r.command{ name = "done", command = "true" }
 
 return r.workflow{
-  name = "review-cycle",
   description = "計画、実装、レビューを繰り返す",
   main = r.sequence{
     children = {
@@ -210,9 +205,9 @@ local make_plan = r.session{
   model = "sonnet",
   permission = "auto",
   facets = {
-    policy = f.policy.planner,
-    knowledge = { f.knowledge["project-rules"] },
-    instruction = f.instruction["make-plan"],
+    policy = "facets/policies/planner.md",
+    knowledge = { "facets/knowledge/project-rules.md" },
+    instruction = "facets/instructions/make-plan.md",
   },
   input = { task },
   artifact = plan,
@@ -227,13 +222,14 @@ local make_plan = r.session{
 | `provider` | provider | 必須 | `r.provider.claude` / `r.provider.codex` |
 | `model` | string | 任意 | provider CLI にそのまま渡すモデル名 |
 | `permission` | string | 任意 | `"manual"` / `"auto"` / `"bypass"` / `"read-only"` |
-| `facets` | table | 下記 | `policy`（facet 1つ）、`knowledge`（facet のリスト）、`instruction`（facet 1つ） |
+| `facets` | table | 下記 | `policy`（facet のパス 1つ）、`knowledge`（facet のパスのリスト）、`instruction`（facet のパス 1つ） |
 | `input` | input のリスト | 任意 | 受け取るパラメータ |
 | `artifact` | Contract | 任意 | Artifact の Contract（object） |
 | `completion` | table | 任意 | [承認](#承認) を参照 |
 | `worktree` | worktree | 任意 | [worktree](#worktree) を参照 |
 
-- `facets` には少なくとも一つの facet が必要です。`-` を含む key は `f.instruction["make-plan"]` のように書きます。存在しない facet を参照すると `FAC002` です。
+- `facets` には少なくとも一つの facet が必要です。一つも無いと `WFR900` です。
+- facet のパスは、workflows ディレクトリの直下から見た相対パスの文字列です。同じパスのファイルが workflows ディレクトリに無ければ、builtin のファイルが使われます。書き方と探し方は [共通リファレンスの facet ファイル](./common.md#facet-ファイル) を参照してください。
 - `permission` の各値の意味と provider CLI の起動オプションは、[YAML リファレンスの session](./yaml.md#session) と同じです。
 
 ## r.command
@@ -310,7 +306,7 @@ local path = r.input("path", file_path)
 local review_one = r.session{
   name = "review_one",
   provider = r.provider.claude,
-  facets = { instruction = f.instruction["review-file"] },
+  facets = { instruction = "facets/instructions/review-file.md" },
   input = { path },
   artifact = review,
 }
@@ -361,14 +357,14 @@ local rework = r.sequence{
     r.child{
       node = r.session{
         provider = r.provider.codex,
-        facets = { instruction = f.instruction["second-opinion"] },
+        facets = { instruction = "facets/instructions/second-opinion.md" },
       },
     },
     r.child{
       node = r.session{
         name = "apply_rework",
         provider = r.provider.claude,
-        facets = { instruction = f.instruction.rework },
+        facets = { instruction = "facets/instructions/rework.md" },
       },
     },
   },
@@ -451,7 +447,7 @@ r.child{
 local report = r.session{
   name = "report",
   provider = r.provider.claude,
-  facets = { instruction = f.instruction["write-report"] },
+  facets = { instruction = "facets/instructions/write-report.md" },
   completion = { require = r.completion.approval },
 }
 ```
@@ -463,9 +459,7 @@ local report = r.session{
 
 ```lua
 local r = require('releash')
-local f = require('facets')
 return r.workflow{
-  name = 'completion',
   description = 'test',
   main = r.sequence{
     children = { r.child{ node = r.command{ name = 'leaf', command = 'true' } } },
@@ -475,7 +469,6 @@ return r.workflow{
 ```
 
 ```yaml
-name: completion
 description: test
 nodes:
   main:
@@ -537,7 +530,6 @@ local step_count = r.schema.object{
 
 ```lua
 local r = require("releash")
-local f = require("facets")
 
 local M = {}
 
@@ -546,7 +538,7 @@ function M.build(prefix, command)
   local fix = r.session{
     name = prefix .. "_fix",
     provider = r.provider.codex,
-    facets = { instruction = f.instruction["fix-tests"] },
+    facets = { instruction = "facets/instructions/fix-tests.md" },
   }
   local done = r.command{ name = prefix .. "_done", command = "true" }
   return r.sequence{
@@ -578,7 +570,6 @@ local r = require("releash")
 local test_and_fix = require("dev.test_and_fix")
 
 return r.workflow{
-  name = "check-both",
   description = "Rust と frontend をそれぞれ検査して直す",
   main = r.sequence{
     children = {
@@ -600,5 +591,5 @@ return r.workflow{
 `r.schema.string()` は誤りです。`r.schema.string{}` と書きます。
 
 ```text
-error WFS002 summarize-request.lua:6:1 [workflow=summarize-request]: builder expects exactly one table argument
+error WFS002 summarize-request.lua:5:1 [workflow=summarize-request, user:summarize-request.lua]: builder expects exactly one table argument
 ```

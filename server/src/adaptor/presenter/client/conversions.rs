@@ -171,6 +171,10 @@ impl TryFrom<crate::adaptor::presenter::workflow_wire::DiagnosticItem> for wire:
     fn try_from(
         value: crate::adaptor::presenter::workflow_wire::DiagnosticItem,
     ) -> Result<Self, String> {
+        let (facet_path, facet_kind) = value
+            .facet
+            .map(|facet| (facet.path, facet.kind.canonical_name().to_owned()))
+            .unzip();
         Ok(Self {
             code: Some(cv(value.code)?),
             severity: Some(cv(value.severity)?),
@@ -179,8 +183,9 @@ impl TryFrom<crate::adaptor::presenter::workflow_wire::DiagnosticItem> for wire:
             message: Some(cv(value.message)?),
             workflow_name: value.workflow_name.map(cv).transpose()?,
             node_name: value.node_name.map(cv).transpose()?,
-            facet_key: value.facet_key.map(cv).transpose()?,
-            facet_kind: value.facet_kind.map(cv).transpose()?,
+            facet_path,
+            facet_kind,
+            file: value.file.as_ref().map(origin_file),
             field: value.field.map(cv).transpose()?,
         })
     }
@@ -196,9 +201,32 @@ impl TryFrom<crate::adaptor::presenter::workflow_wire::DiagnosticReport>
         Ok(Self {
             total: Some(cv(value.total())?),
             items: Some(cv(value.items)?),
-            workflow_summaries: Some(cv(value.workflow_summaries)?),
-            facet_summaries: Some(cv(value.facet_summaries)?),
-            facet_usage: Some(cv(value.facet_usage)?),
+            workflows: value
+                .workflows
+                .into_iter()
+                .map(|w| {
+                    Ok(wire::DiagnosedWorkflow {
+                        name: w.name,
+                        origin: origin(w.files[0].origin()),
+                        files: w.files.iter().map(origin_file).collect(),
+                        hidden_by: w.hidden_by.iter().map(origin_file).collect(),
+                        summary: Some(cv(w.summary)?),
+                    })
+                })
+                .collect::<Result<_, String>>()?,
+            facets: value
+                .facets
+                .into_iter()
+                .map(|f| {
+                    Ok(wire::DiagnosedFacet {
+                        path: f.path.as_str().into(),
+                        kind: f.kind.canonical_name().into(),
+                        origin: origin(f.file.origin()),
+                        hidden: f.hidden.as_ref().map(origin_file),
+                        summary: Some(cv(f.summary)?),
+                    })
+                })
+                .collect::<Result<_, String>>()?,
         })
     }
 }
@@ -317,14 +345,35 @@ impl TryFrom<crate::domain::workflow::FacetRefs> for wire::FacetRefsDto {
     }
 }
 
-impl TryFrom<crate::usecase::workflow::FacetSummaryDto> for wire::FacetSummaryDto {
+impl TryFrom<crate::domain::workflow::services::facet_loading::ReferencedFacet>
+    for wire::FacetSummaryDto
+{
     type Error = String;
-    fn try_from(value: crate::usecase::workflow::FacetSummaryDto) -> Result<Self, String> {
+    fn try_from(
+        value: crate::domain::workflow::services::facet_loading::ReferencedFacet,
+    ) -> Result<Self, String> {
+        let file = value.facet.file();
         Ok(Self {
-            key: Some(cv(value.key)?),
-            kind: Some(cv(value.kind)?),
-            description: Some(cv(value.description)?),
-            builtin: Some(cv(value.builtin)?),
+            kind: Some(value.kind.canonical_name().into()),
+            origin: origin(file.origin()),
+            path: file.relative_path().into(),
+            hidden: value.hidden.as_ref().map(origin_file),
+        })
+    }
+}
+
+impl TryFrom<crate::domain::workflow::services::facet_loading::ReferencedFacet> for wire::FacetDto {
+    type Error = String;
+    fn try_from(
+        value: crate::domain::workflow::services::facet_loading::ReferencedFacet,
+    ) -> Result<Self, String> {
+        let file = value.facet.file();
+        Ok(Self {
+            kind: value.kind.canonical_name().into(),
+            origin: origin(file.origin()),
+            path: file.relative_path().into(),
+            content: value.facet.content().into(),
+            usage: value.usage.into_iter().map(cv).collect::<Result<_, _>>()?,
         })
     }
 }
@@ -337,7 +386,6 @@ impl TryFrom<crate::adaptor::presenter::workflow_wire::FacetUsageEntry> for wire
         Ok(Self {
             workflow_name: Some(cv(value.workflow_name)?),
             node_name: Some(cv(value.node_name)?),
-            slot: Some(cv(value.slot)?),
         })
     }
 }
@@ -1147,16 +1195,31 @@ impl TryFrom<crate::adaptor::presenter::workflow_wire::TokenUsageView> for wire:
     }
 }
 
-impl TryFrom<crate::domain::workflow::WorkflowDefinition> for wire::WorkflowDto {
+impl
+    TryFrom<(
+        crate::domain::workflow::WorkflowDefinition,
+        Vec<crate::domain::workflow::value_objects::diagnostic::DiagnosticItem>,
+    )> for wire::WorkflowDto
+{
     type Error = String;
-    fn try_from(value: crate::domain::workflow::WorkflowDefinition) -> Result<Self, String> {
-        let content = value.content().map_err(ToString::to_string)?;
+    fn try_from(
+        value: (
+            crate::domain::workflow::WorkflowDefinition,
+            Vec<crate::domain::workflow::value_objects::diagnostic::DiagnosticItem>,
+        ),
+    ) -> Result<Self, String> {
+        let (definition, diagnostics) = value;
+        let entry = definition.entry();
+        let content = definition.content();
         Ok(Self {
-            name: Some(cv(content.name.clone())?),
-            description: Some(cv(content.description.clone())?),
-            builtin: Some(cv(value.source().is_builtin())?),
-            source_format: Some(cv(value.format())?),
-            nodes: Some(cv(content.nodes.clone())?),
+            name: Some(entry.name().into()),
+            description: Some(content.map(|c| c.description.clone()).unwrap_or_default()),
+            source_format: entry.format().map(cv).transpose()?,
+            nodes: Some(cv(content.map(|c| c.nodes.clone()).unwrap_or_default())?),
+            origin: origin(entry.origin()),
+            files: definition_files(entry.files()),
+            diagnostics: diagnostics.into_iter().map(cv).collect::<Result<_, _>>()?,
+            duplicated: entry.is_duplicated(),
         })
     }
 }
@@ -1270,19 +1333,27 @@ impl TryFrom<wire::WorkflowSubmitArtifactInput>
     }
 }
 
-impl TryFrom<crate::usecase::workflow::WorkflowSummaryDto> for wire::WorkflowSummaryDto {
+impl TryFrom<(crate::domain::workflow::WorkflowDefinition, bool)> for wire::WorkflowSummaryDto {
     type Error = String;
-    fn try_from(value: crate::usecase::workflow::WorkflowSummaryDto) -> Result<Self, String> {
+    fn try_from(
+        value: (crate::domain::workflow::WorkflowDefinition, bool),
+    ) -> Result<Self, String> {
+        let (definition, is_running) = value;
+        let entry = definition.entry();
         Ok(Self {
-            read_error: value
-                .failure
-                .as_ref()
-                .map(|failure| format!("Workflow read failed: {failure}")),
-            name: Some(cv(value.name)?),
-            description: Some(cv(value.description)?),
-            builtin: Some(cv(value.builtin)?),
-            is_running: Some(cv(value.is_running)?),
-            source_format: Some(cv(value.source_format)?),
+            name: Some(entry.name().into()),
+            description: Some(
+                definition
+                    .content()
+                    .map(|c| c.description.clone())
+                    .unwrap_or_default(),
+            ),
+            duplicated: entry.is_duplicated(),
+            origin: origin(entry.origin()),
+            files: definition_files(entry.files()),
+            hidden_by: definition_files(entry.hidden_by()),
+            source_format: entry.format().map(cv).transpose()?,
+            is_running: Some(is_running),
         })
     }
 }
@@ -1634,12 +1705,12 @@ pub(crate) fn session_selection(
 #[path = "conversions_test.rs"]
 mod conversions_tests;
 
-impl TryFrom<crate::usecase::workflow::diagnostic_dto::DiagnosticReport>
+impl TryFrom<crate::domain::workflow::value_objects::diagnostic::DiagnosticReport>
     for wire::DiagnoseWorkflowDirectoryResponse
 {
     type Error = String;
     fn try_from(
-        value: crate::usecase::workflow::diagnostic_dto::DiagnosticReport,
+        value: crate::domain::workflow::value_objects::diagnostic::DiagnosticReport,
     ) -> Result<Self, String> {
         Ok(Self {
             report: Some(cv(value)?),
@@ -1823,4 +1894,21 @@ impl
         value.availability = Some(wire::AgentSessionAvailability::from(availability) as i32);
         Ok(value)
     }
+}
+
+fn origin(value: crate::domain::workflow::DefinitionOrigin) -> i32 {
+    use crate::domain::workflow::DefinitionOrigin;
+    match value {
+        DefinitionOrigin::User => wire::DefinitionOrigin::User.into(),
+        DefinitionOrigin::Builtin => wire::DefinitionOrigin::Builtin.into(),
+    }
+}
+fn origin_file(file: &crate::domain::workflow::OriginFile) -> wire::OriginFile {
+    wire::OriginFile {
+        origin: origin(file.origin()),
+        path: file.relative_path().into(),
+    }
+}
+fn definition_files(files: &[crate::domain::workflow::DefinitionFile]) -> Vec<wire::OriginFile> {
+    files.iter().map(|file| origin_file(file.file())).collect()
 }

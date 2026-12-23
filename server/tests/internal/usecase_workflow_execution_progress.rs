@@ -170,7 +170,7 @@ pub async fn test_起動時recovery_gcのarchiveと直列化しarchive後に実�
         (
             ExecutionTreeLaunch::Session,
             NodeKindName::Session,
-            "session: {provider: codex, facets: {instruction: policy-confirmation}}",
+            "session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}",
         ),
     ] {
         // Given
@@ -396,7 +396,7 @@ pub async fn test_起動時recovery_回復が先に起動したsessionへの古�
     let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
     let snapshot = fixture
         .persist_started(
-            "  main: {session: {provider: codex, facets: {instruction: policy-confirmation}}}",
+            "  main: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}",
             "/repo",
         )
         .await;
@@ -478,7 +478,7 @@ pub async fn test_workflow起動_構築時に渡した保存先のfacetをsessio
     )
     .unwrap();
     let workflow = releashd::test_support::integration::workflow::parse_workflow_yaml(
-        "name: isolated-host\ndescription: test\nnodes:\n  main: {session: {provider: codex, facets: {instruction: isolated-host}}}",
+        "description: test\nnodes:\n  main: {session: {provider: codex, facets: {instruction: instructions/isolated-host.md}}}",
     )
     .unwrap();
 
@@ -532,7 +532,7 @@ pub async fn test_workflow永続化_本番構成で起動から完了まで状�
             ),
         );
         let workflow = releashd::test_support::integration::workflow::parse_workflow_yaml(
-            "name: persistence\ndescription: test\nnodes:\n  main: {session: {provider: codex, facets: {instruction: policy-confirmation}}}",
+            "name: persistence\ndescription: test\nnodes:\n  main: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}",
         ).unwrap();
 
         // When
@@ -1564,7 +1564,7 @@ pub async fn test_起動時前進_恒久失敗でもabortせず他の木を進�
     let failed = fixture.persist_started("  main: {session: {provider: codex, facets: {instruction: missing-startup-facet-1840}}}\n", "/failed").await;
     let healthy = fixture
         .persist_started(
-            "  main: {session: {provider: codex, facets: {instruction: policy-confirmation}}}\n",
+            "  main: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}\n",
             "/healthy",
         )
         .await;
@@ -1640,7 +1640,7 @@ pub async fn test_起動時前進_reply喪失後は保存済みなら続行し�
         let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
         let interrupted = fixture
             .persist_started(
-                "  main: {sequence: {children: [first, nested]}}\n  nested: {sequence: {children: [next]}}\n  first: {session: {provider: codex}}\n  next: {session: {provider: codex, facets: {instruction: policy-confirmation}}}\n",
+                "  main: {sequence: {children: [first, nested]}}\n  nested: {sequence: {children: [next]}}\n  first: {session: {provider: codex}}\n  next: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}\n",
                 "/interrupted",
             )
             .await;
@@ -1679,7 +1679,7 @@ pub async fn test_起動時前進_reply喪失後は保存済みなら続行し�
         }
         let healthy = fixture
             .persist_started(
-                "  main: {session: {provider: codex, facets: {instruction: policy-confirmation}}}\n",
+                "  main: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}\n",
                 "/healthy",
             )
             .await;
@@ -1785,13 +1785,13 @@ pub async fn test_起動時session紐付け_reply喪失後は保存済みなら�
         let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
         let interrupted = fixture
             .persist_started(
-                "  main: {fanout: {children: [one, two]}}\n  one: {session: {provider: codex, facets: {instruction: policy-confirmation}}}\n  two: {session: {provider: codex, facets: {instruction: policy-confirmation}}}\n",
+                "  main: {fanout: {children: [one, two]}}\n  one: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}\n  two: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}\n",
                 "/interrupted",
             )
             .await;
         let healthy = fixture
             .persist_started(
-                "  main: {session: {provider: codex, facets: {instruction: policy-confirmation}}}\n",
+                "  main: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}\n",
                 "/healthy",
             )
             .await;
@@ -2900,7 +2900,7 @@ pub async fn test_session準備競合_最新記録で紐付けを再評価し準
         // Given
         let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
         let snapshot = fixture.persist_started(
-            "  main: {fanout: {children: [work, other]}}\n  work: {session: {provider: codex, facets: {instruction: policy-confirmation}}}\n  other: {command: 'must-not-start'}",
+            "  main: {fanout: {children: [work, other]}}\n  work: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}\n  other: {command: 'must-not-start'}",
             "/repo",
         ).await;
         let execution = fixture
@@ -3161,7 +3161,7 @@ pub async fn test_自動再起動_先行nodeのエラーを後続の起動成功
     // Given
     let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
     let snapshot = fixture.persist_started(
-        "  main: {fanout: {children: [work, other]}}\n  work: {session: {provider: codex, facets: {instruction: policy-confirmation}}}\n  other: {session: {provider: codex, facets: {instruction: policy-confirmation}}}",
+        "  main: {fanout: {children: [work, other]}}\n  work: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}\n  other: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}",
         "/repo",
     ).await;
     let execution = fixture
@@ -4771,7 +4771,7 @@ nodes:
                     model: None,
                     permission: None,
                     facets: FacetRefs {
-                        instruction: Some("policy-confirmation".to_string()),
+                        instruction: Some("facets/instructions/policy-confirmation.md".to_string()),
                         ..FacetRefs::default()
                     },
                 }),
@@ -4861,7 +4861,7 @@ nodes:
                     model: None,
                     permission: None,
                     facets: FacetRefs {
-                        instruction: Some("policy-confirmation".to_string()),
+                        instruction: Some("facets/instructions/policy-confirmation.md".to_string()),
                         ..FacetRefs::default()
                     },
                 }),
@@ -5316,7 +5316,9 @@ nodes:
                         model: None,
                         permission: None,
                         facets: FacetRefs {
-                            instruction: Some("policy-confirmation".to_string()),
+                            instruction: Some(
+                                "facets/instructions/policy-confirmation.md".to_string(),
+                            ),
                             ..FacetRefs::default()
                         },
                     }),
@@ -5549,7 +5551,9 @@ nodes:
                         model: None,
                         permission: None,
                         facets: FacetRefs {
-                            instruction: Some("policy-confirmation".to_string()),
+                            instruction: Some(
+                                "facets/instructions/policy-confirmation.md".to_string(),
+                            ),
                             ..FacetRefs::default()
                         },
                     }),
@@ -6450,7 +6454,7 @@ async fn test_archiveは最初の停止が失敗しても次のsessionを止め�
     use crate::usecase_workflow_execution_progress_test_helpers::Fixture;
     // Given
     let fixture = Fixture::new(0);
-    let id = fixture.start("  main: {fanout: {children: [one, two]}}\n  one: {session: {provider: codex, facets: {instruction: policy-confirmation}}}\n  two: {session: {provider: codex, facets: {instruction: policy-confirmation}}}").await;
+    let id = fixture.start("  main: {fanout: {children: [one, two]}}\n  one: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}\n  two: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}").await;
     assert_eq!(fixture.sessions.live_sessions.lock().unwrap().len(), 2);
     fixture
         .sessions

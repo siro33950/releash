@@ -1,4 +1,3 @@
-name: multi-segment-references
 description: valid multi-segment references across workflow surfaces
 schemas:
   text: string

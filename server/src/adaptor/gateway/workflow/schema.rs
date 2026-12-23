@@ -17,16 +17,6 @@ use crate::domain::workflow::value_objects::{
     MAIN_ENTRY_NODE_NAME,
 };
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Summary {
-    pub failure: Option<crate::domain::failure::WorkFailure>,
-    pub name: String,
-    pub description: String,
-    pub builtin: bool,
-    pub is_running: bool,
-    pub source_format: crate::domain::workflow::WorkflowSourceFormat,
-}
-
 /// workflow 定義の YAML の形。
 #[derive(Serialize, Deserialize)]
 #[serde(
@@ -35,6 +25,7 @@ pub struct Summary {
     expecting = "struct WorkflowDefinitionContent"
 )]
 pub struct WorkflowDefinitionYaml {
+    #[serde(skip)]
     pub name: String,
     pub description: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

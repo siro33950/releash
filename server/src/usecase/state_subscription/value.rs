@@ -6,7 +6,7 @@ use crate::usecase::{
     },
     provider_dto::AgentSessionProviderDto,
     repository_dto::BranchDto,
-    workflow::{diagnostic_dto::DiagnosticReport, WorkspaceNodeDetailDto},
+    workflow::WorkspaceNodeDetailDto,
     workspace_tree::WorkspaceList,
 };
 
@@ -133,10 +133,20 @@ pub enum StateValue {
     ReviewSessionThreads(Option<Vec<crate::domain::comment::Thread>>),
     ReviewSessionThread(Option<crate::domain::comment::Thread>),
     ReviewSessionThreadHistory(Option<Vec<crate::domain::comment::ReviewHistoryEntry>>),
-    Workflows(Vec<crate::usecase::workflow::WorkflowSummaryDto>),
-    Workflow(Option<crate::domain::workflow::WorkflowDefinition>),
-    Facets(Vec<crate::usecase::workflow::FacetSummaryDto>),
-    Diagnostics(DiagnosticReport),
+    /// 目録の定義と、その定義の実行が続いているか。
+    Workflows(Vec<(crate::domain::workflow::WorkflowDefinition, bool)>),
+    /// 起動する workflow を選ぶための、workflow の名前。
+    WorkflowNames(Vec<String>),
+    /// 定義と、その定義の Diagnostic。
+    Workflow(
+        Option<(
+            crate::domain::workflow::WorkflowDefinition,
+            Vec<crate::domain::workflow::value_objects::diagnostic::DiagnosticItem>,
+        )>,
+    ),
+    Facets(Vec<crate::domain::workflow::services::facet_loading::ReferencedFacet>),
+    Facet(Option<crate::domain::workflow::services::facet_loading::ReferencedFacet>),
+    Diagnostics(crate::domain::workflow::value_objects::diagnostic::DiagnosticReport),
     DesktopSettings(crate::domain::app_config::AppConfig),
     NotionConfig(Option<crate::usecase::notion::usecase::NotionRepoConfigDto>),
     ProviderAvailability(crate::usecase::agent_session::ProviderAvailabilitySnapshotDto),

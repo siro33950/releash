@@ -1,39 +1,17 @@
 use std::fmt;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use crate::domain::workflow::FacetKey;
-
-use crate::adaptor::gateway::workflow::{
-    builtin,
-    facet::{FacetError, FacetKind},
-};
-
-/// 編集支援ファイルの生成で発生しうるエラー。I/O 失敗と facet カタログの失敗を
-/// 型で分ける。
+/// 編集支援ファイルの生成で発生するエラー。
 #[derive(Debug)]
 pub enum StubGenerationError {
     Io(std::io::Error),
-    Facet(FacetError),
-    MissingBuiltinFacet { kind: FacetKind, key: String },
-    InvalidDocumentPath { path: PathBuf },
 }
 
 impl fmt::Display for StubGenerationError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(error) => write!(formatter, "I/Oエラー: {error}"),
-            Self::Facet(error) => write!(formatter, "facet一覧の取得に失敗: {error}"),
-            Self::MissingBuiltinFacet { kind, key } => write!(
-                formatter,
-                "ビルトインファセット '{key}' ({}) の本文が見つかりません",
-                kind.dir_name()
-            ),
-            Self::InvalidDocumentPath { path } => write!(
-                formatter,
-                "ファセット本文のパスを file URL へ変換できません: {}",
-                path.display()
-            ),
         }
     }
 }
@@ -42,8 +20,6 @@ impl std::error::Error for StubGenerationError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
-            Self::Facet(error) => Some(error),
-            Self::MissingBuiltinFacet { .. } | Self::InvalidDocumentPath { .. } => None,
         }
     }
 }
@@ -51,12 +27,6 @@ impl std::error::Error for StubGenerationError {
 impl From<std::io::Error> for StubGenerationError {
     fn from(error: std::io::Error) -> Self {
         Self::Io(error)
-    }
-}
-
-impl From<FacetError> for StubGenerationError {
-    fn from(error: FacetError) -> Self {
-        Self::Facet(error)
     }
 }
 
@@ -144,9 +114,6 @@ pub fn generate_editor_support(workflows_dir: &Path) -> Result<(), StubGeneratio
         &generated_dir.join("releash.lua"),
         &RELEASH_STUB.replace("{options}", &super::options::declarations()),
     )?;
-    generate_builtin_facet_documents(workflows_dir)?;
-    let facets = generate_facet_stub(workflows_dir)?;
-    write_if_changed(&generated_dir.join("facets.lua"), &facets)?;
     let luarc = workflows_dir.join(".luarc.json");
     if !luarc.exists() {
         fs::write(luarc, LUARC)?;
@@ -160,107 +127,3 @@ fn write_if_changed(path: &Path, content: &str) -> std::io::Result<()> {
     }
     fs::write(path, content)
 }
-
-fn generate_facet_stub(base_dir: &Path) -> Result<String, StubGenerationError> {
-    let mut output = String::from("---@meta\n\n---@class ReleashFacet\n\n");
-    for kind in [
-        FacetKind::Instruction,
-        FacetKind::Policy,
-        FacetKind::Knowledge,
-    ] {
-        let class_name = match kind {
-            FacetKind::Instruction => "ReleashInstructionFacets",
-            FacetKind::Policy => "ReleashPolicyFacets",
-            FacetKind::Knowledge => "ReleashKnowledgeFacets",
-        };
-        output.push_str(&format!("---@class {class_name}\n"));
-        let summaries = super::super::summary_query::list_facet_summaries(kind, base_dir)?;
-        for summary in summaries {
-            if FacetKey::new(&summary.key).is_err() {
-                continue;
-            }
-            let path = facet_document_path(base_dir, kind, &summary.key, summary.builtin);
-            let description = summary.description.replace(['\r', '\n'], " ");
-            let key = lua_doc_field(&summary.key);
-            output.push_str(&format!(
-                "---@field {key} ReleashFacet {description} ([本文]({}))\n",
-                facet_document_url(&path)?
-            ));
-        }
-        output.push('\n');
-    }
-    output.push_str(
-        "---@class ReleashFacetModule\n---@field instruction ReleashInstructionFacets\n---@field policy ReleashPolicyFacets\n---@field knowledge ReleashKnowledgeFacets\n\n---@type ReleashFacetModule\nlocal facets = {}\nreturn facets\n",
-    );
-    Ok(output)
-}
-
-fn generate_builtin_facet_documents(base_dir: &Path) -> Result<(), StubGenerationError> {
-    for kind in [
-        FacetKind::Instruction,
-        FacetKind::Policy,
-        FacetKind::Knowledge,
-    ] {
-        let kind_dir = base_dir.join(".releash/facets").join(kind.dir_name());
-        fs::create_dir_all(&kind_dir)?;
-        for key in builtin::list_builtin_facet_keys(kind) {
-            let content = builtin::get_builtin_facet(kind, key).ok_or_else(|| {
-                StubGenerationError::MissingBuiltinFacet {
-                    kind,
-                    key: key.to_string(),
-                }
-            })?;
-            write_if_changed(&kind_dir.join(format!("{key}.md")), content)?;
-        }
-    }
-    Ok(())
-}
-
-/// 生成する `file://` リンク。パス区切りの正規化と percent-encode を URL 側へ任せ、
-/// 空白を含むパス（macOS の `Application Support` 等）でも有効な URL にする。
-///
-/// `Url::from_file_path` は相対パスを受け付けないため、先に current_dir で絶対化する
-/// （`dirs::config_dir()` が解決できない環境では `workflows_dir()` が相対パスを返す）。
-pub fn facet_document_url(path: &Path) -> Result<String, StubGenerationError> {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()?.join(path)
-    };
-    url::Url::from_file_path(&absolute)
-        .map(|url| url.to_string())
-        .map_err(|_| StubGenerationError::InvalidDocumentPath { path: absolute })
-}
-
-fn facet_document_path(
-    base_dir: &Path,
-    kind: FacetKind,
-    key: &str,
-    builtin_facet: bool,
-) -> PathBuf {
-    let custom = base_dir.join(kind.dir_name()).join(format!("{key}.md"));
-    if !builtin_facet || custom.exists() {
-        return custom;
-    }
-    base_dir
-        .join(".releash/facets")
-        .join(kind.dir_name())
-        .join(format!("{key}.md"))
-}
-
-fn lua_doc_field(key: &str) -> String {
-    let mut chars = key.chars();
-    if chars
-        .next()
-        .is_some_and(|first| first == '_' || first.is_ascii_alphabetic())
-        && chars.all(|character| character == '_' || character.is_ascii_alphanumeric())
-    {
-        key.to_string()
-    } else {
-        format!("[\"{}\"]", key.replace('"', "\\\""))
-    }
-}
-
-#[cfg(test)]
-#[path = "stubs_test.rs"]
-mod stubs_tests;

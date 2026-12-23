@@ -12,7 +12,6 @@ enum Shape {
     Completion,
     Requirement,
     Facets,
-    Facet(FacetKind),
     Children,
     Rules,
     Inputs,
@@ -39,8 +38,6 @@ impl Shape {
             Self::Completion => "ReleashCompletion",
             Self::Requirement => "ReleashCompletionRequirement",
             Self::Facets => "ReleashSessionFacets",
-            Self::Facet(FacetKind::Knowledge) => "ReleashFacet[]",
-            Self::Facet(_) => "ReleashFacet",
             Self::Children => "ReleashChild[]",
             Self::Rules => "ReleashRule[]",
             Self::Inputs => "ReleashInputDeclaration[]",
@@ -64,8 +61,6 @@ impl Shape {
             Self::Schema => handle(HANDLE_SCHEMA),
             Self::Worktree => matches!(expect_handle(value, HANDLE_WORKTREE), Ok(0 | 1)),
             Self::Requirement => expect_handle(value, HANDLE_COMPLETION) == Ok(0),
-            Self::Facet(FacetKind::Knowledge) => matches!(value, LuaData::Table(_)),
-            Self::Facet(_) => handle(HANDLE_FACET),
             Self::Source => artifact_field_index(value, sources).is_some(),
             Self::Items => {
                 matches!(value, LuaData::Table(_)) || Self::Source.accepts(value, sources)
@@ -89,13 +84,6 @@ pub(super) struct Options {
     fields: &'static [(&'static str, bool, Shape)],
 }
 impl Options {
-    pub(super) fn facet_kind(&self, field: &str) -> Option<FacetKind> {
-        self.fields.iter().find_map(|&(key, _, shape)| match shape {
-            Shape::Facet(kind) if key == field => Some(kind),
-            _ => None,
-        })
-    }
-
     pub(super) fn check(
         &self,
         table: &LuaTableData,
@@ -205,9 +193,9 @@ pub(super) const SESSION: Options = Options {
 pub(super) const SESSION_FACETS: Options = Options {
     name: "ReleashSessionFacets",
     fields: &[
-        ("policy", true, Shape::Facet(FacetKind::Policy)),
-        ("knowledge", true, Shape::Facet(FacetKind::Knowledge)),
-        ("instruction", true, Shape::Facet(FacetKind::Instruction)),
+        ("policy", true, Shape::String),
+        ("knowledge", true, Shape::Strings),
+        ("instruction", true, Shape::String),
     ],
 };
 pub(super) const FANOUT: Options = Options {
@@ -285,7 +273,6 @@ pub(super) const STRING_SCHEMA: Options = Options {
 pub(super) const WORKFLOW: Options = Options {
     name: "ReleashWorkflowOptions",
     fields: &[
-        ("name", false, Shape::String),
         ("description", false, Shape::String),
         ("main", false, Shape::Node),
     ],

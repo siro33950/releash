@@ -292,9 +292,9 @@ fn test_述語load_空と不正な構造はshapeで拒否する() {
             diagnostic.span,
             Some(DiagnosticSpan {
                 source: None,
-                start_line: 26,
+                start_line: 25,
                 start_col: 23,
-                end_line: 26,
+                end_line: 25,
                 end_col,
             }),
             "{on}"
@@ -376,14 +376,14 @@ fn test_述語の回帰_builtinと正本サンプルの各辺は単一参照の�
         Predicate,
     };
     // Given
-    let mut sources: Vec<_> = builtin::list_builtin_workflows()
-        .iter()
-        .map(|summary| builtin::builtin_workflow_source(&summary.name).unwrap())
-        .collect();
-    sources.push(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../workflows/examples/full-cycle-development.yml"
-    )));
+    let sources = [
+        include_str!("../../../../../workflows/examples/full-cycle-development.yml"),
+        include_str!("../../../../../workflows/bugfix.yml"),
+        include_str!("../../../../../workflows/simple.yml"),
+        include_str!("../../../../../workflows/development.yml"),
+        include_str!("../../../../../workflows/review.yml"),
+        include_str!("../../../../../workflows/review-fix.yml"),
+    ];
     for source in sources {
         let diagnosis = diagnose_workflow_source(source, None);
         assert!(
@@ -455,7 +455,14 @@ fn test_completion移行_builtin5本と正本サンプルが診断なしで既�
                 "/../workflows/examples/full-cycle-development.yml"
             ))
         } else {
-            builtin::builtin_workflow_source(name).unwrap()
+            match name {
+                "bugfix" => include_str!("../../../../../workflows/bugfix.yml"),
+                "simple" => include_str!("../../../../../workflows/simple.yml"),
+                "development" => include_str!("../../../../../workflows/development.yml"),
+                "review" => include_str!("../../../../../workflows/review.yml"),
+                "review-fix" => include_str!("../../../../../workflows/review-fix.yml"),
+                _ => unreachable!(),
+            }
         };
         // When
         let diagnosis = diagnose_workflow_source(source, Some(name));
@@ -485,7 +492,7 @@ fn test_隔離定義_宣言の有無を問わずcontract直下のworktreeを拒�
             "command: 'true'",
             "session: {provider: codex, facets: {instruction: test}}",
         ] {
-            let source = format!("name: reserved\ndescription: test\nschemas:\n  result: {{type: object, properties: {{worktree: string}}}}\nnodes:\n  main: {{{mode} {kind}, artifact: result}}");
+            let source = format!("\ndescription: test\nschemas:\n  result: {{type: object, properties: {{worktree: string}}}}\nnodes:\n  main: {{{mode} {kind}, artifact: result}}");
 
             // When
             let diagnosis = diagnose_workflow_source(&source, None);
@@ -517,7 +524,7 @@ fn workflow_source_diagnosticsは未知fieldとkeywordを拒否する() {
         (
             "root",
             r#"
-name: unknown-root-field
+
 description: unknown root field
 future_field: ignored
 nodes:
@@ -531,7 +538,7 @@ nodes:
         (
             "node",
             r#"
-name: unknown-node-field
+
 description: unknown node field
 nodes:
   main:
@@ -545,7 +552,7 @@ nodes:
         (
             "session",
             r#"
-name: unknown-session-field
+
 description: unknown session field
 nodes:
   main:
@@ -559,7 +566,7 @@ nodes:
         (
             "session.facets",
             r#"
-name: unknown-facet-field
+
 description: unknown session facet field
 nodes:
   main:
@@ -573,7 +580,7 @@ nodes:
         (
             "fanout",
             r#"
-name: unknown-fanout-field
+
 description: unknown fanout field
 nodes:
   main:
@@ -591,7 +598,7 @@ nodes:
         (
             "rule",
             r#"
-name: unknown-rule-field
+
 description: unknown rule field
 nodes:
   main:
@@ -617,7 +624,7 @@ nodes:
         (
             "schemas",
             r#"
-name: unknown-schema-keyword
+
 description: unknown schema keyword
 schemas:
   review:
@@ -666,7 +673,7 @@ nodes:
 
 #[test]
 fn deserialize_error_diagnostic_classifies_error_messages() {
-    let span_map = YamlSpanMap::parse("name: sample\nnodes: {}\n").unwrap();
+    let span_map = YamlSpanMap::parse("\nnodes: {}\n").unwrap();
     let cases = [
         ("unknown field `future_field`", "WFS002"),
         ("unknown variant `future_variant`", "WFS002"),
@@ -693,7 +700,7 @@ fn empty_workflow_nodes_diagnostic_uses_node_vocabulary_and_targets_nodes_field(
 
 #[test]
 fn test_診断_nodesマップの重複キーはwfs006で再出現位置を指す() {
-    let source = r#"name: dup-node
+    let source = r#"
 description: duplicate node key
 nodes:
   main:
@@ -724,7 +731,7 @@ nodes:
 
 #[test]
 fn test_診断_main不在はwfr006になる() {
-    let source = r#"name: no-main
+    let source = r#"
 description: nodes without the main root node
 nodes:
   prepare:
@@ -745,7 +752,7 @@ nodes:
 
 #[test]
 fn test_診断_予約語node名はwfr004になる() {
-    let source = r#"name: reserved-node-name
+    let source = r#"
 description: sequence is a reserved node name
 nodes:
   main:
@@ -772,7 +779,7 @@ nodes:
 #[test]
 fn test_fanoutの配線_itemsの要素contractを子sessionのtaskと照合する() {
     // Given
-    let source = r#"name: tasks
+    let source = r#"
 description: test
 schemas:
   tasks: {type: object, properties: {tasks: {type: array, items: task}}, required: [tasks]}
@@ -797,34 +804,6 @@ nodes:
     );
 }
 
-mod restored_memory_cases {
-    use super::super::*;
-
-    #[test]
-    pub fn test_fanout変更後のbuiltin定義_8本すべて診断ゼロでloadする() {
-        // Given
-        let summaries = crate::adaptor::gateway::workflow::builtin::list_builtin_workflows();
-        for summary in summaries {
-            let source =
-                crate::adaptor::gateway::workflow::builtin::builtin_workflow_source(&summary.name)
-                    .unwrap();
-
-            // When
-            let diagnosis = diagnose_workflow_source(source, Some(&summary.name));
-            let loaded = diagnosis.workflow;
-
-            // Then
-            assert!(
-                diagnosis.diagnostics.is_empty(),
-                "{}: {:?}",
-                summary.name,
-                diagnosis.diagnostics
-            );
-            assert!(loaded.is_some(), "{loaded:?}");
-        }
-    }
-}
-
 #[test]
 fn test_完了要求_未知のキーはnodeの種類によらずcompletionの誤りになる() {
     // Given
@@ -832,7 +811,7 @@ fn test_完了要求_未知のキーはnodeの種類によらずcompletionの誤
         "session: {provider: codex}, artifact: output",
         "command: 'true'",
     ] {
-        let source = format!("name: shape\ndescription: test\nschemas:\n  output: {{type: object, properties: {{}}}}\nnodes:\n  main: {{{kind}, completion: {{extra: {{}}}}}}");
+        let source = format!("\ndescription: test\nschemas:\n  output: {{type: object, properties: {{}}}}\nnodes:\n  main: {{{kind}, completion: {{extra: {{}}}}}}");
         // When
         let result = diagnose_workflow_source(&source, None);
         // Then
@@ -849,7 +828,7 @@ fn test_完了要求_未知のキーはnodeの種類によらずcompletionの誤
 #[test]
 fn test_定義診断_合成子のartifact宣言を種類ごとに同じ段階で拒否する() {
     // Given
-    let source = r#"name: sample
+    let source = r#"
 description: test
 schemas:
   out: {type: object, properties: {ok: {type: boolean}}}
@@ -876,7 +855,7 @@ nodes:
 fn test_契約診断_区切り文字を含む項目の配列が未定義の契約を指すと項目の行を返す() {
     // Given
     for field in ["file.names", "file.properties.names", "file%2E[0]"] {
-        let yaml = r#"name: sample
+        let yaml = r#"
 description: test
 schemas:
   payload:
@@ -902,7 +881,7 @@ nodes:
 #[test]
 fn test_形の診断_messageは位置を含まず位置はspanだけが持つ() {
     // Given
-    let source = r#"name: scalar
+    let source = r#"
 description: scalar schema
 schemas:
   payload:
@@ -932,7 +911,7 @@ nodes:
 #[test]
 fn test_診断_alias先の型違いはmessageに位置を含めない() {
     // Given
-    let source = r#"name: alias-type
+    let source = r#"
 description: alias type mismatch
 nodes:
   first: &first

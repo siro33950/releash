@@ -5,11 +5,11 @@
 
 use crate::domain::workflow::entities::workflow_execution::ExecutionTree;
 use crate::domain::workflow::value_objects::{
-    ExecutionTreeId, ExecutionTreeRevision, FacetKind, NodeExecutionId,
+    ExecutionTreeId, ExecutionTreeRevision, NodeExecutionId,
 };
 use crate::domain::workflow::{
-    Facet, PendingNodeFact, WorkflowDefinition, WorkflowDefinitionContent, WorkflowDefinitionName,
-    WorkflowError,
+    CatalogEntry, DefinitionOrigins, Facet, FacetPath, OriginFile, PendingNodeFact,
+    WorkflowCatalog, WorkflowDefinition, WorkflowError,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -132,26 +132,49 @@ pub trait NodeArtifactRepository: Send + Sync {
     ) -> Result<Option<crate::domain::workflow::Artifact>, WorkflowError>;
 }
 
-/// workflow 定義を取得し、Entity が認めた変更を保存する。
+/// workflow 定義の目録と、目録の定義を取得する。
 #[async_trait::async_trait]
 pub trait WorkflowDefinitionRepository: Send + Sync {
-    /// 指定された定義を取得し、存在しなければ失敗を返す。
-    fn get(&self, file_stem: &str) -> Result<WorkflowDefinition, WorkflowError>;
-    /// 指定があれば元の定義を取得する。
-    fn find(&self, file_stem: Option<&str>) -> Result<Option<WorkflowDefinition>, WorkflowError>;
-    /// 名前 `name` を宣言した定義の内容を返す。builtin の定義も探す。
+    /// 出所の並び `origins` の目録を返す。
     ///
-    /// 該当する定義が無いとき、同じ名前を宣言した定義が複数あるときは失敗する。
-    async fn get_content_by_name(
-        &self,
-        name: &WorkflowDefinitionName,
-    ) -> Result<WorkflowDefinitionContent, WorkflowError>;
+    /// 各出所のディレクトリの直下にあるファイルを `OriginDirectory::child` で表して並べ、
+    /// `WorkflowCatalog::new` で目録にする。
+    /// サブフォルダの中は読まない。ディレクトリが無い出所は、ファイルが無いものとして扱う。
+    /// ただし `OriginDirectory::must_exist` が真のディレクトリが無いときは、
+    /// `WorkflowError::NotFound`（`directory does not exist: <ディレクトリ>`）で失敗する。
+    /// ディレクトリを読めないときは、技術的な失敗で失敗する。
+    async fn catalog(&self, origins: &DefinitionOrigins) -> Result<WorkflowCatalog, WorkflowError>;
+
+    /// 目録の 1 件 `entry` の定義を取得する。
+    ///
+    /// 定義ファイルを解釈する処理を `WorkflowDefinition::restore` に渡して復元する。
+    /// ファイルを読めないとき、解釈か検査で誤りがあるときも、その結果を持つ定義を返し、失敗にしない。
+    /// ファイルを読めないときの解釈の結果は、`WFS001` の Error の Diagnostic 1 件を持つ
+    /// `ParsedDefinition::Invalid` である。Diagnostic の stage は `ParseShape`、message は
+    /// `ワークフロー '<名前>' の読み込みに失敗: <失敗>` である。
+    /// 内容の `name` は `entry.name()` である。定義ファイルに書いた `name` と `builtin` は、
+    /// 未知の項目として扱う。Facet の参照は確かめない。
+    async fn get(&self, entry: &CatalogEntry) -> Result<WorkflowDefinition, WorkflowError>;
 }
 
-/// Facet を取得し、Entity が認めた変更を保存する。
+/// Facet のファイルを探し、Facet を取得する。
+#[async_trait::async_trait]
 pub trait FacetRepository: Send + Sync {
-    /// 指定された Facet を取得する。
-    fn get(&self, kind: FacetKind, key: &str) -> Result<Facet, WorkflowError>;
+    /// 出所の並び `origins` の各出所に、パス `path` のファイルがあるかを確かめる。本文は読まない。
+    ///
+    /// ファイルがある出所を返す。確かめるファイルは `OriginDirectory::facet` が決める。
+    /// 種類別のフォルダの名前と拡張子は補わない。どの出所にもファイルが無ければ、空の集合を返す。
+    /// ファイルがあるかを確かめられないときは、技術的な失敗で失敗する。
+    async fn locate(
+        &self,
+        origins: &DefinitionOrigins,
+        path: &FacetPath,
+    ) -> Result<std::collections::BTreeSet<crate::domain::workflow::DefinitionOrigin>, WorkflowError>;
+
+    /// ファイル `file` の本文を読み、Facet を取得する。
+    ///
+    /// ファイルが無いとき、読めないときは、技術的な失敗で失敗する。
+    async fn get(&self, file: &OriginFile) -> Result<Facet, WorkflowError>;
 }
 
 /// 起動時に続きを進める実行木を列挙する。

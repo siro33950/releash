@@ -1,4 +1,3 @@
-name: fanout-command-reducer
 description: command reducer folds a fanout Artifact map into a boolean Artifact
 schemas:
   review-verdict:

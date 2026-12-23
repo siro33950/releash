@@ -60,8 +60,12 @@ pub enum SubscriptionTarget {
     ReviewSessionThread(String, String),
     ReviewSessionThreadHistory(String, String),
     Workflows,
+    /// 起動する workflow を選ぶための、workflow の名前の一覧。
+    WorkflowNames,
     Workflow(String),
     Facets(FacetKind),
+    /// Facet の詳細。種類と Facet のパスで指す。
+    Facet(FacetKind, String),
     Diagnostics,
     DesktopSettings,
     NotionConfig(String),
@@ -149,7 +153,12 @@ impl SubscriptionTarget {
                 review_comments_dir.into(),
                 StateChangeSource::ReviewComments(None),
             )],
-            Self::Workflows | Self::Workflow(_) | Self::Facets(_) | Self::Diagnostics => {
+            Self::Workflows
+            | Self::WorkflowNames
+            | Self::Workflow(_)
+            | Self::Facets(_)
+            | Self::Facet(..)
+            | Self::Diagnostics => {
                 vec![WatchRequirement::Files(
                     workflows_dir.to_string(),
                     StateChangeSource::WorkflowDefinitions,
@@ -274,7 +283,12 @@ impl SubscriptionTarget {
             }
             C::WorkflowDefinitions => matches!(
                 self,
-                Self::Workflows | Self::Workflow(_) | Self::Facets(_) | Self::Diagnostics
+                Self::Workflows
+                    | Self::WorkflowNames
+                    | Self::Workflow(_)
+                    | Self::Facets(_)
+                    | Self::Facet(..)
+                    | Self::Diagnostics
             ),
             C::NotionConfig(path) => match self {
                 Self::NotionTasks(request) => request.path == *path,

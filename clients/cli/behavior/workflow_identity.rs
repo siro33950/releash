@@ -92,7 +92,14 @@ fn test_例のworkflow定義を診断するとエラーが出ない() {
     );
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
-        super::integer(&report["workflow_summaries"]["full-cycle-development"]["error_count"]),
+        super::integer(
+            &report["workflows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["name"] == "full-cycle-development")
+                .unwrap()["summary"]["error_count"]
+        ),
         0
     );
 }

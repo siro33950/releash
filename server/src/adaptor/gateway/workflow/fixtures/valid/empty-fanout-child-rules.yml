@@ -1,4 +1,3 @@
-name: empty-fanout-child-rules
 description: empty items complete without invoking any child and the parent sequence routes past the fanout
 schemas:
   item-text: string

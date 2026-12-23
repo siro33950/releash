@@ -51,7 +51,7 @@ impl Workflow {
         .unwrap();
         fs::write(
             workflows.join(format!("{name}.yml")),
-            format!("name: {name}\ndescription: acceptance\n{nodes}"),
+            format!("\ndescription: acceptance\n{nodes}"),
         )
         .unwrap();
         let data = root.join("data");
@@ -296,7 +296,7 @@ fn row<'a>(rows: &'a Value, name: &str) -> &'a Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn test_定義一覧_組み込み五件だけが診断エラーなしで出る() {
+async fn test_定義一覧_既存の組み込み五件が一件ずつ診断エラーなしで出る() {
     // Given
     let workflow = Workflow::new("listing", "nodes:\n  main: {command: 'printf ok'}\n").await;
     // When
@@ -313,19 +313,17 @@ async fn test_定義一覧_組み込み五件だけが診断エラーなしで�
     let items = report.items.unwrap().items;
     // Then
     let expected = ["development", "simple", "bugfix", "review", "review-fix"];
-    let names = definitions
-        .items
-        .iter()
-        .filter(|d| d.builtin == Some(true))
-        .map(|d| d.name.as_deref().unwrap())
-        .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(names, expected.into_iter().collect());
     for name in expected {
-        let definition = definitions
-            .items
-            .iter()
-            .find(|d| d.name.as_deref() == Some(name))
-            .unwrap_or_else(|| panic!("missing {name}"));
+        assert_eq!(
+            definitions
+                .items
+                .iter()
+                .filter(|d| d.origin() == wire::DefinitionOrigin::Builtin
+                    && d.name.as_deref() == Some(name))
+                .count(),
+            1,
+            "{name}"
+        );
         assert!(
             !items
                 .iter()
@@ -333,11 +331,6 @@ async fn test_定義一覧_組み込み五件だけが診断エラーなしで�
                     && item.severity.and_then(|s| s.value)
                         == Some(wire::severity::Value::Error as i32)),
             "{name}: {items:?}"
-        );
-        assert!(
-            definition.read_error.is_none(),
-            "{name}: {:?}",
-            definition.read_error
         );
     }
 }
@@ -535,10 +528,10 @@ nodes:
     fanout: {items: [left, right], children: [reporter]}
   reporter:
     input: [item]
-    session: {provider: claude, facets: {instruction: report}}
+    session: {provider: claude, facets: {instruction: facets/instructions/report.md}}
     artifact: report
   finish:
-    session: {provider: claude, facets: {instruction: report}}
+    session: {provider: claude, facets: {instruction: facets/instructions/report.md}}
     artifact: report
 "#,
     )
@@ -659,7 +652,7 @@ local function command(name,script)
 end
 local produce=command('produce',[[printf '{"text":"processed-%s"}' "$TEXT"]])
 local consume=command('consume',[[printf '{"text":"%s"}' "$TEXT"]])
-return r.workflow{name='wired-lua',description='acceptance',main=r.sequence{entry=produce,children={
+return r.workflow{description='acceptance',main=r.sequence{entry=produce,children={
   r.child{node=consume,inputs={text=produce.text},rules={}},
   r.child{node=produce,inputs={text=r.request},rules={r.next(consume)}},
 }}}"#,

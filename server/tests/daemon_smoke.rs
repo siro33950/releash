@@ -399,6 +399,39 @@ fn install_beside_fake_cli(installation: &Path) -> std::path::PathBuf {
     releashd
 }
 
+#[tokio::test]
+async fn test_daemon起動_同梱定義のディレクトリが無ければパスを示して失敗する() {
+    // Given
+    let directory = tempfile::tempdir().unwrap();
+    let installation = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let contents = installation.path().canonicalize().unwrap().join("Contents");
+    let helpers = contents.join("Helpers");
+    std::fs::create_dir_all(&helpers).unwrap();
+    let executable = install_beside_fake_cli(&helpers);
+    // When
+    let output = tokio::time::timeout(
+        Duration::from_secs(30),
+        tokio::process::Command::new(executable)
+            .arg("--data-dir")
+            .arg(directory.path())
+            .env("HOME", directory.path())
+            .env("SHELL", "/bin/sh")
+            .env("XDG_CONFIG_HOME", directory.path().join("config"))
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    // Then
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(
+        error.contains(&contents.join("Resources/workflows").display().to_string()),
+        "{error}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn test_headless単独起動_commandと永続化と再起動とexitを実processで確認する() {
     // Given
@@ -765,7 +798,7 @@ async fn test_daemon本番配線_状態を購読へ配信する() {
     };
     std::fs::write(
         workflows.join("push-smoke.yml"),
-        format!("name: push-smoke\ndescription: push smoke\nnodes:\n  main:\n    command: while [ ! -f '{}' ]; do sleep 0.01; done; printf done\n    completion:\n      require: approval\n", root.join("output-ready").to_str().unwrap().replace('\'', "'\\''")),
+        format!("\ndescription: push smoke\nnodes:\n  main:\n    command: while [ ! -f '{}' ]; do sleep 0.01; done; printf done\n    completion:\n      require: approval\n", root.join("output-ready").to_str().unwrap().replace('\'', "'\\''")),
     )
     .unwrap();
     let diagnosed = request(
@@ -780,13 +813,8 @@ async fn test_daemon本番配線_状態を購読へ配信する() {
         panic!("diagnostic report");
     };
     let report = diagnosed.report.unwrap();
-    assert!(report
-        .workflow_summaries
-        .unwrap()
-        .entries
-        .contains_key("push-smoke"));
-    assert!(report.facet_summaries.is_some());
-    assert!(report.facet_usage.is_some());
+    assert!(report.workflows.iter().any(|w| w.name == "push-smoke"));
+    assert!(report.facets.is_empty());
     for (dir, expected) in [
         ("relative".into(), connectrpc::ErrorCode::InvalidArgument),
         (
@@ -1265,7 +1293,7 @@ async fn test_connect提出_worktreeなしで待機中nodeにartifactを記録�
         "Submit the result artifact.",
     )
     .unwrap();
-    std::fs::write(workflows.join("submit-smoke.yml"), "name: submit-smoke\ndescription: Connect artifact submission\nschemas:\n  result: {type: object, properties: {result: {type: string}}, required: [result]}\nnodes:\n  main:\n    session: {provider: claude, facets: {instruction: submit-smoke}}\n    artifact: result\n").unwrap();
+    std::fs::write(workflows.join("submit-smoke.yml"), "\ndescription: Connect artifact submission\nschemas:\n  result: {type: object, properties: {result: {type: string}}, required: [result]}\nnodes:\n  main:\n    session: {provider: claude, facets: {instruction: instructions/submit-smoke.md}}\n    artifact: result\n").unwrap();
     let started = request(
         &mut socket,
         "workflow",
@@ -1521,7 +1549,7 @@ async fn test_履歴_B007_B020_ArchiveのSessionとWorkflowを時刻順に購読
     } else {
         root.join("config/releash/workflows")
     };
-    std::fs::write(workflows.join("development-v4.yml"), "name: development-v4\ndescription: history acceptance\nnodes:\n  main:\n    command: printf done\n    completion:\n      require: approval\n").unwrap();
+    std::fs::write(workflows.join("development-v4.yml"), "\ndescription: history acceptance\nnodes:\n  main:\n    command: printf done\n    completion:\n      require: approval\n").unwrap();
     // Session B の Archive、workflow の更新、Session A の Archive を別々の秒にする。
     let archive = |execution: &str| {
         C::ArchiveWorkspaceWorkflowExecution(wire::ArchiveWorkspaceWorkflowExecutionRequest {

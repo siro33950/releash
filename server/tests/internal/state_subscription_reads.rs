@@ -346,7 +346,7 @@ impl Fixture {
         std::fs::create_dir_all(workflows_dir.join("instructions")).unwrap();
         std::fs::write(
             workflows_dir.join("fixture.yml"),
-            "name: fixture\ndescription: fixture workflow\nnodes:\n  main:\n    session:\n      provider: claude\n      facets:\n        instruction: fixture-instruction\n",
+            "\ndescription: fixture workflow\nnodes:\n  main:\n    session:\n      provider: claude\n      facets:\n        instruction: instructions/fixture-instruction.md\n",
         )
         .unwrap();
         std::fs::write(workflows_dir.join("broken.yml"), "name: [").unwrap();
@@ -625,14 +625,28 @@ pub async fn test_状態読取_全対象を対応するサービスへ引数付�
             StateValue::Workflows(r.workflow.list_workflow_summaries().await.unwrap()),
         ),
         (
+            T::WorkflowNames,
+            StateValue::WorkflowNames(r.workflow.list_workflow_names().await.unwrap()),
+        ),
+        (
             T::Workflow("fixture".into()),
-            StateValue::Workflow(r.workflow.get_workflow("fixture").unwrap()),
+            StateValue::Workflow(r.workflow.get_workflow("fixture").await.unwrap()),
+        ),
+        (
+            T::Facet(FacetKind::Policy, "facets/policies/coding.md".into()),
+            StateValue::Facet(
+                r.workflow
+                    .get_facet(FacetKind::Policy, "facets/policies/coding.md")
+                    .await
+                    .unwrap(),
+            ),
         ),
         (
             T::Facets(FacetKind::Instruction),
             StateValue::Facets(
                 r.workflow
-                    .list_facet_summaries(FacetKind::Instruction)
+                    .list_facets(FacetKind::Instruction)
+                    .await
                     .unwrap(),
             ),
         ),
@@ -641,6 +655,7 @@ pub async fn test_状態読取_全対象を対応するサービスへ引数付�
             StateValue::Diagnostics(
                 r.workflow
                     .diagnose_all(WorkflowDiagnosticsTarget::AppliedConfigDirectory)
+                    .await
                     .unwrap(),
             ),
         ),
@@ -809,7 +824,9 @@ pub async fn test_状態読取_workflow一覧に置き場所の定義を含む()
     let StateValue::Workflows(workflows) = value else {
         panic!("unexpected state")
     };
-    assert!(workflows.iter().any(|workflow| workflow.name == "fixture"));
+    assert!(workflows
+        .iter()
+        .any(|workflow| workflow.0.entry().name() == "fixture"));
 }
 
 #[tokio::test]
@@ -826,7 +843,9 @@ pub async fn test_状態読取_workflowの本文を読む() {
     let StateValue::Workflow(workflow) = value else {
         panic!("unexpected state")
     };
-    assert_eq!(workflow.unwrap().content().unwrap().name, "fixture");
+    let (definition, diagnostics) = workflow.unwrap();
+    assert_eq!(definition.content().unwrap().name, "fixture");
+    assert!(diagnostics.is_empty());
 }
 
 #[tokio::test]
@@ -843,11 +862,48 @@ pub async fn test_状態読取_診断に壊れた定義を含む() {
     let StateValue::Diagnostics(report) = value else {
         panic!("unexpected state")
     };
-    assert!(report.workflow_summaries.contains_key("broken"));
+    assert!(report.workflows.iter().any(|w| w.name == "broken"));
 }
 
 #[tokio::test]
-pub async fn test_状態読取_壊れた定義の解釈失敗を空の詳細として配信する() {
+async fn test_状態読取_読めないファイルの詳細と全体の診断が一致する() {
+    // Given
+    let fixture = Fixture::new();
+    std::fs::write(
+        fixture._directory.path().join("workflows/unreadable.yml"),
+        [0xff],
+    )
+    .unwrap();
+    // When
+    let detail = fixture
+        .reads
+        .read(&SubscriptionTarget::Workflow("unreadable".into()))
+        .await
+        .unwrap();
+    let all = fixture
+        .reads
+        .read(&SubscriptionTarget::Diagnostics)
+        .await
+        .unwrap();
+    // Then
+    let StateValue::Workflow(Some((definition, items))) = detail else {
+        panic!("missing workflow");
+    };
+    let StateValue::Diagnostics(report) = all else {
+        panic!("missing diagnostics");
+    };
+    assert!(definition.content().is_err());
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].code, "WFS001");
+    assert_eq!(
+        items[0].file.as_ref().unwrap().relative_path(),
+        "unreadable.yml"
+    );
+    assert!(report.items.contains(&items[0]));
+}
+
+#[tokio::test]
+pub async fn test_状態読取_壊れた定義もファイルを配信する() {
     use releashd::test_support::integration::{subscriptions::payload, wire};
     // Given
     let fixture = Fixture::new();
@@ -859,10 +915,13 @@ pub async fn test_状態読取_壊れた定義の解釈失敗を空の詳細と�
         .unwrap();
     let message = payload(&value).unwrap();
     // Then
-    assert!(matches!(
-        message.value,
-        Some(wire::state_payload::Value::Workflow(value)) if value.value.is_none()
-    ));
+    let Some(wire::state_payload::Value::Workflow(value)) = message.value else {
+        panic!("unexpected state");
+    };
+    let detail = value.value.unwrap();
+    assert_eq!(detail.files[0].path, "broken.yml");
+    assert!(detail.nodes.unwrap().items.is_empty());
+    assert_eq!(detail.diagnostics[0].code.as_deref(), Some("WFS001"));
 }
 
 #[tokio::test]
@@ -999,6 +1058,7 @@ pub async fn test_sessionタブ購読_背景処理の注意状態の発生と解
             ),
             None,
             None,
+            releashd::test_support::integration::workflow::builtin_directory(),
         ),
     );
     let subscriptions = fixture.subscriptions.with_reads(
@@ -1092,6 +1152,7 @@ pub async fn test_sessionタブ購読_実行木と子の背景失敗を子の購
             releashd::test_support::integration::workspace::ExecutionReads::new(store.clone()),
             None,
             None,
+            releashd::test_support::integration::workflow::builtin_directory(),
         ),
     );
     let subscriptions = fixture.subscriptions.with_reads(
@@ -1629,6 +1690,7 @@ pub async fn test_保存済み会話タブの購読_旧参照を解決し一部�
             ),
             None,
             None,
+            releashd::test_support::integration::workflow::builtin_directory(),
         ),
     );
     save_workspace_state(
@@ -1735,18 +1797,18 @@ pub async fn test_状態読取_baseの保存と自動への復帰を購読値に
 
 #[tokio::test]
 async fn test_状態読取_builtinと同名の利用者ファイルをbuiltinではない一覧として配信する() {
-    use releashd::test_support::integration::{subscriptions::payload, wire, workflow};
+    use releashd::test_support::integration::{client_protocol::wire, subscriptions::payload};
     // Given
     let fixture = Fixture::new();
     let dir = &fixture.reads.workflows_dir;
-    let name = workflow::list_builtin_workflows()[0].name.clone();
+    let name = "simple".to_owned();
     std::fs::write(
         dir.join(format!("{name}.yml")),
-        format!("name: {name}\ndescription: user workflow\nnodes:\n  main: {{command: 'true'}}\n"),
+        format!("\ndescription: user workflow\nnodes:\n  main: {{command: 'true'}}\n"),
     )
     .unwrap();
-    std::fs::create_dir_all(dir.join("policies")).unwrap();
-    std::fs::write(dir.join("policies/coding.md"), "# User coding").unwrap();
+    std::fs::create_dir_all(dir.join("facets/policies")).unwrap();
+    std::fs::write(dir.join("facets/policies/coding.md"), "# User coding").unwrap();
     // When
     let workflows = payload(
         &fixture
@@ -1773,7 +1835,7 @@ async fn test_状態読取_builtinと同名の利用者ファイルをbuiltinで
         .iter()
         .find(|row| row.name.as_deref() == Some(&name))
         .unwrap();
-    assert_eq!(row.builtin, Some(false));
+    assert_eq!(row.origin(), wire::DefinitionOrigin::User);
     assert_eq!(row.description.as_deref(), Some("user workflow"));
     let Some(wire::state_payload::Value::Facets(facets)) = facets.value else {
         panic!("facets payload");
@@ -1781,10 +1843,49 @@ async fn test_状態読取_builtinと同名の利用者ファイルをbuiltinで
     let row = facets
         .items
         .iter()
-        .find(|row| row.key.as_deref() == Some("coding"))
+        .find(|row| row.path == "facets/policies/coding.md")
         .unwrap();
-    assert_eq!(row.builtin, Some(false));
-    assert_eq!(row.description.as_deref(), Some("User coding"));
+    assert_eq!(row.origin(), wire::DefinitionOrigin::User);
+    let builtin = wire::OriginFile {
+        origin: wire::DefinitionOrigin::Builtin as i32,
+        path: "facets/policies/coding.md".into(),
+    };
+    assert_eq!(row.hidden.as_ref(), Some(&builtin));
+    let user = wire::OriginFile {
+        origin: wire::DefinitionOrigin::User as i32,
+        path: "simple.yml".into(),
+    };
+    let hidden = workflows
+        .items
+        .iter()
+        .find(|row| {
+            row.name.as_deref() == Some("simple") && row.origin() == wire::DefinitionOrigin::Builtin
+        })
+        .unwrap();
+    assert_eq!(hidden.hidden_by, std::slice::from_ref(&user));
+    let report = payload(
+        &fixture
+            .reads
+            .read(&SubscriptionTarget::Diagnostics)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let Some(wire::state_payload::Value::Diagnostics(report)) = report.value else {
+        panic!("diagnostics payload")
+    };
+    let hidden = report
+        .workflows
+        .iter()
+        .find(|row| row.name == "simple" && row.origin() == wire::DefinitionOrigin::Builtin)
+        .unwrap();
+    assert_eq!(hidden.hidden_by, [user]);
+    let facet = report
+        .facets
+        .iter()
+        .find(|row| row.path == builtin.path && row.kind == "policy")
+        .unwrap();
+    assert_eq!(facet.hidden.as_ref(), Some(&builtin));
 }
 
 #[tokio::test]
@@ -1901,6 +2002,7 @@ async fn test_実行木概要購読_全worktreeの失敗と解消をworkspace_li
             ),
             None,
             None,
+            releashd::test_support::integration::workflow::builtin_directory(),
         ),
     );
     let subscriptions = fixture.subscriptions.with_reads(

@@ -127,16 +127,6 @@ pub(crate) fn validate_workflow_command_environment_references(
 
 /// 本文（command / facet）の `{{ ... }}` を、その node の input パラメータ宣言と
 /// 突合して検証する。参照できるのはパラメータ名（+ field パス）のみ。
-pub fn validate_template_references_for_node(
-    node: &NodeDefinition,
-    schemas: &BTreeMap<String, SchemaDef>,
-    content: &str,
-) -> Vec<ReferenceResolveError> {
-    let mut errors = Vec::new();
-    validate_node_template_content(&node.input, schemas, content, &mut errors);
-    errors
-}
-
 pub(super) fn validate_node_template_content(
     inputs: &[crate::domain::workflow::InputParam],
     schemas: &BTreeMap<String, SchemaDef>,

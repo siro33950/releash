@@ -1,4 +1,3 @@
-name: multi-segment-switch-missing
 description: nested switch reference has a missing intermediate field
 schemas:
   output:

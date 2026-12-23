@@ -123,7 +123,7 @@ async fn test_読めない実行木と同じworktreeで一覧と詳細と開始�
     } else {
         "config/releash/workflows"
     };
-    std::fs::write(root.join(workflows).join("unreadable-acceptance.yml"), "name: unreadable-acceptance\ndescription: acceptance\nnodes:\n  main:\n    command: printf done\n    completion:\n      require: approval\n").unwrap();
+    std::fs::write(root.join(workflows).join("unreadable-acceptance.yml"), "\ndescription: acceptance\nnodes:\n  main:\n    command: printf done\n    completion:\n      require: approval\n").unwrap();
     let archived = begin(&mut socket, &path, "unreadable-acceptance").await;
     archive(&mut socket, &path, &archived).await;
     let healthy = begin(&mut socket, &path, "unreadable-acceptance").await;
@@ -136,7 +136,7 @@ async fn test_読めない実行木と同じworktreeで一覧と詳細と開始�
         })
     })
     .await;
-    std::fs::write(root.join(workflows).join("recovery.yml"), "name: recovery\ndescription: recovery\nnodes:\n  main:\n    sequence:\n      children: [first, second]\n  first:\n    command: printf first\n  second:\n    command: printf second\n    completion:\n      require: approval\n").unwrap();
+    std::fs::write(root.join(workflows).join("recovery.yml"), "\ndescription: recovery\nnodes:\n  main:\n    sequence:\n      children: [first, second]\n  first:\n    command: printf first\n  second:\n    command: printf second\n    completion:\n      require: approval\n").unwrap();
     let recovery = begin(&mut socket, repo, "recovery").await;
     expect_workspace(&mut states, "second node before interruption", |v| {
         second_node(v, repo, &recovery)

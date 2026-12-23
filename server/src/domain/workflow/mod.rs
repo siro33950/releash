@@ -17,7 +17,7 @@ pub use entities::workflow_execution::{
     NodeSessionUse, ReplayedFact, SessionConnectionError, SessionConnections, StartedSession,
     StartedWorkplace,
 };
-pub use entities::{Facet, WorkflowDefinition};
+pub use entities::{Facet, ParsedDefinition, WorkflowDefinition};
 pub use error::{WorkflowError, WorkflowTechnicalFailure};
 pub use gateway::{
     CommandProcessService, IsolatedWorktreeService, ManagedWorktreeService, NodeDefinitionIdSource,
@@ -36,7 +36,7 @@ pub use value_objects::{
     CompletionRequirement, ContractType, ContractValidationResult, EnvironmentVariableName,
     EnvironmentVariableNameError, ExecutionParentRef, ExecutionStatus, ExecutionStatusFilter,
     ExecutionTree, ExecutionTreeId, ExecutionTreeLaunch, ExecutionTreeRevision, FacetContents,
-    FacetKey, FacetKind, FacetRefs, FailureDisposition, Fanout, FanoutArtifactKeys, FanoutSlot,
+    FacetKind, FacetPath, FacetRefs, FailureDisposition, Fanout, FanoutArtifactKeys, FanoutSlot,
     FanoutSpec, FieldPath, FiniteNumber, InputParam, InputParameterRef, IsolatedWorktree,
     ItemDefinitionRecord, ItemsSource, NodeCompletion, NodeCompletionSignal,
     NodeCompletionSignalState, NodeDefinition, NodeDefinitionId, NodeDefinitionName, NodeExecution,
@@ -56,4 +56,8 @@ pub use value_objects::{
     NODE_STATUS_COMPLETED,
 };
 
-pub use value_objects::{DiagnosticsDirectory, WorkflowDirectory, WorkflowSource};
+pub use value_objects::{
+    CatalogEntry, DefinitionFile, DefinitionOrigin, DefinitionOrigins, DiagnosticsDirectory,
+    InvalidFacetPath, OriginDirectory, OriginFile, WorkflowCatalog, WorkflowDiagnosticsTarget,
+    WorkflowDirectory,
+};

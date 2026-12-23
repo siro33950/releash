@@ -1,4 +1,3 @@
-name: multi-segment-env-non-object
 description: nested environment reference traverses a scalar
 schemas:
   document:

@@ -1,4 +1,3 @@
-name: unreachable-node
 description: second node is not reachable without a rule
 nodes:
   main:

@@ -11,7 +11,6 @@
 例: `summarize-request.yml`
 
 ```yaml
-name: summarize-request
 description: request を要約し、要約文を出力する
 schemas:
   summary:
@@ -35,7 +34,7 @@ nodes:
     session:
       provider: claude
       facets:
-        instruction: summarize
+        instruction: facets/instructions/summarize.md
     input:
       - task
     artifact: summary
@@ -47,7 +46,7 @@ nodes:
       - result: summary
 ```
 
-この定義は facet `instructions/summarize.md` を参照します。
+この定義は、workflows ディレクトリの `facets/instructions/summarize.md` を参照します。
 
 ```markdown
 # request を要約する
@@ -60,7 +59,6 @@ nodes:
 ## トップレベル
 
 ```yaml
-name: plan-and-count
 description: 計画を立て、手順の数を数える
 schemas:
   step-text: string
@@ -68,13 +66,13 @@ schemas:
 
 | field | 型 | 必須 | 説明 |
 | --- | --- | --- | --- |
-| `name` | string | 必須 | workflow 名。ファイル名（拡張子を除く）と一致させる |
 | `description` | string | 必須 | 一覧に表示する説明 |
 | `schemas` | map | 任意 | Contract 名 → Contract。[schemas](#schemas) を参照 |
 | `nodes` | map | 必須 | Node 名 → Node。`main` が必要 |
 
-- 上の表にない field を書くと `WFS002` になります。
-- `builtin` も受け付けますが、書かないでください。builtin かどうかは Releash が名前で判断します。
+- workflow の名前は、拡張子を除いたファイル名です。定義の中には書きません。
+- 上の表にない field を書くと `WFS002` になります。`name` と `builtin` も同じです。
+- [既存の定義をファイル名とパスに移行する手順](./migrate-facet-paths.md)
 
 ## nodes
 
@@ -111,10 +109,9 @@ nodes:
 
 `lifetime` は `session:` の中に書きます。同じ実行木で担当ごとに会話を続けるには、`lifetime` に `singleton` を指定します。`transient` を指定するか省略すると、呼び出すたびに新しい会話が始まります。それ以外の値は Error の Diagnostic になります。
 
-次の例では、計画担当、実装担当、レビュー担当の順に進み、レビューから計画に戻ります。Sequence の辺で戻っても、各担当は自分の前回の会話を引き継ぎます。例を使うには、各担当の指示を `instructions/plan.md`、`instructions/implement.md`、`instructions/review.md` に用意してください。
+次の例では、計画担当、実装担当、レビュー担当の順に進み、レビューから計画に戻ります。Sequence の辺で戻っても、各担当は自分の前回の会話を引き継ぎます。例を使うには、workflows ディレクトリの `facets/instructions/` に、各担当の指示を `plan.md`、`implement.md`、`review.md` として用意してください。
 
 ```yaml
-name: review-cycle
 description: 計画、実装、レビューを繰り返す
 nodes:
   main:
@@ -124,24 +121,29 @@ nodes:
         - implement
         - review:
             rules:
-              - loop_guard: {max_iterations: 3, on_exhausted: done}
+              - loop_guard:
+                  max_iterations: 3
+                  on_exhausted: done
               - next: plan
         - done
   plan:
     session:
       provider: claude
       lifetime: singleton
-      facets: {instruction: plan}
+      facets:
+        instruction: facets/instructions/plan.md
   implement:
     session:
       provider: claude
       lifetime: singleton
-      facets: {instruction: implement}
+      facets:
+        instruction: facets/instructions/implement.md
   review:
     session:
       provider: claude
       lifetime: singleton
-      facets: {instruction: review}
+      facets:
+        instruction: facets/instructions/review.md
   done:
     command: "true"
 ```
@@ -153,10 +155,10 @@ make_plan:
     model: sonnet
     permission: auto
     facets:
-      policy: planner
+      policy: facets/policies/planner.md
       knowledge:
-        - project-rules
-      instruction: make-plan
+        - facets/knowledge/project-rules.md
+      instruction: facets/instructions/make-plan.md
   input:
     - task
   artifact: plan
@@ -167,10 +169,11 @@ make_plan:
 | `provider` | string | 必須 | `claude` / `codex` |
 | `model` | string | 任意 | provider CLI にそのまま渡すモデル名 |
 | `permission` | string | 任意 | `manual` / `auto` / `bypass` / `read-only` |
-| `facets.policy` | string | 下記 | policy facet の key（1つ） |
-| `facets.knowledge` | list | 下記 | knowledge facet の key（複数可、この順で連結） |
-| `facets.instruction` | string | 下記 | instruction facet の key（1つ） |
+| `facets.policy` | string | 下記 | policy facet のパス（1つ） |
+| `facets.knowledge` | list | 下記 | knowledge facet のパス（複数可、この順で連結） |
+| `facets.instruction` | string | 下記 | instruction facet のパス（1つ） |
 
+- facet のパスは、workflows ディレクトリの直下から見た相対パスです。同じパスのファイルが workflows ディレクトリに無ければ、builtin のファイルが使われます。書き方と探し方は [共通リファレンスの facet ファイル](./common.md#facet-ファイル) を参照してください。
 - `facets` の3つのうち、少なくとも一つを書きます。一つも無いと `WFR900` になります。
 - `permission` は、provider CLI の起動オプションに次のように対応します。
 
@@ -247,7 +250,7 @@ review_one:
   session:
     provider: claude
     facets:
-      instruction: review-file
+      instruction: facets/instructions/review-file.md
   input:
     - path: file-path
   artifact: review
@@ -298,12 +301,12 @@ rework:
       - session:
           provider: codex
           facets:
-            instruction: second-opinion
+            instruction: facets/instructions/second-opinion.md
       - apply_rework:
           session:
             provider: claude
             facets:
-              instruction: rework
+              instruction: facets/instructions/rework.md
 ```
 
 | 書き方 | 例 | 意味 |
@@ -399,7 +402,7 @@ report:
   session:
     provider: claude
     facets:
-      instruction: write-report
+      instruction: facets/instructions/write-report.md
   completion:
     require: approval
 ```
@@ -473,12 +476,12 @@ schemas:
     session:
       provider: claude
       facets:
-        instruction: rework
+        instruction: facets/instructions/rework.md
   rules: []
 ```
 
 ```text
-error WFS008 42:11 [workflow=triage, node=rework, field=children]: children entry 'apply_rework' must be the only key in its mapping
+error WFS008 41:11 [workflow=triage, node=rework, field=children, user:triage.yml]: children entry 'apply_rework' must be the only key in its mapping
 ```
 
 `rules: []` は `apply_rework` の下に置き、`session` と同じ階層に揃えます。

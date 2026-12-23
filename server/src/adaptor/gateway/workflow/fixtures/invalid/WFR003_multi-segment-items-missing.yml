@@ -1,4 +1,3 @@
-name: multi-segment-items-missing
 description: nested fanout items reference has a missing intermediate field
 schemas:
   output:

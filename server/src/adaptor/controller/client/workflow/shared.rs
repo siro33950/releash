@@ -48,11 +48,13 @@ pub fn register_shared(
                     let result = async move {
                         let state = state
                             .ok_or_else(|| invalid_request("Command dependency unavailable"))?;
-                        outcome(facet::open_facet_in_editor_shared(
-                            &state,
-                            convert(required(args.kind, "kind")?)?,
-                            convert(required(args.key, "key")?)?,
-                        ))
+                        outcome(
+                            facet::open_facet_in_editor_shared(
+                                &state,
+                                convert(required(args.path, "path")?)?,
+                            )
+                            .await,
+                        )
                     }
                     .await?;
                     Ok(wire::command_result::Command::OpenFacetInEditor(result))
@@ -73,10 +75,13 @@ pub fn register_shared(
                     let result = async move {
                         let state = state
                             .ok_or_else(|| invalid_request("Command dependency unavailable"))?;
-                        outcome(definition::open_workflow_in_editor_shared(
-                            &state,
-                            convert(required(args.name, "name")?)?,
-                        ))
+                        outcome(
+                            definition::open_workflow_in_editor_shared(
+                                &state,
+                                convert(required(args.name, "name")?)?,
+                            )
+                            .await,
+                        )
                     }
                     .await?;
                     Ok(wire::command_result::Command::OpenWorkflowInEditor(result))

@@ -8,7 +8,7 @@ final class SessionWorkflowMenuTests: IntegrationTestCase {
   @MainActor func test_NodeのWorkflowメニュー_Root配信待ちでは一覧を表示せず無効になる() async throws {
     // Given
     let model = AppModel()
-    model.workflows = [.with { $0.name = "pending-flow" }]
+    model.workflowNames = ["pending-flow"]
     model.pendingRoots["/repo/a"] = "pending-root"
     let host = await ViewHarness(SessionWorkflowMenu(model: model, path: "/repo/a"))
     defer { host.close() }

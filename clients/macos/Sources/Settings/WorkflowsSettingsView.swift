@@ -2,6 +2,14 @@ import Connect
 import SwiftProtobuf
 import SwiftUI
 
+extension Releash_Client_V1_WorkflowSummaryDto {
+  fileprivate var rowID: String { "\(origin.rawValue)/\(name)" }
+}
+
+private func fileNames(_ files: [Releash_Client_V1_OriginFile]) -> String {
+  files.map(\.path).joined(separator: ", ")
+}
+
 private enum WorkflowSettingsRoute: Hashable {
   case workflow(String)
   case facet(String, String)
@@ -32,34 +40,43 @@ struct WorkflowsSettingsView: View {
         }
         List {
           if mode == "定義" {
-            ForEach(state.workflows.items, id: \.name) { workflow in
+            ForEach(state.workflows.items, id: \.rowID) { workflow in
               NavigationLink(value: WorkflowSettingsRoute.workflow(workflow.name)) {
                 VStack(alignment: .leading) {
                   Text(workflow.name).font(.headline)
                   HStack {
-                    if workflow.builtin { Text("builtin") }
+                    Text(String(describing: workflow.origin))
+                    Text(fileNames(workflow.files))
+                    if workflow.duplicated { Text("名前が重複") }
+                    if !workflow.hiddenBy.isEmpty { Text("優先: \(fileNames(workflow.hiddenBy))") }
                     if workflow.isRunning { Text("実行中") }
                     DiagnosticCounts(
-                      summary: state.diagnostics.workflowSummaries.entries[workflow.name])
+                      summary: state.diagnostics.workflows.first {
+                        $0.name == workflow.name && $0.origin == workflow.origin
+                      }?.summary)
                   }.foregroundStyle(.secondary)
                 }
               }
+              .disabled(!workflow.hiddenBy.isEmpty)
               .accessibilityIdentifier("settings-workflow-\(workflow.name)")
             }
           } else {
-            ForEach(state.facets.items, id: \.key) { facet in
-              NavigationLink(value: WorkflowSettingsRoute.facet(facet.kind, facet.key)) {
+            ForEach(state.facets.items, id: \.path) { facet in
+              NavigationLink(value: WorkflowSettingsRoute.facet(facet.kind, facet.path)) {
                 VStack(alignment: .leading) {
-                  Text(facet.key).font(.headline)
+                  Text(facet.path).font(.headline)
                   HStack {
-                    if facet.builtin { Text("builtin") }
+                    Text(facet.kind)
+                    Text(String(describing: facet.origin))
+                    if facet.hasHidden { Text("builtin の \(facet.hidden.path) より優先") }
                     DiagnosticCounts(
-                      summary: state.diagnostics.facetSummaries.entries[
-                        "\(facet.kind)/\(facet.key)"])
+                      summary: state.diagnostics.facets.first {
+                        $0.kind == facet.kind && $0.path == facet.path
+                      }?.summary)
                   }.foregroundStyle(.secondary)
                 }
               }
-              .accessibilityIdentifier("settings-facet-\(facet.kind)-\(facet.key)")
+              .accessibilityIdentifier("settings-facet-\(facet.kind)-\(facet.path)")
             }
           }
         }
@@ -83,10 +100,11 @@ struct WorkflowsSettingsView: View {
     }
     .onAppear {
       state.subscribe(model)
-      state.selectFacetKind(kind, model)
     }
     .onDisappear { state.unsubscribe(model) }
-    .onChange(of: kind) { _, value in state.selectFacetKind(value, model) }
+    .onChange(of: mode == "Facet" ? kind : nil, initial: true) { _, value in
+      state.selectFacetKind(value, model)
+    }
   }
 }
 
@@ -99,7 +117,7 @@ private struct WorkflowSettingsDetail: View {
   var body: some View {
     VStack(spacing: 0) {
       SettingsDetailHeader(title: name, back: back) {
-        if state.workflow?.hasValue == true && state.workflow?.value.builtin == false {
+        if state.workflow?.hasValue == true && state.workflow?.value.origin == .user {
           Button("外部エディタで開く") { Task { await state.openWorkflow(name, model) } }
             .disabled(!model.connected || state.saving.contains(.workflow))
             .accessibilityIdentifier("settings-open-workflow-in-editor")
@@ -108,11 +126,12 @@ private struct WorkflowSettingsDetail: View {
       Form {
         if let workflow = state.workflow, workflow.hasValue {
           Section {
+            Text(String(describing: workflow.value.origin))
+            Text(fileNames(workflow.value.files))
+            if workflow.value.duplicated { Text("名前が重複") }
             Text(workflow.value.description_p)
           }
-        }
-        WorkflowDiagnostics(items: state.diagnostics.items.items.filter { $0.workflowName == name })
-        if let workflow = state.workflow, workflow.hasValue {
+          WorkflowDiagnostics(items: workflow.value.diagnostics)
           Section("Node") {
             ForEach(workflow.value.nodes.items, id: \.name) { node in
               WorkflowNodeRow(node: node)
@@ -124,7 +143,6 @@ private struct WorkflowSettingsDetail: View {
     }
     .navigationBarBackButtonHidden(true)
     .onAppear {
-      state.subscribe(model)
       state.selectWorkflow(name, model)
     }
     .onDisappear { state.unsubscribe(model) }
@@ -141,31 +159,34 @@ private struct FacetSettingsDetail: View {
   var body: some View {
     VStack(spacing: 0) {
       SettingsDetailHeader(title: "\(kind) / \(key)", back: back) {
-        if state.facets.items.first(where: { $0.key == key && $0.kind == kind })?.builtin == false {
-          Button("外部エディタで開く") { Task { await state.openFacet(kind, key, model) } }
+        if state.facet?.origin == .user {
+          Button("外部エディタで開く") { Task { await state.openFacet(key, model) } }
             .disabled(!model.connected || state.saving.contains(.facet))
             .accessibilityIdentifier("settings-open-facet-in-editor")
         }
       }
       Form {
         Section {
-          LabeledContent("key", value: key)
+          LabeledContent("パス", value: key)
           LabeledContent("種類", value: kind)
-          if let facet = state.facets.items.first(where: { $0.key == key && $0.kind == kind }) {
-            Text(facet.description_p)
+          if let facet = state.facet {
+            Text(String(describing: facet.origin))
+            Text(facet.content).textSelection(.enabled)
           }
         }
         WorkflowDiagnostics(
-          items: state.diagnostics.items.items.filter { $0.facetKind == kind && $0.facetKey == key }
+          items: state.diagnostics.items.items.filter {
+            $0.facetKind == kind && $0.facetPath == key
+          }
         )
         Section("参照元") {
           ForEach(
             Array(
-              (state.diagnostics.facetUsage.entries["\(kind)/\(key)"]?.items ?? []).enumerated()),
+              (state.facet?.usage ?? []).enumerated()),
             id: \.offset
           ) { _, usage in
             NavigationLink(value: WorkflowSettingsRoute.workflow(usage.workflowName)) {
-              Text("\(usage.workflowName) / \(usage.nodeName) / \(usage.slot)")
+              Text("\(usage.workflowName) / \(usage.nodeName)")
             }
             .accessibilityIdentifier("settings-facet-usage-\(usage.workflowName)-\(usage.nodeName)")
           }
@@ -176,7 +197,7 @@ private struct FacetSettingsDetail: View {
     .navigationBarBackButtonHidden(true)
     .onAppear {
       state.subscribe(model)
-      state.selectFacetKind(kind, model)
+      state.selectFacet(kind, key, model)
     }
     .onDisappear { state.unsubscribe(model) }
   }
@@ -267,6 +288,8 @@ private struct WorkflowDiagnostics: View {
               "\(item.span.source):\(item.span.startLine):\(item.span.startCol)–\(item.span.endLine):\(item.span.endCol)"
             )
           }
+          if item.hasFile { Text("\(String(describing: item.file.origin)) / \(item.file.path)") }
+          if item.hasFacetPath { Text(item.facetPath) }
           Text(item.message)
         }
         .accessibilityIdentifier("settings-diagnostic-\(item.code)")
@@ -289,6 +312,7 @@ private struct WorkflowDiagnostics: View {
   enum Field { case workflow, facet, directory }
   var workflows = Releash_Client_V1_ListWorkflowSummaryDto()
   var workflow: Releash_Client_V1_NullableWorkflowDto?
+  var facet: Releash_Client_V1_FacetDto?
   var facets = Releash_Client_V1_ListFacetSummaryDto()
   var diagnostics = Releash_Client_V1_DiagnosticReport()
   var saving: Set<Field> = []
@@ -316,9 +340,19 @@ private struct WorkflowDiagnostics: View {
     }
   }
 
-  func selectFacetKind(_ kind: String, _ model: AppModel) {
+  func selectFacet(_ kind: String, _ path: String, _ model: AppModel) {
+    if let id = facetSubscription { model.unsubscribe(id) }
+    facet = nil
+    facetSubscription = model.subscribe("facet", [kind, path]) { [weak self] payload in
+      if case .facet(let value) = payload.value { self?.facet = value.hasValue ? value.value : nil }
+    }
+  }
+
+  func selectFacetKind(_ kind: String?, _ model: AppModel) {
     if let id = facetSubscription { model.unsubscribe(id) }
     facets = .init()
+    facetSubscription = nil
+    guard let kind else { return }
     facetSubscription = model.subscribe("facets", [kind]) { [weak self] payload in
       if case .facets(let value) = payload.value { self?.facets = value }
     }
@@ -341,11 +375,10 @@ private struct WorkflowDiagnostics: View {
     }
   }
 
-  func openFacet(_ kind: String, _ key: String, _ model: AppModel) async {
+  func openFacet(_ key: String, _ model: AppModel) async {
     await saveSetting(.facet, model) { client, headers in
       var request = Releash_Client_V1_OpenFacetInEditorRequest()
-      request.kind = kind
-      request.key = key
+      request.path = key
       _ = try await client.openFacetInEditor(request: request, headers: headers).result.get()
     }
   }

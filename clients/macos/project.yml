@@ -54,6 +54,9 @@ targets:
         buildPhase: resources
       - path: Resources/SarasaGothic-LICENSE
         buildPhase: resources
+      - path: ../../workflows
+        type: folder
+        buildPhase: resources
       - path: Resources/Fonts
         type: folder
         buildPhase: resources

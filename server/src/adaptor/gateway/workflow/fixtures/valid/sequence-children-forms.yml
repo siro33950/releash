@@ -1,4 +1,3 @@
-name: sequence-children-forms
 description: sequence children covering all four entry forms - catalog reference, reference with treatment, inline declaration, and unnamed entry
 schemas:
   collected:

@@ -366,6 +366,34 @@ impl WorkspaceStateReads {
                         .map_err(error)?,
                 ))
             }
+            T::WorkflowNames => {
+                return Ok(StateValue::WorkflowNames(
+                    self.workflow.list_workflow_names().await.map_err(error)?,
+                ))
+            }
+            T::Workflow(name) => {
+                return Ok(StateValue::Workflow(
+                    self.workflow.get_workflow(name).await.map_err(error)?,
+                ))
+            }
+            T::Facets(kind) => {
+                return Ok(StateValue::Facets(
+                    self.workflow.list_facets(*kind).await.map_err(error)?,
+                ))
+            }
+            T::Facet(kind, path) => {
+                return Ok(StateValue::Facet(
+                    self.workflow.get_facet(*kind, path).await.map_err(error)?,
+                ))
+            }
+            T::Diagnostics => return Ok(StateValue::Diagnostics(
+                self.workflow
+                    .diagnose_all(
+                        crate::domain::workflow::WorkflowDiagnosticsTarget::AppliedConfigDirectory,
+                    )
+                    .await
+                    .map_err(error)?,
+            )),
             T::CheckLog(path, job) => {
                 return Ok(StateValue::CheckLog(
                     self.pull_request.check_log(path, *job).await.map_err(|e| {
@@ -460,19 +488,6 @@ impl WorkspaceStateReads {
                         .threads_with_excerpts(name, *base, threads, requested),
                 )
             }
-            T::Workflow(name) => {
-                StateValue::Workflow(self.workflow.get_workflow(name).map_err(error)?)
-            }
-            T::Facets(kind) => {
-                StateValue::Facets(self.workflow.list_facet_summaries(*kind).map_err(error)?)
-            }
-            T::Diagnostics => StateValue::Diagnostics(
-                self.workflow
-                    .diagnose_all(
-                        crate::usecase::workflow::WorkflowDiagnosticsTarget::AppliedConfigDirectory,
-                    )
-                    .map_err(error)?,
-            ),
             T::DesktopSettings => {
                 StateValue::DesktopSettings(self.app_config.desktop_settings().map_err(error)?)
             }
@@ -558,6 +573,11 @@ impl WorkspaceStateReads {
             | T::Terminal(_)
             | T::Workspaces
             | T::Workflows
+            | T::WorkflowNames
+            | T::Workflow(_)
+            | T::Facets(_)
+            | T::Facet(..)
+            | T::Diagnostics
             | T::SessionTab(_)
             | T::SessionHistory(..)
             | T::ArchivedHistory(..)

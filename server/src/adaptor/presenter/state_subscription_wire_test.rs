@@ -713,18 +713,18 @@ fn test_購読payload_全種類を旧wire型とフィールドへ変換する() 
 
 
         (
-            StateValue::Diagnostics(crate::usecase::workflow::diagnostic_dto::DiagnosticReport {
+            StateValue::WorkflowNames(vec!["sample".into()]),
+            W::WorkflowNames(wire::Liststring { items: vec!["sample".into()] }),
+        ),
+        (
+            StateValue::Diagnostics(crate::domain::workflow::value_objects::diagnostic::DiagnosticReport {
                 items: vec![],
-                workflow_summaries: Default::default(),
-                facet_summaries: Default::default(),
-                facet_usage: Default::default(),
+                workflows:vec![],facets:vec![],
             }),
             W::Diagnostics(wire::DiagnosticReport {
                 total: Some(wire::DiagnosticSummary { error_count: Some(0), info_count: Some(0) }),
                 items: Some(Default::default()),
-                workflow_summaries: Some(Default::default()),
-                facet_summaries: Some(Default::default()),
-                facet_usage: Some(Default::default()),
+                workflows:vec![],facets:vec![],
             }),
         ),
     ];
@@ -1685,4 +1685,31 @@ fn test_会話タブ_判定中と未開始は待機を返し失敗には理由�
     }
     assert!(matches!(ready, Access::Ready(_)));
     assert!(matches!(archived, Access::Archived(_)));
+}
+
+#[test]
+fn test_facet詳細購読_出所と種類とパスと本文を転送する() {
+    use crate::domain::workflow::{
+        services::facet_loading::ReferencedFacet, Facet, FacetKind, FacetPath,
+    };
+    // Given
+    let path = FacetPath::new("rules/coding.md").unwrap();
+    let file = crate::usecase::workflow::test_helpers::test_origins().directories()[0].facet(&path);
+    let value = StateValue::Facet(Some(ReferencedFacet {
+        kind: FacetKind::Policy,
+        facet: Facet::restore(file, "本文".into()),
+        hidden: None,
+        usage: vec![],
+    }));
+    // When
+    let message = payload(&value).unwrap();
+    // Then
+    let Some(wire::state_payload::Value::Facet(detail)) = message.value else {
+        panic!("facet payload")
+    };
+    let facet = detail.value.unwrap();
+    assert_eq!(facet.origin(), wire::DefinitionOrigin::User);
+    assert_eq!(facet.kind, "policy");
+    assert_eq!(facet.path, "rules/coding.md");
+    assert_eq!(facet.content, "本文");
 }

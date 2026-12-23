@@ -1,6 +1,46 @@
 use super::*;
 
 #[test]
+fn test_診断の転送_facetの種類と指定を一緒に転送または省略する() {
+    use crate::domain::workflow::{
+        value_objects::diagnostic::{DiagnosticFacet, DiagnosticItem, DiagnosticStage, Severity},
+        FacetKind,
+    };
+    // Given
+    let without_facet = DiagnosticItem {
+        code: "WFS002".into(),
+        severity: Severity::Error,
+        stage: DiagnosticStage::ParseShape,
+        span: None,
+        message: "unknown field".into(),
+        workflow_name: Some("wf".into()),
+        node_name: Some("main".into()),
+        facet: None,
+        field: None,
+        file: None,
+    };
+    let with_facet = DiagnosticItem {
+        code: "FAC002".into(),
+        stage: DiagnosticStage::Resolve,
+        message: "missing facet".into(),
+        facet: Some(DiagnosticFacet {
+            kind: FacetKind::Knowledge,
+            path: "docs/guide.md".into(),
+        }),
+        field: Some("knowledge".into()),
+        ..without_facet.clone()
+    };
+    // When
+    let present = wire::DiagnosticItem::try_from(with_facet).unwrap();
+    let absent = wire::DiagnosticItem::try_from(without_facet).unwrap();
+    // Then
+    assert_eq!(present.facet_kind.as_deref(), Some("knowledge"));
+    assert_eq!(present.facet_path.as_deref(), Some("docs/guide.md"));
+    assert_eq!(absent.facet_kind, None);
+    assert_eq!(absent.facet_path, None);
+}
+
+#[test]
 fn test_workflow設定入力_転送値の真偽と欠落を入力データへ写す() {
     // Given
     let values = [(Some(true), true), (Some(false), false), (None, false)];
@@ -525,7 +565,8 @@ nodes:
             serde_json::json!({
                 "name": "wf",
                 "description": "desc",
-                "builtin": false,
+                "origin":"user", "files":[{"origin":"user","path":"wf.yml"}],
+                "diagnostics": [],
                 "sourceFormat": "yaml",
                 "nodes": [{
                     "name": "node",
@@ -660,21 +701,56 @@ nodes:
         );
     }
 
+    #[test]
+    fn test_定義詳細_重複した定義も出所とファイルと診断を返す() {
+        // Given
+        let user = &crate::usecase::workflow::test_helpers::test_origins().directories()[0];
+        let catalog = domain::WorkflowCatalog::new(vec![
+            user.child("dup.yml").unwrap(),
+            user.child("dup.lua").unwrap(),
+        ]);
+        let entry = catalog.find("dup").unwrap();
+        let definition =
+            domain::WorkflowDefinition::restore(entry.clone(), |_| panic!("duplicate"));
+        // When
+        let dto = wire::WorkflowDto::try_from((definition, entry.diagnostics())).unwrap();
+        // Then
+        assert_eq!(dto.name.as_deref(), Some("dup"));
+        assert_eq!(dto.description.as_deref(), Some(""));
+        assert!(dto.nodes.unwrap().items.is_empty());
+        assert!(dto.source_format.is_none());
+        assert_eq!(dto.origin, wire::DefinitionOrigin::User as i32);
+        assert_eq!(
+            dto.files
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect::<Vec<_>>(),
+            ["dup.lua", "dup.yml"]
+        );
+        assert_eq!(dto.diagnostics[0].code.as_deref(), Some("WFS006"));
+    }
+
     fn workflow_json(
         content: &domain::WorkflowDefinitionContent,
         format: domain::WorkflowSourceFormat,
     ) -> serde_json::Value {
+        let ext = match format {
+            domain::WorkflowSourceFormat::Yaml => "yml",
+            domain::WorkflowSourceFormat::Lua => "lua",
+        };
+        let file = crate::usecase::workflow::test_helpers::test_origins().directories()[0]
+            .child(&format!("{}.{ext}", content.name))
+            .unwrap();
         let definition = domain::WorkflowDefinition::restore(
-            "/workflows".into(),
-            domain::WorkflowSource::File {
-                path: "/workflows/wf.yml".into(),
+            domain::WorkflowCatalog::new(vec![file]).entries()[0].clone(),
+            |_| domain::ParsedDefinition::Valid {
+                content: content.clone(),
+                node_spans: Default::default(),
             },
-            format,
-            Ok(content.clone()),
         );
         wire::from_message(
             "releash.client.v1.WorkflowDto",
-            &wire::WorkflowDto::try_from(definition).unwrap(),
+            &wire::WorkflowDto::try_from((definition, vec![])).unwrap(),
         )
         .unwrap()
     }

@@ -6,45 +6,56 @@ pub(crate) mod tests {
     #[test]
     fn test_定義概要_転送型に各項目を保持する() {
         // Given
-        let domain = crate::usecase::workflow::WorkflowSummaryDto {
-            failure: None,
-            name: "wf".to_string(),
-            description: "desc".to_string(),
-            builtin: false,
-            is_running: true,
-            source_format: workflow::WorkflowSourceFormat::Yaml,
-        };
+        let domain = (
+            crate::usecase::workflow::test_helpers::definition(
+                workflow::WorkflowDefinitionContent {
+                    name: "wf".into(),
+                    description: "desc".into(),
+                    ..Default::default()
+                },
+            ),
+            true,
+        );
         // When
         let mapped =
             crate::adaptor::presenter::client::WorkflowSummaryDto::try_from(domain).unwrap();
         // Then
         assert_eq!(mapped.name.as_deref(), Some("wf"));
         assert_eq!(mapped.description.as_deref(), Some("desc"));
-        assert_eq!(mapped.builtin, Some(false));
+        assert_eq!(mapped.origin, 1);
         assert_eq!(mapped.is_running, Some(true));
         assert_eq!(
             mapped.source_format.unwrap().value,
             Some(crate::adaptor::presenter::client::workflow_source_format::Value::Yaml as i32)
         );
-        assert!(mapped.read_error.is_none());
+        assert!(!mapped.duplicated);
     }
 
     #[test]
     fn test_facet概要_転送型に各項目を保持する() {
         // Given
-        let domain = crate::usecase::workflow::FacetSummaryDto {
-            key: "coding".to_string(),
-            kind: "policy".to_string(),
-            description: "desc".to_string(),
-            builtin: false,
+        let file = crate::usecase::workflow::test_helpers::test_origins().directories()[0]
+            .child("coding")
+            .unwrap();
+        let domain = workflow::services::facet_loading::ReferencedFacet {
+            facet: workflow::Facet::restore(
+                file,
+                "
+# desc
+body"
+                    .into(),
+            ),
+            kind: workflow::FacetKind::Policy,
+            usage: vec![],
+            hidden: None,
         };
         // When
         let mapped = crate::adaptor::presenter::client::FacetSummaryDto::try_from(domain).unwrap();
         // Then
-        assert_eq!(mapped.key.as_deref(), Some("coding"));
+        assert_eq!(mapped.path, "coding");
         assert_eq!(mapped.kind.as_deref(), Some("policy"));
-        assert_eq!(mapped.description.as_deref(), Some("desc"));
-        assert_eq!(mapped.builtin, Some(false));
+        assert!(mapped.hidden.is_none());
+        assert_eq!(mapped.origin, 1);
     }
 
     fn artifact(node_name: &str) -> workflow::Artifact {
@@ -162,22 +173,36 @@ pub(crate) mod tests {
 }
 
 #[test]
-fn test_定義概要_読取失敗を既存の転送文言へ変える() {
+fn test_定義の概要と詳細_読取失敗と名前の重複を区別する() {
+    use crate::adaptor::presenter::client::{WorkflowDto, WorkflowSummaryDto};
+    use crate::domain::workflow::*;
     // Given
-    let failure = crate::domain::failure::WorkFailure::from_error(
-        &crate::domain::workflow::WorkflowError::technical("unreadable"),
+    let user = &crate::usecase::workflow::test_helpers::test_origins().directories()[0];
+    let catalog = WorkflowCatalog::new(
+        ["broken.yml", "duplicate.yml", "duplicate.lua"]
+            .map(|name| user.child(name).unwrap())
+            .into(),
     );
-    let expected = format!("Workflow read failed: {failure}");
-    let dto = crate::usecase::workflow::WorkflowSummaryDto {
-        failure: Some(failure),
-        name: "broken".into(),
-        description: String::new(),
-        builtin: false,
-        is_running: false,
-        source_format: crate::domain::workflow::WorkflowSourceFormat::Yaml,
-    };
-    // When
-    let mapped = crate::adaptor::presenter::client::WorkflowSummaryDto::try_from(dto).unwrap();
-    // Then
-    assert_eq!(mapped.read_error, Some(expected));
+    for entry in catalog.entries() {
+        let definition = WorkflowDefinition::restore(entry.clone(), |_| {
+            crate::usecase::workflow::test_helpers::unreadable("broken", "unreadable")
+        });
+        let Err(WorkflowError::Diagnostics(items)) = definition.content() else {
+            panic!()
+        };
+        // When
+        let summary = WorkflowSummaryDto::try_from((definition.clone(), false)).unwrap();
+        let detail = WorkflowDto::try_from((definition.clone(), items.clone())).unwrap();
+        // Then
+        assert_eq!(summary.duplicated, entry.is_duplicated());
+        assert_eq!(detail.duplicated, entry.is_duplicated());
+        assert_eq!(
+            detail.diagnostics[0].code.as_deref(),
+            Some(if entry.is_duplicated() {
+                "WFS006"
+            } else {
+                "WFS001"
+            })
+        );
+    }
 }

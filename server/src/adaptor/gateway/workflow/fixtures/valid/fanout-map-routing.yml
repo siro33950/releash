@@ -1,4 +1,3 @@
-name: fanout-map-routing
 description: Fanout maps support when and switch and routing through Sequence maps
 schemas:
   result:

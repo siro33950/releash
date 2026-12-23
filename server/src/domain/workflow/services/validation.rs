@@ -498,7 +498,9 @@ impl ValidationError {
     }
 }
 
-fn reference_error_to_validation_error(error: reference::ReferenceResolveError) -> ValidationError {
+pub(super) fn reference_error_to_validation_error(
+    error: reference::ReferenceResolveError,
+) -> ValidationError {
     match error {
         reference::ReferenceResolveError::ReservedNodeName { name } => {
             ValidationError::InvalidArtifactReference {
@@ -1336,18 +1338,6 @@ pub fn validate_schema_refs(workflow: &WorkflowDefinitionContent) -> Result<(), 
     Ok(())
 }
 
-/// facet 本文などの `{{ ... }}` を、使用 node の input パラメータ宣言と突合する。
-pub fn validate_template_references_for_node(
-    workflow: &WorkflowDefinitionContent,
-    node: &NodeDefinition,
-    content: &str,
-) -> Vec<ValidationError> {
-    reference::validate_template_references_for_node(node, &workflow.schemas, content)
-        .into_iter()
-        .map(reference_error_to_validation_error)
-        .collect()
-}
-
 fn validate_schema_def(
     name: &str,
     schema: &SchemaDef,
@@ -1561,24 +1551,13 @@ fn validate_node_kind_fields(node: &NodeDefinition) -> Result<(), ValidationErro
 /// 名前空間構築に失敗するレベルのエラー（EmptyName, EmptyNodes, DuplicateNode等）は
 /// 後続チェックが信頼できないため、そこで打ち切って返す。
 pub fn validate_all(workflow: &WorkflowDefinitionContent) -> Vec<ValidationError> {
-    let mut errors = Vec::new();
-
-    if let Err(e) = validate_name(&workflow.name) {
-        errors.push(e);
-        return errors;
-    }
-
-    if workflow.nodes.is_empty() {
-        errors.push(ValidationError::EmptyNodes);
-        return errors;
-    }
     if workflow.entry_node().is_none() {
-        errors.push(ValidationError::MissingEntryNode {
-            entry: workflow.entry.clone(),
-        });
-        // root 不在では到達可能性以降のチェックが信頼できないため打ち切る。
-        return errors;
+        return validate(workflow).err().into_iter().collect();
     }
+    if let Err(error) = validate_name(&workflow.name) {
+        return vec![error];
+    }
+    let mut errors = Vec::new();
     for node in &workflow.nodes {
         if is_reserved_node_name(&node.name) {
             errors.push(ValidationError::ReservedNodeName {

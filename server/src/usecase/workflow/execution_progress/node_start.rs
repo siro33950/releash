@@ -138,8 +138,10 @@ impl ExecutionProgressUsecase {
         if !new_sessions.is_empty() {
             let facet_contents = load_workflow_facet_contents(
                 execution.workflow_definition()?,
+                &self.origins,
                 self.facets.as_ref(),
-            )?;
+            )
+            .await?;
             for candidate in &new_sessions {
                 session_plans.push(execution.session_leaf_launch(candidate, &facet_contents)?);
             }

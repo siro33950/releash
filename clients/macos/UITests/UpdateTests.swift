@@ -194,7 +194,6 @@ import XCTest
     try fixture.writeWorkflow(
       "update-continuity",
       """
-      name: update-continuity
       description: Update continuity regression
       nodes:
         main:

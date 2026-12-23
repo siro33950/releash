@@ -1,4 +1,3 @@
-name: children-entry-shape
 description: a named children entry cannot have extra sibling keys in its mapping
 nodes:
   main:

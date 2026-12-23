@@ -67,6 +67,7 @@ impl WorkflowRuntimeUsecase {
                 progress.definition_ids.clone(),
                 providers,
                 facets,
+                progress.origins.clone(),
                 progress.isolated_worktrees.clone(),
                 progress.trees.clone(),
             ),

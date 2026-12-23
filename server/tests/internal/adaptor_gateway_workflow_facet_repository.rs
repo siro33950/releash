@@ -1,103 +1,138 @@
-use releashd::test_support::integration::workflow::{FacetFileQueryService, FacetQueryService};
-pub(crate) mod tests {
-    use super::{FacetFileQueryService, FacetQueryService};
-
-    use releashd::test_support::integration::workflow::FacetRepository;
-    use std::fs;
-
-    use releashd::test_support::integration::workflow::facet_FacetKind as FacetKind;
-    use releashd::test_support::integration::workflow::WorkflowFacetFileRepository;
-
-    use tempfile::TempDir;
-
-    #[test]
-    pub fn list_summaries_preserves_existing_shape_fields() {
-        // Given
-        let tmp = TempDir::new().unwrap();
-        fs::create_dir_all(tmp.path().join("instructions")).unwrap();
-        fs::write(tmp.path().join("instructions/impl.md"), "# Title\nBody").unwrap();
-
-        // When
-        let summaries = FacetFileQueryService::new(tmp.path())
-            .list_facet_summaries(FacetKind::Instruction)
-            .unwrap();
-
-        // Then
-        assert!(summaries
-            .iter()
-            .any(|summary| summary.key == "impl" && summary.kind == "instruction"));
-    }
-
-    #[test]
-    fn test_facet取得と一覧_builtinと同名の利用者ファイルはfile由来() {
-        // Given
-        let dir = TempDir::new().unwrap();
-        fs::create_dir(dir.path().join("policies")).unwrap();
-        let path = dir.path().join("policies/coding.md");
-        fs::write(&path, "# User coding\nBody").unwrap();
-        let repository = WorkflowFacetFileRepository::new(dir.path());
-        // When
-        let facet = repository.get(FacetKind::Policy, "coding").unwrap();
-        let summaries = FacetFileQueryService::new(dir.path())
-            .list_facet_summaries(FacetKind::Policy)
-            .unwrap();
-        // Then
-        assert_eq!(facet.file_path().unwrap(), path);
-        let row = summaries
-            .iter()
-            .find(|summary| summary.key == "coding")
-            .unwrap();
-        assert!(!row.builtin);
-        assert_eq!(row.description, "User coding");
-        assert_eq!(
-            summaries
-                .iter()
-                .filter(|summary| summary.key == "coding")
-                .count(),
-            1
-        );
-    }
-
-    #[test]
-    fn test_facet入出力_利用者ファイルの読み込み失敗を返す() {
-        // Given
-        let dir = TempDir::new().unwrap();
-        let repository = WorkflowFacetFileRepository::new(dir.path());
-        fs::create_dir_all(dir.path().join("policies/coding.md")).unwrap();
-        // When / Then
-        assert!(repository.get(FacetKind::Policy, "coding").is_err());
-        assert!(FacetFileQueryService::new(dir.path())
-            .list_facet_summaries(FacetKind::Policy)
-            .is_err());
-    }
-}
-
-#[test]
-fn test_facet一覧_不正なキーも診断とともに残す() {
-    use releashd::test_support::integration::workflow::FacetKind;
+use releashd::test_support::integration::workflow::*;
+#[tokio::test]
+async fn test_ファセット検索_同じパスの出所をすべて返し外部へのリンクは読まない() {
     // Given
     let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir(dir.path().join("policies")).unwrap();
-    std::fs::write(dir.path().join("policies/valid.md"), "# Valid").unwrap();
-    std::fs::write(dir.path().join("policies/bad key!.md"), "# Invalid").unwrap();
+    let origins = DefinitionOrigins::new(
+        WorkflowDirectory::new(dir.path().into()),
+        builtin_directory(),
+    );
+    let repo = WorkflowFacetFileRepository;
+    let path = FacetPath::new("facets/policies/coding.md").unwrap();
+    std::fs::create_dir_all(dir.path().join("facets/policies")).unwrap();
+    std::fs::write(dir.path().join(path.as_str()), "user").unwrap();
+    let other = tempfile::NamedTempFile::new().unwrap();
+    std::os::unix::fs::symlink(other.path(), dir.path().join("outside")).unwrap();
+    std::fs::write(other.path(), "external").unwrap();
+    std::os::unix::fs::symlink(path.as_str(), dir.path().join("inside")).unwrap();
+    let [user, builtin] = origins.directories();
     // When
-    let list = FacetFileQueryService::new(dir.path())
-        .list_facet_summaries(FacetKind::Policy)
-        .unwrap();
+    let files = repo.locate(&origins, &path).await.unwrap();
     // Then
-    assert!(list
-        .iter()
-        .any(|row| row.key == "valid" && row.description == "Valid" && !row.builtin));
-    let invalid = list.iter().find(|row| row.key == "bad key!").unwrap();
-    assert_eq!(invalid.kind, "policy");
-    assert!(invalid.description.is_empty());
-    assert!(!invalid.builtin);
-    let report =
-        releashd::test_support::integration::workflow::diagnose_all(dir.path(), dir.path())
-            .unwrap();
-    assert_eq!(report.facet_summaries["policy/bad key!"].error_count, 1);
-    assert!(report
-        .items
-        .iter()
-        .any(|item| item.code == "FAC001" && item.facet_key.as_deref() == Some("bad key!")));
+    assert_eq!(
+        files,
+        [DefinitionOrigin::Builtin, DefinitionOrigin::User].into()
+    );
+    assert_eq!(
+        repo.get(&user.facet(&path)).await.unwrap().content(),
+        "user"
+    );
+    assert!(repo
+        .get(&builtin.facet(&path))
+        .await
+        .unwrap()
+        .editor_paths()
+        .is_err());
+    assert!(repo
+        .locate(&origins, &FacetPath::new("coding").unwrap())
+        .await
+        .unwrap()
+        .is_empty());
+    let outside = FacetPath::new("outside").unwrap();
+    assert_eq!(
+        repo.locate(&origins, &outside).await.unwrap(),
+        [DefinitionOrigin::User].into()
+    );
+    let outside = user.facet(&outside);
+    let Err(WorkflowError::Technical(message)) = repo.get(&outside).await else {
+        panic!("expected technical error");
+    };
+    assert!(message
+        .to_string()
+        .contains("facet outside workflow directory"));
+    assert!(message
+        .to_string()
+        .contains(outside.location().to_str().unwrap()));
+    let inside = user.facet(&FacetPath::new("inside").unwrap());
+    assert_eq!(repo.get(&inside).await.unwrap().content(), "user");
+    assert!(repo
+        .locate(
+            &origins,
+            &FacetPath::new("facets/policies/coding.md/child").unwrap()
+        )
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn test_ファセット読取_読めない利用者ファイルを同梱の本文で置き換えない() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let origins = DefinitionOrigins::new(
+        WorkflowDirectory::new(dir.path().into()),
+        builtin_directory(),
+    );
+    let path = FacetPath::new("facets/policies/coding.md").unwrap();
+    std::fs::create_dir_all(dir.path().join("facets/policies")).unwrap();
+    std::fs::write(dir.path().join(path.as_str()), [255]).unwrap();
+    let repo = WorkflowFacetFileRepository;
+    // When
+    let found = repo.locate(&origins, &path).await.unwrap();
+    let result = repo.get(&origins.directories()[0].facet(&path)).await;
+    // Then
+    assert_eq!(
+        found,
+        [DefinitionOrigin::User, DefinitionOrigin::Builtin].into()
+    );
+    assert!(matches!(result, Err(WorkflowError::Technical(_))));
+}
+
+#[tokio::test]
+async fn test_ファセット検索_利用者のリンクが循環すると同梱ファイルがあっても失敗する() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let origins = DefinitionOrigins::new(
+        WorkflowDirectory::new(dir.path().into()),
+        builtin_directory(),
+    );
+    let path = FacetPath::new("facets/policies/coding.md").unwrap();
+    std::fs::create_dir_all(dir.path().join("facets/policies")).unwrap();
+    std::os::unix::fs::symlink("coding.md", dir.path().join(path.as_str())).unwrap();
+    // When
+    let result = WorkflowFacetFileRepository.locate(&origins, &path).await;
+    // Then
+    assert!(matches!(result, Err(WorkflowError::Technical(_))));
+}
+
+#[tokio::test]
+async fn test_ファセット読取_途中のリンクが出所内を指す場合だけ本文を読める() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let external = tempfile::tempdir().unwrap();
+    let facets = dir.path().join("facets");
+    std::fs::create_dir_all(facets.join("local")).unwrap();
+    std::fs::write(facets.join("local/a.md"), "internal").unwrap();
+    std::fs::write(external.path().join("a.md"), "external").unwrap();
+    std::os::unix::fs::symlink(external.path(), facets.join("ext")).unwrap();
+    std::os::unix::fs::symlink("local", facets.join("int")).unwrap();
+    let origins = DefinitionOrigins::new(
+        WorkflowDirectory::new(dir.path().into()),
+        builtin_directory(),
+    );
+    let [user, _] = origins.directories();
+    let outside = user.facet(&FacetPath::new("facets/ext/a.md").unwrap());
+    let inside = user.facet(&FacetPath::new("facets/int/a.md").unwrap());
+    let repo = WorkflowFacetFileRepository;
+    // When
+    let rejected = repo.get(&outside).await;
+    let accepted = repo.get(&inside).await;
+    // Then
+    let Err(WorkflowError::Technical(message)) = rejected else {
+        panic!("expected technical error");
+    };
+    let message = message.to_string();
+    assert!(message.contains("facet outside workflow directory"));
+    assert!(message.contains(outside.location().to_str().unwrap()));
+    assert_eq!(accepted.unwrap().content(), "internal");
 }

@@ -38,7 +38,7 @@ pub fn test_lua未消費参照_sequenceのchildの予約fieldを受理する() {
 local c = r.command{ name = 'check', command = 'true' }
 local s = r.sequence{ children = { r.child{ node = c } } }
 local ref = s.check.ok
-return r.workflow{ name = 'example', description = 'example', main = s }
+return r.workflow{ description = 'example', main = s }
 "#;
 
     // When
@@ -59,7 +59,7 @@ local c = r.command{ name = 'check', command = 'true', artifact = result }
 local s = r.sequence{ name = 'part', children = { r.child{ node = c } } }
 local main = r.sequence{ children = { r.child{ node = s } } }
 local ref = main.part.check.nested.passed
-return r.workflow{ name = 'example', description = 'example', main = main }
+return r.workflow{ description = 'example', main = main }
 "#;
 
     // When
@@ -78,7 +78,7 @@ pub fn test_lua未消費参照_sequenceの未使用のfieldは定義に含めな
 local c = r.command{{ name = 'check', command = 'true' }}
 local s = r.sequence{{ children = {{ r.child{{ node = c }} }} }}
 local ref = {path}
-return r.workflow{{ name = 'example', description = 'example', main = s }}
+return r.workflow{{ description = 'example', main = s }}
 "#
         );
 
@@ -95,7 +95,7 @@ pub fn test_lua未消費参照_mainから到達しないdraftは検証しない(
     let source = r#"local r = require('releash')
 local draft = r.command{ name = 'draft', command = 'true' }
 local ref = draft.missing
-return r.workflow{ name = 'example', description = 'example', main = r.command{ command = 'true' } }
+return r.workflow{ description = 'example', main = r.command{ command = 'true' } }
 "#;
 
     // When
@@ -112,7 +112,7 @@ pub fn test_lua未消費参照_fanoutのchildの未配線参照を従来どお�
     let source = r#"local r = require('releash')
 local c = r.command{ name = 'check', command = 'true' }
 local ref = c.ok
-return r.workflow{ name = 'example', description = 'example', main = r.fanout{ children = { r.child{ node = c } } } }
+return r.workflow{ description = 'example', main = r.fanout{ children = { r.child{ node = c } } } }
 "#;
 
     // When
@@ -140,7 +140,7 @@ pub fn test_lua未消費参照_未使用のinputは定義に含めない() {
             r#"local r = require('releash')
 local input = r.input('data'{contract})
 local ref = input.{field}
-return r.workflow{{ name = 'example', description = 'example', main = r.command{{ command = 'true' }} }}
+return r.workflow{{ description = 'example', main = r.command{{ command = 'true' }} }}
 "#
         );
 
@@ -167,7 +167,7 @@ local c = r.command{{ name = 'check', command = 'true', input = {{ r.input('item
 local fan = r.fanout{{ name = 'fan', {items} children = {{ r.child{{ node = c }} }} }}
 local main = r.sequence{{ children = {{ r.child{{ node = fan }} }} }}
 local ref = {path}
-return r.workflow{{ name = 'example', description = 'example', main = main }}
+return r.workflow{{ description = 'example', main = main }}
 "#
         );
 
@@ -192,7 +192,7 @@ pub fn test_lua未消費参照_fanoutの未使用のfieldは定義に含めな�
 local c = r.command{{ name = 'check', command = 'true' }}
 local fan = r.fanout{{ {items} children = {{ r.child{{ node = c }} }} }}
 local ref = {path}
-return r.workflow{{ name = 'example', description = 'example', main = fan }}
+return r.workflow{{ description = 'example', main = fan }}
 "#
         );
 
@@ -633,7 +633,7 @@ pub fn test_lua述語_再利用による展開もarena上限に数える() {
 local judge = r.command{ command = 'judge' }
 local predicate = r.all{ judge.ok }
 for i = 1, 30 do predicate = r.all{ predicate, predicate } end
-return r.workflow{ name = 'budget', description = 'test', main = judge }
+return r.workflow{ description = 'test', main = judge }
 "#;
     // When
     let error = load_unconsumed_source(source).unwrap_err();
@@ -646,7 +646,7 @@ return r.workflow{ name = 'budget', description = 'test', main = judge }
 pub fn test_completion要求_luaのrequire値は承認handleだけを受理する() {
     // Given
     for value in ["'approval'", "r.provider.claude"] {
-        let source = format!("local r = require('releash')\nreturn r.workflow{{ name = 'completion', description = 'test', main = r.command{{ command = 'true', completion = {{ require = {value} }} }} }}");
+        let source = format!("local r = require('releash')\nreturn r.workflow{{ description = 'test', main = r.command{{ command = 'true', completion = {{ require = {value} }} }} }}");
         // When
         let error = load_unconsumed_source(&source).unwrap_err();
         // Then
@@ -686,7 +686,6 @@ local r = require("releash")
 local first = r.command{ command = "echo first" }
 local second = r.command{ command = "echo second" }
 return r.workflow{
-  name = "review",
   description = "Review",
   main = r.sequence{
     children = {
@@ -708,7 +707,7 @@ return r.workflow{
     #[test]
     pub fn test_lua定義_同じ子の再利用を共通検査で拒否する() {
         // Given
-        use releashd::test_support::integration::workflow::{load_workflow, StorageError};
+        use releashd::test_support::integration::workflow::{load_workflow, WorkflowError};
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("review.lua");
         std::fs::write(
@@ -717,7 +716,7 @@ return r.workflow{
 local r = require("releash")
 local child = r.command{ command = "echo" }
 return r.workflow{
-  name = "review", description = "Review",
+  description = "Review",
   main = r.sequence{ children = {
     r.child{ node = child }, r.child{ node = child },
   } },
@@ -728,7 +727,7 @@ return r.workflow{
         // When
         let result = load_workflow(&path, directory.path());
         // Then
-        let Err(StorageError::Diagnostics(errors)) = result else {
+        let Err(WorkflowError::Diagnostics(errors)) = result else {
             panic!("{result:?}")
         };
         assert!(errors.iter().any(|e| e.code == "WFC007"), "{errors:?}");
@@ -740,7 +739,7 @@ return r.workflow{
             r#"
 local r = require("releash")
 local child = r.command{ command = "echo", unknown = true }
-return r.workflow{ name = "review", description = "Review", main = child }
+return r.workflow{ description = "Review", main = child }
 "#,
         )
         .unwrap_err();
@@ -760,7 +759,7 @@ return r.workflow{ name = "review", description = "Review", main = child }
             let source = format!(
                 r#"
 local r = require("releash")
-return r.workflow{{ name = "review", description = "Review", main = r.session{{ provider = r.provider.claude, permission = "{value}" }} }}
+return r.workflow{{ description = "Review", main = r.session{{ provider = r.provider.claude, permission = "{value}" }} }}
 "#
             );
 
@@ -791,7 +790,7 @@ return r.workflow{{ name = "review", description = "Review", main = r.session{{ 
             let source = format!(
                 r#"
 local r = require("releash")
-return r.workflow{{ name = "review", description = "Review", main = r.session{{ provider = r.provider.claude, permission = "{invalid}" }} }}
+return r.workflow{{ description = "Review", main = r.session{{ provider = r.provider.claude, permission = "{invalid}" }} }}
 "#
             );
 
@@ -834,7 +833,7 @@ local child = r.command{
   artifact = r.schema.object{ properties = { ok = r.schema.boolean() } },
 }
 local invalid = child.missing
-return r.workflow{ name = "review", description = "Review", main = child }
+return r.workflow{ description = "Review", main = child }
 "#;
         // When
         let loaded = load(source).unwrap();
@@ -848,12 +847,12 @@ return r.workflow{ name = "review", description = "Review", main = child }
         let directory = TempDir::new().unwrap();
         let source = r#"
 local r = require("releash")
-local f = require("facets")
+
 local child = r.session{
   provider = r.provider.claude,
-  facets = { instruction = f.instruction.missing },
+  facets = { instruction = 'missing' },
 }
-return r.workflow{ name = "review", description = "Review", main = child }
+return r.workflow{ description = "Review", main = child }
 "#;
         // When
         let loaded = load_lua_workflow("review.lua", source, directory.path()).unwrap();
@@ -893,7 +892,7 @@ end
         let source = r#"
 local r = require("releash")
 local component = require("component")
-return r.workflow{ name = "review", description = "Review", main = component() }
+return r.workflow{ description = "Review", main = component() }
 "#;
         // When
         let loaded = load_lua_workflow("review.lua", source, directory.path()).unwrap();
@@ -926,7 +925,7 @@ end
 local r = require("releash")
 local component = require("component")
 return r.workflow{
-  name = "review", description = "Review",
+  description = "Review",
   main = r.sequence{ children = {
     r.child{ node = component("one") },
     r.child{ node = component("two") },
@@ -968,7 +967,7 @@ return r.workflow{
             "review.lua",
             r#"
 local r = require("releash")
-local f = require("facets")
+
 local topic = r.schema.string{}
 local detail = r.schema.object{
   name = "topic-detail",
@@ -989,7 +988,7 @@ local scan = r.command{
 }
 local worker = r.session{
   provider = r.provider.codex,
-  facets = { instruction = f.instruction.review },
+  facets = { instruction = 'review' },
   input = { r.input("topic", topic) },
 }
 local spread = r.fanout{
@@ -999,7 +998,7 @@ local spread = r.fanout{
   },
 }
 return r.workflow{
-  name = "review", description = "Review",
+  description = "Review",
   main = r.sequence{ children = {
     r.child{ node = scan },
     r.child{ node = spread },
@@ -1034,7 +1033,7 @@ local r = require("releash")
 local check = r.command{ name = "check", command = "check" }
 local yes = r.command{ command = "yes" }
 local no = r.command{ command = "no" }
-return r.workflow{ name = "review", description = "Review", main = r.sequence{ children = {
+return r.workflow{ description = "Review", main = r.sequence{ children = {
   r.child{ node = check, rules = {
     r.when{ on = check.ok, on_true = yes, next = no },
   } },
@@ -1088,7 +1087,7 @@ local yes = r.command{ name = "yes", command = "yes" }
 local no = r.command{ name = "no", command = "no" }
 local when_source = r.command{ name = "when-source", command = "source", artifact = result }
 local switch_source = r.command{ name = "switch-source", command = "source", artifact = result }
-return r.workflow{ name = "routing", description = "routing", main = r.sequence{ children = {
+return r.workflow{ description = "routing", main = r.sequence{ children = {
   r.child{ node = when_source, rules = {
     r.when{ on = when_source.route.flag, on_true = switch_source, next = switch_source },
   } },
@@ -1119,7 +1118,7 @@ local inner = r.sequence{
   children = { r.child{ node = leaf, inputs = { value = outer } } },
 }
 return r.workflow{
-  name = "review", description = "Review",
+  description = "Review",
   main = r.sequence{
     input = { outer },
     children = { r.child{ node = inner } },
@@ -1133,7 +1132,7 @@ return r.workflow{
         let result =
             releashd::test_support::integration::workflow::load_workflow(&path, directory.path());
         // Then
-        let Err(releashd::test_support::integration::workflow::StorageError::Diagnostics(errors)) =
+        let Err(releashd::test_support::integration::workflow::WorkflowError::Diagnostics(errors)) =
             result
         else {
             panic!("{result:?}")
@@ -1156,7 +1155,7 @@ local payload = r.input("payload", r.schema.object{
 })
 local leaf = r.command{ command = "echo", input = { r.input("value") } }
 return r.workflow{
-  name = "review", description = "Review",
+  description = "Review",
   main = r.sequence{
     input = { payload },
     children = { r.child{ node = leaf, inputs = { value = payload.message } } },
@@ -1183,7 +1182,7 @@ local result = r.schema.object{ properties = {
 } }
 local source = r.command{ name = "source", command = "source", artifact = result }
 local target = r.command{ name = "target", command = "target", input = { r.input("title") } }
-return r.workflow{ name = "wiring", description = "wiring", main = r.sequence{ children = {
+return r.workflow{ description = "wiring", main = r.sequence{ children = {
   r.child{ node = source },
   r.child{ node = target, inputs = { title = source.payload.nested.title } },
 } } }
@@ -1241,7 +1240,7 @@ local r = require("releash")
 local payload = r.input("payload")
 local leaf = r.command{ command = "echo", input = { r.input("value") } }
 return r.workflow{
-  name = "review", description = "Review",
+  description = "Review",
   main = r.sequence{
     input = { payload },
     children = { r.child{ node = leaf, inputs = { value = payload.message } } },
@@ -1267,7 +1266,7 @@ local r = require("releash")
 local payload = r.input("payload")
 local leaf = r.command{ command = "echo", input = { r.input("value") } }
 return r.workflow{
-  name = "review", description = "Review",
+  description = "Review",
   main = r.sequence{
     children = { r.child{ node = leaf, inputs = { value = payload.message } } },
   },
@@ -1280,7 +1279,7 @@ return r.workflow{
         let result =
             releashd::test_support::integration::workflow::load_workflow(&path, directory.path());
         // Then
-        let Err(releashd::test_support::integration::workflow::StorageError::Diagnostics(errors)) =
+        let Err(releashd::test_support::integration::workflow::WorkflowError::Diagnostics(errors)) =
             result
         else {
             panic!("{result:?}")
@@ -1298,7 +1297,7 @@ return r.workflow{
         let source = r#"
 local r = require("releash")
 return r.workflow{
-  name = "review", description = "Review",
+  description = "Review",
   main = r.command{ name = "root", command = "true" },
 }
 "#;
@@ -1313,7 +1312,7 @@ return r.workflow{
         // Given
         let source = r#"
 local r = require("releash")
-return r.workflow{ name = "review", description = "Review" }
+return r.workflow{ description = "Review" }
 "#;
         // When
         let error = load(source).unwrap_err();
@@ -1338,7 +1337,7 @@ local child = r.command{
   } },
 }
 local nested = child.nested.value
-return r.workflow{ name = "review", description = "Review", main = child }
+return r.workflow{ description = "Review", main = child }
 "#,
         )
         .unwrap();
@@ -1358,7 +1357,7 @@ local child = r.command{
   } },
 }
 local invalid = child.nested.missing
-return r.workflow{ name = "review", description = "Review", main = child }
+return r.workflow{ description = "Review", main = child }
 "#;
         // When
         let loaded = load(source).unwrap();
@@ -1386,7 +1385,7 @@ local target = r.command{
   input = { input }, env = { VALUE = input.nested.value },
 }
 return r.workflow{
-  name = "review", description = "Review",
+  description = "Review",
   main = r.sequence{ children = {
     r.child{ node = source },
     r.child{ node = target, inputs = { input = source.payload } },
@@ -1425,7 +1424,7 @@ local spread = r.fanout{
   children = { r.child{ node = child } },
 }
 return r.workflow{
-  name = "review", description = "Review",
+  description = "Review",
   main = r.sequence{ children = {
     r.child{ node = source }, r.child{ node = spread },
   } },
@@ -1460,7 +1459,7 @@ local spread = r.fanout{
   children = { r.child{ node = child } },
 }
 return r.workflow{
-  name = "review", description = "Review",
+  description = "Review",
   main = r.sequence{ children = {
     r.child{ node = source }, r.child{ node = spread },
   } },
@@ -1493,7 +1492,7 @@ local inspect = r.command{
   completion = { require = r.completion.approval },
 }
 return r.workflow{
-  name = "review", description = "Review",
+  description = "Review",
   main = r.sequence{ children = {
     r.child{ node = inspect, inputs = { request_text = r.request } },
   } },
@@ -1501,10 +1500,10 @@ return r.workflow{
 "#,
         )
         .unwrap();
-        let yaml: WorkflowDefinitionContent =
+        let mut yaml: WorkflowDefinitionContent =
             releashd::test_support::integration::workflow::parse_workflow_yaml(
                 r#"
-name: review
+
 description: Review
 schemas:
   result:
@@ -1530,6 +1529,7 @@ nodes:
             )
             .unwrap();
 
+        yaml.name = "review".into();
         assert_eq!(loaded.workflow, yaml);
 
         use releashd::test_support::integration::workflow as wf;
@@ -1604,7 +1604,7 @@ local classify = r.command{
 local retry = r.command{ command = "retry" }
 local done = r.command{ command = "done" }
 return r.workflow{
-  name = "review", description = "Review",
+  description = "Review",
   main = r.sequence{ children = {
     r.child{
       node = check,
@@ -1659,12 +1659,12 @@ return r.workflow{
         let directory = TempDir::new().unwrap();
         let source = r#"
 local r = require("releash")
-local f = require("facets")
+
 return r.workflow{
-  name = "review", description = "Review",
+  description = "Review",
   main = r.session{
     provider = r.provider.claude,
-    facets = { instruction = f.instruction.live },
+    facets = { instruction = 'live' },
   },
 }
 "#;
@@ -1707,7 +1707,7 @@ end
 local r = require("releash")
 local component = require("component")
 return r.workflow{
-  name = "review", description = "Review",
+  description = "Review",
   main = r.sequence{ children = {
     r.child{ node = component("one") },
     r.child{ node = component("two") },
@@ -1737,7 +1737,7 @@ for _ = 1, 200000 do
   r.command{ command = "x" }
 end
 return r.workflow{
-  name = "review", description = "Review",
+  description = "Review",
   main = r.sequence{ children = { r.child{ node = r.command{ command = "true" } } } },
 }
 "#,
@@ -1770,7 +1770,7 @@ for i = 1, 5000 do
   inputs["p" .. i] = target
 end
 return r.workflow{
-  name = "review", description = "Review",
+  description = "Review",
   main = r.sequence{ children = { r.child{ node = target, inputs = inputs } } },
 }
 "#,
@@ -1813,7 +1813,7 @@ return r.workflow{
             r#"
 local r = require("releash")
 return r.workflow{
-  name = "review", description = "Review",
+  description = "Review",
   main = r.command{ command = "true" },
 }
 "#,
@@ -1833,16 +1833,16 @@ return r.workflow{
 pub fn test_luaのsession_成果のfieldは辺で参照でき関数として呼ぶと実行エラーになる() {
     // Given
     let source = r#"local r = require('releash')
-local f = require('facets')
+
 local result = r.schema.object{ name = 'result', properties = { child = r.schema.boolean(), check = r.schema.boolean() }, required = {'child','check'} }
-local work = r.session{ name = 'work', provider = r.provider.codex, facets = {policy = f.policy.coding}, artifact = result }
+local work = r.session{ name = 'work', provider = r.provider.codex, facets = {policy = 'coding'}, artifact = result }
 local yes = r.command{ name = 'yes', command = 'true' }
 local no = r.command{ name = 'no', command = 'true' }
 local main = r.sequence{ children = {
   r.child{ node = work, rules = { r.when{ on = r.all{work.child, work.check}, on_true = yes, next = no } } },
   r.child{ node = yes }, r.child{ node = no },
 } }
-return r.workflow{ name = 'fields', description = 'test', main = main }
+return r.workflow{ description = 'test', main = main }
 "#;
     let directory = tempfile::tempdir().unwrap();
     let load = |source: &str| load_lua_workflow("fields.lua", source, directory.path());
@@ -1861,7 +1861,7 @@ pub fn test_luaの完了要求_未知のキーがあれば承認の有無によ�
         "extra = true",
         "require = r.completion.approval, extra = true",
     ] {
-        let source = format!("local r = require('releash')\nreturn r.workflow{{name='shape', description='test', main=r.session{{provider=r.provider.codex, completion={{{fields}}}}}}}");
+        let source = format!("local r = require('releash')\nreturn r.workflow{{description='test', main=r.session{{provider=r.provider.codex, completion={{{fields}}}}}}}");
         // When
         let error = load_unconsumed_source(&source).unwrap_err();
         // Then
@@ -1897,7 +1897,7 @@ pub fn test_lua変換_深いcontractの展開を容量エラーで打ち切る()
     let source = r#"local r=require('releash')
 local item=r.schema.string{}
 for i=1,1000 do item=r.schema.array{items=item} end
-return r.workflow{name='deep',description='test',main=r.command{command='true',artifact=item}}"#;
+return r.workflow{description='test',main=r.command{command='true',artifact=item}}"#;
     // When
     let error = load_unconsumed_source(source).unwrap_err();
     // Then
@@ -1907,15 +1907,12 @@ return r.workflow{name='deep',description='test',main=r.command{command='true',a
 
 #[test]
 pub fn test_lua定義_128キビバイトを超える定義を読み込んで一覧に表示する() {
-    use releashd::test_support::integration::workflow::{
-        WorkflowDefinitionFileQueryService, WorkflowDefinitionQueryService,
-    };
     // Given
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("example.lua");
     let source = format!(
         r#"local r = require('releash')
-return r.workflow{{ name = 'example', description = 'large definition', main = r.sequence{{
+return r.workflow{{ description = 'large definition', main = r.sequence{{
   children = {{ r.child{{ node = r.command{{ name = 'check', command = 'true' }} }} }},
 }} }}
 --{}
@@ -1927,16 +1924,24 @@ return r.workflow{{ name = 'example', description = 'large definition', main = r
     // When
     let loaded =
         releashd::test_support::integration::workflow::load_workflow(&path, tmp.path()).unwrap();
-    let summaries = WorkflowDefinitionFileQueryService::new(tmp.path(), tmp.path())
-        .list_workflows(&[])
+    let data = tempfile::tempdir().unwrap();
+    let read = releashd::test_support::integration::platform::build_workflow_usecase(
+        data.path(),
+        Some(tmp.path().into()),
+    );
+    let summaries = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(read.list_workflow_summaries())
         .unwrap();
-
     // Then
     assert!(source.len() > 128 * 1024);
     assert_eq!(loaded.name, "example");
     let custom: Vec<_> = summaries
         .iter()
-        .filter(|summary| !summary.builtin)
+        .filter_map(|(w, _)| w.content().ok())
+        .filter(|c| c.name == "example")
         .collect();
     assert_eq!(custom.len(), 1);
     assert_eq!(custom[0].name, "example");
@@ -1949,7 +1954,7 @@ pub fn test_lua定義_無名の子の入れ子が展開上限を超えると評�
     let source = r#"local r=require('releash')
 local node=r.command{command='true'}
 for i=1,100 do node=r.sequence{children={r.child{node=node}}} end
-return r.workflow{name='review',description='test',main=node}"#;
+return r.workflow{description='test',main=node}"#;
     // When
     let error = load_unconsumed_source(source).unwrap_err();
     // Then
@@ -1966,7 +1971,7 @@ for i=1,100 do inputs['key'..i]=r.request end
 local child=r.child{node=r.command{command='true'},inputs=inputs}
 local children={}
 for i=1,991 do children[i]=child end
-return r.workflow{name='review',description='test',main=r.sequence{children=children}}"#;
+return r.workflow{description='test',main=r.sequence{children=children}}"#;
     // When
     let error = load_unconsumed_source(source).unwrap_err();
     // Then
@@ -1980,7 +1985,7 @@ fn test_lua契約_名前を付けたオブジェクトを二十段入れ子に�
     let source = r#"local r=require('releash')
 local item=r.schema.string{}
 for i=1,20 do item=r.schema.object{name='level'..i,properties={value=item}} end
-return r.workflow{name='review',description='test',main=r.command{command='true',artifact=item}}"#;
+return r.workflow{description='test',main=r.command{command='true',artifact=item}}"#;
     // When
     let loaded = load_unconsumed_source(source).unwrap();
     // Then
@@ -1993,7 +1998,7 @@ fn test_lua容量制限_名前付き契約を複数の項目で再利用して�
     let source = r#"local r=require('releash')
 local item=r.schema.string{}
 for i=1,20 do item=r.schema.object{name='level'..i,properties={left=item,right=item}} end
-return r.workflow{name='review',description='test',main=r.command{command='true',artifact=item}}"#;
+return r.workflow{description='test',main=r.command{command='true',artifact=item}}"#;
     // When
     let error = load_unconsumed_source(source).unwrap_err();
     // Then
@@ -2013,7 +2018,7 @@ local rule=r.switch{on=judge.exit_code,cases=cases}
 local rules={}
 for i=1,991 do rules[i]=rule end
 local main=r.sequence{children={r.child{node=judge,rules=rules},r.child{node=done}}}
-return r.workflow{name='review',description='test',main=main}"#;
+return r.workflow{description='test',main=main}"#;
     // When
     let error = load_unconsumed_source(source).unwrap_err();
     // Then
@@ -2033,7 +2038,7 @@ local rule=r.when{on=r.all{r.any(terms),judge.ok},on_true=done,next=done}
 local rules={}
 for i=1,981 do rules[i]=rule end
 local main=r.sequence{children={r.child{node=judge,rules=rules},r.child{node=done}}}
-return r.workflow{name='review',description='test',main=main}"#;
+return r.workflow{description='test',main=main}"#;
     // When
     let error = load_unconsumed_source(source).unwrap_err();
     // Then
@@ -2054,7 +2059,7 @@ local child=r.child{node=judge,rules={rule}}
 local children={}
 for i=1,971 do children[i]=child end
 children[972]=r.child{node=done}
-return r.workflow{name='review',description='test',main=r.sequence{children=children}}"#;
+return r.workflow{description='test',main=r.sequence{children=children}}"#;
     // When
     let error = load_unconsumed_source(source).unwrap_err();
     // Then

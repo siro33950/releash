@@ -1,7 +1,7 @@
 use crate::domain::workflow::services::approval_rules;
 use crate::domain::workflow::{
-    ContractType, ExecutionTreeId, NodeDefinitionName, NodeExecutionId, WorkflowDefinitionName,
-    WorkflowError, WorkspaceWorktreePath,
+    ContractType, ExecutionTreeId, NodeDefinitionName, NodeExecutionId, WorkflowError,
+    WorkspaceWorktreePath,
 };
 
 use super::{ApprovalCommand, StartExecutionCommand, SubmitOutputCommand};
@@ -14,7 +14,6 @@ impl WorkflowRuntimeCommandPreflight {
         &self,
         command: &StartExecutionCommand,
     ) -> Result<(), WorkflowError> {
-        WorkflowDefinitionName::new(command.workflow_name.clone())?;
         WorkspaceWorktreePath::new(command.worktree_path.clone())?;
         Ok(())
     }

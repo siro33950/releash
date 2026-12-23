@@ -93,8 +93,12 @@ impl WorkflowReviewAcceptanceHost {
             work.retrying.clone(),
         ));
         let processes = Arc::new(WorkflowNodeProcesses::default());
-        let facets = Arc::new(WorkflowFacetFileRepository::new(workflows_dir.clone()));
+        let facets = Arc::new(WorkflowFacetFileRepository);
         let progress = ExecutionProgressUsecase::new(ExecutionProgressDependencies {
+            origins: crate::domain::workflow::DefinitionOrigins::new(
+                crate::domain::workflow::WorkflowDirectory::new(workflows_dir.clone()),
+                crate::test_support::integration::workflow::builtin_directory(),
+            ),
             retrying: work.retrying.clone(),
             trees: Arc::new(ExecutionTreeFactRepository::new(Some(store.clone()))),
             sessions: sessions.clone(),
@@ -122,7 +126,7 @@ impl WorkflowReviewAcceptanceHost {
                 Arc::new(crate::adaptor::gateway::workspace_state::WorkspaceStateStore::with_store(store.clone())),
                 SqliteWorkspaceTreeRepository::with_reads(execution_reads.clone(), work.failures.clone()), dependencies.state_changes.clone()),
             Arc::new(crate::usecase::agent_session::test_helpers::FixedAvailability { available: true, checks: Default::default() }), facets,
-            Arc::new(WorkflowDefinitionFileRepository::new(workflows_dir.clone(), workflows_dir.clone())), Arc::new(AcceptanceWorktrees)
+            Arc::new(WorkflowDefinitionFileRepository), Arc::new(AcceptanceWorktrees)
         ));
         let repository = Arc::new(LocalAgentSessionRepository::new(store.clone()));
         let lifecycle = Arc::new(ProviderLifecycleUsecase::new(
@@ -172,7 +176,7 @@ impl WorkflowReviewAcceptanceHost {
         let name = format!("review-{}", uuid::Uuid::new_v4());
         std::fs::write(
             self.workflows_dir.join(format!("{name}.yml")),
-            format!("name: {name}\ndescription: test\nnodes:\n{nodes}"),
+            format!("\ndescription: test\nnodes:\n{nodes}"),
         )
         .unwrap();
         self.runtime

@@ -1,4 +1,3 @@
-name: multi-segment-when-missing
 description: nested when reference has a missing field
 schemas:
   output:

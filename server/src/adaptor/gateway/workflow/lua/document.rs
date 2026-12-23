@@ -1,6 +1,6 @@
 use super::super::span_map::{ancestors, child_path, index_path, YamlSpanMap};
 use super::*;
-use crate::usecase::workflow::diagnostic_dto::DiagnosticItem;
+use crate::domain::workflow::value_objects::diagnostic::DiagnosticItem;
 use std::hash::BuildHasher;
 
 impl LuaDocument {
@@ -114,14 +114,12 @@ impl WorkflowGraphBuilder {
         self.schemas.sort_by(|a, b| a.0.cmp(&b.0));
         #[derive(serde::Serialize)]
         struct Document<'a> {
-            name: &'a str,
             description: &'a str,
             #[serde(skip_serializing_if = "Entries::is_empty")]
             schemas: Entries<SchemaDef>,
             nodes: Entries<Value>,
         }
         let yaml = serde_saphyr::to_string(&Document {
-            name: &workflow.name,
             description: &workflow.description,
             schemas: Entries(self.schemas),
             nodes,
@@ -129,7 +127,6 @@ impl WorkflowGraphBuilder {
         .map_err(|e| build_error("WFS010", e.to_string(), None))?;
         Ok(LuaDocument {
             yaml,
-            name: workflow.name,
             node_locations: locations,
             node_paths,
         })

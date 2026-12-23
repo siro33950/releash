@@ -1,15 +1,8 @@
 pub(crate) mod tests {
-    use releashd::test_support::integration::workflow::{
-        FacetFileQueryService, FacetQueryService, NodeKindName,
-    };
-
-    use std::str::FromStr;
+    use releashd::test_support::integration::workflow::NodeKindName;
 
     use releashd::test_support::integration::platform::AppState;
-    use releashd::test_support::integration::workflow::get_facet_inner;
-    use releashd::test_support::integration::workflow::list_facets_inner;
     use releashd::test_support::integration::workflow::register_shared;
-    use releashd::test_support::integration::workflow::FacetKind;
     use releashd::test_support::integration::workflow::WorkflowDefinitionContent as WorkflowDefinitionYaml;
     use std::sync::Arc;
 
@@ -74,106 +67,6 @@ pub(crate) mod tests {
         assert!(!handles_command("get_git_status"));
     }
 
-    //
-    // テンポラリディレクトリ上で検証する。
-
-    const THREE_KINDS: [(&str, &str); 3] = [
-        ("policy", "policies"),
-        ("knowledge", "knowledge"),
-        ("instruction", "instructions"),
-    ];
-
-    /// 3 種それぞれのディレクトリを作成し、各種に既存の非ビルトインキー（"sample-{kind}"）を配置する。
-    fn setup_tmp_facets_base() -> tempfile::TempDir {
-        let tmp = tempfile::TempDir::new().unwrap();
-        for (_kind, dir_name) in THREE_KINDS {
-            let dir = tmp.path().join(dir_name);
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join(format!("sample-{dir_name}.md")), "SAMPLE_BODY").unwrap();
-        }
-        tmp
-    }
-
-    fn key_for(kind: &str) -> String {
-        let (_, dir) = THREE_KINDS.iter().find(|(k, _)| *k == kind).unwrap();
-        format!("sample-{dir}")
-    }
-
-    #[test]
-    pub fn list_facets_inner_reaches_listing_path_for_each_kind() {
-        let tmp = setup_tmp_facets_base();
-        for (kind, _) in THREE_KINDS {
-            let listed = list_facets_inner(kind, tmp.path()).unwrap();
-            assert!(
-                listed.iter().any(|k| k == &key_for(kind)),
-                "list_facets({kind}) must include the seeded key"
-            );
-        }
-    }
-
-    #[test]
-    pub fn list_facets_inner_rejects_unknown_without_io() {
-        let tmp = setup_tmp_facets_base();
-        for bad in ["unknown"] {
-            let result = list_facets_inner(bad, tmp.path());
-            assert!(result.is_err(), "list_facets({bad}) must be rejected");
-        }
-    }
-
-    #[test]
-    pub fn get_facet_inner_reaches_load_path_for_each_kind() {
-        let tmp = setup_tmp_facets_base();
-        for (kind, _) in THREE_KINDS {
-            let body = get_facet_inner(kind, &key_for(kind), tmp.path()).unwrap();
-            assert_eq!(body, "SAMPLE_BODY", "get_facet({kind}) body mismatch");
-        }
-    }
-
-    #[test]
-    pub fn get_facet_inner_rejects_unknown_without_io() {
-        let tmp = setup_tmp_facets_base();
-        for bad in ["unknown"] {
-            let result = get_facet_inner(bad, "sample-policies", tmp.path());
-            assert!(result.is_err(), "get_facet({bad}) must be rejected");
-        }
-    }
-
-    #[test]
-    pub fn list_facet_summaries_inner_lists_for_each_kind() {
-        // Given
-        let tmp = setup_tmp_facets_base();
-        for (kind, _) in THREE_KINDS {
-            // When
-            let summaries = FacetFileQueryService::new(tmp.path())
-                .list_facet_summaries(FacetKind::from_str(kind).unwrap())
-                .unwrap();
-            // Then
-            assert!(
-                summaries.iter().any(|s| s.key == key_for(kind)),
-                "list_facet_summaries({kind}) must include the seeded key"
-            );
-        }
-    }
-
-    #[test]
-    pub fn list_facet_summaries_inner_rejects_unknown_without_io() {
-        // Given
-        let tmp = setup_tmp_facets_base();
-        let bad = "unknown";
-        // When
-        let result = FacetKind::from_str(bad)
-            .and_then(|kind| FacetFileQueryService::new(tmp.path()).list_facet_summaries(kind));
-        // Then
-        assert!(
-            result.is_err(),
-            "list_facet_summaries({bad}) must be rejected"
-        );
-    }
-
-    // ---- duplicate logic tests ----
-    // These test the core duplicate logic using storage/facet/builtin functions directly,
-    // mirroring what the ClientService handlers do inside spawn_blocking.
-
     fn make_test_workflow(name: &str) -> WorkflowDefinitionYaml {
         WorkflowDefinitionYaml {
             name: name.to_string(),
@@ -193,149 +86,6 @@ pub(crate) mod tests {
             entry: "main".to_string(),
         }
     }
-
-    #[test]
-    pub fn duplicate_facet_normal_case() {
-        let tmp = TempDir::new().unwrap();
-        let base_dir = tmp.path();
-        let kind = FacetKind::Policy;
-        releashd::test_support::integration::workflow::save_facet(
-            kind,
-            "source-facet",
-            "# Source Policy\nContent here",
-            base_dir,
-        )
-        .unwrap();
-
-        let new_key = "copied-facet";
-        releashd::test_support::integration::workflow::validate_facet_key(new_key).unwrap();
-
-        let existing =
-            releashd::test_support::integration::workflow::list_facets(kind, base_dir).unwrap();
-        assert!(!existing.contains(&new_key.to_string()));
-
-        let content = releashd::test_support::integration::workflow::load_facet(
-            kind,
-            "source-facet",
-            base_dir,
-        )
-        .unwrap();
-        releashd::test_support::integration::workflow::save_facet(
-            kind, new_key, &content, base_dir,
-        )
-        .unwrap();
-
-        let loaded =
-            releashd::test_support::integration::workflow::load_facet(kind, new_key, base_dir)
-                .unwrap();
-        assert_eq!(loaded, "# Source Policy\nContent here");
-    }
-
-    #[test]
-    pub fn duplicate_facet_rejects_existing_key() {
-        let tmp = TempDir::new().unwrap();
-        let base_dir = tmp.path();
-        let kind = FacetKind::Policy;
-        releashd::test_support::integration::workflow::save_facet(
-            kind, "my-facet", "content", base_dir,
-        )
-        .unwrap();
-
-        let existing =
-            releashd::test_support::integration::workflow::list_facets(kind, base_dir).unwrap();
-
-        // Act: Simulate the duplicate check from the command
-        let new_key = "my-facet";
-        let result: Result<(), String> = if existing.contains(&new_key.to_string()) {
-            Err(format!("ファセット '{new_key}' は既に存在します"))
-        } else {
-            Ok(())
-        };
-
-        // Assert
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("既に存在します"));
-    }
-
-    // ---- Builtin guard tests ----
-
-    // ---- save_workflow rename duplicate check ----
-
-    // ---- save_facet is_new duplicate check ----
-
-    #[test]
-    pub fn save_facet_is_new_rejects_existing_key() {
-        let tmp = TempDir::new().unwrap();
-        let base_dir = tmp.path();
-        let kind = FacetKind::Policy;
-
-        // Create an existing facet
-        releashd::test_support::integration::workflow::save_facet(
-            kind,
-            "existing-facet",
-            "content",
-            base_dir,
-        )
-        .unwrap();
-
-        // Simulate is_new=true with duplicate key
-        let existing =
-            releashd::test_support::integration::workflow::list_facets(kind, base_dir).unwrap();
-
-        // Act: Simulate the is_new duplicate check from the command
-        let is_new = true;
-        let key = "existing-facet";
-        let result: Result<(), String> = if is_new && existing.contains(&key.to_string()) {
-            Err(format!("ファセット '{key}' は既に存在します"))
-        } else {
-            Ok(())
-        };
-
-        // Assert
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("既に存在します"));
-    }
-
-    // ---- delete_workflow builtin guard ----
-
-    // ---- open_workflow_in_editor builtin guard ----
-
-    // ---- duplicate_facet rejects builtin key ----
-
-    #[test]
-    pub fn duplicate_facet_rejects_builtin_key() {
-        let builtin_keys = releashd::test_support::integration::workflow::list_builtin_facet_keys(
-            FacetKind::Policy,
-        );
-        if let Some(key) = builtin_keys.first() {
-            // list_facets includes builtins, so duplicate to a builtin key would be caught
-            // by the existing.contains(&new_key) check
-            assert!(
-                releashd::test_support::integration::workflow::get_builtin_facet(
-                    FacetKind::Policy,
-                    key
-                )
-                .is_some()
-            );
-
-            // Verify list_facets returns builtin keys (which is used for duplicate check)
-            let tmp = TempDir::new().unwrap();
-            let base_dir = tmp.path();
-            let existing = releashd::test_support::integration::workflow::list_facets(
-                FacetKind::Policy,
-                base_dir,
-            )
-            .unwrap();
-            assert!(
-                existing.contains(&key.to_string()),
-                "list_facets should include builtin key '{key}'"
-            );
-        }
-    }
-
-    // ---- save_workflow create/update/rename logic ----
-
-    // ---- [05] read-only Execution 観測 API: ClientService 境界の直接テスト ----
 
     pub(crate) fn make_read_only_app() -> (
         WorkflowTestDependencies,
@@ -453,7 +203,7 @@ pub(crate) mod tests {
                     releashd::test_support::integration::workflow::WorkflowNodeProcesses::default(
                     ),
                 ),
-                releashd::test_support::integration::platform::WorkflowEditorDependencies { settings: Arc::new(releashd::test_support::integration::workflow::NoopEditorSettingsGateway), launcher: Arc::new(releashd::test_support::integration::workflow::NoopEditorLauncherGateway), workflows_dir: data_dir.join("workflows") },
+                releashd::test_support::integration::platform::WorkflowEditorDependencies {builtin_dir:releashd::test_support::integration::workflow::builtin_directory(), settings: Arc::new(releashd::test_support::integration::workflow::NoopEditorSettingsGateway), launcher: Arc::new(releashd::test_support::integration::workflow::NoopEditorLauncherGateway), workflows_dir: data_dir.join("workflows") },
             );
         let workflow_usecase = Arc::new(workflow_usecase);
         let git_host_usecase =
@@ -686,7 +436,7 @@ async fn test_定義フォルダrpc_登録したhandlerがusecaseを呼びフォ
 }
 
 #[tokio::test]
-async fn test_facet編集rpc_正規名だけをdomainの種類へ変換する() {
+async fn test_facet編集rpc_相対パスだけを開く() {
     use releashd::test_support::integration::{client_protocol::wire, transport, workflow};
     // Given
     let (app, data_dir, _store) = tests::make_read_only_app();
@@ -695,16 +445,15 @@ async fn test_facet編集rpc_正規名だけをdomainの種類へ変換する() 
     let mut dispatch = transport::ClientCommandDispatch::new(app.client.daemon.clone());
     workflow::register_shared(&mut dispatch, &app.client);
     // When / Then
-    for kind in ["policy", "policies", "unknown"] {
+    for path in ["policies/custom.md", "../custom.md", "unknown"] {
         let result = dispatch
             .dispatch(wire::command_request::Command::OpenFacetInEditor(
                 wire::OpenFacetInEditorRequest {
-                    kind: Some(kind.into()),
-                    key: Some("custom".into()),
+                    path: Some(path.into()),
                 },
             ))
             .await;
-        if kind == "policy" {
+        if path == "policies/custom.md" {
             assert!(result.is_ok());
         } else {
             assert!(result.is_err());

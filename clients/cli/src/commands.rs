@@ -280,8 +280,31 @@ pub async fn run(dir: &Path, command: TopCommand) -> Result<(String, i32), Conne
     Ok((output, 0))
 }
 
+fn file_label(file: &Value) -> String {
+    format!("{}:{}", text(&file["origin"]), text(&file["path"]))
+}
 fn diagnostics(report: &Value) -> String {
     let mut output = String::new();
+    for workflow in report["workflows"].as_array().into_iter().flatten() {
+        let mut line = format!("workflow {}", text(&workflow["name"]));
+        for file in workflow["files"].as_array().into_iter().flatten() {
+            line.push_str(&format!(" {}", file_label(file)));
+        }
+        for file in workflow["hiddenBy"].as_array().into_iter().flatten() {
+            line.push_str(&format!(" hidden by {}", file_label(file)));
+        }
+        output.push_str(&format!("{line}\n"));
+    }
+    for facet in report["facets"].as_array().into_iter().flatten() {
+        let label = file_label(facet);
+        output.push_str(&format!("facet {} {label}\n", text(&facet["kind"])));
+        if facet["hidden"].is_object() {
+            output.push_str(&format!(
+                "{} hidden by {label}\n",
+                file_label(&facet["hidden"])
+            ));
+        }
+    }
     let mut errors = 0;
     let mut infos = 0;
     if let Some(items) = report["items"].as_array() {
@@ -317,9 +340,12 @@ fn diagnostics(report: &Value) -> String {
                 }
             }
             if let (Some(kind), Some(key)) =
-                (item["facet_kind"].as_str(), item["facet_key"].as_str())
+                (item["facet_kind"].as_str(), item["facet_path"].as_str())
             {
                 targets.push(format!("facet={kind}/{key}"));
+            }
+            if item["file"].is_object() {
+                targets.push(file_label(&item["file"]));
             }
             let target = if targets.is_empty() {
                 String::new()

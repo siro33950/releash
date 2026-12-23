@@ -39,6 +39,13 @@ impl crate::domain::workflow::ManagedWorktreeService for ConfiguredWorktreeGatew
 }
 
 pub fn parse_workflow_yaml(source: &str) -> Result<WorkflowDefinitionContent, serde_saphyr::Error> {
-    serde_saphyr::from_str::<super::schema::WorkflowDefinitionYaml>(source)
-        .map(super::schema::WorkflowDefinitionYaml::into_content)
+    let (name, source) = source
+        .trim_start()
+        .strip_prefix("name: ")
+        .and_then(|s| s.split_once('\n'))
+        .unwrap_or(("workflow", source));
+    serde_saphyr::from_str::<super::schema::WorkflowDefinitionYaml>(source).map(|mut definition| {
+        definition.name = name.to_owned();
+        definition.into_content()
+    })
 }

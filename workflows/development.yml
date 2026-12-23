@@ -1,4 +1,3 @@
-name: development
 description: 依頼を分析し、必要な工程を選んで実行する。
 schemas:
   check:
@@ -173,7 +172,7 @@ nodes:
     - goal
     session:
       facets:
-        instruction: builtin-analyze
+        instruction: facets/instructions/builtin-analyze.md
       lifetime: singleton
       permission: read-only
       provider: claude
@@ -190,7 +189,7 @@ nodes:
     - question
     session:
       facets:
-        instruction: builtin-investigate
+        instruction: facets/instructions/builtin-investigate.md
       permission: read-only
       provider: claude
   choose-design:
@@ -207,7 +206,7 @@ nodes:
     - evidence
     session:
       facets:
-        instruction: builtin-design
+        instruction: facets/instructions/builtin-design.md
       lifetime: singleton
       permission: read-only
       provider: claude
@@ -228,7 +227,7 @@ nodes:
     - design
     session:
       facets:
-        instruction: builtin-plan
+        instruction: facets/instructions/builtin-plan.md
       lifetime: singleton
       permission: read-only
       provider: claude
@@ -240,8 +239,8 @@ nodes:
     - findings
     session:
       facets:
-        instruction: builtin-implement
-        policy: coding
+        instruction: facets/instructions/builtin-implement.md
+        policy: facets/policies/coding.md
       lifetime: singleton
       permission: auto
       provider: claude
@@ -252,7 +251,7 @@ nodes:
     - criteria
     session:
       facets:
-        instruction: builtin-verify
+        instruction: facets/instructions/builtin-verify.md
       permission: auto
       provider: claude
   correctness:
@@ -262,7 +261,7 @@ nodes:
     - plan
     session:
       facets:
-        instruction: builtin-correctness
+        instruction: facets/instructions/builtin-correctness.md
       permission: read-only
       provider: claude
   accept:
@@ -290,7 +289,7 @@ nodes:
     - goal
     session:
       facets:
-        instruction: builtin-verify
+        instruction: facets/instructions/builtin-verify.md
       permission: auto
       provider: claude
   choose-correctness:
@@ -306,7 +305,7 @@ nodes:
     - goal
     session:
       facets:
-        instruction: builtin-correctness
+        instruction: facets/instructions/builtin-correctness.md
       permission: read-only
       provider: claude
   finish:

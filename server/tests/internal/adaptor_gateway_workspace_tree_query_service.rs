@@ -1631,6 +1631,7 @@ pub async fn test_sessionタブ詳細_id所在から名前と一覧と同じ色�
             releashd::test_support::integration::workspace::ExecutionReads::new(store),
             None,
             None,
+            releashd::test_support::integration::workflow::builtin_directory(),
         );
     // When
     failures.observe(

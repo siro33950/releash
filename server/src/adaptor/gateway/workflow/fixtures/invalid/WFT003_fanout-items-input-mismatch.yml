@@ -1,4 +1,3 @@
-name: fanout-items-input-mismatch
 description: literal fanout items must match child input
 schemas:
   target:

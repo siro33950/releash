@@ -1,4 +1,3 @@
-name: nested-fanout-child
 description: fanout can reference a composite as its child
 nodes:
   main:

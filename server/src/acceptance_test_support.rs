@@ -55,6 +55,12 @@ pub fn build_client_dependencies(
     }
 }
 
+#[cfg(feature = "test-support")]
+pub fn builtin_directory() -> std::path::PathBuf {
+    crate::infrastructure::platform::data_dir::builtin_directory(&std::env::current_exe().unwrap())
+}
+
+#[cfg(feature = "test-support")]
 pub fn workflow_read(
     execution_reads: Arc<crate::adaptor::gateway::workspace_tree::execution_reads::ExecutionReads>,
     workflows_dir: Option<std::path::PathBuf>,
@@ -67,9 +73,11 @@ pub fn workflow_read(
         execution_reads,
         None,
         workflows_dir,
+        builtin_directory(),
     )
 }
 
+#[cfg(feature = "test-support")]
 pub fn workflow_services(
     store: Arc<crate::adaptor::gateway::local_event_store::LocalEventStore>,
     workflows_dir: Option<std::path::PathBuf>,
