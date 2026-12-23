@@ -119,6 +119,7 @@ PR と main push の CI は `nx show projects --affected` で変更の影響を�
 各集約 job は `plan` とそのグループの全チェックの成功を要求し、失敗・キャンセル・job のスキップを通さない。
 変更対象外の検証も同じチェック名を作り、Linux runner で実行ステップを省略する。変更判定の失敗は各集約 job で止める。
 macos は macOS runner、それ以外は Linux runner で実行する。
+`CI` と `Nightly` が runner の割り当て失敗だけで落ちた場合は、`Rerun unacquired jobs` が落ちた job を最長 5 時間再実行する。検証の失敗が混ざる場合は再実行しない。
 cli の `test-integration` と `test-behavior` は、macOS 限定のテストを含むため、macOS runner でも実行する。
 
 | プロジェクト | target |
