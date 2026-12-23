@@ -33,35 +33,7 @@ Releash には builtin の workflow と facet が組み込まれています。
   - facet: builtin と同じパスのファイル。`facets/policies/coding.md` を置くと、builtin の workflow が参照する `facets/policies/coding.md` も、置いたファイルの本文になります。
 - 代わりに使われなくなった builtin は、一覧と診断の結果に、優先されたファイルとともに示されます。
 
-## 既存の定義の書き換え
-
-`name` を持つ定義と、facet を key で参照する定義は、次のように書き換えると起動できます。
-
-1. ファイル名を、起動に使う workflow 名に合わせます。定義の `name` とファイル名が違う場合は、ファイル名のほうを変えます。
-2. 下の表に従って、定義を書き換えます。
-3. `releash workflow diagnostics` を実行し、`error` が無いことを確認します。
-
-| 形式 | 書き換える箇所 | 書き換えた後 |
-| --- | --- | --- |
-| YAML | 最上位の `name` と `builtin` | 行を消す |
-| YAML | `policy: reviewing` のような key | `policy: facets/policies/reviewing.md` のようなパス。`knowledge` と `instruction` も同じ |
-| Lua | `r.workflow{}` の `name` | 引数を消す |
-| Lua | `local f = require("facets")` | 行を消す |
-| Lua | `f.policy.reporting` のような値 | `"facets/policies/reporting.md"` のような文字列。`knowledge` は文字列のリスト |
-
-Node と Contract の `name`（`r.session{ name = ... }` など）は、そのまま残します。
-
-パスは、参照する facet のファイルがある場所で決まります。
-
-| facet のファイル | 書くパス |
-| --- | --- |
-| workflows ディレクトリの `facets/policies/mine.md` | `facets/policies/mine.md` |
-| workflows ディレクトリの `policies/mine.md` | `policies/mine.md`。ファイルを動かす必要はない |
-| builtin の policy `reviewing` | `facets/policies/reviewing.md`。builtin の facet は `facets/policies/`、`facets/knowledge/`、`facets/instructions/` にある |
-
-builtin の facet を差し替えるために `policies/coding.md` を置いていた場合は、`facets/policies/coding.md` へ移します。builtin とパスが違うファイルは、builtin の代わりに使われません。
-
-### 書き換えた後の配置と定義
+### 配置と定義の例
 
 YAML の `review-diff` と Lua の `write-report` を、次のように置きます。
 

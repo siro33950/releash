@@ -71,7 +71,8 @@ schemas:
 | `nodes` | map | 必須 | Node 名 → Node。`main` が必要 |
 
 - workflow の名前は、拡張子を除いたファイル名です。定義の中には書きません。
-- 上の表にない field を書くと `WFS002` になります。`name` と `builtin` も同じです。`name` を持つ定義は、[既存の定義の書き換え](./common.md#既存の定義の書き換え) に従って書き換えてください。
+- 上の表にない field を書くと `WFS002` になります。`name` と `builtin` も同じです。
+- [既存の定義をファイル名とパスに移行する手順](./migrate-facet-paths.md)
 
 ## nodes
 

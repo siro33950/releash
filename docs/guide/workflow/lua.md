@@ -156,7 +156,8 @@ return r.workflow{
 | `description` | string | 必須 | 一覧に表示する説明 |
 | `main` | Node | 必須 | 実行を始める Node。`main` という名前で読み込まれる |
 
-- workflow の名前は、拡張子を除いたファイル名です。`name` や `builtin` を渡すと `WFS002` です。`name` を渡している定義は、[既存の定義の書き換え](./common.md#既存の定義の書き換え) に従って書き換えてください。
+- workflow の名前は、拡張子を除いたファイル名です。`name` や `builtin` を渡すと `WFS002` です。
+- [既存の定義をファイル名とパスに移行する手順](./migrate-facet-paths.md)
 
 ## r.session
 
