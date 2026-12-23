@@ -707,6 +707,14 @@ impl AgentSession {
         TerminalSurfaceOwner::session_from_validated(self.workspace.clone(), &self.id)
     }
 
+    /// provider の会話 ID と会話ファイルのパスを、この AgentSession に関連付ける。
+    ///
+    /// 会話 ID が未記録なら、会話 ID と `transcript_ref` を記録して `ProviderSessionAssociated` を出す。
+    /// 会話 ID が記録済みのものと同じで、パスが未記録のところに `transcript_ref` が付くときも、パスを記録して
+    /// `ProviderSessionAssociated` を出す。この場合の `ProviderSessionAssociated` は、新しい会話 ID の
+    /// 関連付けではない。
+    /// 会話 ID が同じで、`transcript_ref` が無いか、記録済みのパスと同じなら、何も変えずに `AlreadyApplied` を返す。
+    /// 記録済みと違う会話 ID、記録済みと違うパス、空の値は失敗にする。
     pub fn associate_provider_session(
         &mut self,
         provider_session_id: impl Into<String>,

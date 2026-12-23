@@ -1465,6 +1465,44 @@ pub async fn test_agent_session_repository_resumeとarchiveとrestoreを行と�
 }
 
 #[tokio::test]
+pub async fn test_会話の関連付け_後からパスを保存しても所有の記録は増えない() {
+    // Given
+    let directory = TempDir::new().unwrap();
+    let store = open_store(&directory);
+    let repository = new_repository(&store);
+    let session = standalone_session("session", "/repo", ProviderKind::Codex);
+    let mut session = repository.create(session, "create").await.unwrap();
+    session
+        .session_mut()
+        .associate_provider_session("conversation", None)
+        .unwrap();
+    let mut session = repository.save(session, "associate").await.unwrap();
+
+    // When
+    let path = Some("/codex/rollout.jsonl");
+    session
+        .session_mut()
+        .associate_provider_session("conversation", path)
+        .unwrap();
+    repository.save(session, "add-path").await.unwrap();
+
+    // Then
+    let restored = repository.find("session").await.unwrap().unwrap();
+    assert_eq!(restored.session().transcript_ref(), path);
+    let ownership = store
+        .load_stream(
+            releashd::test_support::integration::platform::LoadStreamRequest {
+                stream_id: ownership_stream(ProviderKind::Codex, "conversation"),
+                after: None,
+                limit: 1,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(ownership.head.value(), 1);
+}
+
+#[tokio::test]
 pub async fn test_agent_session_repository同じprovider_session_idの同時所有を原子的に拒否する() {
     let directory = TempDir::new().unwrap();
     let store = open_store(&directory);
