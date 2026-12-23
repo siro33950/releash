@@ -182,18 +182,23 @@ async fn test_生payload受付_信号を既存入口へ渡しsubagentと解釈�
         Some("provider-session")
     );
     let revision = sessions.stored.lock().unwrap().revision();
-    let ingress = make_ingress(Arc::new(PayloadInterpreter {
-        calls: Mutex::new(Vec::new()),
-        result: Ok(Parsed::Subagent),
-    }));
-    let (result, started) = ingress
-        .receive_payload(&slot, armed.capability(), input())
-        .await
-        .unwrap();
-    assert_eq!(
-        (result, started),
-        (ProviderLifecycleIngressResult::Ignored, false)
-    );
+    for ignored in [Parsed::Subagent, Parsed::SessionStartWithoutTranscript] {
+        // Given
+        let ingress = make_ingress(Arc::new(PayloadInterpreter {
+            calls: Mutex::new(Vec::new()),
+            result: Ok(ignored),
+        }));
+        // When
+        let (result, started) = ingress
+            .receive_payload(&slot, armed.capability(), input())
+            .await
+            .unwrap();
+        // Then
+        assert_eq!(
+            (result, started),
+            (ProviderLifecycleIngressResult::Ignored, false)
+        );
+    }
     for failure in [
         ProviderPayloadError::InvalidPayload,
         ProviderPayloadError::UnsupportedEvent("unknown".into()),
@@ -397,7 +402,7 @@ async fn test_使用率監視_受理したcodexの開始時刻から現行bindin
                 ProviderKind::Codex,
                 scope.clone(),
                 "provider-session",
-                None,
+                Some("/provider/rollout.jsonl"),
             )
             .unwrap(),
         )),
@@ -533,7 +538,7 @@ async fn test_使用率読取失敗_session開始は読取を待たず適用し�
                 ProviderKind::Codex,
                 scope.clone(),
                 "provider-session",
-                None,
+                Some("/provider/rollout.jsonl"),
             )
             .unwrap(),
         )),
@@ -752,7 +757,7 @@ async fn test_使用率監視_hook保存失敗後の再送で欠けた観測を�
                 ProviderKind::Codex,
                 scope.clone(),
                 "provider-session",
-                None,
+                Some("/provider/rollout.jsonl"),
             )
             .unwrap(),
         )),

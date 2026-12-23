@@ -484,6 +484,7 @@ pub mod process {
 pub mod providers {
     pub use crate::adaptor::gateway::provider_lifecycle::LocalProviderPayloadInterpreter;
     pub use crate::usecase::provider_lifecycle::ingress::ProviderPayloadInput;
+    pub use crate::usecase::provider_lifecycle::ingress::ProviderPayloadReceiver;
 
     pub use crate::acceptance_test_support::write_hook_failure;
     pub use crate::adaptor::gateway::provider_lifecycle::credential_gateway_impl::LocalProviderLifecycleCredentialGateway;

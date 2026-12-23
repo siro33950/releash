@@ -107,7 +107,7 @@ fn test_providerライフサイクル登録_同一slotの再起動が旧binding�
             ProviderKind::Codex,
             scope("agent-session-previous"),
             "provider-session-previous",
-            None,
+            Some("/provider/rollout.jsonl"),
         )
         .unwrap(),
     );

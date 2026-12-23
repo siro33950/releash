@@ -267,7 +267,7 @@ fn test_providerライフサイクル受信_bindingとproviderとscopeの不一�
         ProviderKind::Codex,
         scope("agent-session-1"),
         "provider-session-1",
-        None,
+        Some("/provider/rollout.jsonl"),
     )
     .unwrap();
     let wrong_scope = ProviderLifecycleSignal::session_started(
@@ -336,17 +336,17 @@ fn test_providerライフサイクル受信_stop_failureはstopへ変換しな�
 
 #[test]
 fn test_providerライフサイクル受信_null_transcriptは後から補完でき確定後の差し替えは拒否する() {
-    let mut binding = binding(ProviderKind::Codex);
+    let mut binding = binding(ProviderKind::Claude);
     let without_transcript = ProviderLifecycleSignal::session_started(
         "binding-1",
-        ProviderKind::Codex,
+        ProviderKind::Claude,
         scope("agent-session-1"),
         "provider-session-1",
         None,
     )
     .unwrap();
     binding.observe(without_transcript);
-    let with_transcript = stop(ProviderKind::Codex);
+    let with_transcript = stop(ProviderKind::Claude);
 
     let accepted = binding.observe(with_transcript);
 
@@ -366,7 +366,7 @@ fn test_providerライフサイクル受信_null_transcriptは後から補完で
 
     let conflicting = ProviderLifecycleSignal::stop_observed(
         "binding-1",
-        ProviderKind::Codex,
+        ProviderKind::Claude,
         scope("agent-session-1"),
         "provider-session-1",
         Some("provider://transcript/2"),
@@ -416,7 +416,7 @@ fn test_providerライフサイクル再生_利用不能の報告はbindingの�
         ProviderLifecycleEvent::SessionAssociated {
             binding_id: "binding-1".to_string(),
             provider_session_id: "provider-session-1".to_string(),
-            transcript_ref: None,
+            transcript_ref: Some("provider://transcript/1".to_string()),
         },
     ];
 
@@ -433,7 +433,7 @@ fn test_providerライフサイクル再生_session関連付け後の利用不�
         ProviderLifecycleEvent::SessionAssociated {
             binding_id: "binding-1".to_string(),
             provider_session_id: "provider-session-1".to_string(),
-            transcript_ref: None,
+            transcript_ref: Some("provider://transcript/1".to_string()),
         },
         ProviderLifecycleEvent::LifecycleUnavailable {
             binding_id: "binding-1".to_string(),

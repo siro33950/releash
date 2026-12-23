@@ -32,7 +32,7 @@ pub(crate) fn parse_provider_payload(
 
     let signal = match (provider, payload.hook_event_name.as_str()) {
         (ProviderKind::Claude | ProviderKind::Codex, "SessionStart") => {
-            ProviderLifecycleSignal::session_started(
+            return ProviderPayloadInterpretation::session_start(
                 binding_id,
                 provider,
                 scope,

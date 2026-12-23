@@ -5,7 +5,9 @@ use super::*;
 use crate::domain::agent_session::test_helpers::launch_with_options;
 use crate::domain::agent_session::AgentSessionActivity;
 use crate::domain::agent_session::{InitialSessionLaunch, ProviderSessionLaunchError};
-use crate::domain::provider_lifecycle::{ProviderKind, ProviderLifecycleSignalKind};
+use crate::domain::provider_lifecycle::{
+    ProviderKind, ProviderLifecycleSignalKind, ProviderPayloadInterpretation,
+};
 
 #[test]
 fn test_provider信号変換_claude_payloadを正確なdomain_signalへ変換する() {
@@ -73,10 +75,7 @@ fn test_provider信号変換_claude_subagent_payloadをroot_signalとして変�
     )
     .unwrap();
 
-    assert_eq!(
-        interpretation,
-        crate::domain::provider_lifecycle::ProviderPayloadInterpretation::Subagent
-    );
+    assert_eq!(interpretation, ProviderPayloadInterpretation::Subagent);
 }
 
 #[test]
@@ -192,10 +191,7 @@ fn test_provider信号変換_claudeの追加eventでもsubagentを除外する()
     )
     .unwrap();
 
-    assert_eq!(
-        result,
-        crate::domain::provider_lifecycle::ProviderPayloadInterpretation::Subagent
-    );
+    assert_eq!(result, ProviderPayloadInterpretation::Subagent);
 }
 
 #[test]
@@ -228,26 +224,24 @@ fn test_provider信号変換_claude_stop_failureを診断にしてstopへ変換�
 
 #[test]
 fn test_provider信号変換_codexのnullable_transcriptを変換し未知eventを拒否する() {
-    let session_start = parse_signal(
-        ProviderKind::Codex,
-        "binding-1",
-        scope(),
-        br#"{
+    // Given
+    let payload = br#"{
             "session_id":"codex-session-1",
             "transcript_path":null,
             "cwd":"/workspace",
             "hook_event_name":"SessionStart",
             "model":"gpt-5",
             "source":"startup"
-        }"#,
-    )
-    .unwrap();
+        }"#;
+
+    // When
+    let session_start =
+        parse_provider_payload(ProviderKind::Codex, "binding-1", scope(), payload).unwrap();
+
+    // Then
     assert_eq!(
-        session_start.into_kind(),
-        ProviderLifecycleSignalKind::SessionStarted {
-            provider_session_id: "codex-session-1".to_string(),
-            transcript_ref: None,
-        }
+        session_start,
+        ProviderPayloadInterpretation::SessionStartWithoutTranscript
     );
 
     let stop = parse_signal(
@@ -491,10 +485,9 @@ fn parse_signal(
     crate::domain::provider_lifecycle::ProviderPayloadError,
 > {
     match parse_provider_payload(provider, binding_id, scope, payload)? {
-        crate::domain::provider_lifecycle::ProviderPayloadInterpretation::Signal(signal) => {
-            Ok(signal)
-        }
-        crate::domain::provider_lifecycle::ProviderPayloadInterpretation::Subagent => {
+        ProviderPayloadInterpretation::Signal(signal) => Ok(signal),
+        ProviderPayloadInterpretation::Subagent
+        | ProviderPayloadInterpretation::SessionStartWithoutTranscript => {
             panic!("expected root signal")
         }
     }
