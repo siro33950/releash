@@ -39,7 +39,7 @@ pub(crate) use provider_launch_gateway::{
     PreparedProviderLaunch, ProviderAgentLaunchGateway, ProviderAgentLaunchGatewayError,
 };
 pub(crate) use provider_session_ownership::{
-    ProviderSessionOwnership, ProviderSessionOwnershipEvent,
+    ProviderSessionOwnership, ProviderSessionOwnershipClaimOutcome, ProviderSessionOwnershipEvent,
 };
 pub(crate) use provider_session_title_cadence::{
     should_read_provider_session_title, PROVIDER_SESSION_TITLE_TICK_INTERVAL,

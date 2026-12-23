@@ -20,7 +20,7 @@ use crate::domain::agent_session::services::SessionExecutionContext;
 use crate::domain::agent_session::{AcceptedActivityObservation, SessionActivityRecording};
 use crate::domain::agent_session::{
     AgentSessionHistoryGatewayError, AgentSessionOwnershipQuery, ProviderSessionOwnership,
-    ProviderSessionOwnershipEvent,
+    ProviderSessionOwnershipClaimOutcome, ProviderSessionOwnershipEvent,
 };
 use crate::domain::local_event::{
     AgentSessionRemovalMutation, CommitBatchError, CommitIdentity, CommitOperationKind,
@@ -364,26 +364,26 @@ impl LocalAgentSessionRepository {
         &self,
         session: &AgentSession,
         provider_session_id: &str,
-    ) -> Result<OwnershipClaim, AgentSessionRepositoryError> {
+    ) -> Result<Option<OwnershipClaim>, AgentSessionRepositoryError> {
         let key = ownership_storage_key(session.provider(), provider_session_id);
         let (mut ownership, previous_revision) = self
             .load_ownership(&key, session.provider(), provider_session_id)
             .await?;
-        if ownership.agent_session_id() == Some(session.id()) {
-            return Err(AgentSessionRepositoryError::InvalidRequest);
-        }
-        ownership.claim(session.id()).map_err(|owned| {
+        let outcome = ownership.claim(session.id()).map_err(|owned| {
             AgentSessionRepositoryError::ProviderSessionAlreadyOwned {
                 agent_session_id: owned.agent_session_id,
             }
         })?;
-        let events = ownership.take_uncommitted_events();
+        let events = match outcome {
+            ProviderSessionOwnershipClaimOutcome::AlreadyClaimed => return Ok(None),
+            ProviderSessionOwnershipClaimOutcome::Claimed => ownership.take_uncommitted_events(),
+        };
         let next_revision = previous_revision
             .checked_add(
                 u64::try_from(events.len()).map_err(|_| AgentSessionRepositoryError::Corrupt)?,
             )
             .ok_or(AgentSessionRepositoryError::Corrupt)?;
-        Ok(OwnershipClaim {
+        Ok(Some(OwnershipClaim {
             key,
             stream: ownership_stream(session.provider(), provider_session_id)?,
             record: ProviderSessionOwnershipProjectionRecord {
@@ -394,7 +394,7 @@ impl LocalAgentSessionRepository {
             events,
             previous_revision,
             next_revision,
-        })
+        }))
     }
 }
 
@@ -866,17 +866,17 @@ impl ProviderSessionStartTransaction for LocalAgentSessionRepository {
             return Err(AgentSessionRepositoryError::InvalidRequest);
         }
         let location = self.recording_location(session.tree_location()).await?;
-        // provider session の新規関連付けは所有権の CAS を先に通す。
-        let claimed_provider_session_id = pending.iter().find_map(|event| match event {
+        // 会話 ID の関連付けを保存する前に所有を求める。同じ AgentSession が所有していれば所有の記録は足さない。
+        let associated_provider_session_id = pending.iter().find_map(|event| match event {
             AgentSessionLifecycleEvent::ProviderSessionAssociated {
                 provider_session_id,
                 ..
             } => Some(provider_session_id.clone()),
             _ => None,
         });
-        let ownership = match &claimed_provider_session_id {
+        let ownership = match &associated_provider_session_id {
             Some(provider_session_id) => {
-                Some(self.claim_ownership(&session, provider_session_id).await?)
+                self.claim_ownership(&session, provider_session_id).await?
             }
             None => None,
         };
@@ -893,7 +893,7 @@ impl ProviderSessionStartTransaction for LocalAgentSessionRepository {
         if let Err(error) = commit_result {
             // CAS 敗北は勝者を読み直し、所有者付きの決定的な拒否として返す。
             if matches!(error, AgentSessionRepositoryError::Conflict) {
-                if let Some(provider_session_id) = &claimed_provider_session_id {
+                if let Some(provider_session_id) = &associated_provider_session_id {
                     let (current, _) = self
                         .load_ownership(
                             &ownership_storage_key(session.provider(), provider_session_id),

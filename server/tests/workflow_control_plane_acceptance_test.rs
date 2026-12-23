@@ -137,11 +137,10 @@ async fn receive_until_all(
     output
 }
 
-async fn send_hook(
+fn write_hook(
     host: &WorkflowControlPlaneAcceptanceHost,
-    terminal: &mut TerminalSurfaceWireAttachment,
     owner: &TerminalSurfaceOwnerV1,
-    payload: serde_json::Value,
+    payload: &serde_json::Value,
 ) {
     host.terminal()
         .write(
@@ -149,6 +148,15 @@ async fn send_hook(
             &format!("releash-fixture-hook-json:{payload}\r"),
         )
         .unwrap();
+}
+
+async fn send_hook(
+    host: &WorkflowControlPlaneAcceptanceHost,
+    terminal: &mut TerminalSurfaceWireAttachment,
+    owner: &TerminalSurfaceOwnerV1,
+    payload: serde_json::Value,
+) {
+    write_hook(host, owner, &payload);
     // node を終端させる Stop では、commit 後の停止 effect が結果行の出力より先に
     // PTY を閉じることがある。terminal の終了通知を commit 完了の証拠として扱う。
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -450,6 +458,147 @@ async fn test_fanout_受理した33個sessionは同一worktreeで全て起動す
     assert!(!serialized_log.contains("kind=total_cap"));
 
     host.shutdown().await.unwrap();
+}
+
+async fn assert_hook_accepted(terminal: &mut TerminalSurfaceWireAttachment) {
+    // fixture は RPC の失敗と拒否を stderr に出し、どちらも正常終了する。
+    let accepted = agent_tui_fixture::FixtureLifecycleCommandResult {
+        exit_code: 0,
+        stdout: "{}".into(),
+        stderr: String::new(),
+    };
+    let expected = format!(
+        "{}{}",
+        agent_tui_fixture::LIFECYCLE_COMMAND_RESULT_PREFIX,
+        serde_json::to_string(&accepted).unwrap()
+    );
+    receive_until(terminal, &expected).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_会話の再開_パスが加わった開始通知とパスありなしの終了通知に受理結果を返す() {
+    for stop_with_path in [true, false] {
+        // Given
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().to_str().unwrap();
+        let host = host(root.path(), 4);
+        let session = host
+            .launch_manual_agent_session(path, AcceptanceProvider::Codex, "resume-hook")
+            .await
+            .unwrap();
+        let target = owner(path, &session);
+        let mut terminal = host
+            .terminal()
+            .subscribe("initial".into(), target.clone())
+            .await
+            .unwrap();
+        receive_until(&mut terminal, "codex-workflow-fixture 日本語").await;
+        let mut payload = serde_json::json!({
+            "hook_event_name": "SessionStart", "session_id": "provider-session-1"
+        });
+        write_hook(&host, &target, &payload);
+        assert_hook_accepted(&mut terminal).await;
+        host.archive_agent_session(&session).await.unwrap();
+        host.restore_agent_session(&session).await.unwrap();
+
+        // When
+        host.resume_session_node(&session).await.unwrap();
+        let mut resumed = host
+            .terminal()
+            .subscribe("resumed".into(), target.clone())
+            .await
+            .unwrap();
+        host.terminal()
+            .write(target.clone(), "after-resume\r")
+            .unwrap();
+        receive_until(&mut resumed, "received-0:after-resume").await;
+
+        payload["transcript_path"] = "provider://fixture/provider-session-1".into();
+        write_hook(&host, &target, &payload);
+
+        // Then
+        assert_hook_accepted(&mut resumed).await;
+
+        // When
+        payload["hook_event_name"] = "Stop".into();
+        if !stop_with_path {
+            payload.as_object_mut().unwrap().remove("transcript_path");
+        }
+        write_hook(&host, &target, &payload);
+
+        // Then
+        assert_hook_accepted(&mut resumed).await;
+        host.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_会話の再開_開始通知でパスが加わるとstopのパスの有無によらず提出済みnodeが完了する() {
+    for stop_with_path in [true, false] {
+        // Given
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().to_str().unwrap();
+        let host = host(root.path(), 8);
+        let id = host
+            .start_auto_chain_workflow(path, AcceptanceProvider::Codex)
+            .await
+            .unwrap();
+        let session = wait_for_leaf_session_attachment(&host, &id, 0).await;
+        let first = leaf_nodes(&host.execution(&id).await.unwrap().unwrap())[0].clone();
+        let target = owner(path, &session);
+        let mut terminal = host
+            .terminal()
+            .subscribe("initial".into(), target.clone())
+            .await
+            .unwrap();
+        receive_until(&mut terminal, "codex-workflow-fixture 日本語").await;
+        let conversation = "provider-session-1";
+        write_hook(
+            &host,
+            &target,
+            &serde_json::json!({
+                "hook_event_name": "SessionStart", "session_id": conversation
+            }),
+        );
+        assert_hook_accepted(&mut terminal).await;
+        host.submit(&first.id).await.unwrap();
+        host.terminal().kill(target.clone()).unwrap();
+        assert_eq!(host.active_provider_process_count(), 0);
+
+        // When
+        host.resume_session_node(&first.id).await.unwrap();
+        let mut resumed = host
+            .terminal()
+            .subscribe("resumed".into(), target.clone())
+            .await
+            .unwrap();
+        host.terminal()
+            .write(target.clone(), "after-resume\r")
+            .unwrap();
+        receive_until(&mut resumed, "received-0:after-resume").await;
+        associate_provider_session(&host, &mut resumed, &target, conversation).await;
+        if stop_with_path {
+            emit_provider_stop(&host, &mut resumed, &target, conversation).await;
+        } else {
+            send_hook(
+                &host,
+                &mut resumed,
+                &target,
+                serde_json::json!({
+                    "hook_event_name": "Stop", "session_id": conversation
+                }),
+            )
+            .await;
+        }
+
+        // Then
+        let advanced = wait_for_node_count(&host, &id, 3).await;
+        let leaves = leaf_nodes(&advanced);
+        assert_eq!(leaves[0].id, first.id);
+        assert_eq!(leaves[0].status, AcceptanceNodeExecutionStatus::Completed);
+        assert_eq!(leaves[1].status, AcceptanceNodeExecutionStatus::Running);
+        host.shutdown().await.unwrap();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
