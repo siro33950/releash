@@ -1526,7 +1526,9 @@ message MapListstring {
   map<string, Liststring> entries = 1;
 }
 
+// 次のページは notion-tasks に cursor=<next_cursor> を渡して購読する。
 message NotionTaskPageView {
+  optional string next_cursor = 3;
   optional ListNotionTaskView tasks = 1 [json_name = "tasks", (json_required) = true];
   optional bool has_more = 2 [json_name = "has_more", (json_required) = true];
 }
@@ -2097,15 +2099,30 @@ message ListWorkspaceRepositoryList {
   repeated WorkspaceRepositoryList items = 1;
 }
 
-// Issue の一覧。購読の対象 `issues` で届く。
-// 購読の引数は、Repository の path に続けて、`label=<Label の名前>`、`milestone=<Milestone の名前>`、
-// `search=<検索語>` のうち指定するものを並べる。検索語は、タイトルか `#<番号>` に含むものを選ぶ。
-// `labels` と `milestones` は、絞り込む前の Issue から求めた絞り込みの選択肢。
+// Repository の open の Issue の一覧。購読の対象 `issues` で届く。
+// 購読の引数は、Repository の path、件数に続けて、`label=<Label の名前>`、`milestone=<Milestone の名前>`、
+// `search=<検索語>` のうち指定するものを並べる。
+// `issues` は、指定に合う open の Issue を作成日時の新しい順に並べた一覧の、指定位置からその件数までである。
+// 検索語が `#` に数字を続けたものか数字だけのときは、その番号の Issue を選ぶ。
+// それ以外のときは、GitHub の検索でタイトルが検索語に一致する Issue を選ぶ。
+// 次のページは cursor=<next_cursor> を引数に加えて購読する。
 message IssuesSnapshot {
-  repeated string labels = 3;
-  repeated string milestones = 4;
+  reserved 3, 4;
+  reserved "labels", "milestones";
   optional ListIssueInfoDto issues = 1;
   optional string read_error = 2;
+  // その件数の先に、指定に合う Issue がまだあるか。
+  bool has_more = 5;
+  optional string next_cursor = 6;
+}
+
+// Repository の Issue の絞り込みの選択肢。購読の対象 `issue-options` で届く。引数は Repository の path。
+message IssueOptionsSnapshot {
+  // Repository の Label の名前の全部。名前の順に並ぶ。
+  repeated string labels = 1;
+  // Repository の open の Milestone の名前の全部。名前の順に並ぶ。
+  repeated string milestones = 2;
+  optional string read_error = 3;
 }
 
 message NotionReadFailure {
@@ -2284,6 +2301,7 @@ message StatePayload {
     // 購読の引数は、Repository の path。続けて `search=<検索語>` を渡すと、名前に検索語を含むブランチに絞る。
     ListBranchStatus branch_status = 11;
     IssuesSnapshot issues = 13;
+    IssueOptionsSnapshot issue_options = 89;
     NotionTasksSnapshot notion_tasks = 60;
     NotionLabelOptionsSnapshot notion_label_options = 61;
     WorktreeBasesSnapshot worktree_bases = 79;

@@ -6,7 +6,7 @@ fn test_issue絞り込み_labelとmilestoneを同時に満たすものを選ぶ(
     let issue = IssueInfo {
         number: 1,
         title: "title".into(),
-        state: "open".into(),
+        state: IssueState::Open,
         url: "url".into(),
         author: PrAuthor {
             login: "author".into(),
@@ -22,102 +22,78 @@ fn test_issue絞り込み_labelとmilestoneを同時に満たすものを選ぶ(
         milestone: Some(Milestone { title: "v1".into() }),
     };
     // When / Then
-    assert!(IssueFilter::default().matches(&issue));
-    assert!(IssueFilter {
-        labels: vec!["bug".into()],
-        milestone: Some("v1".into()),
-        search: None,
+    for (labels, milestone, matches) in [
+        (vec![], None, true),
+        (vec!["bug"], Some("v1"), true),
+        (vec!["feature"], None, false),
+        (vec![], Some("v2"), false),
+        (vec!["bug", "feature"], None, false),
+    ] {
+        let filter = IssueFilter {
+            labels: labels.into_iter().map(String::from).collect(),
+            milestone: milestone.map(String::from),
+            search: SearchTerm::new("#1"),
+        };
+        let page = filter.numbered_page(Some(issue.clone()));
+        assert_eq!(page.issues.len(), usize::from(matches));
+        assert!(!page.has_more);
     }
-    .matches(&issue));
-    assert!(!IssueFilter {
-        labels: vec!["feature".into()],
-        milestone: None,
-        search: None,
+
+    let mut closed = issue;
+    closed.state = IssueState::Closed;
+    for input in [None, Some(closed)] {
+        assert_eq!(
+            IssueFilter::default().numbered_page(input),
+            IssuePage::default()
+        );
     }
-    .matches(&issue));
-    assert!(!IssueFilter {
-        labels: vec![],
-        milestone: Some("v2".into()),
-        search: None,
-    }
-    .matches(&issue));
-    assert!(!IssueFilter {
-        labels: vec!["bug".into(), "feature".into()],
-        milestone: None,
-        search: None,
-    }
-    .matches(&issue));
 }
 
 #[test]
-fn test_issue絞り込み_検索語をタイトルか番号に含むものを選ぶ() {
+fn test_issue検索_ascii数字だけなら番号を使い範囲外では取得しない() {
     // Given
-    let issue = IssueInfo {
-        number: 2125,
-        title: "Worktree のダイアログ".into(),
-        state: "open".into(),
-        url: "url".into(),
-        author: PrAuthor {
-            login: "author".into(),
-        },
-        created_at: "date".into(),
-        updated_at: "date".into(),
-        labels: vec![IssueLabel {
-            name: "bug".into(),
-            color: "red".into(),
-        }],
-        assignees: vec![],
-        body: "body".into(),
-        milestone: None,
-    };
-    let search = |input: &str| IssueFilter {
-        search: crate::domain::search_term::SearchTerm::new(input),
-        ..Default::default()
-    };
-    // When / Then
-    assert!(search("worktree").matches(&issue));
-    assert!(search("#2125").matches(&issue));
-    assert!(search("212").matches(&issue));
-    assert!(!search("body").matches(&issue));
-    assert!(!IssueFilter {
-        labels: vec!["feature".into()],
-        ..search("worktree")
+    for (text, expected) in [
+        ("#021", IssueLookup::Number(21)),
+        ("0", IssueLookup::Number(0)),
+        ("18446744073709551615", IssueLookup::Number(u64::MAX)),
+        ("#18446744073709551616", IssueLookup::Nothing),
+    ] {
+        let filter = IssueFilter {
+            search: SearchTerm::new(text),
+            ..Default::default()
+        };
+        // When / Then
+        assert_eq!(filter.lookup(), expected);
     }
-    .matches(&issue));
 }
 
 #[test]
-fn test_issue選択肢_未絞り込みの全件から重複を除き辞書順に並べる() {
+fn test_issue検索_番号以外はタイトルと絞り込みを渡す() {
     // Given
-    let issue = |number, labels: &[&str], milestone: &str| IssueInfo {
-        number,
-        title: "issue".into(),
-        state: "OPEN".into(),
-        url: "url".into(),
-        author: PrAuthor {
-            login: "author".into(),
-        },
-        created_at: "created".into(),
-        updated_at: "updated".into(),
-        labels: labels
-            .iter()
-            .map(|label| IssueLabel {
-                name: (*label).into(),
-                color: "color".into(),
+    for text in ["", "#", "+3", "１２", "##1", "fix"] {
+        let filter = IssueFilter {
+            labels: vec!["bug".into()],
+            milestone: Some("v1".into()),
+            search: SearchTerm::new(text),
+        };
+        // When / Then
+        assert_eq!(
+            filter.lookup(),
+            IssueLookup::List(IssueCriteria {
+                cursor: None,
+                labels: filter.labels,
+                milestone: filter.milestone,
+                title: filter.search
             })
-            .collect(),
-        assignees: vec![],
-        body: String::new(),
-        milestone: Some(Milestone {
-            title: milestone.into(),
-        }),
-    };
-    let first = issue(1, &["z", "a", "a"], "later");
-    let other = issue(2, &["b", "z"], "earlier");
-    // When
-    let options = IssueOptions::from_issues(&[first, other, issue(3, &["a"], "later")]);
+        );
+    }
+}
+
+#[test]
+fn test_issue選択肢_それぞれ名前順に並べる() {
+    // Given / When
+    let options = IssueOptions::new(vec!["z".into(), "a".into()], vec!["v2".into(), "v1".into()]);
     // Then
-    assert_eq!(options.labels, ["a", "b", "z"]);
-    assert_eq!(options.milestones, ["earlier", "later"]);
-    assert_eq!(IssueOptions::from_issues(&[]), IssueOptions::default());
+    assert_eq!(options.labels(), ["a", "z"]);
+    assert_eq!(options.milestones(), ["v1", "v2"]);
 }

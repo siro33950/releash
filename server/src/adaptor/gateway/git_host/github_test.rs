@@ -84,7 +84,13 @@ fn parse_issue_list_valid_json() {
     .to_string();
 
     // When
-    let issues = parse_gh_issue_list_output(&json).unwrap();
+    let output = format!(r#"{{"has_more":false,"issues":{json}}}"#);
+    let issues = parse_gh_issue_list_output(&output)
+        .unwrap()
+        .issues
+        .into_iter()
+        .map(IssueInfo::from)
+        .collect::<Vec<_>>();
     // Then
     assert_eq!(issues.len(), 2);
     assert_eq!(issues[0].number, 305);
@@ -99,9 +105,9 @@ fn parse_issue_list_valid_json() {
 #[test]
 fn parse_issue_list_empty_array() {
     // Given
-    let json = "[]";
+    let json = r#"{"has_more":false,"issues":[]}"#;
     // When
-    let issues = parse_gh_issue_list_output(json).unwrap();
+    let issues = parse_gh_issue_list_output(json).unwrap().issues;
     // Then
     assert!(issues.is_empty());
 }
@@ -133,7 +139,13 @@ fn parse_issue_list_missing_optional_fields() {
     .to_string();
 
     // When
-    let issues = parse_gh_issue_list_output(&json).unwrap();
+    let output = format!(r#"{{"has_more":false,"issues":{json}}}"#);
+    let issues = parse_gh_issue_list_output(&output)
+        .unwrap()
+        .issues
+        .into_iter()
+        .map(IssueInfo::from)
+        .collect::<Vec<_>>();
     // Then
     assert_eq!(issues.len(), 1);
     assert!(issues[0].labels.is_empty());
@@ -175,7 +187,13 @@ fn parse_issue_list_real_gh_output() {
         .to_string();
 
     // When
-    let issues = parse_gh_issue_list_output(&json).unwrap();
+    let output = format!(r#"{{"has_more":false,"issues":{json}}}"#);
+    let issues = parse_gh_issue_list_output(&output)
+        .unwrap()
+        .issues
+        .into_iter()
+        .map(IssueInfo::from)
+        .collect::<Vec<_>>();
     // Then
     assert_eq!(issues.len(), 2, "deserialization failed: got empty vec");
     assert_eq!(issues[0].number, 313);
@@ -207,21 +225,17 @@ fn list_issue_parse_empty_log_message_omits_raw_payload() {
 }
 
 mod cancellation_contract {
-    use crate::domain::git_host::GitHostError;
+    use crate::domain::git_host::{GitHostError, GitHostProvider, IssueCriteria};
     use crate::usecase::git_host::git_host_usecase::GitHostUsecase;
-    use crate::usecase::git_host::test_helpers::{FakeIssueCache, FakePrCache};
+    use crate::usecase::git_host::test_helpers::FakePrCache;
     use std::sync::Arc;
     #[tokio::test]
     async fn test_github検出_停止時に既定pr状態を保存しない() {
         // Given
         use crate::common::operation_context::{OperationContext, OperationStopped};
         let pr_cache = Arc::new(FakePrCache::default());
-        let issue_cache = Arc::new(FakeIssueCache::default());
-        let uc = GitHostUsecase::new(
-            Arc::new(crate::adaptor::gateway::git_host::github::GitHubGitHostGateway::default()),
-            pr_cache.clone(),
-            issue_cache.clone(),
-        );
+        let host = Arc::new(super::GitHubGitHostGateway::default());
+        let uc = GitHostUsecase::new(host.clone(), pr_cache.clone());
         let token = tokio_util::sync::CancellationToken::new();
         token.cancel();
         let context = OperationContext::new(None, Arc::new(token));
@@ -229,7 +243,12 @@ mod cancellation_contract {
         let (pr, issues) = crate::common::operation_context::scope(context, async {
             (
                 uc.refresh_pr_status("/missing").await,
-                uc.fetch_issues("/missing").await,
+                host.list_open_issues(
+                    "/missing",
+                    &IssueCriteria::default(),
+                    std::num::NonZeroUsize::MIN,
+                )
+                .await,
             )
         })
         .await;
@@ -241,7 +260,6 @@ mod cancellation_contract {
             matches!(issues, Err(GitHostError::Technical(error)) if error == OperationStopped::Cancelled.into())
         );
         assert!(pr_cache.stored_values().is_empty());
-        assert!(issue_cache.stored_values().is_empty());
     }
 
     #[tokio::test]
@@ -249,12 +267,8 @@ mod cancellation_contract {
         // Given
         use crate::common::operation_context::{Deadline, OperationContext, OperationStopped};
         let pr_cache = Arc::new(FakePrCache::default());
-        let issue_cache = Arc::new(FakeIssueCache::default());
-        let uc = GitHostUsecase::new(
-            Arc::new(crate::adaptor::gateway::git_host::github::GitHubGitHostGateway::default()),
-            pr_cache.clone(),
-            issue_cache.clone(),
-        );
+        let host = Arc::new(super::GitHubGitHostGateway::default());
+        let uc = GitHostUsecase::new(host.clone(), pr_cache.clone());
         let token = tokio_util::sync::CancellationToken::new();
         token.cancel();
         let context = OperationContext::new(
@@ -265,7 +279,12 @@ mod cancellation_contract {
         let (pr, issues) = crate::common::operation_context::scope(context, async {
             (
                 uc.refresh_pr_status("/missing").await,
-                uc.fetch_issues("/missing").await,
+                host.list_open_issues(
+                    "/missing",
+                    &IssueCriteria::default(),
+                    std::num::NonZeroUsize::MIN,
+                )
+                .await,
             )
         })
         .await;
@@ -277,7 +296,6 @@ mod cancellation_contract {
             matches!(issues, Err(GitHostError::Technical(error)) if error == OperationStopped::Expired.into())
         );
         assert!(pr_cache.stored_values().is_empty());
-        assert!(issue_cache.stored_values().is_empty());
     }
 }
 
@@ -286,7 +304,12 @@ async fn test_pr取得_状態ごとに百件を取得し全件を順序どおり
     struct Runner(parking_lot::Mutex<Vec<Vec<String>>>);
     #[async_trait::async_trait]
     impl GhCommandRunner for Runner {
-        async fn output(&self, args: &[&str], repo: &str) -> GhCommandOutput {
+        async fn output_with_timeout(
+            &self,
+            args: &[&str],
+            repo: &str,
+            _: std::time::Duration,
+        ) -> GhCommandOutput {
             assert_eq!(repo, "/repo");
             self.0
                 .lock()
@@ -344,7 +367,12 @@ async fn test_pr操作_headを明示し入力を別引数で渡す() {
     struct Runner(parking_lot::Mutex<Vec<Vec<String>>>);
     #[async_trait::async_trait]
     impl GhCommandRunner for Runner {
-        async fn output(&self, args: &[&str], _: &str) -> GhCommandOutput {
+        async fn output_with_timeout(
+            &self,
+            args: &[&str],
+            _: &str,
+            _: std::time::Duration,
+        ) -> GhCommandOutput {
             self.0
                 .lock()
                 .push(args.iter().map(|arg| (*arg).into()).collect());
@@ -405,7 +433,12 @@ async fn test_pr取得_本文とcheckとcommentを読み取る() {
     struct Runner;
     #[async_trait::async_trait]
     impl GhCommandRunner for Runner {
-        async fn output(&self, args: &[&str], _: &str) -> GhCommandOutput {
+        async fn output_with_timeout(
+            &self,
+            args: &[&str],
+            _: &str,
+            _: std::time::Duration,
+        ) -> GhCommandOutput {
             let value = if args[0..2] == ["pr", "view"] {
                 r#"{"number":42,"url":"url","state":"OPEN","isDraft":true,"title":"title","body":"body"}"#
             } else if args[0..2] == ["pr", "checks"] {
@@ -450,7 +483,12 @@ async fn test_pr取得_書き手がnullのcommentと提出済みreviewをghost�
     struct Runner;
     #[async_trait::async_trait]
     impl GhCommandRunner for Runner {
-        async fn output(&self, args: &[&str], _: &str) -> GhCommandOutput {
+        async fn output_with_timeout(
+            &self,
+            args: &[&str],
+            _: &str,
+            _: std::time::Duration,
+        ) -> GhCommandOutput {
             let value = match args {
                 ["pr", "view", ..] => {
                     r#"{"number":42,"url":"url","state":"OPEN","isDraft":false,"title":"title","body":"body"}"#
@@ -495,7 +533,12 @@ async fn test_pr取得_不正な応答を失敗として返す() {
     struct Runner(&'static str, &'static str, &'static str);
     #[async_trait::async_trait]
     impl GhCommandRunner for Runner {
-        async fn output(&self, args: &[&str], _: &str) -> GhCommandOutput {
+        async fn output_with_timeout(
+            &self,
+            args: &[&str],
+            _: &str,
+            _: std::time::Duration,
+        ) -> GhCommandOutput {
             GhCommandOutput::Success(
                 if args[0..2] == ["pr", "view"] {
                     self.0
@@ -554,7 +597,12 @@ async fn test_pr操作_外部コマンドの失敗理由を返す() {
     struct Runner;
     #[async_trait::async_trait]
     impl GhCommandRunner for Runner {
-        async fn output(&self, _: &[&str], _: &str) -> GhCommandOutput {
+        async fn output_with_timeout(
+            &self,
+            _: &[&str],
+            _: &str,
+            _: std::time::Duration,
+        ) -> GhCommandOutput {
             GhCommandOutput::NonZero {
                 status: "1".into(),
                 stderr: "permission denied".into(),
@@ -603,7 +651,12 @@ async fn test_pr取得_複数ページのcommentと提出済みreviewだけを�
     struct Runner;
     #[async_trait::async_trait]
     impl GhCommandRunner for Runner {
-        async fn output(&self, args: &[&str], _: &str) -> GhCommandOutput {
+        async fn output_with_timeout(
+            &self,
+            args: &[&str],
+            _: &str,
+            _: std::time::Duration,
+        ) -> GhCommandOutput {
             let value = match args {
                 ["pr", "view", ..] => {
                     r#"{"number":42,"url":"url","state":"OPEN","isDraft":false,"title":"title","body":""}"#
@@ -652,7 +705,12 @@ async fn test_pr取得_reviewの不正な時刻を失敗として返す() {
     struct Runner;
     #[async_trait::async_trait]
     impl GhCommandRunner for Runner {
-        async fn output(&self, args: &[&str], _: &str) -> GhCommandOutput {
+        async fn output_with_timeout(
+            &self,
+            args: &[&str],
+            _: &str,
+            _: std::time::Duration,
+        ) -> GhCommandOutput {
             GhCommandOutput::Success(if args[0..2] == ["pr", "view"] {
                 r#"{"number":42,"url":"url","state":"OPEN","isDraft":false,"title":"title","body":""}"#
             } else if args[1].ends_with("/reviews") {
@@ -668,4 +726,230 @@ async fn test_pr取得_reviewの不正な時刻を失敗として返す() {
     assert!(
         matches!(result, Err(GitHostError::External(message)) if message.contains("Invalid GitHub timestamp"))
     );
+}
+
+#[test]
+fn test_issue検索_修飾子を含む入力をタイトルの語として引用する() {
+    // Given
+    let criteria = IssueCriteria {
+        cursor: None,
+        title: crate::domain::search_term::SearchTerm::new("a\" is:closed"),
+        labels: vec!["bug".into(), "ui fix".into()],
+        milestone: Some("v1".into()),
+    };
+    // When / Then
+    assert_eq!(
+        issue_query(&criteria),
+        r#"is:issue is:open "a\" is:closed" in:title label:"bug" label:"ui fix" milestone:"v1""#
+    );
+}
+
+#[tokio::test]
+async fn test_issue検索_千件の境界で同じ秒の重複を除いて続ける() {
+    // Given
+    struct Runner;
+    #[async_trait::async_trait]
+    impl GhCommandRunner for Runner {
+        async fn output_with_timeout(
+            &self,
+            args: &[&str],
+            _: &str,
+            _: std::time::Duration,
+        ) -> GhCommandOutput {
+            let endpoint = args[1];
+            assert!(endpoint.starts_with(
+                "search/issues?q=repo:{owner}/{repo}+is%3Aissue+is%3Aopen+label%3A%22bug%22"
+            ));
+            let (query, page) = endpoint
+                .split_once("&sort=created&order=desc&per_page=100&page=")
+                .unwrap();
+            let (total, range) = if query.ends_with("created%3A%3C%3D2024-01-01T00%3A00%3A00Z") {
+                assert_eq!(page, "1");
+                (2, 1..=2)
+            } else {
+                let first = 1002 - page.parse::<usize>().unwrap() * 100;
+                (1001, first..=first + 99)
+            };
+            let items = range
+                .rev()
+                .map(|number| {
+                    let created = if number <= 2 {
+                        "2024-01-01T00:00:00Z"
+                    } else {
+                        "2024-02-01T00:00:00Z"
+                    };
+                    serde_json::json!({
+                        "number": number, "title": "title", "state": "open", "url": "api",
+                        "user": {"login": "author"}, "created_at": created, "updated_at": "updated"
+                    })
+                })
+                .collect::<Vec<_>>();
+            GhCommandOutput::Success(
+                serde_json::json!({"total_count":total,"incomplete_results":false,"items":items})
+                    .to_string(),
+            )
+        }
+    }
+    let gateway = GitHubGitHostGateway::with_runner(Arc::new(Runner));
+    // When
+    let result = gateway
+        .search_issues(
+            "/repo",
+            &IssueCriteria {
+                labels: vec!["bug".into()],
+                ..Default::default()
+            },
+            1002,
+        )
+        .await
+        .unwrap();
+    // Then
+    assert!(!result.has_more);
+    assert!(result
+        .issues
+        .iter()
+        .map(|issue| issue.number)
+        .eq((1..=1001).rev()));
+}
+
+#[tokio::test]
+async fn test_issue検索_件数の先に続くときと検索が完了しないときを区別する() {
+    // Given
+    struct Runner(bool);
+    #[async_trait::async_trait]
+    impl GhCommandRunner for Runner {
+        async fn output_with_timeout(
+            &self,
+            _: &[&str],
+            _: &str,
+            _: std::time::Duration,
+        ) -> GhCommandOutput {
+            let item = serde_json::json!({"number":1,"title":"fix","state":"open","url":"api","user":null,"created_at":"created","updated_at":"updated"});
+            GhCommandOutput::Success(
+                serde_json::json!({
+                    "total_count":101, "incomplete_results":self.0, "items":[item]
+                })
+                .to_string(),
+            )
+        }
+    }
+    let criteria = IssueCriteria {
+        title: crate::domain::search_term::SearchTerm::new("fix"),
+        ..Default::default()
+    };
+    // When / Then
+    for incomplete in [false, true] {
+        let gateway = GitHubGitHostGateway::with_runner(Arc::new(Runner(incomplete)));
+        let result = gateway.search_issues("/repo", &criteria, 1).await;
+        if incomplete {
+            assert!(result.is_err());
+        } else {
+            assert!(result.unwrap().has_more);
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_issue検索_同じ秒の千件から進めないときは打ち切る() {
+    // Given
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Runner(AtomicUsize);
+    #[async_trait::async_trait]
+    impl GhCommandRunner for Runner {
+        async fn output_with_timeout(
+            &self,
+            _: &[&str],
+            _: &str,
+            _: std::time::Duration,
+        ) -> GhCommandOutput {
+            let call = self.0.fetch_add(1, Ordering::SeqCst);
+            assert!(call < 20, "同じ境界で検索を繰り返している");
+            let first = call % 10 * 100 + 1;
+            let items = (first..first + 100)
+                .map(|number| {
+                    serde_json::json!({
+                        "number":number,"title":"fix","state":"open","url":"api","user":null,
+                        "created_at":"2024-01-01T00:00:00Z","updated_at":"updated"
+                    })
+                })
+                .collect::<Vec<_>>();
+            GhCommandOutput::Success(
+                serde_json::json!({
+                    "total_count":1001,"incomplete_results":false,"items":items
+                })
+                .to_string(),
+            )
+        }
+    }
+    let runner = Arc::new(Runner(AtomicUsize::new(0)));
+    let gateway = GitHubGitHostGateway::with_runner(runner.clone());
+    let criteria = IssueCriteria {
+        labels: vec!["bug".into()],
+        ..Default::default()
+    };
+    // When
+    let result = gateway.search_issues("/repo", &criteria, 1001).await;
+    // Then
+    assert!(
+        matches!(result, Err(GitHostError::External(message)) if message.contains("cannot advance"))
+    );
+    assert_eq!(runner.0.load(Ordering::SeqCst), 20);
+}
+
+#[tokio::test]
+async fn test_issue検索_次の購読では二ページ目だけを読む() {
+    // Given
+    #[derive(Default)]
+    struct Runner(parking_lot::Mutex<Vec<String>>);
+    #[async_trait::async_trait]
+    impl GhCommandRunner for Runner {
+        async fn output_with_timeout(
+            &self,
+            args: &[&str],
+            _: &str,
+            _: std::time::Duration,
+        ) -> GhCommandOutput {
+            let page = args[1].rsplit_once("&page=").unwrap().1;
+            self.0.lock().push(page.to_owned());
+            let range = match page {
+                "1" => 2..=101,
+                "2" => 1..=1,
+                _ => panic!("unexpected page"),
+            };
+            let items = range
+                .rev()
+                .map(|number| {
+                    serde_json::json!({
+                        "number":number,"title":"fix","state":"open","url":"api",
+                        "created_at":"2024-01-01T00:00:00Z","updated_at":"updated"
+                    })
+                })
+                .collect::<Vec<_>>();
+            GhCommandOutput::Success(
+                serde_json::json!({"total_count":101,"incomplete_results":false,"items":items})
+                    .to_string(),
+            )
+        }
+    }
+    let runner = Arc::new(Runner::default());
+    let gateway = GitHubGitHostGateway::with_runner(runner.clone());
+    let mut criteria = IssueCriteria {
+        labels: vec!["bug".into()],
+        ..Default::default()
+    };
+    let first = gateway
+        .search_issues("/repo", &criteria, 100)
+        .await
+        .unwrap();
+    criteria.cursor = first.next_cursor;
+    // When
+    let page = gateway
+        .search_issues("/repo", &criteria, 100)
+        .await
+        .unwrap();
+    // Then
+    assert_eq!(*runner.0.lock(), ["1", "2"]);
+    assert_eq!(page.issues.len(), 1);
+    assert_eq!(page.issues[0].number, 1);
+    assert!(page.next_cursor.is_none());
 }

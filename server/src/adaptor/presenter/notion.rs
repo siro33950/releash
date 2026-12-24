@@ -60,6 +60,7 @@ impl Default for PropertyMappingView {
 pub(crate) struct NotionTaskPageView {
     pub tasks: Vec<NotionTaskView>,
     pub has_more: bool,
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -102,6 +103,7 @@ impl From<notion_domain::NotionTaskPage> for NotionTaskPageView {
         Self {
             tasks: page.tasks.into_iter().map(Into::into).collect(),
             has_more: page.has_more,
+            next_cursor: page.next_cursor,
         }
     }
 }

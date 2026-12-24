@@ -7,6 +7,10 @@ struct CreateWorktreeView: View {
   @State private var bases = Releash_Client_V1_WorktreeBasesSnapshot()
   @State private var branches: [Releash_Client_V1_BranchStatus] = []
   @State private var issues = Releash_Client_V1_IssuesSnapshot()
+  @State private var issueOptions = Releash_Client_V1_IssueOptionsSnapshot()
+  @State private var issueOptionSubscription: UUID?
+  @State private var displayedList: CreateWorktreeForm.Subscription?
+  @State private var nextCursor = ""
   @State private var tasks: [Releash_Client_V1_NotionTaskView] = []
   @State private var notionOptions: [Releash_Client_V1_NotionLabelOption] = []
   @State private var readFailure: String?
@@ -63,14 +67,15 @@ struct CreateWorktreeView: View {
           }
           ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-              if let failure = readFailure ?? (form.source == .notion ? optionsFailure : nil) {
+              if let failure = readFailure ?? filterFailure {
                 Text(failure).foregroundStyle(.secondary).padding(.vertical, UIStyle.spacing)
                   .accessibilityIdentifier("worktree-source-failure")
               }
               rows
             }
           }
-          .scrollDisabled(false)
+          .id(displayedList)
+          .environment(\.isScrollEnabled, true)
           .frame(height: max(0, formHeight - listTop - formInset))
           .onGeometryChange(for: CGFloat.self) {
             $0.frame(in: .named(Self.formSpace)).minY
@@ -88,6 +93,18 @@ struct CreateWorktreeView: View {
       }
       Divider()
       HStack {
+        if form.source != .branch {
+          Button("前へ") { form.previousPage() }
+            .disabled(form.page == 1)
+            .accessibilityIdentifier("worktree-page-previous")
+          Text("\(form.page) ページ").monospacedDigit()
+          Button("次へ") { form.nextPage(nextCursor) }
+            .disabled(nextCursor.isEmpty || displayedList != form.list)
+            .accessibilityIdentifier("worktree-page-next")
+          if displayedList != form.list && readFailure == nil {
+            ProgressView().controlSize(.small)
+          }
+        }
         Spacer()
         Button("キャンセル") { dismiss() }.keyboardShortcut(.cancelAction)
         Button("作成") {
@@ -110,6 +127,8 @@ struct CreateWorktreeView: View {
       branches = []
       issues = .init()
       tasks = []
+      displayedList = nil
+      nextCursor = ""
       readFailure = nil
       unsubscribe(&baseSubscription)
       guard !repository.isEmpty else { return }
@@ -119,7 +138,28 @@ struct CreateWorktreeView: View {
         if !value.branches.contains(form.baseBranch) { form.baseBranch = value.defaultBranch }
       }
     }
-    .onChange(of: form.source) { _, _ in readFailure = nil }
+    .onChange(of: form.source) { _, _ in
+      issues = .init()
+      tasks = []
+      displayedList = nil
+      nextCursor = ""
+      readFailure = nil
+    }
+    .onChange(of: form.issueOptionsRepository, initial: true) { _, repository in
+      unsubscribe(&issueOptionSubscription)
+      issueOptions = .init()
+      guard let repository else { return }
+      issueOptionSubscription = model.subscribe("issue-options", [repository]) { payload in
+        guard case .issueOptions(let value) = payload.value else { return }
+        if value.hasReadError && value.labels.isEmpty && value.milestones.isEmpty {
+          issueOptions.readError = value.readError
+          return
+        }
+        issueOptions = value
+        if !value.labels.contains(form.label) { form.label = "" }
+        if !value.milestones.contains(form.milestone) { form.milestone = "" }
+      }
+    }
     .onChange(of: form.notionOptionsRepository, initial: true) { _, repository in
       notionOptions = []
       optionsFailure = nil
@@ -139,14 +179,27 @@ struct CreateWorktreeView: View {
     .task(id: form.list) { [list = form.list, searching = !form.searchTerm.isEmpty] in
       unsubscribe(&listSubscription)
       guard let list else { return }
-      if searching { try? await Task.sleep(for: .milliseconds(250)) }
+      readFailure = nil
+      if searching && form.page == 1 { try? await Task.sleep(for: .milliseconds(250)) }
       guard !Task.isCancelled else { return }
-      listSubscription = model.subscribe(list.target, list.arguments) { receive($0) }
+      listSubscription = model.subscribe(list.target, list.arguments) { payload in
+        guard list == form.list else { return }
+        receive(payload)
+      }
     }
     .onDisappear {
       unsubscribe(&listSubscription)
       unsubscribe(&baseSubscription)
+      unsubscribe(&issueOptionSubscription)
       unsubscribe(&optionSubscription)
+    }
+  }
+
+  private var filterFailure: String? {
+    switch form.source {
+    case .branch: nil
+    case .issue: issueOptions.hasReadError ? issueOptions.readError : nil
+    case .notion: optionsFailure
     }
   }
 
@@ -154,8 +207,9 @@ struct CreateWorktreeView: View {
     switch form.source {
     case .branch: EmptyView()
     case .issue:
-      filter("Label", selection: $form.label, choices: issues.labels.map { ($0, $0) })
-      filter("Milestone", selection: $form.milestone, choices: issues.milestones.map { ($0, $0) })
+      filter("Label", selection: $form.label, choices: issueOptions.labels.map { ($0, $0) })
+      filter(
+        "Milestone", selection: $form.milestone, choices: issueOptions.milestones.map { ($0, $0) })
     case .notion:
       ForEach(notionOptions, id: \.propertyName) { option in
         filter(
@@ -171,6 +225,11 @@ struct CreateWorktreeView: View {
     Text(title)
     Picker(title, selection: selection) {
       Text("すべて").tag("")
+      if !selection.wrappedValue.isEmpty
+        && !choices.contains(where: { $0.1 == selection.wrappedValue })
+      {
+        Text(selection.wrappedValue).tag(selection.wrappedValue)
+      }
       ForEach(choices, id: \.1) { Text($0.0).tag($0.1) }
     }
     .labelsHidden().fixedSize()
@@ -218,6 +277,10 @@ struct CreateWorktreeView: View {
     }
   }
 
+  private var changingPage: Bool {
+    displayedList != form.list && displayedList?.query == form.list?.query
+  }
+
   private func receive(_ payload: Releash_Client_V1_StatePayload) {
     switch payload.value {
     case .branchStatus(let value):
@@ -225,17 +288,30 @@ struct CreateWorktreeView: View {
       readFailure = nil
     case .issues(let value):
       readFailure = value.hasReadError ? value.readError : nil
-      // 読み取れなかった応答は選択肢を持たない。絞り込みの選択肢と選択は、前のまま残す
       guard value.hasIssues else {
-        issues.clearIssues()
+        if !changingPage {
+          issues.clearIssues()
+          displayedList = nil
+          nextCursor = ""
+        }
         return
       }
       issues = value
-      if !value.labels.contains(form.label) { form.label = "" }
-      if !value.milestones.contains(form.milestone) { form.milestone = "" }
+      displayedList = form.list
+      nextCursor = value.nextCursor
     case .notionTasks(let value):
-      tasks = value.page.tasks.items
       readFailure = value.hasReadError ? value.readError.message : nil
+      guard value.hasPage else {
+        if !changingPage {
+          tasks = []
+          displayedList = nil
+          nextCursor = ""
+        }
+        return
+      }
+      tasks = value.page.tasks.items
+      displayedList = form.list
+      nextCursor = value.page.nextCursor
     default: break
     }
   }
@@ -260,14 +336,60 @@ struct CreateWorktreeForm {
       }
     }
   }
-  struct Subscription: Equatable {
+  struct Subscription: Hashable {
     var target: String
     var arguments: [String]
+    var query: Subscription {
+      Subscription(target: target, arguments: arguments.filter { !$0.hasPrefix("cursor=") })
+    }
   }
 
-  var repository = "" {
+  private struct ListQuery {
+    var repository = ""
+    var source = Source.branch
+    var search = ""
+    var label = ""
+    var milestone = ""
+    var notionFilters: [String: String] = [:]
+    var searchTerm: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    func subscription() -> Subscription? {
+      guard !repository.isEmpty else { return nil }
+      let term = searchTerm
+      switch source {
+      case .branch:
+        return Subscription(
+          target: "available-branches",
+          arguments: [repository] + (term.isEmpty ? [] : ["search=\(term)"]))
+      case .issue:
+        return Subscription(
+          target: "issues",
+          arguments: [repository, "100"] + (label.isEmpty ? [] : ["label=\(label)"])
+            + (milestone.isEmpty ? [] : ["milestone=\(milestone)"])
+            + (term.isEmpty ? [] : ["search=\(term)"]))
+      case .notion:
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let labels = try? encoder.encode(notionFilters.mapValues { [$0] })
+        return Subscription(
+          target: "notion-tasks",
+          arguments: [repository, "100"] + (term.isEmpty ? [] : ["title=\(term)"])
+            + (notionFilters.isEmpty
+              ? [] : labels.map { ["labels=" + String(decoding: $0, as: UTF8.self)] } ?? []))
+      }
+    }
+  }
+
+  private var query = ListQuery() {
     didSet {
-      guard repository != oldValue else { return }
+      if !cursors.isEmpty && oldValue.subscription() != query.subscription() { cursors.removeAll() }
+    }
+  }
+  var repository: String {
+    get { query.repository }
+    set {
+      guard repository != newValue else { return }
+      query.repository = newValue
       baseBranch = ""
       label = ""
       milestone = ""
@@ -277,16 +399,37 @@ struct CreateWorktreeForm {
     }
   }
   var baseBranch = ""
-  var source = Source.branch {
-    didSet {
-      if source != oldValue { selected = WorktreeSelection() }
+  var source: Source {
+    get { query.source }
+    set {
+      if source != newValue { selected = WorktreeSelection() }
+      query.source = newValue
       if source == .notion { readsNotionOptions = true }
     }
   }
-  var search = ""
-  var label = ""
-  var milestone = ""
-  var notionFilters: [String: String] = [:]
+  private var cursors: [String] = []
+  var page: Int { cursors.count + 1 }
+  mutating func nextPage(_ cursor: String) { cursors.append(cursor) }
+  mutating func previousPage() { _ = cursors.popLast() }
+  var issueOptionsRepository: String? {
+    source == .issue && !repository.isEmpty ? repository : nil
+  }
+  var search: String {
+    get { query.search }
+    set { query.search = newValue }
+  }
+  var label: String {
+    get { query.label }
+    set { query.label = newValue }
+  }
+  var milestone: String {
+    get { query.milestone }
+    set { query.milestone = newValue }
+  }
+  var notionFilters: [String: String] {
+    get { query.notionFilters }
+    set { query.notionFilters = newValue }
+  }
   var selected = WorktreeSelection()
 
   /// Notion のプロパティごとの絞り込み。空は絞り込まないことを表す
@@ -294,7 +437,7 @@ struct CreateWorktreeForm {
     get { notionFilters[property] ?? "" }
     set { notionFilters[property] = newValue.isEmpty ? nil : newValue }
   }
-  var searchTerm: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
+  var searchTerm: String { query.searchTerm }
   var canSubmit: Bool { !repository.isEmpty && !selected.isEmpty }
   private var readsNotionOptions = false
   /// Notion の絞り込みの選択肢を読む Repository。Notion task を選んでから、Repository を変えるまで読む
@@ -303,29 +446,9 @@ struct CreateWorktreeForm {
   }
   /// 作成元の一覧の購読。検索と絞り込みは引数でサーバへ渡す
   var list: Subscription? {
-    guard !repository.isEmpty else { return nil }
-    let term = searchTerm
-    switch source {
-    case .branch:
-      return Subscription(
-        target: "available-branches",
-        arguments: [repository] + (term.isEmpty ? [] : ["search=\(term)"]))
-    case .issue:
-      return Subscription(
-        target: "issues",
-        arguments: [repository] + (label.isEmpty ? [] : ["label=\(label)"])
-          + (milestone.isEmpty ? [] : ["milestone=\(milestone)"])
-          + (term.isEmpty ? [] : ["search=\(term)"]))
-    case .notion:
-      let encoder = JSONEncoder()
-      encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-      let labels = try? encoder.encode(notionFilters.mapValues { [$0] })
-      return Subscription(
-        target: "notion-tasks",
-        arguments: [repository, "100"] + (term.isEmpty ? [] : ["title=\(term)"])
-          + (notionFilters.isEmpty
-            ? [] : labels.map { ["labels=" + String(decoding: $0, as: UTF8.self)] } ?? []))
-    }
+    var subscription = query.subscription()
+    if let cursor = cursors.last { subscription?.arguments.append("cursor=\(cursor)") }
+    return subscription
   }
 
   @MainActor func submit(model: AppModel, dismiss: () -> Void) {

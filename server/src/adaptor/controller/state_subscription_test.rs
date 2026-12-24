@@ -78,7 +78,7 @@ async fn test_購読外部読取_再取得失敗で古いキャッシュを配�
         })),
     )
     .with_reads(reads.clone(), None, vec![], String::new());
-    let target = SubscriptionTarget::Issues("/repo".into());
+    let target = SubscriptionTarget::from_parts("issues", &["/repo", "100"]).unwrap();
     usecase.open_client("client".into()).unwrap();
     presenter.open("client".into()).unwrap();
     let delivery = presenter
@@ -224,7 +224,7 @@ async fn assert_stopped(close: bool) {
         })),
     )
     .with_reads(reads.clone(), None, vec![], String::new());
-    let target = SubscriptionTarget::Issues("/repo".into());
+    let target = SubscriptionTarget::PullRequest("/repo".into());
     subscriptions.open_client("client".into()).unwrap();
     presenter.open("client".into()).unwrap();
     let delivery = presenter
@@ -247,7 +247,7 @@ async fn assert_stopped(close: bool) {
             .await
             .unwrap();
     }
-    subscriptions.notify(StateChangeSource::Issues("/repo".into()));
+    subscriptions.notify(StateChangeSource::PullRequest("/repo".into()));
     tick.notify_one();
     for _ in 0..10 {
         tokio::task::yield_now().await;
@@ -479,9 +479,10 @@ mod driver_tests {
                         },
                     ),
                     _ => StateValue::Issues(crate::usecase::fetched::Fetched::ready(
-                        crate::usecase::git_host::git_host_usecase::IssueListing {
+                        crate::domain::git_host::IssuePage {
+                            next_cursor: None,
                             issues: vec![],
-                            options: crate::domain::git_host::IssueOptions::from_issues(&[]),
+                            has_more: false,
                         },
                     )),
                 })
@@ -546,7 +547,9 @@ mod driver_tests {
             )
             .with_reads(reads.clone(), None, vec![], String::new());
             let stream = usecase.open("client".into()).unwrap();
-            let target = SubscriptionTarget::Issues("/repo".into()).to_string();
+            let target = SubscriptionTarget::from_parts("issues", &["/repo", "100"])
+                .unwrap()
+                .to_string();
             start_read(&usecase, "client", &target).await.unwrap();
             tokio::task::yield_now().await;
             let initial = reads.calls.load(Ordering::SeqCst);
@@ -956,12 +959,13 @@ mod driver_tests {
                     crate::usecase::state_subscription::SubscriptionTarget::Issues(_)
                 ) {
                     return StateValue::Issues(Fetched::ready(
-                        crate::usecase::git_host::git_host_usecase::IssueListing {
-                            options: crate::domain::git_host::IssueOptions::from_issues(&[]),
+                        crate::domain::git_host::IssuePage {
+                            next_cursor: None,
+                            has_more: false,
                             issues: vec![crate::domain::git_host::IssueInfo {
                                 number: self.issues.load(Ordering::SeqCst),
                                 title: "issue".into(),
-                                state: "open".into(),
+                                state: crate::domain::git_host::IssueState::Open,
                                 url: String::new(),
                                 author: crate::domain::git_host::PrAuthor {
                                     login: "author".into(),
@@ -1036,7 +1040,7 @@ mod driver_tests {
             use crate::usecase::state_subscription::SubscriptionTarget;
             use std::sync::atomic::Ordering;
             for target in [
-                SubscriptionTarget::Issues("/repo".into()),
+                SubscriptionTarget::from_parts("issues", &["/repo", "100"]).unwrap(),
                 SubscriptionTarget::Workspaces,
             ] {
                 let reads = Arc::new(ExternalReads::default());
@@ -3374,12 +3378,13 @@ mod terminal_composition {
 }
 
 #[test]
-fn test_issue絞り込み対象_条件を正規化し同じrepositoryの変更を受ける() {
+fn test_issue絞り込み対象_件数と条件を正規化して往復する() {
     // Given / When
     let target = SubscriptionTarget::from_parts(
         "issues",
         &[
             "/repo",
+            "100",
             "label=z",
             "search=Fix",
             "milestone=release",
@@ -3388,12 +3393,16 @@ fn test_issue絞り込み対象_条件を正規化し同じrepositoryの変更�
         ],
     )
     .unwrap();
-    let expected = SubscriptionTarget::FilteredIssues(
-        "/repo".into(),
-        crate::domain::git_host::IssueFilter {
-            labels: vec!["a".into(), "z".into()],
-            milestone: Some("release".into()),
-            search: crate::domain::search_term::SearchTerm::new("Fix"),
+    let expected = SubscriptionTarget::Issues(
+        crate::usecase::git_host::git_host_usecase::IssueListRequest {
+            cursor: None,
+            repo_path: "/repo".into(),
+            count: std::num::NonZeroUsize::new(100).unwrap(),
+            filter: crate::domain::git_host::IssueFilter {
+                labels: vec!["a".into(), "z".into()],
+                milestone: Some("release".into()),
+                search: crate::domain::search_term::SearchTerm::new("Fix"),
+            },
         },
     );
     // Then
@@ -3402,12 +3411,19 @@ fn test_issue絞り込み対象_条件を正規化し同じrepositoryの変更�
         SubscriptionTarget::parse(&target.to_string()).unwrap(),
         target
     );
-    assert!(target.affected_by(&StateChangeSource::Issues("/repo".into())));
-    assert!(!target.affected_by(&StateChangeSource::Issues("/other".into())));
+    let options = SubscriptionTarget::from_parts("issue-options", &["/repo"]).unwrap();
+    assert_eq!(
+        SubscriptionTarget::parse(&options.to_string()).unwrap(),
+        SubscriptionTarget::IssueOptions("/repo".into())
+    );
+    for count in ["0", "01", "+1", "no"] {
+        assert!(SubscriptionTarget::from_parts("issues", &["/repo", count]).is_err());
+    }
     assert_eq!(
         target.parts().1,
         [
             "/repo",
+            "100",
             "label=a",
             "label=z",
             "milestone=release",
@@ -3415,10 +3431,15 @@ fn test_issue絞り込み対象_条件を正規化し同じrepositoryの変更�
         ]
     );
     for bad in ["label=", "state=open", "milestone=", "search=", "search= "] {
-        assert!(SubscriptionTarget::from_parts("issues", &["/repo", bad]).is_err());
+        assert!(SubscriptionTarget::from_parts("issues", &["/repo", "100", bad]).is_err());
     }
+    assert!(SubscriptionTarget::from_parts(
+        "issues",
+        &["/repo", "100", "milestone=a", "milestone=b"]
+    )
+    .is_err());
     assert!(
-        SubscriptionTarget::from_parts("issues", &["/repo", "milestone=a", "milestone=b"]).is_err()
+        SubscriptionTarget::from_parts("issues", &["/repo", "100", "search=a", "search=b"])
+            .is_err()
     );
-    assert!(SubscriptionTarget::from_parts("issues", &["/repo", "search=a", "search=b"]).is_err());
 }

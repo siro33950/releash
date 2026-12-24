@@ -61,11 +61,16 @@ pub fn payload(value: &StateValue) -> Result<wire::StatePayload, connectrpc::Con
                     .map_err(crate::adaptor::presenter::connect::command_error)?,
             ),
             StateValue::Issues(value) => wire::state_payload::Value::Issues(wire::IssuesSnapshot {
-                labels: value.value.as_ref().map(|list| list.options.labels.clone()).unwrap_or_default(),
-                milestones: value.value.as_ref().map(|list| list.options.milestones.clone()).unwrap_or_default(),
+                next_cursor: value.value.as_ref().and_then(|page| page.next_cursor.clone()),
+                has_more: value.value.as_ref().is_some_and(|page| page.has_more),
                 issues: value.value.as_ref().map(|issues| crate::adaptor::presenter::client::value(
                     issues.issues.iter().cloned().map(crate::usecase::git_host::IssueInfoDto::from).collect::<Vec<_>>()
                 )).transpose().map_err(crate::adaptor::presenter::connect::command_error)?,
+                read_error: value.error.as_ref().map(ToString::to_string),
+            }),
+            StateValue::IssueOptions(value) => wire::state_payload::Value::IssueOptions(wire::IssueOptionsSnapshot {
+                labels: value.value.as_ref().map(|options| options.labels().to_vec()).unwrap_or_default(),
+                milestones: value.value.as_ref().map(|options| options.milestones().to_vec()).unwrap_or_default(),
                 read_error: value.error.as_ref().map(ToString::to_string),
             }),
             StateValue::NotionTasks(value) => wire::state_payload::Value::NotionTasks(wire::NotionTasksSnapshot {

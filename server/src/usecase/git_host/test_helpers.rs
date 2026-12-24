@@ -1,5 +1,5 @@
 use crate::domain::git_host::PrInfo;
-use crate::domain::git_host::{GitHostError, IssueCache, IssueInfo, PrStatus, PrStatusCache};
+use crate::domain::git_host::{GitHostError, IssueInfo, PrStatus, PrStatusCache};
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Mutex,
@@ -31,37 +31,6 @@ impl PrStatusCache for FakePrCache {
     }
     fn record(&self, _: &str, result: Result<PrStatus, GitHostError>) {
         self.records.fetch_add(1, Ordering::SeqCst);
-        if let Ok(value) = &result {
-            self.stored_values.lock().unwrap().push(value.clone());
-        }
-        self.lookup_value.lock().unwrap().record(result);
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct FakeIssueCache {
-    pub(crate) lookup_value: Mutex<crate::domain::git_host::CachedResult<Vec<IssueInfo>>>,
-    pub(crate) stored_values: Mutex<Vec<Vec<IssueInfo>>>,
-}
-
-impl FakeIssueCache {
-    pub(crate) fn with_lookup(value: Option<Vec<IssueInfo>>) -> Self {
-        Self {
-            lookup_value: Mutex::new(crate::domain::git_host::CachedResult { value, error: None }),
-            stored_values: Mutex::new(Vec::new()),
-        }
-    }
-
-    pub(crate) fn stored_values(&self) -> Vec<Vec<IssueInfo>> {
-        self.stored_values.lock().unwrap().clone()
-    }
-}
-
-impl IssueCache for FakeIssueCache {
-    fn result(&self, _: &str) -> crate::domain::git_host::CachedResult<Vec<IssueInfo>> {
-        self.lookup_value.lock().unwrap().clone()
-    }
-    fn record(&self, _: &str, result: Result<Vec<IssueInfo>, GitHostError>) {
         if let Ok(value) = &result {
             self.stored_values.lock().unwrap().push(value.clone());
         }
@@ -101,7 +70,7 @@ pub(crate) fn sample_issue(number: u64) -> IssueInfo {
     IssueInfo {
         number,
         title: "Test issue".to_string(),
-        state: "OPEN".to_string(),
+        state: crate::domain::git_host::IssueState::Open,
         url: format!("https://github.com/owner/repo/issues/{number}"),
         author: crate::domain::git_host::value_objects::issue::PrAuthor {
             login: "user".to_string(),

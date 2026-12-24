@@ -1812,6 +1812,7 @@ async fn test_notion購読_初回取得中にclientが閉じたら開始の対�
     let target = notion_target();
     let other =
         SubscriptionTarget::NotionTasks(crate::usecase::notion::usecase::NotionTaskListRequest {
+            cursor: None,
             path: "/other".into(),
             count: 20,
             title: None,

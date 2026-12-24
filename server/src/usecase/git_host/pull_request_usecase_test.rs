@@ -4,7 +4,7 @@ use crate::domain::git::{
     Worktree, WorktreeBranch,
 };
 use crate::domain::git_host::*;
-use crate::usecase::git_host::test_helpers::{FakeIssueCache, FakePrCache};
+use crate::usecase::git_host::test_helpers::FakePrCache;
 use std::sync::Mutex;
 #[derive(Default)]
 struct Git {
@@ -197,7 +197,18 @@ impl GitHostProvider for Host {
         self.calls.lock().unwrap().push("list".into());
         self.status.lock().unwrap().clone()
     }
-    async fn list_issues(&self, _: &str) -> Result<Vec<IssueInfo>, GitHostError> {
+    async fn list_open_issues(
+        &self,
+        _: &str,
+        _: &IssueCriteria,
+        _: std::num::NonZeroUsize,
+    ) -> Result<IssuePage, GitHostError> {
+        panic!("unused")
+    }
+    async fn fetch_issue(&self, _: &str, _: u64) -> Result<Option<IssueInfo>, GitHostError> {
+        panic!("unused")
+    }
+    async fn fetch_issue_options(&self, _: &str) -> Result<IssueOptions, GitHostError> {
         panic!("unused")
     }
     async fn fetch_pull_request(&self, _: &str, number: u64) -> Result<PullRequest, GitHostError> {
@@ -263,7 +274,6 @@ async fn test_pr操作_作成と投稿の後に取得し空入力は外部へ送
     let git_host = Arc::new(GitHostUsecase::new(
         host.clone(),
         Arc::new(FakePrCache::default()),
-        Arc::new(FakeIssueCache::default()),
     ));
     let usecase = PullRequestUsecase::new(
         Arc::new(Git::default()),
@@ -324,11 +334,7 @@ async fn test_pr操作_作成と投稿の後に取得し空入力は外部へ送
 fn reader(host: Arc<Host>, status: Arc<FakePrCache>, details: Arc<Cache>) -> PullRequestUsecase {
     PullRequestUsecase::new(
         Arc::new(Git::default()),
-        Arc::new(GitHostUsecase::new(
-            host.clone(),
-            status,
-            Arc::new(FakeIssueCache::default()),
-        )),
+        Arc::new(GitHostUsecase::new(host.clone(), status)),
         host,
         details,
     )
@@ -490,7 +496,6 @@ async fn test_pr操作_成功後のgit再取得失敗でも成功を返して購
                 Arc::new(GitHostUsecase::new(
                     host.clone(),
                     Arc::new(FakePrCache::default()),
-                    Arc::new(FakeIssueCache::default()),
                 )),
                 host.clone(),
                 Arc::new(Cache::default()),

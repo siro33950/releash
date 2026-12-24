@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::git_host::{GitHostError, IssueCriteria, IssueInfo, IssueOptions, IssuePage};
 use crate::domain::git_host::{PrInfo, PrStatus};
 
 fn worktree(path: &str, branch: &str) -> Worktree {
@@ -318,12 +319,19 @@ impl crate::domain::git_host::GitHostProvider for UnusedGitHostProvider {
         panic!("listing repositories must not fetch pull requests")
     }
 
-    async fn list_issues(
+    async fn list_open_issues(
         &self,
         _: &str,
-    ) -> Result<Vec<crate::domain::git_host::IssueInfo>, crate::domain::git_host::GitHostError>
-    {
-        panic!("listing repositories must not fetch issues")
+        _: &IssueCriteria,
+        _: std::num::NonZeroUsize,
+    ) -> Result<IssuePage, GitHostError> {
+        panic!("unused")
+    }
+    async fn fetch_issue(&self, _: &str, _: u64) -> Result<Option<IssueInfo>, GitHostError> {
+        panic!("unused")
+    }
+    async fn fetch_issue_options(&self, _: &str) -> Result<IssueOptions, GitHostError> {
+        panic!("unused")
     }
 }
 
@@ -331,7 +339,7 @@ fn repository_list(
     paths: &[&str],
     git: Arc<crate::usecase::test_helpers::FakeRepo>,
 ) -> WorkspaceListUsecase {
-    use crate::usecase::git_host::test_helpers::{FakeIssueCache, FakePrCache};
+    use crate::usecase::git_host::test_helpers::FakePrCache;
     use crate::usecase::repository_state::test_helpers::{counting_service, CountingScanner};
     use crate::usecase::repository_state::worktree::NoopRepositoryStateWatcher;
 
@@ -354,7 +362,6 @@ fn repository_list(
         Arc::new(GitHostUsecase::new(
             Arc::new(UnusedGitHostProvider),
             Arc::new(FakePrCache::default()),
-            Arc::new(FakeIssueCache::default()),
         )),
     )
 }
