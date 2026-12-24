@@ -1,6 +1,4 @@
-use std::collections::BTreeMap;
-
-use crate::domain::workflow::{NodeDefinitionId, ResolvedWorkflowDefinition, WorkflowError};
+use crate::domain::workflow::WorkflowError;
 
 /// Session の prompt を構成する Facet の種類。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -102,39 +100,15 @@ impl std::fmt::Display for crate::domain::workflow::InvalidFacetPath {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct FacetContents {
-    pub policy: Option<String>,
-    pub knowledge: Vec<String>,
-    pub instruction: Option<String>,
+pub struct FacetContents<'a> {
+    pub policy: Option<&'a str>,
+    pub knowledge: Vec<&'a str>,
+    pub instruction: Option<&'a str>,
 }
 
-impl FacetContents {
+impl FacetContents<'_> {
     pub fn is_empty(&self) -> bool {
         self.policy.is_none() && self.knowledge.is_empty() && self.instruction.is_none()
-    }
-}
-
-/// 実行する workflow の、Session の定義ごとの facet の中身。定義は ID で指す。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct WorkflowFacetContents {
-    nodes: BTreeMap<NodeDefinitionId, FacetContents>,
-}
-
-impl WorkflowFacetContents {
-    /// 定義 `definition` の facet の中身を返す。
-    ///
-    /// item ごとの定義では、`ResolvedWorkflowDefinition::loaded_node` で引いた元の定義の中身を返す。
-    pub fn for_node(
-        &self,
-        workflow: &ResolvedWorkflowDefinition,
-        definition: &NodeDefinitionId,
-    ) -> Option<&FacetContents> {
-        self.nodes.get(&workflow.loaded_node(definition)?.id)
-    }
-
-    /// Session の定義ごとの facet の中身から作る。
-    pub fn new(nodes: BTreeMap<NodeDefinitionId, FacetContents>) -> Self {
-        Self { nodes }
     }
 }
 

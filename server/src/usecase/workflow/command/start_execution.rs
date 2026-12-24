@@ -70,6 +70,9 @@ impl WorkflowStartExecutionUsecase {
     /// Session が参照する Facet を読めることと、本文が定義に合うことは、定義の検査
     /// （`WorkflowDefinition::startable_content`）が、事実を追記する前に確かめる。
     /// どれかが失敗したら、何も記録せずに失敗を返す。
+    /// 実行木を始める `ExecutionTree::start` に、検査に使った Facet を渡す。返った開始の記録
+    /// （`ExecutionTreeStart`）が、開始の事実と開始時の本文（`StartedFacets`）を持つ。それを記録する。
+    /// 始まった実行は、Session に送る Facet の指示を、この本文から組み立てる。
     /// 開始の事実を追記した後に Node の失敗を記録できなかったときは、失敗を返す。
     /// このとき実行木は記録済みである。
     pub(crate) async fn execute(
@@ -111,16 +114,17 @@ impl WorkflowStartExecutionUsecase {
             command.request,
             now,
         );
-        let applied = execution.start_root(
+        let (start, decision) = execution.start(
             &mut || self.progress.node_execution_ids.next_id(),
             &mut || self.definition_ids.next_id(),
+            &facets,
             now,
         )?;
 
-        self.trees.append_start(&applied.facts).await?;
+        self.trees.append_start(&start).await?;
 
         self.progress
-            .finish_control_plane_commit(&worktree_path, &execution.id, Some(applied.decision))
+            .finish_control_plane_commit(&worktree_path, &execution.id, Some(decision))
             .await?;
         Ok(execution_id)
     }

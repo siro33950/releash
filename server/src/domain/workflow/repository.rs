@@ -3,7 +3,9 @@
 //! Implementations live in `adaptor/gateway/workflow/`; durable execution reads
 //! are provided by the canonical workspace query port.
 
-use crate::domain::workflow::entities::workflow_execution::ExecutionTree;
+use crate::domain::workflow::entities::workflow_execution::{
+    ExecutionTree, ExecutionTreeStart, StartedFacets,
+};
 use crate::domain::workflow::value_objects::{
     ExecutionTreeId, ExecutionTreeRevision, NodeExecutionId,
 };
@@ -27,14 +29,42 @@ pub struct ExecutionTreeArchiveCandidate {
 }
 
 /// 実行木を保存する。
+///
+/// 開始時の本文（`StartedFacets`）は、実行木の事実とは別に読む。読むのは `find_started_facets` だけである。
+/// `find` と `find_tree_id_of_node` は、開始時の本文を読まない。
+/// 実行木の事実を読むほかの読み取り（Workspace の一覧など）も、開始時の本文を読まない。
 #[async_trait::async_trait]
 pub trait ExecutionTreeRepository: Send + Sync {
     /// まだ使われていない実行木の ID を返す。
     ///
     /// ID は UUID（version 4）を文字列にしたものである。
     fn next_id(&self) -> ExecutionTreeId;
-    /// 新しい実行木の最初の事実をまとめて記録する。全部を記録するか、どれも記録しない。
-    async fn append_start(&self, facts: &[PendingNodeFact]) -> Result<(), WorkflowError>;
+    /// 新しい実行木の開始の記録 `start` を記録する。
+    ///
+    /// 開始の事実の最初の 1 件（実行木の開始）と開始時の本文は、1 回の書き込みで記録する。
+    /// 両方を記録するか、どちらも記録しない。この書き込みが、記録先の 1 回の書き込みの上限を超えるときは、
+    /// 何も記録せずに、容量の超過の失敗で失敗する。
+    /// 残りの開始の事実は、その後に、この変更の前と同じ規則で記録する。
+    /// 残りが実行木の完了の事実を含むときは、残りの全部を 1 回の書き込みで記録する。全部を記録するか、どれも記録しない。
+    /// この書き込みが、記録先の 1 回の書き込みの上限を超えるときは、残りをどれも記録せずに、容量の超過の失敗で失敗する。
+    /// 含まないときは、1 件ずつ記録する。このとき、件数と合計の大きさに上限は無い。
+    /// 残りの事実の記録に失敗すると、それまでに記録した事実と本文は残る。
+    ///
+    /// 記録した開始時の本文は、実行木の記録がある間、変わらずに残る。
+    /// サーバを再起動しても、実行木をアーカイブして復元しても、同じ内容を読める。
+    async fn append_start(&self, start: &ExecutionTreeStart<'_>) -> Result<(), WorkflowError>;
+
+    /// 実行木 `tree` と、その開始時の本文の組を返す。
+    ///
+    /// 記録から読んだ Facet のパスと本文の組を、`ExecutionTree::started_facets` に渡して作る。
+    /// 開始時の本文を記録していない実行木では、空の組を渡す。
+    /// 記録が `tree` の定義と合わないときは、`ExecutionTree::started_facets` の失敗で失敗する。
+    /// 記録を読めないとき、記録先を使えないとき、記録された Facet のパスが Facet のパスの書き方に
+    /// 合わない（記録が壊れている）ときは、技術的な失敗で失敗する。
+    async fn find_started_facets<'a>(
+        &self,
+        tree: &'a ExecutionTree,
+    ) -> Result<StartedFacets<'a>, WorkflowError>;
 
     /// 実行木 `id` を事実から導いて返す。実行木が無いときは None。
     ///

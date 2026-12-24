@@ -143,7 +143,16 @@ pub(crate) mod startup {
         fn next_id(&self) -> ExecutionTreeId {
             unreachable!()
         }
-        async fn append_start(&self, _: &[PendingNodeFact]) -> Result<(), WorkflowError> {
+        async fn find_started_facets<'a>(
+            &self,
+            _: &'a crate::domain::workflow::entities::workflow_execution::ExecutionTree,
+        ) -> Result<crate::domain::workflow::StartedFacets<'a>, WorkflowError> {
+            unreachable!()
+        }
+        async fn append_start(
+            &self,
+            _: &crate::domain::workflow::ExecutionTreeStart<'_>,
+        ) -> Result<(), WorkflowError> {
             unreachable!()
         }
         async fn find(
@@ -352,14 +361,12 @@ pub(crate) fn test_progress(
 
     let services = Arc::new(TestWorkflowServices);
     ExecutionProgressUsecase::new(ExecutionProgressDependencies {
-        origins: test_origins(),
         retrying,
         trees,
         sessions: Arc::new(UnusedSessions),
         commands: services.clone(),
         processes: services.clone(),
         isolated_worktrees,
-        facets: Arc::new(FakeFacetRepository::default()),
         clock: services.clone(),
         secrets: services.clone(),
         node_execution_ids: services.clone(),

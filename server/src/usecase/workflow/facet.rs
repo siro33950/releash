@@ -3,11 +3,10 @@ use std::sync::Arc;
 use crate::domain::external_editor::{EditorLauncherGateway, EditorSettingsGateway};
 
 use crate::domain::workflow::services::facet_loading::{
-    self, FacetLocations, FacetReferences, ResolvedFacets,
+    FacetLocations, FacetReferences, ResolvedFacets,
 };
 use crate::domain::workflow::{
-    DefinitionOrigins, FacetPath, FacetRepository, ResolvedWorkflowDefinition, WorkflowDefinition,
-    WorkflowError, WorkflowFacetContents,
+    DefinitionOrigins, FacetPath, FacetRepository, WorkflowDefinition, WorkflowError,
 };
 
 /// Facet のパス `paths` のファイルを、出所の並び `origins` の各出所で探し、使われる Facet を取得する。
@@ -42,24 +41,6 @@ pub(crate) async fn resolve_definition_facets(
     facets: &dyn FacetRepository,
 ) -> Result<ResolvedFacets, WorkflowError> {
     resolve_facets(FacetReferences::new(definitions).paths(), origins, facets).await
-}
-
-/// 実行中の定義 `workflow` の Session が参照する Facet を `facets` から読み、Session の定義ごとの内容にする。
-///
-/// 実行は、起動のときに解決した定義（`ResolvedWorkflowDefinition`）だけを持つので、参照は
-/// `facet_loading::referenced_facets` が集める。
-///
-/// 呼ぶたびに `facets` から読み、前に読んだ内容を使わない。参照先の Facet を読めないときは
-/// [`resolve_facets`] の失敗を、読んだ内容が定義と合わないときは
-/// `facet_loading::workflow_facet_contents` の失敗をそのまま返す。
-pub(crate) async fn load_workflow_facet_contents(
-    workflow: &ResolvedWorkflowDefinition,
-    origins: &DefinitionOrigins,
-    facets: &dyn FacetRepository,
-) -> Result<WorkflowFacetContents, WorkflowError> {
-    let resolved =
-        resolve_facets(facet_loading::referenced_facets(workflow), origins, facets).await?;
-    facet_loading::workflow_facet_contents(workflow, &resolved)
 }
 
 #[derive(Clone)]

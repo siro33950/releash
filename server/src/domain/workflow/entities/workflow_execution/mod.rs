@@ -18,6 +18,8 @@ pub use progress::{
     StartupRetryRestart, SubmittedOutput,
 };
 mod replayed_facts;
+mod start;
+pub use start::{ExecutionTreeStart, StartedFacets};
 mod runtime_failure;
 mod session_connections;
 pub use session_connections::{

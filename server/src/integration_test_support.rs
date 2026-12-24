@@ -941,7 +941,9 @@ pub mod workflow {
         DefinitionOrigins, FacetKind, FacetPath, ParsedDefinition, WorkflowCatalog,
         WorkflowDirectory, WorkflowDirectoryService,
     };
-    pub use crate::domain::workflow::{ExecutionTreeRepository, ExecutionTreeRevision};
+    pub use crate::domain::workflow::{
+        ExecutionTreeRepository, ExecutionTreeRevision, ExecutionTreeStart, StartedFacets,
+    };
 
     pub async fn persist_started_workflow(
         store: &std::sync::Arc<crate::adaptor::gateway::local_event_store::LocalEventStore>,
@@ -949,6 +951,27 @@ pub mod workflow {
         worktree: &str,
         repository_root: String,
     ) -> workflow_execution_ExecutionTree {
+        persist_started_workflow_from(
+            store,
+            workflow,
+            worktree,
+            repository_root,
+            &DefinitionOrigins::new(
+                WorkflowDirectory::new(builtin_directory()),
+                builtin_directory(),
+            ),
+        )
+        .await
+        .unwrap()
+    }
+
+    pub async fn persist_started_workflow_from(
+        store: &std::sync::Arc<crate::adaptor::gateway::local_event_store::LocalEventStore>,
+        workflow: WorkflowDefinitionContent,
+        worktree: &str,
+        repository_root: String,
+        origins: &DefinitionOrigins,
+    ) -> Result<workflow_execution_ExecutionTree, WorkflowError> {
         use crate::adaptor::gateway::workflow::runtime_command_gateway::{
             ExecutionTreeFactRepository, NodeDefinitionIds, NodeExecutionIds,
         };
@@ -956,7 +979,7 @@ pub mod workflow {
 
         let trees = ExecutionTreeFactRepository::new(Some(store.clone()));
         let mut definition_id = || NodeDefinitionIds.next_id();
-        let workflow = workflow.load(&mut definition_id).unwrap();
+        let workflow = workflow.load(&mut definition_id)?;
         let now = current_timestamp();
         let mut tree = workflow_execution_ExecutionTree::create(
             trees.next_id(),
@@ -966,11 +989,23 @@ pub mod workflow {
             None,
             now,
         );
-        let started = tree
-            .start_root(&mut || NodeExecutionIds.next_id(), &mut definition_id, now)
-            .unwrap();
-        trees.append_start(&started.facts).await.unwrap();
-        tree
+        let facets = crate::usecase::workflow::facet::resolve_facets(
+            tree.workflow_definition()?
+                .referenced_facets()
+                .into_iter()
+                .collect(),
+            origins,
+            &WorkflowFacetFileRepository,
+        )
+        .await?;
+        let (started, _) = tree.start(
+            &mut || NodeExecutionIds.next_id(),
+            &mut definition_id,
+            &facets,
+            now,
+        )?;
+        trees.append_start(&started).await?;
+        Ok(tree)
     }
 
     pub async fn reconcile_stored_tree_for_test(
@@ -1015,6 +1050,7 @@ pub mod workflow {
         tabs: crate::usecase::workspace_state::session_tabs::SessionTabsUsecase,
         archives: std::sync::Arc<dyn ExecutionTreeArchiveRepository>,
         facets: std::sync::Arc<dyn crate::domain::workflow::FacetRepository>,
+        origins: DefinitionOrigins,
         definitions: std::sync::Arc<dyn crate::domain::workflow::WorkflowDefinitionRepository>,
         worktrees: std::sync::Arc<dyn ManagedWorktreeService>,
     ) -> WorkflowRuntimeUsecase {
@@ -1033,6 +1069,7 @@ pub mod workflow {
                 },
             ),
             facets,
+            origins,
             definitions,
             worktrees,
         )
@@ -1096,7 +1133,7 @@ pub mod workflow {
             crate::test_support::retry::test_retrying(), progress, crate::test_support::terminal_config(""),
             archives, Default::default(), crate::usecase::workspace_state::test_support::test_session_tabs(),
             Arc::new(crate::usecase::agent_session::test_helpers::FixedAvailability { available: true, checks: Default::default() }),
-            Arc::new(test_helpers::FakeFacetRepository::default()), definitions,
+            Arc::new(test_helpers::FakeFacetRepository::default()), test_helpers::test_origins(), definitions,
             Arc::new(crate::adaptor::gateway::workflow::worktree_gateway::PassthroughManagedWorktreeGateway),
         )
     }

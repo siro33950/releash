@@ -43,7 +43,9 @@ fn nested_fanout_item_definitions_keep_their_source_and_display_name_after_repla
         .unwrap();
     let task = nested.ids_by_display_name("task#1#0");
     assert_eq!(task.len(), 1);
-    assert_eq!(nested.loaded_node(&task[0]).unwrap().name, "task");
+    let source = nested.node(&task[0]).unwrap().source.as_ref().unwrap();
+    let original = nested.node(source).unwrap().source.as_ref().unwrap();
+    assert_eq!(nested.node(original).unwrap().name, "task");
     assert_eq!(nested, replay);
     assert!(workflow.ids_by_display_name("task#1#0").is_empty());
 }
@@ -58,7 +60,58 @@ fn restore_rejects_a_cycle_of_definition_sources() {
         String::new(),
         BTreeMap::new(),
         vec![node],
-        id(1)
+        id(1),
+        true
     )
     .is_err());
+}
+
+#[test]
+fn test_旧定義の復元_有効なfacet参照がある場合だけ拒否する() {
+    // Given
+    let source = WorkflowDefinitionContent {
+        nodes: vec![NodeDefinition {
+            name: "main".into(),
+            kind: NodeKind::Session(SessionSpec {
+                facets: crate::domain::workflow::FacetRefs {
+                    policy: Some("../outside".into()),
+                    knowledge: vec!["shared".into(), "shared".into()],
+                    instruction: Some("".into()),
+                },
+                ..Default::default()
+            }),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let workflow = source.load(&mut || id(1)).unwrap();
+    let restore = |definition: &ResolvedWorkflowDefinition| {
+        ResolvedWorkflowDefinition::restore(
+            definition.name().into(),
+            String::new(),
+            BTreeMap::new(),
+            definition.nodes().into_iter().cloned().collect(),
+            id(1),
+            false,
+        )
+    };
+    // When
+    let rejected = restore(&workflow);
+    let standalone = restore(&ResolvedWorkflowDefinition::single_session(
+        id(1),
+        ProviderKind::Codex,
+    ))
+    .unwrap();
+    // Then
+    assert!(workflow.facets_fixed());
+    assert_eq!(
+        workflow.referenced_facets(),
+        [FacetPath::new("shared").unwrap()].into()
+    );
+    assert_eq!(
+        rejected.unwrap_err(),
+        WorkflowError::Validation("facets are not fixed at start".into())
+    );
+    assert!(!standalone.facets_fixed());
+    assert!(standalone.referenced_facets().is_empty());
 }

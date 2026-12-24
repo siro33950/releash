@@ -5,9 +5,9 @@ pub(crate) mod tests {
     #[test]
     fn composes_policy_and_user_facet_parts() {
         let contents = FacetContents {
-            policy: Some("policy".into()),
-            knowledge: vec!["knowledge".into()],
-            instruction: Some("instruction".into()),
+            policy: Some("policy"),
+            knowledge: vec!["knowledge"],
+            instruction: Some("instruction"),
         };
         let composed = compose_facets(Some(&contents));
         assert_eq!(composed.system_prompt.as_deref(), Some("policy"));
@@ -110,8 +110,8 @@ fn test_sessionファセット_システムとユーザー本文の多段field�
         ..Default::default()
     };
     let facets = FacetContents {
-        policy: Some("Policy {{ context.outer.value }}".to_string()),
-        instruction: Some("Do {{ context.outer.value }}".to_string()),
+        policy: Some("Policy {{ context.outer.value }}"),
+        instruction: Some("Do {{ context.outer.value }}"),
         ..Default::default()
     };
     let bindings = vec![(
@@ -173,7 +173,7 @@ fn test_継続指示_今回の入力と提出先だけを渡す() {
         WorkflowValue::String("current-value".into()),
     )];
     let facets = FacetContents {
-        instruction: Some("initial-only".into()),
+        instruction: Some("initial-only"),
         ..Default::default()
     };
     let (_, first) = leaf_prompt(node, Some(&facets), &id, &bindings, &BTreeMap::new()).unwrap();

@@ -1,12 +1,12 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::domain::provider_lifecycle::ProviderKind;
 use crate::domain::workflow::{FanoutArtifactKeys, WorkflowError};
 
 use super::{
-    CommandSpec, CompletionRequirement, FieldPath, InputParam, NodeDefinitionId, NodeKindName,
-    Predicate, SchemaDef, SessionSpec, WorkflowDefinitionContent, WorktreeMode,
+    CommandSpec, CompletionRequirement, FacetPath, FieldPath, InputParam, NodeDefinitionId,
+    NodeKindName, Predicate, SchemaDef, SessionSpec, WorkflowDefinitionContent, WorktreeMode,
 };
 
 /// 実行が従う workflow 定義。
@@ -17,6 +17,10 @@ use super::{
 /// `items` のある Fanout が実行されるたびに、item ごとの定義が加わる。
 ///
 /// ID は定義の中で重複せず、`entry` と定義どうしの参照は、必ずこの定義の中の Node を指す。
+/// Session の定義が Facet を参照する定義は、どれも、開始時に Facet の本文を固定した実行のものである
+/// （`facets_fixed`）。固定した Facet のパスと本文は、実行木の `StartedFacets` が持つ。
+/// この定義は、パスの集合も本文も持たない。持つのは、固定したかどうかだけである。
+/// 実行木の事実だけを読む処理が、本文を読まずに、続きを進められる実行かを決めるために持つ。
 /// 作るのは `WorkflowDefinitionContent::load`、`restore`、`single_session` と、
 /// item ごとの定義を加えた値を返す `with_item_definitions`、`with_restored_item_definitions` だけである。
 /// 値は変わらない。item ごとの定義が加わるときは、実行木が、自分の持つ定義を新しい値に替える。
@@ -36,6 +40,35 @@ struct LoadedDefinitions {
     description: String,
     schemas: BTreeMap<String, SchemaDef>,
     nodes: Vec<ResolvedNodeDefinition>,
+    /// 開始時に Facet の本文を固定した実行の定義か。
+    facets_fixed: bool,
+}
+
+/// Session の定義 `nodes` が `facets` の欄に書いた Facet のパスの集合を返す。
+///
+/// Facet のパスの書き方に合わない指定は含めない。
+fn referenced_facets(nodes: &[ResolvedNodeDefinition]) -> BTreeSet<FacetPath> {
+    nodes
+        .iter()
+        .filter_map(ResolvedNodeDefinition::session)
+        .flat_map(|session| session.facets.specs())
+        .filter_map(|(_, path)| FacetPath::new(path).ok())
+        .collect()
+}
+
+/// Session の定義 `nodes` が Facet を参照するのに、開始時に Facet の本文を固定していない（`facets_fixed` が
+/// false）定義を拒否する。
+///
+/// [`referenced_facets`] が空でなく、`facets_fixed` が false のとき、`WorkflowError::Validation`
+/// （`facets are not fixed at start`）で失敗する。ほかは成功する。
+fn ensure_facets_fixed(
+    nodes: &[ResolvedNodeDefinition],
+    facets_fixed: bool,
+) -> Result<(), WorkflowError> {
+    if !facets_fixed && !referenced_facets(nodes).is_empty() {
+        return Err(WorkflowError::validation("facets are not fixed at start"));
+    }
+    Ok(())
 }
 
 /// `items` のある Fanout の実行 1 回が加えた item ごとの定義の段。前の段を共有して指す。
@@ -53,6 +86,8 @@ impl WorkflowDefinitionContent {
     /// 表示名は、定義に付いている名前である。
     /// children エントリの辺は、`SequenceSpec::effective_rules` が決めた辺を ID に解決して持たせる。
     /// 検査を通っていない定義を渡して、存在しない名前への参照が残っていたら失敗する。
+    /// 作る定義は、開始時に Facet の本文を固定した実行の定義である（`facets_fixed` が true）。
+    /// 本文は、実行木を始める `ExecutionTree::start` が固定する。
     pub fn load(
         &self,
         new_id: &mut dyn FnMut() -> NodeDefinitionId,
@@ -205,6 +240,7 @@ impl WorkflowDefinitionContent {
             self.schemas.clone(),
             nodes,
             id(&self.entry)?,
+            true,
         )
     }
 }
@@ -214,12 +250,19 @@ impl ResolvedWorkflowDefinition {
     ///
     /// ID が重複するとき、`entry`、定義どうしの参照、`source` が指す定義が無いときは失敗する。
     /// `source` をたどった先が、`source` を持たない定義で終わらないときも失敗する。
+    ///
+    /// `facets_fixed` は、記録が、開始時に Facet の本文を固定した実行のものかである。
+    /// 本文を固定せずに始めた実行の記録は、この値を持たない。その記録からは false を渡す。
+    /// `facets_fixed` が false で、Session の定義が Facet を参照するときも失敗する（[`ensure_facets_fixed`]）。
+    /// 本文を固定せずに始めた実行の、Facet を参照する定義は、この失敗で作り直せない。
+    /// Facet を参照しない定義は、作り直せる。
     pub fn restore(
         name: String,
         description: String,
         schemas: BTreeMap<String, SchemaDef>,
         nodes: Vec<ResolvedNodeDefinition>,
         entry: NodeDefinitionId,
+        facets_fixed: bool,
     ) -> Result<Self, WorkflowError> {
         let mut index = BTreeMap::new();
         for node in &nodes {
@@ -253,12 +296,14 @@ impl ResolvedWorkflowDefinition {
                 current = index[source];
             }
         }
+        ensure_facets_fixed(&nodes, facets_fixed)?;
         Ok(Self {
             loaded: Arc::new(LoadedDefinitions {
                 name,
                 description,
                 schemas,
                 nodes,
+                facets_fixed,
             }),
             entry,
             items: None,
@@ -287,6 +332,7 @@ impl ResolvedWorkflowDefinition {
     }
 
     /// 単独の Session の実行木が従う定義を作る。Node は `id` を持つ Session 1 つである。
+    /// Session は Facet を参照しない。固定する本文は無く、`facets_fixed` は true である。
     pub fn single_session(id: NodeDefinitionId, provider: ProviderKind) -> Self {
         let name = "session".to_string();
         let node = ResolvedNodeDefinition {
@@ -311,6 +357,7 @@ impl ResolvedWorkflowDefinition {
                 description: String::new(),
                 schemas: BTreeMap::new(),
                 nodes: vec![node],
+                facets_fixed: true,
             }),
             entry: id,
             items: None,
@@ -327,6 +374,19 @@ impl ResolvedWorkflowDefinition {
 
     pub fn schemas(&self) -> &BTreeMap<String, SchemaDef> {
         &self.loaded.schemas
+    }
+
+    /// 開始時に Facet の本文を固定した実行の定義かを返す。記録に使う。
+    pub fn facets_fixed(&self) -> bool {
+        self.loaded.facets_fixed
+    }
+
+    /// 読み込みで作った Session の定義が `facets` の欄に書いた Facet のパスの集合を返す。
+    ///
+    /// Facet のパスの書き方に合わない指定は含めない。item ごとの定義は、元にした定義と同じ参照を持つので、
+    /// 集合は変わらない。
+    pub fn referenced_facets(&self) -> BTreeSet<FacetPath> {
+        referenced_facets(&self.loaded.nodes)
     }
 
     /// Node の定義を、作られた順に返す。item ごとの定義を含む。
@@ -366,18 +426,6 @@ impl ResolvedWorkflowDefinition {
             WorkflowError::validation(format!("unknown entry definition {entry}"))
         })?;
         Ok(definition)
-    }
-
-    /// 読み込みで作った定義のうち、定義 `id` の元になったものを返す。
-    ///
-    /// item ごとの定義では、`ResolvedNodeDefinition::source` を、None になるまでたどる。
-    /// 読み込みで作った定義では、その定義自身を返す。
-    pub fn loaded_node(&self, id: &NodeDefinitionId) -> Option<&ResolvedNodeDefinition> {
-        let mut node = self.node(id)?;
-        while let Some(source) = &node.source {
-            node = self.node(source)?;
-        }
-        Some(node)
     }
 
     /// 提出された contract が、定義が宣言した Artifact の contract と一致するかを決める。

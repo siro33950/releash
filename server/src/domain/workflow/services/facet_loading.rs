@@ -3,8 +3,7 @@ use crate::domain::workflow::value_objects::diagnostic::{
 };
 use crate::domain::workflow::{
     DefinitionOrigin, DefinitionOrigins, Facet, FacetKind, FacetPath, OriginFile,
-    ResolvedWorkflowDefinition, WorkflowDefinition, WorkflowDefinitionContent, WorkflowError,
-    WorkflowFacetContents,
+    WorkflowDefinition, WorkflowDefinitionContent, WorkflowError,
 };
 
 /// Session の Node が参照する Facet のパスのうち、どの出所にもファイルが無いもの一件。
@@ -45,27 +44,14 @@ pub fn facet_references(workflow: &WorkflowDefinitionContent) -> Vec<(&str, Face
     for node in &workflow.nodes {
         if let Some(session) = node.session() {
             references.extend(
-                facet_specs(&session.facets).map(|(kind, spec)| (node.name.as_str(), kind, spec)),
+                session
+                    .facets
+                    .specs()
+                    .map(|(kind, spec)| (node.name.as_str(), kind, spec)),
             );
         }
     }
     references
-}
-
-/// 実行する定義 `workflow` の Session が参照する Facet のパスを、重複なく返す。
-///
-/// 書き方に合わない指定は含めない。
-pub fn referenced_facets(workflow: &ResolvedWorkflowDefinition) -> Vec<FacetPath> {
-    let mut seen = std::collections::HashSet::new();
-    workflow
-        .nodes()
-        .into_iter()
-        .filter(|node| node.source.is_none())
-        .filter_map(|node| node.session())
-        .flat_map(|session| facet_specs(&session.facets))
-        .filter_map(|(_, spec)| FacetPath::new(spec).ok())
-        .filter(|path| seen.insert(path.clone()))
-        .collect()
 }
 
 /// Facet のパスごとに、ファイルがある出所から、使われるファイルと隠れたファイルを決めた結果。
@@ -301,7 +287,8 @@ pub(crate) fn facet_diagnostic(
 ///
 /// code と message は、`validation::ValidationError` の `diagnostic_code` と表示である。
 /// 対象の Node と Facet は、Diagnostic の項目が持つ。message には入れない。
-/// 定義の診断と Session の開始は、どちらもこの関数で本文を検査する。
+/// 本文を検査するのは、定義の診断である。実行は、開始時に検査に通った本文を固定して使うので、
+/// Session の起動では検査しない。
 pub(crate) fn facet_content_diagnostics(
     workflow: &str,
     node: &str,
@@ -327,72 +314,6 @@ pub(crate) fn facet_content_diagnostics(
             )
         })
         .collect()
-}
-
-/// 定義 `workflow` の Session ごとの Facet の内容を、解決した Facet `facets` から作る。
-///
-/// `facets` は、[`referenced_facets`] が返したパスを読んで解決したものである。
-/// 書き方に合わない指定があるとき、使われる Facet が無いパスがあるときは失敗する。
-///
-/// Facet の内容が、その Node で解決できない値を参照しているときは、最初に誤りが見つかった指定の
-/// [`facet_content_diagnostics`] の Diagnostic を全件持つ `WorkflowError::Diagnostics` で失敗する。
-/// 実行中の定義は定義ファイルを持たないので、Diagnostic は対象のファイルと位置を持たない。
-pub fn workflow_facet_contents(
-    workflow: &ResolvedWorkflowDefinition,
-    facets: &ResolvedFacets,
-) -> Result<WorkflowFacetContents, WorkflowError> {
-    let mut nodes = std::collections::BTreeMap::new();
-    for node in workflow
-        .nodes()
-        .into_iter()
-        .filter(|node| node.source.is_none())
-    {
-        let Some(session) = node.session() else {
-            continue;
-        };
-        let mut contents = crate::domain::workflow::FacetContents::default();
-        for (kind, key) in facet_specs(&session.facets) {
-            let facet = facets.get(&FacetPath::new(key)?)?;
-            let errors = facet_content_diagnostics(
-                workflow.name(),
-                &node.name,
-                &node.input,
-                workflow.schemas(),
-                kind,
-                key,
-                facet.content(),
-            );
-            if !errors.is_empty() {
-                return Err(WorkflowError::Diagnostics(errors));
-            }
-            let content = facet.content().to_owned();
-            match kind {
-                FacetKind::Policy => contents.policy = Some(content),
-                FacetKind::Knowledge => contents.knowledge.push(content),
-                FacetKind::Instruction => contents.instruction = Some(content),
-            }
-        }
-        nodes.insert(node.id.clone(), contents);
-    }
-    Ok(WorkflowFacetContents::new(nodes))
-}
-
-fn facet_specs(
-    refs: &crate::domain::workflow::value_objects::FacetRefs,
-) -> impl Iterator<Item = (FacetKind, &str)> {
-    refs.policy
-        .iter()
-        .map(|spec| (FacetKind::Policy, spec.as_str()))
-        .chain(
-            refs.knowledge
-                .iter()
-                .map(|spec| (FacetKind::Knowledge, spec.as_str())),
-        )
-        .chain(
-            refs.instruction
-                .iter()
-                .map(|spec| (FacetKind::Instruction, spec.as_str())),
-        )
 }
 
 #[cfg(test)]

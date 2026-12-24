@@ -25,6 +25,7 @@ pub(crate) struct Gateway {
     pub(crate) competing_restart: AtomicBool,
     pub(crate) read_error: Mutex<Option<WorkflowError>>,
     pub(crate) reads: std::sync::atomic::AtomicUsize,
+    pub(crate) facet_busy: AtomicBool,
     pub(crate) retry_failure: AtomicBool,
     pub(crate) panic_stop: AtomicBool,
     pub(crate) block_stop: AtomicBool,
@@ -32,6 +33,7 @@ pub(crate) struct Gateway {
     pub(crate) release: tokio::sync::Notify,
     pub(crate) fail_prepare: AtomicBool,
     execution: Mutex<ExecutionTree>,
+    started_facets: std::collections::BTreeMap<wf::FacetPath, String>,
     case: Case,
     pub(crate) facts: Mutex<Vec<PendingNodeFact>>,
     pub(crate) process_calls: Mutex<Vec<&'static str>>,
@@ -135,7 +137,25 @@ impl ExecutionTreeRepository for Gateway {
     fn next_id(&self) -> ExecutionTreeId {
         unreachable!()
     }
-    async fn append_start(&self, _: &[PendingNodeFact]) -> Result<(), WorkflowError> {
+    async fn find_started_facets<'a>(
+        &self,
+        tree: &'a crate::domain::workflow::entities::workflow_execution::ExecutionTree,
+    ) -> Result<crate::domain::workflow::StartedFacets<'a>, WorkflowError> {
+        if self.facet_busy.swap(false, Ordering::SeqCst) {
+            return Err(WorkflowError::Technical(
+                crate::domain::failure::TechnicalFailure {
+                    nature: crate::domain::failure::TechnicalFailureNature::Transient,
+                    message: "facet read busy".into(),
+                }
+                .into(),
+            ));
+        }
+        tree.started_facets(self.started_facets.clone())
+    }
+    async fn append_start(
+        &self,
+        _: &crate::domain::workflow::ExecutionTreeStart<'_>,
+    ) -> Result<(), WorkflowError> {
         unreachable!()
     }
     async fn find(
@@ -278,14 +298,32 @@ pub(crate) fn progress(
     tree: ExecutionTree,
     case: Case,
 ) -> (ExecutionProgressUsecase, Arc<Gateway>) {
+    progress_with_facets(
+        tree,
+        case,
+        [(
+            wf::FacetPath::new("implement").unwrap(),
+            "implement now".into(),
+        )]
+        .into(),
+    )
+}
+
+pub(crate) fn progress_with_facets(
+    tree: ExecutionTree,
+    case: Case,
+    started_facets: std::collections::BTreeMap<wf::FacetPath, String>,
+) -> (ExecutionProgressUsecase, Arc<Gateway>) {
     let gateway = Arc::new(Gateway {
         execution: Mutex::new(tree),
+        started_facets,
         missing: Mutex::new((case == Case::Missing).then(|| "/repo".into())),
         observed: Mutex::default(),
         instructions: Mutex::default(),
         competing_restart: Default::default(),
         read_error: Default::default(),
         reads: Default::default(),
+        facet_busy: Default::default(),
         retry_failure: Default::default(),
         panic_stop: Default::default(),
         block_stop: Default::default(),
@@ -303,13 +341,6 @@ pub(crate) fn progress(
         crate::test_support::state_subscription::test_subscriptions(),
         gateway.clone(),
     );
-    let facets = Arc::new(crate::usecase::workflow::test_helpers::FakeFacetRepository::default());
-    facets
-        .facets
-        .lock()
-        .unwrap()
-        .insert("implement".into(), "implement now".into());
-    progress.facets = facets;
     progress.sessions = gateway.clone();
     progress.processes = gateway.clone();
     (progress, gateway)
@@ -357,4 +388,57 @@ pub(crate) async fn stop_daemon(progress: &ExecutionProgressUsecase) {
         .daemon
         .stop(crate::domain::daemon::StopRequest::Exit { code: 0 })
         .await;
+}
+
+#[async_trait::async_trait]
+impl wf::ExecutionTreeArchiveRepository for Gateway {
+    async fn location(&self, id: &str) -> Result<wf::ExecutionTreeArchiveCandidate, WorkflowError> {
+        Ok(wf::ExecutionTreeArchiveCandidate {
+            execution_id: id.into(),
+            worktree_path: "/repo".into(),
+            workspace_identity: "/repo".into(),
+            repository_root: None,
+        })
+    }
+    fn worktree_identity(&self, path: &str) -> Result<String, WorkflowError> {
+        Ok(crate::domain::git::normalize_repo_path(path))
+    }
+    async fn record_repository_root(&self, _: &str, _: &str, _: f64) -> Result<(), WorkflowError> {
+        unreachable!()
+    }
+    async fn candidate_page(
+        &self,
+        _: Option<&str>,
+    ) -> Result<Vec<wf::ExecutionTreeArchiveCandidate>, WorkflowError> {
+        unreachable!()
+    }
+
+    async fn worktree_target_page(
+        &self,
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<Vec<wf::ExecutionTreeArchiveCandidate>, WorkflowError> {
+        unreachable!()
+    }
+    async fn archive(
+        &self,
+        execution_id: &wf::ExecutionTreeId,
+        archived_at: f64,
+    ) -> Result<(), WorkflowError> {
+        let mut tree = self.execution.lock().unwrap();
+        assert_eq!(tree.id, execution_id.as_str());
+        tree.archive(archived_at).unwrap();
+        Ok(())
+    }
+
+    async fn restore(
+        &self,
+        execution_id: &wf::ExecutionTreeId,
+        _restored_at: f64,
+    ) -> Result<(), WorkflowError> {
+        let mut tree = self.execution.lock().unwrap();
+        assert_eq!(tree.id, execution_id.as_str());
+        tree.restore_archive().unwrap();
+        Ok(())
+    }
 }

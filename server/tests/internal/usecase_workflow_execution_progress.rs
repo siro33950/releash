@@ -1558,10 +1558,17 @@ pub async fn test_記録からの操作_完了済み単独sessionは再開後も
 }
 
 #[tokio::test]
-pub async fn test_起動時前進_恒久失敗でもabortせず他の木を進める() {
+pub async fn test_起動時前進_開始時の本文が欠けた会話だけ起動失敗を記録し他の木を進める() {
     // Given
     let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
-    let failed = fixture.persist_started("  main: {session: {provider: codex, facets: {instruction: missing-startup-facet-1840}}}\n", "/failed").await;
+    let failed = fixture.persist_started("  main: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}\n", "/failed").await;
+    rusqlite::Connection::open(StoreLayout::new(fixture._directory.path()).database_path())
+        .unwrap()
+        .execute(
+            "DELETE FROM started_facets WHERE tree_id = ?1",
+            [&failed.id],
+        )
+        .unwrap();
     let healthy = fixture
         .persist_started(
             "  main: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}\n",
@@ -1578,12 +1585,12 @@ pub async fn test_起動時前進_恒久失敗でもabortせず他の木を進�
         host.progress.clone(),
     );
     // When
-    assert!(releashd::test_support::integration::platform::recover(
+    releashd::test_support::integration::platform::recover(
         &releashd::test_support::integration::platform::test_retrying(),
         &startup,
     )
     .await
-    .is_err());
+    .unwrap();
     let failed_records = releashd::test_support::integration::workflow::read_tree_records(
         &fixture.store,
         &failed.id,
@@ -1605,6 +1612,17 @@ pub async fn test_起動時前進_恒久失敗でもabortせず他の木を進�
             .state(),
         &RuntimeExecutionState::Running
     );
+    assert!(failed_records
+        .iter()
+        .any(
+            |record| record.meta.node_execution_id == failed.node_executions[0].id
+                && matches!(
+                    record.fact,
+                    releashd::test_support::integration::workflow::NodeFact::RuntimeFailureObserved(
+                        _
+                    )
+                )
+        ));
     assert!(healthy_records.iter().any(|record| matches!(
         record.fact,
         releashd::test_support::integration::workflow::NodeFact::SessionAttached(_)

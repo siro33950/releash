@@ -35,10 +35,6 @@ impl ProgressFixture {
         let daemon = daemon::serving();
         let progress =
             workflow::ExecutionProgressUsecase::new(workflow::ExecutionProgressDependencies {
-                origins: workflow::DefinitionOrigins::new(
-                    workflow::WorkflowDirectory::new(directory.join("workflows")),
-                    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../workflows"),
-                ),
                 retrying,
                 trees: Arc::new(workflow::ExecutionTreeFactRepository::new(Some(
                     store.clone(),
@@ -47,7 +43,6 @@ impl ProgressFixture {
                 commands: node_processes.clone(),
                 processes: node_processes.clone(),
                 isolated_worktrees: worktrees.clone(),
-                facets: facets.clone(),
                 clock: gateway.clone(),
                 secrets: gateway.clone(),
                 node_execution_ids: Arc::new(workflow::NodeExecutionIds),
@@ -71,6 +66,10 @@ impl ProgressFixture {
             tabs,
             Arc::new(workflow::ExecutionTreeArchiveFactRepository::new(store)),
             facets,
+            workflow::DefinitionOrigins::new(
+                workflow::WorkflowDirectory::new(directory.join("workflows")),
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../workflows"),
+            ),
             definitions.clone(),
             managed.clone(),
         );

@@ -723,6 +723,7 @@ pub(super) mod workflow_definition_snapshot_serde {
         schemas: &'a BTreeMap<String, SchemaDef>,
         nodes: Vec<&'a ResolvedNodeDefinition>,
         entry: &'a NodeDefinitionId,
+        facets_fixed: bool,
     }
     #[derive(Deserialize)]
     struct Snapshot {
@@ -731,6 +732,8 @@ pub(super) mod workflow_definition_snapshot_serde {
         schemas: BTreeMap<String, SchemaDef>,
         nodes: Vec<ResolvedNodeDefinition>,
         entry: NodeDefinitionId,
+        #[serde(default)]
+        facets_fixed: bool,
     }
 
     pub(super) fn serialize<S>(
@@ -748,6 +751,7 @@ pub(super) mod workflow_definition_snapshot_serde {
                 schemas: workflow.schemas(),
                 nodes: workflow.nodes(),
                 entry: workflow.entry(),
+                facets_fixed: workflow.facets_fixed(),
             })
             .serialize(serializer)
     }
@@ -766,6 +770,7 @@ pub(super) mod workflow_definition_snapshot_serde {
                     snapshot.schemas,
                     snapshot.nodes,
                     snapshot.entry,
+                    snapshot.facets_fixed,
                 )
             })
             .transpose()

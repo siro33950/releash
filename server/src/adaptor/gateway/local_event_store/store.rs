@@ -277,10 +277,12 @@ pub fn classify_existing_database(
         )
     })?;
     if application_id == i64::from(APPLICATION_ID) {
-        if user_version != CURRENT_SCHEMA_VERSION {
-            return Err(LocalEventStoreOpenError::UnsupportedStoreVersion);
+        match user_version {
+            CURRENT_SCHEMA_VERSION => validate_current_schema(&connection),
+            8 => super::schema::validate_v8(&connection),
+            _ => return Err(LocalEventStoreOpenError::UnsupportedStoreVersion),
         }
-        validate_current_schema(&connection).map_err(|error| {
+        .map_err(|error| {
             classify_sqlite_error(&error, LocalEventStoreOpenError::StoreValidationFailed)
         })?;
         return Ok(());
@@ -544,9 +546,19 @@ impl LocalEventStore {
             }
         };
 
-        validate_current_schema(&writer_connection).map_err(|error| {
-            classify_sqlite_error(&error, LocalEventStoreOpenError::StoreValidationFailed)
+        let migrated = crate::infrastructure::local_event_store_schema::migrate_v8(
+            &writer_connection,
+            super::schema::copy_v8_metadata,
+            validate_current_schema,
+        )
+        .map_err(|error| {
+            classify_sqlite_error(&error, LocalEventStoreOpenError::SchemaEvolutionFailed)
         })?;
+        if !migrated {
+            validate_current_schema(&writer_connection).map_err(|error| {
+                classify_sqlite_error(&error, LocalEventStoreOpenError::StoreValidationFailed)
+            })?;
+        }
         let checkpoint = truncate_wal_checkpoint(&writer_connection).map_err(|error| {
             classify_sqlite_error(&error, LocalEventStoreOpenError::StoreValidationFailed)
         })?;
@@ -928,8 +940,33 @@ impl LocalEventStore {
         rows: Vec<(NewNodeEventRow, Option<i64>)>,
         expected_tree_head: Option<(String, i64)>,
     ) -> Result<Vec<i64>, CommitBatchError> {
+        self.append_node_batch(rows, expected_tree_head, Vec::new())
+            .await
+    }
+
+    pub(crate) async fn append_workflow_start(
+        &self,
+        row: NewNodeEventRow,
+        timestamp_ms: i64,
+        facets: Vec<(String, String)>,
+    ) -> Result<(), CommitBatchError> {
+        let head = (row.tree_id.clone(), 0);
+        self.append_node_batch(vec![(row, Some(timestamp_ms))], Some(head), facets)
+            .await
+            .map(|_| ())
+    }
+
+    async fn append_node_batch(
+        &self,
+        rows: Vec<(NewNodeEventRow, Option<i64>)>,
+        expected_tree_head: Option<(String, i64)>,
+        facets: Vec<(String, String)>,
+    ) -> Result<Vec<i64>, CommitBatchError> {
         let bytes = rows.iter().fold(0usize, |size, (row, _)| {
             size.saturating_add(row.detail.len().saturating_add(256))
+        });
+        let bytes = facets.iter().fold(bytes, |size, (path, body)| {
+            size.saturating_add(path.len()).saturating_add(body.len())
         });
         Self::validate_batch_size(0, rows.len(), 0, bytes)?;
         let clock = Arc::clone(&self.clock);
@@ -966,6 +1003,18 @@ impl LocalEventStore {
                     })
                     .collect::<Result<Vec<_>, _>>()
                     .map_err(|error| super::commit::storage_unavailable(&error))?;
+                if let Some((tree_id, _)) = expected_tree_head.filter(|_| !facets.is_empty()) {
+                    let mut insert = transaction
+                        .prepare(
+                            "INSERT INTO started_facets (tree_id, path, body) VALUES (?1, ?2, ?3)",
+                        )
+                        .map_err(|error| super::commit::storage_unavailable(&error))?;
+                    for (path, body) in facets {
+                        insert
+                            .execute(rusqlite::params![tree_id, path, body])
+                            .map_err(|error| super::commit::storage_unavailable(&error))?;
+                    }
+                }
                 transaction
                     .commit()
                     .map_err(|error| super::commit::storage_unavailable(&error))?;

@@ -1588,9 +1588,11 @@ mod sequence_tests {
         else {
             panic!("judge session")
         };
-        let launch = running
-            .aggregate
-            .session_leaf_launch(&candidate,&crate::domain::workflow::entities::workflow_execution::test_helpers::instruction_for(&running.aggregate.node_execution(leaf.node_execution_id()).unwrap().definition_id))
+        let launch =
+            crate::domain::workflow::entities::workflow_execution::test_helpers::instruction_for(
+                &running.aggregate,
+            )
+            .session_leaf_launch(&candidate)
             .unwrap();
         assert!(launch.initial_instruction().contains(&format!(
             "## input: plan (plan)\n```json\n{}\n```",

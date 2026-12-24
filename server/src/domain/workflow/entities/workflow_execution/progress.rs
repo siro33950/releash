@@ -5,8 +5,8 @@ use crate::domain::workflow::services::{prompt_composition, reference};
 use crate::domain::workflow::value_objects::AbnormalExitRestartCount;
 use crate::domain::workflow::{
     ContractValidationResult, IsolatedWorktree, NodeExecutionFailureKind, NodeExecutionId,
-    NodeProcessPresence, NodeSessionLaunch, ResolvedWorkflowDefinition, RuntimeFailureObservedFact,
-    WorkflowError, WorkflowFacetContents, WorkflowValue,
+    NodeProcessPresence, ResolvedWorkflowDefinition, RuntimeFailureObservedFact, WorkflowError,
+    WorkflowValue,
 };
 
 /// 起動の再試行で、失敗した NodeExecution をどう起動し直すか。
@@ -58,8 +58,8 @@ pub enum LeafLaunch {
     ///
     /// ほかの葉の起動は続ける。
     FailNode(WorkflowError),
-    /// 新しい Session を起動する候補である。起動する内容は、Facet の中身を読んでから、
-    /// [`ExecutionTree::session_leaf_launch`] が作る。
+    /// 新しい Session を起動する候補である。起動する内容は、開始時の本文を読んでから、
+    /// `StartedFacets::session_leaf_launch` が作る。
     Session(SessionLeafCandidate),
     /// 引き継ぐ相手がある Session である。起動する内容は、相手のプロセスが居るかを観測してから、
     /// [`ExecutionTree::inherited_session_start`] が決める。
@@ -72,6 +72,12 @@ pub enum LeafLaunch {
 pub struct SessionLeafCandidate {
     leaf: LeafStart,
     worktree_path: String,
+}
+
+impl SessionLeafCandidate {
+    pub(super) fn launch_parts(&self) -> (&LeafStart, &str) {
+        (&self.leaf, &self.worktree_path)
+    }
 }
 
 /// 引き継ぐ相手がある葉と、起動の前に観測する相手。[`ExecutionTree::leaf_launch`] だけが作る。
@@ -706,7 +712,7 @@ impl ExecutionTree {
     ///
     /// Node の定義は、実行木が持つ workflow 定義から、NodeExecution が持つ定義の ID で引く。
     /// Facet の中身は使わない。Facet が要るのは、新しい Session に最初に渡す指示を作るとき
-    /// （[`Self::session_leaf_launch`]）だけである。
+    /// （`StartedFacets::session_leaf_launch`）だけである。
     /// `Err` は、まとめて起動する葉すべての起動を中断する失敗である。
     /// [`LeafLaunch::FailNode`] は、この葉だけを Node の失敗として記録し、ほかの葉の起動は続ける結果である。
     ///
@@ -788,60 +794,6 @@ impl ExecutionTree {
                 }
             }
         }))
-    }
-
-    /// 新しい Session を起動する候補 `candidate` から、起動する内容を作る。
-    ///
-    /// Session の facet の中身は `facets` から引き、最初に渡す指示を
-    /// `prompt_composition::session_initial_instruction` で作る。
-    /// 指示を作れないときは [`LeafLaunchRejection::InitialInstruction`]、定義が Session でないときは
-    /// [`LeafLaunchRejection::NotSessionNode`] で失敗する。指示の失敗は種類の不一致より先に確かめる。
-    /// 定義に無い Node は [`LeafLaunchRejection::Undefined`] で失敗する。
-    /// Session が作業する worktree の path は、候補を作ったときに決めた作業場所である。
-    /// 宛先は、この実行木と、候補の NodeExecution である。Session の所属は、この実行木の worktree で決まる。
-    /// 宛先も内容も、ここが 1 つの値にして返す。呼び出し元は組み立てない。
-    /// 候補の NodeExecution は、この実行木から引く。NodeExecution の ID はサーバが一意に発行するので、
-    /// 別の実行木が作った候補は、この実行木に NodeExecution が無く、[`LeafLaunchRejection::Undefined`] で失敗する。
-    /// 実行木の ID が実行木の ID の形でないときは [`LeafLaunchRejection::InvalidExecutionTreeId`] で失敗する。
-    pub fn session_leaf_launch(
-        &self,
-        candidate: &SessionLeafCandidate,
-        facets: &WorkflowFacetContents,
-    ) -> Result<NodeSessionLaunch, LeafLaunchRejection> {
-        let leaf = &candidate.leaf;
-        let undefined = || LeafLaunchRejection::Undefined {
-            node_name: leaf.node_name.clone(),
-        };
-        let workflow = self.runtime.workflow.as_ref().ok_or_else(undefined)?;
-        let node = self
-            .node_execution(&leaf.node_execution_id)
-            .and_then(|execution| workflow.node(&execution.definition_id))
-            .ok_or_else(undefined)?;
-        let initial_instruction = prompt_composition::session_initial_instruction(
-            node,
-            facets.for_node(workflow, &node.id),
-            &leaf.node_execution_id,
-            &leaf.bindings,
-            workflow.schemas(),
-        )
-        .map_err(|rejection| LeafLaunchRejection::InitialInstruction(rejection.to_string()))?;
-        let spec = node
-            .session()
-            .ok_or_else(|| LeafLaunchRejection::NotSessionNode {
-                node_name: node.name.clone(),
-            })?
-            .clone();
-        let tree_id = crate::domain::workflow::ExecutionTreeId::parse(&self.runtime.id)
-            .ok_or(LeafLaunchRejection::InvalidExecutionTreeId)?;
-        Ok(NodeSessionLaunch::new(
-            &spec,
-            &self.runtime.worktree_path,
-            &candidate.worktree_path,
-            tree_id,
-            &leaf.node_execution_id,
-            initial_instruction,
-        )
-        .succeeding(self.superseded_sessions(&leaf.node_execution_id)))
     }
 
     /// 引き継ぐ相手がある葉 `candidate` について、相手の Session を続けて使うと今決められるかを、

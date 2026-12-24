@@ -7,7 +7,7 @@ use super::fault::{FaultInjector, InitialCreateFaultPoint};
 
 /// Minimum SQLite version containing the WAL-reset corruption fix.
 pub const APPLICATION_ID: i32 = 0x524C_5348;
-pub const CURRENT_SCHEMA_VERSION: i64 = 8;
+pub use local_event_store_schema::CURRENT_SCHEMA_VERSION;
 
 pub const CURRENT_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS logical_commits (
@@ -137,13 +137,14 @@ pub fn initialize_schema(
     local_event_store_schema::transaction(connection, |connection| {
         connection.execute_batch(CURRENT_SCHEMA)?;
         connection.execute_batch(SESSION_PROJECTION_TABLE_V3)?;
-        local_event_store_schema::create_store_metadata_v8(connection)?;
+        local_event_store_schema::create_store_metadata_v9(connection)?;
         connection.execute_batch(NODE_EVENTS_SCHEMA_V7)?;
+        local_event_store_schema::create_started_facets(connection)?;
         connection.execute(
             "INSERT INTO store_metadata (
                 id, schema_version, installation_id, created_at_ms,
                 next_global_sequence, health
-             ) VALUES (1, 8, ?1, ?2, 1, 'ok')",
+             ) VALUES (1, 9, ?1, ?2, 1, 'ok')",
             rusqlite::params![metadata.installation_id, metadata.created_at_ms,],
         )?;
         connection.pragma_update(None, "application_id", APPLICATION_ID)?;
@@ -191,6 +192,25 @@ pub fn validate_current_schema_marker(connection: &Connection) -> Result<(), rus
 
 pub fn validate_current_schema(connection: &Connection) -> Result<(), rusqlite::Error> {
     validate_current_schema_marker(connection)?;
+    require_exact_columns(
+        connection,
+        "started_facets",
+        &["tree_id", "root_seq", "path", "body"],
+    )?;
+    validate_store(connection, CURRENT_SCHEMA_VERSION)
+}
+
+pub(super) fn copy_v8_metadata(connection: &Connection) -> rusqlite::Result<()> {
+    connection.execute_batch("INSERT INTO store_metadata
+            SELECT id, 9, installation_id, created_at_ms, next_global_sequence, health FROM store_metadata_v8;")
+}
+
+pub(super) fn validate_v8(connection: &Connection) -> Result<(), rusqlite::Error> {
+    require_schema_object_absent(connection, "table", "started_facets")?;
+    validate_store(connection, 8)
+}
+
+fn validate_store(connection: &Connection, version: i64) -> Result<(), rusqlite::Error> {
     let metadata_count: i64 =
         connection.query_row("SELECT COUNT(*) FROM store_metadata", [], |row| row.get(0))?;
     if metadata_count != 1 {
@@ -201,7 +221,7 @@ pub fn validate_current_schema(connection: &Connection) -> Result<(), rusqlite::
         [],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    if metadata.0 != CURRENT_SCHEMA_VERSION || uuid::Uuid::parse_str(&metadata.1).is_err() {
+    if metadata.0 != version || uuid::Uuid::parse_str(&metadata.1).is_err() {
         return Err(rusqlite::Error::InvalidQuery);
     }
     require_exact_columns(

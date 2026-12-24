@@ -390,8 +390,6 @@ pub(crate) fn build_workflow_runtime_with_worktrees(
         commands: deps.node_processes.clone(),
         processes: deps.node_processes,
         isolated_worktrees: deps.isolated_worktrees,
-        facets: facets.clone(),
-        origins,
         clock: runtime.clone(),
         secrets: runtime.clone(),
         node_execution_ids: Arc::new(NodeExecutionIds),
@@ -414,6 +412,7 @@ pub(crate) fn build_workflow_runtime_with_worktrees(
             deps.session_tabs,
             deps.provider_availability,
             facets,
+            origins,
             definitions,
             worktrees,
         )

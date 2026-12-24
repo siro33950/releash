@@ -537,3 +537,45 @@ fn test_異常終了の再起動回数_範囲外の記録を拒否する() {
         ));
     }
 }
+
+#[test]
+fn test_旧開始事実_固定の印がなくても単独sessionとcommandの定義を読み戻す() {
+    use crate::domain::workflow::entities::workflow_execution::test_helpers::{
+        definition_fixture::{command, workflow},
+        execution_from_definition, id_source,
+    };
+    // Given
+    let standalone = SessionExecutionTreeRootFacts::new(
+        "session-1",
+        new_definition_id(),
+        "/repo",
+        "/repo",
+        ProviderKind::Codex,
+        None,
+    )
+    .unwrap()
+    .started;
+    let mut tree = execution_from_definition(workflow("task", vec![command("main", "true")]));
+    let started = tree
+        .start_root(&mut id_source(), &mut new_definition_id, 1.0)
+        .unwrap();
+    for fact in [&standalone, &started.facts[0].fact] {
+        let mut detail: serde_json::Value =
+            serde_json::from_str(&encode_detail(fact).unwrap()).unwrap();
+        assert_eq!(
+            detail["root"]["definition"]
+                .as_object_mut()
+                .unwrap()
+                .remove("facets_fixed"),
+            Some(true.into())
+        );
+        // When
+        let NodeFact::Started(restored) = decode("started", &detail.to_string()).unwrap() else {
+            panic!("expected started")
+        };
+        // Then
+        let definition = restored.root.unwrap().definition.unwrap();
+        assert!(!definition.facets_fixed());
+        assert!(definition.entry_node().is_some());
+    }
+}

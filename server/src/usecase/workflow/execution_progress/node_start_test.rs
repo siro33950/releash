@@ -32,6 +32,9 @@ async fn test_会話の再利用_singletonの再呼び出しは観測に応じ�
             Case::Lost => {
                 assert!(targets.is_empty());
                 assert_eq!(*calls, ["prepare", "activate"]);
+                let instructions = gateway.instructions.lock().unwrap();
+                assert_eq!(instructions.len(), 1);
+                assert!(instructions[0].starts_with("implement now\n"));
                 assert!(facts.iter().any(|f| f.meta.node_execution_id == next
                     && matches!(f.fact, NodeFact::SessionAttached(_))));
             }
@@ -58,4 +61,172 @@ async fn test_会話の再利用_singletonの再呼び出しは観測に応じ�
             }
         }
     }
+}
+
+use super::super::test_helpers::Gateway;
+use crate::domain::workflow as wf;
+use wf::entities::workflow_execution::{
+    test_helpers::{definition_fixture as fixture, id_source, new_definition_id},
+    ExecutionAdvanceDecision, ExecutionTree, ExecutionTreeRestore, NodeStart,
+};
+
+#[async_trait::async_trait]
+impl wf::CommandProcessService for Gateway {
+    fn start(&self, _: &wf::CommandLaunch) -> Result<wf::SpawnedCommand, wf::WorkflowError> {
+        Ok(wf::SpawnedCommand { shell: "sh".into() })
+    }
+    async fn wait_exit(&self, _: &wf::NodeExecutionId) -> wf::CommandExit {
+        std::future::pending().await
+    }
+    fn stop(&self, _: &wf::NodeExecutionId) {
+        unreachable!()
+    }
+    fn abort(&self, _: &wf::NodeExecutionId) {
+        unreachable!()
+    }
+}
+
+fn execution(nodes: Vec<wf::NodeDefinition>) -> ExecutionTree {
+    let definition = fixture::workflow("wf", nodes)
+        .load(&mut new_definition_id)
+        .unwrap();
+    let mut restore = ExecutionTreeRestore::started(TREE.into(), definition);
+    restore.worktree_path = "/repo".into();
+    ExecutionTree::restore_runtime(restore)
+}
+
+fn started(nodes: Vec<wf::NodeDefinition>) -> (ExecutionTree, Vec<NodeStart>) {
+    let mut tree = execution(nodes);
+    let ExecutionAdvanceDecision::StartNodes(starts) = tree
+        .start_root(&mut id_source(), &mut new_definition_id, 1.)
+        .unwrap()
+        .decision
+    else {
+        panic!("expected starts")
+    };
+    (tree, starts)
+}
+
+fn implement(name: &str) -> wf::NodeDefinition {
+    let mut agent = fixture::codex_session(name);
+    let wf::NodeKind::Session(spec) = &mut agent.kind else {
+        unreachable!()
+    };
+    spec.facets.instruction = Some("implement".into());
+    agent
+}
+
+async fn progress_after_facet_removal() -> (super::ExecutionProgressUsecase, std::sync::Arc<Gateway>)
+{
+    use crate::usecase::workflow::test_helpers::{test_origins, FakeFacetRepository};
+    let source = FakeFacetRepository::default();
+    source
+        .facets
+        .lock()
+        .unwrap()
+        .insert("implement".into(), "saved at start".into());
+    let mut tree = execution(vec![implement("main")]);
+    let paths = tree
+        .workflow_definition()
+        .unwrap()
+        .referenced_facets()
+        .into_iter()
+        .collect();
+    let facets = crate::usecase::workflow::facet::resolve_facets(paths, &test_origins(), &source)
+        .await
+        .unwrap();
+    let (start, _) = tree
+        .start(&mut id_source(), &mut new_definition_id, &facets, 1.)
+        .unwrap();
+    let stored = start.facets().contents().clone();
+    source.facets.lock().unwrap().clear();
+    super::super::test_helpers::progress_with_facets(tree, Case::Lost, stored)
+}
+
+#[tokio::test]
+async fn test_サーバ再起動_開始時に記録した本文で新しい会話を準備する() {
+    use crate::usecase::workflow::startup::WorkflowStartupUsecase;
+    use crate::usecase::workflow::test_helpers::startup::Repository;
+    // Given
+    let (progress, gateway) = progress_after_facet_removal().await;
+    let startup = WorkflowStartupUsecase::new(std::sync::Arc::new(Repository), progress);
+    let retrying = crate::test_support::retry::test_retrying();
+    // When
+    startup.recover(&retrying).await.unwrap();
+    // Then
+    assert_saved_instruction(&gateway);
+}
+
+#[tokio::test]
+async fn test_アーカイブ復元_本文の削除後も開始時の指示で会話を起動する() {
+    use crate::usecase::workflow::runtime_command::runtime_command_tests::tests::test_runtime;
+    use crate::usecase::workspace_state::{
+        session_tabs::SessionTabsUsecase, test_support::MemoryWorkspaceStateRepository,
+    };
+    use crate::usecase::workspace_tree::test_support::TestWorkspaceTreeRepository;
+    // Given
+    let (progress, gateway) = progress_after_facet_removal().await;
+    let mut runtime = test_runtime();
+    runtime.progress = progress;
+    runtime.execution_archives = gateway.clone();
+    runtime.session_tabs = SessionTabsUsecase::new(
+        std::sync::Arc::new(MemoryWorkspaceStateRepository::default()),
+        TestWorkspaceTreeRepository::with_execution(TREE),
+        crate::test_support::state_subscription::test_subscriptions(),
+    );
+    let id = wf::ExecutionTreeId::new(TREE).unwrap();
+    wf::ExecutionTreeArchiveRepository::archive(gateway.as_ref(), &id, 2.)
+        .await
+        .unwrap();
+    // When
+    runtime.restore_execution_tree(TREE).await.unwrap();
+    // Then
+    assert_saved_instruction(&gateway);
+}
+
+fn assert_saved_instruction(gateway: &Gateway) {
+    assert_eq!(*gateway.calls.lock().unwrap(), ["prepare", "activate"]);
+    let instructions = gateway.instructions.lock().unwrap();
+    assert_eq!(instructions.len(), 1);
+    assert!(instructions[0].starts_with("saved at start\n"));
+}
+
+#[tokio::test]
+async fn test_起動_本文の一時的な読取失敗は該当会話だけを再試行し並列のコマンドは起動する() {
+    // Given
+    let main = fixture::fanout(
+        "main",
+        vec![
+            wf::ChildEntry::reference("agent"),
+            wf::ChildEntry::reference("check"),
+        ],
+        None,
+    );
+    let (tree, starts) = started(vec![
+        main,
+        implement("agent"),
+        fixture::command("check", "true"),
+    ]);
+    let agent = tree.node_executions[1].id.clone();
+    let command = tree.node_executions[2].id.clone();
+    let (mut progress, gateway) = progress(tree, Case::Lost);
+    progress.commands = gateway.clone();
+    gateway
+        .facet_busy
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    // When
+    let retries = progress
+        .start_nodes_once(TREE, "/repo", starts)
+        .await
+        .unwrap();
+    // Then
+    assert_eq!(retries.len(), 1);
+    assert_eq!(retries[0].id, agent);
+    let facts = gateway.facts.lock().unwrap();
+    assert!(facts.iter().any(|f| f.meta.node_execution_id == agent
+        && matches!(f.fact, NodeFact::RuntimeFailureObserved(_))));
+    assert!(facts
+        .iter()
+        .any(|f| f.meta.node_execution_id == command
+            && matches!(f.fact, NodeFact::CommandSpawned(_))));
 }

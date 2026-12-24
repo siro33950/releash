@@ -35,7 +35,18 @@ pub(crate) mod test_support {
         fn next_id(&self) -> ExecutionTreeId {
             ExecutionTreeId::new("00000000-0000-4000-8000-000000000001").unwrap()
         }
-        async fn append_start(&self, facts: &[PendingNodeFact]) -> Result<(), WorkflowError> {
+        async fn find_started_facets<'a>(
+            &self,
+            _: &'a ExecutionTree,
+        ) -> Result<releashd::test_support::integration::workflow::StartedFacets<'a>, WorkflowError>
+        {
+            unreachable!()
+        }
+        async fn append_start(
+            &self,
+            start: &releashd::test_support::integration::workflow::ExecutionTreeStart<'_>,
+        ) -> Result<(), WorkflowError> {
+            let facts = start.facts();
             if let Some(error) = self.start_error.lock().unwrap().clone() {
                 return Err(error);
             }
