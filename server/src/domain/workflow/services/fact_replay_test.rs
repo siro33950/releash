@@ -3834,3 +3834,86 @@ fn test_異常終了の復元_各attemptの再起動回数に応じて待機し�
         assert_eq!(wait, seconds.map(Duration::from_secs), "attempt {attempt}");
     }
 }
+
+#[test]
+fn test_異常終了_sessionを引き継いだnodeもアーカイブ後は復元しても再起動しない() {
+    use crate::domain::workflow::value_objects::{ConversationInheritance, InheritedWorktree};
+    use crate::domain::workflow::{SessionInheritedFact, SessionLifetime, SessionSpec};
+
+    // Given
+    let work = NodeDefinition {
+        kind: NodeKind::Session(SessionSpec {
+            provider: ProviderKind::Codex,
+            lifetime: SessionLifetime::Singleton,
+            ..Default::default()
+        }),
+        ..session_leaf("work")
+    };
+    let mut log = FactLog::new();
+    let root = meta("root", None, "main", NodeKindName::Sequence, 1);
+    log.push(
+        root.clone(),
+        started_root(workflow_root(workflow_definition(
+            vec![
+                sequence_node("main", vec![ChildEntry::reference("work")]),
+                work,
+            ],
+            "main",
+        ))),
+    );
+    let source = meta("work-1", Some("root"), "work", NodeKindName::Session, 1);
+    let heir = meta("work-2", Some("root"), "work", NodeKindName::Session, 2);
+    for (node, inheritance) in [
+        (&source, ConversationInheritance::Fresh { worktree: None }),
+        (
+            &heir,
+            ConversationInheritance::Successor {
+                source: source.node_execution_id.clone(),
+                worktree: InheritedWorktree::Root,
+            },
+        ),
+    ] {
+        log.push_child(
+            node.clone(),
+            ExecutionParentRef::sequence_child(test_execution_id("root")),
+        );
+        let NodeFact::Started(started) = &mut log.records.last_mut().unwrap().fact else {
+            unreachable!();
+        };
+        started.inheritance = inheritance;
+        if node == &source {
+            log.push(source.clone(), attached("agent"));
+            log.push(source.clone(), NodeFact::RetryRequested);
+        }
+    }
+    log.push(
+        heir.clone(),
+        NodeFact::SessionInherited(SessionInheritedFact {
+            session_id: "agent".to_string(),
+            source: source.node_execution_id.clone(),
+        }),
+    );
+    log.push(heir.clone(), exited(1));
+    let wait = |log: &FactLog| {
+        fold_execution_tree(TREE, &log.records)
+            .unwrap()
+            .unwrap()
+            .aggregate
+            .abnormal_exit_restart_wait(&heir.node_execution_id)
+    };
+
+    // When
+    let waiting = wait(&log);
+    log.push(
+        root.clone(),
+        NodeFact::ArchiveRequested(crate::domain::workflow::ArchiveRequestedFact {
+            archived_at: 3.,
+        }),
+    );
+    log.push(root, NodeFact::RestoreRequested);
+    let restored = wait(&log);
+
+    // Then
+    assert!(waiting.is_some());
+    assert_eq!(restored, None);
+}

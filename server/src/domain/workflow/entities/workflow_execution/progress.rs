@@ -491,8 +491,8 @@ impl ExecutionTree {
     /// である。進まない実行木（アーカイブされた実行木を含む）、NodeExecution が無いとき、Session の
     /// NodeExecution でないとき、Session を接続していないとき、完了したか新しい attempt に置き換えられた
     /// NodeExecution は、起動し直さない。
-    /// process の起動の後で実行木がアーカイブされた NodeExecution も、起動し直さない。実行木を復元した後も
-    /// 同じである。起動し直しを待っているあいだのアーカイブは、復元しても、起動し直しを取りやめる。
+    /// process の起動か Session の引き継ぎの後で実行木がアーカイブされた NodeExecution も、起動し直さない。
+    /// 実行木を復元した後も同じである。起動し直しを待っているあいだのアーカイブは、復元しても、起動し直しを取りやめる。
     ///
     /// 続けて起動し直した回数は、この NodeExecution に記録された回数（`AbnormalExitRestartCounted`）である。
     /// 次の起動し直しが何回目になるかと、上限に達したかは `AbnormalExitRestartCount::next_after` が、
