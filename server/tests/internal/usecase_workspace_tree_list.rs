@@ -11,6 +11,7 @@ use releashd::test_support::integration::platform::RepositoryStateService;
 use releashd::test_support::integration::platform::{
     ActionsJobId, NewPullRequest, PrCommentText, PullRequest,
 };
+use releashd::test_support::integration::platform::{IssueCriteria, IssueOptions, IssuePage};
 use releashd::test_support::integration::repository::Worktree;
 use releashd::test_support::integration::workspace::WorkspaceList;
 use releashd::test_support::integration::workspace::WorkspaceListUsecase;
@@ -106,8 +107,19 @@ impl GitHostProvider for PullRequests {
         }
         Ok(self.status.clone())
     }
-    async fn list_issues(&self, _: &str) -> Result<Vec<IssueInfo>, GitHostError> {
-        Ok(Vec::new())
+    async fn list_open_issues(
+        &self,
+        _: &str,
+        _: &IssueCriteria,
+        _: std::num::NonZeroUsize,
+    ) -> Result<IssuePage, GitHostError> {
+        panic!("unused")
+    }
+    async fn fetch_issue(&self, _: &str, _: u64) -> Result<Option<IssueInfo>, GitHostError> {
+        panic!("unused")
+    }
+    async fn fetch_issue_options(&self, _: &str) -> Result<IssueOptions, GitHostError> {
+        panic!("unused")
     }
 }
 
@@ -176,12 +188,9 @@ impl Fixture {
         let git_host = Arc::new(
             GitHostUsecase::new(
                 Arc::new(pull_requests),
-                Arc::new(releashd::test_support::integration::platform::LatestPrStatuses::default()),
-                Arc::new(releashd::test_support::integration::platform::InMemoryTtlCache::<
-                    Vec<IssueInfo>,
-                >::new(
-                    releashd::test_support::integration::platform::CacheTtl::EXTERNAL_INFORMATION
-                )),
+                Arc::new(
+                    releashd::test_support::integration::platform::LatestPrStatuses::default(),
+                ),
             )
             .with_state_publisher(subscriptions.clone()),
         );

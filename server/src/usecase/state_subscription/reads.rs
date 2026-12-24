@@ -314,18 +314,6 @@ impl WorkspaceStateReads {
                     .map(|tree| StateValue::ArchivedHistory(tree.archived_history(search.as_ref())))
                     .map_err(error)
             }
-            T::FilteredIssues(p, filter) => {
-                return Ok(StateValue::Issues(
-                    self.git_host.get_filtered_issues(p, filter).await,
-                ));
-            }
-            T::Issues(p) => {
-                return Ok(StateValue::Issues(
-                    self.git_host
-                        .get_filtered_issues(p, &Default::default())
-                        .await,
-                ))
-            }
             T::WorkspaceState(name, path) => {
                 return Self::read_workspace_state(
                     &self.workflow,
@@ -491,6 +479,16 @@ impl WorkspaceStateReads {
             T::DesktopSettings => {
                 StateValue::DesktopSettings(self.app_config.desktop_settings().map_err(error)?)
             }
+            T::Issues(request) => StateValue::Issues(
+                self.git_host
+                    .issues(request)
+                    .ok_or_else(|| error(super::SubscriptionError::UnknownTarget))?,
+            ),
+            T::IssueOptions(path) => StateValue::IssueOptions(
+                self.git_host
+                    .issue_options(path)
+                    .ok_or_else(|| error(super::SubscriptionError::UnknownTarget))?,
+            ),
             T::NotionTasks(request) => StateValue::NotionTasks(
                 self.notion
                     .cached_tasks(request)
@@ -568,8 +566,6 @@ impl WorkspaceStateReads {
             | T::ReviewWorktreeThreads(..)
             | T::ReviewSessionThread(..)
             | T::ReviewSessionThreadHistory(..)
-            | T::Issues(_)
-            | T::FilteredIssues(..)
             | T::Terminal(_)
             | T::Workspaces
             | T::Workflows
@@ -598,11 +594,15 @@ impl WorkspaceStateReads {
         target: &SubscriptionTarget,
     ) -> Result<(), StateReadError> {
         match target {
-            SubscriptionTarget::Issues(path) => self.refresh_issues(path).await?,
-            SubscriptionTarget::FilteredIssues(path, _) => {
-                if !self.git_host.has_fresh_issues(path) {
-                    self.refresh_issues(path).await?
-                }
+            SubscriptionTarget::Issues(request) => {
+                self.repository
+                    .get_main_repo_path(&request.repo_path)
+                    .map_err(error)?;
+                self.git_host.refresh_issues(request).await
+            }
+            SubscriptionTarget::IssueOptions(path) => {
+                self.repository.get_main_repo_path(path).map_err(error)?;
+                self.git_host.refresh_issue_options(path).await
             }
             SubscriptionTarget::NotionTasks(request) => self.notion.refresh_tasks(request).await,
             SubscriptionTarget::NotionLabelOptions(path) => {
@@ -616,12 +616,6 @@ impl WorkspaceStateReads {
                 .map_err(|e| error(crate::usecase::repository_error::UsecaseError::from(e)))?,
             _ => {}
         }
-        Ok(())
-    }
-
-    pub(crate) async fn refresh_issues(&self, path: &str) -> Result<(), StateReadError> {
-        self.repository.get_main_repo_path(path).map_err(error)?;
-        let _ = self.git_host.fetch_issues(path).await;
         Ok(())
     }
 }
@@ -673,6 +667,8 @@ impl StateSubscriptionRead for WorkspaceStateReads {
     }
     fn acquire_external(&self, target: &SubscriptionTarget) {
         match target {
+            SubscriptionTarget::Issues(request) => self.git_host.acquire_issues(request),
+            SubscriptionTarget::IssueOptions(path) => self.git_host.acquire_issue_options(path),
             SubscriptionTarget::NotionTasks(request) => self.notion.acquire_tasks(request),
             SubscriptionTarget::NotionLabelOptions(path) => self.notion.acquire_label_options(path),
             SubscriptionTarget::PullRequest(path) => self.pull_request.acquire(path),
@@ -681,6 +677,8 @@ impl StateSubscriptionRead for WorkspaceStateReads {
     }
     fn release_external(&self, target: &SubscriptionTarget) {
         match target {
+            SubscriptionTarget::Issues(request) => self.git_host.release_issues(request),
+            SubscriptionTarget::IssueOptions(path) => self.git_host.release_issue_options(path),
             SubscriptionTarget::NotionTasks(request) => self.notion.release_tasks(request),
             SubscriptionTarget::NotionLabelOptions(path) => self.notion.release_label_options(path),
             SubscriptionTarget::PullRequest(path) => self.pull_request.release(path),

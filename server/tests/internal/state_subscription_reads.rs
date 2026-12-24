@@ -16,7 +16,9 @@ use releashd::test_support::integration::repository::FsWorktreePathNormalizer;
 
 use releashd::test_support::integration::repository::NotifyRepositoryStateWatcher;
 
-use releashd::test_support::integration::platform::InMemoryTtlCache;
+use releashd::test_support::integration::platform::{
+    IssueCriteria, IssueOptions, IssuePage, IssueState,
+};
 use releashd::test_support::integration::repository::DefaultRepositoryScanner;
 use releashd::test_support::integration::repository::RepoPathsGateway;
 use releashd::test_support::integration::settings::AppConfig;
@@ -157,9 +159,7 @@ impl AgentSessionHistoryQueryService for Sessions {
 #[derive(Default)]
 struct Issues {
     calls: AtomicUsize,
-    values: Mutex<Vec<IssueInfo>>,
     own_runtime: AtomicBool,
-    failure: Mutex<bool>,
     pull_request: Mutex<Option<PullRequest>>,
     pull_request_calls: Mutex<Vec<u64>>,
     pr_status: Mutex<Option<PrStatus>>,
@@ -213,22 +213,34 @@ impl GitHostProvider for Issues {
             completed_prs: vec![],
         })
     }
-    async fn list_issues(&self, _: &str) -> Result<Vec<IssueInfo>, GitHostError> {
+    async fn fetch_issue_options(&self, _: &str) -> Result<IssueOptions, GitHostError> {
+        Ok(IssueOptions::new(vec!["bug".into()], vec![]))
+    }
+    async fn fetch_issue(&self, _: &str, _: u64) -> Result<Option<IssueInfo>, GitHostError> {
+        panic!("unused")
+    }
+    async fn list_open_issues(
+        &self,
+        _: &str,
+        _: &IssueCriteria,
+        _: std::num::NonZeroUsize,
+    ) -> Result<IssuePage, GitHostError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if self.own_runtime.load(Ordering::SeqCst) {
             tokio::task::yield_now().await;
         }
-        if *self.failure.lock() {
-            return Err(GitHostError::External("issues offline".into()));
-        }
-        Ok(self.values.lock().clone())
+        Ok(IssuePage {
+            next_cursor: None,
+            issues: vec![issue(1)],
+            has_more: false,
+        })
     }
 }
 fn issue(number: u64) -> IssueInfo {
     IssueInfo {
         number,
         title: "issue".into(),
-        state: "OPEN".into(),
+        state: IssueState::Open,
         url: "https://example.test/issue".into(),
         author: releashd::test_support::integration::platform::PrAuthor {
             login: "author".into(),
@@ -275,6 +287,10 @@ pub(crate) struct Fixture {
 }
 impl Fixture {
     pub(crate) fn new() -> Self {
+        Self::with_git_host(None)
+    }
+
+    fn with_git_host(provider: Option<Arc<dyn GitHostProvider>>) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
         let path = root.join("repo").to_str().unwrap().to_string();
@@ -364,16 +380,13 @@ impl Fixture {
             );
         let workflow = Arc::new(workflow);
         let issues = Arc::new(Issues::default());
-        *issues.values.lock() = vec![issue(1)];
+        let provider = provider.unwrap_or_else(|| issues.clone());
         let git_host = Arc::new(
             GitHostUsecase::new(
-                issues.clone(),
+                provider.clone(),
                 Arc::new(
                     releashd::test_support::integration::platform::LatestPrStatuses::default(),
                 ),
-                Arc::new(InMemoryTtlCache::<Vec<IssueInfo>>::new(
-                    CacheTtl::EXTERNAL_INFORMATION,
-                )),
             )
             .with_state_publisher(publisher.clone()),
         );
@@ -409,7 +422,7 @@ impl Fixture {
             ), comments.clone(),
         ));
         let reads = WorkspaceStateReads { session_openings:super::usecase_agent_session_agent_session_lifecycle::session_openings(subscriptions.clone()),
-            pull_request: Arc::new(releashd::test_support::integration::platform::pull_request_with_provider(config.clone(), git_host.clone(), issues.clone())),
+            pull_request: Arc::new(releashd::test_support::integration::platform::pull_request_with_provider(config.clone(), git_host.clone(), provider)),
             daemon: releashd::test_support::integration::daemon::DaemonUsecase::test_with_repository(
                 releashd::test_support::integration::daemon::serving(),
             ),
@@ -598,17 +611,22 @@ pub async fn test_状態読取_全対象を対応するサービスへ引数付�
             ),
         ),
         (
-            T::Issues(p.clone()),
+            T::IssueOptions(p.clone()),
+            StateValue::IssueOptions(
+                releashd::test_support::integration::platform::Fetched::ready(IssueOptions::new(
+                    vec!["bug".into()],
+                    vec![],
+                )),
+            ),
+        ),
+        (
+            T::from_parts("issues", &[p, "100"]).unwrap(),
             StateValue::Issues(
-                releashd::test_support::integration::platform::Fetched::ready(
-                    releashd::test_support::integration::platform::IssueListing {
-                        options:
-                            releashd::test_support::integration::platform::IssueOptions::from_issues(
-                                &[issue(1)],
-                            ),
-                        issues: vec![issue(1)],
-                    },
-                ),
+                releashd::test_support::integration::platform::Fetched::ready(IssuePage {
+                    next_cursor: None,
+                    has_more: false,
+                    issues: vec![issue(1)],
+                }),
             ),
         ),
         (
@@ -663,6 +681,10 @@ pub async fn test_状態読取_全対象を対応するサービスへ引数付�
     // When
     let mut actual = Vec::new();
     for (target, expected) in cases {
+        if matches!(target, T::Issues(_) | T::IssueOptions(_)) {
+            r.acquire_external(&target);
+            r.refresh_external_blocking(&target).await.unwrap();
+        }
         let value = r
             .read(&target)
             .await
@@ -678,17 +700,13 @@ pub async fn test_状態読取_全対象を対応するサービスへ引数付�
 }
 
 #[tokio::test]
-pub async fn test_issue絞り込みの購読開始_期限内の一覧があれば取り直さず絞り込み無しは取り直す() {
+pub async fn test_issue購読_条件ごとに取り直し解放後は読めない() {
     // Given
     let fixture = Fixture::new();
-    let filtered = SubscriptionTarget::FilteredIssues(
-        fixture.path.clone(),
-        releashd::test_support::integration::platform::IssueFilter {
-            search: releashd::test_support::integration::repository::SearchTerm::new("issue"),
-            ..Default::default()
-        },
-    );
-    let unfiltered = SubscriptionTarget::Issues(fixture.path.clone());
+    let filtered = T::from_parts("issues", &[&fixture.path, "100", "search=issue"]).unwrap();
+    let unfiltered = T::from_parts("issues", &[&fixture.path, "100"]).unwrap();
+    fixture.reads.acquire_external(&filtered);
+    fixture.reads.acquire_external(&unfiltered);
     let mut calls = Vec::new();
     // When
     for target in [&filtered, &filtered, &unfiltered] {
@@ -701,19 +719,18 @@ pub async fn test_issue絞り込みの購読開始_期限内の一覧があれ�
     }
     let listed = fixture.reads.read(&filtered).await.unwrap();
     // Then
-    assert_eq!(calls, [1, 1, 2]);
+    assert_eq!(calls, [1, 2, 3]);
+    fixture.reads.release_external(&filtered);
+    assert!(fixture.reads.read(&filtered).await.is_err());
+    assert!(fixture.reads.read(&unfiltered).await.is_ok());
     assert_eq!(
         listed,
         StateValue::Issues(
-            releashd::test_support::integration::platform::Fetched::ready(
-                releashd::test_support::integration::platform::IssueListing {
-                    options:
-                        releashd::test_support::integration::platform::IssueOptions::from_issues(&[
-                            issue(1)
-                        ],),
-                    issues: vec![issue(1)],
-                },
-            ),
+            releashd::test_support::integration::platform::Fetched::ready(IssuePage {
+                next_cursor: None,
+                has_more: false,
+                issues: vec![issue(1)]
+            },),
         )
     );
 }
@@ -942,60 +959,95 @@ pub async fn test_状態読取_存在しない定義を空の詳細として配�
     );
 }
 
-#[tokio::test]
-pub async fn test_issue手動更新_有効なcacheを無視し30秒前に同じ購読へ変更を配信する() {
+#[tokio::test(start_paused = true)]
+pub async fn test_issue定期更新_変更と失敗と回復を同じ購読へ届ける() {
+    use releashd::test_support::integration::platform::{Fetched, WorkFailure};
+    use releashd::test_support::integration::platform::{
+        GhCommandOutput, GhCommandRunner, GitHubGitHostGateway,
+    };
+    use releashd::test_support::integration::subscriptions::same;
+
+    #[derive(Default)]
+    struct Gh(AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl GhCommandRunner for Gh {
+        async fn output_with_timeout(
+            &self,
+            args: &[&str],
+            _: &str,
+            _: std::time::Duration,
+        ) -> GhCommandOutput {
+            assert!(args.starts_with(&["api", "graphql", "--hostname", "github.com"]));
+            let number = self.0.fetch_add(1, Ordering::SeqCst) + 1;
+            if number == 3 {
+                return GhCommandOutput::SpawnFailed("issues offline".into());
+            }
+            GhCommandOutput::Success(
+                serde_json::json!({"has_more":false,"issues":[{
+                    "number": number, "title": "issue", "state": "OPEN",
+                    "url": "https://example.test/issue", "author": {"login": "author"},
+                    "createdAt": "", "updatedAt": "", "labels": [], "assignees": [],
+                    "body": "", "milestone": null
+                }]})
+                .to_string(),
+            )
+        }
+    }
+
     // Given
-    let fixture = Fixture::new();
+    let gh = Arc::new(Gh::default());
+    let fixture = Fixture::with_git_host(Some(Arc::new(GitHubGitHostGateway::with_runner(
+        gh.clone(),
+    ))));
+    git2::Repository::open(&fixture.path)
+        .unwrap()
+        .remote("origin", "https://github.com/owner/repo.git")
+        .unwrap();
     let mut stream = Box::pin(fixture.subscriptions.open("client".into()).unwrap());
     stream.next().await;
-    let target = SubscriptionTarget::Issues(fixture.path.clone()).to_string();
+    let target = T::from_parts("issues", &[&fixture.path, "100"])
+        .unwrap()
+        .to_string();
     start_read(&fixture.subscriptions, "client", &target)
         .await
         .unwrap();
-    assert!(
-        matches!(stream.next().await, Some(StateSubscriptionEvent::Item(_, releashd::test_support::integration::subscriptions::Event::Snapshot(_, value))) if releashd::test_support::integration::subscriptions::same(&value, StateValue::Issues(releashd::test_support::integration::platform::Fetched::ready(releashd::test_support::integration::platform::IssueListing { options: releashd::test_support::integration::platform::IssueOptions::from_issues(&[issue(1)]), issues: vec![issue(1)] }))))
-    );
-    stream.next().await;
-    *fixture.issues.values.lock() = vec![issue(2)];
-    // When
-    let before = std::time::Instant::now();
-    fixture
-        .reads
-        .git_host
-        .fetch_issues(&fixture.path)
+    let page = |number| IssuePage {
+        next_cursor: None,
+        has_more: false,
+        issues: vec![issue(number)],
+    };
+    let Some(StateSubscriptionEvent::Item(_, Event::Snapshot(_, initial))) = stream.next().await
+    else {
+        panic!("Issue の初回配信がない");
+    };
+    assert!(same(&initial, StateValue::Issues(Fetched::ready(page(1)))));
+    let failure = WorkFailure::from_error(&GitHostError::External(
+        "gh spawn failed: issues offline".into(),
+    ));
+    for (error, expected) in [(None, 2), (Some(failure), 2), (None, 4)] {
+        // When
+        let change = tokio::time::timeout(CacheTtl::EXTERNAL_INFORMATION.duration() * 2, async {
+            while let Some(event) = stream.next().await {
+                if let StateSubscriptionEvent::Item(id, Event::Change(_, _, value)) = event {
+                    assert_eq!(id, format!("client:{target}"));
+                    return value;
+                }
+            }
+            panic!("Issue の配信前に購読が終了した");
+        })
         .await
         .unwrap();
-    let value = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        loop {
-            if let Some(StateSubscriptionEvent::Item(
-                id,
-                releashd::test_support::integration::subscriptions::Event::Change(_, _, value),
-            )) = stream.next().await
-            {
-                assert_eq!(id, format!("client:{target}"));
-                break value;
-            }
-        }
-    })
-    .await
-    .unwrap();
-    // Then
-    assert!(releashd::test_support::integration::subscriptions::same(
-        &value,
-        StateValue::Issues(
-            releashd::test_support::integration::platform::Fetched::ready(
-                releashd::test_support::integration::platform::IssueListing {
-                    options:
-                        releashd::test_support::integration::platform::IssueOptions::from_issues(&[
-                            issue(2)
-                        ]),
-                    issues: vec![issue(2)]
-                }
-            )
-        )
-    ));
-    assert!(before.elapsed() < CacheTtl::EXTERNAL_INFORMATION.duration());
-    assert_eq!(fixture.issues.calls.load(Ordering::SeqCst), 2);
+        // Then
+        assert!(same(
+            &change,
+            StateValue::Issues(Fetched {
+                value: Some(page(expected)),
+                error
+            })
+        ));
+    }
+    assert_eq!(gh.0.load(Ordering::SeqCst), 4);
 }
 
 #[tokio::test]
@@ -1233,74 +1285,6 @@ pub async fn test_sessionタブ購読_実行木と子の背景失敗を子の購
             );
         }
     }
-}
-
-#[tokio::test]
-pub async fn test_issue手動更新失敗_最後の一覧と失敗を購読へ届ける() {
-    // Given
-
-    let fixture = Fixture::new();
-    let mut stream = Box::pin(fixture.subscriptions.open("client".into()).unwrap());
-    stream.next().await;
-    let target = SubscriptionTarget::Issues(fixture.path.clone()).to_string();
-    start_read(&fixture.subscriptions, "client", &target)
-        .await
-        .unwrap();
-    stream.next().await.unwrap();
-    stream.next().await.unwrap();
-    // When
-    *fixture.issues.failure.lock() = true;
-    let result = fixture.reads.git_host.fetch_issues(&fixture.path).await;
-    let event = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
-        .await
-        .unwrap()
-        .unwrap();
-    // Then
-    assert!(result.is_err());
-    assert!(
-        matches!(event, StateSubscriptionEvent::Item(id, Event::Change(_, _, value)) if id == format!("client:{target}") && releashd::test_support::integration::subscriptions::same(&value, StateValue::Issues(releashd::test_support::integration::platform::Fetched {
-            value: Some(releashd::test_support::integration::platform::IssueListing { options: releashd::test_support::integration::platform::IssueOptions::from_issues(&[issue(1)]), issues: vec![issue(1)] }),
-            error: Some(releashd::test_support::integration::platform::WorkFailure::from_error(&GitHostError::External("issues offline".into()))),
-        })))
-    );
-}
-
-#[tokio::test]
-pub async fn test_issue手動更新失敗_回復時に新しい一覧を届ける() {
-    // Given
-
-    let fixture = Fixture::new();
-    let mut stream = Box::pin(fixture.subscriptions.open("client".into()).unwrap());
-    stream.next().await;
-    let target = SubscriptionTarget::Issues(fixture.path.clone()).to_string();
-    start_read(&fixture.subscriptions, "client", &target)
-        .await
-        .unwrap();
-    stream.next().await.unwrap();
-    stream.next().await.unwrap();
-    *fixture.issues.failure.lock() = true;
-    let _ = fixture.reads.git_host.fetch_issues(&fixture.path).await;
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
-        .await
-        .unwrap()
-        .unwrap();
-    // When
-    *fixture.issues.failure.lock() = false;
-    *fixture.issues.values.lock() = vec![issue(2)];
-    fixture
-        .reads
-        .git_host
-        .fetch_issues(&fixture.path)
-        .await
-        .unwrap();
-    let event = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
-        .await
-        .unwrap()
-        .unwrap();
-    // Then
-    assert!(
-        matches!(event, StateSubscriptionEvent::Item(id, Event::Change(_, _, value)) if id == format!("client:{target}") && releashd::test_support::integration::subscriptions::same(&value, StateValue::Issues(releashd::test_support::integration::platform::Fetched::ready(releashd::test_support::integration::platform::IssueListing { options: releashd::test_support::integration::platform::IssueOptions::from_issues(&[issue(2)]), issues: vec![issue(2)] }))))
-    );
 }
 
 #[tokio::test]

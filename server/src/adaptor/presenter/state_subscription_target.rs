@@ -81,10 +81,7 @@ impl SubscriptionTarget {
             ("node-detail", [path, id]) => Ok(Self::NodeDetail((*path).into(), (*id).into())),
             ("session-tab", [id]) => Ok(Self::SessionTab((*id).into())),
             ("session-history", [path, count] | [path, count, _]) => {
-                let parsed: usize = count.parse().map_err(|_| SubscriptionError::InvalidId)?;
-                if parsed == 0 || parsed.to_string() != *count {
-                    return Err(SubscriptionError::InvalidId);
-                }
+                let parsed = parse_count(count)?.get();
                 Ok(Self::SessionHistory(
                     (*path).into(),
                     parsed,
@@ -112,11 +109,15 @@ impl SubscriptionTarget {
                 (*path).into(),
                 Some(parse_search(search)?),
             )),
-            ("issues", [path]) => Ok(Self::Issues((*path).into())),
-            ("issues", [path, filters @ ..]) => {
+            ("issues", [path, count, filters @ ..]) => {
+                let count = parse_count(count)?;
+                let mut cursor = None;
                 let mut filter = crate::domain::git_host::IssueFilter::default();
                 for value in filters {
                     match value.split_once('=') {
+                        Some(("cursor", value)) if cursor.is_none() => {
+                            cursor = Some(parse_cursor(value)?)
+                        }
                         Some(("label", value)) if !value.is_empty() => {
                             filter.labels.push(value.into())
                         }
@@ -133,8 +134,16 @@ impl SubscriptionTarget {
                 }
                 filter.labels.sort();
                 filter.labels.dedup();
-                Ok(Self::FilteredIssues((*path).into(), filter))
+                Ok(Self::Issues(
+                    crate::usecase::git_host::git_host_usecase::IssueListRequest {
+                        cursor,
+                        repo_path: (*path).into(),
+                        filter,
+                        count,
+                    },
+                ))
             }
+            ("issue-options", [path]) => Ok(Self::IssueOptions((*path).into())),
             ("notion-label-options", [path]) => Ok(Self::NotionLabelOptions((*path).into())),
             ("notion-tasks", [path, count, filters @ ..]) => {
                 parse_notion_tasks(path, count, filters)
@@ -275,9 +284,9 @@ impl SubscriptionTarget {
                     .chain(search.iter().map(format_search))
                     .collect(),
             ),
-            Self::Issues(p) => ("issues", vec![p.clone()]),
-            Self::FilteredIssues(p, filter) => {
-                let mut args = vec![p.clone()];
+            Self::Issues(request) => {
+                let filter = &request.filter;
+                let mut args = vec![request.repo_path.clone(), request.count.to_string()];
                 args.extend(filter.labels.iter().map(|label| format!("label={label}")));
                 args.extend(
                     filter
@@ -286,8 +295,10 @@ impl SubscriptionTarget {
                         .map(|milestone| format!("milestone={milestone}")),
                 );
                 args.extend(filter.search.iter().map(format_search));
+                args.extend(request.cursor.iter().map(|c| format!("cursor={c}")));
                 ("issues", args)
             }
+            Self::IssueOptions(path) => ("issue-options", vec![path.clone()]),
             Self::NotionLabelOptions(p) => ("notion-label-options", vec![p.clone()]),
             Self::NotionTasks(request) => format_notion_tasks(request),
             Self::WorkspaceState(n, p) => ("workspace-state", vec![n.clone(), p.clone()]),
@@ -394,21 +405,37 @@ fn parse_file_filter(
 const NOTION_TITLE_PREFIX: &str = "title=";
 const NOTION_LABELS_PREFIX: &str = "labels=";
 
+fn parse_count(raw: &str) -> Result<std::num::NonZeroUsize, SubscriptionError> {
+    raw.parse::<std::num::NonZeroUsize>()
+        .ok()
+        .filter(|n| n.to_string() == raw)
+        .ok_or(SubscriptionError::InvalidId)
+}
+
+fn parse_cursor(value: &str) -> Result<String, SubscriptionError> {
+    if value.is_empty() || value.len() > 32768 || value.contains(char::is_control) {
+        return Err(SubscriptionError::InvalidId);
+    }
+    Ok(value.into())
+}
+
 fn parse_notion_tasks(
     path: &str,
     count: &str,
     filters: &[&str],
 ) -> Result<SubscriptionTarget, SubscriptionError> {
-    let raw_count = count;
-    let count: usize = count.parse().map_err(|_| SubscriptionError::InvalidId)?;
-    if count == 0 || count.to_string() != raw_count {
-        return Err(SubscriptionError::InvalidId);
-    }
+    let count = parse_count(count)?.get();
+    let mut cursor = None;
     let mut title = None;
     let mut labels =
         std::collections::BTreeMap::<String, std::collections::BTreeSet<String>>::new();
     for filter in filters {
-        if let Some(value) = filter.strip_prefix(NOTION_TITLE_PREFIX) {
+        if let Some(value) = filter.strip_prefix("cursor=") {
+            if cursor.is_some() {
+                return Err(SubscriptionError::InvalidId);
+            }
+            cursor = Some(parse_cursor(value)?);
+        } else if let Some(value) = filter.strip_prefix(NOTION_TITLE_PREFIX) {
             if title.is_some() || value.is_empty() {
                 return Err(SubscriptionError::InvalidId);
             }
@@ -430,6 +457,7 @@ fn parse_notion_tasks(
         }
     }
     Ok(SubscriptionTarget::NotionTasks(NotionTaskListRequest {
+        cursor,
         path: path.into(),
         count,
         title,
@@ -439,6 +467,7 @@ fn parse_notion_tasks(
 
 fn format_notion_tasks(request: &NotionTaskListRequest) -> (&'static str, Vec<String>) {
     let NotionTaskListRequest {
+        cursor,
         path,
         count,
         title,
@@ -454,6 +483,7 @@ fn format_notion_tasks(request: &NotionTaskListRequest) -> (&'static str, Vec<St
             serde_json::to_string(labels).expect("string label filters")
         ));
     }
+    args.extend(cursor.iter().map(|c| format!("cursor={c}")));
     ("notion-tasks", args)
 }
 

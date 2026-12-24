@@ -642,6 +642,7 @@ pub(crate) mod state_subscription {
 
     pub fn notion_target() -> SubscriptionTarget {
         SubscriptionTarget::NotionTasks(crate::usecase::notion::usecase::NotionTaskListRequest {
+            cursor: None,
             path: "/repo".into(),
             count: 20,
             title: None,

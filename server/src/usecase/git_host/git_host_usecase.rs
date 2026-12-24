@@ -1,15 +1,28 @@
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use crate::domain::git_host::{
-    GitHostError, GitHostProvider, IssueCache, IssueInfo, PrStatus, PrStatusCache,
+    GitHostError, GitHostProvider, IssueFilter, IssueLookup, IssueOptions, IssuePage, PrStatus,
+    PrStatusCache,
 };
+use crate::usecase::fetched::{Fetched, FetchedResults};
+
+/// 購読する Issue の一覧の範囲。Repository と、絞り込みと、開始位置と件数で決まる。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct IssueListRequest {
+    pub repo_path: String,
+    pub filter: IssueFilter,
+    pub cursor: Option<String>,
+    pub count: NonZeroUsize,
+}
 
 #[derive(Clone)]
 pub struct GitHostUsecase {
     state_publisher: Option<crate::usecase::state_subscription::StateSubscriptionUsecase>,
     provider: Arc<dyn GitHostProvider>,
     pr_cache: Arc<dyn PrStatusCache>,
-    issue_cache: Arc<dyn IssueCache>,
+    issue_results: Arc<FetchedResults<IssueListRequest, IssuePage, GitHostError>>,
+    issue_options_results: Arc<FetchedResults<String, IssueOptions, GitHostError>>,
 }
 
 impl GitHostUsecase {
@@ -21,16 +34,13 @@ impl GitHostUsecase {
         self
     }
 
-    pub fn new(
-        provider: Arc<dyn GitHostProvider>,
-        pr_cache: Arc<dyn PrStatusCache>,
-        issue_cache: Arc<dyn IssueCache>,
-    ) -> Self {
+    pub fn new(provider: Arc<dyn GitHostProvider>, pr_cache: Arc<dyn PrStatusCache>) -> Self {
         Self {
             state_publisher: None,
             provider,
             pr_cache,
-            issue_cache,
+            issue_results: Default::default(),
+            issue_options_results: Default::default(),
         }
     }
 
@@ -39,13 +49,7 @@ impl GitHostUsecase {
         path: &str,
     ) -> crate::usecase::fetched::Fetched<PrStatus> {
         let result = self.pr_cache.result(path);
-        crate::usecase::fetched::Fetched {
-            value: result.value,
-            error: result
-                .error
-                .as_ref()
-                .map(crate::domain::failure::WorkFailure::from_error),
-        }
+        fetched(result.value, result.error)
     }
 
     /// Repository の PR の一覧の、最後に取れた値と、直近の取得の失敗。
@@ -74,66 +78,87 @@ impl GitHostUsecase {
         result.map(|_| ())
     }
 
-    pub async fn fetch_issues(&self, repo_path: &str) -> Result<Vec<IssueInfo>, GitHostError> {
-        let result = self.provider.list_issues(repo_path).await;
-        self.issue_cache.record(repo_path, result.clone());
-        if let Some(publisher) = &self.state_publisher {
-            publisher.notify(
-                crate::usecase::state_subscription::StateChangeSource::Issues(repo_path.into()),
-            );
-        }
-        result
+    /// Issue の一覧の購読が始まる範囲の、一覧を持ち始める。
+    pub(crate) fn acquire_issues(&self, request: &IssueListRequest) {
+        self.issue_results.acquire(request.clone());
     }
 
-    /// 期限内に取れた Issue の一覧を持っているか。取得に失敗した状態は、持っていない扱いにする。
-    pub(crate) fn has_fresh_issues(&self, repo_path: &str) -> bool {
-        let cached = self.issue_cache.result(repo_path);
-        cached.value.is_some() && cached.error.is_none()
+    /// その範囲の Issue の一覧を GitHub から取り直して持つ。
+    /// GitHub から取れなかった失敗は、持っている値に記録し、戻り値では返さない。
+    pub(crate) async fn refresh_issues(&self, request: &IssueListRequest) {
+        self.issue_results
+            .refresh(request, async {
+                match request.filter.lookup() {
+                    IssueLookup::List(mut criteria) => {
+                        criteria.cursor.clone_from(&request.cursor);
+                        self.provider
+                            .list_open_issues(&request.repo_path, &criteria, request.count)
+                            .await
+                    }
+                    IssueLookup::Number(number) => self
+                        .provider
+                        .fetch_issue(&request.repo_path, number)
+                        .await
+                        .map(|issue| request.filter.numbered_page(issue)),
+                    IssueLookup::Nothing => Ok(IssuePage::default()),
+                }
+            })
+            .await;
     }
 
-    pub(crate) async fn get_filtered_issues(
-        &self,
-        repo_path: &str,
-        filter: &crate::domain::git_host::IssueFilter,
-    ) -> crate::usecase::fetched::Fetched<IssueListing> {
-        let result = self.get_cached_issues(repo_path).await;
-        crate::usecase::fetched::Fetched {
-            error: result.error,
-            value: result.value.map(|issues| IssueListing {
-                options: crate::domain::git_host::IssueOptions::from_issues(&issues),
-                issues: issues
-                    .into_iter()
-                    .filter(|issue| filter.matches(issue))
-                    .collect(),
-            }),
-        }
+    /// その範囲の Issue の一覧を、持っている値から読む。GitHub には取りに行かない。
+    /// 持ち始めていない範囲は `None` である。
+    pub(crate) fn issues(&self, request: &IssueListRequest) -> Option<Fetched<IssuePage>> {
+        self.issue_results
+            .get(request)
+            .map(|result| fetched(result.value, result.error))
     }
 
-    pub(crate) async fn get_cached_issues(
-        &self,
-        repo_path: &str,
-    ) -> crate::usecase::fetched::Fetched<Vec<IssueInfo>> {
-        let mut result = self.issue_cache.result(repo_path);
-        if result.value.is_none() && result.error.is_none() {
-            let _ = self.fetch_issues(repo_path).await;
-            result = self.issue_cache.result(repo_path);
-        }
-        crate::usecase::fetched::Fetched {
-            value: result.value,
-            error: result
-                .error
-                .as_ref()
-                .map(crate::domain::failure::WorkFailure::from_error),
-        }
+    /// Issue の一覧の購読が無くなった範囲の、持っている一覧を捨てる。
+    pub(crate) fn release_issues(&self, request: &IssueListRequest) {
+        self.issue_results.release(request);
+    }
+
+    /// Issue の絞り込みの選択肢の購読が始まる Repository の、選択肢を持ち始める。
+    pub(crate) fn acquire_issue_options(&self, repo_path: &str) {
+        self.issue_options_results.acquire(repo_path.to_owned());
+    }
+
+    /// Repository の Issue の絞り込みの選択肢を GitHub から取り直して持つ。
+    /// GitHub から取れなかった失敗は、持っている値に記録し、戻り値では返さない。
+    pub(crate) async fn refresh_issue_options(&self, repo_path: &str) {
+        self.issue_options_results
+            .refresh(
+                &repo_path.to_owned(),
+                self.provider.fetch_issue_options(repo_path),
+            )
+            .await;
+    }
+
+    /// Repository の Issue の絞り込みの選択肢を、持っている値から読む。GitHub には取りに行かない。
+    /// 持ち始めていない Repository は `None` である。
+    pub(crate) fn issue_options(&self, repo_path: &str) -> Option<Fetched<IssueOptions>> {
+        self.issue_options_results
+            .get(&repo_path.to_owned())
+            .map(|result| fetched(result.value, result.error))
+    }
+
+    /// Issue の絞り込みの選択肢の購読が無くなった Repository の、持っている選択肢を捨てる。
+    pub(crate) fn release_issue_options(&self, repo_path: &str) {
+        self.issue_options_results.release(&repo_path.to_owned());
+    }
+}
+
+/// 最後に取れた値と直近の取得の失敗を、購読で届ける形にする。
+fn fetched<T>(value: Option<T>, error: Option<GitHostError>) -> Fetched<T> {
+    Fetched {
+        value,
+        error: error
+            .as_ref()
+            .map(crate::domain::failure::WorkFailure::from_error),
     }
 }
 
 #[cfg(test)]
 #[path = "git_host_usecase_test.rs"]
 mod git_host_usecase_tests;
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct IssueListing {
-    pub issues: Vec<IssueInfo>,
-    pub options: crate::domain::git_host::IssueOptions,
-}

@@ -81,9 +81,10 @@ pub enum StateValue {
     BranchStatus(Vec<(crate::domain::git::Branch, bool)>),
     /// 新しい worktree のブランチを作る元にできるブランチと、デフォルトブランチ。
     WorktreeBases(Vec<crate::domain::git::Branch>, Option<String>),
-    Issues(
-        crate::usecase::fetched::Fetched<crate::usecase::git_host::git_host_usecase::IssueListing>,
-    ),
+    /// open の Issue の一覧の、先頭から求めた件数までの部分。
+    Issues(crate::usecase::fetched::Fetched<crate::domain::git_host::IssuePage>),
+    /// Issue の絞り込みの選択肢。
+    IssueOptions(crate::usecase::fetched::Fetched<crate::domain::git_host::IssueOptions>),
     /// worktree のブランチの PR。
     PullRequest(crate::usecase::fetched::Fetched<crate::domain::git_host::BranchPullRequest>),
     /// PR の base に選べるブランチ。

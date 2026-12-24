@@ -27,8 +27,11 @@ pub enum SubscriptionTarget {
     AvailableBranches(String, Option<crate::domain::search_term::SearchTerm>),
     /// 新しい worktree のブランチを作る元にできるブランチと、デフォルトブランチ。
     WorktreeBases(String),
-    Issues(String),
-    FilteredIssues(String, crate::domain::git_host::IssueFilter),
+    /// Repository の open の Issue の一覧。絞り込み、開始位置、件数を持つ。
+    /// 始めるときと 30 秒ごとに GitHub から取り直す。
+    Issues(crate::usecase::git_host::git_host_usecase::IssueListRequest),
+    /// Repository の Issue の絞り込みの選択肢。始めるときと 30 秒ごとに GitHub から取り直す。
+    IssueOptions(String),
     /// worktree のブランチの PR。30 秒ごとと、変化を受けてブランチの PR の内容が不足するときに GitHub から取り直す。
     PullRequest(String),
     /// worktree のブランチから作る PR の base に選べるブランチ。
@@ -177,7 +180,7 @@ impl SubscriptionTarget {
             self,
             Self::Workspaces
                 | Self::Issues(_)
-                | Self::FilteredIssues(..)
+                | Self::IssueOptions(_)
                 | Self::PullRequest(_)
                 | Self::NotionTasks(..)
                 | Self::NotionLabelOptions(_)
@@ -201,7 +204,6 @@ pub enum StateChangeSource {
     WorkspaceState(String),
     RepositoryGroupState(String),
     Providers,
-    Issues(String),
     /// worktree のブランチの PR を取り直した。PR の作成と Comment の投稿の後に出す。
     PullRequest(String),
     ProviderHistory,
@@ -266,9 +268,6 @@ impl SubscriptionTarget {
             C::WorkspaceState(name) => matches!(self, Self::WorkspaceState(n, _) if n == name),
             C::ProviderHistory => matches!(self, Self::SessionHistory(..)),
             C::Providers => matches!(self, Self::Providers | Self::ProviderAvailability),
-            C::Issues(path) => {
-                matches!(self, Self::Issues(p) | Self::FilteredIssues(p, _) if p == path)
-            }
             C::PullRequest(path) => matches!(self, Self::PullRequest(p) if p == path),
             C::ReviewComments(worktree) => {
                 matches!(self, Self::FileThreads(path, _) if worktree.as_ref().is_none_or(|p| p == path))

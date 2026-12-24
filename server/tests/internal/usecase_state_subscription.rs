@@ -124,6 +124,7 @@ pub async fn test_notion購読_旧client終了中の新規開始は旧workerの�
         } else {
             SubscriptionTarget::NotionTasks(
                 releashd::test_support::integration::platform::NotionTaskListRequest {
+                    cursor: None,
                     path: fixture.path.clone(),
                     count: 20,
                     title: None,

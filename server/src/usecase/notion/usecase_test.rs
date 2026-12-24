@@ -174,7 +174,7 @@ async fn test_task_query_configured_repoはtask_pageを返す() {
     };
     let api = FakeNotionApiGateway::with_query_result(Ok(expected.clone()));
 
-    let result = query_task_list(&repo, &api, "/repo", 20, None, &Default::default())
+    let result = query_task_list(&repo, &api, "/repo", 20, None, &Default::default(), None)
         .await
         .unwrap();
 
@@ -187,7 +187,7 @@ async fn test_task_query_unconfigured_repoはapiを呼ばずエラーにする()
     let repo = FakeNotionConfigRepository::default();
     let api = FakeNotionApiGateway::default();
 
-    let result = query_task_list(&repo, &api, "/repo", 20, None, &Default::default()).await;
+    let result = query_task_list(&repo, &api, "/repo", 20, None, &Default::default(), None).await;
 
     assert_eq!(result.unwrap_err().to_string(), NOTION_CONFIG_NOT_FOUND);
     assert_eq!(api.query_calls.load(Ordering::SeqCst), 0);
@@ -199,7 +199,7 @@ async fn test_task_query_api_errorは文字列化して伝播する() {
     let api =
         FakeNotionApiGateway::with_query_result(Err(NotionError::ApiError("HTTP 500".to_string())));
 
-    let result = query_task_list(&repo, &api, "/repo", 20, None, &Default::default()).await;
+    let result = query_task_list(&repo, &api, "/repo", 20, None, &Default::default(), None).await;
 
     assert_eq!(result.unwrap_err().to_string(), "API エラー: HTTP 500");
     assert_eq!(api.query_calls.load(Ordering::SeqCst), 1);
@@ -217,7 +217,7 @@ async fn test_task_query_configが空文字ならapiを呼ばず未設定エラ�
     );
     let api = FakeNotionApiGateway::default();
 
-    let result = query_task_list(&repo, &api, "/repo", 20, None, &Default::default()).await;
+    let result = query_task_list(&repo, &api, "/repo", 20, None, &Default::default(), None).await;
 
     assert_eq!(result.unwrap_err().to_string(), NOTION_CONFIG_NOT_FOUND);
     assert_eq!(api.query_calls.load(Ordering::SeqCst), 0);
@@ -344,19 +344,20 @@ async fn test_notion一覧_先頭から件数までcursorをたどり絞り込�
         std::collections::BTreeSet::from(["Todo".into()]),
     )]);
     // When
-    let result = query_task_list(&repo, &api, "/repo", 40, Some("Task"), &labels)
+    let result = query_task_list(&repo, &api, "/repo", 40, Some("Task"), &labels, None)
         .await
         .unwrap();
     // Then
     assert_eq!(result.tasks, (0..40).map(task).collect::<Vec<_>>());
     assert!(result.has_more);
-    assert!(result.next_cursor.is_none());
+    assert_eq!(result.next_cursor.as_deref(), Some("end"));
     let queries = api.queries.lock().unwrap();
     assert_eq!(queries.len(), 2);
     assert_eq!(queries[0].cursor, None);
     assert_eq!(queries[1].cursor.as_deref(), Some("next"));
+    assert_eq!(queries[0].page_size, Some(40));
+    assert_eq!(queries[1].page_size, Some(20));
     for query in queries.iter() {
-        assert_eq!(query.page_size, Some(20));
         assert_eq!(query.title_filter, "Task");
         assert_eq!(
             query.label_filters.get("Status"),
@@ -371,7 +372,7 @@ async fn test_notion一覧_最終ページで件数に達したら続き無し�
     let repo = FakeNotionConfigRepository::with_config("/repo", config());
     let api = FakeNotionApiGateway::with_query_result(Ok(page(0..20, false, None)));
     // When
-    let result = query_task_list(&repo, &api, "/repo", 20, None, &Default::default())
+    let result = query_task_list(&repo, &api, "/repo", 20, None, &Default::default(), None)
         .await
         .unwrap();
     let shorter = query_task_list(
@@ -381,6 +382,7 @@ async fn test_notion一覧_最終ページで件数に達したら続き無し�
         40,
         None,
         &Default::default(),
+        None,
     )
     .await
     .unwrap();
@@ -397,7 +399,7 @@ async fn test_notion一覧_件数の途中で切ったら続き有りを返す()
     let repo = FakeNotionConfigRepository::with_config("/repo", config());
     let api = FakeNotionApiGateway::with_query_result(Ok(page(0..20, false, None)));
     // When
-    let result = query_task_list(&repo, &api, "/repo", 10, None, &Default::default())
+    let result = query_task_list(&repo, &api, "/repo", 10, None, &Default::default(), None)
         .await
         .unwrap();
     // Then
@@ -412,7 +414,7 @@ async fn test_notion一覧_続きがあるのにcursorが無ければ取得の�
     let api = FakeNotionApiGateway::default();
     *api.query_pages.lock().unwrap() = [Ok(page(0..20, true, None))].into();
     // When
-    let result = query_task_list(&repo, &api, "/repo", 40, None, &Default::default()).await;
+    let result = query_task_list(&repo, &api, "/repo", 40, None, &Default::default(), None).await;
     // Then
     assert!(matches!(
         result,
@@ -431,7 +433,7 @@ async fn test_notion一覧_同じcursorが繰り返されたら取得の失敗�
     ]
     .into();
     // When
-    let result = query_task_list(&repo, &api, "/repo", 60, None, &Default::default()).await;
+    let result = query_task_list(&repo, &api, "/repo", 60, None, &Default::default(), None).await;
     // Then
     assert!(matches!(
         result,
@@ -536,6 +538,7 @@ async fn test_notion購読_取得中に同じ対象を解放したら結果を�
 
 fn task_request() -> NotionTaskListRequest {
     NotionTaskListRequest {
+        cursor: None,
         path: "/repo".into(),
         count: 20,
         title: None,
@@ -709,4 +712,31 @@ fn notion_fixture() -> (NotionUsecase, Arc<FakeNotionApiGateway>) {
     let notion = NotionUsecase::new(repo, Arc::new(ConfigQuery), api.clone(), Default::default());
     notion.acquire_tasks(&task_request());
     (notion, api)
+}
+
+#[tokio::test]
+async fn test_notion購読_二ページ目だけを指定した位置から取得する() {
+    // Given
+    let (notion, api) = notion_fixture();
+    let request = NotionTaskListRequest {
+        count: 100,
+        cursor: Some("after-100".into()),
+        ..task_request()
+    };
+    api.query_pages
+        .lock()
+        .unwrap()
+        .push_back(Ok(page(100..101, false, None)));
+    notion.acquire_tasks(&request);
+    // When
+    notion.refresh_tasks(&request).await;
+    // Then
+    let queries = api.queries.lock().unwrap();
+    assert_eq!(queries.len(), 1);
+    assert_eq!(queries[0].cursor.as_deref(), Some("after-100"));
+    assert_eq!(queries[0].page_size, Some(100));
+    assert_eq!(
+        notion.cached_tasks(&request).unwrap().value,
+        Some(page(100..101, false, None))
+    );
 }

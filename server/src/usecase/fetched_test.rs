@@ -65,3 +65,25 @@ fn failure(message: &str) -> crate::domain::failure::WorkFailure {
         message: message.into(),
     }
 }
+
+#[tokio::test]
+async fn test_購読結果_解放後に同じ対象を持ち直しても古い応答を捨てる() {
+    // Given
+    let results = FetchedResults::<_, _, ()>::default();
+    results.acquire(1);
+    // When
+    results
+        .refresh(&1, async {
+            results.release(&1);
+            results.acquire(1);
+            results.refresh(&1, async { Ok(2) }).await;
+            Ok(1)
+        })
+        .await;
+    results
+        .refresh(&2, async { panic!("not subscribed") })
+        .await;
+    // Then
+    assert_eq!(results.get(&1), Some(Fetched::ready(2)));
+    assert_eq!(results.get(&2), None);
+}

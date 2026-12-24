@@ -44,6 +44,7 @@ final class TestHTTPClient: HTTPClientInterface {
     var branches: [String: Releash_Client_V1_ListBranchDto] = [:]
     var worktreeBases: [String: Releash_Client_V1_WorktreeBasesSnapshot] = [:]
     var availableBranches: [String: Releash_Client_V1_ListBranchStatus] = [:]
+    var issueOptions: [String: Releash_Client_V1_IssueOptionsSnapshot] = [:]
     var issues: [String: Releash_Client_V1_IssuesSnapshot] = [:]
     var notionTasks: [String: Releash_Client_V1_NotionTasksSnapshot] = [:]
     var notionLabelOptions: [String: Releash_Client_V1_NotionLabelOptionsSnapshot] = [:]
@@ -232,6 +233,8 @@ final class TestHTTPClient: HTTPClientInterface {
             payload.worktreeBases = state.worktreeBases[subscription.args[0]] ?? .init()
           } else if subscription.target == "available-branches" {
             payload.branchStatus = state.availableBranches[subscription.args[0]] ?? .init()
+          } else if subscription.target == "issue-options" {
+            payload.issueOptions = state.issueOptions[subscription.args[0]] ?? .init()
           } else if subscription.target == "issues" {
             payload.issues = state.issues[subscription.args[0]] ?? .init()
           } else if subscription.target == "notion-tasks" {

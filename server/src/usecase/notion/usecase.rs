@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::domain::app_config::value_objects as app_config_vo;
@@ -8,17 +8,16 @@ use crate::domain::notion::{
 };
 use crate::usecase::notion::error::NotionUsecaseError;
 
-use crate::usecase::fetched::Fetched;
+use crate::usecase::fetched::{Fetched, FetchedResults};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct NotionTaskListRequest {
+    pub cursor: Option<String>,
     pub path: String,
     pub count: usize,
     pub title: Option<String>,
     pub labels: BTreeMap<String, BTreeSet<String>>,
 }
-
-type Results<K, T> = parking_lot::Mutex<HashMap<K, (u64, Fetched<T, NotionUsecaseError>)>>;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct NotionRepoConfigDto {
@@ -56,9 +55,8 @@ pub struct NotionUsecase {
     repository: Arc<dyn RepositoryConfigRepository>,
     config_query: Arc<dyn super::query_service::NotionConfigQueryService>,
     api: Arc<dyn NotionApiGateway>,
-    result_generation: std::sync::atomic::AtomicU64,
-    task_results: Results<NotionTaskListRequest, NotionTaskPage>,
-    label_results: Results<String, Vec<NotionLabelOption>>,
+    task_results: FetchedResults<NotionTaskListRequest, NotionTaskPage, NotionUsecaseError>,
+    label_results: FetchedResults<String, Vec<NotionLabelOption>, NotionUsecaseError>,
     state_publisher: Option<crate::usecase::state_subscription::StateSubscriptionUsecase>,
 }
 
@@ -75,7 +73,6 @@ impl NotionUsecase {
             config_query,
             api,
             state_publisher: None,
-            result_generation: Default::default(),
             task_results: Default::default(),
             label_results: Default::default(),
         }
@@ -101,65 +98,58 @@ impl NotionUsecase {
     }
 
     pub(crate) fn acquire_tasks(&self, request: &NotionTaskListRequest) {
-        acquire_result(&self.task_results, &self.result_generation, request.clone());
+        self.task_results.acquire(request.clone());
     }
 
     pub(crate) async fn refresh_tasks(&self, request: &NotionTaskListRequest) {
-        refresh_result(&self.task_results, request, async {
-            query_task_list(
-                self.repository.as_ref(),
-                self.api.as_ref(),
-                &request.path,
-                request.count,
-                request.title.as_deref(),
-                &request.labels,
-            )
-            .await
-        })
-        .await;
+        self.task_results
+            .refresh(request, async {
+                query_task_list(
+                    self.repository.as_ref(),
+                    self.api.as_ref(),
+                    &request.path,
+                    request.count,
+                    request.title.as_deref(),
+                    &request.labels,
+                    request.cursor.clone(),
+                )
+                .await
+            })
+            .await;
     }
 
     pub(crate) fn cached_tasks(
         &self,
         request: &NotionTaskListRequest,
     ) -> Option<Fetched<NotionTaskPage, NotionUsecaseError>> {
-        self.task_results
-            .lock()
-            .get(request)
-            .map(|(_, value)| value.clone())
+        self.task_results.get(request)
     }
 
     pub(crate) fn release_tasks(&self, request: &NotionTaskListRequest) {
-        self.task_results.lock().remove(request);
+        self.task_results.release(request);
     }
 
     pub(crate) fn acquire_label_options(&self, path: &str) {
-        acquire_result(
-            &self.label_results,
-            &self.result_generation,
-            path.to_owned(),
-        );
+        self.label_results.acquire(path.to_owned());
     }
 
     pub(crate) async fn refresh_label_options(&self, path: &str) {
-        refresh_result(&self.label_results, &path.to_owned(), async {
-            fetch_label_options(self.repository.as_ref(), self.api.as_ref(), path).await
-        })
-        .await;
+        self.label_results
+            .refresh(&path.to_owned(), async {
+                fetch_label_options(self.repository.as_ref(), self.api.as_ref(), path).await
+            })
+            .await;
     }
 
     pub(crate) fn cached_label_options(
         &self,
         path: &str,
     ) -> Option<Fetched<Vec<NotionLabelOption>, NotionUsecaseError>> {
-        self.label_results
-            .lock()
-            .get(path)
-            .map(|(_, value)| value.clone())
+        self.label_results.get(&path.to_owned())
     }
 
     pub(crate) fn release_label_options(&self, path: &str) {
-        self.label_results.lock().remove(path);
+        self.label_results.release(&path.to_owned());
     }
 
     /// repository の Notion 設定を保存し、設定の変更を通知する。
@@ -204,33 +194,6 @@ impl NotionUsecase {
     }
 }
 
-fn acquire_result<K: Eq + std::hash::Hash, T>(
-    results: &Results<K, T>,
-    generation: &std::sync::atomic::AtomicU64,
-    key: K,
-) {
-    let generation = generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    results.lock().insert(key, (generation, Fetched::default()));
-}
-
-async fn refresh_result<K: Eq + std::hash::Hash, T>(
-    results: &Results<K, T>,
-    key: &K,
-    fetch: impl std::future::Future<Output = Result<T, NotionUsecaseError>>,
-) {
-    let Some(generation) = results.lock().get(key).map(|(generation, _)| *generation) else {
-        return;
-    };
-    let result = fetch.await;
-    let mut results = results.lock();
-    if let Some((_, current)) = results
-        .get_mut(key)
-        .filter(|(current, _)| *current == generation)
-    {
-        current.record(result);
-    }
-}
-
 async fn query_task_list(
     repository: &dyn RepositoryConfigRepository,
     api: &dyn NotionApiGateway,
@@ -238,6 +201,7 @@ async fn query_task_list(
     count: usize,
     title: Option<&str>,
     labels: &BTreeMap<String, BTreeSet<String>>,
+    cursor: Option<String>,
 ) -> Result<NotionTaskPage, NotionUsecaseError> {
     let config = resolve_config(repository, repo_path)?;
     let mut query = NotionTaskQuery {
@@ -246,12 +210,21 @@ async fn query_task_list(
             .iter()
             .map(|(key, values)| (key.clone(), values.iter().cloned().collect()))
             .collect(),
-        cursor: None,
-        page_size: Some(20),
+        cursor,
+        page_size: None,
     };
     let mut tasks = Vec::new();
     loop {
+        query.page_size = Some((count - tasks.len()).min(100) as u32);
         let page = api.query_tasks(&config, &query).await?;
+        query.cursor = if page.has_more {
+            Some(crate::domain::notion::services::next_page_cursor(
+                page.next_cursor.filter(|c| !c.is_empty()),
+                query.cursor.as_deref(),
+            )?)
+        } else {
+            None
+        };
         tasks.extend(page.tasks);
         if tasks.len() >= count || !page.has_more {
             let has_more = tasks.len() > count || page.has_more;
@@ -259,13 +232,9 @@ async fn query_task_list(
             return Ok(NotionTaskPage {
                 tasks,
                 has_more,
-                next_cursor: None,
+                next_cursor: query.cursor,
             });
         }
-        query.cursor = Some(crate::domain::notion::services::next_page_cursor(
-            page.next_cursor,
-            query.cursor.as_deref(),
-        )?);
     }
 }
 

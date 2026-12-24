@@ -247,13 +247,22 @@ fn test_notion購読対象_外部の情報としてissueと同じ契機で取り
     // Given
     let targets = [
         SubscriptionTarget::NotionTasks(crate::usecase::notion::usecase::NotionTaskListRequest {
+            cursor: None,
             path: "/repo".into(),
             count: 20,
             title: None,
             labels: Default::default(),
         }),
         SubscriptionTarget::NotionLabelOptions("/repo".into()),
-        SubscriptionTarget::Issues("/repo".into()),
+        SubscriptionTarget::Issues(
+            crate::usecase::git_host::git_host_usecase::IssueListRequest {
+                cursor: None,
+                repo_path: "/repo".into(),
+                count: std::num::NonZeroUsize::MIN,
+                filter: Default::default(),
+            },
+        ),
+        SubscriptionTarget::IssueOptions("/repo".into()),
     ];
     // When
     let results: Vec<_> = targets
@@ -274,6 +283,7 @@ fn test_notion購読対象_同じrepoの設定変更で取り直す() {
     // Given
     let targets = [
         SubscriptionTarget::NotionTasks(crate::usecase::notion::usecase::NotionTaskListRequest {
+            cursor: None,
             path: "/repo".into(),
             count: 20,
             title: None,
@@ -295,6 +305,7 @@ fn test_notion購読対象_別のrepoの設定変更と他の設定変更では�
     // Given
     let targets = [
         SubscriptionTarget::NotionTasks(crate::usecase::notion::usecase::NotionTaskListRequest {
+            cursor: None,
             path: "/repo".into(),
             count: 20,
             title: None,

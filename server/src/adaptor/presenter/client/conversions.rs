@@ -441,7 +441,13 @@ impl TryFrom<crate::usecase::git_host::dto::IssueInfoDto> for wire::IssueInfoDto
             number: Some(cv(value.number)?),
             default_branch_name: Some(cv(value.default_branch_name)?),
             title: Some(cv(value.title)?),
-            state: Some(cv(value.state)?),
+            state: Some(
+                match value.state {
+                    crate::domain::git_host::IssueState::Open => "OPEN",
+                    crate::domain::git_host::IssueState::Closed => "CLOSED",
+                }
+                .into(),
+            ),
             url: Some(cv(value.url)?),
             author: Some(cv(value.author)?),
             created_at: Some(cv(value.created_at)?),
@@ -741,6 +747,7 @@ impl TryFrom<crate::adaptor::presenter::notion::NotionTaskPageView> for wire::No
     ) -> Result<Self, String> {
         Ok(Self {
             tasks: Some(cv(value.tasks)?),
+            next_cursor: value.next_cursor,
             has_more: Some(cv(value.has_more)?),
         })
     }

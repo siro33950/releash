@@ -105,6 +105,8 @@ pub(crate) mod tests {
     use releashd::test_support::integration::platform::GitHostError;
     use releashd::test_support::integration::platform::GitHubGitHostGateway;
     use releashd::test_support::integration::platform::PrStatus;
+    use releashd::test_support::integration::platform::{IssueCriteria, IssueState};
+    use std::num::NonZeroUsize;
 
     #[derive(Default)]
     struct FakeGhRunner {
@@ -138,8 +140,18 @@ pub(crate) mod tests {
 
     #[async_trait::async_trait]
     impl GhCommandRunner for FakeGhRunner {
-        async fn output(&self, args: &[&str], repo_path: &str) -> GhCommandOutput {
-            let key = args_key(args);
+        async fn output_with_timeout(
+            &self,
+            args: &[&str],
+            repo_path: &str,
+            _: std::time::Duration,
+        ) -> GhCommandOutput {
+            let key = if args.starts_with(&issue_list_args()) {
+                assert!(args.iter().any(|arg| arg.contains("states:[OPEN]")));
+                args_key(&issue_list_args())
+            } else {
+                args_key(args)
+            };
             self.output_calls.lock().unwrap().push(FakeOutputCall {
                 args: key.clone(),
                 repo_path: repo_path.to_string(),
@@ -206,14 +218,16 @@ pub(crate) mod tests {
 
     fn issue_list_args() -> Vec<&'static str> {
         vec![
-            "issue",
-            "list",
-            "--state",
-            "open",
-            "--json",
-            "number,title,state,url,author,createdAt,updatedAt,labels,assignees,body,milestone",
-            "--limit",
-            "100",
+            "api",
+            "graphql",
+            "--hostname",
+            "github.com",
+            "-F",
+            "owner={owner}",
+            "-F",
+            "name={repo}",
+            "-F",
+            "size=100",
         ]
     }
 
@@ -239,11 +253,16 @@ pub(crate) mod tests {
             .unwrap();
 
         let issues = GitHubGitHostGateway::default()
-            .list_issues(dir.path().to_str().unwrap())
+            .list_open_issues(
+                dir.path().to_str().unwrap(),
+                &IssueCriteria::default(),
+                std::num::NonZeroUsize::new(100).unwrap(),
+            )
             .await
             .unwrap();
 
-        assert!(issues.is_empty());
+        assert!(issues.issues.is_empty());
+        assert!(!issues.has_more);
     }
 
     #[tokio::test]
@@ -304,7 +323,7 @@ pub(crate) mod tests {
             FakeGhRunner::new().with_output(
                 &issue_list_args(),
                 GhCommandOutput::Success(
-                    serde_json::json!([
+                    serde_json::json!({"has_more":false,"issues":[
                         {
                             "number": 305,
                             "title": "Add issue panel",
@@ -318,17 +337,22 @@ pub(crate) mod tests {
                             "body": "Issue body",
                             "milestone": null
                         }
-                    ])
+                    ]})
                     .to_string(),
                 ),
             ),
         );
 
         let issues = GitHubGitHostGateway::with_runner(runner.clone())
-            .list_issues(dir.path().to_str().unwrap())
+            .list_open_issues(
+                dir.path().to_str().unwrap(),
+                &IssueCriteria::default(),
+                std::num::NonZeroUsize::new(100).unwrap(),
+            )
             .await
             .unwrap();
 
+        let issues = issues.issues;
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].number, 305);
         assert_eq!(issues[0].title, "Add issue panel");
@@ -339,6 +363,391 @@ pub(crate) mod tests {
                 args: args_key(&issue_list_args()),
                 repo_path: dir.path().to_string_lossy().to_string(),
             }]
+        );
+    }
+
+    struct LimitedIssueRunner {
+        open: u64,
+    }
+
+    #[async_trait::async_trait]
+    impl GhCommandRunner for LimitedIssueRunner {
+        async fn output_with_timeout(
+            &self,
+            args: &[&str],
+            _: &str,
+            _: std::time::Duration,
+        ) -> GhCommandOutput {
+            let limit = args
+                .iter()
+                .find_map(|arg| arg.strip_prefix("size="))
+                .unwrap()
+                .parse::<usize>()
+                .unwrap();
+            let start = args
+                .iter()
+                .find_map(|arg| arg.strip_prefix("after="))
+                .map(|value| value.parse::<usize>().unwrap())
+                .unwrap_or(0);
+            let issues = (1..=self.open)
+                .rev()
+                .skip(start)
+                .take(limit)
+                .map(|number| {
+                    serde_json::json!({
+                        "number": number,
+                        "title": format!("Issue {number}"),
+                        "state": "OPEN",
+                        "url": format!("https://github.com/owner/repo/issues/{number}"),
+                        "author": {"login": "user1"},
+                        "createdAt": "2024-01-01T00:00:00Z",
+                        "updatedAt": "2024-01-02T00:00:00Z",
+                        "labels": [],
+                        "assignees": [],
+                        "body": "",
+                        "milestone": null
+                    })
+                })
+                .collect::<Vec<_>>();
+            GhCommandOutput::Success(serde_json::json!({"issues":issues,"cursor":(start+limit).to_string(),"has_more":start+limit < self.open as usize}).to_string())
+        }
+    }
+
+    #[tokio::test]
+    async fn test_issue一覧_指定件数の先にあるときだけ続きを示す() {
+        // Given
+        let dir = github_repo();
+        for open in [100, 101] {
+            let gateway = GitHubGitHostGateway::with_runner(Arc::new(LimitedIssueRunner { open }));
+            // When
+            let page = gateway
+                .list_open_issues(
+                    dir.path().to_str().unwrap(),
+                    &IssueCriteria::default(),
+                    NonZeroUsize::new(100).unwrap(),
+                )
+                .await
+                .unwrap();
+            // Then
+            assert_eq!(page.issues.len(), 100);
+            assert_eq!(page.issues[0].number, open);
+            assert_eq!(page.has_more, open == 101);
+        }
+    }
+
+    #[cfg(unix)]
+    fn gateway_with_gh(dir: &tempfile::TempDir, script: &str) -> GitHubGitHostGateway {
+        use std::os::unix::fs::PermissionsExt;
+        let program = dir.path().join("gh");
+        std::fs::write(&program, format!("#!/bin/sh\nset -eu\n{script}\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        GitHubGitHostGateway::with_runner(Arc::new(super::SystemGhCommandRunner::test_new(Some(
+            program,
+        ))))
+    }
+
+    #[cfg(unix)]
+    fn gateway_with_github_api(dir: &tempfile::TempDir, script: &str) -> GitHubGitHostGateway {
+        gateway_with_gh(
+            dir,
+            &format!(
+                r#"
+test "$#" -eq 4
+test "$1" = api
+test "$3" = --hostname
+test "$4" = github.com
+{script}
+"#
+            ),
+        )
+    }
+
+    #[tokio::test]
+    async fn test_issue一覧_二ページ目の購読で前のページの行を返さない() {
+        // Given
+        let dir = github_repo();
+        let path = dir.path().to_str().unwrap();
+        let gateway = GitHubGitHostGateway::with_runner(Arc::new(LimitedIssueRunner { open: 101 }));
+        let count = NonZeroUsize::new(100).unwrap();
+        let first = gateway
+            .list_open_issues(path, &IssueCriteria::default(), count)
+            .await
+            .unwrap();
+        let criteria = IssueCriteria {
+            cursor: first.next_cursor,
+            ..Default::default()
+        };
+        // When
+        let page = gateway
+            .list_open_issues(path, &criteria, count)
+            .await
+            .unwrap();
+        // Then
+        assert_eq!(page.issues.len(), 1);
+        assert_eq!(page.issues[0].number, 1);
+        assert!(page.next_cursor.is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_issue一覧_絞り込みをgithubの検索に渡す() {
+        // Given
+        let dir = github_repo();
+        let gateway = gateway_with_github_api(
+            &dir,
+            r#"
+test "$2" = 'search/issues?q=repo:{owner}/{repo}+is%3Aissue+is%3Aopen+label%3A%22bug%22&sort=created&order=desc&per_page=100&page=1'
+echo '{"total_count":1,"incomplete_results":false,"items":[{"number":42,"title":"fix","state":"open","url":"api","created_at":"created","updated_at":"updated"}]}'
+"#,
+        );
+        let criteria = IssueCriteria {
+            cursor: None,
+            labels: vec!["bug".into()],
+            ..Default::default()
+        };
+        // When
+        let page = gateway
+            .list_open_issues(dir.path().to_str().unwrap(), &criteria, NonZeroUsize::MIN)
+            .await
+            .unwrap();
+        // Then
+        assert_eq!(page.issues[0].number, 42);
+        assert!(!page.has_more);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_issue番号_originがないかgithub以外ならghを呼ばない() {
+        // Given
+        let dir = tempfile::tempdir().unwrap();
+        let repo = git2::Repository::init(dir.path()).unwrap();
+        let gateway = gateway_with_gh(&dir, "touch called\nexit 1");
+        let path = dir.path().to_str().unwrap();
+        // When
+        let missing = gateway.fetch_issue(path, 42).await;
+        // Then
+        assert_eq!(missing, Ok(None));
+        assert!(!dir.path().join("called").exists());
+
+        // Given
+        repo.remote("origin", "https://example.com/user/repo.git")
+            .unwrap();
+        // When
+        let other = gateway.fetch_issue(path, 42).await;
+        // Then
+        assert_eq!(other, Ok(None));
+        assert!(!dir.path().join("called").exists());
+    }
+
+    #[cfg(unix)]
+    fn issue_gateway(dir: &tempfile::TempDir) -> GitHubGitHostGateway {
+        gateway_with_github_api(
+            dir,
+            r#"
+case "$2" in
+  'repos/{owner}/{repo}/issues/42') cat issue.json ;;
+  'repos/{owner}/{repo}') cat repository.json ;;
+  *) exit 1 ;;
+esac
+"#,
+        )
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_issue番号_originとghの既定が異なっても一覧と同じ上流のissueを返す() {
+        // Given
+        let dir = github_repo();
+        let path = dir.path().to_str().unwrap();
+        std::fs::write(dir.path().join("default-repo"), "upstream/repo").unwrap();
+        let gateway = gateway_with_gh(
+            &dir,
+            r#"
+repo=$(cat default-repo)
+if test "$2" = graphql; then
+    test "$1" = api
+    test "$3" = --hostname
+    test "$4" = github.com
+    test "$6" = 'owner={owner}'
+    test "$8" = 'name={repo}'
+    printf '{"has_more":false,"issues":[{"number":1846,"title":"upstream","state":"OPEN","url":"https://github.com/%s/issues/1846","createdAt":"created","updatedAt":"updated"}]}' "$repo"
+    exit 0
+fi
+test "$#" -eq 4
+test "$1" = api
+test "$3" = --hostname
+test "$4" = github.com
+case "$2" in
+    'repos/{owner}/{repo}/issues/1846')
+        printf '{"number":1846,"title":"upstream","state":"open","url":"https://api.github.com/repos/%s/issues/1846","html_url":"https://github.com/%s/issues/1846","created_at":"created","updated_at":"updated"}' "$repo" "$repo" ;;
+    'repos/{owner}/{repo}') printf '{"url":"https://api.github.com/repos/%s"}' "$repo" ;;
+    *) exit 1 ;;
+esac
+"#,
+        );
+        // When
+        let page = gateway
+            .list_open_issues(path, &IssueCriteria::default(), NonZeroUsize::MIN)
+            .await
+            .unwrap();
+        let numbered = gateway.fetch_issue(path, 1846).await.unwrap().unwrap();
+        // Then
+        assert_eq!(numbered.url, "https://github.com/upstream/repo/issues/1846");
+        assert_eq!(page.issues, vec![numbered]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_issue番号_ghの既定リポジトリの改名後も取得し別リポジトリへの移管は除く() {
+        // Given
+        let dir = github_repo();
+        let path = dir.path().to_str().unwrap();
+        let gateway = issue_gateway(&dir);
+        let repository = dir.path().join("repository.json");
+        std::fs::write(dir.path().join("issue.json"),r#"{"number":42,"title":"fix","url":"https://api.github.com/repos/upstream/new/issues/42","state":"open","created_at":"created","updated_at":"updated"}"#).unwrap();
+        // When
+        let failed = gateway.fetch_issue(path, 42).await;
+        // Then
+        assert!(failed.is_err());
+
+        // Given
+        std::fs::write(
+            &repository,
+            r#"{"url":"https://api.github.com/repos/upstream/other"}"#,
+        )
+        .unwrap();
+        // When
+        let transferred = gateway.fetch_issue(path, 42).await;
+        // Then
+        assert_eq!(transferred, Ok(None));
+
+        // Given
+        std::fs::write(
+            &repository,
+            r#"{"url":"https://api.github.com/repos/Upstream/New"}"#,
+        )
+        .unwrap();
+        // When
+        let renamed = gateway.fetch_issue(path, 42).await.unwrap().unwrap();
+        // Then
+        assert_eq!(renamed.number, 42);
+        assert_eq!(renamed.state, IssueState::Open);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_issue番号_閉じた状態も返しprは除く() {
+        // Given
+        let dir = github_repo();
+        let path = dir.path().to_str().unwrap();
+        let gateway = issue_gateway(&dir);
+        let file = dir.path().join("issue.json");
+        let mut issue = serde_json::json!({
+            "number":42,"title":"title","url":"https://api.github.com/repos/user/repo/issues/42","html_url":"web",
+            "state":"closed","user":null,"body":null,"created_at":"created","updated_at":"updated"
+        });
+        std::fs::write(
+            dir.path().join("repository.json"),
+            r#"{"url":"https://api.github.com/repos/user/repo"}"#,
+        )
+        .unwrap();
+        std::fs::write(&file, issue.to_string()).unwrap();
+        // When
+        let closed = gateway.fetch_issue(path, 42).await.unwrap().unwrap();
+        // Then
+        assert_eq!(closed.state, IssueState::Closed);
+        assert_eq!(closed.url, "web");
+        assert_eq!(closed.author.login, "ghost");
+
+        // Given
+        issue["pull_request"] = serde_json::json!({});
+        std::fs::write(&file, issue.to_string()).unwrap();
+        // When
+        let pr = gateway.fetch_issue(path, 42).await;
+        // Then
+        assert_eq!(pr, Ok(None));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_issue番号_不在は除き認証失敗は伝える() {
+        // Given
+        let dir = github_repo();
+        let path = dir.path().to_str().unwrap();
+        let gateway = gateway_with_gh(&dir, "cat error >&2\nexit 1");
+        for status in [404, 410, 403] {
+            // Given
+            std::fs::write(
+                dir.path().join("error"),
+                format!("gh: failed (HTTP {status})"),
+            )
+            .unwrap();
+            // When
+            let result = gateway.fetch_issue(path, 42).await;
+            // Then
+            if status == 403 {
+                assert!(result.is_err());
+            } else {
+                assert_eq!(result, Ok(None));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn test_issue選択肢_全ページのlabelとopenのmilestoneを読む() {
+        // Given
+        let dir = github_repo();
+        let runner = FakeGhRunner::new()
+            .with_output(
+                &[
+                    "api",
+                    "repos/{owner}/{repo}/labels?per_page=100",
+                    "--paginate",
+                    "--slurp",
+                ],
+                GhCommandOutput::Success(
+                    r#"[[{"name":"z","color":"fff"}],[{"name":"a","color":"fff"}]]"#.into(),
+                ),
+            )
+            .with_output(
+                &[
+                    "api",
+                    "repos/{owner}/{repo}/milestones?state=open&per_page=100",
+                    "--paginate",
+                    "--slurp",
+                ],
+                GhCommandOutput::Success(r#"[[{"title":"v1"}],[{"title":"v2"}]]"#.into()),
+            );
+        // When
+        let options = GitHubGitHostGateway::with_runner(Arc::new(runner))
+            .fetch_issue_options(dir.path().to_str().unwrap())
+            .await
+            .unwrap();
+        // Then
+        assert_eq!(options.labels(), ["a", "z"]);
+        assert_eq!(options.milestones(), ["v1", "v2"]);
+    }
+
+    // issues-2280 の再現
+    #[tokio::test]
+    pub async fn test_issue一覧_openが100件を超えても最も古いissueが届く() {
+        // Given
+        let dir = github_repo();
+        let gateway = GitHubGitHostGateway::with_runner(Arc::new(LimitedIssueRunner { open: 101 }));
+        // When
+        let page = gateway
+            .list_open_issues(
+                dir.path().to_str().unwrap(),
+                &IssueCriteria::default(),
+                std::num::NonZeroUsize::new(101).unwrap(),
+            )
+            .await
+            .unwrap();
+        // Then
+        assert!(
+            page.issues.iter().any(|issue| issue.number == 1),
+            "open の Issue 101 件のうち {} 件だけが届き、最も古い #1 が無い",
+            page.issues.len()
         );
     }
 
@@ -356,7 +765,13 @@ pub(crate) mod tests {
         let gateway = GitHubGitHostGateway::with_runner(runner);
         // When
         let pr = gateway.fetch_pr_status(dir.path().to_str().unwrap()).await;
-        let issues = gateway.list_issues(dir.path().to_str().unwrap()).await;
+        let issues = gateway
+            .list_open_issues(
+                dir.path().to_str().unwrap(),
+                &IssueCriteria::default(),
+                std::num::NonZeroUsize::new(100).unwrap(),
+            )
+            .await;
         // Then
         assert!(pr.is_err());
         assert!(issues.is_err());
@@ -379,7 +794,13 @@ pub(crate) mod tests {
         let gateway = GitHubGitHostGateway::with_runner(runner);
         // When
         let pr = gateway.fetch_pr_status(dir.path().to_str().unwrap()).await;
-        let issues = gateway.list_issues(dir.path().to_str().unwrap()).await;
+        let issues = gateway
+            .list_open_issues(
+                dir.path().to_str().unwrap(),
+                &IssueCriteria::default(),
+                std::num::NonZeroUsize::new(100).unwrap(),
+            )
+            .await;
         // Then
         assert!(pr.is_err());
         assert!(issues.is_err());
@@ -399,7 +820,13 @@ pub(crate) mod tests {
         let gateway = GitHubGitHostGateway::with_runner(runner);
         // When
         let pr = gateway.fetch_pr_status(dir.path().to_str().unwrap()).await;
-        let issues = gateway.list_issues(dir.path().to_str().unwrap()).await;
+        let issues = gateway
+            .list_open_issues(
+                dir.path().to_str().unwrap(),
+                &IssueCriteria::default(),
+                std::num::NonZeroUsize::new(100).unwrap(),
+            )
+            .await;
         // Then
         assert!(pr.is_err());
         assert!(matches!(
@@ -427,7 +854,13 @@ pub(crate) mod tests {
         let gateway = GitHubGitHostGateway::with_runner(runner);
         // When
         let pr = gateway.fetch_pr_status(dir.path().to_str().unwrap()).await;
-        let issues = gateway.list_issues(dir.path().to_str().unwrap()).await;
+        let issues = gateway
+            .list_open_issues(
+                dir.path().to_str().unwrap(),
+                &IssueCriteria::default(),
+                std::num::NonZeroUsize::new(100).unwrap(),
+            )
+            .await;
         // Then
         assert!(pr.is_err());
         assert!(issues.is_err());

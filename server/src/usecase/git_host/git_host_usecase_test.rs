@@ -1,16 +1,15 @@
-use crate::usecase::git_host::test_helpers::{
-    sample_issue, sample_pr_status, FakeIssueCache, FakePrCache,
-};
+use crate::usecase::git_host::test_helpers::{sample_issue, sample_pr_status, FakePrCache};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
-use crate::domain::git_host::PrStatus;
+use crate::domain::git_host::{IssueCriteria, IssueInfo, PrStatus};
 
 struct FakeProvider {
     pr_status: Result<PrStatus, GitHostError>,
     issues: Vec<IssueInfo>,
     pr_fetch_count: AtomicUsize,
     issue_fetch_count: AtomicUsize,
+    criteria: parking_lot::Mutex<Option<IssueCriteria>>,
 }
 
 impl FakeProvider {
@@ -20,6 +19,7 @@ impl FakeProvider {
             issues,
             pr_fetch_count: AtomicUsize::new(0),
             issue_fetch_count: AtomicUsize::new(0),
+            criteria: Default::default(),
         }
     }
 
@@ -75,18 +75,43 @@ impl GitHostProvider for FakeProvider {
         self.pr_status.clone()
     }
 
-    async fn list_issues(&self, _repo_path: &str) -> Result<Vec<IssueInfo>, GitHostError> {
+    async fn list_open_issues(
+        &self,
+        _: &str,
+        criteria: &IssueCriteria,
+        count: NonZeroUsize,
+    ) -> Result<IssuePage, GitHostError> {
         self.issue_fetch_count.fetch_add(1, Ordering::SeqCst);
-        Ok(self.issues.clone())
+        *self.criteria.lock() = Some(criteria.clone());
+        Ok(IssuePage {
+            next_cursor: None,
+            issues: self.issues.iter().take(count.get()).cloned().collect(),
+            has_more: self.issues.len() > count.get(),
+        })
+    }
+    async fn fetch_issue(&self, _: &str, number: u64) -> Result<Option<IssueInfo>, GitHostError> {
+        self.issue_fetch_count.fetch_add(1, Ordering::SeqCst);
+        Ok(self
+            .issues
+            .iter()
+            .find(|issue| issue.number == number)
+            .cloned())
+    }
+    async fn fetch_issue_options(&self, _: &str) -> Result<IssueOptions, GitHostError> {
+        Ok(IssueOptions::new(vec!["bug".into()], vec![]))
     }
 }
 
-fn usecase_with(
-    provider: Arc<FakeProvider>,
-    pr_cache: Arc<FakePrCache>,
-    issue_cache: Arc<FakeIssueCache>,
-) -> GitHostUsecase {
-    GitHostUsecase::new(provider, pr_cache, issue_cache)
+fn request(search: &str) -> IssueListRequest {
+    IssueListRequest {
+        cursor: None,
+        repo_path: "/repo".into(),
+        count: NonZeroUsize::MIN,
+        filter: IssueFilter {
+            search: crate::domain::search_term::SearchTerm::new(search),
+            ..Default::default()
+        },
+    }
 }
 
 #[tokio::test]
@@ -134,16 +159,23 @@ async fn test_pr読取_取得失敗を前の成功と区別し回復時に解除
                 Ok(PrStatus::default())
             }
         }
-        async fn list_issues(&self, _: &str) -> Result<Vec<IssueInfo>, GitHostError> {
-            Ok(vec![])
+        async fn list_open_issues(
+            &self,
+            _: &str,
+            _: &IssueCriteria,
+            _: std::num::NonZeroUsize,
+        ) -> Result<IssuePage, GitHostError> {
+            panic!("unused")
+        }
+        async fn fetch_issue(&self, _: &str, _: u64) -> Result<Option<IssueInfo>, GitHostError> {
+            panic!("unused")
+        }
+        async fn fetch_issue_options(&self, _: &str) -> Result<IssueOptions, GitHostError> {
+            panic!("unused")
         }
     }
     let provider = Arc::new(Provider(parking_lot::RwLock::new(false)));
-    let usecase = GitHostUsecase::new(
-        provider.clone(),
-        Arc::new(FakePrCache::default()),
-        Arc::new(FakeIssueCache::default()),
-    );
+    let usecase = GitHostUsecase::new(provider.clone(), Arc::new(FakePrCache::default()));
     // When
     usecase.refresh_pr_status("/repo").await.unwrap();
     let initial = usecase.pr_status_result("/repo");
@@ -169,85 +201,68 @@ async fn test_pr読取_取得失敗を前の成功と区別し回復時に解除
 }
 
 #[tokio::test]
-async fn test_issue手動再取得_失敗を保持し成功時に解除する() {
+async fn test_issue購読_一覧と番号と範囲外を分けて取得し解放する() {
     // Given
-    struct Provider(parking_lot::RwLock<bool>);
-    #[async_trait::async_trait]
-    impl GitHostProvider for Provider {
-        async fn fetch_pull_request(
-            &self,
-            _: &str,
-            _: u64,
-        ) -> Result<crate::domain::git_host::PullRequest, crate::domain::git_host::GitHostError>
-        {
-            panic!("unused")
-        }
-        async fn create_pull_request(
-            &self,
-            _: &str,
-            _: &str,
-            _: &crate::domain::git_host::NewPullRequest,
-        ) -> Result<(), crate::domain::git_host::GitHostError> {
-            panic!("unused")
-        }
-        async fn post_pull_request_comment(
-            &self,
-            _: &str,
-            _: u64,
-            _: &crate::domain::git_host::PrCommentText,
-        ) -> Result<(), crate::domain::git_host::GitHostError> {
-            panic!("unused")
-        }
-        async fn fetch_check_log(
-            &self,
-            _: &str,
-            _: crate::domain::git_host::ActionsJobId,
-        ) -> Result<String, crate::domain::git_host::GitHostError> {
-            panic!("unused")
-        }
-
-        async fn fetch_pr_status(&self, _: &str) -> Result<PrStatus, GitHostError> {
-            Ok(PrStatus::default())
-        }
-        async fn list_issues(&self, _: &str) -> Result<Vec<IssueInfo>, GitHostError> {
-            if *self.0.read() {
-                Err(GitHostError::External("offline".into()))
-            } else {
-                Ok(vec![sample_issue(1)])
-            }
-        }
-    }
-    let provider = Arc::new(Provider(parking_lot::RwLock::new(false)));
-    let usecase = GitHostUsecase::new(
-        provider.clone(),
-        Arc::new(FakePrCache::default()),
-        Arc::new(FakeIssueCache::default()),
-    );
+    let provider = Arc::new(FakeProvider::new(
+        PrStatus::default(),
+        vec![sample_issue(2), sample_issue(1)],
+    ));
+    let uc = GitHostUsecase::new(provider.clone(), Arc::new(FakePrCache::default()));
+    let mut list = request("fix");
+    list.filter.labels = vec!["bug".into(), "ui".into()];
+    list.filter.milestone = Some("v1".into());
+    let numbered = request("#1");
+    let overflow = request("18446744073709551616");
     // When
-    usecase.fetch_issues("/repo").await.unwrap();
-    let initial = usecase.get_cached_issues("/repo").await;
-    *provider.0.write() = true;
-    let failure = usecase.fetch_issues("/repo").await;
-    let failed = usecase.get_cached_issues("/repo").await;
-    let read_failure = usecase.get_cached_issues("/repo").await;
-    *provider.0.write() = false;
-    usecase.fetch_issues("/repo").await.unwrap();
-    let recovered = usecase.get_cached_issues("/repo").await;
+    for key in [&list, &numbered, &overflow] {
+        uc.acquire_issues(key);
+        uc.refresh_issues(key).await;
+    }
+    uc.acquire_issue_options("/repo");
+    uc.refresh_issue_options("/repo").await;
     // Then
-    assert_eq!(initial.value, Some(vec![sample_issue(1)]));
-    assert!(initial.error.is_none());
-    assert!(failure.is_err());
-    assert_eq!(failed.value, initial.value);
     assert_eq!(
-        failed.error,
-        Some(crate::domain::failure::WorkFailure::from_error(
-            &GitHostError::External("offline".into())
-        ))
+        uc.issues(&list),
+        Some(Fetched::ready(IssuePage {
+            next_cursor: None,
+            issues: vec![sample_issue(2)],
+            has_more: true
+        }))
     );
-    assert_eq!(read_failure.value, initial.value);
-    assert_eq!(read_failure.error, failed.error);
-    assert_eq!(recovered.value, initial.value);
-    assert!(recovered.error.is_none());
+    assert_eq!(
+        uc.issues(&numbered),
+        Some(Fetched::ready(IssuePage {
+            next_cursor: None,
+            issues: vec![sample_issue(1)],
+            has_more: false
+        }))
+    );
+    assert_eq!(
+        uc.issues(&overflow),
+        Some(Fetched::ready(IssuePage::default()))
+    );
+    assert_eq!(
+        uc.issue_options("/repo"),
+        Some(Fetched::ready(IssueOptions::new(
+            vec!["bug".into()],
+            vec![]
+        )))
+    );
+    assert_eq!(
+        *provider.criteria.lock(),
+        Some(IssueCriteria {
+            cursor: None,
+            title: list.filter.search.clone(),
+            labels: list.filter.labels.clone(),
+            milestone: list.filter.milestone.clone(),
+        })
+    );
+    assert_eq!(provider.issue_fetch_count(), 2);
+    uc.release_issues(&list);
+    uc.release_issue_options("/repo");
+    assert!(uc.issues(&list).is_none());
+    assert!(uc.issues(&numbered).is_some());
+    assert!(uc.issue_options("/repo").is_none());
 }
 
 #[tokio::test]
@@ -259,12 +274,16 @@ async fn forced_refresh_updates_caches_even_when_previous_values_are_fresh() {
         fetched_issues.clone(),
     ));
     let pr_cache = Arc::new(FakePrCache::with_lookup(Some(PrStatus::default())));
-    let issue_cache = Arc::new(FakeIssueCache::with_lookup(Some(vec![sample_issue(1)])));
-    let uc = usecase_with(provider.clone(), pr_cache.clone(), issue_cache.clone());
+    let uc = GitHostUsecase::new(provider.clone(), pr_cache.clone());
+    let request = request("");
+    uc.acquire_issues(&request);
+    uc.refresh_issues(&request).await;
     assert_eq!(uc.refresh_pr_status("/repo").await, Ok(()));
-    assert_eq!(uc.fetch_issues("/repo").await.unwrap(), fetched_issues);
+    assert_eq!(
+        uc.issues(&request).unwrap().value.unwrap().issues,
+        fetched_issues
+    );
     assert_eq!(pr_cache.stored_values(), vec![fetched_pr]);
-    assert_eq!(issue_cache.stored_values(), vec![fetched_issues]);
     assert_eq!(provider.pr_fetch_count(), 1);
     assert_eq!(provider.issue_fetch_count(), 1);
 }
@@ -278,11 +297,7 @@ async fn forced_pr_refresh_failure_keeps_the_previous_cache() {
         ..FakeProvider::empty()
     });
     let pr_cache = Arc::new(FakePrCache::with_lookup(Some(previous.clone())));
-    let uc = usecase_with(
-        provider,
-        pr_cache.clone(),
-        Arc::new(FakeIssueCache::default()),
-    );
+    let uc = GitHostUsecase::new(provider, pr_cache.clone());
     // When
     let result = uc.refresh_pr_status("/repo").await;
     // Then
@@ -295,15 +310,20 @@ async fn forced_pr_refresh_failure_keeps_the_previous_cache() {
 async fn provider_absent_fetches_empty_values() {
     let provider = Arc::new(FakeProvider::empty());
     let pr_cache = Arc::new(FakePrCache::default());
-    let uc = usecase_with(
-        provider,
-        pr_cache.clone(),
-        Arc::new(FakeIssueCache::default()),
-    );
+    let uc = GitHostUsecase::new(provider, pr_cache.clone());
 
     assert_eq!(uc.refresh_pr_status("/repo").await, Ok(()));
     assert_eq!(pr_cache.stored_values(), vec![PrStatus::default()]);
-    assert!(uc.fetch_issues("/repo").await.unwrap().is_empty());
+    let request = request("");
+    uc.acquire_issues(&request);
+    uc.refresh_issues(&request).await;
+    assert!(uc
+        .issues(&request)
+        .unwrap()
+        .value
+        .unwrap()
+        .issues
+        .is_empty());
 }
 
 #[tokio::test]
@@ -311,10 +331,9 @@ async fn test_pr状態の読み取り_最後に取れた値を返し取りに行
     // Given
     let known = sample_pr_status();
     let provider = Arc::new(FakeProvider::new(PrStatus::default(), Vec::new()));
-    let uc = usecase_with(
+    let uc = GitHostUsecase::new(
         provider.clone(),
         Arc::new(FakePrCache::with_lookup(Some(known.clone()))),
-        Arc::new(FakeIssueCache::default()),
     );
     // When
     let result = uc.pr_status_result("/repo");
@@ -326,11 +345,7 @@ async fn test_pr状態の読み取り_最後に取れた値を返し取りに行
 async fn test_pr状態の読み取り_未取得なら取りに行かず未設定を返す() {
     // Given
     let provider = Arc::new(FakeProvider::empty());
-    let uc = usecase_with(
-        provider.clone(),
-        Arc::new(FakePrCache::default()),
-        Arc::new(FakeIssueCache::default()),
-    );
+    let uc = GitHostUsecase::new(provider.clone(), Arc::new(FakePrCache::default()));
     // When
     let result = uc.pr_status_result("/repo");
     // Then
@@ -348,12 +363,8 @@ async fn test_pr状態の取り直し_変わったときだけ保持してworksp
         let pr_cache = Arc::new(FakePrCache::with_lookup(known));
         let publisher = crate::test_support::state_subscription::test_subscriptions();
         let mut changes = crate::test_support::state_subscription::changes(&publisher);
-        let uc = usecase_with(
-            provider.clone(),
-            pr_cache.clone(),
-            Arc::new(FakeIssueCache::default()),
-        )
-        .with_state_publisher(publisher);
+        let uc =
+            GitHostUsecase::new(provider.clone(), pr_cache.clone()).with_state_publisher(publisher);
         // When
         uc.refresh_pr_status("/repo").await.unwrap();
         // Then
@@ -370,39 +381,6 @@ async fn test_pr状態の取り直し_変わったときだけ保持してworksp
 }
 
 #[tokio::test]
-async fn cached_issues_hit_does_not_fetch_provider() {
-    let cached = vec![sample_issue(1)];
-    let provider = Arc::new(FakeProvider::new(PrStatus::default(), Vec::new()));
-    let uc = usecase_with(
-        provider.clone(),
-        Arc::new(FakePrCache::default()),
-        Arc::new(FakeIssueCache::with_lookup(Some(cached.clone()))),
-    );
-
-    assert_eq!(uc.get_cached_issues("/repo").await.value, Some(cached));
-    assert_eq!(provider.issue_fetch_count(), 0);
-}
-
-#[tokio::test]
-async fn cached_issues_miss_fetches_and_stores() {
-    let fetched = vec![sample_issue(2)];
-    let provider = Arc::new(FakeProvider::new(PrStatus::default(), fetched.clone()));
-    let issue_cache = Arc::new(FakeIssueCache::with_lookup(None));
-    let uc = usecase_with(
-        provider.clone(),
-        Arc::new(FakePrCache::default()),
-        issue_cache.clone(),
-    );
-
-    assert_eq!(
-        uc.get_cached_issues("/repo").await.value,
-        Some(fetched.clone())
-    );
-    assert_eq!(provider.issue_fetch_count(), 1);
-    assert_eq!(issue_cache.stored_values(), vec![fetched]);
-}
-
-#[tokio::test]
 async fn test_pr状態の取り直し_同じ失敗なら記録も通知もしない() {
     // Given
     let error = GitHostError::External("offline".into());
@@ -413,8 +391,7 @@ async fn test_pr状態の取り直し_同じ失敗なら記録も通知もしな
     let cache = Arc::new(FakePrCache::default());
     let publisher = crate::test_support::state_subscription::test_subscriptions();
     let mut changes = crate::test_support::state_subscription::changes(&publisher);
-    let uc = usecase_with(provider, cache.clone(), Arc::new(FakeIssueCache::default()))
-        .with_state_publisher(publisher);
+    let uc = GitHostUsecase::new(provider, cache.clone()).with_state_publisher(publisher);
     uc.refresh_pr_status("/repo").await.unwrap_err();
     crate::test_support::state_subscription::take_changes(&mut changes);
     // When
@@ -437,8 +414,7 @@ async fn test_pr状態の取り直し_違う失敗なら記録して通知する
     cache.record("/repo", Err(GitHostError::External("denied".into())));
     let publisher = crate::test_support::state_subscription::test_subscriptions();
     let mut changes = crate::test_support::state_subscription::changes(&publisher);
-    let uc = usecase_with(provider, cache.clone(), Arc::new(FakeIssueCache::default()))
-        .with_state_publisher(publisher);
+    let uc = GitHostUsecase::new(provider, cache.clone()).with_state_publisher(publisher);
     // When
     let result = uc.refresh_pr_status("/repo").await;
     // Then
@@ -448,77 +424,4 @@ async fn test_pr状態の取り直し_違う失敗なら記録して通知する
         crate::test_support::state_subscription::take_changes(&mut changes),
         vec![crate::usecase::state_subscription::StateChangeSource::WorkspaceList]
     );
-}
-
-#[test]
-fn test_期限内のissue一覧_取得できた一覧があり失敗していないときだけ持つ() {
-    // Given
-    let cache = |value: Option<Vec<IssueInfo>>, failed: bool| {
-        let cache = Arc::new(FakeIssueCache::with_lookup(value));
-        if failed {
-            cache.record("/repo", Err(GitHostError::External("offline".into())));
-        }
-        usecase_with(
-            Arc::new(FakeProvider::empty()),
-            Arc::new(FakePrCache::default()),
-            cache,
-        )
-    };
-    // When / Then
-    assert!(cache(Some(vec![sample_issue(1)]), false).has_fresh_issues("/repo"));
-    assert!(!cache(None, false).has_fresh_issues("/repo"));
-    assert!(!cache(Some(vec![sample_issue(1)]), true).has_fresh_issues("/repo"));
-}
-
-#[tokio::test]
-async fn test_issue絞り込み_キャッシュを変えず条件に一致するissueと読取失敗を返す() {
-    // Given
-    let mut issue = sample_issue(1);
-    issue
-        .labels
-        .push(crate::domain::git_host::value_objects::issue::IssueLabel {
-            name: "bug".into(),
-            color: "fff".into(),
-        });
-    issue.milestone = Some(crate::domain::git_host::value_objects::issue::Milestone {
-        title: "release".into(),
-    });
-    let mut excluded = sample_issue(2);
-    excluded.labels.push(crate::domain::git_host::IssueLabel {
-        name: "feature".into(),
-        color: "fff".into(),
-    });
-    excluded.milestone = Some(crate::domain::git_host::Milestone {
-        title: "next".into(),
-    });
-    let cache = Arc::new(FakeIssueCache::with_lookup(Some(vec![issue, excluded])));
-    cache.record("/repo", Err(GitHostError::External("offline".into())));
-    let provider = Arc::new(FakeProvider::empty());
-    let uc = usecase_with(
-        provider.clone(),
-        Arc::new(FakePrCache::default()),
-        cache.clone(),
-    );
-    let filter = crate::domain::git_host::IssueFilter {
-        labels: vec!["bug".into()],
-        milestone: Some("release".into()),
-        search: None,
-    };
-    // When
-    let result = uc.get_filtered_issues("/repo", &filter).await;
-    // Then
-    let listing = result.value.unwrap();
-    assert_eq!(
-        listing
-            .issues
-            .iter()
-            .map(|issue| issue.number)
-            .collect::<Vec<_>>(),
-        [1]
-    );
-    assert_eq!(listing.options.labels, ["bug", "feature"]);
-    assert_eq!(listing.options.milestones, ["next", "release"]);
-    assert!(result.error.is_some());
-    assert_eq!(cache.result("/repo").value.unwrap().len(), 2);
-    assert_eq!(provider.issue_fetch_count(), 0);
 }

@@ -231,7 +231,6 @@ pub mod platform {
     pub use crate::adaptor::gateway::external_editor::scanner_impl::MacInstalledEditorGateway;
     pub use crate::adaptor::gateway::external_editor::settings_gateway_impl::EditorSettingsConfigGateway;
     pub use crate::adaptor::gateway::failure_records::FailureRecordStore;
-    pub use crate::adaptor::gateway::git_host::cache::InMemoryTtlCache;
     pub use crate::adaptor::gateway::git_host::cache::LatestPrStatuses;
     pub use crate::adaptor::gateway::git_host::discovery::get_origin_url;
     pub use crate::adaptor::gateway::git_host::discovery::is_github_repository;
@@ -312,8 +311,10 @@ pub mod platform {
     pub use crate::domain::git_host::value_objects::pr::PrInfo;
     pub use crate::domain::git_host::value_objects::pr::PrState;
     pub use crate::domain::git_host::value_objects::pr::PrStatus;
-    pub use crate::domain::git_host::IssueFilter;
+    pub use crate::domain::git_host::IssueCriteria;
     pub use crate::domain::git_host::IssueOptions;
+    pub use crate::domain::git_host::IssuePage;
+    pub use crate::domain::git_host::IssueState;
     pub use crate::domain::git_host::{
         ActionsJobId, Check, CheckBucket, Checks, NewPullRequest, PrCommentText, PullRequest,
     };
@@ -394,7 +395,6 @@ pub mod platform {
     pub use crate::infrastructure::platform::path_aliases::PathAliases;
     pub use crate::infrastructure::terminal::checkpoint_journal::IncrementalCheckpointJournal;
     pub use crate::usecase::failure::FailureRecordingUsecase;
-    pub use crate::usecase::git_host::git_host_usecase::IssueListing;
 
     pub use crate::infrastructure::terminal::shell_integration::create_shell_integration_files;
     pub use crate::infrastructure::terminal::terminal_emulator::NativeTerminalCheckpoint;

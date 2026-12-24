@@ -23,7 +23,7 @@ use crate::adaptor::gateway::code::staging::StagingGateway;
 use crate::adaptor::gateway::comment::{
     FileReviewEventStore, SystemReviewClock, UuidReviewIdGenerator,
 };
-use crate::adaptor::gateway::git_host::{GitHubGitHostGateway, InMemoryTtlCache, LatestPrStatuses};
+use crate::adaptor::gateway::git_host::{GitHubGitHostGateway, LatestPrStatuses};
 #[cfg(any(test, feature = "test-support"))]
 use crate::adaptor::gateway::local_event_store::LocalEventStore;
 #[cfg(any(test, feature = "test-support"))]
@@ -42,7 +42,6 @@ use crate::adaptor::gateway::workflow::{
 };
 use crate::domain::app_config::{AppConfigRepository, RepositoryConfigRepository};
 use crate::domain::git::WorktreeTerminalGateway;
-use crate::domain::git_host::{CacheTtl, IssueInfo};
 use crate::domain::workflow::ManagedWorktreeService;
 use crate::usecase::code_query_service::CodeQueryService;
 use crate::usecase::code_usecase::CodeUsecase;
@@ -89,11 +88,9 @@ pub(crate) fn build_repository_usecase_with_worktree_terminals(
 }
 
 pub fn build_git_host_usecase() -> GitHostUsecase {
-    let ttl = CacheTtl::EXTERNAL_INFORMATION;
     GitHostUsecase::new(
         Arc::new(GitHubGitHostGateway::default()),
         Arc::new(LatestPrStatuses::default()),
-        Arc::new(InMemoryTtlCache::<Vec<IssueInfo>>::new(ttl)),
     )
 }
 

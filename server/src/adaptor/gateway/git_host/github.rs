@@ -4,9 +4,9 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::domain::git_host::{
-    ActionsJobId, Checks, GitHostError, GitHostProvider, IssueInfo, IssueLabel, Milestone,
-    NewPullRequest, PrAuthor, PrCommentText, PrConversation, PrInfo, PrState, PrStatus,
-    PullRequest,
+    ActionsJobId, Checks, GitHostError, GitHostProvider, IssueCriteria, IssueInfo, IssueLabel,
+    IssueOptions, IssuePage, IssueState, Milestone, NewPullRequest, PrAuthor, PrCommentText,
+    PrConversation, PrInfo, PrState, PrStatus, PullRequest,
 };
 
 use super::discovery::is_github_repository;
@@ -34,7 +34,15 @@ impl Default for GitHubGitHostGateway {
 
 #[async_trait::async_trait]
 pub trait GhCommandRunner: Send + Sync {
-    async fn output(&self, args: &[&str], repo_path: &str) -> GhCommandOutput;
+    async fn output(&self, args: &[&str], repo_path: &str) -> GhCommandOutput {
+        self.output_with_timeout(args, repo_path, GH_TIMEOUT).await
+    }
+    async fn output_with_timeout(
+        &self,
+        args: &[&str],
+        repo_path: &str,
+        timeout: Duration,
+    ) -> GhCommandOutput;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,13 +63,18 @@ pub struct SystemGhCommandRunner {
 
 #[async_trait::async_trait]
 impl GhCommandRunner for SystemGhCommandRunner {
-    async fn output(&self, args: &[&str], repo_path: &str) -> GhCommandOutput {
+    async fn output_with_timeout(
+        &self,
+        args: &[&str],
+        repo_path: &str,
+        timeout: Duration,
+    ) -> GhCommandOutput {
         let program = std::path::Path::new("gh");
         #[cfg(any(test, feature = "test-support"))]
         let program = self.program.as_deref().unwrap_or(program);
         let mut command = tokio::process::Command::new(program);
         command.args(args).current_dir(repo_path);
-        match crate::common::operation_context::timeout(GH_TIMEOUT, async {
+        match crate::common::operation_context::timeout(timeout, async {
             crate::infrastructure::process::output::output(command, Vec::new()).await
         })
         .await
@@ -119,27 +132,107 @@ impl GitHostProvider for GitHubGitHostGateway {
         self.fetch_github_prs(repo_path).await
     }
 
-    async fn list_issues(&self, repo_path: &str) -> Result<Vec<IssueInfo>, GitHostError> {
-        if !is_github_repository(repo_path).map_err(GitHostError::from)? {
-            return Ok(Vec::new());
+    async fn list_open_issues(
+        &self,
+        repo_path: &str,
+        criteria: &IssueCriteria,
+        count: std::num::NonZeroUsize,
+    ) -> Result<IssuePage, GitHostError> {
+        if !is_github_repository(repo_path)? {
+            return Ok(IssuePage::default());
         }
+        if criteria.title.is_some() || !criteria.labels.is_empty() || criteria.milestone.is_some() {
+            return self.search_issues(repo_path, criteria, count.get()).await;
+        }
+        let mut cursor = criteria.cursor.clone();
+        let mut issues = Vec::new();
+        loop {
+            let size = (count.get() - issues.len()).min(100);
+            let output =
+                run_gh_issue_list(self.runner.as_ref(), repo_path, size, cursor.as_deref()).await?;
+            let page = parse_gh_issue_list_output(&output)?;
+            if page.has_more
+                && (page.issues.is_empty()
+                    || page.cursor.as_deref().is_none_or(str::is_empty)
+                    || page.cursor == cursor)
+            {
+                return Err(GitHostError::External(
+                    "GitHub issue cursor is missing or repeated".into(),
+                ));
+            }
+            issues.extend(page.issues.into_iter().map(IssueInfo::from));
+            if !page.has_more || issues.len() >= count.get() {
+                return Ok(IssuePage {
+                    issues,
+                    has_more: page.has_more,
+                    next_cursor: page.cursor.filter(|_| page.has_more),
+                });
+            }
+            cursor = page.cursor;
+        }
+    }
 
+    async fn fetch_issue(
+        &self,
+        repo_path: &str,
+        number: u64,
+    ) -> Result<Option<IssueInfo>, GitHostError> {
+        if !is_github_repository(repo_path)? {
+            return Ok(None);
+        }
+        let repository = "repos/{owner}/{repo}";
+        let endpoint = format!("{repository}/issues/{number}");
+        let args = ["api", &endpoint, "--hostname", "github.com"];
+        let result = gh_output(self.runner.output(&args, repo_path)).await?;
+        if matches!(&result, GhCommandOutput::NonZero { stderr, .. } if stderr.contains("(HTTP 404)") || stderr.contains("(HTTP 410)"))
+        {
+            return Ok(None);
+        }
+        let issue: GhIssueInfo =
+            super::pull_request::decode(&gh_stdout(result, &args, repo_path)?)?;
+        if issue.pull_request.is_some() || issue.number != number {
+            return Ok(None);
+        }
+        #[derive(Deserialize)]
+        struct Repository {
+            url: String,
+        }
         let output = run_gh_with_timeout(
             self.runner.as_ref(),
-            &[
-                "issue",
-                "list",
-                "--state",
-                "open",
-                "--json",
-                "number,title,state,url,author,createdAt,updatedAt,labels,assignees,body,milestone",
-                "--limit",
-                "100",
-            ],
+            &["api", repository, "--hostname", "github.com"],
             repo_path,
         )
-        .await;
-        parse_gh_issue_list_output(&output?)
+        .await?;
+        let current: Repository = super::pull_request::decode(&output)?;
+        if !issue
+            .url
+            .eq_ignore_ascii_case(&format!("{}/issues/{number}", current.url))
+        {
+            return Ok(None);
+        }
+        Ok(Some(issue.into()))
+    }
+
+    async fn fetch_issue_options(&self, repo_path: &str) -> Result<IssueOptions, GitHostError> {
+        if !is_github_repository(repo_path)? {
+            return Ok(IssueOptions::new(vec![], vec![]));
+        }
+        let labels = self
+            .fetch_pages::<GhIssueLabel>(repo_path, "repos/{owner}/{repo}/labels?per_page=100")
+            .await?;
+        let milestones = self
+            .fetch_pages::<GhMilestone>(
+                repo_path,
+                "repos/{owner}/{repo}/milestones?state=open&per_page=100",
+            )
+            .await?;
+        Ok(IssueOptions::new(
+            labels.into_iter().map(|label| label.name).collect(),
+            milestones
+                .into_iter()
+                .map(|milestone| milestone.title)
+                .collect(),
+        ))
     }
 
     async fn fetch_pull_request(
@@ -274,6 +367,81 @@ impl GitHostProvider for GitHubGitHostGateway {
 }
 
 impl GitHubGitHostGateway {
+    async fn search_issues(
+        &self,
+        repo_path: &str,
+        criteria: &IssueCriteria,
+        count: usize,
+    ) -> Result<IssuePage, GitHostError> {
+        let query = issue_query(criteria);
+        let mut issues = Vec::new();
+        let mut position = SearchPosition::parse(criteria.cursor.as_deref())?;
+        let mut seen = std::collections::HashSet::new();
+        loop {
+            let page = position.page;
+            let search = match &position.boundary {
+                Some(date) => format!("{query} created:<={date}"),
+                None => query.clone(),
+            };
+            let encoded =
+                url::form_urlencoded::byte_serialize(search.as_bytes()).collect::<String>();
+            let endpoint = format!("search/issues?q=repo:{{owner}}/{{repo}}+{encoded}&sort=created&order=desc&per_page=100&page={page}");
+            let output = run_gh_with_timeout(
+                self.runner.as_ref(),
+                &["api", &endpoint, "--hostname", "github.com"],
+                repo_path,
+            )
+            .await?;
+            let result: IssueSearch = super::pull_request::decode(&output)?;
+            if result.incomplete_results {
+                return Err(GitHostError::External(
+                    "GitHub issue search is incomplete".into(),
+                ));
+            }
+            let more_pages = page * 100 < result.total_count;
+            if result.items.is_empty() && more_pages {
+                return Err(GitHostError::External(
+                    "GitHub issue search returned an empty page".into(),
+                ));
+            }
+            for item in result.items.into_iter().skip(position.skip) {
+                if !seen.insert(item.number) || position.excluded.contains(&item.number) {
+                    position.skip += 1;
+                    continue;
+                }
+                if issues.len() == count {
+                    return Ok(IssuePage {
+                        issues,
+                        has_more: true,
+                        next_cursor: Some(position.encode()?),
+                    });
+                }
+                position.skip += 1;
+                if position.last.as_deref() != Some(&item.created_at) {
+                    position.last = Some(item.created_at.clone());
+                    position.same_second.clear();
+                }
+                position.same_second.push(item.number);
+                issues.push(IssueInfo::from(item));
+            }
+            if !more_pages {
+                return Ok(IssuePage {
+                    issues,
+                    has_more: false,
+                    next_cursor: None,
+                });
+            }
+            position.advance()?;
+            if issues.len() == count {
+                return Ok(IssuePage {
+                    issues,
+                    has_more: true,
+                    next_cursor: Some(position.encode()?),
+                });
+            }
+        }
+    }
+
     async fn fetch_pages<T: serde::de::DeserializeOwned>(
         &self,
         repo_path: &str,
@@ -326,19 +494,59 @@ async fn detect_prs(
     parse_gh_pr_list_output(&output, pr_state)
 }
 
+#[derive(Debug, Deserialize)]
+struct GraphIssuePage {
+    has_more: bool,
+    cursor: Option<String>,
+    issues: Vec<GhIssueInfo>,
+}
+
+async fn run_gh_issue_list(
+    runner: &dyn GhCommandRunner,
+    repo_path: &str,
+    size: usize,
+    cursor: Option<&str>,
+) -> Result<String, GitHostError> {
+    let size = format!("size={size}");
+    let after = cursor.map(|value| format!("after={value}"));
+    let mut args = vec![
+        "api", "graphql", "--hostname", "github.com",
+        "-F", "owner={owner}", "-F", "name={repo}", "-F", &size,
+        "-f", "query=query($owner:String!,$name:String!,$size:Int!,$after:String){repository(owner:$owner,name:$name){issues(first:$size,after:$after,states:[OPEN],orderBy:{field:CREATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{number title state url author{login} createdAt updatedAt labels(first:100){nodes{name color}} assignees(first:100){nodes{login}} body milestone{title}}}}}",
+        "--jq", ".data.repository.issues | {has_more:.pageInfo.hasNextPage,cursor:.pageInfo.endCursor,issues:[.nodes[] | .labels = .labels.nodes | .assignees = .assignees.nodes]}",
+    ];
+    if let Some(after) = &after {
+        args.extend(["-f", after.as_str()]);
+    }
+    run_gh_with_timeout(runner, &args, repo_path).await
+}
+
 async fn run_gh_with_timeout(
     runner: &dyn GhCommandRunner,
     args: &[&str],
     repo_path: &str,
 ) -> Result<String, GitHostError> {
-    let command = args.join(" ");
-    let result = match crate::common::operation_context::wait(
-        &crate::common::operation_context::current(),
-        runner.output(args, repo_path),
+    gh_stdout(
+        gh_output(runner.output(args, repo_path)).await?,
+        args,
+        repo_path,
     )
-    .await
-    .map_err(GitHostError::from)?
-    {
+}
+
+async fn gh_output(
+    operation: impl std::future::Future<Output = GhCommandOutput>,
+) -> Result<GhCommandOutput, GitHostError> {
+    crate::common::operation_context::wait(&crate::common::operation_context::current(), operation)
+        .await
+        .map_err(GitHostError::from)
+}
+
+fn gh_stdout(
+    output: GhCommandOutput,
+    args: &[&str],
+    repo_path: &str,
+) -> Result<String, GitHostError> {
+    let result = match output {
         GhCommandOutput::Success(stdout) => return Ok(stdout),
         GhCommandOutput::Stopped(error) => return Err(GitHostError::from(error)),
         GhCommandOutput::Timeout => {
@@ -348,9 +556,14 @@ async fn run_gh_with_timeout(
         }
         GhCommandOutput::SpawnFailed(error) => format!("gh spawn failed: {error}"),
         GhCommandOutput::NonZero { status, stderr } => {
-            format!("gh exit {status} for `gh {command}` in {repo_path}: {stderr}")
+            format!(
+                "gh exit {status} for `gh {}` in {repo_path}: {stderr}",
+                args.join(" ")
+            )
         }
-        GhCommandOutput::InvalidUtf8 => format!("gh output is not UTF-8 for `gh {command}`"),
+        GhCommandOutput::InvalidUtf8 => {
+            format!("gh output is not UTF-8 for `gh {}`", args.join(" "))
+        }
     };
     Err(GitHostError::External(result))
 }
@@ -387,15 +600,13 @@ fn parse_gh_pr_list_output(
     Ok(map)
 }
 
-fn parse_gh_issue_list_output(json_str: &str) -> Result<Vec<IssueInfo>, GitHostError> {
-    serde_json::from_str::<Vec<GhIssueInfo>>(json_str)
-        .map(|issues| issues.into_iter().map(Into::into).collect())
-        .map_err(|error| {
-            GitHostError::External(format!(
-                "gh issue list output is invalid (stdout_bytes={}): {error}",
-                json_str.len()
-            ))
-        })
+fn parse_gh_issue_list_output(json_str: &str) -> Result<GraphIssuePage, GitHostError> {
+    serde_json::from_str(json_str).map_err(|error| {
+        GitHostError::External(format!(
+            "gh issue list output is invalid (stdout_bytes={}): {error}",
+            json_str.len()
+        ))
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -439,13 +650,112 @@ impl From<GhIssueLabel> for IssueLabel {
     }
 }
 
+fn issue_query(criteria: &IssueCriteria) -> String {
+    fn quoted(value: &str) -> String {
+        format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+    }
+    let mut terms = vec!["is:issue is:open".to_owned()];
+    if let Some(title) = &criteria.title {
+        terms.push(format!("{} in:title", quoted(title.as_str())));
+    }
+    for label in &criteria.labels {
+        terms.push(format!("label:{}", quoted(label)));
+    }
+    if let Some(name) = &criteria.milestone {
+        terms.push(format!("milestone:{}", quoted(name)));
+    }
+    terms.join(" ")
+}
+
+#[derive(serde::Serialize, Deserialize, Default)]
+struct SearchPosition {
+    page: usize,
+    skip: usize,
+    boundary: Option<String>,
+    excluded: Vec<u64>,
+    last: Option<String>,
+    same_second: Vec<u64>,
+}
+
+impl SearchPosition {
+    fn parse(cursor: Option<&str>) -> Result<Self, GitHostError> {
+        let Some(cursor) = cursor else {
+            return Ok(Self {
+                page: 1,
+                ..Self::default()
+            });
+        };
+        let position: Self = super::pull_request::decode(cursor)?;
+        if !(1..=10).contains(&position.page)
+            || position.skip >= 100
+            || position.excluded.len() > 1000
+            || position.same_second.len() > 1000
+            || [position.boundary.as_ref(), position.last.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|date| {
+                    time::OffsetDateTime::parse(
+                        date,
+                        &time::format_description::well_known::Rfc3339,
+                    )
+                    .is_err()
+                })
+        {
+            return Err(GitHostError::External(
+                "Invalid GitHub search cursor".into(),
+            ));
+        }
+        Ok(position)
+    }
+
+    fn encode(&self) -> Result<String, GitHostError> {
+        serde_json::to_string(self).map_err(|error| GitHostError::External(error.to_string()))
+    }
+
+    fn advance(&mut self) -> Result<(), GitHostError> {
+        self.skip = 0;
+        if self.page < 10 {
+            self.page += 1;
+        } else {
+            // 検索の上限は 1,000 件。同じ秒に作られた未表示の Issue も次の検索に含める。
+            if self.boundary == self.last {
+                return Err(GitHostError::External(
+                    "GitHub issue search cannot advance past the creation time".into(),
+                ));
+            }
+            self.boundary.clone_from(&self.last);
+            self.excluded = std::mem::take(&mut self.same_second);
+            self.page = 1;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+struct IssueSearch {
+    total_count: usize,
+    incomplete_results: bool,
+    items: Vec<GhIssueInfo>,
+}
+
+#[derive(Debug, Deserialize)]
+enum GhIssueState {
+    #[serde(rename = "OPEN", alias = "open")]
+    Open,
+    #[serde(rename = "CLOSED", alias = "closed")]
+    Closed,
+}
+
 #[derive(Debug, Deserialize)]
 struct GhIssueInfo {
     number: u64,
     title: String,
-    state: String,
+    state: GhIssueState,
     url: String,
-    author: GhPrAuthor,
+    html_url: Option<String>,
+    pull_request: Option<serde::de::IgnoredAny>,
+    #[serde(alias = "user")]
+    author: Option<GhPrAuthor>,
     #[serde(alias = "createdAt")]
     created_at: String,
     #[serde(alias = "updatedAt")]
@@ -454,8 +764,7 @@ struct GhIssueInfo {
     labels: Vec<GhIssueLabel>,
     #[serde(default)]
     assignees: Vec<GhPrAuthor>,
-    #[serde(default)]
-    body: String,
+    body: Option<String>,
     #[serde(default)]
     milestone: Option<GhMilestone>,
 }
@@ -465,14 +774,19 @@ impl From<GhIssueInfo> for IssueInfo {
         Self {
             number: issue.number,
             title: issue.title,
-            state: issue.state,
-            url: issue.url,
-            author: issue.author.into(),
+            state: match issue.state {
+                GhIssueState::Open => IssueState::Open,
+                GhIssueState::Closed => IssueState::Closed,
+            },
+            url: issue.html_url.unwrap_or(issue.url),
+            author: issue.author.map(Into::into).unwrap_or_else(|| PrAuthor {
+                login: "ghost".into(),
+            }),
             created_at: issue.created_at,
             updated_at: issue.updated_at,
             labels: issue.labels.into_iter().map(Into::into).collect(),
             assignees: issue.assignees.into_iter().map(Into::into).collect(),
-            body: issue.body,
+            body: issue.body.unwrap_or_default(),
             milestone: issue.milestone.map(Into::into),
         }
     }

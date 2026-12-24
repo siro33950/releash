@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Copy)]
 pub struct CacheTtl(Duration);
@@ -13,12 +13,4 @@ impl CacheTtl {
     pub const fn from_secs(secs: u64) -> Self {
         Self(Duration::from_secs(secs))
     }
-
-    pub fn is_fresh(&self, fetched_at: Instant, now: Instant) -> bool {
-        now.duration_since(fetched_at) < self.0
-    }
 }
-
-#[cfg(test)]
-#[path = "cache_test.rs"]
-mod cache_tests;

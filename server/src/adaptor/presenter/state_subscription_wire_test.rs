@@ -385,7 +385,9 @@ fn test_購読事象_対象の定期印の旧転送形式を保つ() {
     // Given
     use wire::state_subscription_event::Event as WireEvent;
     let event = StateSubscriptionEvent::Item(
-        SubscriptionTarget::Issues("/repo".into()).to_string(),
+        SubscriptionTarget::from_parts("issues", &["/repo", "100"])
+            .unwrap()
+            .to_string(),
         Event::Bookmark(Version {
             epoch: "boot:1".into(),
             sequence: 10,
@@ -397,7 +399,9 @@ fn test_購読事象_対象の定期印の旧転送形式を保つ() {
     assert_eq!(
         actual,
         wire::StateSubscriptionEvent {
-            subscription_id: SubscriptionTarget::Issues("/repo".into()).to_string(),
+            subscription_id: SubscriptionTarget::from_parts("issues", &["/repo", "100"])
+                .unwrap()
+                .to_string(),
             event: Some(WireEvent::Bookmark(wire::Unit {})),
         }
     );
@@ -581,12 +585,17 @@ fn test_購読payload_全種類を旧wire型とフィールドへ変換する() 
             }),
         ),
         (
+            StateValue::IssueOptions(crate::usecase::fetched::Fetched::ready(crate::domain::git_host::IssueOptions::new(vec!["bug".into()],vec!["next".into()]))),
+            W::IssueOptions(wire::IssueOptionsSnapshot{labels:vec!["bug".into()],milestones:vec!["next".into()],read_error:None}),
+        ),
+        (
             StateValue::Issues(crate::usecase::fetched::Fetched::ready(
-                crate::usecase::git_host::git_host_usecase::IssueListing {
+                crate::domain::git_host::IssuePage {
+                    next_cursor: Some("next".into()),
                     issues: vec![crate::domain::git_host::IssueInfo {
                         number: 13,
                         title: "Fix".into(),
-                        state: "OPEN".into(),
+                        state: crate::domain::git_host::IssueState::Open,
                         url: "https://example.test/13".into(),
                         author: crate::domain::git_host::PrAuthor {
                             login: "author".into(),
@@ -605,35 +614,12 @@ fn test_購読payload_全種類を旧wire型とフィールドへ変換する() 
                             title: "next".into(),
                         }),
                     }],
-                    options: crate::domain::git_host::IssueOptions::from_issues(&[
-                        crate::domain::git_host::IssueInfo {
-                            number: 13,
-                            title: "Fix".into(),
-                            state: "OPEN".into(),
-                            url: "https://example.test/13".into(),
-                            author: crate::domain::git_host::PrAuthor {
-                                login: "author".into(),
-                            },
-                            created_at: "created".into(),
-                            updated_at: "updated".into(),
-                            labels: vec![crate::domain::git_host::IssueLabel {
-                                name: "bug".into(),
-                                color: "red".into(),
-                            }],
-                            assignees: vec![crate::domain::git_host::PrAuthor {
-                                login: "assignee".into(),
-                            }],
-                            body: "body".into(),
-                            milestone: Some(crate::domain::git_host::Milestone {
-                                title: "next".into(),
-                            }),
-                        },
-                    ]),
+                    has_more: true,
                 },
             )),
             W::Issues(wire::IssuesSnapshot {
-                labels: vec!["bug".into()],
-                milestones: vec!["next".into()],
+                next_cursor: Some("next".into()),
+                has_more:true,
                 read_error: None,
                 issues: Some(wire::ListIssueInfoDto {
                     items: vec![wire::IssueInfoDto {
@@ -1053,7 +1039,7 @@ fn test_notion購読配信_タスクの前の一覧と取得の失敗を共に�
             last_edited_at: "edited".into(),
         }],
         has_more: true,
-        next_cursor: None,
+        next_cursor: Some("after".into()),
     };
     let value = StateValue::NotionTasks(crate::usecase::fetched::Fetched {
         value: Some(page.clone()),
@@ -1071,6 +1057,10 @@ fn test_notion購読配信_タスクの前の一覧と取得の失敗を共に�
     let Some(wire::state_payload::Value::NotionTasks(snapshot)) = result.value else {
         panic!()
     };
+    assert_eq!(
+        snapshot.page.as_ref().unwrap().next_cursor.as_deref(),
+        Some("after")
+    );
     assert_eq!(snapshot.page, Some(expected));
     assert_eq!(snapshot.read_error.unwrap().code, 9);
 }

@@ -1,4 +1,7 @@
-use super::{ActionsJobId, IssueInfo, NewPullRequest, PrCommentText, PrStatus, PullRequest};
+use super::{
+    ActionsJobId, IssueCriteria, IssueInfo, IssueOptions, IssuePage, NewPullRequest, PrCommentText,
+    PrStatus, PullRequest,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GitHostError {
@@ -12,7 +15,28 @@ pub enum GitHostError {
 
 pub trait GitHostProvider: Send + Sync {
     async fn fetch_pr_status(&self, repo_path: &str) -> Result<PrStatus, GitHostError>;
-    async fn list_issues(&self, repo_path: &str) -> Result<Vec<IssueInfo>, GitHostError>;
+    /// Repository の open の Issue のうち、条件に合うものを、作成日時の新しい順に、`criteria.cursor` の位置から `count` 件まで GitHub から取る。
+    /// `criteria.title` があるときも、この順で取る。
+    /// 条件に合う Issue が `count` 件より多いときは、`has_more` を true にする。
+    /// `criteria.title` は、GitHub の検索でタイトルに探す語として渡す。検索の修飾子としては渡さない。
+    /// origin が GitHub でない Repository では、空の一覧を返す。
+    async fn list_open_issues(
+        &self,
+        repo_path: &str,
+        criteria: &IssueCriteria,
+        count: std::num::NonZeroUsize,
+    ) -> Result<IssuePage, GitHostError>;
+    /// その番号の Issue を GitHub から取る。Issue の状態は問わない。
+    /// その番号の Issue が無いときは `None` を返す。
+    /// その番号が PR のときと、origin が GitHub でない Repository のときも `None` を返す。
+    async fn fetch_issue(
+        &self,
+        repo_path: &str,
+        number: u64,
+    ) -> Result<Option<IssueInfo>, GitHostError>;
+    /// Repository の Label の全部と、open の Milestone の全部を GitHub から取る。
+    /// origin が GitHub でない Repository では、空の選択肢を返す。
+    async fn fetch_issue_options(&self, repo_path: &str) -> Result<IssueOptions, GitHostError>;
     /// その番号の PR の内容を GitHub から取る。
     /// 内容は、番号、URL、状態、draft かどうか、タイトル、本文、check の全部、
     /// PR 全体への Comment の全部、レビューの本文の全部である。コードの行へのレビューの Comment は含めない。
@@ -82,10 +106,6 @@ pub trait PullRequestCache: Send + Sync {
     fn record(&self, worktree_path: &str, result: Result<PullRequest, GitHostError>);
     /// その Worktree の分を捨てる。
     fn forget(&self, worktree_path: &str);
-}
-pub trait IssueCache: Send + Sync {
-    fn result(&self, repo_path: &str) -> CachedResult<Vec<IssueInfo>>;
-    fn record(&self, repo_path: &str, result: Result<Vec<IssueInfo>, GitHostError>);
 }
 
 #[cfg(test)]

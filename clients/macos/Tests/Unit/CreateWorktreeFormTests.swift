@@ -23,7 +23,7 @@ final class CreateWorktreeFormTests: XCTestCase {
       form.list,
       .init(
         target: "issues",
-        arguments: ["/repo", "label=bug", "milestone=04. ネイティブ UI", "search=fix/side"]))
+        arguments: ["/repo", "100", "label=bug", "milestone=04. ネイティブ UI", "search=fix/side"]))
     form.source = .notion
     XCTAssertEqual(
       form.list,
@@ -68,5 +68,44 @@ final class CreateWorktreeFormTests: XCTestCase {
     XCTAssertEqual(form.milestone, "")
     XCTAssertEqual(form.notionFilters, [:])
     XCTAssertNil(form.notionOptionsRepository)
+  }
+
+  func testPageNavigationKeepsFiltersAndResetsWhenQueryChanges() {
+    // Given
+    var form = CreateWorktreeForm()
+    form.repository = "/repo"
+    form.source = .issue
+    form.label = "bug"
+    form.search = "fix"
+    // When
+    form.nextPage("second")
+    form.nextPage("third")
+    // Then
+    XCTAssertEqual(
+      form.list?.arguments, ["/repo", "100", "label=bug", "search=fix", "cursor=third"])
+    form.previousPage()
+    XCTAssertEqual(form.list?.arguments.last, "cursor=second")
+    XCTAssertEqual(form.page, 2)
+    // When
+    form.search = "#7"
+    // Then
+    XCTAssertEqual(form.list?.arguments, ["/repo", "100", "label=bug", "search=#7"])
+    // When
+    form.nextPage("second")
+    form.source = .notion
+    // Then
+    XCTAssertEqual(form.list?.arguments, ["/repo", "100", "title=#7"])
+    // When
+    form.nextPage("second")
+    // Then
+    XCTAssertEqual(form.list?.arguments, ["/repo", "100", "title=#7", "cursor=second"])
+    // When
+    form.label = "other"
+    // Then
+    XCTAssertEqual(form.list?.arguments, ["/repo", "100", "title=#7", "cursor=second"])
+    // When
+    form[notionFilter: "Status"] = "open"
+    // Then
+    XCTAssertEqual(form.page, 1)
   }
 }

@@ -110,17 +110,33 @@ struct ViewElement {
     XCTAssertEqual(result, AXError.success.rawValue, file: file, line: line)
     await refresh()
   }
-  func tableRow(_ name: String) throws -> AXUIElement {
+  private func ancestor(of name: String, role: String) throws -> AXUIElement {
     var reference = try XCTUnwrap(element(name)).reference
     while true {
-      var role: CFTypeRef?
-      AXUIElementCopyAttributeValue(reference, kAXRoleAttribute as CFString, &role)
-      if role as? String == kAXRowRole { return reference }
+      var currentRole: CFTypeRef?
+      XCTAssertEqual(
+        AXUIElementCopyAttributeValue(reference, kAXRoleAttribute as CFString, &currentRole),
+        .success)
+      if currentRole as? String == role { return reference }
       var parent: CFTypeRef?
       XCTAssertEqual(
         AXUIElementCopyAttributeValue(reference, kAXParentAttribute as CFString, &parent), .success)
       reference = try XCTUnwrap(parent) as! AXUIElement
     }
+  }
+  func scrollToEnd(containing name: String) throws {
+    let area = try ancestor(of: name, role: kAXScrollAreaRole)
+    var bar: CFTypeRef?
+    XCTAssertEqual(
+      AXUIElementCopyAttributeValue(area, kAXVerticalScrollBarAttribute as CFString, &bar), .success
+    )
+    let scrollbar = try XCTUnwrap(bar) as! AXUIElement
+    XCTAssertEqual(
+      AXUIElementSetAttributeValue(scrollbar, kAXValueAttribute as CFString, 1.0 as NSNumber),
+      .success)
+  }
+  func tableRow(_ name: String) throws -> AXUIElement {
+    try ancestor(of: name, role: kAXRowRole)
   }
   func selectRow(_ name: String) async throws {
     await refresh()

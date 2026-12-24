@@ -23,8 +23,6 @@ impl StateSubscriptionRead for StateSubscriptionReads {
                 | T::ReviewWorktreeThreads(..)
                 | T::ReviewSessionThread(..)
                 | T::ReviewSessionThreadHistory(..)
-                | T::Issues(_)
-                | T::FilteredIssues(..)
                 | T::Workspaces
                 | T::Workflows
                 | T::WorkflowNames

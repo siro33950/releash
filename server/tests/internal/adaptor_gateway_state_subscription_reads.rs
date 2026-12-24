@@ -46,12 +46,25 @@ pub async fn test_購読読取の境界_review対象とcomment置き場を内側
 
 #[tokio::test]
 pub async fn test_購読読取の境界_外部commandは非同期queryで実行する() {
+    // Given
     let fixture = crate::state_subscription_reads::Fixture::new();
     fixture.list_issues_in_own_runtime();
     let reads = StateSubscriptionReads(fixture.reads.clone());
-    let target = SubscriptionTarget::Issues(fixture.path.clone());
-    assert!(reads.refresh_external(&target).await.is_ok());
-    assert!(reads.read(&target).await.is_ok());
+    let target = SubscriptionTarget::from_parts("issues", &[&fixture.path, "100"]).unwrap();
+    reads.acquire_external(&target);
+    // When
+    reads.refresh_external(&target).await.unwrap();
+    let value = reads.read(&target).await.unwrap();
+    reads.release_external(&target);
+    // Then
+    let releashd::test_support::integration::subscriptions::StateValue::Issues(result) = value
+    else {
+        panic!("Issue state expected")
+    };
+    assert!(result.error.is_none());
+    let page = result.value.unwrap();
+    assert_eq!(page.issues.len(), 1);
+    assert_eq!(page.issues[0].number, 1);
 }
 
 #[tokio::test]
@@ -61,6 +74,7 @@ pub async fn test_notion購読読取_タスクの外部更新の後に未設定�
     let reads = StateSubscriptionReads(fixture.reads.clone());
     let target = SubscriptionTarget::NotionTasks(
         releashd::test_support::integration::platform::NotionTaskListRequest {
+            cursor: None,
             path: fixture.path.clone(),
             count: 20,
             title: None,

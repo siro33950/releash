@@ -580,3 +580,24 @@ fn test_pr購読_対象を往復し不正なjob番号を拒む() {
         assert!(SubscriptionTarget::from_parts("check-log", &["/repo", job]).is_err());
     }
 }
+
+#[test]
+fn test_一覧購読_開始位置を往復し重複と空を拒否する() {
+    for name in ["issues", "notion-tasks"] {
+        // Given
+        let args = ["/repo", "100", "cursor=abc:123=="];
+        // When
+        let target = SubscriptionTarget::from_parts(name, &args).unwrap();
+        // Then
+        assert_eq!(target.parts().1, args);
+        assert_eq!(
+            SubscriptionTarget::parse(&target.to_string()).unwrap(),
+            target
+        );
+        assert!(SubscriptionTarget::from_parts(name, &["/repo", "100", "cursor="]).is_err());
+        assert!(
+            SubscriptionTarget::from_parts(name, &["/repo", "100", "cursor=a", "cursor=b"])
+                .is_err()
+        );
+    }
+}

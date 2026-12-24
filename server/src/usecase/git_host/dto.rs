@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-use crate::domain::git_host::{issue_branch_name, IssueInfo, IssueLabel, Milestone, PrAuthor};
+use crate::domain::git_host::{
+    issue_branch_name, IssueInfo, IssueLabel, IssueState, Milestone, PrAuthor,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrAuthorDto {
@@ -43,12 +45,12 @@ impl From<IssueLabel> for IssueLabelDto {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IssueInfoDto {
     pub number: u64,
     pub default_branch_name: String,
     pub title: String,
-    pub state: String,
+    pub state: IssueState,
     pub url: String,
     pub author: PrAuthorDto,
     pub created_at: String,
