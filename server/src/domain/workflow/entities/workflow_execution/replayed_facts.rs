@@ -17,6 +17,16 @@ pub(crate) struct ReplayedFacts {
     runtime_failures: HashMap<NodeExecutionId, Arc<str>>,
     /// process の終了（`ProcessExited`）が、その後の起動か会話の再開で打ち消されずに残っている NodeExecution。
     exited_processes: HashSet<NodeExecutionId>,
+    /// 会話が始まる前の異常終了で続けて起動し直した回数（`AbnormalExitRestartCounted`）が記録された
+    /// NodeExecution と、その回数。記録が無い NodeExecution は、一度も起動し直していない。
+    abnormal_exit_restarts:
+        HashMap<NodeExecutionId, crate::domain::workflow::value_objects::AbnormalExitRestartCount>,
+    /// process の起動が記録されたか、Session を接続した後で、実行木のアーカイブ（`ArchiveRequested`）が
+    /// 記録された NodeExecution。Session を引き継いだだけの NodeExecution も含む。
+    /// その後の process の起動（`SessionAttached`、`CommandSpawned`）で外す。実行木を復元しても外さない。
+    /// アーカイブの前に止まったプロセスを、復元の後で、会話が始まる前の異常終了を理由に起動し直さない
+    /// ために覚える（[`ExecutionTree::abnormal_exit_restart_wait`]）。
+    archived_after_start: HashSet<NodeExecutionId>,
     /// 今回の呼び出しの指示の受理が記録された NodeExecution。
     ///
     /// 受理（`SessionContinuationAdmitted`）のうち、記録先の NodeExecution への今回の呼び出しの指示の受理
@@ -42,21 +52,54 @@ impl ReplayedFacts {
     pub(super) fn call_admitted(&self, node_execution_id: &NodeExecutionId) -> bool {
         self.continued_sessions.contains(node_execution_id)
     }
+    /// NodeExecution `id` に記録された、会話が始まる前の異常終了で続けて起動し直した回数。
+    /// 記録が無ければ None を返す。
+    pub(super) fn abnormal_exit_restarts(
+        &self,
+        id: &NodeExecutionId,
+    ) -> Option<crate::domain::workflow::value_objects::AbnormalExitRestartCount> {
+        self.abnormal_exit_restarts.get(id).copied()
+    }
+    /// NodeExecution `id` が、process の起動か Session の接続の後で実行木がアーカイブされた NodeExecution か。
+    pub(super) fn archived_after_start(&self, id: &NodeExecutionId) -> bool {
+        self.archived_after_start.contains(id)
+    }
 }
 
 impl ExecutionTree {
     /// 再生する事実 `record` のうち、NodeExecution の状態には現れないものを覚える。
     ///
     /// 事実の再生は、実行木の全部の事実を記録した順に渡す。実行木の終端の後の事実も渡す。
-    /// 覚えるものは [`ReplayedFacts`] の各項目である。
+    /// 覚えるものは [`ReplayedFacts`] の各項目である。会話が始まる前の異常終了で続けて起動し直した回数
+    /// （`AbnormalExitRestartCounted`）は、記録された NodeExecution の回数として覚える。
+    /// 実行木のアーカイブ（`ArchiveRequested`）では、その時点で process の起動を覚えている NodeExecution と、
+    /// Session を接続している NodeExecution を、起動の後でアーカイブされた NodeExecution として覚える。
     /// 失敗の事実なら、表示にも使うために記録した理由を返す。
     pub(crate) fn record_replayed_fact(&mut self, record: &NodeFactRecord) -> Option<Arc<str>> {
         let replayed = &mut self.replayed;
         let node_execution_id = &record.meta.node_execution_id;
         match &record.fact {
             NodeFact::SessionAttached(_) | NodeFact::CommandSpawned(_) => {
+                replayed.archived_after_start.remove(node_execution_id);
                 replayed.started_processes.insert(node_execution_id.clone());
                 replayed.exited_processes.remove(node_execution_id);
+            }
+            NodeFact::ArchiveRequested(_) => {
+                replayed
+                    .archived_after_start
+                    .clone_from(&replayed.started_processes);
+                replayed.archived_after_start.extend(
+                    self.runtime
+                        .node_executions
+                        .iter()
+                        .filter(|node| self.session_connections.session_of(&node.id).is_some())
+                        .map(|node| node.id.clone()),
+                );
+            }
+            NodeFact::AbnormalExitRestartCounted(count) => {
+                replayed
+                    .abnormal_exit_restarts
+                    .insert(node_execution_id.clone(), *count);
             }
             NodeFact::ResumeRequested => {
                 replayed.exited_processes.remove(node_execution_id);

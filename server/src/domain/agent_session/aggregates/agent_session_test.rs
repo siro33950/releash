@@ -1861,3 +1861,45 @@ fn test_続行指示_以前の宛先か別のセッションなら受理しな�
         assert!(session.uncommitted_events().is_empty());
     }
 }
+
+#[test]
+fn test_異常終了_会話のない実行木のsessionだけが非零の終了コードで再起動の対象になる() {
+    for (code, associated, restart) in [
+        (Some(2), false, true),
+        (None, false, false),
+        (Some(0), false, false),
+        (Some(1), true, false),
+    ] {
+        // Given
+        let mut session = AgentSession::create(
+            "agent",
+            WorkspaceIdentity::new("/repo"),
+            "/repo",
+            ProviderKind::Claude,
+            Default::default(),
+            workflow_location("tree", "node"),
+        )
+        .unwrap();
+        if associated {
+            session
+                .associate_provider_session("conversation", None)
+                .unwrap();
+        }
+        // When
+        let outcome = session.observe_provider_process_exit(code);
+        let lifecycle = session.lifecycle();
+        let repeated = session.observe_provider_process_exit(Some(1));
+        // Then
+        assert_eq!(lifecycle, AgentSessionLifecycle::Paused);
+        if restart {
+            let AgentSessionProcessExitOutcome::AbnormallyExitedBeforeConversation(exit) = outcome
+            else {
+                panic!("{outcome:?}")
+            };
+            assert_eq!(exit.agent_session_id(), "agent");
+        } else {
+            assert_eq!(outcome, AgentSessionProcessExitOutcome::Paused);
+        }
+        assert_eq!(repeated, AgentSessionProcessExitOutcome::AlreadyPaused);
+    }
+}

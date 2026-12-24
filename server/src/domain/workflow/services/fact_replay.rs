@@ -581,6 +581,7 @@ fn apply_except_connection(
             Ok(())
         }
         NodeFact::AgentActivityObserved(_)
+        | NodeFact::AbnormalExitRestartCounted(_)
         | NodeFact::SessionContinuationAdmitted(_)
         | NodeFact::SessionNodeRenamed(_)
         | NodeFact::ProviderSessionTitleObserved(_) => Ok(()),

@@ -69,6 +69,9 @@ mod vocabulary_tests {
                 session_id: "session-1".into(),
                 request_id: "workflow-call-continuation-session-node".into(),
             }),
+            NodeFact::AbnormalExitRestartCounted(
+                crate::domain::workflow::value_objects::AbnormalExitRestartCount::new(3).unwrap(),
+            ),
             NodeFact::RetryRequested,
             NodeFact::ResumeRequested,
             NodeFact::StandaloneSessionNodeCompleted,
@@ -97,6 +100,7 @@ mod vocabulary_tests {
                 "artifact_produced",
                 "approval_granted",
                 "session_continuation_admitted",
+                "abnormal_exit_restart_counted",
                 "retry_requested",
                 "resume_requested",
                 "standalone_session_node_completed",
@@ -517,5 +521,19 @@ fn test_引き継ぎ事実と開始事実の新旧形式を復元する() {
                 .unwrap(),
             expected
         );
+    }
+}
+
+#[test]
+fn test_異常終了の再起動回数_範囲外の記録を拒否する() {
+    // Given
+    for detail in [r#"{"count":0}"#, r#"{"count":5}"#, "{}"] {
+        // When
+        let result = decode("abnormal_exit_restart_counted", detail);
+        // Then
+        assert!(matches!(
+            result,
+            Err(NodeFactDecodeError::DetailMismatch { .. })
+        ));
     }
 }

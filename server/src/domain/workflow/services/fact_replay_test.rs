@@ -3728,3 +3728,192 @@ fn test_submit後のarchive中のstopは再生で完了を導かない() {
     assert_eq!(tree.aggregate.state(), &RuntimeExecutionState::Running);
     assert_eq!(tree.aggregate.node_executions().len(), 1);
 }
+
+#[test]
+fn test_異常終了_アーカイブ前の起動は復元後も再起動せず新たな起動で対象に戻る() {
+    // Given
+    let mut log = FactLog::new();
+    let root = meta("root", None, "main", NodeKindName::Session, 1);
+    log.push(
+        root.clone(),
+        started_root(workflow_root(workflow_definition(
+            vec![codex_session("main")],
+            "main",
+        ))),
+    );
+    let wait = |log: &FactLog| {
+        fold_execution_tree(TREE, &log.records)
+            .unwrap()
+            .unwrap()
+            .aggregate
+            .abnormal_exit_restart_wait(&root.node_execution_id)
+    };
+    // When
+    let unattached = wait(&log);
+    log.push(root.clone(), attached("agent"));
+    let started = wait(&log);
+    log.push(
+        root.clone(),
+        NodeFact::ArchiveRequested(crate::domain::workflow::ArchiveRequestedFact {
+            archived_at: 3.,
+        }),
+    );
+    let archived = wait(&log);
+    log.push(root.clone(), NodeFact::RestoreRequested);
+    let restored = wait(&log);
+    log.push(root.clone(), attached("agent"));
+    let restarted = wait(&log);
+    // Then
+    assert_eq!(unattached, None);
+    assert!(started.is_some());
+    assert_eq!(archived, None);
+    assert_eq!(restored, None);
+    assert!(restarted.is_some());
+}
+
+#[test]
+fn test_異常終了の復元_各attemptの再起動回数に応じて待機し四回で打ち切る() {
+    use crate::domain::workflow::value_objects::AbnormalExitRestartCount;
+    use std::time::Duration;
+
+    // Given
+    let mut log = FactLog::new();
+    log.push(
+        meta("root", None, "main", NodeKindName::Sequence, 1),
+        started_root(workflow_root(workflow_definition(
+            vec![
+                sequence_node("main", vec![ChildEntry::reference("work")]),
+                codex_session("work"),
+            ],
+            "main",
+        ))),
+    );
+    let mut previous = None;
+    for (attempt, seconds) in [
+        (1, Some(1)),
+        (2, Some(2)),
+        (3, Some(4)),
+        (4, Some(8)),
+        (5, None),
+    ] {
+        // Given
+        if let Some(previous) = previous {
+            log.push(previous, NodeFact::RetryRequested);
+        }
+        let node = meta(
+            &format!("work-{attempt}"),
+            Some("root"),
+            "work",
+            NodeKindName::Session,
+            attempt,
+        );
+        log.push_child(
+            node.clone(),
+            ExecutionParentRef::sequence_child(test_execution_id("root")),
+        );
+        if attempt > 1 {
+            let count = AbnormalExitRestartCount::new(attempt - 1).unwrap();
+            log.push(node.clone(), NodeFact::AbnormalExitRestartCounted(count));
+        }
+        log.push(node.clone(), attached(&format!("agent-{attempt}")));
+        log.push(node.clone(), exited(1));
+        previous = Some(node.clone());
+
+        // When
+        let tree = fold_execution_tree(TREE, &log.records).unwrap().unwrap();
+        let wait = tree
+            .aggregate
+            .abnormal_exit_restart_wait(&node.node_execution_id);
+
+        // Then
+        assert!(tree.aggregate.is_active());
+        assert_eq!(
+            node_status(&tree, node.node_execution_id.as_str()),
+            RuntimeNodeExecutionStatus::Running
+        );
+        assert_eq!(wait, seconds.map(Duration::from_secs), "attempt {attempt}");
+    }
+}
+
+#[test]
+fn test_異常終了_sessionを引き継いだnodeもアーカイブ後は復元しても再起動しない() {
+    use crate::domain::workflow::value_objects::{ConversationInheritance, InheritedWorktree};
+    use crate::domain::workflow::{SessionInheritedFact, SessionLifetime, SessionSpec};
+
+    // Given
+    let work = NodeDefinition {
+        kind: NodeKind::Session(SessionSpec {
+            provider: ProviderKind::Codex,
+            lifetime: SessionLifetime::Singleton,
+            ..Default::default()
+        }),
+        ..session_leaf("work")
+    };
+    let mut log = FactLog::new();
+    let root = meta("root", None, "main", NodeKindName::Sequence, 1);
+    log.push(
+        root.clone(),
+        started_root(workflow_root(workflow_definition(
+            vec![
+                sequence_node("main", vec![ChildEntry::reference("work")]),
+                work,
+            ],
+            "main",
+        ))),
+    );
+    let source = meta("work-1", Some("root"), "work", NodeKindName::Session, 1);
+    let heir = meta("work-2", Some("root"), "work", NodeKindName::Session, 2);
+    for (node, inheritance) in [
+        (&source, ConversationInheritance::Fresh { worktree: None }),
+        (
+            &heir,
+            ConversationInheritance::Successor {
+                source: source.node_execution_id.clone(),
+                worktree: InheritedWorktree::Root,
+            },
+        ),
+    ] {
+        log.push_child(
+            node.clone(),
+            ExecutionParentRef::sequence_child(test_execution_id("root")),
+        );
+        let NodeFact::Started(started) = &mut log.records.last_mut().unwrap().fact else {
+            unreachable!();
+        };
+        started.inheritance = inheritance;
+        if node == &source {
+            log.push(source.clone(), attached("agent"));
+            log.push(source.clone(), NodeFact::RetryRequested);
+        }
+    }
+    log.push(
+        heir.clone(),
+        NodeFact::SessionInherited(SessionInheritedFact {
+            session_id: "agent".to_string(),
+            source: source.node_execution_id.clone(),
+        }),
+    );
+    log.push(heir.clone(), exited(1));
+    let wait = |log: &FactLog| {
+        fold_execution_tree(TREE, &log.records)
+            .unwrap()
+            .unwrap()
+            .aggregate
+            .abnormal_exit_restart_wait(&heir.node_execution_id)
+    };
+
+    // When
+    let waiting = wait(&log);
+    log.push(
+        root.clone(),
+        NodeFact::ArchiveRequested(crate::domain::workflow::ArchiveRequestedFact {
+            archived_at: 3.,
+        }),
+    );
+    log.push(root, NodeFact::RestoreRequested);
+    let restored = wait(&log);
+
+    // Then
+    assert!(waiting.is_some());
+    assert_eq!(restored, None);
+}

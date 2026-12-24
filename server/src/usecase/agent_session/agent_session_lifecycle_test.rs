@@ -140,3 +140,94 @@ async fn test_sessionを開く_存在しなければ再開も起動もせず不�
         0
     );
 }
+
+#[tokio::test]
+async fn test_異常終了_終了を保存できたときだけ実行木に再起動を一度頼む() {
+    // Given
+    let fixture = before_conversation();
+    let observe = || {
+        fixture
+            .lifecycle
+            .observe_process_exit("agent", 1, Some(1), "exit")
+    };
+    // When
+    let failed = observe().await;
+    let requests_after_failure = fixture.trees.restart_requests.lock().unwrap().len();
+    fixture
+        .repository
+        .save_success
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    observe().await.unwrap();
+    observe().await.unwrap();
+    // Then
+    assert!(failed.is_err());
+    assert_eq!(requests_after_failure, 0);
+    assert_eq!(
+        *fixture.trees.restart_requests.lock().unwrap(),
+        [("tree".to_owned(), "agent".to_owned())]
+    );
+}
+
+fn before_conversation() -> crate::usecase::agent_session::test_helpers::ResumeFixture {
+    use crate::domain::agent_session::{
+        aggregates::AgentSession, repository::VersionedAgentSession,
+        test_helpers::workflow_location,
+    };
+    use crate::domain::provider_lifecycle::ProviderKind;
+    use crate::domain::workspace_tree::WorkspaceIdentity;
+    use crate::usecase::agent_session::{test_helpers::resume_fixture, SessionResumeOutcome};
+    let fixture = resume_fixture(SessionResumeOutcome::ConversationResumed);
+    let mut session = AgentSession::create(
+        "agent",
+        WorkspaceIdentity::new("/repo"),
+        "/repo",
+        ProviderKind::Claude,
+        Default::default(),
+        workflow_location("tree", "node"),
+    )
+    .unwrap();
+    session.take_uncommitted_events();
+    *fixture.repository.stored.lock().unwrap() = Some(VersionedAgentSession::restored(session, 1));
+    fixture
+}
+
+#[tokio::test]
+async fn test_異常終了_再起動の依頼が失敗しても起動の紐付けを解放し後始末して失敗を返す() {
+    use super::*;
+    use crate::domain::provider_lifecycle::ProviderKind;
+    use crate::domain::workflow::WorkflowError;
+    // Given
+    let fixture = before_conversation();
+    fixture
+        .repository
+        .save_success
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let error = WorkflowError::technical("execution tree runtime unavailable");
+    *fixture.trees.restart_error.lock().unwrap() = Some(error.clone());
+    let scope = ProviderLifecycleScope::new("agent").unwrap();
+    let provider = &fixture.lifecycle.lifecycle;
+    provider
+        .arm(
+            ProviderLifecycleSlotId::new("slot").unwrap(),
+            ProviderKind::Claude,
+            scope.clone(),
+        )
+        .await
+        .unwrap();
+    // When
+    let result = fixture
+        .lifecycle
+        .observe_process_exit("agent", 1, Some(1), "exit")
+        .await;
+    let active = provider
+        .active_launch_id(ProviderKind::Claude, &scope)
+        .await
+        .unwrap();
+    // Then
+    assert_eq!(
+        result,
+        Err(AgentSessionLifecycleUsecaseError::Workflow(error))
+    );
+    assert_eq!(active, None);
+    assert_eq!(*fixture.launches.cleanups.lock().unwrap(), ["agent"]);
+}

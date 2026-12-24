@@ -185,6 +185,22 @@ pub trait AgentSessionExecutionTreeLifecycle: WorktreeMutationAdmission {
         tree_id: &str,
         session_id: &str,
     ) -> Result<SessionResumeOutcome, crate::domain::workflow::WorkflowError>;
+
+    /// 実行木 `tree_id` の Session が、会話が始まる前の異常終了で止まったことを知らせる。
+    /// `exit` は、その Session の AgentSession が下した判定である。
+    ///
+    /// 実行木の usecase は、その Session をいま使っている NodeExecution を、待機の後で起動し直す
+    /// （`WorkflowRuntimeUsecase::restart_after_abnormal_exit`）。起動し直すかは実行木が決める。
+    /// 待機と起動し直しは別の task で進み、この呼び出しはそれを待たない。実行木の操作の排他と、
+    /// Session の操作の排他を持ったまま呼んでよい。
+    /// 起動し直さないと決めたことと、起動し直しの失敗は、呼び出し元に返さない。失敗は task が記録する。
+    /// 失敗で返るのは、起動し直しを頼めなかった失敗だけである。実行木の usecase に届かなかったときが、
+    /// これに当たる。
+    fn schedule_restart_after_abnormal_exit(
+        &self,
+        tree_id: &str,
+        exit: crate::domain::agent_session::aggregates::AbnormalExitBeforeConversation,
+    ) -> Result<(), crate::domain::workflow::WorkflowError>;
 }
 
 #[derive(Clone)]

@@ -284,6 +284,36 @@ pub(crate) mod tests {
         )
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn test_異常終了_待機中にサーバが受付を停止したら新しい試行を作らない() {
+        use crate::domain::agent_session::test_helpers::abnormal_exit;
+        use crate::usecase::workflow::execution_progress::test_helpers as sessions;
+        // Given
+        let (progress, gateway) = sessions::lost_session();
+        let mut runtime = test_runtime();
+        runtime.progress = progress.clone();
+        runtime.control_plane = WorkflowControlPlaneUsecase::new(
+            crate::test_support::retry::test_retrying(),
+            progress,
+            crate::test_support::terminal_config(""),
+        );
+        let exit = abnormal_exit(sessions::TREE, "agent");
+        // When
+        let start = tokio::time::Instant::now();
+        let (result, ()) = tokio::join!(
+            runtime.restart_after_abnormal_exit(sessions::TREE, &exit),
+            async {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                sessions::stop_daemon(&runtime.progress).await;
+            }
+        );
+        // Then
+        assert_eq!(result, Ok(()));
+        assert!(start.elapsed() >= std::time::Duration::from_secs(1));
+        assert!(gateway.facts.lock().unwrap().is_empty());
+        assert!(gateway.calls.lock().unwrap().is_empty());
+    }
+
     #[tokio::test]
     async fn test_会話の再開_自動再試行の最終失敗と置き換えた会話の停止を待つ() {
         use crate::usecase::agent_session::SessionResumeOutcome;

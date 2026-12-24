@@ -83,6 +83,16 @@ pub enum NodeFact {
     ApprovalGranted(ApprovalGrantedFact),
     /// 人間の行動: 再実行の指示。
     RetryRequested,
+    /// サーバの行動: この NodeExecution は、会話が始まる前の異常終了で止まった Session を、サーバが
+    /// 続けて起動し直してできた attempt である。値は、続けて起動し直した回数である。
+    ///
+    /// 新しい attempt の NodeExecution に、その開始の事実の後で記録する。記録するのは、会話が始まる前の
+    /// 異常終了による起動し直し（`ExecutionTree::restart_attempt`）と、この事実を持つ NodeExecution を
+    /// 置き換える起動の再試行（`ExecutionTree::restart_for_startup_retry`）だけである。
+    /// この事実を持たない NodeExecution は、まだ一度も起動し直していない。利用者の操作でできた attempt には
+    /// 記録しないので、そこから数え直しになる。次に起動し直すかは、この回数から決める
+    /// （`ExecutionTree::abnormal_exit_restart_wait`）。
+    AbnormalExitRestartCounted(AbnormalExitRestartCount),
     /// 人間の行動: 再開の指示。
     ResumeRequested,
     StandaloneSessionNodeCompleted,
@@ -98,6 +108,38 @@ pub struct ArchiveRequestedFact {
     pub archived_at: f64,
 }
 
+/// 会話が始まる前の異常終了で止まった Session を、サーバが続けて起動し直した回数。1 回から 4 回である。
+///
+/// 一度も起動し直していないことは、この値が無いことで表す。0 回と、上限を超える回数は作れない。
+/// 回数の上限と、起動し直すまでの待機は、この型だけが決める。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AbnormalExitRestartCount(u32);
+
+impl AbnormalExitRestartCount {
+    /// 記録された回数 `count` から作る。1 から 4 でなければ None を返す。
+    pub fn new(count: u32) -> Option<Self> {
+        (1..=4).contains(&count).then_some(Self(count))
+    }
+
+    /// 回数を返す。1 から 4 である。
+    pub fn get(self) -> u32 {
+        self.0
+    }
+
+    /// 続けて起動し直した回数が `previous` の NodeExecution を、もう一度起動し直したときの回数を返す。
+    ///
+    /// `previous` が None（一度も起動し直していない）なら 1 回を返す。`previous` が 4 回なら、それ以上
+    /// 起動し直さないので None を返す。それ以外は、1 を足した回数を返す。
+    pub fn next_after(previous: Option<Self>) -> Option<Self> {
+        Self::new(previous.map_or(1, |count| count.get() + 1))
+    }
+
+    /// この回数目の起動し直しの前に待つ時間を返す。1、2、3、4 回目で、1、2、4、8 秒である。
+    pub fn wait_before(self) -> std::time::Duration {
+        std::time::Duration::from_secs(1 << (self.0 - 1))
+    }
+}
+
 /// 新しい NodeExecution を始めるときに、同じ定義の前の NodeExecution の会話を引き継ぐか、捨てるか。
 ///
 /// NodeExecution を始めるときにだけ使い、記録しない。会話を呼び出しの間で再利用する定義かどうかは、
@@ -108,8 +150,8 @@ pub enum ConversationInheritanceRequest {
     /// 同じ定義の前の NodeExecution に Session があれば、その会話と作業場所を引き継ぐ。
     /// 定義の呼び出しと、起動の再試行で置き換える attempt である。
     Inherit,
-    /// 前の会話を捨てて、新しく始める。利用者の再実行か、会話を再開できない Session の作り直しで
-    /// 置き換える attempt である。
+    /// 前の会話を捨てて、新しく始める。利用者の再実行か、会話を再開できない Session の作り直しか、
+    /// 会話が始まる前の異常終了による起動し直しで置き換える attempt である。
     StartFresh,
 }
 

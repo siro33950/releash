@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use crate::domain::agent_session::aggregates::AbnormalExitBeforeConversation;
 use crate::domain::workflow::WorkflowError;
 
 use super::command::{
@@ -135,6 +136,39 @@ impl WorkflowRuntimeUsecase {
             self.control_plane.wait_session_stop(&session_id).await;
         }
         Ok(outcome)
+    }
+
+    /// 会話が始まる前の異常終了で止まった Session の Node を、待機の後で起動し直す。
+    /// `exit` は、その Session の AgentSession が下した判定である。
+    ///
+    /// 起動し直すかは実行木が決める。待機の前（`WorkflowControlPlaneUsecase::await_abnormal_exit_restart`）と、
+    /// 待機の後（`WorkflowControlPlaneUsecase::restart_after_abnormal_exit`）の両方で確かめる。
+    /// 起動し直さないと決まったときは、何もせずに成功を返す。待機のあいだに、実行木がアーカイブされたときと、
+    /// 利用者の操作で新しい attempt ができたときが、これに当たる。
+    /// 待機の後で、サーバが操作を受け付けているかを一度確かめ、受け付けていなければ、起動し直さずに
+    /// 成功を返す。client の呼び出しの入口と同じ確かめ方である。確かめた後で始まった終了処理は、
+    /// 始めた起動し直しを止めない。
+    /// 待つあいだ、worktree の削除を止めないように、worktree の変更の印は、待機の後で取る。
+    /// 新しい attempt の起動の失敗は、Node の失敗として実行木に記録される。
+    pub(crate) async fn restart_after_abnormal_exit(
+        &self,
+        tree_id: &str,
+        exit: &AbnormalExitBeforeConversation,
+    ) -> Result<(), WorkflowError> {
+        let Some(waited) = self
+            .control_plane
+            .await_abnormal_exit_restart(tree_id, exit.agent_session_id())
+            .await?
+        else {
+            return Ok(());
+        };
+        if !self.progress.admits_operations().await {
+            return Ok(());
+        }
+        let _mutation = self.begin_execution_tree_mutation(tree_id).await?;
+        self.control_plane
+            .restart_after_abnormal_exit(tree_id, &waited, exit)
+            .await
     }
 
     pub async fn resolve_approval(&self, command: ApprovalCommand) -> Result<(), WorkflowError> {
@@ -293,6 +327,25 @@ impl crate::usecase::agent_session::AgentSessionExecutionTreeLifecycle for Workf
             session_id: session_id.to_string(),
         })
         .await
+    }
+
+    fn schedule_restart_after_abnormal_exit(
+        &self,
+        tree_id: &str,
+        exit: AbnormalExitBeforeConversation,
+    ) -> Result<(), WorkflowError> {
+        let runtime = self.clone();
+        let tree_id = tree_id.to_string();
+        tokio::spawn(async move {
+            let _ = crate::common::telemetry::warn_on_failure(
+                runtime.restart_after_abnormal_exit(&tree_id, &exit),
+                "Restarting the Node after an abnormal exit of AgentSession",
+                exit.agent_session_id(),
+                |_| true,
+            )
+            .await;
+        });
+        Ok(())
     }
 }
 

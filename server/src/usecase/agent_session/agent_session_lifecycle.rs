@@ -481,6 +481,16 @@ impl AgentSessionLifecycleUsecase {
             .await
     }
 
+    /// AgentSession `agent_session_id` の provider のプロセスが終わったことを記録し、後始末をする。
+    ///
+    /// 終わったのが、いまの Terminal の世代 `runtime_generation` のプロセスでなければ、何もしない。
+    /// 終了を受け付けるかと、その終了が会話が始まる前の異常終了かは、AgentSession が決める
+    /// （`AgentSession::observe_provider_process_exit`）。会話が始まる前の異常終了なら、実行木に、
+    /// その Session の Node の起動し直しを頼む
+    /// （`AgentSessionExecutionTreeLifecycle::schedule_restart_after_abnormal_exit`）。起動し直すかは
+    /// 実行木が決め、この操作はその結果を待たない。起動し直しを頼めなかったときも、起動の紐付けの解放と
+    /// 後始末は行い、その後で、頼めなかった失敗を返す。
+    /// provider の会話が記録されていない単独の AgentSession は、取り除く。
     pub async fn observe_process_exit(
         &self,
         agent_session_id: &str,
@@ -543,15 +553,28 @@ impl AgentSessionLifecycleUsecase {
             .observe_process_exit(agent_session_id, exit_code, caller_request_id)
             .await
             .map_err(map_session_error)?;
-        if outcome == AgentSessionProcessExitOutcome::Paused {
+        if matches!(
+            outcome,
+            AgentSessionProcessExitOutcome::Paused
+                | AgentSessionProcessExitOutcome::AbnormallyExitedBeforeConversation(_)
+        ) {
             self.notify_worktree(session.session().workspace().as_str());
         }
+        let restart_scheduled = match &outcome {
+            AgentSessionProcessExitOutcome::AbnormallyExitedBeforeConversation(exit) => {
+                self.execution_trees.schedule_restart_after_abnormal_exit(
+                    session.session().tree_location().tree_id(),
+                    exit.clone(),
+                )
+            }
+            _ => Ok(()),
+        };
         if outcome != AgentSessionProcessExitOutcome::GcRequired {
             self.release_launch_binding(agent_session_id).await?;
             self.launch_gateway
                 .cleanup(agent_session_id)
                 .map_err(AgentSessionLifecycleUsecaseError::Launch)?;
-            return Ok(());
+            return restart_scheduled.map_err(map_workflow_error);
         }
         let session = self.required(agent_session_id).await?;
         let owner = session.session().terminal_surface_owner();

@@ -186,6 +186,15 @@ impl crate::usecase::agent_session::AgentSessionExecutionTreeLifecycle
         )
         .await
     }
+
+    fn schedule_restart_after_abnormal_exit(
+        &self,
+        tree_id: &str,
+        exit: crate::domain::agent_session::aggregates::AbnormalExitBeforeConversation,
+    ) -> Result<(), crate::domain::workflow::WorkflowError> {
+        let target = self.target().map_err(RegistrarError::workflow)?;
+        target.schedule_restart_after_abnormal_exit(tree_id, exit)
+    }
 }
 
 pub(crate) struct DeferredProviderExecutionTreeStopTransaction {
@@ -429,3 +438,7 @@ pub fn compose_agent_sessions(
         execution_tree_registrations,
     })
 }
+
+#[cfg(test)]
+#[path = "agent_session_wiring_test.rs"]
+mod agent_session_wiring_tests;

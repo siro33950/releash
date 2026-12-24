@@ -91,3 +91,28 @@ pub fn launch_with_options(
 pub fn resume_with_options(id: &str, options: ProviderLaunchOptions) -> ProviderSessionLaunch {
     resume_launch(id).unwrap().with_options(options)
 }
+
+#[cfg(test)]
+pub(crate) fn abnormal_exit(
+    tree_id: &str,
+    session_id: &str,
+) -> super::aggregates::AbnormalExitBeforeConversation {
+    use super::aggregates::{AgentSession, AgentSessionProcessExitOutcome};
+    use crate::domain::provider_lifecycle::ProviderKind;
+    use crate::domain::workspace_tree::WorkspaceIdentity;
+    let mut session = AgentSession::create(
+        session_id,
+        WorkspaceIdentity::new("/repo"),
+        "/repo",
+        ProviderKind::Codex,
+        Default::default(),
+        workflow_location(tree_id, "node"),
+    )
+    .unwrap();
+    let AgentSessionProcessExitOutcome::AbnormallyExitedBeforeConversation(exit) =
+        session.observe_provider_process_exit(Some(1))
+    else {
+        panic!()
+    };
+    exit
+}

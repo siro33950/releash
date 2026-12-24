@@ -663,6 +663,7 @@ pub mod sessions {
     pub use crate::adaptor::gateway::agent_session::session_facts::SessionContextReadError;
     pub use crate::adaptor::gateway::agent_session::session_facts::SessionLocation;
     pub use crate::adaptor::gateway::local_event_store::node_events::provider_session_tree_heads;
+    pub use crate::domain::agent_session::aggregates::agent_session::AbnormalExitBeforeConversation;
     pub use crate::domain::agent_session::aggregates::agent_session::AgentSession;
     pub use crate::domain::agent_session::aggregates::agent_session::AgentSessionAvailability;
     pub use crate::domain::agent_session::aggregates::agent_session::AgentSessionInitialInstructionOutcome;

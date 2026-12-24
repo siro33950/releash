@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use crate::domain::agent_session::aggregates::AbnormalExitBeforeConversation;
 use crate::domain::agent_session::ConversationContinuity;
 use crate::domain::app_config::AppConfigRepository;
 use crate::domain::provider_lifecycle::ScopedProviderLifecycleEvent;
@@ -64,6 +65,14 @@ struct RestartedAttempt {
     id: NodeExecutionId,
     /// 新しい attempt の起動を始めた結果。
     started: Result<(), WorkflowError>,
+}
+
+/// 会話が始まる前の異常終了の後の待機を終えた、起動し直す NodeExecution。
+/// 作れるのは、待機を終えた [`WorkflowControlPlaneUsecase::await_abnormal_exit_restart`] だけである。
+/// 起動し直す操作（[`WorkflowControlPlaneUsecase::restart_after_abnormal_exit`]）は、この値を受け取るので、
+/// 待機を終える前には呼べない。
+pub struct AbnormalExitRestartAfterWait {
+    node_execution_id: NodeExecutionId,
 }
 
 #[derive(Clone)]
@@ -411,18 +420,9 @@ impl WorkflowControlPlaneUsecase {
         let SessionResumeOwner::ExecutionTree(node_execution_id) = &owner else {
             return Ok(SessionResumeOutcome::LeftToAgentSession);
         };
-        let presence = self.node_process_presence(&current, node_execution_id)?;
-        let path = current
-            .execution_worktree_path(node_execution_id)
-            .ok_or_else(|| WorkflowError::invalid_state("execution worktree is unavailable"))?;
-        let worktree_exists = self.progress.isolated_worktrees.exists(path).await?;
-        let conversation_recoverable = self
-            .progress
-            .sessions
-            .has_recoverable_conversation(session_id)
+        let (presence, continuity) = self
+            .observe_session_node(&current, node_execution_id, session_id)
             .await?;
-        let continuity =
-            ConversationContinuity::observed(conversation_recoverable, worktree_exists);
         match current.session_resume_action(node_execution_id, presence, continuity)? {
             SessionResumeAction::RestartAttempt => {
                 let restarted = self
@@ -451,6 +451,159 @@ impl WorkflowControlPlaneUsecase {
                 Ok(SessionResumeOutcome::ConversationResumed)
             }
         }
+    }
+
+    /// Session `session_id` を接続している NodeExecution `node_execution_id` の、プロセスの有無と、
+    /// 会話を同じ作業場所で使い続けられるかを観測する。
+    ///
+    /// NodeExecution の作業場所を引けないときは `WorkflowError::InvalidState`
+    /// （`execution worktree is unavailable`）で失敗する。観測の失敗は、そのまま返す。
+    async fn observe_session_node(
+        &self,
+        current: &DomainExecutionTree,
+        node_execution_id: &NodeExecutionId,
+        session_id: &str,
+    ) -> Result<
+        (
+            crate::domain::workflow::NodeProcessPresence,
+            ConversationContinuity,
+        ),
+        WorkflowError,
+    > {
+        let presence = self.node_process_presence(current, node_execution_id)?;
+        let path = current
+            .execution_worktree_path(node_execution_id)
+            .ok_or_else(|| WorkflowError::invalid_state("execution worktree is unavailable"))?;
+        let worktree_exists = self.progress.isolated_worktrees.exists(path).await?;
+        let conversation_recoverable = self
+            .progress
+            .sessions
+            .has_recoverable_conversation(session_id)
+            .await?;
+        Ok((
+            presence,
+            ConversationContinuity::observed(conversation_recoverable, worktree_exists),
+        ))
+    }
+
+    /// 会話が始まる前の異常終了で止まった Session `session_id` を起動し直すなら、待機が終わるまで待ち、
+    /// 起動し直す NodeExecution を返す。起動し直さないなら、待たずに None を返す。
+    ///
+    /// 起動し直す NodeExecution は、その Session をいま使っている NodeExecution
+    /// （`ExecutionTree::session_current_node`）である。起動し直すかと、待機は
+    /// `ExecutionTree::abnormal_exit_restart_wait` が決める。返った待機を、ばらつきを掛けずに、
+    /// そのまま待つ。待機の後で、サーバ全体のやり直しの枠が空くのも待つ。
+    /// 実行木が無いとき、Session を使っている NodeExecution が無いとき、待機が取り消されたときも
+    /// None を返す。待機の後の実行木は、ここでは確かめない。起動し直す操作
+    /// （[`Self::restart_after_abnormal_exit`]）が確かめ直す。
+    /// 待機の前の実行木の読み取りが一時的な失敗で失敗したら、起動し直す操作の保存と同じやり方で、
+    /// 読み取りからやり直す。読み取りの失敗は、実行木を対象に、control plane のほかの操作と同じ記録にまとめる。
+    pub async fn await_abnormal_exit_restart(
+        &self,
+        tree_id: &str,
+        session_id: &str,
+    ) -> Result<Option<AbnormalExitRestartAfterWait>, WorkflowError> {
+        let Some((node_execution_id, wait)) =
+            super::command::retry_control_plane_conflicts(&self.retrying, tree_id, || {
+                self.abnormal_exit_restart_wait(tree_id, session_id)
+            })
+            .await?
+        else {
+            return Ok(None);
+        };
+        let fixed = crate::common::retry::RetryBackoff::new(wait, 1.0, wait);
+        if self
+            .retrying
+            .limiter
+            .wait_with_spread(fixed, 1, 0.0)
+            .await
+            .is_err()
+        {
+            return Ok(None);
+        }
+        Ok(Some(AbnormalExitRestartAfterWait { node_execution_id }))
+    }
+
+    async fn abnormal_exit_restart_wait(
+        &self,
+        tree_id: &str,
+        session_id: &str,
+    ) -> Result<Option<(NodeExecutionId, std::time::Duration)>, WorkflowError> {
+        let Some((tree, _)) = self.progress.find_execution_revision(tree_id).await? else {
+            return Ok(None);
+        };
+        let Some(node_execution_id) = tree.session_current_node(session_id).cloned() else {
+            return Ok(None);
+        };
+        let wait = tree.abnormal_exit_restart_wait(&node_execution_id);
+        Ok(wait.map(|wait| (node_execution_id, wait)))
+    }
+
+    /// 待機を終えた NodeExecution `waited` を、新しい attempt に置き換えて、新しい attempt の起動を始める。
+    /// `exit` は、その NodeExecution が接続している Session の AgentSession が下した、
+    /// 会話が始まる前の異常終了の判定である。
+    ///
+    /// `waited` を作れるのは待機を終えた [`Self::await_abnormal_exit_restart`] だけなので、待機の前には
+    /// 呼べない。実行木を読み直し、まだ起動し直す NodeExecution かを
+    /// `ExecutionTree::abnormal_exit_restart_wait` に確かめる。待機のあいだに、実行木がアーカイブされたか、
+    /// 利用者の操作で新しい attempt に置き換えられていたら、何もせずに成功を返す。実行木が無いときも同じである。
+    /// 起動し直すなら、プロセスの有無と会話を観測し、置き換えの操作（`ExecutionTree::restart_attempt`）に
+    /// 理由 `AttemptRestartGrounds::AbnormalExitBeforeConversation` を渡す。置き換えてよいかは、その操作が
+    /// 確かめる。利用者が Terminal を開いたときの作り直し（[`Self::resume_session`]）と同じ手順で保存し、
+    /// 新しい attempt の起動を始める。
+    /// 版の競合でやり直すたびに、実行木を読み直して確かめ直す。
+    /// 失敗で返るのは、置き換えを受け付けなかった失敗、保存の失敗、新しい attempt の起動を始める処理の失敗である。
+    pub async fn restart_after_abnormal_exit(
+        &self,
+        tree_id: &str,
+        waited: &AbnormalExitRestartAfterWait,
+        exit: &AbnormalExitBeforeConversation,
+    ) -> Result<(), WorkflowError> {
+        let tree_id = ExecutionTreeId::new(tree_id.to_string())?;
+        let node_execution_id = &waited.node_execution_id;
+        super::command::retry_control_plane_conflicts(
+            &self.retrying,
+            node_execution_id.as_str(),
+            || self.restart_after_abnormal_exit_once(&tree_id, node_execution_id, exit),
+        )
+        .await
+    }
+
+    async fn restart_after_abnormal_exit_once(
+        &self,
+        tree_id: &ExecutionTreeId,
+        node_execution_id: &NodeExecutionId,
+        exit: &AbnormalExitBeforeConversation,
+    ) -> Result<(), WorkflowError> {
+        let Some((current, revision)) = self
+            .progress
+            .find_execution_revision(tree_id.as_str())
+            .await?
+        else {
+            return Ok(());
+        };
+        if current
+            .abnormal_exit_restart_wait(node_execution_id)
+            .is_none()
+        {
+            return Ok(());
+        }
+        let (presence, continuity) = self
+            .observe_session_node(&current, node_execution_id, exit.agent_session_id())
+            .await?;
+        self.restart_node_attempt(
+            current,
+            revision,
+            tree_id.to_string(),
+            node_execution_id,
+            AttemptRestartGrounds::AbnormalExitBeforeConversation {
+                exit: exit.clone(),
+                presence,
+                continuity,
+            },
+        )
+        .await?
+        .started
     }
 
     /// 実行木が AgentSession `session_id` を止める処理を始めていれば、終わるまで待つ

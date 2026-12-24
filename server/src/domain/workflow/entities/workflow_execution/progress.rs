@@ -2,6 +2,7 @@ use super::*;
 use crate::domain::workflow::contract as workflow_contract;
 use crate::domain::workflow::services::secret_masker;
 use crate::domain::workflow::services::{prompt_composition, reference};
+use crate::domain::workflow::value_objects::AbnormalExitRestartCount;
 use crate::domain::workflow::{
     ContractValidationResult, IsolatedWorktree, NodeExecutionFailureKind, NodeExecutionId,
     NodeProcessPresence, NodeSessionLaunch, ResolvedWorkflowDefinition, RuntimeFailureObservedFact,
@@ -478,8 +479,43 @@ impl ExecutionTree {
         Ok(())
     }
 
-    /// 利用者の再実行か、会話を再開できない Session の作り直しで、
-    /// NodeExecution `node_execution_id` を新しい attempt `new_node_execution_id` に置き換える。
+    /// 会話が始まる前の異常終了で止まった NodeExecution `node_execution_id` を、サーバが起動し直すかと、
+    /// 起動し直すまでの待機を決める。
+    ///
+    /// 起動し直すなら待機を返す。起動し直さないなら None を返す。見るのは、実行木の事実だけである。
+    /// Session のプロセスが、会話が始まる前の異常終了で止まったことは、AgentSession が判定する
+    /// （`AgentSession::observe_provider_process_exit`）。その判定を受け取ったかは、置き換えの操作
+    /// （[`Self::restart_attempt`]）が確かめる。
+    ///
+    /// 起動し直すのは、進んでいる実行木の、Session を接続している、置き換えられる Session の NodeExecution
+    /// である。進まない実行木（アーカイブされた実行木を含む）、NodeExecution が無いとき、Session の
+    /// NodeExecution でないとき、Session を接続していないとき、完了したか新しい attempt に置き換えられた
+    /// NodeExecution は、起動し直さない。
+    /// process の起動か Session の引き継ぎの後で実行木がアーカイブされた NodeExecution も、起動し直さない。
+    /// 実行木を復元した後も同じである。起動し直しを待っているあいだのアーカイブは、復元しても、起動し直しを取りやめる。
+    ///
+    /// 続けて起動し直した回数は、この NodeExecution に記録された回数（`AbnormalExitRestartCounted`）である。
+    /// 次の起動し直しが何回目になるかと、上限に達したかは `AbnormalExitRestartCount::next_after` が、
+    /// 待機は `AbnormalExitRestartCount::wait_before` が決める。上限に達していたら、起動し直さない。
+    pub fn abnormal_exit_restart_wait(
+        &self,
+        node_execution_id: &NodeExecutionId,
+    ) -> Option<std::time::Duration> {
+        self.next_abnormal_exit_restart(node_execution_id)
+            .map(AbnormalExitRestartCount::wait_before)
+    }
+
+    fn next_abnormal_exit_restart(&self, id: &NodeExecutionId) -> Option<AbnormalExitRestartCount> {
+        let (node, _) = self.resumable_session(id).ok()?;
+        if !self.is_active() || !node.can_restart() || self.replayed.archived_after_start(id) {
+            return None;
+        }
+        AbnormalExitRestartCount::next_after(self.replayed.abnormal_exit_restarts(id))
+    }
+
+    /// 利用者の再実行か、会話を再開できない Session の作り直しか、会話が始まる前の異常終了で止まった
+    /// Session の起動し直しで、NodeExecution `node_execution_id` を新しい attempt `new_node_execution_id` に
+    /// 置き換える。
     ///
     /// 最初に、置き換えてよいかを、理由 `grounds` が持つ観測で確かめる。利用者の再実行は
     /// [`Self::admit_retry`]、Session の作り直しは [`Self::session_resume_action`] が決める。
@@ -488,12 +524,33 @@ impl ExecutionTree {
     /// （`node execution '<ID>' can resume its conversation`）で失敗する。
     /// 置き換えてよいかを確かめずに置き換える入口は無い。
     ///
+    /// 会話が始まる前の異常終了による起動し直し（`AbnormalExitBeforeConversation`）は、次の全部を
+    /// 満たすときだけ受け付ける。
+    ///
+    /// - 判定 `exit` を下した AgentSession が、この NodeExecution が接続している Session である。
+    ///   そうでなければ `WorkflowError::InvalidState`
+    ///   （`node execution '<ID>' is not restarted after an abnormal exit`）で失敗する。
+    /// - 起動し直す NodeExecution である（[`Self::abnormal_exit_restart_wait`] が待機を返す）。
+    ///   そうでなければ、同じ文言の `WorkflowError::InvalidState` で失敗する。待機のあいだに
+    ///   実行木がアーカイブされたときと、利用者の操作で新しい attempt に置き換えられたときが、これに当たる。
+    /// - 利用者が Terminal を開いたときに、新しい attempt に置き換える NodeExecution である
+    ///   （[`Self::session_resume_action`] が `RestartAttempt` を返す）。同じ会話を使い続けられるときと、
+    ///   `session_resume_action` が失敗するときは、Session の作り直しと同じ失敗を返す。会話 ID が紐付いた
+    ///   Session、プロセスが居るか分からない Session、親や実行木から借りた worktree を失った Session が、
+    ///   これに当たる。
+    ///
     /// 新しい attempt は、会話も作業場所も引き継がない。`Singleton` の Session でも、
     /// 自分の worktree を持ち、新しい会話で始まる（`ConversationInheritanceRequest::StartFresh`）。
     ///
+    /// 返す事実は、再実行の指示（`RetryRequested`）、新しい attempt の開始の順に並ぶ。
+    /// 会話が始まる前の異常終了による起動し直しでは、最後に、新しい attempt の NodeExecution に、続けて
+    /// 起動し直した回数の事実（`AbnormalExitRestartCounted`）を足す。値は、置き換えた NodeExecution の
+    /// 回数の次の回数（`AbnormalExitRestartCount::next_after`）である。ほかの理由では、回数の事実を
+    /// 足さない。利用者の操作でできた attempt は、数え直しになる。
+    ///
     /// 置き換えられない NodeExecution は `WorkflowError::InvalidState`
     /// （`node execution '<ID>' is not retryable`）で失敗する。事実を作れないときは
-    /// `restart_node_attempt_at` の失敗をそのまま返す。
+    /// `restart_node_attempt_at` と `node_fact` の失敗をそのまま返す。
     pub fn restart_attempt(
         &mut self,
         node_execution_id: &NodeExecutionId,
@@ -501,6 +558,7 @@ impl ExecutionTree {
         new_node_execution_id: NodeExecutionId,
         timestamp: f64,
     ) -> Result<RestartedNodeAttempt, WorkflowError> {
+        let mut count = None;
         match grounds {
             AttemptRestartGrounds::UserRetry {
                 presence,
@@ -509,26 +567,64 @@ impl ExecutionTree {
             AttemptRestartGrounds::UnresumableSession {
                 presence,
                 continuity,
-            } => match self.session_resume_action(node_execution_id, presence, continuity)? {
-                SessionResumeAction::RestartAttempt => {}
-                SessionResumeAction::ResumeConversation { .. } => {
-                    return Err(WorkflowError::invalid_state(format!(
-                        "node execution '{node_execution_id}' can resume its conversation"
-                    )))
-                }
-            },
+            } => self.require_session_restart(node_execution_id, presence, continuity)?,
+            AttemptRestartGrounds::AbnormalExitBeforeConversation {
+                exit,
+                presence,
+                continuity,
+            } => {
+                count = Some(self.next_abnormal_exit_restart(node_execution_id)
+                    .filter(|_| self.connected_session(node_execution_id) == Some(exit.agent_session_id()))
+                    .ok_or_else(|| WorkflowError::invalid_state(format!(
+                        "node execution '{node_execution_id}' is not restarted after an abnormal exit"
+                    )))?);
+                self.require_session_restart(node_execution_id, presence, continuity)?;
+            }
         }
-        self.restart_node_attempt_at(
-            node_execution_id,
-            new_node_execution_id,
-            crate::domain::workflow::value_objects::ConversationInheritanceRequest::StartFresh,
-            timestamp,
-        )?
-        .ok_or_else(|| {
-            WorkflowError::invalid_state(format!(
-                "node execution '{node_execution_id}' is not retryable"
-            ))
-        })
+        let mut restarted = self
+            .restart_node_attempt_at(
+                node_execution_id,
+                new_node_execution_id,
+                crate::domain::workflow::value_objects::ConversationInheritanceRequest::StartFresh,
+                timestamp,
+            )?
+            .ok_or_else(|| {
+                WorkflowError::invalid_state(format!(
+                    "node execution '{node_execution_id}' is not retryable"
+                ))
+            })?;
+        self.append_restart_count(&mut restarted, count, timestamp)?;
+        Ok(restarted)
+    }
+
+    fn require_session_restart(
+        &self,
+        id: &NodeExecutionId,
+        presence: NodeProcessPresence,
+        continuity: ConversationContinuity,
+    ) -> Result<(), WorkflowError> {
+        match self.session_resume_action(id, presence, continuity)? {
+            SessionResumeAction::RestartAttempt => Ok(()),
+            SessionResumeAction::ResumeConversation { .. } => Err(WorkflowError::invalid_state(
+                format!("node execution '{id}' can resume its conversation"),
+            )),
+        }
+    }
+
+    fn append_restart_count(
+        &self,
+        restarted: &mut RestartedNodeAttempt,
+        count: Option<AbnormalExitRestartCount>,
+        timestamp: f64,
+    ) -> Result<(), WorkflowError> {
+        if let Some(count) = count {
+            restarted.facts.push(self.node_fact(
+                restarted.leaf.node_execution_id(),
+                NodeFact::AbnormalExitRestartCounted(count),
+                timestamp,
+            )?);
+        }
+        Ok(())
     }
 
     /// NodeExecution `node_execution_id` への Submit と、成果 `output` を受け付ける。
@@ -1107,6 +1203,9 @@ impl ExecutionTree {
     /// `WorkflowError::InvalidState` で失敗する。
     /// 同じ呼び出しのやり直しなので、置き換えられる NodeExecution が始めた会話があれば、
     /// 新しい attempt はそれを引き継ぐ（`ConversationInheritanceRequest::Inherit`）。
+    /// 会話が始まる前の異常終了で続けて起動し直した回数も引き継ぐ。置き換えられる NodeExecution に
+    /// 回数が記録されていれば、記録する事実の最後に、新しい attempt の NodeExecution の、同じ回数の事実
+    /// （`AbnormalExitRestartCounted`）を足す。起動の再試行は、回数を増やさず、数え直しにもしない。
     pub fn restart_for_startup_retry(
         &mut self,
         node_execution_id: &NodeExecutionId,
@@ -1135,7 +1234,14 @@ impl ExecutionTree {
                 )
                 .map_err(|error| WorkflowError::InvalidState(error.to_string()))?
             {
-                Some(restarted) => StartupRetryRestart::Restarted(restarted),
+                Some(mut restarted) => {
+                    self.append_restart_count(
+                        &mut restarted,
+                        self.replayed.abnormal_exit_restarts(node_execution_id),
+                        timestamp,
+                    )?;
+                    StartupRetryRestart::Restarted(restarted)
+                }
                 None => StartupRetryRestart::NotRestarted,
             },
         )

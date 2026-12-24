@@ -45,10 +45,10 @@ pub use node_execution::{
     NodeExecutionStatus, NodeProcessPresence, StopBeforeSubmit,
 };
 pub use node_fact::{
-    AgentActivityObservedFact, ApprovalGrantedFact, ArchiveRequestedFact, ArtifactProducedFact,
-    CommandSpawnedFact, ConversationInheritance, ConversationInheritanceRequest,
-    ExecutionTreeLaunch, InheritedWorktree, NodeFact, NodeFactMeta, NodeFactRecord,
-    PendingNodeFact, ProcessExitedFact, ProviderSessionTitleObservedFact,
+    AbnormalExitRestartCount, AgentActivityObservedFact, ApprovalGrantedFact, ArchiveRequestedFact,
+    ArtifactProducedFact, CommandSpawnedFact, ConversationInheritance,
+    ConversationInheritanceRequest, ExecutionTreeLaunch, InheritedWorktree, NodeFact, NodeFactMeta,
+    NodeFactRecord, PendingNodeFact, ProcessExitedFact, ProviderSessionTitleObservedFact,
     RuntimeFailureObservedFact, SessionAttachedFact, SessionContinuationAdmittedFact,
     SessionExecutionTreeRootFacts, SessionInheritedFact, SessionNodeRenamedFact, StartedFact,
     StopReceivedFact, SubmitReceivedFact, TreeRootFact,
