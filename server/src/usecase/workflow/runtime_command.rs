@@ -50,6 +50,7 @@ impl WorkflowRuntimeUsecase {
         session_tabs: crate::usecase::workspace_state::session_tabs::SessionTabsUsecase,
         providers: Arc<dyn crate::domain::agent_session::ProviderAvailabilityReader>,
         facets: Arc<dyn crate::domain::workflow::FacetRepository>,
+        origins: crate::domain::workflow::DefinitionOrigins,
         definitions: Arc<dyn crate::domain::workflow::WorkflowDefinitionRepository>,
         worktrees: Arc<dyn crate::domain::workflow::ManagedWorktreeService>,
     ) -> Self {
@@ -68,7 +69,7 @@ impl WorkflowRuntimeUsecase {
                 progress.definition_ids.clone(),
                 providers,
                 facets,
-                progress.origins.clone(),
+                origins,
                 progress.isolated_worktrees.clone(),
                 progress.trees.clone(),
             ),

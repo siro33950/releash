@@ -172,17 +172,15 @@ pub fn continuation(
     }
 }
 
-pub fn instruction_for(id: &NodeDefinitionId) -> crate::domain::workflow::WorkflowFacetContents {
-    crate::domain::workflow::WorkflowFacetContents::new(
-        [(
-            id.clone(),
-            crate::domain::workflow::FacetContents {
-                instruction: Some("test".into()),
-                ..Default::default()
-            },
-        )]
-        .into(),
-    )
+pub fn instruction_for(tree: &ExecutionTree) -> StartedFacets<'_> {
+    let contents = tree
+        .workflow_definition()
+        .unwrap()
+        .referenced_facets()
+        .into_iter()
+        .map(|path| (path, "test".into()))
+        .collect();
+    tree.started_facets(contents).unwrap()
 }
 
 pub fn prepared_for_node(

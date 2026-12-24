@@ -11,7 +11,7 @@ pub struct ComposedPrompt {
     pub user_message: String,
 }
 
-pub fn empty_facet_contents() -> &'static FacetContents {
+pub fn empty_facet_contents() -> &'static FacetContents<'static> {
     static EMPTY: std::sync::OnceLock<FacetContents> = std::sync::OnceLock::new();
     EMPTY.get_or_init(FacetContents::default)
 }
@@ -21,16 +21,12 @@ pub fn compose_facets(resolved: Option<&FacetContents>) -> ComposedPrompt {
         Some(resolved) => resolved,
         None => empty_facet_contents(),
     };
-    let mut user_parts = resolved
-        .knowledge
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>();
-    if let Some(content) = resolved.instruction.as_deref() {
+    let mut user_parts = resolved.knowledge.clone();
+    if let Some(content) = resolved.instruction {
         user_parts.push(content);
     }
     ComposedPrompt {
-        system_prompt: resolved.policy.clone(),
+        system_prompt: resolved.policy.map(str::to_owned),
         user_message: user_parts.join("\n\n"),
     }
 }

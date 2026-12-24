@@ -1,7 +1,7 @@
 use super::*;
 use crate::domain::workflow::{
-    DefinitionOrigins, FacetRefs, NodeDefinition, NodeDefinitionId, NodeKind, SessionSpec,
-    WorkflowDefinitionContent, WorkflowDirectory,
+    DefinitionOrigins, FacetRefs, NodeDefinition, NodeKind, SessionSpec, WorkflowDefinitionContent,
+    WorkflowDirectory,
 };
 
 fn review_content() -> WorkflowDefinitionContent {
@@ -89,51 +89,20 @@ fn test_facet本文診断_不正な参照ごとに位置とファイルを持た
 fn test_facet本文の取得_定義の診断と同じ参照エラーを本文の順にすべて返す() {
     // Given
     let definition = review_definition();
-    let workflow = definition
-        .content()
-        .unwrap()
-        .load(&mut || NodeDefinitionId::new("00000000-0000-4000-8000-000000000001").unwrap())
-        .unwrap();
     let facets = resolved("review", INVALID_CONTENT);
     // When
     let mut diagnostics = definition.diagnostics(&facets);
-    let result = workflow_facet_contents(&workflow, &facets);
+    let result = definition.startable_content(&facets);
     // Then
     let WorkflowError::Diagnostics(items) = result.unwrap_err() else {
         panic!("expected diagnostics")
     };
-    assert_reference_errors(&items);
+    assert_eq!(diagnostics, items);
     for item in &mut diagnostics {
         assert!(item.file.take().is_some());
         assert!(item.span.take().is_some());
     }
-    assert_eq!(diagnostics, items);
-}
-
-#[test]
-fn test_sessionが参照するfacetの本文を取得し欠損を拒む() {
-    // Given
-    let definition = review_content();
-    let workflow = definition
-        .load(&mut || NodeDefinitionId::new("00000000-0000-4000-8000-000000000001").unwrap())
-        .unwrap();
-    let facets = FacetLocations::new(&origins(), vec![])
-        .resolve(vec![])
-        .unwrap();
-    // When
-    let missing = workflow_facet_contents(&workflow, &facets);
-    let contents = workflow_facet_contents(&workflow, &resolved("review", "本文"));
-    // Then
-    assert!(missing.is_err());
-    assert_eq!(
-        contents
-            .unwrap()
-            .for_node(&workflow, workflow.entry())
-            .unwrap()
-            .instruction
-            .as_deref(),
-        Some("本文")
-    );
+    assert_reference_errors(&diagnostics);
 }
 
 fn workflow_with_shared_facets() -> WorkflowDefinitionContent {
@@ -248,98 +217,6 @@ fn test_本文の解決_隠れたファイルと欠損を拒否する() {
     let resolved = resolved.unwrap();
     assert_eq!(resolved.hidden(&path), Some(&builtin));
     assert_eq!(resolved.get(&path).unwrap().content(), "user");
-}
-
-#[test]
-fn test_本文の割当_親とfanoutの各子に三種類を割り当てknowledgeの指定順を保つ() {
-    use crate::domain::workflow::{ChildEntry, FanoutSpec, SequenceSpec};
-    // Given
-    let session = |name: &str, prefix: &str| NodeDefinition {
-        name: name.into(),
-        kind: NodeKind::Session(SessionSpec {
-            facets: FacetRefs {
-                policy: Some(format!("{prefix}/policy.md")),
-                knowledge: vec![format!("{prefix}/z.md"), format!("{prefix}/a.md")],
-                instruction: Some(format!("{prefix}/instruction.md")),
-            },
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-    let definition = WorkflowDefinitionContent {
-        nodes: vec![
-            NodeDefinition {
-                name: "main".into(),
-                kind: NodeKind::Sequence(SequenceSpec {
-                    entry: None,
-                    children: vec![ChildEntry::reference("lead"), ChildEntry::reference("par")],
-                }),
-                ..Default::default()
-            },
-            session("lead", "lead"),
-            NodeDefinition {
-                name: "par".into(),
-                kind: NodeKind::Fanout(FanoutSpec {
-                    children: vec![ChildEntry::reference("c1"), ChildEntry::reference("c2")],
-                    items: None,
-                }),
-                ..Default::default()
-            },
-            session("c1", "child"),
-            session("c2", "child"),
-        ],
-        ..Default::default()
-    };
-    let workflow=definition.load(&mut crate::domain::workflow::entities::workflow_execution::test_helpers::definition_id_source()).unwrap();
-    let mut files = vec![];
-    let mut used = vec![];
-    for (folder, prefix) in [("lead", ""), ("child", "CHILD_")] {
-        for (name, body) in [
-            ("policy", "POLICY"),
-            ("z", "KNOWLEDGE_1"),
-            ("a", "KNOWLEDGE_2"),
-            ("instruction", "INSTRUCTION"),
-        ] {
-            let path = FacetPath::new(format!("{folder}/{name}.md")).unwrap();
-            let file = origins().directories()[0].facet(&path);
-            files.push((path, [file.origin()].into()));
-            used.push(Facet::restore(file, format!("{prefix}{body}")));
-        }
-    }
-    let facets = FacetLocations::new(&origins(), files)
-        .resolve(used)
-        .unwrap();
-    // When
-    let resolved = workflow_facet_contents(&workflow, &facets).unwrap();
-    let contents = |name: &str| {
-        resolved
-            .for_node(&workflow, &workflow.ids_by_display_name(name)[0])
-            .unwrap()
-    };
-    let lead_contents = contents("lead");
-    // Then
-    assert_eq!(lead_contents.policy.as_deref(), Some("POLICY"));
-    assert_eq!(
-        lead_contents.knowledge,
-        vec!["KNOWLEDGE_1".to_string(), "KNOWLEDGE_2".to_string()]
-    );
-    assert_eq!(lead_contents.instruction.as_deref(), Some("INSTRUCTION"));
-
-    for child_name in ["c1", "c2"] {
-        let child_contents = contents(child_name);
-        assert_eq!(child_contents.policy.as_deref(), Some("CHILD_POLICY"));
-        assert_eq!(
-            child_contents.knowledge,
-            vec![
-                "CHILD_KNOWLEDGE_1".to_string(),
-                "CHILD_KNOWLEDGE_2".to_string()
-            ]
-        );
-        assert_eq!(
-            child_contents.instruction.as_deref(),
-            Some("CHILD_INSTRUCTION")
-        );
-    }
 }
 
 #[test]

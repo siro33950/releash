@@ -50,7 +50,7 @@ impl PreparedNodeSession {
 ///
 /// 宛先（実行木と NodeExecution）と、起動する内容（Session の定義、作業場所、最初に渡す指示）を、
 /// 1 つの値に結び付ける。最初に渡す指示は、宛先の NodeExecution への提出先を書き込んである。
-/// 作れるのは実行木だけである（`ExecutionTree::session_leaf_launch`）。項目は読むことしかできないので、
+/// 作れるのは実行木だけである（`StartedFacets::session_leaf_launch`）。項目は読むことしかできないので、
 /// 呼び出し元は、宛先と内容を別の組み合わせに差し替えられない。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeSessionLaunch {

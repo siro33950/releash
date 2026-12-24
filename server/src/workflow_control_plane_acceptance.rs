@@ -678,10 +678,6 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
         let isolated =
             Arc::new(crate::adaptor::gateway::workflow::RepositoryIsolatedWorktreeGateway);
         let progress = ExecutionProgressUsecase::new(ExecutionProgressDependencies {
-            origins: crate::domain::workflow::DefinitionOrigins::new(
-                crate::domain::workflow::WorkflowDirectory::new(workflows_dir.clone()),
-                crate::test_support::integration::workflow::builtin_directory(),
-            ),
             retrying: work.retrying.clone(),
             trees: Arc::new(ExecutionTreeFactRepository::new(Some(store.clone()))),
             sessions: Arc::new(crate::usecase::agent_session::WorkflowNodeSessions::new(
@@ -693,7 +689,6 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
             commands: node_processes.clone(),
             processes: node_processes,
             isolated_worktrees: isolated.clone(),
-            facets: facets.clone(),
             clock: gateway.clone(),
             secrets: gateway.clone(),
             node_execution_ids: Arc::new(NodeExecutionIds),
@@ -713,7 +708,10 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
             Arc::new(crate::adaptor::gateway::app_config::AppConfig::new(Default::default(), config.data_dir.clone())),
             Arc::new(crate::adaptor::gateway::workflow::ExecutionTreeArchiveFactRepository::new(store.clone())),
             Arc::new(crate::usecase::worktree_operation::WorktreeOperations::new(Arc::new(crate::adaptor::gateway::repository::worktree_operation::FileWorktreeOperationLocks::new(&config.data_dir)))),
-            session_tabs, composition.availability_reader.clone(), facets,
+            session_tabs, composition.availability_reader.clone(), facets, crate::domain::workflow::DefinitionOrigins::new(
+                crate::domain::workflow::WorkflowDirectory::new(workflows_dir.clone()),
+                crate::test_support::integration::workflow::builtin_directory(),
+            ),
             definitions, worktrees
         ));
         let workspace_node_commands = Arc::new(WorkspaceNodeCommandUsecase::new(

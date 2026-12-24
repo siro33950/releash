@@ -194,6 +194,7 @@ pub fn node_meta_from_row(row: &NodeEventRow) -> Result<NodeFactMeta, String> {
 }
 
 /// 事実の列を node_events に追記する。
+#[cfg(any(test, feature = "test-support"))]
 pub async fn append_facts(
     store: &Arc<LocalEventStore>,
     facts: &[PendingNodeFact],

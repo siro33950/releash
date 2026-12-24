@@ -381,6 +381,29 @@ impl FacetRefs {
     pub fn is_empty(&self) -> bool {
         self.policy.is_none() && self.knowledge.is_empty() && self.instruction.is_none()
     }
+
+    /// 欄に書いた指定を、種類と指定の組で全件返す。
+    ///
+    /// 種類は、指定を書いた欄で決まる。指定は、書かれていたとおりの値である。
+    /// 順序は policy、knowledge、instruction の順にし、knowledge の中では書いた順にする。
+    pub(in crate::domain::workflow) fn specs(
+        &self,
+    ) -> impl Iterator<Item = (super::facet::FacetKind, &str)> {
+        use super::facet::FacetKind;
+        self.policy
+            .iter()
+            .map(|spec| (FacetKind::Policy, spec.as_str()))
+            .chain(
+                self.knowledge
+                    .iter()
+                    .map(|spec| (FacetKind::Knowledge, spec.as_str())),
+            )
+            .chain(
+                self.instruction
+                    .iter()
+                    .map(|spec| (FacetKind::Instruction, spec.as_str())),
+            )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -24,8 +24,8 @@ use crate::domain::provider_lifecycle::ProviderLifecycleEventRepository;
 use crate::domain::workflow::entities::workflow_execution::ExecutionTree;
 use crate::domain::workflow::{
     CommandProcessService, ExecutionTreeId, ExecutionTreeRepository, ExecutionTreeRevision,
-    FacetRepository, IsolatedWorktreeService, NodeDefinitionIdSource, NodeExecutionIdSource,
-    NodeProcessReader, SecretValueSource, WorkflowClock, WorkflowError,
+    IsolatedWorktreeService, NodeDefinitionIdSource, NodeExecutionIdSource, NodeProcessReader,
+    SecretValueSource, WorkflowClock, WorkflowError,
 };
 use crate::usecase::retry::Retrying;
 use crate::usecase::state_subscription::{StateChangeSource, StateSubscriptionUsecase};
@@ -42,9 +42,6 @@ pub struct ExecutionProgressDependencies {
     pub commands: Arc<dyn CommandProcessService>,
     pub processes: Arc<dyn NodeProcessReader>,
     pub isolated_worktrees: Arc<dyn IsolatedWorktreeService>,
-    pub facets: Arc<dyn FacetRepository>,
-    /// Session を始めるときに Facet を探す出所の並び。
-    pub origins: crate::domain::workflow::DefinitionOrigins,
     pub clock: Arc<dyn WorkflowClock>,
     pub secrets: Arc<dyn SecretValueSource>,
     pub node_execution_ids: Arc<dyn NodeExecutionIdSource>,
@@ -68,8 +65,6 @@ pub struct ExecutionProgressUsecase {
     commands: Arc<dyn CommandProcessService>,
     pub(in crate::usecase::workflow) processes: Arc<dyn NodeProcessReader>,
     pub(in crate::usecase::workflow) isolated_worktrees: Arc<dyn IsolatedWorktreeService>,
-    facets: Arc<dyn FacetRepository>,
-    pub(in crate::usecase::workflow) origins: crate::domain::workflow::DefinitionOrigins,
     pub(in crate::usecase::workflow) clock: Arc<dyn WorkflowClock>,
     pub(in crate::usecase::workflow) secrets: Arc<dyn SecretValueSource>,
     pub(in crate::usecase::workflow) node_execution_ids: Arc<dyn NodeExecutionIdSource>,
@@ -123,8 +118,6 @@ impl ExecutionProgressUsecase {
             commands,
             processes,
             isolated_worktrees,
-            facets,
-            origins,
             clock,
             secrets,
             node_execution_ids,
@@ -140,8 +133,6 @@ impl ExecutionProgressUsecase {
             commands,
             processes,
             isolated_worktrees,
-            facets,
-            origins,
             clock,
             secrets,
             node_execution_ids,

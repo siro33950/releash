@@ -310,11 +310,8 @@ pub fn test_正本サンプル_fanout内の隔離sequenceが実装と検証の�
     let Some(wf::LeafLaunch::Session(candidate)) = execution.leaf_launch(&merge).unwrap() else {
         panic!("merge session")
     };
-    let launch = execution
-        .session_leaf_launch(
-            &candidate,
-            &wf::instruction_for(&execution.node_execution(&merge_id).unwrap().definition_id),
-        )
+    let launch = wf::instruction_for(&execution)
+        .session_leaf_launch(&candidate)
         .unwrap();
     let results = launch
         .initial_instruction()

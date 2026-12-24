@@ -521,6 +521,508 @@ pub(crate) mod reconciliation_tests {
         (root, store)
     }
 
+    use releashd::test_support::integration::persistence::{
+        StoreLayout, MAX_BATCH_DECODED_BYTES, MAX_BATCH_EVENTS,
+    };
+    use releashd::test_support::integration::workflow::{
+        self as wf, ExecutionTreeArchiveRepository, ExecutionTreeRepository,
+    };
+
+    async fn start_review(
+        store: &Arc<LocalEventStore>,
+        dir: &std::path::Path,
+    ) -> Result<wf::ExecutionTreeId, wf::WorkflowError> {
+        let workflow = wf::parse_workflow_yaml("name: review\ndescription: test\nnodes:\n  main: {session: {provider: codex, facets: {instruction: review.md}}}").unwrap();
+        let origins = wf::DefinitionOrigins::new(
+            wf::WorkflowDirectory::new(dir.to_owned()),
+            wf::builtin_directory(),
+        );
+        let tree =
+            wf::persist_started_workflow_from(store, workflow, "/repo", "/repo".into(), &origins)
+                .await?;
+        Ok(wf::ExecutionTreeId::new(&tree.id).unwrap())
+    }
+
+    async fn start_parallel_review(
+        store: &Arc<LocalEventStore>,
+        dir: &std::path::Path,
+    ) -> Result<(), wf::WorkflowError> {
+        let workflow = wf::parse_workflow_yaml(
+            "name: review
+description: test
+nodes:
+  main: {fanout: {children: [one, two]}}
+  one: {session: {provider: codex, facets: {instruction: one.md}}}
+  two: {session: {provider: codex, facets: {instruction: two.md}}}",
+        )
+        .unwrap();
+        let origins = wf::DefinitionOrigins::new(
+            wf::WorkflowDirectory::new(dir.to_owned()),
+            wf::builtin_directory(),
+        );
+        wf::persist_started_workflow_from(store, workflow, "/repo", "/repo".into(), &origins)
+            .await
+            .map(|_| ())
+    }
+
+    async fn stored_launch(
+        repository: &wf::ExecutionTreeFactRepository,
+        id: &wf::ExecutionTreeId,
+    ) -> wf::NodeSessionLaunch {
+        let (tree, _) = repository.find(id).await.unwrap().unwrap();
+        assert!(tree.is_active());
+        assert!(tree.archive_record().is_none());
+        let leaf = tree.leaf_start_for(&tree.node_executions[0].id).unwrap();
+        let Some(wf::LeafLaunch::Session(candidate)) = tree.leaf_launch(&leaf).unwrap() else {
+            panic!("expected review session")
+        };
+        repository
+            .find_started_facets(&tree)
+            .await
+            .unwrap()
+            .session_leaf_launch(&candidate)
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn test_facetの固定_編集後の実行と削除後に復元した実行で開始時の本文を使い分ける() {
+        // Given
+        let (dir, store) = open_store();
+        let archives = wf::ExecutionTreeArchiveFactRepository::new(store.clone());
+        let path = dir.path().join("review.md");
+        std::fs::write(&path, "before edit").unwrap();
+        let first = start_review(&store, dir.path()).await.unwrap();
+        archives
+            .archive(&first, wf::current_timestamp())
+            .await
+            .unwrap();
+
+        // When
+        std::fs::write(&path, "after edit").unwrap();
+        let second = start_review(&store, dir.path()).await.unwrap();
+        std::fs::remove_file(&path).unwrap();
+        archives
+            .restore(&first, wf::current_timestamp())
+            .await
+            .unwrap();
+
+        // Then
+        let repository = wf::ExecutionTreeFactRepository::new(Some(store));
+        assert!(stored_launch(&repository, &second)
+            .await
+            .initial_instruction()
+            .starts_with("after edit\n"));
+        assert!(stored_launch(&repository, &first)
+            .await
+            .initial_instruction()
+            .starts_with("before edit\n"));
+    }
+
+    #[tokio::test]
+    async fn test_実行開始_開始事実と本文の合計が上限を超えると何も記録しない() {
+        use releashd::test_support::integration::transport::ConnectFailure;
+        for size in [MAX_BATCH_DECODED_BYTES + 1, MAX_BATCH_DECODED_BYTES - 1] {
+            // Given
+            let (dir, store) = open_store();
+            std::fs::write(dir.path().join("review.md"), "a".repeat(size)).unwrap();
+            let db =
+                rusqlite::Connection::open(StoreLayout::new(dir.path()).database_path()).unwrap();
+            // When
+            let error = start_review(&store, dir.path()).await.unwrap_err();
+            // Then
+            assert_eq!(
+                error.connect_code(),
+                connectrpc::ErrorCode::ResourceExhausted
+            );
+            assert_eq!(db.query_row("SELECT (SELECT count(*) FROM node_events), (SELECT count(*) FROM started_facets)", [], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))).unwrap(), (0, 0));
+        }
+    }
+
+    #[tokio::test]
+    async fn test_実行開始_各本文が上限内でも合計が上限を超えると何も記録しない() {
+        use releashd::test_support::integration::transport::ConnectFailure;
+        // Given
+        let (dir, store) = open_store();
+        for (path, text) in [("one.md", "a"), ("two.md", "b")] {
+            std::fs::write(dir.path().join(path), text.repeat(9 * 1024 * 1024)).unwrap();
+        }
+        let db = rusqlite::Connection::open(StoreLayout::new(dir.path()).database_path()).unwrap();
+        // When
+        let error = start_parallel_review(&store, dir.path()).await.unwrap_err();
+        // Then
+        assert_eq!(
+            error.connect_code(),
+            connectrpc::ErrorCode::ResourceExhausted
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT (SELECT count(*) FROM node_events), (SELECT count(*) FROM started_facets)",
+                [],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .unwrap(),
+            (0, 0)
+        );
+    }
+
+    #[tokio::test]
+    async fn test_実行開始_待機中の本文を含めて通常車線の容量を超える後続要求を拒否する() {
+        use releashd::test_support::integration::persistence::{WriteJob, NORMAL_LANE_MAX_BYTES};
+        // Given
+        let (dir, store) = open_store();
+        let body_bytes = 1024 * 1024;
+        std::fs::write(dir.path().join("review.md"), "a".repeat(body_bytes)).unwrap();
+        let stall = store.fault_injector().arm_node_event_append_stall();
+        let first = {
+            let store = store.clone();
+            let path = dir.path().to_owned();
+            tokio::spawn(async move { start_review(&store, &path).await })
+        };
+        let stall = tokio::task::spawn_blocking(move || {
+            stall.wait_until_arrived();
+            stall
+        })
+        .await
+        .unwrap();
+        let second = start_review(&store, dir.path());
+        tokio::pin!(second);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while store.pending_write_request_count() == 0 {
+                assert!(futures_util::poll!(&mut second).is_pending());
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        // When
+        let result = store.test_queue().admit(WriteJob {
+            critical: false,
+            bytes: NORMAL_LANE_MAX_BYTES - body_bytes / 2,
+            run: Box::new(|_| {}),
+        });
+        stall.release();
+        // Then
+        assert!(result.is_err());
+        first.await.unwrap().unwrap();
+        second.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_実行開始_受付後に呼び出しを中断しても事実と本文を記録する() {
+        // Given
+        let (dir, store) = open_store();
+        std::fs::write(dir.path().join("review.md"), "saved").unwrap();
+        let stall = store.fault_injector().arm_node_event_append_stall();
+        let first = {
+            let store = store.clone();
+            let path = dir.path().to_owned();
+            tokio::spawn(async move { start_review(&store, &path).await })
+        };
+        let stall = tokio::task::spawn_blocking(move || {
+            stall.wait_until_arrived();
+            stall
+        })
+        .await
+        .unwrap();
+        let second = {
+            let store = store.clone();
+            let path = dir.path().to_owned();
+            tokio::spawn(async move { start_review(&store, &path).await })
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while store.pending_write_request_count() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        // When
+        second.abort();
+        assert!(second.await.unwrap_err().is_cancelled());
+        stall.release();
+        first.await.unwrap().unwrap();
+        start_review(&store, dir.path()).await.unwrap();
+        // Then
+        let db = rusqlite::Connection::open(StoreLayout::new(dir.path()).database_path()).unwrap();
+        assert_eq!(db.query_row("SELECT count(*) FROM started_facets JOIN node_events USING(tree_id) WHERE seq = 1 AND body = 'saved'", [], |r| r.get::<_, i64>(0)).unwrap(), 3);
+    }
+
+    #[tokio::test]
+    async fn test_実行開始_開始事実のサイズ超過をキュー投入前に容量不足として拒否する() {
+        use releashd::test_support::integration::transport::ConnectFailure;
+        // Given
+        let (dir, store) = open_store();
+        let mut workflow = wf::parse_workflow_yaml(
+            "name: large\ndescription: test\nnodes:\n  main: {command: echo}",
+        )
+        .unwrap();
+        let wf::NodeKind::Command(spec) = &mut workflow.nodes[0].kind else {
+            unreachable!()
+        };
+        spec.command = "x".repeat(MAX_BATCH_DECODED_BYTES);
+        let origins = wf::DefinitionOrigins::new(
+            wf::WorkflowDirectory::new(dir.path().to_owned()),
+            wf::builtin_directory(),
+        );
+        store.close_write_queue_for_tests();
+
+        // When
+        let result =
+            wf::persist_started_workflow_from(&store, workflow, "/repo", "/repo".into(), &origins)
+                .await;
+
+        // Then
+        assert_eq!(
+            result.unwrap_err().connect_code(),
+            connectrpc::ErrorCode::ResourceExhausted
+        );
+    }
+
+    #[tokio::test]
+    async fn test_実行開始_fanoutの事実の合計が追記の上限を超えても全件記録する() {
+        for (count, description_bytes) in [
+            (MAX_BATCH_EVENTS - 1, 4),
+            (MAX_BATCH_EVENTS - 2, MAX_BATCH_DECODED_BYTES - 512 * 1024),
+            (MAX_BATCH_EVENTS - 1, MAX_BATCH_DECODED_BYTES - 512 * 1024),
+        ] {
+            // Given
+            let (_dir, store) = open_store();
+            let items = vec!["item"; count].join(", ");
+            let mut workflow = wf::parse_workflow_yaml(&format!(
+                "name: many\ndescription: test\nnodes:\n  main: {{fanout: {{items: [{items}], children: [work]}}}}\n  work: {{input: [item], command: echo}}"
+            )).unwrap();
+            workflow.description = "x".repeat(description_bytes);
+            // When
+            let tree =
+                wf::persist_started_workflow(&store, workflow, "/repo", "/repo".into()).await;
+            // Then
+            let records = read_tree_records(&store, &tree.id).await.unwrap();
+            assert_eq!(records.len(), count + 2);
+            assert_eq!(
+                records
+                    .iter()
+                    .filter(|record| matches!(record.fact, NodeFact::Started(_)))
+                    .count(),
+                count + 1
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_実行開始_即時完了の件数超過で先頭の事実と本文だけが残る() {
+        use releashd::test_support::integration::transport::ConnectFailure;
+        // Given
+        let (dir, store) = open_store();
+        std::fs::write(dir.path().join("review.md"), "review").unwrap();
+        let items = vec!["item"; MAX_BATCH_EVENTS].join(", ");
+        let workflow = wf::parse_workflow_yaml(&format!(
+            "name: many\ndescription: test\nnodes:\n  main: {{fanout: {{items: [{items}], children: [empty]}}}}\n  empty: {{input: [item], fanout: {{items: [], children: [work]}}}}\n  work: {{input: [item], session: {{provider: codex, facets: {{instruction: review.md}}}}}}"
+        )).unwrap();
+        let origins = wf::DefinitionOrigins::new(
+            wf::WorkflowDirectory::new(dir.path().to_owned()),
+            wf::builtin_directory(),
+        );
+        let db = rusqlite::Connection::open(StoreLayout::new(dir.path()).database_path()).unwrap();
+        // When
+        let result =
+            wf::persist_started_workflow_from(&store, workflow, "/repo", "/repo".into(), &origins)
+                .await;
+
+        // Then
+        assert_eq!(
+            result.unwrap_err().connect_code(),
+            connectrpc::ErrorCode::ResourceExhausted
+        );
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM node_events", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        let body: String = db
+            .query_row(
+                "SELECT body FROM started_facets JOIN node_events USING(tree_id)
+             WHERE seq = 1 AND path = 'review.md'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(body, "review");
+    }
+
+    #[tokio::test]
+    async fn test_実行開始_即時完了の記録が失敗すると先頭の事実と本文だけが残る() {
+        // Given
+        let (dir, store) = open_store();
+        std::fs::write(dir.path().join("review.md"), "review").unwrap();
+        let workflow = wf::parse_workflow_yaml(
+            "name: review\ndescription: test\nnodes:\n  main: {fanout: {items: [], children: [work]}}\n  work: {input: [item], session: {provider: codex, facets: {instruction: review.md}}}",
+        ).unwrap();
+        let origins = wf::DefinitionOrigins::new(
+            wf::WorkflowDirectory::new(dir.path().to_owned()),
+            wf::builtin_directory(),
+        );
+        let db = rusqlite::Connection::open(StoreLayout::new(dir.path()).database_path()).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER fail_completion BEFORE INSERT ON node_events
+             WHEN NEW.event_type = 'execution_completed' AND NEW.seq > 2
+             BEGIN SELECT RAISE(ABORT, 'completion failure'); END;",
+        )
+        .unwrap();
+
+        // When
+        let result =
+            wf::persist_started_workflow_from(&store, workflow, "/repo", "/repo".into(), &origins)
+                .await;
+
+        // Then
+        assert!(matches!(result, Err(wf::WorkflowError::Technical(_))));
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM node_events", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT body FROM started_facets JOIN node_events USING(tree_id)
+             WHERE seq = 1 AND path = 'review.md'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap(),
+            "review"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_実行開始_後続の追記が失敗しても開始事実と本文は残る() {
+        // Given
+        let (dir, store) = open_store();
+        std::fs::write(dir.path().join("review.md"), "review").unwrap();
+        let db = rusqlite::Connection::open(StoreLayout::new(dir.path()).database_path()).unwrap();
+        db.execute_batch("CREATE TRIGGER fail_child BEFORE INSERT ON node_events WHEN NEW.seq = 2 BEGIN SELECT RAISE(ABORT, 'child failure'); END;").unwrap();
+        let workflow = wf::parse_workflow_yaml("name: review\ndescription: test\nnodes:\n  main: {fanout: {children: [work]}}\n  work: {session: {provider: codex, facets: {instruction: review.md}}}").unwrap();
+        let origins = wf::DefinitionOrigins::new(
+            wf::WorkflowDirectory::new(dir.path().to_owned()),
+            wf::builtin_directory(),
+        );
+        // When
+        let result =
+            wf::persist_started_workflow_from(&store, workflow, "/repo", "/repo".into(), &origins)
+                .await;
+        // Then
+        assert!(matches!(result, Err(wf::WorkflowError::Technical(_))));
+        assert_eq!(db.query_row("SELECT count(*) FROM node_events JOIN started_facets USING(tree_id) WHERE seq = 1 AND body = 'review'", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_実行開始_二つ目の子の追記が失敗しても最初の子までの事実と全本文が残る() {
+        // Given
+        let (dir, store) = open_store();
+        std::fs::write(dir.path().join("one.md"), "first").unwrap();
+        std::fs::write(dir.path().join("two.md"), "second").unwrap();
+        let db = rusqlite::Connection::open(StoreLayout::new(dir.path()).database_path()).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER fail_second_child BEFORE INSERT ON node_events
+             WHEN NEW.seq = 3 BEGIN SELECT RAISE(ABORT, 'second child failure'); END;",
+        )
+        .unwrap();
+        // When
+        let result = start_parallel_review(&store, dir.path()).await;
+        // Then
+        assert!(matches!(result, Err(wf::WorkflowError::Technical(_))));
+        let events = db
+            .prepare("SELECT seq, node_name FROM node_events ORDER BY seq")
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(events, [(1, "main".to_owned()), (2, "one".to_owned())]);
+        let facets = db
+            .prepare("SELECT path, body FROM started_facets ORDER BY path")
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            facets,
+            [
+                ("one.md".to_owned(), "first".to_owned()),
+                ("two.md".to_owned(), "second".to_owned())
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_facetの固定_旧定義の木だけを読み込めない実行としてアーカイブできる() {
+        // Given
+        let (dir, store) = open_store();
+        std::fs::write(dir.path().join("review.md"), "current").unwrap();
+        let old = start_review(&store, dir.path()).await.unwrap();
+        let current = start_review(&store, dir.path()).await.unwrap();
+        let db = rusqlite::Connection::open(StoreLayout::new(dir.path()).database_path()).unwrap();
+        db.execute("UPDATE node_events SET detail = json_remove(detail, '$.root.definition.facets_fixed') WHERE tree_id = ?1 AND seq = 1", [old.as_str()]).unwrap();
+        db.execute(
+            "DELETE FROM started_facets WHERE tree_id = ?1",
+            [old.as_str()],
+        )
+        .unwrap();
+
+        // When
+        let repository = wf::ExecutionTreeFactRepository::new(Some(store.clone()));
+        let (restored, _) = repository.find(&old).await.unwrap().unwrap();
+        let launch = stored_launch(&repository, &current).await;
+
+        // Then
+        assert!(matches!(
+            restored.unreadable_reason(),
+            Some(wf::UnreadableReason::DefinitionUnreadable { .. })
+        ));
+        assert!(launch.initial_instruction().starts_with("current\n"));
+        // When
+        wf::ExecutionTreeArchiveFactRepository::new(store)
+            .archive(&old, wf::current_timestamp())
+            .await
+            .unwrap();
+        // Then
+        assert!(repository
+            .find(&old)
+            .await
+            .unwrap()
+            .unwrap()
+            .0
+            .archive_record()
+            .is_some());
+    }
+
+    #[tokio::test]
+    async fn test_facetの固定_本文の記録に失敗すると開始の事実も残らない() {
+        // Given
+        let (dir, store) = open_store();
+        std::fs::write(dir.path().join("review.md"), "review").unwrap();
+        let db = rusqlite::Connection::open(StoreLayout::new(dir.path()).database_path()).unwrap();
+        db.execute_batch("CREATE TRIGGER fail_facets BEFORE INSERT ON started_facets BEGIN SELECT RAISE(ABORT, 'facet failure'); END;").unwrap();
+
+        // When
+        let result = start_review(&store, dir.path()).await;
+
+        // Then
+        assert!(matches!(result, Err(wf::WorkflowError::Technical(_))));
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM node_events", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+
     fn test_id_source() -> impl FnMut() -> String {
         let mut counter = 0usize;
         move || {
@@ -1880,4 +2382,65 @@ pub async fn test_reconciliation読取_復元不能な事実列はdata_lossに�
     assert!(
         matches!(&error, releashd::test_support::integration::workflow::WorkflowError::CorruptStoredState(message) if message.contains("does not begin with a started fact"))
     );
+}
+
+#[tokio::test]
+async fn test_facetの固定_再接続後も本文は専用の読取だけで取得し不正なパスを拒否する() {
+    use releashd::test_support::integration::persistence::StoreLayout;
+    use releashd::test_support::integration::workflow::{self as wf, ExecutionTreeRepository};
+    // Given
+    let directory = tempfile::tempdir().unwrap();
+    let open = || {
+        LocalEventStore::open(LocalEventStoreConfig::production(
+            directory.path().into(),
+            Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
+        ))
+        .unwrap()
+    };
+    let store = open();
+    let path = "facets/instructions/policy-confirmation.md";
+    let workflow = wf::parse_workflow_yaml(&format!("name: review\ndescription: test\nnodes:\n  main: {{session: {{provider: codex, facets: {{instruction: {path}}}}}}}")).unwrap();
+    let started = wf::persist_started_workflow(&store, workflow, "/repo", "/repo".into()).await;
+    let id = wf::ExecutionTreeId::new(&started.id).unwrap();
+    drop(store);
+
+    // When
+    let reopened = open();
+    let repository = wf::ExecutionTreeFactRepository::new(Some(reopened.clone()));
+    let queries = reopened.query_count();
+    let (tree, _) = repository.find(&id).await.unwrap().unwrap();
+    // Then
+    assert_eq!(reopened.query_count(), queries + 1);
+    // When
+    let facets = repository.find_started_facets(&tree).await.unwrap();
+
+    // Then
+    let body = std::fs::read_to_string(wf::builtin_directory().join(path)).unwrap();
+    assert_eq!(facets.contents()[&wf::FacetPath::new(path).unwrap()], body);
+    let db =
+        rusqlite::Connection::open(StoreLayout::new(directory.path()).database_path()).unwrap();
+    let detail: String = db
+        .query_row("SELECT detail FROM node_events WHERE seq = 1", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert!(!detail.contains(&serde_json::to_string(&body).unwrap()));
+
+    // When
+    db.execute("UPDATE started_facets SET path = '../bad'", [])
+        .unwrap();
+    let (tree, _) = repository.find(&id).await.unwrap().unwrap();
+
+    // Then
+    assert!(tree.is_active());
+    assert!(matches!(
+        repository.find_started_facets(&tree).await,
+        Err(wf::WorkflowError::Technical(_))
+    ));
+
+    // When
+    db.execute_batch("DROP TABLE started_facets").unwrap();
+    let result = repository.find(&id).await;
+    // Then
+    assert!(result.unwrap().unwrap().0.is_active());
 }

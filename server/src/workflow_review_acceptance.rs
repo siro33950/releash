@@ -95,17 +95,12 @@ impl WorkflowReviewAcceptanceHost {
         let processes = Arc::new(WorkflowNodeProcesses::default());
         let facets = Arc::new(WorkflowFacetFileRepository);
         let progress = ExecutionProgressUsecase::new(ExecutionProgressDependencies {
-            origins: crate::domain::workflow::DefinitionOrigins::new(
-                crate::domain::workflow::WorkflowDirectory::new(workflows_dir.clone()),
-                crate::test_support::integration::workflow::builtin_directory(),
-            ),
             retrying: work.retrying.clone(),
             trees: Arc::new(ExecutionTreeFactRepository::new(Some(store.clone()))),
             sessions: sessions.clone(),
             commands: processes.clone(),
             processes,
             isolated_worktrees: Arc::new(AcceptanceWorktrees),
-            facets: facets.clone(),
             clock: gateway.clone(),
             secrets: gateway.clone(),
             node_execution_ids: Arc::new(NodeExecutionIds),
@@ -125,7 +120,10 @@ impl WorkflowReviewAcceptanceHost {
             crate::usecase::workspace_state::session_tabs::SessionTabsUsecase::new(
                 Arc::new(crate::adaptor::gateway::workspace_state::WorkspaceStateStore::with_store(store.clone())),
                 SqliteWorkspaceTreeRepository::with_reads(execution_reads.clone(), work.failures.clone()), dependencies.state_changes.clone()),
-            Arc::new(crate::usecase::agent_session::test_helpers::FixedAvailability { available: true, checks: Default::default() }), facets,
+            Arc::new(crate::usecase::agent_session::test_helpers::FixedAvailability { available: true, checks: Default::default() }), facets, crate::domain::workflow::DefinitionOrigins::new(
+                crate::domain::workflow::WorkflowDirectory::new(workflows_dir.clone()),
+                crate::test_support::integration::workflow::builtin_directory(),
+            ),
             Arc::new(WorkflowDefinitionFileRepository), Arc::new(AcceptanceWorktrees)
         ));
         let repository = Arc::new(LocalAgentSessionRepository::new(store.clone()));

@@ -14,8 +14,8 @@ pub mod services;
 pub mod value_objects;
 
 pub use entities::workflow_execution::{
-    NodeSessionUse, ReplayedFact, SessionConnectionError, SessionConnections, StartedSession,
-    StartedWorkplace,
+    ExecutionTreeStart, NodeSessionUse, ReplayedFact, SessionConnectionError, SessionConnections,
+    StartedFacets, StartedSession, StartedWorkplace,
 };
 pub use entities::{Facet, ParsedDefinition, WorkflowDefinition};
 pub use error::{WorkflowError, WorkflowTechnicalFailure};
@@ -50,10 +50,9 @@ pub use value_objects::{
     SessionContinuationAdmittedFact, SessionExecutionTreeRootFacts, SessionInheritedFact,
     SessionLifetime, SessionNodeRenamedFact, SessionPermission, SessionSpec, SpawnedCommand,
     StartedFact, StopReceivedFact, SubmitReceivedFact, TokenUsage, TreeRootFact, UnreadableReason,
-    WorkflowDefinitionContent, WorkflowDefinitionName, WorkflowExecutionSummary,
-    WorkflowFacetContents, WorkflowInteger, WorkflowSourceFormat, WorkflowValue,
-    WorkspaceWorktreePath, WorktreeInheritance, WorktreeInventoryEntry, WorktreeMode,
-    NODE_STATUS_COMPLETED,
+    WorkflowDefinitionContent, WorkflowDefinitionName, WorkflowExecutionSummary, WorkflowInteger,
+    WorkflowSourceFormat, WorkflowValue, WorkspaceWorktreePath, WorktreeInheritance,
+    WorktreeInventoryEntry, WorktreeMode, NODE_STATUS_COMPLETED,
 };
 
 pub use value_objects::{

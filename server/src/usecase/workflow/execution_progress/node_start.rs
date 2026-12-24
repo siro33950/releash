@@ -15,7 +15,6 @@ use crate::domain::workflow::entities::workflow_execution::{
 };
 use crate::domain::workflow::{CommandLaunch, ExecutionTreeId, WorkflowError};
 use crate::usecase::workflow::control_plane::WorkflowControlPlaneCommit;
-use crate::usecase::workflow::facet::load_workflow_facet_contents;
 use crate::usecase::workflow::node_startup::FailedNodeStart;
 
 #[derive(Default)]
@@ -105,7 +104,9 @@ impl ExecutionProgressUsecase {
                 Some(LeafLaunch::FailNode(error)) => {
                     command_starts.push(Err((leaf.node_execution_id().clone(), error)))
                 }
-                Some(LeafLaunch::Session(candidate)) => new_sessions.push(candidate),
+                Some(LeafLaunch::Session(candidate)) => {
+                    new_sessions.push((leaf.node_execution_id().clone(), candidate))
+                }
                 Some(LeafLaunch::InheritedSession(candidate)) => {
                     // 観測の失敗は、その葉の起動の失敗にする。ほかの葉の起動は続ける。
                     let launch = match self.inherited_session_launch(&execution, candidate).await {
@@ -121,7 +122,7 @@ impl ExecutionProgressUsecase {
                             continuations.push(continuation)
                         }
                         InheritedSessionLaunch::StartSession(candidate) => {
-                            new_sessions.push(candidate)
+                            new_sessions.push((leaf.node_execution_id().clone(), candidate))
                         }
                         InheritedSessionLaunch::WorktreeUnavailable(unavailable) => unstartable
                             .push((
@@ -133,17 +134,21 @@ impl ExecutionProgressUsecase {
             }
         }
 
-        // Facet を読むのは、最初の指示を作る Session があるときだけにする。
+        // 開始時の本文を読むのは、最初の指示を作る Session があるときだけにする。Facet のファイルは読まない。
         let mut session_plans = Vec::with_capacity(new_sessions.len());
         if !new_sessions.is_empty() {
-            let facet_contents = load_workflow_facet_contents(
-                execution.workflow_definition()?,
-                &self.origins,
-                self.facets.as_ref(),
-            )
-            .await?;
-            for candidate in &new_sessions {
-                session_plans.push(execution.session_leaf_launch(candidate, &facet_contents)?);
+            match self.trees.find_started_facets(&execution).await {
+                Ok(started_facets) => {
+                    for (_, candidate) in &new_sessions {
+                        session_plans.push(started_facets.session_leaf_launch(candidate)?);
+                    }
+                }
+                // 本文を読めない失敗は、最初の指示を作る Session それぞれの起動の失敗にする。ほかの葉の起動は続ける。
+                Err(error) => unstartable.extend(
+                    new_sessions
+                        .iter()
+                        .map(|(node_execution_id, _)| (node_execution_id.clone(), error.clone())),
+                ),
             }
         }
 

@@ -51,11 +51,20 @@ impl WorkspaceQueryService for TestWorkspaceQueryService {
     }
 }
 
-pub struct TestWorkspaceTreeRepository;
+pub struct TestWorkspaceTreeRepository {
+    execution_id: Option<String>,
+}
 
 impl TestWorkspaceTreeRepository {
     pub fn new() -> Arc<Self> {
-        Arc::new(Self)
+        Arc::new(Self { execution_id: None })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_execution(id: &str) -> Arc<Self> {
+        Arc::new(Self {
+            execution_id: Some(id.into()),
+        })
     }
 }
 
@@ -88,13 +97,14 @@ impl crate::domain::workspace_tree::WorkspaceTreeRepository for TestWorkspaceTre
     }
     async fn load_execution_tree(
         &self,
-        _: &crate::domain::workspace_tree::WorkspaceIdentity,
-        _: &str,
+        workspace: &WorkspaceIdentity,
+        id: &str,
     ) -> Result<
         Option<crate::domain::workspace_tree::WorkspaceTree>,
         crate::domain::workflow::WorkflowError,
     > {
-        Ok(None)
+        Ok((self.execution_id.as_deref() == Some(id))
+            .then(|| crate::domain::workspace_tree::WorkspaceTree::empty(workspace.as_str())))
     }
 
     async fn load_node_by_session_id(

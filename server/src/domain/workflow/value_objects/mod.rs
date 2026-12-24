@@ -33,7 +33,7 @@ pub use definition::{
 };
 pub use execution::{ApprovalTarget, Artifact, ExecutionStatus, ExecutionTree, Fanout};
 pub use execution_metadata::{ExecutionStatusFilter, WorkflowExecutionSummary};
-pub use facet::{FacetContents, FacetKind, FacetPath, InvalidFacetPath, WorkflowFacetContents};
+pub use facet::{FacetContents, FacetKind, FacetPath, InvalidFacetPath};
 pub use failure::{FailureDisposition, NodeExecutionFailureKind};
 pub use field_path::FieldPath;
 pub use ids::{

@@ -1687,16 +1687,8 @@ mod sample_execution {
                         json!({"ok": true, "all_lgtm": all_lgtm})
                     }
                     LeafLaunch::Session(candidate) => {
-                        let launch = execution
-                            .session_leaf_launch(
-                                &candidate,
-                                &instruction_for(
-                                    &execution
-                                        .node_execution(judge.node_execution_id())
-                                        .unwrap()
-                                        .definition_id,
-                                ),
-                            )
+                        let launch = instruction_for(&execution)
+                            .session_leaf_launch(&candidate)
                             .unwrap();
                         assert!(launch.initial_instruction().contains(&format!(
                             "## input: reviews\n```json\n{}\n```",
