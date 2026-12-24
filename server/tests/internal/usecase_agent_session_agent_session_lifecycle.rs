@@ -150,6 +150,14 @@ impl releashd::test_support::integration::sessions::AgentSessionExecutionTreeLif
         Ok(SessionResumeOutcome::LeftToAgentSession)
     }
 
+    fn schedule_restart_after_abnormal_exit(
+        &self,
+        _: &str,
+        _: releashd::test_support::integration::sessions::AbnormalExitBeforeConversation,
+    ) -> Result<(), releashd::test_support::integration::workflow::WorkflowError> {
+        Ok(())
+    }
+
     async fn restore_execution_tree(
         &self,
         tree_id: &str,

@@ -50,7 +50,10 @@ fn install_fixture_executable(
     });
     let initial_instruction_argument = match provider {
         AcceptanceProvider::Claude => "if [ \"$#\" -eq 5 ]; then initial_instruction=$5; fi",
-        AcceptanceProvider::Codex => "if [ \"$#\" -eq 5 ]; then initial_instruction=$5; fi",
+        AcceptanceProvider::Codex => {
+            r#"while [ "$1" = "-c" ]; do shift 2; done
+if [ "$#" -eq 1 ]; then initial_instruction=$1; fi"#
+        }
     };
     std::fs::write(
         &executable,
@@ -1921,6 +1924,101 @@ async fn test_会話の起動_接続後の起動失敗は再試行を拒み端�
     host.shutdown().await.unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn test_会話の起動_会話の記録前にプロセスが異常終了すると操作なしで新しい会話を始める() {
+    // Given
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().to_str().unwrap();
+    let host = host(root.path(), 3);
+    let executable = root.path().join("bin/codex-workflow-fixture");
+    let script = std::fs::read_to_string(&executable).unwrap();
+    std::fs::write(
+        &executable,
+        script.replacen(
+            "#!/bin/sh\n",
+            r#"#!/bin/sh
+if mkdir "$0.started" 2>/dev/null; then
+  while [ ! -e "$0.exit" ]; do sleep 0.01; done
+  exit 1
+fi
+"#,
+            1,
+        ),
+    )
+    .unwrap();
+    let id = host
+        .start_auto_workflow(path, AcceptanceProvider::Codex)
+        .await
+        .unwrap();
+    let session = wait_for_leaf_session_attachment(&host, &id, 0).await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !executable.with_extension("started").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("Provider process must start");
+    let running = host.execution(&id).await.unwrap().unwrap();
+    let first = leaf_nodes(&running)[0].clone();
+    assert_eq!(running.status, AcceptanceWorkflowExecutionStatus::Running);
+    assert_eq!(first.status, AcceptanceNodeExecutionStatus::Running);
+    assert_eq!(
+        host.agent_session_lifecycle(&session).await.unwrap(),
+        Some(AcceptanceAgentSessionAvailability::Open)
+    );
+    assert_eq!(host.active_provider_process_count(), 1);
+    assert_eq!(host.provider_session_id(&session).await, None);
+    // When
+    std::fs::write(executable.with_extension("exit"), "").unwrap();
+    let exited = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let log = host.workflow_log(&id).await.unwrap();
+            if let Some(fact) = log.into_iter().find(|fact| {
+                fact["event"] == "process_exited" && fact["nodeExecutionId"] == first.id.as_str()
+            }) {
+                return fact;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("Provider process exit must be recorded");
+    // Then
+    assert_eq!(exited["exitCode"], 1, "{exited}");
+    let successor = wait_for_leaf_session_attachment(&host, &id, 1).await;
+    let next = leaf_nodes(&host.execution(&id).await.unwrap().unwrap())[1].clone();
+    assert_ne!(session, successor);
+    assert_ne!(first.id, next.id);
+    assert_eq!(first.node_name, next.node_name);
+    assert_eq!((first.attempt, next.attempt), (1, 2));
+    // When
+    let target = owner(path, &successor);
+    let mut terminal = host
+        .terminal()
+        .subscribe("restarted".into(), target.clone())
+        .await
+        .unwrap();
+    let mut output = receive_replacement_input(&host, target.clone(), &mut terminal).await;
+    let active = host.active_provider_process_count();
+    host.terminal().write(target, "end-probe\r").unwrap();
+    if !output.contains("releash-fixture-input-complete-2") {
+        output.push_str(
+            &receive_until_all(&mut terminal, &["releash-fixture-input-complete-2"]).await,
+        );
+    }
+    // Then
+    assert_eq!(active, 1);
+    assert!(output.contains("codex-workflow-fixture 日本語"));
+    assert_initial_instruction(&output, &first, &next);
+    assert!(output.contains("received-2:end-probe"), "{output}");
+    assert_eq!(
+        output.matches("releash workflow output submit").count(),
+        1,
+        "{output}"
+    );
+    host.shutdown().await.unwrap();
+}
+
 async fn failed_start(
     host: &WorkflowControlPlaneAcceptanceHost,
     id: &str,
@@ -1956,13 +2054,36 @@ async fn assert_replacement_instruction(
         .subscribe("retry".into(), target.clone())
         .await
         .unwrap();
-    let mut output = receive_until_all(&mut terminal, &["releash-fixture-input-complete-0"]).await;
-    host.terminal().write(target, "after-retry\r").unwrap();
-    output.push_str(&receive_until_all(&mut terminal, &["received-1:after-retry"]).await);
+    let output = receive_replacement_input(host, target, &mut terminal).await;
     // Then
     assert_eq!(first.attempt, 1);
     assert_eq!(next.attempt, 2);
     assert_ne!(first.id, next.id);
+    let received = assert_initial_instruction(&output, first, &next);
+    assert_eq!(
+        received.matches("acceptance initial instruction").count(),
+        1,
+        "{received}"
+    );
+    session
+}
+
+async fn receive_replacement_input(
+    host: &WorkflowControlPlaneAcceptanceHost,
+    target: TerminalSurfaceOwnerV1,
+    terminal: &mut TerminalSurfaceWireAttachment,
+) -> String {
+    let mut output = receive_until_all(terminal, &["releash-fixture-input-complete-0"]).await;
+    host.terminal().write(target, "after-retry\r").unwrap();
+    output.push_str(&receive_until_all(terminal, &["received-1:after-retry"]).await);
+    output
+}
+
+fn assert_initial_instruction<'a>(
+    output: &'a str,
+    first: &AcceptanceNodeExecution,
+    next: &AcceptanceNodeExecution,
+) -> &'a str {
     let received = output
         .split_once("received-0:")
         .unwrap()
@@ -1974,13 +2095,12 @@ async fn assert_replacement_instruction(
     assert!(!received.contains(&destination(&first.id)), "{received}");
     for part in [
         "修正方針確認Checkpointとして",
-        "acceptance initial instruction",
         "releash workflow output submit",
         &destination(&next.id),
     ] {
         assert_eq!(received.matches(part).count(), 1, "{received}");
     }
-    session
+    received
 }
 
 #[tokio::test(flavor = "multi_thread")]

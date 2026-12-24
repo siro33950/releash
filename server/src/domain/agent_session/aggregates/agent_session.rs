@@ -292,9 +292,30 @@ pub enum AgentSessionAssociationError {
     TranscriptMismatch,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// AgentSession のプロセスが、会話が始まる前の異常終了で止まったという判定。
+///
+/// 会話が始まる前の異常終了は、provider の会話が記録されていない AgentSession のプロセスが、
+/// 0 以外の終了コードで終わることである。判定するのは `AgentSession::observe_provider_process_exit`
+/// だけであり、この値を作れるのも、そこだけである。
+/// 実行木は、この値を受け取ったときだけ、その Session の NodeExecution を、会話が始まる前の異常終了を
+/// 理由に新しい attempt に置き換える（`AttemptRestartGrounds::AbnormalExitBeforeConversation`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AbnormalExitBeforeConversation {
+    agent_session_id: String,
+}
+
+impl AbnormalExitBeforeConversation {
+    /// 判定を下した AgentSession の ID。
+    pub fn agent_session_id(&self) -> &str {
+        &self.agent_session_id
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentSessionProcessExitOutcome {
     Paused,
+    /// `Paused` にした。その終了は、会話が始まる前の異常終了である。値は、その判定である。
+    AbnormallyExitedBeforeConversation(AbnormalExitBeforeConversation),
     AlreadyPaused,
     AlreadyArchived,
     GcRequired,
@@ -846,7 +867,15 @@ impl AgentSession {
     ///
     /// Archive されていれば `AlreadyArchived`、すでに `Paused` なら `AlreadyPaused` を返す。
     /// 単独の AgentSession で provider の会話が記録されていないものは、`GcRequired` を返す。
-    /// それ以外は `Paused` にし、`ProcessExited` を記録して `Paused` を返す。活動は変えない。
+    /// それ以外は `Paused` にし、`ProcessExited` を記録する。活動は変えない。
+    /// `Paused` にしたときに返す値は、その終了が会話が始まる前の異常終了かで決める。
+    /// provider の会話が記録されておらず（[`Self::has_recoverable_conversation`] が false）、`exit_code` が
+    /// 0 以外の終了コードなら、この AgentSession の ID を持つ判定を入れた
+    /// `AbnormallyExitedBeforeConversation` を、そうでなければ `Paused` を返す。
+    /// 終了コードが分からない終了（`exit_code` が None）と、終了コード 0 の終了は、provider の会話が
+    /// 記録されていなくても `Paused` を返す。
+    /// サーバが止めた AgentSession（[`Self::stop_for_terminal_execution_tree_node`]）は、すでに `Paused` なので、
+    /// 後から届いたプロセスの終了には `AlreadyPaused` を返す。
     pub fn observe_provider_process_exit(
         &mut self,
         exit_code: Option<i32>,
@@ -873,7 +902,15 @@ impl AgentSession {
         self.last_exit_code = exit_code;
         self.uncommitted_events
             .push(AgentSessionLifecycleEvent::ProcessExited { last_exit_abnormal });
-        AgentSessionProcessExitOutcome::Paused
+        if last_exit_abnormal && exit_code.is_some() && !self.has_recoverable_conversation() {
+            AgentSessionProcessExitOutcome::AbnormallyExitedBeforeConversation(
+                AbnormalExitBeforeConversation {
+                    agent_session_id: self.id().to_owned(),
+                },
+            )
+        } else {
+            AgentSessionProcessExitOutcome::Paused
+        }
     }
 
     /// 同じ会話でプロセスを起こした結果を受け付ける。

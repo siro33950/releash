@@ -22,6 +22,9 @@ pub(crate) struct Gateway {
     pub(crate) missing: Mutex<Option<String>>,
     pub(crate) observed: Mutex<Vec<String>>,
     pub(crate) instructions: Mutex<Vec<String>>,
+    pub(crate) competing_restart: AtomicBool,
+    pub(crate) read_error: Mutex<Option<WorkflowError>>,
+    pub(crate) reads: std::sync::atomic::AtomicUsize,
     pub(crate) retry_failure: AtomicBool,
     pub(crate) panic_stop: AtomicBool,
     pub(crate) block_stop: AtomicBool,
@@ -139,6 +142,10 @@ impl ExecutionTreeRepository for Gateway {
         &self,
         _: &ExecutionTreeId,
     ) -> Result<Option<(ExecutionTree, ExecutionTreeRevision)>, WorkflowError> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        if let Some(error) = self.read_error.lock().unwrap().take() {
+            return Err(error);
+        }
         Ok(Some((
             self.execution.lock().unwrap().clone(),
             ExecutionTreeRevision::new(1),
@@ -157,6 +164,21 @@ impl ExecutionTreeRepository for Gateway {
         facts: &[PendingNodeFact],
     ) -> Result<ExecutionTreeRevision, WorkflowError> {
         let mut tree = self.execution.lock().unwrap();
+        if self.competing_restart.swap(false, Ordering::SeqCst) {
+            use wf::entities::workflow_execution::AttemptRestartGrounds;
+            let node = tree.node_executions()[0].id.clone();
+            tree.restart_attempt(
+                &node,
+                AttemptRestartGrounds::UnresumableSession {
+                    presence: wf::NodeProcessPresence::ConfirmedAbsent,
+                    continuity:
+                        crate::domain::agent_session::ConversationContinuity::ConversationLost,
+                },
+                NodeExecutionId::new("manual".into()).unwrap(),
+                2.,
+            )?;
+            return Err(WorkflowError::Conflict("head advanced".into()));
+        }
         let mut saved = self.facts.lock().unwrap();
         for record in facts {
             if matches!(record.fact, NodeFact::RetryRequested) {
@@ -261,6 +283,9 @@ pub(crate) fn progress(
         missing: Mutex::new((case == Case::Missing).then(|| "/repo".into())),
         observed: Mutex::default(),
         instructions: Mutex::default(),
+        competing_restart: Default::default(),
+        read_error: Default::default(),
+        reads: Default::default(),
         retry_failure: Default::default(),
         panic_stop: Default::default(),
         block_stop: Default::default(),
@@ -325,4 +350,11 @@ pub(crate) fn lost_session() -> (ExecutionProgressUsecase, Arc<Gateway>) {
     tree.attach_prepared_session(&prepared_for_node(&tree, &node, "agent".into()), 1.5)
         .unwrap();
     progress(tree, Case::Lost)
+}
+
+pub(crate) async fn stop_daemon(progress: &ExecutionProgressUsecase) {
+    progress
+        .daemon
+        .stop(crate::domain::daemon::StopRequest::Exit { code: 0 })
+        .await;
 }

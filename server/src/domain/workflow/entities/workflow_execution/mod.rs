@@ -29,6 +29,7 @@ pub(crate) mod worktree;
 
 use std::collections::HashMap;
 
+use crate::domain::agent_session::aggregates::AbnormalExitBeforeConversation;
 use crate::domain::agent_session::ConversationContinuity;
 use crate::domain::workflow::services::{
     reference as workflow_reference, transition as workflow_transition,
@@ -137,7 +138,7 @@ pub enum SessionResumeAction {
 ///
 /// 置き換えの操作（[`ExecutionTree::restart_attempt`]）が受け取り、その操作の中で、置き換えてよいかを
 /// 確かめる。観測は、その実行木を読んだ後に観測した値を渡す。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AttemptRestartGrounds {
     /// 利用者による再実行。置き換えてよいかは [`ExecutionTree::admit_retry`] が決める。
     UserRetry {
@@ -147,6 +148,16 @@ pub enum AttemptRestartGrounds {
     /// 会話を再開できない Session の作り直し。置き換えてよいかは
     /// [`ExecutionTree::session_resume_action`] が決める。
     UnresumableSession {
+        presence: crate::domain::workflow::NodeProcessPresence,
+        continuity: ConversationContinuity,
+    },
+    /// 会話が始まる前の異常終了で止まった Session の、サーバによる起動し直し。置き換えてよいかは
+    /// [`ExecutionTree::abnormal_exit_restart_wait`] と [`ExecutionTree::session_resume_action`] が決める。
+    /// `exit` は、その Session の AgentSession が下した、会話が始まる前の異常終了の判定である。
+    /// 判定を受け取らずに、この理由は作れない。
+    /// 観測は、起動し直しの待機が終わった後に観測した値を渡す。
+    AbnormalExitBeforeConversation {
+        exit: AbnormalExitBeforeConversation,
         presence: crate::domain::workflow::NodeProcessPresence,
         continuity: ConversationContinuity,
     },
@@ -502,6 +513,8 @@ pub struct RestartedNodeAttempt {
     /// 再起動対象の leaf 起動情報（束縛は再解決済み）。
     pub leaf: LeafStart,
     /// 記録する事実。再実行の指示（`RetryRequested`）、新しい attempt の開始の順に並ぶ。
+    /// 新しい attempt が、会話が始まる前の異常終了で続けて起動し直した回数を持つときは、最後に、
+    /// その回数の事実（`AbnormalExitRestartCounted`）が並ぶ。
     pub facts: Vec<PendingNodeFact>,
 }
 

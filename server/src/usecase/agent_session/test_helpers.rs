@@ -232,6 +232,8 @@ pub struct RecordingStartedExecutionTrees {
     pub operation_lock: Arc<tokio::sync::Mutex<()>>,
     pub tree_ids: Mutex<Vec<String>>,
     pub resume_outcome: Option<crate::usecase::agent_session::SessionResumeOutcome>,
+    pub restart_error: Mutex<Option<crate::domain::workflow::WorkflowError>>,
+    pub restart_requests: Mutex<Vec<(String, String)>>,
     pub resume_requests: Mutex<Vec<(String, String)>>,
     pub failure: Option<StartedExecutionTreeRegistrationError>,
 }
@@ -306,6 +308,22 @@ impl crate::usecase::agent_session::agent_session_launch::AgentSessionExecutionT
         _: &str,
     ) -> Result<(), crate::domain::workflow::error::WorkflowError> {
         unreachable!()
+    }
+
+    fn schedule_restart_after_abnormal_exit(
+        &self,
+        tree_id: &str,
+        exit: crate::domain::agent_session::aggregates::AbnormalExitBeforeConversation,
+    ) -> Result<(), crate::domain::workflow::error::WorkflowError> {
+        self.restart_requests
+            .lock()
+            .unwrap()
+            .push((tree_id.into(), exit.agent_session_id().into()));
+        self.restart_error
+            .lock()
+            .unwrap()
+            .take()
+            .map_or(Ok(()), Err)
     }
 }
 

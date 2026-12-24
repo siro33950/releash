@@ -168,6 +168,12 @@ impl ExecutionProgressUsecase {
         }
     }
 
+    /// サーバが操作を受け付けているか。終了処理を始めた後は受け付けない。
+    /// 聞いた時点の答えであり、Command の受け付けの読み取り（`CommandAdmission`）は持たない。
+    pub(in crate::usecase::workflow) async fn admits_operations(&self) -> bool {
+        self.daemon.admits(DaemonRequest::Operation).await
+    }
+
     async fn commit_lock(&self, execution_id: &str) -> Arc<Mutex<()>> {
         let mut locks = self.commit_locks.lock().await;
         locks.retain(|_, lock| lock.strong_count() > 0);

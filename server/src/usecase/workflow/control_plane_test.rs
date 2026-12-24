@@ -246,3 +246,128 @@ async fn test_再開した起動の確認_開始できなかった理由を実�
         matches!(result,Err(WorkflowError::RestartedAttemptNotStarted(reason)) if reason.contains("preparation failed"))
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn test_異常終了_待機中に手動で置き換えた場合も新しい指示は一度だけ渡す() {
+    use crate::domain::agent_session::test_helpers::abnormal_exit;
+    for manual in [false, true] {
+        // Given
+        let (progress, gateway) = sessions::lost_session();
+        let control = control(progress);
+        let exit = abnormal_exit(TREE, "agent");
+        // When
+        let start = tokio::time::Instant::now();
+        let (node, ()) = tokio::join!(control.await_abnormal_exit_restart(TREE, "agent"), async {
+            if manual {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                control
+                    .resume_session(ResumeSessionCommand {
+                        execution_id: TREE.into(),
+                        session_id: "agent".into(),
+                    })
+                    .await
+                    .unwrap();
+            }
+        });
+        let elapsed = start.elapsed();
+        control
+            .restart_after_abnormal_exit(TREE, &node.unwrap().unwrap(), &exit)
+            .await
+            .unwrap();
+        // Then
+        assert!(elapsed >= std::time::Duration::from_secs(1));
+        assert_eq!(*gateway.calls.lock().unwrap(), ["prepare", "activate"]);
+        let facts = gateway.facts.lock().unwrap();
+        let new = facts
+            .iter()
+            .find(|r| matches!(r.fact, wf::NodeFact::Started(_)))
+            .unwrap();
+        let count = facts.iter().find_map(|record| match record.fact {
+            wf::NodeFact::AbnormalExitRestartCounted(count) => {
+                Some((&record.meta.node_execution_id, count.get()))
+            }
+            _ => None,
+        });
+        assert_eq!(count, (!manual).then_some((&new.meta.node_execution_id, 1)));
+        let instructions = gateway.instructions.lock().unwrap();
+        assert_eq!(instructions.len(), 1);
+        assert!(instructions[0].contains("implement now"));
+        assert!(
+            instructions[0].contains(&format!("--node-execution {}", new.meta.node_execution_id))
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_異常終了_保存の競合後に実行木を読み直し別の試行があれば起動しない() {
+    use crate::domain::agent_session::test_helpers::abnormal_exit;
+    use std::sync::atomic::Ordering;
+    // Given
+    let (progress, gateway) = sessions::lost_session();
+    let control = control(progress);
+    let exit = abnormal_exit(TREE, "agent");
+    let waited = control
+        .await_abnormal_exit_restart(TREE, "agent")
+        .await
+        .unwrap()
+        .unwrap();
+    gateway.competing_restart.store(true, Ordering::SeqCst);
+    let reads = gateway.reads.load(Ordering::SeqCst);
+    // When
+    let result = control
+        .restart_after_abnormal_exit(TREE, &waited, &exit)
+        .await;
+    // Then
+    assert_eq!(result, Ok(()));
+    assert!(!gateway.competing_restart.load(Ordering::SeqCst));
+    assert_eq!(gateway.reads.load(Ordering::SeqCst) - reads, 2);
+    assert!(gateway.facts.lock().unwrap().is_empty());
+    assert!(gateway.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_異常終了_待機前の読み取りが一時的に失敗したら読み直してから待つ() {
+    use crate::domain::failure::{TechnicalFailure, TechnicalFailureNature};
+    // Given
+    let (progress, gateway) = sessions::lost_session();
+    let control = control(progress);
+    *gateway.read_error.lock().unwrap() = Some(
+        TechnicalFailure {
+            nature: TechnicalFailureNature::Transient,
+            message: "tree temporarily unavailable".into(),
+        }
+        .into(),
+    );
+    // When
+    let start = tokio::time::Instant::now();
+    let waited = control.await_abnormal_exit_restart(TREE, "agent").await;
+    // Then
+    assert!(waited.unwrap().is_some());
+    assert_eq!(gateway.reads.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert!(start.elapsed() >= std::time::Duration::from_secs(1));
+}
+
+#[tokio::test]
+async fn test_異常終了_待機前に実行木の破損を検出したら読み直さず実行木に要対応の理由を残す() {
+    use crate::domain::failure::FailureRecordRepository;
+    // Given
+    let (progress, gateway) = sessions::lost_session();
+    let (retrying, store) = crate::usecase::test_helpers::retry::test_retrying_with_store();
+    let control = WorkflowControlPlaneUsecase::new(
+        retrying,
+        progress,
+        crate::test_support::terminal_config(""),
+    );
+    let error = WorkflowError::CorruptStoredState("invalid node fact".into());
+    *gateway.read_error.lock().unwrap() = Some(error.clone());
+    // When
+    let result = control.await_abnormal_exit_restart(TREE, "agent").await;
+    // Then
+    assert_eq!(result.err(), Some(error));
+    assert_eq!(gateway.reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let messages = store.attention_messages(TREE);
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0].contains("invalid node fact"));
+    assert_eq!(store.records(TREE)[0].operation, "workflow_control_plane");
+    assert!(store.records("agent").is_empty());
+}

@@ -300,3 +300,37 @@ fn test_接続するセッション_接続と引き継ぎだけが識別子を�
     // Then
     assert_eq!(ids, [Some("first"), Some("second"), None]);
 }
+
+#[test]
+fn test_異常終了の再起動回数_一回から四回だけを受け付ける() {
+    // Given
+    let counts = [0, 1, 2, 3, 4, 5];
+    // When
+    let accepted =
+        counts.map(|n| AbnormalExitRestartCount::new(n).map(AbnormalExitRestartCount::get));
+    // Then
+    assert_eq!(accepted, [None, Some(1), Some(2), Some(3), Some(4), None]);
+}
+
+#[test]
+fn test_異常終了の再起動回数_待機を倍に延ばし四回で打ち切る() {
+    // Given
+    let mut previous = None;
+    // When
+    let attempts = [(); 5].map(|_| {
+        previous = AbnormalExitRestartCount::next_after(previous);
+        previous.map(|count| (count.get(), count.wait_before()))
+    });
+    // Then
+    use std::time::Duration;
+    assert_eq!(
+        attempts,
+        [
+            Some((1, Duration::from_secs(1))),
+            Some((2, Duration::from_secs(2))),
+            Some((3, Duration::from_secs(4))),
+            Some((4, Duration::from_secs(8))),
+            None,
+        ]
+    );
+}

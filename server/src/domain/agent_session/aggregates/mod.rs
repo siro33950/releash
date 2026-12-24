@@ -4,12 +4,13 @@ mod agent_session_openings;
 pub(crate) mod provider_registry;
 
 pub(crate) use agent_session::{
-    derive_agent_session_operations, AgentSession, AgentSessionAvailability,
-    AgentSessionInitialInstructionOutcome, AgentSessionInstructionError, AgentSessionLifecycle,
-    AgentSessionLifecycleEvent, AgentSessionMutationOutcome, AgentSessionOpenAction,
-    AgentSessionOperations, AgentSessionProcessAction, AgentSessionProcessExitOutcome,
-    AgentSessionRecoveryResult, AgentSessionRemovalAuthorization, AgentSessionTreeLocation,
-    AgentSessionTreeLocationError, AuthorizedResume, ContinuationDelivery, ManagedPtyPresence,
+    derive_agent_session_operations, AbnormalExitBeforeConversation, AgentSession,
+    AgentSessionAvailability, AgentSessionInitialInstructionOutcome, AgentSessionInstructionError,
+    AgentSessionLifecycle, AgentSessionLifecycleEvent, AgentSessionMutationOutcome,
+    AgentSessionOpenAction, AgentSessionOperations, AgentSessionProcessAction,
+    AgentSessionProcessExitOutcome, AgentSessionRecoveryResult, AgentSessionRemovalAuthorization,
+    AgentSessionTreeLocation, AgentSessionTreeLocationError, AuthorizedResume,
+    ContinuationDelivery, ManagedPtyPresence,
 };
 pub(crate) use agent_session_openings::{
     AgentSessionAccess, AgentSessionOpeningTrial, AgentSessionOpenings, AgentSessionWithheldExit,

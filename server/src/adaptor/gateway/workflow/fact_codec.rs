@@ -12,6 +12,12 @@ pub enum NodeFactDecodeError {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct StoredRestartCount {
+    count: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct StoredArchiveFact {
     archived_at: f64,
 }
@@ -116,6 +122,7 @@ pub fn event_type(fact: &NodeFact) -> &'static str {
         NodeFact::ArtifactProduced(_) => "artifact_produced",
         NodeFact::ApprovalGranted(_) => "approval_granted",
         NodeFact::RetryRequested => "retry_requested",
+        NodeFact::AbnormalExitRestartCounted(_) => "abnormal_exit_restart_counted",
         NodeFact::ResumeRequested => "resume_requested",
         NodeFact::StandaloneSessionNodeCompleted => "standalone_session_node_completed",
         NodeFact::ExecutionCompleted => "execution_completed",
@@ -155,6 +162,9 @@ pub fn encode_detail(fact: &NodeFact) -> Result<String, serde_json::Error> {
         | NodeFact::RetryRequested
         | NodeFact::ResumeRequested
         | NodeFact::RestoreRequested => Ok("{}".to_string()),
+        NodeFact::AbnormalExitRestartCounted(count) => {
+            serde_json::to_string(&StoredRestartCount { count: count.get() })
+        }
     }
 }
 
@@ -225,6 +235,15 @@ pub fn decode(event_type: &str, detail: &str) -> Result<NodeFact, NodeFactDecode
         }
         "artifact_produced" => parse(event_type, detail).map(NodeFact::ArtifactProduced),
         "approval_granted" => parse(event_type, detail).map(NodeFact::ApprovalGranted),
+        "abnormal_exit_restart_counted" => {
+            let stored: StoredRestartCount = parse(event_type, detail)?;
+            crate::domain::workflow::value_objects::AbnormalExitRestartCount::new(stored.count)
+                .map(NodeFact::AbnormalExitRestartCounted)
+                .ok_or_else(|| NodeFactDecodeError::DetailMismatch {
+                    event_type: event_type.into(),
+                    reason: format!("invalid restart count: {}", stored.count),
+                })
+        }
         "retry_requested" => empty(event_type, detail).map(|()| NodeFact::RetryRequested),
         "resume_requested" => empty(event_type, detail).map(|()| NodeFact::ResumeRequested),
         "standalone_session_node_completed" => {
