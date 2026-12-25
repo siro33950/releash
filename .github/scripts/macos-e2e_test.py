@@ -98,6 +98,26 @@ class DestinationTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, 'tart clone'):
                 self.run_main(home)
 
+    def test_VM実行_結果を回収できなければテストが成功しても失敗で終わりVMを止める(self):
+        for tests, collected, expected in [(0, 2, 2), (65, 2, 65), (0, 0, 0)]:
+            with self.subTest(tests=tests, collected=collected), tempfile.TemporaryDirectory() as directory:
+                # Given
+                commands = []
+                def execute(command, **_kwargs):
+                    commands.append(command)
+                    status = {'xcodebuild': tests, 'tar': collected}.get(command[3] if len(command) > 3 else '', 0)
+                    return subprocess.CompletedProcess(command, status)
+                # When
+                with patch.object(module, 'pack', return_value=Path('E2E.xctestrun')), \
+                        patch.object(module, 'wait_for_vm'), patch.object(module.subprocess, 'Popen'), \
+                        patch.object(module, 'run'), patch.object(module.shutil, 'move') as move, \
+                        patch.object(module.subprocess, 'run', side_effect=execute):
+                    status = module.vm_test(Path(directory), [], Path(directory) / 'Tests.xcresult')
+                # Then
+                self.assertEqual(status, expected)
+                self.assertEqual(move.called, collected == 0)
+                self.assertEqual(commands[-1], ['tart', 'stop', module.VM])
+
 
 if __name__ == '__main__':
     unittest.main()

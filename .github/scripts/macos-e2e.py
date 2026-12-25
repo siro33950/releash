@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import tomllib
@@ -185,9 +186,12 @@ def vm_test(root, options, result):
                   'sh', str(root), f'{VM_SHARE}/products.tar', check=True)
             status = guest('xcodebuild', 'test-without-building', '-xctestrun', str(xctestrun),
                            *options, '-resultBundlePath', '/tmp/Tests.xcresult').returncode
-            if guest('tar', '-cf', f'{VM_SHARE}/result.tar', '-C', '/tmp', 'Tests.xcresult').returncode == 0:
-                run(['tar', '-xf', f'{share}/result.tar', '-C', share], root)
-                shutil.move(f'{share}/Tests.xcresult', result)
+            collected = guest('tar', '-cf', f'{VM_SHARE}/result.tar', '-C', '/tmp', 'Tests.xcresult').returncode
+            if collected != 0:
+                print(f'Failed to collect Tests.xcresult from VM {VM}', file=sys.stderr, flush=True)
+                return status or collected
+            run(['tar', '-xf', f'{share}/result.tar', '-C', share], root)
+            shutil.move(f'{share}/Tests.xcresult', result)
             return status
         finally:
             subprocess.run(['tart', 'stop', VM])
