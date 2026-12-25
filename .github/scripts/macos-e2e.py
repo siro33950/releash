@@ -10,10 +10,18 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 LOCK = Path(tempfile.gettempdir()) / f'releash-macos-e2e-{os.getuid()}.lock'
+VM = 'releash-e2e'
+VM_SHARE = '/Volumes/My Shared Files/e2e'
+VM_SETUP = f'''E2E 用の VM {VM} が {{home}} にありません。次のコマンドで作成してください（取得は約 70 GB）。
+  brew install openai/tools/tart
+  tart clone ghcr.io/cirruslabs/macos-golden-gate-xcode:27.3 {VM}
+  tart set {VM} --cpu 8 --memory 16384 --display 1920x1080
+VM を別の場所に置いている場合は TART_HOME を指定してください。手元の画面で実行する場合は --host を付けてください。'''
 _spec = importlib.util.spec_from_file_location('macos_helpers', Path(__file__).with_name('macos-helpers.py'))
 helpers = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(helpers)
@@ -126,43 +134,114 @@ def monitored_test(command, macos, require_production):
     return status
 
 
-def execute(root, tests, result, require_production=False, retry=False):
+def require_vm():
+    # tart list / get leak kernel memory on macOS 27 with stopped ASIF disks, so look at the directory instead.
+    home = Path(os.environ.get('TART_HOME') or Path.home() / '.tart')
+    if not (home / 'vms' / VM).is_dir():
+        raise SystemExit(VM_SETUP.format(home=home))
+
+
+def pack(root, archive):
+    products = root / 'clients/macos/.build/E2EDerivedData/Build/Products'
+    xctestrun = max(products.glob('ReleashE2E_*.xctestrun'), key=lambda path: path.stat().st_mtime)
+    build = root / 'clients/macos/.build'
+    fixture = Path(json.loads((build / 'agent-tui-fixture.json').read_text())['executable'])
+    # The daemon outside the app reads server/../workflows, so server/ has to exist in the VM too.
+    paths = [xctestrun, products / 'Debug', build / 'Helpers/Debug', build / 'Helpers/Update',
+             build / 'agent-tui-fixture.json', fixture, root / 'workflows', root / 'server/Cargo.toml']
+    run(['tar', '--no-xattrs', '--exclude', '*.dSYM', '--exclude', '*.o', '--exclude', '*.swiftmodule',
+         '-cf', str(archive), '-C', '/', *[str(path.relative_to('/')) for path in paths]], root)
+    return xctestrun
+
+
+def wait_for_vm(process):
+    # The GUI login finishes after the guest agent starts answering.
+    ready = ['tart', 'exec', VM, 'sh', '-c', f'launchctl print gui/$(id -u) >/dev/null && test -d "{VM_SHARE}"']
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise RuntimeError(f'VM {VM} exited during startup')
+        try:
+            if subprocess.run(ready, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30).returncode == 0:
+                return
+        except subprocess.TimeoutExpired:
+            pass
+        time.sleep(1)
+    raise RuntimeError(f'VM {VM} did not become ready within 180 seconds')
+
+
+def vm_test(root, options, result):
+    def guest(*command, **kwargs):
+        return subprocess.run(['tart', 'exec', VM, *command], **kwargs)
+
+    with tempfile.TemporaryDirectory(prefix='releash-e2e-vm-') as share:
+        xctestrun = pack(root, Path(share) / 'products.tar')
+        vm = subprocess.Popen(['tart', 'run', VM, '--no-graphics', '--no-audio', '--no-clipboard',
+                               f'--dir=e2e:{share}'], cwd=root)
+        try:
+            wait_for_vm(vm)
+            # Files are unpacked to the same absolute path as on this Mac because the test bundle embeds it.
+            guest('sudo', 'sh', '-c', 'rm -rf "$1" /tmp/Tests.xcresult && tar -xf "$2" -C / && chown -R admin "$1"',
+                  'sh', str(root), f'{VM_SHARE}/products.tar', check=True)
+            status = guest('xcodebuild', 'test-without-building', '-xctestrun', str(xctestrun),
+                           *options, '-resultBundlePath', '/tmp/Tests.xcresult').returncode
+            if guest('tar', '-cf', f'{VM_SHARE}/result.tar', '-C', '/tmp', 'Tests.xcresult').returncode == 0:
+                run(['tar', '-xf', f'{share}/result.tar', '-C', share], root)
+                shutil.move(f'{share}/Tests.xcresult', result)
+            return status
+        finally:
+            subprocess.run(['tart', 'stop', VM])
+            vm.wait()
+
+
+def execute(root, tests, result, host=False, require_production=False, retry=False):
     macos = root / 'clients/macos'
     run(['swift', 'run', '--package-path', 'BuildTools', 'xcodegen', 'generate'], macos)
     base = ['xcodebuild', '-project', 'Releash.xcodeproj', '-scheme', 'ReleashE2E',
             '-clonedSourcePackagesDirPath', '.build/SourcePackages']
     run([*base, '-resolvePackageDependencies', '-onlyUsePackageVersionsFromResolvedFile'], macos)
-    command = [*base, '-configuration', 'Debug', '-destination', 'platform=macOS',
-               '-derivedDataPath', '.build/E2EDerivedData', '-disableAutomaticPackageResolution', '-skipPackagePluginValidation',
-               '-parallel-testing-enabled', 'NO', '-test-timeouts-enabled', 'YES',
+    build = [*base, '-configuration', 'Debug', '-derivedDataPath', '.build/E2EDerivedData',
+             '-disableAutomaticPackageResolution', '-skipPackagePluginValidation', 'CODE_SIGNING_ALLOWED=YES']
+    destination = ['-destination', 'platform=macOS']
+    options = [*destination, '-parallel-testing-enabled', 'NO', '-test-timeouts-enabled', 'YES',
                '-default-test-execution-time-allowance', '60',
-               '-maximum-test-execution-time-allowance', '300', '-resultBundlePath', str(result),
-               'CODE_SIGNING_ALLOWED=YES', 'test']
+               '-maximum-test-execution-time-allowance', '300']
     if retry:
-        command.extend(['-retry-tests-on-failure', '-test-iterations', '2',
+        options.extend(['-retry-tests-on-failure', '-test-iterations', '2',
                         '-test-repetition-relaunch-enabled', 'YES'])
-    command.extend(f'-only-testing:{test}' for test in tests)
-    return monitored_test(command, macos, require_production)
+    options.extend(f'-only-testing:{test}' for test in tests)
+    if host:
+        return monitored_test([*build, *options, '-resultBundlePath', str(result), 'test'], macos, require_production)
+    if result.exists():
+        raise SystemExit(f'Result bundle already exists: {result}')
+    # The VM has no signing certificate, and the update tests sign again with the identity of the built app.
+    run([*build, *destination, 'CODE_SIGN_IDENTITY=-', 'CODE_SIGN_STYLE=Manual', 'DEVELOPMENT_TEAM=',
+         'build-for-testing'], macos)
+    return vm_test(root, options, result)
 
 
 def main(args):
-    # All checkouts share this lock because XCUITest needs the foreground application.
+    host = args.host or args.verify_production
+    if not host:
+        require_vm()
+    # All checkouts share this lock because XCUITest needs the foreground application and there is one VM.
     with open(LOCK, 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if args.result_bundle:
             result = args.result_bundle.resolve()
             result.parent.mkdir(parents=True, exist_ok=True)
-            return execute(ROOT, args.test, result, args.verify_production, args.retry)
+            return execute(ROOT, args.test, result, host, args.verify_production, args.retry)
         with tempfile.TemporaryDirectory(prefix='releash-e2e-result-') as directory:
-            return execute(ROOT, args.test, Path(directory) / 'Tests.xcresult', args.verify_production, args.retry)
+            return execute(ROOT, args.test, Path(directory) / 'Tests.xcresult', host, args.verify_production, args.retry)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--result-bundle', type=Path, help='Preserve the xcresult at this path')
+    parser.add_argument('--host', action='store_true', help='Run on this Mac instead of the VM; occupies the screen')
     parser.add_argument('--retry', action='store_true', help='Retry failed tests once')
     parser.add_argument('--build-fixture', action='store_true')
-    parser.add_argument('--verify-production', action='store_true', help='Require a running production app and server and verify they survive E2E')
+    parser.add_argument('--verify-production', action='store_true', help='Run on this Mac, require a running production app and server and verify they survive E2E')
     parser.add_argument('--test', action='append', default=[], help='Xcode target/class/method; omit for all regression tests')
     args = parser.parse_args()
     if args.build_fixture:

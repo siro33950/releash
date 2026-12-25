@@ -210,9 +210,9 @@ final class WorkbenchTests: XCTestCase {
     let open = app.menuButtons["開く"].firstMatch
     XCTAssertTrue(open.waitForExistence(timeout: 30))
     open.click()
-    app.menuItems["Terminal"].click()
+    open.menuItems["Terminal"].click()
     open.click()
-    app.menuItems["Terminal"].click()
+    open.menuItems["Terminal"].click()
     let tab = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Terminal "))
       .firstMatch
     XCTAssertTrue(tab.waitForExistence(timeout: 10))
@@ -232,7 +232,7 @@ final class WorkbenchTests: XCTestCase {
     let source = app.scrollViews.containing(.button, identifier: terminalTitle)
       .menuButtons["開く"].firstMatch
     source.click()
-    app.menuItems["Terminal"].click()
+    source.menuItems["Terminal"].click()
     moved.click()
     moved.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
       .click(
@@ -286,7 +286,7 @@ extension WorkbenchTests {
       return
     }
     open.click()
-    let item = app.menuItems["Terminal"]
+    let item = open.menuItems["Terminal"]
     guard item.waitForExistence(timeout: 10), item.isHittable else {
       XCTFail("Terminalメニューを選択できません")
       return

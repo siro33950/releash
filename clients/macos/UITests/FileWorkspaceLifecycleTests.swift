@@ -84,8 +84,9 @@ final class FileWorkspaceLifecycleTests: XCTestCase {
     // Given
     try await prepareFileWorkspace("file-menu-next")
     for _ in 0..<2 {
-      app.menuButtons["開く"].firstMatch.click()
-      app.menuItems["Terminal"].click()
+      let open = app.menuButtons["開く"].firstMatch
+      open.click()
+      open.menuItems["Terminal"].click()
     }
     try await selectFirstFileTab()
     app.buttons["Terminal 1"].firstMatch.click()
