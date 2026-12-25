@@ -59,16 +59,14 @@ impl Metadata {
         Ok(())
     }
 
-    /// 今のメタ情報に、1 回の操作で書いたメタ情報を反映した後のメタ情報を返す。
+    /// 今のメタ情報に、1 回の操作で書いたメタ情報を反映する。
     ///
     /// 今のメタ情報に無いキーは足し、すでにあるキーの値は書いた値に置き換える。
-    /// 書かなかったキーの値は変えない。自身と `written` は変えない。
-    pub(crate) fn merged(&self, written: &Metadata) -> Metadata {
-        let mut merged = self.clone();
+    /// 書かなかったキーの値は変えない。
+    pub(crate) fn apply(&mut self, written: &Metadata) {
         for (key, value) in &written.0 {
-            merged.0.insert(key.clone(), value.clone());
+            self.0.insert(key.clone(), value.clone());
         }
-        merged
     }
 
     /// 一覧を絞り込む指定に一致するかを判定する。

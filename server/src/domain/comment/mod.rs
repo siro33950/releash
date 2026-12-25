@@ -390,9 +390,7 @@ impl ThreadAccumulator {
                 at,
                 ..
             } => {
-                if metadata.iter().next().is_some() {
-                    self.metadata = self.metadata.merged(metadata);
-                }
+                self.metadata.apply(metadata);
                 self.comments.push(Comment {
                     id: comment_id.clone(),
                     thread_id: thread_id.clone(),

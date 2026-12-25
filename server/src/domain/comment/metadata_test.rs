@@ -17,24 +17,25 @@ fn test_メタ情報_同じキーは最後の値を採り指定したキーだ�
     .into_iter()
     .collect();
     // When
-    let merged = current.merged(&written);
+    let mut applied = current.clone();
+    applied.apply(&written);
     // Then
     assert_eq!(
         current.iter().collect::<Vec<_>>(),
         [("a", &Integer(3)), ("b", &Boolean(true))]
     );
     assert_eq!(
-        merged.iter().collect::<Vec<_>>(),
+        applied.iter().collect::<Vec<_>>(),
         [
             ("a", &Text("3".into())),
             ("b", &Boolean(true)),
             ("c", &Integer(i64::MIN))
         ]
     );
-    assert!(merged.satisfies(&written));
-    assert!(!merged.satisfies(&current));
-    assert!(!written.satisfies(&merged));
-    assert!(merged.satisfies(&Metadata::default()));
+    assert!(applied.satisfies(&written));
+    assert!(!applied.satisfies(&current));
+    assert!(!written.satisfies(&applied));
+    assert!(applied.satisfies(&Metadata::default()));
 }
 
 #[test]
