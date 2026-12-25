@@ -66,14 +66,51 @@ final class SettingsWorkflowsTests: XCTestCase {
     payload = .init()
     payload.workflows.items = []
     try http.publish(payload, target: "workflows")
+    model.selectWorktree("/repo/a")
     try await eventually { model.workflowNames == ["01_author-spec", "broken", "builtin-flow"] }
     payload = .init()
     payload.workflowNames.items = ["new"]
-    try http.publish(payload, target: "workflow-names")
+    try http.publish(payload, target: "workflow-names", args: ["/repo/a"])
     try await eventually { model.workflowNames == ["new"] }
     XCTAssertEqual(state.workflows, saved)
     state.subscribe(model)
     try await eventually { state.workflows.items.isEmpty }
+    state.unsubscribe(model)
+    await model.stop()
+  }
+
+  @MainActor func test_対象の切替_購読とエディタにworktreeを渡し信用はリポジトリに記録する() async throws {
+    // Given
+    let http = TestHTTPClient()
+    let model = try await testModel(http)
+    let state = WorkflowsSettingsState()
+    state.worktree = "/repo/a"
+    // When
+    state.subscribe(model)
+    state.selectWorkflow("test", model)
+    state.selectFacet("policy", "guide", model)
+    await state.openWorkflow("test", model)
+    await state.openFacet("guide", model)
+    try await model.decideRepositoryTrust("/repo", trusted: false)
+    // Then
+    try await eventually {
+      http.state.withLock { state in
+        ["workflows", "diagnostics", "workflow", "facet"].allSatisfy { target in
+          state.subscriptions.contains { $0.target == target && $0.args.last == "/repo/a" }
+        }
+      }
+    }
+    let workflow = try Releash_Client_V1_OpenWorkflowInEditorRequest(
+      serializedBytes: XCTUnwrap(http.requests("OpenWorkflowInEditor").last?.message))
+    let facet = try Releash_Client_V1_OpenFacetInEditorRequest(
+      serializedBytes: XCTUnwrap(http.requests("OpenFacetInEditor").last?.message))
+    let decision = try Releash_Client_V1_DecideRepositoryTrustRequest(
+      serializedBytes: XCTUnwrap(http.requests("DecideRepositoryTrust").last?.message))
+    XCTAssertEqual(workflow.worktreePath, "/repo/a")
+    XCTAssertEqual(facet.worktreePath, "/repo/a")
+    XCTAssertEqual(decision.repoPath, "/repo")
+    XCTAssertTrue(decision.hasTrusted)
+    XCTAssertFalse(decision.trusted)
     state.unsubscribe(model)
     await model.stop()
   }

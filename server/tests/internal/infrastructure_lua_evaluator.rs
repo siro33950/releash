@@ -15,15 +15,27 @@ pub(crate) mod tests {
     use releashd::test_support::integration::platform::MAX_TABLE_ELEMENTS;
     use std::collections::BTreeMap;
     use std::fs;
-    use std::path::Path;
+    use std::path::PathBuf;
     use tempfile::TempDir;
 
     #[derive(Debug, Default)]
     struct TestHost {
+        base: PathBuf,
         calls: Vec<(u32, LuaSourceLocation)>,
     }
 
     impl LuaHost for TestHost {
+        fn module_paths(
+            &self,
+            name: &str,
+        ) -> Result<Vec<(std::path::PathBuf, std::path::PathBuf)>, String> {
+            let name = releashd::test_support::integration::workflow::LuaModuleName::new(name)
+                .map_err(|e| e.to_string())?;
+            Ok(vec![(
+                self.base.clone(),
+                self.base.join(name.relative_path()),
+            )])
+        }
         fn module(&self, name: &str) -> Result<Option<LuaModule>, String> {
             Ok((name == "test").then(|| LuaModule {
                 members: BTreeMap::from([("value".to_string(), LuaModuleValue::Function(1))]),
@@ -55,24 +67,18 @@ pub(crate) mod tests {
         }
     }
 
-    fn request<'a>(dir: &'a Path, source: &'a str) -> LuaEvaluationRequest<'a> {
+    fn request(source: &str) -> LuaEvaluationRequest<'_> {
         LuaEvaluationRequest {
             source_name: "main.lua",
             source,
-            workflows_dir: dir,
             limits: LuaLimits::default(),
         }
     }
 
     #[test]
     pub fn test_lua評価_許可moduleを呼び出して呼出位置を返す() {
-        let dir = TempDir::new().unwrap();
-
         let result = evaluate(
-            request(
-                dir.path(),
-                "local test = require('test')\nreturn test.value('ok')",
-            ),
+            request("local test = require('test')\nreturn test.value('ok')"),
             TestHost::default(),
         )
         .unwrap();
@@ -84,10 +90,9 @@ pub(crate) mod tests {
 
     #[test]
     pub fn test_lua評価_標準外部ioと動的loadを公開しない() {
-        let dir = TempDir::new().unwrap();
         let source = "return { io = io, os = os, package = package, load = load, print = print, pairs = pairs, next = next, collectgarbage = collectgarbage, tostring = tostring, random = math.random }";
 
-        let result = evaluate(request(dir.path(), source), TestHost::default()).unwrap();
+        let result = evaluate(request(source), TestHost::default()).unwrap();
         let LuaData::Table(table) = result.value else {
             panic!("table expected");
         };
@@ -97,10 +102,8 @@ pub(crate) mod tests {
 
     #[test]
     pub fn test_lua評価_循環参照するtableを拒否する() {
-        let dir = TempDir::new().unwrap();
-
         let error = evaluate(
-            request(dir.path(), "local t = {}\nt.self = t\nreturn t"),
+            request("local t = {}\nt.self = t\nreturn t"),
             TestHost::default(),
         )
         .unwrap_err();
@@ -111,13 +114,12 @@ pub(crate) mod tests {
 
     #[test]
     pub fn test_lua評価_table入れ子の上限を超えたら拒否する() {
-        let dir = TempDir::new().unwrap();
         let source = format!(
             "local t = {{}}\nfor _ = 1, {} do t = {{ inner = t }} end\nreturn t",
             MAX_TABLE_DEPTH + 1
         );
 
-        let error = evaluate(request(dir.path(), &source), TestHost::default()).unwrap_err();
+        let error = evaluate(request(&source), TestHost::default()).unwrap_err();
 
         assert_eq!(error.kind, LuaFailureKind::Evaluation);
         assert!(error.message.contains("nesting exceeded"));
@@ -125,13 +127,12 @@ pub(crate) mod tests {
 
     #[test]
     pub fn test_lua評価_table要素数の上限を超えたら拒否する() {
-        let dir = TempDir::new().unwrap();
         let source = format!(
             "local t = {{}}\nfor i = 1, {} do t[i] = i end\nreturn t",
             MAX_TABLE_ELEMENTS + 1
         );
 
-        let error = evaluate(request(dir.path(), &source), TestHost::default()).unwrap_err();
+        let error = evaluate(request(&source), TestHost::default()).unwrap_err();
 
         assert_eq!(error.kind, LuaFailureKind::Evaluation);
         assert!(error.message.contains("exceeded the limit"));
@@ -139,8 +140,7 @@ pub(crate) mod tests {
 
     #[test]
     pub fn test_lua評価_命令上限で終了しない定義を打ち切る() {
-        let dir = TempDir::new().unwrap();
-        let mut request = request(dir.path(), "while true do end");
+        let mut request = request("while true do end");
         request.limits.instructions = 20_000;
 
         let error = evaluate(request, TestHost::default()).unwrap_err();
@@ -151,12 +151,11 @@ pub(crate) mod tests {
 
     #[test]
     pub fn test_lua評価_メモリ上限で過大な定義だけを打ち切る() {
-        let dir = TempDir::new().unwrap();
-        let mut oversized = request(dir.path(), "return string.rep('x', 16777216)");
+        let mut oversized = request("return string.rep('x', 16777216)");
         oversized.limits.memory_bytes = 4 * 1024 * 1024;
 
         let error = evaluate(oversized, TestHost::default()).unwrap_err();
-        let following = evaluate(request(dir.path(), "return true"), TestHost::default()).unwrap();
+        let following = evaluate(request("return true"), TestHost::default()).unwrap();
 
         assert_eq!(error.kind, LuaFailureKind::Evaluation);
         assert!(error.message.contains("memory limit"));
@@ -174,10 +173,12 @@ pub(crate) mod tests {
 
         let result = evaluate(
             request(
-                dir.path(),
                 "local a = require('part')\nlocal b = require('part')\nreturn { a(), b(), a == b }",
             ),
-            TestHost::default(),
+            TestHost {
+                base: dir.path().into(),
+                ..Default::default()
+            },
         )
         .unwrap();
         let LuaData::Table(table) = result.value else {
@@ -206,11 +207,11 @@ pub(crate) mod tests {
 
         // When
         let result = evaluate(
-            request(
-                dir.path(),
-                "local parts = require('parts')\nreturn parts.made",
-            ),
-            TestHost::default(),
+            request("local parts = require('parts')\nreturn parts.made"),
+            TestHost {
+                base: dir.path().into(),
+                ..Default::default()
+            },
         )
         .unwrap();
 
@@ -232,8 +233,11 @@ pub(crate) mod tests {
         fs::write(dir.path().join("b.lua"), "return require('a')").unwrap();
 
         let error = evaluate(
-            request(dir.path(), "return require('a')"),
-            TestHost::default(),
+            request("return require('a')"),
+            TestHost {
+                base: dir.path().into(),
+                ..Default::default()
+            },
         )
         .unwrap_err();
 
@@ -244,13 +248,8 @@ pub(crate) mod tests {
 
     #[test]
     pub fn test_lua評価_requireのpath走査を拒否する() {
-        let dir = TempDir::new().unwrap();
-
-        let error = evaluate(
-            request(dir.path(), "return require('../outside')"),
-            TestHost::default(),
-        )
-        .unwrap_err();
+        let error =
+            evaluate(request("return require('../outside')"), TestHost::default()).unwrap_err();
 
         assert_eq!(error.kind, LuaFailureKind::Require);
         assert!(error.message.contains("invalid require module name"));
@@ -268,8 +267,11 @@ pub(crate) mod tests {
         symlink(&outside_module, workflows.path().join("escape.lua")).unwrap();
 
         let error = evaluate(
-            request(workflows.path(), "return require('escape')"),
-            TestHost::default(),
+            request("return require('escape')"),
+            TestHost {
+                base: workflows.path().into(),
+                ..Default::default()
+            },
         )
         .unwrap_err();
 
@@ -279,13 +281,8 @@ pub(crate) mod tests {
 
     #[test]
     pub fn test_lua評価_構文エラーをsourceと行番号付きで返す() {
-        let dir = TempDir::new().unwrap();
-
-        let error = evaluate(
-            request(dir.path(), "local ok = true\nreturn )"),
-            TestHost::default(),
-        )
-        .unwrap_err();
+        let error =
+            evaluate(request("local ok = true\nreturn )"), TestHost::default()).unwrap_err();
 
         assert_eq!(error.kind, LuaFailureKind::Syntax);
         assert_eq!(error.location.unwrap().line, 2);
@@ -298,8 +295,11 @@ pub(crate) mod tests {
         fs::write(&module, "local ok = true\nreturn )").unwrap();
 
         let error = evaluate(
-            request(dir.path(), "return require('broken')"),
-            TestHost::default(),
+            request("return require('broken')"),
+            TestHost {
+                base: dir.path().into(),
+                ..Default::default()
+            },
         )
         .unwrap_err();
         let location = error.location.unwrap();

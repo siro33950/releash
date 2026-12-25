@@ -33,24 +33,24 @@ fn test_data_dir解決_明示指定と環境変数と既定の優先順() {
 fn test_workflow保存先_指定されたディレクトリを使い空指定は既定へ戻る() {
     // Given
     let _lock = crate::test_support::TEST_ENV_LOCK.lock();
-    let expected = std::env::current_dir().unwrap().join("default/workflows");
+
     let _empty = crate::test_support::EnvVarGuard::set_value("RELEASH_WORKFLOWS_DIR", "");
     // When / Then
-    assert_eq!(resolve_workflows_dir(expected.clone()).unwrap(), expected);
+    assert_eq!(specified_workflows_dir().unwrap(), None);
     let _relative =
         crate::test_support::EnvVarGuard::set_value("RELEASH_WORKFLOWS_DIR", "custom/workflows");
     assert_eq!(
-        resolve_workflows_dir(expected.clone()).unwrap(),
+        specified_workflows_dir().unwrap().unwrap(),
         std::env::current_dir().unwrap().join("custom/workflows")
     );
     let _directory =
         crate::test_support::EnvVarGuard::set_value("RELEASH_WORKFLOWS_DIR", "/isolated/workflows");
     assert_eq!(
-        resolve_workflows_dir(expected.clone()).unwrap(),
+        specified_workflows_dir().unwrap().unwrap(),
         PathBuf::from("/isolated/workflows")
     );
     std::env::remove_var("RELEASH_WORKFLOWS_DIR");
-    assert_eq!(resolve_workflows_dir(expected.clone()).unwrap(), expected);
+    assert_eq!(specified_workflows_dir().unwrap(), None);
 }
 
 #[test]

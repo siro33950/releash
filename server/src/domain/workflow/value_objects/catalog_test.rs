@@ -3,9 +3,11 @@ use crate::domain::workflow::{DefinitionOrigins, DiagnosticsDirectory, WorkflowD
 #[test]
 fn test_目録_重複した利用者定義で同梱定義を隠し指定時は利用者分だけを診断する() {
     // Given
-    let [user, builtin] =
+    let [user, builtin]: [_; 2] =
         DefinitionOrigins::new(WorkflowDirectory::new("/user".into()), "/builtin".into())
-            .directories();
+            .directories()
+            .try_into()
+            .unwrap();
     let catalog = WorkflowCatalog::new(vec![
         builtin.child("a.yml").unwrap(),
         builtin.child("b.lua").unwrap(),
@@ -40,9 +42,11 @@ fn test_目録_重複した利用者定義で同梱定義を隠し指定時は�
 #[test]
 fn test_目録_先頭の記号を拒否し数字を許す() {
     // Given
-    let [user, _] =
+    let [user, _]: [_; 2] =
         DefinitionOrigins::new(WorkflowDirectory::new("/user".into()), "/builtin".into())
-            .directories();
+            .directories()
+            .try_into()
+            .unwrap();
     // When
     let catalog = WorkflowCatalog::new(
         [

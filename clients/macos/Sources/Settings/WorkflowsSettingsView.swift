@@ -10,6 +10,10 @@ private func fileNames(_ files: [Releash_Client_V1_OriginFile]) -> String {
   files.map(\.path).joined(separator: ", ")
 }
 
+private func layerFiles(_ files: [Releash_Client_V1_OriginFile]) -> String {
+  files.map { "\(String(describing: $0.origin)) の \($0.path)" }.joined(separator: ", ")
+}
+
 private enum WorkflowSettingsRoute: Hashable {
   case workflow(String)
   case facet(String, String)
@@ -19,12 +23,23 @@ struct WorkflowsSettingsView: View {
   var model: AppModel
   @State var state = WorkflowsSettingsState()
   @State private var path: [WorkflowSettingsRoute] = []
+  @State private var selected: String?
   @State private var mode = "定義"
   @State private var kind = "policy"
 
   var body: some View {
     NavigationStack(path: $path) {
       VStack {
+        Picker("Worktree", selection: $selected) {
+          Text("選択なし").tag(String?.none)
+          ForEach(model.repositories.flatMap(\.worktrees.items), id: \.path) { tree in
+            Text(tree.path).tag(Optional(tree.path))
+          }
+        }
+        .accessibilityIdentifier("settings-workflows-worktree")
+        ForEach(state.diagnostics.items.items.filter { !$0.hasFile }, id: \.message) { item in
+          Text(item.message)
+        }
         Picker("表示", selection: $mode) {
           Text("定義").tag("定義")
           Text("Facet").tag("Facet")
@@ -48,7 +63,7 @@ struct WorkflowsSettingsView: View {
                     Text(String(describing: workflow.origin))
                     Text(fileNames(workflow.files))
                     if workflow.duplicated { Text("名前が重複") }
-                    if !workflow.hiddenBy.isEmpty { Text("優先: \(fileNames(workflow.hiddenBy))") }
+                    if !workflow.hiddenBy.isEmpty { Text("優先: \(layerFiles(workflow.hiddenBy))") }
                     if workflow.isRunning { Text("実行中") }
                     DiagnosticCounts(
                       summary: state.diagnostics.workflows.first {
@@ -68,7 +83,7 @@ struct WorkflowsSettingsView: View {
                   HStack {
                     Text(facet.kind)
                     Text(String(describing: facet.origin))
-                    if facet.hasHidden { Text("builtin の \(facet.hidden.path) より優先") }
+                    if !facet.hiddenFiles.isEmpty { Text("\(layerFiles(facet.hiddenFiles)) より優先") }
                     DiagnosticCounts(
                       summary: state.diagnostics.facets.first {
                         $0.kind == facet.kind && $0.path == facet.path
@@ -92,9 +107,11 @@ struct WorkflowsSettingsView: View {
       .navigationDestination(for: WorkflowSettingsRoute.self) { route in
         switch route {
         case .workflow(let name):
-          WorkflowSettingsDetail(model: model, name: name, back: { path.removeAll() })
+          WorkflowSettingsDetail(
+            model: model, worktree: selected, name: name, back: { path.removeAll() })
         case .facet(let kind, let key):
-          FacetSettingsDetail(model: model, kind: kind, key: key, back: { path.removeAll() })
+          FacetSettingsDetail(
+            model: model, worktree: selected, kind: kind, key: key, back: { path.removeAll() })
         }
       }
     }
@@ -102,6 +119,18 @@ struct WorkflowsSettingsView: View {
       state.subscribe(model)
     }
     .onDisappear { state.unsubscribe(model) }
+    .modifier(RepositoryTrustPrompt(model: model, worktree: selected))
+    .onChange(of: model.repositories.flatMap(\.worktrees.items).map(\.path)) { _, paths in
+      if let selected, !paths.contains(selected) { self.selected = nil }
+    }
+    .onChange(of: selected) { _, value in
+      path.removeAll()
+      state.unsubscribe(model)
+      state = WorkflowsSettingsState()
+      state.worktree = value
+      state.subscribe(model)
+      state.selectFacetKind(mode == "Facet" ? kind : nil, model)
+    }
     .onChange(of: mode == "Facet" ? kind : nil, initial: true) { _, value in
       state.selectFacetKind(value, model)
     }
@@ -110,6 +139,7 @@ struct WorkflowsSettingsView: View {
 
 private struct WorkflowSettingsDetail: View {
   var model: AppModel
+  let worktree: String?
   let name: String
   let back: () -> Void
   @State private var state = WorkflowsSettingsState()
@@ -117,7 +147,7 @@ private struct WorkflowSettingsDetail: View {
   var body: some View {
     VStack(spacing: 0) {
       SettingsDetailHeader(title: name, back: back) {
-        if state.workflow?.hasValue == true && state.workflow?.value.origin == .user {
+        if state.workflow?.value.canOpenInEditor == true {
           Button("外部エディタで開く") { Task { await state.openWorkflow(name, model) } }
             .disabled(!model.connected || state.saving.contains(.workflow))
             .accessibilityIdentifier("settings-open-workflow-in-editor")
@@ -143,6 +173,7 @@ private struct WorkflowSettingsDetail: View {
     }
     .navigationBarBackButtonHidden(true)
     .onAppear {
+      state.worktree = worktree
       state.selectWorkflow(name, model)
     }
     .onDisappear { state.unsubscribe(model) }
@@ -151,6 +182,7 @@ private struct WorkflowSettingsDetail: View {
 
 private struct FacetSettingsDetail: View {
   var model: AppModel
+  let worktree: String?
   let kind: String
   let key: String
   let back: () -> Void
@@ -159,7 +191,7 @@ private struct FacetSettingsDetail: View {
   var body: some View {
     VStack(spacing: 0) {
       SettingsDetailHeader(title: "\(kind) / \(key)", back: back) {
-        if state.facet?.origin == .user {
+        if state.facet?.canOpenInEditor == true {
           Button("外部エディタで開く") { Task { await state.openFacet(key, model) } }
             .disabled(!model.connected || state.saving.contains(.facet))
             .accessibilityIdentifier("settings-open-facet-in-editor")
@@ -196,6 +228,7 @@ private struct FacetSettingsDetail: View {
     }
     .navigationBarBackButtonHidden(true)
     .onAppear {
+      state.worktree = worktree
       state.subscribe(model)
       state.selectFacet(kind, key, model)
     }
@@ -310,6 +343,8 @@ private struct WorkflowDiagnostics: View {
 
 @Observable @MainActor final class WorkflowsSettingsState: SettingsSaving {
   enum Field { case workflow, facet, directory }
+  var worktree: String?
+  private var target: [String] { worktree.map { [$0] } ?? [] }
   var workflows = Releash_Client_V1_ListWorkflowSummaryDto()
   var workflow: Releash_Client_V1_NullableWorkflowDto?
   var facet: Releash_Client_V1_FacetDto?
@@ -323,10 +358,10 @@ private struct WorkflowDiagnostics: View {
   func subscribe(_ model: AppModel) {
     guard subscriptions.isEmpty else { return }
     subscriptions = [
-      model.subscribe("workflows") { [weak self] payload in
+      model.subscribe("workflows", target) { [weak self] payload in
         if case .workflows(let value) = payload.value { self?.workflows = value }
       },
-      model.subscribe("diagnostics") { [weak self] payload in
+      model.subscribe("diagnostics", target) { [weak self] payload in
         if case .diagnostics(let value) = payload.value { self?.diagnostics = value }
       },
     ]
@@ -335,7 +370,7 @@ private struct WorkflowDiagnostics: View {
   func selectWorkflow(_ name: String, _ model: AppModel) {
     if let id = workflowSubscription { model.unsubscribe(id) }
     workflow = nil
-    workflowSubscription = model.subscribe("workflow", [name]) { [weak self] payload in
+    workflowSubscription = model.subscribe("workflow", [name] + target) { [weak self] payload in
       if case .workflow(let value) = payload.value { self?.workflow = value }
     }
   }
@@ -343,7 +378,7 @@ private struct WorkflowDiagnostics: View {
   func selectFacet(_ kind: String, _ path: String, _ model: AppModel) {
     if let id = facetSubscription { model.unsubscribe(id) }
     facet = nil
-    facetSubscription = model.subscribe("facet", [kind, path]) { [weak self] payload in
+    facetSubscription = model.subscribe("facet", [kind, path] + target) { [weak self] payload in
       if case .facet(let value) = payload.value { self?.facet = value.hasValue ? value.value : nil }
     }
   }
@@ -353,7 +388,7 @@ private struct WorkflowDiagnostics: View {
     facets = .init()
     facetSubscription = nil
     guard let kind else { return }
-    facetSubscription = model.subscribe("facets", [kind]) { [weak self] payload in
+    facetSubscription = model.subscribe("facets", [kind] + target) { [weak self] payload in
       if case .facets(let value) = payload.value { self?.facets = value }
     }
   }
@@ -370,6 +405,7 @@ private struct WorkflowDiagnostics: View {
   func openWorkflow(_ name: String, _ model: AppModel) async {
     await saveSetting(.workflow, model) { client, headers in
       var request = Releash_Client_V1_OpenWorkflowInEditorRequest()
+      if let worktree { request.worktreePath = worktree }
       request.name = name
       _ = try await client.openWorkflowInEditor(request: request, headers: headers).result.get()
     }
@@ -378,6 +414,7 @@ private struct WorkflowDiagnostics: View {
   func openFacet(_ key: String, _ model: AppModel) async {
     await saveSetting(.facet, model) { client, headers in
       var request = Releash_Client_V1_OpenFacetInEditorRequest()
+      if let worktree { request.worktreePath = worktree }
       request.path = key
       _ = try await client.openFacetInEditor(request: request, headers: headers).result.get()
     }

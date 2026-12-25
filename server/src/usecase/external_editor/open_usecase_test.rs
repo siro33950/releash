@@ -20,6 +20,7 @@ impl AppConfigRepository for Settings {
             false,
             false,
             vec![],
+            Default::default(),
             self.0.lock().unwrap().clone()?,
             String::new(),
             TelemetryConfig {

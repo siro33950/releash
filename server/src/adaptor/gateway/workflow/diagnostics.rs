@@ -235,14 +235,30 @@ pub(super) fn diagnose_rendered(
     result
 }
 
+#[cfg(feature = "test-support")]
 pub fn diagnose_lua_workflow_source(
     source_name: &str,
     source: &str,
     workflows_dir: &Path,
     workflow_name_hint: Option<&str>,
 ) -> WorkflowSourceDiagnostics {
+    diagnose_layered_lua_workflow_source(
+        &lua::test_origins(workflows_dir),
+        source_name,
+        source,
+        workflows_dir,
+        workflow_name_hint,
+    )
+}
+pub(super) fn diagnose_layered_lua_workflow_source(
+    origins: &crate::domain::workflow::DefinitionOrigins,
+    source_name: &str,
+    source: &str,
+    workflows_dir: &Path,
+    workflow_name_hint: Option<&str>,
+) -> WorkflowSourceDiagnostics {
     let base = std::fs::canonicalize(workflows_dir).ok();
-    let loaded = match lua::render(source_name, source, workflows_dir, Default::default()) {
+    let loaded = match lua::render(source_name, source, origins, Default::default()) {
         Ok(loaded) => loaded,
         Err(error) => {
             let stage = DiagnosticStage::for_code(&error.code);

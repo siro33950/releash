@@ -199,12 +199,28 @@ impl SubscriptionTarget {
             ("review-session-thread-history", [id, thread]) => Ok(
                 Self::ReviewSessionThreadHistory((*id).into(), (*thread).into()),
             ),
-            ("workflows", []) => Ok(Self::Workflows),
-            ("workflow-names", []) => Ok(Self::WorkflowNames),
-            ("workflow", [name]) => Ok(Self::Workflow((*name).into())),
-            ("facets", [kind]) => Ok(Self::Facets(facet_kind(kind)?)),
-            ("facet", [kind, path]) => Ok(Self::Facet(facet_kind(kind)?, (*path).into())),
-            ("diagnostics", []) => Ok(Self::Diagnostics),
+            ("workflows", args) if args.len() <= 1 => {
+                Ok(Self::Workflows(args.first().map(|p| (*p).into())))
+            }
+            ("diagnostics", args) if args.len() <= 1 => {
+                Ok(Self::Diagnostics(args.first().map(|p| (*p).into())))
+            }
+            ("workflow-names", [path]) => Ok(Self::WorkflowNames((*path).into())),
+            ("repository-layer", [path]) => Ok(Self::RepositoryLayer((*path).into())),
+            ("repository-trust", [path]) => Ok(Self::RepositoryTrust((*path).into())),
+            ("workflow", [name, rest @ ..]) if rest.len() <= 1 => Ok(Self::Workflow(
+                rest.first().map(|p| (*p).into()),
+                (*name).into(),
+            )),
+            ("facets", [kind, rest @ ..]) if rest.len() <= 1 => Ok(Self::Facets(
+                rest.first().map(|p| (*p).into()),
+                facet_kind(kind)?,
+            )),
+            ("facet", [kind, path, rest @ ..]) if rest.len() <= 1 => Ok(Self::Facet(
+                rest.first().map(|p| (*p).into()),
+                facet_kind(kind)?,
+                (*path).into(),
+            )),
             ("desktop-settings", []) => Ok(Self::DesktopSettings),
             ("notion-config", [path]) => Ok(Self::NotionConfig((*path).into())),
             ("provider-availability", []) => Ok(Self::ProviderAvailability),
@@ -342,12 +358,20 @@ impl SubscriptionTarget {
                 "review-session-thread-history",
                 vec![id.clone(), thread.clone()],
             ),
-            Self::Workflows => ("workflows", vec![]),
-            Self::WorkflowNames => ("workflow-names", vec![]),
-            Self::Workflow(name) => ("workflow", vec![name.clone()]),
-            Self::Facets(kind) => ("facets", vec![facet_kind_name(*kind).into()]),
-            Self::Facet(kind, path) => ("facet", vec![facet_kind_name(*kind).into(), path.clone()]),
-            Self::Diagnostics => ("diagnostics", vec![]),
+            Self::Workflows(p) => ("workflows", p.iter().cloned().collect()),
+            Self::Diagnostics(p) => ("diagnostics", p.iter().cloned().collect()),
+            Self::WorkflowNames(p) => ("workflow-names", vec![p.clone()]),
+            Self::RepositoryLayer(p) => ("repository-layer", vec![p.clone()]),
+            Self::RepositoryTrust(p) => ("repository-trust", vec![p.clone()]),
+            Self::Workflow(p, name) => ("workflow", with_worktree(vec![name.clone()], p)),
+            Self::Facets(p, kind) => (
+                "facets",
+                with_worktree(vec![facet_kind_name(*kind).into()], p),
+            ),
+            Self::Facet(p, kind, path) => (
+                "facet",
+                with_worktree(vec![facet_kind_name(*kind).into(), path.clone()], p),
+            ),
             Self::DesktopSettings => ("desktop-settings", vec![]),
             Self::NotionConfig(p) => ("notion-config", vec![p.clone()]),
             Self::ProviderAvailability => ("provider-availability", vec![]),
@@ -485,6 +509,11 @@ fn format_notion_tasks(request: &NotionTaskListRequest) -> (&'static str, Vec<St
     }
     args.extend(cursor.iter().map(|c| format!("cursor={c}")));
     ("notion-tasks", args)
+}
+
+fn with_worktree(mut args: Vec<String>, path: &Option<String>) -> Vec<String> {
+    args.extend(path.iter().cloned());
+    args
 }
 
 fn facet_kind(kind: &str) -> Result<FacetKind, SubscriptionError> {

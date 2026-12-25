@@ -85,6 +85,7 @@ fn report_json(with_error: bool) -> serde_json::Value {
 
 /// 要求の dir を確かめ、report を返す偽サーバ
 fn diagnostics_server(
+    expected_worktree: Option<String>,
     expected_dir: Option<String>,
     response: Result<wire::DiagnosticReport, &'static str>,
 ) -> support::Server {
@@ -93,6 +94,7 @@ fn diagnostics_server(
         assert_eq!(
             wire::DiagnoseWorkflowDirectoryRequest::decode(body).unwrap(),
             wire::DiagnoseWorkflowDirectoryRequest {
+                worktree: expected_worktree.clone(),
                 dir: expected_dir.clone()
             }
         );
@@ -162,8 +164,8 @@ fn test_診断cli_helpに対象directoryと終了コードと出力形式が載�
     for expected in [
         "--dir",
         "--json",
-        "適用済み",
-        "Facet base",
+        "--worktree",
+        "直下",
         "出力形式",
         "終了コード",
         "0  severity error",
@@ -181,7 +183,7 @@ fn test_診断cli_dir指定の要求を送りreportをそのままjsonで出しe
         // Given
         let directory = tempfile::tempdir().unwrap();
         let dir = directory.path().to_str().unwrap();
-        let server = diagnostics_server(Some(dir.into()), Ok(report(with_error)));
+        let server = diagnostics_server(None, Some(dir.into()), Ok(report(with_error)));
 
         // When
         let output = server.run(&["workflow", "diagnostics", "--dir", dir, "--json"]);
@@ -217,13 +219,13 @@ fn test_診断cli_dir省略時はdir無しで要求し人向け表示にdiagnost
         path: "coding.md".into(),
         kind: "policy".into(),
         origin: wire::DefinitionOrigin::User as i32,
-        hidden: Some(wire::OriginFile {
+        hidden_files: vec![wire::OriginFile {
             origin: wire::DefinitionOrigin::Builtin as i32,
             path: "coding.md".into(),
-        }),
+        }],
         summary: Some(summary(0)),
     });
-    let server = diagnostics_server(None, Ok(data));
+    let server = diagnostics_server(None, None, Ok(data));
 
     // When
     let output = server.run(&["workflow", "diagnostics"]);
@@ -253,6 +255,7 @@ fn test_診断cli_サーバのnot_foundを終了コード1とstderrのjsonにす
     let parent = tempfile::tempdir().unwrap();
     let missing = parent.path().join("missing");
     let server = diagnostics_server(
+        None,
         Some(missing.to_str().unwrap().into()),
         Err(r#"{"code":"not_found","message":"Command failed"}"#),
     );
@@ -275,4 +278,23 @@ fn test_診断cli_サーバのnot_foundを終了コード1とstderrのjsonにす
     );
     assert!(!missing.exists());
     assert_eq!(server.finish().len(), 2);
+}
+
+#[test]
+fn test_診断cli_worktreeを送信しdirとの併用を拒む() {
+    // Given
+    let server = diagnostics_server(Some("/repo".into()), None, Ok(report(false)));
+    // When
+    let output = server.run(&["workflow", "diagnostics", "--worktree", "/repo"]);
+    let conflict = server.run(&[
+        "workflow",
+        "diagnostics",
+        "--worktree",
+        "/repo",
+        "--dir",
+        "d",
+    ]);
+    // Then
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(conflict.status.code(), Some(2));
 }

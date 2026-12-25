@@ -148,6 +148,10 @@ pub enum StateValue {
     Facets(Vec<crate::domain::workflow::services::facet_loading::ReferencedFacet>),
     Facet(Option<crate::domain::workflow::services::facet_loading::ReferencedFacet>),
     Diagnostics(crate::domain::workflow::value_objects::diagnostic::DiagnosticReport),
+    /// worktree のリポジトリの層。サーバがその層を読むかは `RepositoryLayer::usage` が決める。
+    RepositoryLayer(crate::domain::workflow::RepositoryLayer),
+    /// 登録した Repository の信用。
+    RepositoryTrust(crate::domain::workflow::RepositoryTrust),
     DesktopSettings(crate::domain::app_config::AppConfig),
     NotionConfig(Option<crate::usecase::notion::usecase::NotionRepoConfigDto>),
     ProviderAvailability(crate::usecase::agent_session::ProviderAvailabilitySnapshotDto),

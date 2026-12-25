@@ -157,6 +157,7 @@ struct RootView: View {
       minWidth: UIStyle.windowMinimumWidth, maxWidth: .infinity,
       minHeight: UIStyle.windowMinimumHeight, maxHeight: .infinity
     )
+    .modifier(RepositoryTrustPrompt(model: model, worktree: model.selectedWorktree))
     .sheet(item: $state.branchDestination) { destination in
       CreateBranchView(model: model, path: destination.id)
     }

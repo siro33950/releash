@@ -639,37 +639,37 @@ pub async fn test_状態読取_全対象を対応するサービスへ引数付�
             ),
         ),
         (
-            T::Workflows,
-            StateValue::Workflows(r.workflow.list_workflow_summaries().await.unwrap()),
+            T::Workflows(None),
+            StateValue::Workflows(r.workflow.list_workflow_summaries(None).await.unwrap()),
         ),
         (
-            T::WorkflowNames,
-            StateValue::WorkflowNames(r.workflow.list_workflow_names().await.unwrap()),
+            T::WorkflowNames(p.clone()),
+            StateValue::WorkflowNames(r.workflow.list_workflow_names(p).await.unwrap()),
         ),
         (
-            T::Workflow("fixture".into()),
-            StateValue::Workflow(r.workflow.get_workflow("fixture").await.unwrap()),
+            T::Workflow(None, "fixture".into()),
+            StateValue::Workflow(r.workflow.get_workflow(None, "fixture").await.unwrap()),
         ),
         (
-            T::Facet(FacetKind::Policy, "facets/policies/coding.md".into()),
+            T::Facet(None, FacetKind::Policy, "facets/policies/coding.md".into()),
             StateValue::Facet(
                 r.workflow
-                    .get_facet(FacetKind::Policy, "facets/policies/coding.md")
+                    .get_facet(None, FacetKind::Policy, "facets/policies/coding.md")
                     .await
                     .unwrap(),
             ),
         ),
         (
-            T::Facets(FacetKind::Instruction),
+            T::Facets(None, FacetKind::Instruction),
             StateValue::Facets(
                 r.workflow
-                    .list_facets(FacetKind::Instruction)
+                    .list_facets(None, FacetKind::Instruction)
                     .await
                     .unwrap(),
             ),
         ),
         (
-            T::Diagnostics,
+            T::Diagnostics(None),
             StateValue::Diagnostics(
                 r.workflow
                     .diagnose_all(WorkflowDiagnosticsTarget::AppliedConfigDirectory)
@@ -834,7 +834,7 @@ pub async fn test_状態読取_workflow一覧に置き場所の定義を含む()
     // When
     let value = fixture
         .reads
-        .read(&SubscriptionTarget::Workflows)
+        .read(&SubscriptionTarget::Workflows(None))
         .await
         .unwrap();
     // Then
@@ -853,7 +853,7 @@ pub async fn test_状態読取_workflowの本文を読む() {
     // When
     let value = fixture
         .reads
-        .read(&SubscriptionTarget::Workflow("fixture".into()))
+        .read(&SubscriptionTarget::Workflow(None, "fixture".into()))
         .await
         .unwrap();
     // Then
@@ -872,7 +872,7 @@ pub async fn test_状態読取_診断に壊れた定義を含む() {
     // When
     let value = fixture
         .reads
-        .read(&SubscriptionTarget::Diagnostics)
+        .read(&SubscriptionTarget::Diagnostics(None))
         .await
         .unwrap();
     // Then
@@ -894,12 +894,12 @@ async fn test_状態読取_読めないファイルの詳細と全体の診断�
     // When
     let detail = fixture
         .reads
-        .read(&SubscriptionTarget::Workflow("unreadable".into()))
+        .read(&SubscriptionTarget::Workflow(None, "unreadable".into()))
         .await
         .unwrap();
     let all = fixture
         .reads
-        .read(&SubscriptionTarget::Diagnostics)
+        .read(&SubscriptionTarget::Diagnostics(None))
         .await
         .unwrap();
     // Then
@@ -927,7 +927,7 @@ pub async fn test_状態読取_壊れた定義もファイルを配信する() {
     // When
     let value = fixture
         .reads
-        .read(&SubscriptionTarget::Workflow("broken".into()))
+        .read(&SubscriptionTarget::Workflow(None, "broken".into()))
         .await
         .unwrap();
     let message = payload(&value).unwrap();
@@ -949,7 +949,7 @@ pub async fn test_状態読取_存在しない定義を空の詳細として配�
     // When
     let value = fixture
         .reads
-        .read(&SubscriptionTarget::Workflow("missing".into()))
+        .read(&SubscriptionTarget::Workflow(None, "missing".into()))
         .await
         .unwrap();
     let message = payload(&value).unwrap();
@@ -1797,7 +1797,7 @@ async fn test_状態読取_builtinと同名の利用者ファイルをbuiltinで
     let workflows = payload(
         &fixture
             .reads
-            .read(&SubscriptionTarget::Workflows)
+            .read(&SubscriptionTarget::Workflows(None))
             .await
             .unwrap(),
     )
@@ -1805,7 +1805,7 @@ async fn test_状態読取_builtinと同名の利用者ファイルをbuiltinで
     let facets = payload(
         &fixture
             .reads
-            .read(&SubscriptionTarget::Facets(FacetKind::Policy))
+            .read(&SubscriptionTarget::Facets(None, FacetKind::Policy))
             .await
             .unwrap(),
     )
@@ -1834,7 +1834,7 @@ async fn test_状態読取_builtinと同名の利用者ファイルをbuiltinで
         origin: wire::DefinitionOrigin::Builtin as i32,
         path: "facets/policies/coding.md".into(),
     };
-    assert_eq!(row.hidden.as_ref(), Some(&builtin));
+    assert_eq!(row.hidden_files.as_slice(), std::slice::from_ref(&builtin));
     let user = wire::OriginFile {
         origin: wire::DefinitionOrigin::User as i32,
         path: "simple.yml".into(),
@@ -1850,7 +1850,7 @@ async fn test_状態読取_builtinと同名の利用者ファイルをbuiltinで
     let report = payload(
         &fixture
             .reads
-            .read(&SubscriptionTarget::Diagnostics)
+            .read(&SubscriptionTarget::Diagnostics(None))
             .await
             .unwrap(),
     )
@@ -1869,7 +1869,10 @@ async fn test_状態読取_builtinと同名の利用者ファイルをbuiltinで
         .iter()
         .find(|row| row.path == builtin.path && row.kind == "policy")
         .unwrap();
-    assert_eq!(facet.hidden.as_ref(), Some(&builtin));
+    assert_eq!(
+        facet.hidden_files.as_slice(),
+        std::slice::from_ref(&builtin)
+    );
 }
 
 #[tokio::test]
@@ -2316,4 +2319,33 @@ async fn test_pr購読_GitHub側のcheckの変化を操作なしで次の周期�
         checks.passed_names.last().map(String::as_str),
         Some("running check")
     );
+}
+
+#[tokio::test]
+async fn test_層の監視_登録済みの作業ツリーだけを許可する() {
+    use releashd::test_support::integration::platform::{
+        build_repository_usecase, build_workflow_usecase_and_store,
+    };
+    use releashd::test_support::integration::workflow::ConfiguredWorktreeGateway;
+    // Given
+    let fixture = Fixture::new();
+    let outside = tempfile::tempdir().unwrap();
+    let (mut workflow, _store) =
+        build_workflow_usecase_and_store(outside.path().join("data"), None);
+    workflow.test_replace_managed_worktree_gateway(Arc::new(ConfiguredWorktreeGateway::new(
+        Arc::new(build_repository_usecase()),
+        vec![fixture.path.clone()],
+    )));
+    let mut reads = fixture.reads;
+    reads.workflow = Arc::new(workflow);
+    let gateway = StateSubscriptionReads(reads);
+    // When / Then
+    gateway
+        .ensure_managed_worktree(&fixture.path)
+        .await
+        .unwrap();
+    assert!(gateway
+        .ensure_managed_worktree(outside.path().to_str().unwrap())
+        .await
+        .is_err());
 }

@@ -89,7 +89,7 @@ fn test_診断対象_指定先で利用者の出所を置き換え同梱定義�
     let target =
         WorkflowDiagnosticsTarget::Directory(DiagnosticsDirectory::new("/other".into()).unwrap());
     // When
-    let [user, builtin] = target.origins(&applied).directories();
+    let [user, builtin]: [_; 2] = target.origins(&applied).directories().try_into().unwrap();
     // Then
     assert_eq!(user.path(), Path::new("/other"));
     assert_eq!(builtin.path(), Path::new("/builtin"));
@@ -148,4 +148,19 @@ fn test_診断表示_持っている対象だけをノードとfacetとファイ
             "E001: diagnostic node=main facet=policy/review (/user/wf.yml)",
         ]
     );
+}
+
+#[test]
+fn test_診断対象_作業ツリーの指定を保持しディレクトリとの併用を拒む() {
+    // Given
+    let worktree = Some("/wt".to_owned());
+    // When
+    let target = WorkflowDiagnosticsTarget::new(None, worktree.clone()).unwrap();
+    let both = WorkflowDiagnosticsTarget::new(Some("/other".into()), worktree);
+    // Then
+    assert_eq!(target.worktree(), Some("/wt"));
+    assert!(matches!(
+        both,
+        Err(crate::domain::workflow::WorkflowError::Validation(_))
+    ));
 }

@@ -51,7 +51,7 @@ return r.workflow{
 
 <!-- 翻訳後の YAML: 未記載。releash workflow export（#1753）の出力で確認してから記載する -->
 
-この定義は、workflows ディレクトリの `facets/instructions/summarize.md` を参照します。
+この定義は、利用者の層の `facets/instructions/summarize.md` を参照します。
 
 ```markdown
 # request を要約する
@@ -88,11 +88,11 @@ local r = require("releash")
 | モジュール | 内容 |
 | --- | --- |
 | `releash` | builder。この文書では `r` と呼ぶ |
-| それ以外 | workflows ディレクトリ配下の Lua ファイル。`require("dev.test_and_fix")` は `dev/test_and_fix.lua` を読む |
+| それ以外 | 層のディレクトリ配下の Lua ファイル。`require("dev.test_and_fix")` は `dev/test_and_fix.lua` を読む |
 
-- 自分で書いたモジュールは、workflows ディレクトリの中だけから読めます。見つからないと `WFS011` です。
+- モジュールは、[層の並び](./common.md#層の並び) の順に探され、先に見つかった層のファイルが読まれます。`require` を書いた定義がどの層にあっても、同じ順で探されます。どの層にも見つからないと `WFS011` です。
 - `require("facets")` は `WFS011` です。facet は、[r.session](#rsession) の `facets` にパスの文字列を書いて参照します。
-- workflows ディレクトリ直下の `.lua` は workflow 定義として読み込まれます。モジュールはサブディレクトリに置きます。
+- 層の直下の `.lua` は workflow 定義として読み込まれます。モジュールはサブディレクトリに置きます。名前が `.` で始まるフォルダの中の `.lua` は読めません。
 - モジュールが互いに `require` し合うと、エラーになります。
 
 ## 値と名前
@@ -163,7 +163,7 @@ return r.workflow{
 
 `lifetime` は `r.session` の引数に書きます。同じ実行木で担当ごとに会話を続けるには、`lifetime` に `singleton` を指定します。`transient` を指定するか省略すると、呼び出すたびに新しい会話が始まります。それ以外の値は Error の Diagnostic になります。
 
-次の例では、計画担当、実装担当、レビュー担当の順に進み、レビューから計画に戻ります。Sequence の辺で戻っても、各担当は自分の前回の会話を引き継ぎます。例を使うには、workflows ディレクトリの `facets/instructions/` に、各担当の指示を `plan.md`、`implement.md`、`review.md` として用意してください。
+次の例では、計画担当、実装担当、レビュー担当の順に進み、レビューから計画に戻ります。Sequence の辺で戻っても、各担当は自分の前回の会話を引き継ぎます。例を使うには、利用者の層の `facets/instructions/` に、各担当の指示を `plan.md`、`implement.md`、`review.md` として用意してください。
 
 ```lua
 local r = require("releash")
@@ -229,7 +229,7 @@ local make_plan = r.session{
 | `worktree` | worktree | 任意 | [worktree](#worktree) を参照 |
 
 - `facets` には少なくとも一つの facet が必要です。一つも無いと `WFR900` です。
-- facet のパスは、workflows ディレクトリの直下から見た相対パスの文字列です。同じパスのファイルが workflows ディレクトリに無ければ、builtin のファイルが使われます。書き方と探し方は [共通リファレンスの facet ファイル](./common.md#facet-ファイル) を参照してください。
+- facet のパスは、層の直下から見た相対パスの文字列です。同じパスのファイルは、[層の並び](./common.md#層の並び) の順に探されます。書き方と探し方は [共通リファレンスの facet ファイル](./common.md#facet-ファイル) を参照してください。
 - `permission` の各値の意味と provider CLI の起動オプションは、[YAML リファレンスの session](./yaml.md#session) と同じです。
 
 ## r.command

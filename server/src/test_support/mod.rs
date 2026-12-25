@@ -203,6 +203,7 @@ pub fn terminal_config(
                 false,
                 false,
                 vec![],
+                std::collections::HashMap::new(),
                 String::new(),
                 self.0.clone(),
                 TelemetryConfig {

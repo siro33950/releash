@@ -174,6 +174,7 @@ fn start(directory: &Path) -> (Daemon, Value) {
         .arg("--data-dir")
         .arg(directory)
         .env_remove("RELEASH_DATA_DIR")
+        .env_remove("RELEASH_WORKFLOWS_DIR")
         .env("SHELL", "/bin/sh")
         .env("XDG_CONFIG_HOME", directory.join("config"))
         .env("HOME", directory)
@@ -511,13 +512,7 @@ done
     }
 
     async fn named_workflow(&self, name: &str, nodes: &str) -> String {
-        let workflows = if cfg!(target_os = "macos") {
-            self.root
-                .path()
-                .join("Library/Application Support/releash/workflows")
-        } else {
-            self.root.path().join("config/releash/workflows")
-        };
+        let workflows = self.root.path().join(".releash");
         std::fs::create_dir_all(workflows.join("facets/instructions")).unwrap();
         std::fs::write(
             workflows.join("facets/instructions/tabs.md"),

@@ -24,7 +24,12 @@ pub fn register_shared(
                         let state = state
                             .ok_or_else(|| invalid_request("Command dependency unavailable"))?;
                         outcome(
-                            diagnostics::diagnose_workflow_directory_shared(&state, args.dir).await,
+                            diagnostics::diagnose_workflow_directory_shared(
+                                &state,
+                                args.dir,
+                                args.worktree,
+                            )
+                            .await,
                         )
                     }
                     .await?;
@@ -51,6 +56,7 @@ pub fn register_shared(
                         outcome(
                             facet::open_facet_in_editor_shared(
                                 &state,
+                                args.worktree_path,
                                 convert(required(args.path, "path")?)?,
                             )
                             .await,
@@ -78,6 +84,7 @@ pub fn register_shared(
                         outcome(
                             definition::open_workflow_in_editor_shared(
                                 &state,
+                                args.worktree_path,
                                 convert(required(args.name, "name")?)?,
                             )
                             .await,

@@ -3,7 +3,7 @@ use crate::domain::workflow::{
     DefinitionOrigin, OriginFile, WorkflowDiagnosticsTarget, WorkflowError, WorkflowSourceFormat,
 };
 
-/// 出所のディレクトリの直下にある workflow 定義のファイル。
+/// 層のディレクトリの直下にある workflow 定義のファイル。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DefinitionFile {
     file: OriginFile,
@@ -22,15 +22,16 @@ impl DefinitionFile {
     }
 }
 
-/// 目録の 1 件。同じ出所の、同じ名前の workflow 定義である。
+/// 目録の 1 件。同じ層の、同じ名前の workflow 定義である。
 ///
 /// 名前は、定義ファイルの拡張子を除いたファイル名である。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogEntry {
     name: String,
-    /// この名前の定義ファイル。1 つである。同じ出所の直下で名前が重複しているときは 2 つである。
+    /// この名前の定義ファイル。1 つである。同じ層の直下で名前が重複しているときは 2 つである。
     files: Vec<DefinitionFile>,
-    /// 利用者の定義ディレクトリに同じ名前の定義があって隠れているとき、優先された定義のファイル。
+    /// 近い層に同じ名前の定義があって隠れているとき、優先された定義のファイル。
+    /// 優先された定義は、同じ名前の定義がある層のうち、最も近い層の定義である。
     hidden_by: Vec<DefinitionFile>,
 }
 
@@ -40,7 +41,7 @@ impl CatalogEntry {
         &self.name
     }
 
-    /// 出所を返す。
+    /// この定義のファイルがある層を返す。
     pub fn origin(&self) -> DefinitionOrigin {
         self.files[0].file.origin()
     }
@@ -50,12 +51,16 @@ impl CatalogEntry {
         &self.files
     }
 
-    /// 隠れているとき、優先された利用者の定義ディレクトリの定義のファイルを返す。隠れていないときは空。
+    /// 隠れているとき、優先された定義のファイルを返す。隠れていないときは空。
+    ///
+    /// 優先された定義は、同じ名前の定義がある層のうち、最も近い層の定義である。
+    /// 同じ名前の定義が 3 つの層の全部にあるとき、利用者の層の定義と builtin の定義は、
+    /// どちらもリポジトリの層の定義のファイルを返す。
     pub fn hidden_by(&self) -> &[DefinitionFile] {
         &self.hidden_by
     }
 
-    /// 同じ出所の直下で、名前が重複しているかを返す。
+    /// 同じ層の直下で、名前が重複しているかを返す。
     pub fn is_duplicated(&self) -> bool {
         self.files.len() > 1
     }
@@ -72,7 +77,7 @@ impl CatalogEntry {
     ///
     /// - 名前が workflow 名の規則に合わないとき（`validation::validate_name` の失敗）、
     ///   そのファイルに、その失敗の code（`WFS006`）と文言の Error
-    /// - 同じ出所の直下で名前が重複しているとき、2 つのファイルのそれぞれに `WFS006` の Error。
+    /// - 同じ層の直下で名前が重複しているとき、2 つのファイルのそれぞれに `WFS006` の Error。
     ///   message は `workflow name '<名前>' is duplicated` である。
     ///
     /// どの Diagnostic も、対象の workflow 名と対象のファイルを持つ。
@@ -123,12 +128,14 @@ pub struct WorkflowCatalog {
 }
 
 impl WorkflowCatalog {
-    /// 各出所のディレクトリの直下にあるファイル `files` から、目録を作る。
+    /// 各層のディレクトリの直下にあるファイル `files` から、目録を作る。
     ///
     /// - 拡張子が `.yml` か `.lua` のファイルだけを定義にする。ほかのファイルは無視する。
-    /// - 同じ出所で名前が同じ `.yml` と `.lua` は、重複した 1 件にまとめる。
-    /// - 利用者の定義ディレクトリと builtin に同じ名前の定義があるとき、builtin の定義を隠れた定義にする。
-    ///   利用者の定義に誤りがあるときも、重複しているときも、builtin の定義は隠れる。
+    /// - 同じ層で名前が同じ `.yml` と `.lua` は、重複した 1 件にまとめる。
+    /// - 同じ名前の定義が複数の層にあるとき、最も近い層（`DefinitionOrigin` の並びで先の層）の定義を
+    ///   使われる定義にし、ほかの層の定義を隠れた定義にする。隠れた定義は、どれも、使われる定義のファイルを
+    ///   `hidden_by` に持つ。
+    /// - 使われる定義に誤りがあるときも、重複しているときも、ほかの層の定義は隠れる。
     pub fn new(files: Vec<OriginFile>) -> Self {
         let mut groups = std::collections::BTreeMap::new();
         for file in files {
@@ -154,7 +161,13 @@ impl WorkflowCatalog {
             let hidden_by = entries
                 .last()
                 .filter(|entry| entry.name == name)
-                .map(|entry| entry.files.clone())
+                .map(|entry| {
+                    if entry.hidden_by.is_empty() {
+                        entry.files.clone()
+                    } else {
+                        entry.hidden_by.clone()
+                    }
+                })
                 .unwrap_or_default();
             entries.push(CatalogEntry {
                 name,
@@ -167,7 +180,7 @@ impl WorkflowCatalog {
 
     /// 目録の全件を返す。隠れた定義も含む。
     ///
-    /// 名前の昇順に並べ、同じ名前では利用者の定義ディレクトリの定義を先にする。
+    /// 名前の昇順に並べ、同じ名前では近い層の定義を先にする。
     pub fn entries(&self) -> &[CatalogEntry] {
         &self.entries
     }
@@ -195,7 +208,7 @@ impl WorkflowCatalog {
 
     /// 診断の対象 `target` で、ファイルを解釈して診断する定義を返す。隠れた定義は返さない。
     ///
-    /// 出所ごとに診断するかは、`WorkflowDiagnosticsTarget::diagnoses` が決める。
+    /// 層ごとに診断するかは、`WorkflowDiagnosticsTarget::diagnoses` が決める。
     pub fn diagnosed(&self, target: &WorkflowDiagnosticsTarget) -> Vec<&CatalogEntry> {
         self.used()
             .into_iter()

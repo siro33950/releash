@@ -67,6 +67,32 @@ pub(crate) mod tests {
     use std::path::PathBuf;
     use tempfile::TempDir;
 
+    #[test]
+    fn test_信用の保存_再読込で許可と拒否を保つ() {
+        use releashd::test_support::integration::workflow::RepositoryTrust;
+        // Given
+        let dir = TempDir::new().unwrap();
+        let path = config_path(&dir);
+        let app = AppConfig::new(load_or_create_config(&path).unwrap(), path.clone());
+        let mut config = AppConfigRepository::load(&app).unwrap();
+        for (repo, trusted) in [("/one", true), ("/two", false)] {
+            config.add_repo_path(repo);
+            config.decide_repository_trust(repo, trusted).unwrap();
+        }
+        // When
+        AppConfigRepository::save(&app, config).unwrap();
+        let stored = super::config_to_domain(&load_or_create_config(&path).unwrap());
+        // Then
+        assert_eq!(
+            stored.repository_trust("/one").unwrap(),
+            RepositoryTrust::Trusted
+        );
+        assert_eq!(
+            stored.repository_trust("/two").unwrap(),
+            RepositoryTrust::Declined
+        );
+    }
+
     fn config_path(dir: &TempDir) -> PathBuf {
         dir.path().join("releash.toml")
     }

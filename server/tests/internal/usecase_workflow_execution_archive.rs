@@ -132,12 +132,29 @@ pub async fn test_実行木restore_所属worktreeが利用不可なら事実を�
     struct UnavailableWorktree(std::sync::atomic::AtomicBool);
     #[async_trait::async_trait]
     impl ManagedWorktreeService for UnavailableWorktree {
-        async fn resolve(&self, path: &str) -> Result<String, WorkflowError> {
+        async fn resolve(
+            &self,
+            path: &str,
+        ) -> Result<releashd::test_support::integration::workflow::ManagedWorktree, WorkflowError>
+        {
             if self.0.load(std::sync::atomic::Ordering::SeqCst) {
                 Err(WorkflowError::Validation("worktree unavailable".into()))
             } else {
-                Ok(path.into())
+                let path = path.to_string();
+                Ok(
+                    releashd::test_support::integration::workflow::ManagedWorktree::new(
+                        path.clone(),
+                        path,
+                        releashd::test_support::integration::workflow::RepositoryTrust::Undecided,
+                    ),
+                )
             }
+        }
+        async fn has_repository_layer(
+            &self,
+            _: &releashd::test_support::integration::workflow::ManagedWorktree,
+        ) -> Result<bool, releashd::test_support::integration::workflow::WorkflowError> {
+            Ok(false)
         }
     }
     // Given

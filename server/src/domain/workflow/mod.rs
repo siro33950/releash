@@ -20,9 +20,9 @@ pub use entities::workflow_execution::{
 pub use entities::{Facet, ParsedDefinition, WorkflowDefinition};
 pub use error::{WorkflowError, WorkflowTechnicalFailure};
 pub use gateway::{
-    CommandProcessService, IsolatedWorktreeService, ManagedWorktreeService, NodeDefinitionIdSource,
-    NodeExecutionIdSource, NodeProcessReader, SecretValueSource, WorkflowClock,
-    WorkflowDirectoryService,
+    CommandProcessService, IsolatedWorktreeService, LuaEditorSupportService,
+    ManagedWorktreeService, NodeDefinitionIdSource, NodeExecutionIdSource, NodeProcessReader,
+    SecretValueSource, UserLayerMigrationService, WorkflowClock, WorkflowDirectoryService,
 };
 pub use repository::{
     ExecutionTreeArchiveCandidate, ExecutionTreeArchiveRecord, ExecutionTreeArchiveRepository,
@@ -57,6 +57,8 @@ pub use value_objects::{
 
 pub use value_objects::{
     CatalogEntry, DefinitionFile, DefinitionOrigin, DefinitionOrigins, DiagnosticsDirectory,
-    InvalidFacetPath, OriginDirectory, OriginFile, WorkflowCatalog, WorkflowDiagnosticsTarget,
+    InvalidFacetPath, InvalidLuaModuleName, LuaModuleName, LuarcState, ManagedWorktree,
+    OriginDirectory, OriginFile, RepositoryLayer, RepositoryLayerUse, RepositoryTrust,
+    UserLayerCandidates, UserLayerPlacement, WorkflowCatalog, WorkflowDiagnosticsTarget,
     WorkflowDirectory,
 };

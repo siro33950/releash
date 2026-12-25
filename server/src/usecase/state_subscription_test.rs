@@ -364,6 +364,44 @@ async fn test_購読手順_初回読取を共有し変化で再読取して最�
     assert_eq!(usecase.test_worker_count(), 0);
 }
 
+#[tokio::test]
+async fn test_定義購読_作業ツリー全体の通知では読まず対象の層の変更で読み直す() {
+    // Given
+    let reads = Arc::new(RecordingReads {
+        calls: Default::default(),
+    });
+    let usecase = StateSubscriptionUsecase::new_with_output(
+        Arc::new(RecordingOutput::default()),
+        crate::test_support::state_subscription::pending_read_driver(),
+    )
+    .with_reads(reads.clone(), None, vec![], String::new());
+    let target = SubscriptionTarget::Diagnostics(Some("/wt".into()));
+    usecase.open_client("client".into()).unwrap();
+    usecase.start("client", &target).unwrap();
+    let mut changes = usecase.changes.subscribe();
+
+    // When / Then
+    for (source, expected) in [
+        (StateChangeSource::Worktree("/wt".into()), 0),
+        (StateChangeSource::RepositoryLayer("/other".into()), 0),
+        (StateChangeSource::RepositoryLayer("/wt".into()), 1),
+        (StateChangeSource::WorkflowDefinitions, 2),
+    ] {
+        usecase
+            .refresh_for_test(
+                &target,
+                ReadSignal::Change(StateChange { source }),
+                &mut changes,
+            )
+            .await;
+        assert_eq!(
+            reads.calls.load(std::sync::atomic::Ordering::SeqCst),
+            expected
+        );
+    }
+    usecase.close_client("client");
+}
+
 async fn notify_while_reading(
     target: SubscriptionTarget,
     first: StateChangeSource,
@@ -973,7 +1011,7 @@ impl StateSubscriptionRead for WatchFailureReads {
     async fn read(&self, target: &SubscriptionTarget) -> Result<StateValue, StateReadError> {
         Ok(match target {
             SubscriptionTarget::Workspaces => StateValue::Workspaces(self.0.clone()),
-            SubscriptionTarget::Workflows => StateValue::Workflows(vec![]),
+            SubscriptionTarget::Workflows(None) => StateValue::Workflows(vec![]),
             _ => StateValue::ReleashBase(Some("main".into())),
         })
     }
@@ -1032,7 +1070,7 @@ async fn test_監視失敗_別購読で検出してもworkspacesの要素へ届�
     for target in [
         &SubscriptionTarget::Workspaces,
         &branch,
-        &SubscriptionTarget::Workflows,
+        &SubscriptionTarget::Workflows(None),
     ] {
         subscriptions.start("client", target).unwrap();
     }
@@ -1109,7 +1147,7 @@ async fn test_監視失敗_別購読で検出してもworkspacesの要素へ届�
     // Then
     assert_eq!(
         output.failures.lock().last().unwrap().0,
-        SubscriptionTarget::Workflows
+        SubscriptionTarget::Workflows(None)
     );
     // When
     subscriptions.apply_watch_failures(&branch, vec![]).await;
@@ -1255,14 +1293,14 @@ async fn test_ファイル監視_読取中の失敗は張り直し成功まで�
     impl StateSubscriptionRead for Reads {
         async fn read(&self, target: &SubscriptionTarget) -> Result<StateValue, StateReadError> {
             match target {
-                SubscriptionTarget::Workflows => {
+                SubscriptionTarget::Workflows(None) => {
                     if self.block.swap(false, Ordering::SeqCst) {
                         self.started.notify_one();
                         self.release.notified().await;
                     }
                     Ok(StateValue::Workflows(vec![]))
                 }
-                SubscriptionTarget::Workflow(_) => {
+                SubscriptionTarget::Workflow(None, _) => {
                     Ok(StateValue::TerminalStartupCommand("source".into()))
                 }
                 _ => panic!("unexpected target"),
@@ -1297,8 +1335,8 @@ async fn test_ファイル監視_読取中の失敗は張り直し成功まで�
         String::new(),
     );
     subscriptions.open_client("client".into()).unwrap();
-    let target = SubscriptionTarget::Workflows;
-    let source = SubscriptionTarget::Workflow("workflow".into());
+    let target = SubscriptionTarget::Workflows(None);
+    let source = SubscriptionTarget::Workflow(None, "workflow".into());
     subscriptions.start("client", &target).unwrap();
     subscriptions.start("client", &source).unwrap();
     assert!(subscriptions.reconcile_watches().is_empty());
@@ -1307,7 +1345,7 @@ async fn test_ファイル監視_読取中の失敗は張り直し成功まで�
         let mut changes = refreshing.changes.subscribe();
         refreshing
             .refresh_for_test(
-                &SubscriptionTarget::Workflows,
+                &SubscriptionTarget::Workflows(None),
                 ReadSignal::Lagged,
                 &mut changes,
             )
@@ -1426,7 +1464,7 @@ async fn test_ファイル監視_稼働中の失敗を配信し張り直しで�
             String::new(),
         );
         subscriptions.open_client("client".into()).unwrap();
-        let target = SubscriptionTarget::Workflows;
+        let target = SubscriptionTarget::Workflows(None);
         subscriptions.start("client", &target).unwrap();
         assert!(subscriptions.reconcile_watches().is_empty());
         let callback = files.callbacks.lock()[0].clone();
@@ -1559,7 +1597,7 @@ fn test_ファイル監視_失敗と張り直しの配信順序を排他で保�
             vec![],
             String::new(),
         );
-        let target = SubscriptionTarget::Workflows;
+        let target = SubscriptionTarget::Workflows(None);
         subscriptions.open_client("client".into()).unwrap();
         subscriptions.start("client", &target).unwrap();
         assert!(subscriptions.reconcile_watches().is_empty());
@@ -1574,7 +1612,7 @@ fn test_ファイル監視_失敗と張り直しの配信順序を排他で保�
             } else {
                 first_subscriptions
                     .publish_read(
-                        &SubscriptionTarget::Workflows,
+                        &SubscriptionTarget::Workflows(None),
                         Ok(StateValue::Workflows(vec![])),
                         false,
                     )
@@ -1596,7 +1634,7 @@ fn test_ファイル監視_失敗と張り直しの配信順序を排他で保�
                         let mut changes = second_subscriptions.changes.subscribe();
                         second_subscriptions
                             .refresh_for_test(
-                                &SubscriptionTarget::Workflows,
+                                &SubscriptionTarget::Workflows(None),
                                 ReadSignal::Periodic,
                                 &mut changes,
                             )
@@ -2191,4 +2229,88 @@ async fn test_session購読_停止したworkerは登録の空白中も交代後�
     assert!(completed);
     assert_eq!(gate.reads(), 2);
     assert!(output.update_values.lock().is_empty());
+}
+
+#[tokio::test]
+async fn test_層の初回読取失敗_登録を確認できなければ購読と監視を開始しない() {
+    // Given
+    let files = Arc::new(crate::usecase::test_helpers::watcher::SubscriptionFiles::default());
+    let usecase = StateSubscriptionUsecase::new_with_output(
+        Arc::new(RecordingOutput::default()),
+        crate::test_support::state_subscription::pending_read_driver(),
+    )
+    .with_reads(
+        Arc::new(FailingReads {
+            fail_read: true.into(),
+            fail_refresh: false.into(),
+        }),
+        Some(Arc::new(crate::usecase::watcher::WatcherUsecase::new(
+            None,
+            files.clone(),
+        ))),
+        vec![],
+        String::new(),
+    );
+    usecase.open_client("client".into()).unwrap();
+    for target in [
+        SubscriptionTarget::RepositoryLayer("/missing".into()),
+        SubscriptionTarget::Diagnostics(Some("/missing".into())),
+    ] {
+        // When
+        let result = usecase
+            .start_subscription("client", &target, &FakeDelivery)
+            .await;
+        // Then
+        assert!(result.is_err());
+        assert_eq!(files.next.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(!usecase.active_targets().contains(&target));
+    }
+}
+
+#[tokio::test]
+async fn test_層の初回読取失敗_登録済みなら同じ層の変更で回復した値を配信する() {
+    // Given
+    struct Reads(std::sync::atomic::AtomicBool);
+    #[async_trait::async_trait]
+    impl StateSubscriptionRead for Reads {
+        async fn ensure_managed_worktree(&self, path: &str) -> Result<(), StateReadError> {
+            assert_eq!(path, "/wt");
+            Ok(())
+        }
+        async fn read(&self, _: &SubscriptionTarget) -> Result<StateValue, StateReadError> {
+            if self.0.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                return Err(StateReadError::from_error(
+                    crate::domain::workflow::WorkflowError::technical("directory unavailable"),
+                ));
+            }
+            Ok(StateValue::WorkflowNames(vec!["flow".into()]))
+        }
+        fn repositories(&self) -> Vec<String> {
+            vec![]
+        }
+    }
+    let output = Arc::new(RecordingOutput::default());
+    let usecase = StateSubscriptionUsecase::new_with_output(
+        output.clone(),
+        crate::test_support::state_subscription::pending_read_driver(),
+    )
+    .with_reads(Arc::new(Reads(true.into())), None, vec![], String::new());
+    let target = SubscriptionTarget::WorkflowNames("/wt".into());
+    usecase.open_client("client".into()).unwrap();
+    // When
+    usecase
+        .start_subscription("client", &target, &FakeDelivery)
+        .await
+        .unwrap();
+    assert_eq!(output.failures.lock().len(), 1);
+    output.updated.notified().await;
+    usecase.notify(StateChangeSource::RepositoryLayer("/wt".into()));
+    tokio::time::timeout(std::time::Duration::from_secs(2), output.updated.notified())
+        .await
+        .unwrap();
+    // Then
+    assert!(
+        matches!(output.update_values.lock().last(), Some(StateValue::WorkflowNames(names)) if names == &["flow"])
+    );
+    usecase.close_client("client");
 }

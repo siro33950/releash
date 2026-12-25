@@ -4,9 +4,11 @@ use crate::domain::workflow::{DefinitionOrigins, FacetPath, WorkflowDirectory};
 #[test]
 fn test_外部編集_利用者の相対パスを維持し同梱ファイルは拒否する() {
     // Given
-    let [user, builtin] =
+    let [user, builtin]: [_; 2] =
         DefinitionOrigins::new(WorkflowDirectory::new("/user".into()), "/builtin".into())
-            .directories();
+            .directories()
+            .try_into()
+            .unwrap();
     let path = FacetPath::new("notes/rules").unwrap();
     // When
     let editable = Facet::restore(user.facet(&path), "user".into());

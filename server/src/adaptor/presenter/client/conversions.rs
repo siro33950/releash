@@ -222,7 +222,7 @@ impl TryFrom<crate::adaptor::presenter::workflow_wire::DiagnosticReport>
                         path: f.path.as_str().into(),
                         kind: f.kind.canonical_name().into(),
                         origin: origin(f.file.origin()),
-                        hidden: f.hidden.as_ref().map(origin_file),
+                        hidden_files: f.hidden.iter().map(origin_file).collect(),
                         summary: Some(cv(f.summary)?),
                     })
                 })
@@ -357,7 +357,7 @@ impl TryFrom<crate::domain::workflow::services::facet_loading::ReferencedFacet>
             kind: Some(value.kind.canonical_name().into()),
             origin: origin(file.origin()),
             path: file.relative_path().into(),
-            hidden: value.hidden.as_ref().map(origin_file),
+            hidden_files: value.hidden.iter().map(origin_file).collect(),
         })
     }
 }
@@ -374,6 +374,7 @@ impl TryFrom<crate::domain::workflow::services::facet_loading::ReferencedFacet> 
             path: file.relative_path().into(),
             content: value.facet.content().into(),
             usage: value.usage.into_iter().map(cv).collect::<Result<_, _>>()?,
+            can_open_in_editor: value.facet.editor_paths().is_ok(),
         })
     }
 }
@@ -1227,6 +1228,7 @@ impl
             files: definition_files(entry.files()),
             diagnostics: diagnostics.into_iter().map(cv).collect::<Result<_, _>>()?,
             duplicated: entry.is_duplicated(),
+            can_open_in_editor: definition.editor_paths().is_ok(),
         })
     }
 }
@@ -1906,6 +1908,7 @@ impl
 fn origin(value: crate::domain::workflow::DefinitionOrigin) -> i32 {
     use crate::domain::workflow::DefinitionOrigin;
     match value {
+        DefinitionOrigin::Repository => wire::DefinitionOrigin::Repository.into(),
         DefinitionOrigin::User => wire::DefinitionOrigin::User.into(),
         DefinitionOrigin::Builtin => wire::DefinitionOrigin::Builtin.into(),
     }

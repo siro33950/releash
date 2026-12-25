@@ -24,6 +24,20 @@ pub(crate) async fn update_performance_telemetry_shared(
     Ok(())
 }
 
+pub(crate) async fn decide_repository_trust_shared(
+    usecase: &Arc<AppConfigUsecase>,
+    repo_path: String,
+    trusted: bool,
+) -> Result<(), AppError> {
+    let usecase = usecase.clone();
+    crate::common::operation_context::spawn_blocking(move || {
+        usecase.decide_repository_trust(&repo_path, trusted)
+    })
+    .await
+    .map_err(map_join_error)?
+    .map_err(AppError::from_failure)
+}
+
 pub(crate) async fn update_app_settings_shared(
     usecase: &Arc<AppConfigUsecase>,
     start_minimized: bool,

@@ -10,7 +10,7 @@ pub(crate) mod tests {
         let directory = None;
 
         // When
-        let target = diagnostics_target(directory).unwrap();
+        let target = diagnostics_target(directory, None).unwrap();
 
         // Then
         assert_eq!(target, WorkflowDiagnosticsTarget::AppliedConfigDirectory);
@@ -22,7 +22,7 @@ pub(crate) mod tests {
         let directories = [String::new(), "   ".to_string()];
 
         // When
-        let targets = directories.map(|directory| diagnostics_target(Some(directory)));
+        let targets = directories.map(|directory| diagnostics_target(Some(directory), None));
 
         // Then
         assert!(targets
@@ -36,7 +36,7 @@ pub(crate) mod tests {
         let directory = "workflows".to_string();
 
         // When
-        let target = diagnostics_target(Some(directory));
+        let target = diagnostics_target(Some(directory), None);
 
         // Then
         assert!(matches!(target, Err(WorkflowError::Validation(_))));
@@ -48,7 +48,7 @@ pub(crate) mod tests {
         let directory = " workflows".to_string();
 
         // When
-        let target = diagnostics_target(Some(directory));
+        let target = diagnostics_target(Some(directory), None);
 
         // Then
         assert!(matches!(target, Err(WorkflowError::Validation(_))));
@@ -60,7 +60,7 @@ pub(crate) mod tests {
         let directory = "/tmp/x".to_string();
 
         // When
-        let target = diagnostics_target(Some(directory)).unwrap();
+        let target = diagnostics_target(Some(directory), None).unwrap();
 
         // Then
         assert_eq!(
@@ -77,7 +77,7 @@ pub(crate) mod tests {
         let directory = "/tmp/workflows ".to_string();
 
         // When
-        let target = diagnostics_target(Some(directory)).unwrap();
+        let target = diagnostics_target(Some(directory), None).unwrap();
 
         // Then
         assert_eq!(

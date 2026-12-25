@@ -7,6 +7,9 @@ pub struct StateSubscriptionReads(pub WorkspaceStateReads);
 
 #[async_trait::async_trait]
 impl StateSubscriptionRead for StateSubscriptionReads {
+    async fn ensure_managed_worktree(&self, path: &str) -> Result<(), StateReadError> {
+        self.0.ensure_managed_worktree(path).await
+    }
     async fn read(
         &self,
         target: &SubscriptionTarget,
@@ -24,12 +27,13 @@ impl StateSubscriptionRead for StateSubscriptionReads {
                 | T::ReviewSessionThread(..)
                 | T::ReviewSessionThreadHistory(..)
                 | T::Workspaces
-                | T::Workflows
-                | T::WorkflowNames
-                | T::Workflow(_)
-                | T::Facets(_)
+                | T::Workflows(_)
+                | T::WorkflowNames(_)
+                | T::Workflow(..)
+                | T::Facets(..)
                 | T::Facet(..)
-                | T::Diagnostics
+                | T::Diagnostics(_)
+                | T::RepositoryLayer(_)
                 | T::SessionTab(_)
                 | T::SessionHistory(..)
                 | T::ArchivedHistory(..)

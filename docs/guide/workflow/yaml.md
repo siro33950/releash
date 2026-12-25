@@ -46,7 +46,7 @@ nodes:
       - result: summary
 ```
 
-この定義は、workflows ディレクトリの `facets/instructions/summarize.md` を参照します。
+この定義は、利用者の層の `facets/instructions/summarize.md` を参照します。
 
 ```markdown
 # request を要約する
@@ -109,7 +109,7 @@ nodes:
 
 `lifetime` は `session:` の中に書きます。同じ実行木で担当ごとに会話を続けるには、`lifetime` に `singleton` を指定します。`transient` を指定するか省略すると、呼び出すたびに新しい会話が始まります。それ以外の値は Error の Diagnostic になります。
 
-次の例では、計画担当、実装担当、レビュー担当の順に進み、レビューから計画に戻ります。Sequence の辺で戻っても、各担当は自分の前回の会話を引き継ぎます。例を使うには、workflows ディレクトリの `facets/instructions/` に、各担当の指示を `plan.md`、`implement.md`、`review.md` として用意してください。
+次の例では、計画担当、実装担当、レビュー担当の順に進み、レビューから計画に戻ります。Sequence の辺で戻っても、各担当は自分の前回の会話を引き継ぎます。例を使うには、利用者の層の `facets/instructions/` に、各担当の指示を `plan.md`、`implement.md`、`review.md` として用意してください。
 
 ```yaml
 description: 計画、実装、レビューを繰り返す
@@ -173,7 +173,7 @@ make_plan:
 | `facets.knowledge` | list | 下記 | knowledge facet のパス（複数可、この順で連結） |
 | `facets.instruction` | string | 下記 | instruction facet のパス（1つ） |
 
-- facet のパスは、workflows ディレクトリの直下から見た相対パスです。同じパスのファイルが workflows ディレクトリに無ければ、builtin のファイルが使われます。書き方と探し方は [共通リファレンスの facet ファイル](./common.md#facet-ファイル) を参照してください。
+- facet のパスは、層の直下から見た相対パスです。同じパスのファイルは、[層の並び](./common.md#層の並び) の順に探されます。書き方と探し方は [共通リファレンスの facet ファイル](./common.md#facet-ファイル) を参照してください。
 - `facets` の3つのうち、少なくとも一つを書きます。一つも無いと `WFR900` になります。
 - `permission` は、provider CLI の起動オプションに次のように対応します。
 

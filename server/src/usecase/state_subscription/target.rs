@@ -1,6 +1,6 @@
 use crate::domain::code::ReviewBase;
 
-use crate::domain::workflow::FacetKind;
+use crate::domain::workflow::{FacetKind, ManagedWorktree};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SubscriptionTarget {
@@ -62,14 +62,22 @@ pub enum SubscriptionTarget {
     ReviewWorktreeThreads(String, crate::domain::comment::ReviewWorktreeFilter),
     ReviewSessionThread(String, String),
     ReviewSessionThreadHistory(String, String),
-    Workflows,
-    /// 起動する workflow を選ぶための、workflow の名前の一覧。
-    WorkflowNames,
-    Workflow(String),
-    Facets(FacetKind),
-    /// Facet の詳細。種類と Facet のパスで指す。
-    Facet(FacetKind, String),
-    Diagnostics,
+    /// workflow 定義の一覧。対象の worktree を持つ。None は、worktree を対象にせず、利用者の層と builtin から読む。
+    Workflows(Option<String>),
+    /// worktree で起動する workflow を選ぶための、workflow の名前の一覧。対象の worktree を持つ。
+    WorkflowNames(String),
+    /// workflow 定義の詳細。対象の worktree と workflow の名前で指す。worktree の None は `Workflows` と同じ。
+    Workflow(Option<String>, String),
+    /// Facet の一覧。対象の worktree と種類で指す。worktree の None は `Workflows` と同じ。
+    Facets(Option<String>, FacetKind),
+    /// Facet の詳細。対象の worktree、種類、Facet のパスで指す。worktree の None は `Workflows` と同じ。
+    Facet(Option<String>, FacetKind, String),
+    /// 定義と Facet の診断。対象の worktree を持つ。worktree の None は `Workflows` と同じ。
+    Diagnostics(Option<String>),
+    /// worktree のリポジトリの層の扱い。worktree を持つ。画面が、信用するかを利用者に尋ねるかを決めるのに使う。
+    RepositoryLayer(String),
+    /// 登録した Repository の信用。Repository の path を持つ。
+    RepositoryTrust(String),
     DesktopSettings,
     NotionConfig(String),
     ProviderAvailability,
@@ -85,6 +93,37 @@ pub enum SubscriptionTarget {
 pub enum WatchRequirement {
     Git(String),
     Files(String, StateChangeSource),
+}
+
+/// 定義と Facet の層から読む対象が、変化を受け取るために要る監視を返す。
+///
+/// `workflows_dir` は利用者の層のディレクトリ、`worktree` は対象の worktree である。
+///
+/// - 利用者の層のディレクトリを、`StateChangeSource::WorkflowDefinitions` の変化として監視する。
+/// - `worktree` があれば、加えて、worktree のリポジトリの層のディレクトリ
+///   （`ManagedWorktree::layer_directory_of`）を、`StateChangeSource::RepositoryLayer(worktree)` の変化として
+///   監視する。`.releash/` が作られたとき、消えたとき、中のファイルが変わったとき、ブランチを切り替えて
+///   ファイルが入れ替わったときに、読み直すためである。`.releash/` が無い間は、`FileWatchGateway::start_tree`
+///   が最も近い既存の祖先から監視し、`.releash/` とその祖先の変化だけを知らせる。
+///
+/// worktree のほかのファイルの変化と、実行や Session の進み（`StateChangeSource::Worktree`）では、
+/// `Workflow`、`Facets`、`Facet`、`Diagnostics`、`WorkflowNames`、`RepositoryLayer` の対象を読み直さない。
+/// `Workflows` の対象だけは、一覧に実行中の表示を持つので、今と同じに `StateChangeSource::Worktree` でも
+/// 読み直す。
+fn layer_watches(worktree: Option<&str>, workflows_dir: &str) -> Vec<WatchRequirement> {
+    let mut watches = vec![WatchRequirement::Files(
+        workflows_dir.into(),
+        StateChangeSource::WorkflowDefinitions,
+    )];
+    if let Some(path) = worktree {
+        watches.push(WatchRequirement::Files(
+            ManagedWorktree::layer_directory_of(std::path::Path::new(path))
+                .to_string_lossy()
+                .into_owned(),
+            StateChangeSource::RepositoryLayer(path.into()),
+        ));
+    }
+    watches
 }
 
 impl SubscriptionTarget {
@@ -156,22 +195,26 @@ impl SubscriptionTarget {
                 review_comments_dir.into(),
                 StateChangeSource::ReviewComments(None),
             )],
-            Self::Workflows
-            | Self::WorkflowNames
-            | Self::Workflow(_)
-            | Self::Facets(_)
-            | Self::Facet(..)
-            | Self::Diagnostics => {
-                vec![WatchRequirement::Files(
-                    workflows_dir.to_string(),
-                    StateChangeSource::WorkflowDefinitions,
-                )]
-            }
             Self::ProviderHookHealth => vec![WatchRequirement::Files(
                 hook_health_markers.to_string(),
                 StateChangeSource::ProviderHookHealth,
             )],
-            _ => vec![],
+            _ => self
+                .layer_target()
+                .map(|path| layer_watches(path, workflows_dir))
+                .unwrap_or_default(),
+        }
+    }
+
+    pub(super) fn layer_target(&self) -> Option<Option<&str>> {
+        match self {
+            Self::Workflows(path)
+            | Self::Workflow(path, _)
+            | Self::Facets(path, _)
+            | Self::Facet(path, ..)
+            | Self::Diagnostics(path) => Some(path.as_deref()),
+            Self::WorkflowNames(path) | Self::RepositoryLayer(path) => Some(Some(path)),
+            _ => None,
         }
     }
 
@@ -209,7 +252,11 @@ pub enum StateChangeSource {
     ProviderHistory,
     /// review comment の変化。`None` は worktree を特定できない外部の書き込み。
     ReviewComments(Option<String>),
+    /// 定義と Facet の変化。利用者の層のファイルの変化と、Repository の信用の変化で出す。
     WorkflowDefinitions,
+    /// worktree のリポジトリの層のファイルの変化。中身は worktree の path。
+    /// その worktree を対象に、定義と Facet の層から読む対象だけが読み直す。
+    RepositoryLayer(String),
     AppConfig,
     NotionConfig(String),
     ProviderHookHealth,
@@ -230,7 +277,10 @@ impl SubscriptionTarget {
                 matches!(self, Self::RepositoryGroupState(p) if p == path)
             }
             C::Daemon => matches!(self, Self::DaemonInfo),
-            C::Repositories => matches!(self, Self::Workspaces),
+            C::Repositories => {
+                matches!(self, Self::Workspaces | Self::RepositoryTrust(_))
+                    || self.layer_target().flatten().is_some()
+            }
             C::Repository(paths) => match self {
                 Self::Workspaces => true,
                 Self::Branches(p, _)
@@ -249,7 +299,7 @@ impl SubscriptionTarget {
             C::Worktree(path) => match self {
                 Self::Workspaces
                 | Self::SessionTab(_)
-                | Self::Workflows
+                | Self::Workflows(_)
                 | Self::WorkflowExecution(_)
                 | Self::WorkflowOutput(..)
                 | Self::NodeArtifact(_) => true,
@@ -280,15 +330,10 @@ impl SubscriptionTarget {
                     )
                     || matches!(self, Self::ReviewThreads(name, ..) if worktree.as_ref().is_none_or(|w| w == name))
             }
-            C::WorkflowDefinitions => matches!(
-                self,
-                Self::Workflows
-                    | Self::WorkflowNames
-                    | Self::Workflow(_)
-                    | Self::Facets(_)
-                    | Self::Facet(..)
-                    | Self::Diagnostics
-            ),
+            C::RepositoryLayer(path) => self.layer_target() == Some(Some(path)),
+            C::WorkflowDefinitions => {
+                self.layer_target().is_some() || matches!(self, Self::RepositoryTrust(_))
+            }
             C::NotionConfig(path) => match self {
                 Self::NotionTasks(request) => request.path == *path,
                 Self::NotionLabelOptions(p) => p == path,

@@ -69,6 +69,7 @@ message CommandRequest {
     SaveNotionConfigRequest save_notion_config = 126;
     SaveWorkspaceStateRequest save_workspace_state = 128;
     SetReleashBaseRequest set_releash_base = 130;
+    DecideRepositoryTrustRequest decide_repository_trust = 218;
 
     StartWorkflowRequest start_workflow = 135;
 
@@ -145,6 +146,7 @@ message CommandResult {
     Unit save_notion_config = 126;
     WorkspaceStateDto save_workspace_state = 128;
     Unit set_releash_base = 130;
+    Unit decide_repository_trust = 218;
 
     ResultString start_workflow = 135;
 
@@ -354,43 +356,95 @@ message ListEditorInfoDto {
   repeated EditorInfoDto items = 1;
 }
 
-// workflow 定義か Facet のファイルの出所。
+// workflow 定義か Facet のファイルがある層。
+// サーバは、対象の worktree について、リポジトリの層、利用者の層、builtin の順に探し、先に見つかったものを使う。
+// リポジトリの層を探すのは、利用者が信用した Repository の worktree を対象にしたときだけである。
+// worktree を対象にしないときは、利用者の層、builtin の順に探す。
 enum DefinitionOrigin {
   DEFINITION_ORIGIN_UNSPECIFIED = 0;
-  // 利用者の定義ディレクトリ。
+  // 利用者の層。`~/.releash`。`RELEASH_WORKFLOWS_DIR` を指定してサーバを起動したときは、指定したディレクトリ。
   DEFINITION_ORIGIN_USER = 1 [(json_enum_name) = "user"];
   // Releash に同梱された builtin。
   DEFINITION_ORIGIN_BUILTIN = 2 [(json_enum_name) = "builtin"];
+  // リポジトリの層。対象の worktree の直下の `.releash/`。
+  DEFINITION_ORIGIN_REPOSITORY = 3 [(json_enum_name) = "repository"];
 }
 
-// 出所と、出所のディレクトリからの相対パスで指す、workflow 定義か Facet のファイル。
+// 層と、層のディレクトリからの相対パスで指す、workflow 定義か Facet のファイル。
 message OriginFile {
   DefinitionOrigin origin = 1;
-  // 出所のディレクトリからの相対パス。区切りは `/`。
+  // 層のディレクトリからの相対パス。区切りは `/`。
   string path = 2;
 }
 
-// workflow 定義と Facet の診断の結果。
-// 定義と Facet は、一覧、詳細、起動と同じ規則で決める。
+// 利用者が、登録した Repository の層（その worktree の `.releash/`）の定義と Facet を、サーバが読んで使うことを認めたか。
+// 単位は登録した Repository で、その worktree の全部に共通である。
+enum RepositoryTrust {
+  REPOSITORY_TRUST_UNSPECIFIED = 0;
+  // 利用者がまだ決めていない。サーバは、信用していない Repository として扱う。
+  REPOSITORY_TRUST_UNDECIDED = 1 [(json_enum_name) = "undecided"];
+  // 利用者が信用した。
+  REPOSITORY_TRUST_TRUSTED = 2 [(json_enum_name) = "trusted"];
+  // 利用者が確認を断ったか、信用を取り消した。
+  REPOSITORY_TRUST_DECLINED = 3 [(json_enum_name) = "declined"];
+}
+
+// 登録した Repository の信用。購読の対象 `repository-trust` で届く。購読の引数は、登録した Repository の path。
+// 登録していない path では、購読は失敗する。
+message RepositoryTrustView {
+  RepositoryTrust trust = 1;
+}
+
+// worktree のリポジトリの層（worktree の直下の `.releash/`）を、サーバが読むか。
+enum RepositoryLayerUse {
+  REPOSITORY_LAYER_USE_UNSPECIFIED = 0;
+  // worktree に `.releash/` が無い。
+  REPOSITORY_LAYER_USE_ABSENT = 1 [(json_enum_name) = "absent"];
+  // `.releash/` があり、信用した Repository なので読む。
+  REPOSITORY_LAYER_USE_READ = 2 [(json_enum_name) = "read"];
+  // `.releash/` があり、信用するかを利用者がまだ決めていないので読まない。画面は、信用するかを利用者に尋ねる。
+  REPOSITORY_LAYER_USE_AWAITING_DECISION = 3 [(json_enum_name) = "awaiting_decision"];
+  // `.releash/` があり、利用者が確認を断ったか信用を取り消したので読まない。
+  REPOSITORY_LAYER_USE_DECLINED = 4 [(json_enum_name) = "declined"];
+}
+
+// worktree のリポジトリの層の扱い。購読の対象 `repository-layer` で届く。購読の引数は、worktree の path。
+// 登録した Repository の worktree でない path では、購読は失敗する。
+// `.releash/` が作られたとき、消えたとき、Repository の信用が変わったときに、届け直す。
+message RepositoryLayerView {
+  // worktree が属する、登録した Repository の path。`DecideRepositoryTrust` の `repo_path` に渡す値である。
+  string repository_path = 1;
+  // worktree のリポジトリの層のディレクトリの絶対 path。
+  string directory = 2;
+  RepositoryLayerUse use = 3;
+}
+
+// workflow 定義と Facet の診断の結果。購読の対象 `diagnostics` でも届く。
+// 購読の引数は、対象の worktree の path。引数が無いときは、worktree を対象にせず、利用者の層と builtin を診断する。
+// 定義と Facet は、同じ対象の一覧、詳細、起動と同じ規則で決める。
+// 対象の worktree に `.releash/` があり、その Repository を信用していないので読んでいないときは、
+// `items` の先頭に、そのことを示す `WFI001` の info の項目が 1 件入る。
 message DiagnosticReport {
   reserved 2, 3, 4;
   reserved "workflow_summaries", "facet_summaries", "facet_usage";
   optional ListDiagnosticItem items = 1 [json_name = "items", (json_required) = true];
   // 診断の全体の件数。1 件の診断は、定義と Facet の両方に関わっていても 1 件と数える。
   optional DiagnosticSummary total = 5 [json_name = "total", (json_required) = true];
-  // 対象にした定義と、隠れた builtin の定義。名前の昇順で、同じ名前では利用者の定義ディレクトリの定義が先。
+  // 対象にした定義と、隠れた定義。名前の昇順で、同じ名前では近い層の定義が先。
   repeated DiagnosedWorkflow workflows = 6;
-  // 対象にした定義が参照する Facet。隠れた builtin の Facet は、項目にせず、使われる Facet の hidden に持つ。
+  // 対象にした定義が参照する Facet。隠れた Facet のファイルは、項目にせず、使われる Facet の hidden_files に持つ。
   repeated DiagnosedFacet facets = 7;
 }
 
-// 診断の対象にした workflow 定義、または隠れた builtin の定義。
+// 診断の対象にした workflow 定義、または隠れた定義。
 message DiagnosedWorkflow {
   string name = 1;
+  // この定義のファイルがある層。
   DefinitionOrigin origin = 2;
-  // 定義のファイル。同じ出所の直下で名前が重複しているときは 2 つ。
+  // 定義のファイル。同じ層の直下で名前が重複しているときは 2 つ。
   repeated OriginFile files = 3;
-  // 隠れた builtin の定義で、優先された利用者の定義ディレクトリの定義のファイル。隠れていないときは空。
+  // 隠れた定義で、優先された定義のファイル。優先された定義は、同じ名前の定義がある層のうち、最も近い層の定義である。
+  // 隠れていないときは空。
   repeated OriginFile hidden_by = 4;
   // items のうち、対象のファイルがこの定義のファイルである Diagnostic の件数。
   DiagnosticSummary summary = 5;
@@ -398,13 +452,16 @@ message DiagnosedWorkflow {
 
 // 診断の対象にした Facet。
 message DiagnosedFacet {
-  // Facet のパス。出所のディレクトリからの相対パス。
+  reserved 4;
+  reserved "hidden";
+  // Facet のパス。層のディレクトリからの相対パス。
   string path = 1;
   // 参照を書いた `facets` の欄で決まる種類。`policy`、`knowledge`、`instruction` のどれか。
   string kind = 2;
+  // 使われる Facet のファイルがある層。
   DefinitionOrigin origin = 3;
-  // この Facet に隠れた、同じパスの builtin のファイル。無いときは無い。
-  optional OriginFile hidden = 4;
+  // この Facet に隠れた、同じパスのファイル。近い層の順に並ぶ。無いときは空。
+  repeated OriginFile hidden_files = 6;
   // items のうち、対象のファイルがこの Facet のファイルである Diagnostic の件数。
   DiagnosticSummary summary = 5;
 }
@@ -670,6 +727,9 @@ message WorkflowDto {
   repeated DiagnosticItem diagnostics = 9;
   // 同じ出所の直下で、名前が重複しているか。
   bool duplicated = 10;
+  // この定義を外部エディタで開けるか。OpenWorkflowInEditor が受け付ける定義で真。
+  // builtin の定義と、名前が重複している定義では偽。client は、この値で操作を出すかを決める。
+  bool can_open_in_editor = 11;
 }
 
 message WorkflowSourceFormat {
@@ -1313,32 +1373,39 @@ message ListBranchStatus {
   repeated BranchStatus items = 1;
 }
 
-// Facet の一覧の 1 件。購読の対象 `facets` で届く。購読の引数は、種類。
-// 隠れていない workflow 定義から、その種類で参照された Facet が届く。同じパスの builtin のファイルが隠れた Facet は、そのファイルを持つ。
+// Facet の一覧の 1 件。購読の対象 `facets` で届く。購読の引数は、種類と、対象の worktree の path。
+// worktree の path を省くと、worktree を対象にせず、利用者の層と builtin から探す。
+// 隠れていない workflow 定義から、その種類で参照された Facet が届く。同じパスのファイルが隠れた Facet は、そのファイルを持つ。
 message FacetSummaryDto {
-  reserved 1, 3, 4;
-  reserved "key", "description", "builtin";
+  reserved 1, 3, 4, 7;
+  reserved "key", "description", "builtin", "hidden";
   // 参照を書いた `facets` の欄で決まる種類。`policy`、`knowledge`、`instruction` のどれか。
   optional string kind = 2 [json_name = "kind", (json_required) = true];
-  // Facet のパス。出所のディレクトリからの相対パス。
+  // Facet のパス。層のディレクトリからの相対パス。
   string path = 5;
+  // 使われる Facet のファイルがある層。
   DefinitionOrigin origin = 6;
-  // この Facet に隠れた、同じパスの builtin のファイル。無いときは無い。
-  optional OriginFile hidden = 7;
+  // この Facet に隠れた、同じパスのファイル。近い層の順に並ぶ。無いときは空。
+  repeated OriginFile hidden_files = 8;
 }
 
-// Facet の詳細。購読の対象 `facet` で届く。購読の引数は、種類と Facet のパス。
+// Facet の詳細。購読の対象 `facet` で届く。購読の引数は、種類、Facet のパス、対象の worktree の path。
+// worktree の path を省くと、worktree を対象にせず、利用者の層と builtin から探す。
 // 隠れていない workflow 定義から、その種類で参照された Facet のうち、使われるものを返す。
 message FacetDto {
-  // Facet のパス。出所のディレクトリからの相対パス。
+  // Facet のパス。層のディレクトリからの相対パス。
   string path = 1;
   // 参照を書いた `facets` の欄で決まる種類。`policy`、`knowledge`、`instruction` のどれか。
   string kind = 2;
+  // 使われる Facet のファイルがある層。
   DefinitionOrigin origin = 3;
   // Facet の本文。
   string content = 4;
   // この Facet を、この種類で参照する workflow 定義と Node。
   repeated FacetUsageEntry usage = 5;
+  // この Facet を外部エディタで開けるか。OpenFacetInEditor が受け付ける Facet で真。
+  // builtin の Facet では偽。client は、この値で操作を出すかを決める。
+  bool can_open_in_editor = 6;
 }
 
 message NullableFacetDto {
@@ -1380,23 +1447,27 @@ message ListReviewThreadDto {
 }
 
 // workflow 定義の一覧の 1 件。購読の対象 `workflows` で届く。
-// 隠れた builtin の定義も届く。名前の昇順で、同じ名前では利用者の定義ディレクトリの定義が先。
+// 購読の引数は、対象の worktree の path。引数が無いときは、worktree を対象にせず、利用者の層と builtin の定義が届く。
+// 隠れた定義も届く。名前の昇順で、同じ名前では近い層の定義が先。
 message WorkflowSummaryDto {
   reserved 3, 6;
   reserved "builtin", "read_error";
   // workflow の名前。定義ファイルの、拡張子を除いたファイル名。
   optional string name = 1 [json_name = "name", (json_required) = true];
   optional string description = 2 [json_name = "description", (json_required) = true];
-  // この定義の実行が続いているか。隠れた定義では偽。
+  // この定義と同じ名前の workflow の実行が、どれかの worktree で続いているか。隠れた定義では偽。
+  // 対象の worktree を指定した一覧でも、ほかの worktree で続いている実行を含めて決める。
   optional bool is_running = 4 [json_name = "is_running"];
-  // 定義の形式。同じ出所の直下で名前が重複しているときは無い。
+  // 定義の形式。同じ層の直下で名前が重複しているときは無い。
   optional WorkflowSourceFormat source_format = 5 [json_name = "sourceFormat"];
+  // この定義のファイルがある層。
   DefinitionOrigin origin = 7;
-  // 定義のファイル。同じ出所の直下で名前が重複しているときは 2 つ。
+  // 定義のファイル。同じ層の直下で名前が重複しているときは 2 つ。
   repeated OriginFile files = 8;
-  // 隠れた builtin の定義で、優先された利用者の定義ディレクトリの定義のファイル。隠れていないときは空。
+  // 隠れた定義で、優先された定義のファイル。優先された定義は、同じ名前の定義がある層のうち、最も近い層の定義である。
+  // 隠れていないときは空。
   repeated OriginFile hidden_by = 9;
-  // 同じ出所の直下で、名前が重複しているか。
+  // 同じ層の直下で、名前が重複しているか。
   bool duplicated = 10;
 }
 
@@ -1496,12 +1567,14 @@ message NullableWorkspaceStateDto {
 }
 
 // パス `path` で使われる Facet を、選択中の外部エディタで開く。
-// 使われる Facet が builtin のとき、どの出所にもファイルが無いときは失敗する。
+// 使われる Facet が builtin のとき、層の並びのどの層にもファイルが無いときは失敗する。
 message OpenFacetInEditorRequest {
   reserved 1, 2;
   reserved "kind", "key";
-  // Facet のパス。出所のディレクトリからの相対パス。
+  // Facet のパス。層のディレクトリからの相対パス。
   optional string path = 3 [json_name = "path", (json_required) = true];
+  // 対象の worktree の path。省くと、worktree を対象にせず、利用者の層と builtin から探す。
+  optional string worktree_path = 4 [json_name = "worktreePath"];
 }
 
 // 選択中の外部エディタで、worktree のディレクトリか、その中のファイルを開く。
@@ -1516,9 +1589,11 @@ message OpenInEditorRequest {
 }
 
 // 名前 `name` で使われる workflow 定義を、選択中の外部エディタで開く。
-// 使われる定義が builtin のとき、同じ出所の直下で名前が重複しているときは失敗する。
+// 使われる定義が builtin のとき、同じ層の直下で名前が重複しているときは失敗する。
 message OpenWorkflowInEditorRequest {
   optional string name = 1 [json_name = "name", (json_required) = true];
+  // 対象の worktree の path。省くと、worktree を対象にせず、利用者の層と builtin から探す。
+  optional string worktree_path = 2 [json_name = "worktreePath"];
 }
 
 message MapListstring {
@@ -1630,11 +1705,24 @@ message SetReleashBaseRequest {
   optional string base = 2 [json_name = "base", (json_nullable) = true];
 }
 
+// 登録した Repository `repo_path` の層の定義と Facet を信用するかの、利用者の決定を記録する。
+// `trusted` が真なら信用し、偽なら、確認を断ったか信用を取り消したものとして記録する。
+// 記録はサーバが持つ。Repository の中のファイルは、作らず、書き換えない。
+// 決定は、利用者が変えるまで、サーバを再起動しても残る。
+// 登録していない path では失敗する。
+message DecideRepositoryTrustRequest {
+  optional string repo_path = 1 [json_name = "repoPath", (json_required) = true];
+  optional bool trusted = 2 [json_name = "trusted", (json_required) = true];
+}
+
 message ResultUint64 {
   option (json_wrapper) = "value";
   optional uint64 value = 1 [json_name = "value", (json_required) = true];
 }
 
+// worktree `worktree_path` を対象に、名前 `workflow_name` で使われる workflow 定義の実行を始める。
+// 定義と Facet は、その worktree の層の並びから探す。信用していない Repository の worktree では、
+// `.releash/` の定義と Facet は使われない。
 message StartWorkflowRequest {
   optional string workflow_name = 1 [json_name = "workflowName", (json_required) = true];
   optional string worktree_path = 2 [json_name = "worktreePath", (json_required) = true];
@@ -1951,6 +2039,7 @@ service ClientService {
   rpc SaveNotionConfig(SaveNotionConfigRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
   rpc SaveWorkspaceState(SaveWorkspaceStateRequest) returns (WorkspaceStateDto) { option (scope) = SCOPE_OPERATOR; }
   rpc SetReleashBase(SetReleashBaseRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
+  rpc DecideRepositoryTrust(DecideRepositoryTrustRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
   rpc StartWorkflow(StartWorkflowRequest) returns (ResultString) { option (scope) = SCOPE_OPERATOR; }
   rpc UpdateAppSettings(UpdateAppSettingsRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
   rpc UpdateLoginItemPreference(UpdateLoginItemPreferenceRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
@@ -2312,13 +2401,18 @@ message StatePayload {
     NullableWorkspaceStateDto workspace_state = 17;
     ListReviewThreadDto review_threads = 32;
     ListWorkflowSummaryDto workflows = 40;
+    // workflow 定義の詳細。購読の対象 `workflow` で届く。購読の引数は、workflow の名前と、対象の worktree の path。
+    // worktree の path を省くと、worktree を対象にせず、利用者の層と builtin から探す。
     NullableWorkflowDto workflow = 41;
     ListFacetSummaryDto facets = 43;
     NullableFacetDto facet = 87;
-    // workflow の名前の一覧。購読の対象 `workflow-names` で届く。引数は無い。
-    // 名前ごとに 1 件で、昇順。隠れた builtin の定義の分は無い。起動する workflow を選ぶ画面が使う。
+    // workflow の名前の一覧。購読の対象 `workflow-names` で届く。購読の引数は、対象の worktree の path。
+    // その worktree の層の並びで使える定義の名前が、名前ごとに 1 件で、昇順に並ぶ。隠れた定義の分は無い。
+    // 起動する workflow を選ぶ画面が使う。
     Liststring workflow_names = 88;
     DiagnosticReport diagnostics = 45;
+    RepositoryLayerView repository_layer = 90;
+    RepositoryTrustView repository_trust = 91;
     DesktopSettings desktop_settings = 50;
     NullableNotionRepoConfigView notion_config = 51;
     ProviderAvailabilitySnapshotResponse provider_availability = 52;
@@ -2583,7 +2677,17 @@ message ReviewHistoryThreadResolvedDto {
   string id = 1; string thread_id = 2; ReviewActorWireDto actor = 3;
   string outcome = 4; string summary = 5; double at = 6;
 }
-message DiagnoseWorkflowDirectoryRequest { optional string dir = 1 [(json_required) = true]; }
+// workflow 定義と Facet を診断する。
+// `worktree` を指定すると、その worktree を対象にする。結果は、購読の対象 `diagnostics` に同じ worktree を渡したときと同じである。
+// 登録した Repository の worktree でない path では、診断せずに失敗する。
+// `dir` を指定すると、そのディレクトリの定義と、そこから参照する Facet を診断する。Facet のパスは、`dir`、builtin の順に探す。
+// どちらも指定しないと、worktree を対象にせず、利用者の層と builtin を診断する。
+// `dir` と `worktree` の両方を指定すると、引数の誤りで失敗する。
+message DiagnoseWorkflowDirectoryRequest {
+  optional string dir = 1 [(json_required) = true];
+  // 対象の worktree の絶対 path。
+  optional string worktree = 2;
+}
 message DiagnoseWorkflowDirectoryResponse { DiagnosticReport report = 1; }
 message CreateSessionReviewThreadRequest {
   optional string session_id = 1 [(json_required) = true];

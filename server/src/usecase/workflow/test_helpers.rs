@@ -66,6 +66,7 @@ pub struct FakeFacetRepository {
     pub read: Mutex<Vec<OriginFile>>,
     pub unreadable_user: Mutex<std::collections::HashSet<String>>,
     pub facets: Mutex<HashMap<String, String>>,
+    pub repository_facets: Mutex<HashMap<String, String>>,
     pub builtin_paths: Mutex<std::collections::HashSet<String>>,
 }
 
@@ -96,6 +97,15 @@ impl FacetRepository for FakeFacetRepository {
         {
             found.insert(DefinitionOrigin::User);
         }
+        if origins.directories()[0].origin() == DefinitionOrigin::Repository
+            && self
+                .repository_facets
+                .lock()
+                .unwrap()
+                .contains_key(path.as_str())
+        {
+            found.insert(DefinitionOrigin::Repository);
+        }
         Ok(found)
     }
     async fn get(&self, file: &OriginFile) -> Result<Facet, WorkflowError> {
@@ -109,7 +119,12 @@ impl FacetRepository for FakeFacetRepository {
         {
             return Err(WorkflowError::technical("unreadable user facet"));
         }
-        self.facets
+        let contents = if file.origin() == DefinitionOrigin::Repository {
+            &self.repository_facets
+        } else {
+            &self.facets
+        };
+        contents
             .lock()
             .unwrap()
             .get(file.relative_path())
@@ -306,16 +321,26 @@ impl WorkflowDefinitionRepository for FakeDefinitionRepository {
         if let Some(message) = self.read_error.lock().unwrap().as_ref() {
             return Err(WorkflowError::technical(message.clone()));
         }
+        let directories = origins.directories();
         Ok(WorkflowCatalog::new(
             self.definitions
                 .lock()
                 .unwrap()
                 .values()
+                .filter(|d| {
+                    directories
+                        .iter()
+                        .any(|dir| dir.origin() == d.entry().origin())
+                })
                 .flat_map(|d| d.entry().files().iter().map(|f| f.file().clone()))
                 .collect(),
         ))
     }
-    async fn get(&self, entry: &CatalogEntry) -> Result<WorkflowDefinition, WorkflowError> {
+    async fn get(
+        &self,
+        _: &crate::domain::workflow::DefinitionOrigins,
+        entry: &CatalogEntry,
+    ) -> Result<WorkflowDefinition, WorkflowError> {
         self.reads.lock().unwrap().push(entry.clone());
         self.definitions
             .lock()
@@ -339,7 +364,14 @@ impl FakeDefinitionRepository {
 pub(crate) fn definition(
     content: crate::domain::workflow::WorkflowDefinitionContent,
 ) -> WorkflowDefinition {
-    let file = test_origins().directories()[0]
+    definition_in(&test_origins(), content)
+}
+
+pub(crate) fn definition_in(
+    origins: &DefinitionOrigins,
+    content: crate::domain::workflow::WorkflowDefinitionContent,
+) -> WorkflowDefinition {
+    let file = origins.directories()[0]
         .child(&format!("{}.yml", content.name))
         .unwrap();
     let entry = WorkflowCatalog::new(vec![file]).entries()[0].clone();
@@ -545,8 +577,30 @@ impl wf::IsolatedWorktreeService for TestWorkflowServices {
 
 #[async_trait::async_trait]
 impl wf::ManagedWorktreeService for TestWorkflowServices {
-    async fn resolve(&self, path: &str) -> Result<String, WorkflowError> {
-        Ok(path.into())
+    async fn resolve(
+        &self,
+        path: &str,
+    ) -> Result<crate::domain::workflow::ManagedWorktree, WorkflowError> {
+        Ok(crate::domain::workflow::ManagedWorktree::new(
+            path.into(),
+            path.into(),
+            match path {
+                "/trusted" => wf::RepositoryTrust::Trusted,
+                "/declined" => wf::RepositoryTrust::Declined,
+                _ => wf::RepositoryTrust::Undecided,
+            },
+        ))
+    }
+    async fn has_repository_layer(
+        &self,
+        tree: &crate::domain::workflow::ManagedWorktree,
+    ) -> Result<bool, WorkflowError> {
+        match tree.path() {
+            "/declined" | "/undecided" => {
+                Err(WorkflowError::technical("layer metadata unavailable"))
+            }
+            path => Ok(path == "/trusted"),
+        }
     }
 }
 

@@ -256,7 +256,23 @@ use releashd::test_support::integration::workflow::ManagedWorktreeService;
 pub(crate) struct AcceptingWorktreeResolver;
 #[async_trait::async_trait]
 impl ManagedWorktreeService for AcceptingWorktreeResolver {
-    async fn resolve(&self, worktree_path: &str) -> Result<String, WorkflowError> {
-        Ok(worktree_path.to_owned())
+    async fn resolve(
+        &self,
+        worktree_path: &str,
+    ) -> Result<releashd::test_support::integration::workflow::ManagedWorktree, WorkflowError> {
+        let path = worktree_path.to_owned();
+        Ok(
+            releashd::test_support::integration::workflow::ManagedWorktree::new(
+                path.clone(),
+                path,
+                releashd::test_support::integration::workflow::RepositoryTrust::Undecided,
+            ),
+        )
+    }
+    async fn has_repository_layer(
+        &self,
+        _: &releashd::test_support::integration::workflow::ManagedWorktree,
+    ) -> Result<bool, releashd::test_support::integration::workflow::WorkflowError> {
+        Ok(false)
     }
 }

@@ -9,9 +9,8 @@
 //! query service や gateway 協力者は対応する usecase の構築時に注入する。
 
 use crate::adaptor::gateway::workflow::{
-    definition_repository::WorkflowDefinitionFileRepository,
     execution_projection_repository::WorkflowExecutionProjectionLogRepository,
-    facet_repository::WorkflowFacetFileRepository,
+    facet_repository::WorkflowFacetFileRepository, WorkflowDefinitionFileRepository,
 };
 use crate::adaptor::gateway::workspace_tree::execution_reads::ExecutionReads;
 use std::sync::Arc;
@@ -242,8 +241,16 @@ pub fn build_workflow_services_with_gateways(
     builtin_dir: std::path::PathBuf,
 ) -> WorkflowUsecase {
     let store = execution_reads.store.clone();
-    let workflows_dir =
-        workflows_dir.unwrap_or_else(WorkflowDefinitionFileRepository::default_workflows_dir);
+    let workflows_dir = workflows_dir.unwrap_or_else(|| {
+        use crate::domain::workflow::{UserLayerMigrationService, UserLayerPlacement};
+        let candidates = crate::adaptor::gateway::workflow::storage::UserLayerMigration
+            .candidates()
+            .expect("test workflow directory");
+        UserLayerPlacement::decide(candidates)
+            .directory()
+            .path()
+            .to_owned()
+    });
     let origins = definition_origins(&workflows_dir, builtin_dir);
     let execution_archives = Arc::new(ExecutionTreeArchiveFactRepository::new(store.clone()));
     let mut workspace_nodes =

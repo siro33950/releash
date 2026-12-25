@@ -1,5 +1,21 @@
 use super::*;
 
+#[test]
+fn test_設定の復元_末尾の区切りを正規化して登録と信用を照合する() {
+    // Given
+    let mut config = ReleashConfig::default();
+    config.app.last_repo_paths.push("/repo/".into());
+    config.app.repository_trusts.insert("/repo/".into(), true);
+    // When
+    let domain = config_to_domain(&config);
+    // Then
+    assert_eq!(domain.repo_paths(), ["/repo"]);
+    assert_eq!(
+        domain.repository_trust("/repo").unwrap(),
+        RepositoryTrust::Trusted
+    );
+}
+
 fn assert_domain_roundtrip(config: ReleashConfig) {
     let domain = config_to_domain(&config);
     let mut roundtripped = ReleashConfig {
@@ -37,6 +53,7 @@ fn test_config_model変換_変更済み値がdomain往復で同値になる() {
             performance_telemetry: false,
         },
         app: AppSection {
+            repository_trusts: [("/repo".into(), true), ("/repo2".into(), false)].into(),
             auto_launch: true,
             start_minimized: true,
             last_repo_paths: vec!["/repo".to_string(), "/repo2".to_string()],

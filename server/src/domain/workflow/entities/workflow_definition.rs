@@ -30,7 +30,7 @@ pub enum ParsedDefinition {
     Invalid(Vec<DiagnosticItem>),
 }
 
-/// 名前と出所で識別され、目録の 1 件と解釈した結果を所有する workflow 定義。
+/// 名前と層で識別され、目録の 1 件と解釈した結果を所有する workflow 定義。
 #[derive(Debug, Clone, PartialEq)]
 pub struct WorkflowDefinition {
     entry: CatalogEntry,
@@ -43,7 +43,7 @@ impl WorkflowDefinition {
     /// 目録の 1 件 `entry` を、定義ファイルを解釈する `parse` で復元する。
     ///
     /// 解釈するファイルがある定義でだけ、そのファイルを渡して `parse` を 1 回呼ぶ。
-    /// 解釈するファイルが無い定義（名前の規則に合わない、同じ出所の直下で重複している）では
+    /// 解釈するファイルが無い定義（名前の規則に合わない、同じ層の直下で重複している）では
     /// `parse` を呼ばない。そのときの内容は、`entry.diagnostics()` を持つ
     /// `WorkflowError::Diagnostics` の失敗になる。
     ///
@@ -82,7 +82,7 @@ impl WorkflowDefinition {
         }
     }
 
-    /// 目録の 1 件を返す。名前、出所、ファイル、隠れているかを持つ。
+    /// 目録の 1 件を返す。名前、層、ファイル、隠れているかを持つ。
     pub fn entry(&self) -> &CatalogEntry {
         &self.entry
     }
@@ -208,7 +208,10 @@ impl WorkflowDefinition {
         }
     }
 
-    /// 外部エディタに渡す、利用者の定義ディレクトリとファイルを返す。
+    /// 外部エディタに渡す、層のディレクトリとファイルを返す。リポジトリの層と利用者の層の定義で返す。
+    ///
+    /// 定義の詳細が client に伝える「外部エディタで開けるか」は、これが成功するかである。
+    /// client は、層の種類や重複から、開けるかを決めない。
     ///
     /// - builtin の定義は、`WorkflowError::Validation`（`ビルトインワークフローは外部エディタで開けません`）で拒否する。
     /// - 名前が重複している定義は、どのファイルも返さず、重複の Diagnostic を持つ
@@ -222,10 +225,11 @@ impl WorkflowDefinition {
         })
     }
 
-    /// この定義の実行が続いているかを、続いている実行 `running` から決める。
+    /// この定義と同じ名前の workflow の実行が続いているかを、続いている実行 `running` から決める。
     ///
-    /// 隠れていない定義で、名前が同じ実行が `running` にあるときに真。
-    /// 起動は、その名前で使われる定義で始まるので、隠れた定義は偽である。
+    /// 隠れていない定義で、名前が同じ実行が `running` にあるときに真。隠れた定義は偽である。
+    /// `running` は、全部の worktree で続いている実行である。実行の worktree は見ないので、
+    /// worktree を対象にした目録の定義でも、ほかの worktree で続いている同じ名前の実行で真になる。
     pub fn is_running(&self, running: &[WorkflowExecutionSummary]) -> bool {
         self.entry.hidden_by().is_empty()
             && running

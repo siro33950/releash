@@ -164,7 +164,7 @@ return r.workflow{
     let document = render(
         "collision.lua",
         source,
-        &std::env::temp_dir(),
+        &crate::usecase::workflow::test_helpers::test_origins(),
         Default::default(),
     )
     .unwrap();

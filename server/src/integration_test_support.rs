@@ -889,8 +889,12 @@ pub mod transport {
 }
 pub mod workflow {
     pub use crate::acceptance_test_support::builtin_directory;
+    pub use crate::adaptor::gateway::workflow::storage::UserLayerMigration;
     pub use crate::domain::workflow::services::facet_loading::FacetUsageEntry;
-    pub use crate::domain::workflow::DefinitionOrigin;
+    pub use crate::domain::workflow::{
+        DefinitionOrigin, RepositoryLayer, UserLayerCandidates, UserLayerMigrationService,
+        UserLayerPlacement,
+    };
     pub fn load_workflow(
         path: &std::path::Path,
         dir: &std::path::Path,
@@ -905,7 +909,7 @@ pub mod workflow {
                 let repo = WorkflowDefinitionFileRepository;
                 let catalog = repo.catalog(&origins).await?;
                 let entry = catalog.get(path.file_stem().unwrap().to_str().unwrap())?;
-                let definition = repo.get(entry).await?;
+                let definition = repo.get(&origins, entry).await?;
                 let paths = crate::domain::workflow::services::facet_loading::FacetReferences::new(
                     std::slice::from_ref(&definition),
                 )
@@ -938,7 +942,7 @@ pub mod workflow {
     pub use crate::domain::workflow::value_objects::field_path::FieldPath;
     pub use crate::domain::workflow::ApprovalGrantedFact;
     pub use crate::domain::workflow::{
-        DefinitionOrigins, FacetKind, FacetPath, ParsedDefinition, WorkflowCatalog,
+        DefinitionOrigins, FacetKind, FacetPath, LuaModuleName, ParsedDefinition, WorkflowCatalog,
         WorkflowDirectory, WorkflowDirectoryService,
     };
     pub use crate::domain::workflow::{
@@ -1174,7 +1178,6 @@ pub mod workflow {
     pub use crate::adaptor::gateway::workflow::lua::load_lua_workflow;
     pub use crate::adaptor::gateway::workflow::lua::load_lua_workflow_with_limits;
     pub use crate::adaptor::gateway::workflow::lua::stubs::generate_editor_support;
-    pub use crate::adaptor::gateway::workflow::lua::stubs::LUARC;
     pub use crate::adaptor::gateway::workflow::lua::test_handle_index;
     pub use crate::adaptor::gateway::workflow::lua::LuaWorkflowDefinition;
     pub use crate::adaptor::gateway::workflow::lua::LuaWorkflowError;
@@ -1260,7 +1263,6 @@ pub mod workflow {
         AttemptRestartGrounds, InheritedSessionLaunch, InheritedSessionStart, LeafLaunch,
     };
     pub use crate::domain::workflow::error::{WorkflowError, WorkflowTechnicalFailure};
-    pub use crate::domain::workflow::gateway::ManagedWorktreeService;
     pub use crate::domain::workflow::gateway::NodeProcessReader;
     pub use crate::domain::workflow::repository::ExecutionTreeArchiveCandidate;
     pub use crate::domain::workflow::repository::ExecutionTreeArchiveRecord;
@@ -1314,6 +1316,7 @@ pub mod workflow {
     pub use crate::domain::workflow::SessionLifetime;
     pub use crate::domain::workflow::{CommandOutput, WorkflowValue};
     pub use crate::domain::workflow::{IsolatedWorktreeService, NodeSessionLaunch};
+    pub use crate::domain::workflow::{ManagedWorktree, ManagedWorktreeService, RepositoryTrust};
     pub use crate::usecase::agent_session::WorkflowNodeSessions;
     pub use crate::usecase::workflow::NodeSessionService;
     pub fn new_definition_id() -> crate::domain::workflow::NodeDefinitionId {

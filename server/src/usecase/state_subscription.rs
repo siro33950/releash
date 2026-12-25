@@ -384,6 +384,9 @@ impl StateSubscriptionUsecase {
             Ok(()) => reads.read(target).await,
             Err(error) => Err(error),
         };
+        if let (Some(path), Err(_)) = (target.layer_target().flatten(), &value) {
+            reads.ensure_managed_worktree(path).await?;
+        }
         if let Err(error) = self.start(client, target) {
             return Err(convert(error));
         }

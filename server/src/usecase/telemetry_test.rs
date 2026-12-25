@@ -48,6 +48,7 @@ fn test_telemetry設定_永続化成功時だけruntime設定を更新する() {
                 false,
                 false,
                 Vec::new(),
+                Default::default(),
                 String::new(),
                 String::new(),
                 crate::domain::app_config::value_objects::TelemetryConfig {

@@ -509,11 +509,9 @@ pub(crate) mod tests {
         assert!(gateway.calls.lock().unwrap().is_empty());
     }
 
-    #[tokio::test]
-    async fn test_起動_検査に使った本文を読み直さず開始の事実とともに記録する() {
+    fn workflow_with_review() -> crate::domain::workflow::WorkflowDefinitionContent {
         use crate::domain::workflow::entities::workflow_execution::test_helpers::definition_fixture as fixture;
-        use crate::domain::workflow::{ChildEntry, FacetPath, InputParam, ItemsSource, NodeKind};
-        // Given
+        use crate::domain::workflow::{ChildEntry, InputParam, ItemsSource, NodeKind};
         let mut agent = fixture::codex_session("agent");
         let NodeKind::Session(spec) = &mut agent.kind else {
             unreachable!()
@@ -528,8 +526,74 @@ pub(crate) mod tests {
             vec![ChildEntry::reference("agent")],
             Some(ItemsSource::Literal(vec![])),
         );
+        fixture::workflow("wf", vec![main, agent])
+    }
+
+    #[tokio::test]
+    async fn test_起動_信用した場合だけ同名の定義とファセットをリポジトリから使う() {
+        use crate::domain::workflow::{
+            DefinitionOrigin, FacetPath, ManagedWorktree, RepositoryTrust,
+        };
+        use crate::usecase::workflow::test_helpers::{definition_in, test_origins};
+        // Given
+        for (path, origin, body) in [
+            ("/trusted", DefinitionOrigin::Repository, "repository"),
+            ("/declined", DefinitionOrigin::User, "user"),
+            ("/undecided", DefinitionOrigin::User, "user"),
+        ] {
+            let tree = ManagedWorktree::new(path.into(), path.into(), RepositoryTrust::Trusted);
+            let origins = test_origins().for_worktree(&tree);
+            let definitions = Arc::new(FakeDefinitionRepository::default());
+            definitions.insert("wf", definition(workflow_with_review()));
+            definitions.insert("repo/wf", definition_in(&origins, workflow_with_review()));
+            let facets = Arc::new(FakeFacetRepository::default());
+            facets
+                .facets
+                .lock()
+                .unwrap()
+                .insert("review".into(), "user".into());
+            facets
+                .repository_facets
+                .lock()
+                .unwrap()
+                .insert("review".into(), "repository".into());
+            let trees = Arc::new(TestTrees::default());
+            let runtime = runtime_with_repositories(
+                trees.clone(),
+                crate::test_support::state_subscription::test_subscriptions(),
+                definitions.clone(),
+                facets,
+            );
+            // When
+            runtime
+                .start_execution(StartExecutionCommand {
+                    workflow_name: "wf".into(),
+                    worktree_path: path.into(),
+                    request: None,
+                })
+                .await
+                .unwrap();
+            // Then
+            if origin == DefinitionOrigin::User {
+                assert_eq!(
+                    definitions.catalog_origins.lock().unwrap()[0].directories(),
+                    test_origins().directories()
+                );
+            }
+            assert_eq!(definitions.reads.lock().unwrap()[0].origin(), origin);
+            assert_eq!(
+                *trees.started_facets.lock().unwrap(),
+                [(FacetPath::new("review").unwrap(), body.into())].into()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_起動_検査に使った本文を読み直さず開始の事実とともに記録する() {
+        use crate::domain::workflow::FacetPath;
+        // Given
         let definitions = Arc::new(FakeDefinitionRepository::default());
-        definitions.insert("wf", definition(fixture::workflow("wf", vec![main, agent])));
+        definitions.insert("wf", definition(workflow_with_review()));
         let facets = Arc::new(FakeFacetRepository::default());
         facets
             .facets

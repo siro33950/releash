@@ -8,10 +8,11 @@ use crate::domain::workflow::services::facet_loading::{
 use crate::domain::workflow::{
     DefinitionOrigins, FacetPath, FacetRepository, WorkflowDefinition, WorkflowError,
 };
+use crate::usecase::workflow::layers::DefinitionLayers;
 
-/// Facet のパス `paths` のファイルを、出所の並び `origins` の各出所で探し、使われる Facet を取得する。
+/// Facet のパス `paths` のファイルを、層の並び `origins` の各層で探し、使われる Facet を取得する。
 ///
-/// 本文を読むのは、使われるファイルだけである。隠れた builtin のファイルは読まない。
+/// 本文を読むのは、使われるファイルだけである。隠れたファイルは読まない。
 /// 呼ぶたびに `facets` から読み、前に読んだ内容を使わない。探せないときは `FacetRepository::locate` の、
 /// 読めないときは `FacetRepository::get` の失敗を返す。
 pub(crate) async fn resolve_facets(
@@ -32,7 +33,7 @@ pub(crate) async fn resolve_facets(
     locations.resolve(used)
 }
 
-/// 定義 `definitions` が参照する Facet を、出所の並び `origins` から解決する。
+/// 定義 `definitions` が参照する Facet を、層の並び `origins` から解決する。
 ///
 /// 参照は `FacetReferences::new(definitions)` が集める。詳細、起動、診断は、どれもこの関数で解決する。
 pub(crate) async fn resolve_definition_facets(
@@ -47,7 +48,7 @@ pub(crate) async fn resolve_definition_facets(
 /// Facet の外部編集を扱う。
 pub struct WorkflowFacetUsecase {
     facets: Arc<dyn FacetRepository>,
-    origins: DefinitionOrigins,
+    layers: DefinitionLayers,
     editor_settings: Arc<dyn EditorSettingsGateway>,
     editor_launcher: Arc<dyn EditorLauncherGateway>,
 }
@@ -56,26 +57,32 @@ impl WorkflowFacetUsecase {
     /// Facet の取得と外部編集の依存先を受け取る。
     pub fn new(
         facets: Arc<dyn FacetRepository>,
-        origins: DefinitionOrigins,
+        layers: DefinitionLayers,
         editor_settings: Arc<dyn EditorSettingsGateway>,
         editor_launcher: Arc<dyn EditorLauncherGateway>,
     ) -> Self {
         Self {
             facets,
-            origins,
+            layers,
             editor_settings,
             editor_launcher,
         }
     }
 
-    /// パス `path` で使われる Facet を、選択中の外部エディタで開く。
+    /// worktree `worktree` を対象に、パス `path` で使われる Facet を、選択中の外部エディタで開く。
     ///
-    /// `path` が Facet のパスの書き方に合わないとき、どの出所にもファイルが無いとき、
+    /// `worktree` が None のときは、worktree を対象にしない。
+    /// リポジトリの層の Facet と利用者の層の Facet を開く。エディタには、その層のディレクトリとファイルを渡す。
+    /// `path` が Facet のパスの書き方に合わないとき、層の並びのどの層にもファイルが無いとき、
     /// 使われる Facet が builtin のときは、エディタを開かずに失敗する。
-    pub async fn open_in_editor(&self, path: &str) -> Result<(), WorkflowError> {
+    pub async fn open_in_editor(
+        &self,
+        worktree: Option<&str>,
+        path: &str,
+    ) -> Result<(), WorkflowError> {
         let path = FacetPath::new(path)?;
-        let resolved =
-            resolve_facets(vec![path.clone()], &self.origins, self.facets.as_ref()).await?;
+        let origins = self.layers.resolve(worktree).await?;
+        let resolved = resolve_facets(vec![path.clone()], &origins, self.facets.as_ref()).await?;
         let paths = resolved.get(&path)?.editor_paths()?;
         let editor = self
             .editor_settings

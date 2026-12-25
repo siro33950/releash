@@ -212,7 +212,6 @@ const PREDICATE_EXPRESSION: &str = "r.all{ judge.passed, r.any{ judge.clean, jud
 #[test]
 pub fn test_lua参照解決_三つの利用箇所で参照起点と位置と容量計上を保持する() {
     // Given
-    let directory = tempfile::tempdir().unwrap();
     for value in ["source", "producer", "input"] {
         for (builder, expression) in [
             (
@@ -241,7 +240,6 @@ return {expression}
                 LuaEvaluationRequest {
                     source_name: "sources.lua",
                     source: &source,
-                    workflows_dir: directory.path(),
                     limits: LuaLimits::default(),
                 },
                 WorkflowLuaHost::new(),
@@ -313,7 +311,6 @@ return {expression}
 }
 
 fn predicate_budget_host(expression: &str) -> (WorkflowLuaHost, LuaData) {
-    let directory = tempfile::tempdir().unwrap();
     let source = format!(
         "local r = require('releash')\n\
          local judge = r.command{{ command = 'judge' }}\n\
@@ -326,7 +323,6 @@ fn predicate_budget_host(expression: &str) -> (WorkflowLuaHost, LuaData) {
         LuaEvaluationRequest {
             source_name: "budget.lua",
             source: &source,
-            workflows_dir: directory.path(),
             limits: LuaLimits::default(),
         },
         WorkflowLuaHost::new(),
@@ -1933,7 +1929,7 @@ return r.workflow{{ description = 'large definition', main = r.sequence{{
         .enable_all()
         .build()
         .unwrap()
-        .block_on(read.list_workflow_summaries())
+        .block_on(read.list_workflow_summaries(None))
         .unwrap();
     // Then
     assert!(source.len() > 128 * 1024);
@@ -2065,4 +2061,15 @@ return r.workflow{description='test',main=r.sequence{children=children}}"#;
     // Then
     assert_eq!(error.code, "WFS010");
     assert_eq!(error.message, "child expansion limit exceeded");
+}
+
+#[test]
+fn test_lua評価_部品を使わない定義は探索先が存在しなくても読める() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    let source="local r=require('releash'); return r.workflow{description='example',main=r.command{command='true'}}";
+    // When
+    let loaded = load_lua_workflow("flow.lua", source, &dir.path().join("missing")).unwrap();
+    // Then
+    assert_eq!(loaded.workflow.description, "example");
 }

@@ -735,6 +735,7 @@ fn test_設定購読payload_entityの値を必須項目付きのprotoに写す()
             !enabled,
             enabled,
             vec![],
+            Default::default(),
             String::new(),
             "printf '準備完了\\n'".into(),
             TelemetryConfig {
@@ -1684,22 +1685,106 @@ fn test_facet詳細購読_出所と種類とパスと本文を転送する() {
     };
     // Given
     let path = FacetPath::new("rules/coding.md").unwrap();
-    let file = crate::usecase::workflow::test_helpers::test_origins().directories()[0].facet(&path);
-    let value = StateValue::Facet(Some(ReferencedFacet {
-        kind: FacetKind::Policy,
-        facet: Facet::restore(file, "本文".into()),
-        hidden: None,
-        usage: vec![],
-    }));
+    let directories = crate::usecase::workflow::test_helpers::test_origins().directories();
+    for (directory, origin, can_open) in [
+        (&directories[0], wire::DefinitionOrigin::User, true),
+        (&directories[1], wire::DefinitionOrigin::Builtin, false),
+    ] {
+        let file = directory.facet(&path);
+        let value = StateValue::Facet(Some(ReferencedFacet {
+            kind: FacetKind::Policy,
+            facet: Facet::restore(file, "本文".into()),
+            hidden: vec![],
+            usage: vec![],
+        }));
+        // When
+        let message = payload(&value).unwrap();
+        // Then
+        let Some(wire::state_payload::Value::Facet(detail)) = message.value else {
+            panic!("facet payload")
+        };
+        let facet = detail.value.unwrap();
+        assert_eq!(facet.origin(), origin);
+        assert_eq!(facet.kind, "policy");
+        assert_eq!(facet.path, "rules/coding.md");
+        assert_eq!(facet.can_open_in_editor, can_open);
+        assert_eq!(facet.content, "本文");
+    }
+}
+
+#[test]
+fn test_信用の購読_登録パスと作業ツリーの層の扱いを区別して返す() {
+    use crate::domain::workflow::{ManagedWorktree, RepositoryLayer, RepositoryTrust};
+    use wire::state_payload::Value;
+    // Given
+    let worktree = ManagedWorktree::new("/wt".into(), "/repo".into(), RepositoryTrust::Undecided);
+    let layer = RepositoryLayer::new(&worktree, true);
     // When
-    let message = payload(&value).unwrap();
+    let view = payload(&StateValue::RepositoryLayer(layer)).unwrap();
+    let trust = payload(&StateValue::RepositoryTrust(RepositoryTrust::Declined)).unwrap();
     // Then
-    let Some(wire::state_payload::Value::Facet(detail)) = message.value else {
-        panic!("facet payload")
+    let Some(Value::RepositoryLayer(layer)) = view.value else {
+        panic!("repository layer")
     };
-    let facet = detail.value.unwrap();
-    assert_eq!(facet.origin(), wire::DefinitionOrigin::User);
-    assert_eq!(facet.kind, "policy");
-    assert_eq!(facet.path, "rules/coding.md");
-    assert_eq!(facet.content, "本文");
+    assert_eq!(layer.repository_path, "/repo");
+    assert_eq!(layer.directory, "/wt/.releash");
+    assert_eq!(
+        layer.r#use,
+        i32::from(wire::RepositoryLayerUse::AwaitingDecision)
+    );
+    let Some(Value::RepositoryTrust(trust)) = trust.value else {
+        panic!("repository trust")
+    };
+    assert_eq!(trust.trust, i32::from(wire::RepositoryTrust::Declined));
+}
+
+#[test]
+fn test_三層のファセット_一覧と診断で隠れた二件を順に送る() {
+    use crate::domain::workflow::{
+        services::facet_loading::ReferencedFacet,
+        value_objects::diagnostic::{DiagnosedFacet, DiagnosticReport},
+        Facet, FacetKind, FacetPath, ManagedWorktree, RepositoryTrust,
+    };
+    // Given
+    let tree = ManagedWorktree::new("/wt".into(), "/repo".into(), RepositoryTrust::Trusted);
+    let origins = crate::usecase::workflow::test_helpers::test_origins().for_worktree(&tree);
+    let path = FacetPath::new("a.md").unwrap();
+    let files = origins
+        .directories()
+        .iter()
+        .map(|dir| dir.facet(&path))
+        .collect::<Vec<_>>();
+    let item = ReferencedFacet {
+        kind: FacetKind::Policy,
+        facet: Facet::restore(files[0].clone(), "abc".into()),
+        hidden: files[1..].to_vec(),
+        usage: vec![],
+    };
+    let report = DiagnosticReport {
+        items: vec![],
+        workflows: vec![],
+        facets: vec![DiagnosedFacet {
+            kind: item.kind,
+            path,
+            file: files[0].clone(),
+            hidden: item.hidden.clone(),
+            summary: Default::default(),
+        }],
+    };
+    // When
+    let summary = wire::FacetSummaryDto::try_from(item).unwrap();
+    let report = wire::DiagnosticReport::try_from(report).unwrap();
+    // Then
+    assert_eq!(summary.hidden_files, report.facets[0].hidden_files);
+    assert_eq!(
+        summary
+            .hidden_files
+            .iter()
+            .map(|f| f.origin())
+            .collect::<Vec<_>>(),
+        [
+            wire::DefinitionOrigin::User,
+            wire::DefinitionOrigin::Builtin
+        ]
+    );
 }
