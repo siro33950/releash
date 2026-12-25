@@ -61,6 +61,7 @@ pub(crate) mod tests {
                 ReviewActor::human(),
                 target(),
                 "first".into(),
+                Default::default(),
             )
             .unwrap();
         let second = comments
@@ -70,6 +71,7 @@ pub(crate) mod tests {
                 ReviewActor::human(),
                 target(),
                 "second".into(),
+                Default::default(),
             )
             .unwrap();
         std::fs::write(dir.path().join("releash.toml"), "invalid config").unwrap();
@@ -99,6 +101,7 @@ pub(crate) mod tests {
                 ReviewActor::human(),
                 target(),
                 "body".into(),
+                Default::default(),
             )
             .unwrap();
 
@@ -181,7 +184,14 @@ pub(crate) mod tests {
         );
         // When
         let created = comments
-            .create_thread(dir.path(), "wt", ReviewActor::human(), target(), "A".into())
+            .create_thread(
+                dir.path(),
+                "wt",
+                ReviewActor::human(),
+                target(),
+                "A".into(),
+                Default::default(),
+            )
             .unwrap();
         let loaded = comments.get_thread(dir.path(), "wt", &created.id).unwrap();
         // Then
@@ -214,6 +224,7 @@ pub(crate) mod tests {
             ReviewActor::human(),
             target(),
             "A".to_string(),
+            Default::default(),
         );
 
         assert!(matches!(result, Err(ReviewError::Serialize(_))));
@@ -239,6 +250,7 @@ pub(crate) mod tests {
                 ReviewActor::human(),
                 target(),
                 "A".to_string(),
+                Default::default(),
             )
             .unwrap();
 
@@ -268,13 +280,23 @@ pub(crate) mod tests {
 
     #[test]
     pub fn multi_store_writes_keep_all_comments_and_resolve_once() {
+        use releashd::test_support::integration::platform::MetadataValue::Text;
+        // Given
         let dir = TempDir::new().unwrap();
         let first_store = Arc::new(FileReviewEventStore::default());
         let first_usecase = usecase(first_store);
         let thread = first_usecase
-            .create_thread(dir.path(), "wt", agent("s1"), target(), "Claim".to_string())
+            .create_thread(
+                dir.path(),
+                "wt",
+                agent("s1"),
+                target(),
+                "Claim".to_string(),
+                Default::default(),
+            )
             .unwrap();
 
+        // When
         let mut handles = Vec::new();
         for content in ["A", "B"] {
             let path = dir.path().to_path_buf();
@@ -282,7 +304,16 @@ pub(crate) mod tests {
             handles.push(std::thread::spawn(move || {
                 let store = Arc::new(FileReviewEventStore::default());
                 usecase(store)
-                    .append_comment(&path, "wt", agent(content), &thread_id, content.to_string())
+                    .append_comment(
+                        &path,
+                        "wt",
+                        agent(content),
+                        &thread_id,
+                        content.to_string(),
+                        [(content.to_owned(), Text(content.to_owned()))]
+                            .into_iter()
+                            .collect(),
+                    )
                     .unwrap();
             }));
         }
@@ -293,8 +324,14 @@ pub(crate) mod tests {
         let current = first_usecase
             .get_thread(dir.path(), "wt", &thread.id)
             .unwrap();
+        // Then
         assert_eq!(current.comments.len(), 3);
+        assert_eq!(
+            current.metadata.iter().collect::<Vec<_>>(),
+            [("A", &Text("A".into())), ("B", &Text("B".into()))]
+        );
 
+        // When
         let resolved = usecase(Arc::new(FileReviewEventStore::default()))
             .resolve_thread(
                 dir.path(),
@@ -305,7 +342,6 @@ pub(crate) mod tests {
                 "done".to_string(),
             )
             .unwrap();
-        assert_eq!(resolved.state, ReviewThreadState::Resolved);
 
         let second = usecase(Arc::new(FileReviewEventStore::default())).resolve_thread(
             dir.path(),
@@ -315,6 +351,8 @@ pub(crate) mod tests {
             "accepted".to_string(),
             "again".to_string(),
         );
+        // Then
+        assert_eq!(resolved.state, ReviewThreadState::Resolved);
         assert!(matches!(second, Err(ReviewError::AlreadyResolved(_))));
     }
 
@@ -323,7 +361,14 @@ pub(crate) mod tests {
         let dir = TempDir::new().unwrap();
         let initial_usecase = usecase(Arc::new(FileReviewEventStore::default()));
         let thread = initial_usecase
-            .create_thread(dir.path(), "wt", agent("s1"), target(), "Claim".to_string())
+            .create_thread(
+                dir.path(),
+                "wt",
+                agent("s1"),
+                target(),
+                "Claim".to_string(),
+                Default::default(),
+            )
             .unwrap();
         let app_data_dir = dir.path().to_path_buf();
         let thread_id = thread.id.clone();
@@ -341,6 +386,7 @@ pub(crate) mod tests {
                         agent(&format!("writer-{index}")),
                         &thread_id,
                         format!("comment-{index}"),
+                        Default::default(),
                     )
                     .unwrap();
                 std::thread::sleep(Duration::from_millis(1));
@@ -416,6 +462,7 @@ pub(crate) mod tests {
                             agent("s1"),
                             target(),
                             "Claim".to_string(),
+                            Default::default(),
                         )
                     })
                 });
@@ -462,6 +509,7 @@ pub(crate) mod tests {
                                 agent("s1"),
                                 target(),
                                 "Claim".into(),
+                                Default::default(),
                             )
                         });
                     sent.send(result).unwrap();
@@ -532,7 +580,14 @@ pub(crate) mod tests {
         let dir = TempDir::new().unwrap();
         let store = Arc::new(FileReviewEventStore::default());
         let thread = usecase(Arc::clone(&store))
-            .create_thread(dir.path(), "wt", agent("s1"), target(), "Claim".to_string())
+            .create_thread(
+                dir.path(),
+                "wt",
+                agent("s1"),
+                target(),
+                "Claim".to_string(),
+                Default::default(),
+            )
             .unwrap();
         let _guard = store.test_file_lock().lock();
 
@@ -554,7 +609,14 @@ pub(crate) mod tests {
         let dir = TempDir::new().unwrap();
         let store = Arc::new(FileReviewEventStore::default());
         let thread = usecase(Arc::clone(&store))
-            .create_thread(dir.path(), "wt", agent("s1"), target(), "Claim".to_string())
+            .create_thread(
+                dir.path(),
+                "wt",
+                agent("s1"),
+                target(),
+                "Claim".to_string(),
+                Default::default(),
+            )
             .unwrap();
         let _guard = acquire_worktree_file_lock(dir.path(), "wt").unwrap();
 
@@ -583,6 +645,7 @@ pub(crate) mod tests {
             ReviewActor::human(),
             target(),
             too_long,
+            Default::default(),
         );
 
         assert!(matches!(result, Err(ReviewError::InvalidInput(_))));
@@ -643,6 +706,7 @@ pub(crate) mod tests {
                 ReviewActor::human(),
                 target,
                 "Claim".to_string(),
+                Default::default(),
             );
 
             assert!(matches!(result, Err(ReviewError::InvalidInput(_))));
@@ -661,6 +725,7 @@ pub(crate) mod tests {
             ReviewActor::human(),
             target(),
             "bad\0content".to_string(),
+            Default::default(),
         );
 
         assert!(matches!(result, Err(ReviewError::InvalidInput(_))));
@@ -679,6 +744,7 @@ pub(crate) mod tests {
                 ReviewActor::human(),
                 target(),
                 "Claim".to_string(),
+                Default::default(),
             )
             .unwrap();
         let file = state_file(dir.path(), "wt");
@@ -690,6 +756,7 @@ pub(crate) mod tests {
             ReviewActor::human(),
             &thread.id,
             "bad\0comment".to_string(),
+            Default::default(),
         );
         assert!(matches!(append, Err(ReviewError::InvalidInput(_))));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
@@ -729,6 +796,7 @@ pub(crate) mod tests {
                 agent("secret-session"),
                 target(),
                 "Claim".to_string(),
+                Default::default(),
             )
             .unwrap();
 
@@ -749,6 +817,7 @@ pub(crate) mod tests {
                 ReviewActor::human(),
                 target(),
                 "Claim".to_string(),
+                Default::default(),
             )
             .unwrap();
 
@@ -797,6 +866,7 @@ pub(crate) mod tests {
                 agent("new-session"),
                 thread_id,
                 "Follow-up".to_string(),
+                Default::default(),
             )
             .unwrap();
 

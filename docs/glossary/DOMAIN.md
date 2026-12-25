@@ -40,7 +40,7 @@ Releash のドメイン横断ユビキタス言語を定義する。この文書
 | ProviderLifecycle | provider session identity、transcript reference、Stop 観測の境界 | provider_lifecycle |
 | ProviderAvailability | provider executable と利用可否の境界 | provider_availability |
 | Terminal | 人間または AgentSession が操作する interactive shell surface | terminal_surface |
-| Thread | Workspace に属する会話・判断履歴 | comment |
+| Thread | Workspace に属する会話・判断履歴。キーと値のメタ情報を持つ | comment |
 | Comment | Thread 配下の一つの記録 | comment |
 | UI / CLI / API | domain を操作・観測する surface | operation_surface |
 
@@ -85,6 +85,7 @@ Workspace
 - 実行木には実際に開始した NodeExecution だけが載る。
 - Artifact は NodeExecution と合成子 scope から参照されるが lifecycle state を持たない。
 - Thread は CodeAnchor を参照できるが、WorkflowExecution / NodeExecution には属さない。
+- Thread はメタ情報を持つ。メタ情報はキーと値の組の集まりで、値は文字列、真偽値、整数のどれかである。メタ情報を書く操作は Thread の作成と Comment の追記だけで、Thread はキーごとに最後に書いた値を保つ。
 
 ### Repository / Code
 

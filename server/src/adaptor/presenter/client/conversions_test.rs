@@ -90,6 +90,18 @@ fn test_review転送_解決済みthreadの全項目を既存のjsonの形で保�
         updated_at: 2.0,
         version: 3,
         can_resolve: false,
+        metadata: [
+            (
+                "rank".into(),
+                crate::domain::comment::MetadataValue::Integer(i64::MIN),
+            ),
+            (
+                "active".into(),
+                crate::domain::comment::MetadataValue::Boolean(false),
+            ),
+        ]
+        .into_iter()
+        .collect(),
     };
     // When
     let message = wire::ReviewThreadDto::try_from(thread).unwrap();
@@ -103,7 +115,7 @@ fn test_review転送_解決済みthreadの全項目を既存のjsonの形で保�
             "target":{"filePath":"src/main.rs", "lineNumber":3, "endLine":5}, "state":"resolved",
             "comments":[{"id":"comment", "threadId":"thread", "author":actor, "content":"content", "createdAt":1.0}],
             "resolve":{"actor":actor, "outcome":"fixed", "summary":"summary", "resolvedAt":2.0},
-            "createdAt":1.0, "updatedAt":2.0, "version":3, "canResolve":false,
+            "createdAt":1.0, "updatedAt":2.0, "version":3, "canResolve":false, "metadata":{"rank":i64::MIN,"active":false},
         })
     );
 }
@@ -146,6 +158,7 @@ fn test_review転送_最初のcommentの作者を保持しcommentがなければ
         updated_at: 2.0,
         version: 2,
         can_resolve: true,
+        metadata: Default::default(),
     };
     // When
     let message = wire::ReviewThreadDto::try_from(thread.clone()).unwrap();

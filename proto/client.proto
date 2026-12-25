@@ -197,6 +197,19 @@ message ReviewThreadDto {
   optional double updated_at = 9 [json_name = "updatedAt", (json_required) = true];
   optional uint64 version = 10 [json_name = "version", (json_required) = true];
   optional bool can_resolve = 11 [json_name = "canResolve", (json_required) = true];
+  // Thread の今のメタ情報。キーごとに値を 1 つ持つ。メタ情報を持たない Thread では空。
+  map<string, ThreadMetadataValue> metadata = 12 [json_name = "metadata"];
+}
+
+// Thread のメタ情報の値。文字列、真偽値、整数のどれか 1 つで、書いたときの型を保つ。
+// 整数は符号付き 64 bit の範囲である。
+message ThreadMetadataValue {
+  option (json_untagged) = true;
+  oneof variant {
+    string text = 1;
+    bool boolean = 2;
+    sint64 integer = 3;
+  }
 }
 
 message ReviewActorWireDto {
@@ -2329,6 +2342,14 @@ message StatePayload {
 
     NullableWorkflowExecutionView workflow_execution = 62;
     NullableWorkflowOutputView workflow_output = 63;
+    // Session の worktree の Thread の一覧。購読の対象 `review-session-threads` で届く。
+    // 購読の引数は、Session の ID に続けて、絞り込みの条件を `file=<path>`、`state=<open か resolved>`、
+    // `author=<self か other>`、`unread=<true か false>`、`metadata=<JSON のオブジェクト>`、
+    // `thread=<Thread の ID>` の順で並べる。条件は省略でき、`thread` だけは複数並べられる。
+    // `metadata` は、キーと値の組を JSON のオブジェクトで書く。値は文字列、真偽値、整数である。
+    // 指定した全部のキーを持ち、その値の型と値が一致する Thread だけが届く。
+    // ほかの値を含む `metadata` と、JSON のオブジェクトでない `metadata` では、購読は失敗する。
+    // worktree の path で読む対象 `review-worktree-threads` は、`file`、`state`、`metadata`、`thread` を受ける。
     NullableListReviewThreadDto review_session_threads = 64;
     NullableReviewThreadDto review_session_thread = 65;
     NullableListReviewHistoryEntryDto review_session_thread_history = 66;
@@ -2574,10 +2595,14 @@ message ReviewHistoryThreadCreatedDto {
   string id = 1; string thread_id = 2; string comment_id = 3;
   ReviewActorWireDto actor = 4; ReviewTargetWireDto target = 5;
   string content = 6; double at = 7;
+  // この作成で書いたメタ情報。書かなかったときは空。
+  map<string, ThreadMetadataValue> metadata = 8;
 }
 message ReviewHistoryCommentAppendedDto {
   string id = 1; string thread_id = 2; string comment_id = 3;
   ReviewActorWireDto actor = 4; string content = 5; double at = 6;
+  // この追記で書いたメタ情報。書かなかったときは空。
+  map<string, ThreadMetadataValue> metadata = 7;
 }
 message ReviewHistoryThreadResolvedDto {
   string id = 1; string thread_id = 2; ReviewActorWireDto actor = 3;
@@ -2590,12 +2615,21 @@ message CreateSessionReviewThreadRequest {
   optional string file_path = 2;
   optional uint32 line_number = 3; optional uint32 end_line = 4;
   optional string content = 5 [(json_required) = true];
+  // 立てる Thread に書くメタ情報。キーと値の組を JSON のオブジェクトで書く。省略すると、メタ情報を書かない。
+  // 値は文字列、真偽値、符号付き 64 bit の整数である。
+  // ほかの値（入れ子のオブジェクト、配列、小数、null、範囲に収まらない整数）を含むときと、
+  // JSON のオブジェクトでないときは、要求は失敗し、Thread は立たない。
+  optional string metadata = 6;
 }
 message CreateSessionReviewThreadResponse { ReviewThreadDto thread = 1; }
 message AppendSessionReviewCommentRequest {
   optional string session_id = 1 [(json_required) = true];
   optional string thread_id = 2 [(json_required) = true];
   optional string content = 3 [(json_required) = true];
+  // Thread に書くメタ情報。形は `CreateSessionReviewThreadRequest.metadata` と同じ。
+  // Thread に無いキーは足し、すでにあるキーの値は置き換え、書かなかったキーの値は変えない。
+  // 受け付けない値を含むときは、要求は失敗し、Comment は追記されず、Thread のメタ情報も変わらない。
+  optional string metadata = 4;
 }
 message AppendSessionReviewCommentResponse { ReviewThreadDto thread = 1; }
 message ResolveSessionReviewThreadRequest {

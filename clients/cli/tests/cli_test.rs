@@ -186,6 +186,26 @@ fn test_cli_historyのjsonと人向け表示が内部型を出さず既存項目
         model: None,
         display_name: Some("codex".into()),
     };
+    let created = wire::ReviewHistoryEntryDto {
+        entry: Some(wire::review_history_entry_dto::Entry::ThreadCreated(
+            wire::ReviewHistoryThreadCreatedDto {
+                id: "created".into(),
+                thread_id: "thread".into(),
+                comment_id: "first".into(),
+                actor: Some(actor.clone()),
+                target: review_thread().0.target,
+                content: "作成".into(),
+                at: 11.0,
+                metadata: [(
+                    "rank".into(),
+                    wire::ThreadMetadataValue {
+                        variant: Some(wire::thread_metadata_value::Variant::Text("3".into())),
+                    },
+                )]
+                .into(),
+            },
+        )),
+    };
     let entry = wire::ReviewHistoryEntryDto {
         entry: Some(wire::review_history_entry_dto::Entry::CommentAppended(
             wire::ReviewHistoryCommentAppendedDto {
@@ -195,13 +215,22 @@ fn test_cli_historyのjsonと人向け表示が内部型を出さず既存項目
                 actor: Some(actor),
                 content: "内容".into(),
                 at: 12.0,
+                metadata: [(
+                    "rank".into(),
+                    wire::ThreadMetadataValue {
+                        variant: Some(wire::thread_metadata_value::Variant::Integer(i64::MAX)),
+                    },
+                )]
+                .into(),
             },
         )),
     };
     let payload = wire::StatePayload {
         value: Some(wire::state_payload::Value::ReviewSessionThreadHistory(
             wire::NullableListReviewHistoryEntryDto {
-                value: Some(wire::ListReviewHistoryEntryDto { items: vec![entry] }),
+                value: Some(wire::ListReviewHistoryEntryDto {
+                    items: vec![created, entry],
+                }),
             },
         )),
     };
@@ -223,7 +252,9 @@ fn test_cli_historyのjsonと人向け表示が内部型を出さず既存項目
         if json {
             assert_eq!(
                 serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
-                serde_json::json!([{"kind":"comment_appended","id":"event","threadId":"thread","commentId":"comment","actor":{"kind":"agent","backendId":"codex","model":null,"displayName":"codex"},"content":"内容","at":12.0}])
+                serde_json::json!([
+                  {"kind":"thread_created","id":"created","threadId":"thread","commentId":"first","actor":{"kind":"agent","backendId":"codex","model":null,"displayName":"codex"},"target":{"filePath":"src/main.rs","lineNumber":3,"endLine":5},"content":"作成","at":11.0,"metadata":{"rank":"3"}},
+                  {"kind":"comment_appended","id":"event","threadId":"thread","commentId":"comment","actor":{"kind":"agent","backendId":"codex","model":null,"displayName":"codex"},"content":"内容","at":12.0,"metadata":{"rank":i64::MAX}}])
             );
         } else {
             let text = String::from_utf8(output.stdout).unwrap();
@@ -367,16 +398,40 @@ fn review_thread() -> (wire::ReviewThreadDto, serde_json::Value) {
             updated_at: Some(11.0),
             version: Some(2),
             can_resolve: Some(true),
+            metadata: Default::default(),
         },
-        serde_json::json!({"id":"thread","worktreeName":"/workspace","author":{"kind":"agent","backendId":"codex","model":"server-model","displayName":"server-agent"},"target":{"filePath":"src/main.rs","lineNumber":3,"endLine":5},"state":"open","comments":[{"id":"comment","threadId":"thread","author":{"kind":"agent","backendId":"codex","model":"server-model","displayName":"server-agent"},"content":"server-content","createdAt":10.0}],"resolve":null,"createdAt":10.0,"updatedAt":11.0,"version":2,"canResolve":true}),
+        serde_json::json!({"id":"thread","worktreeName":"/workspace","author":{"kind":"agent","backendId":"codex","model":"server-model","displayName":"server-agent"},"target":{"filePath":"src/main.rs","lineNumber":3,"endLine":5},"state":"open","comments":[{"id":"comment","threadId":"thread","author":{"kind":"agent","backendId":"codex","model":"server-model","displayName":"server-agent"},"content":"server-content","createdAt":10.0}],"resolve":null,"createdAt":10.0,"updatedAt":11.0,"version":2,"canResolve":true,"metadata":{}}),
     )
 }
 
 #[test]
 fn test_cli_review読取_sessionと隔離worktreeの対象と絞り込みをサーバへ渡し既存jsonを表示する() {
     use prost::Message;
-    for mode in ["session", "worktree", "get"] {
-        let (thread, golden) = review_thread();
+    use wire::thread_metadata_value::Variant;
+    for (mode, populated) in ["session", "worktree", "get"]
+        .into_iter()
+        .flat_map(|mode| [(mode, false), (mode, true)])
+    {
+        // Given
+        let (mut thread, mut golden) = review_thread();
+        if populated {
+            thread.metadata = [
+                ("rank", Variant::Integer(3)),
+                ("label", Variant::Text("3".into())),
+                ("active", Variant::Boolean(false)),
+            ]
+            .into_iter()
+            .map(|(key, value)| {
+                (
+                    key.into(),
+                    wire::ThreadMetadataValue {
+                        variant: Some(value),
+                    },
+                )
+            })
+            .collect();
+            golden["metadata"] = serde_json::json!({"rank":3,"label":"3","active":false});
+        }
         let payload = wire::StatePayload {
             value: Some(if mode == "get" {
                 wire::state_payload::Value::ReviewSessionThread(wire::NullableReviewThreadDto {
@@ -410,6 +465,7 @@ fn test_cli_review読取_sessionと隔離worktreeの対象と絞り込みをサ�
                             "state=open",
                             "author=self",
                             "unread=self",
+                            r#"metadata={"rank":3}"#,
                             "thread=a",
                             "thread=z",
                         ],
@@ -420,6 +476,7 @@ fn test_cli_review読取_sessionと隔離worktreeの対象と絞り込みをサ�
                             "/isolated/worktree",
                             "file=src/main.rs",
                             "state=open",
+                            r#"metadata={"rank":3}"#,
                             "thread=a",
                             "thread=z",
                         ],
@@ -437,6 +494,8 @@ fn test_cli_review読取_sessionと隔離worktreeの対象と絞り込みをサ�
             vec![
                 "review",
                 "list",
+                "--metadata",
+                r#"{"rank":3}"#,
                 "--file",
                 "src/main.rs",
                 "--state",
@@ -456,12 +515,14 @@ fn test_cli_review読取_sessionと隔離worktreeの対象と絞り込みをサ�
             args.extend(["--author", "self", "--unread", "self"]);
         }
         args.push("--json");
+        // When
         let output = server
             .command(&args)
             .env("RELEASH_WORKTREE_PATH", "/isolated/worktree")
             .env("RELEASH_BACKEND_ID", "wrong-client-author")
             .output()
             .unwrap();
+        // Then
         assert_eq!(
             output.status.code(),
             Some(0),
@@ -483,7 +544,15 @@ fn test_cli_review読取_sessionと隔離worktreeの対象と絞り込みをサ�
 #[test]
 fn test_cli_review変更_要求値を一度だけ送りサーバの書き手とjsonと拒否を表示する() {
     use prost::Message;
-    for operation in ["create", "comment", "resolve"] {
+    // Given
+    let flags = Some(r#"{"active":false}"#);
+    for (operation, metadata) in [
+        ("create", None),
+        ("create", flags),
+        ("comment", None),
+        ("comment", flags),
+        ("resolve", None),
+    ] {
         for rejected in [false, true] {
             let (thread, golden) = review_thread();
             let server = support::Server::start_unary(Box::new(move |method, body| {
@@ -497,7 +566,8 @@ fn test_cli_review変更_要求値を一度だけ送りサーバの書き手とj
                                 file_path: Some("src/main.rs".into()),
                                 line_number: Some(3),
                                 end_line: Some(5),
-                                content: Some("本文".into())
+                                content: Some("本文".into()),
+                                metadata: metadata.map(str::to_owned)
                             }
                         );
                         wire::CreateSessionReviewThreadResponse {
@@ -512,7 +582,8 @@ fn test_cli_review変更_要求値を一度だけ送りサーバの書き手とj
                             wire::AppendSessionReviewCommentRequest {
                                 session_id: Some("session".into()),
                                 thread_id: Some("thread".into()),
-                                content: Some("本文".into())
+                                content: Some("本文".into()),
+                                metadata: metadata.map(str::to_owned)
                             }
                         );
                         wire::AppendSessionReviewCommentResponse {
@@ -556,16 +627,21 @@ fn test_cli_review変更_要求値を一度だけ送りサーバの書き手とj
                 args.extend(["--outcome", "fixed", "--summary", "修正済み"]);
             } else {
                 args.extend(["--content", "本文"]);
+                if let Some(raw) = metadata {
+                    args.extend(["--metadata", raw]);
+                }
             }
             if operation == "create" {
                 args.extend(["--file", "src/main.rs", "--line", "3", "--end-line", "5"]);
             }
+            // When
             let output = server
                 .command(&args)
                 .env("RELEASH_WORKTREE_PATH", "/wrong-worktree")
                 .env("RELEASH_BACKEND_ID", "wrong-client-author")
                 .output()
                 .unwrap();
+            // Then
             assert_eq!(
                 output.status.code(),
                 Some(if rejected { 1 } else { 0 }),

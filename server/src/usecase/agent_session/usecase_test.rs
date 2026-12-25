@@ -87,6 +87,7 @@ mod memory_tests {
             updated_at: 1.0,
             version: 1,
             can_resolve: true,
+            metadata: Default::default(),
         }
     }
 

@@ -517,96 +517,83 @@ impl std::fmt::Display for SubscriptionTarget {
 #[path = "state_subscription_target_test.rs"]
 mod state_subscription_target_tests;
 
+/// `review-session-threads` の絞り込みの引数を読む。引数の形は `proto/client.proto` の `review_session_threads` の説明に従う。
 fn parse_session_review_filters(
     args: &[&str],
 ) -> Result<crate::domain::comment::ReviewThreadFilter, SubscriptionError> {
-    use crate::domain::comment::{AuthorScope, ReviewThreadFilter, State as ReviewThreadState};
-    let mut filter = ReviewThreadFilter::default();
-    for arg in args {
-        let (key, value) = arg.split_once('=').ok_or(SubscriptionError::InvalidId)?;
-        if value.is_empty() {
-            return Err(SubscriptionError::InvalidId);
-        }
-        match key {
-            "file" if filter.file.is_none() => filter.file = Some(value.into()),
-            "state" if filter.state.is_none() => {
-                filter.state = Some(
-                    ReviewThreadState::parse(value).map_err(|_| SubscriptionError::InvalidId)?,
-                )
-            }
-            "author" if filter.author.is_none() => {
-                filter.author =
-                    Some(AuthorScope::parse(value).map_err(|_| SubscriptionError::InvalidId)?)
-            }
-            "unread" if filter.unread.is_none() => {
-                filter.unread = Some(
-                    ReviewThreadFilter::parse_unread(value)
-                        .map_err(|_| SubscriptionError::InvalidId)?,
-                )
-            }
-            "thread" => filter.thread_id.push(value.into()),
-            _ => return Err(SubscriptionError::InvalidId),
-        }
-    }
-    filter.thread_id.sort();
-    filter.thread_id.dedup();
-    let canonical = review_filter_parts("", &filter);
-    if canonical[1..]
-        .iter()
-        .map(String::as_str)
-        .ne(args.iter().copied())
-    {
+    use crate::domain::comment::{AuthorScope, ReviewThreadFilter, State};
+    let mut args = args.iter().copied().peekable();
+    let mut next = |prefix: &str| {
+        args.next_if(|arg| arg.starts_with(prefix))
+            .map(|arg| &arg[prefix.len()..])
+    };
+    let file = next("file=");
+    if file == Some("") {
         return Err(SubscriptionError::InvalidId);
     }
-    Ok(filter)
+    let state = next("state=")
+        .map(State::parse)
+        .transpose()
+        .map_err(|_| SubscriptionError::InvalidId)?;
+    let author = next("author=")
+        .map(AuthorScope::parse)
+        .transpose()
+        .map_err(|_| SubscriptionError::InvalidId)?;
+    let unread = next("unread=")
+        .map(ReviewThreadFilter::parse_unread)
+        .transpose()
+        .map_err(|_| SubscriptionError::InvalidId)?;
+    let metadata = next("metadata=")
+        .map(super::comment::parse_metadata)
+        .transpose()
+        .map_err(|_| SubscriptionError::InvalidId)?
+        .unwrap_or_default();
+    let mut thread_id = Vec::new();
+    for arg in args {
+        let id = arg
+            .strip_prefix("thread=")
+            .ok_or(SubscriptionError::InvalidId)?;
+        if id.is_empty()
+            || thread_id
+                .last()
+                .is_some_and(|prev: &String| prev.as_str() >= id)
+        {
+            return Err(SubscriptionError::InvalidId);
+        }
+        thread_id.push(id.to_owned());
+    }
+    Ok(ReviewThreadFilter {
+        file: file.map(str::to_owned),
+        state,
+        author,
+        unread,
+        metadata,
+        thread_id,
+    })
 }
+/// `review-worktree-threads` の絞り込みの引数を読む。引数の形は `proto/client.proto` の `review_session_threads` の説明に従う。
 fn parse_worktree_review_filters(
     args: &[&str],
 ) -> Result<crate::domain::comment::ReviewWorktreeFilter, SubscriptionError> {
-    use crate::domain::comment::{ReviewWorktreeFilter, State as ReviewThreadState};
-    let mut filter = ReviewWorktreeFilter::default();
-    for arg in args {
-        let (key, value) = arg.split_once('=').ok_or(SubscriptionError::InvalidId)?;
-        if value.is_empty() {
-            return Err(SubscriptionError::InvalidId);
-        }
-        match key {
-            "file" if filter.file.is_none() => filter.file = Some(value.into()),
-            "state" if filter.state.is_none() => {
-                filter.state = Some(
-                    ReviewThreadState::parse(value).map_err(|_| SubscriptionError::InvalidId)?,
-                )
-            }
-            "thread" => filter.thread_id.push(value.into()),
-            _ => return Err(SubscriptionError::InvalidId),
-        }
-    }
-    filter.thread_id.sort();
-    filter.thread_id.dedup();
-    let canonical = worktree_review_filter_parts("", &filter);
-    if canonical[1..]
-        .iter()
-        .map(String::as_str)
-        .ne(args.iter().copied())
-    {
+    let filter = parse_session_review_filters(args)?;
+    if filter.author.is_some() || filter.unread.is_some() {
         return Err(SubscriptionError::InvalidId);
     }
-    Ok(filter)
+    Ok(crate::domain::comment::ReviewWorktreeFilter {
+        file: filter.file,
+        state: filter.state,
+        metadata: filter.metadata,
+        thread_id: filter.thread_id,
+    })
 }
+/// `review-worktree-threads` の引数を、`parse_worktree_review_filters` が読める形で並べる。
 fn worktree_review_filter_parts(
     id: &str,
     filter: &crate::domain::comment::ReviewWorktreeFilter,
 ) -> Vec<String> {
-    let mut args = vec![id.into()];
-    if let Some(file) = &filter.file {
-        args.push(format!("file={file}"));
-    }
-    if let Some(state) = &filter.state {
-        args.push(format!("state={}", state.as_str()));
-    }
-    args.extend(filter.thread_id.iter().map(|id| format!("thread={id}")));
-    args
+    review_filter_parts(id, &filter.clone().into())
 }
+/// `review-session-threads` の引数を、`parse_session_review_filters` が読める形で並べる。
 fn review_filter_parts(
     id: &str,
     filter: &crate::domain::comment::ReviewThreadFilter,
@@ -623,6 +610,12 @@ fn review_filter_parts(
     }
     if let Some(unread) = filter.unread {
         args.push(format!("unread={unread}"));
+    }
+    if filter.metadata.iter().next().is_some() {
+        args.push(format!(
+            "metadata={}",
+            super::comment::encode_metadata(&filter.metadata)
+        ));
     }
     args.extend(filter.thread_id.iter().map(|id| format!("thread={id}")));
     args

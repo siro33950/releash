@@ -728,6 +728,7 @@ mod tests {
             updated_at: 0.0,
             version: 1,
             can_resolve: true,
+            metadata: Default::default(),
         }
     }
 

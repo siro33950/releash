@@ -1,3 +1,4 @@
+use super::super::test_helpers::{Clock, Ids, Store};
 use super::*;
 use crate::domain::agent_session::aggregates::AgentSession;
 use crate::domain::agent_session::test_helpers::session_location;
@@ -22,43 +23,6 @@ impl WorkspaceWorktreePathQuery for Worktrees {
     }
 }
 
-#[derive(Default)]
-struct Store(std::sync::Mutex<Vec<crate::domain::comment::ReviewEvent>>);
-impl super::super::ReviewEventStore for Store {
-    fn load(
-        &self,
-        _: &std::path::Path,
-        _: &str,
-    ) -> Result<Vec<crate::domain::comment::ReviewEvent>, Error> {
-        Ok(self.0.lock().unwrap().clone())
-    }
-    fn mutate(
-        &self,
-        _: &std::path::Path,
-        _: &str,
-        mutation: super::super::ReviewEventMutation<'_>,
-    ) -> Result<Vec<crate::domain::comment::ReviewEvent>, Error> {
-        let mut events = self.0.lock().unwrap();
-        let appended = mutation(&events)?;
-        events.extend(appended);
-        Ok(events.clone())
-    }
-}
-struct Clock;
-impl super::super::ReviewClock for Clock {
-    fn now(&self) -> f64 {
-        1.0
-    }
-}
-#[derive(Default)]
-struct Ids(std::sync::atomic::AtomicU64);
-impl super::super::ReviewIdGenerator for Ids {
-    fn event_id(&self) -> String {
-        self.0
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-            .to_string()
-    }
-}
 #[tokio::test]
 async fn test_review作成_存在しないsessionはnotfoundとなりstoreを変更しない() {
     // Given
@@ -96,6 +60,7 @@ async fn test_review作成_存在しないsessionはnotfoundとなりstoreを変
                 end_side: None,
             },
             "content".into(),
+            Default::default(),
         )
         .await;
     // Then
@@ -137,6 +102,14 @@ async fn test_sessionレビュー_解決したworkspaceで作成追記解決と�
         comments.clone(),
     );
     let data = PathBuf::from("/unused");
+    let rank = |n| {
+        [(
+            "rank".into(),
+            crate::domain::comment::MetadataValue::Integer(n),
+        )]
+        .into_iter()
+        .collect::<Metadata>()
+    };
     // When
     let thread = usecase
         .create_thread(
@@ -150,11 +123,18 @@ async fn test_sessionレビュー_解決したworkspaceで作成追記解決と�
                 end_side: None,
             },
             "first".into(),
+            rank(1),
         )
         .await
         .unwrap();
     let appended = usecase
-        .append_comment(data.clone(), "session", thread.id.clone(), "second".into())
+        .append_comment(
+            data.clone(),
+            "session",
+            thread.id.clone(),
+            "second".into(),
+            rank(2),
+        )
         .await
         .unwrap();
     let resolved = usecase
@@ -166,6 +146,15 @@ async fn test_sessionレビュー_解決したworkspaceで作成追記解決と�
             "done".into(),
         )
         .await
+        .unwrap();
+    let detail = usecase
+        .get_thread(data.clone(), "session", thread.id.clone())
+        .await
+        .unwrap();
+    let history = usecase
+        .history(data.clone(), "session", thread.id.clone())
+        .await
+        .unwrap()
         .unwrap();
     // Then
     for _ in 0..3 {
@@ -183,22 +172,13 @@ async fn test_sessionレビュー_解決したworkspaceで作成追記解決と�
         ReviewActor::provider_agent("codex".into(), Some("session".into()))
     );
     assert_eq!(appended.comments.len(), 2);
-    assert_eq!(
-        usecase
-            .get_thread(data.clone(), "session", thread.id.clone())
-            .await
-            .unwrap(),
-        Some(resolved.clone())
+    assert_eq!(thread.metadata, rank(1));
+    assert_eq!(appended.metadata, rank(2));
+    assert_eq!(resolved.metadata, rank(2));
+    assert!(
+        matches!(&history[..], [ReviewHistoryEntry::ThreadCreated{metadata:first,..},ReviewHistoryEntry::CommentAppended{metadata:second,..},ReviewHistoryEntry::ThreadResolved{..}] if first == &rank(1) && second == &rank(2))
     );
-    assert_eq!(
-        usecase
-            .history(data.clone(), "session", thread.id.clone())
-            .await
-            .unwrap()
-            .unwrap()
-            .len(),
-        3
-    );
+    assert_eq!(detail.as_ref(), Some(&resolved));
     assert_eq!(
         usecase
             .list_session_threads(data.clone(), "session", ReviewThreadFilter::default())
@@ -241,7 +221,8 @@ async fn test_sessionレビュー_解決したworkspaceで作成追記解決と�
                 data.clone(),
                 "session",
                 thread.id.clone(),
-                "rejected".into()
+                "rejected".into(),
+                Default::default()
             )
             .await,
         Err(Error::SessionNotOpen(_))

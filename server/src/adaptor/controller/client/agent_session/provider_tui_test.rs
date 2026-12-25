@@ -741,6 +741,7 @@ impl ThreadRepository for SendThreads {
 
 fn send_thread(id: &str, worktree: &str, resolved: bool) -> Thread {
     let mut events = vec![ReviewEvent::ThreadCreated {
+        metadata: Default::default(),
         event_id: format!("event-{id}"),
         thread_id: id.into(),
         comment_id: format!("comment-{id}"),

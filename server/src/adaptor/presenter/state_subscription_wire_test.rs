@@ -1398,6 +1398,7 @@ fn test_thread一覧購読_対象行の差分と読めなかった理由を転�
         updated_at: 1.0,
         version: 1,
         can_resolve: true,
+        metadata: Default::default(),
     };
     let broken = Thread {
         id: "broken".into(),

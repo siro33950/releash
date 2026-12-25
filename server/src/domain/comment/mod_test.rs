@@ -46,6 +46,7 @@ pub(crate) mod tests {
 
     fn created(thread_id: &str, actor: Author, file_path: Option<&str>, at: f64) -> ReviewEvent {
         ReviewEvent::ThreadCreated {
+            metadata: Default::default(),
             event_id: format!("event-{thread_id}"),
             thread_id: thread_id.to_string(),
             comment_id: format!("comment-{thread_id}"),
@@ -54,6 +55,57 @@ pub(crate) mod tests {
             content: format!("content-{thread_id}"),
             at,
         }
+    }
+
+    #[test]
+    fn test_一覧_上書き後の型と値と状態がすべて合うものだけ返す() {
+        use MetadataValue::*;
+        // Given
+        let actor = Author::human();
+        let mut first = created("one", actor.clone(), None, 1.0);
+        let ReviewEvent::ThreadCreated { metadata, .. } = &mut first else {
+            unreachable!()
+        };
+        *metadata = [("a".into(), Integer(3)), ("b".into(), Boolean(true))]
+            .into_iter()
+            .collect();
+        let events = [
+            first,
+            created("other", actor.clone(), None, 2.0),
+            ReviewEvent::CommentAppended {
+                event_id: "event".into(),
+                thread_id: "one".into(),
+                comment_id: "reply".into(),
+                actor: actor.clone(),
+                content: "更新".into(),
+                metadata: [("a".into(), Text("3".into()))].into_iter().collect(),
+                at: 3.0,
+            },
+        ];
+        let filtered = |state, a, b| {
+            apply_filter(
+                project_threads("wt", &events),
+                Some(ReviewThreadFilter {
+                    state: Some(state),
+                    metadata: [("a".into(), a), ("b".into(), Boolean(b))]
+                        .into_iter()
+                        .collect(),
+                    ..Default::default()
+                }),
+                &actor,
+            )
+        };
+        // When
+        let matched = filtered(State::Open, Text("3".into()), true);
+        let old = filtered(State::Open, Integer(3), true);
+        let other_flag = filtered(State::Open, Text("3".into()), false);
+        let resolved = filtered(State::Resolved, Text("3".into()), true);
+        // Then
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].id, "one");
+        assert!(old.is_empty());
+        assert!(other_flag.is_empty());
+        assert!(resolved.is_empty());
     }
 
     #[test]
@@ -196,6 +248,7 @@ pub(crate) mod tests {
             created("old", viewer.clone(), Some("src/a.rs"), 1.0),
             created("new", other.clone(), Some("src/b.rs"), 2.0),
             ReviewEvent::CommentAppended {
+                metadata: Default::default(),
                 event_id: "event-old-2".to_string(),
                 thread_id: "old".to_string(),
                 comment_id: "comment-old-2".to_string(),
@@ -224,6 +277,7 @@ pub(crate) mod tests {
             created("mine", viewer.clone(), Some("src/a.rs"), 1.0),
             created("other", other.clone(), Some("src/a.rs"), 2.0),
             ReviewEvent::CommentAppended {
+                metadata: Default::default(),
                 event_id: "event-other-comment".to_string(),
                 thread_id: "other".to_string(),
                 comment_id: "comment-other-2".to_string(),
@@ -250,6 +304,7 @@ pub(crate) mod tests {
                 author: Some(AuthorScope::Other),
                 unread: Some(false),
                 thread_id: vec!["other".to_string()],
+                metadata: Default::default(),
             }),
             &viewer,
         );
@@ -265,6 +320,7 @@ pub(crate) mod tests {
         let events = vec![
             created("one", author.clone(), Some("src/a.rs"), 1.0),
             ReviewEvent::CommentAppended {
+                metadata: Default::default(),
                 event_id: "reply".into(),
                 thread_id: "one".into(),
                 comment_id: "reply-comment".into(),
@@ -326,6 +382,7 @@ pub(crate) mod tests {
     fn test_thread復元_作成のない履歴からはthreadを復元しない() {
         // Given
         let reply = ReviewEvent::CommentAppended {
+            metadata: Default::default(),
             event_id: "reply".into(),
             thread_id: "one".into(),
             comment_id: "comment".into(),
@@ -351,6 +408,7 @@ pub(crate) mod tests {
             ),
             created("other", Author::human(), Some("b.rs"), 2.0),
             ReviewEvent::CommentAppended {
+                metadata: Default::default(),
                 event_id: "reply".into(),
                 thread_id: "other".into(),
                 comment_id: "reply-comment".into(),
@@ -434,9 +492,20 @@ pub(crate) mod tests {
             model: Some("model".into()),
             display_name: "Codex".into(),
         };
+        let rank = |n| {
+            [("rank".into(), MetadataValue::Integer(n))]
+                .into_iter()
+                .collect::<Metadata>()
+        };
+        let mut first = created("one", actor.clone(), Some("a.rs"), 1.0);
+        let ReviewEvent::ThreadCreated { metadata, .. } = &mut first else {
+            unreachable!()
+        };
+        *metadata = rank(1);
         let events = [
-            created("one", actor.clone(), Some("a.rs"), 1.0),
+            first,
             ReviewEvent::CommentAppended {
+                metadata: rank(2),
                 event_id: "reply".into(),
                 thread_id: "one".into(),
                 comment_id: "reply-comment".into(),
@@ -463,6 +532,7 @@ pub(crate) mod tests {
             history,
             vec![
                 ReviewHistoryEntry::ThreadCreated {
+                    metadata: rank(1),
                     id: "event-one".into(),
                     thread_id: "one".into(),
                     comment_id: "comment-one".into(),
@@ -472,6 +542,7 @@ pub(crate) mod tests {
                     at: 1.0,
                 },
                 ReviewHistoryEntry::CommentAppended {
+                    metadata: rank(2),
                     id: "reply".into(),
                     thread_id: "one".into(),
                     comment_id: "reply-comment".into(),

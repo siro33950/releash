@@ -2,6 +2,8 @@ mod entites;
 pub use entites::{Author, AuthorKind, Comment, LineSide, Resolve, State, Target, Thread};
 mod excerpt;
 pub use excerpt::ExcerptLine;
+mod metadata;
+pub use metadata::{Metadata, MetadataValue};
 mod repository;
 pub(crate) use repository::ThreadRepository;
 
@@ -47,6 +49,9 @@ pub struct ReviewThreadFilter {
     pub unread: Option<bool>,
     /// 指定 id の Thread のみ (空 = 絞らない、非空は配列内 OR、他軸とは AND)。
     pub thread_id: Vec<String>,
+    /// メタ情報の指定。指定の全部のキーを持ち、その値の型と値が同じ Thread のみ
+    /// (組が 0 個 = 絞らない、他軸とは AND)。
+    pub metadata: Metadata,
 }
 
 #[derive(Debug, Clone)]
@@ -58,6 +63,8 @@ pub enum ReviewEvent {
         actor: Author,
         target: Target,
         content: String,
+        /// この作成で書いたメタ情報。書かなかったときは組が 0 個。
+        metadata: Metadata,
         at: f64,
     },
     CommentAppended {
@@ -66,6 +73,8 @@ pub enum ReviewEvent {
         comment_id: String,
         actor: Author,
         content: String,
+        /// この追記で書いたメタ情報。書かなかったときは組が 0 個。
+        metadata: Metadata,
         at: f64,
     },
     ThreadResolved {
@@ -87,6 +96,8 @@ pub enum ReviewHistoryEntry {
         actor: ReviewActorDto,
         target: Target,
         content: String,
+        /// この作成で書いたメタ情報。書かなかったときは組が 0 個。
+        metadata: Metadata,
         at: f64,
     },
     CommentAppended {
@@ -95,6 +106,8 @@ pub enum ReviewHistoryEntry {
         comment_id: String,
         actor: ReviewActorDto,
         content: String,
+        /// この追記で書いたメタ情報。書かなかったときは組が 0 個。
+        metadata: Metadata,
         at: f64,
     },
     ThreadResolved {
@@ -108,6 +121,10 @@ pub enum ReviewHistoryEntry {
 }
 
 impl From<&ReviewEvent> for ReviewHistoryEntry {
+    /// Thread の事実を、履歴の 1 件にする。
+    ///
+    /// 作成と Comment の追記の記録は、書き手、時刻と、その操作で書いたメタ情報を持つ。
+    /// 書き手からは、Session の ID を除く。
     fn from(event: &ReviewEvent) -> Self {
         let public_actor = |actor: &Author| ReviewActorDto {
             kind: actor.kind.clone(),
@@ -123,6 +140,7 @@ impl From<&ReviewEvent> for ReviewHistoryEntry {
                 actor,
                 target,
                 content,
+                metadata,
                 at,
             } => Self::ThreadCreated {
                 id: event_id.clone(),
@@ -131,6 +149,7 @@ impl From<&ReviewEvent> for ReviewHistoryEntry {
                 actor: public_actor(actor),
                 target: target.clone(),
                 content: content.clone(),
+                metadata: metadata.clone(),
                 at: *at,
             },
             ReviewEvent::CommentAppended {
@@ -139,6 +158,7 @@ impl From<&ReviewEvent> for ReviewHistoryEntry {
                 comment_id,
                 actor,
                 content,
+                metadata,
                 at,
             } => Self::CommentAppended {
                 id: event_id.clone(),
@@ -146,6 +166,7 @@ impl From<&ReviewEvent> for ReviewHistoryEntry {
                 comment_id: comment_id.clone(),
                 actor: public_actor(actor),
                 content: content.clone(),
+                metadata: metadata.clone(),
                 at: *at,
             },
             ReviewEvent::ThreadResolved {
@@ -324,13 +345,17 @@ pub(crate) struct ThreadAccumulator {
     target: Option<Target>,
     comments: Vec<Comment>,
     resolve: Option<Resolve>,
+    metadata: Metadata,
     created_at: f64,
     updated_at: f64,
     version: u64,
 }
 
 impl ThreadAccumulator {
-    /// Thread の事実を会話、対象、解決結果へ反映する。
+    /// Thread の事実を会話、対象、解決結果、メタ情報へ反映する。
+    ///
+    /// 作成と Comment の追記では、その操作で書いたメタ情報を、今のメタ情報に書く。
+    /// 解決では、メタ情報を変えない。
     pub(crate) fn apply(&mut self, event: &ReviewEvent) {
         self.version += 1;
         self.updated_at = event.at();
@@ -341,9 +366,11 @@ impl ThreadAccumulator {
                 actor,
                 target: event_target,
                 content,
+                metadata,
                 at,
                 ..
             } => {
+                self.metadata = metadata.clone();
                 self.target = Some(event_target.clone());
                 self.created_at = *at;
                 self.comments.push(Comment {
@@ -359,15 +386,21 @@ impl ThreadAccumulator {
                 comment_id,
                 actor,
                 content,
+                metadata,
                 at,
                 ..
-            } => self.comments.push(Comment {
-                id: comment_id.clone(),
-                thread_id: thread_id.clone(),
-                author: actor.clone(),
-                content: content.clone(),
-                created_at: *at,
-            }),
+            } => {
+                if metadata.iter().next().is_some() {
+                    self.metadata = self.metadata.merged(metadata);
+                }
+                self.comments.push(Comment {
+                    id: comment_id.clone(),
+                    thread_id: thread_id.clone(),
+                    author: actor.clone(),
+                    content: content.clone(),
+                    created_at: *at,
+                });
+            }
             ReviewEvent::ThreadResolved {
                 actor,
                 outcome,
@@ -407,6 +440,7 @@ impl ThreadAccumulator {
             updated_at: self.updated_at,
             version: self.version,
             can_resolve,
+            metadata: self.metadata,
         })
     }
 }
@@ -454,6 +488,9 @@ pub(crate) fn project_threads(worktree_name: &str, events: &[ReviewEvent]) -> Ve
 }
 
 /// 作成者を最初の Comment から判定し、指定された条件に合う Thread を選ぶ。
+///
+/// 複数の条件を指定したときは、すべてを満たす Thread を選ぶ。
+/// メタ情報の指定があるときは、今のメタ情報が指定に一致する Thread を選ぶ。
 pub(crate) fn apply_filter(
     threads: Vec<Thread>,
     filter: Option<ReviewThreadFilter>,
@@ -497,7 +534,7 @@ pub(crate) fn apply_filter(
             if !filter.thread_id.is_empty() && !filter.thread_id.iter().any(|id| id == &thread.id) {
                 return false;
             }
-            true
+            thread.metadata.satisfies(&filter.metadata)
         })
         .collect()
 }
@@ -522,6 +559,8 @@ pub struct ReviewWorktreeFilter {
     pub file: Option<String>,
     pub state: Option<State>,
     pub thread_id: Vec<String>,
+    /// メタ情報の指定。意味は `ReviewThreadFilter.metadata` と同じ。
+    pub metadata: Metadata,
 }
 impl From<ReviewWorktreeFilter> for ReviewThreadFilter {
     fn from(value: ReviewWorktreeFilter) -> Self {
@@ -529,6 +568,7 @@ impl From<ReviewWorktreeFilter> for ReviewThreadFilter {
             file: value.file,
             state: value.state,
             thread_id: value.thread_id,
+            metadata: value.metadata,
             ..Default::default()
         }
     }

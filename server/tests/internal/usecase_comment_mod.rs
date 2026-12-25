@@ -98,6 +98,7 @@ pub(crate) mod tests {
                 ReviewActor::human(),
                 target(),
                 "first".into(),
+                Default::default(),
             )
             .unwrap();
         usecase
@@ -107,6 +108,7 @@ pub(crate) mod tests {
                 ReviewActor::human(),
                 &thread.id,
                 "second".into(),
+                Default::default(),
             )
             .unwrap();
         usecase
@@ -125,7 +127,8 @@ pub(crate) mod tests {
                 "repository",
                 ReviewActor::human(),
                 &thread.id,
-                "late".into()
+                "late".into(),
+                Default::default()
             )
             .is_err());
         // Then
@@ -170,6 +173,7 @@ pub(crate) mod tests {
                 ReviewActor::human(),
                 target(),
                 "Claim".to_string(),
+                Default::default(),
             )
             .unwrap();
         assert_eq!(thread.state, ReviewThreadState::Open);
@@ -182,6 +186,7 @@ pub(crate) mod tests {
                 ReviewActor::human(),
                 &thread.id,
                 "Follow-up".to_string(),
+                Default::default(),
             )
             .unwrap();
         assert_eq!(appended.comments.len(), 2);
@@ -213,6 +218,7 @@ pub(crate) mod tests {
             ReviewActor::human(),
             target(),
             " ".to_string(),
+            Default::default(),
         );
 
         assert!(matches!(result, Err(ReviewError::InvalidInput(_))));
@@ -233,6 +239,7 @@ pub(crate) mod tests {
             ReviewActor::human(),
             target(),
             "bad\0content".to_string(),
+            Default::default(),
         );
         assert!(matches!(create, Err(ReviewError::InvalidInput(_))));
         assert!(usecase
@@ -247,6 +254,7 @@ pub(crate) mod tests {
                 ReviewActor::human(),
                 target(),
                 "Claim".to_string(),
+                Default::default(),
             )
             .unwrap();
         let append = usecase.append_comment(
@@ -255,6 +263,7 @@ pub(crate) mod tests {
             ReviewActor::human(),
             &thread.id,
             "bad\0comment".to_string(),
+            Default::default(),
         );
         assert!(matches!(append, Err(ReviewError::InvalidInput(_))));
 
@@ -293,6 +302,7 @@ pub(crate) mod tests {
             ReviewActor::human(),
             "missing-thread",
             "Comment".to_string(),
+            Default::default(),
         );
         assert!(matches!(missing, Err(ReviewError::NotFound(_))));
 
@@ -303,6 +313,7 @@ pub(crate) mod tests {
                 ReviewActor::human(),
                 target(),
                 "Claim".to_string(),
+                Default::default(),
             )
             .unwrap();
         usecase
@@ -322,6 +333,7 @@ pub(crate) mod tests {
             ReviewActor::human(),
             &thread.id,
             "Late".to_string(),
+            Default::default(),
         );
         assert!(matches!(late, Err(ReviewError::AlreadyResolved(_))));
     }
@@ -348,6 +360,7 @@ pub(crate) mod tests {
                 ReviewActor::human(),
                 target(),
                 "Claim".to_string(),
+                Default::default(),
             )
             .unwrap();
         usecase
@@ -395,6 +408,7 @@ pub(crate) mod tests {
                 viewer.clone(),
                 file_target("src/a.rs", 1),
                 "Mine".to_string(),
+                Default::default(),
             )
             .unwrap();
         let resolved_other = usecase
@@ -404,6 +418,7 @@ pub(crate) mod tests {
                 ReviewActor::human(),
                 file_target("src/b.rs", 2),
                 "Other".to_string(),
+                Default::default(),
             )
             .unwrap();
         usecase
@@ -413,6 +428,7 @@ pub(crate) mod tests {
                 viewer.clone(),
                 &resolved_other.id,
                 "viewer follow-up".to_string(),
+                Default::default(),
             )
             .unwrap();
         usecase
@@ -432,6 +448,7 @@ pub(crate) mod tests {
                 viewer.clone(),
                 file_target("src/c.rs", 3),
                 "Unread".to_string(),
+                Default::default(),
             )
             .unwrap();
         usecase
@@ -441,6 +458,7 @@ pub(crate) mod tests {
                 other,
                 &unread.id,
                 "other follow-up".to_string(),
+                Default::default(),
             )
             .unwrap();
 
@@ -533,6 +551,7 @@ pub(crate) mod tests {
                     author: Some(AuthorScope::Other),
                     unread: Some(false),
                     thread_id: vec![resolved_other.id.clone()],
+                    metadata: Default::default(),
                 }),
                 viewer,
             )
@@ -550,7 +569,14 @@ pub(crate) mod tests {
             ReviewActor::provider_agent("codex".to_string(), Some("secret-session".to_string()));
 
         let thread = usecase
-            .create_thread(dir.path(), "wt", actor, target(), "Claim".to_string())
+            .create_thread(
+                dir.path(),
+                "wt",
+                actor,
+                target(),
+                "Claim".to_string(),
+                Default::default(),
+            )
             .unwrap();
         assert_eq!(
             thread.comments[0].author.session_id.as_deref(),

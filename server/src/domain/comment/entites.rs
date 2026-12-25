@@ -1,4 +1,4 @@
-use super::Error;
+use super::{Error, Metadata};
 
 /// Workspace に属する会話と判断の履歴。
 #[derive(Debug, Clone, PartialEq)]
@@ -13,6 +13,8 @@ pub struct Thread {
     pub updated_at: f64,
     pub version: u64,
     pub can_resolve: bool,
+    /// Thread の今のメタ情報。作成と Comment の追記で書いた値を、キーごとに最後に書いたもので持つ。
+    pub metadata: Metadata,
 }
 
 impl Thread {

@@ -24,19 +24,19 @@ pub(crate) fn register_shared(
                         let usecase = usecase
                             .ok_or_else(|| invalid_request("Command dependency unavailable"))?;
                         let data_dir = data_dir.map_err(wire::CommandFailure::from)?;
+                        let session_id: String = convert(required(args.session_id, "sessionId")?)?;
+                        let target = crate::domain::comment::Target {
+                            file_path: optional(args.file_path)?,
+                            line_number: optional(args.line_number)?,
+                            end_line: optional(args.end_line)?,
+                            side: None,
+                            end_side: None,
+                        };
+                        let content = convert(required(args.content, "content")?)?;
+                        let metadata = parse_metadata(args.metadata.as_deref())?;
                         outcome(
                             commands::create_session_review_thread_shared(
-                                data_dir,
-                                &usecase,
-                                convert(required(args.session_id, "sessionId")?)?,
-                                crate::domain::comment::Target {
-                                    file_path: optional(args.file_path)?,
-                                    line_number: optional(args.line_number)?,
-                                    end_line: optional(args.end_line)?,
-                                    side: None,
-                                    end_side: None,
-                                },
-                                convert(required(args.content, "content")?)?,
+                                data_dir, &usecase, session_id, target, content, metadata,
                             )
                             .await,
                         )
@@ -66,13 +66,13 @@ pub(crate) fn register_shared(
                         let usecase = usecase
                             .ok_or_else(|| invalid_request("Command dependency unavailable"))?;
                         let data_dir = data_dir.map_err(wire::CommandFailure::from)?;
+                        let session_id: String = convert(required(args.session_id, "sessionId")?)?;
+                        let thread_id = convert(required(args.thread_id, "threadId")?)?;
+                        let content = convert(required(args.content, "content")?)?;
+                        let metadata = parse_metadata(args.metadata.as_deref())?;
                         outcome(
                             commands::append_session_review_comment_shared(
-                                data_dir,
-                                &usecase,
-                                convert(required(args.session_id, "sessionId")?)?,
-                                convert(required(args.thread_id, "threadId")?)?,
-                                convert(required(args.content, "content")?)?,
+                                data_dir, &usecase, session_id, thread_id, content, metadata,
                             )
                             .await,
                         )
@@ -238,3 +238,20 @@ pub(crate) fn register_shared(
         );
     }
 }
+
+fn parse_metadata(
+    raw: Option<&str>,
+) -> Result<crate::domain::comment::Metadata, wire::CommandFailure> {
+    let Some(raw) = raw else {
+        return Ok(Default::default());
+    };
+    crate::adaptor::presenter::comment::parse_metadata(raw).map_err(|_| {
+        invalid_request(
+            "Expected metadata object with string, boolean or signed 64-bit integer values",
+        )
+    })
+}
+
+#[cfg(test)]
+#[path = "shared_test.rs"]
+mod shared_tests;

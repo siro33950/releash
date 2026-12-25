@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use crate::domain::comment::{
     apply_filter, ensure_thread_open, project_thread, project_threads, validate_content,
-    validate_filter, Author, Error, ReviewEvent, ReviewHistoryEntry, ReviewThreadFilter, Target,
-    Thread,
+    validate_filter, Author, Error, Metadata, ReviewEvent, ReviewHistoryEntry, ReviewThreadFilter,
+    Target, Thread,
 };
 
 pub type ReviewEventMutation<'a> =
@@ -112,6 +112,9 @@ impl ReviewCommentUsecase {
             .collect())
     }
 
+    /// 最初の Comment とメタ情報を書いて、Thread を立てる。
+    ///
+    /// 本文、対象の位置、メタ情報の大きさのどれかが検査を通らないときは、Thread を立てずに失敗する。
     pub fn create_thread(
         &self,
         app_data_dir: &Path,
@@ -119,9 +122,11 @@ impl ReviewCommentUsecase {
         actor: Author,
         target: Target,
         content: String,
+        metadata: Metadata,
     ) -> Result<Thread, Error> {
         validate_content(&content, "content")?;
         target.validate()?;
+        metadata.validate_written()?;
         let clock = Arc::clone(&self.clock);
         let id_generator = Arc::clone(&self.id_generator);
         let thread_id = id_generator.event_id();
@@ -138,6 +143,7 @@ impl ReviewCommentUsecase {
                     actor,
                     target,
                     content,
+                    metadata,
                     at,
                 }])
             }),
@@ -147,6 +153,9 @@ impl ReviewCommentUsecase {
         Ok(thread)
     }
 
+    /// open の Thread に Comment を追記し、メタ情報を書く。
+    ///
+    /// 本文とメタ情報の大きさのどちらかが検査を通らないときは、Comment を追記せず、メタ情報も変えずに失敗する。
     pub fn append_comment(
         &self,
         app_data_dir: &Path,
@@ -154,8 +163,10 @@ impl ReviewCommentUsecase {
         actor: Author,
         thread_id: &str,
         content: String,
+        metadata: Metadata,
     ) -> Result<Thread, Error> {
         validate_content(&content, "content")?;
+        metadata.validate_written()?;
         let clock = Arc::clone(&self.clock);
         let id_generator = Arc::clone(&self.id_generator);
         let thread_id_for_event = thread_id.to_string();
@@ -171,6 +182,7 @@ impl ReviewCommentUsecase {
                     comment_id: id_generator.event_id(),
                     actor,
                     content,
+                    metadata,
                     at: clock.now(),
                 }])
             }),
@@ -247,3 +259,10 @@ fn find_thread(
     project_thread(worktree_name, thread_id, events)
         .ok_or_else(|| Error::NotFound(format!("Review thread not found: {thread_id}")))
 }
+
+#[cfg(test)]
+mod test_helpers;
+
+#[cfg(test)]
+#[path = "mod_test.rs"]
+mod mod_tests;

@@ -29,7 +29,14 @@ pub(crate) async fn create_review_thread_shared(
     let usecase = Arc::clone(usecase);
     let thread = blocking(move || {
         usecase
-            .create_thread(&data_dir, &worktree_name, actor, target, content)
+            .create_thread(
+                &data_dir,
+                &worktree_name,
+                actor,
+                target,
+                content,
+                Default::default(),
+            )
             .map_err(AppError::from_failure)
     })
     .await?;
@@ -47,7 +54,14 @@ pub(crate) async fn append_review_comment_shared(
     let usecase = Arc::clone(usecase);
     let thread = blocking(move || {
         usecase
-            .append_comment(&data_dir, &worktree_name, actor, &thread_id, content)
+            .append_comment(
+                &data_dir,
+                &worktree_name,
+                actor,
+                &thread_id,
+                content,
+                Default::default(),
+            )
             .map_err(AppError::from_failure)
     })
     .await?;
@@ -86,9 +100,10 @@ pub(crate) async fn create_session_review_thread_shared(
     session_id: String,
     target: ReviewTarget,
     content: String,
+    metadata: crate::domain::comment::Metadata,
 ) -> Result<crate::domain::comment::Thread, AppError> {
     usecase
-        .create_thread(data_dir, &session_id, target, content)
+        .create_thread(data_dir, &session_id, target, content, metadata)
         .await
         .map_err(AppError::from_failure)
 }
@@ -98,9 +113,10 @@ pub(crate) async fn append_session_review_comment_shared(
     session_id: String,
     thread_id: String,
     content: String,
+    metadata: crate::domain::comment::Metadata,
 ) -> Result<crate::domain::comment::Thread, AppError> {
     usecase
-        .append_comment(data_dir, &session_id, thread_id, content)
+        .append_comment(data_dir, &session_id, thread_id, content, metadata)
         .await
         .map_err(AppError::from_failure)
 }

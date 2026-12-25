@@ -27,6 +27,7 @@ fn test_購読フィルタ_順番とthreadの重複除去() {
             Some("bad-state".into()),
             Some("self".into()),
             Some("true".into()),
+            Some(r#"{"a":3}"#.into()),
             vec!["z".into(), "a".into(), "z".into()]
         ),
         [
@@ -34,6 +35,7 @@ fn test_購読フィルタ_順番とthreadの重複除去() {
             "state=bad-state",
             "author=self",
             "unread=true",
+            r#"metadata={"a":3}"#,
             "thread=a",
             "thread=z"
         ]
