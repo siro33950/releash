@@ -568,6 +568,7 @@ nodes:
                 "origin":"user", "files":[{"origin":"user","path":"wf.yml"}],
                 "diagnostics": [],
                 "sourceFormat": "yaml",
+                "canOpenInEditor": true,
                 "nodes": [{
                     "name": "node",
                     "kind": "session",
