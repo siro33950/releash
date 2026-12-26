@@ -3674,12 +3674,13 @@ pub(crate) mod command_env_tests {
 
     #[tokio::test]
     pub async fn test_command_env_yaml定義と束縛から子processへstringとjsonを渡す() {
+        // Given
         let workflow = releashd::test_support::integration::workflow::parse_workflow_yaml(
             r#"name: env-runtime
 description: env runtime
 nodes:
   main:
-    command: 'printf "%s\n" "$DOC" "$META" "$COUNT"'
+    command: 'printf "%s\n" "$DOC" "$META" "$COUNT" "$RELEASH_WORKFLOW_EXECUTION_ID" "$RELEASH_NODE_EXECUTION_ID" "$RELEASH_WORKTREE_PATH" "$HOME" "${RELEASH_SESSION_ID+x}"'
     input:
       - document
       - metadata
@@ -3719,9 +3720,9 @@ nodes:
             worktree_path: cwd.path().to_string_lossy().into_owned(),
             command: command.command.clone(),
             definition_env,
-            session_id: None,
         };
 
+        // When
         let output = releashd::test_support::integration::process::spawn_shell_command(
             cwd.path(),
             &command.command,
@@ -3737,10 +3738,21 @@ nodes:
         .await
         .unwrap();
 
+        // Then
         assert_eq!(output.exit_code, 0);
+        let home = std::env::var_os("HOME").unwrap_or_default();
+        let home = home.to_string_lossy();
+        let session_set = if std::env::var_os("RELEASH_SESSION_ID").is_some() {
+            "x"
+        } else {
+            ""
+        };
         assert_eq!(
             output.stdout,
-            "plain document\n{\"count\":2,\"ready\":true}\n2\n"
+            format!(
+                "plain document\n{{\"count\":2,\"ready\":true}}\n2\n{}\n{}\n{}\n{home}\n{session_set}\n",
+                input.execution_tree_id, input.node_execution_id, input.worktree_path
+            )
         );
     }
 }
@@ -6584,7 +6596,6 @@ async fn runtime_usecase_delegates_active_command_shutdown() {
             worktree_path: worktree.path().to_str().unwrap().into(),
             command: "exec sleep 10".into(),
             definition_env: Vec::new(),
-            session_id: None,
         })
         .unwrap();
     fixture

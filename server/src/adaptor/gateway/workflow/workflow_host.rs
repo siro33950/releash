@@ -14,7 +14,7 @@ pub struct WorkflowRuntimeDependencies {
 /// Command に渡す環境変数。
 ///
 /// 定義の `env` を解決した値の後に、`RELEASH_WORKFLOW_EXECUTION_ID`、`RELEASH_NODE_EXECUTION_ID`、
-/// `RELEASH_WORKTREE_PATH` をこの順に足す。Session に属する Command では、最後に `RELEASH_SESSION_ID` を足す。
+/// `RELEASH_WORKTREE_PATH` をこの順に足す。
 pub fn command_env(launch: &crate::domain::workflow::CommandLaunch) -> Vec<(String, String)> {
     let mut env = launch.definition_env.clone();
     env.extend([
@@ -31,9 +31,6 @@ pub fn command_env(launch: &crate::domain::workflow::CommandLaunch) -> Vec<(Stri
             launch.worktree_path.clone(),
         ),
     ]);
-    if let Some(session_id) = &launch.session_id {
-        env.push(("RELEASH_SESSION_ID".to_string(), session_id.clone()));
-    }
     env
 }
 

@@ -152,8 +152,6 @@ pub struct CommandLaunch {
     pub command: String,
     /// 定義の `env` で宣言され、束縛から解決した環境変数。宣言の順に並ぶ。
     pub definition_env: Vec<(String, String)>,
-    /// Command を実行する Session の ID。Session に属さない Command では None。
-    pub session_id: Option<String>,
 }
 
 /// 起動した Command の process。
