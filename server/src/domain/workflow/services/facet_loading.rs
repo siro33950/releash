@@ -6,7 +6,7 @@ use crate::domain::workflow::{
     WorkflowDefinition, WorkflowDefinitionContent, WorkflowError,
 };
 
-/// Session の Node が参照する Facet のパスのうち、どの出所にもファイルが無いもの一件。
+/// Session の Node が参照する Facet のパスのうち、層の並びのどの層にもファイルが無いもの一件。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MissingFacetReference {
     pub node: String,
@@ -54,18 +54,19 @@ pub fn facet_references(workflow: &WorkflowDefinitionContent) -> Vec<(&str, Face
     references
 }
 
-/// Facet のパスごとに、ファイルがある出所から、使われるファイルと隠れたファイルを決めた結果。
+/// Facet のパスごとに、ファイルがある層から、使われるファイルと隠れたファイルを決めた結果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FacetLocations {
     found: std::collections::BTreeMap<FacetPath, Vec<OriginFile>>,
 }
 
 impl FacetLocations {
-    /// パスごとに確かめた、ファイルがある出所 `found` から作る。
+    /// パスごとに確かめた、ファイルがある層 `found` から作る。
     ///
-    /// `found` の各組は、Facet のパスと、そのパスのファイルがある出所である。
-    /// どの出所にもファイルが無いパスは、空の集合を持つ。ファイルは、`origins` の出所の
-    /// `OriginDirectory::facet` が決める。同じパスの組が複数あれば、出所を合わせる。
+    /// `found` の各組は、Facet のパスと、そのパスのファイルがある層である。
+    /// どの層にもファイルが無いパスは、空の集合を持つ。ファイルは、`origins` の層の
+    /// `OriginDirectory::facet` が決め、`origins.directories()` の順（近い層の順）に並べる。
+    /// 同じパスの組が複数あれば、層を合わせる。`origins.directories()` に無い層は、`found` にあっても使わない。
     pub fn new(
         origins: &DefinitionOrigins,
         found: Vec<(FacetPath, std::collections::BTreeSet<DefinitionOrigin>)>,
@@ -94,8 +95,8 @@ impl FacetLocations {
 
     /// 使われるファイルを、パスの昇順に全件返す。
     ///
-    /// パスごとに、利用者の定義ディレクトリ、builtin の順に探して、先に見つかったファイルである。
-    /// どの出所にもファイルが無いパスの分は無い。
+    /// パスごとに、層の並びの順に探して、先に見つかったファイルである。参照を書いた定義がどの層にあっても同じである。
+    /// どの層にもファイルが無いパスの分は無い。
     pub fn used(&self) -> Vec<&OriginFile> {
         self.found
             .values()
@@ -122,7 +123,7 @@ impl FacetLocations {
     }
 }
 
-/// Facet のパスごとの、使われる Facet と、隠れた builtin のファイル。
+/// Facet のパスごとの、使われる Facet と、隠れたファイル。
 ///
 /// [`FacetLocations::resolve`] だけが作る。使われる Facet は、使われるファイルから取得したものである。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,7 +133,7 @@ pub struct ResolvedFacets {
 }
 
 impl ResolvedFacets {
-    /// パス `path` で使われる Facet を返す。どの出所にもファイルが無ければ None。
+    /// パス `path` で使われる Facet を返す。層の並びのどの層にもファイルが無ければ None。
     pub fn used(&self, path: &FacetPath) -> Option<&Facet> {
         self.used
             .binary_search_by(|facet| facet.file().relative_path().cmp(path.as_str()))
@@ -142,17 +143,22 @@ impl ResolvedFacets {
 
     /// パス `path` で使われる Facet を返す。
     ///
-    /// どの出所にもファイルが無ければ、`WorkflowError::NotFound` で失敗する。
+    /// 層の並びのどの層にもファイルが無ければ、`WorkflowError::NotFound` で失敗する。
     pub fn get(&self, path: &FacetPath) -> Result<&Facet, WorkflowError> {
         self.used(path)
             .ok_or_else(|| WorkflowError::NotFound(path.as_str().into()))
     }
 
-    /// パス `path` で隠れた builtin のファイルを返す。
+    /// パス `path` で隠れたファイルを、近い層の順に全件返す。
     ///
-    /// 利用者の定義ディレクトリのファイルが使われたときの、同じパスの builtin のファイルである。無ければ None。
-    pub fn hidden(&self, path: &FacetPath) -> Option<&OriginFile> {
-        self.locations.found.get(path)?.get(1)
+    /// 使われるファイルより遠い層にある、同じパスのファイルである。無ければ空。
+    /// 同じパスのファイルが 3 つの層の全部にあるときは、利用者の層のファイルと builtin のファイルを返す。
+    pub fn hidden(&self, path: &FacetPath) -> &[OriginFile] {
+        self.locations
+            .found
+            .get(path)
+            .and_then(|files| files.get(1..))
+            .unwrap_or_default()
     }
 }
 
@@ -170,8 +176,8 @@ pub struct ReferencedFacet {
     pub kind: FacetKind,
     /// 使われる Facet。
     pub facet: Facet,
-    /// この Facet に隠れた、同じパスの builtin のファイル。無ければ None。
-    pub hidden: Option<OriginFile>,
+    /// この Facet に隠れた、同じパスのファイル（`ResolvedFacets::hidden`）。無ければ空。
+    pub hidden: Vec<OriginFile>,
     /// この Facet を、この種類で参照する定義と Node。
     pub usage: Vec<FacetUsageEntry>,
 }
@@ -236,7 +242,7 @@ impl FacetReferences {
 
     /// 参照を、解決した Facet `facets` と組にして返す。
     ///
-    /// `facets` は、[`Self::paths`] のパスを解決したものである。どの出所にもファイルが無いパスの参照は含めない。
+    /// `facets` は、[`Self::paths`] のパスを解決したものである。層の並びのどの層にもファイルが無いパスの参照は含めない。
     /// 順序は、policy、knowledge、instruction の順にし、同じ種類の中ではパスの昇順にする。
     pub fn resolve(self, facets: &ResolvedFacets) -> Vec<ReferencedFacet> {
         self.references
@@ -245,7 +251,7 @@ impl FacetReferences {
                 Some(ReferencedFacet {
                     kind,
                     facet: facets.used(&path)?.clone(),
-                    hidden: facets.hidden(&path).cloned(),
+                    hidden: facets.hidden(&path).to_vec(),
                     usage,
                 })
             })

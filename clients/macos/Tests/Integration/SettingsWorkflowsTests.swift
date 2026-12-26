@@ -99,6 +99,7 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
       state.workflowDetails[summary.name] = .with {
         $0.value.name = summary.name
         $0.value.origin = summary.origin
+        $0.value.canOpenInEditor = false
         $0.value.duplicated = summary.duplicated
         $0.value.description_p = summary.description_p
         $0.value.nodes.items = []
@@ -171,7 +172,19 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     XCTAssertTrue(texts.contains("user / 01_author-spec.yml"))
     XCTAssertFalse(texts.contains("利用者の定義"))
     XCTAssertNil(host.element("settings-workflow-node-review"))
+    XCTAssertNil(host.element("settings-open-workflow-in-editor"))
     // When
+    var update = Releash_Client_V1_StatePayload()
+    update.workflow.value.name = "01_author-spec"
+    update.workflow.value.origin = .user
+    update.workflow.value.files = [
+      .with {
+        $0.origin = .user
+        $0.path = "01_author-spec.yml"
+      }
+    ]
+    update.workflow.value.canOpenInEditor = true
+    try http.publish(update, target: "workflow", args: ["01_author-spec"])
     try await host.press("settings-open-workflow-in-editor")
     // Then
     try await eventually { model.failure == "OpenWorkflowInEditor failed" }
@@ -281,6 +294,7 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     payload.workflow = http.state.withLock { $0.workflowDetails["01_author-spec"]! }
     payload.workflow.value.description_p = "詳細の更新"
     payload.workflow.value.origin = .builtin
+    payload.workflow.value.canOpenInEditor = false
     payload.workflow.value.files[0].origin = .builtin
     payload.workflow.value.diagnostics[0].file.origin = .builtin
     payload.workflow.value.diagnostics[0].message = "診断の更新"
@@ -317,6 +331,7 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     payload.facet = http.state.withLock { $0.facetDetails[["policy", "coding"]]! }
     payload.facet.value.content = "Facetの更新"
     payload.facet.value.origin = .builtin
+    payload.facet.value.canOpenInEditor = false
     try http.publish(payload, target: "facet", args: ["policy", "coding"])
     // Then
     try await eventuallyView(host) {
@@ -424,6 +439,97 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     await model.stop()
   }
 
+  @MainActor func test_リポジトリの層がないか信用を決定済みなら確認を出さない() async throws {
+    for use in [Releash_Client_V1_RepositoryLayerUse.absent, .declined, .read] {
+      // Given
+      let http = TestHTTPClient()
+      testWorkflowSettings(http)
+      http.state.withLock { state in
+        state.repositories = [
+          .with {
+            $0.path = "/repo"
+            $0.worktrees.items = [.with { $0.path = "/wt" }]
+          }
+        ]
+        state.repositoryLayers["/wt"] = .with {
+          $0.repositoryPath = "/repo"
+          $0.use = use
+        }
+      }
+      let model = try await testModel(http)
+      let host = await ViewHarness(WorkflowsSettingsView(model: model))
+      defer { host.close() }
+      try await eventually { !model.repositories.isEmpty }
+      let sheet = XCTNSNotificationExpectation(
+        name: NSWindow.willBeginSheetNotification, object: host.window)
+      sheet.isInverted = true
+      // When
+      try await host.menu("settings-workflows-worktree", selection: ["/wt"])
+      try await eventually {
+        http.state.withLock {
+          $0.subscriptions.contains { $0.target == "repository-layer" && $0.args == ["/wt"] }
+        }
+      }
+      // Then
+      let result = await XCTWaiter.fulfillment(of: [sheet], timeout: 0.3)
+      XCTAssertEqual(result, .completed, "\(use)")
+      XCTAssertNil(host.window.attachedSheet)
+      await model.stop()
+    }
+  }
+
+  @MainActor func test_作業ツリー選択で購読を切り替え未決定のときだけ信用を尋ねる() async throws {
+    // Given
+    let http = TestHTTPClient()
+    testWorkflowSettings(http)
+    http.state.withLock { state in
+      state.repositories = [
+        .with {
+          $0.path = "/repo"
+          $0.worktrees.items = [.with { $0.path = "/wt" }]
+        }
+      ]
+      state.repositoryLayers["/wt"] = .with {
+        $0.repositoryPath = "/repo"
+        $0.use = .awaitingDecision
+      }
+    }
+    let model = try await testModel(http)
+    addTeardownBlock { @MainActor in await model.stop() }
+    let host = await ViewHarness(WorkflowsSettingsView(model: model))
+    defer { host.close() }
+    try await eventually { !model.repositories.isEmpty }
+    XCTAssertNil(host.window.attachedSheet)
+    // When
+    try await host.menu("settings-workflows-worktree", selection: ["/wt"])
+    // Then
+    try await eventuallyView(host) { host.window.attachedSheet != nil }
+    try await eventually {
+      http.state.withLock { state in
+        ["diagnostics", "workflows"].allSatisfy { name in
+          state.subscriptions.contains { $0.target == name && $0.args == ["/wt"] }
+        }
+      }
+    }
+    try await host.pressAlertButton("信用しない")
+    try await eventually { !http.requests("DecideRepositoryTrust").isEmpty }
+    let decision = try Releash_Client_V1_DecideRepositoryTrustRequest(
+      serializedBytes: XCTUnwrap(http.requests("DecideRepositoryTrust").last?.message))
+    XCTAssertEqual(decision.repoPath, "/repo")
+    XCTAssertFalse(decision.trusted)
+    var payload = Releash_Client_V1_StatePayload()
+    payload.repositoryLayer.repositoryPath = "/repo"
+    payload.repositoryLayer.use = .declined
+    try http.publish(payload, target: "repository-layer", args: ["/wt"])
+    try await host.menu("settings-workflows-worktree", selection: ["選択なし"])
+    try await eventually {
+      http.state.withLock {
+        $0.subscriptions.filter { $0.target == "workflows" && $0.args.isEmpty }.count == 2
+      }
+    }
+    XCTAssertNil(host.window.attachedSheet)
+  }
+
   @MainActor func test_優先された定義とFacetを示し一覧の切替で購読を止める() async throws {
     // Given
     let http = TestHTTPClient()
@@ -435,10 +541,12 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
           $0.path = "builtin-flow.lua"
         }
       ]
-      state.facets["policy"]?.items[1].hidden = .with {
-        $0.origin = .builtin
-        $0.path = "coding"
-      }
+      state.facets["policy"]?.items[1].hiddenFiles = [
+        .with {
+          $0.origin = .builtin
+          $0.path = "coding"
+        }
+      ]
     }
     let model = try await testModel(http)
     addTeardownBlock { @MainActor in
@@ -450,7 +558,7 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     try await eventuallyView(host) { host.element("settings-workflow-builtin-flow") != nil }
     let row = try XCTUnwrap(host.element("settings-workflow-builtin-flow"))
     // Then
-    XCTAssertTrue(row.label.contains("優先: builtin-flow.lua"))
+    XCTAssertTrue(row.label.contains("優先: user の builtin-flow.lua"))
     XCTAssertFalse(row.enabled)
     XCTAssertFalse(http.state.withLock { $0.subscriptions.contains { $0.target == "facets" } })
     // When

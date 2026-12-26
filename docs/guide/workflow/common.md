@@ -4,10 +4,18 @@
 
 ## 置き場所
 
-定義ファイルと facet は、次のディレクトリに置きます。
+定義ファイルと facet は、次の 3 つの層に置けます。
+
+| 層 | 場所 | 使われる worktree |
+| --- | --- | --- |
+| リポジトリの層 | worktree の直下の `.releash/` | [信用したリポジトリ](#リポジトリの信用) の、その worktree |
+| 利用者の層 | `~/.releash/` | すべての worktree |
+| builtin | Releash に同梱 | すべての worktree |
+
+どの層も、ディレクトリの中の構成は同じです。
 
 ```text
-~/Library/Application Support/releash/workflows/
+~/.releash/
 ├── <workflow 名>.yml
 ├── <workflow 名>.lua
 ├── <モジュールのフォルダ>/<モジュール名>.lua
@@ -17,28 +25,59 @@
     └── instructions/<ファイル名>.md
 ```
 
-- workflows ディレクトリ直下の `.yml` と `.lua` だけが、workflow 定義として読み込まれます。サブディレクトリの `.yml` と `.lua` は、一覧にも起動の候補にも出ません。
+- 層の直下の `.yml` と `.lua` だけが、workflow 定義として読み込まれます。サブディレクトリの `.yml` と `.lua` は、一覧にも起動の候補にも出ません。
 - 拡張子を除いたファイル名が、workflow の名前になります。`review-diff.yml` は `review-diff` として一覧に出て、その名前で起動できます。
-- `foo.yml` と `foo.lua` のように同じ名前の定義を並べて置くと、両方のファイルが `WFS006`（`workflow name 'foo' is duplicated`）になり、`foo` は起動できません。
-- facet は、上の `facets/` 以外のフォルダにも置けます。定義には、workflows ディレクトリから見たパスを書きます。[facet ファイル](#facet-ファイル) を参照してください。
+- `foo.yml` と `foo.lua` のように同じ名前の定義を同じ層に並べて置くと、両方のファイルが `WFS006`（`workflow name 'foo' is duplicated`）になり、`foo` は起動できません。
+- facet は、上の `facets/` 以外のフォルダにも置けます。定義には、層の直下から見たパスを書きます。[facet ファイル](#facet-ファイル) を参照してください。
 - Lua のモジュールはサブディレクトリに置きます。[Lua リファレンスの require](./lua.md#require) を参照してください。
+- 名前が `.` で始まるフォルダの中のファイルは、定義としてもモジュールとしても読み込まれません。
+- `RELEASH_WORKFLOWS_DIR` を指定してサーバを起動すると、`~/.releash/` の代わりに、指定したディレクトリが利用者の層になります。
 
-### builtin と同じ名前
+### 層の並び
 
-Releash には builtin の workflow と facet が組み込まれています。
+定義、Lua のモジュール、facet は、対象の worktree の層の並びの順に探され、先に見つかった層のファイルが使われます。
 
+| 対象 | 探す順 |
+| --- | --- |
+| 信用したリポジトリの worktree | リポジトリの層、利用者の層、builtin |
+| それ以外 | 利用者の層、builtin |
+
+- 先に探される層に次のファイルを置くと、後の層のファイルの代わりに使われます。
+  - workflow: 同じ名前の定義。利用者の層に `simple.yml` を置くと、`simple` の詳細と起動は、builtin の `simple` の代わりにそのファイルを使います。置いた定義に誤りがある場合も後の層の定義には戻らず、`simple` は起動できません。
+  - facet: 同じパスのファイル。`facets/policies/coding.md` を置くと、builtin の workflow が参照する `facets/policies/coding.md` も、置いたファイルの本文になります。
+- 代わりに使われなくなった定義と facet は、一覧と診断の結果に、優先されたファイルとともに示されます。
+- worktree ごとに `.releash/` の中身が違うと、起動、起動メニュー、診断は、対象の worktree の `.releash/` を使います。
+- Settings の「Workflows」の「Worktree」で worktree を選ぶと、その worktree で使われる定義と facet の一覧、詳細、診断が表示されます。「選択なし」では、利用者の層と builtin だけが表示されます。
 - builtin は外部エディタで開けません。Settings の「Workflows」では、builtin の workflow の Node と、facet の本文を確認できます。
-- workflows ディレクトリに次のファイルを置くと、builtin の代わりに使われます。
-  - workflow: builtin と同じ名前の定義。`simple.yml` を置くと、`simple` の詳細と起動はそのファイルを使います。置いた定義に誤りがある場合も builtin には戻らず、`simple` は起動できません。
-  - facet: builtin と同じパスのファイル。`facets/policies/coding.md` を置くと、builtin の workflow が参照する `facets/policies/coding.md` も、置いたファイルの本文になります。
-- 代わりに使われなくなった builtin は、一覧と診断の結果に、優先されたファイルとともに示されます。
+
+### リポジトリの信用
+
+リポジトリの `.releash/` の定義は、コマンドを利用者の権限で実行できます。そのため、Releash は、利用者が信用したリポジトリに限って `.releash/` を読みます。信用の単位はリポジトリで、そのリポジトリのすべての worktree に共通です。
+
+- 信用するかをまだ決めていないリポジトリで、`.releash/` がある worktree を選ぶと、「このリポジトリの定義を信用しますか？」という確認が出ます。
+  - 「信用する」を選ぶと、そのリポジトリのすべての worktree で、それぞれの `.releash/` の定義と facet が使われます。
+  - 「信用しない」を選ぶと、信用していないままになります。同じリポジトリで確認が出直すことはありません。
+- 信用を後から変えるには、Settings の「Repositories」でリポジトリを選び、「このリポジトリの定義を信用する」を切り替えます。オフにすると、そのリポジトリのすべての worktree で `.releash/` が読まれなくなります。オフにする前に始めた実行は、開始時に読んだ定義と facet のまま進みます。
+- 信用していないリポジトリの worktree では、利用者の層と builtin が使われます。その worktree に `.releash/` があると、診断は、`.releash/` を読んでいないことを `WFI001` で示します。
+- 信用したリポジトリは、信用を取り消すまで信用したままです。`.releash/` のファイルを書き換えても、ブランチを切り替えても、確認は出直しません。
+- Releash は、信用の記録をリポジトリの中に作りません。
+
+### 以前の置き場所からの移行
+
+以前の Releash は、利用者の定義と facet を `~/Library/Application Support/releash/workflows/` に置いていました。
+
+- `~/.releash/` が無い状態でサーバを起動すると、以前の置き場所の中身が `~/.releash/` に移ります。移った定義、モジュール、facet は、同じ名前と同じパスで使えます。
+- 以前の置き場所の直下の `.releash/`（以前の Releash が補完用のファイルを作ったフォルダ）は、移らずに消えます。このフォルダの中のファイルを facet のパスで参照していた定義は、移行の後、同じパスのファイルがどの層にも無ければ、`FAC002` になります。
+- `~/.releash/` が既にある場合、ファイルは移りません。サーバは `~/.releash/` を読み、以前の置き場所を読みません。以前の置き場所の定義と facet を使い続けるには、要るファイルを `~/.releash/` へ自分で移してください。
+- `RELEASH_WORKFLOWS_DIR` を指定してサーバを起動した場合、ファイルは移りません。
+- 移行は、シンボリックリンクのリンク先を書き換えません。以前の置き場所の中のファイルを絶対パスで指すリンクは、移行の後にリンク先を直してください。
 
 ### 配置と定義の例
 
 YAML の `review-diff` と Lua の `write-report` を、次のように置きます。
 
 ```text
-~/Library/Application Support/releash/workflows/
+~/.releash/
 ├── review-diff.yml
 ├── write-report.lua
 └── facets/
@@ -143,10 +182,10 @@ Lua の評価の上限は [Lua リファレンスの評価のしかた](./lua.md
 
 ## facet ファイル
 
-- facet は Markdown のファイルです。定義の Session の `facets` に、workflows ディレクトリの直下から見た相対パスを書いて参照します。`facets/policies/coding.md` が例です。
-- パスは workflows ディレクトリ、builtin の順に探され、先に見つかったファイルの本文が使われます。
+- facet は Markdown のファイルです。定義の Session の `facets` に、層の直下から見た相対パスを書いて参照します。`facets/policies/coding.md` が例です。
+- パスは [層の並び](#層の並び) の順に探され、先に見つかったファイルの本文が使われます。参照を書いた定義がどの層にあっても、同じ順で探されます。
 - 種類（policy / knowledge / instruction）は、パスを書いた `facets` の欄で決まります。フォルダの名前は種類に関わりません。
-- パスは書いたとおりに探されます。`coding` と書いても、フォルダの名前や `.md` は補われません。どちらにもファイルが無いパスを書くと `FAC002` です。
+- パスは書いたとおりに探されます。`coding` と書いても、フォルダの名前や `.md` は補われません。どの層にもファイルが無いパスを書くと `FAC002` です。
 - 空の文字列、`./` か `../` で始まる指定、`..` を含む指定、絶対パスは `FAC001` です。
 - Settings の「Workflows」の facet の一覧には、定義から参照されている facet だけが出ます。
 - 本文の `{{ パラメータ名 }}` / `{{ パラメータ名.field }}` は、その facet を参照する Session の input の値に置き換わります。
@@ -161,7 +200,7 @@ Diagnostic は定義の検査結果です。`error` の Diagnostic が一つで�
 ### 見る場所
 
 - Settings の「Workflows」の一覧で、error がある行にその件数が表示されます。一覧の下には、全体の error と info の件数が表示されます。詳細を開くと「診断」に1件ずつ並びます。
-- サーバ起動中に `releash workflow diagnostics --dir <ディレクトリ>` で、置く前の定義を検査できます。引数と終了コードは [`releash workflow diagnostics`](../cli.md#releash-workflow-diagnostics) を参照してください。
+- サーバ起動中に `releash workflow diagnostics --worktree <worktree>` で、その worktree で使われる定義を検査できます。`--dir <ディレクトリ>` では、置く前の定義を検査できます。引数と終了コードは [`releash workflow diagnostics`](../cli.md#releash-workflow-diagnostics) を参照してください。
 
 例:
 
@@ -172,7 +211,7 @@ error WFR003 30:5 [workflow=summarize-request, node=print_summary, field=env, us
 1 error, 0 info
 ```
 
-先頭に、診断の対象にした定義と facet が1行ずつ並びます。`user:` は workflows ディレクトリ（`--dir` を付けた場合は指定したディレクトリ）のファイル、`builtin:` は builtin のファイルです。使われなくなった builtin は、`hidden by` の後に優先されたファイルを示します。
+先頭に、診断の対象にした定義と facet が1行ずつ並びます。`repository:` は対象の worktree の `.releash/` のファイル、`user:` は利用者の層（`--dir` を付けた場合は指定したディレクトリ）のファイル、`builtin:` は builtin のファイルです。使われなくなった定義と facet は、`hidden by` の後に優先されたファイルを示します。
 
 ```text
 workflow simple builtin:simple.yml hidden by user:simple.yml
@@ -189,7 +228,7 @@ builtin:facets/policies/coding.md hidden by user:facets/policies/coding.md
 | `WFR` / `FAC` | `resolve` | 名前と参照 |
 | `WFT` | `typecheck` | 型 |
 | `WFC` | `control_flow` | 進行・分岐・children の制約 |
-| `WFI` | `resolve` | builtin の workflow であることの表示（info） |
+| `WFI` | `resolve` | builtin の workflow であること、信用していないリポジトリの `.releash/` を読んでいないことの表示（info） |
 
 ### コード一覧
 
@@ -223,9 +262,10 @@ severity は `error` と `info` の2つです。
 | `WFR900` | error | Session に facet の参照が無い |
 | `FAC000` | info | builtin の facet である |
 | `FAC001` | error | facet のパスの書き方の誤り（空、`./` か `../` で始まる、`..` を含む、絶対パス） |
-| `FAC002` | error | facet のパスのファイルが、workflows ディレクトリにも builtin にも無い |
+| `FAC002` | error | facet のパスのファイルが、どの層にも無い |
 | `FAC003` | error | facet 本文の `{{ }}` が参照の書き方になっていない |
 | `WFI000` | info | builtin の workflow である |
+| `WFI001` | info | 対象の worktree のリポジトリを信用していないので、`.releash/` を読んでいない |
 
 #### typecheck
 
@@ -253,13 +293,29 @@ severity は `error` と `info` の2つです。
 
 ## Lua 補完ファイル
 
-Lua の定義を LuaLS で補完するためのファイルを、Releash が workflows ディレクトリに作ります。
+Lua の定義を LuaLS で補完するためのファイルを、Releash が利用者の層に作ります。
 
 | ファイル | 内容 |
 | --- | --- |
-| `.releash/releash.lua` | `require("releash")` の builder の型 |
-| `.luarc.json` | LuaLS の設定。無い場合だけ作る |
+| `.types/releash.lua` | `require("releash")` の builder の型 |
+| `.luarc.json` | LuaLS の設定。`.types/` を参照する |
 
 - 作るのは、サーバの起動時だけです。
+- `.luarc.json` は、無い場合と、Releash が作った内容のままの場合に書かれます。書き換えた `.luarc.json` は上書きされません。
 - facet のパスは補完されません。`facets` の欄は、文字列（`knowledge` は文字列のリスト）として示されます。
 - これらは補完のためのファイルです。定義の読み込みと実行には使われません。
+
+### リポジトリの `.releash/` で補完を使う
+
+Releash は、リポジトリの中に補完用のファイルを作りません。リポジトリの `.releash/` の Lua を補完するには、エディタで開くフォルダの直下に `.luarc.json` を置き、利用者の層の `.types/` を参照します。
+
+```json
+{
+  "runtime.version": "Lua 5.4",
+  "workspace.library": ["~/.releash/.types"]
+}
+```
+
+- LuaLS は、`workspace.library` の相対パスを、エディタで開いたフォルダを起点に解決します。リポジトリからは、`~` で始まるパスか絶対パスで `.types/` を指します。
+- `~` で始まるパスで補完が効かない場合は、絶対パスを書いてください。
+- `RELEASH_WORKFLOWS_DIR` を指定している場合は、指定したディレクトリの `.types/` を書いてください。

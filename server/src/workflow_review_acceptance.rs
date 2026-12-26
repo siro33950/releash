@@ -378,8 +378,21 @@ struct AcceptanceWorktrees;
 
 #[async_trait::async_trait]
 impl ManagedWorktreeService for AcceptanceWorktrees {
-    async fn resolve(&self, path: &str) -> Result<String, WorkflowError> {
-        Ok(path.into())
+    async fn resolve(
+        &self,
+        path: &str,
+    ) -> Result<crate::domain::workflow::ManagedWorktree, WorkflowError> {
+        Ok(crate::domain::workflow::ManagedWorktree::new(
+            path.into(),
+            path.into(),
+            crate::domain::workflow::RepositoryTrust::Undecided,
+        ))
+    }
+    async fn has_repository_layer(
+        &self,
+        _: &crate::domain::workflow::ManagedWorktree,
+    ) -> Result<bool, WorkflowError> {
+        Ok(false)
     }
 }
 

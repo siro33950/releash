@@ -1147,9 +1147,25 @@ impl ManagedWorktreeService for CanonicalizingWorktreeResolver {
     async fn resolve(
         &self,
         path: &str,
-    ) -> Result<String, releashd::test_support::integration::workflow::WorkflowError> {
+    ) -> Result<
+        releashd::test_support::integration::workflow::ManagedWorktree,
+        releashd::test_support::integration::workflow::WorkflowError,
+    > {
         releashd::test_support::integration::workflow::normalize_worktree_filter_path(&path)
             .map_err(releashd::test_support::integration::workflow::WorkflowError::Validation)
+            .map(|path| {
+                releashd::test_support::integration::workflow::ManagedWorktree::new(
+                    path.clone(),
+                    path,
+                    releashd::test_support::integration::workflow::RepositoryTrust::Undecided,
+                )
+            })
+    }
+    async fn has_repository_layer(
+        &self,
+        _: &releashd::test_support::integration::workflow::ManagedWorktree,
+    ) -> Result<bool, releashd::test_support::integration::workflow::WorkflowError> {
+        Ok(false)
     }
 }
 

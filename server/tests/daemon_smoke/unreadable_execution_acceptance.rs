@@ -118,11 +118,7 @@ async fn test_読めない実行木と同じworktreeで一覧と詳細と開始�
     )
     .await;
     let path = create_worktree(&mut socket, repo).await;
-    let workflows = if cfg!(target_os = "macos") {
-        "Library/Application Support/releash/workflows"
-    } else {
-        "config/releash/workflows"
-    };
+    let workflows = ".releash";
     std::fs::write(root.join(workflows).join("unreadable-acceptance.yml"), "\ndescription: acceptance\nnodes:\n  main:\n    command: printf done\n    completion:\n      require: approval\n").unwrap();
     let archived = begin(&mut socket, &path, "unreadable-acceptance").await;
     archive(&mut socket, &path, &archived).await;

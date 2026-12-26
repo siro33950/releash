@@ -29,6 +29,7 @@ fn repository(fail: bool) -> Arc<Config> {
             false,
             false,
             vec!["/repo".into()],
+            Default::default(),
             "code".into(),
             String::new(),
             TelemetryConfig {
@@ -263,4 +264,51 @@ fn test_設定の読み取り_repositoryの技術的な失敗を保持する() {
             if failure.nature == TechnicalFailureNature::Transient && failure.message == "read failed")
         );
     }
+}
+
+#[test]
+fn test_信用の更新_保存失敗では以前の決定が残る() {
+    // Given
+    let repo = repository(false);
+    let app = AppConfigUsecase::new(repo.clone(), Default::default());
+    app.decide_repository_trust("/repo", false).unwrap();
+    repo.fail.store(true, std::sync::atomic::Ordering::SeqCst);
+    // When
+    let result = app.decide_repository_trust("/repo", true);
+    // Then
+    assert!(result.is_err());
+    assert_eq!(
+        app.repository_trust("/repo").unwrap(),
+        crate::domain::workflow::RepositoryTrust::Declined
+    );
+}
+
+#[test]
+fn test_信用の決定と取消_保存成功だけを購読に知らせる() {
+    use crate::usecase::state_subscription::{StateChangeSource, StateSubscriptionUsecase};
+    // Given
+    let repo = repository(false);
+    let subscriptions = StateSubscriptionUsecase::new_with_output(
+        Arc::new(crate::usecase::test_helpers::state_subscription::RecordingOutput::default()),
+        crate::test_support::state_subscription::pending_read_driver(),
+    );
+    let mut changes = subscriptions.changes();
+    let app =
+        AppConfigUsecase::new(repo.clone(), Default::default()).with_state_publisher(subscriptions);
+    for trusted in [true, false] {
+        // When
+        app.decide_repository_trust("/repo", trusted).unwrap();
+        // Then
+        assert!(matches!(
+            changes.try_recv(),
+            Ok(StateChangeSource::WorkflowDefinitions)
+        ));
+    }
+    assert!(app.decide_repository_trust("/other", true).is_err());
+    // Given
+    repo.fail.store(true, std::sync::atomic::Ordering::SeqCst);
+    // When
+    assert!(app.decide_repository_trust("/repo", true).is_err());
+    // Then
+    assert!(changes.try_recv().is_err());
 }

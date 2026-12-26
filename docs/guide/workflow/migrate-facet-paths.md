@@ -24,8 +24,8 @@ Node と Contract の `name`（`r.session{ name = ... }` など）は、その�
 
 | facet のファイル | 書くパス |
 | --- | --- |
-| workflows ディレクトリの `facets/policies/mine.md` | `facets/policies/mine.md` |
-| workflows ディレクトリの `policies/mine.md` | `policies/mine.md`。ファイルを動かす必要はない |
+| 利用者の層の `facets/policies/mine.md` | `facets/policies/mine.md` |
+| 利用者の層の `policies/mine.md` | `policies/mine.md`。ファイルを動かす必要はない |
 | builtin の policy `reviewing` | `facets/policies/reviewing.md`。builtin の facet は `facets/policies/`、`facets/knowledge/`、`facets/instructions/` にある |
 
 builtin の facet を差し替えるために `policies/coding.md` を置いていた場合は、`facets/policies/coding.md` へ移します。builtin とパスが違うファイルは、builtin の代わりに使われません。

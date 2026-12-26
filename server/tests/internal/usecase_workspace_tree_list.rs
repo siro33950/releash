@@ -44,6 +44,7 @@ impl AppConfigRepository for Paths {
             false,
             false,
             self.0.read().clone(),
+            Default::default(),
             String::new(),
             String::new(),
             TelemetryConfig {

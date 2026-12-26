@@ -449,6 +449,7 @@ async fn test_facet編集rpc_相対パスだけを開く() {
         let result = dispatch
             .dispatch(wire::command_request::Command::OpenFacetInEditor(
                 wire::OpenFacetInEditorRequest {
+                    worktree_path: None,
                     path: Some(path.into()),
                 },
             ))

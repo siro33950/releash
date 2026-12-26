@@ -84,6 +84,7 @@ async fn start(directory: &Path) -> (Daemon, Socket) {
             .arg("--data-dir")
             .arg(directory)
             .env_remove("RELEASH_DATA_DIR")
+            .env("RELEASH_WORKFLOWS_DIR", directory.join("workflows"))
             .current_dir(directory)
             .stdin(Stdio::null())
             .stdout(Stdio::null())

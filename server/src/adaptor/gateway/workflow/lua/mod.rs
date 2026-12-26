@@ -1,5 +1,8 @@
+use crate::domain::workflow::{DefinitionOrigins, LuaModuleName};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+#[cfg(feature = "test-support")]
 use std::path::Path;
+use std::path::PathBuf;
 
 use serde_json::{Number, Value};
 
@@ -15,8 +18,6 @@ use serde_json::json;
 pub(crate) mod stubs;
 
 use super::predicate_wire::PredicateShapeError;
-
-pub(crate) use stubs::generate_editor_support;
 
 /// 一度の評価で Lua 側から生成できる中間ハンドルの総数。Lua VM のメモリ上限は
 /// Rust 側の arena を数えないため、ここで別途有界にする。
@@ -97,7 +98,7 @@ pub fn load_lua_workflow_with_limits(
     workflows_dir: &Path,
     limits: LuaLimits,
 ) -> Result<LuaWorkflowDefinition, LuaWorkflowError> {
-    let doc = render(source_name, source, workflows_dir, limits)?;
+    let doc = render(source_name, source, &test_origins(workflows_dir), limits)?;
     let result = super::diagnostics::diagnose_rendered(
         &doc,
         Path::new(source_name).file_stem().and_then(|n| n.to_str()),
@@ -122,18 +123,24 @@ pub fn load_lua_workflow_with_limits(
             .cloned(),
     ))
 }
+#[cfg(feature = "test-support")]
+pub(super) fn test_origins(dir: &Path) -> DefinitionOrigins {
+    DefinitionOrigins::new(
+        crate::domain::workflow::WorkflowDirectory::new(dir.into()),
+        crate::acceptance_test_support::builtin_directory(),
+    )
+}
 pub(super) fn render(
     source_name: &str,
     source: &str,
-    workflows_dir: &Path,
+    origins: &DefinitionOrigins,
     limits: LuaLimits,
 ) -> Result<LuaDocument, LuaWorkflowError> {
-    let host = WorkflowLuaHost::new();
+    let host = WorkflowLuaHost::with_origins(origins.clone());
     let evaluation = evaluate(
         LuaEvaluationRequest {
             source_name,
             source,
-            workflows_dir,
             limits,
         },
         host,
@@ -370,6 +377,7 @@ struct WorkflowDraft {
 
 #[derive(Debug)]
 pub struct WorkflowLuaHost {
+    origins: DefinitionOrigins,
     nodes: Vec<NodeDraft>,
     children: Vec<ChildDraft>,
     rules: Vec<RuleDraft>,
@@ -385,14 +393,23 @@ pub struct WorkflowLuaHost {
     items_source: usize,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl Default for WorkflowLuaHost {
     fn default() -> Self {
         Self::new()
     }
 }
 impl WorkflowLuaHost {
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new() -> Self {
+        Self::with_origins(DefinitionOrigins::new(
+            crate::domain::workflow::WorkflowDirectory::new("/user".into()),
+            "/builtin".into(),
+        ))
+    }
+    fn with_origins(origins: DefinitionOrigins) -> Self {
         Self {
+            origins,
             nodes: Vec::new(),
             children: Vec::new(),
             rules: Vec::new(),
@@ -562,6 +579,16 @@ impl WorkflowLuaHost {
 }
 
 impl LuaHost for WorkflowLuaHost {
+    fn module_paths(&self, name: &str) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+        let name = LuaModuleName::new(name)
+            .map_err(|e: crate::domain::workflow::InvalidLuaModuleName| e.to_string())?;
+        Ok(self
+            .origins
+            .module_files(&name)
+            .into_iter()
+            .map(|file| (file.directory().into(), file.location()))
+            .collect())
+    }
     fn module(&self, name: &str) -> Result<Option<LuaModule>, String> {
         match name {
             "releash" => Ok(Some(self.releash_module())),

@@ -165,17 +165,30 @@ pub trait NodeArtifactRepository: Send + Sync {
 /// workflow 定義の目録と、目録の定義を取得する。
 #[async_trait::async_trait]
 pub trait WorkflowDefinitionRepository: Send + Sync {
-    /// 出所の並び `origins` の目録を返す。
+    /// 層の並び `origins` の目録を返す。
     ///
-    /// 各出所のディレクトリの直下にあるファイルを `OriginDirectory::child` で表して並べ、
-    /// `WorkflowCatalog::new` で目録にする。
-    /// サブフォルダの中は読まない。ディレクトリが無い出所は、ファイルが無いものとして扱う。
+    /// `origins.directories()` の各層のディレクトリの直下にあるファイルを `OriginDirectory::child` で表して並べ、
+    /// `WorkflowCatalog::new` で目録にする。`origins.directories()` に無い層のディレクトリは読まない。
+    /// サブフォルダの中は読まない。ディレクトリが無い層は、ファイルが無いものとして扱う。
+    /// path にディレクトリでないものがある層は、`OriginDirectory::non_directory_is_absent` が真なら、
+    /// ディレクトリが無い層と同じに扱う。どの層でそう扱うかを、gateway は決めない。
     /// ただし `OriginDirectory::must_exist` が真のディレクトリが無いときは、
     /// `WorkflowError::NotFound`（`directory does not exist: <ディレクトリ>`）で失敗する。
     /// ディレクトリを読めないときは、技術的な失敗で失敗する。
     async fn catalog(&self, origins: &DefinitionOrigins) -> Result<WorkflowCatalog, WorkflowError>;
 
-    /// 目録の 1 件 `entry` の定義を取得する。
+    /// 層の並び `origins` の目録の 1 件 `entry` の定義を取得する。
+    ///
+    /// Lua の定義と部品が書いた `require` のうち、Releash が提供する部品の名前でないものは、次のとおりに読む。
+    /// `require` がどのファイルを読むかと、探す順は、domain の型が決める。この trait の実装は、それを変えない。
+    ///
+    /// - 名前を `LuaModuleName::new` で Lua ファイルの名前にする。書き方に合わない名前は、`InvalidLuaModuleName` の
+    ///   表示を message にした `WFS011` の Error の Diagnostic になる。
+    /// - `origins.module_files(名前)` のファイルを先頭から確かめ、最初に在るファイルを読む。
+    ///   ほかのファイルは読まない。
+    /// - どのファイルも無い `require` は、`WFS011` の Error の Diagnostic になる。
+    ///
+    /// 評価環境が外部 I/O を持たないことと、メモリ量と命令数の上限は、層の数に関わらず変えない。
     ///
     /// 定義ファイルを解釈する処理を `WorkflowDefinition::restore` に渡して復元する。
     /// ファイルを読めないとき、解釈か検査で誤りがあるときも、その結果を持つ定義を返し、失敗にしない。
@@ -184,16 +197,21 @@ pub trait WorkflowDefinitionRepository: Send + Sync {
     /// `ワークフロー '<名前>' の読み込みに失敗: <失敗>` である。
     /// 内容の `name` は `entry.name()` である。定義ファイルに書いた `name` と `builtin` は、
     /// 未知の項目として扱う。Facet の参照は確かめない。
-    async fn get(&self, entry: &CatalogEntry) -> Result<WorkflowDefinition, WorkflowError>;
+    async fn get(
+        &self,
+        origins: &DefinitionOrigins,
+        entry: &CatalogEntry,
+    ) -> Result<WorkflowDefinition, WorkflowError>;
 }
 
 /// Facet のファイルを探し、Facet を取得する。
 #[async_trait::async_trait]
 pub trait FacetRepository: Send + Sync {
-    /// 出所の並び `origins` の各出所に、パス `path` のファイルがあるかを確かめる。本文は読まない。
+    /// 層の並び `origins` の各層（`origins.directories()`）に、パス `path` のファイルがあるかを確かめる。本文は読まない。
     ///
-    /// ファイルがある出所を返す。確かめるファイルは `OriginDirectory::facet` が決める。
-    /// 種類別のフォルダの名前と拡張子は補わない。どの出所にもファイルが無ければ、空の集合を返す。
+    /// ファイルがある層を返す。確かめるファイルは `OriginDirectory::facet` が決める。
+    /// `origins.directories()` に無い層のディレクトリは確かめない。
+    /// 種類別のフォルダの名前と拡張子は補わない。どの層にもファイルが無ければ、空の集合を返す。
     /// ファイルがあるかを確かめられないときは、技術的な失敗で失敗する。
     async fn locate(
         &self,

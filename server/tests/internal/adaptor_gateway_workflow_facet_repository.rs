@@ -15,7 +15,7 @@ async fn test_ファセット検索_同じパスの出所をすべて返し外�
     std::os::unix::fs::symlink(other.path(), dir.path().join("outside")).unwrap();
     std::fs::write(other.path(), "external").unwrap();
     std::os::unix::fs::symlink(path.as_str(), dir.path().join("inside")).unwrap();
-    let [user, builtin] = origins.directories();
+    let [user, builtin]: [_; 2] = origins.directories().try_into().unwrap();
     // When
     let files = repo.locate(&origins, &path).await.unwrap();
     // Then
@@ -120,7 +120,7 @@ async fn test_ファセット読取_途中のリンクが出所内を指す場�
         WorkflowDirectory::new(dir.path().into()),
         builtin_directory(),
     );
-    let [user, _] = origins.directories();
+    let [user, _]: [_; 2] = origins.directories().try_into().unwrap();
     let outside = user.facet(&FacetPath::new("facets/ext/a.md").unwrap());
     let inside = user.facet(&FacetPath::new("facets/int/a.md").unwrap());
     let repo = WorkflowFacetFileRepository;

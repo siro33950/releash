@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use crate::domain::workflow::{OriginFile, WorkflowError};
 
-/// Facet のパスと出所で識別され、本文を所有する Facet。
+/// Facet のパスと層で識別され、本文を所有する Facet。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Facet {
     file: OriginFile,
@@ -15,7 +15,7 @@ impl Facet {
         Self { file, content }
     }
 
-    /// Facet のファイルを返す。出所と、出所のディレクトリからの相対パス（Facet のパス）を持つ。
+    /// Facet のファイルを返す。層と、層のディレクトリからの相対パス（Facet のパス）を持つ。
     pub fn file(&self) -> &OriginFile {
         &self.file
     }
@@ -25,7 +25,10 @@ impl Facet {
         &self.content
     }
 
-    /// 外部エディタに渡す、利用者の定義ディレクトリとファイルを返す。
+    /// 外部エディタに渡す、層のディレクトリとファイルを返す。リポジトリの層と利用者の層の Facet で返す。
+    ///
+    /// Facet の詳細が client に伝える「外部エディタで開けるか」は、これが成功するかである。
+    /// client は、層の種類から、開けるかを決めない。
     ///
     /// builtin の Facet は、`WorkflowError::Validation`（`ビルトインファセットは外部エディタで開けません`）で拒否する。
     pub fn editor_paths(&self) -> Result<[PathBuf; 2], WorkflowError> {

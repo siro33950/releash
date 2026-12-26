@@ -2,39 +2,80 @@
 
 use crate::domain::workflow::services::facet_loading::ResolvedFacets;
 use crate::domain::workflow::value_objects::diagnostic::DiagnosticReport;
-use crate::domain::workflow::{WorkflowCatalog, WorkflowDefinition, WorkflowDiagnosticsTarget};
+use crate::domain::workflow::{
+    DefinitionOrigins, WorkflowCatalog, WorkflowDefinition, WorkflowDiagnosticsTarget,
+};
 
-/// 診断の対象 `target`、目録 `catalog`、診断する定義 `definitions`、解決した Facet `facets` から、
-/// 診断の結果を組み立てる。
+/// 診断の対象 `target`、層の並び `origins`、目録 `catalog`、診断する定義 `definitions`、
+/// 解決した Facet `facets` から、診断の結果を組み立てる。
 ///
+/// `origins` は `target.origins(..)` が返した層の並びで、`catalog` はその並びの目録である。
+/// `layer_present` は、`origins` の対象の worktree に、リポジトリの層のディレクトリがあるかである。
+/// worktree を対象にしない並びでは使わない。
 /// `definitions` は `catalog.diagnosed(target)` が返した定義を取得したもので、
 /// `facets` は `FacetReferences::new(definitions).paths()` のパスを解決したものである。
 ///
 /// - `items`: 次の順に並べる。
-///   1. 定義ごとの `WorkflowDefinition::diagnostics`
-///   2. `catalog` の隠れた定義のうち、`target` がその出所を診断するもの
+///   1. `origins.repository_layer(layer_present)` の層があり、その層を読まないとき
+///      （`RepositoryLayer::usage` が `AwaitingDecision` か `Declined`）、`WFI001` の Info 1 件。
+///      層の信用は、`origins` を決めた worktree の信用である。
+///      message は `リポジトリ '<Repository の path>' を信用していないため、'<層のディレクトリ>' の定義と
+///      ファセットを読んでいません` である。段階は `DiagnosticStage::for_code` が code から決める。
+///      対象の workflow 名、Node、Facet、項目、ファイル、位置は持たない。
+///   2. 定義ごとの `WorkflowDefinition::diagnostics`
+///   3. `catalog` の隠れた定義のうち、`target` がその層を診断するもの
 ///      （`WorkflowDiagnosticsTarget::diagnoses`）ごとの `CatalogEntry::diagnostics`。
-///      隠れた定義は builtin なので、利用者が指定したディレクトリの診断では出さない。
-///   3. 使われる Facet ごとの Diagnostic。builtin の Facet の `FAC000` の Info
+///      利用者が指定したディレクトリの診断では、隠れた定義は builtin なので出さない。
+///   4. 使われる Facet ごとの Diagnostic。builtin の Facet の `FAC000` の Info
 ///      （`ビルトインファセット '<Facet のパス>' (<種類>)`）と、本文にある参照の形でないテンプレート変数ごとの
 ///      `FAC003` の Error（`ファセット '<Facet のパス>' に未定義のテンプレート変数 '{{<変数>}}' が含まれています`）
 ///      である。どちらも、対象の Facet のパス、種類、ファイルを持つ。
 /// - `workflows`: `definitions` の定義と、`catalog` の隠れた定義。隠れた定義は、優先された定義のファイルを持つ。
-/// - `facets`: `FacetReferences::new(definitions).resolve(facets)` の Facet。
+///   同じ名前の定義が 3 つの層の全部にあるときは、利用者の層の定義と builtin の定義の両方が、隠れた定義として入る。
+/// - `facets`: `FacetReferences::new(definitions).resolve(facets)` の Facet。隠れたファイルは全件持つ。
 /// - `workflows` と `facets` の件数は、`items` のうち、対象のファイルがその定義か Facet のファイルである
 ///   Diagnostic を数える。`items` に無い Diagnostic は数えない。
 pub fn report(
     target: &WorkflowDiagnosticsTarget,
+    origins: &DefinitionOrigins,
+    layer_present: bool,
     catalog: &WorkflowCatalog,
     definitions: &[WorkflowDefinition],
     facets: &ResolvedFacets,
 ) -> DiagnosticReport {
     use super::{facet_loading::FacetReferences, reference};
+    use crate::domain::workflow::RepositoryLayerUse;
     use crate::domain::workflow::{value_objects::diagnostic::*, DefinitionOrigin, OriginFile};
-    let mut items: Vec<_> = definitions
-        .iter()
-        .flat_map(|definition| definition.diagnostics(facets))
-        .collect();
+    let mut items = Vec::new();
+    if let Some(layer) = origins.repository_layer(layer_present).filter(|layer| {
+        matches!(
+            layer.usage(),
+            RepositoryLayerUse::AwaitingDecision | RepositoryLayerUse::Declined
+        )
+    }) {
+        let code = "WFI001";
+        items.push(DiagnosticItem {
+            code: code.into(),
+            stage: DiagnosticStage::for_code(code),
+            severity: Severity::Info,
+            message: format!(
+                "リポジトリ '{}' を信用していないため、'{}' の定義とファセットを読んでいません",
+                layer.repository(),
+                layer.directory().display()
+            ),
+            span: None,
+            workflow_name: None,
+            node_name: None,
+            facet: None,
+            field: None,
+            file: None,
+        });
+    }
+    items.extend(
+        definitions
+            .iter()
+            .flat_map(|definition| definition.diagnostics(facets)),
+    );
     items.extend(
         catalog
             .entries()

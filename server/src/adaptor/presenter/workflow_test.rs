@@ -47,14 +47,14 @@ body"
             ),
             kind: workflow::FacetKind::Policy,
             usage: vec![],
-            hidden: None,
+            hidden: vec![],
         };
         // When
         let mapped = crate::adaptor::presenter::client::FacetSummaryDto::try_from(domain).unwrap();
         // Then
         assert_eq!(mapped.path, "coding");
         assert_eq!(mapped.kind.as_deref(), Some("policy"));
-        assert!(mapped.hidden.is_none());
+        assert!(mapped.hidden_files.is_empty());
         assert_eq!(mapped.origin, 1);
     }
 
@@ -177,12 +177,14 @@ fn test_定義の概要と詳細_読取失敗と名前の重複を区別する()
     use crate::adaptor::presenter::client::{WorkflowDto, WorkflowSummaryDto};
     use crate::domain::workflow::*;
     // Given
-    let user = &crate::usecase::workflow::test_helpers::test_origins().directories()[0];
-    let catalog = WorkflowCatalog::new(
-        ["broken.yml", "duplicate.yml", "duplicate.lua"]
-            .map(|name| user.child(name).unwrap())
-            .into(),
-    );
+    let directories = crate::usecase::workflow::test_helpers::test_origins().directories();
+    let user = &directories[0];
+    let catalog = WorkflowCatalog::new(vec![
+        user.child("broken.yml").unwrap(),
+        user.child("duplicate.yml").unwrap(),
+        user.child("duplicate.lua").unwrap(),
+        directories[1].child("builtin.yml").unwrap(),
+    ]);
     for entry in catalog.entries() {
         let definition = WorkflowDefinition::restore(entry.clone(), |_| {
             crate::usecase::workflow::test_helpers::unreadable("broken", "unreadable")
@@ -196,6 +198,10 @@ fn test_定義の概要と詳細_読取失敗と名前の重複を区別する()
         // Then
         assert_eq!(summary.duplicated, entry.is_duplicated());
         assert_eq!(detail.duplicated, entry.is_duplicated());
+        assert_eq!(
+            detail.can_open_in_editor,
+            !entry.is_duplicated() && entry.origin() == DefinitionOrigin::User
+        );
         assert_eq!(
             detail.diagnostics[0].code.as_deref(),
             Some(if entry.is_duplicated() {

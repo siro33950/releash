@@ -32,6 +32,7 @@ impl InMemoryProviderExecutableConfigRepository {
                 false,
                 false,
                 vec![],
+                HashMap::new(),
                 String::new(),
                 String::new(),
                 TelemetryConfig {

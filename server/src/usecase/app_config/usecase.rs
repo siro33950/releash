@@ -56,6 +56,38 @@ impl AppConfigUsecase {
         Ok(config.terminal_startup_command().to_owned())
     }
 
+    /// 登録した Repository `repo_path` の信用を返す。登録していない path では失敗する。
+    pub fn repository_trust(
+        &self,
+        repo_path: &str,
+    ) -> Result<crate::domain::workflow::RepositoryTrust, UsecaseError> {
+        Ok(self.repository.load()?.repository_trust(repo_path)?)
+    }
+
+    /// 登録した Repository `repo_path` の層の定義と Facet を信用するかの、利用者の決定を保存する。
+    ///
+    /// `trusted` が偽の決定は、確認を断ったときと、信用を取り消したときである。
+    /// 保存した後に、定義と Facet の変化（`StateChangeSource::WorkflowDefinitions`）を知らせる。
+    /// その Repository の worktree を対象にした一覧、詳細、診断、起動メニュー、層の扱いと、Repository の信用を、
+    /// 購読している画面に届け直すためである。始まっている実行には触れない。
+    /// 登録していない path では、何も保存せず、知らせずに失敗する。
+    pub fn decide_repository_trust(
+        &self,
+        repo_path: &str,
+        trusted: bool,
+    ) -> Result<(), UsecaseError> {
+        let guard = self.config_mutation.lock();
+        let mut config = self.repository.load()?;
+        config.decide_repository_trust(repo_path, trusted)?;
+        self.repository.save(config)?;
+        drop(guard);
+
+        if let Some(publisher) = &self.state_publisher {
+            publisher.notify(StateChangeSource::WorkflowDefinitions);
+        }
+        Ok(())
+    }
+
     /// Terminal の起動コマンドの変更を保存する。
     pub fn update_terminal_startup_command(&self, command: String) -> Result<(), UsecaseError> {
         let guard = self.config_mutation.lock();

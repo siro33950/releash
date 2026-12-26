@@ -30,30 +30,67 @@ impl DiagnosticsDirectory {
 /// 診断する workflow 定義の置き場所。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkflowDiagnosticsTarget {
-    /// サーバが今使っている利用者の定義ディレクトリ。
+    /// サーバが使っている利用者の層と builtin。worktree を対象にしない。
     AppliedConfigDirectory,
-    /// 利用者が指定した、workflow 定義を置いたディレクトリ。利用者の定義ディレクトリとして扱う。
+    /// 登録した Repository の worktree。値は、利用者が指定したとおりの worktree の path である。
+    /// 設定画面で同じ worktree を選んだときと同じ層の並びを診断する。
+    Worktree(String),
+    /// 利用者が指定した、workflow 定義を置いたディレクトリ。利用者の層として扱う。
     Directory(DiagnosticsDirectory),
 }
 
 impl WorkflowDiagnosticsTarget {
-    /// この対象の診断が定義と Facet を探す出所の並びを返す。
+    /// 診断の要求が指定したディレクトリ `directory` と worktree `worktree` から、診断の対象を決める。
     ///
-    /// `applied` は、サーバが今使っている出所の並びである。利用者が指定したディレクトリの診断では、
-    /// 利用者の定義ディレクトリを、指定したディレクトリに差し替える。
-    pub fn origins(&self, applied: &DefinitionOrigins) -> DefinitionOrigins {
-        match self {
-            Self::AppliedConfigDirectory => applied.clone(),
-            Self::Directory(dir) => applied.with_user_directory(dir),
+    /// - どちらも無ければ `AppliedConfigDirectory`
+    /// - `worktree` だけなら `Worktree`
+    /// - `directory` だけなら `Directory`。絶対 path でなければ `DiagnosticsDirectory::new` の失敗で失敗する
+    /// - 両方を指定した要求は、`WorkflowError::Validation`
+    ///   （`diagnostics target directory and worktree cannot be specified together`）で拒否する
+    pub fn new(
+        directory: Option<PathBuf>,
+        worktree: Option<String>,
+    ) -> Result<Self, WorkflowError> {
+        match (directory, worktree) {
+            (None, None) => Ok(Self::AppliedConfigDirectory),
+            (None, Some(path)) => Ok(Self::Worktree(path)),
+            (Some(path), None) => DiagnosticsDirectory::new(path).map(Self::Directory),
+            (Some(_), Some(_)) => Err(WorkflowError::Validation(
+                "diagnostics target directory and worktree cannot be specified together".into(),
+            )),
         }
     }
 
-    /// 出所 `origin` の定義を、この対象が診断するかを返す。
+    /// この対象が worktree を対象にするとき、利用者が指定した worktree の path を返す。
     ///
-    /// サーバが今使っている定義の診断では、どの出所も真。利用者が指定したディレクトリの診断では、
-    /// 利用者の定義ディレクトリだけが真で、builtin は偽である。
+    /// `Worktree` でだけ返す。ほかの対象は worktree を対象にしないので None。
+    pub fn worktree(&self) -> Option<&str> {
+        if let Self::Worktree(path) = self {
+            Some(path)
+        } else {
+            None
+        }
+    }
+
+    /// この対象の診断が定義と Facet を探す層の並びを返す。
+    ///
+    /// `applied` は、[`Self::worktree`] の worktree を対象に、サーバが決めた層の並びである。
+    /// worktree を対象にしない対象では、利用者の層と builtin の並びである。
+    /// 利用者が指定したディレクトリの診断では、利用者の層を、指定したディレクトリに差し替える
+    /// （`DefinitionOrigins::with_user_directory`）。ほかの対象では、`applied` をそのまま返す。
+    pub fn origins(&self, applied: &DefinitionOrigins) -> DefinitionOrigins {
+        match self {
+            Self::Directory(dir) => applied.with_user_directory(dir),
+            _ => applied.clone(),
+        }
+    }
+
+    /// 層 `origin` の定義を、この対象が診断するかを返す。
+    ///
+    /// サーバが使っている定義の診断（`AppliedConfigDirectory` と `Worktree`）では、どの層も真。
+    /// 利用者が指定したディレクトリの診断では、利用者の層だけが真で、builtin は偽である。
     pub fn diagnoses(&self, origin: DefinitionOrigin) -> bool {
-        matches!(self, Self::AppliedConfigDirectory) || origin == DefinitionOrigin::User
+        !matches!(self, Self::Directory(_)) || origin == DefinitionOrigin::User
     }
 }
 
@@ -161,13 +198,13 @@ pub struct DiagnosticSummary {
     pub info_count: usize,
 }
 
-/// 診断の対象にした workflow 定義、または隠れた builtin の定義。
+/// 診断の対象にした workflow 定義、または隠れた定義。
 #[derive(Debug, Clone, PartialEq)]
 pub struct DiagnosedWorkflow {
     pub name: String,
-    /// 定義のファイル。同じ出所の直下で名前が重複しているときは 2 つである。
+    /// 定義のファイル。同じ層の直下で名前が重複しているときは 2 つである。
     pub files: Vec<OriginFile>,
-    /// 隠れた builtin の定義で、優先された利用者の定義ディレクトリの定義のファイル。隠れていないときは空。
+    /// 隠れた定義で、優先された定義（`CatalogEntry::hidden_by`）のファイル。隠れていないときは空。
     pub hidden_by: Vec<OriginFile>,
     /// `DiagnosticReport::items` のうち、対象のファイルがこの定義のファイルである Diagnostic の件数。
     pub summary: DiagnosticSummary,
@@ -181,8 +218,8 @@ pub struct DiagnosedFacet {
     pub kind: FacetKind,
     /// 使われる Facet のファイル。
     pub file: OriginFile,
-    /// この Facet に隠れた、同じパスの builtin のファイル。無ければ None。
-    pub hidden: Option<OriginFile>,
+    /// この Facet に隠れた、同じパスのファイル。近い層の順に並ぶ。無ければ空。
+    pub hidden: Vec<OriginFile>,
     /// `DiagnosticReport::items` のうち、対象のファイルがこの Facet のファイルである Diagnostic の件数。
     pub summary: DiagnosticSummary,
 }
@@ -191,9 +228,9 @@ pub struct DiagnosedFacet {
 /// 定義と Facet の診断と、その対象。
 pub struct DiagnosticReport {
     pub items: Vec<DiagnosticItem>,
-    /// 対象にした定義と、隠れた builtin の定義。名前の昇順で、同じ名前では利用者の定義ディレクトリの定義が先。
+    /// 対象にした定義と、隠れた定義。名前の昇順で、同じ名前では近い層の定義が先。
     pub workflows: Vec<DiagnosedWorkflow>,
-    /// 対象にした定義が参照する Facet。隠れた builtin の Facet は、項目にせず、使われる Facet の `hidden` に持つ。
+    /// 対象にした定義が参照する Facet。隠れた Facet のファイルは、項目にせず、使われる Facet の `hidden` に持つ。
     pub facets: Vec<DiagnosedFacet>,
 }
 

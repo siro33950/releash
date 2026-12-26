@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use mlua::{
@@ -38,7 +38,6 @@ impl Default for LuaLimits {
 pub struct LuaEvaluationRequest<'a> {
     pub source_name: &'a str,
     pub source: &'a str,
-    pub workflows_dir: &'a Path,
     pub limits: LuaLimits,
 }
 
@@ -129,6 +128,7 @@ impl fmt::Display for LuaHostError {
 impl std::error::Error for LuaHostError {}
 
 pub trait LuaHost {
+    fn module_paths(&self, name: &str) -> Result<Vec<(PathBuf, PathBuf)>, String>;
     fn module(&self, name: &str) -> Result<Option<LuaModule>, String>;
 
     fn call(
@@ -216,7 +216,6 @@ pub fn evaluate<H: LuaHost + 'static>(
     request: LuaEvaluationRequest<'_>,
     host: H,
 ) -> Result<LuaEvaluation<H>, LuaFailure> {
-    let base_dir = canonical_workflows_dir(request.workflows_dir)?;
     let lua = Lua::new_with(
         StdLib::TABLE | StdLib::STRING | StdLib::MATH,
         LuaOptions::default(),
@@ -229,7 +228,7 @@ pub fn evaluate<H: LuaHost + 'static>(
         .map_err(|error| map_mlua_error(error, request.source_name))?;
 
     let host = Rc::new(RefCell::new(host));
-    install_require(&lua, &base_dir, Rc::clone(&host))
+    install_require(&lua, Rc::clone(&host))
         .map_err(|error| map_mlua_error(error, request.source_name))?;
 
     let evaluated = lua
@@ -254,19 +253,6 @@ pub fn evaluate<H: LuaHost + 'static>(
         })?
         .into_inner();
     Ok(LuaEvaluation { value, host })
-}
-
-fn canonical_workflows_dir(path: &Path) -> Result<PathBuf, LuaFailure> {
-    fs::canonicalize(path).map_err(|error| LuaFailure {
-        kind: LuaFailureKind::Evaluation,
-        location: None,
-        category: None,
-        message: format!(
-            "workflows directory '{}' could not be resolved: {error}",
-            path.display()
-        ),
-        field: None,
-    })
 }
 
 fn scrub_globals(lua: &Lua) -> mlua::Result<()> {
@@ -330,12 +316,7 @@ fn install_instruction_limit(lua: &Lua, limit: u64) -> mlua::Result<()> {
     )
 }
 
-fn install_require<H: LuaHost + 'static>(
-    lua: &Lua,
-    base_dir: &Path,
-    host: Rc<RefCell<H>>,
-) -> mlua::Result<()> {
-    let base_dir = base_dir.to_path_buf();
+fn install_require<H: LuaHost + 'static>(lua: &Lua, host: Rc<RefCell<H>>) -> mlua::Result<()> {
     let cache = Rc::new(RefCell::new(BTreeMap::<String, RegistryKey>::new()));
     let loading = Rc::new(RefCell::new(BTreeSet::<String>::new()));
     let require = lua.create_function(move |lua, module_name: String| {
@@ -359,7 +340,10 @@ fn install_require<H: LuaHost + 'static>(
 
         let result = match host_module {
             Some(module) => module_to_lua(lua, module, Rc::clone(&host)),
-            None => load_file_module(lua, &base_dir, &module_name, location.clone()),
+            None => {
+                let paths = host.borrow().module_paths(&module_name);
+                load_file_module(lua, paths, &module_name, location.clone())
+            }
         };
         loading.borrow_mut().remove(&module_name);
 
@@ -376,17 +360,19 @@ fn install_require<H: LuaHost + 'static>(
 
 fn load_file_module(
     lua: &Lua,
-    base_dir: &Path,
+    paths: Result<Vec<(PathBuf, PathBuf)>, String>,
     module_name: &str,
     require_location: LuaSourceLocation,
 ) -> mlua::Result<Value> {
-    let path = resolve_module_path(base_dir, module_name).map_err(|message| {
-        callback_failure(
-            LuaFailureKind::Require,
-            Some(require_location.clone()),
-            message,
-        )
-    })?;
+    let path = paths
+        .and_then(|paths| resolve_module_path(paths, module_name))
+        .map_err(|message| {
+            callback_failure(
+                LuaFailureKind::Require,
+                Some(require_location.clone()),
+                message,
+            )
+        })?;
     let source = fs::read_to_string(&path).map_err(|error| {
         callback_failure(
             LuaFailureKind::Require,
@@ -405,35 +391,48 @@ fn load_file_module(
         })
 }
 
-fn resolve_module_path(base_dir: &Path, module_name: &str) -> Result<PathBuf, String> {
-    let components = module_name.split('.').collect::<Vec<_>>();
-    if components.is_empty()
-        || components.iter().any(|component| {
-            component.is_empty()
-                || !component.chars().all(|character| {
-                    character.is_ascii_alphanumeric() || matches!(character, '_' | '-')
-                })
-        })
-    {
-        return Err(format!("invalid require module name '{module_name}'"));
+fn resolve_module_path(
+    paths: Vec<(PathBuf, PathBuf)>,
+    module_name: &str,
+) -> Result<PathBuf, String> {
+    let mut searched = Vec::new();
+    for (base, candidate) in paths {
+        searched.push(candidate.display().to_string());
+        let canonical = match candidate.canonicalize() {
+            Ok(path) => path,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                continue
+            }
+            Err(error) => {
+                return Err(format!(
+                    "module '{module_name}' could not be resolved as '{}': {error}",
+                    candidate.display()
+                ))
+            }
+        };
+        let directory = base.canonicalize().map_err(|error| error.to_string())?;
+        if !canonical.starts_with(directory) {
+            return Err(format!(
+                "module '{module_name}' resolves outside the workflows directory"
+            ));
+        }
+        if canonical
+            .metadata()
+            .map_err(|e| format!("{}: {e}", candidate.display()))?
+            .is_file()
+        {
+            return Ok(canonical);
+        }
     }
-    let mut candidate = base_dir.to_path_buf();
-    for component in components {
-        candidate.push(component);
-    }
-    candidate.set_extension("lua");
-    let canonical = fs::canonicalize(&candidate).map_err(|error| {
-        format!(
-            "module '{module_name}' could not be resolved as '{}': {error}",
-            candidate.display()
-        )
-    })?;
-    if !canonical.starts_with(base_dir) {
-        return Err(format!(
-            "module '{module_name}' resolves outside the workflows directory"
-        ));
-    }
-    Ok(canonical)
+    Err(format!(
+        "module '{module_name}' could not be resolved in {}",
+        searched.join(", ")
+    ))
 }
 
 fn module_to_lua<H: LuaHost + 'static>(

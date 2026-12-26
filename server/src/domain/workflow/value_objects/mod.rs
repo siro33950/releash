@@ -9,10 +9,12 @@ pub(crate) mod facet;
 pub(crate) mod failure;
 pub(crate) mod field_path;
 pub(crate) mod ids;
+mod lua_module;
 pub(crate) mod node_execution;
 pub(crate) mod node_fact;
 pub(crate) mod node_launch;
 pub(crate) mod predicate;
+mod repository_layer;
 pub(crate) mod resolved_definition;
 pub(crate) mod runtime_projection;
 mod source;
@@ -77,5 +79,7 @@ pub use worktree_origin::{
 
 pub use catalog::{CatalogEntry, DefinitionFile, WorkflowCatalog};
 pub use diagnostic::{DiagnosticsDirectory, WorkflowDiagnosticsTarget};
-pub use directory::WorkflowDirectory;
+pub use directory::{LuarcState, UserLayerCandidates, UserLayerPlacement, WorkflowDirectory};
+pub use lua_module::{InvalidLuaModuleName, LuaModuleName};
+pub use repository_layer::{ManagedWorktree, RepositoryLayer, RepositoryLayerUse, RepositoryTrust};
 pub use source::{DefinitionOrigin, DefinitionOrigins, OriginDirectory, OriginFile};

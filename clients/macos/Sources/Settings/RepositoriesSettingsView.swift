@@ -86,6 +86,21 @@ struct RepositorySettingsView: View {
         .disabled(state.base == nil || state.branches == nil || state.saving.contains(.base))
         .accessibilityIdentifier("settings-base-branch")
       }
+      Section("Workflow") {
+        Toggle(
+          isOn: Binding(
+            get: { state.trust == .trusted },
+            set: { trusted in
+              model.perform { try await model.decideRepositoryTrust(state.path, trusted: trusted) }
+            })
+        ) {
+          SettingsLabel(
+            title: "このリポジトリの定義を信用する",
+            description: "すべての worktree の .releash にある定義が、利用者の権限でコマンドを実行できます。")
+        }
+        .disabled(state.trust == nil)
+        .accessibilityIdentifier("settings-repository-trust")
+      }
       Section("Notion の連携") {
         SecureField("API token", text: $state.apiToken)
           .accessibilityIdentifier("settings-notion-token")
@@ -174,6 +189,7 @@ struct RepositorySettingsView: View {
 @Observable @MainActor final class RepositorySettingsState: SettingsSaving {
   enum Field { case repository, base, notion, validation }
   let path: String
+  var trust: Releash_Client_V1_RepositoryTrust?
   var base: Releash_Client_V1_Nullablestring?
   var branches: Releash_Client_V1_ListBranchDto?
   var notion: Releash_Client_V1_NullableNotionRepoConfigView?
@@ -201,6 +217,9 @@ struct RepositorySettingsView: View {
   func subscribe(_ model: AppModel) {
     guard subscriptions.isEmpty else { return }
     subscriptions = [
+      model.subscribe("repository-trust", [path]) { [weak self] payload in
+        if case .repositoryTrust(let value) = payload.value { self?.trust = value.trust }
+      },
       model.subscribe("releash-base", [path]) { [weak self] payload in
         if case .releashBase(let value) = payload.value { self?.base = value }
       },
@@ -297,5 +316,46 @@ struct RepositorySettingsView: View {
           self.validation = nil
         }
       }, operation: operation)
+  }
+}
+
+struct RepositoryTrustPrompt: ViewModifier {
+  var model: AppModel
+  let worktree: String?
+  @State private var subscription: UUID?
+  @State private var repository: String?
+
+  func body(content: Content) -> some View {
+    content
+      .onChange(of: worktree, initial: true) { _, path in
+        if let subscription { model.unsubscribe(subscription) }
+        repository = nil
+        subscription = path.map { path in
+          model.subscribe("repository-layer", [path]) { payload in
+            guard case .repositoryLayer(let layer) = payload.value else { return }
+            repository = layer.use == .awaitingDecision ? layer.repositoryPath : nil
+          }
+        }
+      }
+      .onDisappear {
+        if let subscription { model.unsubscribe(subscription) }
+        subscription = nil
+        repository = nil
+      }
+      .alert(
+        "このリポジトリの定義を信用しますか？",
+        isPresented: Binding(
+          get: { repository != nil }, set: { if !$0 { repository = nil } }
+        ), presenting: repository
+      ) { path in
+        Button("信用しない", role: .cancel) {
+          model.perform { try await model.decideRepositoryTrust(path, trusted: false) }
+        }
+        Button("信用する") {
+          model.perform { try await model.decideRepositoryTrust(path, trusted: true) }
+        }
+      } message: { path in
+        Text("\(path)\nすべての worktree の .releash にある定義が、利用者の権限でコマンドを実行できます。")
+      }
   }
 }

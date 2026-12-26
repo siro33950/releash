@@ -29,12 +29,26 @@ impl crate::domain::workflow::ManagedWorktreeService for ConfiguredWorktreeGatew
     async fn resolve(
         &self,
         worktree_path: &str,
-    ) -> Result<String, crate::domain::workflow::WorkflowError> {
-        super::worktree_gateway::canonicalize_managed_worktree_path_inner(
+    ) -> Result<crate::domain::workflow::ManagedWorktree, crate::domain::workflow::WorkflowError>
+    {
+        let path = super::worktree_gateway::canonicalize_managed_worktree_path_inner(
             &self.repository,
             self.repo_paths.clone(),
             worktree_path.to_string(),
-        )
+        )?;
+        Ok(crate::domain::workflow::ManagedWorktree::new(
+            path.clone(),
+            path,
+            crate::domain::workflow::RepositoryTrust::Undecided,
+        ))
+    }
+    async fn has_repository_layer(
+        &self,
+        worktree: &crate::domain::workflow::ManagedWorktree,
+    ) -> Result<bool, crate::domain::workflow::WorkflowError> {
+        super::PassthroughManagedWorktreeGateway
+            .has_repository_layer(worktree)
+            .await
     }
 }
 

@@ -23,6 +23,7 @@ mod repo_paths_usecase_tests {
                 false,
                 false,
                 self.paths.read().clone(),
+                Default::default(),
                 String::new(),
                 String::new(),
                 TelemetryConfig {

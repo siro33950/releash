@@ -150,6 +150,29 @@ pub fn payload(value: &StateValue) -> Result<wire::StatePayload, connectrpc::Con
             StateValue::Workflow(value) => wire::state_payload::Value::Workflow(wire::NullableWorkflowDto { value: value.clone().map(crate::adaptor::presenter::client::value).transpose().map_err(crate::adaptor::presenter::connect::command_error)? }),
             StateValue::Facets(value) => wire::state_payload::Value::Facets(crate::adaptor::presenter::client::value(value.clone()).map_err(crate::adaptor::presenter::connect::command_error)?),
             StateValue::Facet(value) => wire::state_payload::Value::Facet(wire::NullableFacetDto { value: value.clone().map(crate::adaptor::presenter::client::value).transpose().map_err(crate::adaptor::presenter::connect::command_error)? }),
+            StateValue::RepositoryLayer(layer) => {
+                use crate::domain::workflow::RepositoryLayerUse as Usage;
+                wire::state_payload::Value::RepositoryLayer(wire::RepositoryLayerView {
+                    repository_path: layer.repository().into(),
+                    directory: layer.directory().to_string_lossy().into_owned(),
+                    r#use: match layer.usage() {
+                        Usage::Absent => wire::RepositoryLayerUse::Absent,
+                        Usage::Read => wire::RepositoryLayerUse::Read,
+                        Usage::AwaitingDecision => wire::RepositoryLayerUse::AwaitingDecision,
+                        Usage::Declined => wire::RepositoryLayerUse::Declined,
+                    }.into(),
+                })
+            }
+            StateValue::RepositoryTrust(trust) => {
+                use crate::domain::workflow::RepositoryTrust as Trust;
+                wire::state_payload::Value::RepositoryTrust(wire::RepositoryTrustView {
+                    trust: match trust {
+                        Trust::Undecided => wire::RepositoryTrust::Undecided,
+                        Trust::Trusted => wire::RepositoryTrust::Trusted,
+                        Trust::Declined => wire::RepositoryTrust::Declined,
+                    }.into(),
+                })
+            }
             StateValue::Diagnostics(value) => wire::state_payload::Value::Diagnostics(
                 crate::adaptor::presenter::client::value(value.clone())
                     .map_err(crate::adaptor::presenter::connect::command_error)?,

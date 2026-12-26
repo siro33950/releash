@@ -475,10 +475,19 @@ pub async fn compose(
         )
         .into());
     }
-    let workflows_dir = infrastructure::platform::data_dir::resolve_workflows_dir(
-        adaptor::gateway::workflow::WorkflowDefinitionFileRepository::default_workflows_dir(),
-    )?;
-    if let Err(error) = adaptor::gateway::workflow::lua::generate_editor_support(&workflows_dir) {
+    let user_layer = usecase::workflow::user_layer::UserLayerUsecase::new(
+        Arc::new(adaptor::gateway::workflow::storage::UserLayerMigration),
+        Arc::new(adaptor::gateway::workflow::lua::stubs::LuaEditorSupport),
+    );
+    let placement = user_layer.place().map_err(|e| e.to_string())?;
+    if let Some(previous) = placement.leftover() {
+        log::warn!(
+            "Previous workflows directory remains at {}",
+            previous.display()
+        );
+    }
+    let workflows_dir = placement.directory().path().to_path_buf();
+    if let Err(error) = user_layer.generate_editor_support(placement.directory()) {
         log::warn!("Lua editor support generation failed at startup: {error}");
     }
     let node_processes = Arc::new(

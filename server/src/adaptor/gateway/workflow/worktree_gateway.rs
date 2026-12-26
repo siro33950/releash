@@ -1,4 +1,5 @@
 use crate::adaptor::gateway::shared::git_operation;
+use crate::domain::workflow::ManagedWorktree;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -36,12 +37,14 @@ impl ManagedWorktreeFailure {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub fn canonicalize_managed_worktree_path_inner(
     usecase: &GitUsecase,
     repo_paths: Vec<String>,
     worktree_path: String,
 ) -> Result<String, WorkflowError> {
     find_managed_worktree_path(usecase, repo_paths, worktree_path)
+        .map(|(path, _)| path)
         .map_err(ManagedWorktreeFailure::into_technical)
 }
 
@@ -49,12 +52,12 @@ fn find_managed_worktree_path(
     usecase: &GitUsecase,
     repo_paths: Vec<String>,
     worktree_path: String,
-) -> Result<String, ManagedWorktreeFailure> {
+) -> Result<(String, String), ManagedWorktreeFailure> {
     let requested_normalized =
         normalize_worktree_filter_path(&worktree_path).map_err(ManagedWorktreeFailure::Rejected)?;
     let requested = PathBuf::from(&requested_normalized);
-    for repo_path in repo_paths {
-        let Ok(repo_path) = PathBuf::from(&repo_path).canonicalize() else {
+    for registered in repo_paths {
+        let Ok(repo_path) = PathBuf::from(&registered).canonicalize() else {
             continue;
         };
         let repo_path_str = repo_path
@@ -81,7 +84,7 @@ fn find_managed_worktree_path(
                 continue;
             };
             if candidate == requested {
-                return Ok(requested_normalized);
+                return Ok((requested_normalized, registered));
             }
         }
     }
@@ -90,21 +93,37 @@ fn find_managed_worktree_path(
     ))
 }
 
-pub(crate) async fn canonicalize_managed_worktree_path(
+async fn resolve_managed_worktree(
     usecase: Arc<GitUsecase>,
     config: Arc<dyn AppConfigRepository>,
     worktree_path: String,
-) -> Result<String, ManagedWorktreeFailure> {
-    let repo_paths = config
-        .load()
-        .map_err(|e| ManagedWorktreeFailure::Rejected(e.to_string()))?
-        .repo_paths()
-        .to_vec();
+) -> Result<ManagedWorktree, ManagedWorktreeFailure> {
     crate::common::operation_context::spawn_blocking(move || {
-        find_managed_worktree_path(&usecase, repo_paths, worktree_path)
+        let config = config.load().map_err(|e| {
+            ManagedWorktreeFailure::Technical(WorkflowError::technical(e.to_string()))
+        })?;
+        let (path, repository) =
+            find_managed_worktree_path(&usecase, config.repo_paths().to_vec(), worktree_path)?;
+        let trust = config
+            .repository_trust(&repository)
+            .map_err(|e| ManagedWorktreeFailure::Rejected(e.to_string()))?;
+        Ok(ManagedWorktree::new(path, repository, trust))
     })
     .await
     .map_err(|e| ManagedWorktreeFailure::Rejected(format!("task join error: {e}")))?
+}
+
+async fn layer_exists(worktree: &ManagedWorktree) -> Result<bool, WorkflowError> {
+    let path = worktree.layer_directory();
+    let metadata =
+        crate::common::operation_context::spawn_blocking(move || std::fs::metadata(path))
+            .await
+            .map_err(|e| WorkflowError::technical(e.to_string()))?;
+    match metadata {
+        Ok(metadata) => Ok(metadata.is_dir()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(WorkflowError::technical(e.to_string())),
+    }
 }
 
 #[derive(Clone)]
@@ -121,16 +140,24 @@ impl RepositoryManagedWorktreeGateway {
 
 #[async_trait::async_trait]
 impl ManagedWorktreeService for RepositoryManagedWorktreeGateway {
-    async fn resolve(&self, worktree_path: &str) -> Result<String, WorkflowError> {
-        let config = self
-            .config
-            .load()
-            .map_err(|e| WorkflowError::technical(e.to_string()))?;
-        canonicalize_managed_worktree_path_inner(
-            &self.repository,
-            config.repo_paths().to_vec(),
-            worktree_path.to_string(),
+    async fn resolve(
+        &self,
+        worktree_path: &str,
+    ) -> Result<crate::domain::workflow::ManagedWorktree, WorkflowError> {
+        resolve_managed_worktree(
+            self.repository.clone(),
+            self.config.clone(),
+            worktree_path.into(),
         )
+        .await
+        .map_err(ManagedWorktreeFailure::into_technical)
+    }
+
+    async fn has_repository_layer(
+        &self,
+        worktree: &crate::domain::workflow::ManagedWorktree,
+    ) -> Result<bool, WorkflowError> {
+        layer_exists(worktree).await
     }
 }
 
@@ -254,8 +281,24 @@ pub struct PassthroughManagedWorktreeGateway;
 #[cfg(any(test, feature = "test-support"))]
 #[async_trait::async_trait]
 impl ManagedWorktreeService for PassthroughManagedWorktreeGateway {
-    async fn resolve(&self, worktree_path: &str) -> Result<String, WorkflowError> {
-        normalize_worktree_filter_path(worktree_path).map_err(WorkflowError::technical)
+    async fn resolve(
+        &self,
+        worktree_path: &str,
+    ) -> Result<crate::domain::workflow::ManagedWorktree, WorkflowError> {
+        let path =
+            normalize_worktree_filter_path(worktree_path).map_err(WorkflowError::technical)?;
+        Ok(ManagedWorktree::new(
+            path.clone(),
+            path,
+            crate::domain::workflow::RepositoryTrust::Undecided,
+        ))
+    }
+
+    async fn has_repository_layer(
+        &self,
+        worktree: &crate::domain::workflow::ManagedWorktree,
+    ) -> Result<bool, WorkflowError> {
+        layer_exists(worktree).await
     }
 }
 
@@ -272,8 +315,11 @@ impl AppConfigManagedWorktreeResolver {
 
 #[async_trait::async_trait]
 impl ManagedWorktreeService for AppConfigManagedWorktreeResolver {
-    async fn resolve(&self, worktree_path: &str) -> Result<String, WorkflowError> {
-        canonicalize_managed_worktree_path(
+    async fn resolve(
+        &self,
+        worktree_path: &str,
+    ) -> Result<crate::domain::workflow::ManagedWorktree, WorkflowError> {
+        resolve_managed_worktree(
             Arc::clone(&self.usecase),
             Arc::clone(&self.config),
             worktree_path.to_string(),
@@ -283,5 +329,12 @@ impl ManagedWorktreeService for AppConfigManagedWorktreeResolver {
             ManagedWorktreeFailure::Technical(error) => error,
             ManagedWorktreeFailure::Rejected(message) => WorkflowError::validation(message),
         })
+    }
+
+    async fn has_repository_layer(
+        &self,
+        worktree: &crate::domain::workflow::ManagedWorktree,
+    ) -> Result<bool, WorkflowError> {
+        layer_exists(worktree).await
     }
 }

@@ -3812,10 +3812,20 @@ pub(crate) mod workflow_host_tests {
 
     #[async_trait::async_trait]
     impl ManagedWorktreeService for UnusedWorktreeResolver {
-        async fn resolve(&self, _worktree_path: &str) -> Result<String, WorkflowError> {
+        async fn resolve(
+            &self,
+            _worktree_path: &str,
+        ) -> Result<releashd::test_support::integration::workflow::ManagedWorktree, WorkflowError>
+        {
             Err(WorkflowError::Validation(
                 "unused in startup recovery".to_string(),
             ))
+        }
+        async fn has_repository_layer(
+            &self,
+            _: &releashd::test_support::integration::workflow::ManagedWorktree,
+        ) -> Result<bool, releashd::test_support::integration::workflow::WorkflowError> {
+            Ok(false)
         }
     }
 

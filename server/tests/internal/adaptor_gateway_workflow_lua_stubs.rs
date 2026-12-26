@@ -1,3 +1,10 @@
+const CURRENT: &str = r#"{
+  "runtime.version": "Lua 5.4",
+  "workspace.library": [
+    ".types"
+  ]
+}
+"#;
 use releashd::test_support::integration::workflow::generate_editor_support;
 
 #[test]
@@ -6,7 +13,7 @@ pub fn test_worktreeのstub_生成物が型とhandleと全builderの公開契約
     let directory = tempfile::tempdir().unwrap();
     // When
     generate_editor_support(directory.path()).unwrap();
-    let stub = std::fs::read_to_string(directory.path().join(".releash/releash.lua")).unwrap();
+    let stub = std::fs::read_to_string(directory.path().join(".types/releash.lua")).unwrap();
     // Then
     assert!(stub.lines().any(|line| line == "---@class ReleashWorktree"));
     let class = |name: &str| {
@@ -49,7 +56,7 @@ pub fn test_lua述語stub_生成物の型とbuilderが公開apiと一致する()
     let directory = tempfile::tempdir().unwrap();
     // When
     generate_editor_support(directory.path()).unwrap();
-    let stub = std::fs::read_to_string(directory.path().join(".releash/releash.lua")).unwrap();
+    let stub = std::fs::read_to_string(directory.path().join(".types/releash.lua")).unwrap();
     // Then
     assert!(stub.contains("---@class ReleashPredicate"));
     for class in ["ReleashNode", "ReleashArtifactField"] {
@@ -72,7 +79,7 @@ pub fn test_completionのstub_要求tableと承認handleの型を区別する() 
     let directory = tempfile::tempdir().unwrap();
     // When
     generate_editor_support(directory.path()).unwrap();
-    let stub = std::fs::read_to_string(directory.path().join(".releash/releash.lua")).unwrap();
+    let stub = std::fs::read_to_string(directory.path().join(".types/releash.lua")).unwrap();
     // Then
     assert!(stub
         .contains("---@class ReleashCompletion\n---@field require ReleashCompletionRequirement\n"));
@@ -86,8 +93,8 @@ pub fn test_completionのstub_要求tableと承認handleの型を区別する() 
 
 pub(crate) mod tests {
 
+    use super::CURRENT;
     use releashd::test_support::integration::workflow::generate_editor_support;
-    use releashd::test_support::integration::workflow::LUARC;
     use std::fs;
     use tempfile::TempDir;
 
@@ -102,7 +109,7 @@ pub(crate) mod tests {
 
         // When
         generate_editor_support(directory.path()).unwrap();
-        let first = fs::read_to_string(directory.path().join(".releash/releash.lua")).unwrap();
+        let first = fs::read_to_string(directory.path().join(".types/releash.lua")).unwrap();
         generate_editor_support(directory.path()).unwrap();
         // Then
         assert!(first.contains("---@class ReleashNode: ReleashSource"));
@@ -112,7 +119,7 @@ pub(crate) mod tests {
         assert!(first.contains("---@field env? table<string, ReleashInput>"));
         assert!(!first.contains("---@field equals ReleashNode"));
         assert_eq!(
-            fs::read_to_string(directory.path().join(".releash/releash.lua")).unwrap(),
+            fs::read_to_string(directory.path().join(".types/releash.lua")).unwrap(),
             first
         );
         assert_eq!(
@@ -127,7 +134,7 @@ pub(crate) mod tests {
 
         // When
         generate_editor_support(directory.path()).unwrap();
-        let releash = fs::read_to_string(directory.path().join(".releash/releash.lua")).unwrap();
+        let releash = fs::read_to_string(directory.path().join(".types/releash.lua")).unwrap();
 
         // Then
         let permission_aliases = releash
@@ -157,7 +164,7 @@ pub(crate) mod tests {
 
         assert_eq!(
             fs::read_to_string(directory.path().join(".luarc.json")).unwrap(),
-            LUARC
+            CURRENT
         );
     }
 }
@@ -216,7 +223,7 @@ pub fn test_lua補完_生成した各項目の値と省略可否を実際のbuil
     }
     // When
     generate_editor_support(dir.path()).unwrap();
-    let stub = std::fs::read_to_string(dir.path().join(".releash/releash.lua")).unwrap();
+    let stub = std::fs::read_to_string(dir.path().join(".types/releash.lua")).unwrap();
     // Then
     assert!(stub.contains("---@alias ReleashLiteral boolean | number | string | ReleashLiteral[] | table<string, ReleashLiteral> # numbers must be finite"));
     assert!(stub.contains("---@class ReleashInputDeclaration: ReleashInput\n"));
@@ -504,7 +511,7 @@ fn test_lua補完_パスと配列を宣言する() {
     // When
     releashd::test_support::integration::workflow::generate_editor_support(dir.path()).unwrap();
     // Then
-    let stub = std::fs::read_to_string(dir.path().join(".releash/releash.lua")).unwrap();
+    let stub = std::fs::read_to_string(dir.path().join(".types/releash.lua")).unwrap();
     let fields = stub
         .split_once("---@class ReleashWorkflowOptions\n")
         .unwrap()
@@ -567,4 +574,44 @@ return r.workflow{{description='test',main=node}}"#
             }
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_補完生成_旧設定を更新し辞書のリンク先には書かない() {
+    use releashd::test_support::integration::workflow::generate_editor_support;
+    use std::fs;
+    // Given
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let config = root.path().join(".luarc.json");
+    fs::write(&config, CURRENT.replace(".types", ".releash")).unwrap();
+    let types = root.path().join(".types");
+    std::os::unix::fs::symlink(outside.path(), &types).unwrap();
+    // When / Then
+    assert!(generate_editor_support(root.path()).is_err());
+    assert!(!outside.path().join("releash.lua").exists());
+    fs::remove_file(types).unwrap();
+    generate_editor_support(root.path()).unwrap();
+    assert_eq!(fs::read_to_string(config).unwrap(), CURRENT);
+}
+
+#[test]
+fn test_補完生成_現行の設定を書き直さない() {
+    use releashd::test_support::integration::workflow::generate_editor_support;
+    use std::fs;
+    // Given
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join(".luarc.json");
+    fs::write(&config, CURRENT).unwrap();
+    fs::File::open(&config)
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(86400))
+        .unwrap();
+    let before = fs::metadata(&config).unwrap().modified().unwrap();
+    // When
+    generate_editor_support(root.path()).unwrap();
+    // Then
+    assert_eq!(fs::metadata(&config).unwrap().modified().unwrap(), before);
+    assert_eq!(fs::read_to_string(config).unwrap(), CURRENT);
 }

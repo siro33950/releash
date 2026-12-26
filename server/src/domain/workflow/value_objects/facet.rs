@@ -35,7 +35,7 @@ impl FacetKind {
     }
 }
 
-/// 出所のディレクトリを起点とする、Facet の相対パス。`facets/policies/coding.md` が例である。
+/// 層のディレクトリを起点とする、Facet の相対パス。`facets/policies/coding.md` が例である。
 ///
 /// 定義の `facets` の欄に書いた指定のうち、書き方に合うものだけがこの型になる。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -44,7 +44,7 @@ pub struct FacetPath(String);
 impl FacetPath {
     /// 定義の `facets` の欄に書いた指定 `value` を、Facet のパスにする。
     ///
-    /// 次の指定は、出所のディレクトリの外を指しうるので受け付けない。
+    /// 次の指定は、層のディレクトリの外を指しうるので受け付けない。
     ///
     /// - 空の指定
     /// - `./` か `../` で始まる指定
@@ -65,7 +65,7 @@ impl FacetPath {
         }
     }
 
-    /// 出所のディレクトリからの相対パスを返す。
+    /// 層のディレクトリからの相対パスを返す。
     pub fn as_str(&self) -> &str {
         &self.0
     }

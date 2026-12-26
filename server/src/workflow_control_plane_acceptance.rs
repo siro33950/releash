@@ -218,6 +218,7 @@ impl WorkflowDefinitionRepository for AcceptanceWorkflowDefinitionResolver {
     }
     async fn get(
         &self,
+        _: &crate::domain::workflow::DefinitionOrigins,
         entry: &crate::domain::workflow::CatalogEntry,
     ) -> Result<WorkflowDefinition, WorkflowError> {
         let content = self
@@ -503,8 +504,21 @@ impl WorkspaceNodeActionResolver for AcceptanceWorkspaceNodeActionResolver {
 
 #[async_trait::async_trait]
 impl ManagedWorktreeService for AcceptanceManagedWorktreeResolver {
-    async fn resolve(&self, worktree_path: &str) -> Result<String, WorkflowError> {
-        Ok(worktree_path.into())
+    async fn resolve(
+        &self,
+        path: &str,
+    ) -> Result<crate::domain::workflow::ManagedWorktree, WorkflowError> {
+        Ok(crate::domain::workflow::ManagedWorktree::new(
+            path.into(),
+            path.into(),
+            crate::domain::workflow::RepositoryTrust::Undecided,
+        ))
+    }
+    async fn has_repository_layer(
+        &self,
+        _: &crate::domain::workflow::ManagedWorktree,
+    ) -> Result<bool, WorkflowError> {
+        Ok(false)
     }
 }
 

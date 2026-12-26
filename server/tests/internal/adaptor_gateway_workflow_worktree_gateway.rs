@@ -458,6 +458,34 @@ mod managed_worktrees {
     }
 
     #[tokio::test]
+    async fn test_作業ツリー解決_実体とリンクの登録で先に登録した実体の信用を使う() {
+        use releashd::test_support::integration::workflow::RepositoryTrust;
+        // Given
+        let (dir, repo) = crate::test_support_git::create_test_repo();
+        crate::test_support_git::create_initial_commit(&repo);
+        let root = dir.path().to_str().unwrap();
+        let parent = tempfile::tempdir().unwrap();
+        let alias = parent.path().join("alias");
+        std::os::unix::fs::symlink(root, &alias).unwrap();
+        let linked = alias.to_str().unwrap();
+        let mut config = releashd::test_support::integration::settings::config_to_domain(
+            &releashd::test_support::integration::settings::ReleashConfig::default(),
+        );
+        assert!(config.add_repo_path(root));
+        assert!(config.add_repo_path(linked));
+        config.decide_repository_trust(linked, true).unwrap();
+        let resolver = AppConfigManagedWorktreeResolver::new(
+            Arc::new(releashd::test_support::integration::platform::build_repository_usecase()),
+            Arc::new(Config(config)),
+        );
+        // When
+        let resolved = resolver.resolve(linked).await.unwrap();
+        // Then
+        assert_eq!(resolved.repository(), root);
+        assert_eq!(resolved.trust(), RepositoryTrust::Undecided);
+    }
+
+    #[tokio::test]
     async fn test_managed_worktree非同期解決_登録済みrepositoryのworktreeだけを解決する() {
         // Given
         let (registered_dir, registered_repo) = crate::test_support_git::create_test_repo();
@@ -476,7 +504,11 @@ mod managed_worktrees {
         let mut config = releashd::test_support::integration::settings::config_to_domain(
             &releashd::test_support::integration::settings::ReleashConfig::default(),
         );
-        assert!(config.add_repo_path(&registered_dir.path().to_string_lossy()));
+        let registered_path = registered_dir.path().to_string_lossy();
+        assert!(config.add_repo_path(&registered_path));
+        config
+            .decide_repository_trust(&registered_path, true)
+            .unwrap();
         let resolver = AppConfigManagedWorktreeResolver::new(
             Arc::new(releashd::test_support::integration::platform::build_repository_usecase()),
             Arc::new(Config(config)),
@@ -487,11 +519,30 @@ mod managed_worktrees {
             .resolve(&registered.join(".").to_string_lossy())
             .await
             .unwrap();
+        assert_eq!(accepted.repository(), registered_path);
+        assert_eq!(
+            accepted.trust(),
+            releashd::test_support::integration::workflow::RepositoryTrust::Trusted
+        );
+        assert!(!resolver.has_repository_layer(&accepted).await.unwrap());
+        std::fs::write(registered.join(".releash"), "file").unwrap();
+        assert!(!resolver.has_repository_layer(&accepted).await.unwrap());
+        std::fs::remove_file(registered.join(".releash")).unwrap();
+        std::fs::create_dir(registered.join(".releash")).unwrap();
+        assert!(resolver.has_repository_layer(&accepted).await.unwrap());
+        // Given
+        std::fs::remove_dir(registered.join(".releash")).unwrap();
+        std::os::unix::fs::symlink(".releash", registered.join(".releash")).unwrap();
+        // When
+        let layer = resolver.has_repository_layer(&accepted).await;
+        // Then
+        assert!(matches!(layer, Err(WorkflowError::Technical(_))));
+        // When
         let rejected = resolver.resolve(&unregistered.to_string_lossy()).await;
 
         // Then
         assert_eq!(
-            std::path::PathBuf::from(accepted),
+            std::path::PathBuf::from(accepted.path()),
             registered.canonicalize().unwrap()
         );
         assert!(matches!(

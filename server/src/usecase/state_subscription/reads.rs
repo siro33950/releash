@@ -346,42 +346,68 @@ impl WorkspaceStateReads {
                         .map_err(error)?,
                 ))
             }
-            T::Workflows => {
+            T::Workflows(worktree) => {
                 return Ok(StateValue::Workflows(
                     self.workflow
-                        .list_workflow_summaries()
+                        .list_workflow_summaries(worktree.as_deref())
                         .await
                         .map_err(error)?,
                 ))
             }
-            T::WorkflowNames => {
+            T::WorkflowNames(worktree) => {
                 return Ok(StateValue::WorkflowNames(
-                    self.workflow.list_workflow_names().await.map_err(error)?,
+                    self.workflow
+                        .list_workflow_names(worktree)
+                        .await
+                        .map_err(error)?,
                 ))
             }
-            T::Workflow(name) => {
+            T::Workflow(worktree, name) => {
                 return Ok(StateValue::Workflow(
-                    self.workflow.get_workflow(name).await.map_err(error)?,
+                    self.workflow
+                        .get_workflow(worktree.as_deref(), name)
+                        .await
+                        .map_err(error)?,
                 ))
             }
-            T::Facets(kind) => {
+            T::Facets(worktree, kind) => {
                 return Ok(StateValue::Facets(
-                    self.workflow.list_facets(*kind).await.map_err(error)?,
+                    self.workflow
+                        .list_facets(worktree.as_deref(), *kind)
+                        .await
+                        .map_err(error)?,
                 ))
             }
-            T::Facet(kind, path) => {
+            T::Facet(worktree, kind, path) => {
                 return Ok(StateValue::Facet(
-                    self.workflow.get_facet(*kind, path).await.map_err(error)?,
+                    self.workflow
+                        .get_facet(worktree.as_deref(), *kind, path)
+                        .await
+                        .map_err(error)?,
                 ))
             }
-            T::Diagnostics => return Ok(StateValue::Diagnostics(
-                self.workflow
-                    .diagnose_all(
-                        crate::domain::workflow::WorkflowDiagnosticsTarget::AppliedConfigDirectory,
-                    )
-                    .await
-                    .map_err(error)?,
-            )),
+            T::Diagnostics(worktree) => {
+                return Ok(StateValue::Diagnostics(
+                    self.workflow
+                        .diagnose_all(
+                            crate::domain::workflow::WorkflowDiagnosticsTarget::new(
+                                None,
+                                worktree.clone(),
+                            )
+                            .map_err(error)?,
+                        )
+                        .await
+                        .map_err(error)?,
+                ))
+            }
+            T::RepositoryLayer(worktree) => {
+                return Ok(StateValue::RepositoryLayer(
+                    self.workflow
+                        .repository_layer(worktree)
+                        .await
+                        .map_err(error)?,
+                ))
+            }
             T::CheckLog(path, job) => {
                 return Ok(StateValue::CheckLog(
                     self.pull_request.check_log(path, *job).await.map_err(|e| {
@@ -540,6 +566,9 @@ impl WorkspaceStateReads {
             T::ReleashBase(p) => {
                 StateValue::ReleashBase(self.repository_config.get_releash_base(p).map_err(error)?)
             }
+            T::RepositoryTrust(p) => {
+                StateValue::RepositoryTrust(self.app_config.repository_trust(p).map_err(error)?)
+            }
             T::TerminalStartupCommand => StateValue::TerminalStartupCommand(
                 self.app_config.terminal_startup_command().map_err(error)?,
             ),
@@ -568,12 +597,13 @@ impl WorkspaceStateReads {
             | T::ReviewSessionThreadHistory(..)
             | T::Terminal(_)
             | T::Workspaces
-            | T::Workflows
-            | T::WorkflowNames
-            | T::Workflow(_)
-            | T::Facets(_)
+            | T::Workflows(_)
+            | T::WorkflowNames(_)
+            | T::Workflow(..)
+            | T::Facets(..)
             | T::Facet(..)
-            | T::Diagnostics
+            | T::Diagnostics(_)
+            | T::RepositoryLayer(_)
             | T::SessionTab(_)
             | T::SessionHistory(..)
             | T::ArchivedHistory(..)
@@ -622,6 +652,16 @@ impl WorkspaceStateReads {
 
 #[async_trait::async_trait]
 pub trait StateSubscriptionRead: Send + Sync {
+    /// path `path` が、登録した Repository の worktree かを確かめる。そうでなければ失敗する。
+    ///
+    /// worktree を対象に定義と Facet の層から読む購読の、初回の読み取りが失敗したときに、購読の開始が呼ぶ。
+    /// 失敗したときは、購読も監視も始めない。成功したときは、初回の失敗を配信して購読を始め、
+    /// 層の変化で読み直す。
+    async fn ensure_managed_worktree(&self, _path: &str) -> Result<(), StateReadError> {
+        Err(StateReadError::from_error(
+            super::SubscriptionError::UnknownTarget,
+        ))
+    }
     async fn read(&self, target: &SubscriptionTarget) -> Result<StateValue, StateReadError>;
     async fn refresh_external(&self, _target: &SubscriptionTarget) -> Result<(), StateReadError> {
         Ok(())
@@ -650,6 +690,13 @@ pub trait StateSubscriptionRead: Send + Sync {
 
 #[async_trait::async_trait]
 impl StateSubscriptionRead for WorkspaceStateReads {
+    async fn ensure_managed_worktree(&self, path: &str) -> Result<(), StateReadError> {
+        self.workflow
+            .resolve_worktree_path(path)
+            .await
+            .map(|_| ())
+            .map_err(error)
+    }
     async fn read(&self, target: &SubscriptionTarget) -> Result<StateValue, StateReadError> {
         WorkspaceStateReads::read(self, target).await
     }

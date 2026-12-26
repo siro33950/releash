@@ -4279,7 +4279,7 @@ fn diagnose_directory(dir: &std::path::Path) -> Result<api::DiagnosticReport, ap
 }
 fn usage(dir: &std::path::Path, kind: api::FacetKind, path: &str) -> Vec<api::FacetUsageEntry> {
     with_read(dir, |uc| {
-        run(uc.get_facet(kind, path)).unwrap().unwrap().usage
+        run(uc.get_facet(None, kind, path)).unwrap().unwrap().usage
     })
 }
 
@@ -4301,7 +4301,7 @@ fn test_出所別診断_指定先の定義と参照だけを診断し隠れた�
     assert_eq!(facet.kind, api::FacetKind::Instruction);
     assert_eq!(facet.file.origin(), api::DefinitionOrigin::User);
     assert_eq!(
-        facet.hidden.as_ref().unwrap().origin(),
+        facet.hidden.first().unwrap().origin(),
         api::DefinitionOrigin::Builtin
     );
     assert_eq!(facet.summary.error_count, 1);

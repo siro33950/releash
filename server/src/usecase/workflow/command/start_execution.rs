@@ -10,6 +10,7 @@ use crate::domain::workflow::{
 use crate::domain::workspace_tree::WorkspaceIdentity;
 use crate::usecase::workflow::execution_progress::ExecutionProgressUsecase;
 use crate::usecase::workflow::facet::resolve_definition_facets;
+use crate::usecase::workflow::layers::DefinitionLayers;
 
 use super::preflight::WorkflowRuntimeCommandPreflight;
 
@@ -28,7 +29,7 @@ pub(crate) struct WorkflowStartExecutionUsecase {
     definition_ids: Arc<dyn NodeDefinitionIdSource>,
     providers: Arc<dyn ProviderAvailabilityReader>,
     facets: Arc<dyn FacetRepository>,
-    origins: DefinitionOrigins,
+    layers: DefinitionLayers,
     isolated_worktrees: Arc<dyn IsolatedWorktreeService>,
     trees: Arc<dyn ExecutionTreeRepository>,
     preflight: WorkflowRuntimeCommandPreflight,
@@ -47,6 +48,7 @@ impl WorkflowStartExecutionUsecase {
         isolated_worktrees: Arc<dyn IsolatedWorktreeService>,
         trees: Arc<dyn ExecutionTreeRepository>,
     ) -> Self {
+        let layers = DefinitionLayers::new(origins, worktrees.clone());
         Self {
             worktrees,
             progress,
@@ -54,7 +56,7 @@ impl WorkflowStartExecutionUsecase {
             definition_ids,
             providers,
             facets,
-            origins,
+            layers,
             isolated_worktrees,
             trees,
             preflight: WorkflowRuntimeCommandPreflight,
@@ -63,9 +65,12 @@ impl WorkflowStartExecutionUsecase {
 
     /// 実行木を開始し、その ID を返す。
     ///
+    /// 定義と Facet は、起動の対象の worktree の層の並び（`DefinitionLayers::resolve`）から探す。
+    /// 並びは、起動のたびに決め直す。信用していない Repository の worktree では、リポジトリの層の定義、
+    /// 部品、Facet は使わず、利用者の層と builtin から探す。追加の確認は求めない。
     /// 起動する定義は、目録が `workflow_name` の名前で使うと決めた定義である。
     /// 名前の規則に合わないファイル名の定義も目録から選び、その定義の Diagnostic で失敗する。
-    /// 利用者の定義ディレクトリに同じ名前の定義があれば、誤りがあっても builtin の定義は使わない。
+    /// 近い層に同じ名前の定義があれば、誤りがあっても遠い層の定義は使わない。
     /// 定義の検査と provider の確認は、事実を追記する前に済ませる。
     /// Session が参照する Facet を読めることと、本文が定義に合うことは、定義の検査
     /// （`WorkflowDefinition::startable_content`）が、事実を追記する前に確かめる。
@@ -80,16 +85,19 @@ impl WorkflowStartExecutionUsecase {
         command: StartExecutionCommand,
     ) -> Result<String, WorkflowError> {
         self.preflight.validate_start_execution(&command)?;
-        let worktree_path = self.worktrees.resolve(&command.worktree_path).await?;
-        let worktree_path = WorkspaceIdentity::new(worktree_path).as_str().to_string();
-        let catalog = self.definitions.catalog(&self.origins).await?;
+        let worktree = self.worktrees.resolve(&command.worktree_path).await?;
+        let origins = self.layers.for_worktree(&worktree);
+        let worktree_path = WorkspaceIdentity::new(worktree.into_path())
+            .as_str()
+            .to_string();
+        let catalog = self.definitions.catalog(&origins).await?;
         let definition = self
             .definitions
-            .get(catalog.get(&command.workflow_name)?)
+            .get(&origins, catalog.get(&command.workflow_name)?)
             .await?;
         let facets = resolve_definition_facets(
             std::slice::from_ref(&definition),
-            &self.origins,
+            &origins,
             self.facets.as_ref(),
         )
         .await?;

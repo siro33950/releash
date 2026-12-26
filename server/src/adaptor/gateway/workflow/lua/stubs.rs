@@ -1,34 +1,8 @@
-use std::fmt;
+use crate::domain::workflow::{
+    LuaEditorSupportService, LuarcState, WorkflowDirectory, WorkflowError,
+};
 use std::fs;
 use std::path::Path;
-
-/// 編集支援ファイルの生成で発生するエラー。
-#[derive(Debug)]
-pub enum StubGenerationError {
-    Io(std::io::Error),
-}
-
-impl fmt::Display for StubGenerationError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Io(error) => write!(formatter, "I/Oエラー: {error}"),
-        }
-    }
-}
-
-impl std::error::Error for StubGenerationError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Io(error) => Some(error),
-        }
-    }
-}
-
-impl From<std::io::Error> for StubGenerationError {
-    fn from(error: std::io::Error) -> Self {
-        Self::Io(error)
-    }
-}
 
 const RELEASH_STUB: &str = r#"---@meta
 
@@ -98,32 +72,63 @@ local releash = {}
 return releash
 "#;
 
-pub const LUARC: &str = r#"{
+pub(crate) struct LuaEditorSupport;
+impl LuaEditorSupportService for LuaEditorSupport {
+    fn generate(&self, directory: &WorkflowDirectory) -> Result<(), WorkflowError> {
+        generate_editor_support(directory.path())
+            .map_err(|e| WorkflowError::technical(e.to_string()))
+    }
+}
+
+pub fn generate_editor_support(workflows_dir: &Path) -> std::io::Result<()> {
+    let directory = WorkflowDirectory::new(workflows_dir.into());
+    let dictionary = directory.type_dictionary_path();
+    let types = dictionary.parent().expect("dictionary directory");
+    fs::create_dir_all(types)?;
+    if types.symlink_metadata()?.is_symlink() {
+        return Err(std::io::Error::other(
+            "dictionary directory is a symbolic link",
+        ));
+    }
+    let content = RELEASH_STUB.replace("{options}", &super::options::declarations());
+    if read_existing(&dictionary)?.as_deref() != Some(&content) {
+        write_file(&dictionary, &content)?;
+    }
+    const CURRENT: &str = r#"{
   "runtime.version": "Lua 5.4",
   "workspace.library": [
-    ".releash"
+    ".types"
   ]
 }
 "#;
-
-pub fn generate_editor_support(workflows_dir: &Path) -> Result<(), StubGenerationError> {
-    fs::create_dir_all(workflows_dir)?;
-    let generated_dir = workflows_dir.join(".releash");
-    fs::create_dir_all(&generated_dir)?;
-    write_if_changed(
-        &generated_dir.join("releash.lua"),
-        &RELEASH_STUB.replace("{options}", &super::options::declarations()),
-    )?;
-    let luarc = workflows_dir.join(".luarc.json");
-    if !luarc.exists() {
-        fs::write(luarc, LUARC)?;
+    let luarc = directory.luarc_path();
+    let previous = CURRENT.replace(".types", ".releash");
+    let existing = read_existing(&luarc)?;
+    if LuarcState::of(existing.as_deref(), &[CURRENT, &previous]).should_write()
+        && existing.as_deref() != Some(CURRENT)
+    {
+        write_file(&luarc, CURRENT)?;
     }
     Ok(())
 }
 
-fn write_if_changed(path: &Path, content: &str) -> std::io::Result<()> {
-    if fs::read_to_string(path).ok().as_deref() == Some(content) {
-        return Ok(());
+fn read_existing(path: &Path) -> std::io::Result<Option<String>> {
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+        Ok(metadata) if metadata.is_file() => fs::read_to_string(path).map(Some),
+        Ok(_) => Err(std::io::Error::other(format!(
+            "not a regular file: {}",
+            path.display()
+        ))),
     }
-    fs::write(path, content)
+}
+
+fn write_file(path: &Path, content: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut tmp =
+        tempfile::NamedTempFile::new_in(path.parent().expect("editor support directory"))?;
+    tmp.write_all(content.as_bytes())?;
+    tmp.persist(path)?;
+    Ok(())
 }

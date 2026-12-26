@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use crate::domain::workflow::RepositoryTrust;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -135,6 +136,8 @@ pub struct AppSection {
     #[serde(default)]
     pub last_repo_paths: Vec<String>,
     #[serde(default)]
+    pub repository_trusts: HashMap<String, bool>,
+    #[serde(default)]
     pub external_editor: String,
     #[serde(default)]
     pub terminal_startup_command: String,
@@ -193,6 +196,21 @@ pub(super) fn try_config_to_domain(
         config.app.auto_launch,
         config.app.start_minimized,
         config.app.last_repo_paths.clone(),
+        config
+            .app
+            .repository_trusts
+            .iter()
+            .map(|(path, trusted)| {
+                (
+                    path.clone(),
+                    if *trusted {
+                        RepositoryTrust::Trusted
+                    } else {
+                        RepositoryTrust::Declined
+                    },
+                )
+            })
+            .collect(),
         config.app.external_editor.clone(),
         config.app.terminal_startup_command.clone(),
         TelemetryConfig {
@@ -217,6 +235,11 @@ pub fn apply_domain_to_config(
         auto_launch: domain.auto_launch(),
         start_minimized: domain.start_minimized(),
         last_repo_paths: domain.repo_paths().to_vec(),
+        repository_trusts: domain
+            .repository_trusts()
+            .iter()
+            .map(|(path, trust)| (path.clone(), *trust == RepositoryTrust::Trusted))
+            .collect(),
         external_editor: domain.external_editor().to_owned(),
         terminal_startup_command: domain.terminal_startup_command().to_owned(),
     };

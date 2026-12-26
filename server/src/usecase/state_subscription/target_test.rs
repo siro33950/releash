@@ -62,10 +62,10 @@ fn test_automation購読_定義の変化に反応し置き場の監視を要求�
     use crate::domain::workflow::FacetKind;
     // Given
     let targets = [
-        SubscriptionTarget::Workflows,
-        SubscriptionTarget::Workflow("wf".into()),
-        SubscriptionTarget::Facets(FacetKind::Policy),
-        SubscriptionTarget::Diagnostics,
+        SubscriptionTarget::Workflows(None),
+        SubscriptionTarget::Workflow(None, "wf".into()),
+        SubscriptionTarget::Facets(None, FacetKind::Policy),
+        SubscriptionTarget::Diagnostics(None),
     ];
     // When / Then
     for target in &targets {
@@ -90,10 +90,11 @@ fn test_automation購読_定義の変化に反応し置き場の監視を要求�
             "{target:?}"
         );
     }
-    assert!(SubscriptionTarget::Workflows.affected_by(&StateChangeSource::Worktree("/wt".into())));
     assert!(
-        !SubscriptionTarget::Diagnostics.affected_by(&StateChangeSource::Worktree("/wt".into()))
+        SubscriptionTarget::Workflows(None).affected_by(&StateChangeSource::Worktree("/wt".into()))
     );
+    assert!(!SubscriptionTarget::Diagnostics(None)
+        .affected_by(&StateChangeSource::Worktree("/wt".into())));
     assert!(!SubscriptionTarget::Workspaces.affected_by(&StateChangeSource::WorkflowDefinitions));
     assert_eq!(
         SubscriptionTarget::SessionHistory("/repo".into(), 20, None).watches(
@@ -325,4 +326,47 @@ fn test_notion購読対象_別のrepoの設定変更と他の設定変更では�
         .collect();
     // Then
     assert_eq!(results, vec![(false, false); targets.len()]);
+}
+
+#[test]
+fn test_登録解除_信用と対象のある定義購読を更新する() {
+    use SubscriptionTarget as T;
+    // Given
+    let path = Some("/wt".to_string());
+    let change = StateChangeSource::Repositories;
+    // When / Then
+    for target in [
+        T::Workflows(path.clone()),
+        T::WorkflowNames("/wt".into()),
+        T::Workflow(path.clone(), "flow".into()),
+        T::Facets(path.clone(), FacetKind::Policy),
+        T::Facet(path.clone(), FacetKind::Policy, "a".into()),
+        T::Diagnostics(path),
+        T::RepositoryLayer("/wt".into()),
+    ] {
+        assert!(target.affected_by(&change));
+        assert!(target.affected_by(&StateChangeSource::WorkflowDefinitions));
+        assert_eq!(
+            target.affected_by(&StateChangeSource::Worktree("/wt".into())),
+            matches!(target, T::Workflows(_))
+        );
+        assert!(target.affected_by(&StateChangeSource::RepositoryLayer("/wt".into())));
+        assert!(!target.affected_by(&StateChangeSource::RepositoryLayer("/other".into())));
+        assert_eq!(
+            target.watches(&[], &[], "", "/user", ""),
+            vec![
+                WatchRequirement::Files("/user".into(), StateChangeSource::WorkflowDefinitions),
+                WatchRequirement::Files(
+                    "/wt/.releash".into(),
+                    StateChangeSource::RepositoryLayer("/wt".into())
+                )
+            ]
+        );
+    }
+    assert!(T::RepositoryTrust("/repo".into()).affected_by(&change));
+    assert!(T::RepositoryTrust("/repo".into()).affected_by(&StateChangeSource::WorkflowDefinitions));
+    assert!(!T::Diagnostics(None).affected_by(&change));
+    assert!(
+        !T::WorkflowNames("/wt".into()).affected_by(&StateChangeSource::Worktree("/other".into()))
+    );
 }

@@ -142,27 +142,25 @@ pub async fn run(dir: &Path, command: TopCommand) -> Result<(String, i32), Conne
                     View::Execution,
                 )?
             }
-            Workflow::Diagnostics { dir, json } => {
-                let dir = dir
-                    .map(|path| {
-                        if path.is_absolute() {
-                            Ok(path)
-                        } else {
-                            std::env::current_dir()
-                                .map(|cwd| cwd.join(path))
-                                .map_err(|e| ConnectError::internal(e.to_string()))
-                        }
-                    })
-                    .transpose()?
-                    .map(|path| {
-                        path.into_os_string().into_string().map_err(|_| {
+            Workflow::Diagnostics {
+                dir,
+                worktree,
+                json,
+            } => {
+                let absolute = |path: std::path::PathBuf| {
+                    std::path::absolute(path)
+                        .map_err(|e| ConnectError::internal(e.to_string()))?
+                        .into_os_string()
+                        .into_string()
+                        .map_err(|_| {
                             ConnectError::new(ErrorCode::InvalidArgument, "Directory must be UTF-8")
                         })
-                    })
-                    .transpose()?;
+                };
+                let dir = dir.map(absolute).transpose()?;
+                let worktree = worktree.map(absolute).transpose()?;
                 let response = client
                     .diagnose_workflow_directory(to_rpc::<rpc::DiagnoseWorkflowDirectoryRequest>(
-                        &wire::DiagnoseWorkflowDirectoryRequest { dir },
+                        &wire::DiagnoseWorkflowDirectoryRequest { dir, worktree },
                     )?)
                     .await?;
                 let response: wire::DiagnoseWorkflowDirectoryResponse =
@@ -298,11 +296,8 @@ fn diagnostics(report: &Value) -> String {
     for facet in report["facets"].as_array().into_iter().flatten() {
         let label = file_label(facet);
         output.push_str(&format!("facet {} {label}\n", text(&facet["kind"])));
-        if facet["hidden"].is_object() {
-            output.push_str(&format!(
-                "{} hidden by {label}\n",
-                file_label(&facet["hidden"])
-            ));
+        for hidden in facet["hiddenFiles"].as_array().into_iter().flatten() {
+            output.push_str(&format!("{} hidden by {label}\n", file_label(hidden)));
         }
     }
     let mut errors = 0;

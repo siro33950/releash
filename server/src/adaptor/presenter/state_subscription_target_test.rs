@@ -78,24 +78,67 @@ fn test_automation購読対象_facet種別を検証して往復する() {
     use crate::domain::workflow::FacetKind;
     // Given / When / Then
     for (name, args, target) in [
-        ("workflows", vec![], SubscriptionTarget::Workflows),
-        ("workflow-names", vec![], SubscriptionTarget::WorkflowNames),
+        ("workflows", vec![], SubscriptionTarget::Workflows(None)),
+        (
+            "workflows",
+            vec!["/wt"],
+            SubscriptionTarget::Workflows(Some("/wt".into())),
+        ),
+        (
+            "workflow",
+            vec!["dev", "/wt"],
+            SubscriptionTarget::Workflow(Some("/wt".into()), "dev".into()),
+        ),
+        (
+            "facets",
+            vec!["policy", "/wt"],
+            SubscriptionTarget::Facets(Some("/wt".into()), FacetKind::Policy),
+        ),
+        (
+            "facet",
+            vec!["policy", "rules/coding.md", "/wt"],
+            SubscriptionTarget::Facet(
+                Some("/wt".into()),
+                FacetKind::Policy,
+                "rules/coding.md".into(),
+            ),
+        ),
+        (
+            "diagnostics",
+            vec!["/wt"],
+            SubscriptionTarget::Diagnostics(Some("/wt".into())),
+        ),
+        (
+            "repository-layer",
+            vec!["/wt"],
+            SubscriptionTarget::RepositoryLayer("/wt".into()),
+        ),
+        (
+            "repository-trust",
+            vec!["/repo"],
+            SubscriptionTarget::RepositoryTrust("/repo".into()),
+        ),
+        (
+            "workflow-names",
+            vec!["/wt"],
+            SubscriptionTarget::WorkflowNames("/wt".into()),
+        ),
         (
             "workflow",
             vec!["dev"],
-            SubscriptionTarget::Workflow("dev".into()),
+            SubscriptionTarget::Workflow(None, "dev".into()),
         ),
         (
             "facets",
             vec!["policy"],
-            SubscriptionTarget::Facets(FacetKind::Policy),
+            SubscriptionTarget::Facets(None, FacetKind::Policy),
         ),
         (
             "facet",
             vec!["policy", "rules/coding.md"],
-            SubscriptionTarget::Facet(FacetKind::Policy, "rules/coding.md".into()),
+            SubscriptionTarget::Facet(None, FacetKind::Policy, "rules/coding.md".into()),
         ),
-        ("diagnostics", vec![], SubscriptionTarget::Diagnostics),
+        ("diagnostics", vec![], SubscriptionTarget::Diagnostics(None)),
     ] {
         let parsed = SubscriptionTarget::from_parts(name, &args).unwrap();
         assert_eq!(parsed, target);
@@ -109,14 +152,14 @@ fn test_automation購読対象_facet種別を検証して往復する() {
         assert_eq!(SubscriptionTarget::parse(&parsed.to_string()), Ok(parsed));
     }
     for (name, args) in [
-        ("workflows", vec!["extra"]),
-        ("workflow-names", vec!["extra"]),
+        ("workflows", vec!["/wt", "extra"]),
+        ("workflow-names", vec![]),
         ("workflow", vec![]),
         ("facets", vec!["policies"]),
         ("facets", vec!["Policy"]),
         ("facet", vec!["policy"]),
         ("facet", vec!["unknown", "key"]),
-        ("diagnostics", vec!["/dir"]),
+        ("diagnostics", vec!["/wt", "extra"]),
     ] {
         assert!(
             SubscriptionTarget::from_parts(name, &args).is_err(),

@@ -33,6 +33,7 @@ final class TestHTTPClient: HTTPClientInterface {
     var externalEditor = Releash_Client_V1_ExternalEditorState()
     var providerAvailability = Releash_Client_V1_ProviderAvailabilitySnapshotResponse()
     var terminalStartupCommand = ""
+    var repositoryLayers: [String: Releash_Client_V1_RepositoryLayerView] = [:]
     var workflowNames = Releash_Client_V1_Liststring()
     var workflows = Releash_Client_V1_ListWorkflowSummaryDto()
     var workflowDetails: [String: Releash_Client_V1_NullableWorkflowDto] = [:]
@@ -211,6 +212,8 @@ final class TestHTTPClient: HTTPClientInterface {
             payload.providerAvailability = state.providerAvailability
           } else if subscription.target == "terminal-startup-command" {
             payload.terminalStartupCommand.value = state.terminalStartupCommand
+          } else if subscription.target == "repository-layer" {
+            payload.repositoryLayer = state.repositoryLayers[subscription.args[0]] ?? .init()
           } else if subscription.target == "workflow-names" {
             payload.workflowNames = state.workflowNames
           } else if subscription.target == "workflows" {
@@ -607,6 +610,7 @@ func testWorkflowSettings(_ http: TestHTTPClient) {
         $0.value.name = summary.name
         $0.value.description_p = summary.description_p
         $0.value.origin = summary.origin
+        $0.value.canOpenInEditor = summary.origin != .builtin
         $0.value.files = summary.files
         $0.value.sourceFormat = summary.sourceFormat
         if summary.name != "broken" { $0.value.nodes.items = nodes }
@@ -708,6 +712,7 @@ func testWorkflowSettings(_ http: TestHTTPClient) {
           $0.value.kind = kind
           $0.value.path = row.path
           $0.value.origin = row.origin
+          $0.value.canOpenInEditor = row.origin != .builtin
           $0.value.content = contents[row.path]!
         }
       }

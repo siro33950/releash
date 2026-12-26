@@ -7,7 +7,7 @@ use crate::domain::workflow::{
 fn test_定義の復元_重複と不正な名前を解釈せず起動時も同じ診断を返す() {
     // Given
     let origins = DefinitionOrigins::new(WorkflowDirectory::new("/user".into()), "/builtin".into());
-    let [user, _] = origins.directories();
+    let [user, _]: [_; 2] = origins.directories().try_into().unwrap();
     let catalog = WorkflowCatalog::new(
         ["bad name.yml", "dup.yml", "dup.lua"]
             .map(|name| user.child(name).unwrap())
@@ -36,7 +36,7 @@ fn test_定義の復元_重複と不正な名前を解釈せず起動時も同�
 fn test_定義の復元_不正な利用者定義と読めない同梱定義の失敗を保つ() {
     // Given
     let origins = DefinitionOrigins::new(WorkflowDirectory::new("/user".into()), "/builtin".into());
-    let [user, builtin] = origins.directories();
+    let [user, builtin]: [_; 2] = origins.directories().try_into().unwrap();
     let file = user.child("simple.yml").unwrap();
     let catalog = WorkflowCatalog::new(vec![file.clone(), builtin.child("simple.lua").unwrap()]);
     let facets = FacetLocations::new(&origins, vec![])
@@ -105,9 +105,11 @@ fn test_定義の復元_不正な利用者定義と読めない同梱定義の�
 fn test_実行中_同名でも隠れた定義と別名の定義には印を付けない() {
     // Given
     use crate::domain::workflow::ExecutionStatus;
-    let [user, builtin] =
+    let [user, builtin]: [_; 2] =
         DefinitionOrigins::new(WorkflowDirectory::new("/user".into()), "/builtin".into())
-            .directories();
+            .directories()
+            .try_into()
+            .unwrap();
     let catalog = WorkflowCatalog::new(vec![
         user.child("wf.yml").unwrap(),
         builtin.child("wf.yml").unwrap(),
@@ -148,7 +150,7 @@ fn test_起動判定_facetの未定義参照と欠損を定義ファイル付き
     // Given
     use crate::domain::workflow::{Facet, FacetRefs, NodeDefinition, NodeKind, SessionSpec};
     let origins = DefinitionOrigins::new(WorkflowDirectory::new("/user".into()), "/builtin".into());
-    let [user, _] = origins.directories();
+    let [user, _]: [_; 2] = origins.directories().try_into().unwrap();
     let file = user.child("wf.yml").unwrap();
     let catalog = WorkflowCatalog::new(vec![file.clone()]);
     let definition =

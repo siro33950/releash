@@ -68,6 +68,7 @@ impl Default for FakeProviderExecutableConfigRepository {
                 false,
                 false,
                 vec![],
+                Default::default(),
                 String::new(),
                 String::new(),
                 TelemetryConfig {
@@ -93,6 +94,7 @@ impl FakeProviderExecutableConfigRepository {
                 false,
                 false,
                 vec![],
+                Default::default(),
                 String::new(),
                 String::new(),
                 TelemetryConfig {

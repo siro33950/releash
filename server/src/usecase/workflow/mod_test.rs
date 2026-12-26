@@ -117,11 +117,32 @@ struct FakeManagedWorktreeService;
 
 #[async_trait::async_trait]
 impl ManagedWorktreeService for FakeManagedWorktreeService {
-    async fn resolve(&self, worktree_path: &str) -> Result<String, WorkflowError> {
+    async fn resolve(
+        &self,
+        worktree_path: &str,
+    ) -> Result<crate::domain::workflow::ManagedWorktree, WorkflowError> {
         if worktree_path == "reject" {
             return Err(WorkflowError::technical("not managed"));
         }
-        Ok(format!("/canonical/{worktree_path}"))
+        let path = format!("/canonical/{worktree_path}");
+        Ok(crate::domain::workflow::ManagedWorktree::new(
+            path.clone(),
+            path,
+            if worktree_path == "trusted" {
+                crate::domain::workflow::RepositoryTrust::Trusted
+            } else {
+                crate::domain::workflow::RepositoryTrust::Undecided
+            },
+        ))
+    }
+    async fn has_repository_layer(
+        &self,
+        tree: &crate::domain::workflow::ManagedWorktree,
+    ) -> Result<bool, crate::domain::workflow::WorkflowError> {
+        if tree.path() == "/canonical/unreadable" {
+            return Err(WorkflowError::technical("layer metadata unavailable"));
+        }
+        Ok(tree.path() == "/canonical/trusted")
     }
 }
 
@@ -222,7 +243,7 @@ pub async fn workflow_read_facade_owns_active_aggregation_filtering_and_dto_proj
     let expected = workflow_definition("wf");
     fixture.definitions.insert("wf", expected.clone());
     // When
-    let result = fixture.usecase.list_workflow_summaries().await.unwrap();
+    let result = fixture.usecase.list_workflow_summaries(None).await.unwrap();
     // Then
     assert_eq!(result, vec![(expected, true)]);
 }
@@ -236,7 +257,7 @@ pub async fn test_workflow読取_定義不在を返す() {
     // Given
     let fixture = Fixture::new();
     // When
-    let result = fixture.usecase.get_workflow("missing").await;
+    let result = fixture.usecase.get_workflow(None, "missing").await;
     // Then
     assert_eq!(result.unwrap(), None);
 }
@@ -247,7 +268,7 @@ pub async fn test_workflow読取_定義読取失敗を不在と区別する() {
     let fixture = Fixture::new();
     *fixture.definitions.read_error.lock().unwrap() = Some("definition unreadable".into());
     // When
-    let result = fixture.usecase.get_workflow("missing").await;
+    let result = fixture.usecase.get_workflow(None, "missing").await;
     // Then
     assert!(
         matches!(result, Err(WorkflowError::Technical(message)) if message.to_string() == "definition unreadable")
@@ -273,7 +294,7 @@ pub async fn test_workflow読取_解釈失敗を既定内容に置き換えな�
     // When
     let (definition, diagnostics) = fixture
         .usecase
-        .get_workflow("present")
+        .get_workflow(None, "present")
         .await
         .unwrap()
         .unwrap();
@@ -313,12 +334,12 @@ pub async fn editor_commands_delegate_to_external_editor_gateway() {
     // When
     fixture
         .usecase
-        .open_workflow_in_editor("custom-workflow")
+        .open_workflow_in_editor(None, "custom-workflow")
         .await
         .unwrap();
     fixture
         .usecase
-        .open_facet_in_editor("implement")
+        .open_facet_in_editor(None, "implement")
         .await
         .unwrap();
     fixture.usecase.open_workflow_directory_in_editor().unwrap();
@@ -419,12 +440,12 @@ async fn test_外部編集_builtinの定義とfacetを拒否しlauncherを呼ば
     // When
     let definition_error = fixture
         .usecase
-        .open_workflow_in_editor("builtin")
+        .open_workflow_in_editor(None, "builtin")
         .await
         .unwrap_err();
     let facet_error = fixture
         .usecase
-        .open_facet_in_editor("coding")
+        .open_facet_in_editor(None, "coding")
         .await
         .unwrap_err();
     // Then
@@ -443,12 +464,12 @@ async fn test_ファセット一覧_参照された種類とパスだけを詳�
     // When
     let list = fixture
         .usecase
-        .list_facets(FacetKind::Knowledge)
+        .list_facets(None, FacetKind::Knowledge)
         .await
         .unwrap();
     let detail = fixture
         .usecase
-        .get_facet(FacetKind::Knowledge, "notes/style.md")
+        .get_facet(None, FacetKind::Knowledge, "notes/style.md")
         .await
         .unwrap()
         .unwrap();
@@ -458,7 +479,7 @@ async fn test_ファセット一覧_参照された種類とパスだけを詳�
     assert_eq!(list, [detail]);
     assert!(fixture
         .usecase
-        .list_facets(FacetKind::Policy)
+        .list_facets(None, FacetKind::Policy)
         .await
         .unwrap()
         .is_empty());
@@ -494,7 +515,12 @@ async fn test_定義取得_luaの形式と本文を保持する() {
             }
         }),
     );
-    let (definition, diagnostics) = fixture.usecase.get_workflow("wf").await.unwrap().unwrap();
+    let (definition, diagnostics) = fixture
+        .usecase
+        .get_workflow(None, "wf")
+        .await
+        .unwrap()
+        .unwrap();
     assert!(diagnostics.is_empty());
     assert_eq!(
         definition.entry().format().unwrap(),
@@ -509,7 +535,7 @@ async fn test_定義取得_目録に無い名前は定義を読み込まず不�
     let fixture = Fixture::new();
     for name in ["absent", "../escape"] {
         // When
-        let result = fixture.usecase.get_workflow(name).await.unwrap();
+        let result = fixture.usecase.get_workflow(None, name).await.unwrap();
         // Then
         assert_eq!(result, None);
         assert!(fixture.definitions.reads.lock().unwrap().is_empty());
@@ -589,7 +615,7 @@ async fn test_起動候補_同名の同梱定義を除き読めない定義も�
         );
     }
     // When
-    let names = fixture.usecase.list_workflow_names().await.unwrap();
+    let names = fixture.usecase.list_workflow_names("wt").await.unwrap();
     // Then
     assert_eq!(names, ["other", "same"]);
 }
@@ -640,7 +666,10 @@ async fn test_ファセット解決_利用者の読取失敗を返して同梱�
         .unwrap()
         .insert("notes/style.md".into());
     // When
-    let result = fixture.usecase.list_facets(FacetKind::Knowledge).await;
+    let result = fixture
+        .usecase
+        .list_facets(None, FacetKind::Knowledge)
+        .await;
     // Then
     assert!(
         matches!(result,Err(WorkflowError::Technical(error)) if error.to_string()=="unreadable user facet")
@@ -651,4 +680,147 @@ async fn test_ファセット解決_利用者の読取失敗を返して同梱�
         read[0].origin(),
         crate::domain::workflow::DefinitionOrigin::User
     );
+}
+
+#[tokio::test]
+async fn test_定義購読_未登録の作業先は目録を読まずに失敗する() {
+    // Given
+    let fixture = Fixture::new();
+    // When / Then
+    assert!(fixture.usecase.list_workflow_names("reject").await.is_err());
+    assert!(fixture.usecase.repository_layer("reject").await.is_err());
+    assert!(fixture
+        .usecase
+        .get_workflow(Some("reject"), "flow")
+        .await
+        .is_err());
+    assert!(fixture
+        .usecase
+        .diagnose_all(crate::domain::workflow::WorkflowDiagnosticsTarget::Worktree("reject".into()))
+        .await
+        .is_err());
+    assert!(fixture
+        .definitions
+        .catalog_origins
+        .lock()
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn test_起動候補と一覧_信用した作業ツリーではリポジトリを先に探す() {
+    // Given
+    let fixture = Fixture::new();
+    // When
+    fixture
+        .usecase
+        .list_workflow_names("trusted")
+        .await
+        .unwrap();
+    fixture
+        .usecase
+        .list_workflow_summaries(Some("trusted"))
+        .await
+        .unwrap();
+    // Then
+    let calls = fixture.definitions.catalog_origins.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    for origins in calls.iter() {
+        assert_eq!(
+            origins.directories()[0].path(),
+            std::path::Path::new("/canonical/trusted/.releash")
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_信用した作業ツリー_定義詳細とファセット一覧と詳細とエディタにリポジトリのファイルを使う(
+) {
+    use crate::domain::workflow::{ManagedWorktree, RepositoryTrust};
+    use crate::usecase::workflow::test_helpers::{definition_in, test_origins};
+    // Given
+    let fixture = Fixture::new();
+    seed_knowledge(&fixture);
+    let tree = ManagedWorktree::new(
+        "/canonical/trusted".into(),
+        "/repo".into(),
+        RepositoryTrust::Trusted,
+    );
+    let origins = test_origins().for_worktree(&tree);
+    let user = fixture.definitions.get_saved("wf").unwrap();
+    fixture.definitions.insert(
+        "repo/wf",
+        definition_in(&origins, user.content().unwrap().clone()),
+    );
+    let path = "notes/style.md";
+    fixture
+        .facets
+        .repository_facets
+        .lock()
+        .unwrap()
+        .insert(path.into(), "リポジトリ".into());
+    let target = Some("trusted");
+    // When
+    let (workflow, _) = fixture
+        .usecase
+        .get_workflow(target, "wf")
+        .await
+        .unwrap()
+        .unwrap();
+    let list = fixture
+        .usecase
+        .list_facets(target, FacetKind::Knowledge)
+        .await
+        .unwrap();
+    let detail = fixture
+        .usecase
+        .get_facet(target, FacetKind::Knowledge, path)
+        .await
+        .unwrap()
+        .unwrap();
+    fixture
+        .usecase
+        .open_workflow_in_editor(target, "wf")
+        .await
+        .unwrap();
+    fixture
+        .usecase
+        .open_facet_in_editor(target, path)
+        .await
+        .unwrap();
+    // Then
+    let directory = std::path::Path::new("/canonical/trusted/.releash");
+    assert_eq!(workflow.entry().files()[0].file().directory(), directory);
+    assert_eq!(detail.facet.content(), "リポジトリ");
+    assert_eq!(list, [detail]);
+    let opened = fixture.editors.opened();
+    assert_eq!(
+        opened[0].0,
+        [directory.to_owned(), directory.join("wf.yml")]
+    );
+    assert_eq!(opened[1].0, [directory.to_owned(), directory.join(path)]);
+    for origins in fixture.facets.located.lock().unwrap().iter() {
+        assert_eq!(origins.directories()[0].path(), directory);
+    }
+}
+
+#[tokio::test]
+async fn test_層の解決_未信用の層の属性を取得できなくても一覧を返し診断は失敗する() {
+    // Given
+    let fixture = Fixture::new();
+    seed_knowledge(&fixture);
+    fixture.definitions.insert("builtin", builtin());
+    // When
+    let names = fixture
+        .usecase
+        .list_workflow_names("unreadable")
+        .await
+        .unwrap();
+    let report = fixture
+        .usecase
+        .diagnose_all(WorkflowDiagnosticsTarget::Worktree("unreadable".into()))
+        .await;
+    // Then
+    assert_eq!(names, ["builtin", "wf"]);
+    assert!(matches!(report, Err(WorkflowError::Technical(_))));
 }

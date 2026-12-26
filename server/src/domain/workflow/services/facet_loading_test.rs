@@ -200,7 +200,13 @@ fn resolved(path: &str, content: &str) -> ResolvedFacets {
 fn test_本文の解決_隠れたファイルと欠損を拒否する() {
     // Given
     let path = FacetPath::new("a").unwrap();
-    let [user, builtin] = origins().directories().map(|dir| dir.facet(&path));
+    let [user, builtin]: [_; 2] = origins()
+        .directories()
+        .iter()
+        .map(|dir| dir.facet(&path))
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
     let locations = FacetLocations::new(
         &origins(),
         vec![(path.clone(), [builtin.origin(), user.origin()].into())],
@@ -215,7 +221,7 @@ fn test_本文の解決_隠れたファイルと欠損を拒否する() {
     assert!(missing.is_err());
     assert!(hidden.is_err());
     let resolved = resolved.unwrap();
-    assert_eq!(resolved.hidden(&path), Some(&builtin));
+    assert_eq!(resolved.hidden(&path), &[builtin]);
     assert_eq!(resolved.get(&path).unwrap().content(), "user");
 }
 
@@ -223,7 +229,13 @@ fn test_本文の解決_隠れたファイルと欠損を拒否する() {
 fn test_ファセット検索_別の組の同じパスでも利用者のファイルを優先する() {
     // Given
     let path = FacetPath::new("a").unwrap();
-    let [user, builtin] = origins().directories().map(|dir| dir.facet(&path));
+    let [user, builtin]: [_; 2] = origins()
+        .directories()
+        .iter()
+        .map(|dir| dir.facet(&path))
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
     // When
     let locations = FacetLocations::new(
         &origins(),
@@ -238,5 +250,29 @@ fn test_ファセット検索_別の組の同じパスでも利用者のファ�
     let resolved = locations
         .resolve(vec![Facet::restore(user, "user".into())])
         .unwrap();
-    assert_eq!(resolved.hidden(&path), Some(&builtin));
+    assert_eq!(resolved.hidden(&path), &[builtin]);
+}
+
+#[test]
+fn test_ファセット検索_三層で重なると近い順に隠れた二件を残す() {
+    use crate::domain::workflow::{ManagedWorktree, RepositoryTrust};
+    // Given
+    let worktree = ManagedWorktree::new("/wt".into(), "/repo".into(), RepositoryTrust::Trusted);
+    let origins = origins().for_worktree(&worktree);
+    let path = FacetPath::new("a").unwrap();
+    let files = origins
+        .directories()
+        .iter()
+        .map(|dir| dir.facet(&path))
+        .collect::<Vec<_>>();
+    let locations = FacetLocations::new(
+        &origins,
+        vec![(path.clone(), files.iter().map(|f| f.origin()).collect())],
+    );
+    // When
+    let resolved = locations
+        .resolve(vec![Facet::restore(files[0].clone(), "repo".into())])
+        .unwrap();
+    // Then
+    assert_eq!(resolved.hidden(&path), &files[1..]);
 }

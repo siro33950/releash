@@ -10,9 +10,12 @@ pub(super) enum WorkflowSubcommand {
   1  command 自体の失敗
   2  引数が不正")]
     Diagnostics {
-        /// 診断対象 directory。Facet base は facets/ があればそこを、無ければこの directory を使う。省略時は適用済み config directory。
+        /// 指定したディレクトリの定義を診断する。Facet のパスの起点はこのディレクトリの直下。
         #[arg(long, value_name = "PATH")]
         dir: Option<std::path::PathBuf>,
+        /// 登録した Repository の worktree を対象に診断する。
+        #[arg(long, value_name = "PATH", conflicts_with = "dir")]
+        worktree: Option<std::path::PathBuf>,
         /// 診断結果 JSON をそのまま出力する。
         #[arg(long)]
         json: bool,

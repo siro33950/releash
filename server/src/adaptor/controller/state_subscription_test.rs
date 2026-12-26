@@ -465,7 +465,7 @@ mod driver_tests {
                     crate::usecase::state_subscription::SubscriptionTarget::ReleashBase(_) => {
                         StateValue::ReleashBase(Some(self.value.lock().clone()))
                     }
-                    crate::usecase::state_subscription::SubscriptionTarget::Workflow(_) => {
+                    crate::usecase::state_subscription::SubscriptionTarget::Workflow(None, _) => {
                         StateValue::TerminalStartupCommand(self.value.lock().clone())
                     }
                     crate::usecase::state_subscription::SubscriptionTarget::SessionHistory(
@@ -696,9 +696,11 @@ mod driver_tests {
             );
             let mut stream = Box::pin(usecase.open("client".into()).unwrap());
             stream.next().await;
-            let target =
-                crate::usecase::state_subscription::SubscriptionTarget::Workflow("dev".into())
-                    .to_string();
+            let target = crate::usecase::state_subscription::SubscriptionTarget::Workflow(
+                None,
+                "dev".into(),
+            )
+            .to_string();
             start_read(&usecase, "client", &target).await.unwrap();
             assert!(matches!(
                 stream.next().await,

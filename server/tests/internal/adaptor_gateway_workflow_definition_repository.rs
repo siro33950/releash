@@ -25,7 +25,7 @@ async fn test_目録_利用者の重複と隠れた同梱定義を区別する()
     // When
     let catalog = repo.catalog(&origins).await.unwrap();
     let simple = catalog.get("simple").unwrap();
-    let definition = repo.get(simple).await.unwrap();
+    let definition = repo.get(&origins, simple).await.unwrap();
     // Then
     assert!(catalog.find("helper").is_none() && catalog.find("ignored").is_none());
     assert_eq!(simple.files().len(), 2);
@@ -66,7 +66,7 @@ async fn test_定義読込_読めないファイルと不正な内容を不在�
     let catalog = repo.catalog(&origins).await.unwrap();
     // Then
     assert!(matches!(
-        repo.get(catalog.get("simple").unwrap())
+        repo.get(&origins,catalog.get("simple").unwrap())
             .await
             .unwrap()
             .content(),
@@ -77,7 +77,7 @@ async fn test_定義読込_読めないファイルと不正な内容を不在�
             && items[0].file.as_ref().unwrap().relative_path()=="simple.yml" && items[0].message.starts_with("ワークフロー 'simple' の読み込みに失敗: ")
     ));
     assert!(
-        matches!(repo.get(catalog.get("old").unwrap()).await.unwrap().content(),Err(WorkflowError::Diagnostics(errors)) if errors.len()==2 && errors.iter().all(|item|item.code=="WFS002"))
+        matches!(repo.get(&origins,catalog.get("old").unwrap()).await.unwrap().content(),Err(WorkflowError::Diagnostics(errors)) if errors.len()==2 && errors.iter().all(|item|item.code=="WFS002"))
     );
     assert!(matches!(
         catalog.get("none"),
@@ -122,7 +122,7 @@ async fn test_目録_ディレクトリへのリンクを除き切れたリン�
     // When
     let catalog = repo.catalog(&origins).await.unwrap();
     let entry = catalog.get("alias").unwrap();
-    let definition = repo.get(entry).await.unwrap();
+    let definition = repo.get(&origins, entry).await.unwrap();
 
     // Then
     assert_eq!(catalog.entries().len(), 2);
@@ -130,7 +130,7 @@ async fn test_目録_ディレクトリへのリンクを除き切れたリン�
     assert!(catalog.find("socket").is_none());
     assert!(catalog.find("socket-link").is_none());
     assert!(
-        matches!(repo.get(catalog.get("broken").unwrap()).await.unwrap().content(),Err(WorkflowError::Diagnostics(items)) if items[0].code=="WFS001")
+        matches!(repo.get(&origins,catalog.get("broken").unwrap()).await.unwrap().content(),Err(WorkflowError::Diagnostics(items)) if items[0].code=="WFS001")
     );
     assert_eq!(entry.files()[0].file().relative_path(), "alias.yml");
     assert_eq!(definition.content().unwrap().name, "alias");
@@ -153,7 +153,7 @@ async fn test_目録_循環リンクの定義だけに読取失敗を返す() {
         .await
         .unwrap();
     let definition = WorkflowDefinitionFileRepository
-        .get(catalog.get("loop").unwrap())
+        .get(&origins, catalog.get("loop").unwrap())
         .await
         .unwrap();
 
@@ -181,7 +181,10 @@ async fn test_目録_対象外の循環リンクがあっても定義を取得�
 
     // When
     let catalog = repo.catalog(&origins).await.unwrap();
-    let definition = repo.get(catalog.get("valid").unwrap()).await.unwrap();
+    let definition = repo
+        .get(&origins, catalog.get("valid").unwrap())
+        .await
+        .unwrap();
 
     // Then
     assert_eq!(catalog.entries().len(), 1);
@@ -543,4 +546,126 @@ fn test_組み込み定義_結果から修正先と承認対象を選び上限�
             "{name}: {from}"
         );
     }
+}
+
+#[tokio::test]
+async fn test_部品探索_信用した層を優先し入れ子の参照も同じ層を探す() {
+    use std::fs;
+    // Given
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let user = root.join("user");
+    let builtin = root.join("builtin");
+    let repository = root.join(".releash");
+    for dir in [&user, &builtin, &repository] {
+        fs::create_dir_all(dir.join("parts")).unwrap();
+    }
+    fs::write(user.join("flow.lua"),"local r=require('releash'); return r.workflow{description=require('parts.a'),main=r.command{command='true'}}").unwrap();
+    fs::write(user.join("parts/a.lua"), "return 'user'").unwrap();
+    fs::write(repository.join("parts/a.lua"), "return require('parts.b')").unwrap();
+    fs::write(builtin.join("parts/b.lua"), "return require('checks')").unwrap();
+    fs::create_dir(repository.join("checks.lua")).unwrap();
+    fs::write(user.join("checks.lua"), "return 'nested'").unwrap();
+    let base = DefinitionOrigins::new(WorkflowDirectory::new(user), builtin);
+    let repo = WorkflowDefinitionFileRepository;
+    for (trust, expected) in [
+        (RepositoryTrust::Undecided, "user"),
+        (RepositoryTrust::Trusted, "nested"),
+    ] {
+        let tree = ManagedWorktree::new(root.to_str().unwrap().into(), "repo".into(), trust);
+        let origins = base.for_worktree(&tree);
+        // When
+        let catalog = repo.catalog(&origins).await.unwrap();
+        let definition = repo
+            .get(&origins, catalog.get("flow").unwrap())
+            .await
+            .unwrap();
+        // Then
+        assert!(catalog.find("checks").is_some());
+        assert_eq!(definition.content().unwrap().description, expected);
+    }
+}
+
+#[tokio::test]
+async fn test_部品探索_途中が通常ファイルなら次の層を探し不在なら全候補を示す() {
+    use std::fs;
+    // Given
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let user = root.join("user");
+    let builtin = root.join("builtin");
+    let repository = root.join(".releash");
+    fs::create_dir_all(user.join("parts")).unwrap();
+    fs::create_dir(&repository).unwrap();
+    fs::write(repository.join("parts"), "file").unwrap();
+    fs::write(user.join("flow.lua"),"local r=require('releash'); return r.workflow{description=require('parts.a'),main=r.command{command='true'}}").unwrap();
+    let tree = ManagedWorktree::new(
+        root.to_str().unwrap().into(),
+        "repo".into(),
+        RepositoryTrust::Trusted,
+    );
+    let origins = DefinitionOrigins::new(WorkflowDirectory::new(user.clone()), builtin.clone())
+        .for_worktree(&tree);
+    let repo = WorkflowDefinitionFileRepository;
+    // When
+    let catalog = repo.catalog(&origins).await.unwrap();
+    let entry = catalog.get("flow").unwrap();
+    let missing = repo.get(&origins, entry).await.unwrap();
+    // Then
+    let Err(WorkflowError::Diagnostics(items)) = missing.content() else {
+        panic!("expected missing module")
+    };
+    for dir in [&repository, &user, &builtin] {
+        assert!(
+            items[0]
+                .message
+                .contains(dir.join("parts/a.lua").to_str().unwrap()),
+            "{}",
+            items[0].message
+        );
+    }
+    // Given
+    fs::write(user.join("parts/a.lua"), "return 'user'").unwrap();
+    // When / Then
+    assert_eq!(
+        repo.get(&origins, entry)
+            .await
+            .unwrap()
+            .content()
+            .unwrap()
+            .description,
+        "user"
+    );
+    // Given
+    fs::remove_file(repository.join("parts")).unwrap();
+    fs::remove_dir(&repository).unwrap();
+    fs::write(&repository, "file").unwrap();
+    // When / Then
+    assert!(repo.catalog(&origins).await.unwrap().find("flow").is_some());
+}
+
+#[tokio::test]
+async fn test_ディレクトリ指定の診断_同梱だけにある部品を読む() {
+    use std::fs;
+    // Given
+    let temp = tempfile::tempdir().unwrap();
+    let specified = temp.path().join("specified");
+    let builtin = temp.path().join("builtin");
+    fs::create_dir(&specified).unwrap();
+    fs::create_dir_all(builtin.join("parts")).unwrap();
+    fs::write(builtin.join("parts/helper.lua"), "return 'builtin'").unwrap();
+    fs::write(specified.join("flow.lua"),"local r=require('releash'); return r.workflow{description=require('parts.helper'),main=r.command{command='true'}}").unwrap();
+    let base = DefinitionOrigins::new(WorkflowDirectory::new(temp.path().join("user")), builtin);
+    let origins = WorkflowDiagnosticsTarget::new(Some(specified), None)
+        .unwrap()
+        .origins(&base);
+    let repo = WorkflowDefinitionFileRepository;
+    // When
+    let catalog = repo.catalog(&origins).await.unwrap();
+    let definition = repo
+        .get(&origins, catalog.get("flow").unwrap())
+        .await
+        .unwrap();
+    // Then
+    assert_eq!(definition.content().unwrap().description, "builtin");
 }

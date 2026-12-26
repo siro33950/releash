@@ -18,7 +18,17 @@ import SwiftProtobuf
   }
   var collapsed: [String: Bool] = [:]
   var selectedWorktree: String? {
-    didSet { updateSelectedBranch() }
+    didSet {
+      updateSelectedBranch()
+      guard oldValue != selectedWorktree else { return }
+      if let id = workflowNamesSubscription { unsubscribe(id) }
+      workflowNames = []
+      workflowNamesSubscription = selectedWorktree.map { path in
+        subscribe("workflow-names", [path]) { [weak self] payload in
+          if case .workflowNames(let list) = payload.value { self?.workflowNames = list.items }
+        }
+      }
+    }
   }
   private(set) var selectedBranch: Releash_Client_V1_WorkspaceBranch?
   var layout: PaneLayout = .empty()
@@ -61,6 +71,7 @@ import SwiftProtobuf
   var connected = false
   var reconnecting = false
   var layoutLoaded = false
+  @ObservationIgnored private var workflowNamesSubscription: UUID?
   var workflowNames: [String] = []
   var providerUsage: [Releash_Client_V1_ProviderUsageEntry] = []
   var hookHealth = Releash_Client_V1_ProviderHookHealthSnapshot()
@@ -159,10 +170,6 @@ import SwiftProtobuf
               }
             }
           }
-        })
-      rootSubscriptions.append(
-        subscribe("workflow-names") { [weak self] payload in
-          if case .workflowNames(let list) = payload.value { self?.workflowNames = list.items }
         })
       rootSubscriptions.append(
         subscribe("providers") { [weak self] payload in
@@ -811,6 +818,14 @@ extension AppModel {
     let selection = try await client.createAgentSession(request: request, headers: headers).result
       .get()
     openSession(selection, path: path)
+  }
+
+  func decideRepositoryTrust(_ path: String, trusted: Bool) async throws {
+    guard let client else { throw CLIFailure(message: "サーバに接続されていません") }
+    var request = Releash_Client_V1_DecideRepositoryTrustRequest()
+    request.repoPath = path
+    request.trusted = trusted
+    _ = try await client.decideRepositoryTrust(request: request, headers: headers).result.get()
   }
 
   func startWorkflow(name: String, path: String) async throws {

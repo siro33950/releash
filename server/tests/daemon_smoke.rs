@@ -192,11 +192,20 @@ fn start_with_parent(directory: &Path, parent_pipe: bool) -> (Daemon, Value) {
     )
 }
 fn start_executable(executable: &Path, directory: &Path, parent_pipe: bool) -> (Daemon, Value) {
+    start_with_workflows(executable, directory, parent_pipe, None)
+}
+fn start_with_workflows(
+    executable: &Path,
+    directory: &Path,
+    parent_pipe: bool,
+    workflows: Option<&Path>,
+) -> (Daemon, Value) {
     let mut command = Command::new(executable);
     command
         .arg("--data-dir")
         .arg(directory)
         .env_remove("RELEASH_DATA_DIR")
+        .env_remove("RELEASH_WORKFLOWS_DIR")
         .env("SHELL", "/bin/sh")
         .env("XDG_CONFIG_HOME", directory.join("config"))
         .env("HOME", directory)
@@ -210,6 +219,9 @@ fn start_executable(executable: &Path, directory: &Path, parent_pipe: bool) -> (
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
+    if let Some(path) = workflows {
+        command.env("RELEASH_WORKFLOWS_DIR", path);
+    }
     wait_for_discovery(Daemon(command.spawn().unwrap()), directory)
 }
 
@@ -583,6 +595,14 @@ async fn test_daemon起動_ログ作成失敗でも従来どおりstoreとapiを
 async fn test_daemon本番配線_repository一覧が購読へ配信される() {
     // Given
     let directory = tempfile::tempdir().unwrap();
+    let legacy = directory.path().join(if cfg!(target_os = "macos") {
+        "Library/Application Support/releash/workflows"
+    } else {
+        "config/releash/workflows"
+    });
+    std::fs::create_dir_all(legacy.join(".releash")).unwrap();
+    std::fs::write(legacy.join(".releash/releash.lua"), "old").unwrap();
+    std::fs::write(legacy.join("example.lua"), "return 42").unwrap();
     let (mut daemon, discovery) = start(directory.path());
     let (mut socket, _) = connect(&discovery).await;
     let repository = directory
@@ -677,15 +697,15 @@ async fn test_daemon本番配線_repository一覧が購読へ配信される() {
         panic!("add repo result");
     };
     assert_eq!(added.value, Some(true));
-    let workflows = if cfg!(target_os = "macos") {
-        directory
-            .path()
-            .join("Library/Application Support/releash/workflows")
-    } else {
-        directory.path().join("config/releash/workflows")
-    };
+    let workflows = directory.path().join(".releash");
+    assert!(!legacy.exists());
+    assert!(!workflows.join(".releash").exists());
+    assert_eq!(
+        std::fs::read_to_string(workflows.join("example.lua")).unwrap(),
+        "return 42"
+    );
     assert!(workflows.join(".luarc.json").exists());
-    assert!(workflows.join(".releash").is_dir());
+    assert!(workflows.join(".types/releash.lua").is_file());
     quit(&mut daemon, &mut socket).await;
 }
 
@@ -725,6 +745,54 @@ async fn test_daemon本番配線_状態を購読へ配信する() {
         }),
     )
     .await;
+    let layer = repo_path.join(".releash");
+    std::fs::create_dir(&layer).unwrap();
+    std::fs::write(
+        layer.join("repo-only.yml"),
+        "description: repo\nnodes:\n  main:\n    command: echo ok\n",
+    )
+    .unwrap();
+    let before = repository_files(&repo_path);
+    for decision in [None, Some(true), Some(false)] {
+        if let Some(trusted) = decision {
+            request(
+                &mut socket,
+                "trust",
+                C::DecideRepositoryTrust(wire::DecideRepositoryTrustRequest {
+                    repo_path: Some(worktree.into()),
+                    trusted: Some(trusted),
+                }),
+            )
+            .await;
+        }
+        let result = request(
+            &mut socket,
+            "diagnose-worktree",
+            C::DiagnoseWorkflowDirectory(wire::DiagnoseWorkflowDirectoryRequest {
+                worktree: Some(worktree.into()),
+                dir: None,
+            }),
+        )
+        .await;
+        let wire::command_result::Command::DiagnoseWorkflowDirectory(response) = result else {
+            panic!("diagnostic report")
+        };
+        let report = response.report.unwrap();
+        assert_eq!(
+            report.workflows.iter().any(|w| w.name == "repo-only"),
+            decision == Some(true)
+        );
+        assert_eq!(
+            report
+                .items
+                .unwrap()
+                .items
+                .iter()
+                .any(|item| item.code.as_deref() == Some("WFI001")),
+            decision != Some(true)
+        );
+    }
+    assert_eq!(repository_files(&repo_path), before);
     // When / Then: AgentSession notifier
     request(
         &mut socket,
@@ -791,11 +859,7 @@ async fn test_daemon本番配線_状態を購読へ配信する() {
     .await;
     expect_workspace(&mut states, "session rename", |value| worktree_state(value, worktree).snapshot.as_ref().unwrap().nodes.as_ref().unwrap().items.iter().any(|item| matches!(&item.variant, Some(wire::workspace_tree_item::Variant::Node(node)) if node.id.as_deref() == Some(&node_id) && node.title.as_deref() == Some("subscription verification")))).await;
     // When / Then: workflow notifier
-    let workflows = if cfg!(target_os = "macos") {
-        root.join("Library/Application Support/releash/workflows")
-    } else {
-        root.join("config/releash/workflows")
-    };
+    let workflows = root.join(".releash");
     std::fs::write(
         workflows.join("push-smoke.yml"),
         format!("\ndescription: push smoke\nnodes:\n  main:\n    command: while [ ! -f '{}' ]; do sleep 0.01; done; printf done\n    completion:\n      require: approval\n", root.join("output-ready").to_str().unwrap().replace('\'', "'\\''")),
@@ -805,6 +869,7 @@ async fn test_daemon本番配線_状態を購読へ配信する() {
         &mut socket,
         "diagnose-directory",
         C::DiagnoseWorkflowDirectory(wire::DiagnoseWorkflowDirectoryRequest {
+            worktree: None,
             dir: Some(workflows.to_str().unwrap().into()),
         }),
     )
@@ -824,7 +889,10 @@ async fn test_daemon本番配線_状態を購読へ配信する() {
     ] {
         let error = call(
             &socket.client,
-            C::DiagnoseWorkflowDirectory(wire::DiagnoseWorkflowDirectoryRequest { dir: Some(dir) }),
+            C::DiagnoseWorkflowDirectory(wire::DiagnoseWorkflowDirectoryRequest {
+                worktree: None,
+                dir: Some(dir),
+            }),
         )
         .await
         .unwrap_err();
@@ -1281,11 +1349,7 @@ async fn test_connect提出_worktreeなしで待機中nodeにartifactを記録�
         }),
     )
     .await;
-    let workflows = if cfg!(target_os = "macos") {
-        root.join("Library/Application Support/releash/workflows")
-    } else {
-        root.join("config/releash/workflows")
-    };
+    let workflows = root.join(".releash");
     let instructions = workflows.join("instructions");
     std::fs::create_dir_all(&instructions).unwrap();
     std::fs::write(
@@ -1544,11 +1608,7 @@ async fn test_履歴_B007_B020_ArchiveのSessionとWorkflowを時刻順に購読
         .await;
         sessions.push((created.agent_session_id.unwrap(), node));
     }
-    let workflows = if cfg!(target_os = "macos") {
-        root.join("Library/Application Support/releash/workflows")
-    } else {
-        root.join("config/releash/workflows")
-    };
+    let workflows = root.join(".releash");
     std::fs::write(workflows.join("development-v4.yml"), "\ndescription: history acceptance\nnodes:\n  main:\n    command: printf done\n    completion:\n      require: approval\n").unwrap();
     // Session B の Archive、workflow の更新、Session A の Archive を別々の秒にする。
     let archive = |execution: &str| {
@@ -1655,3 +1715,172 @@ async fn test_履歴_B007_B020_ArchiveのSessionとWorkflowを時刻順に購読
 
 #[path = "daemon_smoke/unreadable_execution_acceptance.rs"]
 mod unreadable_execution_acceptance;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_利用者の層_既存の移行先または指定先だけに補完を作る() {
+    for specified in [false, true] {
+        // Given
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let home = root.join(".releash");
+        let custom = root.join("custom");
+        let legacy = root.join(if cfg!(target_os = "macos") {
+            "Library/Application Support/releash/workflows"
+        } else {
+            "config/releash/workflows"
+        });
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("same.yml"), "old").unwrap();
+        if !specified {
+            std::fs::create_dir(&home).unwrap();
+            std::fs::write(home.join("same.yml"), "user").unwrap();
+        }
+        // When
+        let (mut daemon, discovery) = start_with_workflows(
+            Path::new(env!("CARGO_BIN_EXE_releashd")),
+            root,
+            false,
+            specified.then_some(custom.as_path()),
+        );
+        let (mut socket, _) = connect(&discovery).await;
+        quit(&mut daemon, &mut socket).await;
+        // Then
+        assert_eq!(
+            std::fs::read_to_string(legacy.join("same.yml")).unwrap(),
+            "old"
+        );
+        assert!(!legacy.join(".types").exists());
+        if specified {
+            assert!(!home.exists());
+            assert!(custom.join(".types/releash.lua").is_file());
+        } else {
+            assert_eq!(
+                std::fs::read_to_string(home.join("same.yml")).unwrap(),
+                "user"
+            );
+            assert!(home.join(".types/releash.lua").is_file());
+        }
+    }
+}
+
+fn repository_files(
+    path: &Path,
+) -> std::collections::BTreeMap<std::path::PathBuf, Option<Vec<u8>>> {
+    let mut entries = std::collections::BTreeMap::new();
+    for entry in std::fs::read_dir(path).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            entries.insert(entry.path(), None);
+            entries.extend(repository_files(&entry.path()));
+        } else {
+            entries.insert(entry.path(), Some(std::fs::read(entry.path()).unwrap()));
+        }
+    }
+    entries
+}
+
+async fn registered_worktree(root: &Path) -> (Daemon, Socket, std::path::PathBuf) {
+    use wire::command_request::Command as C;
+    let path = root.join("repo");
+    let git = git2::Repository::init(&path).unwrap();
+    let signature = git2::Signature::now("test", "test@example.com").unwrap();
+    let tree = git.index().unwrap().write_tree().unwrap();
+    git.commit(
+        Some("HEAD"),
+        &signature,
+        &signature,
+        "initial",
+        &git.find_tree(tree).unwrap(),
+        &[],
+    )
+    .unwrap();
+    let (daemon, discovery) = start(root);
+    let (mut socket, _) = connect(&discovery).await;
+    let worktree = path.to_str().unwrap();
+    request(
+        &mut socket,
+        "add",
+        C::AddRepoPath(wire::AddRepoPathRequest {
+            path: Some(worktree.into()),
+        }),
+    )
+    .await;
+    (daemon, socket, path)
+}
+
+async fn trust_repository(socket: &mut Socket, worktree: &str) {
+    use wire::command_request::Command as C;
+    request(
+        socket,
+        "trust",
+        C::DecideRepositoryTrust(wire::DecideRepositoryTrustRequest {
+            repo_path: Some(worktree.into()),
+            trusted: Some(true),
+        }),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_定義の起動_リポジトリを信用した後にだけ起動できる() {
+    use wire::command_request::Command as C;
+    // Given
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let (mut daemon, mut socket, path) = registered_worktree(&root).await;
+    let worktree = path.to_str().unwrap();
+    std::fs::create_dir(path.join(".releash")).unwrap();
+    std::fs::write(
+        path.join(".releash/local.yml"),
+        "description: local
+nodes:
+  main:
+    command: echo ok
+",
+    )
+    .unwrap();
+    let launch = || {
+        C::StartWorkflow(wire::StartWorkflowRequest {
+            workflow_name: Some("local".into()),
+            worktree_path: Some(worktree.into()),
+            ..Default::default()
+        })
+    };
+    // When
+    let rejected = call(&socket.client, launch()).await;
+    // Then
+    assert!(rejected.is_err());
+    // When
+    trust_repository(&mut socket, worktree).await;
+    // Then
+    request(&mut socket, "start", launch()).await;
+    quit(&mut daemon, &mut socket).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_定義名の購読_信用した作業ツリーに層を作ると新しい定義名が届く() {
+    // Given
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let (mut daemon, mut socket, path) = registered_worktree(&root).await;
+    let worktree = path.to_str().unwrap();
+    trust_repository(&mut socket, worktree).await;
+    let layer = path.join(".releash");
+    let mut names = subscribe_state(&socket, "workflow-names", vec![worktree.into()]).await;
+    expect_state(&mut names, "層の作成前", |value| {
+        matches!(value, wire::state_payload::Value::WorkflowNames(list) if !list.items.iter().any(|name| name == "added"))
+    }).await;
+    // When
+    std::fs::create_dir(&layer).unwrap();
+    std::fs::write(
+        layer.join("added.yml"),
+        "description: added\nnodes:\n  main: {command: echo ok}\n",
+    )
+    .unwrap();
+    // Then
+    expect_state(&mut names, "層の作成後", |value| {
+        matches!(value, wire::state_payload::Value::WorkflowNames(list) if list.items.iter().any(|name| name == "added"))
+    }).await;
+    drop(names);
+    quit(&mut daemon, &mut socket).await;
+}

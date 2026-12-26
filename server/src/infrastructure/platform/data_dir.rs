@@ -69,13 +69,11 @@ pub fn resolve_data_dir(explicit: Option<PathBuf>) -> Result<PathBuf, String> {
         .ok_or_else(|| "OS data directory is unavailable".to_string())
 }
 
-pub fn resolve_workflows_dir(default: PathBuf) -> std::io::Result<PathBuf> {
-    std::path::absolute(
-        std::env::var_os("RELEASH_WORKFLOWS_DIR")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or(default),
-    )
+pub(crate) fn specified_workflows_dir() -> std::io::Result<Option<PathBuf>> {
+    std::env::var_os("RELEASH_WORKFLOWS_DIR")
+        .filter(|value| !value.is_empty())
+        .map(std::path::absolute)
+        .transpose()
 }
 
 /// 同梱した builtin の workflow 定義と Facet を置いたディレクトリを返す。

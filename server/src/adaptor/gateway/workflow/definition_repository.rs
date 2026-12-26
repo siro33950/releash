@@ -1,6 +1,3 @@
-use std::path::PathBuf;
-
-use super::storage;
 use crate::domain::workflow::{
     value_objects::diagnostic::{DiagnosticItem, DiagnosticStage, Severity},
     CatalogEntry, DefinitionFile, DefinitionOrigins, ParsedDefinition, WorkflowCatalog,
@@ -10,22 +7,20 @@ use crate::domain::workflow::{
 #[derive(Debug, Clone, Default)]
 pub struct WorkflowDefinitionFileRepository;
 
-impl WorkflowDefinitionFileRepository {
-    pub(crate) fn default_workflows_dir() -> PathBuf {
-        storage::workflows_dir()
-    }
-}
-
 #[async_trait::async_trait]
 impl WorkflowDefinitionRepository for WorkflowDefinitionFileRepository {
     async fn catalog(&self, origins: &DefinitionOrigins) -> Result<WorkflowCatalog, WorkflowError> {
-        let dirs: [crate::domain::workflow::OriginDirectory; 2] = origins.directories();
+        let dirs: Vec<crate::domain::workflow::OriginDirectory> = origins.directories();
         crate::common::operation_context::spawn_blocking(move || {
             let mut files = Vec::new();
             for dir in dirs {
                 let entries = match std::fs::read_dir(dir.path()) {
                     Ok(entries) => entries,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::NotFound
+                            || (error.kind() == std::io::ErrorKind::NotADirectory
+                                && dir.non_directory_is_absent()) =>
+                    {
                         if dir.must_exist() {
                             return Err(WorkflowError::NotFound(format!(
                                 "directory does not exist: {}",
@@ -54,11 +49,16 @@ impl WorkflowDefinitionRepository for WorkflowDefinitionFileRepository {
         .map_err(|error| WorkflowError::technical(error.to_string()))?
     }
 
-    async fn get(&self, entry: &CatalogEntry) -> Result<WorkflowDefinition, WorkflowError> {
+    async fn get(
+        &self,
+        origins: &DefinitionOrigins,
+        entry: &CatalogEntry,
+    ) -> Result<WorkflowDefinition, WorkflowError> {
+        let origins = origins.clone();
         let entry = entry.clone();
         crate::common::operation_context::spawn_blocking(move || {
             let name = entry.name().to_owned();
-            WorkflowDefinition::restore(entry, |file| parse(file, &name))
+            WorkflowDefinition::restore(entry, |file| parse(file, &name, &origins))
         })
         .await
         .map_err(|error| WorkflowError::technical(error.to_string()))
@@ -69,7 +69,7 @@ fn io_error(error: std::io::Error) -> WorkflowError {
     WorkflowError::technical(error.to_string())
 }
 
-fn parse(file: &DefinitionFile, name: &str) -> ParsedDefinition {
+fn parse(file: &DefinitionFile, name: &str, origins: &DefinitionOrigins) -> ParsedDefinition {
     let path = file.file().location();
     let source = match std::fs::read_to_string(&path) {
         Ok(source) => source,
@@ -92,7 +92,8 @@ fn parse(file: &DefinitionFile, name: &str) -> ParsedDefinition {
         WorkflowSourceFormat::Yaml => {
             super::diagnostics::diagnose_workflow_source(&source, Some(name))
         }
-        WorkflowSourceFormat::Lua => super::diagnostics::diagnose_lua_workflow_source(
+        WorkflowSourceFormat::Lua => super::diagnostics::diagnose_layered_lua_workflow_source(
+            origins,
             file.file().relative_path(),
             &source,
             path.parent().expect("definition directory"),

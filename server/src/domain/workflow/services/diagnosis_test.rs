@@ -10,7 +10,7 @@ use crate::domain::workflow::{
 fn test_ファセット診断_同梱情報と不正な変数の診断に参照欄の種類と対象ファイルを付ける() {
     // Given
     let origins = DefinitionOrigins::new(WorkflowDirectory::new("/user".into()), "/builtin".into());
-    let [user, builtin] = origins.directories();
+    let [user, builtin]: [_; 2] = origins.directories().try_into().unwrap();
     let catalog = WorkflowCatalog::new(vec![user.child("sample.yml").unwrap()]);
     let path = FacetPath::new("facets/policies/coding.md").unwrap();
     let file = builtin.facet(&path);
@@ -42,6 +42,8 @@ fn test_ファセット診断_同梱情報と不正な変数の診断に参照�
     // When
     let result = report(
         &WorkflowDiagnosticsTarget::AppliedConfigDirectory,
+        &origins,
+        false,
         &catalog,
         &definitions,
         &facets,
@@ -68,7 +70,7 @@ fn test_ファセット診断_同梱情報と不正な変数の診断に参照�
 fn test_診断対象_隠れた同梱定義の重複はアプリだけで数える() {
     // Given
     let origins = DefinitionOrigins::new(WorkflowDirectory::new("/user".into()), "/builtin".into());
-    let [user, builtin] = origins.directories();
+    let [user, builtin]: [_; 2] = origins.directories().try_into().unwrap();
     let catalog = WorkflowCatalog::new(vec![
         user.child("sample.yml").unwrap(),
         builtin.child("sample.yml").unwrap(),
@@ -90,12 +92,16 @@ fn test_診断対象_隠れた同梱定義の重複はアプリだけで数え�
     // When
     let applied = report(
         &WorkflowDiagnosticsTarget::AppliedConfigDirectory,
+        &origins,
+        false,
         &catalog,
         &definitions,
         &facets,
     );
     let specified = report(
         &WorkflowDiagnosticsTarget::Directory(DiagnosticsDirectory::new("/user".into()).unwrap()),
+        &origins,
+        false,
         &catalog,
         &definitions,
         &facets,
@@ -110,4 +116,38 @@ fn test_診断対象_隠れた同梱定義の重複はアプリだけで数え�
     assert_eq!(applied.total().error_count, 2);
     assert_eq!(specified.workflows[1].summary.error_count, 0);
     assert!(specified.items.is_empty());
+}
+
+#[test]
+fn test_信用の診断_読まない層があるときだけ理由を示す() {
+    use crate::domain::workflow::{ManagedWorktree, RepositoryTrust as Trust};
+    // Given
+    let base = DefinitionOrigins::new(WorkflowDirectory::new("/user".into()), "/builtin".into());
+    for (trust, present, infos) in [
+        (Trust::Undecided, true, 1),
+        (Trust::Declined, true, 1),
+        (Trust::Trusted, true, 0),
+        (Trust::Undecided, false, 0),
+    ] {
+        let tree = ManagedWorktree::new("/wt".into(), "/repo".into(), trust);
+        let origins = base.for_worktree(&tree);
+        let facets = FacetLocations::new(&origins, vec![])
+            .resolve(vec![])
+            .unwrap();
+        // When
+        let result = report(
+            &WorkflowDiagnosticsTarget::Worktree("/wt".into()),
+            &origins,
+            present,
+            &WorkflowCatalog::new(vec![]),
+            &[],
+            &facets,
+        );
+        // Then
+        assert_eq!(result.total().info_count, infos);
+        if infos == 1 {
+            assert_eq!(result.items[0].code, "WFI001");
+            assert_eq!(result.items[0].message,"リポジトリ '/repo' を信用していないため、'/wt/.releash' の定義とファセットを読んでいません");
+        }
+    }
 }
