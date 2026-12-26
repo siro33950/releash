@@ -12,6 +12,31 @@ private actor Calls {
 
 final class CLITests: XCTestCase {
 
+  func testDiscoveryRejectsReplacedServerOnStartupAndReconnect() async throws {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let status = try JSONSerialization.data(withJSONObject: [
+      "running": true, "compatibility": "compatible", "discovery_file": file.path,
+      "server": ["daemonId": "original", "pid": 1, "processStartedAt": 1],
+      "connection": ["port": 12345],
+    ])
+    let cli = CLI(
+      executable: URL(fileURLWithPath: "/bundled/releash"),
+      run: { _, _ in status })
+    for startIfMissing in [true, false] {
+      try Data(
+        #"{"port":12345,"token":"other","daemon_id":"replacement","pid":1,"process_started_at":"1"}"#
+          .utf8
+      ).write(to: file)
+      do {
+        _ = try await cli.discoverWithStatus(startIfMissing: startIfMissing)
+        XCTFail("別のサーバに接続しました")
+      } catch {
+        XCTAssertTrue(error.localizedDescription.contains("接続先が変わりました"))
+      }
+    }
+  }
+
   func testRecoveryDoesNotStartServer() async {
     let calls = Calls()
     let cli = CLI(

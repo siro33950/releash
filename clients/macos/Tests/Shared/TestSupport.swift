@@ -92,6 +92,19 @@ final class TestHTTPClient: HTTPClientInterface {
       forName: fileLayoutDefaultsName)
   }
 
+  func serverStatus(releaseCompatibility: String = "compatible") throws -> Data {
+    try Data(
+      #"{"port":12345,"token":"operator-test","daemon_id":"test","pid":1,"process_started_at":"1"}"#
+        .utf8
+    ).write(to: discoveryFile)
+    return try JSONSerialization.data(withJSONObject: [
+      "running": true, "compatibility": "compatible", "release_compatibility": releaseCompatibility,
+      "discovery_file": discoveryFile.path,
+      "server": ["daemonId": "test", "pid": 1, "processStartedAt": 1],
+      "connection": ["port": 12345],
+    ])
+  }
+
   func unary(
     request: HTTPRequest<Data?>,
     onMetrics: @escaping @Sendable (HTTPMetrics) -> Void,
@@ -521,14 +534,7 @@ func testThreadExcerpts(
 }
 
 @MainActor func testModel(_ http: TestHTTPClient) async throws -> AppModel {
-  try Data(
-    #"{"port":12345,"token":"operator-test","daemon_id":"test","pid":1,"process_started_at":"1"}"#
-      .utf8
-  ).write(to: http.discoveryFile)
-  let status = try JSONSerialization.data(withJSONObject: [
-    "running": true, "compatibility": "compatible", "release_compatibility": "compatible",
-    "discovery_file": http.discoveryFile.path,
-  ])
+  let status = try http.serverStatus()
   let model = AppModel(
     cli: CLI(
       executable: URL(fileURLWithPath: "/test/releash"),

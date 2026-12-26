@@ -123,7 +123,7 @@ pub async fn start_resolved(
     let mut child = command.spawn()?;
     let deadline = tokio::time::Instant::now() + timeout("min_connect_timeout_ms");
     loop {
-        if let Some(discovery) = running(&data_dir.path)? {
+        if let Some(discovery) = running(&data_dir.path)?.filter(|d| Some(d.pid) == child.id()) {
             tokio::spawn(async move {
                 let _ = child.wait().await;
             });

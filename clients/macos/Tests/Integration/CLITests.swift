@@ -43,6 +43,8 @@ final class CLITests: IntegrationTestCase {
         if args == ["server", "start", "--json"] { return Data() }
         return try JSONSerialization.data(withJSONObject: [
           "running": count > 1, "compatibility": "compatible", "discovery_file": file.path,
+          "server": ["daemonId": "daemon", "pid": 1, "processStartedAt": 1],
+          "connection": ["port": 12345],
         ])
       })
     let (discovery, _) = try await cli.discoverWithStatus(startIfMissing: true)

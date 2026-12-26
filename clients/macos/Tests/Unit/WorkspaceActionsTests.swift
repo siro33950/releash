@@ -61,7 +61,9 @@ final class WorkspaceActionsTests: XCTestCase {
         state.deferSave = false
         return callback
       })
-    let saved = try http.state.withLock { try XCTUnwrap($0.layouts["/repo/a"]).serializedData() }
+    let layout = try http.state.withLock { try XCTUnwrap($0.layouts["/repo/a"]) }
+    let saved = try Releash_Client_V1_SaveWorkspaceStateResponse.with { $0.state = layout }
+      .serializedData()
     release(
       HTTPResponse(
         code: .ok, headers: ["content-type": ["application/proto"]], message: saved, trailers: [:],

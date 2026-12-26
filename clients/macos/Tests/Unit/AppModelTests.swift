@@ -561,9 +561,7 @@ extension AppModelTests {
     let calls = Mutex<[String]>([])
     let fail = Mutex(true)
     let started = Mutex(false)
-    let status = try JSONSerialization.data(withJSONObject: [
-      "running": true, "compatibility": "compatible", "discovery_file": http.discoveryFile.path,
-    ])
+    let status = try http.serverStatus()
     let model = AppModel(
       cli: CLI(
         executable: URL(fileURLWithPath: "/test/releash"),
@@ -1007,14 +1005,7 @@ extension AppModelTests {
 extension AppModelTests {
   @MainActor func testRestartReconnectsWithCLIAndDropsPreviousUsage() async throws {
     let http = TestHTTPClient()
-    try Data(
-      #"{"port":12345,"token":"operator-test","daemon_id":"test","pid":1,"process_started_at":"1"}"#
-        .utf8
-    ).write(to: http.discoveryFile)
-    let status = try JSONSerialization.data(withJSONObject: [
-      "running": true, "compatibility": "compatible", "release_compatibility": "server_older",
-      "discovery_file": http.discoveryFile.path,
-    ])
+    let status = try http.serverStatus(releaseCompatibility: "server_older")
     let calls = Mutex<[[String]]>([])
     let model = AppModel(
       cli: CLI(
