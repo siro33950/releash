@@ -56,7 +56,7 @@ releash status [--json]
 
 クライアントの release・protocol、data dir、サーバの稼働状態を表示します。稼働中は `GetServerInfo` の daemon_id・pid・起動時刻・release・protocol・capabilities・serving status、起動からの秒数、互換性の判定も表示します。未起動や古い発見ファイルの場合、または protocol に互換性が無い場合も終了コードは 0 です。壊れた発見ファイルや接続・照合の失敗は終了コード 1 です。
 
-`--json` の項目は `client`（release・protocol）、`data_dir`、`running`、`server`（ServerInfo の camelCase の項目）、`uptime_seconds`、`compatibility`（`compatible` / `server_older` / `client_older`）、`guidance`、`connection`（host・port）、`discovery_file`（token を持つ発見ファイルのパス）です。未起動時は `server`・`uptime_seconds`・`compatibility`・`guidance`・`connection` が null になります。token の値は出しません。項目を追加しても、既存項目の名前と意味は維持します。
+`--json` の項目は `client`（release・protocol）、`data_dir`、`running`、`server`（`GetServerInfoResponse` の camelCase の項目）、`uptime_seconds`、`compatibility`（`compatible` / `server_older` / `client_older`）、`guidance`、`connection`（host・port）、`discovery_file`（token を持つ発見ファイルのパス）です。未起動時は `server`・`uptime_seconds`・`compatibility`・`guidance`・`connection` が null になります。token の値は出しません。項目を追加しても、既存項目の名前と意味は維持します。
 
 `--json` には `startup_guidance` も含まれます。
 未起動時は起動と再試行の案内文、稼働中は null です。

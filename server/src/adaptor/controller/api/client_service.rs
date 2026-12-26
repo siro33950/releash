@@ -1,10 +1,10 @@
 async fn get_server_info<'a>(
     &'a self,
     _ctx: connectrpc::RequestContext,
-    _request: connectrpc::ServiceRequest<'_, rpc::Unit>,
-) -> connectrpc::ServiceResult<impl connectrpc::Encodable<rpc::ServerInfo> + Send + use<'a>> {
+    _request: connectrpc::ServiceRequest<'_, rpc::GetServerInfoRequest>,
+) -> connectrpc::ServiceResult<impl connectrpc::Encodable<rpc::GetServerInfoResponse> + Send + use<'a>> {
     let info = crate::adaptor::presenter::daemon::server_info(self.daemon.info().await);
-    connectrpc::Response::ok(to_rpc::<rpc::ServerInfo>(&info)?)
+    connectrpc::Response::ok(to_rpc::<rpc::GetServerInfoResponse>(&info)?)
 }
 
 async fn open_state_stream(
@@ -13,7 +13,7 @@ async fn open_state_stream(
     request: connectrpc::ServiceRequest<'_, rpc::OpenStateStreamRequest>,
 ) -> connectrpc::ServiceResult<
     connectrpc::ServiceStream<
-        impl connectrpc::Encodable<rpc::StateSubscriptionEvent> + Send + use<>,
+        impl connectrpc::Encodable<rpc::OpenStateStreamResponse> + Send + use<>,
     >,
 > {
     let request: wire::OpenStateStreamRequest = to_wire(&request.to_owned_message())?;
@@ -33,7 +33,7 @@ async fn start_state_subscription<'a>(
     &'a self,
     _ctx: connectrpc::RequestContext,
     request: connectrpc::ServiceRequest<'_, rpc::StartStateSubscriptionRequest>,
-) -> connectrpc::ServiceResult<impl connectrpc::Encodable<rpc::Unit> + Send + use<'a>> {
+) -> connectrpc::ServiceResult<impl connectrpc::Encodable<rpc::StartStateSubscriptionResponse> + Send + use<'a>> {
     let request: wire::StartStateSubscriptionRequest = to_wire(&request.to_owned_message())?;
     if !crate::adaptor::controller::api::client_stream::valid_subscription_id(&request.subscription_id) {
         return Err(crate::adaptor::presenter::connect::classified_error(
@@ -49,27 +49,27 @@ async fn start_state_subscription<'a>(
         .start_subscription(&request.client_id, &target, &request.subscription_id)
         .await
         .map_err(crate::adaptor::presenter::connect::classified_error)?;
-    connectrpc::Response::ok(rpc::Unit::default())
+    connectrpc::Response::ok(rpc::StartStateSubscriptionResponse::default())
 }
 
 async fn stop_state_subscription<'a>(
     &'a self,
     _ctx: connectrpc::RequestContext,
     request: connectrpc::ServiceRequest<'_, rpc::StopStateSubscriptionRequest>,
-) -> connectrpc::ServiceResult<impl connectrpc::Encodable<rpc::Unit> + Send + use<'a>> {
+) -> connectrpc::ServiceResult<impl connectrpc::Encodable<rpc::StopStateSubscriptionResponse> + Send + use<'a>> {
     let request: wire::StopStateSubscriptionRequest = to_wire(&request.to_owned_message())?;
     self.subscriptions()?
         .stop_subscription(&request.subscription_id)
         .await
         .map_err(crate::adaptor::presenter::connect::classified_error)?;
-    connectrpc::Response::ok(rpc::Unit::default())
+    connectrpc::Response::ok(rpc::StopStateSubscriptionResponse::default())
 }
 
 async fn report_terminal_processed<'a>(
     &'a self,
     _ctx: connectrpc::RequestContext,
     request: connectrpc::ServiceRequest<'_, rpc::ReportTerminalProcessedRequest>,
-) -> connectrpc::ServiceResult<impl connectrpc::Encodable<rpc::Unit> + Send + use<'a>> {
+) -> connectrpc::ServiceResult<impl connectrpc::Encodable<rpc::ReportTerminalProcessedResponse> + Send + use<'a>> {
     let request: wire::ReportTerminalProcessedRequest = to_wire(&request.to_owned_message())?;
     if request.units as usize != crate::adaptor::presenter::terminal_subscription::TerminalSubscriptionPresenter::report_units() {
         return Err(crate::adaptor::presenter::connect::classified_error(
@@ -81,7 +81,7 @@ async fn report_terminal_processed<'a>(
     self.subscriptions()?
         .terminal_processed(&request.subscription_id, request.units as usize)
         .map_err(crate::adaptor::presenter::connect::classified_error)?;
-    connectrpc::Response::ok(rpc::Unit::default())
+    connectrpc::Response::ok(rpc::ReportTerminalProcessedResponse::default())
 }
 
 async fn receive_provider_signal<'a>(
@@ -90,7 +90,11 @@ async fn receive_provider_signal<'a>(
 ) -> connectrpc::ServiceResult<impl connectrpc::Encodable<rpc::ReceiveProviderSignalResponse> + Send + use<'a>> {
     let request: wire::ReceiveProviderSignalRequest = to_wire(&request.to_owned_message())?;
     super::provider_signal::validate_payload(&request.payload)?;
-    let provider = request.provider.and_then(|provider| provider.value).and_then(|value| wire::agent_session_provider_dto::Value::try_from(value).ok()).ok_or_else(|| crate::adaptor::presenter::connect::invalid_request("Invalid provider"))?;
+    let provider = request.provider
+        .and_then(|provider| provider.value)
+        .and_then(|value| wire::agent_session_provider_dto::Value::try_from(value).ok())
+        .filter(|value| *value != wire::agent_session_provider_dto::Value::Unspecified)
+        .ok_or_else(|| crate::adaptor::presenter::connect::invalid_request("Invalid provider"))?;
     let (provider, slot, scope) = super::provider_signal::ingress_context(provider, &request.slot_id, &request.agent_session_id).map_err(|error| crate::adaptor::presenter::connect::invalid_request(error.to_string()))?;
     let ingress = self.provider_lifecycle.as_ref().ok_or_else(|| crate::adaptor::presenter::connect::classified_error(crate::adaptor::presenter::error::AppError::unavailable("Provider lifecycle unavailable")))?.clone();
     let result = crate::adaptor::controller::api::client::owned_ingress(ctx.deadline(), async move {
@@ -107,7 +111,7 @@ async fn receive_provider_signal<'a>(
 async fn receive_provider_usage<'a>(
     &'a self, ctx: connectrpc::RequestContext,
     request: connectrpc::ServiceRequest<'_, rpc::ReceiveProviderUsageRequest>,
-) -> connectrpc::ServiceResult<impl connectrpc::Encodable<rpc::Unit> + Send + use<'a>> {
+) -> connectrpc::ServiceResult<impl connectrpc::Encodable<rpc::ReceiveProviderUsageResponse> + Send + use<'a>> {
     let request: wire::ReceiveProviderUsageRequest = to_wire(&request.to_owned_message())?;
     super::provider_signal::validate_payload(&request.payload)?;
     let (_, slot, scope) = super::provider_signal::ingress_context(crate::domain::provider_lifecycle::ProviderKind::Claude, &request.slot_id, &request.agent_session_id).map_err(|error| crate::adaptor::presenter::connect::invalid_request(error.to_string()))?;
@@ -116,5 +120,5 @@ async fn receive_provider_usage<'a>(
         let result = lifecycle.receive_usage(&slot, &request.capability, &request.binding_id, &scope, &request.payload).await;
         crate::adaptor::presenter::provider_lifecycle_response::usage_result(result)
     }).await?;
-    connectrpc::Response::ok(rpc::Unit::default())
+    connectrpc::Response::ok(rpc::ReceiveProviderUsageResponse::default())
 }

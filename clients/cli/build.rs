@@ -9,10 +9,10 @@ fn main() {
     config.boxed(".releash.client.v1.PullRequestSnapshot.branch_pull_request.present");
     config.file_descriptor_set_path(directory.join("client_descriptor.bin"));
     config
-        .compile_protos(&[proto.join("client.proto")], &[proto])
+        .compile_protos(&[proto.join("releash/client/v1/client.proto")], &[proto])
         .expect("client protocol");
     connectrpc_build::Config::new()
-        .files(&["client.proto"])
+        .files(&["releash/client/v1/client.proto"])
         .descriptor_set(directory.join("client_descriptor.bin"))
         .out_dir(directory.join("connect"))
         .include_file("mod.rs")

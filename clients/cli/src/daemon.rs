@@ -50,11 +50,11 @@ pub fn client(discovery: &LocalApiDiscovery, token: &str) -> rpc::ClientServiceC
 pub async fn server_info(
     discovery: &LocalApiDiscovery,
     token: &str,
-) -> Result<wire::ServerInfo, DaemonError> {
+) -> Result<wire::GetServerInfoResponse, DaemonError> {
     let response = client(discovery, token)
-        .get_server_info(rpc::Unit::default())
+        .get_server_info(rpc::GetServerInfoRequest::default())
         .await?;
-    let info = <wire::ServerInfo as prost::Message>::decode(
+    let info = <wire::GetServerInfoResponse as prost::Message>::decode(
         buffa::Message::encode_to_vec(&response.into_owned()).as_slice(),
     )
     .map_err(|error| connectrpc::ConnectError::internal(error.to_string()))?;

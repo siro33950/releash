@@ -18,7 +18,7 @@ pub(crate) enum ServerSubcommand {
 pub async fn status(dir: &Path, machine: bool) -> Result<String, ConnectError> {
     let discovery = daemon::running(dir).map_err(daemon_error)?;
     struct RunningStatus {
-        info: crate::wire::ServerInfo,
+        info: crate::wire::GetServerInfoResponse,
         compatibility: Compatibility,
         uptime: u64,
         release_compatibility: Option<Compatibility>,
@@ -36,8 +36,9 @@ pub async fn status(dir: &Path, machine: bool) -> Result<String, ConnectError> {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|now| now.as_secs().saturating_sub(info.process_started_at))
                 .map_err(|error| ConnectError::internal(error.to_string()))?;
-            let mut server = crate::json::from_message("releash.client.v1.ServerInfo", &info)
-                .map_err(ConnectError::internal)?;
+            let mut server =
+                crate::json::from_message("releash.client.v1.GetServerInfoResponse", &info)
+                    .map_err(ConnectError::internal)?;
             server["protocol"] = json!(info.protocol);
             Some(RunningStatus {
                 info,

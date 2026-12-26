@@ -205,7 +205,7 @@ final class Fixture: Sendable {
       try await waitForState(target: "workspaces") { payload in
         guard case .workspaces(let workspaces) = payload.value else { return false }
         return Self.hasRunningWorkflow(
-          workspaces, repository: repository.path, executionID: execution.value)
+          workspaces, repository: repository.path, executionID: execution.executionID)
       }
     }
     for content in threads {

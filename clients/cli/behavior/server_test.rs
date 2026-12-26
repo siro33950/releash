@@ -124,6 +124,8 @@ fn test_cli_起動後も独立して稼働し重複起動せず再起動して�
     // When
     let status = json(run(root, &["status", "--json"]));
     // Then
+    assert_eq!(status["client"]["protocol"], 2);
+    assert_eq!(status["server"]["protocol"], 2);
     assert_eq!(status["release_compatibility"], "compatible");
     assert_eq!(status["server"]["daemonId"], first["daemon_id"]);
     assert_eq!(

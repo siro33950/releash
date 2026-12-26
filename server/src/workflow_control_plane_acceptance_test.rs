@@ -1,6 +1,20 @@
 use super::*;
 
 #[test]
+fn test_実行開始応答_実行idが欠けているか文字列でない場合は拒否する() {
+    // Given
+    for body in [
+        serde_json::json!({}),
+        serde_json::json!({"executionId": 42}),
+    ] {
+        // When
+        let result = serde_json::from_value::<StartWorkflowResponse>(body);
+        // Then
+        assert!(result.is_err());
+    }
+}
+
+#[test]
 fn test_実行状態受信_node状態を変換できる() {
     // Given
     for (status, expected) in [

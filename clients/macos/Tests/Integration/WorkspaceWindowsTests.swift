@@ -226,7 +226,7 @@ final class WorkspaceWindowsTests: IntegrationTestCase {
       XCTAssertEqual(delegate.applicationShouldTerminate(NSApp), .terminateLater)
       XCTAssertTrue(replies.isEmpty)
       if outcome == "timeout" { try await eventually { replies == [true] } }
-      let allowed = Releash_Client_V1_LoginRegistrationResult.with { $0.status = .allowed }
+      let allowed = Releash_Client_V1_CheckLoginRegistrationResponse.with { $0.status = .allowed }
       completion(
         HTTPResponse(
           code: outcome == "failure" ? .internalError : .ok,

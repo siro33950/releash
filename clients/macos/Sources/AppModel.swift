@@ -76,7 +76,7 @@ import SwiftProtobuf
   var providerUsage: [Releash_Client_V1_ProviderUsageEntry] = []
   var hookHealth = Releash_Client_V1_ProviderHookHealthSnapshot()
   var hookSubscriptionFailure: String?
-  var daemonInfo: Releash_Client_V1_ServerInfo?
+  var daemonInfo: Releash_Client_V1_GetServerInfoResponse?
   var releaseCompatibility: String?
   var serverOperation = false
   var providers: [Releash_Client_V1_AgentSessionProviderDto] = []
@@ -584,7 +584,7 @@ import SwiftProtobuf
         do {
           let saved = try await client.saveWorkspaceState(request: request, headers: headers)
             .result.get()
-          etags[path] = saved.etag
+          etags[path] = saved.state.etag
           saveFailures.removeValue(forKey: path)
         } catch let error as ConnectError where error.code == .aborted {
           saveFailures[path] = error
@@ -815,9 +815,9 @@ extension AppModel {
     request.rows = UIStyle.terminalRows
     request.cols = UIStyle.terminalColumns
     request.callerRequestID = UUID().uuidString
-    let selection = try await client.createAgentSession(request: request, headers: headers).result
+    let response = try await client.createAgentSession(request: request, headers: headers).result
       .get()
-    openSession(selection, path: path)
+    openSession(response.selection, path: path)
   }
 
   func decideRepositoryTrust(_ path: String, trusted: Bool) async throws {
@@ -834,7 +834,7 @@ extension AppModel {
     request.workflowName = name
     request.worktreePath = path
     let execution = try await client.startWorkflow(request: request, headers: headers).result.get()
-    pendingRoots[path] = execution.value
+    pendingRoots[path] = execution.executionID
     openPendingRoot()
   }
 

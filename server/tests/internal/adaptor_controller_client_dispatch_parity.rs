@@ -127,8 +127,8 @@ pub async fn test_クライアントrpc_期限切れで処理を止め要求枠�
                 resume.acquire().await.unwrap().forget();
                 completed.add_permits(1);
                 Ok(wire::command_result::Command::StartWorkflow(
-                    wire::ResultString {
-                        value: Some("done".into()),
+                    wire::StartWorkflowResponse {
+                        execution_id: "done".into(),
                     },
                 ))
             })
@@ -187,7 +187,7 @@ pub async fn test_クライアントrpc_期限切れで処理を止め要求枠�
         .await
         .unwrap();
     // Then
-    assert_eq!(result.into_owned().value.as_deref(), Some("done"));
+    assert_eq!(result.into_owned().execution_id, "done");
     assert_eq!(completed.available_permits(), 1);
     server.abort();
 }
@@ -589,6 +589,7 @@ pub async fn test_workspace保存_connectで保存した項目を再起動後に
     )
     .await
     .unwrap();
+    let saved = &saved["state"];
     assert_eq!(saved["etag"], json!("1"));
     assert_eq!(saved["version"], json!(1));
     drop(client);
@@ -749,7 +750,11 @@ fn make_client_dependencies() -> (
 
 #[tokio::test]
 pub async fn test_行threadの側_protoと保存復元で前後の側を保持する() {
-    for side in ["deletions", "additions"] {
+    use releashd::test_support::integration::client_protocol::wire::review_line_side_dto::Value as Side;
+    for (side, expected) in [
+        ("deletions", Side::Deletions),
+        ("additions", Side::Additions),
+    ] {
         // Given
         let (app, dispatch) = parity_app();
         let args = json!({"worktreeName":"repository","filePath":"file.rs","lineNumber":2,"endLine":3,
@@ -763,8 +768,8 @@ pub async fn test_行threadの側_protoと保存復元で前後の側を保持�
             })
             .unwrap();
         // Then
-        assert_eq!(result["target"]["side"], side);
-        assert_eq!(result["target"]["endSide"], side);
+        assert_eq!(result["thread"]["target"]["side"], side);
+        assert_eq!(result["thread"]["target"]["endSide"], side);
         let threads = app
             .client
             .review_comment_usecase
@@ -781,10 +786,7 @@ pub async fn test_行threadの側_protoと保存復元で前後の側を保持�
             .unwrap()
             .target
             .unwrap();
-        assert_eq!(
-            target.side.unwrap().value,
-            Some(if side == "deletions" { 1 } else { 0 })
-        );
+        assert_eq!(target.side.unwrap().value, Some(expected as i32));
         assert_eq!(target.line_number, Some(2));
         assert_eq!(target.end_line, Some(3));
     }

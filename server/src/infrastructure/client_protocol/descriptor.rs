@@ -24,13 +24,10 @@ pub fn client_service() -> prost_reflect::ServiceDescriptor {
         .expect("ClientService descriptor")
 }
 
+/// このサーバの protocol を返す。`ClientService` を定義する proto の file option `protocol` の値である。
 pub fn protocol() -> u32 {
-    client_service()
-        .parent_file()
-        .package_name()
-        .rsplit('.')
-        .next()
-        .and_then(|version| version.strip_prefix('v'))
-        .and_then(|version| version.parse().ok())
-        .expect("versioned protocol package")
+    option(&client_service().parent_file().options(), "protocol")
+        .as_u32()
+        .filter(|version| *version != 0)
+        .expect("nonzero protocol file option")
 }

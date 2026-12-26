@@ -62,8 +62,8 @@ pub async fn snapshot(
                 .message()
                 .await?
                 .ok_or_else(|| ConnectError::unavailable("State stream ended"))?;
-            let event: wire::StateSubscriptionEvent = to_wire(&message.to_owned_message())?;
-            use wire::state_subscription_event::Event;
+            let event: wire::OpenStateStreamResponse = to_wire(&message.to_owned_message())?;
+            use wire::open_state_stream_response::Event;
             match event.event {
                 Some(Event::Ready(_)) => {
                     client

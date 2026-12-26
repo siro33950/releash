@@ -50,7 +50,7 @@ async fn subscribe_state(socket: &Socket, target: &str, args: Vec<String>) -> St
         .await
         .unwrap();
     stream
-        .message::<rpc::StateSubscriptionEvent>()
+        .message::<rpc::OpenStateStreamResponse>()
         .await
         .unwrap();
     socket
@@ -69,15 +69,15 @@ async fn subscribe_state(socket: &Socket, target: &str, args: Vec<String>) -> St
         |mut stream| async move {
             loop {
                 let item = stream
-                    .message::<rpc::StateSubscriptionEvent>()
+                    .message::<rpc::OpenStateStreamResponse>()
                     .await
                     .unwrap()?
                     .to_owned_message();
-                let event: wire::StateSubscriptionEvent = to_wire(&item).unwrap();
+                let event: wire::OpenStateStreamResponse = to_wire(&item).unwrap();
                 let payload = match event.event {
-                    Some(wire::state_subscription_event::Event::Snapshot(value)) => Some(value),
-                    Some(wire::state_subscription_event::Event::Change(value)) => value.payload,
-                    Some(wire::state_subscription_event::Event::Failure(error)) => {
+                    Some(wire::open_state_stream_response::Event::Snapshot(value)) => Some(value),
+                    Some(wire::open_state_stream_response::Event::Change(value)) => value.payload,
+                    Some(wire::open_state_stream_response::Event::Failure(error)) => {
                         panic!(
                             "state subscription failed: {} ({})",
                             error.message, error.code
@@ -257,7 +257,7 @@ async fn connect(discovery: &Value) -> (Socket, String) {
     );
     let client = rpc::ClientServiceClient::new(HttpClient::plaintext(), config);
     let info = client
-        .get_server_info(rpc::Unit::default())
+        .get_server_info(rpc::GetServerInfoRequest::default())
         .await
         .unwrap()
         .into_owned();
@@ -273,7 +273,7 @@ async fn connect(discovery: &Value) -> (Socket, String) {
             .parse::<u64>()
             .unwrap()
     );
-    assert_eq!(info.protocol, 1);
+    assert_eq!(info.protocol, 2);
     assert!(info.capabilities.is_empty());
     assert_eq!(info.serving_status, rpc::ServingStatus::Serving);
     (Socket { client }, info.daemon_id)
@@ -632,7 +632,7 @@ async fn test_daemon本番配線_repository一覧が購読へ配信される() {
         .await
         .unwrap();
     states
-        .message::<rpc::StateSubscriptionEvent>()
+        .message::<rpc::OpenStateStreamResponse>()
         .await
         .unwrap()
         .unwrap();
@@ -646,9 +646,9 @@ async fn test_daemon本番配線_repository一覧が購読へ配信される() {
         })
         .await
         .unwrap();
-    let initial: wire::StateSubscriptionEvent = to_wire(
+    let initial: wire::OpenStateStreamResponse = to_wire(
         &states
-            .message::<rpc::StateSubscriptionEvent>()
+            .message::<rpc::OpenStateStreamResponse>()
             .await
             .unwrap()
             .unwrap()
@@ -657,10 +657,10 @@ async fn test_daemon本番配線_repository一覧が購読へ配信される() {
     .unwrap();
     assert!(matches!(
         initial.event,
-        Some(wire::state_subscription_event::Event::Snapshot(_))
+        Some(wire::open_state_stream_response::Event::Snapshot(_))
     ));
     states
-        .message::<rpc::StateSubscriptionEvent>()
+        .message::<rpc::OpenStateStreamResponse>()
         .await
         .unwrap()
         .unwrap();
@@ -676,16 +676,16 @@ async fn test_daemon本番配線_repository一覧が購読へ配信される() {
     // Then
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let event: wire::StateSubscriptionEvent = to_wire(
+            let event: wire::OpenStateStreamResponse = to_wire(
                 &states
-                    .message::<rpc::StateSubscriptionEvent>()
+                    .message::<rpc::OpenStateStreamResponse>()
                     .await
                     .unwrap()
                     .unwrap()
                     .to_owned_message(),
             )
             .unwrap();
-            let Some(wire::state_subscription_event::Event::Change(change)) = event.event else {
+            let Some(wire::open_state_stream_response::Event::Change(change)) = event.event else {
                 continue;
             };
             let Some(wire::state_payload::Value::Workspaces(list)) = change.payload.unwrap().value
@@ -709,7 +709,7 @@ async fn test_daemon本番配線_repository一覧が購読へ配信される() {
     let wire::command_result::Command::AddRepoPath(added) = result else {
         panic!("add repo result");
     };
-    assert_eq!(added.value, Some(true));
+    assert!(added.added);
     let workflows = directory.path().join(".releash");
     assert!(!legacy.exists());
     assert!(!workflows.join(".releash").exists());
@@ -845,6 +845,7 @@ async fn test_daemon本番配線_状態を購読へ配信する() {
         std::fs::read_to_string(provider_data_dir).unwrap(),
         root.to_string_lossy()
     );
+    let selected = selected.selection.unwrap();
     let selected_node_id = selected.node_id.unwrap();
     assert_eq!(
         selected.agent_session_id.as_deref(),
@@ -940,7 +941,7 @@ async fn test_daemon本番配線_状態を購読へ配信する() {
     let wire::command_result::Command::StartWorkflow(workflow) = workflow_result else {
         panic!("workflow start result");
     };
-    let execution_id = workflow.value.unwrap();
+    let execution_id = workflow.execution_id;
     expect_workspace(&mut states, "workflow start", |value| worktree_state(value, worktree).snapshot.as_ref().unwrap().nodes.as_ref().unwrap().items.iter().any(|item| matches!(&item.variant, Some(wire::workspace_tree_item::Variant::Node(node)) if node.id.as_deref() == Some(&execution_id) && node.title.as_deref() == Some("push-smoke")))).await;
 
     let mut execution =
@@ -1251,7 +1252,7 @@ async fn test_daemon本番配線_状態を購読へ配信する() {
     let wire::command_result::Command::CreateWorktrees(created) = created else {
         panic!("worktree creation result")
     };
-    let linked = created.items.into_iter().next().unwrap();
+    let linked = created.paths.into_iter().next().unwrap();
     expect_workspace(&mut states, "first linked worktree creation", |value| {
         any_branch(value, |branch| {
             branch.name.as_deref() == Some("pushed-branch")
@@ -1389,7 +1390,7 @@ async fn test_親ui終了_stdinを閉じてもdaemonとterminalが動き続け�
     }
     socket
         .client
-        .get_server_info(rpc::Unit::default())
+        .get_server_info(rpc::GetServerInfoRequest::default())
         .await
         .unwrap();
     quit(&mut daemon, &mut socket).await;
@@ -1462,7 +1463,7 @@ async fn test_connect提出_worktreeなしで待機中nodeにartifactを記録�
     let wire::command_result::Command::StartWorkflow(started) = started else {
         panic!("workflow start");
     };
-    let execution_id = started.value.unwrap();
+    let execution_id = started.execution_id;
     let mut execution =
         subscribe_state(&socket, "workflow-execution", vec![execution_id.clone()]).await;
     let state = expect_state(&mut execution, "artifact waiting session", |value| matches!(value, wire::state_payload::Value::WorkflowExecution(snapshot) if snapshot.value.as_ref().is_some_and(|view| view.node_executions.as_ref().is_some_and(|nodes| nodes.items.iter().any(|node| node.session_id.is_some() && node.has_artifact == Some(false)))))).await;
@@ -1535,10 +1536,10 @@ async fn test_daemon状態購読_server_infoと一致し停止受理後にstoppi
     let (socket, _) = connect(&discovery).await;
     let response = socket
         .client
-        .get_server_info(rpc::Unit::default())
+        .get_server_info(rpc::GetServerInfoRequest::default())
         .await
         .unwrap();
-    let info: wire::ServerInfo = to_wire(&response.into_owned()).unwrap();
+    let info: wire::GetServerInfoResponse = to_wire(&response.into_owned()).unwrap();
     let eligibility = info.cli_installation.as_ref().unwrap();
     assert_eq!(
         eligibility.status,
@@ -1564,7 +1565,8 @@ async fn test_daemon状態購読_server_infoと一致し停止受理後にstoppi
         })
         .await
         .unwrap();
-    let registration: wire::LoginRegistrationResult = to_wire(&response.into_owned()).unwrap();
+    let registration: wire::CheckLoginRegistrationResponse =
+        to_wire(&response.into_owned()).unwrap();
     assert_eq!(
         registration.status,
         if cfg!(target_os = "macos") {
@@ -1581,7 +1583,8 @@ async fn test_daemon状態購読_server_infoと一致し停止受理後にstoppi
         })
         .await
         .unwrap();
-    let registration: wire::LoginRegistrationResult = to_wire(&response.into_owned()).unwrap();
+    let registration: wire::CheckLoginRegistrationResponse =
+        to_wire(&response.into_owned()).unwrap();
     assert_eq!(
         registration.status,
         wire::LoginRegistrationStatus::Allowed as i32
@@ -1686,6 +1689,7 @@ async fn test_履歴_B007_B020_ArchiveのSessionとWorkflowを時刻順に購読
         let wire::command_result::Command::CreateAgentSession(created) = created else {
             panic!("session creation")
         };
+        let created = created.selection.unwrap();
         let node = created.node_id.unwrap();
         request(
             &mut socket,
@@ -1723,7 +1727,7 @@ async fn test_履歴_B007_B020_ArchiveのSessionとWorkflowを時刻順に購読
     let wire::command_result::Command::StartWorkflow(started) = started else {
         panic!("workflow start")
     };
-    let workflow = started.value.unwrap();
+    let workflow = started.execution_id;
     let mut execution =
         subscribe_state(&socket, "workflow-execution", vec![workflow.clone()]).await;
     expect_state(&mut execution, "workflow waiting for approval", |value| {

@@ -236,7 +236,7 @@ impl StateSubscriptionDeps {
         id: String,
     ) -> Result<
         impl futures_util::Stream<
-                Item = Result<rpc::StateSubscriptionEvent, connectrpc::ConnectError>,
+                Item = Result<rpc::OpenStateStreamResponse, connectrpc::ConnectError>,
             > + Send
             + use<>,
         crate::usecase::state_subscription::SubscriptionError,

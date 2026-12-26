@@ -11,9 +11,9 @@ fn delayed_tab(session: wire::SessionTabSession) -> SessionTabSubscription {
         let payload = wire::StatePayload {
             value: Some(wire::state_payload::Value::SessionTab(tab)),
         };
-        crate::adaptor::presenter::connect_wire::to_rpc(&wire::StateSubscriptionEvent {
+        crate::adaptor::presenter::connect_wire::to_rpc(&wire::OpenStateStreamResponse {
             subscription_id: "agent".into(),
-            event: Some(wire::state_subscription_event::Event::Snapshot(payload)),
+            event: Some(wire::open_state_stream_response::Event::Snapshot(payload)),
         })
     })
     .chain(futures_util::stream::pending());
@@ -53,7 +53,7 @@ async fn test_会話の削除待ち_途中で配信が届いても開始から�
 }
 
 fn bookmark_then_change(session: Option<wire::SessionTabSession>) -> SessionTabSubscription {
-    use wire::state_subscription_event::Event;
+    use wire::open_state_stream_response::Event;
     let tab = wire::SessionTabSnapshot {
         session,
         node: None,
@@ -69,7 +69,7 @@ fn bookmark_then_change(session: Option<wire::SessionTabSession>) -> SessionTabS
     ];
     SessionTabSubscription(Box::pin(futures_util::stream::iter(
         events.into_iter().map(|event| {
-            crate::adaptor::presenter::connect_wire::to_rpc(&wire::StateSubscriptionEvent {
+            crate::adaptor::presenter::connect_wire::to_rpc(&wire::OpenStateStreamResponse {
                 subscription_id: "agent".into(),
                 event: Some(event),
             })

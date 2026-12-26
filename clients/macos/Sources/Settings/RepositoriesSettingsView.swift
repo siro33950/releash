@@ -196,7 +196,7 @@ struct RepositorySettingsView: View {
   var apiToken = "" { didSet { if apiToken != oldValue { validation = nil } } }
   var databaseID = "" { didSet { if databaseID != oldValue { validation = nil } } }
   var mapping = Releash_Client_V1_PropertyMappingView()
-  var validation: Releash_Client_V1_NotionValidationResultView?
+  var validation: Releash_Client_V1_ValidateNotionConfigResponse?
   var saving: Set<Field> = []
   @ObservationIgnored private var subscriptions: [UUID] = []
 
@@ -209,7 +209,7 @@ struct RepositorySettingsView: View {
     case .invalidDatabase: return "Database IDが不正です"
     case .networkError: return "ネットワークに接続できません"
     case .notConfigured: return "未設定です"
-    case .UNRECOGNIZED: return "接続テストの結果を確認できません"
+    case .unspecified, .UNRECOGNIZED: return "接続テストの結果を確認できません"
     case nil: return notion?.hasValue == true ? "保存済みです。接続テストでpropertyを選択できます" : "未設定です"
     }
   }

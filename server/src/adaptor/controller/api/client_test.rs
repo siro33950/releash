@@ -2,6 +2,109 @@ use super::*;
 use crate::adaptor::controller::api::test_helpers::*;
 use prost::Message;
 
+#[tokio::test]
+async fn test_サーバ情報取得_旧版の要求と応答で新しいprotocolを読める() {
+    use crate::adaptor::controller::client::dispatch::ClientCommandDispatch;
+    use crate::domain::daemon::{
+        DaemonIdentity, DaemonInfo, DaemonRepository, DaemonRequest, ServingStatus, StartupFailure,
+        StopAcceptance, StopRequest,
+    };
+    use tower::ServiceExt;
+
+    // Given
+    #[derive(prost::Message)]
+    struct ServerInfoV1 {
+        #[prost(string, tag = "3")]
+        release: String,
+        #[prost(string, tag = "5")]
+        daemon_id: String,
+        #[prost(uint32, tag = "6")]
+        pid: u32,
+        #[prost(uint64, tag = "7")]
+        process_started_at: u64,
+        #[prost(uint32, tag = "8")]
+        protocol: u32,
+        #[prost(string, repeated, tag = "9")]
+        capabilities: Vec<String>,
+        #[prost(int32, tag = "10")]
+        serving_status: i32,
+        #[prost(message, optional, tag = "11")]
+        cli_installation: Option<CliInstallationResultV1>,
+    }
+    #[derive(prost::Message)]
+    struct CliInstallationResultV1 {
+        #[prost(int32, tag = "1")]
+        status: i32,
+        #[prost(string, tag = "2")]
+        reason: String,
+    }
+
+    struct ServingDaemon;
+    #[async_trait::async_trait]
+    impl DaemonRepository for ServingDaemon {
+        async fn info(&self) -> DaemonInfo {
+            DaemonInfo {
+                identity: DaemonIdentity {
+                    daemon_id: "fixture".into(),
+                    pid: 42,
+                    process_started_at: 123,
+                },
+                release: "release".into(),
+                protocol: wire::descriptor::protocol(),
+                capabilities: ["review".into(), "workflow".into()].into(),
+                serving_status: ServingStatus::Serving,
+                cli_installation: Err("unknown location".into()),
+            }
+        }
+        async fn admits(&self, request: DaemonRequest) -> bool {
+            request == DaemonRequest::Status
+        }
+        async fn serve(&self) {
+            unreachable!()
+        }
+        async fn fail(&self, _: StartupFailure) {
+            unreachable!()
+        }
+        async fn stop(&self, _: StopRequest) -> StopAcceptance {
+            unreachable!()
+        }
+        async fn stopped(&self) {
+            unreachable!()
+        }
+    }
+    let daemon = Arc::new(ServingDaemon);
+    let dispatch = ClientCommandDispatch::new(
+        crate::usecase::daemon::DaemonUsecase::test_with_repository(daemon),
+    );
+    let app = router(
+        Some(crate::test_support::client_api_deps(Arc::new(dispatch))),
+        crate::adaptor::controller::daemon::default_timeout(),
+    );
+    let request = axum::http::Request::post("/releash.client.v1.ClientService/GetServerInfo")
+        .header("content-type", "application/proto")
+        .header("connect-protocol-version", "1")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    // When
+    let response = app.oneshot(request).await.unwrap();
+    // Then
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let info = ServerInfoV1::decode(body).unwrap();
+    assert_eq!(info.release, "release");
+    assert_eq!(info.daemon_id, "fixture");
+    assert_eq!(info.pid, 42);
+    assert_eq!(info.process_started_at, 123);
+    assert_eq!(info.protocol, 2);
+    assert_eq!(info.capabilities, ["review", "workflow"]);
+    assert_eq!(info.serving_status, 2);
+    let installation = info.cli_installation.unwrap();
+    assert_eq!(installation.status, 5);
+    assert_eq!(installation.reason, "unknown location");
+}
+
 #[test]
 fn test_拒否_構造化エラーで段と理由を返す() {
     // Given
@@ -205,7 +308,9 @@ mod restored_memory_tests {
                         .await
                     };
                     result.map_err(wire::CommandFailure::from)?;
-                    Ok(wire::command_result::Command::GitStage(wire::Unit {}))
+                    Ok(wire::command_result::Command::GitStage(
+                        wire::GitStageResponse {},
+                    ))
                 })
             }),
         );
@@ -281,7 +386,7 @@ mod restored_memory_tests {
                 Box::pin(async move {
                     signal.notified().await;
                     Ok(wire::command_result::Command::UpdateExternalEditor(
-                        wire::Unit {},
+                        wire::UpdateExternalEditorResponse {},
                     ))
                 })
             }),
@@ -1391,7 +1496,7 @@ async fn test_hookのconnect入口_生payloadを解釈し上限と権限と結�
         (payload.to_vec(), "operator", "capability", "permission_denied"),
     ] {
         let unsupported = bytes == br#"{"hook_event_name":"unknown","session_id":"provider-session"}"#;
-        let body = serde_json::json!({"provider":{"value":"claude"}, "slotId":"slot", "bindingId":"binding", "capability":capability, "agentSessionId":"session", "payload":base64::engine::general_purpose::STANDARD.encode(bytes)});
+        let body = serde_json::json!({"provider":{"value":"VALUE_CLAUDE"}, "slotId":"slot", "bindingId":"binding", "capability":capability, "agentSessionId":"session", "payload":base64::engine::general_purpose::STANDARD.encode(bytes)});
         let response = app.clone().oneshot(axum::http::Request::post("/releash.client.v1.ClientService/ReceiveProviderSignal").header("content-type","application/json").header("connect-protocol-version","1").header("authorization",format!("Bearer {token}")).body(axum::body::Body::from(body.to_string())).unwrap()).await.unwrap();
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let result: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -1439,7 +1544,7 @@ async fn test_session開始通知_適用の応答を要求期限内に返す() {
         Some(deps),
         crate::adaptor::controller::daemon::default_timeout(),
     );
-    let request = serde_json::json!({"provider":{"value":"codex"}, "slotId":"slot", "bindingId":"binding", "capability":"capability", "agentSessionId":"session", "payload":"e30="});
+    let request = serde_json::json!({"provider":{"value":"VALUE_CODEX"}, "slotId":"slot", "bindingId":"binding", "capability":"capability", "agentSessionId":"session", "payload":"e30="});
     // When
     let response = tokio::time::timeout(
         std::time::Duration::from_secs(1),
@@ -1485,4 +1590,36 @@ async fn test_所有する入口_taskの異常終了をinternalに変換する()
         .unwrap_err();
     // Then
     assert_eq!(error.code, connectrpc::ErrorCode::Internal);
+}
+
+#[tokio::test]
+async fn test_通知の受信_未指定と未知のproviderを引数エラーにする() {
+    use tower::ServiceExt;
+    // Given
+    let app = router(
+        Some(crate::test_support::client_api_deps(Arc::new(dispatch()))),
+        crate::adaptor::controller::daemon::default_timeout(),
+    );
+    for body in [
+        r#"{"slotId":"slot","agentSessionId":"session"}"#,
+        r#"{"provider":{},"slotId":"slot","agentSessionId":"session"}"#,
+        r#"{"provider":{"value":"VALUE_UNSPECIFIED"},"slotId":"slot","agentSessionId":"session"}"#,
+        r#"{"provider":{"value":99},"slotId":"slot","agentSessionId":"session"}"#,
+    ] {
+        let request =
+            axum::http::Request::post("/releash.client.v1.ClientService/ReceiveProviderSignal")
+                .header("content-type", "application/json")
+                .header("connect-protocol-version", "1")
+                .body(axum::body::Body::from(body))
+                .unwrap();
+        // When
+        let response = app.clone().oneshot(request).await.unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let result: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        // Then
+        assert_eq!(result["code"], "invalid_argument");
+        assert_eq!(result["message"], "Invalid provider");
+    }
 }

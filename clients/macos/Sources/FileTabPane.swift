@@ -340,9 +340,9 @@ struct FileTabPane: View {
     draft.sending = true
     model.perform {
       defer { draft.sending = false }
-      let thread = try await client.createReviewThread(request: request, headers: model.headers)
+      let response = try await client.createReviewThread(request: request, headers: model.headers)
         .result.get()
-      draft.expanded.insert(thread.id)
+      draft.expanded.insert(response.thread.id)
       if draft.id == id { draft.line = nil }
     }
   }

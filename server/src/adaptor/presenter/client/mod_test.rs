@@ -8,7 +8,7 @@ mod client_tests {
         // Given / When / Then
         for (command, result) in [
             ("update_external_editor", Ok(Json::Null)),
-            ("start_workflow", Ok(json!("/日本語"))),
+            ("start_workflow", Ok(json!({"executionId":"/日本語"}))),
             (
                 "start_workflow",
                 Err(json!({"code":"INVALID_REQUEST","message":"invalid"})),

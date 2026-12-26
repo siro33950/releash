@@ -332,6 +332,7 @@ private struct WorkflowDiagnostics: View {
 
   private func stage(_ value: Releash_Client_V1_DiagnosticStage.Value) -> String {
     switch value {
+    case .unspecified: String(value.rawValue)
     case .parseShape: "parse_shape"
     case .resolve: "resolve"
     case .typecheck: "typecheck"

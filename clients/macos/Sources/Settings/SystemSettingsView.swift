@@ -136,7 +136,7 @@ struct SystemSettingsView: View {
   var settings: Releash_Client_V1_DesktopSettings?
   var cliInstallation: Releash_Client_V1_CliInstallationResult?
   var cliResult: Releash_Client_V1_InstallCliResponse?
-  var loginRegistration: Releash_Client_V1_LoginRegistrationResult?
+  var loginRegistration: Releash_Client_V1_CheckLoginRegistrationResponse?
   var requiresApproval = false
   var saving: Set<Field> = []
   @ObservationIgnored var loginItemStatus: () -> SMAppService.Status = {

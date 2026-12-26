@@ -24,7 +24,7 @@ async fn begin(socket: &mut Socket, path: &str, name: &str) -> String {
     else {
         panic!("workflow start")
     };
-    result.value.unwrap()
+    result.execution_id
 }
 
 async fn archive(socket: &mut Socket, path: &str, id: &str) {
@@ -53,7 +53,7 @@ async fn create_worktree(socket: &mut Socket, repo: &str) -> String {
     else {
         panic!("worktree creation")
     };
-    result.items.into_iter().next().unwrap()
+    result.paths.into_iter().next().unwrap()
 }
 
 fn second_node(value: &wire::WorkspaceListSnapshot, path: &str, execution: &str) -> bool {
@@ -409,7 +409,7 @@ async fn test_読めない実行木と同じworktreeで一覧と詳細と開始�
     else {
         panic!("file thread creation")
     };
-    let thread_id = thread.id.unwrap();
+    let thread_id = thread.thread.unwrap().id.unwrap();
     let layout = vec![path.clone(), path.clone()];
     let wire::state_payload::Value::WorkspaceState(before) = expect_state(
         &mut subscribe_state(&socket, "workspace-state", layout.clone()).await,

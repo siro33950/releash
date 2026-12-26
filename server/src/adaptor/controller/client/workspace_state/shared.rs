@@ -31,7 +31,7 @@ pub(crate) fn register_shared(
                     )
                     .await?;
                     Ok(wire::command_result::Command::SaveRepositoryGroupState(
-                        wire::Unit {},
+                        wire::SaveRepositoryGroupStateResponse {},
                     ))
                 })
             }),
@@ -68,7 +68,11 @@ pub(crate) fn register_shared(
                         Ok::<_, wire::CommandFailure>(result)
                     }
                     .await?;
-                    Ok(wire::command_result::Command::SaveWorkspaceState(result))
+                    Ok(wire::command_result::Command::SaveWorkspaceState(
+                        wire::SaveWorkspaceStateResponse {
+                            state: Some(result),
+                        },
+                    ))
                 })
             }),
         );

@@ -638,24 +638,6 @@ impl TryFrom<&str> for wire::ProviderHookHealthProviderResponse {
         cv(value.to_owned())
     }
 }
-impl TryFrom<bool> for wire::ResultBool {
-    type Error = String;
-    fn try_from(value: bool) -> Result<Self, String> {
-        Ok(Self { value: Some(value) })
-    }
-}
-impl TryFrom<wire::ResultBool> for bool {
-    type Error = String;
-    fn try_from(value: wire::ResultBool) -> Result<Self, String> {
-        req(value.value, "value")
-    }
-}
-impl TryFrom<String> for wire::ResultString {
-    type Error = String;
-    fn try_from(value: String) -> Result<Self, String> {
-        Ok(Self { value: Some(value) })
-    }
-}
 impl TryFrom<wire::ResultString> for String {
     type Error = String;
     fn try_from(value: wire::ResultString) -> Result<Self, String> {
@@ -735,6 +717,9 @@ impl TryFrom<wire::ReviewThreadStateDto> for String {
             match wire::review_thread_state_dto::Value::try_from(req(value.value, "value")?)
                 .map_err(|_| "Invalid ReviewThreadStateDto")?
             {
+                wire::review_thread_state_dto::Value::Unspecified => {
+                    return Err("Invalid ReviewThreadStateDto".into())
+                }
                 wire::review_thread_state_dto::Value::Open => "open".to_owned(),
                 wire::review_thread_state_dto::Value::Resolved => "resolved".to_owned(),
             },
@@ -936,6 +921,9 @@ impl TryFrom<wire::WorkspaceCenterTab> for String {
             match wire::workspace_center_tab::Value::try_from(req(value.value, "value")?)
                 .map_err(|_| "Invalid WorkspaceCenterTab")?
             {
+                wire::workspace_center_tab::Value::Unspecified => {
+                    return Err("Invalid WorkspaceCenterTab".into())
+                }
                 wire::workspace_center_tab::Value::Agent => "agent".to_owned(),
                 wire::workspace_center_tab::Value::Editor => "editor".to_owned(),
             },
@@ -1102,8 +1090,134 @@ impl TryFrom<wire::WorkflowValue> for crate::domain::workflow::WorkflowValue {
     }
 }
 
-impl From<()> for wire::StopDaemonResponse {
-    fn from(_: ()) -> Self {
-        Self {}
+// 値を返さない RPC の応答。項目を持たない応答を作る。
+macro_rules! empty_responses {
+    (From: $from:ident; TryFrom: $($response:ident),+ $(,)?) => {
+        impl From<()> for wire::$from {
+            fn from(_: ()) -> Self {
+                Self {}
+            }
+        }
+
+        $(
+            impl TryFrom<()> for wire::$response {
+                type Error = String;
+                fn try_from(_: ()) -> Result<Self, String> {
+                    Ok(Self {})
+                }
+            }
+        )+
+    };
+}
+
+empty_responses!(
+    From: StopDaemonResponse;
+    TryFrom:
+    ApproveWorkspaceNodeResponse,
+    ArchiveWorkspaceWorkflowExecutionResponse,
+    CreatePullRequestResponse,
+    DecideRepositoryTrustResponse,
+    DeleteAgentSessionResponse,
+    DeleteNotionConfigResponse,
+    GitAbortOperationResponse,
+    GitCommitResponse,
+    GitContinueOperationResponse,
+    GitCreateBranchResponse,
+    GitDiscardResponse,
+    GitFetchResponse,
+    GitPullResponse,
+    GitPushResponse,
+    GitStageResponse,
+    GitSyncResponse,
+    GitUnstageResponse,
+    KillTerminalSurfaceResponse,
+    OpenFacetInEditorResponse,
+    OpenInEditorResponse,
+    OpenWorkflowDirectoryInEditorResponse,
+    OpenWorkflowInEditorResponse,
+    PostPullRequestCommentResponse,
+    RefreshProviderAvailabilityResponse,
+    RefreshWorkspacesResponse,
+    RemoveWorktreeResponse,
+    RenameWorkspaceSessionNodeResponse,
+    ResetProviderExecutableResponse,
+    ResizeTerminalSurfaceResponse,
+    RestoreWorkspaceWorkflowExecutionResponse,
+    RetryWorkspaceNodeResponse,
+    SaveNotionConfigResponse,
+    SendThreadsToSessionResponse,
+    SetReleashBaseResponse,
+    UpdateAppSettingsResponse,
+    UpdateCrashReportingResponse,
+    UpdateExternalEditorResponse,
+    UpdateLoginItemPreferenceResponse,
+    UpdatePerformanceTelemetryResponse,
+    UpdateProviderExecutableResponse,
+    UpdateTerminalStartupCommandResponse,
+    UpdateWorkflowConfigResponse,
+    WorkflowSubmitOutputResponse,
+    WritePathsToTerminalSurfaceResponse,
+    WriteTerminalSurfaceResponse,
+);
+
+/// Repository を登録したかを `added` に載せる。
+impl TryFrom<bool> for wire::AddRepoPathResponse {
+    type Error = String;
+    fn try_from(value: bool) -> Result<Self, String> {
+        Ok(Self { added: value })
     }
 }
+/// Repository の登録を外したかを `removed` に載せる。
+impl TryFrom<bool> for wire::RemoveRepoPathResponse {
+    type Error = String;
+    fn try_from(value: bool) -> Result<Self, String> {
+        Ok(Self { removed: value })
+    }
+}
+/// 作った worktree の path を、受け取った順のまま `paths` に載せる。
+impl TryFrom<Vec<String>> for wire::CreateWorktreesResponse {
+    type Error = String;
+    fn try_from(value: Vec<String>) -> Result<Self, String> {
+        Ok(Self { paths: value })
+    }
+}
+/// 開始した WorkflowExecution の ID を `execution_id` に載せる。
+impl TryFrom<String> for wire::StartWorkflowResponse {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        Ok(Self {
+            execution_id: value,
+        })
+    }
+}
+/// 作った AgentSession と Node を `selection` に載せる。
+impl TryFrom<wire::SessionSelection> for wire::CreateAgentSessionResponse {
+    type Error = String;
+    fn try_from(value: wire::SessionSelection) -> Result<Self, String> {
+        Ok(Self {
+            selection: Some(value),
+        })
+    }
+}
+/// 復元した AgentSession と Node を `selection` に載せる。
+impl TryFrom<wire::SessionSelection> for wire::RestoreAgentSessionResponse {
+    type Error = String;
+    fn try_from(value: wire::SessionSelection) -> Result<Self, String> {
+        Ok(Self {
+            selection: Some(value),
+        })
+    }
+}
+/// provider の会話を引き継いで作った AgentSession と Node を `selection` に載せる。
+impl TryFrom<wire::SessionSelection> for wire::ResumeAgentSessionHistoryCandidateResponse {
+    type Error = String;
+    fn try_from(value: wire::SessionSelection) -> Result<Self, String> {
+        Ok(Self {
+            selection: Some(value),
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "values_test.rs"]
+mod values_tests;

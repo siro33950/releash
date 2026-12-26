@@ -1,10 +1,14 @@
 syntax = "proto3";
 package releash.client.v1;
-import "client_options.proto";
+import "releash/client/v1/client_options.proto";
 
 option (data_dir_name) = "releash";
 option (development_data_dir_suffix) = ".dev";
 option (data_dir_env) = "RELEASH_DATA_DIR";
+option (protocol) = 2;
+
+// message の中の `enum Value` の `VALUE_UNSPECIFIED` は、値が設定されていないことを表す。
+// サーバは、応答と配信にこの値を載せない。要求がこの値を持つと、サーバは引数の誤りとして拒む。
 
 message LocalApiDiscovery {
   uint32 port = 1;
@@ -97,72 +101,72 @@ message CommandResult {
     AppendSessionReviewCommentResponse append_session_review_comment = 190;
     CreateSessionReviewThreadResponse create_session_review_thread = 189;
     DiagnoseWorkflowDirectoryResponse diagnose_workflow_directory = 192;
-    ResultBool add_repo_path = 13;
-    ReviewThreadDto append_review_comment = 14;
-    Unit approve_workspace_node = 15;
-    Unit send_threads_to_session = 206;
-    Unit archive_workspace_workflow_execution = 17;
-    SessionSelection create_agent_session = 26;
-    ReviewThreadDto create_review_thread = 27;
-    Liststring create_worktrees = 204;
-    Unit save_repository_group_state = 205;
-    Unit delete_agent_session = 29;
-    Unit delete_notion_config = 32;
-    GetOrSpawnTerminalV1 get_or_spawn_terminal_surface = 59;
+    AddRepoPathResponse add_repo_path = 13;
+    AppendReviewCommentResponse append_review_comment = 14;
+    ApproveWorkspaceNodeResponse approve_workspace_node = 15;
+    SendThreadsToSessionResponse send_threads_to_session = 206;
+    ArchiveWorkspaceWorkflowExecutionResponse archive_workspace_workflow_execution = 17;
+    CreateAgentSessionResponse create_agent_session = 26;
+    CreateReviewThreadResponse create_review_thread = 27;
+    CreateWorktreesResponse create_worktrees = 204;
+    SaveRepositoryGroupStateResponse save_repository_group_state = 205;
+    DeleteAgentSessionResponse delete_agent_session = 29;
+    DeleteNotionConfigResponse delete_notion_config = 32;
+    GetOrSpawnTerminalSurfaceResponse get_or_spawn_terminal_surface = 59;
 
-    Unit git_create_branch = 77;
-    Unit git_stage = 78;
-    Unit git_unstage = 80;
-    Unit git_commit = 208;
-    Unit git_push = 209;
-    Unit git_pull = 210;
-    Unit git_sync = 211;
-    Unit git_fetch = 212;
-    Unit git_discard = 213;
-    Unit git_continue_operation = 214;
-    Unit git_abort_operation = 215;
-    Unit kill_terminal_surface = 82;
+    GitCreateBranchResponse git_create_branch = 77;
+    GitStageResponse git_stage = 78;
+    GitUnstageResponse git_unstage = 80;
+    GitCommitResponse git_commit = 208;
+    GitPushResponse git_push = 209;
+    GitPullResponse git_pull = 210;
+    GitSyncResponse git_sync = 211;
+    GitFetchResponse git_fetch = 212;
+    GitDiscardResponse git_discard = 213;
+    GitContinueOperationResponse git_continue_operation = 214;
+    GitAbortOperationResponse git_abort_operation = 215;
+    KillTerminalSurfaceResponse kill_terminal_surface = 82;
 
-    Unit open_facet_in_editor = 98;
-    Unit open_in_editor = 100;
-    Unit open_workflow_in_editor = 101;
-    Unit open_workflow_directory_in_editor = 207;
-    Unit create_pull_request = 216;
-    Unit post_pull_request_comment = 217;
-    Unit refresh_provider_availability = 105;
-    ResultBool remove_repo_path = 106;
-    Unit remove_worktree = 107;
-    Unit rename_workspace_session_node = 108;
+    OpenFacetInEditorResponse open_facet_in_editor = 98;
+    OpenInEditorResponse open_in_editor = 100;
+    OpenWorkflowInEditorResponse open_workflow_in_editor = 101;
+    OpenWorkflowDirectoryInEditorResponse open_workflow_directory_in_editor = 207;
+    CreatePullRequestResponse create_pull_request = 216;
+    PostPullRequestCommentResponse post_pull_request_comment = 217;
+    RefreshProviderAvailabilityResponse refresh_provider_availability = 105;
+    RemoveRepoPathResponse remove_repo_path = 106;
+    RemoveWorktreeResponse remove_worktree = 107;
+    RenameWorkspaceSessionNodeResponse rename_workspace_session_node = 108;
     StopDaemonResponse stop_daemon = 193;
     InstallCliResponse install_cli = 194;
-    LoginRegistrationResult check_login_registration = 195;
-    Unit reset_provider_executable = 114;
-    Unit resize_terminal_surface = 115;
-    ReviewThreadDto resolve_review_thread = 117;
-    SessionSelection restore_agent_session = 119;
-    Unit restore_workspace_workflow_execution = 120;
-    SessionSelection resume_agent_session_history_candidate = 122;
-    Unit retry_workspace_node = 124;
-    Unit save_notion_config = 126;
-    WorkspaceStateDto save_workspace_state = 128;
-    Unit set_releash_base = 130;
-    Unit decide_repository_trust = 218;
+    CheckLoginRegistrationResponse check_login_registration = 195;
+    ResetProviderExecutableResponse reset_provider_executable = 114;
+    ResizeTerminalSurfaceResponse resize_terminal_surface = 115;
+    ResolveReviewThreadResponse resolve_review_thread = 117;
+    RestoreAgentSessionResponse restore_agent_session = 119;
+    RestoreWorkspaceWorkflowExecutionResponse restore_workspace_workflow_execution = 120;
+    ResumeAgentSessionHistoryCandidateResponse resume_agent_session_history_candidate = 122;
+    RetryWorkspaceNodeResponse retry_workspace_node = 124;
+    SaveNotionConfigResponse save_notion_config = 126;
+    SaveWorkspaceStateResponse save_workspace_state = 128;
+    SetReleashBaseResponse set_releash_base = 130;
+    DecideRepositoryTrustResponse decide_repository_trust = 218;
 
-    ResultString start_workflow = 135;
+    StartWorkflowResponse start_workflow = 135;
 
-    Unit update_app_settings = 140;
-    Unit update_login_item_preference = 184;
-    Unit update_crash_reporting = 141;
-    Unit update_external_editor = 142;
-    Unit update_performance_telemetry = 143;
-    Unit update_provider_executable = 144;
-    Unit update_workflow_config = 145;
-    Unit update_terminal_startup_command = 196;
-    NotionValidationResultView validate_notion_config = 146;
-    Unit write_paths_to_terminal_surface = 147;
-    Unit write_terminal_surface = 148;
-    Unit workflow_submit_output = 179;
-    Unit refresh_workspaces = 186;
+    UpdateAppSettingsResponse update_app_settings = 140;
+    UpdateLoginItemPreferenceResponse update_login_item_preference = 184;
+    UpdateCrashReportingResponse update_crash_reporting = 141;
+    UpdateExternalEditorResponse update_external_editor = 142;
+    UpdatePerformanceTelemetryResponse update_performance_telemetry = 143;
+    UpdateProviderExecutableResponse update_provider_executable = 144;
+    UpdateWorkflowConfigResponse update_workflow_config = 145;
+    UpdateTerminalStartupCommandResponse update_terminal_startup_command = 196;
+    ValidateNotionConfigResponse validate_notion_config = 146;
+    WritePathsToTerminalSurfaceResponse write_paths_to_terminal_surface = 147;
+    WriteTerminalSurfaceResponse write_terminal_surface = 148;
+    WorkflowSubmitOutputResponse workflow_submit_output = 179;
+    RefreshWorkspacesResponse refresh_workspaces = 186;
   }
   reserved 10, 97, 185;
   reserved "abort_workflow", "open_agent_session", "resume_workspace_session_node";
@@ -175,6 +179,11 @@ message Unit {
 message AddRepoPathRequest {
   optional string path = 1 [json_name = "path", (json_required) = true];
 }
+// `AddRepoPath` の応答。
+message AddRepoPathResponse {
+  // Repository を登録したときは true。すでに登録済みの path と空の path は登録せず、false。
+  bool added = 1;
+}
 
 message ResultBool {
   option (json_wrapper) = "value";
@@ -185,6 +194,11 @@ message AppendReviewCommentRequest {
   optional string worktree_name = 1 [json_name = "worktreeName", (json_required) = true];
   optional string thread_id = 2 [json_name = "threadId", (json_required) = true];
   optional string content = 3 [json_name = "content", (json_required) = true];
+}
+// `AppendReviewComment` の応答。
+message AppendReviewCommentResponse {
+  // Comment を追記した後の Thread。
+  ReviewThreadDto thread = 1;
 }
 
 message ReviewThreadDto {
@@ -224,8 +238,9 @@ message ReviewActorWireDto {
 message ReviewActorKindWireDto {
   option (json_wrapper) = "value";
   enum Value {
-    human = 0 [(json_enum_name) = "human"];
-    agent = 1 [(json_enum_name) = "agent"];
+    VALUE_UNSPECIFIED = 0;
+    VALUE_HUMAN = 1 [(json_enum_name) = "human"];
+    VALUE_AGENT = 2 [(json_enum_name) = "agent"];
   }
   optional Value value = 1 [json_name = "value", (json_required) = true];
 }
@@ -233,8 +248,9 @@ message ReviewActorKindWireDto {
 message ReviewLineSideDto {
   option (json_wrapper) = "value";
   enum Value {
-    additions = 0 [(json_enum_name) = "additions"];
-    deletions = 1 [(json_enum_name) = "deletions"];
+    VALUE_UNSPECIFIED = 0;
+    VALUE_ADDITIONS = 1 [(json_enum_name) = "additions"];
+    VALUE_DELETIONS = 2 [(json_enum_name) = "deletions"];
   }
   optional Value value = 1 [json_name = "value", (json_required) = true];
 }
@@ -250,8 +266,9 @@ message ReviewTargetWireDto {
 message ReviewThreadStateDto {
   option (json_wrapper) = "value";
   enum Value {
-    open = 0 [(json_enum_name) = "open"];
-    resolved = 1 [(json_enum_name) = "resolved"];
+    VALUE_UNSPECIFIED = 0;
+    VALUE_OPEN = 1 [(json_enum_name) = "open"];
+    VALUE_RESOLVED = 2 [(json_enum_name) = "resolved"];
   }
   optional Value value = 1 [json_name = "value", (json_required) = true];
 }
@@ -280,11 +297,13 @@ message ApproveWorkspaceNodeRequest {
   optional string worktree_path = 1 [json_name = "worktreePath", (json_required) = true];
   optional string node_id = 2 [json_name = "nodeId", (json_required) = true];
 }
+message ApproveWorkspaceNodeResponse { option (json_unit) = true; }
 
 message ArchiveWorkspaceWorkflowExecutionRequest {
   optional string worktree_path = 1 [json_name = "worktreePath", (json_required) = true];
   optional string execution_id = 2 [json_name = "executionId", (json_required) = true];
 }
+message ArchiveWorkspaceWorkflowExecutionResponse { option (json_unit) = true; }
 
 message TerminalSurfaceOwnerV1 {
   option (json_tag) = "kind";
@@ -324,6 +343,11 @@ message CreateAgentSessionRequest {
   // Session のタブを開く pane の ID。省略したときと、配置に無い pane を指定したときは、先頭の pane に開く。
   optional string pane_id = 7 [json_name = "paneId", (json_nullable) = true];
 }
+// `CreateAgentSession` の応答。
+message CreateAgentSessionResponse {
+  // 作った AgentSession と、その Session の Node。
+  SessionSelection selection = 1;
+}
 
 message CreateReviewThreadRequest {
   optional string worktree_name = 1 [json_name = "worktreeName", (json_required) = true];
@@ -334,11 +358,17 @@ message CreateReviewThreadRequest {
   optional ReviewLineSideDto side = 6 [json_name = "side"];
   optional ReviewLineSideDto end_side = 7 [json_name = "endSide"];
 }
+// `CreateReviewThread` の応答。
+message CreateReviewThreadResponse {
+  // 立てた Thread。
+  ReviewThreadDto thread = 1;
+}
 
 message SaveRepositoryGroupStateRequest {
   string repository_path = 1;
   bool collapsed = 2;
 }
+message SaveRepositoryGroupStateResponse { option (json_unit) = true; }
 message RepositoryGroupState {
   bool collapsed = 1;
 }
@@ -349,15 +379,22 @@ message CreateWorktreesRequest {
   repeated string branches = 2;
   optional string base_branch = 3;
 }
+// `CreateWorktrees` の応答。
+message CreateWorktreesResponse {
+  // 作った worktree の path。要求の `branches` と同じ順に並ぶ。
+  repeated string paths = 1;
+}
 
 message DeleteAgentSessionRequest {
   optional string agent_session_id = 1 [json_name = "agentSessionId", (json_required) = true];
   optional string caller_request_id = 2 [json_name = "callerRequestId", (json_required) = true];
 }
+message DeleteAgentSessionResponse { option (json_unit) = true; }
 
 message DeleteNotionConfigRequest {
   optional string repo_path = 1 [json_name = "repoPath", (json_required) = true];
 }
+message DeleteNotionConfigResponse { option (json_unit) = true; }
 
 message EditorInfoDto {
   optional string name = 1 [json_name = "name", (json_required) = true];
@@ -500,8 +537,9 @@ message DiagnosticItem {
 message Severity {
   option (json_wrapper) = "value";
   enum Value {
-    error = 0 [(json_enum_name) = "error"];
-    info = 1 [(json_enum_name) = "info"];
+    VALUE_UNSPECIFIED = 0;
+    VALUE_ERROR = 1 [(json_enum_name) = "error"];
+    VALUE_INFO = 2 [(json_enum_name) = "info"];
   }
   optional Value value = 1 [json_name = "value", (json_required) = true];
 }
@@ -509,10 +547,11 @@ message Severity {
 message DiagnosticStage {
   option (json_wrapper) = "value";
   enum Value {
-    parse_shape = 0 [(json_enum_name) = "parse_shape"];
-    resolve = 1 [(json_enum_name) = "resolve"];
-    typecheck = 2 [(json_enum_name) = "typecheck"];
-    control_flow = 3 [(json_enum_name) = "control_flow"];
+    VALUE_UNSPECIFIED = 0;
+    VALUE_PARSE_SHAPE = 1 [(json_enum_name) = "parse_shape"];
+    VALUE_RESOLVE = 2 [(json_enum_name) = "resolve"];
+    VALUE_TYPECHECK = 3 [(json_enum_name) = "typecheck"];
+    VALUE_CONTROL_FLOW = 4 [(json_enum_name) = "control_flow"];
   }
   optional Value value = 1 [json_name = "value", (json_required) = true];
 }
@@ -602,8 +641,9 @@ enum AgentSessionAvailability {
 message AgentSessionProviderDto {
   option (json_wrapper) = "value";
   enum Value {
-    claude = 0 [(json_enum_name) = "claude"];
-    codex = 1 [(json_enum_name) = "codex"];
+    VALUE_UNSPECIFIED = 0;
+    VALUE_CLAUDE = 1 [(json_enum_name) = "claude"];
+    VALUE_CODEX = 2 [(json_enum_name) = "codex"];
   }
   optional Value value = 1 [json_name = "value", (json_required) = true];
 }
@@ -659,7 +699,8 @@ message GetOrSpawnTerminalSurfaceRequest {
   optional string label = 5 [json_name = "label", (json_nullable) = true];
 }
 
-message GetOrSpawnTerminalV1 {
+// `GetOrSpawnTerminalSurface` の応答。項目を持たない。
+message GetOrSpawnTerminalSurfaceResponse {
 }
 
 message ProviderAvailabilitySnapshotResponse {
@@ -701,9 +742,10 @@ message ReviewTextDiffDto {
 message ReviewTextSource {
   option (json_wrapper) = "value";
   enum Value {
-    diff = 0 [(json_enum_name) = "diff"];
-    added = 1 [(json_enum_name) = "added"];
-    deleted = 2 [(json_enum_name) = "deleted"];
+    VALUE_UNSPECIFIED = 0;
+    VALUE_DIFF = 1 [(json_enum_name) = "diff"];
+    VALUE_ADDED = 2 [(json_enum_name) = "added"];
+    VALUE_DELETED = 3 [(json_enum_name) = "deleted"];
   }
   optional Value value = 1 [json_name = "value", (json_required) = true];
 }
@@ -748,8 +790,9 @@ message WorkflowDto {
 message WorkflowSourceFormat {
   option (json_wrapper) = "value";
   enum Value {
-    yaml = 0 [(json_enum_name) = "yaml"];
-    lua = 1 [(json_enum_name) = "lua"];
+    VALUE_UNSPECIFIED = 0;
+    VALUE_YAML = 1 [(json_enum_name) = "yaml"];
+    VALUE_LUA = 2 [(json_enum_name) = "lua"];
   }
   optional Value value = 1 [json_name = "value", (json_required) = true];
 }
@@ -775,10 +818,11 @@ message NodeDefinitionDto {
 message NodeKindDto {
   option (json_wrapper) = "value";
   enum Value {
-    session = 0 [(json_enum_name) = "session"];
-    command = 1 [(json_enum_name) = "command"];
-    fanout = 2 [(json_enum_name) = "fanout"];
-    sequence = 3 [(json_enum_name) = "sequence"];
+    VALUE_UNSPECIFIED = 0;
+    VALUE_SESSION = 1 [(json_enum_name) = "session"];
+    VALUE_COMMAND = 2 [(json_enum_name) = "command"];
+    VALUE_FANOUT = 3 [(json_enum_name) = "fanout"];
+    VALUE_SEQUENCE = 4 [(json_enum_name) = "sequence"];
   }
   optional Value value = 1 [json_name = "value", (json_required) = true];
 }
@@ -793,8 +837,9 @@ message SessionSpecDto {
 message SessionProviderDto {
   option (json_wrapper) = "value";
   enum Value {
-    claude = 0 [(json_enum_name) = "claude"];
-    codex = 1 [(json_enum_name) = "codex"];
+    VALUE_UNSPECIFIED = 0;
+    VALUE_CLAUDE = 1 [(json_enum_name) = "claude"];
+    VALUE_CODEX = 2 [(json_enum_name) = "codex"];
   }
   optional Value value = 1 [json_name = "value", (json_required) = true];
 }
@@ -856,7 +901,8 @@ message NodeCompletionDto {
 message CompletionRequirementDto {
   option (json_wrapper) = "value";
   enum Value {
-    approval = 0 [(json_enum_name) = "approval"];
+    VALUE_UNSPECIFIED = 0;
+    VALUE_APPROVAL = 1 [(json_enum_name) = "approval"];
   }
   optional Value value = 1 [json_name = "value", (json_required) = true];
 }
@@ -891,12 +937,13 @@ message WorkflowExecutionView {
 message ExecutionStatusView {
   option (json_wrapper) = "value";
   enum Value {
-    running = 0 [(json_enum_name) = "running"];
-    completed = 2 [(json_enum_name) = "completed"];
-    reserved 3;
+    VALUE_UNSPECIFIED = 0;
+    VALUE_RUNNING = 1 [(json_enum_name) = "running"];
+    VALUE_COMPLETED = 3 [(json_enum_name) = "completed"];
+    reserved 4;
     reserved "aborted";
     // 保存された内容が原因で、今の版が読み込めない。この状態の実行木は Node を持たない。
-    unreadable = 4 [(json_enum_name) = "unreadable"];
+    VALUE_UNREADABLE = 5 [(json_enum_name) = "unreadable"];
   }
   optional Value value = 1 [json_name = "value", (json_required) = true];
 }
@@ -941,10 +988,11 @@ message NodeWorktreeDto {
 message NodeKindView {
   option (json_wrapper) = "value";
   enum Value {
-    command = 0 [(json_enum_name) = "command"];
-    session = 1 [(json_enum_name) = "session"];
-    fanout = 2 [(json_enum_name) = "fanout"];
-    sequence = 3 [(json_enum_name) = "sequence"];
+    VALUE_UNSPECIFIED = 0;
+    VALUE_COMMAND = 1 [(json_enum_name) = "command"];
+    VALUE_SESSION = 2 [(json_enum_name) = "session"];
+    VALUE_FANOUT = 3 [(json_enum_name) = "fanout"];
+    VALUE_SEQUENCE = 4 [(json_enum_name) = "sequence"];
   }
   optional Value value = 1 [json_name = "value", (json_required) = true];
 }
@@ -952,9 +1000,10 @@ message NodeKindView {
 message NodeProcessPresence {
   option (json_wrapper) = "value";
   enum Value {
-    unknown = 0 [(json_enum_name) = "unknown"];
-    live = 1 [(json_enum_name) = "live"];
-    confirmed_absent = 2 [(json_enum_name) = "confirmed_absent"];
+    VALUE_UNSPECIFIED = 0;
+    VALUE_UNKNOWN = 1 [(json_enum_name) = "unknown"];
+    VALUE_LIVE = 2 [(json_enum_name) = "live"];
+    VALUE_CONFIRMED_ABSENT = 3 [(json_enum_name) = "confirmed_absent"];
   }
   optional Value value = 1 [json_name = "value", (json_required) = true];
 }
@@ -962,10 +1011,10 @@ message NodeProcessPresence {
 message NodeExecutionStatusView {
   option (json_wrapper) = "value";
   enum Value {
-    unspecified = 0;
-    running = 1 [(json_enum_name) = "running"];
-    waiting_approval = 3 [(json_enum_name) = "waiting_approval"];
-    completed = 4 [(json_enum_name) = "completed"];
+    VALUE_UNSPECIFIED = 0;
+    VALUE_RUNNING = 1 [(json_enum_name) = "running"];
+    VALUE_WAITING_APPROVAL = 3 [(json_enum_name) = "waiting_approval"];
+    VALUE_COMPLETED = 4 [(json_enum_name) = "completed"];
     reserved 6;
     reserved "aborted", "succeeded";
   }
@@ -975,8 +1024,9 @@ message NodeExecutionStatusView {
 message NodeCompletionSignalView {
   option (json_wrapper) = "value";
   enum Value {
-    submit = 0 [(json_enum_name) = "submit"];
-    stop = 1 [(json_enum_name) = "stop"];
+    VALUE_UNSPECIFIED = 0;
+    VALUE_SUBMIT = 1 [(json_enum_name) = "submit"];
+    VALUE_STOP = 2 [(json_enum_name) = "stop"];
   }
   optional Value value = 1 [json_name = "value", (json_required) = true];
 }
@@ -1214,16 +1264,19 @@ message GitCreateBranchRequest {
   optional string repo_path = 1 [json_name = "repoPath", (json_required) = true];
   optional string branch_name = 2 [json_name = "branchName", (json_required) = true];
 }
+message GitCreateBranchResponse { option (json_unit) = true; }
 
 message GitStageRequest {
   optional string repo_path = 1 [json_name = "repoPath", (json_required) = true];
   optional Liststring paths = 2 [json_name = "paths", (json_required) = true];
 }
+message GitStageResponse { option (json_unit) = true; }
 
 message GitUnstageRequest {
   optional string repo_path = 1 [json_name = "repoPath", (json_required) = true];
   optional Liststring paths = 2 [json_name = "paths", (json_required) = true];
 }
+message GitUnstageResponse { option (json_unit) = true; }
 
 // stage 済みの変更を、メッセージを付けて commit にする。署名は git の設定に従う。
 // stage 済みの変更が無いとき、メッセージが空のとき、merge か rebase の途中のときは受け付けない。
@@ -1236,6 +1289,7 @@ message GitCommitRequest {
   // commit を作った後にこの操作が失敗したときは、code が `GIT_COMMIT_FOLLOW_UP_FAILED` の失敗を返す。commit は残っている。
   GitCommitFollowUp follow_up = 3;
 }
+message GitCommitResponse { option (json_unit) = true; }
 
 // commit の後に続ける操作。
 enum GitCommitFollowUp {
@@ -1257,6 +1311,7 @@ message GitPushRequest {
   // true のとき、upstream を `--force-with-lease` で上書きして送る。
   bool force_with_lease = 2;
 }
+message GitPushResponse { option (json_unit) = true; }
 
 // upstream の commit をブランチに取り込む。取り込み方は git の設定に従う。
 // conflict で止まったときは失敗を返し、worktree は merge か rebase の途中になる。
@@ -1264,12 +1319,14 @@ message GitPullRequest {
   // worktree のディレクトリの絶対 path。
   string worktree_path = 1;
 }
+message GitPullResponse { option (json_unit) = true; }
 
 // `GitPull` と同じ Pull の後に、`GitPush` と同じ Push を行う。Pull が失敗したら Push しない。
 message GitSyncRequest {
   // worktree のディレクトリの絶対 path。
   string worktree_path = 1;
 }
+message GitSyncResponse { option (json_unit) = true; }
 
 // upstream がある remote の状態を取得する。upstream が無いブランチでは origin の状態を取得する。
 // worktree のファイルとブランチの commit は変えない。
@@ -1277,6 +1334,7 @@ message GitFetchRequest {
   // worktree のディレクトリの絶対 path。
   string worktree_path = 1;
 }
+message GitFetchResponse { option (json_unit) = true; }
 
 // ファイルの、まだ stage していない変更を破棄する。stage 済みの変更は残す。
 // git が追跡しているファイルは index の内容に戻し、git が追跡していないファイルは OS のゴミ箱に移す。
@@ -1286,6 +1344,7 @@ message GitDiscardRequest {
   // 破棄するファイル。worktree からの相対 path。1 件以上で、どれも、まだ stage していない変更があるファイルである。
   repeated string paths = 2;
 }
+message GitDiscardResponse { option (json_unit) = true; }
 
 // 進行中の merge か rebase を先へ進める。続行が commit を作るときは、メッセージの commit を作る。
 // conflict が残っているとき、merge か rebase の途中でないときは受け付けない。
@@ -1297,6 +1356,7 @@ message GitContinueOperationRequest {
   // 続行で作る commit のメッセージ。続行が commit を作らないときは見ない。
   string message = 2;
 }
+message GitContinueOperationResponse { option (json_unit) = true; }
 
 // 進行中の merge か rebase を中止し、ブランチと worktree のファイルを、始める前の状態に戻す。
 // merge か rebase の途中でないときは受け付けない。
@@ -1304,10 +1364,12 @@ message GitAbortOperationRequest {
   // worktree のディレクトリの絶対 path。
   string worktree_path = 1;
 }
+message GitAbortOperationResponse { option (json_unit) = true; }
 
 message KillTerminalSurfaceRequest {
   optional TerminalSurfaceOwnerV1 owner = 1 [json_name = "owner", (json_required) = true];
 }
+message KillTerminalSurfaceResponse { option (json_unit) = true; }
 
 // Provider の履歴の 1 ページ。購読の対象 `session-history` で届く。
 // 購読の引数は、worktree の path、出す件数。続けて `search=<検索語>` を渡すと、
@@ -1439,8 +1501,9 @@ message ProviderHookHealthWarningResponse {
 message ProviderHookHealthProviderResponse {
   option (json_wrapper) = "value";
   enum Value {
-    claude = 0 [(json_enum_name) = "claude"];
-    codex = 1 [(json_enum_name) = "codex"];
+    VALUE_UNSPECIFIED = 0;
+    VALUE_CLAUDE = 1 [(json_enum_name) = "claude"];
+    VALUE_CODEX = 2 [(json_enum_name) = "codex"];
   }
   optional Value value = 1 [json_name = "value", (json_required) = true];
 }
@@ -1589,6 +1652,7 @@ message OpenFacetInEditorRequest {
   // 対象の worktree の path。省くと、worktree を対象にせず、利用者の層と builtin から探す。
   optional string worktree_path = 4 [json_name = "worktreePath"];
 }
+message OpenFacetInEditorResponse { option (json_unit) = true; }
 
 // 選択中の外部エディタで、worktree のディレクトリか、その中のファイルを開く。
 message OpenInEditorRequest {
@@ -1600,6 +1664,7 @@ message OpenInEditorRequest {
   // worktree の外か `.git` を指す path は受け付けない。
   optional string file = 3 [json_name = "file"];
 }
+message OpenInEditorResponse { option (json_unit) = true; }
 
 // 名前 `name` で使われる workflow 定義を、選択中の外部エディタで開く。
 // 使われる定義が builtin のとき、同じ層の直下で名前が重複しているときは失敗する。
@@ -1608,6 +1673,7 @@ message OpenWorkflowInEditorRequest {
   // 対象の worktree の path。省くと、worktree を対象にせず、利用者の層と builtin から探す。
   optional string worktree_path = 2 [json_name = "worktreePath"];
 }
+message OpenWorkflowInEditorResponse { option (json_unit) = true; }
 
 message MapListstring {
   option (json_wrapper) = "entries";
@@ -1636,13 +1702,20 @@ message ListNotionTaskView {
 }
 
 message OpenWorkflowDirectoryInEditorRequest {}
+message OpenWorkflowDirectoryInEditorResponse { option (json_unit) = true; }
 
 message RefreshProviderAvailabilityRequest {
 
 }
+message RefreshProviderAvailabilityResponse { option (json_unit) = true; }
 
 message RemoveRepoPathRequest {
   optional string path = 1 [json_name = "path", (json_required) = true];
+}
+// `RemoveRepoPath` の応答。
+message RemoveRepoPathResponse {
+  // Repository の登録を外したときは true。登録されていない path は false。
+  bool removed = 1;
 }
 
 message RemoveWorktreeRequest {
@@ -1650,28 +1723,37 @@ message RemoveWorktreeRequest {
   optional string worktree_path = 2 [json_name = "worktreePath", (json_required) = true];
   optional bool force = 3 [json_name = "force", (json_required) = true];
 }
+message RemoveWorktreeResponse { option (json_unit) = true; }
 
 message RenameWorkspaceSessionNodeRequest {
   optional string worktree_path = 1 [json_name = "worktreePath", (json_required) = true];
   optional string node_id = 2 [json_name = "nodeId", (json_required) = true];
   optional string name = 3 [json_name = "name", (json_required) = true];
 }
+message RenameWorkspaceSessionNodeResponse { option (json_unit) = true; }
 
 message ResetProviderExecutableRequest {
   optional string provider = 1 [json_name = "provider", (json_required) = true];
 }
+message ResetProviderExecutableResponse { option (json_unit) = true; }
 
 message ResizeTerminalSurfaceRequest {
   optional TerminalSurfaceOwnerV1 owner = 1 [json_name = "owner", (json_required) = true];
   optional uint32 rows = 2 [json_name = "rows", (json_required) = true];
   optional uint32 cols = 3 [json_name = "cols", (json_required) = true];
 }
+message ResizeTerminalSurfaceResponse { option (json_unit) = true; }
 
 message ResolveReviewThreadRequest {
   optional string worktree_name = 1 [json_name = "worktreeName", (json_required) = true];
   optional string thread_id = 2 [json_name = "threadId", (json_required) = true];
   optional string outcome = 3 [json_name = "outcome", (json_required) = true];
   optional string summary = 4 [json_name = "summary", (json_required) = true];
+}
+// `ResolveReviewThread` の応答。
+message ResolveReviewThreadResponse {
+  // resolve した後の Thread。
+  ReviewThreadDto thread = 1;
 }
 
 message RestoreAgentSessionRequest {
@@ -1680,11 +1762,17 @@ message RestoreAgentSessionRequest {
   optional uint32 cols = 3 [json_name = "cols", (json_required) = true];
   optional string caller_request_id = 4 [json_name = "callerRequestId", (json_required) = true];
 }
+// `RestoreAgentSession` の応答。
+message RestoreAgentSessionResponse {
+  // 復元した AgentSession と、その Session の Node。
+  SessionSelection selection = 1;
+}
 
 message RestoreWorkspaceWorkflowExecutionRequest {
   optional string worktree_path = 1 [json_name = "worktreePath", (json_required) = true];
   optional string execution_id = 2 [json_name = "executionId", (json_required) = true];
 }
+message RestoreWorkspaceWorkflowExecutionResponse { option (json_unit) = true; }
 
 message ResumeAgentSessionHistoryCandidateRequest {
   optional string workspace_identity = 1 [json_name = "workspaceIdentity", (json_required) = true];
@@ -1695,11 +1783,17 @@ message ResumeAgentSessionHistoryCandidateRequest {
   optional uint32 cols = 6 [json_name = "cols", (json_required) = true];
   optional string caller_request_id = 7 [json_name = "callerRequestId", (json_required) = true];
 }
+// `ResumeAgentSessionHistoryCandidate` の応答。
+message ResumeAgentSessionHistoryCandidateResponse {
+  // provider の会話（`provider_session_id`）を引き継いで作った AgentSession と、その Session の Node。
+  SessionSelection selection = 1;
+}
 
 message RetryWorkspaceNodeRequest {
   optional string worktree_path = 1 [json_name = "worktreePath", (json_required) = true];
   optional string node_id = 2 [json_name = "nodeId", (json_required) = true];
 }
+message RetryWorkspaceNodeResponse { option (json_unit) = true; }
 
 message SaveNotionConfigRequest {
   optional string repo_path = 1 [json_name = "repoPath", (json_required) = true];
@@ -1707,16 +1801,23 @@ message SaveNotionConfigRequest {
   optional string database_id = 3 [json_name = "databaseId", (json_required) = true];
   optional PropertyMappingView property_mapping = 4 [json_name = "propertyMapping", (json_required) = true];
 }
+message SaveNotionConfigResponse { option (json_unit) = true; }
 
 message SaveWorkspaceStateRequest {
   optional string worktree_name = 1 [json_name = "worktreeName", (json_required) = true];
   optional WorkspaceStateDto state = 2 [json_name = "state", (json_required) = true];
+}
+// `SaveWorkspaceState` の応答。
+message SaveWorkspaceStateResponse {
+  // 保存した後の WorkspaceState。`etag` は保存後の版を指す。
+  WorkspaceStateDto state = 1;
 }
 
 message SetReleashBaseRequest {
   optional string repo_path = 1 [json_name = "repoPath", (json_required) = true];
   optional string base = 2 [json_name = "base", (json_nullable) = true];
 }
+message SetReleashBaseResponse { option (json_unit) = true; }
 
 // 登録した Repository `repo_path` の層の定義と Facet を信用するかの、利用者の決定を記録する。
 // `trusted` が真なら信用し、偽なら、確認を断ったか信用を取り消したものとして記録する。
@@ -1727,6 +1828,7 @@ message DecideRepositoryTrustRequest {
   optional string repo_path = 1 [json_name = "repoPath", (json_required) = true];
   optional bool trusted = 2 [json_name = "trusted", (json_required) = true];
 }
+message DecideRepositoryTrustResponse { option (json_unit) = true; }
 
 message ResultUint64 {
   option (json_wrapper) = "value";
@@ -1741,10 +1843,16 @@ message StartWorkflowRequest {
   optional string worktree_path = 2 [json_name = "worktreePath", (json_required) = true];
   optional string request = 3 [json_name = "request", (json_nullable) = true];
 }
+// `StartWorkflow` の応答。
+message StartWorkflowResponse {
+  // 開始した WorkflowExecution の ID。
+  string execution_id = 1;
+}
 
 message UpdateAppSettingsRequest {
   optional WindowSettings app = 1 [json_name = "app", (json_required) = true];
 }
+message UpdateAppSettingsResponse { option (json_unit) = true; }
 
 message WindowSettings {
   optional bool start_minimized = 3 [json_name = "start_minimized", (json_required) = true];
@@ -1753,38 +1861,46 @@ message WindowSettings {
 message UpdateLoginItemPreferenceRequest {
   optional bool requested = 1 [json_name = "requested", (json_required) = true];
 }
+message UpdateLoginItemPreferenceResponse { option (json_unit) = true; }
 
 message UpdateCrashReportingRequest {
   optional bool enabled = 1 [json_name = "enabled", (json_required) = true];
 }
+message UpdateCrashReportingResponse { option (json_unit) = true; }
 
 message UpdateExternalEditorRequest {
   optional string editor = 1 [json_name = "editor", (json_required) = true];
 }
+message UpdateExternalEditorResponse { option (json_unit) = true; }
 
 message UpdatePerformanceTelemetryRequest {
   optional bool enabled = 1 [json_name = "enabled", (json_required) = true];
 }
+message UpdatePerformanceTelemetryResponse { option (json_unit) = true; }
 
 message UpdateProviderExecutableRequest {
   optional string provider = 1 [json_name = "provider", (json_required) = true];
   optional string executable = 2 [json_name = "executable", (json_required) = true];
 }
+message UpdateProviderExecutableResponse { option (json_unit) = true; }
 
 message UpdateTerminalStartupCommandRequest {
   optional string command = 1 [(json_required) = true];
 }
+message UpdateTerminalStartupCommandResponse { option (json_unit) = true; }
 
 message UpdateWorkflowConfigRequest {
   optional WorkflowSection workflow = 1 [json_name = "workflow", (json_required) = true];
 }
+message UpdateWorkflowConfigResponse { option (json_unit) = true; }
 
 message ValidateNotionConfigRequest {
   optional string api_token = 1 [json_name = "apiToken", (json_required) = true];
   optional string database_id = 2 [json_name = "databaseId", (json_required) = true];
 }
 
-message NotionValidationResultView {
+// `ValidateNotionConfig` の応答。Notion の設定を検証した結果。
+message ValidateNotionConfigResponse {
   optional NotionConfigStatusView status = 1 [json_name = "status", (json_required) = true];
   optional ListNotionPropertyInfoView properties = 2 [json_name = "properties", (json_required) = true];
 }
@@ -1792,11 +1908,12 @@ message NotionValidationResultView {
 message NotionConfigStatusView {
   option (json_wrapper) = "value";
   enum Value {
-    not_configured = 0 [(json_enum_name) = "not_configured"];
-    configured = 1 [(json_enum_name) = "configured"];
-    invalid_token = 2 [(json_enum_name) = "invalid_token"];
-    invalid_database = 3 [(json_enum_name) = "invalid_database"];
-    network_error = 4 [(json_enum_name) = "network_error"];
+    VALUE_UNSPECIFIED = 0;
+    VALUE_NOT_CONFIGURED = 1 [(json_enum_name) = "not_configured"];
+    VALUE_CONFIGURED = 2 [(json_enum_name) = "configured"];
+    VALUE_INVALID_TOKEN = 3 [(json_enum_name) = "invalid_token"];
+    VALUE_INVALID_DATABASE = 4 [(json_enum_name) = "invalid_database"];
+    VALUE_NETWORK_ERROR = 5 [(json_enum_name) = "network_error"];
   }
   optional Value value = 1 [json_name = "value", (json_required) = true];
 }
@@ -1816,11 +1933,13 @@ message SendThreadsToSessionRequest {
   optional string agent_session_id = 1 [json_name = "agentSessionId", (json_required) = true];
   optional Liststring thread_ids = 2 [json_name = "threadIds", (json_required) = true];
 }
+message SendThreadsToSessionResponse { option (json_unit) = true; }
 
 message WritePathsToTerminalSurfaceRequest {
   optional TerminalSurfaceOwnerV1 owner = 1 [json_name = "owner", (json_required) = true];
   optional Liststring paths = 2 [json_name = "paths", (json_required) = true];
 }
+message WritePathsToTerminalSurfaceResponse { option (json_unit) = true; }
 
 message WriteTerminalSurfaceRequest {
   optional TerminalSurfaceOwnerV1 owner = 1 [json_name = "owner", (json_required) = true];
@@ -1828,6 +1947,7 @@ message WriteTerminalSurfaceRequest {
   optional uint64 sequence = 3 [json_name = "sequence", (json_required) = true];
   optional string data = 5 [json_name = "data", (json_required) = true];
 }
+message WriteTerminalSurfaceResponse { option (json_unit) = true; }
 
 message WorkflowSubmitArtifactInput {
   optional string contract = 1 [json_name = "contract", (json_required) = true];
@@ -1838,6 +1958,7 @@ message WorkflowSubmitOutputRequest {
   optional string node_execution_id = 2 [json_name = "nodeExecutionId", (json_required) = true];
   optional WorkflowSubmitArtifactInput artifact = 3 [json_name = "artifact", (json_nullable) = true];
 }
+message WorkflowSubmitOutputResponse { option (json_unit) = true; }
 
 message WorkflowOutputView {
   option (json_tag) = "status";
@@ -1909,12 +2030,12 @@ message TerminalExit {
 message WorkspaceNodeStatus {
   option (json_wrapper) = "value";
   enum Value {
-    unspecified = 0;
-    running = 1 [(json_enum_name) = "running"];
-    waiting = 4 [(json_enum_name) = "waiting"];
+    VALUE_UNSPECIFIED = 0;
+    VALUE_RUNNING = 1 [(json_enum_name) = "running"];
+    VALUE_WAITING = 4 [(json_enum_name) = "waiting"];
     reserved 5;
     reserved "aborted";
-    completed = 6 [(json_enum_name) = "completed"];
+    VALUE_COMPLETED = 6 [(json_enum_name) = "completed"];
   }
   optional Value value = 1 [(json_required) = true];
 }
@@ -1922,9 +2043,10 @@ message WorkspaceNodeStatus {
 message WorkspaceStatusClassification {
   option (json_wrapper) = "value";
   enum Value {
-    active = 0 [(json_enum_name) = "active"];
-    attention = 1 [(json_enum_name) = "attention"];
-    idle = 3 [(json_enum_name) = "idle"];
+    VALUE_UNSPECIFIED = 0;
+    VALUE_ACTIVE = 1 [(json_enum_name) = "active"];
+    VALUE_ATTENTION = 2 [(json_enum_name) = "attention"];
+    VALUE_IDLE = 4 [(json_enum_name) = "idle"];
   }
   optional Value value = 1 [(json_required) = true];
 }
@@ -1932,12 +2054,12 @@ message WorkspaceStatusClassification {
 message WorkspaceHistoryStatus {
   option (json_wrapper) = "value";
   enum Value {
-    unspecified = 0;
-    running = 1 [(json_enum_name) = "running"];
-    waiting = 4 [(json_enum_name) = "waiting"];
+    VALUE_UNSPECIFIED = 0;
+    VALUE_RUNNING = 1 [(json_enum_name) = "running"];
+    VALUE_WAITING = 4 [(json_enum_name) = "waiting"];
     reserved 5;
     reserved "aborted";
-    completed = 6 [(json_enum_name) = "completed"];
+    VALUE_COMPLETED = 6 [(json_enum_name) = "completed"];
   }
   optional Value value = 1 [(json_required) = true];
 }
@@ -1945,8 +2067,9 @@ message WorkspaceHistoryStatus {
 message WorkspaceContentKind {
   option (json_wrapper) = "value";
   enum Value {
-    session = 0 [(json_enum_name) = "session"];
-    command = 1 [(json_enum_name) = "command"];
+    VALUE_UNSPECIFIED = 0;
+    VALUE_SESSION = 1 [(json_enum_name) = "session"];
+    VALUE_COMMAND = 2 [(json_enum_name) = "command"];
   }
   optional Value value = 1 [(json_required) = true];
 }
@@ -1954,8 +2077,9 @@ message WorkspaceContentKind {
 message WorktreeMode {
   option (json_wrapper) = "value";
   enum Value {
-    shared = 0 [(json_enum_name) = "shared"];
-    isolated = 1 [(json_enum_name) = "isolated"];
+    VALUE_UNSPECIFIED = 0;
+    VALUE_SHARED = 1 [(json_enum_name) = "shared"];
+    VALUE_ISOLATED = 2 [(json_enum_name) = "isolated"];
   }
   optional Value value = 1 [(json_required) = true];
 }
@@ -1963,8 +2087,9 @@ message WorktreeMode {
 message WorkspaceCenterTab {
   option (json_wrapper) = "value";
   enum Value {
-    agent = 0 [(json_enum_name) = "agent"];
-    editor = 1 [(json_enum_name) = "editor"];
+    VALUE_UNSPECIFIED = 0;
+    VALUE_AGENT = 1 [(json_enum_name) = "agent"];
+    VALUE_EDITOR = 2 [(json_enum_name) = "editor"];
   }
   optional Value value = 1 [(json_required) = true];
 }
@@ -2015,94 +2140,105 @@ service ClientService {
   option (default_timeout_ms) = 120000;
   option (shutdown_timeout_ms) = 15000;
   option (min_connect_timeout_ms) = 20000;
-  rpc OpenStateStream(OpenStateStreamRequest) returns (stream StateSubscriptionEvent) { option (scope) = SCOPE_OPERATOR; }
-  rpc StartStateSubscription(StartStateSubscriptionRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc StopStateSubscription(StopStateSubscriptionRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc RefreshWorkspaces(RefreshWorkspacesRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc ReportTerminalProcessed(ReportTerminalProcessedRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc AddRepoPath(AddRepoPathRequest) returns (ResultBool) { option (scope) = SCOPE_OPERATOR; }
-  rpc AppendReviewComment(AppendReviewCommentRequest) returns (ReviewThreadDto) { option (scope) = SCOPE_OPERATOR; }
-  rpc ApproveWorkspaceNode(ApproveWorkspaceNodeRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc SendThreadsToSession(SendThreadsToSessionRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc ArchiveWorkspaceWorkflowExecution(ArchiveWorkspaceWorkflowExecutionRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc CreateAgentSession(CreateAgentSessionRequest) returns (SessionSelection) { option (scope) = SCOPE_OPERATOR; }
-  rpc CreateReviewThread(CreateReviewThreadRequest) returns (ReviewThreadDto) { option (scope) = SCOPE_OPERATOR; }
-  rpc SaveRepositoryGroupState(SaveRepositoryGroupStateRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc CreateWorktrees(CreateWorktreesRequest) returns (Liststring) { option (scope) = SCOPE_OPERATOR; }
-  rpc DeleteAgentSession(DeleteAgentSessionRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc DeleteNotionConfig(DeleteNotionConfigRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc GetOrSpawnTerminalSurface(GetOrSpawnTerminalSurfaceRequest) returns (GetOrSpawnTerminalV1) { option (scope) = SCOPE_OPERATOR; }
-  rpc KillTerminalSurface(KillTerminalSurfaceRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc OpenFacetInEditor(OpenFacetInEditorRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc OpenInEditor(OpenInEditorRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc OpenWorkflowDirectoryInEditor(OpenWorkflowDirectoryInEditorRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc OpenWorkflowInEditor(OpenWorkflowInEditorRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc RefreshProviderAvailability(RefreshProviderAvailabilityRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc RemoveRepoPath(RemoveRepoPathRequest) returns (ResultBool) { option (scope) = SCOPE_OPERATOR; }
-  rpc RemoveWorktree(RemoveWorktreeRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc RenameWorkspaceSessionNode(RenameWorkspaceSessionNodeRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
+  // 値を返さない RPC は、項目を持たない `<RPC の名前>Response` を返す。
+  rpc OpenStateStream(OpenStateStreamRequest) returns (stream OpenStateStreamResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc StartStateSubscription(StartStateSubscriptionRequest) returns (StartStateSubscriptionResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc StopStateSubscription(StopStateSubscriptionRequest) returns (StopStateSubscriptionResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc RefreshWorkspaces(RefreshWorkspacesRequest) returns (RefreshWorkspacesResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc ReportTerminalProcessed(ReportTerminalProcessedRequest) returns (ReportTerminalProcessedResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc AddRepoPath(AddRepoPathRequest) returns (AddRepoPathResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc AppendReviewComment(AppendReviewCommentRequest) returns (AppendReviewCommentResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc ApproveWorkspaceNode(ApproveWorkspaceNodeRequest) returns (ApproveWorkspaceNodeResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc SendThreadsToSession(SendThreadsToSessionRequest) returns (SendThreadsToSessionResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc ArchiveWorkspaceWorkflowExecution(ArchiveWorkspaceWorkflowExecutionRequest) returns (ArchiveWorkspaceWorkflowExecutionResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc CreateAgentSession(CreateAgentSessionRequest) returns (CreateAgentSessionResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc CreateReviewThread(CreateReviewThreadRequest) returns (CreateReviewThreadResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc SaveRepositoryGroupState(SaveRepositoryGroupStateRequest) returns (SaveRepositoryGroupStateResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc CreateWorktrees(CreateWorktreesRequest) returns (CreateWorktreesResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc DeleteAgentSession(DeleteAgentSessionRequest) returns (DeleteAgentSessionResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc DeleteNotionConfig(DeleteNotionConfigRequest) returns (DeleteNotionConfigResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc GetOrSpawnTerminalSurface(GetOrSpawnTerminalSurfaceRequest) returns (GetOrSpawnTerminalSurfaceResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc KillTerminalSurface(KillTerminalSurfaceRequest) returns (KillTerminalSurfaceResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc OpenFacetInEditor(OpenFacetInEditorRequest) returns (OpenFacetInEditorResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc OpenInEditor(OpenInEditorRequest) returns (OpenInEditorResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc OpenWorkflowDirectoryInEditor(OpenWorkflowDirectoryInEditorRequest) returns (OpenWorkflowDirectoryInEditorResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc OpenWorkflowInEditor(OpenWorkflowInEditorRequest) returns (OpenWorkflowInEditorResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc RefreshProviderAvailability(RefreshProviderAvailabilityRequest) returns (RefreshProviderAvailabilityResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc RemoveRepoPath(RemoveRepoPathRequest) returns (RemoveRepoPathResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc RemoveWorktree(RemoveWorktreeRequest) returns (RemoveWorktreeResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc RenameWorkspaceSessionNode(RenameWorkspaceSessionNodeRequest) returns (RenameWorkspaceSessionNodeResponse) { option (scope) = SCOPE_OPERATOR; }
+  // サーバに停止を求める。`releash server restart` は、protocol が違うサーバもこの RPC で止める。
+  // そのため、`GetServerInfo` と同じく、protocol を上げる変更でも、名前と、要求・応答の項目の番号と型を変えない。
   rpc StopDaemon(StopDaemonRequest) returns (StopDaemonResponse) { option (scope) = SCOPE_OPERATOR; }
-  rpc ResetProviderExecutable(ResetProviderExecutableRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc ResizeTerminalSurface(ResizeTerminalSurfaceRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc ResolveReviewThread(ResolveReviewThreadRequest) returns (ReviewThreadDto) { option (scope) = SCOPE_OPERATOR; }
-  rpc RestoreAgentSession(RestoreAgentSessionRequest) returns (SessionSelection) { option (scope) = SCOPE_OPERATOR; }
-  rpc RestoreWorkspaceWorkflowExecution(RestoreWorkspaceWorkflowExecutionRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc ResumeAgentSessionHistoryCandidate(ResumeAgentSessionHistoryCandidateRequest) returns (SessionSelection) { option (scope) = SCOPE_OPERATOR; }
-  rpc RetryWorkspaceNode(RetryWorkspaceNodeRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc SaveNotionConfig(SaveNotionConfigRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc SaveWorkspaceState(SaveWorkspaceStateRequest) returns (WorkspaceStateDto) { option (scope) = SCOPE_OPERATOR; }
-  rpc SetReleashBase(SetReleashBaseRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc DecideRepositoryTrust(DecideRepositoryTrustRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc StartWorkflow(StartWorkflowRequest) returns (ResultString) { option (scope) = SCOPE_OPERATOR; }
-  rpc UpdateAppSettings(UpdateAppSettingsRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc UpdateLoginItemPreference(UpdateLoginItemPreferenceRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc UpdateCrashReporting(UpdateCrashReportingRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc UpdateExternalEditor(UpdateExternalEditorRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc UpdatePerformanceTelemetry(UpdatePerformanceTelemetryRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc UpdateProviderExecutable(UpdateProviderExecutableRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc UpdateTerminalStartupCommand(UpdateTerminalStartupCommandRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc UpdateWorkflowConfig(UpdateWorkflowConfigRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc ValidateNotionConfig(ValidateNotionConfigRequest) returns (NotionValidationResultView) { option (scope) = SCOPE_OPERATOR; }
-  rpc WritePathsToTerminalSurface(WritePathsToTerminalSurfaceRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc WriteTerminalSurface(WriteTerminalSurfaceRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc WorkflowSubmitOutput(WorkflowSubmitOutputRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
+  rpc ResetProviderExecutable(ResetProviderExecutableRequest) returns (ResetProviderExecutableResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc ResizeTerminalSurface(ResizeTerminalSurfaceRequest) returns (ResizeTerminalSurfaceResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc ResolveReviewThread(ResolveReviewThreadRequest) returns (ResolveReviewThreadResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc RestoreAgentSession(RestoreAgentSessionRequest) returns (RestoreAgentSessionResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc RestoreWorkspaceWorkflowExecution(RestoreWorkspaceWorkflowExecutionRequest) returns (RestoreWorkspaceWorkflowExecutionResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc ResumeAgentSessionHistoryCandidate(ResumeAgentSessionHistoryCandidateRequest) returns (ResumeAgentSessionHistoryCandidateResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc RetryWorkspaceNode(RetryWorkspaceNodeRequest) returns (RetryWorkspaceNodeResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc SaveNotionConfig(SaveNotionConfigRequest) returns (SaveNotionConfigResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc SaveWorkspaceState(SaveWorkspaceStateRequest) returns (SaveWorkspaceStateResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc SetReleashBase(SetReleashBaseRequest) returns (SetReleashBaseResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc DecideRepositoryTrust(DecideRepositoryTrustRequest) returns (DecideRepositoryTrustResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc StartWorkflow(StartWorkflowRequest) returns (StartWorkflowResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc UpdateAppSettings(UpdateAppSettingsRequest) returns (UpdateAppSettingsResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc UpdateLoginItemPreference(UpdateLoginItemPreferenceRequest) returns (UpdateLoginItemPreferenceResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc UpdateCrashReporting(UpdateCrashReportingRequest) returns (UpdateCrashReportingResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc UpdateExternalEditor(UpdateExternalEditorRequest) returns (UpdateExternalEditorResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc UpdatePerformanceTelemetry(UpdatePerformanceTelemetryRequest) returns (UpdatePerformanceTelemetryResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc UpdateProviderExecutable(UpdateProviderExecutableRequest) returns (UpdateProviderExecutableResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc UpdateTerminalStartupCommand(UpdateTerminalStartupCommandRequest) returns (UpdateTerminalStartupCommandResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc UpdateWorkflowConfig(UpdateWorkflowConfigRequest) returns (UpdateWorkflowConfigResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc ValidateNotionConfig(ValidateNotionConfigRequest) returns (ValidateNotionConfigResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc WritePathsToTerminalSurface(WritePathsToTerminalSurfaceRequest) returns (WritePathsToTerminalSurfaceResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc WriteTerminalSurface(WriteTerminalSurfaceRequest) returns (WriteTerminalSurfaceResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc WorkflowSubmitOutput(WorkflowSubmitOutputRequest) returns (WorkflowSubmitOutputResponse) { option (scope) = SCOPE_OPERATOR; }
   rpc DiagnoseWorkflowDirectory(DiagnoseWorkflowDirectoryRequest) returns (DiagnoseWorkflowDirectoryResponse) { option (scope) = SCOPE_OPERATOR; }
   rpc CreateSessionReviewThread(CreateSessionReviewThreadRequest) returns (CreateSessionReviewThreadResponse) { option (scope) = SCOPE_OPERATOR; }
   rpc AppendSessionReviewComment(AppendSessionReviewCommentRequest) returns (AppendSessionReviewCommentResponse) { option (scope) = SCOPE_OPERATOR; }
   rpc ResolveSessionReviewThread(ResolveSessionReviewThreadRequest) returns (ResolveSessionReviewThreadResponse) { option (scope) = SCOPE_OPERATOR; }
-  rpc ReceiveProviderUsage(ReceiveProviderUsageRequest) returns (Unit) { option (scope) = SCOPE_HOOK; }
+  rpc ReceiveProviderUsage(ReceiveProviderUsageRequest) returns (ReceiveProviderUsageResponse) { option (scope) = SCOPE_HOOK; }
   rpc ReceiveProviderSignal(ReceiveProviderSignalRequest) returns (ReceiveProviderSignalResponse) { option (scope) = SCOPE_HOOK; }
   rpc InstallCli(InstallCliRequest) returns (InstallCliResponse) { option (scope) = SCOPE_OPERATOR; }
-  rpc CheckLoginRegistration(CheckLoginRegistrationRequest) returns (LoginRegistrationResult) { option (scope) = SCOPE_OPERATOR; }
+  rpc CheckLoginRegistration(CheckLoginRegistrationRequest) returns (CheckLoginRegistrationResponse) { option (scope) = SCOPE_OPERATOR; }
   // 選んでいる Worktree のブランチを head とする PR を GitHub に作る。ブランチを push することはない。
   // できた PR は、購読の対象 `pull-request` で届く。
-  rpc CreatePullRequest(CreatePullRequestRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
+  rpc CreatePullRequest(CreatePullRequestRequest) returns (CreatePullRequestResponse) { option (scope) = SCOPE_OPERATOR; }
   // PR 全体への Comment を GitHub に投稿する。投稿した Comment は、購読の対象 `pull-request` で届く。
-  rpc PostPullRequestComment(PostPullRequestCommentRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc GetServerInfo(Unit) returns (ServerInfo) { option (scope) = SCOPE_OPERATOR; option (scope) = SCOPE_HOOK; }
+  rpc PostPullRequestComment(PostPullRequestCommentRequest) returns (PostPullRequestCommentResponse) { option (scope) = SCOPE_OPERATOR; }
+  // サーバの情報を返す。CLI は、この応答で、サーバの同一性と protocol の互換性を確かめる。
+  // protocol が違う CLI とサーバのあいだでも通じる必要がある。そのため、protocol を上げる変更でも、
+  // この RPC の名前と、要求・応答の項目の番号と型を変えない。項目を足すことはできる。
+  rpc GetServerInfo(GetServerInfoRequest) returns (GetServerInfoResponse) { option (scope) = SCOPE_OPERATOR; option (scope) = SCOPE_HOOK; }
 }
 
 // Git の操作。期限と再試行の値は `ClientService` の service option に従う。
 // 操作の結果の状態は、`ClientService` の購読で届く。
 service GitService {
-  rpc GitCreateBranch(GitCreateBranchRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc GitStage(GitStageRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc GitUnstage(GitUnstageRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc GitCommit(GitCommitRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc GitPush(GitPushRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc GitPull(GitPullRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc GitSync(GitSyncRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc GitFetch(GitFetchRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc GitDiscard(GitDiscardRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc GitContinueOperation(GitContinueOperationRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
-  rpc GitAbortOperation(GitAbortOperationRequest) returns (Unit) { option (scope) = SCOPE_OPERATOR; }
+  rpc GitCreateBranch(GitCreateBranchRequest) returns (GitCreateBranchResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc GitStage(GitStageRequest) returns (GitStageResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc GitUnstage(GitUnstageRequest) returns (GitUnstageResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc GitCommit(GitCommitRequest) returns (GitCommitResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc GitPush(GitPushRequest) returns (GitPushResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc GitPull(GitPullRequest) returns (GitPullResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc GitSync(GitSyncRequest) returns (GitSyncResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc GitFetch(GitFetchRequest) returns (GitFetchResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc GitDiscard(GitDiscardRequest) returns (GitDiscardResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc GitContinueOperation(GitContinueOperationRequest) returns (GitContinueOperationResponse) { option (scope) = SCOPE_OPERATOR; }
+  rpc GitAbortOperation(GitAbortOperationRequest) returns (GitAbortOperationResponse) { option (scope) = SCOPE_OPERATOR; }
 }
 
-message ServerInfo {
+// `GetServerInfo` の要求。項目を持たない。
+message GetServerInfoRequest {}
+
+// サーバの情報。`GetServerInfo` の応答であり、購読の対象 `daemon-info` でも同じ形で届く。
+message GetServerInfoResponse {
   string release = 3;
   string daemon_id = 5;
   uint32 pid = 6;
   uint64 process_started_at = 7;
+  // サーバの protocol。サーバが読んだ file option `protocol` の値である。
   uint32 protocol = 8;
   repeated string capabilities = 9;
   ServingStatus serving_status = 10;
@@ -2112,6 +2248,7 @@ message ServerInfo {
 
 message RefreshWorkspacesRequest {
 }
+message RefreshWorkspacesResponse { option (json_unit) = true; }
 message WorkspaceListStatus {
   optional string state = 3 [json_name = "state", (json_required) = true];
   optional string error = 2 [json_name = "error", (json_nullable) = true];
@@ -2367,6 +2504,7 @@ message CreatePullRequestRequest {
   // draft で作るか。
   bool draft = 5;
 }
+message CreatePullRequestResponse { option (json_unit) = true; }
 message PostPullRequestCommentRequest {
   string worktree_path = 1;
   // Comment を書く PR の番号。
@@ -2374,6 +2512,7 @@ message PostPullRequestCommentRequest {
   // Comment の本文。空は受け付けない。
   string body = 3;
 }
+message PostPullRequestCommentResponse { option (json_unit) = true; }
 
 message OpenStateStreamRequest { string client_id = 1; }
 message StartStateSubscriptionRequest {
@@ -2382,9 +2521,11 @@ message StartStateSubscriptionRequest {
   repeated string args = 4;
   string subscription_id = 6;
 }
+message StartStateSubscriptionResponse { option (json_unit) = true; }
 message StopStateSubscriptionRequest {
   string subscription_id = 4;
 }
+message StopStateSubscriptionResponse { option (json_unit) = true; }
 message StateReadFailure { int32 code = 1; string message = 2; }
 message StatePayload {
   oneof value {
@@ -2448,7 +2589,7 @@ message StatePayload {
     NullableReviewThreadDto review_session_thread = 65;
     NullableListReviewHistoryEntryDto review_session_thread_history = 66;
     ProviderHookHealthSnapshot provider_hook_health = 57;
-    ServerInfo daemon_info = 67;
+    GetServerInfoResponse daemon_info = 67;
     DirectorySnapshot directory = 72;
     FileTabView file_tab = 73;
     FileThreadsSnapshot file_threads = 74;
@@ -2642,7 +2783,8 @@ message FileTabView {
   string patch = 6;
 }
 message StateChange { StatePayload payload = 2; }
-message StateSubscriptionEvent {
+// `OpenStateStream` が流す、購読の出来事。
+message OpenStateStreamResponse {
   string subscription_id = 9;
   oneof event {
     Unit ready = 3;
@@ -2657,6 +2799,7 @@ message ReportTerminalProcessedRequest {
   string subscription_id = 4;
   uint32 units = 3;
 }
+message ReportTerminalProcessedResponse { option (json_unit) = true; }
 
 message SessionSelection {
   optional string agent_session_id = 1 [json_name = "agentSessionId", (json_required) = true];
@@ -2769,7 +2912,8 @@ enum CliInstallStatus {
 message CheckLoginRegistrationRequest {
   string executable_path = 1 [json_name = "executable_path"];
 }
-message LoginRegistrationResult {
+// `CheckLoginRegistration` の応答。ログイン項目に登録できるかの判定。
+message CheckLoginRegistrationResponse {
   LoginRegistrationStatus status = 1;
   string reason = 2;
 }
@@ -2799,6 +2943,7 @@ message ReceiveProviderUsageRequest {
   string capability = 4;
   string agent_session_id = 5;
 }
+message ReceiveProviderUsageResponse { option (json_unit) = true; }
 message ProviderUsageWindow {
   double used_percent = 1;
   uint64 window_minutes = 2;

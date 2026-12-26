@@ -26,9 +26,9 @@ final class TestHTTPClient: HTTPClientInterface {
     var providerUsage = Releash_Client_V1_ProviderUsageSnapshot()
     var hookHealth = Releash_Client_V1_ProviderHookHealthSnapshot()
     var executionOverview = Releash_Client_V1_ExecutionOverviewDto()
-    var daemonInfo = Releash_Client_V1_ServerInfo()
+    var daemonInfo = Releash_Client_V1_GetServerInfoResponse()
     var desktopSettings = Releash_Client_V1_DesktopSettings()
-    var loginRegistration = Releash_Client_V1_LoginRegistrationResult()
+    var loginRegistration = Releash_Client_V1_CheckLoginRegistrationResponse()
     var cliInstallResult = Releash_Client_V1_InstallCliResponse()
     var externalEditor = Releash_Client_V1_ExternalEditorState()
     var providerAvailability = Releash_Client_V1_ProviderAvailabilitySnapshotResponse()
@@ -50,7 +50,7 @@ final class TestHTTPClient: HTTPClientInterface {
     var notionTasks: [String: Releash_Client_V1_NotionTasksSnapshot] = [:]
     var notionLabelOptions: [String: Releash_Client_V1_NotionLabelOptionsSnapshot] = [:]
     var notionConfigs: [String: Releash_Client_V1_NullableNotionRepoConfigView] = [:]
-    var notionValidation = Releash_Client_V1_NotionValidationResultView()
+    var notionValidation = Releash_Client_V1_ValidateNotionConfigResponse()
     var deferNotionValidation = false
     var pendingNotionValidation: (@Sendable (HTTPResponse) -> Void)?
     var collapsed: [String: Bool] = [:]
@@ -256,7 +256,7 @@ final class TestHTTPClient: HTTPClientInterface {
           }
           return (payload, state.streams.last)
         }
-        var event = Releash_Client_V1_StateSubscriptionEvent()
+        var event = Releash_Client_V1_OpenStateStreamResponse()
         event.subscriptionID = subscription.subscriptionID
         event.snapshot = payload
         if let stream, !state.withLock({ $0.deferredInitialTargets.contains(subscription.target) })
@@ -303,7 +303,9 @@ final class TestHTTPClient: HTTPClientInterface {
               tracingInfo: nil))
           return Cancelable(cancel: {})
         }
-        savedWorkspaceState = try saved.serializedData()
+        savedWorkspaceState = try Releash_Client_V1_SaveWorkspaceStateResponse.with {
+          $0.state = saved
+        }.serializedData()
         if state.withLock({ $0.deferSave }) {
           state.withLock { $0.pendingSave = onResponse }
           return Cancelable(cancel: {})
@@ -316,13 +318,28 @@ final class TestHTTPClient: HTTPClientInterface {
         var selection = Releash_Client_V1_SessionSelection()
         selection.agentSessionID = "agent-session"
         selection.nodeID = "session-tree"
-        response = try selection.serializedData()
+        switch method {
+        case "CreateAgentSession":
+          response = try Releash_Client_V1_CreateAgentSessionResponse.with {
+            $0.selection = selection
+          }.serializedData()
+        case "RestoreAgentSession":
+          response = try Releash_Client_V1_RestoreAgentSessionResponse.with {
+            $0.selection = selection
+          }.serializedData()
+        default:
+          response = try Releash_Client_V1_ResumeAgentSessionHistoryCandidateResponse.with {
+            $0.selection = selection
+          }.serializedData()
+        }
       } else if method == "StartWorkflow" {
-        var result = Releash_Client_V1_ResultString()
-        result.value = "workflow-execution"
+        var result = Releash_Client_V1_StartWorkflowResponse()
+        result.executionID = "workflow-execution"
         response = try result.serializedData()
       } else if method == "CreateReviewThread" {
-        response = try state.withLock { try $0.createdReviewThread.serializedData() }
+        response = try Releash_Client_V1_CreateReviewThreadResponse.with { result in
+          result.thread = state.withLock { $0.createdReviewThread }
+        }.serializedData()
       } else if method == "ValidateNotionConfig" {
         response = try state.withLock { try $0.notionValidation.serializedData() }
       } else if method == "CheckLoginRegistration" {
@@ -350,7 +367,7 @@ final class TestHTTPClient: HTTPClientInterface {
       cancel: { Task { responseCallbacks.receiveClose(.canceled, [:], nil) } },
       sendData: { _ in
         responseCallbacks.receiveResponseHeaders(["content-type": ["application/connect+proto"]])
-        var event = Releash_Client_V1_StateSubscriptionEvent()
+        var event = Releash_Client_V1_OpenStateStreamResponse()
         event.ready = .init()
         do { try Self.send(event, on: responseCallbacks) } catch {
           responseCallbacks.receiveClose(.internalError, [:], error)
@@ -362,7 +379,7 @@ final class TestHTTPClient: HTTPClientInterface {
       code: .internalError, headers: [:], message: nil, trailers: [:],
       error: ConnectError(code: .internalError, message: message), tracingInfo: nil)
   }
-  static func send(_ event: Releash_Client_V1_StateSubscriptionEvent, on stream: ResponseCallbacks)
+  static func send(_ event: Releash_Client_V1_OpenStateStreamResponse, on stream: ResponseCallbacks)
     throws
   {
     let bytes = try event.serializedData()
@@ -430,7 +447,7 @@ final class TestHTTPClient: HTTPClientInterface {
     }
     guard let stream else { return }
     for subscription in subscriptions {
-      var event = Releash_Client_V1_StateSubscriptionEvent()
+      var event = Releash_Client_V1_OpenStateStreamResponse()
       event.subscriptionID = subscription.subscriptionID
       event.snapshot = payload
       try Self.send(event, on: stream)

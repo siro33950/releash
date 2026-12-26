@@ -237,7 +237,7 @@ fn test_実行木一覧購読_session未取得の木を除きルートパスを�
     );
 }
 
-fn wire_event(event: StateSubscriptionEvent) -> wire::StateSubscriptionEvent {
+fn wire_event(event: StateSubscriptionEvent) -> wire::OpenStateStreamResponse {
     crate::adaptor::presenter::connect_wire::to_wire(&super::event(event).unwrap()).unwrap()
 }
 
@@ -261,9 +261,9 @@ fn test_購読事象_対象名と引数を載せず識別子で配信する() {
     // Then
     assert_eq!(
         message,
-        wire::StateSubscriptionEvent {
+        wire::OpenStateStreamResponse {
             subscription_id: target.into(),
-            event: Some(wire::state_subscription_event::Event::Snapshot(
+            event: Some(wire::open_state_stream_response::Event::Snapshot(
                 wire::StatePayload {
                     value: Some(wire::state_payload::Value::ReleashBase(
                         wire::Nullablestring {
@@ -279,14 +279,14 @@ fn test_購読事象_対象名と引数を載せず識別子で配信する() {
 #[test]
 fn test_購読事象_準備の旧転送形式を保つ() {
     // Given
-    use wire::state_subscription_event::Event as WireEvent;
+    use wire::open_state_stream_response::Event as WireEvent;
     let event = StateSubscriptionEvent::Ready;
     // When
     let actual = wire_event(event);
     // Then
     assert_eq!(
         actual,
-        wire::StateSubscriptionEvent {
+        wire::OpenStateStreamResponse {
             subscription_id: String::new(),
             event: Some(WireEvent::Ready(wire::Unit {})),
         }
@@ -295,14 +295,14 @@ fn test_購読事象_準備の旧転送形式を保つ() {
 #[test]
 fn test_購読事象_全体の定期印の旧転送形式を保つ() {
     // Given
-    use wire::state_subscription_event::Event as WireEvent;
+    use wire::open_state_stream_response::Event as WireEvent;
     let event = StateSubscriptionEvent::Bookmark;
     // When
     let actual = wire_event(event);
     // Then
     assert_eq!(
         actual,
-        wire::StateSubscriptionEvent {
+        wire::OpenStateStreamResponse {
             subscription_id: String::new(),
             event: Some(WireEvent::Bookmark(wire::Unit {})),
         }
@@ -311,7 +311,7 @@ fn test_購読事象_全体の定期印の旧転送形式を保つ() {
 #[test]
 fn test_購読事象_full変更の旧転送形式を保つ() {
     // Given
-    use wire::state_subscription_event::Event as WireEvent;
+    use wire::open_state_stream_response::Event as WireEvent;
     let event = StateSubscriptionEvent::Item(
         SubscriptionTarget::TerminalStartupCommand.to_string(),
         Event::Change(
@@ -330,7 +330,7 @@ fn test_購読事象_full変更の旧転送形式を保つ() {
     // Then
     assert_eq!(
         actual,
-        wire::StateSubscriptionEvent {
+        wire::OpenStateStreamResponse {
             subscription_id: "terminal-startup-command".into(),
             event: Some(WireEvent::Change(wire::StateChange {
                 payload: Some(wire::StatePayload {
@@ -347,7 +347,7 @@ fn test_購読事象_full変更の旧転送形式を保つ() {
 #[test]
 fn test_購読事象_delta変更の旧転送形式を保つ() {
     // Given
-    use wire::state_subscription_event::Event as WireEvent;
+    use wire::open_state_stream_response::Event as WireEvent;
     let event = StateSubscriptionEvent::Item(
         SubscriptionTarget::TerminalStartupCommand.to_string(),
         Event::Change(
@@ -366,7 +366,7 @@ fn test_購読事象_delta変更の旧転送形式を保つ() {
     // Then
     assert_eq!(
         actual,
-        wire::StateSubscriptionEvent {
+        wire::OpenStateStreamResponse {
             subscription_id: "terminal-startup-command".into(),
             event: Some(WireEvent::Change(wire::StateChange {
                 payload: Some(wire::StatePayload {
@@ -383,7 +383,7 @@ fn test_購読事象_delta変更の旧転送形式を保つ() {
 #[test]
 fn test_購読事象_対象の定期印の旧転送形式を保つ() {
     // Given
-    use wire::state_subscription_event::Event as WireEvent;
+    use wire::open_state_stream_response::Event as WireEvent;
     let event = StateSubscriptionEvent::Item(
         SubscriptionTarget::from_parts("issues", &["/repo", "100"])
             .unwrap()
@@ -398,7 +398,7 @@ fn test_購読事象_対象の定期印の旧転送形式を保つ() {
     // Then
     assert_eq!(
         actual,
-        wire::StateSubscriptionEvent {
+        wire::OpenStateStreamResponse {
             subscription_id: SubscriptionTarget::from_parts("issues", &["/repo", "100"])
                 .unwrap()
                 .to_string(),
@@ -978,7 +978,7 @@ fn test_購読失敗_snapshotの保持値をfailure事象へ変換する() {
     ));
     // Then
     assert!(
-        matches!(message.event, Some(wire::state_subscription_event::Event::Failure(failure)) if failure.code == 13 && failure.message == "read failed")
+        matches!(message.event, Some(wire::open_state_stream_response::Event::Failure(failure)) if failure.code == 13 && failure.message == "read failed")
     );
 }
 
@@ -1000,7 +1000,7 @@ fn test_購読失敗_full変更の保持値をfailure事象へ変換する() {
     ));
     // Then
     assert!(
-        matches!(message.event, Some(wire::state_subscription_event::Event::Failure(failure)) if failure.code == 13 && failure.message == "read failed")
+        matches!(message.event, Some(wire::open_state_stream_response::Event::Failure(failure)) if failure.code == 13 && failure.message == "read failed")
     );
 }
 
@@ -1022,7 +1022,7 @@ fn test_購読失敗_terminal差分の保持値をfailure事象へ変換する()
     ));
     // Then
     assert!(
-        matches!(message.event, Some(wire::state_subscription_event::Event::Failure(failure)) if failure.code == 13 && failure.message == "read failed")
+        matches!(message.event, Some(wire::open_state_stream_response::Event::Failure(failure)) if failure.code == 13 && failure.message == "read failed")
     );
 }
 

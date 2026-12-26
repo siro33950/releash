@@ -415,7 +415,7 @@ impl TryFrom<crate::adaptor::presenter::workflow_wire::FanoutView> for wire::Fan
 }
 
 impl TryFrom<crate::adaptor::presenter::terminal::GetOrSpawnTerminalV1>
-    for wire::GetOrSpawnTerminalV1
+    for wire::GetOrSpawnTerminalSurfaceResponse
 {
     type Error = String;
     fn try_from(
@@ -769,7 +769,7 @@ impl TryFrom<crate::adaptor::presenter::notion::NotionTaskView> for wire::Notion
 }
 
 impl TryFrom<crate::adaptor::presenter::notion::NotionValidationResultView>
-    for wire::NotionValidationResultView
+    for wire::ValidateNotionConfigResponse
 {
     type Error = String;
     fn try_from(
@@ -1001,6 +1001,7 @@ impl TryFrom<wire::ReviewLineSideDto> for crate::domain::comment::LineSide {
         match Value::try_from(req(value.value, "value")?)
             .map_err(|_| "Invalid ReviewLineSideDto")?
         {
+            Value::Unspecified => Err("Invalid ReviewLineSideDto".into()),
             Value::Additions => Ok(Self::Additions),
             Value::Deletions => Ok(Self::Deletions),
         }
@@ -1097,6 +1098,9 @@ impl TryFrom<wire::ReviewThreadStateDto> for crate::domain::comment::State {
             match wire::review_thread_state_dto::Value::try_from(req(value.value, "value")?)
                 .map_err(|_| "Invalid ReviewThreadStateDto")?
             {
+                wire::review_thread_state_dto::Value::Unspecified => {
+                    return Err("Invalid ReviewThreadStateDto".into())
+                }
                 wire::review_thread_state_dto::Value::Open => Self::Open,
                 wire::review_thread_state_dto::Value::Resolved => Self::Resolved,
             },
@@ -1747,6 +1751,36 @@ impl TryFrom<crate::domain::comment::Thread> for wire::AppendSessionReviewCommen
 }
 
 impl TryFrom<crate::domain::comment::Thread> for wire::ResolveSessionReviewThreadResponse {
+    type Error = String;
+    fn try_from(value: crate::domain::comment::Thread) -> Result<Self, String> {
+        Ok(Self {
+            thread: Some(cv(value)?),
+        })
+    }
+}
+
+/// 立てた Thread を `thread` に載せる。
+impl TryFrom<crate::domain::comment::Thread> for wire::CreateReviewThreadResponse {
+    type Error = String;
+    fn try_from(value: crate::domain::comment::Thread) -> Result<Self, String> {
+        Ok(Self {
+            thread: Some(cv(value)?),
+        })
+    }
+}
+
+/// Comment を追記した後の Thread を `thread` に載せる。
+impl TryFrom<crate::domain::comment::Thread> for wire::AppendReviewCommentResponse {
+    type Error = String;
+    fn try_from(value: crate::domain::comment::Thread) -> Result<Self, String> {
+        Ok(Self {
+            thread: Some(cv(value)?),
+        })
+    }
+}
+
+/// resolve した後の Thread を `thread` に載せる。
+impl TryFrom<crate::domain::comment::Thread> for wire::ResolveReviewThreadResponse {
     type Error = String;
     fn try_from(value: crate::domain::comment::Thread) -> Result<Self, String> {
         Ok(Self {

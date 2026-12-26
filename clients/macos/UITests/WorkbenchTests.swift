@@ -57,7 +57,7 @@ final class WorkbenchTests: XCTestCase {
       try await fixture.waitForState(target: "workspaces") { payload in
         guard case .workspaces(let workspaces) = payload.value else { return false }
         return Fixture.hasRunningWorkflow(
-          workspaces, repository: repository.path, executionID: execution.value)
+          workspaces, repository: repository.path, executionID: execution.executionID)
       }
     }
 
@@ -337,7 +337,7 @@ extension WorkbenchTests {
     request.cols = 80
     request.callerRequestID = UUID().uuidString
     let selection = try await client.createAgentSession(request: request, headers: headers).result
-      .get()
+      .get().selection
     var rootID = ""
     try await fixture.waitForState(target: "workspaces") { payload in
       guard case .workspaces(let value) = payload.value,
@@ -427,7 +427,7 @@ extension WorkbenchTests {
     request.cols = 80
     request.callerRequestID = UUID().uuidString
     let selection = try await client.createAgentSession(request: request, headers: headers).result
-      .get()
+      .get().selection
     var rootID = ""
     try await fixture.waitForState(target: "workspaces") { payload in
       guard case .workspaces(let value) = payload.value,
@@ -492,7 +492,7 @@ extension WorkbenchTests {
     let panel = app.checkBoxes["Node"]
     XCTAssertTrue(panel.waitForExistence(timeout: 10), app.debugDescription)
     panel.click()
-    let root = app.descendants(matching: .any).matching(identifier: "root:\(execution.value)")
+    let root = app.descendants(matching: .any).matching(identifier: "root:\(execution.executionID)")
       .firstMatch
     XCTAssertTrue(root.waitForExistence(timeout: 30), app.debugDescription)
     root.click()
@@ -570,7 +570,7 @@ extension WorkbenchTests {
     let panel = app.checkBoxes["Node"]
     XCTAssertTrue(panel.waitForExistence(timeout: 10), app.debugDescription)
     panel.click()
-    let root = app.descendants(matching: .any).matching(identifier: "root:\(execution.value)")
+    let root = app.descendants(matching: .any).matching(identifier: "root:\(execution.executionID)")
       .firstMatch
     XCTAssertTrue(root.waitForExistence(timeout: 30), app.debugDescription)
     let child = app.descendants(matching: .any).matching(identifier: "root:\(childID)").firstMatch

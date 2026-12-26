@@ -44,7 +44,7 @@ final class SettingsRepositoriesTests: IntegrationTestCase {
       serializedBytes: XCTUnwrap(http.requests("ValidateNotionConfig").last?.message))
     XCTAssertEqual(request.apiToken, "saved-token")
     XCTAssertEqual(request.databaseID, "saved-database")
-    let result = Releash_Client_V1_NotionValidationResultView.with {
+    let result = Releash_Client_V1_ValidateNotionConfigResponse.with {
       $0.status.value = .configured
       $0.properties.items = [
         .with {
