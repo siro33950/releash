@@ -1,9 +1,9 @@
 use crate::domain::agent_session::aggregates::ManagedPtyPresence;
 use crate::domain::agent_session::{
-    ProviderAgentTerminalGateway, ProviderAgentTerminalGatewayError,
+    PreparedProviderLaunch, ProviderAgentTerminalGateway, ProviderAgentTerminalGatewayError,
     ProviderAgentTerminalInputGateway, ProviderAgentTerminalObservationGateway,
 };
-use crate::domain::terminal_surface::{TerminalProcessLaunch, TerminalSurfaceOwner};
+use crate::domain::terminal_surface::TerminalSurfaceOwner;
 use crate::usecase::terminal_surface::application::{
     OwnedTerminalSummaryLookup, TerminalSurfaceApplication,
 };
@@ -37,7 +37,7 @@ impl ProviderAgentTerminalGateway for TerminalSurfaceApplication {
         &self,
         owner: TerminalSurfaceOwner,
         worktree_path: &str,
-        process: TerminalProcessLaunch,
+        launch: PreparedProviderLaunch,
         rows: u16,
         cols: u16,
     ) -> Result<(), ProviderAgentTerminalGatewayError> {
@@ -47,7 +47,7 @@ impl ProviderAgentTerminalGateway for TerminalSurfaceApplication {
             Some(worktree_path.to_string()),
             owner,
             None,
-            process,
+            launch.into_process(),
         )
         .map(|_| ())
         .map_err(map_terminal_error)

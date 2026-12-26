@@ -42,3 +42,20 @@ fn test_ターミナル画面_所有者変換_コマンド実行_所有者を拒
 
     assert!(owner.is_err());
 }
+
+#[test]
+fn test_端末の起動内容_同名の環境変数を変換できない理由を返す() {
+    // Given
+    let input = TerminalProcessLaunchV1 {
+        executable: "provider".into(),
+        arguments: vec![],
+        environment: vec![("X".into(), "1".into()), ("X".into(), "2".into())],
+    };
+    // When
+    let result = TerminalProcessLaunch::try_from(input);
+    // Then
+    assert_eq!(
+        result.unwrap_err(),
+        "invalid Terminal process launch: NameDuplicate"
+    );
+}

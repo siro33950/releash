@@ -8,6 +8,10 @@ use std::{
     time::Duration,
 };
 
+pub fn provider_data_dir(root: &std::path::Path) -> std::path::PathBuf {
+    root.join("releash-data")
+}
+
 pub const FIXTURE_PLAN_ENV: &str = "RELEASH_AGENT_TUI_FIXTURE_PLAN";
 pub const LIFECYCLE_COMMAND_RESULT_PREFIX: &str = "releash-fixture-lifecycle-command-result:";
 const SESSION_START_INPUT_PREFIX: &str = "releash-fixture-session-start:";

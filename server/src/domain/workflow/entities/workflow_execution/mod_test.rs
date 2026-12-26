@@ -3189,7 +3189,11 @@ pub(crate) mod tests {
                 &restarted.leaf.bindings,
             )
             .unwrap(),
-            vec![("DOC".to_string(), "document body".to_string())]
+            [(
+                crate::domain::workflow::EnvironmentVariableName::new("DOC").unwrap(),
+                "document body".to_string()
+            )]
+            .into()
         );
     }
 

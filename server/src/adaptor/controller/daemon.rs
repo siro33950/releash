@@ -492,7 +492,8 @@ pub async fn compose(
     }
     let node_processes = Arc::new(
         adaptor::gateway::workflow::node_process::WorkflowNodeProcesses::new(
-            terminal_surface.clone(),
+            data_dir.clone(),
+            Some(terminal_surface.clone()),
         ),
     );
     let editor_settings = Arc::new(

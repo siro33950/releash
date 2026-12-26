@@ -614,20 +614,23 @@ impl ProviderAgentLaunchGateway for RecordingLaunchGateway {
         self.launches.lock().unwrap().push(launch);
         self.executables.lock().unwrap().push(executable);
         self.armed.lock().unwrap().push(armed.clone());
-        Ok(PreparedProviderLaunch::new(
-            TerminalProcessLaunch::new(
-                "/opt/bin/provider",
-                vec!["--hook-config".to_string()],
-                vec![(
-                    "RELEASH_BINDING".to_string(),
-                    armed.binding_id().to_string(),
-                )],
-            )
+        use crate::domain::child_process_environment::{ChildProcessEnvironment, CliSearchPath};
+        PreparedProviderLaunch::new(
+            "/opt/bin/provider",
+            vec!["--hook-config".into()],
+            &ChildProcessEnvironment::new(vec![(
+                "RELEASH_BINDING".into(),
+                armed.binding_id().into(),
+            )])
             .unwrap(),
+            &CliSearchPath::new("/opt/bin".as_ref(), None),
+            armed.scope().agent_session_id(),
+            None,
             None,
             (armed.provider() == ProviderKind::Codex)
                 .then_some(ProviderLifecycleUnavailableReason::CodexHookDeliveryUnconfirmed),
-        ))
+        )
+        .map_err(|_| ProviderAgentLaunchGatewayError::InvalidInput)
     }
 
     fn cleanup(&self, agent_session_id: &str) -> Result<(), ProviderAgentLaunchGatewayError> {
@@ -734,7 +737,7 @@ impl ProviderAgentTerminalGateway for BlockingLaunchTerminal {
         &self,
         _owner: TerminalSurfaceOwner,
         _worktree_path: &str,
-        _process: TerminalProcessLaunch,
+        _launch: PreparedProviderLaunch,
         _rows: u16,
         _cols: u16,
     ) -> Result<(), ProviderAgentTerminalGatewayError> {
@@ -792,7 +795,7 @@ impl ProviderAgentTerminalGateway for RecordingTerminal {
         &self,
         owner: TerminalSurfaceOwner,
         worktree_path: &str,
-        process: TerminalProcessLaunch,
+        launch: PreparedProviderLaunch,
         rows: u16,
         cols: u16,
     ) -> Result<(), ProviderAgentTerminalGatewayError> {
@@ -802,7 +805,7 @@ impl ProviderAgentTerminalGateway for RecordingTerminal {
         self.spawns.lock().unwrap().push(RecordedTerminalSpawn {
             owner,
             worktree_path: worktree_path.to_string(),
-            process,
+            process: launch.into_process(),
             rows,
             cols,
         });

@@ -527,7 +527,10 @@ pub async fn test_workflow永続化_本番構成で起動から完了まで状�
                 Arc::new(TestWorktrees::default()),
                 Arc::new(AcceptingWorktreeResolver),
                 Arc::new(
-                    releashd::test_support::integration::workflow::WorkflowNodeProcesses::default(),
+                    releashd::test_support::integration::workflow::WorkflowNodeProcesses::new(
+                        directory.path().into(),
+                        None,
+                    ),
                 ),
             ),
         );
@@ -3667,9 +3670,9 @@ pub async fn test_command完了監視_起動元の期限後も完了を反映し
 }
 pub(crate) mod command_env_tests {
 
-    use releashd::test_support::integration::workflow::command_env;
     use releashd::test_support::integration::workflow::{
-        CommandLaunch, ExecutionTreeId, NodeExecutionId,
+        CommandExit, CommandLaunch, CommandProcessService, ExecutionTreeId, NodeExecutionId,
+        WorkflowError, WorkflowNodeProcesses,
     };
 
     #[tokio::test]
@@ -3680,11 +3683,12 @@ pub(crate) mod command_env_tests {
 description: env runtime
 nodes:
   main:
-    command: 'printf "%s\n" "$DOC" "$META" "$COUNT" "$RELEASH_WORKFLOW_EXECUTION_ID" "$RELEASH_NODE_EXECUTION_ID" "$RELEASH_WORKTREE_PATH" "$HOME" "${RELEASH_SESSION_ID+x}"'
+    command: 'printf "%s\n" "$DOC" "$META" "$COUNT" "$RELEASH_WORKFLOW_EXECUTION_ID" "$RELEASH_NODE_EXECUTION_ID" "$RELEASH_WORKTREE_PATH" "$HOME" "${RELEASH_SESSION_ID+x}" "$PATH" "$RELEASH_DATA_DIR"; command -v releash'
     input:
       - document
       - metadata
     env:
+      PATH: document
       DOC: document
       META: metadata
       COUNT: metadata.count
@@ -3722,21 +3726,14 @@ nodes:
             definition_env,
         };
 
+        let data_dir = cwd.path().join("server");
+        let processes = WorkflowNodeProcesses::new(data_dir.clone(), None);
         // When
-        let output = releashd::test_support::integration::process::spawn_shell_command(
-            cwd.path(),
-            &command.command,
-            command_env(&input),
-            "workflow command",
-            releashd::test_support::integration::process::OutputLimit {
-                max_bytes: releashd::test_support::integration::workflow::MAX_OUTPUT_SIZE,
-                truncation_marker: releashd::test_support::integration::workflow::TRUNCATION_MARKER,
-            },
-        )
-        .unwrap()
-        .wait()
-        .await
-        .unwrap();
+        processes.start(&input).unwrap();
+        let CommandExit::Exited(output) = processes.wait_exit(&input.node_execution_id).await
+        else {
+            panic!("Command did not exit");
+        };
 
         // Then
         assert_eq!(output.exit_code, 0);
@@ -3747,13 +3744,42 @@ nodes:
         } else {
             ""
         };
+        let bin = data_dir.join("bin");
+        let path = match std::env::var("PATH") {
+            Ok(path) if !path.is_empty() => format!("{}:{path}", bin.display()),
+            _ => bin.display().to_string(),
+        };
+        let inherited = std::env::var("RELEASH_DATA_DIR").unwrap_or_default();
         assert_eq!(
             output.stdout,
             format!(
-                "plain document\n{{\"count\":2,\"ready\":true}}\n2\n{}\n{}\n{}\n{home}\n{session_set}\n",
-                input.execution_tree_id, input.node_execution_id, input.worktree_path
+                "plain document\n{{\"count\":2,\"ready\":true}}\n2\n{}\n{}\n{}\n{home}\n{session_set}\n{path}\n{inherited}\n{}\n",
+                input.execution_tree_id, input.node_execution_id, input.worktree_path, bin.join("releash").display()
             )
         );
+    }
+
+    #[test]
+    fn test_command起動_wrapperを作れないときは準備失敗を返す() {
+        // Given
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("bin"), "").unwrap();
+        let processes = WorkflowNodeProcesses::new(dir.path().into(), None);
+        let input = CommandLaunch {
+            execution_tree_id: ExecutionTreeId::new("00000000-0000-4000-8000-000000000001")
+                .unwrap(),
+            node_execution_id: NodeExecutionId::new("node-execution-1".into()).unwrap(),
+            worktree_path: dir.path().to_string_lossy().into_owned(),
+            command: "true".into(),
+            definition_env: Default::default(),
+        };
+        // When
+        let error = processes.start(&input).unwrap_err();
+        // Then
+        assert!(matches!(error, WorkflowError::Technical(_)));
+        assert!(error
+            .to_string()
+            .starts_with("failed to prepare command: failed to create alias bin dir"));
     }
 }
 pub(crate) mod workflow_host_tests {
@@ -3867,7 +3893,7 @@ pub(crate) mod workflow_host_tests {
                 );
                 let host = Arc::new(crate::workflow_execution_progress_fixture::ProgressFixture::new(
                 directory.path(), app.clone(), Arc::new(FailingWorkflowAgentSessions), Arc::new(crate::usecase_workflow_execution_progress_test_helpers::TestWorktrees::default()), Arc::new(AcceptingWorktreeResolver),
-                Arc::new(releashd::test_support::integration::workflow::WorkflowNodeProcesses::default()),
+                Arc::new(releashd::test_support::integration::workflow::WorkflowNodeProcesses::new(directory.path().into(), None)),
             ));
                 let node_name = if parent.is_empty() { "main" } else { "run" };
                 let workflow = releashd::test_support::integration::workflow::parse_workflow_yaml(&format!(
@@ -4283,7 +4309,10 @@ pub(crate) mod workflow_host_tests {
             ),
             Arc::new(AcceptingWorktreeResolver),
             Arc::new(
-                releashd::test_support::integration::workflow::WorkflowNodeProcesses::default(),
+                releashd::test_support::integration::workflow::WorkflowNodeProcesses::new(
+                    directory.path().into(),
+                    None,
+                ),
             ),
         );
         let workflow = releashd::test_support::integration::workflow::parse_workflow_yaml(
@@ -4365,7 +4394,10 @@ nodes:
             ),
             Arc::new(AcceptingWorktreeResolver),
             Arc::new(
-                releashd::test_support::integration::workflow::WorkflowNodeProcesses::default(),
+                releashd::test_support::integration::workflow::WorkflowNodeProcesses::new(
+                    directory.path().into(),
+                    None,
+                ),
             ),
         );
         let workflow = releashd::test_support::integration::workflow::parse_workflow_yaml(
@@ -4801,7 +4833,7 @@ nodes:
                     crate::usecase_workflow_execution_progress_test_helpers::TestWorktrees::default(
                     ),
                 ), Arc::new(AcceptingWorktreeResolver),
-                Arc::new(releashd::test_support::integration::workflow::WorkflowNodeProcesses::default()),
+                Arc::new(releashd::test_support::integration::workflow::WorkflowNodeProcesses::new(directory.path().into(), None)),
             ));
             let nodes = vec![NodeDefinition {
                 name: EFFECT_NODE_NAME.to_string(),
@@ -4891,7 +4923,7 @@ nodes:
                     crate::usecase_workflow_execution_progress_test_helpers::TestWorktrees::default(
                     ),
                 ), Arc::new(AcceptingWorktreeResolver),
-                Arc::new(releashd::test_support::integration::workflow::WorkflowNodeProcesses::default()),
+                Arc::new(releashd::test_support::integration::workflow::WorkflowNodeProcesses::new(directory.path().into(), None)),
             ));
             let session_node = |name: &str| NodeDefinition {
                 name: name.to_string(),
@@ -5211,7 +5243,7 @@ nodes:
 
             let restarted = crate::workflow_execution_progress_fixture::ProgressFixture::new(
                 fixture._directory.path(), fixture.app.clone(), Arc::new(FailingWorkflowAgentSessions), Arc::new(releashd::test_support::integration::workflow::RepositoryIsolatedWorktreeGateway), Arc::new(UnusedWorktreeResolver),
-                Arc::new(releashd::test_support::integration::workflow::WorkflowNodeProcesses::default()),
+                Arc::new(releashd::test_support::integration::workflow::WorkflowNodeProcesses::new(fixture._directory.path().into(), None)),
             );
             crate::usecase_workflow_execution_progress_test_helpers::reconcile_startup(
                 &restarted,
@@ -5341,7 +5373,7 @@ nodes:
                     crate::usecase_workflow_execution_progress_test_helpers::TestWorktrees::default(
                     ),
                 ), Arc::new(AcceptingWorktreeResolver),
-                Arc::new(releashd::test_support::integration::workflow::WorkflowNodeProcesses::default()),
+                Arc::new(releashd::test_support::integration::workflow::WorkflowNodeProcesses::new(directory.path().into(), None)),
             ));
             *sessions.control_plane.lock().await = Some(Arc::new(host.control_plane.clone()));
             let workflow = WorkflowDefinitionContent {
@@ -5573,7 +5605,7 @@ nodes:
                     crate::usecase_workflow_execution_progress_test_helpers::TestWorktrees::default(
                     ),
                 ), Arc::new(AcceptingWorktreeResolver),
-                Arc::new(releashd::test_support::integration::workflow::WorkflowNodeProcesses::default()),
+                Arc::new(releashd::test_support::integration::workflow::WorkflowNodeProcesses::new(directory.path().into(), None)),
             ));
             host.progress
                 .test_register_started_execution_tree(session_id)
@@ -6111,7 +6143,7 @@ nodes:
             ));
             let host = crate::workflow_execution_progress_fixture::ProgressFixture::new(
                 directory.path(), app.clone(), Arc::new(FailingWorkflowAgentSessions), Arc::new(releashd::test_support::integration::workflow::RepositoryIsolatedWorktreeGateway), Arc::new(UnusedWorktreeResolver),
-                Arc::new(releashd::test_support::integration::workflow::WorkflowNodeProcesses::default()),
+                Arc::new(releashd::test_support::integration::workflow::WorkflowNodeProcesses::new(directory.path().into(), None)),
             );
 
             // When
@@ -6322,7 +6354,7 @@ nodes:
             ));
             let host = crate::workflow_execution_progress_fixture::ProgressFixture::new(
                 directory.path(), app.clone(), Arc::new(FailingWorkflowAgentSessions), Arc::new(releashd::test_support::integration::workflow::RepositoryIsolatedWorktreeGateway), Arc::new(UnusedWorktreeResolver),
-                Arc::new(releashd::test_support::integration::workflow::WorkflowNodeProcesses::default()),
+                Arc::new(releashd::test_support::integration::workflow::WorkflowNodeProcesses::new(directory.path().into(), None)),
             );
 
             crate::usecase_workflow_execution_progress_test_helpers::reconcile_startup(&host, &app)
@@ -6418,7 +6450,7 @@ nodes:
             ));
             let host = crate::workflow_execution_progress_fixture::ProgressFixture::new(
                 directory.path(), app.clone(), Arc::new(FailingWorkflowAgentSessions), Arc::new(releashd::test_support::integration::workflow::RepositoryIsolatedWorktreeGateway), Arc::new(UnusedWorktreeResolver),
-                Arc::new(releashd::test_support::integration::workflow::WorkflowNodeProcesses::default()),
+                Arc::new(releashd::test_support::integration::workflow::WorkflowNodeProcesses::new(directory.path().into(), None)),
             );
 
             use releashd::test_support::integration::workflow::StoredWorkflowStartupRepository;
@@ -6595,7 +6627,7 @@ async fn runtime_usecase_delegates_active_command_shutdown() {
             node_execution_id: id.clone(),
             worktree_path: worktree.path().to_str().unwrap().into(),
             command: "exec sleep 10".into(),
-            definition_env: Vec::new(),
+            definition_env: Default::default(),
         })
         .unwrap();
     fixture

@@ -250,7 +250,8 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
                     session_tabs,
                     node_processes: Arc::new(
                         crate::adaptor::gateway::workflow::node_process::WorkflowNodeProcesses::new(
-                            terminal.application(),
+                            data_dir.clone(),
+                            Some(terminal.application()),
                         ),
                     ),
                     isolated_worktrees: Arc::new(

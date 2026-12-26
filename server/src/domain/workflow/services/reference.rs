@@ -458,7 +458,7 @@ pub fn resolve_template_value<'a>(
 pub fn resolve_command_environment(
     env: &BTreeMap<EnvironmentVariableName, InputParameterRef>,
     bindings: &[(String, WorkflowValue)],
-) -> Result<Vec<(String, String)>, CommandEnvironmentResolutionError> {
+) -> Result<BTreeMap<EnvironmentVariableName, String>, CommandEnvironmentResolutionError> {
     let values: HashMap<&str, &WorkflowValue> = bindings
         .iter()
         .map(|(parameter, value)| (parameter.as_str(), value))
@@ -477,7 +477,7 @@ pub fn resolve_command_environment(
                     }
                 })?;
             let value = value.to_reference_text();
-            Ok((variable.as_str().to_string(), value))
+            Ok((variable.clone(), value))
         })
         .collect()
 }

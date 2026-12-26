@@ -76,6 +76,7 @@ pub fn test_provider_launch_gateway_claudeのpluginをlaunch単位で生成しcl
     assert!(prepared
         .process()
         .environment()
+        .variables()
         .iter()
         .any(
             |(key, value)| key == "RELEASH_PROVIDER_LIFECYCLE_CAPABILITY"
@@ -224,6 +225,7 @@ pub fn test_provider_launch_gateway_両providerへhook実行環境を渡す() {
         let marker = prepared
             .process()
             .environment()
+            .variables()
             .iter()
             .find(|(key, _)| key == "RELEASH_PROVIDER_LIFECYCLE_HEALTH_FILE")
             .map(|(_, value)| value)
@@ -235,11 +237,13 @@ pub fn test_provider_launch_gateway_両providerへhook実行環境を渡す() {
         assert!(prepared
             .process()
             .environment()
+            .variables()
             .iter()
             .any(|(key, value)| key == "RELEASH_SESSION_ID" && value == "agent-1"));
-        assert!(prepared.process().environment().iter().any(|(key, value)| {
-            key == "RELEASH_DATA_DIR" && std::path::Path::new(value) == data_dir.path()
-        }));
+        let variables = prepared.process().environment().variables();
+        assert!(variables.iter().all(|(key, _)| key != "RELEASH_DATA_DIR"));
+        assert!(variables.iter().any(|(key, value)| key == "PATH"
+            && std::env::split_paths(value).next() == Some(data_dir.path().join("bin"))));
         assert!(launch_directory.is_dir());
     }
 }
@@ -290,6 +294,7 @@ pub fn test_provider_launch_gateway_解決済みbase_branchを両providerへ渡�
         assert!(prepared
             .process()
             .environment()
+            .variables()
             .iter()
             .any(|(key, value)| { key == "RELEASH_BASE_BRANCH" && value == &base_branch }));
     }
@@ -321,6 +326,7 @@ pub fn test_provider_launch_gateway_base_branch未解決なら環境変数を渡
     assert!(prepared
         .process()
         .environment()
+        .variables()
         .iter()
         .all(|(key, _)| key != "RELEASH_BASE_BRANCH"));
 }
@@ -559,4 +565,29 @@ fn git() -> std::sync::Arc<dyn releashd::test_support::integration::repository::
         ReleashConfig::default(),
         std::path::PathBuf::new(),
     ))))
+}
+
+#[test]
+fn test_provider起動準備_wrapperの作成失敗を技術的な失敗として返す() {
+    // Given
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("bin"), "").unwrap();
+    let gateway = LocalProviderAgentLaunchGateway::new(
+        dir.path().into(),
+        "releash".into(),
+        "hook-token".into(),
+        dir.path().join("claude"),
+        git(),
+    );
+    // When
+    let result = gateway.prepare(
+        &armed(ProviderKind::Codex),
+        ResolvedProviderExecutable::new("/opt/bin/codex".into()).unwrap(),
+        launch_with_options(InitialSessionLaunch::New, Default::default()),
+        dir.path().to_str().unwrap(),
+    );
+    // Then
+    assert!(
+        matches!(result, Err(ProviderAgentLaunchGatewayError::Technical(error)) if error.message.contains("alias bin dir"))
+    );
 }

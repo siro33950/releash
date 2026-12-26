@@ -1,6 +1,9 @@
+use std::collections::BTreeMap;
+
 use crate::domain::provider_lifecycle::ProviderKind;
 use crate::domain::workflow::{
-    ExecutionTreeId, NodeExecutionId, SessionPermission, SessionSpec, WorkflowError, WorkflowValue,
+    EnvironmentVariableName, ExecutionTreeId, NodeExecutionId, SessionPermission, SessionSpec,
+    WorkflowError, WorkflowValue,
 };
 
 /// NodeExecution の Session として用意した AgentSession と、その宛先（実行木と NodeExecution）。
@@ -150,8 +153,9 @@ pub struct CommandLaunch {
     pub worktree_path: String,
     /// 実行する shell の command。パラメータの参照は描画済みで、secret を含みうる。
     pub command: String,
-    /// 定義の `env` で宣言され、束縛から解決した環境変数。宣言の順に並ぶ。
-    pub definition_env: Vec<(String, String)>,
+    /// 定義の `env` で宣言され、束縛から解決した環境変数。名前から値を引く。
+    /// このうち Command に渡す変数は、`ChildProcessEnvironment::for_command` が決める。
+    pub definition_env: BTreeMap<EnvironmentVariableName, String>,
 }
 
 /// 起動した Command の process。

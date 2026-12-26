@@ -1,5 +1,6 @@
 use releashd::test_support::integration::fixtures::fixtures_adaptor_gateway_provider_lifecycle_mod_context as context;
 use releashd::test_support::integration::fixtures::fixtures_adaptor_gateway_provider_lifecycle_mod_slot_id as slot_id;
+use releashd::test_support::integration::fixtures::prepared_process;
 use std::fs;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -149,12 +150,11 @@ pub fn test_provider起動設定_claudeのnewとresumeをstructured_root_process
     )
     .unwrap();
 
-    let new = spec
-        .terminal_process(
-            "/opt/bin/claude",
-            launch_with_options(InitialSessionLaunch::New, Default::default()),
-        )
-        .unwrap();
+    let new = prepared_process(
+        &spec,
+        "/opt/bin/claude",
+        launch_with_options(InitialSessionLaunch::New, Default::default()),
+    );
     assert_eq!(new.executable(), "/opt/bin/claude");
     assert_eq!(
         new.arguments(),
@@ -165,15 +165,23 @@ pub fn test_provider起動設定_claudeのnewとresumeをstructured_root_process
             serde_json::json!({"statusLine":{"type":"command","command":"releash hook statusline"}}).to_string(),
         ]
     );
-    assert_eq!(new.environment(), spec.environment());
+    let mut expected = spec.environment().to_vec();
+    expected.extend([
+        (
+            "RELEASH_PROVIDER_LIFECYCLE_HEALTH_FILE".into(),
+            "/hooks/hook-health.json".into(),
+        ),
+        ("PATH".into(), "/data/bin:/usr/bin".into()),
+        ("RELEASH_SESSION_ID".into(), "agent-1".into()),
+        ("RELEASH_BASE_BRANCH".into(), "main".into()),
+    ]);
+    assert_eq!(new.environment().variables(), expected);
 
-    let resumed = spec
-        .terminal_process(
-            "/opt/bin/claude",
-            releashd::test_support::integration::sessions::resume_launch("claude-session-1")
-                .unwrap(),
-        )
-        .unwrap();
+    let resumed = prepared_process(
+        &spec,
+        "/opt/bin/claude",
+        releashd::test_support::integration::sessions::resume_launch("claude-session-1").unwrap(),
+    );
     assert_eq!(
         resumed.arguments(),
         &[
@@ -199,16 +207,15 @@ pub fn test_provider起動設定_claudeの初回指示を起動時promptとし�
     )
     .unwrap();
 
-    let process = spec
-        .terminal_process(
-            "/opt/bin/claude",
-            launch_with_options(
-                InitialSessionLaunch::new_with_initial_instruction("Implement the workflow node.")
-                    .unwrap(),
-                Default::default(),
-            ),
-        )
-        .unwrap();
+    let process = prepared_process(
+        &spec,
+        "/opt/bin/claude",
+        launch_with_options(
+            InitialSessionLaunch::new_with_initial_instruction("Implement the workflow node.")
+                .unwrap(),
+            Default::default(),
+        ),
+    );
 
     assert_eq!(
         process.arguments().last().map(String::as_str),
@@ -281,7 +288,7 @@ pub fn test_provider起動設定_permissionの4値をprovider別引数列へ写�
             ProviderLaunchOptions::new(Some("model-x".to_string()), Some(permission)),
         );
 
-        let process = spec.terminal_process("provider", launch).unwrap();
+        let process = prepared_process(&spec, "provider", launch);
         let expected_suffix = ["--model", "model-x"]
             .into_iter()
             .chain(expected_permission_arguments.iter().copied())
@@ -314,7 +321,7 @@ pub fn test_provider起動設定_permission省略時は権限引数なしでmode
             ProviderLaunchOptions::new(Some("provider-model-value".to_string()), None),
         );
 
-        let process = spec.terminal_process("provider", launch).unwrap();
+        let process = prepared_process(&spec, "provider", launch);
 
         assert!(process.arguments().ends_with(&[
             "--model".to_string(),

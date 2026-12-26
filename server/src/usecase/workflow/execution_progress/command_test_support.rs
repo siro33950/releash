@@ -23,7 +23,7 @@ impl TestCommand {
             node_execution_id: node.id.clone(),
             worktree_path: path.into(),
             command: command.into(),
-            definition_env: Vec::new(),
+            definition_env: Default::default(),
         };
         Self { attempt, launch }
     }

@@ -367,3 +367,31 @@ fn test_指示入力_制御文字だけなら空の本文と宛先を渡し結�
         assert_eq!(actual, expected);
     }
 }
+
+#[test]
+fn test_sessionの端末起動_準備した実行ファイルと引数と環境変数を保つ() {
+    use crate::domain::agent_session::PreparedProviderLaunch;
+    use crate::domain::child_process_environment::{ChildProcessEnvironment, CliSearchPath};
+    // Given
+    let gateway = Arc::new(FakePtyGateway::new());
+    let application = application_with_gateway(gateway.clone());
+    let owner = TerminalSurfaceOwner::session(WorkspaceIdentity::new("/repo"), "agent").unwrap();
+    let launch = PreparedProviderLaunch::new(
+        "/bin/provider",
+        vec!["resume".into()],
+        &ChildProcessEnvironment::new(vec![("HOOK".into(), "value".into())]).unwrap(),
+        &CliSearchPath::new("/data/bin".as_ref(), None),
+        "agent",
+        Some("main"),
+        None,
+        None,
+    )
+    .unwrap();
+    let expected = launch.process().clone();
+    // When
+    application.spawn(owner, "/repo", launch, 24, 80).unwrap();
+    // Then
+    let spawns = gateway.spawns.lock();
+    assert_eq!(spawns.len(), 1);
+    assert_eq!(spawns[0].process.as_ref(), Some(&expected));
+}

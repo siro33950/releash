@@ -5,21 +5,19 @@ use std::sync::{mpsc, Arc};
 use parking_lot::Mutex;
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 
-pub(crate) struct NativePtySpawnConfig {
+pub(crate) struct NativePtySpawnConfig<'a> {
     pub(crate) rows: u16,
     pub(crate) cols: u16,
     pub(crate) cwd: Option<String>,
     pub(crate) shell: String,
     pub(crate) integration_dir: Option<std::path::PathBuf>,
-    pub(crate) runtime_id: u64,
-    pub(crate) extra_env: Vec<(String, String)>,
+    pub(crate) environment: &'a [(String, String)],
     pub(crate) process: Option<NativePtyProcessConfig>,
 }
 
 pub(crate) struct NativePtyProcessConfig {
     pub(crate) executable: OsString,
     pub(crate) arguments: Vec<String>,
-    pub(crate) environment: Vec<(String, String)>,
 }
 
 pub(crate) struct SpawnedNativePty {
@@ -285,7 +283,7 @@ fn configure_terminal_environment(command: &mut CommandBuilder, managed_process:
 impl NativePtySystem {
     pub(crate) fn spawn(
         &self,
-        config: NativePtySpawnConfig,
+        config: NativePtySpawnConfig<'_>,
     ) -> Result<SpawnedNativePty, NativePtyError> {
         let pair = native_pty_system()
             .openpty(PtySize {
@@ -301,9 +299,6 @@ impl NativePtySystem {
             let mut command = CommandBuilder::new(process.executable);
             for argument in process.arguments {
                 command.arg(argument);
-            }
-            for (key, value) in process.environment {
-                command.env(key, value);
             }
             command
         } else if let Some(integration_dir) = config.integration_dir {
@@ -334,12 +329,10 @@ impl NativePtySystem {
             CommandBuilder::new_default_prog()
         };
 
-        configure_terminal_environment(&mut command, managed_process);
-
-        command.env("RELEASH_PTY_ID", config.runtime_id.to_string());
-        for (key, value) in config.extra_env {
+        for (key, value) in config.environment {
             command.env(key, value);
         }
+        configure_terminal_environment(&mut command, managed_process);
         if let Some(cwd) = config.cwd {
             command.cwd(cwd);
         }

@@ -257,3 +257,41 @@ pub fn signal_events(run: &FixtureRun) -> Vec<&str> {
         .map(|signal| signal.event.as_str())
         .collect()
 }
+
+const PROVIDER_TEST_PARENT: &str = "RELEASH_PROVIDER_TEST_PARENT";
+const HOST_DIRECTORY: &str = "host";
+
+pub fn provider_test_root() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(HOST_DIRECTORY)
+        .rand_bytes(0)
+        .tempdir_in(std::env::var_os(PROVIDER_TEST_PARENT).unwrap())
+        .unwrap()
+}
+
+// daemon と同じくホストの環境から保存先を継承させる。並列テストの環境を変えないよう、テストごとにプロセスを分ける。
+pub fn run_provider_test(test: impl std::future::Future<Output = ()>) {
+    if let Some(parent) = std::env::var_os(PROVIDER_TEST_PARENT) {
+        tokio::runtime::Runtime::new().unwrap().block_on(test);
+        std::fs::write(std::path::Path::new(&parent).join("completed"), []).unwrap();
+        return;
+    }
+
+    let parent = tempfile::tempdir().unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg(thread::current().name().unwrap())
+        .env(PROVIDER_TEST_PARENT, parent.path())
+        .env(
+            "RELEASH_DATA_DIR",
+            provider_data_dir(&parent.path().join(HOST_DIRECTORY)),
+        )
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success() && parent.path().join("completed").is_file(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

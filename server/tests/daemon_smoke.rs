@@ -498,38 +498,51 @@ async fn test_headless単独起動_commandと永続化と再起動とexitを実p
     )
     .await;
     assert_eq!(read_external_editor(&socket).await, "daemon-smoke");
+
+    // Given
     let alias = if cfg!(debug_assertions) {
         "releash-dev"
     } else {
         "releash"
     };
-    request(&mut socket, "startup", C::UpdateTerminalStartupCommand(wire::UpdateTerminalStartupCommandRequest { command: Some(format!(r#"printf '%s' "$RELEASH_DATA_DIR" > child-data-dir; command -v {alias} > child-alias; {alias} --help > child-cli; printf '%s' "$$" > child-pid"#)) })).await;
-    request(
-        &mut socket,
-        "terminal",
-        C::GetOrSpawnTerminalSurface(wire::GetOrSpawnTerminalSurfaceRequest {
-            rows: Some(24),
-            cols: Some(80),
-            cwd: Some(directory.path().to_string_lossy().into_owned()),
-            owner: Some(wire::TerminalSurfaceOwnerV1 {
-                variant: Some(wire::terminal_surface_owner_v1::Variant::Workspace(
-                    wire::TerminalSurfaceOwnerV1Workspace {
-                        workspace_path: Some(directory.path().to_string_lossy().into_owned()),
-                    },
-                )),
-            }),
+    request(&mut socket, "startup", C::UpdateTerminalStartupCommand(wire::UpdateTerminalStartupCommandRequest { command: Some(format!(r#"printf '%s' "$RELEASH_DATA_DIR" > child-data-dir; printf '%s' "$RELEASH_PTY_ID" > child-pty-id; command -v {alias} > child-alias; {alias} --help > child-cli; printf '%s' "$$" > child-pid"#)) })).await;
+    let second_workspace = directory.path().join("second");
+    std::fs::create_dir(&second_workspace).unwrap();
+    for (workspace, expected_id) in [(directory.path(), "1"), (second_workspace.as_path(), "2")] {
+        // When
+        request(
+            &mut socket,
+            "terminal",
+            C::GetOrSpawnTerminalSurface(wire::GetOrSpawnTerminalSurfaceRequest {
+                rows: Some(24),
+                cols: Some(80),
+                cwd: Some(workspace.to_string_lossy().into_owned()),
+                owner: Some(wire::TerminalSurfaceOwnerV1 {
+                    variant: Some(wire::terminal_surface_owner_v1::Variant::Workspace(
+                        wire::TerminalSurfaceOwnerV1Workspace {
+                            workspace_path: Some(workspace.to_string_lossy().into_owned()),
+                        },
+                    )),
+                }),
 
-            ..Default::default()
-        }),
-    )
-    .await;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !directory.path().join("child-pid").exists() {
-        assert!(
-            Instant::now() < deadline,
-            "terminal startup command did not finish"
+                ..Default::default()
+            }),
+        )
+        .await;
+
+        // Then
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !workspace.join("child-pid").exists() {
+            assert!(
+                Instant::now() < deadline,
+                "terminal startup command did not finish"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            std::fs::read_to_string(workspace.join("child-pty-id")).unwrap(),
+            expected_id
         );
-        tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(
         std::fs::read_to_string(directory.path().join("child-data-dir")).unwrap(),
@@ -733,7 +746,7 @@ async fn test_daemon本番配線_状態を購読へ配信する() {
         .unwrap();
     let worktree = repo_path.to_str().unwrap();
     let fixture = root.join("provider-fixture");
-    std::fs::write(&fixture, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'claude 1.0.0'; exit; fi\nwhile :; do sleep 3600 & wait $!; done\n").unwrap();
+    std::fs::write(&fixture, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'claude 1.0.0'; exit; fi\nprintf '%s' \"$RELEASH_DATA_DIR\" > \"$0.data-dir.tmp\"; mv \"$0.data-dir.tmp\" \"$0.data-dir\"\nwhile :; do sleep 3600 & wait $!; done\n").unwrap();
     std::fs::set_permissions(&fixture, std::fs::Permissions::from_mode(0o755)).unwrap();
     let (mut daemon, discovery) = start(&root);
     let (mut socket, _) = connect(&discovery).await;
@@ -820,6 +833,18 @@ async fn test_daemon本番配線_状態を購読へ配信する() {
     let wire::command_result::Command::CreateAgentSession(selected) = selected else {
         panic!("session creation result");
     };
+    let provider_data_dir = root.join("provider-fixture.data-dir");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !provider_data_dir.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("provider did not start");
+    assert_eq!(
+        std::fs::read_to_string(provider_data_dir).unwrap(),
+        root.to_string_lossy()
+    );
     let selected_node_id = selected.node_id.unwrap();
     assert_eq!(
         selected.agent_session_id.as_deref(),
@@ -1846,6 +1871,13 @@ fn repository_files(
 }
 
 async fn registered_worktree(root: &Path) -> (Daemon, Socket, std::path::PathBuf) {
+    registered_worktree_with_executable(root, Path::new(env!("CARGO_BIN_EXE_releashd"))).await
+}
+
+async fn registered_worktree_with_executable(
+    root: &Path,
+    executable: &Path,
+) -> (Daemon, Socket, std::path::PathBuf) {
     use wire::command_request::Command as C;
     let path = root.join("repo");
     let git = git2::Repository::init(&path).unwrap();
@@ -1860,7 +1892,7 @@ async fn registered_worktree(root: &Path) -> (Daemon, Socket, std::path::PathBuf
         &[],
     )
     .unwrap();
-    let (daemon, discovery) = start(root);
+    let (daemon, discovery) = start_executable(executable, root, false);
     let (mut socket, _) = connect(&discovery).await;
     let worktree = path.to_str().unwrap();
     request(
@@ -1948,5 +1980,133 @@ async fn test_定義名の購読_信用した作業ツリーに層を作ると�
         matches!(value, wire::state_payload::Value::WorkflowNames(list) if list.items.iter().any(|name| name == "added"))
     }).await;
     drop(names);
+    quit(&mut daemon, &mut socket).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_command起動_サーバの隣のcliをproviderと同じwrapperから実行し保存先を継承する() {
+    use wire::command_request::Command as C;
+    // Given
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let installation = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let executable = install_beside_fake_cli(installation.path());
+    let (mut daemon, mut socket, path) =
+        registered_worktree_with_executable(&root, &executable).await;
+    let alias = if cfg!(debug_assertions) {
+        "releash-dev"
+    } else {
+        "releash"
+    };
+    std::fs::write(
+        root.join(".releash/cli-check.yml"),
+        format!(
+            r#"description: CLI
+nodes:
+  main:
+    command: |
+      command -v releash > primary-path
+      releash --help > primary-output
+      command -v {alias} > alias-path
+      {alias} --version > alias-output
+      printf '%s' "$RELEASH_DATA_DIR" > data-dir
+      : > done
+"#
+        ),
+    )
+    .unwrap();
+    // When
+    request(
+        &mut socket,
+        "start",
+        C::StartWorkflow(wire::StartWorkflowRequest {
+            workflow_name: Some("cli-check".into()),
+            worktree_path: Some(path.to_string_lossy().into_owned()),
+            ..Default::default()
+        }),
+    )
+    .await;
+    // Then
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !path.join("done").exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("Command did not finish");
+    let read = |file: &str| std::fs::read_to_string(path.join(file)).unwrap();
+    assert_eq!(
+        read("primary-path").trim(),
+        root.join("bin/releash").to_string_lossy()
+    );
+    assert_eq!(read("primary-output"), "fake-releash --help");
+    assert_eq!(
+        read("alias-path").trim(),
+        root.join("bin").join(alias).to_string_lossy()
+    );
+    assert_eq!(read("alias-output"), "fake-releash --version");
+    assert_eq!(read("data-dir"), root.to_string_lossy());
+
+    // Given
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = root.join("provider-fixture");
+    std::fs::write(
+        &fixture,
+        r#"#!/bin/sh
+if [ "$1" = --version ]; then echo 'claude 1.0.0'; exit; fi
+printf '%s' "$RELEASH_DATA_DIR" > provider-data-dir
+command -v releash > provider-path
+releash --help > provider-output
+: > provider-done
+exec cat
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&fixture, std::fs::Permissions::from_mode(0o755)).unwrap();
+    request(
+        &mut socket,
+        "provider",
+        C::UpdateProviderExecutable(wire::UpdateProviderExecutableRequest {
+            provider: Some("claude".into()),
+            executable: Some(fixture.to_str().unwrap().into()),
+        }),
+    )
+    .await;
+    let workflows = root.join(".releash");
+    std::fs::create_dir_all(workflows.join("instructions")).unwrap();
+    std::fs::write(workflows.join("instructions/provider.md"), "Check the CLI.").unwrap();
+    std::fs::write(
+        workflows.join("provider-check.yml"),
+        r#"description: Provider CLI
+nodes:
+  main:
+    session: {provider: claude, facets: {instruction: instructions/provider.md}}
+"#,
+    )
+    .unwrap();
+
+    // When
+    request(
+        &mut socket,
+        "provider-check",
+        C::StartWorkflow(wire::StartWorkflowRequest {
+            workflow_name: Some("provider-check".into()),
+            worktree_path: Some(path.to_string_lossy().into_owned()),
+            ..Default::default()
+        }),
+    )
+    .await;
+
+    // Then
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !path.join("provider-done").exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("provider did not start");
+    assert_eq!(read("provider-data-dir"), root.to_string_lossy());
+    assert_eq!(read("provider-path"), read("primary-path"));
+    assert_eq!(read("provider-output"), read("primary-output"));
     quit(&mut daemon, &mut socket).await;
 }

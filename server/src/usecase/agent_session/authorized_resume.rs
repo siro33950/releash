@@ -202,13 +202,10 @@ impl AuthorizedResumeLaunch<'_> {
         }
         let initial_hook_warning = prepared.initial_hook_warning();
         let owner = session.terminal_surface_owner();
-        if let Err(error) = self.terminal.spawn(
-            owner.clone(),
-            session.worktree_path(),
-            prepared.into_process(),
-            rows,
-            cols,
-        ) {
+        if let Err(error) =
+            self.terminal
+                .spawn(owner.clone(), session.worktree_path(), prepared, rows, cols)
+        {
             self.rollback_spawned(owner, agent_session_id).await?;
             return Ok(Err(AgentSessionLifecycleUsecaseError::Terminal(error)));
         }

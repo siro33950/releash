@@ -354,22 +354,30 @@ fn test_provider起動設定_codexのnewとresumeをstructured_root_processへ�
     )
     .unwrap();
 
-    let new = spec
-        .terminal_process(
-            "/opt/bin/codex",
-            launch_with_options(InitialSessionLaunch::New, Default::default()),
-        )
-        .unwrap();
+    let new = prepared_process(
+        &spec,
+        "/opt/bin/codex",
+        launch_with_options(InitialSessionLaunch::New, Default::default()),
+    );
     assert_eq!(new.executable(), "/opt/bin/codex");
     assert_eq!(new.arguments(), spec.arguments());
-    assert_eq!(new.environment(), spec.environment());
+    let mut expected = spec.environment().to_vec();
+    expected.extend([
+        (
+            "RELEASH_PROVIDER_LIFECYCLE_HEALTH_FILE".into(),
+            "/hooks/hook-health.json".into(),
+        ),
+        ("PATH".into(), "/data/bin:/usr/bin".into()),
+        ("RELEASH_SESSION_ID".into(), "agent-1".into()),
+        ("RELEASH_BASE_BRANCH".into(), "main".into()),
+    ]);
+    assert_eq!(new.environment().variables(), expected);
 
-    let resumed = spec
-        .terminal_process(
-            "/opt/bin/codex",
-            crate::domain::agent_session::test_helpers::resume_launch("codex-session-1").unwrap(),
-        )
-        .unwrap();
+    let resumed = prepared_process(
+        &spec,
+        "/opt/bin/codex",
+        crate::domain::agent_session::test_helpers::resume_launch("codex-session-1").unwrap(),
+    );
     assert_eq!(
         resumed.arguments(),
         &[
@@ -402,16 +410,15 @@ fn test_provider起動設定_codexの初回指示を起動時promptとして渡�
     )
     .unwrap();
 
-    let process = spec
-        .terminal_process(
-            "/opt/bin/codex",
-            launch_with_options(
-                InitialSessionLaunch::new_with_initial_instruction("Implement the workflow node.")
-                    .unwrap(),
-                Default::default(),
-            ),
-        )
-        .unwrap();
+    let process = prepared_process(
+        &spec,
+        "/opt/bin/codex",
+        launch_with_options(
+            InitialSessionLaunch::new_with_initial_instruction("Implement the workflow node.")
+                .unwrap(),
+            Default::default(),
+        ),
+    );
 
     assert_eq!(
         process.arguments().last().map(String::as_str),
@@ -509,14 +516,14 @@ fn test_provider起動設定_hook_tokenをagentの環境へ渡す() {
             serde_json::Value::Null,
         )
         .unwrap();
-        let process = spec
-            .terminal_process(
-                "/provider",
-                launch_with_options(InitialSessionLaunch::New, Default::default()),
-            )
-            .unwrap();
+        let process = prepared_process(
+            &spec,
+            "/provider",
+            launch_with_options(InitialSessionLaunch::New, Default::default()),
+        );
         assert!(process
             .environment()
+            .variables()
             .contains(&("RELEASH_PROVIDER_LIFECYCLE_TOKEN".into(), token.into())));
     }
 }

@@ -117,10 +117,10 @@ impl RunningCommand {
 
 pub const COMMAND_SHELL: &str = "/bin/sh";
 
-pub fn spawn_shell_command(
+pub fn spawn_shell_command<S: AsRef<std::ffi::OsStr>>(
     cwd: impl AsRef<Path>,
     shell_command: &str,
-    env: impl IntoIterator<Item = (String, String)>,
+    env: impl IntoIterator<Item = (S, S)>,
     label_prefix: &str,
     output_limit: OutputLimit,
 ) -> Result<RunningCommand, CommandRunnerError> {

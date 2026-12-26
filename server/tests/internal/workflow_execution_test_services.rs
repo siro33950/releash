@@ -185,7 +185,7 @@ impl releashd::test_support::integration::sessions::ProviderAgentTerminalGateway
         &self,
         _owner: releashd::test_support::integration::terminal::TerminalSurfaceOwner,
         _path: &str,
-        _process: releashd::test_support::integration::terminal::TerminalProcessLaunch,
+        _launch: releashd::test_support::integration::sessions::PreparedProviderLaunch,
         _rows: u16,
         _cols: u16,
     ) -> Result<(), releashd::test_support::integration::sessions::ProviderAgentTerminalGatewayError>

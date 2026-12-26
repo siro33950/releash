@@ -19,7 +19,11 @@ impl TryFrom<TerminalProcessLaunchV1> for TerminalProcessLaunch {
     type Error = String;
 
     fn try_from(value: TerminalProcessLaunchV1) -> Result<Self, Self::Error> {
-        TerminalProcessLaunch::new(value.executable, value.arguments, value.environment)
+        let environment = crate::domain::child_process_environment::ChildProcessEnvironment::new(
+            value.environment,
+        )
+        .map_err(|error| format!("invalid Terminal process launch: {error:?}"))?;
+        TerminalProcessLaunch::new(value.executable, value.arguments, environment)
             .map_err(|error| format!("invalid Terminal process launch: {error:?}"))
     }
 }

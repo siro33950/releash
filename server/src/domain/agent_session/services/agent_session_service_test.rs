@@ -2,9 +2,10 @@ use std::sync::Mutex;
 
 use super::*;
 use crate::domain::agent_session::aggregates::{AgentSessionTreeLocation, ManagedPtyPresence};
+use crate::domain::agent_session::PreparedProviderLaunch;
 use crate::domain::comment::{Author, Comment, Resolve, State, Target};
 use crate::domain::provider_lifecycle::ProviderKind;
-use crate::domain::terminal_surface::{TerminalProcessLaunch, TerminalSurfaceOwner};
+use crate::domain::terminal_surface::TerminalSurfaceOwner;
 use crate::domain::workspace_tree::WorkspaceIdentity;
 
 struct RecordingTerminal {
@@ -28,7 +29,7 @@ impl ProviderAgentTerminalGateway for RecordingTerminal {
         &self,
         _owner: TerminalSurfaceOwner,
         _worktree_path: &str,
-        _process: TerminalProcessLaunch,
+        _launch: PreparedProviderLaunch,
         _rows: u16,
         _cols: u16,
     ) -> Result<(), ProviderAgentTerminalGatewayError> {

@@ -1476,7 +1476,7 @@ async fn test_後継の起動_試みがあるタブだけを継ぎ配置の保�
     use crate::domain::agent_session::{
         aggregates::AgentSession, test_helpers::session_location, PreparedProviderLaunch,
     };
-    use crate::domain::terminal_surface::value_objects::terminal_process_launch::TerminalProcessLaunch;
+    use crate::domain::child_process_environment::{ChildProcessEnvironment, CliSearchPath};
     use crate::domain::workspace_state::{
         WorkspaceState, WorkspaceStateError, WorkspaceStateRepository,
     };
@@ -1552,10 +1552,16 @@ async fn test_後継の起動_試みがあるタブだけを継ぎ配置の保�
             *tabs.next_save_error.lock() = Some(WorkspaceStateError::InvalidLayout);
         }
         let prepared = PreparedProviderLaunch::new(
-            TerminalProcessLaunch::new("/opt/bin/provider", vec![], vec![]).unwrap(),
+            "/opt/bin/provider",
+            vec![],
+            &ChildProcessEnvironment::new(vec![]).unwrap(),
+            &CliSearchPath::new("/opt/bin".as_ref(), None),
+            "new",
             None,
             None,
-        );
+            None,
+        )
+        .unwrap();
         // When
         let result = launch
             .spawn_session_with_tab(&repo.snapshot(), prepared, 24, 80, None, &candidates)

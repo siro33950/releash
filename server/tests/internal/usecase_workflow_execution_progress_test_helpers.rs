@@ -54,7 +54,10 @@ impl Fixture {
             sessions.clone(),
             worktrees.clone(),
             Arc::new(AcceptingWorktreeResolver),
-            Arc::new(workflow::WorkflowNodeProcesses::new(sessions.clone())),
+            Arc::new(workflow::WorkflowNodeProcesses::new(
+                directory.path().into(),
+                Some(sessions.clone()),
+            )),
         );
         Self {
             _directory: directory,
@@ -259,7 +262,10 @@ pub(crate) fn archive_fixture_with_resolver(
         sessions.clone(),
         Arc::new(TestWorktrees::default()),
         resolver,
-        Arc::new(workflow::WorkflowNodeProcesses::new(sessions.clone())),
+        Arc::new(workflow::WorkflowNodeProcesses::new(
+            directory.path().into(),
+            Some(sessions.clone()),
+        )),
     ));
     let trees = host.trees.clone();
     let workspace_states = host.workspace_states.clone();

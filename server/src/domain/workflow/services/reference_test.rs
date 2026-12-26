@@ -549,15 +549,18 @@ pub(crate) mod tests {
 
         let resolved = resolve_command_environment(&env, &bindings).unwrap();
 
-        assert!(resolved.contains(&(
-            "DOC".to_string(),
-            "{{ untouched }}; `still data`\n$HOME".to_string()
-        )));
-        assert!(resolved.contains(&(
-            "META".to_string(),
-            r#"{"count":2,"ready":true}"#.to_string()
-        )));
-        assert!(resolved.contains(&("COUNT".to_string(), "2".to_string())));
+        assert_eq!(
+            resolved[&EnvironmentVariableName::new("DOC").unwrap()],
+            "{{ untouched }}; `still data`\n$HOME"
+        );
+        assert_eq!(
+            resolved[&EnvironmentVariableName::new("META").unwrap()],
+            r#"{"count":2,"ready":true}"#
+        );
+        assert_eq!(
+            resolved[&EnvironmentVariableName::new("COUNT").unwrap()],
+            "2"
+        );
     }
 
     #[test]
@@ -949,7 +952,11 @@ mod reference_path_test {
         );
         assert_eq!(
             environment,
-            vec![("VALUE".to_string(), r#"{"ok":true}"#.to_string())]
+            [(
+                EnvironmentVariableName::new("VALUE").unwrap(),
+                r#"{"ok":true}"#.to_string()
+            )]
+            .into()
         );
     }
 
