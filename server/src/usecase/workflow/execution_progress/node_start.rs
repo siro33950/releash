@@ -98,7 +98,6 @@ impl ExecutionProgressUsecase {
                         worktree_path: execution_worktree_path,
                         command,
                         definition_env,
-                        session_id: None,
                     },
                 ))),
                 Some(LeafLaunch::FailNode(error)) => {

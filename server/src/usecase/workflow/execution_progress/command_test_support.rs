@@ -24,7 +24,6 @@ impl TestCommand {
             worktree_path: path.into(),
             command: command.into(),
             definition_env: Vec::new(),
-            session_id: None,
         };
         Self { attempt, launch }
     }

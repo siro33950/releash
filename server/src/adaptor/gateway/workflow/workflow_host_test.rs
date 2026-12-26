@@ -1,7 +1,8 @@
 use super::*;
 
 #[test]
-fn command_env_includes_worktree_path() {
+fn test_commandの環境変数_定義順の値に実行idと作業場所を順に加える() {
+    // Given
     use crate::domain::workflow::{CommandLaunch, ExecutionTreeId, NodeExecutionId};
     let input = CommandLaunch {
         execution_tree_id: ExecutionTreeId::new("00000000-0000-4000-8000-000000000001").unwrap(),
@@ -15,20 +16,29 @@ fn command_env_includes_worktree_path() {
                 "/definition/attempted-override".into(),
             ),
         ],
-        session_id: None,
     };
+
+    // When
     let env = command_env(&input);
 
-    assert!(env.contains(&("DOC".to_string(), "document".to_string())));
-    assert!(env.contains(&(
-        "RELEASH_WORKTREE_PATH".to_string(),
-        "/repo/worktree".to_string()
-    )));
+    // Then
     assert_eq!(
-        env.iter()
-            .rev()
-            .find(|(name, _)| name == "RELEASH_WORKTREE_PATH")
-            .map(|(_, value)| value.as_str()),
-        Some("/repo/worktree")
+        env,
+        [
+            ("DOC".into(), "document".into()),
+            (
+                "RELEASH_WORKTREE_PATH".into(),
+                "/definition/attempted-override".into(),
+            ),
+            (
+                "RELEASH_WORKFLOW_EXECUTION_ID".into(),
+                "00000000-0000-4000-8000-000000000001".into(),
+            ),
+            (
+                "RELEASH_NODE_EXECUTION_ID".into(),
+                "node-execution-1".into()
+            ),
+            ("RELEASH_WORKTREE_PATH".into(), "/repo/worktree".into()),
+        ]
     );
 }
