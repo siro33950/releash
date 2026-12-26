@@ -402,7 +402,10 @@ pub fn test_ターミナル画面終了_sighupを無視するプロセスも強�
                             pid_file.display()
                         ),
                     ],
-                    Vec::new(),
+                    releashd::test_support::integration::platform::ChildProcessEnvironment::new(
+                        vec![],
+                    )
+                    .unwrap(),
                 )
                 .unwrap(),
             ),
@@ -438,4 +441,72 @@ pub fn test_ターミナル画面終了_sighupを無視するプロセスも強�
         .unwrap()
         .success();
     assert!(!alive, "process {pid} survived the stop");
+}
+
+#[test]
+fn test_端末のシェル起動_wrapperの作成失敗を技術的な失敗として返す() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("bin"), "").unwrap();
+    let gateway = TerminalSurfaceRuntimeGatewayFor::new(dir.path().into());
+    // When
+    let result = gateway.spawn_runtime(TerminalRuntimeSpawnRequest {
+        runtime_generation: 1,
+        session_key: "shell".into(),
+        rows: 24,
+        cols: 80,
+        cwd: None,
+        process: None,
+        initial_terminal_surface: None,
+    });
+    // Then
+    assert!(
+        matches!(result, Err(TerminalSurfaceGatewayError::Technical(error)) if error.message.contains("alias bin dir"))
+    );
+}
+
+#[test]
+pub fn test_端末のプロセス起動_起動内容の変数を保ち端末のidと表示設定を優先する() {
+    use releashd::test_support::integration::platform::ChildProcessEnvironment;
+    use releashd::test_support::integration::terminal::TerminalProcessLaunch;
+    // Given
+    let data_dir = tempfile::tempdir().unwrap();
+    let gateway = TerminalSurfaceRuntimeGatewayFor::new(data_dir.path().to_path_buf());
+    let environment = ChildProcessEnvironment::new(vec![
+        ("CUSTOM".into(), "value".into()),
+        ("RELEASH_PTY_ID".into(), "old".into()),
+        ("TERM".into(), "dumb".into()),
+        ("COLORTERM".into(), "none".into()),
+        ("NO_COLOR".into(), "1".into()),
+    ])
+    .unwrap();
+    let script = r#"printf '%s\n' "$CUSTOM" "$RELEASH_PTY_ID" "$TERM" "$COLORTERM" "${NO_COLOR+set}" > result; : > done; exec sleep 30"#;
+    let process =
+        TerminalProcessLaunch::new("/bin/sh", vec!["-c".into(), script.into()], environment)
+            .unwrap();
+
+    // When
+    gateway
+        .spawn_runtime(TerminalRuntimeSpawnRequest {
+            runtime_generation: 42,
+            session_key: "session:test".into(),
+            rows: 24,
+            cols: 80,
+            cwd: Some(data_dir.path().to_string_lossy().into_owned()),
+            process: Some(process),
+            initial_terminal_surface: None,
+        })
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !data_dir.path().join("done").exists() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    gateway.request_runtime_stop(42).unwrap();
+
+    // Then
+    assert_eq!(
+        std::fs::read_to_string(data_dir.path().join("result")).unwrap(),
+        "value\n42\nxterm-256color\ntruecolor\n\n"
+    );
 }

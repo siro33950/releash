@@ -142,8 +142,14 @@ pub trait NodeExecutionIdSource: Send + Sync {
 pub trait CommandProcessService: Send + Sync {
     /// `launch` の Command を起動する。
     ///
+    /// Command には、`ChildProcessEnvironment::for_command` が決めた環境変数を渡す。どの変数を、どの値で
+    /// 渡すかを、この実装は決めない。Command は、その関数が決めなかった名前の変数を、サーバのプロセスの
+    /// 環境変数から継承する。
+    /// `for_command` に渡す `CliSearchPath` は、その型の説明のとおりに作る。
+    ///
     /// 起動できなかったときは、技術的な失敗で失敗する。文言は
     /// `failed to spawn command: <理由>` か `failed to prepare command: <理由>` である。
+    /// CLI の wrapper を用意できなかったときの文言は、`failed to prepare command: <理由>` である。
     fn start(
         &self,
         launch: &crate::domain::workflow::CommandLaunch,

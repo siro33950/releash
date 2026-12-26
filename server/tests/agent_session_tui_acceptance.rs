@@ -390,7 +390,7 @@ fn host(root: &Path, input_lines: usize) -> (AgentSessionTuiAcceptanceHost, Path
     let claude_home = root.join("claude-home");
     let codex_home = root.join("codex-home");
     let host = AgentSessionTuiAcceptanceHost::start(AgentSessionTuiAcceptanceConfig {
-        data_dir: root.join("releash-data"),
+        data_dir: agent_tui_fixture::provider_data_dir(root),
         claude_executable: Some(claude),
         codex_executable: Some(codex),
         provider_search_path: None,
@@ -409,10 +409,16 @@ fn owner(workspace: &str, session_id: &str) -> TerminalSurfaceOwnerV1 {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_provider利用可否_初期化と変更をproduction境界で確認する() {
+#[test]
+fn test_provider利用可否_初期化と変更をproduction境界で確認する() {
+    agent_tui_fixture::run_provider_test(
+        run_provider利用可否_初期化と変更をproduction境界で確認する(),
+    );
+}
+
+async fn run_provider利用可否_初期化と変更をproduction境界で確認する() {
     // Given
-    let root = tempfile::TempDir::new().unwrap();
+    let root = agent_tui_fixture::provider_test_root();
     let login_shell_bin = root.path().join("login-shell-bin");
     std::fs::create_dir(&login_shell_bin).unwrap();
     let refreshed_login_shell_bin = root.path().join("refreshed-login-shell-bin");
@@ -420,7 +426,7 @@ async fn test_provider利用可否_初期化と変更をproduction境界で確�
     let executable =
         install_fixture_executable(&login_shell_bin, "claude", AcceptanceProvider::Claude, 4);
     let host = AgentSessionTuiAcceptanceHost::start(AgentSessionTuiAcceptanceConfig {
-        data_dir: root.path().join("data"),
+        data_dir: agent_tui_fixture::provider_data_dir(root.path()),
         claude_executable: None,
         codex_executable: None,
         provider_search_path: Some(login_shell_bin.into_os_string()),
@@ -701,11 +707,15 @@ async fn emit_raw_hook_payload(
     receive_until(attachment, "releash-fixture-lifecycle-command-result:").await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_atui_030_provider選択からarchive_restore_deleteまで旧messageなしで成立する() {
+#[test]
+fn test_atui_030_provider選択からarchive_restore_deleteまで旧messageなしで成立する() {
+    agent_tui_fixture::run_provider_test(run_atui_030_provider選択からarchive_restore_deleteまで旧messageなしで成立する());
+}
+
+async fn run_atui_030_provider選択からarchive_restore_deleteまで旧messageなしで成立する() {
     for provider in [AcceptanceProvider::Claude, AcceptanceProvider::Codex] {
         // Given
-        let root = tempfile::TempDir::new().unwrap();
+        let root = agent_tui_fixture::provider_test_root();
         let workspace = root.path().join("worktree");
         std::fs::create_dir_all(&workspace).unwrap();
         let workspace = workspace.to_string_lossy().into_owned();
@@ -850,9 +860,13 @@ async fn test_atui_030_provider選択からarchive_restore_deleteまで旧messag
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_atui_030_workflow初期指示は一度だけで追加質問もterminalを操作できる() {
-    let root = tempfile::TempDir::new().unwrap();
+#[test]
+fn test_atui_030_workflow初期指示は一度だけで追加質問もterminalを操作できる() {
+    agent_tui_fixture::run_provider_test(run_atui_030_workflow初期指示は一度だけで追加質問もterminalを操作できる());
+}
+
+async fn run_atui_030_workflow初期指示は一度だけで追加質問もterminalを操作できる() {
+    let root = agent_tui_fixture::provider_test_root();
     let workspace = root.path().join("worktree");
     std::fs::create_dir_all(&workspace).unwrap();
     let workspace = workspace.to_string_lossy().into_owned();
@@ -900,10 +914,16 @@ async fn test_atui_030_workflow初期指示は一度だけで追加質問もterm
     host.shutdown().await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_atui_030_subagentを無視し複数turnのstop後もagent_sessionとptyを維持する() {
+#[test]
+fn test_atui_030_subagentを無視し複数turnのstop後もagent_sessionとptyを維持する() {
+    agent_tui_fixture::run_provider_test(
+        run_atui_030_subagentを無視し複数turnのstop後もagent_sessionとptyを維持する(),
+    );
+}
+
+async fn run_atui_030_subagentを無視し複数turnのstop後もagent_sessionとptyを維持する() {
     // Given
-    let root = tempfile::TempDir::new().unwrap();
+    let root = agent_tui_fixture::provider_test_root();
     let workspace = root.path().join("worktree");
     std::fs::create_dir_all(&workspace).unwrap();
     let workspace = workspace.to_string_lossy().into_owned();
@@ -996,10 +1016,14 @@ async fn test_atui_030_subagentを無視し複数turnのstop後もagent_session�
     host.shutdown().await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_atui_030_hook配送失敗でもhealthを記録せずprocessと後続送信を維持する() {
+#[test]
+fn test_atui_030_hook配送失敗でもhealthを記録せずprocessと後続送信を維持する() {
+    agent_tui_fixture::run_provider_test(run_atui_030_hook配送失敗でもhealthを記録せずprocessと後続送信を維持する());
+}
+
+async fn run_atui_030_hook配送失敗でもhealthを記録せずprocessと後続送信を維持する() {
     // Given
-    let root = tempfile::TempDir::new().unwrap();
+    let root = agent_tui_fixture::provider_test_root();
     let workspace = root.path().join("worktree");
     std::fs::create_dir_all(&workspace).unwrap();
     let workspace = workspace.to_string_lossy().into_owned();
@@ -1093,9 +1117,15 @@ async fn test_atui_030_hook配送失敗でもhealthを記録せずprocessと後�
     host.shutdown().await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_atui_030_provider利用不可とduplicate所有を永続境界で拒否する() {
-    let root = tempfile::TempDir::new().unwrap();
+#[test]
+fn test_atui_030_provider利用不可とduplicate所有を永続境界で拒否する() {
+    agent_tui_fixture::run_provider_test(
+        run_atui_030_provider利用不可とduplicate所有を永続境界で拒否する(),
+    );
+}
+
+async fn run_atui_030_provider利用不可とduplicate所有を永続境界で拒否する() {
+    let root = agent_tui_fixture::provider_test_root();
     let workspace = root.path().join("worktree");
     std::fs::create_dir_all(&workspace).unwrap();
     let workspace = workspace.to_string_lossy().into_owned();
@@ -1194,10 +1224,16 @@ async fn test_atui_030_provider利用不可とduplicate所有を永続境界で�
     unavailable.shutdown().await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_atui_030_process終了はprovider_idの有無に応じてpausedまたはgcになる() {
+#[test]
+fn test_atui_030_process終了はprovider_idの有無に応じてpausedまたはgcになる() {
+    agent_tui_fixture::run_provider_test(
+        run_atui_030_process終了はprovider_idの有無に応じてpausedまたはgcになる(),
+    );
+}
+
+async fn run_atui_030_process終了はprovider_idの有無に応じてpausedまたはgcになる() {
     // Given
-    let root = tempfile::TempDir::new().unwrap();
+    let root = agent_tui_fixture::provider_test_root();
     let workspace = root.path().join("worktree");
     std::fs::create_dir_all(&workspace).unwrap();
     let workspace = workspace.to_string_lossy().into_owned();
@@ -1273,10 +1309,14 @@ async fn test_atui_030_process終了はprovider_idの有無に応じてpausedま
     host.shutdown().await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_atui_030_provider履歴はmetadataだけを列挙し新しいsessionとして復帰する() {
+#[test]
+fn test_atui_030_provider履歴はmetadataだけを列挙し新しいsessionとして復帰する() {
+    agent_tui_fixture::run_provider_test(run_atui_030_provider履歴はmetadataだけを列挙し新しいsessionとして復帰する());
+}
+
+async fn run_atui_030_provider履歴はmetadataだけを列挙し新しいsessionとして復帰する() {
     // Given
-    let root = tempfile::TempDir::new().unwrap();
+    let root = agent_tui_fixture::provider_test_root();
     let workspace = root.path().join("worktree");
     std::fs::create_dir_all(&workspace).unwrap();
     let workspace = workspace.to_string_lossy().into_owned();
@@ -1398,10 +1438,14 @@ async fn test_atui_030_provider履歴はmetadataだけを列挙し新しいsessi
     host.shutdown().await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_atui_030_provider_id不明でも確認なしで停止してarchiveし明示deleteできる() {
+#[test]
+fn test_atui_030_provider_id不明でも確認なしで停止してarchiveし明示deleteできる() {
+    agent_tui_fixture::run_provider_test(run_atui_030_provider_id不明でも確認なしで停止してarchiveし明示deleteできる());
+}
+
+async fn run_atui_030_provider_id不明でも確認なしで停止してarchiveし明示deleteできる() {
     // Given
-    let root = tempfile::TempDir::new().unwrap();
+    let root = agent_tui_fixture::provider_test_root();
     let workspace = root.path().join("worktree");
     std::fs::create_dir_all(&workspace).unwrap();
     let workspace = workspace.to_string_lossy().into_owned();
@@ -1440,10 +1484,16 @@ async fn test_atui_030_provider_id不明でも確認なしで停止してarchive
     host.shutdown().await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_atui_030_provider実行fileが無くてもrestoreできresumeだけ失敗する() {
+#[test]
+fn test_atui_030_provider実行fileが無くてもrestoreできresumeだけ失敗する() {
+    agent_tui_fixture::run_provider_test(
+        run_atui_030_provider実行fileが無くてもrestoreできresumeだけ失敗する(),
+    );
+}
+
+async fn run_atui_030_provider実行fileが無くてもrestoreできresumeだけ失敗する() {
     // Given
-    let root = tempfile::TempDir::new().unwrap();
+    let root = agent_tui_fixture::provider_test_root();
     let workspace = root.path().join("worktree");
     std::fs::create_dir_all(&workspace).unwrap();
     let workspace = workspace.to_string_lossy().into_owned();
@@ -1514,11 +1564,14 @@ async fn test_atui_030_provider実行fileが無くてもrestoreできresumeだ�
     host.shutdown().await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_履歴_B008_B009_B020_B021_B022_B023_provider購読の順序と追加読込と未表示の指示の検索()
-{
+#[test]
+fn test_履歴_B008_B009_B020_B021_B022_B023_provider購読の順序と追加読込と未表示の指示の検索() {
+    agent_tui_fixture::run_provider_test(run_履歴_b008_b009_b020_b021_b022_b023_provider購読の順序と追加読込と未表示の指示の検索());
+}
+
+async fn run_履歴_b008_b009_b020_b021_b022_b023_provider購読の順序と追加読込と未表示の指示の検索() {
     // Given
-    let root = tempfile::TempDir::new().unwrap();
+    let root = agent_tui_fixture::provider_test_root();
     let workspace = root.path().join("worktree");
     std::fs::create_dir_all(&workspace).unwrap();
     let workspace = workspace.to_string_lossy().into_owned();
@@ -1585,10 +1638,14 @@ async fn test_履歴_B008_B009_B020_B021_B022_B023_provider購読の順序と追
     host.shutdown().await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_履歴_B014_B015_題がないClaude履歴は最初の指示か短縮IDをラベルにする() {
+#[test]
+fn test_履歴_B014_B015_題がないClaude履歴は最初の指示か短縮IDをラベルにする() {
+    agent_tui_fixture::run_provider_test(run_履歴_b014_b015_題がない_claude履歴は最初の指示か短縮_idをラベルにする());
+}
+
+async fn run_履歴_b014_b015_題がない_claude履歴は最初の指示か短縮_idをラベルにする() {
     // Given
-    let root = tempfile::tempdir().unwrap();
+    let root = agent_tui_fixture::provider_test_root();
     let workspace = root.path().join("worktree");
     std::fs::create_dir_all(&workspace).unwrap();
     let workspace = workspace.to_str().unwrap();

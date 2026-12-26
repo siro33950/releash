@@ -36,6 +36,7 @@ use releashd::test_support::integration::providers::ProviderLifecycleSlotId;
 use releashd::test_support::integration::providers::ProviderLifecycleUsecase;
 use releashd::test_support::integration::providers::ScopedProviderLifecycleEvent;
 
+use releashd::test_support::integration::platform::{ChildProcessEnvironment, CliSearchPath};
 use releashd::test_support::integration::sessions::AgentSessionLifecycle;
 use releashd::test_support::integration::sessions::AgentSessionLifecycleUsecase;
 use releashd::test_support::integration::sessions::AgentSessionLifecycleUsecaseError;
@@ -58,7 +59,6 @@ use releashd::test_support::integration::sessions::VersionedAgentSession;
 use releashd::test_support::integration::sessions::{
     AgentSessionOpenFailure, AgentSessionOpenOutcome, SessionResumeOutcome,
 };
-use releashd::test_support::integration::terminal::TerminalProcessLaunch;
 use releashd::test_support::integration::terminal::TerminalSurfaceOwner;
 use releashd::test_support::integration::workflow::seed_workflow_session_facts;
 use releashd::test_support::integration::workflow::AgentSessionActivity;
@@ -323,11 +323,17 @@ impl ProviderAgentLaunchGateway for RecordingResumeLaunches {
         }
         self.armed.lock().unwrap().push(armed.clone());
         self.launches.lock().unwrap().push(launch);
-        Ok(PreparedProviderLaunch::new(
-            TerminalProcessLaunch::new("provider", Vec::new(), Vec::new()).unwrap(),
+        PreparedProviderLaunch::new(
+            "provider",
+            vec![],
+            &ChildProcessEnvironment::new(vec![]).unwrap(),
+            &CliSearchPath::new("/bin".as_ref(), None),
+            armed.scope().agent_session_id(),
+            None,
             None,
             *self.initial_hook_warning.lock().unwrap(),
-        ))
+        )
+        .map_err(|_| ProviderAgentLaunchGatewayError::InvalidInput)
     }
 
     fn cleanup(&self, agent_session_id: &str) -> Result<(), ProviderAgentLaunchGatewayError> {
@@ -461,7 +467,7 @@ impl ProviderAgentTerminalGateway for LifecycleTerminal {
         &self,
         _owner: TerminalSurfaceOwner,
         _worktree_path: &str,
-        _process: TerminalProcessLaunch,
+        _launch: PreparedProviderLaunch,
         _rows: u16,
         _cols: u16,
     ) -> Result<(), ProviderAgentTerminalGatewayError> {

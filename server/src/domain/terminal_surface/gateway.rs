@@ -137,6 +137,18 @@ pub trait TerminalSurfaceGateway: TerminalSurfaceRepository {
     ) -> Result<(), TerminalSurfaceGatewayError> {
         Ok(())
     }
+    /// `request` の terminal のプロセスを起動する。
+    ///
+    /// `request.process` が無いときは、Terminal パネルの shell を起動し、
+    /// `ChildProcessEnvironment::for_terminal_shell` が決めた環境変数を渡す。`for_terminal_shell` に渡す
+    /// `CliSearchPath` は、その型の説明のとおりに作る。CLI の wrapper を用意できなかったときは、
+    /// `TerminalSurfaceGatewayError::Technical` で失敗する。
+    /// `request.process` があるときは、その内容のプロセスを起動し、
+    /// `ChildProcessEnvironment::for_terminal_process` が決めた環境変数を渡す。`for_terminal_process` には、
+    /// `request.process` が持つ環境変数を渡す。
+    /// どちらの関数にも、terminal の世代として `request.runtime_generation` を渡す。
+    /// サーバが、自分と実行の文脈をプロセスに伝える変数を、この実装は決めない。この実装が持つのは、
+    /// terminal の表示と shell の初期化の仕組みが使う変数（`TERM` など）である。
     fn spawn_runtime(
         &self,
         request: TerminalRuntimeSpawnRequest,

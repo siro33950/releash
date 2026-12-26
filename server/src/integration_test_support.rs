@@ -284,6 +284,7 @@ pub mod platform {
     pub use crate::common::priority::PriorityGate;
     pub use crate::common::retry::AttemptProgress;
     pub use crate::common::retry::RetryLimiter;
+    pub use crate::domain::child_process_environment::{ChildProcessEnvironment, CliSearchPath};
     pub use crate::domain::comment::Author as ReviewActor;
     pub use crate::domain::comment::AuthorKind as ReviewActorKind;
     pub use crate::domain::comment::AuthorScope;
@@ -388,9 +389,7 @@ pub mod platform {
     pub use crate::infrastructure::lua::evaluator::MAX_TABLE_ELEMENTS;
     pub use crate::infrastructure::platform::data_dir::default_data_dir_name_for_profile;
     pub use crate::infrastructure::platform::path_aliases::alias_name_for_profile;
-    pub use crate::infrastructure::platform::path_aliases::child_env_overrides_from;
     pub use crate::infrastructure::platform::path_aliases::ensure_alias_wrapper;
-    pub use crate::infrastructure::platform::path_aliases::prepare_child_env;
     pub use crate::infrastructure::platform::path_aliases::BuildProfile;
     pub use crate::infrastructure::platform::path_aliases::PathAlias;
     pub use crate::infrastructure::platform::path_aliases::PathAliases;
@@ -1102,7 +1101,6 @@ pub mod workflow {
         );
     }
 
-    pub use crate::adaptor::gateway::workflow::workflow_host::command_env;
     pub use crate::domain::workflow::{CommandExit, CommandLaunch, CommandProcessService};
     pub use crate::usecase::workflow::execution_progress::TestCommand;
     pub fn process_output(
@@ -1566,6 +1564,7 @@ pub mod fixtures {
     pub use crate::adaptor::gateway::repository::test_helpers::state_with_subscriptions as fixtures_adaptor_gateway_repository_state_state_with_subscriptions;
 
     pub use crate::adaptor::gateway::provider_lifecycle::test_helpers::context as fixtures_adaptor_gateway_provider_lifecycle_mod_context;
+    pub use crate::adaptor::gateway::provider_lifecycle::test_helpers::prepared_process;
     pub use crate::adaptor::gateway::provider_lifecycle::test_helpers::slot_id as fixtures_adaptor_gateway_provider_lifecycle_mod_slot_id;
 
     pub use crate::adaptor::gateway::local_event_store::test_helpers::scope as fixtures_adaptor_gateway_local_event_store_provider_lifecycle_codec_scope;

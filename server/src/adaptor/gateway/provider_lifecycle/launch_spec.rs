@@ -6,7 +6,6 @@ use crate::domain::agent_session::ProviderSessionLaunch;
 use crate::domain::provider_lifecycle::{
     ProviderKind, ProviderLifecycleScope, ProviderLifecycleSlotId,
 };
-use crate::domain::terminal_surface::TerminalProcessLaunch;
 use crate::domain::workflow::SessionPermission;
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -205,15 +204,25 @@ impl ProviderLaunchSpec {
         self.requires_hook_trust
     }
 
-    pub fn terminal_process(
-        &self,
-        executable: impl Into<std::ffi::OsString>,
-        launch: ProviderSessionLaunch,
-    ) -> Result<TerminalProcessLaunch, ProviderLaunchSpecError> {
-        let executable = executable.into();
-        if executable.is_empty() {
-            return Err(ProviderLaunchSpecError::EmptyField("executable"));
-        }
+    pub(crate) fn into_hook_variables(
+        mut self,
+        directory: &Path,
+    ) -> Result<
+        crate::domain::child_process_environment::ChildProcessEnvironment,
+        ProviderLaunchSpecError,
+    > {
+        self.environment.push((
+            "RELEASH_PROVIDER_LIFECYCLE_HEALTH_FILE".into(),
+            directory
+                .join("hook-health.json")
+                .to_string_lossy()
+                .into_owned(),
+        ));
+        crate::domain::child_process_environment::ChildProcessEnvironment::new(self.environment)
+            .map_err(|_| ProviderLaunchSpecError::InvalidGeneratedLaunch)
+    }
+
+    pub(crate) fn launch_arguments(&self, launch: ProviderSessionLaunch) -> Vec<String> {
         let mut arguments = self.arguments.clone();
         if let Some(model) = launch.options().model.as_deref() {
             arguments.extend(["--model".to_string(), model.to_string()]);
@@ -259,8 +268,7 @@ impl ProviderLaunchSpec {
         if let Some(initial_instruction) = launch.initial_instruction() {
             arguments.push(initial_instruction.to_string());
         }
-        TerminalProcessLaunch::new(executable, arguments, self.environment.clone())
-            .map_err(|_| ProviderLaunchSpecError::InvalidGeneratedLaunch)
+        arguments
     }
 }
 

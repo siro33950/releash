@@ -489,10 +489,11 @@ fn test_agent_session_terminal生成_providerをstructured_root_processとして
     let process = TerminalProcessLaunch::new(
         "/usr/local/bin/codex",
         vec!["resume".to_string(), "provider-session-1".to_string()],
-        vec![(
+        crate::domain::child_process_environment::ChildProcessEnvironment::new(vec![(
             "RELEASH_AGENT_SESSION_ID".to_string(),
             "agent-1".to_string(),
-        )],
+        )])
+        .unwrap(),
     )
     .unwrap();
 
@@ -524,7 +525,7 @@ fn test_agent_session_terminal再開_終了済みruntimeを新しいprocessへ�
     let process = TerminalProcessLaunch::new(
         "/usr/local/bin/codex",
         vec!["resume".to_string(), "provider-session-1".to_string()],
-        vec![],
+        crate::domain::child_process_environment::ChildProcessEnvironment::new(vec![]).unwrap(),
     )
     .unwrap();
 
@@ -678,7 +679,12 @@ fn test_ターミナル画面取得または生成_owner衝突を分類する() 
         Some("/repo".to_string()),
         requested,
         None,
-        TerminalProcessLaunch::new("provider", Vec::new(), Vec::new()).unwrap(),
+        TerminalProcessLaunch::new(
+            "provider",
+            Vec::new(),
+            crate::domain::child_process_environment::ChildProcessEnvironment::new(vec![]).unwrap(),
+        )
+        .unwrap(),
     );
 
     assert_eq!(unwrap_spawn_error(result), UsecaseError::OwnerConflict);

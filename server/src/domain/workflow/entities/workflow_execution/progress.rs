@@ -1,12 +1,14 @@
+use std::collections::BTreeMap;
+
 use super::*;
 use crate::domain::workflow::contract as workflow_contract;
 use crate::domain::workflow::services::secret_masker;
 use crate::domain::workflow::services::{prompt_composition, reference};
 use crate::domain::workflow::value_objects::AbnormalExitRestartCount;
 use crate::domain::workflow::{
-    ContractValidationResult, IsolatedWorktree, NodeExecutionFailureKind, NodeExecutionId,
-    NodeProcessPresence, ResolvedWorkflowDefinition, RuntimeFailureObservedFact, WorkflowError,
-    WorkflowValue,
+    ContractValidationResult, EnvironmentVariableName, IsolatedWorktree, NodeExecutionFailureKind,
+    NodeExecutionId, NodeProcessPresence, ResolvedWorkflowDefinition, RuntimeFailureObservedFact,
+    WorkflowError, WorkflowValue,
 };
 
 /// 起動の再試行で、失敗した NodeExecution をどう起動し直すか。
@@ -47,8 +49,8 @@ pub enum LeafLaunch {
         worktree_path: String,
         /// 入力パラメータの参照を埋めた Command。
         command: String,
-        /// 定義の `env` を解決した環境変数。
-        definition_env: Vec<(String, String)>,
+        /// 定義の `env` を解決した環境変数。名前から値を引く。
+        definition_env: BTreeMap<EnvironmentVariableName, String>,
         /// 起動する NodeExecution の attempt。
         attempt: u32,
         /// Node が出す Artifact の契約。

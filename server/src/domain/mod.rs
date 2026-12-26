@@ -2,6 +2,7 @@ pub(crate) mod agent_session;
 pub(crate) mod app_config;
 pub(crate) mod app_data_gc;
 pub(crate) mod application_lifecycle;
+pub(crate) mod child_process_environment;
 pub(crate) mod code;
 pub(crate) mod comment;
 pub(crate) mod daemon;

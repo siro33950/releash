@@ -92,7 +92,7 @@ impl WorkflowReviewAcceptanceHost {
             dependencies.clone(),
             work.retrying.clone(),
         ));
-        let processes = Arc::new(WorkflowNodeProcesses::default());
+        let processes = Arc::new(WorkflowNodeProcesses::new(data_dir.into(), None));
         let facets = Arc::new(WorkflowFacetFileRepository);
         let progress = ExecutionProgressUsecase::new(ExecutionProgressDependencies {
             retrying: work.retrying.clone(),

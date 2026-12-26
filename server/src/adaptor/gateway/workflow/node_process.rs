@@ -17,8 +17,8 @@ use crate::infrastructure::process::command_runner::{
     self, ActiveCommandHandle, CommandRunOutput, CommandRunnerError, RunningCommand,
 };
 
-#[derive(Default)]
 pub struct WorkflowNodeProcesses {
+    data_dir: std::path::PathBuf,
     pub(super) active_commands: Arc<Mutex<HashMap<NodeExecutionId, ActiveCommandHandle>>>,
     command_exits: Mutex<HashMap<NodeExecutionId, PendingCommandExit>>,
     terminal: Option<Arc<dyn ProviderAgentTerminalGateway>>,
@@ -79,10 +79,17 @@ async fn wait_running_command(
 #[async_trait::async_trait]
 impl CommandProcessService for WorkflowNodeProcesses {
     fn start(&self, launch: &CommandLaunch) -> Result<SpawnedCommand, WorkflowError> {
+        let environment =
+            super::workflow_host::command_env(&self.data_dir, launch).map_err(|error| {
+                WorkflowError::technical(format!("failed to prepare command: {error}"))
+            })?;
         let running = command_runner::spawn_shell_command(
             &launch.worktree_path,
             &launch.command,
-            super::workflow_host::command_env(launch),
+            environment
+                .variables()
+                .iter()
+                .map(|(name, value)| (name, value)),
             "workflow command",
             command_runner::OutputLimit {
                 max_bytes: super::workflow_host::output_limit::MAX_OUTPUT_SIZE,
@@ -169,10 +176,15 @@ impl WorkflowNodeProcesses {
         &self.active_commands
     }
 
-    pub fn new(terminal: Arc<dyn ProviderAgentTerminalGateway>) -> Self {
+    pub fn new(
+        data_dir: std::path::PathBuf,
+        terminal: Option<Arc<dyn ProviderAgentTerminalGateway>>,
+    ) -> Self {
         Self {
-            terminal: Some(terminal),
-            ..Self::default()
+            data_dir,
+            terminal,
+            active_commands: Default::default(),
+            command_exits: Default::default(),
         }
     }
 }

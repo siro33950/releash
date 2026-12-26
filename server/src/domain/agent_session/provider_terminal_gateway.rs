@@ -1,5 +1,6 @@
 use crate::domain::agent_session::aggregates::ManagedPtyPresence;
-use crate::domain::terminal_surface::{TerminalProcessLaunch, TerminalSurfaceOwner};
+use crate::domain::agent_session::PreparedProviderLaunch;
+use crate::domain::terminal_surface::TerminalSurfaceOwner;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderAgentTerminalGatewayError {
@@ -28,11 +29,15 @@ impl std::fmt::Display for ProviderAgentTerminalGatewayError {
 impl std::error::Error for ProviderAgentTerminalGatewayError {}
 
 pub trait ProviderAgentTerminalGateway: Send + Sync {
+    /// Session の provider TUI を、`owner` の terminal で、worktree `worktree_path` を作業ディレクトリにして起動する。
+    ///
+    /// 起動するプロセスは、起動する内容 `launch` が持つものである。この実装は、`launch` が持つ
+    /// 実行ファイル、引数、環境変数を変えない。
     fn spawn(
         &self,
         owner: TerminalSurfaceOwner,
         worktree_path: &str,
-        process: TerminalProcessLaunch,
+        launch: PreparedProviderLaunch,
         rows: u16,
         cols: u16,
     ) -> Result<(), ProviderAgentTerminalGatewayError>;

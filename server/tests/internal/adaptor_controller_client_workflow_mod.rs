@@ -200,8 +200,7 @@ pub(crate) mod tests {
                 config_repository.clone(),
                 releashd::test_support::integration::workspace::ExecutionReads::new(local_event_store.clone()),
                 Arc::new(
-                    releashd::test_support::integration::workflow::WorkflowNodeProcesses::default(
-                    ),
+                    releashd::test_support::integration::workflow::WorkflowNodeProcesses::new(data_dir.clone(), None),
                 ),
                 releashd::test_support::integration::platform::WorkflowEditorDependencies {builtin_dir:releashd::test_support::integration::workflow::builtin_directory(), settings: Arc::new(releashd::test_support::integration::workflow::NoopEditorSettingsGateway), launcher: Arc::new(releashd::test_support::integration::workflow::NoopEditorLauncherGateway), workflows_dir: data_dir.join("workflows") },
             );

@@ -814,30 +814,32 @@ impl TerminalSurfaceGateway for TerminalSurfaceRuntimeGatewayFor {
     ) -> Result<(), TerminalSurfaceGatewayError> {
         let data_dir = self.data_dir()?;
         let runtime_generation = request.runtime_generation;
-        let app_data_dir = data_dir.clone();
         let integration_dir = if request.process.is_some() {
             None
         } else {
             crate::infrastructure::terminal::shell_integration::create_shell_integration_files(
-                &app_data_dir,
+                data_dir,
             )
             .ok()
         };
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string());
 
-        let mut extra_env = Vec::new();
+        use crate::domain::child_process_environment::ChildProcessEnvironment;
         let child_environment = Instant::now();
-        match crate::infrastructure::platform::path_aliases::prepare_child_env(Some(
-            app_data_dir.clone(),
-        )) {
-            Ok(env) => extra_env.extend(env),
-            Err(e) => {
-                return Err(io_failure(std::io::Error::new(
-                    e.kind(),
-                    format!("failed to prepare alias child env for PTY spawn: {e}"),
-                )));
+        let environment = match &request.process {
+            Some(process) => ChildProcessEnvironment::for_terminal_process(
+                process.environment(),
+                runtime_generation,
+            ),
+            None => {
+                let path =
+                    crate::adaptor::gateway::shared::cli_search_path::prepare_cli_search_path(
+                        data_dir,
+                    )
+                    .map_err(io_failure)?;
+                ChildProcessEnvironment::for_terminal_shell(&path, runtime_generation)
             }
-        }
+        };
         crate::infrastructure::telemetry::metrics::record_terminal_launch(
             crate::infrastructure::telemetry::metrics::TerminalLaunch::ChildEnvironment,
             child_environment.elapsed(),
@@ -851,12 +853,10 @@ impl TerminalSurfaceGateway for TerminalSurfaceRuntimeGatewayFor {
                 cwd: request.cwd,
                 shell,
                 integration_dir,
-                runtime_id: runtime_generation,
-                extra_env,
+                environment: environment.variables(),
                 process: request.process.map(|process| NativePtyProcessConfig {
                     executable: process.executable().to_os_string(),
                     arguments: process.arguments().to_vec(),
-                    environment: process.environment().to_vec(),
                 }),
             })
             .map_err(pty_failure)?;
@@ -888,7 +888,7 @@ impl TerminalSurfaceGateway for TerminalSurfaceRuntimeGatewayFor {
             },
         );
         let checkpoint_store =
-            TerminalCheckpointFileStore::new(&app_data_dir, TERMINAL_SURFACE_SCROLLBACK_ROWS);
+            TerminalCheckpointFileStore::new(data_dir, TERMINAL_SURFACE_SCROLLBACK_ROWS);
         let terminal_surface = Arc::new(Mutex::new(terminal_surface));
         let checkpoint_journal = Arc::new(Mutex::new(IncrementalCheckpointJournal::new(
             initial_checkpoint

@@ -73,7 +73,7 @@ pub async fn test_worktree削除一覧_本番runtime配線で受理した削除�
         subscriptions: publisher.clone(),
     })
     .unwrap();
-    let processes = Arc::new(WorkflowNodeProcesses::new(terminal));
+    let processes = Arc::new(WorkflowNodeProcesses::new(data_dir.clone(), Some(terminal)));
     let (runtime, _) = build_workflow_runtime_usecase(
         retrying.clone(),
         WorkflowRuntimeDependencies {
@@ -337,7 +337,7 @@ async fn test_workflow開始_本番runtime配線で隔離したfacet本文をses
         subscriptions: publisher.clone(),
     })
     .unwrap();
-    let processes = Arc::new(WorkflowNodeProcesses::new(terminal));
+    let processes = Arc::new(WorkflowNodeProcesses::new(data_dir.clone(), Some(terminal)));
     let (runtime, _) = build_workflow_runtime_usecase(
         retrying.clone(),
         WorkflowRuntimeDependencies {

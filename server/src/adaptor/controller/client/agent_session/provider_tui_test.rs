@@ -654,6 +654,7 @@ use crate::domain::agent_session::aggregates::{
     AgentSession, AgentSessionTreeLocation, ManagedPtyPresence,
 };
 use crate::domain::agent_session::services::AgentSessionService;
+use crate::domain::agent_session::PreparedProviderLaunch;
 use crate::domain::agent_session::{
     ProviderAgentTerminalGateway, ProviderAgentTerminalGatewayError,
     ProviderAgentTerminalInputGateway,
@@ -661,7 +662,7 @@ use crate::domain::agent_session::{
 use crate::domain::comment::{
     project_thread, Author, ReviewEvent, Target, Thread, ThreadRepository,
 };
-use crate::domain::terminal_surface::{TerminalProcessLaunch, TerminalSurfaceOwner};
+use crate::domain::terminal_surface::TerminalSurfaceOwner;
 use crate::usecase::agent_session::test_helpers::FailingSaveRepository;
 use crate::usecase::agent_session::AgentSessionUsecase;
 use std::sync::Mutex;
@@ -676,7 +677,7 @@ impl ProviderAgentTerminalGateway for SendTerminal {
         &self,
         _: TerminalSurfaceOwner,
         _: &str,
-        _: TerminalProcessLaunch,
+        _: PreparedProviderLaunch,
         _: u16,
         _: u16,
     ) -> Result<(), ProviderAgentTerminalGatewayError> {

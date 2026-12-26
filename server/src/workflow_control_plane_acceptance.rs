@@ -565,7 +565,7 @@ impl WorkflowControlPlaneAcceptanceHost {
                 WorkflowDefinitionFileRepository,
             },
         };
-        let data_dir = root.join("releash-data");
+        let data_dir = crate::test_support::agent_tui_fixture::provider_data_dir(root);
         let workflows = data_dir.join("acceptance-workflows");
         std::fs::create_dir_all(&workflows).map_err(|e| e.to_string())?;
         std::fs::write(workflows.join(format!("{AUTO_CODEX_WORKFLOW}.yml")),
@@ -665,7 +665,8 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
         let workflows_dir = config.data_dir.join("acceptance-workflows");
         let node_processes = Arc::new(
             crate::adaptor::gateway::workflow::node_process::WorkflowNodeProcesses::new(
-                terminal.application(),
+                config.data_dir.clone(),
+                Some(terminal.application()),
             ),
         );
         let dependencies =

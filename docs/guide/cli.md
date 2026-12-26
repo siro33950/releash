@@ -12,8 +12,7 @@
   - translocation された場所や読み取り専用ボリュームから起動した場合は、Releash.app を Applications に移動してから設置してください。
   - development ビルドでは設置できません。release ビルドの Releash.app から設置してください。
   - `/usr/local/bin/releash` に symlink ではないファイルがある場合は上書きしません。
-- Releash が起動する terminal（Session の provider TUI、Terminal パネルの shell）では、`{data_dir}/bin` が `PATH` の先頭に入り、そこに置かれた `releash` wrapper が優先されます。wrapper は `RELEASH_DATA_DIR` が未設定のときだけアプリの data dir を設定してから、daemon の実行ファイルの隣にある CLI `releash` を実行します。
-- Command Node の `PATH` は異なります。[環境変数](#環境変数) を参照してください。
+- Releash が起動する子プロセス（Session の provider TUI、Terminal パネルの shell、Command Node）では、`{data_dir}/bin` が `PATH` の先頭に入り、そこに置かれた `releash` wrapper が優先されます。wrapper は `RELEASH_DATA_DIR` が未設定のときだけアプリの data dir を設定してから、daemon の実行ファイルの隣にある CLI `releash` を実行します。
 
 ### 実行
 
@@ -476,8 +475,8 @@ workflow・review・hook は、data dir の `client-api.json` から接続し、
 
 | 変数 | Session（provider TUI） | Terminal パネルの shell | Command Node |
 |---|---|---|---|
-| `PATH` | `{data_dir}/bin` を先頭に追加 | `{data_dir}/bin` を先頭に追加 | アプリのプロセスから継承（アプリ起動時に login shell から取り込んだ `PATH`）。`{data_dir}/bin` は入らないため、`releash` は `/usr/local/bin` の symlink で解決される |
-| `RELEASH_DATA_DIR` | data dir | data dir | アプリのプロセスから継承した data dir |
+| `PATH` | `{data_dir}/bin` を先頭に追加 | `{data_dir}/bin` を先頭に追加 | `{data_dir}/bin` を先頭に追加 |
+| `RELEASH_DATA_DIR` | data dir | data dir | data dir |
 | `RELEASH_SESSION_ID` | AgentSession の id | — | — |
 | `RELEASH_BASE_BRANCH` | worktree の base branch（解決できた場合） | — | — |
 | `RELEASH_WORKFLOW_EXECUTION_ID` | — | — | WorkflowExecution の id |
@@ -486,7 +485,7 @@ workflow・review・hook は、data dir の `client-api.json` から接続し、
 | `RELEASH_PTY_ID` | terminal の id | terminal の id | — |
 | `RELEASH_PROVIDER_LIFECYCLE_*` | provider hook 用 | — | — |
 
-Command Node には、workflow 定義の `env` も加わります。
+Command Node には、workflow 定義の `env` も加わります。`env` に `PATH` を宣言しても、その値は Command Node に渡りません。
 
 ### agent からの使い方
 

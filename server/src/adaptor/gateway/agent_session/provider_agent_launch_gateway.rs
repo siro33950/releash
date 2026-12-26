@@ -75,6 +75,11 @@ impl ProviderAgentLaunchGateway for LocalProviderAgentLaunchGateway {
         let initial_hook_warning = spec.requires_hook_trust().then_some(
             crate::domain::provider_lifecycle::ProviderLifecycleUnavailableReason::CodexHookDeliveryUnconfirmed,
         );
+        let search_path =
+            crate::adaptor::gateway::shared::cli_search_path::prepare_cli_search_path(
+                &self.data_dir,
+            )
+            .map_err(|error| ProviderAgentLaunchGatewayError::Technical(error.into()))?;
         let files = spec
             .files()
             .iter()
@@ -85,19 +90,7 @@ impl ProviderAgentLaunchGateway for LocalProviderAgentLaunchGateway {
             &files,
         )
         .map_err(map_files_error)?;
-        let process = spec
-            .terminal_process(executable.as_path().as_os_str(), launch)
-            .map_err(|_| ProviderAgentLaunchGatewayError::InvalidInput)?;
-        let mut environment = process.environment().to_vec();
-        environment.push((
-            "RELEASH_SESSION_ID".to_string(),
-            armed.scope().agent_session_id().to_string(),
-        ));
-        environment.push((
-            "RELEASH_DATA_DIR".to_string(),
-            self.data_dir.to_string_lossy().into_owned(),
-        ));
-        if let Some(base_branch) =
+        let base_branch =
             crate::adaptor::gateway::repository::git_config::resolve_effective_base_branch_with_git(
                 worktree_path,
                 self.git.as_ref(),
@@ -107,28 +100,22 @@ impl ProviderAgentLaunchGateway for LocalProviderAgentLaunchGateway {
                     Err(ProviderAgentLaunchGatewayError::Technical(stopped))
                 }
                 _ => Ok(None),
-            })?
-        {
-            environment.push(("RELEASH_BASE_BRANCH".to_string(), base_branch));
-        }
-        environment.push((
-            "RELEASH_PROVIDER_LIFECYCLE_HEALTH_FILE".to_string(),
-            resource_directory
-                .join("hook-health.json")
-                .to_string_lossy()
-                .into_owned(),
-        ));
-        let process = crate::domain::terminal_surface::TerminalProcessLaunch::new(
-            process.executable(),
-            process.arguments().to_vec(),
-            environment,
-        )
-        .map_err(|_| ProviderAgentLaunchGatewayError::InvalidInput)?;
-        Ok(PreparedProviderLaunch::new(
-            process,
+            })?;
+        let arguments = spec.launch_arguments(launch);
+        let hooks = spec
+            .into_hook_variables(&resource_directory)
+            .map_err(|_| ProviderAgentLaunchGatewayError::InvalidInput)?;
+        PreparedProviderLaunch::new(
+            executable.as_path(),
+            arguments,
+            &hooks,
+            &search_path,
+            armed.scope().agent_session_id(),
+            base_branch.as_deref(),
             Some(resource_directory),
             initial_hook_warning,
-        ))
+        )
+        .map_err(|_| ProviderAgentLaunchGatewayError::InvalidInput)
     }
 
     fn cleanup(&self, agent_session_id: &str) -> Result<(), ProviderAgentLaunchGatewayError> {

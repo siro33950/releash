@@ -413,7 +413,10 @@ fn test_隔離実行_隔離sessionの成果を配線し後続はrootで実行す
         &expect_leaf(&report).bindings,
     )
     .unwrap();
-    assert!(environment.contains(&("BRANCH".into(), worktree.branch.clone())));
+    assert_eq!(
+        environment[&crate::domain::workflow::EnvironmentVariableName::new("BRANCH").unwrap()],
+        worktree.branch
+    );
     assert_eq!(
         execution.execution_worktree_path(report.node_execution_id()),
         Some("/repo-root-worktrees/development")

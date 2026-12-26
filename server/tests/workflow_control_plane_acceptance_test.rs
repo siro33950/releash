@@ -93,7 +93,7 @@ fn configured_host(root: &Path, input_lines: usize) -> WorkflowControlPlaneAccep
         input_lines,
     );
     let config = AgentSessionTuiAcceptanceConfig {
-        data_dir: root.join("releash-data"),
+        data_dir: agent_tui_fixture::provider_data_dir(root),
         claude_executable: Some(claude),
         codex_executable: Some(codex),
         provider_search_path: None,
@@ -355,10 +355,16 @@ enum SignalOrder {
     StopThenSubmit,
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_workflow_terminal_spawn失敗を実行収束経路からruntime_failureへ保存する() {
+#[test]
+fn test_workflow_terminal_spawn失敗を実行収束経路からruntime_failureへ保存する() {
+    agent_tui_fixture::run_provider_test(
+        run_workflow_terminal_spawn失敗を実行収束経路からruntime_failureへ保存する(),
+    );
+}
+
+async fn run_workflow_terminal_spawn失敗を実行収束経路からruntime_failureへ保存する() {
     // Given
-    let root = tempfile::TempDir::new().unwrap();
+    let root = agent_tui_fixture::provider_test_root();
     let worktree = root.path().join("terminal-spawn-failure-worktree");
     std::fs::create_dir_all(&worktree).unwrap();
     let worktree = worktree.to_string_lossy().into_owned();
@@ -405,10 +411,14 @@ async fn test_workflow_terminal_spawn失敗を実行収束経路からruntime_fa
     host.shutdown().await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_fanout_受理した33個sessionは同一worktreeで全て起動するか実行前に拒否する() {
+#[test]
+fn test_fanout_受理した33個sessionは同一worktreeで全て起動するか実行前に拒否する() {
+    agent_tui_fixture::run_provider_test(run_fanout_受理した33個sessionは同一worktreeで全て起動するか実行前に拒否する());
+}
+
+async fn run_fanout_受理した33個sessionは同一worktreeで全て起動するか実行前に拒否する() {
     // Given
-    let root = tempfile::TempDir::new().unwrap();
+    let root = agent_tui_fixture::provider_test_root();
     let worktree = root.path().join("default-cap-fanout-worktree");
     std::fs::create_dir_all(&worktree).unwrap();
     let worktree = worktree.to_string_lossy().into_owned();
@@ -478,11 +488,15 @@ async fn assert_hook_accepted(terminal: &mut TerminalSurfaceWireAttachment) {
     receive_until(terminal, &expected).await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_会話の再開_パスが加わった開始通知とパスありなしの終了通知に受理結果を返す() {
+#[test]
+fn test_会話の再開_パスが加わった開始通知とパスありなしの終了通知に受理結果を返す() {
+    agent_tui_fixture::run_provider_test(run_会話の再開_パスが加わった開始通知とパスありなしの終了通知に受理結果を返す());
+}
+
+async fn run_会話の再開_パスが加わった開始通知とパスありなしの終了通知に受理結果を返す() {
     for stop_with_path in [true, false] {
         // Given
-        let root = tempfile::tempdir().unwrap();
+        let root = agent_tui_fixture::provider_test_root();
         let path = root.path().to_str().unwrap();
         let host = host(root.path(), 4);
         let session = host
@@ -535,11 +549,15 @@ async fn test_会話の再開_パスが加わった開始通知とパスあり�
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_会話の再開_開始通知でパスが加わるとstopのパスの有無によらず提出済みnodeが完了する() {
+#[test]
+fn test_会話の再開_開始通知でパスが加わるとstopのパスの有無によらず提出済みnodeが完了する() {
+    agent_tui_fixture::run_provider_test(run_会話の再開_開始通知でパスが加わるとstopのパスの有無によらず提出済みnodeが完了する());
+}
+
+async fn run_会話の再開_開始通知でパスが加わるとstopのパスの有無によらず提出済みnodeが完了する() {
     for stop_with_path in [true, false] {
         // Given
-        let root = tempfile::tempdir().unwrap();
+        let root = agent_tui_fixture::provider_test_root();
         let path = root.path().to_str().unwrap();
         let host = host(root.path(), 8);
         let id = host
@@ -604,9 +622,15 @@ async fn test_会話の再開_開始通知でパスが加わるとstopのパス�
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_atui_040_同時submit_stopは競合を利用者へ返さず一度だけ収束する() {
-    let root = tempfile::TempDir::new().unwrap();
+#[test]
+fn test_atui_040_同時submit_stopは競合を利用者へ返さず一度だけ収束する() {
+    agent_tui_fixture::run_provider_test(
+        run_atui_040_同時submit_stopは競合を利用者へ返さず一度だけ収束する(),
+    );
+}
+
+async fn run_atui_040_同時submit_stopは競合を利用者へ返さず一度だけ収束する() {
+    let root = agent_tui_fixture::provider_test_root();
     let worktree = root.path().join("concurrent-signal-worktree");
     std::fs::create_dir_all(&worktree).unwrap();
     let worktree = worktree.to_string_lossy().into_owned();
@@ -640,13 +664,17 @@ async fn test_atui_040_同時submit_stopは競合を利用者へ返さず一度�
     host.shutdown().await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_atui_040_autoは両signal順序と重複に依存せず後続を一度だけ起動する() {
+#[test]
+fn test_atui_040_autoは両signal順序と重複に依存せず後続を一度だけ起動する() {
+    agent_tui_fixture::run_provider_test(run_atui_040_autoは両signal順序と重複に依存せず後続を一度だけ起動する());
+}
+
+async fn run_atui_040_autoは両signal順序と重複に依存せず後続を一度だけ起動する() {
     for (index, order) in [SignalOrder::SubmitThenStop, SignalOrder::StopThenSubmit]
         .into_iter()
         .enumerate()
     {
-        let root = tempfile::TempDir::new().unwrap();
+        let root = agent_tui_fixture::provider_test_root();
         let worktree = root.path().join(format!("worktree-{index}"));
         std::fs::create_dir_all(&worktree).unwrap();
         let worktree = worktree.to_string_lossy().into_owned();
@@ -751,13 +779,19 @@ async fn test_atui_040_autoは両signal順序と重複に依存せず後続を�
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_atui_041_approvalは両signal成立後だけ対象nodeを承認できる() {
+#[test]
+fn test_atui_041_approvalは両signal成立後だけ対象nodeを承認できる() {
+    agent_tui_fixture::run_provider_test(
+        run_atui_041_approvalは両signal成立後だけ対象nodeを承認できる(),
+    );
+}
+
+async fn run_atui_041_approvalは両signal成立後だけ対象nodeを承認できる() {
     for (index, order) in [SignalOrder::SubmitThenStop, SignalOrder::StopThenSubmit]
         .into_iter()
         .enumerate()
     {
-        let root = tempfile::TempDir::new().unwrap();
+        let root = agent_tui_fixture::provider_test_root();
         let worktree = root.path().join(format!("approval-worktree-{index}"));
         std::fs::create_dir_all(&worktree).unwrap();
         let worktree = worktree.to_string_lossy().into_owned();
@@ -851,9 +885,15 @@ async fn test_atui_041_approvalは両signal成立後だけ対象nodeを承認で
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_atui_041_fanout兄弟は独立し全子成功時だけ一度完了する() {
-    let root = tempfile::TempDir::new().unwrap();
+#[test]
+fn test_atui_041_fanout兄弟は独立し全子成功時だけ一度完了する() {
+    agent_tui_fixture::run_provider_test(
+        run_atui_041_fanout兄弟は独立し全子成功時だけ一度完了する(),
+    );
+}
+
+async fn run_atui_041_fanout兄弟は独立し全子成功時だけ一度完了する() {
+    let root = agent_tui_fixture::provider_test_root();
     let worktree = root.path().join("fanout-worktree");
     std::fs::create_dir_all(&worktree).unwrap();
     let worktree = worktree.to_string_lossy().into_owned();
@@ -971,13 +1011,19 @@ async fn test_atui_041_fanout兄弟は独立し全子成功時だけ一度完了
     host.shutdown().await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_atui_042_片側signalは再起動後も同じattemptへ復元される() {
+#[test]
+fn test_atui_042_片側signalは再起動後も同じattemptへ復元される() {
+    agent_tui_fixture::run_provider_test(
+        run_atui_042_片側signalは再起動後も同じattemptへ復元される(),
+    );
+}
+
+async fn run_atui_042_片側signalは再起動後も同じattemptへ復元される() {
     for (index, signal) in [SignalOrder::SubmitThenStop, SignalOrder::StopThenSubmit]
         .into_iter()
         .enumerate()
     {
-        let root = tempfile::TempDir::new().unwrap();
+        let root = agent_tui_fixture::provider_test_root();
         let worktree = root.path().join(format!("restart-worktree-{index}"));
         std::fs::create_dir_all(&worktree).unwrap();
         let worktree = worktree.to_string_lossy().into_owned();
@@ -1042,12 +1088,17 @@ async fn test_atui_042_片側signalは再起動後も同じattemptへ復元さ�
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_issue_1958_session起動木は完了済みnodeへのsubmitとretryを拒否しstopで緑になる() {
+#[test]
+fn test_issue_1958_session起動木は完了済みnodeへのsubmitとretryを拒否しstopで緑になる() {
+    agent_tui_fixture::run_provider_test(run_issue_1958_session起動木は完了済みnodeへのsubmitとretryを拒否しstopで緑になる());
+}
+
+async fn run_issue_1958_session起動木は完了済みnodeへのsubmitとretryを拒否しstopで緑になる() {
     // Given
-    let root = tempfile::TempDir::new().unwrap();
+    let root = agent_tui_fixture::provider_test_root();
     let worktree = root.path().join("standalone-session-tree");
-    let provider_launch_root = root.path().join("releash-data/provider-launches");
+    let provider_launch_root =
+        agent_tui_fixture::provider_data_dir(root.path()).join("provider-launches");
     std::fs::create_dir_all(&worktree).unwrap();
     let worktree = worktree.to_string_lossy().into_owned();
     let host = host(root.path(), 4);
@@ -1156,10 +1207,16 @@ async fn test_issue_1958_session起動木は完了済みnodeへのsubmitとretry
     host.shutdown().await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_issue_1826_session木はarchiveで停止しrestore後に手動resumeできる() {
+#[test]
+fn test_issue_1826_session木はarchiveで停止しrestore後に手動resumeできる() {
+    agent_tui_fixture::run_provider_test(
+        run_issue_1826_session木はarchiveで停止しrestore後に手動resumeできる(),
+    );
+}
+
+async fn run_issue_1826_session木はarchiveで停止しrestore後に手動resumeできる() {
     // Given
-    let root = tempfile::TempDir::new().unwrap();
+    let root = agent_tui_fixture::provider_test_root();
     let worktree = root.path().join("standalone-archive-restore");
     std::fs::create_dir_all(&worktree).unwrap();
     let worktree = worktree.to_string_lossy().into_owned();
@@ -1252,9 +1309,13 @@ async fn test_issue_1826_session木はarchiveで停止しrestore後に手動resu
     host.shutdown().await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_issue_1700_stopとworkingを何度往復してもrunning_nodeの分類と事実を更新する() {
-    let root = tempfile::TempDir::new().unwrap();
+#[test]
+fn test_issue_1700_stopとworkingを何度往復してもrunning_nodeの分類と事実を更新する() {
+    agent_tui_fixture::run_provider_test(run_issue_1700_stopとworkingを何度往復してもrunning_nodeの分類と事実を更新する());
+}
+
+async fn run_issue_1700_stopとworkingを何度往復してもrunning_nodeの分類と事実を更新する() {
+    let root = agent_tui_fixture::provider_test_root();
     let worktree = root.path().join("repeated-stop-activity");
     std::fs::create_dir_all(&worktree).unwrap();
     let worktree = worktree.to_string_lossy().into_owned();
@@ -1328,10 +1389,16 @@ async fn test_issue_1700_stopとworkingを何度往復してもrunning_nodeの�
     host.shutdown().await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_issue_1700_waiting_approval_nodeはworkingとstopの両方でattentionを維持する() {
+#[test]
+fn test_issue_1700_waiting_approval_nodeはworkingとstopの両方でattentionを維持する() {
+    agent_tui_fixture::run_provider_test(
+        run_issue_1700_waiting_approval_nodeはworkingとstopの両方でattentionを維持する(),
+    );
+}
+
+async fn run_issue_1700_waiting_approval_nodeはworkingとstopの両方でattentionを維持する() {
     // Given
-    let root = tempfile::TempDir::new().unwrap();
+    let root = agent_tui_fixture::provider_test_root();
     let worktree = root.path().join("waiting-approval-repeated-stop");
     std::fs::create_dir_all(&worktree).unwrap();
     let worktree = worktree.to_string_lossy().into_owned();
@@ -1420,9 +1487,15 @@ async fn test_issue_1700_waiting_approval_nodeはworkingとstopの両方でatten
     host.shutdown().await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_atui_042_別bindingのstopを拒否しinvalid_artifactはsubmitごと拒否する() {
-    let root = tempfile::TempDir::new().unwrap();
+#[test]
+fn test_atui_042_別bindingのstopを拒否しinvalid_artifactはsubmitごと拒否する() {
+    agent_tui_fixture::run_provider_test(
+        run_atui_042_別bindingのstopを拒否しinvalid_artifactはsubmitごと拒否する(),
+    );
+}
+
+async fn run_atui_042_別bindingのstopを拒否しinvalid_artifactはsubmitごと拒否する() {
+    let root = agent_tui_fixture::provider_test_root();
     let worktree = root.path().join("artifact-worktree");
     std::fs::create_dir_all(&worktree).unwrap();
     let worktree = worktree.to_string_lossy().into_owned();
@@ -1496,9 +1569,15 @@ async fn test_atui_042_別bindingのstopを拒否しinvalid_artifactはsubmitご
     host.shutdown().await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_issue_1626_active_attemptへの再submitはartifactを差し替える() {
-    let root = tempfile::TempDir::new().unwrap();
+#[test]
+fn test_issue_1626_active_attemptへの再submitはartifactを差し替える() {
+    agent_tui_fixture::run_provider_test(
+        run_issue_1626_active_attemptへの再submitはartifactを差し替える(),
+    );
+}
+
+async fn run_issue_1626_active_attemptへの再submitはartifactを差し替える() {
+    let root = agent_tui_fixture::provider_test_root();
     let worktree = root.path().join("resubmit-artifact-worktree");
     std::fs::create_dir_all(&worktree).unwrap();
     let worktree = worktree.to_string_lossy().into_owned();
@@ -1656,9 +1735,15 @@ async fn test_issue_1626_active_attemptへの再submitはartifactを差し替え
     host.shutdown().await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_issue_1654_workflow完了時にproviderを停止しcheckpointからresumeできる() {
-    let root = tempfile::TempDir::new().unwrap();
+#[test]
+fn test_issue_1654_workflow完了時にproviderを停止しcheckpointからresumeできる() {
+    agent_tui_fixture::run_provider_test(
+        run_issue_1654_workflow完了時にproviderを停止しcheckpointからresumeできる(),
+    );
+}
+
+async fn run_issue_1654_workflow完了時にproviderを停止しcheckpointからresumeできる() {
+    let root = agent_tui_fixture::provider_test_root();
     let worktree = root.path().join("worktree");
     std::fs::create_dir_all(&worktree).unwrap();
     let worktree = worktree.to_string_lossy().into_owned();
@@ -1782,9 +1867,15 @@ async fn test_issue_1654_workflow完了時にproviderを停止しcheckpointか�
     host.shutdown().await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_issue_1654_cap超過回数の終端後もworkflowと手動sessionを起動できる() {
-    let root = tempfile::TempDir::new().unwrap();
+#[test]
+fn test_issue_1654_cap超過回数の終端後もworkflowと手動sessionを起動できる() {
+    agent_tui_fixture::run_provider_test(
+        run_issue_1654_cap超過回数の終端後もworkflowと手動sessionを起動できる(),
+    );
+}
+
+async fn run_issue_1654_cap超過回数の終端後もworkflowと手動sessionを起動できる() {
+    let root = agent_tui_fixture::provider_test_root();
     let worktree = root.path().join("cap-worktree");
     std::fs::create_dir_all(&worktree).unwrap();
     let worktree = worktree.to_string_lossy().into_owned();
@@ -1832,26 +1923,26 @@ async fn test_issue_1654_cap超過回数の終端後もworkflowと手動session�
     host.shutdown().await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_実行木の再試行_新しい会話に最初の指示を一度だけ送る() {
-    retry_after_prepare_failure(false).await;
+#[test]
+fn test_実行木の再試行_新しい会話に最初の指示を一度だけ送る() {
+    agent_tui_fixture::run_provider_test(retry_after_prepare_failure(false));
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_実行木の再試行_隔離作業場所で新しい会話に最初の指示を一度だけ送る() {
-    retry_after_prepare_failure(true).await;
+#[test]
+fn test_実行木の再試行_隔離作業場所で新しい会話に最初の指示を一度だけ送る() {
+    agent_tui_fixture::run_provider_test(retry_after_prepare_failure(true));
 }
 
 async fn retry_after_prepare_failure(isolated: bool) {
     // Given
-    let root = tempfile::tempdir().unwrap();
-    let repo = root.path().join("repo");
+    let root = agent_tui_fixture::provider_test_root();
+    let repo = root.path();
     let path = repo.to_str().unwrap();
-    let host = host(&repo, 2);
-    let blocker = repo.join("releash-data/provider-launches");
+    let host = host(repo, 2);
+    let blocker = agent_tui_fixture::provider_data_dir(repo).join("provider-launches");
     std::fs::write(&blocker, "unavailable").unwrap();
     let id = if isolated {
-        let repository = git2::Repository::open(&repo).unwrap();
+        let repository = git2::Repository::open(repo).unwrap();
         let author = git2::Signature::now("Test", "test@example.com").unwrap();
         let tree = repository
             .find_tree(repository.index().unwrap().write_tree().unwrap())
@@ -1873,17 +1964,23 @@ async fn retry_after_prepare_failure(isolated: bool) {
     host.shutdown().await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_会話の起動_接続後の起動失敗は再試行を拒み端末を開くと新しい会話を始める() {
+#[test]
+fn test_会話の起動_接続後の起動失敗は再試行を拒み端末を開くと新しい会話を始める() {
+    agent_tui_fixture::run_provider_test(run_会話の起動_接続後の起動失敗は再試行を拒み端末を開くと新しい会話を始める());
+}
+
+async fn run_会話の起動_接続後の起動失敗は再試行を拒み端末を開くと新しい会話を始める() {
     // Given
-    let root = tempfile::tempdir().unwrap();
+    let root = agent_tui_fixture::provider_test_root();
     let path = root.path().to_str().unwrap();
     let host = host(root.path(), 2);
-    let blocker = root.path().join("releash-data/bin");
-    std::fs::write(&blocker, "unavailable").unwrap();
+    let provider = root.path().join("bin/claude-workflow-fixture");
+    use std::os::unix::fs::PermissionsExt;
+    let permissions = std::fs::metadata(&provider).unwrap().permissions();
+    std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o644)).unwrap();
     let id = host.start_session_workflow(path, false).await.unwrap();
     let first = failed_start(&host, &id).await;
-    std::fs::remove_file(blocker).unwrap();
+    std::fs::set_permissions(&provider, permissions).unwrap();
     // When
     let retry = host.retry(&id, &first.id).await;
     // Then
@@ -1924,10 +2021,14 @@ async fn test_会話の起動_接続後の起動失敗は再試行を拒み端�
     host.shutdown().await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_会話の起動_会話の記録前にプロセスが異常終了すると操作なしで新しい会話を始める() {
+#[test]
+fn test_会話の起動_会話の記録前にプロセスが異常終了すると操作なしで新しい会話を始める() {
+    agent_tui_fixture::run_provider_test(run_会話の起動_会話の記録前にプロセスが異常終了すると操作なしで新しい会話を始める());
+}
+
+async fn run_会話の起動_会話の記録前にプロセスが異常終了すると操作なしで新しい会話を始める() {
     // Given
-    let root = tempfile::tempdir().unwrap();
+    let root = agent_tui_fixture::provider_test_root();
     let path = root.path().to_str().unwrap();
     let host = host(root.path(), 3);
     let executable = root.path().join("bin/codex-workflow-fixture");
@@ -2103,10 +2204,14 @@ fn assert_initial_instruction<'a>(
     received
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_会話の再開_前回と今回から同じ会話を並行して開いても一度だけ起動する() {
+#[test]
+fn test_会話の再開_前回と今回から同じ会話を並行して開いても一度だけ起動する() {
+    agent_tui_fixture::run_provider_test(run_会話の再開_前回と今回から同じ会話を並行して開いても一度だけ起動する());
+}
+
+async fn run_会話の再開_前回と今回から同じ会話を並行して開いても一度だけ起動する() {
     // Given
-    let root = tempfile::tempdir().unwrap();
+    let root = agent_tui_fixture::provider_test_root();
     let path = root.path().to_str().unwrap();
     let host = host(root.path(), 5);
     let executable = root.path().join("bin/claude-workflow-fixture");
@@ -2180,10 +2285,14 @@ async fn test_会話の再開_前回と今回から同じ会話を並行して�
     host.shutdown().await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_会話の再開_完了直後の再呼び出しで続きの指示を自動で確定する() {
+#[test]
+fn test_会話の再開_完了直後の再呼び出しで続きの指示を自動で確定する() {
+    agent_tui_fixture::run_provider_test(run_会話の再開_完了直後の再呼び出しで続きの指示を自動で確定する());
+}
+
+async fn run_会話の再開_完了直後の再呼び出しで続きの指示を自動で確定する() {
     // Given
-    let root = tempfile::tempdir().unwrap();
+    let root = agent_tui_fixture::provider_test_root();
     let path = root.path().to_str().unwrap();
     let host = host(root.path(), 5);
     let executable = root.path().join("bin/claude-workflow-fixture");
@@ -2258,10 +2367,14 @@ async fn test_会話の再開_完了直後の再呼び出しで続きの指示�
     assert!(tail.contains("received-1:end-probe"), "{tail}");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_codex開始通知_パスなしの通知が前後に届いても本来の会話で完了し再開する() {
+#[test]
+fn test_codex開始通知_パスなしの通知が前後に届いても本来の会話で完了し再開する() {
+    agent_tui_fixture::run_provider_test(run_codex開始通知_パスなしの通知が前後に届いても本来の会話で完了し再開する());
+}
+
+async fn run_codex開始通知_パスなしの通知が前後に届いても本来の会話で完了し再開する() {
     // Given
-    let root = tempfile::TempDir::new().unwrap();
+    let root = agent_tui_fixture::provider_test_root();
     git2::Repository::init(root.path()).unwrap();
     let worktree = root.path().canonicalize().unwrap();
     let worktree = worktree.to_string_lossy();

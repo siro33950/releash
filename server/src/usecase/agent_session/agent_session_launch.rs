@@ -989,7 +989,7 @@ impl AgentSessionLaunchUsecase {
             .spawn(
                 created.session().terminal_surface_owner(),
                 created.session().worktree_path(),
-                prepared.into_process(),
+                prepared,
                 rows,
                 cols,
             )

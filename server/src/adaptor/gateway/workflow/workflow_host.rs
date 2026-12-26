@@ -1,5 +1,8 @@
 //! Workflow の実行に使う外部世界の依存。
 
+use crate::adaptor::gateway::shared::cli_search_path::prepare_cli_search_path;
+use crate::domain::child_process_environment::ChildProcessEnvironment;
+use crate::domain::workflow::CommandLaunch;
 use std::sync::Arc;
 
 pub(crate) mod output_limit;
@@ -11,27 +14,12 @@ pub struct WorkflowRuntimeDependencies {
     pub state_changes: crate::usecase::state_subscription::StateSubscriptionUsecase,
 }
 
-/// Command に渡す環境変数。
-///
-/// 定義の `env` を解決した値の後に、`RELEASH_WORKFLOW_EXECUTION_ID`、`RELEASH_NODE_EXECUTION_ID`、
-/// `RELEASH_WORKTREE_PATH` をこの順に足す。
-pub fn command_env(launch: &crate::domain::workflow::CommandLaunch) -> Vec<(String, String)> {
-    let mut env = launch.definition_env.clone();
-    env.extend([
-        (
-            "RELEASH_WORKFLOW_EXECUTION_ID".to_string(),
-            launch.execution_tree_id.to_string(),
-        ),
-        (
-            "RELEASH_NODE_EXECUTION_ID".to_string(),
-            launch.node_execution_id.to_string(),
-        ),
-        (
-            "RELEASH_WORKTREE_PATH".to_string(),
-            launch.worktree_path.clone(),
-        ),
-    ]);
-    env
+pub(super) fn command_env(
+    data_dir: &std::path::Path,
+    launch: &CommandLaunch,
+) -> std::io::Result<ChildProcessEnvironment> {
+    let path = prepare_cli_search_path(data_dir)?;
+    Ok(ChildProcessEnvironment::for_command(&path, launch))
 }
 
 pub fn current_timestamp() -> f64 {
@@ -39,7 +27,3 @@ pub fn current_timestamp() -> f64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0.0, |duration| duration.as_secs_f64())
 }
-
-#[cfg(test)]
-#[path = "workflow_host_test.rs"]
-mod workflow_host_tests;
