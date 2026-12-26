@@ -63,7 +63,7 @@ pub enum ReviewSubcommand {
         #[arg(long)]
         json: bool,
     },
-    /// 作成者 Agent として open Thread を resolve する。
+    /// `--session-id` の Session の Agent として open Thread を resolve する。Thread の作成者でなくてもよい。
     Resolve {
         thread_id: String,
         #[arg(long)]

@@ -1,7 +1,7 @@
 # 統一 Node モデルの実例: 開発フロー全体を単一の WorkflowDefinition で書いたもの。
 # collect_inputs で spec_dir を確定し、authoring（仕様策定）→ implementation（実装）→
 # review（レビューと修正）を子 sequence として束ねる。定義を跨ぐ参照は持たず、部品は
-# input パラメータを持つ sequence として親の children に置く。構文の正本は ../syntax.md。
+# input パラメータを持つ sequence として親の children に置く。構文の正本は docs/glossary/WORKFLOW.md。
 description: 入力収集で spec_dir を確定し、authoring（仕様策定）→ implementation（実装）→ review（full-review・fix-policy・review-fix）を Human checkpoint 付きで一気通貫に実行する。
 
 schemas:

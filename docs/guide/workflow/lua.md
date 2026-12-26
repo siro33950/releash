@@ -2,7 +2,7 @@
 
 この文書は、workflow を Lua で書く方法を説明します。各要素の意味は [Workflow の概念](./concepts.md)、置き場所・名前の規則・Diagnostic のコードは [共通リファレンス](./common.md) を参照してください。
 
-Lua の定義は、読み込むときに YAML と同じ定義へ変換されます。変換後の形を確認できたものは「翻訳後の YAML」として載せています。YAML の書き方は [YAML リファレンス](./yaml.md) を参照してください。
+Lua の定義は、読み込むときに YAML と同じ定義へ変換されます。例の下の「対応する YAML」は、同じ内容を YAML で書いた例へのリンクです。YAML の書き方は [YAML リファレンス](./yaml.md) を参照してください。
 
 例はすべて、`releash workflow diagnostics --dir` で Diagnostic が 0 件になる定義から抜き出しています。
 
@@ -49,7 +49,7 @@ return r.workflow{
 }
 ```
 
-<!-- 翻訳後の YAML: 未記載。releash workflow export（#1753）の出力で確認してから記載する -->
+対応する YAML: [最小の定義](./yaml.md#最小の定義)
 
 この定義は、利用者の層の `facets/instructions/summarize.md` を参照します。
 
@@ -149,7 +149,7 @@ return r.workflow{
 }
 ```
 
-<!-- 翻訳後の YAML: 未記載。releash workflow export（#1753）の出力で確認してから記載する -->
+対応する YAML: [トップレベル](./yaml.md#トップレベル)、[nodes](./yaml.md#nodes)
 
 | 引数 | 型 | 必須 | 説明 |
 | --- | --- | --- | --- |
@@ -214,7 +214,7 @@ local make_plan = r.session{
 }
 ```
 
-<!-- 翻訳後の YAML: 未記載。releash workflow export（#1753）の出力で確認してから記載する -->
+対応する YAML: [session](./yaml.md#session)
 
 | 引数 | 型 | 必須 | 説明 |
 | --- | --- | --- | --- |
@@ -245,7 +245,7 @@ local count_steps = r.command{
 }
 ```
 
-<!-- 翻訳後の YAML: 未記載。releash workflow export（#1753）の出力で確認してから記載する -->
+対応する YAML: [command](./yaml.md#command)
 
 | 引数 | 型 | 必須 | 説明 |
 | --- | --- | --- | --- |
@@ -286,7 +286,7 @@ main = r.sequence{
 },
 ```
 
-<!-- 翻訳後の YAML: 未記載。releash workflow export（#1753）の出力で確認してから記載する -->
+対応する YAML: [sequence](./yaml.md#sequence)
 
 | 引数 | 型 | 必須 | 説明 |
 | --- | --- | --- | --- |
@@ -330,7 +330,7 @@ local checks = r.fanout{
 }
 ```
 
-<!-- 翻訳後の YAML: 未記載。releash workflow export（#1753）の出力で確認してから記載する -->
+対応する YAML: [fanout](./yaml.md#fanout)
 
 | 引数 | 型 | 必須 | 説明 |
 | --- | --- | --- | --- |
@@ -371,7 +371,7 @@ local rework = r.sequence{
 }
 ```
 
-<!-- 翻訳後の YAML: 未記載。releash workflow export（#1753）の出力で確認してから記載する -->
+対応する YAML: [children](./yaml.md#children)
 
 | 引数 | 型 | 必須 | 説明 |
 | --- | --- | --- | --- |
@@ -419,7 +419,7 @@ r.child{
 },
 ```
 
-<!-- 翻訳後の YAML: 未記載。releash workflow export（#1753）の出力で確認してから記載する -->
+対応する YAML: [children](./yaml.md#children)
 
 例: 複数の条件を組み合わせる。
 
@@ -436,7 +436,7 @@ r.child{
 },
 ```
 
-<!-- 翻訳後の YAML: 未記載。releash workflow export（#1753）の出力で確認してから記載する -->
+対応する YAML: [rules](./yaml.md#rules)
 
 - `r.all{}` は全部が true、`r.any{}` はどれかが true のときに true です。要素には field と `r.all{}` / `r.any{}` を混ぜて入れ子にできます。空にすると `WFS002` です。
 - 遷移先（`r.next` の引数、`on_true`、`next`、`cases` の値、`on_exhausted`）の規則、field の型の条件、`next` を書く・書かないの規則、一つの `rules` に置ける数、ループの `loop_guard` は、[YAML リファレンスの rules](./yaml.md#rules) と同じです。
@@ -510,7 +510,7 @@ local step_count = r.schema.object{
 }
 ```
 
-<!-- 翻訳後の YAML: 未記載。releash workflow export（#1753）の出力で確認してから記載する -->
+対応する YAML: [schemas](./yaml.md#schemas)
 
 | API | 引数 |
 | --- | --- |
@@ -579,8 +579,6 @@ return r.workflow{
   },
 }
 ```
-
-<!-- 翻訳後の YAML: 未記載。releash workflow export（#1753）の出力で確認してから記載する -->
 
 - 関数を呼ぶたびに別の Node ができます。同じ `name` を付けた Node は、互いに違う名前を持つ別の Node として読み込まれます。Diagnostic と UI で見分けるには、引数から名前を作ります。
 
