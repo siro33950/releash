@@ -480,7 +480,7 @@ pub fn test_端末のプロセス起動_起動内容の変数を保ち端末のi
         ("NO_COLOR".into(), "1".into()),
     ])
     .unwrap();
-    let script = r#"printf '%s\n' "$CUSTOM" "$RELEASH_PTY_ID" "$TERM" "$COLORTERM" "${NO_COLOR+set}" > result; : > done; exec sleep 30"#;
+    let script = r#"printf '%s\n' "$CUSTOM" "$RELEASH_PTY_ID" "$TERM" "$COLORTERM" "${NO_COLOR+set}" > result"#;
     let process =
         TerminalProcessLaunch::new("/bin/sh", vec!["-c".into(), script.into()], environment)
             .unwrap();
@@ -497,12 +497,8 @@ pub fn test_端末のプロセス起動_起動内容の変数を保ち端末のi
             initial_terminal_surface: None,
         })
         .unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while !data_dir.path().join("done").exists() {
-        assert!(std::time::Instant::now() < deadline);
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    gateway.request_runtime_stop(42).unwrap();
+    gateway.start_output_reader(42).unwrap();
+    gateway.wait_runtime_output_drain(42).unwrap();
 
     // Then
     assert_eq!(

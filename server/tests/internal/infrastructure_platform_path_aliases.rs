@@ -61,4 +61,28 @@ pub(crate) mod tests {
         let mode = std::fs::metadata(&wrapper).unwrap().permissions().mode();
         assert_eq!(mode & 0o111, 0o111, "wrapper should be executable");
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_環境別のコマンド配置_内容が同じでも失われた実行権限を復旧する() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // Given
+        let tmp = tempfile::tempdir().unwrap();
+        let aliases = PathAliases::from_runtime(tmp.path().to_owned()).unwrap();
+        let bin = aliases.ensure_wrappers().unwrap();
+        let wrappers = [bin.join("releash"), bin.join(&aliases.releash().name)];
+        for path in &wrappers {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+
+        // When
+        aliases.ensure_wrappers().unwrap();
+
+        // Then
+        for path in wrappers {
+            let mode = std::fs::metadata(path).unwrap().permissions().mode();
+            assert_ne!(mode & 0o100, 0);
+        }
+    }
 }

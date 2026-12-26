@@ -108,14 +108,18 @@ pub fn ensure_alias_wrapper(releash: &PathAlias) -> Result<PathBuf, std::io::Err
     })?;
     let script = build_wrapper_script(exe_str, data_dir_str);
     // 既存の wrapper と内容が同じ場合は書き換えを省く（mtime ノイズを避ける）。
-    if wrapper_path.exists() {
-        if let Ok(existing) = std::fs::read_to_string(&wrapper_path) {
-            if existing == script {
-                return Ok(bin_dir);
-            }
-        }
+    let unchanged =
+        matches!(std::fs::read_to_string(&wrapper_path), Ok(existing) if existing == script);
+    if !unchanged {
+        std::fs::write(&wrapper_path, script).map_err(|e| {
+            std::io::Error::new(
+                e.kind(),
+                format!("failed to write wrapper {}: {e}", wrapper_path.display()),
+            )
+        })?;
     }
-    write_wrapper_script(&wrapper_path, &script)?;
+    #[cfg(unix)]
+    ensure_wrapper_executable(&wrapper_path, unchanged)?;
     Ok(bin_dir)
 }
 
@@ -133,14 +137,8 @@ fn shell_quote(value: &str) -> String {
 }
 
 #[cfg(unix)]
-fn write_wrapper_script(path: &Path, script: &str) -> Result<(), std::io::Error> {
+fn ensure_wrapper_executable(path: &Path, unchanged: bool) -> Result<(), std::io::Error> {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::write(path, script).map_err(|e| {
-        std::io::Error::new(
-            e.kind(),
-            format!("failed to write wrapper {}: {e}", path.display()),
-        )
-    })?;
     let mut perms = std::fs::metadata(path)
         .map_err(|e| {
             std::io::Error::new(
@@ -149,7 +147,14 @@ fn write_wrapper_script(path: &Path, script: &str) -> Result<(), std::io::Error>
             )
         })?
         .permissions();
-    perms.set_mode(0o755);
+    if unchanged {
+        if perms.mode() & 0o100 != 0 {
+            return Ok(());
+        }
+        perms.set_mode(perms.mode() | 0o100);
+    } else {
+        perms.set_mode(0o755);
+    }
     std::fs::set_permissions(path, perms).map_err(|e| {
         std::io::Error::new(
             e.kind(),
@@ -157,16 +162,6 @@ fn write_wrapper_script(path: &Path, script: &str) -> Result<(), std::io::Error>
         )
     })?;
     Ok(())
-}
-
-#[cfg(not(unix))]
-fn write_wrapper_script(path: &Path, script: &str) -> Result<(), std::io::Error> {
-    std::fs::write(path, script).map_err(|e| {
-        std::io::Error::new(
-            e.kind(),
-            format!("failed to write wrapper {}: {e}", path.display()),
-        )
-    })
 }
 
 #[cfg(test)]
