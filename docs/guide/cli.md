@@ -253,12 +253,14 @@ not_submitted: node=<node>
 - `--session-id` が空なら終了コード 1、Session が見つからなければ終了コード 1 です。
 - `create` / `comment` / `resolve` は、lifecycle が open の Session だけを受け付けます（それ以外は終了コード 1）。`list` / `get` / `history` は paused / archived の Session でも使えます。
 - `--content`、`--outcome`、`--summary` は空白だけにできず、NUL を含められず、65,536 bytes までです。
+- `--metadata` には、Thread のメタ情報を JSON のオブジェクトで渡します（例: `--metadata '{"owner":"implementer","blocking":true,"round":3}'`）。メタ情報はキーと値の組の集まりで、キーと値は事前の宣言なしで書けます。値に書けるのは、文字列、真偽値、整数（-9223372036854775808 から 9223372036854775807 まで）です。値は型ごと保たれ、整数の `3` と文字列の `"3"` は別の値です。オブジェクト以外を渡した場合と、値が入れ子のオブジェクト、配列、小数、null、範囲外の整数のどれかである場合は、終了コード 1 です。キーの名前と値の意味は検査しません。
 
 ### `releash review list`
 
 ```sh
 releash review list [--session-id <SESSION_ID>] [--file <FILE>] [--state <STATE>] \
-  [--author <AUTHOR>] [--unread <UNREAD>] [--thread-id <THREAD_ID>]... [--json]
+  [--author <AUTHOR>] [--unread <UNREAD>] [--thread-id <THREAD_ID>]... \
+  [--metadata <METADATA>] [--json]
 ```
 
 | 引数 | 説明 |
@@ -269,6 +271,7 @@ releash review list [--session-id <SESSION_ID>] [--file <FILE>] [--state <STATE>
 | `--author <AUTHOR>` | `self`（作成者が `--session-id` の Session と同じ participant）/ `other`（それ以外）。`--session-id` が必須 |
 | `--unread <UNREAD>` | `true` / `false`。未読は「`--session-id` の Session と同じ participant の最後の Comment より後に、別 participant の Comment がある」こと。resolve は Comment に含めない。`--session-id` が必須 |
 | `--thread-id <THREAD_ID>` | 指定 id の Thread に絞る。複数回指定でき、指定した id のどれかに一致すればよい |
+| `--metadata <METADATA>` | メタ情報で絞る。指定した全部のキーを持ち、その値の型と値が指定と一致する Thread だけを返す。比べるのは Thread の今のメタ情報で、上書きされる前の値には一致しない |
 | `--json` | Thread の配列を JSON で出力する |
 
 participant は Session 単位ではなく、actor の kind・provider・model の組で決まります。CLI から作成した Comment の actor は model を持たないため、同じ provider の別 Session が CLI で作成した Thread や Comment も同じ participant として扱われます。
@@ -308,7 +311,7 @@ resolve:   <outcome> by <resolve した actor の表示名> (<summary>)
 
 ```sh
 releash review create --session-id <SESSION_ID> --content <CONTENT> \
-  [--file <FILE>] [--line <LINE>] [--end-line <END_LINE>] [--json]
+  [--file <FILE>] [--line <LINE>] [--end-line <END_LINE>] [--metadata <METADATA>] [--json]
 ```
 
 | 引数 | 説明 |
@@ -317,16 +320,24 @@ releash review create --session-id <SESSION_ID> --content <CONTENT> \
 | `--file <FILE>` | 対象 file。repo 相対で `/` 区切り、絶対 path・`.`・`..` を含めない、4,096 bytes まで。省略すると file を持たない Thread（`(general)`）になる |
 | `--line <LINE>` | 開始行（1 以上） |
 | `--end-line <END_LINE>` | 終了行（1 以上、`--line` 以上）。指定時は `--line` が必須 |
+| `--metadata <METADATA>` | 立てる Thread に書くメタ情報。キーと文字列の値を合わせて 65,536 bytes まで（真偽値と整数の値は数えない）。省略するとメタ情報を持たない Thread になる |
 
 作成者は `--session-id` の Session の Agent です。出力は `review get` と同じ形式で、作成した Thread を表示します。
+
+`--metadata` が受け付けられない場合は、Thread を立てずに終了コード 1 で終わります。
 
 ### `releash review comment`
 
 ```sh
-releash review comment <THREAD_ID> --session-id <SESSION_ID> --content <CONTENT> [--json]
+releash review comment <THREAD_ID> --session-id <SESSION_ID> --content <CONTENT> \
+  [--metadata <METADATA>] [--json]
 ```
 
 open Thread に `--session-id` の Session の Agent として Comment を追記します。resolved の Thread には追記できません（終了コード 1）。出力は `review get` と同じ形式です。
+
+`--metadata` を付けると、追記と同時に Thread のメタ情報を書きます。Thread に無いキーは足され、すでにあるキーの値は書いた値に置き換わり、書かなかったキーの値は変わりません。1 回の追記で書けるのは、キーと文字列の値を合わせて 65,536 bytes までです（真偽値と整数の値は数えません）。`--metadata` が受け付けられない場合は、Comment を追記せず、メタ情報も変えずに終了コード 1 で終わります。
+
+メタ情報を書く操作は `create` と `comment` だけです。キーを消す操作はありません。
 
 ### `releash review resolve`
 
@@ -353,11 +364,11 @@ releash review history <THREAD_ID> --session-id <SESSION_ID> [--json]
 
 | `kind` | キー |
 |---|---|
-| `thread_created` | `id`、`threadId`、`commentId`、`actor`、`target`、`content`、`at` |
-| `comment_appended` | `id`、`threadId`、`commentId`、`actor`、`content`、`at` |
+| `thread_created` | `id`、`threadId`、`commentId`、`actor`、`target`、`content`、`at`、`metadata` |
+| `comment_appended` | `id`、`threadId`、`commentId`、`actor`、`content`、`at`、`metadata` |
 | `thread_resolved` | `id`、`threadId`、`actor`、`outcome`、`summary`、`at` |
 
-`actor` と `target` の形は [Thread の JSON](#thread-の-json) と同じです。
+`actor` と `target` の形は [Thread の JSON](#thread-の-json) と同じです。`metadata` は、その作成または追記で書いたメタ情報です。書かなかった場合は `{}` です。
 
 ### Thread の JSON
 
@@ -407,7 +418,12 @@ releash review history <THREAD_ID> --session-id <SESSION_ID> [--json]
   "createdAt": 1757740000.25,
   "updatedAt": 1757740100.5,
   "version": 2,
-  "canResolve": false
+  "canResolve": false,
+  "metadata": {
+    "owner": "implementer",
+    "blocking": true,
+    "round": 3
+  }
 }
 ```
 
@@ -420,6 +436,7 @@ releash review history <THREAD_ID> --session-id <SESSION_ID> [--json]
 | `resolve` | open の Thread では `null` |
 | `version` | Thread に適用された履歴の件数 |
 | `canResolve` | open なら `true` |
+| `metadata` | Thread の今のメタ情報。値は書いたときの型（文字列、真偽値、整数）で出る。メタ情報を持たない Thread では `{}` |
 
 ## 補完
 

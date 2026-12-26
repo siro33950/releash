@@ -1,6 +1,6 @@
 use super::{ReviewCommentUsecase, ReviewContextUsecase};
 use crate::domain::comment::{
-    Error, ReviewHistoryEntry, ReviewThreadFilter, ReviewWorktreeFilter, Target, Thread,
+    Error, Metadata, ReviewHistoryEntry, ReviewThreadFilter, ReviewWorktreeFilter, Target, Thread,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -19,10 +19,12 @@ impl SessionReviewUsecase {
         id: &str,
         target: Target,
         content: String,
+        metadata: Metadata,
     ) -> Result<Thread, Error> {
         let (path, actor) = self.context.session_for_write(id).await?;
         let comments = self.comments.clone();
-        blocking(move || comments.create_thread(&data_dir, &path, actor, target, content)).await
+        blocking(move || comments.create_thread(&data_dir, &path, actor, target, content, metadata))
+            .await
     }
     pub async fn append_comment(
         &self,
@@ -30,11 +32,14 @@ impl SessionReviewUsecase {
         id: &str,
         thread_id: String,
         content: String,
+        metadata: Metadata,
     ) -> Result<Thread, Error> {
         let (path, actor) = self.context.session_for_write(id).await?;
         let comments = self.comments.clone();
-        blocking(move || comments.append_comment(&data_dir, &path, actor, &thread_id, content))
-            .await
+        blocking(move || {
+            comments.append_comment(&data_dir, &path, actor, &thread_id, content, metadata)
+        })
+        .await
     }
     pub async fn resolve_thread(
         &self,

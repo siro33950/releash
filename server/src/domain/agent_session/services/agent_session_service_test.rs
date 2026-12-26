@@ -122,6 +122,7 @@ fn thread(id: &str, target: Target) -> Thread {
         updated_at: 2.0,
         version: 2,
         can_resolve: true,
+        metadata: Default::default(),
     }
 }
 

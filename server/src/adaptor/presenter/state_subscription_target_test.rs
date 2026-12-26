@@ -644,3 +644,39 @@ fn test_一覧購読_開始位置を往復し重複と空を拒否する() {
         );
     }
 }
+
+#[test]
+fn test_一覧購読_メタ情報を型ごと往復し不正な指定を拒否する() {
+    // Given
+    for name in ["review-session-threads", "review-worktree-threads"] {
+        let args = [
+            "id",
+            "state=open",
+            r#"metadata={ "z":false, "n":9223372036854775807, "a":"値=3", "zero":-0 }"#,
+            "thread=x",
+        ];
+        let invalid = [
+            vec!["id", "metadata=[]"],
+            vec!["id", "metadata={}", "metadata={}"],
+            vec!["id", "thread=a", "metadata={}"],
+            vec!["id", r#"metadata={"a":null}"#],
+        ];
+        // When
+        let target = SubscriptionTarget::from_parts(name, &args).unwrap();
+        let parts = target.parts();
+        let restored = SubscriptionTarget::parse(&target.to_string());
+        let empty = SubscriptionTarget::from_parts(name, &["id", "metadata={}"]).unwrap();
+        let omitted = SubscriptionTarget::from_parts(name, &["id"]).unwrap();
+        let rejected = invalid.map(|bad| SubscriptionTarget::from_parts(name, &bad));
+        // Then
+        assert_eq!(
+            parts.1[2],
+            r#"metadata={"a":"値=3","n":9223372036854775807,"z":false,"zero":0}"#
+        );
+        assert_eq!(restored, Ok(target));
+        assert_eq!(empty, omitted);
+        for result in rejected {
+            assert_eq!(result, Err(SubscriptionError::InvalidId));
+        }
+    }
+}

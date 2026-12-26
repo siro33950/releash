@@ -363,6 +363,7 @@ pub(crate) fn review_filters(
     state: Option<String>,
     author: Option<String>,
     unread: Option<String>,
+    metadata: Option<String>,
     mut threads: Vec<String>,
 ) -> Vec<String> {
     let mut args = Vec::new();
@@ -371,6 +372,7 @@ pub(crate) fn review_filters(
         ("state", state),
         ("author", author),
         ("unread", unread),
+        ("metadata", metadata),
     ] {
         if let Some(value) = value {
             args.push(format!("{key}={value}"));
@@ -391,6 +393,7 @@ async fn review(client: &Client, command: Review) -> Result<String, ConnectError
             author,
             unread,
             thread_id,
+            metadata,
             json,
         } => {
             let (target, id) = match session_id {
@@ -406,7 +409,9 @@ async fn review(client: &Client, command: Review) -> Result<String, ConnectError
                 ),
             };
             let mut args = vec![id];
-            args.extend(review_filters(file, state, author, unread, thread_id));
+            args.extend(review_filters(
+                file, state, author, unread, metadata, thread_id,
+            ));
             let payload = snapshot(client, target, args).await?;
             let threads = match payload.value {
                 Some(wire::state_payload::Value::ReviewSessionThreads(value)) => {
@@ -465,6 +470,7 @@ async fn review(client: &Client, command: Review) -> Result<String, ConnectError
             file,
             line,
             end_line,
+            metadata,
             json,
         } => {
             let response = client
@@ -475,6 +481,7 @@ async fn review(client: &Client, command: Review) -> Result<String, ConnectError
                         file_path: file,
                         line_number: line,
                         end_line,
+                        metadata,
                     },
                 )?)
                 .await?;
@@ -489,6 +496,7 @@ async fn review(client: &Client, command: Review) -> Result<String, ConnectError
             thread_id,
             session_id,
             content,
+            metadata,
             json,
         } => {
             let response = client
@@ -497,6 +505,7 @@ async fn review(client: &Client, command: Review) -> Result<String, ConnectError
                         session_id: Some(session_id),
                         thread_id: Some(thread_id),
                         content: Some(content),
+                        metadata,
                     },
                 )?)
                 .await?;
@@ -534,15 +543,24 @@ async fn review(client: &Client, command: Review) -> Result<String, ConnectError
     }
 }
 
+fn history_metadata(
+    metadata: std::collections::HashMap<String, wire::ThreadMetadataValue>,
+) -> Result<serde_json::Map<String, Value>, ConnectError> {
+    metadata
+        .into_iter()
+        .map(|(key, value)| Ok((key, display("ThreadMetadataValue", &value)?)))
+        .collect()
+}
+
 fn history_entry(entry: wire::ReviewHistoryEntryDto) -> Result<Value, ConnectError> {
     use wire::review_history_entry_dto::Entry;
     let actor = |value| absent(value).and_then(|v| display("ReviewActorWireDto", &v));
     Ok(match absent(entry.entry)? {
         Entry::ThreadCreated(v) => {
-            json!({"kind":"thread_created", "id":v.id,"threadId":v.thread_id,"commentId":v.comment_id,"actor":actor(v.actor)?,"target":display("ReviewTargetWireDto", &absent(v.target)?)?,"content":v.content,"at":v.at})
+            json!({"kind":"thread_created", "id":v.id,"threadId":v.thread_id,"commentId":v.comment_id,"actor":actor(v.actor)?,"target":display("ReviewTargetWireDto", &absent(v.target)?)?,"content":v.content,"at":v.at,"metadata":history_metadata(v.metadata)?})
         }
         Entry::CommentAppended(v) => {
-            json!({"kind":"comment_appended", "id":v.id,"threadId":v.thread_id,"commentId":v.comment_id,"actor":actor(v.actor)?,"content":v.content,"at":v.at})
+            json!({"kind":"comment_appended", "id":v.id,"threadId":v.thread_id,"commentId":v.comment_id,"actor":actor(v.actor)?,"content":v.content,"at":v.at,"metadata":history_metadata(v.metadata)?})
         }
         Entry::ThreadResolved(v) => {
             json!({"kind":"thread_resolved", "id":v.id,"threadId":v.thread_id,"actor":actor(v.actor)?,"outcome":v.outcome,"summary":v.summary,"at":v.at})

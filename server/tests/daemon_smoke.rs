@@ -967,6 +967,20 @@ async fn test_daemon本番配線_状態を購読へ配信する() {
         missing_thread,
         missing_history,
     ));
+    // Given
+    let oversized = serde_json::json!({"rank":4,"extra":"x".repeat(65_528)}).to_string();
+    for metadata in [r#"{"rank":null}"#.to_owned(), oversized.clone()] {
+        let invalid = C::CreateSessionReviewThread(wire::CreateSessionReviewThreadRequest {
+            session_id: Some(selected_node_id.clone()),
+            content: Some("invalid".into()),
+            metadata: Some(metadata),
+            ..Default::default()
+        });
+        // When
+        let result = call(&socket.client, invalid).await;
+        // Then
+        assert!(result.is_err());
+    }
     let mut session_threads = subscribe_state(
         &socket,
         "review-session-threads",
@@ -984,6 +998,7 @@ async fn test_daemon本番配線_状態を購読へ配信する() {
         C::CreateSessionReviewThread(wire::CreateSessionReviewThreadRequest {
             session_id: Some(selected_node_id.clone()),
             content: Some("session comment".into()),
+            metadata: Some(r#"{"rank":3}"#.into()),
             ..Default::default()
         }),
     )
@@ -991,7 +1006,12 @@ async fn test_daemon本番配線_状態を購読へ配信する() {
     let wire::command_result::Command::CreateSessionReviewThread(created) = created else {
         panic!("session thread");
     };
-    let thread_id = created.thread.unwrap().id.unwrap();
+    let created = created.thread.unwrap();
+    assert_eq!(
+        created.metadata["rank"].variant,
+        Some(wire::thread_metadata_value::Variant::Integer(3))
+    );
+    let thread_id = created.id.unwrap();
     expect_state(&mut session_threads, "session thread created", |value| matches!(value, wire::state_payload::Value::ReviewSessionThreads(snapshot) if snapshot.value.as_ref().is_some_and(|list| list.items.iter().any(|thread| thread.id.as_deref() == Some(&thread_id))))).await;
     let mut worktree_threads = subscribe_state(
         &socket,
@@ -999,12 +1019,45 @@ async fn test_daemon本番配線_状態を購読へ配信する() {
         vec![
             worktree.into(),
             "state=open".into(),
+            r#"metadata={"rank":3}"#.into(),
             format!("thread={thread_id}"),
         ],
     )
     .await;
     expect_state(&mut worktree_threads, "worktree threads share session store", |value| matches!(value, wire::state_payload::Value::ReviewThreads(list) if list.items.len() == 1 && list.items[0].id.as_deref() == Some(&thread_id))).await;
-    drop(worktree_threads);
+    // Given
+    let mut ranked = subscribe_state(
+        &socket,
+        "review-session-threads",
+        vec![
+            selected_node_id.clone(),
+            "state=open".into(),
+            r#"metadata={"rank":3}"#.into(),
+        ],
+    )
+    .await;
+    expect_state(&mut ranked, "rank matches", |value| matches!(value, wire::state_payload::Value::ReviewSessionThreads(snapshot) if snapshot.value.as_ref().is_some_and(|list| list.items.len() == 1 && list.items[0].id.as_deref() == Some(&thread_id)))).await;
+    for metadata in [r#"{"rank":4,"bad":[]}"#.to_owned(), oversized] {
+        let invalid = C::AppendSessionReviewComment(wire::AppendSessionReviewCommentRequest {
+            session_id: Some(selected_node_id.clone()),
+            thread_id: Some(thread_id.clone()),
+            content: Some("invalid".into()),
+            metadata: Some(metadata),
+        });
+        // When
+        let result = call(&socket.client, invalid).await;
+        let mut detail = subscribe_state(
+            &socket,
+            "review-session-thread",
+            vec![selected_node_id.clone(), thread_id.clone()],
+        )
+        .await;
+        // Then
+        assert!(result.is_err());
+        expect_state(&mut detail,"rejected append preserves the thread", |value| {
+            matches!(value, wire::state_payload::Value::ReviewSessionThread(snapshot) if snapshot.value.as_ref().is_some_and(|thread| thread.comments.as_ref().is_some_and(|comments| comments.items.len()==1) && thread.metadata == created.metadata))
+        }).await;
+    }
     let mut history = subscribe_state(
         &socket,
         "review-session-thread-history",
@@ -1019,10 +1072,23 @@ async fn test_daemon本番配線_状態を購読へ配信する() {
             session_id: Some(selected_node_id.clone()),
             thread_id: Some(thread_id.clone()),
             content: Some("follow up".into()),
+            metadata: Some(r#"{"rank":"3"}"#.into()),
         }),
     )
     .await;
-    expect_state(&mut history, "appended history", |value| matches!(value, wire::state_payload::Value::ReviewSessionThreadHistory(snapshot) if snapshot.value.as_ref().is_some_and(|list| list.items.len() == 2))).await;
+    // Then
+    expect_state(&mut ranked, "session excludes text rank", |value| matches!(value, wire::state_payload::Value::ReviewSessionThreads(snapshot) if snapshot.value.as_ref().is_some_and(|list| list.items.is_empty()))).await;
+    expect_state(&mut worktree_threads, "worktree excludes text rank", |value| matches!(value, wire::state_payload::Value::ReviewThreads(list) if list.items.is_empty())).await;
+    drop((ranked, worktree_threads));
+    expect_state(&mut history, "appended history", |value| {
+        use wire::review_history_entry_dto::Entry;
+        use wire::thread_metadata_value::Variant;
+        let wire::state_payload::Value::ReviewSessionThreadHistory(snapshot) = value else {return false};
+        let Some(list) = &snapshot.value else {return false};
+        list.items.len() == 2 &&
+        matches!(&list.items[0].entry, Some(Entry::ThreadCreated(v)) if v.metadata["rank"].variant == Some(Variant::Integer(3))) &&
+        matches!(&list.items[1].entry, Some(Entry::CommentAppended(v)) if v.metadata["rank"].variant == Some(Variant::Text("3".into())))
+    }).await;
     request(
         &mut socket,
         "resolve-session-comment",

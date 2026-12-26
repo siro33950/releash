@@ -113,6 +113,7 @@ pub async fn test_review_threads購読_comment操作で再配信し最後の停�
                 end_side: None,
             },
             "subscription comment".into(),
+            Default::default(),
         )
         .unwrap();
     assert!(
@@ -161,6 +162,7 @@ pub async fn test_ファイルthread購読_作成した行の側を変更配信�
                 end_side: Some(ReviewLineSide::Deletions),
             },
             "deleted b".into(),
+            Default::default(),
         )
         .unwrap();
     // Then

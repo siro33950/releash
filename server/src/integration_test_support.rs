@@ -288,6 +288,7 @@ pub mod platform {
     pub use crate::domain::comment::AuthorKind as ReviewActorKind;
     pub use crate::domain::comment::AuthorScope;
     pub use crate::domain::comment::Error as ReviewError;
+    pub use crate::domain::comment::MetadataValue;
     pub use crate::domain::comment::ReviewEvent;
     pub use crate::domain::comment::ReviewHistoryEntry;
     pub use crate::domain::comment::ReviewThreadFilter;

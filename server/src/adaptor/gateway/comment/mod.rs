@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+mod stored_metadata;
 mod thread_repository;
 pub(crate) use thread_repository::ThreadRepositoryImpl;
 
@@ -153,6 +154,8 @@ enum StoredReviewEvent {
         actor: StoredReviewActor,
         target: StoredReviewTarget,
         content: String,
+        #[serde(default, with = "stored_metadata")]
+        metadata: crate::domain::comment::Metadata,
         at: f64,
     },
     CommentAppended {
@@ -161,6 +164,8 @@ enum StoredReviewEvent {
         comment_id: String,
         actor: StoredReviewActor,
         content: String,
+        #[serde(default, with = "stored_metadata")]
+        metadata: crate::domain::comment::Metadata,
         at: f64,
     },
     ThreadResolved {
@@ -193,6 +198,7 @@ impl From<&ReviewEvent> for StoredReviewEvent {
                 actor,
                 target,
                 content,
+                metadata,
                 at,
             } => Self::ThreadCreated {
                 event_id: event_id.clone(),
@@ -201,6 +207,7 @@ impl From<&ReviewEvent> for StoredReviewEvent {
                 actor: StoredReviewActor::from(actor),
                 target: StoredReviewTarget::from(target),
                 content: content.clone(),
+                metadata: metadata.clone(),
                 at: *at,
             },
             ReviewEvent::CommentAppended {
@@ -209,6 +216,7 @@ impl From<&ReviewEvent> for StoredReviewEvent {
                 comment_id,
                 actor,
                 content,
+                metadata,
                 at,
             } => Self::CommentAppended {
                 event_id: event_id.clone(),
@@ -216,6 +224,7 @@ impl From<&ReviewEvent> for StoredReviewEvent {
                 comment_id: comment_id.clone(),
                 actor: StoredReviewActor::from(actor),
                 content: content.clone(),
+                metadata: metadata.clone(),
                 at: *at,
             },
             ReviewEvent::ThreadResolved {
@@ -247,6 +256,7 @@ impl From<StoredReviewEvent> for ReviewEvent {
                 actor,
                 target,
                 content,
+                metadata,
                 at,
             } => Self::ThreadCreated {
                 event_id,
@@ -255,6 +265,7 @@ impl From<StoredReviewEvent> for ReviewEvent {
                 actor: actor.into(),
                 target: target.into(),
                 content,
+                metadata,
                 at,
             },
             StoredReviewEvent::CommentAppended {
@@ -263,6 +274,7 @@ impl From<StoredReviewEvent> for ReviewEvent {
                 comment_id,
                 actor,
                 content,
+                metadata,
                 at,
             } => Self::CommentAppended {
                 event_id,
@@ -270,6 +282,7 @@ impl From<StoredReviewEvent> for ReviewEvent {
                 comment_id,
                 actor: actor.into(),
                 content,
+                metadata,
                 at,
             },
             StoredReviewEvent::ThreadResolved {
@@ -499,3 +512,7 @@ impl FileReviewEventStore {
         &self.file_lock
     }
 }
+
+#[cfg(test)]
+#[path = "mod_test.rs"]
+mod mod_tests;

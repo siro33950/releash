@@ -1069,6 +1069,7 @@ impl TryFrom<crate::domain::comment::Thread> for wire::ReviewThreadDto {
             updated_at: Some(cv(value.updated_at)?),
             version: Some(cv(value.version)?),
             can_resolve: Some(cv(value.can_resolve)?),
+            metadata: crate::adaptor::presenter::comment::wire_metadata(&value.metadata),
         })
     }
 }
