@@ -117,7 +117,7 @@ jobs:
           DEVELOPMENT_TEAM =
           EOF
           mkdir -p "$RUNNER_TEMP/e2e-evidence"
-          ./nx run macos:e2e --retry --result-bundle="$RUNNER_TEMP/e2e-evidence/Tests.xcresult" --outputStyle=static 2>&1 | tee "$RUNNER_TEMP/e2e-evidence/test.log"
+          ./nx run macos:e2e --host --retry --result-bundle="$RUNNER_TEMP/e2e-evidence/Tests.xcresult" --outputStyle=static 2>&1 | tee "$RUNNER_TEMP/e2e-evidence/test.log"
       - name: Export test results and screenshots
         if: always()
         shell: bash

@@ -1,3 +1,4 @@
+import argparse
 import importlib.util
 import json
 import plistlib
@@ -68,6 +69,54 @@ class UpdatedCliTests(unittest.TestCase):
             self.assertIn('version = "0.4.21"', built['manifest'])
             self.assertEqual((root / 'Cargo.toml').read_text(), manifest)
             self.assertEqual((root / 'clients/macos/.build/Helpers/Update/releash').read_text(), 'cli')
+
+
+class DestinationTests(unittest.TestCase):
+    def run_main(self, home, **overrides):
+        args = argparse.Namespace(**{'host': False, 'verify_production': False, 'retry': False, 'test': [],
+                                     'result_bundle': Path(home) / 'Tests.xcresult', **overrides})
+        with patch.dict(module.os.environ, {'TART_HOME': home}), \
+                patch.object(module, 'LOCK', Path(home) / 'lock'), patch.object(module, 'run'), \
+                patch.object(module, 'vm_test', return_value=0) as vm, \
+                patch.object(module, 'monitored_test', return_value=0) as host:
+            module.main(args)
+        return vm.called, host.called
+
+    def test_実行先_既定はVMで指定時と本番確認時は手元で実行する(self):
+        # Given
+        with tempfile.TemporaryDirectory() as home:
+            (Path(home) / 'vms' / module.VM).mkdir(parents=True)
+            # When / Then
+            self.assertEqual(self.run_main(home), (True, False))
+            self.assertEqual(self.run_main(home, host=True), (False, True))
+            self.assertEqual(self.run_main(home, verify_production=True), (False, True))
+
+    def test_実行先_VMが無ければ手元で実行せず作り方を示して失敗する(self):
+        # Given
+        with tempfile.TemporaryDirectory() as home:
+            # When / Then
+            with self.assertRaisesRegex(SystemExit, 'tart clone'):
+                self.run_main(home)
+
+    def test_VM実行_結果を回収できなければテストが成功しても失敗で終わりVMを止める(self):
+        for tests, collected, expected in [(0, 2, 2), (65, 2, 65), (0, 0, 0)]:
+            with self.subTest(tests=tests, collected=collected), tempfile.TemporaryDirectory() as directory:
+                # Given
+                commands = []
+                def execute(command, **_kwargs):
+                    commands.append(command)
+                    status = {'xcodebuild': tests, 'tar': collected}.get(command[3] if len(command) > 3 else '', 0)
+                    return subprocess.CompletedProcess(command, status)
+                # When
+                with patch.object(module, 'pack', return_value=Path('E2E.xctestrun')), \
+                        patch.object(module, 'wait_for_vm'), patch.object(module.subprocess, 'Popen'), \
+                        patch.object(module, 'run'), patch.object(module.shutil, 'move') as move, \
+                        patch.object(module.subprocess, 'run', side_effect=execute):
+                    status = module.vm_test(Path(directory), [], Path(directory) / 'Tests.xcresult')
+                # Then
+                self.assertEqual(status, expected)
+                self.assertEqual(move.called, collected == 0)
+                self.assertEqual(commands[-1], ['tart', 'stop', module.VM])
 
 
 if __name__ == '__main__':
