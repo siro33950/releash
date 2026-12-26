@@ -513,7 +513,7 @@ extension AppModelTests {
     let subscriptions = http.state.withLock { $0.subscriptions }
     let group = try XCTUnwrap(subscriptions.first { $0.target == "repository-group-state" })
     let workspaces = try XCTUnwrap(subscriptions.first { $0.target == "workspaces" })
-    var event = Releash_Client_V1_StateSubscriptionEvent()
+    var event = Releash_Client_V1_OpenStateStreamResponse()
     event.subscriptionID = workspaces.subscriptionID
     event.snapshot.workspaces.repositories = .init()
     try TestHTTPClient.send(event, on: http.state.withLock { $0.streams.last! })
@@ -561,9 +561,7 @@ extension AppModelTests {
     let calls = Mutex<[String]>([])
     let fail = Mutex(true)
     let started = Mutex(false)
-    let status = try JSONSerialization.data(withJSONObject: [
-      "running": true, "compatibility": "compatible", "discovery_file": http.discoveryFile.path,
-    ])
+    let status = try http.serverStatus()
     let model = AppModel(
       cli: CLI(
         executable: URL(fileURLWithPath: "/test/releash"),
@@ -771,7 +769,7 @@ extension AppModelTests {
         payload.workspaceState.hasValue
         && payload.workspaceState.value.paneLayout == oldLayout.message
     }
-    var echo = Releash_Client_V1_StateSubscriptionEvent()
+    var echo = Releash_Client_V1_OpenStateStreamResponse()
     echo.subscriptionID = subscription.subscriptionID
     echo.snapshot.workspaceState.value.paneLayout = oldLayout.message
     try TestHTTPClient.send(echo, on: http.state.withLock { $0.streams.last! })
@@ -786,7 +784,9 @@ extension AppModelTests {
         state.deferSave = false
         return callback
       })
-    let saved = try http.state.withLock { try XCTUnwrap($0.layouts[path]).serializedData() }
+    let layout = try http.state.withLock { try XCTUnwrap($0.layouts[path]) }
+    let saved = try Releash_Client_V1_SaveWorkspaceStateResponse.with { $0.state = layout }
+      .serializedData()
     release(
       HTTPResponse(
         code: .ok, headers: ["content-type": ["application/proto"]], message: saved, trailers: [:],
@@ -832,7 +832,7 @@ extension AppModelTests {
     }
     XCTAssertEqual(subscriptions.count, 1)
     let subscription = try XCTUnwrap(subscriptions.first)
-    var event = Releash_Client_V1_StateSubscriptionEvent()
+    var event = Releash_Client_V1_OpenStateStreamResponse()
     event.subscriptionID = subscription.subscriptionID
     event.change.payload.repositoryGroupState.collapsed = true
     try TestHTTPClient.send(event, on: http.state.withLock { $0.streams.last! })
@@ -872,12 +872,12 @@ extension AppModelTests {
       value.name = path
       return value
     }
-    var snapshot = Releash_Client_V1_StateSubscriptionEvent()
+    var snapshot = Releash_Client_V1_OpenStateStreamResponse()
     snapshot.subscriptionID = subscription.subscriptionID
     snapshot.snapshot.directory.entries = [entry("old"), entry("same")]
     snapshot.snapshot.directory.order = ["old", "same"]
     try TestHTTPClient.send(snapshot, on: http.state.withLock { $0.streams.last! })
-    var delta = Releash_Client_V1_StateSubscriptionEvent()
+    var delta = Releash_Client_V1_OpenStateStreamResponse()
     delta.subscriptionID = subscription.subscriptionID
     delta.change.payload.directory.delta = true
     delta.change.payload.directory.entries = [entry("new")]
@@ -906,7 +906,7 @@ extension AppModelTests {
     }
     let subscription = try XCTUnwrap(
       http.state.withLock { $0.subscriptions.first(where: { $0.target == "directory" }) })
-    var delta = Releash_Client_V1_StateSubscriptionEvent()
+    var delta = Releash_Client_V1_OpenStateStreamResponse()
     delta.subscriptionID = subscription.subscriptionID
     delta.change.payload.directory.delta = true
     try TestHTTPClient.send(delta, on: http.state.withLock { $0.streams.last! })
@@ -1005,14 +1005,7 @@ extension AppModelTests {
 extension AppModelTests {
   @MainActor func testRestartReconnectsWithCLIAndDropsPreviousUsage() async throws {
     let http = TestHTTPClient()
-    try Data(
-      #"{"port":12345,"token":"operator-test","daemon_id":"test","pid":1,"process_started_at":"1"}"#
-        .utf8
-    ).write(to: http.discoveryFile)
-    let status = try JSONSerialization.data(withJSONObject: [
-      "running": true, "compatibility": "compatible", "release_compatibility": "server_older",
-      "discovery_file": http.discoveryFile.path,
-    ])
+    let status = try http.serverStatus(releaseCompatibility: "server_older")
     let calls = Mutex<[[String]]>([])
     let model = AppModel(
       cli: CLI(
@@ -1044,7 +1037,7 @@ extension AppModelTests {
     }
     let subscription = try XCTUnwrap(
       http.state.withLock { $0.subscriptions.first { $0.target == "provider-hook-health" } })
-    var event = Releash_Client_V1_StateSubscriptionEvent()
+    var event = Releash_Client_V1_OpenStateStreamResponse()
     event.subscriptionID = subscription.subscriptionID
     event.failure.message = "hook stream failed"
     try TestHTTPClient.send(event, on: http.state.withLock { $0.streams.last! })

@@ -454,7 +454,7 @@ final class SessionTabPaneTests: IntegrationTestCase {
         state.subscriptions.last { $0.target == "session-tab" }
       })
     let stream = try XCTUnwrap(http.state.withLock { $0.streams.last })
-    var event = Releash_Client_V1_StateSubscriptionEvent()
+    var event = Releash_Client_V1_OpenStateStreamResponse()
     event.subscriptionID = current.subscriptionID
     event.snapshot.sessionTab = snapshot
     event.snapshot.sessionTab.session.pending = .init()
@@ -470,7 +470,7 @@ final class SessionTabPaneTests: IntegrationTestCase {
     // Then
     try await eventuallyView(host) { host.element("terminal:agent") != nil }
     // Given
-    var stale = Releash_Client_V1_StateSubscriptionEvent()
+    var stale = Releash_Client_V1_OpenStateStreamResponse()
     stale.subscriptionID = old.subscriptionID
     stale.snapshot.sessionTab = snapshot
     var received = false

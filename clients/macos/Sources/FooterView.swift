@@ -83,7 +83,7 @@ struct FooterView: View {
     return icon
   }
 
-  private func uptime(_ info: Releash_Client_V1_ServerInfo, now: Date) -> String {
+  private func uptime(_ info: Releash_Client_V1_GetServerInfoResponse, now: Date) -> String {
     let duration = max(0, Int(now.timeIntervalSince1970) - Int(info.processStartedAt))
     return "\(duration / 3600)h \((duration % 3600) / 60)m"
   }

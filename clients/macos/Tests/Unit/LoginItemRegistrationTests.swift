@@ -180,7 +180,7 @@ final class LoginItemRegistrationTests: XCTestCase {
     task.cancel()
     try await item.synchronize(autoLaunch: false, model: model)
     let completion = try XCTUnwrap(http.state.withLock { $0.pendingTerminal })
-    let allowed = Releash_Client_V1_LoginRegistrationResult.with { $0.status = .allowed }
+    let allowed = Releash_Client_V1_CheckLoginRegistrationResponse.with { $0.status = .allowed }
     completion(
       HTTPResponse(
         code: .ok, headers: ["content-type": ["application/proto"]],

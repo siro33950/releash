@@ -30,7 +30,7 @@ fn test_発見ファイル_プロセス不在と再利用を拒否する() {
 #[test]
 fn test_発見ファイル_サーバの同一性を確認する() {
     let file = discovery();
-    let mut info = ServerInfo {
+    let mut info = GetServerInfoResponse {
         daemon_id: file.daemon_id.clone(),
         pid: file.pid,
         process_started_at: file.process_started_at,

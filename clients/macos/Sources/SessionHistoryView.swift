@@ -271,8 +271,9 @@ struct SessionHistoryView: View {
     request.cols = UIStyle.terminalColumns
     request.callerRequestID = UUID().uuidString
     perform {
-      try await client.resumeAgentSessionHistoryCandidate(request: request, headers: model.headers)
-        .result.get()
+      try await client.resumeAgentSessionHistoryCandidate(
+        request: request, headers: model.headers
+      ).result.get().selection
     }
   }
 }

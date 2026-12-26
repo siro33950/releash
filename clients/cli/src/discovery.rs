@@ -1,4 +1,4 @@
-use crate::wire::ServerInfo;
+use crate::wire::GetServerInfoResponse;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
@@ -136,7 +136,10 @@ impl LocalApiDiscovery {
         Ok(())
     }
 
-    pub fn verify_server(&self, info: &ServerInfo) -> Result<(), connectrpc::ConnectError> {
+    pub fn verify_server(
+        &self,
+        info: &GetServerInfoResponse,
+    ) -> Result<(), connectrpc::ConnectError> {
         if self.daemon_id != info.daemon_id
             || self.pid != info.pid
             || self.process_started_at != info.process_started_at

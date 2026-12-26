@@ -247,7 +247,7 @@ use futures_util::{Stream, StreamExt};
 use std::pin::Pin;
 
 type Events = Pin<
-    Box<dyn Stream<Item = Result<rpc::StateSubscriptionEvent, connectrpc::ConnectError>> + Send>,
+    Box<dyn Stream<Item = Result<rpc::OpenStateStreamResponse, connectrpc::ConnectError>> + Send>,
 >;
 
 async fn subscribe(
@@ -262,7 +262,7 @@ async fn subscribe(
             ..Default::default()
         })
         .await?;
-    stream.message::<rpc::StateSubscriptionEvent>().await?;
+    stream.message::<rpc::OpenStateStreamResponse>().await?;
     client
         .start_state_subscription(rpc::StartStateSubscriptionRequest {
             client_id: client_id.clone(),
@@ -274,7 +274,7 @@ async fn subscribe(
         .await?;
 
     let events = futures_util::stream::try_unfold(stream, |mut stream| async move {
-        let event = stream.message::<rpc::StateSubscriptionEvent>().await?;
+        let event = stream.message::<rpc::OpenStateStreamResponse>().await?;
         Ok(event.map(|item| (item.to_owned_message(), stream)))
     });
     Ok((client_id, Box::pin(events)))
@@ -288,13 +288,13 @@ enum SubscriptionPayload {
 }
 
 async fn next_payload(events: &mut Events, name: &str) -> Result<SubscriptionPayload, String> {
-    use wire::state_subscription_event::Event;
+    use wire::open_state_stream_response::Event;
     let message = events
         .next()
         .await
         .ok_or_else(|| format!("{name} stream ended"))?
         .map_err(|error| error.to_string())?;
-    let event: wire::StateSubscriptionEvent =
+    let event: wire::OpenStateStreamResponse =
         crate::adaptor::presenter::connect_wire::to_wire(&message)
             .map_err(|error| error.to_string())?;
     match event.event {
@@ -432,8 +432,8 @@ pub(crate) async fn read_snapshot(
         })
         .await?;
     let payload = match item.event {
-        Some(rpc::state_subscription_event::Event::Snapshot(payload)) => payload,
-        Some(rpc::state_subscription_event::Event::Failure(failure)) => {
+        Some(rpc::open_state_stream_response::Event::Snapshot(payload)) => payload,
+        Some(rpc::open_state_stream_response::Event::Failure(failure)) => {
             return Err(connectrpc::ConnectError::new(
                 connectrpc::ErrorCode::from_grpc_code(failure.code as u32)
                     .expect("failure event must have an error code"),

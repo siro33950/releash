@@ -25,9 +25,11 @@ pub(crate) fn cli_installation(
         reason: result.reason().into(),
     }
 }
-pub(crate) fn login_registration(result: LoginRegistration) -> wire::LoginRegistrationResult {
+pub(crate) fn login_registration(
+    result: LoginRegistration,
+) -> wire::CheckLoginRegistrationResponse {
     use wire::LoginRegistrationStatus as W;
-    wire::LoginRegistrationResult {
+    wire::CheckLoginRegistrationResponse {
         status: match result {
             LoginRegistration::Allowed => W::Allowed,
             LoginRegistration::Translocated => W::Translocated,

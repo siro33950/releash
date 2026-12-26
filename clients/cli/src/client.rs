@@ -25,12 +25,19 @@ pub async fn connect(data_dir: &Path, token: Option<String>) -> Result<Client, C
         None => return Err(ConnectError::unavailable("server is not running")),
     };
     let token = token.as_deref().unwrap_or(&discovery.token);
-    let client = daemon::client(&discovery, token);
-    let info = daemon::server_info(&discovery, token)
+    verify_compatible(&discovery, token).await?;
+    Ok(daemon::client(&discovery, token))
+}
+
+pub(crate) async fn verify_compatible(
+    discovery: &wire::LocalApiDiscovery,
+    token: &str,
+) -> Result<(), ConnectError> {
+    let info = daemon::server_info(discovery, token)
         .await
         .map_err(daemon_error)?;
     match Compatibility::assess(crate::descriptor::protocol(), info.protocol) {
-        Compatibility::Compatible => Ok(client),
+        Compatibility::Compatible => Ok(()),
         compatibility => Err(ConnectError::new(
             ErrorCode::FailedPrecondition,
             format!(
@@ -62,8 +69,8 @@ pub async fn snapshot(
                 .message()
                 .await?
                 .ok_or_else(|| ConnectError::unavailable("State stream ended"))?;
-            let event: wire::StateSubscriptionEvent = to_wire(&message.to_owned_message())?;
-            use wire::state_subscription_event::Event;
+            let event: wire::OpenStateStreamResponse = to_wire(&message.to_owned_message())?;
+            use wire::open_state_stream_response::Event;
             match event.event {
                 Some(Event::Ready(_)) => {
                     client

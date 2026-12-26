@@ -116,8 +116,7 @@ impl Workflow {
             .await
             .unwrap()
             .into_owned()
-            .value
-            .unwrap()
+            .execution_id
     }
 
     async fn artifact(&self, id: &str, name: &str) -> Value {
@@ -221,7 +220,7 @@ impl Workflow {
             .await
             .unwrap();
         stream
-            .message::<rpc::StateSubscriptionEvent>()
+            .message::<rpc::OpenStateStreamResponse>()
             .await
             .unwrap()
             .unwrap();
@@ -238,16 +237,16 @@ impl Workflow {
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 let message = stream
-                    .message::<rpc::StateSubscriptionEvent>()
+                    .message::<rpc::OpenStateStreamResponse>()
                     .await
                     .unwrap()
                     .unwrap()
                     .to_owned_message();
-                let event = wire::StateSubscriptionEvent::decode(
+                let event = wire::OpenStateStreamResponse::decode(
                     buffa::Message::encode_to_vec(&message).as_slice(),
                 )
                 .unwrap();
-                use wire::state_subscription_event::Event;
+                use wire::open_state_stream_response::Event;
                 let payload = match event.event.unwrap() {
                     Event::Snapshot(payload) => Some(payload),
                     Event::Change(change) => change.payload,

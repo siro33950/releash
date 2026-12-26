@@ -5,7 +5,7 @@ use std::process::Command;
 #[test]
 fn test_cli_サーバが古い場合は操作を呼ばずfailed_preconditionを返す() {
     // Given
-    let server = support::Server::start(0, wire::StatePayload::default());
+    let server = support::Server::start(1, wire::StatePayload::default());
     // When
     let output = server.run(&["workflow", "status", "id", "--json"]);
     // Then
@@ -36,7 +36,7 @@ fn test_cli_サーバが古い場合は操作を呼ばずfailed_preconditionを�
 fn test_cli_購読で存在しない実行を受け取るとnot_foundを返す() {
     // Given
     let server = support::Server::start(
-        1,
+        2,
         wire::StatePayload {
             value: Some(wire::state_payload::Value::WorkflowExecution(
                 wire::NullableWorkflowExecutionView { value: None },
@@ -74,7 +74,7 @@ fn test_cli_output_getの既存jsonを購読から出力する() {
             },
         )),
     };
-    let server = support::Server::start(1, payload);
+    let server = support::Server::start(2, payload);
     // When
     let output = server.run(&[
         "workflow", "output", "get", "id", "--node", "node", "--json",
@@ -145,7 +145,7 @@ fn test_hook_互換でないサーバにはpayloadを送らずhealthを維持し
     use std::io::Write;
     use std::process::Stdio;
     // Given
-    let server = support::Server::start(0, wire::StatePayload::default());
+    let server = support::Server::start(1, wire::StatePayload::default());
     let health = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(health.path(), "existing-health").unwrap();
     // When
@@ -235,7 +235,7 @@ fn test_cli_historyのjsonと人向け表示が内部型を出さず既存項目
         )),
     };
     for json in [true, false] {
-        let server = support::Server::start(1, payload.clone());
+        let server = support::Server::start(2, payload.clone());
         let mut args = vec!["review", "history", "thread", "--session-id", "session"];
         if json {
             args.push("--json");
@@ -301,7 +301,7 @@ fn test_hook_不透明なpayloadとenvのscopeをconnectに渡す() {
 
 #[test]
 fn test_cli_クライアントが古い場合は操作を送らない() {
-    let server = support::Server::start(2, wire::StatePayload::default());
+    let server = support::Server::start(3, wire::StatePayload::default());
     let output = server.run(&["workflow", "status", "id", "--json"]);
     assert_eq!(output.status.code(), Some(1));
     let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
@@ -980,14 +980,36 @@ fn test_hook_到達不能と拒否と上限超過はstderrへ失敗を出しexit
 }
 
 #[test]
-fn test_cli_status_互換性に関わらずserver_infoと接続先を出しtokenを隠す() {
-    for (protocol, compatibility, guidance) in [
-        (1, "compatible", "compatible"),
-        (0, "server_older", "releash server restart"),
-        (2, "client_older", "update the Releash client"),
-    ] {
+fn test_状態表示_インストール可能な場合はallowedを返して成功する() {
+    for protocol in [1, 2, 3] {
         // Given
         let server = support::Server::start(protocol, wire::StatePayload::default());
+        // When
+        let output = server.run(&["status", "--json"]);
+        server.finish();
+        // Then
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            value["server"]["cliInstallation"],
+            serde_json::json!({"status":"allowed"})
+        );
+    }
+}
+
+#[test]
+fn test_cli_status_互換性に関わらずserver_infoと接続先を出しtokenを隠す() {
+    for (protocol, compatibility, guidance) in [
+        (2, "compatible", "compatible"),
+        (1, "server_older", "releash server restart"),
+        (3, "client_older", "update the Releash client"),
+    ] {
+        // Given
+        let server = support::Server::start_with_undetermined_installation(protocol);
         // When
         let output = server.run(&["status", "--json"]);
         // Then
@@ -1005,6 +1027,10 @@ fn test_cli_status_互換性に関わらずserver_infoと接続先を出しtoken
         assert_eq!(
             value["server"]["capabilities"],
             serde_json::json!(["fixture-capability"])
+        );
+        assert_eq!(
+            value["server"]["cliInstallation"],
+            serde_json::json!({"status":"undetermined","reason":"unknown location"})
         );
         assert_eq!(value["compatibility"], compatibility);
         assert_eq!(value["release_compatibility"], "server_older");
@@ -1026,7 +1052,7 @@ fn test_cli_status_互換性に関わらずserver_infoと接続先を出しtoken
 #[test]
 fn test_cli_クライアントが古い場合は更新を案内する() {
     // Given
-    let server = support::Server::start(2, wire::StatePayload::default());
+    let server = support::Server::start(3, wire::StatePayload::default());
     // When
     let output = server.run(&["review", "list", "--session-id", "id", "--json"]);
     // Then
@@ -1200,12 +1226,12 @@ fn test_cli_停止を確認できなければshutdown期限で失敗する() {
 #[test]
 fn test_cli_status_人向け表示でもサーバ情報と両方向の更新案内を表示する() {
     for (protocol, guidance) in [
-        (1, "compatible"),
+        (2, "compatible"),
         (
-            0,
+            1,
             "server is older; run `releash server restart` to update the server",
         ),
-        (2, "client is older; update the Releash client"),
+        (3, "client is older; update the Releash client"),
     ] {
         // Given
         let server = support::Server::start(protocol, wire::StatePayload::default());
@@ -1491,9 +1517,9 @@ fn test_cli_statusline_応答しないサーバでも利用者の表示を返し
 #[test]
 fn test_cli_status_版を解析できなくてもサーバ情報とprotocolの案内を返す() {
     for (protocol, compatibility, guidance) in [
-        (1, "compatible", "compatible"),
-        (0, "server_older", "releash server restart"),
-        (2, "client_older", "update the Releash client"),
+        (2, "compatible", "compatible"),
+        (1, "server_older", "releash server restart"),
+        (3, "client_older", "update the Releash client"),
     ] {
         for json in [false, true] {
             // Given
@@ -1665,4 +1691,73 @@ fn test_停止_未起動なら失敗する() {
     assert!(String::from_utf8(output.stderr)
         .unwrap()
         .starts_with("error: unavailable: "));
+}
+
+#[test]
+fn test_review一覧_protocolが古いサーバには購読を送らず再起動を案内する() {
+    // Given
+    let server = support::Server::start(1, wire::StatePayload::default());
+    // When
+    let output = server.run(&["review", "list", "--session-id", "session", "--json"]);
+    // Then
+    assert_eq!(output.status.code(), Some(1));
+    let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(error["error"]["code"], "failed_precondition");
+    assert!(error["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("releash server restart"));
+    assert_eq!(
+        server.finish(),
+        ["POST /releash.client.v1.ClientService/GetServerInfo HTTP/1.1"]
+    );
+}
+
+#[test]
+fn test_review一覧_未解決と解決済みの状態を従来の文字列で返す() {
+    // Given
+    let (open, expected) = review_thread();
+    let mut resolved = open.clone();
+    resolved.id = Some("resolved-thread".into());
+    resolved.comments.as_mut().unwrap().items[0].thread_id = resolved.id.clone();
+    resolved.state = Some(wire::ReviewThreadStateDto {
+        value: Some(wire::review_thread_state_dto::Value::Resolved as i32),
+    });
+    resolved.can_resolve = Some(false);
+    resolved.resolve = Some(wire::ReviewResolveInfoDto {
+        actor: resolved.author.clone(),
+        outcome: Some("fixed".into()),
+        summary: Some("done".into()),
+        resolved_at: Some(11.0),
+    });
+    let mut expected_resolved = expected.clone();
+    expected_resolved["id"] = "resolved-thread".into();
+    expected_resolved["comments"][0]["threadId"] = "resolved-thread".into();
+    expected_resolved["state"] = "resolved".into();
+    expected_resolved["canResolve"] = false.into();
+    expected_resolved["resolve"] = serde_json::json!({
+        "actor": expected["author"],
+        "outcome": "fixed",
+        "summary": "done",
+        "resolvedAt": 11.0,
+    });
+    let server = support::Server::start(
+        2,
+        wire::StatePayload {
+            value: Some(wire::state_payload::Value::ReviewSessionThreads(
+                wire::NullableListReviewThreadDto {
+                    value: Some(wire::ListReviewThreadDto {
+                        items: vec![open, resolved],
+                    }),
+                },
+            )),
+        },
+    );
+    // When
+    let output = server.run(&["review", "list", "--session-id", "session", "--json"]);
+    server.finish();
+    // Then
+    assert!(output.status.success());
+    let threads: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(threads, serde_json::json!([expected, expected_resolved]));
 }

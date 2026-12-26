@@ -206,14 +206,14 @@ final class TerminalSessionTests: IntegrationTestCase {
     XCTAssertEqual(write.attachmentID, current)
     XCTAssertEqual(write.sequence, 0)
     XCTAssertEqual(write.data, "after\r")
-    var stale = Releash_Client_V1_StateSubscriptionEvent()
+    var stale = Releash_Client_V1_OpenStateStreamResponse()
     stale.subscriptionID = previous
     stale.change.payload.terminal.output.data = "stale output"
     try TestHTTPClient.send(stale, on: http.state.withLock { $0.streams.last! })
     stale.change.payload.terminal.status.cwd = "/stale"
     stale.change.payload.terminal.status.hasForegroundProcess_p = true
     try TestHTTPClient.send(stale, on: http.state.withLock { $0.streams.last! })
-    var fresh = Releash_Client_V1_StateSubscriptionEvent()
+    var fresh = Releash_Client_V1_OpenStateStreamResponse()
     fresh.subscriptionID = current
     fresh.change.payload.terminal.output.data = String(repeating: "x", count: 5000)
     try TestHTTPClient.send(fresh, on: http.state.withLock { $0.streams.last! })

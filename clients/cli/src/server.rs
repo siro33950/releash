@@ -18,7 +18,7 @@ pub(crate) enum ServerSubcommand {
 pub async fn status(dir: &Path, machine: bool) -> Result<String, ConnectError> {
     let discovery = daemon::running(dir).map_err(daemon_error)?;
     struct RunningStatus {
-        info: crate::wire::ServerInfo,
+        info: crate::wire::GetServerInfoResponse,
         compatibility: Compatibility,
         uptime: u64,
         release_compatibility: Option<Compatibility>,
@@ -36,8 +36,9 @@ pub async fn status(dir: &Path, machine: bool) -> Result<String, ConnectError> {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|now| now.as_secs().saturating_sub(info.process_started_at))
                 .map_err(|error| ConnectError::internal(error.to_string()))?;
-            let mut server = crate::json::from_message("releash.client.v1.ServerInfo", &info)
-                .map_err(ConnectError::internal)?;
+            let mut server =
+                crate::json::from_message("releash.client.v1.GetServerInfoResponse", &info)
+                    .map_err(ConnectError::internal)?;
             server["protocol"] = json!(info.protocol);
             Some(RunningStatus {
                 info,
@@ -96,17 +97,20 @@ fn current_executable() -> Result<std::path::PathBuf, ConnectError> {
     daemon::current_executable().map_err(|error| ConnectError::unavailable(error.to_string()))
 }
 
-async fn start(dir: &Path, resolved: &data_dir::DataDir) -> Result<bool, ConnectError> {
+async fn start(
+    dir: &Path,
+    resolved: &data_dir::DataDir,
+) -> Result<Option<discovery::LocalApiDiscovery>, ConnectError> {
     if daemon::running(dir).map_err(daemon_error)?.is_some() {
-        return Ok(false);
+        return Ok(None);
     }
     let executable = daemon::executable(&current_executable()?);
     let cwd =
         std::env::current_dir().map_err(|error| ConnectError::unavailable(error.to_string()))?;
     daemon::start_resolved(&executable, resolved, &cwd)
         .await
-        .map_err(daemon_error)?;
-    Ok(true)
+        .map(Some)
+        .map_err(daemon_error)
 }
 
 pub(crate) async fn run(dir: &Path, command: ServerSubcommand) -> Result<String, ConnectError> {
@@ -124,7 +128,9 @@ pub(crate) async fn run_resolved(
     command: ServerSubcommand,
 ) -> Result<String, ConnectError> {
     match command {
-        ServerSubcommand::Start { json } => Ok(start_output(start(dir, resolved).await?, json)),
+        ServerSubcommand::Start { json } => {
+            Ok(start_output(start(dir, resolved).await?.is_some(), json))
+        }
         ServerSubcommand::Stop => {
             let discovery = daemon::running(dir)
                 .map_err(daemon_error)?
@@ -141,7 +147,14 @@ async fn restart(dir: &Path, resolved: &data_dir::DataDir) -> Result<String, Con
     if let Some(discovery) = &discovery {
         daemon::stop(dir, discovery).await.map_err(daemon_error)?;
     }
-    start(&resolved.path, resolved).await?;
+    let started = start(&resolved.path, resolved)
+        .await?
+        .ok_or_else(|| ConnectError::unavailable("another server started during restart"))?;
+    crate::client::verify_compatible(&started, &started.token).await?;
+    let current = daemon::running(&resolved.path).map_err(daemon_error)?;
+    if current.as_ref() != Some(&started) {
+        return Err(ConnectError::unavailable("server changed during restart"));
+    }
     Ok(if discovery.is_some() {
         "server stopped and started\n"
     } else {

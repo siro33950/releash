@@ -206,7 +206,7 @@ import XCTest
     try await fixture.waitForState(target: "workspaces") { payload in
       guard case .workspaces(let workspaces) = payload.value else { return false }
       return Fixture.hasRunningWorkflow(
-        workspaces, repository: repository.path, executionID: execution.value)
+        workspaces, repository: repository.path, executionID: execution.executionID)
     }
     let server = try await client.getServerInfo(request: .init(), headers: headers).result.get()
     XCTAssertEqual(server.release, update.currentVersion)
@@ -289,7 +289,7 @@ import XCTest
     try await fixture.waitForState(target: "workspaces") { payload in
       guard case .workspaces(let workspaces) = payload.value else { return false }
       return Fixture.hasRunningWorkflow(
-        workspaces, repository: repository.path, executionID: execution.value)
+        workspaces, repository: repository.path, executionID: execution.executionID)
     }
     try await waitUntil {
       self.app.buttons["worktree:main"].firstMatch.label.contains("update-continuity")

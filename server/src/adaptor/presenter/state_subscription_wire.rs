@@ -314,9 +314,9 @@ fn notion_read_failure(
 
 pub(crate) fn event(
     event: StateSubscriptionEvent,
-) -> Result<rpc::StateSubscriptionEvent, connectrpc::ConnectError> {
+) -> Result<rpc::OpenStateStreamResponse, connectrpc::ConnectError> {
     let event = &event;
-    use wire::state_subscription_event::Event as WireEvent;
+    use wire::open_state_stream_response::Event as WireEvent;
     let (subscription_id, event) = match event {
         StateSubscriptionEvent::Ready => (String::new(), WireEvent::Ready(wire::Unit {})),
         StateSubscriptionEvent::Bookmark => (String::new(), WireEvent::Bookmark(wire::Unit {})),
@@ -337,7 +337,7 @@ pub(crate) fn event(
             (target.clone(), event)
         }
     };
-    to_rpc(&wire::StateSubscriptionEvent {
+    to_rpc(&wire::OpenStateStreamResponse {
         subscription_id,
         event: Some(event),
     })

@@ -2,6 +2,18 @@ import Foundation
 import SwiftProtobuf
 
 struct CLIStatus: Decodable, Sendable {
+  struct Server: Decodable, Sendable {
+    let daemonId: String
+    let pid: UInt32
+    let processStartedAt: UInt64
+  }
+
+  struct Connection: Decodable, Sendable {
+    let port: UInt32
+  }
+
+  let server: Server?
+  let connection: Connection?
   let running: Bool
   let compatibility: String?
   let releaseCompatibility: String?
@@ -9,6 +21,7 @@ struct CLIStatus: Decodable, Sendable {
   let startupGuidance: String?
   let discoveryFile: String
   private enum CodingKeys: String, CodingKey {
+    case server, connection
     case running
     case compatibility
     case releaseCompatibility = "release_compatibility"
@@ -86,7 +99,14 @@ struct CLI: Sendable {
         )
       }
       let data = try Data(contentsOf: URL(fileURLWithPath: status.discoveryFile))
-      return (try Releash_Client_V1_LocalApiDiscovery(jsonUTF8Data: data), status)
+      let discovery = try Releash_Client_V1_LocalApiDiscovery(jsonUTF8Data: data)
+      guard let server = status.server, server.daemonId == discovery.daemonID,
+        server.pid == discovery.pid, server.processStartedAt == discovery.processStartedAt,
+        status.connection?.port == discovery.port
+      else {
+        throw CLIFailure(message: "サーバの確認中に接続先が変わりました。再試行してください。")
+      }
+      return (discovery, status)
     } catch {
       let message = error.localizedDescription
       let output = try? JSONDecoder().decode(CLIErrorOutput.self, from: Data(message.utf8))

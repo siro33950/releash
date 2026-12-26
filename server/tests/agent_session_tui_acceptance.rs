@@ -18,6 +18,11 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
+struct SessionResponse {
+    selection: SessionSelection,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SessionSelection {
     agent_session_id: String,
@@ -169,7 +174,7 @@ impl AgentSessionTuiAcceptanceHost {
         cols: u16,
         caller_request_id: &str,
     ) -> Result<String, String> {
-        let selection: SessionSelection = self.invoke(
+        let response: SessionResponse = self.invoke(
             "create_agent_session",
             serde_json::json!({
                 "workspaceIdentity": workspace_identity,
@@ -180,6 +185,7 @@ impl AgentSessionTuiAcceptanceHost {
                 "callerRequestId": caller_request_id,
             }),
         )?;
+        let selection = response.selection;
         assert_eq!(selection.node_id, selection.agent_session_id);
         Ok(selection.agent_session_id)
     }
@@ -251,7 +257,7 @@ impl AgentSessionTuiAcceptanceHost {
         cols: u16,
         caller_request_id: &str,
     ) -> Result<String, String> {
-        let selection: SessionSelection = self.invoke(
+        let response: SessionResponse = self.invoke(
             "resume_agent_session_history_candidate",
             serde_json::json!({
                 "workspaceIdentity": workspace_identity,
@@ -263,6 +269,7 @@ impl AgentSessionTuiAcceptanceHost {
                 "callerRequestId": caller_request_id,
             }),
         )?;
+        let selection = response.selection;
         assert_eq!(selection.node_id, selection.agent_session_id);
         Ok(selection.agent_session_id)
     }
@@ -284,9 +291,10 @@ impl AgentSessionTuiAcceptanceHost {
         cols: u16,
         caller_request_id: &str,
     ) -> Result<String, String> {
-        let selection: SessionSelection = self.invoke("restore_agent_session", serde_json::json!({
+        let response: SessionResponse = self.invoke("restore_agent_session", serde_json::json!({
             "agentSessionId": agent_session_id, "rows": rows, "cols": cols, "callerRequestId": caller_request_id,
         }))?;
+        let selection = response.selection;
         assert_eq!(selection.node_id, selection.agent_session_id);
         Ok(selection.agent_session_id)
     }
@@ -751,7 +759,7 @@ async fn run_atui_030_provider選択からarchive_restore_deleteまで旧message
             .await
             .unwrap();
         stream
-            .message::<rpc::StateSubscriptionEvent>()
+            .message::<rpc::OpenStateStreamResponse>()
             .await
             .unwrap();
         // When
@@ -767,7 +775,7 @@ async fn run_atui_030_provider選択からarchive_restore_deleteまで旧message
             .unwrap();
         let snapshot = tokio::time::timeout(
             Duration::from_secs(5),
-            stream.message::<rpc::StateSubscriptionEvent>(),
+            stream.message::<rpc::OpenStateStreamResponse>(),
         )
         .await
         .unwrap()
@@ -777,7 +785,7 @@ async fn run_atui_030_provider選択からarchive_restore_deleteまで旧message
         // Then
         assert!(matches!(
             snapshot.event,
-            Some(rpc::state_subscription_event::Event::Snapshot(_))
+            Some(rpc::open_state_stream_response::Event::Snapshot(_))
         ));
         drop(stream);
 
@@ -852,7 +860,7 @@ async fn run_atui_030_provider選択からarchive_restore_deleteまで旧message
             .unwrap()
             .into_owned();
         // Then
-        assert_eq!(response, rpc::Unit::default());
+        assert_eq!(response, rpc::DeleteAgentSessionResponse::default());
         resumed.wait_removed().await.unwrap();
         drop(resumed);
         assert!(host.terminal().get(terminal_owner).is_err());

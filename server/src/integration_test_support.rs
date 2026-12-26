@@ -1499,13 +1499,14 @@ pub mod wire {
     pub use crate::adaptor::presenter::client::test_helpers::command_name;
     pub use crate::adaptor::presenter::client::test_helpers::command_request_from_value;
 
+    pub use crate::adaptor::presenter::client::open_state_stream_response;
     pub use crate::adaptor::presenter::client::state_payload;
-    pub use crate::adaptor::presenter::client::state_subscription_event;
     pub use crate::adaptor::presenter::client::terminal_event;
     pub use crate::adaptor::presenter::client::terminal_surface_owner_v1;
     pub use crate::adaptor::presenter::client::AppendReviewCommentRequest;
     pub use crate::adaptor::presenter::client::CommandError;
 
+    pub use crate::adaptor::presenter::client::AddRepoPathResponse;
     pub use crate::adaptor::presenter::client::CommandRequest;
     pub use crate::adaptor::presenter::client::CommandResult;
     pub use crate::adaptor::presenter::client::CreateReviewThreadRequest;
@@ -1516,19 +1517,20 @@ pub mod wire {
     pub use crate::adaptor::presenter::client::GitUnstageRequest;
     pub use crate::adaptor::presenter::client::KillTerminalSurfaceRequest;
     pub use crate::adaptor::presenter::client::Liststring;
+    pub use crate::adaptor::presenter::client::OpenStateStreamResponse;
     pub use crate::adaptor::presenter::client::RefreshWorkspacesRequest;
     pub use crate::adaptor::presenter::client::RenameWorkspaceSessionNodeRequest;
     pub use crate::adaptor::presenter::client::ResizeTerminalSurfaceRequest;
     pub use crate::adaptor::presenter::client::ResolveReviewThreadRequest;
-    pub use crate::adaptor::presenter::client::ResultBool;
     pub use crate::adaptor::presenter::client::ResultString;
     pub use crate::adaptor::presenter::client::SaveWorkspaceStateRequest;
     pub use crate::adaptor::presenter::client::StartStateSubscriptionRequest;
-    pub use crate::adaptor::presenter::client::StateSubscriptionEvent;
+    pub use crate::adaptor::presenter::client::StartWorkflowResponse;
     pub use crate::adaptor::presenter::client::TerminalSurfaceOwnerV1;
     pub use crate::adaptor::presenter::client::TerminalSurfaceOwnerV1Workspace;
-    pub use crate::adaptor::presenter::client::Unit;
     pub use crate::adaptor::presenter::client::UpdateAppSettingsRequest;
+    pub use crate::adaptor::presenter::client::UpdateCrashReportingResponse;
+    pub use crate::adaptor::presenter::client::UpdateExternalEditorResponse;
     pub use crate::adaptor::presenter::client::UpdateLoginItemPreferenceRequest;
     pub use crate::adaptor::presenter::client::UpdateWorkflowConfigRequest;
     pub use crate::adaptor::presenter::client::WindowSettings;

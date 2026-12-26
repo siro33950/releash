@@ -12,6 +12,43 @@ use std::time::{Duration, Instant};
 
 type Handler = Box<dyn Fn(&str, &[u8]) -> (u16, Vec<u8>) + Send>;
 
+#[derive(Message)]
+struct ServerInfoV1 {
+    #[prost(string, tag = "3")]
+    release: String,
+    #[prost(string, tag = "5")]
+    daemon_id: String,
+    #[prost(uint32, tag = "6")]
+    pid: u32,
+    #[prost(uint64, tag = "7")]
+    process_started_at: u64,
+    #[prost(uint32, tag = "8")]
+    protocol: u32,
+    #[prost(string, repeated, tag = "9")]
+    capabilities: Vec<String>,
+    #[prost(int32, tag = "10")]
+    serving_status: i32,
+    #[prost(message, optional, tag = "11")]
+    cli_installation: Option<CliInstallationResultV1>,
+}
+
+#[derive(Message)]
+struct CliInstallationResultV1 {
+    #[prost(int32, tag = "1")]
+    status: i32,
+    #[prost(string, tag = "2")]
+    reason: String,
+}
+
+impl CliInstallationResultV1 {
+    fn allowed() -> Self {
+        Self {
+            status: 1,
+            reason: String::new(),
+        }
+    }
+}
+
 pub struct Server {
     directory: tempfile::TempDir,
     task: JoinHandle<Vec<String>>,
@@ -23,13 +60,13 @@ impl Server {
         let event = payload
             .value
             .is_some()
-            .then_some(wire::state_subscription_event::Event::Snapshot(payload));
+            .then_some(wire::open_state_stream_response::Event::Snapshot(payload));
         Self::start_event(protocol, event)
     }
     pub fn start_failure(code: i32, message: &str) -> Self {
         Self::start_event(
-            1,
-            Some(wire::state_subscription_event::Event::Failure(
+            releash::descriptor::protocol(),
+            Some(wire::open_state_stream_response::Event::Failure(
                 wire::StateReadFailure {
                     code,
                     message: message.into(),
@@ -37,33 +74,62 @@ impl Server {
             )),
         )
     }
-    fn start_event(protocol: u32, event: Option<wire::state_subscription_event::Event>) -> Self {
-        Self::start_configured(protocol, event, None, "operator", "0.0.0")
+    fn start_event(protocol: u32, event: Option<wire::open_state_stream_response::Event>) -> Self {
+        Self::start_configured(protocol, event, None, "operator", "0.0.0", None)
     }
     pub fn start_checked(payload: wire::StatePayload, handler: Handler) -> Self {
         Self::start_configured(
-            1,
-            Some(wire::state_subscription_event::Event::Snapshot(payload)),
+            releash::descriptor::protocol(),
+            Some(wire::open_state_stream_response::Event::Snapshot(payload)),
             Some(handler),
             "operator",
             "0.0.0",
+            None,
         )
     }
     pub fn start_unary(handler: Handler) -> Self {
-        Self::start_configured(1, None, Some(handler), "operator", "0.0.0")
+        Self::start_configured(
+            releash::descriptor::protocol(),
+            None,
+            Some(handler),
+            "operator",
+            "0.0.0",
+            None,
+        )
     }
     pub fn start_hook() -> Self {
-        Self::start_configured(1, None, None, "hook-token", "0.0.0")
+        Self::start_configured(
+            releash::descriptor::protocol(),
+            None,
+            None,
+            "hook-token",
+            "0.0.0",
+            None,
+        )
     }
     pub fn start_with_release(protocol: u32, release: &'static str) -> Self {
-        Self::start_configured(protocol, None, None, "operator", release)
+        Self::start_configured(protocol, None, None, "operator", release, None)
+    }
+    pub fn start_with_undetermined_installation(protocol: u32) -> Self {
+        Self::start_configured(
+            protocol,
+            None,
+            None,
+            "operator",
+            "0.0.0",
+            Some(CliInstallationResultV1 {
+                status: 5,
+                reason: "unknown location".into(),
+            }),
+        )
     }
     fn start_configured(
         protocol: u32,
-        event: Option<wire::state_subscription_event::Event>,
+        event: Option<wire::open_state_stream_response::Event>,
         handler: Option<Handler>,
         token: &'static str,
         release: &'static str,
+        cli_installation: Option<CliInstallationResultV1>,
     ) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -83,25 +149,30 @@ impl Server {
             serde_json::to_vec(&discovery).unwrap(),
         )
         .unwrap();
+        let server_info = ServerInfoV1 {
+            daemon_id: discovery.daemon_id,
+            pid,
+            process_started_at: started,
+            protocol,
+            release: release.into(),
+            capabilities: vec!["fixture-capability".into()],
+            serving_status: 2,
+            cli_installation: Some(
+                cli_installation.unwrap_or_else(CliInstallationResultV1::allowed),
+            ),
+        };
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
         let task = std::thread::spawn(move || {
             let mut requests = Vec::new();
             let mut deadline = Instant::now() + Duration::from_secs(10);
-            let count = if protocol != 1 {
-                1
-            } else if event.is_none() {
-                2
-            } else {
-                3
-            };
-            while requests.len() < count
-                && Instant::now() < deadline
-                && !stopped.load(Ordering::SeqCst)
-            {
+            while Instant::now() < deadline {
                 let (mut socket, _) = match listener.accept() {
                     Ok(socket) => socket,
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        if stopped.load(Ordering::SeqCst) {
+                            break;
+                        }
                         std::thread::sleep(Duration::from_millis(5));
                         continue;
                     }
@@ -134,23 +205,11 @@ impl Server {
                     .contains(&format!("authorization: bearer {token}")));
                 let mut status = 200;
                 let (content_type, response) = if header.contains("/GetServerInfo ") {
-                    (
-                        "application/proto",
-                        wire::ServerInfo {
-                            daemon_id: "fixture".into(),
-                            pid,
-                            process_started_at: started,
-                            protocol,
-                            release: release.into(),
-                            capabilities: vec!["fixture-capability".into()],
-                            serving_status: wire::ServingStatus::Serving as i32,
-                            cli_installation: Some(wire::CliInstallationResult {
-                                status: wire::CliInstallationStatus::Allowed as i32,
-                                reason: String::new(),
-                            }),
-                        }
-                        .encode_to_vec(),
-                    )
+                    assert!(
+                        header.starts_with("POST /releash.client.v1.ClientService/GetServerInfo ")
+                    );
+                    assert!(body.is_empty());
+                    ("application/proto", server_info.encode_to_vec())
                 } else if handler.is_some() && !header.contains("/OpenStateStream ") {
                     let (code, response) =
                         handler.as_ref().unwrap()(header.lines().next().unwrap(), &body);
@@ -176,11 +235,13 @@ impl Server {
                         wire::ReceiveProviderSignalResponse { rejected: None }.encode_to_vec(),
                     )
                 } else if header.contains("/OpenStateStream ") {
-                    let mut bytes = frame(wire::StateSubscriptionEvent {
-                        event: Some(wire::state_subscription_event::Event::Ready(wire::Unit {})),
+                    let mut bytes = frame(wire::OpenStateStreamResponse {
+                        event: Some(wire::open_state_stream_response::Event::Ready(
+                            wire::Unit {},
+                        )),
                         ..Default::default()
                     });
-                    bytes.extend(frame(wire::StateSubscriptionEvent {
+                    bytes.extend(frame(wire::OpenStateStreamResponse {
                         event: event.clone(),
                         ..Default::default()
                     }));
@@ -229,7 +290,7 @@ impl Server {
         self.task.join().unwrap()
     }
 }
-fn frame(message: wire::StateSubscriptionEvent) -> Vec<u8> {
+fn frame(message: wire::OpenStateStreamResponse) -> Vec<u8> {
     let bytes = message.encode_to_vec();
     let mut result = vec![0];
     result.extend((bytes.len() as u32).to_be_bytes());

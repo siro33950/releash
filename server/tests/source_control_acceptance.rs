@@ -29,7 +29,7 @@ async fn subscribe_state(socket: &Socket, target: &str, args: Vec<String>) -> St
         .await
         .unwrap();
     stream
-        .message::<rpc::StateSubscriptionEvent>()
+        .message::<rpc::OpenStateStreamResponse>()
         .await
         .unwrap();
     socket
@@ -48,15 +48,15 @@ async fn subscribe_state(socket: &Socket, target: &str, args: Vec<String>) -> St
         |mut stream| async move {
             loop {
                 let item = stream
-                    .message::<rpc::StateSubscriptionEvent>()
+                    .message::<rpc::OpenStateStreamResponse>()
                     .await
                     .unwrap()?
                     .to_owned_message();
-                let event: wire::StateSubscriptionEvent = to_wire(&item).unwrap();
+                let event: wire::OpenStateStreamResponse = to_wire(&item).unwrap();
                 let payload = match event.event {
-                    Some(wire::state_subscription_event::Event::Snapshot(value)) => Some(value),
-                    Some(wire::state_subscription_event::Event::Change(value)) => value.payload,
-                    Some(wire::state_subscription_event::Event::Failure(error)) => {
+                    Some(wire::open_state_stream_response::Event::Snapshot(value)) => Some(value),
+                    Some(wire::open_state_stream_response::Event::Change(value)) => value.payload,
+                    Some(wire::open_state_stream_response::Event::Failure(error)) => {
                         panic!(
                             "state subscription failed: {} ({})",
                             error.message, error.code

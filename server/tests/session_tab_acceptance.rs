@@ -37,7 +37,7 @@ async fn subscribe_state(socket: &Socket, target: &str, args: Vec<String>) -> St
         .await
         .unwrap();
     stream
-        .message::<rpc::StateSubscriptionEvent>()
+        .message::<rpc::OpenStateStreamResponse>()
         .await
         .unwrap();
     socket
@@ -56,14 +56,14 @@ async fn subscribe_state(socket: &Socket, target: &str, args: Vec<String>) -> St
         |mut stream| async move {
             loop {
                 let item = stream
-                    .message::<rpc::StateSubscriptionEvent>()
+                    .message::<rpc::OpenStateStreamResponse>()
                     .await
                     .unwrap()?
                     .to_owned_message();
-                let event: wire::StateSubscriptionEvent = to_wire(&item).unwrap();
+                let event: wire::OpenStateStreamResponse = to_wire(&item).unwrap();
                 let payload = match event.event {
-                    Some(wire::state_subscription_event::Event::Snapshot(value)) => Some(value),
-                    Some(wire::state_subscription_event::Event::Change(value)) => value.payload,
+                    Some(wire::open_state_stream_response::Event::Snapshot(value)) => Some(value),
+                    Some(wire::open_state_stream_response::Event::Change(value)) => value.payload,
                     _ => None,
                 };
                 if let Some(wire::StatePayload { value: Some(value) }) = payload {
@@ -218,7 +218,10 @@ async fn connect(discovery: &Value) -> Socket {
         format!("Bearer {}", discovery["token"].as_str().unwrap()),
     );
     let client = rpc::ClientServiceClient::new(HttpClient::plaintext(), config);
-    client.get_server_info(rpc::Unit::default()).await.unwrap();
+    client
+        .get_server_info(rpc::GetServerInfoRequest::default())
+        .await
+        .unwrap();
     Socket { client }
 }
 
@@ -342,7 +345,7 @@ done
         let wire::command_result::Command::CreateAgentSession(selected) = result else {
             panic!("session selection")
         };
-        let id = selected.agent_session_id.unwrap();
+        let id = selected.selection.unwrap().agent_session_id.unwrap();
         self.ready(&id, None).await;
         id
     }
@@ -530,7 +533,7 @@ done
         let wire::command_result::Command::StartWorkflow(id) = result else {
             panic!("workflow")
         };
-        id.value.unwrap()
+        id.execution_id
     }
 
     async fn node(&self, execution: &str, name: &str) -> (String, String) {
@@ -1164,7 +1167,7 @@ async fn test_作業ツリーの削除_再作成後に実行木は戻らず一�
         else {
             panic!("worktree")
         };
-        host.worktree = created.items.into_iter().next().unwrap();
+        host.worktree = created.paths.into_iter().next().unwrap();
         let execution = host.workflow(SEQUENCE).await;
         let (_, session) = host.node(&execution, "first").await;
         let pid = host.ready(&session, None).await;
@@ -1205,7 +1208,7 @@ async fn test_作業ツリーの削除_再作成後に実行木は戻らず一�
         else {
             panic!("recreate worktree")
         };
-        assert_eq!(created.items, [host.worktree.clone()]);
+        assert_eq!(created.paths, [host.worktree.clone()]);
         // Then
         if !external {
             stopped(&pid).await;

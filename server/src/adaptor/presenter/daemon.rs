@@ -1,7 +1,9 @@
-pub(crate) fn server_info(info: crate::domain::daemon::DaemonInfo) -> super::client::ServerInfo {
+pub(crate) fn server_info(
+    info: crate::domain::daemon::DaemonInfo,
+) -> super::client::GetServerInfoResponse {
     use super::client::ServingStatus as W;
     use crate::domain::daemon::ServingStatus as S;
-    super::client::ServerInfo {
+    super::client::GetServerInfoResponse {
         cli_installation: Some(super::installation::cli_installation(info.cli_installation)),
         release: info.release,
         daemon_id: info.identity.daemon_id,

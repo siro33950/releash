@@ -166,7 +166,10 @@ async fn test_生成client_各protocolで非圧縮とgzipの呼出しと購読�
             let client = rpc::ClientServiceClient::new(transport, config);
 
             // When / Then: unary and streaming share the same compression settings.
-            client.get_server_info(rpc::Unit::default()).await.unwrap();
+            client
+                .get_server_info(rpc::GetServerInfoRequest::default())
+                .await
+                .unwrap();
             assert_eq!(
                 read_current_branch(&client, fixture.args()).await.unwrap(),
                 branch
@@ -365,6 +368,6 @@ async fn test_connect_defaultの枠と待ち行列を超える要求を拒否す
         resume.send(()).unwrap();
     }
     while let Some(result) = pending.join_next().await {
-        assert_eq!(result.unwrap().unwrap(), true);
+        assert_eq!(result.unwrap().unwrap()["added"], true);
     }
 }

@@ -13,7 +13,7 @@ final class ConnectionTests: XCTestCase {
       receiveResponseHeaders: { _ in },
       receiveResponseData: { [weak http] bytes in
         do {
-          let event = try Releash_Client_V1_StateSubscriptionEvent(
+          let event = try Releash_Client_V1_OpenStateStreamResponse(
             serializedBytes: bytes.dropFirst(5))
           let value = event.snapshot.terminalStartupCommand.value
           received.withLock { $0.append(value) }
@@ -170,7 +170,7 @@ extension ConnectionTests {
       let subscription = http.state.withLock {
         $0.subscriptions.last { $0.target == "workspace-state" }!
       }
-      var notification = Releash_Client_V1_StateSubscriptionEvent()
+      var notification = Releash_Client_V1_OpenStateStreamResponse()
       notification.subscriptionID = subscription.subscriptionID
       notification.change.payload.workspaceState = .init()
       try TestHTTPClient.send(notification, on: http.state.withLock { $0.streams.last! })

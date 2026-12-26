@@ -5,6 +5,15 @@ import XCTest
 @testable import Releash
 
 final class SettingsRepositoriesTests: XCTestCase {
+  @MainActor func test_Notion接続確認_結果が未指定なら確認できないと表示する() {
+    // Given
+    let state = RepositorySettingsState(path: "/repo")
+    // When
+    state.validation = .with { $0.status.value = .unspecified }
+    // Then
+    XCTAssertEqual(state.validationMessage, "接続テストの結果を確認できません")
+  }
+
   @MainActor func test_Notion再購読_保存値が同じなら接続テストの結果を保持する() async throws {
     // Given
     let http = TestHTTPClient()
@@ -447,7 +456,9 @@ final class SettingsRepositoriesTests: XCTestCase {
     await state.saveNotion(model: model)
     await state.deleteNotion(model: model)
     state.apiToken = "new-token"
-    let result = Releash_Client_V1_NotionValidationResultView.with { $0.status.value = .configured }
+    let result = Releash_Client_V1_ValidateNotionConfigResponse.with {
+      $0.status.value = .configured
+    }
     let completion = try XCTUnwrap(http.state.withLock { $0.pendingNotionValidation })
     completion(
       HTTPResponse(

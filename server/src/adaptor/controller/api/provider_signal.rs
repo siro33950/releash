@@ -1,3 +1,4 @@
+use crate::adaptor::presenter::client::agent_session_provider_dto::Value as ProviderValue;
 use crate::domain::provider_lifecycle::{
     ProviderKind, ProviderLifecycleIngressResult, ProviderLifecycleScope, ProviderLifecycleSlotId,
 };
@@ -20,15 +21,16 @@ pub(super) fn ingress_context(
         ProviderLifecycleScope::new(agent_session_id)?,
     ))
 }
-impl From<crate::adaptor::presenter::client::agent_session_provider_dto::Value> for ProviderKind {
-    fn from(value: crate::adaptor::presenter::client::agent_session_provider_dto::Value) -> Self {
+impl From<ProviderValue> for ProviderKind {
+    fn from(value: ProviderValue) -> Self {
         match value {
-            crate::adaptor::presenter::client::agent_session_provider_dto::Value::Claude => {
-                Self::Claude
+            ProviderValue::Unspecified => {
+                unreachable!(
+                    "ReceiveProviderSignal rejects unspecified providers before conversion"
+                )
             }
-            crate::adaptor::presenter::client::agent_session_provider_dto::Value::Codex => {
-                Self::Codex
-            }
+            ProviderValue::Claude => Self::Claude,
+            ProviderValue::Codex => Self::Codex,
         }
     }
 }

@@ -9,7 +9,7 @@ use releashd::test_support::integration::transport::to_rpc;
 use releashd::test_support::integration::transport::to_wire;
 use releashd::test_support::integration::transport::ClientCommandDispatch;
 use releashd::test_support::integration::wire;
-use releashd::test_support::integration::wire::state_subscription_event::Event;
+use releashd::test_support::integration::wire::open_state_stream_response::Event;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -61,7 +61,7 @@ pub async fn test_connect_生成clientのunaryで結果と構造化エラーを�
         Box::new(|_| {
             Box::pin(async {
                 Ok(wire::command_result::Command::AddRepoPath(
-                    wire::ResultBool { value: Some(true) },
+                    wire::AddRepoPathResponse { added: true },
                 ))
             })
         }),
@@ -85,14 +85,13 @@ pub async fn test_connect_生成clientのunaryで結果と構造化エラーを�
     );
     let (client, server) = serve(dispatch).await;
     // When / Then
-    assert_eq!(
+    assert!(
         client
             .add_repo_path(rpc::AddRepoPathRequest::default())
             .await
             .unwrap()
             .into_owned()
-            .value,
-        Some(true)
+            .added
     );
     let error = client
         .start_workflow(rpc::StartWorkflowRequest::default())
@@ -120,7 +119,7 @@ pub async fn test_応答未到達_副作用は完了するが照会と再送は�
                 done.notified().await;
                 changed.fetch_add(1, Ordering::SeqCst);
                 Ok(wire::command_result::Command::UpdateCrashReporting(
-                    wire::Unit {},
+                    wire::UpdateCrashReportingResponse {},
                 ))
             })
         }),
@@ -132,8 +131,8 @@ pub async fn test_応答未到達_副作用は完了するが照会と再送は�
             let count = count.clone();
             Box::pin(async move {
                 Ok(wire::command_result::Command::AddRepoPath(
-                    wire::ResultBool {
-                        value: Some(count.load(Ordering::SeqCst) != 0),
+                    wire::AddRepoPathResponse {
+                        added: count.load(Ordering::SeqCst) != 0,
                     },
                 ))
             })
@@ -160,14 +159,13 @@ pub async fn test_応答未到達_副作用は完了するが照会と再送は�
     .await
     .unwrap();
     // Then
-    assert_eq!(
+    assert!(
         client
             .add_repo_path(rpc::AddRepoPathRequest::default())
             .await
             .unwrap()
             .into_owned()
-            .value,
-        Some(true)
+            .added
     );
     assert_eq!(effects.load(Ordering::SeqCst), 1);
     server.abort();
@@ -189,7 +187,7 @@ pub async fn test_connect_変更前と同じ16mibまで要求を受理する() {
                 };
                 size.store(args.editor.unwrap().len(), Ordering::SeqCst);
                 Ok(wire::command_result::Command::UpdateExternalEditor(
-                    wire::Unit {},
+                    wire::UpdateExternalEditorResponse {},
                 ))
             })
         }),
@@ -263,9 +261,9 @@ pub async fn test_状態購読stream_全段の枠が埋まっていてもイベ�
         })
         .await
         .unwrap();
-    let event: wire::StateSubscriptionEvent = to_wire(
+    let event: wire::OpenStateStreamResponse = to_wire(
         &stream
-            .message::<rpc::StateSubscriptionEvent>()
+            .message::<rpc::OpenStateStreamResponse>()
             .await
             .unwrap()
             .unwrap()
@@ -276,7 +274,7 @@ pub async fn test_状態購読stream_全段の枠が埋まっていてもイベ�
     // Then
     assert!(matches!(
         event.event,
-        Some(wire::state_subscription_event::Event::Ready(_))
+        Some(wire::open_state_stream_response::Event::Ready(_))
     ));
     for level in ["interactive", "workflow", "default"] {
         assert_eq!(deps.priority_limits().available(level), 0);
@@ -326,7 +324,7 @@ pub async fn test_状態購読_購読idを入口で128バイトまで受け付�
         // Then
         assert_eq!(
             stream
-                .message::<rpc::StateSubscriptionEvent>()
+                .message::<rpc::OpenStateStreamResponse>()
                 .await
                 .unwrap_err()
                 .code,
@@ -343,7 +341,7 @@ pub async fn test_状態購読_購読idを入口で128バイトまで受け付�
         .unwrap();
     // Then
     assert!(stream
-        .message::<rpc::StateSubscriptionEvent>()
+        .message::<rpc::OpenStateStreamResponse>()
         .await
         .unwrap()
         .is_some());
@@ -354,7 +352,7 @@ pub async fn test_状態購読_購読idを入口で128バイトまで受け付�
 pub async fn test_状態購読_connectで初期状態と変更と再購読を配信する() {
     use releashd::test_support::integration::subscriptions::StateSubscriptionUsecase;
     use releashd::test_support::integration::subscriptions::SubscriptionTarget;
-    use wire::state_subscription_event::Event;
+    use wire::open_state_stream_response::Event;
     // Given
     let subscriptions = StateSubscriptionUsecase::new(
         vec!["/repo".into()],
@@ -388,9 +386,9 @@ pub async fn test_状態購読_connectで初期状態と変更と再購読を配
         })
         .await
         .unwrap();
-    let ready: wire::StateSubscriptionEvent = to_wire(
+    let ready: wire::OpenStateStreamResponse = to_wire(
         &stream
-            .message::<rpc::StateSubscriptionEvent>()
+            .message::<rpc::OpenStateStreamResponse>()
             .await
             .unwrap()
             .unwrap()
@@ -420,9 +418,9 @@ pub async fn test_状態購読_connectで初期状態と変更と再購読を配
         connectrpc::ErrorCode::AlreadyExists
     );
     // Then
-    let initial: wire::StateSubscriptionEvent = to_wire(
+    let initial: wire::OpenStateStreamResponse = to_wire(
         &stream
-            .message::<rpc::StateSubscriptionEvent>()
+            .message::<rpc::OpenStateStreamResponse>()
             .await
             .unwrap()
             .unwrap()
@@ -430,9 +428,9 @@ pub async fn test_状態購読_connectで初期状態と変更と再購読を配
     )
     .unwrap();
     assert!(matches!(initial.event, Some(Event::Snapshot(_))));
-    let bookmark: wire::StateSubscriptionEvent = to_wire(
+    let bookmark: wire::OpenStateStreamResponse = to_wire(
         &stream
-            .message::<rpc::StateSubscriptionEvent>()
+            .message::<rpc::OpenStateStreamResponse>()
             .await
             .unwrap()
             .unwrap()
@@ -443,9 +441,9 @@ pub async fn test_状態購読_connectで初期状態と変更と再購読を配
     subscriptions.test_set_repository_paths(vec!["/next".into()]);
     subscriptions
         .notify(releashd::test_support::integration::subscriptions::StateChangeSource::AppConfig);
-    let changed: wire::StateSubscriptionEvent = to_wire(
+    let changed: wire::OpenStateStreamResponse = to_wire(
         &stream
-            .message::<rpc::StateSubscriptionEvent>()
+            .message::<rpc::OpenStateStreamResponse>()
             .await
             .unwrap()
             .unwrap()
@@ -479,9 +477,9 @@ pub async fn test_状態購読_connectで初期状態と変更と再購読を配
         )
         .await
         .unwrap();
-    let resumed: wire::StateSubscriptionEvent = to_wire(
+    let resumed: wire::OpenStateStreamResponse = to_wire(
         &stream
-            .message::<rpc::StateSubscriptionEvent>()
+            .message::<rpc::OpenStateStreamResponse>()
             .await
             .unwrap()
             .unwrap()
@@ -679,14 +677,14 @@ pub async fn test_terminal購読_connectの後段配線と流量停止中の応�
         () => {{
             let message = tokio::time::timeout(
                 Duration::from_secs(2),
-                stream.message::<rpc::StateSubscriptionEvent>(),
+                stream.message::<rpc::OpenStateStreamResponse>(),
             )
             .await
             .expect("state stream deadline")
             .unwrap()
             .unwrap()
             .to_owned_message();
-            let event: wire::StateSubscriptionEvent = to_wire(&message).unwrap();
+            let event: wire::OpenStateStreamResponse = to_wire(&message).unwrap();
             event
         }};
     }
@@ -783,7 +781,7 @@ pub async fn test_terminal購読_connectの後段配線と流量停止中の応�
     assert!(matches!(event.item, Some(Item::Output(value)) if value.data == "still running"));
     tokio::time::timeout(
         Duration::from_secs(2),
-        client.get_server_info(rpc::Unit::default()),
+        client.get_server_info(rpc::GetServerInfoRequest::default()),
     )
     .await
     .expect("other RPC deadline")
@@ -932,14 +930,14 @@ pub async fn test_notion購読_正規化した対象を共有し識別子ごと�
         () => {{
             let message = tokio::time::timeout(
                 std::time::Duration::from_secs(2),
-                stream.message::<rpc::StateSubscriptionEvent>(),
+                stream.message::<rpc::OpenStateStreamResponse>(),
             )
             .await
             .unwrap()
             .unwrap()
             .unwrap()
             .to_owned_message();
-            let event: wire::StateSubscriptionEvent = to_wire(&message).unwrap();
+            let event: wire::OpenStateStreamResponse = to_wire(&message).unwrap();
             event
         }};
     }
@@ -1092,16 +1090,16 @@ pub async fn test_connect受付_停止後の新規streamを拒否し既存stream
         .await
         .unwrap();
     let ready = stream
-        .message::<rpc::StateSubscriptionEvent>()
+        .message::<rpc::OpenStateStreamResponse>()
         .await
         .unwrap()
         .unwrap()
         .to_owned_message();
     assert!(matches!(
-        to_wire::<wire::StateSubscriptionEvent>(&ready)
+        to_wire::<wire::OpenStateStreamResponse>(&ready)
             .unwrap()
             .event,
-        Some(wire::state_subscription_event::Event::Ready(_))
+        Some(wire::open_state_stream_response::Event::Ready(_))
     ));
     client
         .start_state_subscription(rpc::StartStateSubscriptionRequest {
@@ -1114,20 +1112,20 @@ pub async fn test_connect受付_停止後の新規streamを拒否し既存stream
         .unwrap();
     for expected in ["snapshot", "bookmark"] {
         let event = stream
-            .message::<rpc::StateSubscriptionEvent>()
+            .message::<rpc::OpenStateStreamResponse>()
             .await
             .unwrap()
             .unwrap()
             .to_owned_message();
-        let event = to_wire::<wire::StateSubscriptionEvent>(&event).unwrap();
+        let event = to_wire::<wire::OpenStateStreamResponse>(&event).unwrap();
         assert!(matches!(
             (expected, event.event),
             (
                 "snapshot",
-                Some(wire::state_subscription_event::Event::Snapshot(_))
+                Some(wire::open_state_stream_response::Event::Snapshot(_))
             ) | (
                 "bookmark",
-                Some(wire::state_subscription_event::Event::Bookmark(_))
+                Some(wire::open_state_stream_response::Event::Bookmark(_))
             )
         ));
     }
@@ -1145,7 +1143,7 @@ pub async fn test_connect受付_停止後の新規streamを拒否し既存stream
         .unwrap();
     assert_eq!(exit.len(), 0);
     let info = client
-        .get_server_info(rpc::Unit::default())
+        .get_server_info(rpc::GetServerInfoRequest::default())
         .await
         .unwrap()
         .into_owned();
@@ -1155,16 +1153,16 @@ pub async fn test_connect受付_停止後の新規streamを拒否し既存stream
         .notify(releashd::test_support::integration::subscriptions::StateChangeSource::AppConfig);
     let event = tokio::time::timeout(
         std::time::Duration::from_secs(2),
-        stream.message::<rpc::StateSubscriptionEvent>(),
+        stream.message::<rpc::OpenStateStreamResponse>(),
     )
     .await
     .unwrap()
     .unwrap()
     .unwrap()
     .to_owned_message();
-    let event = to_wire::<wire::StateSubscriptionEvent>(&event).unwrap();
+    let event = to_wire::<wire::OpenStateStreamResponse>(&event).unwrap();
     assert_eq!(event.subscription_id, "existing-paths");
-    let Some(wire::state_subscription_event::Event::Change(change)) = event.event else {
+    let Some(wire::open_state_stream_response::Event::Change(change)) = event.event else {
         panic!("post-stop change expected");
     };
     assert_eq!(
@@ -1183,7 +1181,7 @@ pub async fn test_connect受付_停止後の新規streamを拒否し既存stream
         .await
         .unwrap();
     let error = rejected
-        .message::<rpc::StateSubscriptionEvent>()
+        .message::<rpc::OpenStateStreamResponse>()
         .await
         .unwrap_err();
     assert_eq!(error.code, connectrpc::ErrorCode::FailedPrecondition);

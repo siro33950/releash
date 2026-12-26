@@ -46,4 +46,8 @@ extend google.protobuf.FileOptions {
   optional string data_dir_name = 51050;
   optional string development_data_dir_suffix = 51051;
   optional string data_dir_env = 51052;
+  // 通信の形式の番号（protocol）。CLI とサーバは、この値を自分の protocol として読む。
+  // CLI は、自分の protocol と、`GetServerInfo` の応答の `protocol` を比べて、互換性を判定する。
+  // protocol が違う相手と通じなくなる変更をするときに、この値を 1 つ上げる。
+  optional uint32 protocol = 51053;
 }

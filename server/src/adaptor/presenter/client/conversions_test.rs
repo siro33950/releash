@@ -104,9 +104,15 @@ fn test_review転送_解決済みthreadの全項目を既存のjsonの形で保�
         .collect(),
     };
     // When
+    let created = wire::CreateReviewThreadResponse::try_from(thread.clone()).unwrap();
+    let appended = wire::AppendReviewCommentResponse::try_from(thread.clone()).unwrap();
+    let resolved = wire::ResolveReviewThreadResponse::try_from(thread.clone()).unwrap();
     let message = wire::ReviewThreadDto::try_from(thread).unwrap();
     let json = wire::from_message("releash.client.v1.ReviewThreadDto", &message).unwrap();
     // Then
+    for response in [created.thread, appended.thread, resolved.thread] {
+        assert_eq!(response.as_ref(), Some(&message));
+    }
     let actor = serde_json::json!({"kind":"agent", "backendId":"codex", "model":null, "displayName":"codex"});
     assert_eq!(
         json,
@@ -304,7 +310,7 @@ fn test_行の側_proto変換で前後を保持し不明な値を拒否する() 
         let wire = wire::ReviewLineSideDto::try_from(side).unwrap();
         assert_eq!(ReviewLineSide::try_from(wire).unwrap(), side);
     }
-    for value in [None, Some(99)] {
+    for value in [None, Some(0), Some(99)] {
         assert!(ReviewLineSide::try_from(wire::ReviewLineSideDto { value }).is_err());
     }
 }
@@ -787,4 +793,16 @@ fn test_workspace転送_省略されていない不正な設定を拒否する()
         // When / Then
         assert!(WorkspaceState::try_from(message).is_err());
     }
+}
+
+#[test]
+fn test_thread状態_未指定を拒否する() {
+    // Given
+    let state = wire::ReviewThreadStateDto {
+        value: Some(wire::review_thread_state_dto::Value::Unspecified as i32),
+    };
+    // When
+    let result = crate::domain::comment::State::try_from(state);
+    // Then
+    assert_eq!(result.unwrap_err(), "Invalid ReviewThreadStateDto");
 }

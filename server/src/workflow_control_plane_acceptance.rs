@@ -106,6 +106,12 @@ pub struct AcceptanceWorkflowExecution {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct StartWorkflowResponse {
+    execution_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ExecutionResponse {
     id: String,
     status: ExecutionStatusResponse,
@@ -962,7 +968,9 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
         workflow_name: &str,
     ) -> Result<String, String> {
         let value = self.call("start_workflow", serde_json::json!({"workflowName":workflow_name,"worktreePath":worktree_path,"request":"acceptance initial instruction"})).await?;
-        serde_json::from_value(value).map_err(|error| error.to_string())
+        serde_json::from_value::<StartWorkflowResponse>(value)
+            .map(|response| response.execution_id)
+            .map_err(|error| error.to_string())
     }
 
     pub async fn execution(
