@@ -12,7 +12,6 @@ use releashd::test_support::integration::platform::{
     ActionsJobId, NewPullRequest, PrCommentText, PullRequest,
 };
 use releashd::test_support::integration::platform::{IssueCriteria, IssueOptions, IssuePage};
-use releashd::test_support::integration::repository::Worktree;
 use releashd::test_support::integration::workspace::WorkspaceList;
 use releashd::test_support::integration::workspace::WorkspaceListUsecase;
 use releashd::test_support::integration::workspace::WorkspaceListWorktree;
@@ -104,7 +103,11 @@ impl GitHostProvider for PullRequests {
             })
             .await
             .unwrap()
-            .map_err(|error| GitHostError::External(error.to_string()))?;
+            .map_err(|error| {
+                GitHostError::External(format!(
+                    "waiting for PR release signal, receive failed: {error}"
+                ))
+            })?;
         }
         Ok(self.status.clone())
     }
@@ -224,27 +227,27 @@ impl Fixture {
     /// 一覧が求める対象を監視し、条件を満たす一覧が読めるまで待つ。
     async fn watch_until(&self, ready: impl Fn(&[WorkspaceListWorktree]) -> bool) -> WorkspaceList {
         let mut watched = std::collections::HashSet::new();
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
+        releashd::test_support::wait_until(
+            Duration::from_secs(10),
+            "workspace list matches expected worktrees",
+            async || {
                 for path in self.usecase.watch_paths().0 {
                     if watched.insert(path.clone()) {
                         self.repository_state.start_git_dir_watching(&path).unwrap();
                     }
                 }
-                let list = self.usecase.read().await.unwrap();
-                if list.repositories[0]
+
+                self.usecase.read().await.unwrap()
+            },
+            |list| {
+                list.repositories[0]
                     .worktrees
                     .value
                     .as_deref()
                     .is_some_and(&ready)
-                {
-                    return list;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
+            },
+        )
         .await
-        .expect("workspace list did not reach the expected state")
     }
 }
 
@@ -316,7 +319,7 @@ pub async fn test_一覧の読み取り_走査後にworktreeと変更の数と�
 }
 
 #[tokio::test]
-pub async fn test_手動更新_走査済みの値を保持しpr取得完了まで待つ() {
+pub async fn test_手動更新_走査済みの一覧を保持し取得後にプルリクエストを通知して反映する() {
     // Given
     let (release, blocked) = std::sync::mpsc::channel();
     let fixture = Fixture::new(PullRequests {
@@ -336,63 +339,37 @@ pub async fn test_手動更新_走査済みの値を保持しpr取得完了ま�
     });
     fixture.watch_until(|rows| rows.len() == 1).await;
     fixture.add_worktree("feature");
-
     // When
     let refreshing = tokio::spawn({
         let usecase = fixture.usecase.clone();
         async move { usecase.refresh().await }
     });
-    fixture.watch_until(|rows| rows.len() == 2).await;
-    assert!(!refreshing.is_finished());
-    let scanned = fixture.usecase.read().await.unwrap();
-
-    release.send(()).unwrap();
-    refreshing.await.unwrap();
+    let scanned = fixture.watch_until(|rows| rows.len() == 2).await;
     // Then
+    assert!(!refreshing.is_finished());
+
     assert_eq!(rows(&scanned).len(), 2);
     assert_eq!(rows(&scanned)[1].worktree.branch, "feature");
     assert!(rows(&scanned)[1].state_pull_request.is_none());
-}
 
-#[tokio::test]
-pub async fn test_手動更新_pr取得後に前の一覧へprを反映する() {
-    // Given
-    let (release, blocked) = std::sync::mpsc::channel();
-    let fixture = Fixture::new(PullRequests {
-        status: PrStatus {
-            open_prs: Vec::from([(
-                "feature".into(),
-                PrInfo {
-                    number: 42,
-                    url: "https://example.test/pull/42".into(),
-                    state: PrState::Open,
-                    draft: false,
-                },
-            )]),
-            completed_prs: Default::default(),
-        },
-        release: Some(Arc::new(parking_lot::Mutex::new(blocked))),
-    });
-    fixture.watch_until(|rows| rows.len() == 1).await;
-    fixture.add_worktree("feature");
+    // When
     let mut changes =
         releashd::test_support::integration::subscriptions::changes(&fixture.subscriptions);
 
-    let refreshing = tokio::spawn({
-        let usecase = fixture.usecase.clone();
-        async move { usecase.refresh().await }
-    });
-    fixture.watch_until(|rows| rows.len() == 2).await;
-    assert!(!refreshing.is_finished());
-
-    // When
     release.send(()).unwrap();
     refreshing.await.unwrap();
+    let mut last = None;
     tokio::time::timeout(Duration::from_secs(5), async {
-        while changes.recv().await.unwrap() != StateChangeSource::WorkspaceList {}
+        loop {
+            let source = changes.recv().await.unwrap();
+            if source == StateChangeSource::WorkspaceList {
+                break;
+            }
+            last = Some(source);
+        }
     })
     .await
-    .expect("pull request change must be notified");
+    .unwrap_or_else(|_| panic!("waiting for WorkspaceList after PR update, last source: {last:?}"));
 
     let list = fixture.usecase.read().await.unwrap();
     // Then
@@ -428,81 +405,4 @@ pub async fn test_repositoryの削除_一覧と監視の対象から外れる() 
         .repositories
         .is_empty());
     assert!(fixture.usecase.watch_paths().0.is_empty());
-}
-
-#[tokio::test]
-pub async fn test_watch_paths_一覧とrootの読み取り失敗をrepositoryに対応させる() {
-    use releashd::test_support::integration::platform::RepositoryScanner;
-    use releashd::test_support::integration::platform::RepositorySnapshotParts;
-    use releashd::test_support::integration::platform::RepositoryStateError;
-    use releashd::test_support::integration::platform::RepositoryStateRepository;
-    struct Root(bool);
-    impl RepositoryStateRepository for Root {
-        fn main_repo_path(&self, path: &str) -> Result<String, RepositoryStateError> {
-            if self.0 {
-                Err(RepositoryStateError::Watcher("root failed".into()))
-            } else {
-                Ok(path.into())
-            }
-        }
-    }
-    struct Scan;
-    #[async_trait::async_trait]
-    impl RepositoryScanner for Scan {
-        fn scan(&self, _: &str) -> Result<RepositorySnapshotParts, RepositoryStateError> {
-            Ok(RepositorySnapshotParts {
-                status: vec![],
-                dirty_count: 0,
-            })
-        }
-        async fn scan_async(
-            &self,
-            path: &str,
-        ) -> Result<RepositorySnapshotParts, RepositoryStateError> {
-            self.scan(path)
-        }
-        fn scan_worktrees(&self, _: &str) -> Result<Vec<Worktree>, RepositoryStateError> {
-            Err(RepositoryStateError::Watcher("list failed".into()))
-        }
-        fn prune_stale_branch_bases(&self, _: &str) -> Result<(), RepositoryStateError> {
-            Ok(())
-        }
-    }
-    for root_failed in [false, true] {
-        let mut fixture = Fixture::new(PullRequests {
-            status: PrStatus::default(),
-            release: None,
-        });
-        let state = Arc::new(RepositoryStateService::new(
-            Arc::new(Root(root_failed)),
-            Arc::new(Scan),
-            fixture.subscriptions.clone(),
-            Arc::new(NoopRepositoryStateWatcher),
-            Arc::new(TestRepositoryStateWorkerRuntime),
-            Arc::new(CanonicalWorktreePathNormalizer),
-            releashd::test_support::integration::subscriptions::repository_driver(),
-        ));
-        fixture.usecase.test_replace_repository_state(state.clone());
-        if !root_failed {
-            state.start_git_dir_watching(&fixture.path).unwrap();
-            tokio::time::timeout(Duration::from_secs(2), async {
-                while state.worktrees(&fixture.path).error.is_none() {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .unwrap();
-        }
-        let (paths, failures) = fixture.usecase.watch_paths();
-        assert!(paths.contains(&fixture.path));
-        assert!(!failures.is_empty());
-        assert!(failures.iter().all(|(path, _)| path == &fixture.path));
-        assert!(failures
-            .iter()
-            .any(|(_, failure)| failure.message.contains(if root_failed {
-                "root failed"
-            } else {
-                "list failed"
-            })));
-    }
 }

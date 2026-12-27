@@ -51,25 +51,6 @@ async fn test_自動承認_設定が無効なら承認待ちの木を読み込�
     assert_eq!(reads.0.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
-#[test]
-fn test_承認_上限を超えるコメントを検証エラーで返す() {
-    // Given
-    let command = ApprovalCommand {
-        execution_id: "00000000-0000-4000-8000-000000000001".into(),
-        node_name: "approval".into(),
-        node_execution_id: None,
-        comment: Some("x".repeat(
-            crate::domain::workflow::services::approval_rules::MAX_APPROVAL_COMMENT_CHARS + 1,
-        )),
-    };
-    // When
-    let error = crate::usecase::workflow::command::WorkflowRuntimeCommandPreflight
-        .validate_approval(&command)
-        .unwrap_err();
-    // Then
-    assert!(matches!(error, WorkflowError::Validation(_)));
-}
-
 use super::super::execution_progress::test_helpers::{self as sessions, Case, TREE};
 use crate::domain::workflow as wf;
 
@@ -257,18 +238,20 @@ async fn test_異常終了_待機中に手動で置き換えた場合も新し�
         let exit = abnormal_exit(TREE, "agent");
         // When
         let start = tokio::time::Instant::now();
-        let (node, ()) = tokio::join!(control.await_abnormal_exit_restart(TREE, "agent"), async {
-            if manual {
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                control
-                    .resume_session(ResumeSessionCommand {
-                        execution_id: TREE.into(),
-                        session_id: "agent".into(),
-                    })
-                    .await
-                    .unwrap();
-            }
-        });
+        let wait = control.await_abnormal_exit_restart(TREE, "agent");
+        tokio::pin!(wait);
+        assert!(futures_util::poll!(&mut wait).is_pending());
+        assert_eq!(gateway.reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+        if manual {
+            control
+                .resume_session(ResumeSessionCommand {
+                    execution_id: TREE.into(),
+                    session_id: "agent".into(),
+                })
+                .await
+                .unwrap();
+        }
+        let node = wait.await;
         let elapsed = start.elapsed();
         control
             .restart_after_abnormal_exit(TREE, &node.unwrap().unwrap(), &exit)

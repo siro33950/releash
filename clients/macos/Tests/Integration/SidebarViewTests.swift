@@ -42,11 +42,10 @@ final class SidebarViewTests: IntegrationTestCase {
         form.selected.set(selection, branch: "feat/\(source)/\(index)", selected: true)
       }
       form.submit(model: model, dismiss: {})
-      try await eventually {
-        http.requests("CreateWorktrees").count == (source == "issues" ? 1 : 2)
-      }
+      let creations = try await eventually(
+        { http.requests("CreateWorktrees") }, until: { $0.count == (source == "issues" ? 1 : 2) })
       let request = try Releash_Client_V1_CreateWorktreesRequest(
-        serializedBytes: XCTUnwrap(http.requests("CreateWorktrees").last?.message))
+        serializedBytes: XCTUnwrap(creations.last?.message))
       XCTAssertEqual(request.repoPath, repositories[0].path)
       XCTAssertEqual(request.branches.count, 2)
 
@@ -61,9 +60,9 @@ final class SidebarViewTests: IntegrationTestCase {
         let expectedRows = 3 + repositories.reduce(0) { $0 + $1.branches.items.count }
         try await eventuallyView(host) {
           outline.numberOfRows == expectedRows && host.element("worktree:\(name)") != nil
+            && outline.item(atRow: 2).map { outline.parent(forItem: $0) as? NSObject == parent }
+              == true
         }
-        XCTAssertEqual(
-          outline.parent(forItem: try XCTUnwrap(outline.item(atRow: 2))) as? NSObject, parent)
 
         var execution = Releash_Client_V1_WorktreeExecutionSummary()
         execution.id = branch.worktreePath + "/workflow"

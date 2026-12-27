@@ -241,13 +241,16 @@ pub(crate) mod tests {
 
     #[test]
     pub fn test_起動時保守_非発火storeではvacuumと差し替えへ進まない() {
+        // Given
         let root = tempfile::TempDir::new().unwrap();
         let fault = Arc::new(FaultInjector::new());
         fault.arm_maintenance_fault(MaintenanceFaultPoint::BeforeVacuumInto);
         let observer = Arc::new(RecordingObserver::default());
+        // When
         let store = open_store_with_fault(root.path(), fault.clone(), observer.clone());
         let layout = StoreLayout::new(root.path());
 
+        // Then
         assert!(fault.take_maintenance_fault(MaintenanceFaultPoint::BeforeVacuumInto));
         assert!(!observer.observed(AppDataPathOperation::Write, &layout.vacuum_database_path()));
         assert!(!layout.vacuum_database_path().exists());
@@ -256,16 +259,19 @@ pub(crate) mod tests {
 
     #[tokio::test]
     pub async fn test_起動時保守_発火storeを縮小してデータ保持と再writeを可能にする() {
+        // Given
         let root = tempfile::TempDir::new().unwrap();
         let (size_before, installation_id) = create_fragmented_store(root.path());
         let expected_snapshot = snapshot_store_path(root.path());
         let observer = Arc::new(RecordingObserver::default());
 
+        // When
         let store = open_store_with_fault(
             root.path(),
             Arc::new(FaultInjector::new()),
             observer.clone(),
         );
+        // Then
         let size_after = std::fs::metadata(database_path(root.path())).unwrap().len();
         assert!(size_after < size_before);
         assert_eq!(store.installation_id(), installation_id);
@@ -314,6 +320,7 @@ pub(crate) mod tests {
 
     #[test]
     pub fn test_起動時保守_replace成功前の各faultで元storeを維持して一時artifactを除去する() {
+        // Given
         let seed = tempfile::TempDir::new().unwrap();
         let (seed_size, installation_id) = create_fragmented_store(seed.path());
         let seed_database = database_path(seed.path());
@@ -331,12 +338,18 @@ pub(crate) mod tests {
             let fault = Arc::new(FaultInjector::new());
             fault.arm_maintenance_fault(point);
 
+            // When
             drop(open_store_with_fault(
                 root.path(),
-                fault,
+                fault.clone(),
                 Arc::new(RecordingObserver::default()),
             ));
 
+            // Then
+            assert!(
+                !fault.take_maintenance_fault(point),
+                "fault not reached: {point:?}"
+            );
             assert_eq!(
                 std::fs::metadata(layout.database_path()).unwrap().len(),
                 seed_size
@@ -351,6 +364,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     pub async fn test_起動時保守_replace直後のfault境界から新canonicalを次回openする() {
+        // Given
         let root = tempfile::TempDir::new().unwrap();
         let (size_before, installation_id) = create_fragmented_store(root.path());
         let expected_snapshot = snapshot_store_path(root.path());
@@ -362,6 +376,7 @@ pub(crate) mod tests {
             std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
         )
         .unwrap();
+        // When
         prepare_vacuum_database(
             &layout,
             &connection,
@@ -371,6 +386,7 @@ pub(crate) mod tests {
         .unwrap();
         drop(connection);
 
+        // Then
         assert!(matches!(
             replace_canonical_database(&layout, fault.as_ref()),
             Err(CanonicalReplacementFailure::PostReplace(
@@ -413,6 +429,7 @@ pub(crate) mod tests {
 
     #[test]
     pub fn test_起動時保守_vacuum書込み前からowner_only権限を持つ() {
+        // Given
         let root = tempfile::TempDir::new().unwrap();
         create_fragmented_store(root.path());
         let layout = StoreLayout::new(root.path());
@@ -424,6 +441,7 @@ pub(crate) mod tests {
         let fault = FaultInjector::new();
         fault.arm_maintenance_fault(MaintenanceFaultPoint::BeforeVacuumInto);
 
+        // When
         assert!(matches!(
             prepare_vacuum_database(
                 &layout,
@@ -437,6 +455,7 @@ pub(crate) mod tests {
                 MaintenanceFaultPoint::BeforeVacuumInto
             ))
         ));
+        // Then
         let vacuum_path = layout.vacuum_database_path();
         assert_eq!(std::fs::metadata(&vacuum_path).unwrap().len(), 0);
         verify_owner_only_permissions(&vacuum_path).unwrap();
@@ -448,6 +467,7 @@ pub(crate) mod tests {
     pub fn test_起動時保守_非utf8一時path失敗を区別して元storeを継続する() {
         use std::os::unix::ffi::OsStringExt;
 
+        // Given
         let root = tempfile::TempDir::new().unwrap();
         let (_, installation_id) = create_fragmented_store(root.path());
         let connection = open_existing_writer(
@@ -455,10 +475,12 @@ pub(crate) mod tests {
             std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
         )
         .unwrap();
-        let invalid_root =
-            std::path::PathBuf::from(std::ffi::OsString::from_vec(b"non-utf8-\xff".to_vec()));
+        let invalid_root = root
+            .path()
+            .join(std::ffi::OsString::from_vec(b"non-utf8-\xff".to_vec()));
         let layout = StoreLayout::new(&invalid_root);
 
+        // When
         let error = prepare_vacuum_database(
             &layout,
             &connection,
@@ -466,6 +488,7 @@ pub(crate) mod tests {
             std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
         )
         .expect_err("non-UTF-8 vacuum path must be rejected");
+        // Then
         let stored_installation_id: String = connection
             .query_row(
                 "SELECT installation_id FROM store_metadata WHERE id = 1",
@@ -496,6 +519,7 @@ pub(crate) mod tests {
 
     #[test]
     pub fn test_起動時保守_非発火時は前回のstale一時artifactだけを除去する() {
+        // Given
         let root = tempfile::TempDir::new().unwrap();
         let installation_id = open_store(root.path()).installation_id().to_string();
         let layout = StoreLayout::new(root.path());
@@ -504,8 +528,10 @@ pub(crate) mod tests {
         fault.arm_maintenance_fault(MaintenanceFaultPoint::BeforeVacuumInto);
         let observer = Arc::new(RecordingObserver::default());
 
+        // When
         let store = open_store_with_fault(root.path(), fault.clone(), observer.clone());
 
+        // Then
         assert_eq!(store.installation_id(), installation_id);
         assert!(fault.take_maintenance_fault(MaintenanceFaultPoint::BeforeVacuumInto));
         assert!(!observer.observed(AppDataPathOperation::Write, &layout.vacuum_database_path()));
@@ -517,14 +543,17 @@ pub(crate) mod tests {
 
     #[test]
     pub fn test_起動時保守_発火時はstale一時artifactを除去して回収を完了する() {
+        // Given
         let root = tempfile::TempDir::new().unwrap();
         let (size_before, installation_id) = create_fragmented_store(root.path());
         let expected_snapshot = snapshot_store_path(root.path());
         let layout = StoreLayout::new(root.path());
         write_stale_vacuum_artifacts(&layout);
 
+        // When
         let store = open_store(root.path());
 
+        // Then
         assert_eq!(store.installation_id(), installation_id);
         assert!(std::fs::metadata(database_path(root.path())).unwrap().len() < size_before);
         assert!(!layout.vacuum_database_path().exists());
@@ -537,6 +566,7 @@ pub(crate) mod tests {
 
     #[test]
     pub fn test_起動時保守_checkpoint_busyではwalを保持して保守をskipする() {
+        // Given
         let root = tempfile::TempDir::new().unwrap();
         let store = open_store(root.path());
         let installation_id = store.installation_id().to_string();
@@ -578,8 +608,15 @@ pub(crate) mod tests {
         fault.arm_maintenance_fault(MaintenanceFaultPoint::BeforeVacuumInto);
         let observer = Arc::new(RecordingObserver::default());
 
+        write_stale_vacuum_artifacts(&layout);
+        // When
         let store = open_store_with_fault(root.path(), fault.clone(), observer.clone());
 
+        // Then
+        assert_eq!(
+            std::fs::read(layout.vacuum_database_path()).unwrap(),
+            b"stale-database"
+        );
         assert!(fault.take_maintenance_fault(MaintenanceFaultPoint::BeforeVacuumInto));
         assert!(!observer.observed(AppDataPathOperation::Write, &layout.vacuum_database_path()));
         for sidecar in layout.database_sidecar_paths() {

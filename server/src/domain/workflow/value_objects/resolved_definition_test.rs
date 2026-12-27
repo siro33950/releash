@@ -8,7 +8,8 @@ fn id(number: u32) -> NodeDefinitionId {
 }
 
 #[test]
-fn nested_fanout_item_definitions_keep_their_source_and_display_name_after_replay() {
+fn test_入れ子の並列実行_再生後も出所と表示名を保つ() {
+    // Given
     let fanout = |name: &str, child: &str| NodeDefinition {
         name: name.into(),
         kind: NodeKind::Fanout(FanoutSpec {
@@ -34,36 +35,45 @@ fn nested_fanout_item_definitions_keep_their_source_and_display_name_after_repla
     let (outer, first) = workflow
         .with_item_definitions(workflow.entry(), 2, &mut next)
         .unwrap();
-    let inner = outer.ids_by_display_name("inner#1").pop().unwrap();
+    let [inner]: [_; 1] = outer.ids_by_display_name("inner#1").try_into().unwrap();
     let (nested, second) = outer.with_item_definitions(&inner, 1, &mut next).unwrap();
+    // When
     let replay = workflow
         .with_restored_item_definitions(&first)
         .unwrap()
         .with_restored_item_definitions(&second)
         .unwrap();
     let task = nested.ids_by_display_name("task#1#0");
+    // Then
     assert_eq!(task.len(), 1);
     let source = nested.node(&task[0]).unwrap().source.as_ref().unwrap();
-    let original = nested.node(source).unwrap().source.as_ref().unwrap();
+    let outer_task = nested.node(source).unwrap();
+    assert_eq!(outer_task.name, "task#1");
+    let original = outer_task.source.as_ref().unwrap();
     assert_eq!(nested.node(original).unwrap().name, "task");
     assert_eq!(nested, replay);
     assert!(workflow.ids_by_display_name("task#1#0").is_empty());
 }
 
 #[test]
-fn restore_rejects_a_cycle_of_definition_sources() {
+fn test_定義の復元_参照元の循環を拒否する() {
+    // Given
     let workflow = ResolvedWorkflowDefinition::single_session(id(1), ProviderKind::Codex);
     let mut node = workflow.entry_node().unwrap().clone();
     node.source = Some(node.id.clone());
-    assert!(ResolvedWorkflowDefinition::restore(
-        "session".into(),
-        String::new(),
-        BTreeMap::new(),
-        vec![node],
-        id(1),
-        true
-    )
-    .is_err());
+    // When / Then
+    assert_eq!(
+        ResolvedWorkflowDefinition::restore(
+            "session".into(),
+            String::new(),
+            BTreeMap::new(),
+            vec![node],
+            id(1),
+            true
+        )
+        .unwrap_err(),
+        WorkflowError::Validation("cyclic definition source".into())
+    );
 }
 
 #[test]

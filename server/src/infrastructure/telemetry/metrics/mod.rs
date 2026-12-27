@@ -140,7 +140,11 @@ fn load_startup_elapsed() -> Option<Duration> {
 
 #[cfg(any(test, feature = "test-support"))]
 fn load_startup_elapsed() -> Option<Duration> {
-    STARTUP_ORIGIN.with(|value| value.borrow().map(|origin| origin.elapsed()))
+    STARTUP_ORIGIN.with(|value| {
+        value
+            .borrow()
+            .map(|origin| tokio::time::Instant::from_std(origin).elapsed())
+    })
 }
 
 #[cfg(not(any(test, feature = "test-support")))]

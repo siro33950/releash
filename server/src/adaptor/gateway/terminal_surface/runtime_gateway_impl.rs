@@ -633,13 +633,19 @@ fn publish_shell_observation(
 const OUTPUT_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn wait_for_output_drain(output_drained: &Arc<(Mutex<bool>, Condvar)>) -> bool {
-    let (drained, changed) = &**output_drained;
+    wait_for_output_drain_with(output_drained, |changed, drained, timeout| {
+        changed.wait_while_for(drained, |done| !*done, timeout);
+    })
+}
+
+fn wait_for_output_drain_with(
+    output_drained: &(Mutex<bool>, Condvar),
+    wait: impl FnOnce(&Condvar, &mut parking_lot::MutexGuard<'_, bool>, Duration),
+) -> bool {
+    let (drained, changed) = output_drained;
     let mut drained = drained.lock();
-    let deadline = Instant::now() + OUTPUT_DRAIN_TIMEOUT;
-    while !*drained {
-        if changed.wait_until(&mut drained, deadline).timed_out() {
-            break;
-        }
+    if !*drained {
+        wait(changed, &mut drained, OUTPUT_DRAIN_TIMEOUT);
     }
     *drained
 }
@@ -1518,6 +1524,6 @@ fn checkpoint_work_failure(error: WorkFailure) -> TerminalSurfaceGatewayError {
 #[path = "runtime_gateway_impl_test.rs"]
 mod runtime_gateway_impl_tests;
 
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "runtime_gateway_test_support.rs"]
 pub(crate) mod test_support;

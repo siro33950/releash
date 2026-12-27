@@ -67,7 +67,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    pub async fn test_実行履歴読取_readとread_pageで失敗分類を保持する() {
+    pub async fn test_実行履歴読取_読取失敗の分類を保持する() {
         use releashd::test_support::integration::persistence::ReadFailure;
         use releashd::test_support::integration::transport::classified_error;
         // Given
@@ -91,29 +91,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    pub async fn read_returns_fact_rows_with_unified_vocabulary() {
-        let tmp = TempDir::new().unwrap();
-        let store = LocalEventStore::open(LocalEventStoreConfig::production(
-            tmp.path().to_path_buf(),
-            std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
-        ))
-        .unwrap();
-        let execution_id = ExecutionTreeId::new("00000000-0000-4000-8000-000000000001").unwrap();
-        seed_root(&store, &execution_id);
-        let events = read_tree_records(&store, execution_id.as_str())
-            .await
-            .unwrap();
-        let NodeFact::Started(started) = &events[0].fact else {
-            panic!("expected started")
-        };
-        let root = started.root.as_ref().unwrap();
-        assert_eq!(root.definition.as_ref().unwrap().name(), "wf");
-        assert_eq!(root.launched_as, ExecutionTreeLaunch::Workflow);
-        assert_eq!(root.request, "ship it");
-    }
-
-    #[tokio::test]
-    pub async fn read_after_cached_read_observes_incremental_append() {
+    pub async fn test_実行履歴_開始時の定義と要求を保って追記を読み取る() {
         // Given
         let tmp = TempDir::new().unwrap();
         let store = LocalEventStore::open(LocalEventStoreConfig::production(
@@ -127,7 +105,13 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(first.len(), 1);
-        assert!(matches!(first[0].fact, NodeFact::Started(_)));
+        let NodeFact::Started(started) = &first[0].fact else {
+            panic!("expected started")
+        };
+        let root = started.root.as_ref().unwrap();
+        assert_eq!(root.definition.as_ref().unwrap().name(), "wf");
+        assert_eq!(root.launched_as, ExecutionTreeLaunch::Workflow);
+        assert_eq!(root.request, "ship it");
         append_single_fact(&store, &meta, &NodeFact::ExecutionCompleted, 2000)
             .await
             .unwrap();
@@ -141,7 +125,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    pub async fn test_実行履歴_未対応定義を落とさず保存されたpayloadをページでも返す() {
+    pub async fn test_実行履歴_未対応定義を落とさず保存されたpayloadを返す() {
         // Given
         let directory = TempDir::new().unwrap();
         let store = LocalEventStore::open(LocalEventStoreConfig::production(

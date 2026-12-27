@@ -58,34 +58,37 @@ fn test_rust_panic_hook_有効時にpanicをotlp_logへ送る() {
 }
 
 #[test]
-fn scrub_home_dir_replaces_home_path() {
-    if let Some(home) = dirs::home_dir() {
-        let home_str = home.to_str().unwrap();
-        let input = format!("{home_str}/projects/releash/src/main.rs");
-        let result = scrub_home_dir(&input);
-        assert_eq!(result, "~/projects/releash/src/main.rs");
+fn test_ホームの匿名化_指定したホームだけを置換する() {
+    // Given
+    let home = Some(std::path::Path::new("/Users/test"));
+    let path = "/Users/test/projects/releash/src/main.rs";
+    // When / Then
+    assert_eq!(scrub_home_dir(path, home), "~/projects/releash/src/main.rs");
+    assert_eq!(
+        scrub_home_dir("/usr/local/bin/releash", home),
+        "/usr/local/bin/releash"
+    );
+    assert_eq!(scrub_home_dir(path, None), path);
+}
+
+#[test]
+fn test_絶対パスの匿名化_unixとwindowsのパスを隠す() {
+    // Given
+    for (input, expected) in [
+        (
+            "panic at /Volumes/work/releash/src/main.rs:10",
+            "panic at [path]",
+        ),
+        (
+            r"error at C:\Users\me\releash\src\main.rs",
+            "error at [path]",
+        ),
+    ] {
+        // When
+        let result = scrub_paths(input);
+        // Then
+        assert_eq!(result, expected);
     }
-}
-
-#[test]
-fn scrub_home_dir_leaves_non_home_paths() {
-    let input = "/usr/local/bin/releash";
-    let result = scrub_home_dir(input);
-    assert_eq!(result, "/usr/local/bin/releash");
-}
-
-#[test]
-fn scrub_paths_replaces_absolute_unix_paths() {
-    let input = "panic at /Volumes/work/releash/src/main.rs:10";
-    let result = scrub_paths(input);
-    assert_eq!(result, "panic at [path]");
-}
-
-#[test]
-fn scrub_paths_replaces_windows_paths() {
-    let input = r#"error at C:\Users\me\releash\src\main.rs"#;
-    let result = scrub_paths(input);
-    assert_eq!(result, "error at [path]");
 }
 
 #[test]

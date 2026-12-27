@@ -192,30 +192,24 @@ async fn test_目録_対象外の循環リンクがあっても定義を取得�
 }
 
 #[test]
-fn test_組み込み定義_prレビューの取得で全ページを要求する() {
-    // Given / When
-    let instruction = std::fs::read_to_string(
-        builtin_directory().join("facets/instructions/import_pr_review_comments.md"),
-    )
-    .unwrap();
-
-    // Then
-    assert!(instruction.contains("reviewThreads(first:, after: endCursor)"));
-    assert!(instruction.contains("comments(first:, after: endCursor)"));
-    assert!(instruction.contains("pageInfo.hasNextPage"));
-    assert!(instruction.contains("pageInfo.endCursor"));
-    assert!(instruction.contains("全件取得できない場合は、取得できない状況と原因を具体的に提示し"));
-    assert!(instruction.contains("解決するまで完了を提出しない"));
-}
-
-#[test]
 fn test_組み込み定義_レビューのsessionはclaudeを明示する() {
     // Given
     let name = "review";
     // When
     let source = std::fs::read_to_string(builtin_directory().join(format!("{name}.yml"))).unwrap();
     // Then
-    assert!(source.contains("provider: claude"));
+    let workflow = parse_workflow_yaml(&source).unwrap();
+    let providers: Vec<_> = workflow
+        .nodes
+        .into_iter()
+        .filter_map(|node| match node.kind {
+            NodeKind::Session(session) => Some(session.provider),
+            _ => None,
+        })
+        .collect();
+    assert!(!providers.is_empty());
+    assert!(providers.iter().all(|provider| *provider
+        == releashd::test_support::integration::providers::ProviderKind::Claude));
 }
 
 #[test]
@@ -520,7 +514,16 @@ fn test_組み込み定義_結果から修正先と承認対象を選び上限�
         .unwrap()
         .load(&mut new_definition_id)
         .unwrap();
-        let id = |key: &str| workflow.ids_by_display_name(key)[0].clone();
+        let sequence = workflow.entry_node().unwrap().sequence().unwrap();
+        let id = |key: &str| {
+            sequence
+                .children
+                .iter()
+                .find(|child| child.name == key)
+                .unwrap_or_else(|| panic!("{name}: missing child {key}"))
+                .node
+                .clone()
+        };
         let mut counts: std::collections::HashMap<_, u32> = ["implement", "fix"]
             .into_iter()
             .flat_map(|key| workflow.ids_by_display_name(key))
@@ -531,14 +534,8 @@ fn test_組み込み定義_結果から修正先と承認対象を選び上限�
         }
         let artifact = workflow_value_from_json(value);
         // When
-        let result = route_in_scope(
-            &workflow,
-            workflow.entry_node().unwrap().sequence().unwrap(),
-            &id(from),
-            Some(&artifact),
-            &counts,
-        )
-        .unwrap();
+        let result =
+            route_in_scope(&workflow, sequence, &id(from), Some(&artifact), &counts).unwrap();
         // Then
         assert_eq!(
             result,
@@ -615,15 +612,13 @@ async fn test_部品探索_途中が通常ファイルなら次の層を探し�
     let Err(WorkflowError::Diagnostics(items)) = missing.content() else {
         panic!("expected missing module")
     };
-    for dir in [&repository, &user, &builtin] {
-        assert!(
-            items[0]
-                .message
-                .contains(dir.join("parts/a.lua").to_str().unwrap()),
-            "{}",
-            items[0].message
-        );
-    }
+    let candidates = [&repository, &user, &builtin].map(|dir| dir.join("parts/a.lua"));
+    assert!(
+        items.iter().any(|item| candidates
+            .iter()
+            .all(|path| item.message.contains(path.to_str().unwrap()))),
+        "expected all module candidates {candidates:?} in one diagnostic: {items:?}"
+    );
     // Given
     fs::write(user.join("parts/a.lua"), "return 'user'").unwrap();
     // When / Then

@@ -45,24 +45,26 @@ impl LocalEventTransactionRepository for FailingRepository {
     }
 }
 
-#[tokio::test]
-async fn test_確定照会_混雑のみを同じ位置で再試行する() {
-    // Given
-    let source = Arc::new(FailingRepository {
-        error: LocalEventQueryError::QueryBusy,
-        failures: 2,
-        calls: AtomicUsize::new(0),
-    });
-    let repository = test_repository(source.clone());
-    let identity = CommitIdentity::parse("resolution").unwrap();
-    // When
-    let result = repository.resolve_bounded(&identity).await;
-    // Then
-    assert_eq!(result, Ok(CommitResolution::NotCommitted));
-    assert_eq!(source.calls.load(Ordering::SeqCst), 3);
+#[tokio::test(start_paused = true)]
+async fn test_確定照会_混雑が二回でも五回でも同じ位置で解消まで再試行する() {
+    for failures in [2, 5] {
+        // Given
+        let source = Arc::new(FailingRepository {
+            error: LocalEventQueryError::QueryBusy,
+            failures,
+            calls: AtomicUsize::new(0),
+        });
+        let repository = test_repository(source.clone());
+        let identity = CommitIdentity::parse("resolution").unwrap();
+        // When
+        let result = repository.resolve_bounded(&identity).await;
+        // Then
+        assert_eq!(result, Ok(CommitResolution::NotCommitted));
+        assert_eq!(source.calls.load(Ordering::SeqCst), failures + 1);
+    }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_確定照会_恒久失敗と期限切れと上位再試行は即座に分類を保持して返す() {
     // Given
     let cases = [
@@ -134,25 +136,6 @@ async fn test_確定照会_恒久失敗と期限切れと上位再試行は即�
             .unwrap_err();
         assert_eq!(error.connect_code(), expected);
     }
-}
-
-#[tokio::test]
-async fn test_確定照会_混雑が4回を超えても収束まで再試行する() {
-    // Given
-    let source = Arc::new(FailingRepository {
-        error: LocalEventQueryError::QueryBusy,
-        failures: 5,
-        calls: AtomicUsize::new(0),
-    });
-    let repository = test_repository(source.clone());
-    // When
-    let result = repository
-        .resolve_bounded(&CommitIdentity::parse("resolution").unwrap())
-        .await
-        .unwrap();
-    // Then
-    assert_eq!(result, CommitResolution::NotCommitted);
-    assert_eq!(source.calls.load(Ordering::SeqCst), 6);
 }
 
 #[derive(Default)]
@@ -244,7 +227,7 @@ impl LocalEventTransactionRepository for ConflictingAppendRepository {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_lifecycle追記_保存競合は状態を再読込して上位から再試行する() {
     for tree_conflict in [false, true] {
         // Given
@@ -279,18 +262,15 @@ fn test_repository_with_store(
     LocalProviderLifecycleEventRepository,
     Arc<crate::adaptor::gateway::failure_records::FailureRecordStore>,
 ) {
-    let mut repository = LocalProviderLifecycleEventRepository::new(
-        crate::test_support::retry::shared().clone(),
-        source,
-        "installation".into(),
-    );
     let (queue, store) = crate::test_support::retry::test_retrying_with_store();
-    repository.queue = queue;
+    let repository =
+        LocalProviderLifecycleEventRepository::new(queue, source, "installation".into());
     (repository, store)
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_確定照会の一時失敗_確定状態を再確認して同じ追記を継続する() {
+    // Given
     for pending in [false, true] {
         let source = Arc::new(ConflictingAppendRepository {
             unknown: true,
@@ -310,7 +290,9 @@ async fn test_確定照会の一時失敗_確定状態を再確認して同じ�
             repository.restore_pending(key, prepared).unwrap();
             source.commits.store(1, Ordering::SeqCst);
         }
+        // When
         repository.append(vec![event]).await.unwrap();
+        // Then
         assert_eq!(
             source.resolutions.load(Ordering::SeqCst),
             if pending { 2 } else { 3 }
@@ -320,6 +302,7 @@ async fn test_確定照会の一時失敗_確定状態を再確認して同じ�
             if pending { 1 } else { 2 }
         );
         let identities = source.identities.lock().unwrap();
+        assert_eq!(identities.len(), if pending { 1 } else { 2 });
         assert!(identities.iter().all(|identity| identity == &identities[0]));
         assert!(failure_store.records("*").is_empty());
         assert!(repository.pending.lock().unwrap().is_empty());

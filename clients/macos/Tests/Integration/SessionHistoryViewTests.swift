@@ -14,28 +14,28 @@ final class SessionHistoryViewTests: IntegrationTestCase {
     defer { host.close() }
     // When
     try await host.menu("More", selection: ["History…"])
-    try await eventually { !host.window.sheets.isEmpty }
+    try await eventually({ host.window.sheets }, until: { !$0.isEmpty })
     // Then
     XCTAssertEqual(
       NSHostingView(rootView: SessionHistoryView(model: model, path: "/repo")).fittingSize,
       NSSize(width: 1024, height: 800))
-    try await eventuallyView(host) { host.element("feature/thread-ui") != nil }
-    XCTAssertNotNil(host.element("History"))
-    XCTAssertNotNil(host.element("行を選ぶと操作が出ます。ダブルクリックで復元・再開します。"))
-    XCTAssertNotNil(host.element("閉じる"))
-    XCTAssertFalse(elements(named: "名前・最初の指示で検索", in: host).isEmpty)
-    XCTAssertEqual(
-      try attribute(named: "名前・最初の指示で検索", in: host, key: kAXValueAttribute) as? String, "")
-    for title in ["すべて", "Archive 済み", "Provider の履歴"] {
-      XCTAssertNotNil(host.element(title))
+    try await eventuallyView(host) {
+      host.element("feature/thread-ui") != nil
+        && host.element("History") != nil
+        && host.element("行を選ぶと操作が出ます。ダブルクリックで復元・再開します。") != nil
+        && host.element("閉じる") != nil
+        && elements(named: "名前・最初の指示で検索", in: host).first.flatMap {
+          attribute($0, kAXValueAttribute) as? String
+        } == ""
+        && ["すべて", "Archive 済み", "Provider の履歴"].allSatisfy { host.element($0) != nil }
+        && elements(named: "すべて", in: host).first.flatMap {
+          attribute($0, kAXValueAttribute) as? NSNumber
+        } == NSNumber(value: 1)
     }
-    XCTAssertEqual(
-      try attribute(named: "すべて", in: host, key: kAXValueAttribute) as? NSNumber, NSNumber(value: 1)
-    )
     // When
     try await host.press("閉じる")
     // Then
-    try await eventually { host.window.sheets.isEmpty }
+    try await eventually({ host.window.sheets }, until: { $0.isEmpty })
     await model.stop()
   }
 
@@ -111,23 +111,24 @@ final class SessionHistoryViewTests: IntegrationTestCase {
     let previousSubscriptions = http.state.withLock { $0.subscriptions.map(\.subscriptionID) }
     // When
     try await host.press("さらに読み込む")
-    try await eventually {
-      http.state.withLock {
-        $0.subscriptions.contains {
+    try await eventually(
+      { http.state.withLock { $0.subscriptions } },
+      until: { snapshot in
+        snapshot.contains {
           $0.target == "session-history" && $0.args == ["/repo", "40"]
             && !previousSubscriptions.contains($0.subscriptionID)
         }
-      }
-    }
+      })
     var payload = Releash_Client_V1_StatePayload()
     payload.sessionHistory.items.items = [first, candidate("古い相談", id: "older")]
     try http.publish(payload, target: "session-history", args: ["/repo", "40"])
     // Then
-    try await eventuallyView(host) { host.element("古い相談") != nil }
-    XCTAssertNotNil(host.element("新しい相談"))
-    let texts = host.texts()
-    XCTAssertLessThan(
-      try XCTUnwrap(texts.firstIndex(of: "新しい相談")), try XCTUnwrap(texts.firstIndex(of: "古い相談")))
+    try await eventuallyView(host) {
+      let texts = host.texts()
+      guard let newer = texts.firstIndex(of: "新しい相談"), let older = texts.firstIndex(of: "古い相談")
+      else { return false }
+      return host.element("古い相談") != nil && host.element("新しい相談") != nil && newer < older
+    }
     await model.stop()
   }
 
@@ -141,15 +142,19 @@ final class SessionHistoryViewTests: IntegrationTestCase {
     // When
     try await host.press("Archive 済み")
     // Then
-    try await eventuallyView(host) { host.element("PROVIDER の履歴") == nil }
-    XCTAssertNotNil(host.element("ARCHIVE 済み"))
-    XCTAssertNotNil(host.element("Archive の相談"))
+    try await eventuallyView(host) {
+      host.element("PROVIDER の履歴") == nil
+        && host.element("ARCHIVE 済み") != nil
+        && host.element("Archive の相談") != nil
+    }
     // When
     try await host.press("すべて")
     // Then
-    try await eventuallyView(host) { host.element("PROVIDER の履歴") != nil }
-    XCTAssertNotNil(host.element("ARCHIVE 済み"))
-    XCTAssertNotNil(host.element("Provider の相談"))
+    try await eventuallyView(host) {
+      host.element("PROVIDER の履歴") != nil
+        && host.element("ARCHIVE 済み") != nil
+        && host.element("Provider の相談") != nil
+    }
     await model.stop()
   }
 
@@ -169,19 +174,24 @@ final class SessionHistoryViewTests: IntegrationTestCase {
       ("Archive の相談", "復元", true), ("development-v4", "復元", false), ("Provider の相談", "再開", false),
     ] {
       try await host.press(row)
-      try await eventuallyView(host) { host.element(action) != nil }
-      XCTAssertEqual(
-        elements(named: action, in: host).filter {
-          attribute($0, kAXRoleAttribute) as? String == kAXButtonRole
-        }.count, 1)
-      XCTAssertEqual(host.element("削除") != nil, deletable)
-      XCTAssertNil(host.element(action == "復元" ? "再開" : "復元"))
-      for method in [
+      let methods = [
         "RestoreAgentSession", "RestoreWorkspaceWorkflowExecution",
         "ResumeAgentSessionHistoryCandidate", "DeleteAgentSession",
-      ] {
-        XCTAssertTrue(http.requests(method).isEmpty, method)
-      }
+      ]
+      try await eventuallyView(
+        host,
+        reading: {
+          methods.map { (method: $0, count: http.requests($0).count) }
+        },
+        until: { requests in
+          host.element(action) != nil
+            && elements(named: action, in: host).filter {
+              attribute($0, kAXRoleAttribute) as? String == kAXButtonRole
+            }.count == 1
+            && (host.element("削除") != nil) == deletable
+            && host.element(action == "復元" ? "再開" : "復元") == nil
+            && requests.allSatisfy { $0.count == 0 }
+        })
     }
     await model.stop()
   }
@@ -195,17 +205,27 @@ final class SessionHistoryViewTests: IntegrationTestCase {
     // When
     try await host.press("削除")
     // Then
-    try await eventuallyView(host) { host.element("「Thread 面の見せ方」を削除しますか？") != nil }
-    XCTAssertNotNil(host.element("削除した Session は History から消え、復元できません。"))
-    XCTAssertNotNil(host.element("削除"))
-    XCTAssertNotNil(host.element("キャンセル"))
-    XCTAssertTrue(http.requests("DeleteAgentSession").isEmpty)
+    try await eventuallyView(
+      host, reading: { http.requests("DeleteAgentSession").count },
+      until: {
+        observed in
+        host.element("「Thread 面の見せ方」を削除しますか？") != nil
+          && host.element("削除した Session は History から消え、復元できません。") != nil
+          && host.element("削除") != nil
+          && host.element("キャンセル") != nil
+          && observed == 0
+      })
     // When
     try await host.pressAlertButton("キャンセル")
     // Then
-    try await eventuallyView(host) { host.element("「Thread 面の見せ方」を削除しますか？") == nil }
-    XCTAssertNotNil(host.element("Thread 面の見せ方"))
-    XCTAssertTrue(http.requests("DeleteAgentSession").isEmpty)
+    try await eventuallyView(
+      host, reading: { http.requests("DeleteAgentSession").count },
+      until: {
+        observed in
+        host.element("「Thread 面の見せ方」を削除しますか？") == nil
+          && host.element("Thread 面の見せ方") != nil
+          && observed == 0
+      })
     await model.stop()
   }
 
@@ -223,14 +243,13 @@ final class SessionHistoryViewTests: IntegrationTestCase {
         try await host.pressAlertButton("削除")
       }
       let method = deleting ? "DeleteAgentSession" : "RestoreAgentSession"
-      try await eventually { !http.requests(method).isEmpty }
+      let requests = try await eventually({ http.requests(method) }, until: { !$0.isEmpty })
+      let message = try XCTUnwrap(requests.last?.message)
       if deleting {
-        let request = try Releash_Client_V1_DeleteAgentSessionRequest(
-          serializedBytes: XCTUnwrap(http.requests(method).last?.message))
+        let request = try Releash_Client_V1_DeleteAgentSessionRequest(serializedBytes: message)
         XCTAssertEqual(request.agentSessionID, "archived")
       } else {
-        let request = try Releash_Client_V1_RestoreAgentSessionRequest(
-          serializedBytes: XCTUnwrap(http.requests(method).last?.message))
+        let request = try Releash_Client_V1_RestoreAgentSessionRequest(serializedBytes: message)
         XCTAssertEqual(request.agentSessionID, "archived")
       }
       var payload = Releash_Client_V1_StatePayload()
@@ -280,8 +299,10 @@ final class SessionHistoryViewTests: IntegrationTestCase {
     let host = try await history(model, http: http)
     defer { host.close() }
     // Then
-    try await eventuallyView(host) { host.element("PR 面の CHECKS の並び順を相談したい") != nil }
-    XCTAssertNotNil(host.element("Claude 1a2b3c4d…"))
+    try await eventuallyView(host) {
+      host.element("PR 面の CHECKS の並び順を相談したい") != nil
+        && host.element("Claude 1a2b3c4d…") != nil
+    }
     await model.stop()
   }
 
@@ -299,19 +320,19 @@ final class SessionHistoryViewTests: IntegrationTestCase {
     var previousSubscriptions = http.state.withLock { $0.subscriptions.map(\.subscriptionID) }
     // When
     try await host.setTextField("thread")
-    try await eventually {
-      http.state.withLock { state in
+    try await eventually(
+      { http.state.withLock { $0.subscriptions } },
+      until: { snapshot in
         [
           ("archived-history", ["/repo", "search=thread"]),
           ("session-history", ["/repo", "20", "search=thread"]),
         ].allSatisfy { target, args in
-          state.subscriptions.contains {
+          snapshot.contains {
             $0.target == target && $0.args == args
               && !previousSubscriptions.contains($0.subscriptionID)
           }
         }
-      }
-    }
+      })
     var payload = Releash_Client_V1_StatePayload()
     payload.archivedHistory.items = [archive[0]]
     try http.publish(payload, target: "archived-history", args: ["/repo", "search=thread"])
@@ -321,38 +342,39 @@ final class SessionHistoryViewTests: IntegrationTestCase {
     // Then
     try await eventuallyView(host) {
       host.element("development-v4") == nil && host.element("Push を足したい") == nil
+        && host.element("Thread 面の見せ方") != nil
+        && host.element("Thread の並び順") != nil
+        && elements(named: "1", in: host).contains {
+          attribute($0, kAXRoleAttribute) as? String == kAXStaticTextRole
+        }
     }
-    XCTAssertNotNil(host.element("Thread 面の見せ方"))
-    XCTAssertNotNil(host.element("Thread の並び順"))
-    XCTAssertTrue(
-      elements(named: "1", in: host).contains {
-        attribute($0, kAXRoleAttribute) as? String == kAXStaticTextRole
-      })
     // When
     try await host.press("Provider の履歴")
     // Then
-    try await eventuallyView(host) { host.element("ARCHIVE 済み") == nil }
-    XCTAssertNotNil(host.element("PROVIDER の履歴"))
-    XCTAssertNotNil(host.element("Thread の並び順"))
-    XCTAssertNil(host.element("Push を足したい"))
-    XCTAssertNotNil(host.element("thread"))
+    try await eventuallyView(host) {
+      host.element("ARCHIVE 済み") == nil
+        && host.element("PROVIDER の履歴") != nil
+        && host.element("Thread の並び順") != nil
+        && host.element("Push を足したい") == nil
+        && host.element("thread") != nil
+    }
     // When
     try await host.press("すべて")
     previousSubscriptions = http.state.withLock { $0.subscriptions.map(\.subscriptionID) }
     try await host.setTextField("")
-    try await eventually {
-      http.state.withLock { state in
+    try await eventually(
+      { http.state.withLock { $0.subscriptions } },
+      until: { snapshot in
         [
           ("archived-history", ["/repo"]),
           ("session-history", ["/repo", "20"]),
         ].allSatisfy { target, args in
-          state.subscriptions.contains {
+          snapshot.contains {
             $0.target == target && $0.args == args
               && !previousSubscriptions.contains($0.subscriptionID)
           }
         }
-      }
-    }
+      })
     payload = .init()
     payload.archivedHistory.items = archive
     try http.publish(payload, target: "archived-history", args: ["/repo"])
@@ -362,9 +384,9 @@ final class SessionHistoryViewTests: IntegrationTestCase {
     // Then
     try await eventuallyView(host) {
       host.element("development-v4") != nil && host.element("Push を足したい") != nil
+        && host.element("Thread 面の見せ方") != nil
+        && host.element("Thread の並び順") != nil
     }
-    XCTAssertNotNil(host.element("Thread 面の見せ方"))
-    XCTAssertNotNil(host.element("Thread の並び順"))
     await model.stop()
   }
 
@@ -377,9 +399,12 @@ final class SessionHistoryViewTests: IntegrationTestCase {
     defer { host.close() }
     // When
     try await doubleClickRow("development-v4", in: host)
-    try await eventually { !http.requests("RestoreWorkspaceWorkflowExecution").isEmpty }
+    let recordedRequests = try await eventually(
+      {
+        http.requests("RestoreWorkspaceWorkflowExecution")
+      }, until: { !$0.isEmpty })
     let request = try Releash_Client_V1_RestoreWorkspaceWorkflowExecutionRequest(
-      serializedBytes: XCTUnwrap(http.requests("RestoreWorkspaceWorkflowExecution").last?.message))
+      serializedBytes: XCTUnwrap(recordedRequests.last?.message))
     XCTAssertEqual(request.worktreePath, "/repo")
     XCTAssertEqual(request.executionID, "archived-flow")
     var payload = Releash_Client_V1_StatePayload()
@@ -434,10 +459,11 @@ final class SessionHistoryViewTests: IntegrationTestCase {
         try await host.press("再開する相談")
         try await host.press("再開")
       }
-      try await eventually { !http.requests("ResumeAgentSessionHistoryCandidate").isEmpty }
+      let resumeRequests = try await eventually(
+        { http.requests("ResumeAgentSessionHistoryCandidate") }, until: { !$0.isEmpty })
       let request = try Releash_Client_V1_ResumeAgentSessionHistoryCandidateRequest(
         serializedBytes: XCTUnwrap(
-          http.requests("ResumeAgentSessionHistoryCandidate").last?.message))
+          resumeRequests.last?.message))
       XCTAssertEqual(request.provider, "claude")
       XCTAssertEqual(request.providerSessionID, "provider")
       XCTAssertEqual(request.worktreePath, "/repo")
@@ -471,13 +497,14 @@ final class SessionHistoryViewTests: IntegrationTestCase {
     let host = try await history(model, http: http, archive: archive)
     defer { host.close() }
     // Then
-    try await eventuallyView(host) { host.element("Session B") != nil }
-    let texts = host.texts()
-    let positions = try ["Session A", "Workflow W", "Session B"].map {
-      try XCTUnwrap(texts.firstIndex(of: $0))
+    try await eventuallyView(host) {
+      let texts = host.texts()
+      guard let first = texts.firstIndex(of: "Session A"),
+        let workflow = texts.firstIndex(of: "Workflow W"),
+        let last = texts.firstIndex(of: "Session B")
+      else { return false }
+      return host.element("Session B") != nil && first < workflow && workflow < last
     }
-    XCTAssertLessThan(positions[0], positions[1])
-    XCTAssertLessThan(positions[1], positions[2])
     await model.stop()
   }
 
@@ -576,7 +603,7 @@ final class SessionHistoryViewTests: IntegrationTestCase {
     }
     let model = try await testModel(http)
     model.selectWorktree("/repo")
-    try await eventually { model.layoutLoaded }
+    try await eventually({ model.layoutLoaded }, until: { $0 })
     return (http, model)
   }
 
@@ -588,9 +615,11 @@ final class SessionHistoryViewTests: IntegrationTestCase {
     let host = await ViewHarness(
       SessionHistoryView(model: model, path: "/repo", now: now, calendar: calendar),
       size: NSSize(width: 1024, height: 800))
-    try await eventually {
-      http.state.withLock { $0.subscriptions.contains { $0.target == "archived-history" } }
-    }
+    try await eventually(
+      { http.state.withLock { $0.subscriptions } },
+      until: { snapshot in
+        snapshot.contains { $0.target == "archived-history" }
+      })
     var payload = Releash_Client_V1_StatePayload()
     payload.archivedHistory.items = archive
     try http.publish(payload, target: "archived-history")
@@ -682,11 +711,5 @@ final class SessionHistoryViewTests: IntegrationTestCase {
       return nil
     }
     return value
-  }
-
-  @MainActor private func attribute(named name: String, in host: ViewHarness, key: String) throws
-    -> CFTypeRef?
-  {
-    attribute(try XCTUnwrap(elements(named: name, in: host).first), key)
   }
 }

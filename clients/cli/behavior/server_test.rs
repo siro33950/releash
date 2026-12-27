@@ -1,4 +1,7 @@
 #![cfg(all(unix, feature = "behavior-test"))]
+#[cfg(target_os = "macos")]
+#[path = "../tests/support/wait.rs"]
+mod wait;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -275,25 +278,20 @@ fn test_cli_app内の引数なし実行_symlink経由でも隣のサーバ起動
         }
         assert!(output.is_empty());
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !macos.join("opened-executable").exists() {
-            assert!(
-                Instant::now() < deadline,
-                "app executable was not launched (symlink={through_symlink})"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        let opened = wait::wait_until(
+            deadline,
+            &format!("app executable launched (symlink={through_symlink})"),
+            || std::fs::read_to_string(macos.join("opened-executable")),
+            Result::is_ok,
+        )
+        .expect("read opened executable");
         assert_eq!(
             std::fs::read_to_string(macos.join("started-daemon"))
                 .unwrap()
                 .trim(),
             daemon.to_str().unwrap()
         );
-        assert_eq!(
-            std::fs::read_to_string(macos.join("opened-executable"))
-                .unwrap()
-                .trim(),
-            app_executable.to_str().unwrap()
-        );
+        assert_eq!(opened.trim(), app_executable.to_str().unwrap());
         assert_eq!(
             std::fs::read(macos.join("opened-discovery.json")).unwrap(),
             std::fs::read(&discovery_file).unwrap()

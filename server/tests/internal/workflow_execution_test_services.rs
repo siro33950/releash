@@ -7,14 +7,12 @@ use releashd::test_support::integration::workflow::WorkflowError;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 
 #[derive(Default)]
 pub(crate) struct TestWorktrees {
     pub(crate) calls: StdMutex<Vec<(String, IsolatedWorktree)>>,
     pub(crate) failures: AtomicUsize,
-    pub(crate) creation_barrier: StdMutex<Option<Arc<std::sync::Barrier>>>,
 }
 
 #[async_trait::async_trait]
@@ -36,10 +34,6 @@ impl IsolatedWorktreeService for TestWorktrees {
         parent: &str,
         worktree: &IsolatedWorktree,
     ) -> Result<(), releashd::test_support::integration::workflow::WorkflowError> {
-        let barrier = self.creation_barrier.lock().unwrap().clone();
-        if let Some(barrier) = barrier {
-            barrier.wait();
-        }
         self.calls
             .lock()
             .unwrap()

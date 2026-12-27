@@ -47,7 +47,7 @@ fn test_provider利用可否_四種類の理由を転送文字列へ写す() {
 }
 
 #[test]
-fn test_provider警告_四種類の理由を転送文字列へ写す() {
+fn test_provider警告_起動idとproviderと四種類の理由を転送する() {
     // Given
     let cases = [
         (
@@ -68,38 +68,16 @@ fn test_provider警告_四種類の理由を転送文字列へ写す() {
         ),
     ];
 
-    // When
-    let responses: Vec<_> = cases
-        .iter()
-        .map(|(reason, _)| {
-            ProviderHookHealthWarningResponse::from(ProviderHookHealthWarning {
-                provider: ProviderKind::Codex,
-                launch_id: "launch".into(),
-                reason: *reason,
-            })
-            .reason
-        })
-        .collect();
-    // Then
-    assert_eq!(responses, cases.map(|(_, expected)| expected));
-}
-
-#[test]
-fn test_provider警告_購読用出力にproviderと理由を写す() {
-    // Given
-    let warning = ProviderHookHealthWarning {
-        provider: ProviderKind::Codex,
-        launch_id: "launch".into(),
-        reason: ProviderLifecycleUnavailableReason::LocalApiUnavailable,
-    };
-    // When
-    let output =
-        crate::adaptor::presenter::agent_session::ProviderHookHealthWarningResponse::from(warning);
-    // Then
-    assert_eq!(
-        output.provider,
-        crate::adaptor::presenter::agent_session::ProviderHookHealthProviderResponse::Codex
-    );
-    assert_eq!(output.launch_id, "launch");
-    assert_eq!(output.reason, "local_api_unavailable");
+    for (reason, expected) in cases {
+        // When
+        let output = ProviderHookHealthWarningResponse::from(ProviderHookHealthWarning {
+            provider: ProviderKind::Codex,
+            launch_id: "launch".into(),
+            reason,
+        });
+        // Then
+        assert_eq!(output.provider, ProviderHookHealthProviderResponse::Codex);
+        assert_eq!(output.launch_id, "launch");
+        assert_eq!(output.reason, expected);
+    }
 }

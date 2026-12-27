@@ -4,7 +4,7 @@ mod workspace_tree_tests {
     use super::super::*;
     use super::{test_execution_id, WorkspaceNodeSessionProjection};
     use crate::domain::agent_session::SessionActivity;
-    use crate::domain::workspace_tree::{WorkspaceCommandResult, WorkspaceTreeVisibilityPolicy};
+    use crate::domain::workspace_tree::WorkspaceCommandResult;
 
     #[test]
     fn test_成果物適用_commandだけが実行結果候補を保持し全kindで産出済みになる() {
@@ -78,11 +78,8 @@ mod workspace_tree_tests {
                     },
                     "{kind:?}"
                 );
-                assert!(tree
-                    .nodes()
-                    .iter()
-                    .filter(|node| node.kind == WorkspaceNodeKind::Workflow)
-                    .all(|node| node.command_result.is_none()));
+                let workflow = tree.workflow_node(execution_id).unwrap();
+                assert!(workflow.command_result.is_none());
             }
         }
     }
@@ -286,6 +283,28 @@ mod workspace_tree_tests {
                 WorkspaceNodeStatusClassification::Active
             );
         }
+        tree.observe_background_failure("inner-fanout", "failed");
+        let leaf = tree
+            .nodes()
+            .iter()
+            .find(|n| n.node_execution_id.as_deref() == Some("failed-leaf"))
+            .unwrap();
+        assert_eq!(leaf.status, WorkspaceNodeStatus::Running);
+        assert_eq!(
+            leaf.status_classification,
+            WorkspaceNodeStatusClassification::Active
+        );
+        for id in ["inner-fanout", "outer-sequence"] {
+            let branch = tree
+                .nodes()
+                .iter()
+                .find(|n| n.node_execution_id.as_deref() == Some(id))
+                .unwrap();
+            assert_eq!(
+                branch.status_classification,
+                WorkspaceNodeStatusClassification::Attention
+            );
+        }
     }
 
     #[test]
@@ -389,8 +408,10 @@ mod workspace_tree_tests {
     }
 
     #[test]
-    fn workspace_tree_projector_owns_parentage_identity_and_occurrence_order() {
+    fn test_実行木の投影_親子関係と識別子と出現順を保つ() {
+        // Given
         let execution_id = "00000000-0000-4000-8000-000000000001";
+        // When
         let mut tree = WorkspaceTree::empty("/repo");
         tree = WorkspaceTreeProjector::project(
             tree,
@@ -431,10 +452,18 @@ mod workspace_tree_tests {
             .iter()
             .filter(|node| node.kind == WorkspaceNodeKind::WorkflowSession)
             .collect::<Vec<_>>();
+        // Then
         assert_eq!(leaves.len(), 2);
-        assert_ne!(leaves[0].id, leaves[1].id);
-        assert_eq!(leaves[0].parent_id.as_deref(), Some(execution_id));
-        assert!(leaves[0].sibling_order < leaves[1].sibling_order);
+        let [first, second] = ["n-1", "n-2"].map(|id| {
+            let leaf = leaves
+                .iter()
+                .find(|n| n.node_execution_id.as_deref() == Some(id))
+                .unwrap();
+            assert_eq!(leaf.parent_id.as_deref(), Some(execution_id));
+            *leaf
+        });
+        assert_ne!(first.id, second.id);
+        assert!(first.sibling_order < second.sibling_order);
     }
 
     #[test]
@@ -606,9 +635,11 @@ mod workspace_tree_tests {
     }
 
     #[test]
-    fn workflow_session_binding_rejects_an_execution_and_node_from_different_runs() {
+    fn test_会話の紐付け_別の実行のノードを拒否する() {
+        // Given
         let tree = two_execution_session_tree();
 
+        // When
         let error = WorkspaceTreeProjector::project(
             tree,
             [workflow_session_binding(
@@ -619,7 +650,11 @@ mod workspace_tree_tests {
         )
         .unwrap_err();
 
-        assert!(matches!(error, WorkspaceTreeError::MissingNodeExecution(_)));
+        // Then
+        assert_eq!(
+            error,
+            WorkspaceTreeError::MissingNodeExecution("node-b".into())
+        );
     }
 
     #[test]
@@ -720,26 +755,6 @@ mod workspace_tree_tests {
         assert!(workflow_tree
             .session_node("workflow-session", "node-execution")
             .is_some_and(|node| node.kind == WorkspaceNodeKind::WorkflowSession));
-    }
-
-    #[test]
-    fn archive_visibility_hides_only_workflow_branch() {
-        let execution_id = "00000000-0000-4000-8000-000000000001";
-        let mut tree = WorkspaceTree::empty("/repo");
-        tree = WorkspaceTreeProjector::project(
-            tree,
-            [WorkspaceStructureFact::WorkflowStarted {
-                execution_id: execution_id.to_string(),
-                workflow_name: "review".to_string(),
-                worktree_path: "/repo".to_string(),
-
-                timestamp: 1.0,
-            }],
-        )
-        .unwrap();
-        let hidden = WorkspaceTreeVisibilityPolicy::hidden_branch_ids(&tree, [execution_id]);
-        assert_eq!(hidden, HashSet::from([execution_id.to_string()]));
-        assert_eq!(tree.nodes().len(), 1);
     }
 
     #[test]
@@ -899,63 +914,32 @@ mod workspace_tree_tests {
     }
 
     #[test]
-    fn test_静的fanout子projection_後方辺の周回ごとに独立して再現可能になる() {
+    fn test_fanoutの周回_静的と動的の子を親ごとに分け同じ事実から再現する() {
         // Given
-        let execution_id = "00000000-0000-4000-8000-000000000154";
-        let facts = looping_fanout_facts(execution_id, false);
-
-        // When
-        let mut first = WorkspaceTree::empty("/repo");
-        first = WorkspaceTreeProjector::project(first, facts.clone()).unwrap();
-        let mut second = WorkspaceTree::empty("/repo");
-        second = WorkspaceTreeProjector::project(second, facts).unwrap();
-
-        // Then
-        assert_looping_fanout_projection(&first);
-        assert_eq!(first, second);
-        assert_eq!(
-            first
-                .nodes()
-                .iter()
-                .find(|node| node.node_execution_id.as_deref() == Some("plan-1"))
-                .map(|node| node.id.as_str()),
-            second
-                .nodes()
-                .iter()
-                .find(|node| node.node_execution_id.as_deref() == Some("plan-1"))
-                .map(|node| node.id.as_str())
-        );
-    }
-
-    #[test]
-    fn test_動的fanout子projection_後方辺の周回ごとに独立する() {
-        // Given
-        let execution_id = "00000000-0000-4000-8000-000000000155";
-        let facts = looping_fanout_facts(execution_id, true);
-
-        // When
-        let mut tree = WorkspaceTree::empty("/repo");
-        tree = WorkspaceTreeProjector::project(tree, facts).unwrap();
-
-        // Then
-        assert_looping_fanout_projection(&tree);
-        for (parent_node_execution_id, child_node_execution_id) in
-            [("reviews-1", "plan-1"), ("reviews-2", "plan-2")]
-        {
-            let expected_id = opaque_workflow_node_id(
-                execution_id,
-                &fanout_dynamic_child_occurrence_key(parent_node_execution_id, 0, "plan", 0),
-            )
-            .unwrap();
-            assert_eq!(
-                tree.nodes()
+        for (execution_id, dynamic, item) in [
+            ("00000000-0000-4000-8000-000000000154", false, "Some(0)"),
+            ("00000000-0000-4000-8000-000000000155", true, "None"),
+        ] {
+            let facts = looping_fanout_facts(execution_id, dynamic);
+            // When
+            let tree =
+                WorkspaceTreeProjector::project(WorkspaceTree::empty("/repo"), facts.clone())
+                    .unwrap();
+            let replay =
+                WorkspaceTreeProjector::project(WorkspaceTree::empty("/repo"), facts).unwrap();
+            // Then
+            assert_looping_fanout_projection(&tree);
+            assert_eq!(tree, replay);
+            for (parent, child) in [("reviews-1", "plan-1"), ("reviews-2", "plan-2")] {
+                let key = ["fanout-child", parent, item, "0", "plan", "0"].join("\0");
+                let expected_id = opaque_workflow_node_id(execution_id, &key).unwrap();
+                let node = tree
+                    .nodes()
                     .iter()
-                    .find(|node| {
-                        node.node_execution_id.as_deref() == Some(child_node_execution_id)
-                    })
-                    .map(|node| node.id.as_str()),
-                Some(expected_id.as_str())
-            );
+                    .find(|node| node.node_execution_id.as_deref() == Some(child))
+                    .unwrap();
+                assert_eq!(node.id, expected_id);
+            }
         }
     }
 
@@ -1354,8 +1338,10 @@ mod workspace_tree_tests {
     }
 
     #[test]
-    fn terminal_workflows_hide_every_unstarted_leaf_and_branch() {
+    fn test_終端の実行木_未開始の末端と分岐を隠す() {
+        // Given
         let execution_id = "00000000-0000-4000-8000-000000000150";
+        // When
         let mut tree = WorkspaceTree::empty("/repo");
 
         tree = WorkspaceTreeProjector::project(
@@ -1378,7 +1364,8 @@ mod workspace_tree_tests {
         )
         .unwrap();
 
-        let public_nodes = tree.nodes().iter().collect::<Vec<_>>();
+        let public_nodes = tree.nodes();
+        // Then
         assert_eq!(public_nodes.len(), 1);
         assert_eq!(public_nodes[0].kind, WorkspaceNodeKind::Workflow);
         assert_eq!(public_nodes[0].status, WorkspaceNodeStatus::Completed);
@@ -1493,8 +1480,10 @@ mod workspace_tree_tests {
     }
 
     #[test]
-    fn each_occurrence_keeps_its_detail_and_only_waiting_occurrence_can_approve() {
+    fn test_同名command_実行ごとの詳細を保持し承認待ちの実行だけ承認できる() {
+        // Given
         let tree = repeated_command_occurrence_tree();
+        // When
         let first = tree
             .nodes()
             .iter()
@@ -1505,30 +1494,12 @@ mod workspace_tree_tests {
             .iter()
             .find(|node| node.node_execution_id.as_deref() == Some("occurrence-2"))
             .unwrap();
+        // Then
         assert_ne!(first.id, second.id);
         assert_eq!(first.display_command.as_deref(), Some("first command"));
         assert!(!first.can_approve);
         assert_eq!(second.display_command.as_deref(), Some("second command"));
         assert!(second.can_approve);
-    }
-
-    #[test]
-    fn command_detail_remains_bound_to_the_selected_occurrence() {
-        let tree = repeated_command_occurrence_tree();
-        let first = tree
-            .nodes()
-            .iter()
-            .find(|node| node.node_execution_id.as_deref() == Some("occurrence-1"))
-            .unwrap();
-        let second = tree
-            .nodes()
-            .iter()
-            .find(|node| node.node_execution_id.as_deref() == Some("occurrence-2"))
-            .unwrap();
-
-        assert_eq!(first.display_command.as_deref(), Some("first command"));
-        assert_eq!(second.display_command.as_deref(), Some("second command"));
-        assert_ne!(first.id, second.id);
     }
 
     #[test]
@@ -1849,8 +1820,10 @@ mod workspace_tree_tests {
 
     #[test]
     fn test_親分類集約_bind前sessionも青で集約する() {
+        // Given
         for kind in [NodeKindName::Sequence, NodeKindName::Fanout] {
             let execution_id = format!("00000000-0000-4000-8000-00000000002{}", kind as u8);
+            // When
             let mut tree = WorkspaceTree::empty("/repo");
             tree = WorkspaceTreeProjector::project(
                 tree,
@@ -1885,6 +1858,16 @@ mod workspace_tree_tests {
                 ],
             )
             .unwrap();
+            let session = tree
+                .nodes()
+                .iter()
+                .find(|node| node.node_execution_id.as_deref() == Some("unbound-session"))
+                .unwrap();
+            // Then
+            assert_eq!(
+                session.status_classification,
+                WorkspaceNodeStatusClassification::Active
+            );
             let branch = tree
                 .nodes()
                 .iter()

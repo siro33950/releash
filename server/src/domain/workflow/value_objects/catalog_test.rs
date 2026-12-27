@@ -33,8 +33,16 @@ fn test_目録_重複した利用者定義で同梱定義を隠し指定時は�
     assert!(duplicate.readable_file().is_none());
     let errors = duplicate.diagnostics();
     assert_eq!(errors.len(), 2);
-    for (error, file) in errors.iter().zip(duplicate.files()) {
-        assert_eq!(error.file.as_ref(), Some(file.file()));
+    for name in ["b.lua", "b.yml"] {
+        let file = user.child(name).unwrap();
+        assert!(duplicate
+            .files()
+            .iter()
+            .any(|candidate| candidate.file() == &file));
+        let error = errors
+            .iter()
+            .find(|error| error.file.as_ref() == Some(&file))
+            .unwrap();
         assert_eq!(error.code, "WFS006");
         assert_eq!(error.message, "workflow name 'b' is duplicated");
     }

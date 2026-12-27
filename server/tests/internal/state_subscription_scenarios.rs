@@ -78,17 +78,23 @@ pub async fn test_review_threads購読_comment操作で再配信し最後の停�
         String::new(),
     );
     let mut stream = Box::pin(usecase.open("client".into()).unwrap());
-    stream.next().await;
+    next_event(&mut stream, "review-threads initial event, no events yet").await;
     let target = SubscriptionTarget::from_parts("review-threads", &[&fixture.path, "head"])
         .unwrap()
         .to_string();
     // When
     start_read(&usecase, "client", &target).await.unwrap();
     // Then
+    let mut stream = stream.filter(|event| {
+        std::future::ready(!matches!(
+            event,
+            StateSubscriptionEvent::Bookmark | StateSubscriptionEvent::Item(_, Event::Bookmark(_))
+        ))
+    });
     assert!(
-        matches!(stream.next().await, Some(StateSubscriptionEvent::Item(_, Event::Snapshot(_, value))) if same(&value, StateValue::ThreadExcerpts(vec![])))
+        matches!(next_event(&mut stream, "review-threads snapshot after subscription, no snapshot yet").await, Some(StateSubscriptionEvent::Item(_, Event::Snapshot(_, value))) if same(&value, StateValue::ThreadExcerpts(vec![])))
     );
-    stream.next().await;
+
     let requirement = WatchRequirement::Files(
         fixture
             .reads
@@ -117,7 +123,7 @@ pub async fn test_review_threads購読_comment操作で再配信し最後の停�
         )
         .unwrap();
     assert!(
-        matches!(stream.next().await, Some(StateSubscriptionEvent::Item(_, Event::Change(_, _, value))) if same(&value, StateValue::ThreadExcerpts(vec![(thread, Ok(vec![]))])))
+        matches!(next_event(&mut stream, "review-threads change after creation, last snapshot empty").await, Some(StateSubscriptionEvent::Item(_, Event::Change(_, _, value))) if same(&value, StateValue::ThreadExcerpts(vec![(thread, Ok(vec![]))])))
     );
     stop_read(&usecase, "client", &target).await.unwrap();
     assert!(usecase.test_watches().is_empty());
@@ -139,13 +145,13 @@ pub async fn test_ファイルthread購読_作成した行の側を変更配信�
         String::new(),
     );
     let mut stream = Box::pin(usecase.open("client".into()).unwrap());
-    stream.next().await;
+    next_event(&mut stream, "file threads initial event, no events yet").await;
     let target = SubscriptionTarget::FileThreads("repository".into(), "file.rs".into()).to_string();
     start_read(&usecase, "client", &target).await.unwrap();
     assert!(
-        matches!(stream.next().await, Some(StateSubscriptionEvent::Item(_, Event::Snapshot(_, value))) if same(&value, StateValue::FileThreads(vec![])))
+        matches!(next_event(&mut stream, "file threads snapshot after subscription, no snapshot yet").await, Some(StateSubscriptionEvent::Item(_, Event::Snapshot(_, value))) if same(&value, StateValue::FileThreads(vec![])))
     );
-    stream.next().await;
+    next_event(&mut stream, "file threads bookmark after empty snapshot").await;
     // When
     let thread = fixture
         .reads
@@ -167,14 +173,23 @@ pub async fn test_ファイルthread購読_作成した行の側を変更配信�
         .unwrap();
     // Then
     assert!(
-        matches!(stream.next().await, Some(StateSubscriptionEvent::Item(_, Event::Change(_, _, value))) if same(&value, StateValue::FileThreads(vec![thread.clone().into()])))
+        matches!(next_event(&mut stream, "file threads change after creation, last snapshot empty").await, Some(StateSubscriptionEvent::Item(_, Event::Change(_, _, value))) if same(&value, StateValue::FileThreads(vec![thread.clone().into()])))
     );
     stop_read(&usecase, "client", &target).await.unwrap();
     // When
     start_read(&usecase, "client", &target).await.unwrap();
     // Then
     assert!(
-        matches!(stream.next().await, Some(StateSubscriptionEvent::Item(_, Event::Snapshot(_, value))) if same(&value, StateValue::FileThreads(vec![thread.into()])))
+        matches!(next_event(&mut stream, "file threads snapshot after resubscription, last event was creation").await, Some(StateSubscriptionEvent::Item(_, Event::Snapshot(_, value))) if same(&value, StateValue::FileThreads(vec![thread.into()])))
     );
     stop_read(&usecase, "client", &target).await.unwrap();
+}
+
+async fn next_event<S: futures_util::Stream + Unpin>(
+    stream: &mut S,
+    condition: &str,
+) -> Option<S::Item> {
+    tokio::time::timeout(std::time::Duration::from_secs(30), stream.next())
+        .await
+        .expect(condition)
 }

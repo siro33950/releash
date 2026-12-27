@@ -18,7 +18,7 @@ fn usecase(
 }
 
 #[tokio::test(start_paused = true)]
-async fn test_providerタイトル入口_一覧のやり直さない失敗で周期を終える() {
+async fn test_providerタイトル入口_一覧の一時失敗は次の周期を待たずに再試行する() {
     // Given
     let repository = Arc::new(RecordingRepository::new(vec![session(
         "queued",
@@ -33,7 +33,7 @@ async fn test_providerタイトル入口_一覧のやり直さない失敗で周
     tokio::time::timeout(
         std::time::Duration::from_secs(1),
         run(
-            retrying.clone(),
+            retrying,
             usecase(repository.clone(), gateway, notifier),
             Box::pin(
                 crate::infrastructure::timer::ticks(std::time::Duration::from_secs(20)).take(3),
@@ -65,12 +65,12 @@ async fn test_providerタイトル入口_やり直さない失敗の対象は次
     let (retrying, store) = crate::test_support::retry::test_retrying_with_store();
     // When
     run(
-        retrying.clone(),
+        retrying,
         usecase(repository.clone(), gateway.clone(), notifier),
         Box::pin(crate::infrastructure::timer::ticks(std::time::Duration::from_secs(20)).take(3)),
     )
     .await;
-    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    gateway.wait_for_reads("provider-fine", 3).await;
     // Then
     assert_eq!(repository.list_calls.load(Ordering::SeqCst), 3);
     assert_eq!(gateway.read_count("provider-broken"), 1);
@@ -81,7 +81,7 @@ async fn test_providerタイトル入口_やり直さない失敗の対象は次
 use crate::domain::agent_session::repository::AgentSessionRepositoryError;
 #[tokio::test(start_paused = true)]
 async fn test_provider_title入口_開始の一時失敗と対象の分類別再試行を行う() {
-    use std::sync::atomic::Ordering;
+    // Given
     for failure in [
         AgentSessionRepositoryError::Unavailable,
         AgentSessionRepositoryError::Conflict,
@@ -104,18 +104,24 @@ async fn test_provider_title入口_開始の一時失敗と対象の分類別再
             notifier.subscriptions.clone(),
         ));
         let (retrying, store) = crate::test_support::retry::test_retrying_with_store();
-        let _run = tokio::spawn(crate::adaptor::controller::provider_session_title::run(
-            retrying.clone(),
-            usecase,
-            Box::pin(futures_util::stream::iter([()])),
-        ));
-        tokio::time::timeout(std::time::Duration::from_secs(1), async {
-            while notifier.worktrees.lock().unwrap().is_empty() {
-                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-            }
-        })
-        .await
-        .unwrap();
+        let mut changes = notifier.subscriptions.changes();
+        // When
+        run(retrying, usecase, futures_util::stream::iter([()])).await;
+        let change = tokio::time::timeout(std::time::Duration::from_secs(1), changes.recv())
+            .await
+            .unwrap_or_else(|_| {
+                panic!(
+                    "queued の保存通知を待機中に期限切れ: 保存済み={:?}, 読取回数={}",
+                    repository.saved_titles.lock().unwrap(),
+                    gateway.read_count("provider-queued")
+                )
+            })
+            .unwrap();
+        // Then
+        assert_eq!(
+            change,
+            crate::usecase::state_subscription::StateChangeSource::Worktree("/repo/queued".into())
+        );
         assert_eq!(repository.list_calls.load(Ordering::SeqCst), 3);
         let expected_reads = if failure == AgentSessionRepositoryError::Conflict {
             3
@@ -128,4 +134,60 @@ async fn test_provider_title入口_開始の一時失敗と対象の分類別再
         let records = store.records("queued");
         assert!(records.is_empty());
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_provider_session_title_ingestion_読み取り失敗で他sessionの処理を止めない() {
+    // Given
+    use crate::domain::agent_session::ProviderSessionTitleGatewayError;
+    let repository = Arc::new(RecordingRepository::new(vec![
+        session("failed", "provider-failed", None),
+        session("continued", "provider-continued", None),
+    ]));
+    let gateway = Arc::new(FixedTitleGateway::new([
+        (
+            "provider-failed",
+            Err(ProviderSessionTitleGatewayError::Technical(
+                crate::domain::failure::TechnicalFailure {
+                    nature: crate::domain::failure::TechnicalFailureNature::Transient,
+                    message: "unavailable".into(),
+                },
+            )),
+        ),
+        ("provider-continued", Ok(Some("Available title"))),
+    ]));
+    let notifier = Arc::new(RecordingNotifier::default());
+    let (retrying, _) = crate::test_support::retry::test_retrying_with_store();
+    let mut changes = notifier.subscriptions.changes();
+    // When
+    run(
+        retrying,
+        usecase(repository.clone(), gateway.clone(), notifier.clone()),
+        futures_util::stream::iter([()]),
+    )
+    .await;
+    gateway.wait_for_reads("provider-failed", 1).await;
+    let change = tokio::time::timeout(std::time::Duration::from_secs(1), changes.recv())
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "continued の保存通知を待機中に期限切れ: 保存済み={:?}, 読取回数={}",
+                repository.saved_titles.lock().unwrap(),
+                gateway.read_count("provider-continued")
+            )
+        })
+        .unwrap();
+    // Then
+    assert_eq!(
+        change,
+        crate::usecase::state_subscription::StateChangeSource::Worktree("/repo/continued".into())
+    );
+    assert_eq!(
+        repository.saved_titles.lock().unwrap().as_slice(),
+        &[("continued".to_string(), "Available title".to_string())]
+    );
+    assert_eq!(
+        notifier.worktrees.lock().unwrap().as_slice(),
+        &["/repo/continued".to_string()]
+    );
 }

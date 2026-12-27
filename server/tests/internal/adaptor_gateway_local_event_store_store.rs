@@ -164,7 +164,11 @@ pub async fn test_書込待ち_writer停滞中も同じruntimeの読取が完了
     )
     .await;
     // Then
-    assert_eq!(read.unwrap().unwrap(), 42);
+    assert_eq!(
+        read.expect("waiting for a reader while writer is stalled, query still pending")
+            .unwrap(),
+        42
+    );
     assert!(futures_util::poll!(append.as_mut()).is_pending());
     stall.release();
     assert_eq!(append.await.unwrap(), 1);
@@ -522,7 +526,6 @@ pub async fn test_書込待ち_期限と取り消しで待ちを終えても受�
     use releashd::test_support::integration::platform::OperationContext;
     use releashd::test_support::integration::transport::ConnectFailure;
     use std::time::Duration;
-    use std::time::Instant;
     for expire in [false, true] {
         // Given
         let directory = tempfile::tempdir().unwrap();
@@ -533,10 +536,14 @@ pub async fn test_書込待ち_期限と取り消しで待ちを終えても受�
         .unwrap();
         let stall = store.fault_injector().arm_node_event_append_stall();
         let token = tokio_util::sync::CancellationToken::new();
+        tokio::time::pause();
+        let start = tokio::time::Instant::now().into_std();
+        let clock = Arc::new(parking_lot::Mutex::new(start));
         let context = OperationContext::new(
-            expire.then(|| Deadline::new(Instant::now() + Duration::from_millis(30))),
+            expire.then(|| Deadline::new(start + Duration::from_millis(30))),
             std::sync::Arc::new(token.clone()),
-        );
+        )
+        .with_test_clock(clock.clone());
         let append = releashd::test_support::integration::platform::scope(
             context,
             store.append_node_event(fact_row(), None),
@@ -545,12 +552,16 @@ pub async fn test_書込待ち_期限と取り消しで待ちを終えても受�
         assert!(futures_util::poll!(&mut append).is_pending());
         stall.wait_until_arrived();
         // When
-        if !expire {
+        if expire {
+            *clock.lock() = start + Duration::from_millis(30);
+            tokio::time::advance(Duration::from_millis(30)).await;
+        } else {
             token.cancel();
         }
+        tokio::time::resume();
         let error = tokio::time::timeout(Duration::from_secs(2), append)
             .await
-            .unwrap()
+            .expect("waiting for caller to stop, writer has accepted the append and is stalled")
             .unwrap_err();
         // Then
         assert_eq!(
@@ -594,15 +605,33 @@ pub fn test_起動時分類_db競合を呼出期限で打ち切り既存の資�
         )
         .unwrap();
     let started = Instant::now();
+    let deadline = started + Duration::from_millis(100);
+    let clock = Arc::new(parking_lot::Mutex::new(started));
     let context = OperationContext::default()
-        .with_deadline(Deadline::new(started + Duration::from_millis(100)));
+        .with_deadline(Deadline::new(deadline))
+        .with_test_clock(clock.clone());
+    let limiter = Arc::new(releashd::test_support::integration::platform::RetryLimiter::new());
     // When
-    let result = releashd::test_support::integration::platform::sync_scope(context, || {
-        releashd::test_support::integration::persistence::classify_existing_database(
-            &layout,
-            &path,
-            Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
-        )
+    let result = std::thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            releashd::test_support::integration::platform::sync_scope(context, || {
+                releashd::test_support::integration::persistence::classify_existing_database(
+                    &layout,
+                    &path,
+                    limiter.clone(),
+                )
+            })
+        });
+        while !limiter.test_retry_started() {
+            if worker.is_finished() || started.elapsed() >= Duration::from_secs(1) {
+                *clock.lock() = deadline;
+                panic!("waiting for SQLite retry during classification, no retry observed, worker finished={}",worker.is_finished());
+            }
+            std::thread::yield_now();
+        }
+        assert!(!worker.is_finished());
+        *clock.lock() = deadline;
+        worker.join().unwrap()
     });
     // Then
     assert!(
@@ -617,7 +646,19 @@ pub fn test_起動時分類_db競合を呼出期限で打ち切り既存の資�
         ),
         "{result:?}"
     );
-    assert!(started.elapsed() >= Duration::from_millis(100));
-    assert!(started.elapsed() < Duration::from_secs(1));
 }
-pub(crate) mod startup_error_classification_tests {}
+
+#[tokio::test]
+pub async fn test_ストアの初期化_保存先が通常ファイルなら失敗する() {
+    // Given
+    let dir = tempfile::TempDir::new().unwrap();
+    let app_data_file = dir.path().join("app-data");
+    std::fs::write(&app_data_file, "not a directory").unwrap();
+    // When
+    let result = LocalEventStore::open(LocalEventStoreConfig::production(
+        app_data_file,
+        std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::default()),
+    ));
+    // Then
+    assert!(result.is_err());
+}

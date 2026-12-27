@@ -25,15 +25,14 @@ final class TerminalSessionTests: IntegrationTestCase {
       XCTAssertTrue(session.screen.registeredDraggedTypes.contains(.fileURL))
       XCTAssertEqual(session.screen.draggingEntered(drag), [])
       XCTAssertFalse(session.screen.performDragOperation(drag))
-      try await eventually { session.hasForegroundProcess != nil }
+      try await eventually({ session.hasForegroundProcess }, until: { $0 != nil })
       XCTAssertEqual(session.screen.draggingEntered(drag), .copy)
       XCTAssertTrue(session.screen.prepareForDragOperation(drag))
       XCTAssertTrue(session.screen.performDragOperation(drag))
-      try await eventually {
-        http.requests("WritePathsToTerminalSurface").count == (agent ? 2 : 1)
-      }
+      let pathRequests = try await eventually(
+        { http.requests("WritePathsToTerminalSurface") }, until: { $0.count == (agent ? 2 : 1) })
       let request = try Releash_Client_V1_WritePathsToTerminalSurfaceRequest(
-        serializedBytes: XCTUnwrap(http.requests("WritePathsToTerminalSurface").last?.message))
+        serializedBytes: XCTUnwrap(pathRequests.last?.message))
       XCTAssertEqual(request.owner, session.owner)
       XCTAssertEqual(request.paths.items, urls.map(\.path))
       var exit = Releash_Client_V1_TerminalEvent()
@@ -89,7 +88,11 @@ final class TerminalSessionTests: IntegrationTestCase {
     let model = try await testModel(http)
     let first = model.terminal(path: "/repo", id: "first")
     let second = model.terminal(path: "/repo", id: "second")
-    try await eventually { first.hasForegroundProcess != nil && second.hasForegroundProcess != nil }
+    try await eventually(
+      { (first.hasForegroundProcess, second.hasForegroundProcess) },
+      until: {
+        $0.0 != nil && $0.1 != nil
+      })
     var event = Releash_Client_V1_TerminalEvent()
     event.snapshot.cols = 100
     event.snapshot.rows = 30
@@ -101,19 +104,21 @@ final class TerminalSessionTests: IntegrationTestCase {
     XCTAssertFalse(
       (second.screen.accessibilityValue() as? String)?.contains("saved output") == true)
     first.input("before\r")
-    try await eventually { http.requests("WriteTerminalSurface").count == 1 }
+    try await eventually({ http.requests("WriteTerminalSurface").count }, until: { $0 == 1 })
     first.receive(event)
     first.input("same attachment\r")
-    try await eventually { http.requests("WriteTerminalSurface").count == 2 }
+    let initialWrites = try await eventually(
+      { http.requests("WriteTerminalSurface") }, until: { $0.count == 2 })
     let resynchronized = try Releash_Client_V1_WriteTerminalSurfaceRequest(
-      serializedBytes: http.requests("WriteTerminalSurface").last?.message ?? Data())
+      serializedBytes: initialWrites.last?.message ?? Data())
     XCTAssertEqual(resynchronized.sequence, 1)
     first.disconnect()
     first.input("after\r")
     first.receive(event)
-    try await eventually { http.requests("WriteTerminalSurface").count == 3 }
+    let laterWrites = try await eventually(
+      { http.requests("WriteTerminalSurface") }, until: { $0.count == 3 })
     let last = try Releash_Client_V1_WriteTerminalSurfaceRequest(
-      serializedBytes: http.requests("WriteTerminalSurface").last?.message ?? Data())
+      serializedBytes: laterWrites.last?.message ?? Data())
     XCTAssertEqual(last.sequence, 0)
     XCTAssertEqual(last.data, "after\r")
     first.clear()
@@ -146,14 +151,13 @@ final class TerminalSessionTests: IntegrationTestCase {
       ))
     model.selectedWorktree = "/repo/new"
     model.layoutLoaded = false
-    let host = NSHostingView(rootView: WorkspacePaneView(model: model))
-    host.frame = NSRect(x: 0, y: 0, width: 720, height: 480)
-    host.layoutSubtreeIfNeeded()
-    await Task.yield()
+    let host = await ViewHarness(
+      WorkspacePaneView(model: model), size: NSSize(width: 720, height: 480))
+    defer { host.close() }
+    try await eventuallyView(host) { host.element("Terminal 1") != nil }
     XCTAssertTrue(http.requests("GetOrSpawnTerminalSurface").isEmpty)
     model.layoutLoaded = true
-    host.layoutSubtreeIfNeeded()
-    try await eventually { http.requests("GetOrSpawnTerminalSurface").count == 1 }
+    try await eventually({ http.requests("GetOrSpawnTerminalSurface").count }, until: { $0 == 1 })
     model.terminal(path: "/repo/new", id: "old-terminal").stop()
     await model.stop()
   }
@@ -180,29 +184,36 @@ final class TerminalSessionTests: IntegrationTestCase {
     let model = try await testModel(http)
     let session = model.terminal(path: "/repo", id: "recover")
     session.screen.resize(cols: 80, rows: 24)
-    try await eventually { session.hasForegroundProcess != nil }
+    try await eventually({ session.hasForegroundProcess }, until: { $0 != nil })
     let previous = try XCTUnwrap(model.terminalAttachment(path: "/repo", id: "recover"))
     session.input("before\r")
-    try await eventually { http.requests("WriteTerminalSurface").count == 1 }
+    try await eventually({ http.requests("WriteTerminalSurface").count }, until: { $0 == 1 })
     let stream = http.state.withLock { storage in
       storage.terminalReplay = "output while disconnected"
       return storage.streams.last!
     }
     stream.receiveClose(
       .unavailable, [:], ConnectError(code: .unavailable, message: "disconnected"))
-    try await eventually { model.reconnecting }
+    try await eventually({ model.reconnecting }, until: { $0 })
     session.input("after\r")
-    try await eventually {
-      model.terminalAttachment(path: "/repo", id: "recover") != previous
-        && session.hasForegroundProcess != nil && !model.reconnecting
-        && http.requests("WriteTerminalSurface").count == 2
-    }
-    let current = try XCTUnwrap(model.terminalAttachment(path: "/repo", id: "recover"))
+    let (observedAttachment, _, _, writes, output) = try await eventually(
+      {
+        (
+          model.terminalAttachment(path: "/repo", id: "recover"), session.hasForegroundProcess,
+          model.reconnecting, http.requests("WriteTerminalSurface"),
+          session.screen.accessibilityValue() as? String
+        )
+      },
+      until: {
+        $0.0 != previous && $0.1 != nil && !$0.2 && $0.3.count == 2
+          && $0.4?.contains("output while disconnected") == true
+      })
+    let current = try XCTUnwrap(observedAttachment)
     XCTAssertTrue(
-      (session.screen.accessibilityValue() as? String)?.contains("output while disconnected")
+      output?.contains("output while disconnected")
         == true)
     let write = try Releash_Client_V1_WriteTerminalSurfaceRequest(
-      serializedBytes: http.requests("WriteTerminalSurface").last?.message ?? Data())
+      serializedBytes: writes.last?.message ?? Data())
     XCTAssertEqual(write.attachmentID, current)
     XCTAssertEqual(write.sequence, 0)
     XCTAssertEqual(write.data, "after\r")
@@ -217,17 +228,27 @@ final class TerminalSessionTests: IntegrationTestCase {
     fresh.subscriptionID = current
     fresh.change.payload.terminal.output.data = String(repeating: "x", count: 5000)
     try TestHTTPClient.send(fresh, on: http.state.withLock { $0.streams.last! })
-    try await eventually { http.requests("ReportTerminalProcessed").count == 1 }
+    let (reports, staleOutput, cwd, foreground, subscriptionCount) = try await eventually(
+      {
+        (
+          http.requests("ReportTerminalProcessed"),
+          (session.screen.accessibilityValue() as? String)?.contains("stale output") == true,
+          session.cwd, session.hasForegroundProcess,
+          http.state.withLock {
+            $0.subscriptions.filter { $0.target == "workspace-terminal" }.count
+          }
+        )
+      }, until: { $0.0.count == 1 })
     XCTAssertFalse(
-      (session.screen.accessibilityValue() as? String)?.contains("stale output") == true)
-    XCTAssertEqual(session.cwd, "/repo")
-    XCTAssertEqual(session.hasForegroundProcess, false)
+      staleOutput)
+    XCTAssertEqual(cwd, "/repo")
+    XCTAssertEqual(foreground, false)
     let report = try Releash_Client_V1_ReportTerminalProcessedRequest(
-      serializedBytes: http.requests("ReportTerminalProcessed").last?.message ?? Data())
+      serializedBytes: reports.last?.message ?? Data())
     XCTAssertEqual(report.subscriptionID, current)
     XCTAssertEqual(report.units, 5000)
     XCTAssertEqual(
-      http.state.withLock { $0.subscriptions.filter { $0.target == "workspace-terminal" }.count }, 2
+      subscriptionCount, 2
     )
     session.stop()
     await model.stop()
@@ -237,7 +258,7 @@ final class TerminalSessionTests: IntegrationTestCase {
     let http = TestHTTPClient()
     let model = try await testModel(http)
     let session = model.terminal(path: "/repo", id: "size")
-    try await eventually { session.hasForegroundProcess != nil }
+    try await eventually({ session.hasForegroundProcess }, until: { $0 != nil })
     var event = Releash_Client_V1_TerminalEvent()
     event.resize.cols = 90
     event.resize.rows = 25

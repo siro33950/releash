@@ -25,40 +25,33 @@ fn test_計測の包み_有効時だけ成功と失敗を記録し結果を保�
 }
 
 #[tokio::test]
-async fn test_非同期計測_完了結果を一度だけ観測する() {
-    let mut count = 0;
-    let result: Result<(), &str> = observe_result_async(async { Err("failure") }, |result, _| {
-        assert_eq!(*result, Err("failure"));
-        count += 1;
-    })
-    .await;
-    assert_eq!(result, Err("failure"));
-    assert_eq!(count, 1);
-}
-
-#[tokio::test]
-async fn test_診断の包み_未解決の理由と処理失敗を一緒に観測し結果を保持する() {
+async fn test_非同期計測_失敗や未解決の理由を含む完了結果を一度だけ観測する() {
     // Given
-    let outcome = (
+    async fn assert_observed<T: std::fmt::Debug + PartialEq + Clone>(outcome: T) {
+        let mut count = 0;
+        // When
+        let result = observe_result_async(async { outcome.clone() }, |value, _| {
+            assert_eq!(value, &outcome);
+            count += 1;
+        })
+        .await;
+        // Then
+        assert_eq!(result, outcome);
+        assert_eq!(count, 1);
+    }
+    assert_observed(Err::<(), _>("failure")).await;
+    assert_observed((
         vec![("/repo", "worktrees unavailable")],
         Err::<(), _>("migration failed"),
-    );
-    let mut observed = None;
-    // When
-    let result = observe_result_async(async { outcome.clone() }, |result, _| {
-        observed = Some(result.clone());
-    })
+    ))
     .await;
-    // Then
-    assert_eq!(result, outcome);
-    assert_eq!(observed, Some(outcome));
 }
 
 #[tokio::test]
 async fn test_警告の包み_対象の失敗だけ識別子と原因を一度記録し結果をそのまま返す() {
     // Given
     crate::test_support::install_capturing_logger();
-    let id = "telemetry-warning-test";
+    let id = &format!("telemetry-warning-{}", uuid::Uuid::new_v4());
     let should_warn = |cause: &&str| *cause == "cause";
     let failure = Err::<(), _>("cause");
     let skipped = Err::<(), _>("skipped");

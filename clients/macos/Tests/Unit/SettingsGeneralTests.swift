@@ -25,28 +25,31 @@ final class SettingsGeneralTests: XCTestCase {
     state.subscribe(model)
     state.subscribe(model)
     // Then
-    try await eventually {
-      state.editor?.selected == "/Applications/Code.app" && state.command == "echo saved"
-        && state.workflow?.approvalAutoApprove == true
-    }
-    XCTAssertEqual(state.editor?.editors.items.map(\.name), ["Code"])
-    XCTAssertEqual(state.terminalCommand, "echo saved")
     let targets = ["external-editor", "terminal-startup-command", "workflow-config"]
-    let subscriptions = http.state.withLock { state in
-      state.subscriptions.filter { targets.contains($0.target) }
-    }
+    let (_, observedEditor, savedCommand, subscriptions) = try await eventually(
+      {
+        (
+          (state.editor?.selected, state.command, state.workflow?.approvalAutoApprove),
+          state.editor?.editors.items.map(\.name), state.terminalCommand,
+          http.state.withLock { $0.subscriptions.filter { targets.contains($0.target) } }
+        )
+      }, until: { $0.0 == ("/Applications/Code.app", "echo saved", true) })
+    XCTAssertEqual(observedEditor, ["Code"])
+    XCTAssertEqual(savedCommand, "echo saved")
     XCTAssertEqual(subscriptions.count, targets.count)
     XCTAssertTrue(subscriptions.allSatisfy { $0.args.isEmpty })
     // When
     state.unsubscribe(model)
     // Then
-    try await eventually {
-      let stopped = http.requests("StopStateSubscription").compactMap {
-        try? Releash_Client_V1_StopStateSubscriptionRequest(serializedBytes: $0.message ?? Data())
-          .subscriptionID
-      }
-      return subscriptions.allSatisfy { stopped.contains($0.subscriptionID) }
-    }
+    try await eventually(
+      { http.requests("StopStateSubscription") },
+      until: { observed in
+        let stopped = observed.compactMap {
+          try? Releash_Client_V1_StopStateSubscriptionRequest(serializedBytes: $0.message ?? Data())
+            .subscriptionID
+        }
+        return subscriptions.allSatisfy { stopped.contains($0.subscriptionID) }
+      })
     await model.stop()
   }
 
@@ -56,9 +59,11 @@ final class SettingsGeneralTests: XCTestCase {
     let model = try await testModel(http)
     let state = GeneralSettingsState()
     state.subscribe(model)
-    try await eventually {
-      state.terminalCommand != nil && state.workflow != nil && state.editor != nil
-    }
+    try await eventually(
+      { (state.terminalCommand, state.workflow, state.editor) },
+      until: {
+        $0.0 != nil && $0.1 != nil && $0.2 != nil
+      })
     // When
     await state.updateEditor("/Applications/Code.app", model: model)
     await state.updateApproval(true, model: model)
@@ -94,10 +99,10 @@ final class SettingsGeneralTests: XCTestCase {
     payload.workflowConfig.approvalAutoApprove = true
     try http.publish(payload, target: "workflow-config")
     // Then
-    try await eventually {
-      state.command == "server command" && state.workflow?.approvalAutoApprove == true
-        && state.editor?.selected == "/Applications/Code.app"
-    }
+    try await eventually(
+      {
+        (state.command, state.workflow?.approvalAutoApprove, state.editor?.selected)
+      }, until: { $0 == ("server command", true, "/Applications/Code.app") })
     // When
     await state.updateEditor("", model: model)
     state.command = ""
@@ -122,7 +127,7 @@ final class SettingsGeneralTests: XCTestCase {
     let model = try await testModel(http)
     let state = GeneralSettingsState()
     state.subscribe(model)
-    try await eventually { state.terminalCommand == "saved" }
+    try await eventually({ state.terminalCommand }, until: { $0 == "saved" })
     state.command = "command A"
     await state.updateCommand(model: model)
     XCTAssertNil(model.failure)
@@ -133,9 +138,12 @@ final class SettingsGeneralTests: XCTestCase {
     payload.terminalStartupCommand.value = "command A"
     try http.publish(payload, target: "terminal-startup-command")
     // Then
-    try await eventually { state.terminalCommand == "command A" }
-    XCTAssertEqual(state.command, "command B")
-    XCTAssertEqual(http.requests("UpdateTerminalStartupCommand").count, 1)
+    let (_, observedCommand, updateCount) = try await eventually(
+      {
+        (state.terminalCommand, state.command, http.requests("UpdateTerminalStartupCommand").count)
+      }, until: { $0.0 == "command A" })
+    XCTAssertEqual(observedCommand, "command B")
+    XCTAssertEqual(updateCount, 1)
     state.unsubscribe(model)
     await model.stop()
   }
@@ -147,9 +155,11 @@ final class SettingsGeneralTests: XCTestCase {
     let model = try await testModel(http)
     let state = GeneralSettingsState()
     state.subscribe(model)
-    try await eventually {
-      state.terminalCommand == "saved" && state.editor != nil && state.workflow != nil
-    }
+    try await eventually(
+      { (state.terminalCommand, state.editor, state.workflow) },
+      until: {
+        $0.0 == "saved" && $0.1 != nil && $0.2 != nil
+      })
     for method in ["UpdateExternalEditor", "UpdateWorkflowConfig", "UpdateTerminalStartupCommand"] {
       http.state.withLock { $0.failedMethod = method }
       // When

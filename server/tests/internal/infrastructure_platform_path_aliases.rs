@@ -20,7 +20,8 @@ pub(crate) mod tests {
 
     #[cfg(unix)]
     #[test]
-    pub fn ensure_alias_wrapper_exports_data_dir_only_when_unset() {
+    pub fn test_alias_データディレクトリ未指定時だけ設定する実行可能なwrapperを作る() {
+        use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::TempDir::new().unwrap();
         let exe = tmp.path().join("releash-bin");
         std::fs::write(&exe, "").unwrap();
@@ -42,22 +43,6 @@ pub(crate) mod tests {
             script.contains("export RELEASH_DATA_DIR="),
             "wrapper must export alias data_dir when unset: {script}"
         );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    pub fn ensure_alias_wrapper_creates_executable() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::TempDir::new().unwrap();
-        let exe = tmp.path().join("releash-bin");
-        std::fs::write(&exe, "").unwrap();
-        let alias = PathAlias {
-            name: "releash-test".to_string(),
-            exe_path: exe,
-            data_dir: tmp.path().join("data"),
-        };
-        let bin_dir = ensure_alias_wrapper(&alias).unwrap();
-        let wrapper = bin_dir.join("releash-test");
         let mode = std::fs::metadata(&wrapper).unwrap().permissions().mode();
         assert_eq!(mode & 0o111, 0o111, "wrapper should be executable");
     }

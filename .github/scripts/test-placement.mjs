@@ -1,53 +1,11 @@
+import { rustCode as maskRust } from "./rust-code.cjs";
+import { stabilityErrors, TEST_ATTRIBUTE } from "./test-stability.cjs";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, basename, join, normalize } from "node:path";
 
-const TEST_ATTRIBUTE = /#\s*\[\s*(?:(?:tokio|actix_web)::)?test(?:\s*\([^\]]*\))?\s*\]/;
-
 function rustCode(source) {
-  let result = "";
-  const blank = text => text.replace(/[^\n]/g, " ");
-  for (let index = 0; index < source.length;) {
-    if (source.startsWith("//", index)) {
-      const end = source.indexOf("\n", index);
-      const next = end < 0 ? source.length : end;
-      result += blank(source.slice(index, next));
-      index = next;
-    } else if (source.startsWith("/*", index)) {
-      const start = index;
-      index += 2;
-      let depth = 1;
-      while (index < source.length && depth) {
-        if (source.startsWith("/*", index)) { depth++; index += 2; }
-        else if (source.startsWith("*/", index)) { depth--; index += 2; }
-        else index++;
-      }
-      result += blank(source.slice(start, index));
-    } else {
-      const raw = (source[index] === "r" || source[index] === "b") && source.slice(index).match(/^(?:b)?r(#{0,255})"/);
-      const character = source[index] === "'" && source.slice(index).match(/^'(?:\\(?:u\{[0-9a-fA-F]+\}|x[0-9a-fA-F]{2}|[^\n])|[^'\\\n])'/);
-      if (raw) {
-        const end = source.indexOf('"' + raw[1], index + raw[0].length);
-        const next = end < 0 ? source.length : end + 1 + raw[1].length;
-        result += blank(source.slice(index, next));
-        index = next;
-      } else if (character) {
-        result += blank(character[0]);
-        index += character[0].length;
-      } else if (source[index] === '"') {
-        const start = index++;
-        while (index < source.length) {
-          if (source[index] === "\\") index += 2;
-          else if (source[index++] === '"') break;
-        }
-        const literal = source.slice(start, index);
-        result += /#\[path\s*=\s*$/.test(result) ? literal : '"' + blank(literal.slice(1, -1)) + '"';
-      } else {
-        result += source[index++];
-      }
-    }
-  }
-  return result;
+  return maskRust(source, prefix => /#\[path\s*=\s*$/.test(prefix));
 }
 
 function unitImports(source) {
@@ -144,7 +102,8 @@ function integrationErrors(sources) {
 }
 
 const paths = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]).toString().split("\0").filter(path => path && existsSync(path));
-const sources = new Map(paths.map(path => [path, /\.(?:rs|toml|[cm]?[jt]sx?)$/.test(path) ? readFileSync(path, "utf8") : ""]));
-const errors = [...paths.flatMap(path => placementErrors(path, sources.get(path))), ...integrationErrors(sources)];
+const sources = new Map(paths.map(path => [path, /\.(?:rs|toml|swift|py|[cm]?[jt]sx?)$/.test(path) ? readFileSync(path, "utf8") : ""]));
+const errors = [...paths.flatMap(path => placementErrors(path, sources.get(path))), ...integrationErrors(sources),
+  ...paths.flatMap(path => stabilityErrors(path, sources.get(path)))];
 for (const error of errors) console.error(error);
 if (errors.length) process.exitCode = 1;

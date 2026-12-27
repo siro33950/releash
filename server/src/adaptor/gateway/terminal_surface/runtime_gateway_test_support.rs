@@ -44,42 +44,11 @@ pub fn remove_checkpoint_target(
     gateway.registry.lock().remove(runtime_generation);
 }
 
-pub fn compact_runtime_checkpoint(
-    gateway: &TerminalSurfaceRuntimeGatewayFor,
-    runtime_generation: u64,
-) -> Result<(), TerminalSurfaceGatewayError> {
-    let runtimes = gateway.runtimes.lock();
-    let runtime = runtimes.get(&runtime_generation).unwrap();
-    compact_checkpoint(
-        runtime.checkpoint_store.as_ref().unwrap(),
-        &runtime.session_key,
-        &gateway.registry,
-        runtime_generation,
-        &runtime.terminal_surface,
-        runtime.checkpoint_journal.as_ref().unwrap(),
-    )
-    .map_err(checkpoint_work_failure)
-}
-
-pub fn replace_checkpoint_flush(
-    gateway: &TerminalSurfaceRuntimeGatewayFor,
-    runtime_generation: u64,
-    flush: Arc<dyn Fn() -> Result<(), WorkFailure> + Send + Sync>,
-) {
-    gateway
-        .runtimes
-        .lock()
-        .get_mut(&runtime_generation)
-        .unwrap()
-        .checkpoint_scheduler
-        .as_mut()
-        .unwrap()
-        .flush = flush;
-}
-
+#[cfg(feature = "test-support")]
 #[derive(Clone)]
 pub struct BackgroundCheckpointFixture(Arc<BackgroundCheckpoint>);
 
+#[cfg(feature = "test-support")]
 impl BackgroundCheckpointFixture {
     pub fn new(
         store: TerminalCheckpointFileStore,

@@ -117,13 +117,13 @@ import XCTest
       host.close()
       await model.stop()
     }
-    try await eventually {
-      http.state.withLock { state in
+    try await eventually(
+      { http.state.withLock { $0.subscriptions } },
+      until: { snapshot in
         ["file-tab", "file-threads"].allSatisfy { target in
-          state.subscriptions.contains { $0.target == target }
+          snapshot.contains { $0.target == target }
         }
-      }
-    }
+      })
     var payload = Releash_Client_V1_StatePayload()
     payload.fileTab.initialMode = mode
     payload.fileTab.view.textDiff.path = path
@@ -136,8 +136,10 @@ import XCTest
       "--- a/acceptance.rs\n+++ b/acceptance.rs\n@@ -\(start),4 +\(start),4 @@\n one\n-old\n+new\n three\n four\n"
     try http.publish(payload, target: "file-tab")
     try publish(threads, http)
-    try await eventually { self.views(host.contentView!, WKWebView.self).count == 1 }
-    let web = try XCTUnwrap(views(host.contentView!, WKWebView.self).first)
+    let content = try XCTUnwrap(host.contentView)
+    let viewers = try await eventually(
+      { self.views(content, WKWebView.self) }, until: { $0.count == 1 })
+    let web = try XCTUnwrap(viewers.first)
     web.configuration.preferences.inactiveSchedulingPolicy = .none
     do {
       try await wait(web, "all('[data-line]').length > 0")
@@ -382,9 +384,13 @@ import XCTest
     XCTAssertTrue(http.requests("AppendReviewComment").isEmpty)
     // When
     try key(host, code: 36, characters: "\r", modifiers: .command)
-    try await eventually { http.requests("AppendReviewComment").count == 1 }
+    let recordedRequests = try await eventually(
+      { http.requests("AppendReviewComment") },
+      until: {
+        $0.count == 1
+      })
     let request = try Releash_Client_V1_AppendReviewCommentRequest(
-      serializedBytes: XCTUnwrap(http.requests("AppendReviewComment").first?.message))
+      serializedBytes: XCTUnwrap(recordedRequests.first?.message))
     XCTAssertEqual(request.threadID, value.id)
     XCTAssertEqual(request.content, "返信\n")
     var reply = value.comments.items[0]
@@ -404,9 +410,13 @@ import XCTest
     try await toggleThread(web)
     // When
     try await click(web, "解決にする")
-    try await eventually { http.requests("ResolveReviewThread").count == 1 }
+    let recordedRequests = try await eventually(
+      { http.requests("ResolveReviewThread") },
+      until: {
+        $0.count == 1
+      })
     let request = try Releash_Client_V1_ResolveReviewThreadRequest(
-      serializedBytes: XCTUnwrap(http.requests("ResolveReviewThread").first?.message))
+      serializedBytes: XCTUnwrap(recordedRequests.first?.message))
     XCTAssertEqual(request.threadID, "inline")
     var resolved = thread(resolved: true)
     resolved.resolve.resolvedAt = Date().timeIntervalSince1970 - 60
@@ -468,7 +478,8 @@ import XCTest
     // Given
     let (http, _, host, web) = try await file([], mode: "file")
     try await selectLines(web)
-    try await eventually { self.findElement(host, name: "file-create-thread") != nil }
+    try await eventually(
+      { self.findElement(host, name: "file-create-thread") }, until: { $0 != nil })
     // When
     try pressCreate(host)
     // Then
@@ -505,9 +516,13 @@ import XCTest
     created.comments.items[0].content = "a"
     http.state.withLock { $0.createdReviewThread = created }
     try await click(web, "Thread を作る")
-    try await eventually { http.requests("CreateReviewThread").count == 1 }
+    let recordedRequests = try await eventually(
+      { http.requests("CreateReviewThread") },
+      until: {
+        $0.count == 1
+      })
     let request = try Releash_Client_V1_CreateReviewThreadRequest(
-      serializedBytes: XCTUnwrap(http.requests("CreateReviewThread").first?.message))
+      serializedBytes: XCTUnwrap(recordedRequests.first?.message))
     XCTAssertEqual(request.filePath, path)
     XCTAssertEqual(request.lineNumber, 2)
     XCTAssertEqual(request.endLine, 3)
@@ -550,28 +565,27 @@ import XCTest
     // When
     let host = try await panel(value)
     // Then
-    try await eventually { self.findElement(host, name: "thread-body:inline") != nil }
-    try await eventually {
-      let root = host.contentView!
-      root.displayIfNeeded()
-      guard
-        let rect = self.findElement(host, name: "thread-body:inline").flatMap({
-          try? contentRect(of: $0, in: host)
-        })
-      else { return false }
-      guard let bitmap = root.bitmapImageRepForCachingDisplay(in: rect) else { return false }
-      root.cacheDisplay(in: rect, to: bitmap)
-      var redPixels = 0
-      for y in 0..<bitmap.pixelsHigh {
-        for x in 0..<bitmap.pixelsWide {
-          guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
-          if color.redComponent > 0.7 && color.greenComponent < 0.5 && color.blueComponent < 0.3 {
-            redPixels += 1
+    let root = try XCTUnwrap(host.contentView)
+    try await eventually(
+      { () -> Int? in
+        root.displayIfNeeded()
+        guard
+          let body = self.findElement(host, name: "thread-body:inline"),
+          let rect = try? contentRect(of: body, in: host),
+          let bitmap = root.bitmapImageRepForCachingDisplay(in: rect)
+        else { return nil }
+        root.cacheDisplay(in: rect, to: bitmap)
+        var redPixels = 0
+        for y in 0..<bitmap.pixelsHigh {
+          for x in 0..<bitmap.pixelsWide {
+            guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+            if color.redComponent > 0.7 && color.greenComponent < 0.5 && color.blueComponent < 0.3 {
+              redPixels += 1
+            }
           }
         }
-      }
-      return redPixels >= 16 * 16
-    }
+        return redPixels
+      }, until: { ($0 ?? 0) >= 16 * 16 })
   }
 
   func test_本文リンク_Issue2127_B020_ファイルタブから既定ブラウザへ渡す() async throws {
@@ -592,7 +606,8 @@ import XCTest
     // When
     _ = try await js(web, "all('a').find(e => e.textContent === '受入リンク').click();")
     // Then
-    try await eventually { InlineOpenedURLs.values.withLock { $0.map(\.absoluteString) == [url] } }
+    try await eventually(
+      { InlineOpenedURLs.values.withLock { $0.map(\.absoluteString) } }, until: { $0 == [url] })
   }
 
   func test_HTML_Issue2127_B022_B023_両方の面でscriptが操作を起こさない() async throws {
@@ -631,15 +646,23 @@ import XCTest
     // When
     let panelHTTP = TestHTTPClient()
     let host = try await panel(value, http: panelHTTP)
-    try await eventually { self.findElement(host, name: "本文の後", exact: false) != nil }
+    try await eventually(
+      { self.findElement(host, name: "本文の後", exact: false) }, until: { $0 != nil })
     try await Task.sleep(for: .seconds(1))
     // Then
-    try await eventually { self.findElement(host, name: "thread-resolve:inline") != nil }
-    XCTAssertNil(findElement(host, name: "thread-resolved:inline"))
-    for method in ["AppendReviewComment", "ResolveReviewThread", "CreateReviewThread"] {
-      XCTAssertTrue(panelHTTP.requests(method).isEmpty, method)
-    }
-    XCTAssertEqual(panelHTTP.state.withLock { $0.reviewThreads["/repo"]?.items }, [value])
+    let methods = ["AppendReviewComment", "ResolveReviewThread", "CreateReviewThread"]
+    let (_, resolved, counts, threads) = try await eventually(
+      {
+        (
+          self.findElement(host, name: "thread-resolve:inline"),
+          findElement(host, name: "thread-resolved:inline"),
+          methods.map { panelHTTP.requests($0).count },
+          panelHTTP.state.withLock { $0.reviewThreads["/repo"]?.items }
+        )
+      }, until: { $0.0 != nil })
+    XCTAssertNil(resolved)
+    for (method, count) in zip(methods, counts) { XCTAssertEqual(count, 0, method) }
+    XCTAssertEqual(threads, [value])
   }
 
   private func panel(

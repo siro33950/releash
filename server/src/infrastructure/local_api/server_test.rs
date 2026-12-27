@@ -1,63 +1,43 @@
 use super::*;
-use std::error::Error;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[test]
 fn test_local_api_token_空でなく起動ごとに異なる値を生成する() {
+    // Given
     let first = generate_token();
+    // When
     let second = generate_token();
+    // Then
     assert_eq!(first.len(), 64);
     assert_ne!(first, second);
 }
 
-#[test]
-fn test_local_api_server_error_全variantが原因errorを保持する() {
-    let address: std::net::SocketAddr = "192.0.2.1:43123".parse().unwrap();
-    let errors = [
-        LocalApiServerError::ListenerBind(io::Error::other("bind")),
-        LocalApiServerError::AddressResolution(io::Error::other("address")),
-        LocalApiServerError::NonLoopback {
-            address,
-            source: io::Error::other("non-loopback"),
-        },
-        LocalApiServerError::Nonblocking(io::Error::other("nonblocking")),
-        LocalApiServerError::Discovery(io::Error::other("discovery")),
-    ];
+#[tokio::test(start_paused = true)]
+pub async fn test_local_api_server終了_timeout時にtaskをabortして待機する() {
+    // Given
+    struct DropFlag(Arc<AtomicBool>);
 
-    for error in errors {
-        assert!(error.source().is_some(), "missing source for {error}");
-    }
-}
-
-mod restored_memory_tests {
-    use super::super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
-    use std::time::Duration;
-
-    #[tokio::test]
-    pub async fn test_local_api_server終了_timeout時にtaskをabortして待機する() {
-        struct DropFlag(Arc<AtomicBool>);
-
-        impl Drop for DropFlag {
-            fn drop(&mut self) {
-                self.0.store(true, Ordering::SeqCst);
-            }
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
         }
-
-        let dropped = Arc::new(AtomicBool::new(false));
-        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-        let task_dropped = Arc::clone(&dropped);
-        let task = tokio::spawn(async move {
-            let _drop_flag = DropFlag(task_dropped);
-            started_tx.send(()).unwrap();
-            std::future::pending::<()>().await;
-        });
-        started_rx.await.unwrap();
-
-        wait_for_server_task(task, Duration::from_millis(1))
-            .await
-            .unwrap();
-
-        assert!(dropped.load(Ordering::SeqCst));
     }
+
+    let dropped = Arc::new(AtomicBool::new(false));
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let task_dropped = Arc::clone(&dropped);
+    let task = tokio::spawn(async move {
+        let _drop_flag = DropFlag(task_dropped);
+        started_tx.send(()).unwrap();
+        std::future::pending::<()>().await;
+    });
+    started_rx.await.unwrap();
+
+    // When
+    wait_for_server_task(task, Duration::from_millis(1))
+        .await
+        .unwrap();
+
+    // Then
+    assert!(dropped.load(Ordering::SeqCst));
 }

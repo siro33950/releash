@@ -108,10 +108,12 @@ fn test_agent_session表示名_空文字でrename取り消しを作らない() {
 }
 
 #[test]
-fn test_agent_session生成_identityとproviderとtree_locationを固定してopenになる() {
+fn test_セッション作成_開始状態と所有者を設定し作成の事実を一度だけ渡す() {
+    // Given
     let workspace = WorkspaceIdentity::new("/repo");
 
-    let session = AgentSession::create(
+    // When
+    let mut session = AgentSession::create(
         "agent-session-1",
         workspace.clone(),
         "/repo/.worktrees/feature",
@@ -121,6 +123,7 @@ fn test_agent_session生成_identityとproviderとtree_locationを固定してop
     )
     .unwrap();
 
+    // Then
     assert_eq!(session.id(), "agent-session-1");
     assert_eq!(session.workspace(), &workspace);
     assert_eq!(session.worktree_path(), "/repo/.worktrees/feature");
@@ -132,23 +135,8 @@ fn test_agent_session生成_identityとproviderとtree_locationを固定してop
     assert_eq!(session.lifecycle(), AgentSessionLifecycle::Open);
     assert_eq!(
         session.terminal_surface_owner(),
-        TerminalSurfaceOwner::session(workspace, "agent-session-1").unwrap()
+        TerminalSurfaceOwner::session(workspace.clone(), "agent-session-1").unwrap()
     );
-}
-
-#[test]
-fn test_agent_session生成_永続化するcreated_eventを発生させる() {
-    let workspace = WorkspaceIdentity::new("/repo");
-    let session = AgentSession::create(
-        "agent-session-1",
-        workspace.clone(),
-        "/repo/.worktrees/feature",
-        ProviderKind::Claude,
-        Default::default(),
-        standalone_location("agent-session-1"),
-    )
-    .unwrap();
-
     assert_eq!(
         session.uncommitted_events(),
         &[AgentSessionLifecycleEvent::Created {
@@ -159,20 +147,6 @@ fn test_agent_session生成_永続化するcreated_eventを発生させる() {
             tree_location: standalone_location("agent-session-1"),
         }]
     );
-}
-
-#[test]
-fn test_agent_session_event_永続化へ渡したeventを未commit一覧から除く() {
-    let mut session = AgentSession::create(
-        "agent-session-1",
-        WorkspaceIdentity::new("/repo"),
-        "/repo/.worktrees/feature",
-        ProviderKind::Claude,
-        Default::default(),
-        standalone_location("agent-session-1"),
-    )
-    .unwrap();
-
     let events = session.take_uncommitted_events();
 
     assert_eq!(events.len(), 1);
@@ -180,67 +154,31 @@ fn test_agent_session_event_永続化へ渡したeventを未commit一覧から�
 }
 
 #[test]
-fn test_agent_session生成_空のidentityを拒否する() {
-    let error = AgentSession::create(
-        " ",
-        WorkspaceIdentity::new("/repo"),
-        "/repo/.worktrees/feature",
-        ProviderKind::Claude,
-        Default::default(),
-        standalone_location("agent-session-1"),
-    )
-    .unwrap_err();
-
-    assert_eq!(error, AgentSessionCreationError::Identity);
-}
-
-#[test]
-fn test_agent_session生成_空のworkspaceを拒否する() {
-    let error = AgentSession::create(
-        "agent-session-1",
-        WorkspaceIdentity::new(" "),
-        "/repo/.worktrees/feature",
-        ProviderKind::Claude,
-        Default::default(),
-        standalone_location("agent-session-1"),
-    )
-    .unwrap_err();
-
-    assert_eq!(error, AgentSessionCreationError::Workspace);
-}
-
-#[test]
-fn test_agent_session生成_nullを含むidentityを拒否する() {
-    // Given / When
-    let error = AgentSession::create(
-        "bad\0id",
-        WorkspaceIdentity::new("/repo"),
-        "/repo/.worktrees/feature",
-        ProviderKind::Claude,
-        Default::default(),
-        standalone_location("agent-session-1"),
-    )
-    .unwrap_err();
-
-    // Then
-    assert_eq!(error, AgentSessionCreationError::Identity);
-}
-
-#[test]
-fn test_agent_session生成_nullを含むworkspaceを拒否する() {
-    // Given / When
-    let error = AgentSession::create(
-        "agent-session-1",
-        WorkspaceIdentity::new("/repo\0/path"),
-        "/repo/.worktrees/feature",
-        ProviderKind::Claude,
-        Default::default(),
-        standalone_location("agent-session-1"),
-    )
-    .unwrap_err();
-
-    // Then
-    assert_eq!(error, AgentSessionCreationError::Workspace);
+fn test_セッション作成_空白とnulを含む識別子と作業場所を拒否する() {
+    // Given
+    for (id, workspace, expected) in [
+        (" ", "/repo", AgentSessionCreationError::Identity),
+        ("agent-session-1", " ", AgentSessionCreationError::Workspace),
+        ("bad\0id", "/repo", AgentSessionCreationError::Identity),
+        (
+            "agent-session-1",
+            "/repo\0/path",
+            AgentSessionCreationError::Workspace,
+        ),
+    ] {
+        // When
+        let error = AgentSession::create(
+            id,
+            WorkspaceIdentity::new(workspace),
+            "/repo/.worktrees/feature",
+            ProviderKind::Claude,
+            Default::default(),
+            standalone_location("agent-session-1"),
+        )
+        .unwrap_err();
+        // Then
+        assert_eq!(error, expected);
+    }
 }
 
 #[test]
@@ -278,20 +216,11 @@ fn test_agent_session_restore_archived以外では拒否する() {
 
 #[test]
 fn test_agent_session_resume_失敗時はpausedを維持する() {
-    let mut session = AgentSession::create(
-        "agent-session-1",
-        WorkspaceIdentity::new("/repo"),
-        "/repo/.worktrees/feature",
-        ProviderKind::Codex,
-        Default::default(),
-        standalone_location("agent-session-1"),
-    )
-    .unwrap();
-    session
-        .associate_provider_session("provider-session-1", None)
-        .unwrap();
+    // Given
+    let mut session = paused_candidate();
     session.observe_provider_process_exit(Some(0));
 
+    // When
     let outcome = session
         .complete_resume(
             &session.resume_launch(true).unwrap(),
@@ -299,26 +228,19 @@ fn test_agent_session_resume_失敗時はpausedを維持する() {
         )
         .unwrap();
 
+    // Then
     assert_eq!(outcome, AgentSessionMutationOutcome::AlreadyApplied);
     assert_eq!(session.lifecycle(), AgentSessionLifecycle::Paused);
 }
 
 #[test]
-fn test_agent_session_resume_成功時はopenへ遷移する() {
-    let mut session = AgentSession::create(
-        "agent-session-1",
-        WorkspaceIdentity::new("/repo"),
-        "/repo/.worktrees/feature",
-        ProviderKind::Codex,
-        Default::default(),
-        standalone_location("agent-session-1"),
-    )
-    .unwrap();
-    session
-        .associate_provider_session("provider-session-1", None)
-        .unwrap();
+fn test_セッション再開_成功すると開いた状態になり再開の事実を記録する() {
+    // Given
+    let mut session = paused_candidate();
     session.observe_provider_process_exit(Some(0));
 
+    session.take_uncommitted_events();
+    // When
     let outcome = session
         .complete_resume(
             &session.resume_launch(true).unwrap(),
@@ -326,34 +248,9 @@ fn test_agent_session_resume_成功時はopenへ遷移する() {
         )
         .unwrap();
 
+    // Then
     assert_eq!(outcome, AgentSessionMutationOutcome::Applied);
     assert_eq!(session.lifecycle(), AgentSessionLifecycle::Open);
-}
-
-#[test]
-fn test_agent_session_resume_成功時にopen_eventを発生させる() {
-    let mut session = AgentSession::create(
-        "agent-session-1",
-        WorkspaceIdentity::new("/repo"),
-        "/repo/.worktrees/feature",
-        ProviderKind::Codex,
-        Default::default(),
-        standalone_location("agent-session-1"),
-    )
-    .unwrap();
-    session
-        .associate_provider_session("provider-session-1", None)
-        .unwrap();
-    session.observe_provider_process_exit(Some(0));
-    session.take_uncommitted_events();
-
-    session
-        .complete_resume(
-            &session.resume_launch(true).unwrap(),
-            AgentSessionRecoveryResult::Succeeded,
-        )
-        .unwrap();
-
     assert_eq!(
         session.uncommitted_events(),
         &[AgentSessionLifecycleEvent::Resumed]
@@ -420,23 +317,6 @@ fn test_agent_session削除_openでは拒否する() {
 }
 
 #[test]
-fn test_agent_session削除_workflow起動由来では拒否する() {
-    let session = AgentSession::create(
-        "agent-session-1",
-        WorkspaceIdentity::new("/repo"),
-        "/repo/.worktrees/feature",
-        ProviderKind::Claude,
-        Default::default(),
-        workflow_location("workflow-execution-1", "node-execution-1"),
-    )
-    .unwrap();
-
-    let error = session.authorize_delete().unwrap_err();
-
-    assert_eq!(error, AgentSessionRemovalError::WorkflowOwned);
-}
-
-#[test]
 fn test_agent_session_workflow添付前rollback_workflow起動由来だけを許可する() {
     let workflow_session = AgentSession::create(
         "agent-session-1",
@@ -494,7 +374,8 @@ fn test_agent_session_gc_openでprovider_idなしpty不在確定なら許可す�
 }
 
 #[test]
-fn test_agent_session_gc_pty生死不明では拒否する() {
+fn test_セッション回収_端末が生存または在否不明なら拒否する() {
+    // Given
     let session = AgentSession::create(
         "agent-session-1",
         WorkspaceIdentity::new("/repo"),
@@ -505,28 +386,12 @@ fn test_agent_session_gc_pty生死不明では拒否する() {
     )
     .unwrap();
 
-    let error = session
-        .authorize_gc(ManagedPtyPresence::Unknown)
-        .unwrap_err();
-
-    assert_eq!(error, AgentSessionRemovalError::PtyNotConfirmedAbsent);
-}
-
-#[test]
-fn test_agent_session_gc_live_ptyがあれば拒否する() {
-    let session = AgentSession::create(
-        "agent-session-1",
-        WorkspaceIdentity::new("/repo"),
-        "/repo/.worktrees/feature",
-        ProviderKind::Codex,
-        Default::default(),
-        standalone_location("agent-session-1"),
-    )
-    .unwrap();
-
-    let error = session.authorize_gc(ManagedPtyPresence::Live).unwrap_err();
-
-    assert_eq!(error, AgentSessionRemovalError::PtyNotConfirmedAbsent);
+    for presence in [ManagedPtyPresence::Unknown, ManagedPtyPresence::Live] {
+        // When
+        let error = session.authorize_gc(presence).unwrap_err();
+        // Then
+        assert_eq!(error, AgentSessionRemovalError::PtyNotConfirmedAbsent);
+    }
 }
 
 #[test]
@@ -552,78 +417,78 @@ fn test_agent_session_gc_provider_session_id既知なら拒否する() {
 }
 
 #[test]
-fn test_agent_session_gc_workflow所有ならprovider_session_id未確定でも拒否する() {
-    let session = AgentSession::create(
-        "agent-session-1",
-        WorkspaceIdentity::new("/repo"),
-        "/repo/.worktrees/feature",
-        ProviderKind::Codex,
-        Default::default(),
-        workflow_location("workflow-1", "node-1"),
-    )
-    .unwrap();
+fn test_実行木のセッション_ルートを含めて単独の復元と削除と回収を拒否する() {
+    // Given
+    for (id, provider, tree, node) in [
+        (
+            "agent-session-1",
+            ProviderKind::Claude,
+            "workflow-execution-1",
+            "node-execution-1",
+        ),
+        (
+            "agent-session-1",
+            ProviderKind::Codex,
+            "workflow-1",
+            "node-1",
+        ),
+        (
+            "agent-session-root",
+            ProviderKind::Codex,
+            "workflow-1",
+            "root-node-execution",
+        ),
+    ] {
+        // When
+        let mut session = AgentSession::create(
+            id,
+            WorkspaceIdentity::new("/repo"),
+            "/repo/.worktrees/feature",
+            provider,
+            Default::default(),
+            workflow_location(tree, node),
+        )
+        .unwrap();
+        session.take_uncommitted_events();
+        // Then
+        assert_eq!(
+            session.open_action(ManagedPtyPresence::ConfirmedAbsent),
+            AgentSessionOpenAction::Process(super::AgentSessionProcessAction::Resume)
+        );
+        assert_eq!(
+            session.operations(),
+            AgentSessionOperations {
+                can_archive: false,
+                can_restore: false,
+                can_delete: false,
+            }
+        );
+        assert_eq!(
+            session.authorize_restore().unwrap_err(),
+            AgentSessionRecoveryError::WorkflowOwned
+        );
+        assert_eq!(
+            session.authorize_delete().unwrap_err(),
+            AgentSessionRemovalError::WorkflowOwned
+        );
+        assert_eq!(
+            session
+                .authorize_gc(ManagedPtyPresence::ConfirmedAbsent)
+                .unwrap_err(),
+            AgentSessionRemovalError::WorkflowOwned
+        );
+        assert_eq!(session.lifecycle(), AgentSessionLifecycle::Open);
+        assert!(session.uncommitted_events().is_empty());
 
-    let error = session
-        .authorize_gc(ManagedPtyPresence::ConfirmedAbsent)
-        .unwrap_err();
+        crate::domain::agent_session::test_helpers::archive_derived(&mut session);
 
-    assert_eq!(error, AgentSessionRemovalError::WorkflowOwned);
-    assert_eq!(
-        session.open_action(ManagedPtyPresence::ConfirmedAbsent),
-        AgentSessionOpenAction::Process(super::AgentSessionProcessAction::Resume)
-    );
-}
-
-#[test]
-fn test_workflow起動由来のroot_sessionも利用者操作とgcを拒否して状態を維持する() {
-    let mut session = AgentSession::create(
-        "agent-session-root",
-        WorkspaceIdentity::new("/repo"),
-        "/repo/.worktrees/feature",
-        ProviderKind::Codex,
-        Default::default(),
-        workflow_location("workflow-1", "root-node-execution"),
-    )
-    .unwrap();
-    session.take_uncommitted_events();
-
-    assert_eq!(
-        session.operations(),
-        AgentSessionOperations {
-            can_archive: false,
-            can_restore: false,
-            can_delete: false,
-        }
-    );
-    assert_eq!(
-        session.authorize_restore().unwrap_err(),
-        AgentSessionRecoveryError::WorkflowOwned
-    );
-    assert_eq!(
-        session.authorize_delete().unwrap_err(),
-        AgentSessionRemovalError::WorkflowOwned
-    );
-    assert_eq!(
-        session
-            .authorize_gc(ManagedPtyPresence::ConfirmedAbsent)
-            .unwrap_err(),
-        AgentSessionRemovalError::WorkflowOwned
-    );
-    assert_eq!(session.lifecycle(), AgentSessionLifecycle::Open);
-    assert!(session.uncommitted_events().is_empty());
-
-    crate::domain::agent_session::test_helpers::archive_derived(&mut session);
-
-    assert_eq!(
-        session.authorize_restore().unwrap_err(),
-        AgentSessionRecoveryError::WorkflowOwned
-    );
-    assert_eq!(
-        session.authorize_restore().unwrap_err(),
-        AgentSessionRecoveryError::WorkflowOwned
-    );
-    assert_eq!(session.lifecycle(), AgentSessionLifecycle::Archived);
-    assert!(session.uncommitted_events().is_empty());
+        assert_eq!(
+            session.authorize_restore().unwrap_err(),
+            AgentSessionRecoveryError::WorkflowOwned
+        );
+        assert_eq!(session.lifecycle(), AgentSessionLifecycle::Archived);
+        assert!(session.uncommitted_events().is_empty());
+    }
 }
 
 #[test]
@@ -823,17 +688,25 @@ fn test_agent_session導出復元_lifecycleと活動状態を未commit事実な�
 }
 
 #[test]
-fn test_agent_session生成_空のtree_idを拒否する() {
-    let error = AgentSessionTreeLocation::workflow_node(" ", "node-execution-1").unwrap_err();
-
-    assert_eq!(error, AgentSessionTreeLocationError::EmptyTreeId);
-}
-
-#[test]
-fn test_agent_session生成_空のnode_execution_idを拒否する() {
-    let error = AgentSessionTreeLocation::workflow_node("workflow-execution-1", " ").unwrap_err();
-
-    assert_eq!(error, AgentSessionTreeLocationError::EmptyNodeExecutionId);
+fn test_セッションの所在_実行木とノードの空の識別子を区別して拒否する() {
+    // Given
+    for (tree, node, expected) in [
+        (
+            " ",
+            "node-execution-1",
+            AgentSessionTreeLocationError::EmptyTreeId,
+        ),
+        (
+            "workflow-execution-1",
+            " ",
+            AgentSessionTreeLocationError::EmptyNodeExecutionId,
+        ),
+    ] {
+        // When
+        let error = AgentSessionTreeLocation::workflow_node(tree, node).unwrap_err();
+        // Then
+        assert_eq!(error, expected);
+    }
 }
 
 #[test]
@@ -856,7 +729,8 @@ fn test_agent_session_initial_instruction_workflow起動由来で最初のdispat
 }
 
 #[test]
-fn test_agent_session_initial_instruction_永続化するadmitted_eventを発生させる() {
+fn test_初回指示_受理の事実を記録し再要求では重複させない() {
+    // Given
     let mut session = AgentSession::create(
         "agent-session-1",
         WorkspaceIdentity::new("/repo"),
@@ -868,26 +742,14 @@ fn test_agent_session_initial_instruction_永続化するadmitted_eventを発生
     .unwrap();
     session.take_uncommitted_events();
 
+    // When
     session.admit_initial_instruction().unwrap();
 
+    // Then
     assert_eq!(
         session.uncommitted_events(),
         &[AgentSessionLifecycleEvent::InitialInstructionAdmitted]
     );
-}
-
-#[test]
-fn test_agent_session_initial_instruction_同じsessionへの再要求を冪等にする() {
-    let mut session = AgentSession::create(
-        "agent-session-1",
-        WorkspaceIdentity::new("/repo"),
-        "/repo/.worktrees/feature",
-        ProviderKind::Claude,
-        Default::default(),
-        workflow_location("workflow-execution-1", "node-execution-1"),
-    )
-    .unwrap();
-    session.admit_initial_instruction().unwrap();
     session.take_uncommitted_events();
 
     let outcome = session.admit_initial_instruction().unwrap();
@@ -989,93 +851,55 @@ fn test_agent_session_initial_instruction_session起動由来では拒否する(
 }
 
 #[test]
-fn test_agent_session_process終了_provider_session_id既知ならpausedへ遷移する() {
-    let mut session = AgentSession::create(
-        "agent-session-1",
-        WorkspaceIdentity::new("/repo"),
-        "/repo/.worktrees/feature",
-        ProviderKind::Codex,
-        Default::default(),
-        standalone_location("agent-session-1"),
-    )
-    .unwrap();
-    session
-        .associate_provider_session("provider-session-1", None)
-        .unwrap();
-
-    let outcome = session.observe_provider_process_exit(Some(0));
-
-    assert_eq!(outcome, AgentSessionProcessExitOutcome::Paused);
-    assert_eq!(session.lifecycle(), AgentSessionLifecycle::Paused);
-}
-
-#[test]
-fn test_agent_session_process終了_永続化するpaused_eventを発生させる() {
-    let mut session = AgentSession::create(
-        "agent-session-1",
-        WorkspaceIdentity::new("/repo"),
-        "/repo/.worktrees/feature",
-        ProviderKind::Codex,
-        Default::default(),
-        standalone_location("agent-session-1"),
-    )
-    .unwrap();
-    session
-        .associate_provider_session("provider-session-1", None)
-        .unwrap();
-    session.take_uncommitted_events();
-
-    session.observe_provider_process_exit(Some(0));
-
-    assert_eq!(
-        session.uncommitted_events(),
-        &[AgentSessionLifecycleEvent::ProcessExited {
-            last_exit_abnormal: false,
-        }]
-    );
+fn test_会話のプロセス終了_一時停止して終了コードがゼロのときだけ正常終了を記録する() {
+    // Given
+    for drain in [false, true] {
+        for (exit_code, last_exit_abnormal) in [(Some(0), false), (Some(1), true), (None, true)] {
+            let mut session = paused_candidate();
+            if drain {
+                session.take_uncommitted_events();
+            }
+            let pending = session.uncommitted_events().to_vec();
+            // When
+            let outcome = session.observe_provider_process_exit(exit_code);
+            // Then
+            assert_eq!(outcome, AgentSessionProcessExitOutcome::Paused);
+            assert_eq!(session.lifecycle(), AgentSessionLifecycle::Paused);
+            assert_eq!(&session.uncommitted_events()[..pending.len()], pending);
+            assert_eq!(
+                &session.uncommitted_events()[pending.len()..],
+                &[AgentSessionLifecycleEvent::ProcessExited { last_exit_abnormal }],
+                "exit_code={exit_code:?}"
+            );
+        }
+    }
 }
 
 #[test]
 fn test_agent_session_process終了_pausedへの重複通知は冪等になる() {
-    let mut session = AgentSession::create(
-        "agent-session-1",
-        WorkspaceIdentity::new("/repo"),
-        "/repo/.worktrees/feature",
-        ProviderKind::Codex,
-        Default::default(),
-        standalone_location("agent-session-1"),
-    )
-    .unwrap();
-    session
-        .associate_provider_session("provider-session-1", None)
-        .unwrap();
+    // Given
+    let mut session = paused_candidate();
     session.observe_provider_process_exit(Some(0));
 
+    // When
     let outcome = session.observe_provider_process_exit(Some(0));
 
+    // Then
     assert_eq!(outcome, AgentSessionProcessExitOutcome::AlreadyPaused);
     assert_eq!(session.lifecycle(), AgentSessionLifecycle::Paused);
 }
 
 #[test]
 fn test_agent_session_process終了_archivedへの遅延通知は状態を変えない() {
-    let mut session = AgentSession::create(
-        "agent-session-1",
-        WorkspaceIdentity::new("/repo"),
-        "/repo/.worktrees/feature",
-        ProviderKind::Codex,
-        Default::default(),
-        standalone_location("agent-session-1"),
-    )
-    .unwrap();
-    session
-        .associate_provider_session("provider-session-1", None)
-        .unwrap();
+    // Given
+    let mut session = paused_candidate();
     crate::domain::agent_session::test_helpers::archive_derived(&mut session);
     session.take_uncommitted_events();
 
+    // When
     let outcome = session.observe_provider_process_exit(Some(0));
 
+    // Then
     assert_eq!(outcome, AgentSessionProcessExitOutcome::AlreadyArchived);
     assert_eq!(session.lifecycle(), AgentSessionLifecycle::Archived);
     assert!(session.uncommitted_events().is_empty());
@@ -1101,6 +925,7 @@ fn test_agent_session_process終了_provider_session_id不明ならgcを要求�
 
 #[test]
 fn test_agent_session_workflow停止_provider未確定でも異常終了にせずpausedへ遷移する() {
+    // Given
     let mut session = AgentSession::create(
         "agent-session-1",
         WorkspaceIdentity::new("/repo"),
@@ -1112,20 +937,16 @@ fn test_agent_session_workflow停止_provider未確定でも異常終了にせ�
     .unwrap();
     session.take_uncommitted_events();
 
+    // When
     let outcome = session
         .stop_for_terminal_execution_tree_node("node-1")
         .unwrap();
 
+    // Then
     assert_eq!(outcome, AgentSessionMutationOutcome::Applied);
     assert_eq!(session.lifecycle(), AgentSessionLifecycle::Paused);
     assert_eq!(session.provider_session_id(), None);
     assert_eq!(session.transcript_ref(), None);
-    assert!(matches!(
-        session.uncommitted_events().last(),
-        Some(AgentSessionLifecycleEvent::ProcessExited {
-            last_exit_abnormal: false
-        })
-    ));
     assert_eq!(
         session.uncommitted_events(),
         &[AgentSessionLifecycleEvent::ProcessExited {
@@ -1206,7 +1027,8 @@ fn test_agent_session関連付け_確定済みtranscript_refの差し替えを�
 }
 
 #[test]
-fn test_agent_session関連付け_provider_session_idとopaque_transcriptだけを保持する() {
+fn test_会話の関連付け_識別子と参照を保持し関連付けの事実を記録する() {
+    // Given
     let mut session = AgentSession::create(
         "agent-session-1",
         WorkspaceIdentity::new("/repo"),
@@ -1217,6 +1039,8 @@ fn test_agent_session関連付け_provider_session_idとopaque_transcriptだけ�
     )
     .unwrap();
 
+    session.take_uncommitted_events();
+    // When
     let outcome = session
         .associate_provider_session(
             "provider-session-1",
@@ -1224,34 +1048,13 @@ fn test_agent_session関連付け_provider_session_idとopaque_transcriptだけ�
         )
         .unwrap();
 
+    // Then
     assert_eq!(outcome, AgentSessionMutationOutcome::Applied);
     assert_eq!(session.provider_session_id(), Some("provider-session-1"));
     assert_eq!(
         session.transcript_ref(),
         Some("provider://opaque/transcript-reference")
     );
-}
-
-#[test]
-fn test_agent_session関連付け_永続化するassociated_eventを発生させる() {
-    let mut session = AgentSession::create(
-        "agent-session-1",
-        WorkspaceIdentity::new("/repo"),
-        "/repo/.worktrees/feature",
-        ProviderKind::Codex,
-        Default::default(),
-        standalone_location("agent-session-1"),
-    )
-    .unwrap();
-    session.take_uncommitted_events();
-
-    session
-        .associate_provider_session(
-            "provider-session-1",
-            Some("provider://opaque/transcript-reference"),
-        )
-        .unwrap();
-
     assert_eq!(
         session.uncommitted_events(),
         &[AgentSessionLifecycleEvent::ProviderSessionAssociated {
@@ -1262,45 +1065,39 @@ fn test_agent_session関連付け_永続化するassociated_eventを発生させ
 }
 
 #[test]
-fn test_agent_session関連付け_空のprovider_session_idを拒否する() {
-    let mut session = AgentSession::create(
-        "agent-session-1",
-        WorkspaceIdentity::new("/repo"),
-        "/repo/.worktrees/feature",
-        ProviderKind::Codex,
-        Default::default(),
-        standalone_location("agent-session-1"),
-    )
-    .unwrap();
+fn test_会話の関連付け_空の識別子と空の参照を区別して拒否する() {
+    // Given
+    for (id, reference, expected) in [
+        (
+            "  ",
+            None,
+            AgentSessionAssociationError::EmptyProviderSessionId,
+        ),
+        (
+            "provider-session-1",
+            Some(" "),
+            AgentSessionAssociationError::EmptyTranscriptReference,
+        ),
+    ] {
+        let mut session = AgentSession::create(
+            "agent-session-1",
+            WorkspaceIdentity::new("/repo"),
+            "/repo/.worktrees/feature",
+            ProviderKind::Codex,
+            Default::default(),
+            standalone_location("agent-session-1"),
+        )
+        .unwrap();
 
-    let error = session.associate_provider_session("  ", None).unwrap_err();
-
-    assert_eq!(error, AgentSessionAssociationError::EmptyProviderSessionId);
-    assert_eq!(session.provider_session_id(), None);
-}
-
-#[test]
-fn test_agent_session関連付け_空のtranscript_refを拒否する() {
-    let mut session = AgentSession::create(
-        "agent-session-1",
-        WorkspaceIdentity::new("/repo"),
-        "/repo/.worktrees/feature",
-        ProviderKind::Codex,
-        Default::default(),
-        standalone_location("agent-session-1"),
-    )
-    .unwrap();
-
-    let error = session
-        .associate_provider_session("provider-session-1", Some(" "))
-        .unwrap_err();
-
-    assert_eq!(
-        error,
-        AgentSessionAssociationError::EmptyTranscriptReference
-    );
-    assert_eq!(session.provider_session_id(), None);
-    assert_eq!(session.transcript_ref(), None);
+        // When
+        let error = session
+            .associate_provider_session(id, reference)
+            .unwrap_err();
+        // Then
+        assert_eq!(error, expected);
+        assert_eq!(session.provider_session_id(), None);
+        assert_eq!(session.transcript_ref(), None);
+    }
 }
 
 #[test]
@@ -1425,19 +1222,9 @@ fn test_agent_session操作表示_archiveとrestoreとdeleteの可否をdomain�
 
 #[test]
 fn test_agent_session復帰開始_resumeとrestoreの受理状態をdomainが判定する() {
-    let mut session = AgentSession::create(
-        "agent-session-1",
-        WorkspaceIdentity::new("/repo"),
-        "/repo/.worktrees/feature",
-        ProviderKind::Codex,
-        Default::default(),
-        standalone_location("agent-session-1"),
-    )
-    .unwrap();
-    session
-        .associate_provider_session("provider-session-1", None)
-        .unwrap();
-
+    // Given
+    let mut session = paused_candidate();
+    // When / Then
     assert!(session.authorize_resume(true).is_ok());
     assert_eq!(
         session.authorize_restore().unwrap_err(),
@@ -1488,55 +1275,6 @@ fn paused_candidate() -> AgentSession {
         .associate_provider_session("provider-session-1", None)
         .unwrap();
     session
-}
-
-#[test]
-fn test_agent_session_process終了_非0のexit_codeをlast_exit_abnormalとして記録する() {
-    let mut session = paused_candidate();
-    session.take_uncommitted_events();
-
-    session.observe_provider_process_exit(Some(1));
-
-    assert!(matches!(
-        session.uncommitted_events().last(),
-        Some(AgentSessionLifecycleEvent::ProcessExited {
-            last_exit_abnormal: true
-        })
-    ));
-    assert_eq!(
-        session.uncommitted_events(),
-        &[AgentSessionLifecycleEvent::ProcessExited {
-            last_exit_abnormal: true,
-        }]
-    );
-}
-
-#[test]
-fn test_agent_session_process終了_exit_code_0は正常終了として記録する() {
-    let mut session = paused_candidate();
-
-    session.observe_provider_process_exit(Some(0));
-
-    assert!(matches!(
-        session.uncommitted_events().last(),
-        Some(AgentSessionLifecycleEvent::ProcessExited {
-            last_exit_abnormal: false
-        })
-    ));
-}
-
-#[test]
-fn test_agent_session_process終了_exit_code不明は異常終了として記録する() {
-    let mut session = paused_candidate();
-
-    session.observe_provider_process_exit(None);
-
-    assert!(matches!(
-        session.uncommitted_events().last(),
-        Some(AgentSessionLifecycleEvent::ProcessExited {
-            last_exit_abnormal: true
-        })
-    ));
 }
 
 #[test]

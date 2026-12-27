@@ -132,27 +132,6 @@ impl WriteQueue {
         state.normal.queue.len() + state.critical.queue.len()
     }
 
-    /// Pop the next request, critical lane first. `None` when closed and
-    /// drained.
-    #[cfg(test)]
-    pub fn pop_blocking(&self) -> Option<WriteJob> {
-        let mut state = self.state.lock().expect("write queue poisoned");
-        loop {
-            if let Some(request) = state.critical.queue.pop_front() {
-                state.critical.bytes -= request.bytes;
-                return Some(request);
-            }
-            if let Some(request) = state.normal.queue.pop_front() {
-                state.normal.bytes -= request.bytes;
-                return Some(request);
-            }
-            if state.closed {
-                return None;
-            }
-            state = self.available.wait(state).expect("write queue poisoned");
-        }
-    }
-
     /// Pop with a bounded idle interval so the sole writer can perform
     /// background physical cleanup without introducing a second SQLite
     /// writer authority.

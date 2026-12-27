@@ -37,7 +37,7 @@ fn test_taskの失敗_取り消しとpanicの性質を区別する() {
     let cancelled = runtime.block_on(task).unwrap_err();
     let panicked = runtime
         .block_on(crate::common::operation_context::spawn_blocking(|| {
-            panic!("task failed")
+            std::panic::resume_unwind(Box::new("task failed"))
         }))
         .unwrap_err();
     // When / Then
@@ -46,11 +46,23 @@ fn test_taskの失敗_取り消しとpanicの性質を区別する() {
         (panicked, TechnicalFailureNature::Other),
     ] {
         let message = error.to_string();
-        let failure = crate::domain::git::GitError::Technical(error.into());
-        let crate::domain::git::GitError::Technical(failure) = failure else {
-            panic!("expected technical failure");
-        };
+        let failure = TechnicalFailure::from(error);
         assert_eq!(failure.nature, nature);
         assert_eq!(failure.message, message);
+    }
+}
+
+#[test]
+fn test_managed_worktree停止_runtime境界で分類を保持する() {
+    use crate::domain::workflow::{WorkflowError, WorkflowTechnicalFailure};
+    // Given
+    for stopped in [OperationStopped::Expired, OperationStopped::Cancelled] {
+        // When
+        let error = WorkflowError::from(stopped);
+        // Then
+        assert!(
+            matches!(error, WorkflowError::Technical(WorkflowTechnicalFailure::Failure(ref actual)) if *actual == TechnicalFailure::from(stopped))
+        );
+        assert_eq!(error.to_string(), stopped.to_string());
     }
 }

@@ -1,13 +1,5 @@
 use super::*;
 
-fn report(items: Vec<DiagnosticItem>) -> DiagnosticReport {
-    DiagnosticReport {
-        items,
-        workflows: vec![],
-        facets: vec![],
-    }
-}
-
 fn item(severity: Severity) -> DiagnosticItem {
     DiagnosticItem {
         code: "E001".into(),
@@ -24,59 +16,44 @@ fn item(severity: Severity) -> DiagnosticItem {
 }
 
 #[test]
-fn test_診断全体件数_診断がなければ両重大度ともゼロ() {
+fn test_診断全体件数_空と同内容の複数件と複数対象の一件を重大度別に数える() {
     // Given
-    let report = report(vec![]);
-    // When
-    let total = report.total();
-    // Then
-    assert_eq!(
-        total,
-        DiagnosticSummary {
-            error_count: 0,
-            info_count: 0
-        }
-    );
-}
-
-#[test]
-fn test_診断全体件数_重大度ごとに数え同じ内容の別診断も数える() {
-    // Given
-    let report = report(vec![
-        item(Severity::Error),
-        item(Severity::Info),
-        item(Severity::Error),
-    ]);
-    // When
-    let total = report.total();
-    // Then
-    assert_eq!(
-        total,
-        DiagnosticSummary {
-            error_count: 2,
-            info_count: 1
-        }
-    );
-}
-
-#[test]
-fn test_診断全体件数_定義とfacetの両方に関わる診断を一度だけ数える() {
-    // Given
-    let mut diagnostic = item(Severity::Error);
-    diagnostic.workflow_name = Some("workflow".into());
-    diagnostic.facet = Some(DiagnosticFacet {
-        kind: FacetKind::Policy,
-        path: "policy".into(),
-    });
-    let report = report(vec![diagnostic]);
-    let summary = DiagnosticSummary {
-        error_count: 1,
-        info_count: 0,
+    let shared = DiagnosticItem {
+        workflow_name: Some("workflow".into()),
+        facet: Some(DiagnosticFacet {
+            kind: FacetKind::Policy,
+            path: "policy".into(),
+        }),
+        ..item(Severity::Error)
     };
-    // When
-    let total = report.total();
-    // Then
-    assert_eq!(total, summary);
+    for (items, error_count, info_count) in [
+        (vec![], 0, 0),
+        (
+            vec![
+                item(Severity::Error),
+                item(Severity::Info),
+                item(Severity::Error),
+            ],
+            2,
+            1,
+        ),
+        (vec![shared], 1, 0),
+    ] {
+        // When
+        let report = DiagnosticReport {
+            items,
+            workflows: vec![],
+            facets: vec![],
+        };
+        // Then
+        assert_eq!(
+            report.total(),
+            DiagnosticSummary {
+                error_count,
+                info_count
+            }
+        );
+    }
 }
 
 #[test]
@@ -163,4 +140,59 @@ fn test_診断対象_作業ツリーの指定を保持しディレクトリと�
         both,
         Err(crate::domain::workflow::WorkflowError::Validation(_))
     ));
+}
+
+#[test]
+fn test_診断対象_directory省略時は適用済みconfigになる() {
+    // Given
+    let directory = None;
+
+    // When
+    let target = WorkflowDiagnosticsTarget::new(directory, None).unwrap();
+
+    // Then
+    assert_eq!(target, WorkflowDiagnosticsTarget::AppliedConfigDirectory);
+}
+
+#[test]
+fn test_診断対象_空directoryを拒否する() {
+    // Given
+    let directories = [String::new(), "   ".to_string()];
+
+    // When
+    let targets =
+        directories.map(|directory| WorkflowDiagnosticsTarget::new(Some(directory.into()), None));
+
+    // Then
+    assert!(targets
+        .into_iter()
+        .all(|target| matches!(target, Err(WorkflowError::Validation(_)))));
+}
+
+#[test]
+fn test_診断対象_相対パスは先頭空白の有無によらず拒否する() {
+    // Given
+    for directory in ["workflows", " workflows"] {
+        // When
+        let target = WorkflowDiagnosticsTarget::new(Some(directory.into()), None);
+        // Then
+        assert!(
+            matches!(target, Err(WorkflowError::Validation(_))),
+            "{directory:?}"
+        );
+    }
+}
+
+#[test]
+fn test_診断対象_絶対パスは末尾空白も保持する() {
+    // Given
+    for directory in ["/tmp/x", "/tmp/workflows "] {
+        // When
+        let target = WorkflowDiagnosticsTarget::new(Some(directory.into()), None);
+        // Then
+        let WorkflowDiagnosticsTarget::Directory(path) = target.unwrap() else {
+            panic!("expected directory")
+        };
+        assert_eq!(path.as_path(), Path::new(directory));
+    }
 }

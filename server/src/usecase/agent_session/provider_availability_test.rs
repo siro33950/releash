@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 
 use crate::domain::agent_session::aggregates::{
@@ -10,11 +10,25 @@ use crate::domain::agent_session::{
 use crate::domain::app_config::AppConfigRepository;
 use crate::domain::provider_lifecycle::ProviderKind;
 
-use super::{ProviderAvailabilityUsecase, ProviderAvailabilityUsecaseError};
+use super::{
+    AgentSessionProviderDto, ProviderAvailabilityItemDto, ProviderAvailabilitySnapshotDto,
+    ProviderAvailabilityUsecase, ProviderAvailabilityUsecaseError,
+};
 
 use super::super::test_helpers::{
     FakeProviderExecutableConfigRepository, FakeProviderExecutableProbeGateway,
 };
+
+fn provider_item(
+    snapshot: &ProviderAvailabilitySnapshotDto,
+    provider: AgentSessionProviderDto,
+) -> &ProviderAvailabilityItemDto {
+    snapshot
+        .providers
+        .iter()
+        .find(|item| item.provider == provider)
+        .expect("provider missing from snapshot")
+}
 
 #[test]
 fn test_provider利用可否_初期化時にconfigとprobeから全providerのsnapshotを構築する() {
@@ -74,23 +88,18 @@ fn test_provider利用可否_購読用出力にproviderと利用不可理由を�
     let snapshot = availability.snapshot_dto().unwrap();
 
     // Then
+    assert_eq!(snapshot.providers.len(), ProviderKind::supported().len());
+    assert!(provider_item(&snapshot, AgentSessionProviderDto::Claude).available);
+    let codex = provider_item(&snapshot, AgentSessionProviderDto::Codex);
     assert_eq!(
-        snapshot.providers[0].provider,
-        crate::usecase::provider_dto::AgentSessionProviderDto::Claude
-    );
-    assert_eq!(
-        snapshot.providers[1].provider,
-        crate::usecase::provider_dto::AgentSessionProviderDto::Codex
-    );
-    assert_eq!(
-        snapshot.providers[1].configured_executable.as_deref(),
+        codex.configured_executable.as_deref(),
         Some("missing-codex")
     );
     assert_eq!(
-        snapshot.providers[1].unavailable_reason,
+        codex.unavailable_reason,
         Some(super::ProviderUnavailableReasonDto::NotFound)
     );
-    assert!(!snapshot.providers[1].available);
+    assert!(!codex.available);
 }
 
 #[test]
@@ -144,14 +153,17 @@ fn test_provider利用可否_updateは正規化した設定と保存revisionを�
         .unwrap();
     let after = availability.snapshot_dto().unwrap();
     assert_eq!(
-        before.providers[0].configured_executable,
-        after.providers[0].configured_executable
+        provider_item(&before, AgentSessionProviderDto::Claude).configured_executable,
+        provider_item(&after, AgentSessionProviderDto::Claude).configured_executable
     );
     assert_eq!(
-        after.providers[0].configuration_revision,
-        before.providers[0].configuration_revision + 1
+        provider_item(&after, AgentSessionProviderDto::Claude).configuration_revision,
+        provider_item(&before, AgentSessionProviderDto::Claude).configuration_revision + 1
     );
-    assert_eq!(after.providers[1], before.providers[1]);
+    assert_eq!(
+        provider_item(&after, AgentSessionProviderDto::Codex),
+        provider_item(&before, AgentSessionProviderDto::Codex)
+    );
     assert_eq!(
         config
             .load()
@@ -272,15 +284,17 @@ fn test_provider利用可否_refreshは探索環境更新後に全providerを一
 }
 
 struct BlockingProviderExecutableProbeGateway {
-    block_next: AtomicBool,
+    codex_missing: bool,
+    remaining: AtomicUsize,
     entered: Barrier,
     release: Barrier,
 }
 
 impl BlockingProviderExecutableProbeGateway {
-    fn new() -> Self {
+    fn new(codex_missing: bool) -> Self {
         Self {
-            block_next: AtomicBool::new(false),
+            codex_missing,
+            remaining: AtomicUsize::new(0),
             entered: Barrier::new(2),
             release: Barrier::new(2),
         }
@@ -289,11 +303,14 @@ impl BlockingProviderExecutableProbeGateway {
 
 impl ProviderExecutableProbeGateway for BlockingProviderExecutableProbeGateway {
     fn resolve(&self, executable: &ProviderExecutable) -> ProviderAvailability {
-        if self.block_next.swap(false, Ordering::SeqCst) {
-            self.entered.wait();
-            self.release.wait();
-            ProviderAvailability::unavailable(ProviderUnavailableReason::NotFound)
-        } else if executable.as_str() == "codex" {
+        let refreshing = self
+            .remaining
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+        if refreshing.is_ok() || (self.codex_missing && executable.as_str() == "codex") {
+            if refreshing == Ok(1) {
+                self.entered.wait();
+                self.release.wait();
+            }
             ProviderAvailability::unavailable(ProviderUnavailableReason::NotFound)
         } else {
             ProviderAvailability::available(
@@ -313,34 +330,43 @@ impl ProviderExecutableProbeGateway for BlockingProviderExecutableProbeGateway {
 #[test]
 fn test_provider利用可否_refresh中のreadへ部分更新snapshotを公開しない() {
     // Given
-    let probe = Arc::new(BlockingProviderExecutableProbeGateway::new());
-    let availability = Arc::new(
-        ProviderAvailabilityUsecase::initialize(
-            Arc::new(FakeProviderExecutableConfigRepository::default()),
-            probe.clone(),
-            Default::default(),
-        )
-        .unwrap(),
-    );
-    let before = availability.snapshot().unwrap();
-    probe.block_next.store(true, Ordering::SeqCst);
-    // When
-    let refreshing = {
-        let availability = availability.clone();
-        std::thread::spawn(move || availability.refresh().unwrap())
-    };
+    for codex_missing in [true, false] {
+        let probe = Arc::new(BlockingProviderExecutableProbeGateway::new(codex_missing));
+        let availability = Arc::new(
+            ProviderAvailabilityUsecase::initialize(
+                Arc::new(FakeProviderExecutableConfigRepository::default()),
+                probe.clone(),
+                Default::default(),
+            )
+            .unwrap(),
+        );
+        let before = availability.snapshot().unwrap();
+        assert!(before.entry(ProviderKind::Claude).is_available());
+        assert_eq!(
+            before.entry(ProviderKind::Codex).is_available(),
+            !codex_missing
+        );
+        probe
+            .remaining
+            .store(ProviderKind::supported().len(), Ordering::SeqCst);
+        // When
+        let refreshing = {
+            let availability = availability.clone();
+            std::thread::spawn(move || availability.refresh().unwrap())
+        };
 
-    probe.entered.wait();
-    let during = availability.snapshot().unwrap();
-    probe.release.wait();
-    refreshing.join().unwrap();
-    let after = availability.snapshot().unwrap();
-    let current = availability.snapshot().unwrap();
+        probe.entered.wait();
+        let during = availability.snapshot().unwrap();
+        probe.release.wait();
+        refreshing.join().unwrap();
+        let after = availability.snapshot().unwrap();
+        let current = availability.snapshot().unwrap();
 
-    // Then
-    assert_eq!(during, before);
-    assert_eq!(current, after);
-    assert!(after.entries().iter().all(|entry| !entry.is_available()));
+        // Then
+        assert_eq!(during, before);
+        assert_eq!(current, after);
+        assert!(after.entries().iter().all(|entry| !entry.is_available()));
+    }
 }
 
 #[test]
@@ -390,10 +416,13 @@ fn test_provider設定_更新とresetとrefresh成功時だけ購読へ通知す
     let failed = usecase
         .update_configured_executable(ProviderKind::Codex, "/custom/codex")
         .is_err();
-    let no_change = changes.try_recv().is_err();
+    let notification = changes.try_recv();
     // Then
     assert!(failed);
-    assert!(no_change);
+    assert!(matches!(
+        notification,
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
 }
 
 #[test]

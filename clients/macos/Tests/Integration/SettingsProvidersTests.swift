@@ -62,18 +62,21 @@ final class SettingsProvidersTests: IntegrationTestCase {
     // When
     try submit(host)
     // Then
-    try await eventuallyView(host) {
-      model.failure == "UpdateProviderExecutable failed"
-        && host.element("settings-provider-executable-claude")?.value == "/custom/claude"
-    }
-    XCTAssertEqual(http.requests("UpdateProviderExecutable").count, 1)
+    try await eventuallyView(
+      host,
+      reading: { (failure: model.failure, count: http.requests("UpdateProviderExecutable").count) },
+      until: { observed in
+        observed.failure == "UpdateProviderExecutable failed"
+          && host.element("settings-provider-executable-claude")?.value == "/custom/claude"
+          && observed.count == 1
+      })
     // When
     http.state.withLock { $0.failedMethod = nil }
     model.failure = nil
     try await focusExecutable(host)
     try await host.setTextField("/new/claude")
     try submit(host)
-    try await eventually { http.requests("UpdateProviderExecutable").count == 2 }
+    try await eventually({ http.requests("UpdateProviderExecutable").count }, until: { $0 == 2 })
     var payload = Releash_Client_V1_StatePayload()
     payload.providerAvailability = testProviderAvailability()
     payload.providerAvailability.providers.items[0].configuredExecutable = "/new/claude"
@@ -81,10 +84,12 @@ final class SettingsProvidersTests: IntegrationTestCase {
     payload.providerAvailability.providers.items[0].resolvedExecutable = "/new/claude"
     try http.publish(payload, target: "provider-availability")
     // Then
-    try await eventuallyView(host) {
-      host.element("settings-provider-executable-claude")?.value == "/new/claude"
-        && model.failure == nil
-    }
+    try await eventuallyView(
+      host, reading: { model.failure },
+      until: { observed in
+        host.element("settings-provider-executable-claude")?.value == "/new/claude"
+          && observed == nil
+      })
     host.close()
     // When
     let reopened = await ViewHarness(ProvidersSettingsView(model: model))
@@ -110,15 +115,17 @@ final class SettingsProvidersTests: IntegrationTestCase {
     // When
     try await host.press("settings-provider-reset-claude")
     // Then
-    try await eventuallyView(host) {
-      model.failure == "ResetProviderExecutable failed"
-        && host.element("settings-provider-executable-claude")?.value == "/custom/claude"
-    }
+    try await eventuallyView(
+      host, reading: { model.failure },
+      until: { observed in
+        observed == "ResetProviderExecutable failed"
+          && host.element("settings-provider-executable-claude")?.value == "/custom/claude"
+      })
     // When
     http.state.withLock { $0.failedMethod = nil }
     model.failure = nil
     try await host.press("settings-provider-reset-claude")
-    try await eventually { http.requests("ResetProviderExecutable").count == 2 }
+    try await eventually({ http.requests("ResetProviderExecutable").count }, until: { $0 == 2 })
     var payload = Releash_Client_V1_StatePayload()
     payload.providerAvailability = testProviderAvailability()
     payload.providerAvailability.providers.items[0].clearConfiguredExecutable()
@@ -126,32 +133,41 @@ final class SettingsProvidersTests: IntegrationTestCase {
     payload.providerAvailability.providers.items[0].resolvedExecutable = "/bin/claude"
     try http.publish(payload, target: "provider-availability")
     // Then
-    try await eventuallyView(host) {
-      host.element("settings-provider-executable-claude")?.value == ""
-        && host.element("settings-provider-reset-claude")?.enabled == false
-        && model.failure == nil
-    }
+    try await eventuallyView(
+      host, reading: { model.failure },
+      until: { observed in
+        host.element("settings-provider-executable-claude")?.value == ""
+          && host.element("settings-provider-reset-claude")?.enabled == false
+          && observed == nil
+      })
     // When
     http.state.withLock { $0.failedMethod = "RefreshProviderAvailability" }
     try await host.press("settings-provider-refresh")
     // Then
-    try await eventuallyView(host) {
-      model.failure == "RefreshProviderAvailability failed"
-        && host.element("settings-provider-refresh")?.enabled == true
-    }
-    XCTAssertEqual(http.requests("RefreshProviderAvailability").count, 1)
+    try await eventuallyView(
+      host,
+      reading: {
+        (failure: model.failure, count: http.requests("RefreshProviderAvailability").count)
+      },
+      until: { observed in
+        observed.failure == "RefreshProviderAvailability failed"
+          && host.element("settings-provider-refresh")?.enabled == true
+          && observed.count == 1
+      })
     // When
     http.state.withLock { $0.failedMethod = nil }
     model.failure = nil
     try await host.press("settings-provider-refresh")
-    try await eventually { http.requests("RefreshProviderAvailability").count == 2 }
+    try await eventually({ http.requests("RefreshProviderAvailability").count }, until: { $0 == 2 })
     payload.providerAvailability.providers.items[1].available = true
     payload.providerAvailability.providers.items[1].resolvedExecutable = "/bin/codex"
     try http.publish(payload, target: "provider-availability")
     // Then
-    try await eventuallyView(host) {
-      host.element("/bin/codex") != nil && model.failure == nil
-    }
+    try await eventuallyView(
+      host, reading: { model.failure },
+      until: { observed in
+        host.element("/bin/codex") != nil && observed == nil
+      })
     await model.stop()
   }
 
@@ -170,9 +186,13 @@ final class SettingsProvidersTests: IntegrationTestCase {
     // When
     try await focusExecutable(host, index: 1)
     // Then
-    try await eventually { http.requests("UpdateProviderExecutable").count == 1 }
+    let recordedRequests = try await eventually(
+      { http.requests("UpdateProviderExecutable") },
+      until: {
+        $0.count == 1
+      })
     let request = try Releash_Client_V1_UpdateProviderExecutableRequest(
-      serializedBytes: XCTUnwrap(http.requests("UpdateProviderExecutable").last?.message))
+      serializedBytes: XCTUnwrap(recordedRequests.last?.message))
     XCTAssertEqual(request.executable, "/new/claude")
     // When
     await model.stop()
@@ -200,12 +220,15 @@ final class SettingsProvidersTests: IntegrationTestCase {
     // When
     try await host.press("settings-provider-reset-claude")
     // Then
-    try await eventually { http.requests("ResetProviderExecutable").count == 1 }
-    try await eventuallyView(host) {
-      host.element("settings-provider-executable-claude")?.value == "/custom/claude"
-        && host.element("settings-provider-reset-claude")?.enabled == true
-    }
-    XCTAssertTrue(http.requests("UpdateProviderExecutable").isEmpty)
+    try await eventually({ http.requests("ResetProviderExecutable").count }, until: { $0 == 1 })
+    try await eventuallyView(
+      host, reading: { http.requests("UpdateProviderExecutable").count },
+      until: {
+        observed in
+        host.element("settings-provider-executable-claude")?.value == "/custom/claude"
+          && host.element("settings-provider-reset-claude")?.enabled == true
+          && observed == 0
+      })
     await model.stop()
   }
 
@@ -227,17 +250,23 @@ final class SettingsProvidersTests: IntegrationTestCase {
     // When
     try await host.press("General")
     // Then
-    try await eventually { http.requests("UpdateProviderExecutable").count == 1 }
+    let recordedRequests = try await eventually(
+      { http.requests("UpdateProviderExecutable") },
+      until: {
+        $0.count == 1
+      })
     let request = try Releash_Client_V1_UpdateProviderExecutableRequest(
-      serializedBytes: XCTUnwrap(http.requests("UpdateProviderExecutable").last?.message))
+      serializedBytes: XCTUnwrap(recordedRequests.last?.message))
     XCTAssertEqual(request.executable, "/closing/claude")
-    try await eventually {
-      http.requests("StopStateSubscription").contains {
-        let request = try? Releash_Client_V1_StopStateSubscriptionRequest(
-          serializedBytes: $0.message ?? Data())
-        return request?.subscriptionID == subscription.subscriptionID
-      }
-    }
+    try await eventually(
+      { http.requests("StopStateSubscription") },
+      until: { observed in
+        observed.contains {
+          let request = try? Releash_Client_V1_StopStateSubscriptionRequest(
+            serializedBytes: $0.message ?? Data())
+          return request?.subscriptionID == subscription.subscriptionID
+        }
+      })
     await model.stop()
   }
 
@@ -261,21 +290,30 @@ final class SettingsProvidersTests: IntegrationTestCase {
     // When
     host.window.contentView = nil
     // Then
-    try await eventually {
-      http.requests("StopStateSubscription").contains {
-        let request = try? Releash_Client_V1_StopStateSubscriptionRequest(
-          serializedBytes: $0.message ?? Data())
-        return request?.subscriptionID == subscription.subscriptionID
-      } && http.state.withLock { $0.pendingSave != nil }
-    }
-    XCTAssertTrue(state.saving.contains(.executable("claude")))
-    let respond = try XCTUnwrap(http.state.withLock { $0.pendingSave })
+    let (_, pending, observedSaving) = try await eventually(
+      {
+        (
+          http.requests("StopStateSubscription"), http.state.withLock { $0.pendingSave },
+          state.saving.contains(.executable("claude"))
+        )
+      },
+      until: { observed in
+        observed.1 != nil
+          && observed.0.contains {
+            let request = try? Releash_Client_V1_StopStateSubscriptionRequest(
+              serializedBytes: $0.message ?? Data())
+            return request?.subscriptionID == subscription.subscriptionID
+          }
+      })
+    XCTAssertTrue(observedSaving)
+    let respond = try XCTUnwrap(pending)
     respond(
       .init(
         code: .ok, headers: [:], message: Data(), trailers: [:], error: nil,
         tracingInfo: nil))
-    try await eventually { state.saving.isEmpty }
-    let requests = try http.requests("UpdateProviderExecutable").map {
+    let (_, updates) = try await eventually(
+      { (state.saving, http.requests("UpdateProviderExecutable")) }, until: { $0.0.isEmpty })
+    let requests = try updates.map {
       try Releash_Client_V1_UpdateProviderExecutableRequest(
         serializedBytes: XCTUnwrap($0.message))
     }
@@ -305,25 +343,38 @@ final class SettingsProvidersTests: IntegrationTestCase {
     payload.providerAvailability.providers.items[1].effectiveExecutable = "/new/claude"
     try http.publish(payload, target: "provider-availability")
     // Then
-    try await eventuallyView(host) {
-      host.element("settings-provider-executable-claude")?.value == "/new/claude"
-    }
-    XCTAssertEqual(host.element("settings-provider-executable-codex")?.value, "/draft/codex")
-    XCTAssertNotNil(host.element("codex"))
-    XCTAssertTrue(http.requests("UpdateProviderExecutable").isEmpty)
+    try await eventuallyView(
+      host, reading: { http.requests("UpdateProviderExecutable").count },
+      until: {
+        observed in
+        host.element("settings-provider-executable-claude")?.value == "/new/claude"
+          && host.element("settings-provider-executable-codex")?.value == "/draft/codex"
+          && host.element("codex") != nil
+          && observed == 0
+      })
     // When
     http.state.withLock { $0.failedMethod = "UpdateProviderExecutable" }
     try submit(host)
     // Then
-    try await eventuallyView(host) {
-      model.failure == "UpdateProviderExecutable failed"
-        && host.element("settings-provider-executable-codex")?.value == ""
+    func executableState() -> (failure: String?, provider: String?, executable: String?) {
+      let data: Data? = http.requests("UpdateProviderExecutable").last?.message
+      let request = data.flatMap {
+        try? Releash_Client_V1_UpdateProviderExecutableRequest(serializedBytes: $0)
+      }
+      return (
+        failure: model.failure, provider: request?.provider, executable: request?.executable
+      )
     }
-    let request = try Releash_Client_V1_UpdateProviderExecutableRequest(
-      serializedBytes: XCTUnwrap(http.requests("UpdateProviderExecutable").last?.message))
-    XCTAssertEqual(request.provider, "codex")
-    XCTAssertEqual(request.executable, "/draft/codex")
-    XCTAssertEqual(host.element("settings-provider-executable-claude")?.value, "/new/claude")
+    try await eventuallyView(
+      host, reading: executableState,
+      until: { observed in
+        guard observed.provider == "codex", observed.executable == "/draft/codex" else {
+          return false
+        }
+        return observed.failure == "UpdateProviderExecutable failed"
+          && host.element("settings-provider-executable-codex")?.value == ""
+          && host.element("settings-provider-executable-claude")?.value == "/new/claude"
+      })
     await model.stop()
   }
 
@@ -341,21 +392,23 @@ final class SettingsProvidersTests: IntegrationTestCase {
     try await focusExecutable(host)
     try await host.setTextField("/pending/claude")
     http.state.withLock { $0.deferSave = true }
-    let first = http.state.withLock {
-      $0.subscriptions.last { $0.target == "provider-availability" }
-    }
+    let first = try XCTUnwrap(
+      http.state.withLock {
+        $0.subscriptions.last { $0.target == "provider-availability" }
+      })
     // When
     try await host.press("General")
-    try await eventually { http.state.withLock { $0.pendingSave != nil } }
+    let pending = try await eventually(
+      { http.state.withLock { $0.pendingSave } }, until: { snapshot in snapshot != nil })
     try await host.press("Providers")
     // Then
-    try await eventually {
-      http.state.withLock {
-        guard let current = $0.subscriptions.last(where: { $0.target == "provider-availability" })
+    try await eventually(
+      { http.state.withLock { $0.subscriptions } },
+      until: { snapshot in
+        guard let current = snapshot.last(where: { $0.target == "provider-availability" })
         else { return false }
-        return current.subscriptionID != first?.subscriptionID
-      }
-    }
+        return current.subscriptionID != first.subscriptionID
+      })
     try await eventuallyView(host) {
       host.element("settings-provider-executable-claude")?.enabled == false
     }
@@ -364,7 +417,7 @@ final class SettingsProvidersTests: IntegrationTestCase {
     payload.providerAvailability.providers.items[0].configuredExecutable =
       "/from-subscription/claude"
     try http.publish(payload, target: "provider-availability")
-    let respond = try XCTUnwrap(http.state.withLock { $0.pendingSave })
+    let respond = try XCTUnwrap(pending)
     respond(
       .init(code: .ok, headers: [:], message: Data(), trailers: [:], error: nil, tracingInfo: nil))
     try await eventuallyView(host) {
@@ -373,10 +426,13 @@ final class SettingsProvidersTests: IntegrationTestCase {
     }
     try await host.press("General")
     try await host.press("Providers")
-    try await eventuallyView(host) {
-      host.element("settings-provider-executable-claude")?.enabled == true
-    }
-    XCTAssertEqual(http.requests("UpdateProviderExecutable").count, 1)
+    try await eventuallyView(
+      host, reading: { http.requests("UpdateProviderExecutable").count },
+      until: {
+        observed in
+        host.element("settings-provider-executable-claude")?.enabled == true
+          && observed == 1
+      })
     await model.stop()
   }
 

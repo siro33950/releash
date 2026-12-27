@@ -15,6 +15,7 @@ use crate::usecase::agent_session::{
 #[derive(Default)]
 struct RecordingExitPort {
     calls: Mutex<Vec<String>>,
+    observed: tokio::sync::Notify,
 }
 
 #[async_trait::async_trait]
@@ -30,6 +31,7 @@ impl AgentSessionExitPort for RecordingExitPort {
             .lock()
             .unwrap()
             .push(agent_session_id.to_string());
+        self.observed.notify_one();
         Ok(())
     }
 }
@@ -56,9 +58,10 @@ impl ProviderAgentTerminalObservationGateway for FixedTerminalObservation {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_agent_session_exit_observer_frontendなしでexitをusecaseへ渡す() {
-    let hub = Arc::new(TerminalSurfaceEventHub::new());
+    // Given
+    let hub = TerminalSurfaceEventHub::new();
     let stream = crate::adaptor::gateway::terminal_surface::event_source::TerminalSurfaceEventSourceGateway::new(hub.event_sender()).subscribe();
     let cancellation = stream.cancellation.clone();
     let exits = Arc::new(RecordingExitPort::default());
@@ -68,6 +71,7 @@ async fn test_agent_session_exit_observer_frontendなしでexitをusecaseへ渡�
     ));
     let task = tokio::spawn(super::run_agent_session_exit_observer(stream, usecase));
 
+    // When
     hub.publish(TerminalSurfaceOutputEvent::Exit {
         state: crate::domain::terminal_surface::TerminalShellState {
             cwd: None,
@@ -78,23 +82,22 @@ async fn test_agent_session_exit_observer_frontendなしでexitをusecaseへ渡�
         exit_code: Some(0),
         sequence: 7,
     });
-    tokio::time::timeout(std::time::Duration::from_secs(1), async {
-        loop {
-            if !exits.calls.lock().unwrap().is_empty() {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(1), exits.observed.notified())
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "agent-1の終了記録を待機中。記録済みの会話 {:?}",
+                exits.calls.lock().unwrap()
+            )
+        });
     cancellation.cancel();
     task.await.unwrap();
 
+    // Then
     assert_eq!(exits.calls.lock().unwrap().as_slice(), &["agent-1"]);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_終了処理_observer停止後のterminal終了をsessionへ記録しない() {
     // Given
     let hub = TerminalSurfaceEventHub::new();
@@ -122,7 +125,7 @@ async fn test_終了処理_observer停止後のterminal終了をsessionへ記録
         super::run_agent_session_exit_observer(stream, usecase),
     )
     .await
-    .unwrap();
+    .expect("timed out waiting for super::run_agent_session_exit_observer(stream, usecase)");
 
     // Then
     assert!(exits.calls.lock().unwrap().is_empty());

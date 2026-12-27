@@ -131,8 +131,10 @@ impl Fixture {
     }
 
     pub(crate) async fn command_artifact(&self, execution_id: &str) -> serde_json::Value {
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            loop {
+        let node = releashd::test_support::wait_until(
+            std::time::Duration::from_secs(10),
+            &format!("command completes in {execution_id}"),
+            async || {
                 let folded = releashd::test_support::integration::workflow::fold_tree_from(
                     &releashd::test_support::integration::workflow::FactLogReadBackend::Live(
                         self.store.clone(),
@@ -142,20 +144,20 @@ impl Fixture {
                 .await
                 .unwrap()
                 .unwrap();
-                if let Some(node) = folded
+                folded
                     .aggregate
                     .node_executions
                     .iter()
-                    .find(|node| node.kind == NodeKindName::Command && !node.status.is_active())
-                {
-                    assert_eq!(node.status, NodeExecutionStatus::Completed, "{node:?}");
-                    return workflow::workflow_value_to_json(node.artifact.as_ref().unwrap());
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        })
+                    .filter(|node| node.kind == NodeKindName::Command)
+                    .min_by_key(|node| node.status.is_active())
+                    .cloned()
+            },
+            |node| node.as_ref().is_some_and(|node| !node.status.is_active()),
+        )
         .await
-        .expect("command must complete")
+        .unwrap();
+        assert_eq!(node.status, NodeExecutionStatus::Completed, "{node:?}");
+        workflow::workflow_value_to_json(node.artifact.as_ref().unwrap())
     }
 }
 
@@ -165,7 +167,7 @@ pub(crate) async fn wait_startup_retries(host: &ProgressFixture) {
         host.progress.test_wait_startup_retries(),
     )
     .await
-    .expect("startup retries must finish");
+    .expect("waiting for startup retries to finish, last state: retry completion pending");
 }
 
 pub(crate) fn record_workflow_execution_broadcasts(
@@ -325,7 +327,7 @@ pub(crate) async fn poll_until_pending<F: std::future::Future>(
         }),
     )
     .await
-    .expect("operation must reach the pending checkpoint");
+    .expect("waiting for operation checkpoint, last state: operation pending, ready=false");
 }
 
 pub(crate) async fn append_recorded_fact(
@@ -350,4 +352,15 @@ pub(crate) async fn append_recorded_fact(
         }],
     )
     .await
+}
+
+pub(crate) fn command_gate(directory: &std::path::Path) -> std::fs::File {
+    let path = directory.join("release");
+    let fifo = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap()
 }

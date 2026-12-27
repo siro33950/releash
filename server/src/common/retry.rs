@@ -97,6 +97,11 @@ impl RetryLimiter {
         })
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn test_retry_started(&self) -> bool {
+        self.bucket.lock().expect("retry bucket").tokens < RetryBucket::new(Duration::ZERO).tokens
+    }
+
     pub fn try_acquire(&self) -> bool {
         self.token_wait().is_zero()
     }
@@ -111,11 +116,11 @@ impl RetryLimiter {
         for delay in self.token_waits() {
             operation_context::sleep(context, delay)?;
         }
-        context.check(std::time::Instant::now())
+        context.check(context.sync_now())
     }
 
     pub fn new() -> Self {
-        Self::with_jitter(jitter_fraction)
+        Self::with_jitter(|| jitter_fraction(uuid::Uuid::new_v4()))
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -165,13 +170,8 @@ impl Default for RetryLimiter {
     }
 }
 
-#[cfg(test)]
-fn jitter() -> f64 {
-    1.0 + jitter_fraction() * JITTER_SPREAD
-}
-
-fn jitter_fraction() -> f64 {
-    let random = uuid::Uuid::new_v4().as_u128() as u32;
+fn jitter_fraction(id: uuid::Uuid) -> f64 {
+    let random = id.as_u128() as u32;
     (random as f64 / u32::MAX as f64 - 0.5) * 2.0
 }
 

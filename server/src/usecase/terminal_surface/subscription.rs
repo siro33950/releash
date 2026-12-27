@@ -247,6 +247,11 @@ impl TerminalSubscriptionUsecase {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_clients_locked(&self) -> bool {
+        self.clients.is_locked()
+    }
+
+    #[cfg(test)]
     pub(crate) fn test_input_id(
         &self,
         client: &str,

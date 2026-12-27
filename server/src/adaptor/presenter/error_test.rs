@@ -20,61 +20,55 @@ fn test_表示失敗_cause設定でstatusと文言を保ち二重に包まない
         assert!(matches!(*error, AppError::Internal(_)));
     }
 }
-pub(crate) mod code_error_tests {
-    use super::super::*;
+
+#[test]
+fn test_コード操作の失敗_規則違反と外部のエラーをそのまま表示し文字列で転送する() {
     use crate::domain::code::CodeError;
-
-    #[test]
-    fn code由来のdisplayが変換チェーンを通じて保持される() {
-        // CodeError → CodeUsecaseError → AppError の変換でメッセージ文字列が保持され、
-        // serialize 表現が移行前（GitError のプレーン文字列）と等価であることをガードする。
-        let usecase_err = CodeUsecaseError::Code(CodeError::Rule("file not staged".to_string()));
-        let app_err = AppError::from(usecase_err);
-        assert_eq!(app_err.to_string(), "file not staged");
+    // Given
+    for (source, message) in [
+        (CodeError::Rule("file not staged".into()), "file not staged"),
+        (CodeError::External("git2 boom".into()), "git2 boom"),
+    ] {
+        // When
+        let error = AppError::from(CodeUsecaseError::Code(source));
+        // Then
+        assert_eq!(error.to_string(), message);
         assert_eq!(
-            serde_json::to_string(&app_err).unwrap(),
-            "\"file not staged\""
+            serde_json::to_string(&error).unwrap(),
+            format!("\"{message}\"")
         );
-    }
-
-    #[test]
-    fn external由来のdisplayが変換チェーンを通じて保持される() {
-        let usecase_err = CodeUsecaseError::Code(CodeError::External("git2 boom".to_string()));
-        let app_err = AppError::from(usecase_err);
-        assert_eq!(app_err.to_string(), "git2 boom");
-        assert_eq!(serde_json::to_string(&app_err).unwrap(), "\"git2 boom\"");
     }
 }
-pub(crate) mod tests {
-    use super::super::*;
 
-    #[test]
-    fn serializeはプレーン文字列を返す() {
-        // 移行前の GitError（プレーン文字列）と等価な観測表現の契約。
-        // オブジェクトに包まず、メッセージそのものを JSON 文字列として返す。
-        let err = AppError::new("リポジトリパスが設定されていません");
-        let json = serde_json::to_string(&err).unwrap();
-        assert_eq!(json, "\"リポジトリパスが設定されていません\"");
-    }
-
-    #[test]
-    fn displayはメッセージそのもの() {
-        let err = AppError::new("boom");
-        assert_eq!(err.to_string(), "boom");
-    }
-
-    #[test]
-    fn coded_errorはcodeとmessageを返す() {
-        let err = AppError::coded(
-            "STALE_REVIEW_GROUP_TARGET",
-            "review group target stale: g:old",
-            connectrpc::ErrorCode::Aborted,
+#[test]
+fn test_通常のエラー_表示と転送で文言をそのまま返す() {
+    // Given
+    for message in ["リポジトリパスが設定されていません", "boom"] {
+        // When
+        let error = AppError::new(message);
+        // Then
+        assert_eq!(error.to_string(), message);
+        assert_eq!(
+            serde_json::to_string(&error).unwrap(),
+            format!("\"{message}\"")
         );
-        let json = serde_json::to_value(&err).unwrap();
-        assert_eq!(json["code"], "STALE_REVIEW_GROUP_TARGET");
-        assert_eq!(json["message"], "review group target stale: g:old");
-        assert_eq!(err.to_string(), "review group target stale: g:old");
     }
+}
+
+#[test]
+fn test_コード付きエラー_コードと文言を返し表示には文言だけを使う() {
+    // Given
+    let err = AppError::coded(
+        "STALE_REVIEW_GROUP_TARGET",
+        "review group target stale: g:old",
+        connectrpc::ErrorCode::Aborted,
+    );
+    // When
+    let json = serde_json::to_value(&err).unwrap();
+    // Then
+    assert_eq!(json["code"], "STALE_REVIEW_GROUP_TARGET");
+    assert_eq!(json["message"], "review group target stale: g:old");
+    assert_eq!(err.to_string(), "review group target stale: g:old");
 }
 
 mod repository_error_tests {
@@ -83,9 +77,12 @@ mod repository_error_tests {
     use crate::usecase::repository_error::UsecaseError;
 
     #[test]
-    fn repository_external由来のdisplayが変換チェーンを通じて保持される() {
+    fn test_リポジトリの失敗_外部のエラーをそのまま表示し文字列で転送する() {
+        // Given
         let usecase_err = UsecaseError::Repository(GitError::External("git2 boom".to_string()));
+        // When
         let app_err = AppError::from(usecase_err);
+        // Then
         assert_eq!(app_err.to_string(), "git2 boom");
         assert_eq!(serde_json::to_string(&app_err).unwrap(), "\"git2 boom\"");
     }

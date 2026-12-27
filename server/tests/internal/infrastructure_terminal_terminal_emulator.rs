@@ -55,6 +55,7 @@ pub fn test_入力モード保存_journal再生と圧縮後も入力設定と画
 
 #[test]
 pub fn test_ターミナル復元点保存_上書きとセッションキー隔離を維持する() {
+    // Given
     let data_dir = tempfile::TempDir::new().unwrap();
     let store = TerminalCheckpointFileStore::new(data_dir.path(), TEST_SCROLLBACK_ROWS);
     let first = NativeTerminalCheckpoint {
@@ -72,8 +73,10 @@ pub fn test_ターミナル復元点保存_上書きとセッションキー隔�
 
     store.save("session-a", &first).unwrap();
     store.save("session-b", &second).unwrap();
+    // When
     store.save("session-a", &second).unwrap();
 
+    // Then
     let session_a = store.load("session-a").unwrap().unwrap();
     let session_b = store.load("session-b").unwrap().unwrap();
     assert_eq!(session_a.replay, "second screen");
@@ -91,6 +94,7 @@ pub fn test_ターミナル復元点保存_上書きとセッションキー隔�
 
 #[test]
 pub fn test_ターミナル復元点削除_対象セッションだけを冪等に削除する() {
+    // Given
     let data_dir = tempfile::TempDir::new().unwrap();
     let store = TerminalCheckpointFileStore::new(data_dir.path(), TEST_SCROLLBACK_ROWS);
     let checkpoint = NativeTerminalCheckpoint {
@@ -102,19 +106,24 @@ pub fn test_ターミナル復元点削除_対象セッションだけを冪等�
     store.save("session-a", &checkpoint).unwrap();
     store.save("session-b", &checkpoint).unwrap();
 
+    // When
     store.delete("session-a").unwrap();
     store.delete("session-a").unwrap();
 
+    // Then
     assert!(store.load("session-a").unwrap().is_none());
     assert!(store.load("session-b").unwrap().is_some());
 }
 
 #[test]
 pub fn test_ターミナル復元点読込_破損または別セッション内容を拒否する() {
+    // Given
     let data_dir = tempfile::TempDir::new().unwrap();
     let store = TerminalCheckpointFileStore::new(data_dir.path(), TEST_SCROLLBACK_ROWS);
     std::fs::create_dir_all(store.test_root()).unwrap();
+    // When
     std::fs::write(store.path_for("corrupt"), b"not-json").unwrap();
+    // Then
     assert!(store.load("corrupt").is_err());
 
     let checkpoint = NativeTerminalCheckpoint {
@@ -130,6 +139,7 @@ pub fn test_ターミナル復元点読込_破損または別セッション内�
 
 #[test]
 pub fn test_ターミナル増分復元点_output_resize_barrierを順序通り復元する() {
+    // Given
     let data_dir = tempfile::TempDir::new().unwrap();
     let store = TerminalCheckpointFileStore::new(data_dir.path(), TEST_SCROLLBACK_ROWS);
     let base = NativeTerminalCheckpoint {
@@ -140,6 +150,7 @@ pub fn test_ターミナル増分復元点_output_resize_barrierを順序通り�
     };
     store.replace_base("session", &base).unwrap();
 
+    // When
     store
         .append_records(
             "session",
@@ -162,6 +173,7 @@ pub fn test_ターミナル増分復元点_output_resize_barrierを順序通り�
         )
         .unwrap();
 
+    // Then
     let restored = store.load("session").unwrap().unwrap();
     let terminal = NativeTerminalEmulator::restore(&restored, TEST_SCROLLBACK_ROWS);
     let text = terminal.test_text();
@@ -176,6 +188,7 @@ pub fn test_ターミナル増分復元点_output_resize_barrierを順序通り�
 pub fn test_ターミナル増分復元点_crashで生じたpartial末尾を除去して次のappendを復元する() {
     use std::io::Write;
 
+    // Given
     let data_dir = tempfile::TempDir::new().unwrap();
     let store = TerminalCheckpointFileStore::new(data_dir.path(), TEST_SCROLLBACK_ROWS);
     let base = NativeTerminalCheckpoint {
@@ -202,7 +215,9 @@ pub fn test_ターミナル増分復元点_crashで生じたpartial末尾を除�
         .write_all(br#"{"kind":"output","sequence":2,"data":"partial"#)
         .unwrap();
 
+    // When
     let restored_after_crash = store.load("session").unwrap().unwrap();
+    // Then
     assert_eq!(restored_after_crash.sequence, 1);
     store
         .append_records(
@@ -225,6 +240,7 @@ pub fn test_ターミナル増分復元点_crashで生じたpartial末尾を除�
 
 #[test]
 pub fn test_ターミナル増分復元点_既存journalの生json行を互換読込し書式も維持する() {
+    // Given
     let data_dir = tempfile::TempDir::new().unwrap();
     let store = TerminalCheckpointFileStore::new(data_dir.path(), TEST_SCROLLBACK_ROWS);
     let base = NativeTerminalCheckpoint {
@@ -243,8 +259,10 @@ pub fn test_ターミナル増分復元点_既存journalの生json行を互換�
         .write_all(format!("{raw_line}\n").as_bytes())
         .unwrap();
 
+    // When
     let restored = store.load("session").unwrap().unwrap();
     let terminal = NativeTerminalEmulator::restore(&restored, TEST_SCROLLBACK_ROWS);
+    // Then
     assert_eq!(restored.sequence, 1);
     assert!(terminal.test_text().contains("legacy-journal"));
     assert_eq!(
@@ -259,6 +277,7 @@ pub fn test_ターミナル増分復元点_既存journalの生json行を互換�
 
 #[test]
 pub fn test_ターミナル増分復元点_通常append量は既存scrollback全量に比例しない() {
+    // Given
     let data_dir = tempfile::TempDir::new().unwrap();
     let store = TerminalCheckpointFileStore::new(data_dir.path(), TEST_SCROLLBACK_ROWS);
     let small = NativeTerminalCheckpoint {
@@ -280,15 +299,18 @@ pub fn test_ターミナル増分復元点_通常append量は既存scrollback全
         data: "same-delta".into(),
     }];
 
+    // When
     let small_bytes = store.append_records("small", &delta).unwrap();
     let large_bytes = store.append_records("large", &delta).unwrap();
 
+    // Then
     assert_eq!(small_bytes, large_bytes);
     assert!(small_bytes < 256);
 }
 
 #[test]
 pub fn test_ターミナル増分復元点_compact後も同じ状態を復元する() {
+    // Given
     let data_dir = tempfile::TempDir::new().unwrap();
     let store = TerminalCheckpointFileStore::new(data_dir.path(), TEST_SCROLLBACK_ROWS);
     let base = NativeTerminalCheckpoint {
@@ -309,8 +331,10 @@ pub fn test_ターミナル増分復元点_compact後も同じ状態を復元す
         .unwrap();
     let before = store.load("session").unwrap().unwrap();
 
+    // When
     store.replace_base("session", &before).unwrap();
 
+    // Then
     assert_eq!(store.journal_len("session").unwrap(), 0);
     assert_eq!(
         store.load("session").unwrap().unwrap().replay,
@@ -323,9 +347,11 @@ pub fn test_ターミナル増分復元点_compact後も同じ状態を復元す
 pub fn test_ターミナル復元点保存_unixでは非公開権限0700と0600で作成する() {
     use std::os::unix::fs::PermissionsExt;
 
+    // Given
     let data_dir = tempfile::TempDir::new().unwrap();
     let store = TerminalCheckpointFileStore::new(data_dir.path(), TEST_SCROLLBACK_ROWS);
     let checkpoint = NativeTerminalEmulator::new(80, 24, TEST_SCROLLBACK_ROWS).snapshot(0);
+    // When
     store.save("session", &checkpoint).unwrap();
     store
         .append_records(
@@ -337,6 +363,7 @@ pub fn test_ターミナル復元点保存_unixでは非公開権限0700と0600�
         )
         .unwrap();
 
+    // Then
     let mode =
         |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(store.test_root()), 0o700);
@@ -347,6 +374,7 @@ pub fn test_ターミナル復元点保存_unixでは非公開権限0700と0600�
 #[cfg(unix)]
 #[test]
 pub fn test_ターミナル増分復元点_unixでは既存journalとrootの権限を是正する() {
+    // Given
     let data_dir = tempfile::TempDir::new().unwrap();
     let store = TerminalCheckpointFileStore::new(data_dir.path(), TEST_SCROLLBACK_ROWS);
     std::fs::create_dir_all(store.test_root()).unwrap();
@@ -355,6 +383,7 @@ pub fn test_ターミナル増分復元点_unixでは既存journalとrootの権�
     std::fs::write(&journal_path, b"").unwrap();
     std::fs::set_permissions(&journal_path, std::fs::Permissions::from_mode(0o644)).unwrap();
 
+    // When
     store
         .append_records(
             "session",
@@ -365,6 +394,7 @@ pub fn test_ターミナル増分復元点_unixでは既存journalとrootの権�
         )
         .unwrap();
 
+    // Then
     let mode =
         |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(store.test_root()), 0o700);
@@ -475,7 +505,7 @@ pub fn test_ターミナル増分復元点_出力番号を進めず寸法変更�
 }
 
 #[test]
-pub fn test_checkpoint失敗_baseとjournalの操作とpathと元のメッセージを保持する() {
+pub fn test_復元点の失敗_本体と追記の操作とパスと元のメッセージを保持する() {
     // Given
     for journal in [false, true] {
         for operation in ["read", "decode", "delete"] {
@@ -539,7 +569,7 @@ pub fn test_checkpoint失敗_baseとjournalの操作とpathと元のメッセー
 
 #[cfg(unix)]
 #[test]
-pub fn test_checkpoint失敗_journal修復で操作とpathとio種類を保持する() {
+pub fn test_復元点の失敗_追記の修復で操作とパスと入出力の種類を保持する() {
     // Given
     let directory = tempfile::tempdir().unwrap();
     let store = TerminalCheckpointFileStore::new(directory.path(), TEST_SCROLLBACK_ROWS);

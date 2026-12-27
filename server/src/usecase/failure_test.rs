@@ -117,9 +117,9 @@ async fn test_要対応の通知_設定と解除で同じ購読対象に通知�
     let records = store.records("tree");
     presenter.resolved(&key);
     let received = [
-        changes.recv().await.unwrap(),
-        changes.recv().await.unwrap(),
-        changes.recv().await.unwrap(),
+        changes.try_recv().unwrap(),
+        changes.try_recv().unwrap(),
+        changes.try_recv().unwrap(),
     ];
     // Then
     assert_eq!(
@@ -130,6 +130,10 @@ async fn test_要対応の通知_設定と解除で同じ購読対象に通知�
             crate::usecase::state_subscription::StateChangeSource::WorkspaceList,
         ]
     );
+    assert!(matches!(
+        changes.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
     assert_eq!(records[0].record.message, "new repair reason");
 }
 
@@ -154,7 +158,10 @@ async fn test_要対応の通知_workflow以外の操作と要対応でない失
     );
     presenter.resolved(&FailureKey::new("workflow_recovery", "tree"));
     // Then
-    assert!(changes.try_recv().is_err());
+    assert!(matches!(
+        changes.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
 }
 
 #[derive(Clone)]

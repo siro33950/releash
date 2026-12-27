@@ -71,3 +71,38 @@ fn test_活動の保持_アーカイブと復元と終了で変わらず再開�
     assert!(resumed.predates_resume());
     assert_eq!(exited, resumed);
 }
+
+#[test]
+fn test_agent_session活動導出_終了と再開は活動を保ち観測時に更新する() {
+    use crate::domain::workflow::ProcessExitedFact;
+    // Given
+    let working = SessionActivity::default().observed(AgentSessionActivity::Working);
+    let stop = NodeFact::StopReceived(StopReceivedFact {
+        result_summary: None,
+        token_usage: None,
+    });
+    let exit = NodeFact::ProcessExited(ProcessExitedFact {
+        failure_kind: None,
+        exit_code: Some(0),
+        result_summary: None,
+        failure_reason: None,
+    });
+    // When
+    let resumed = working.after_fact(&NodeFact::ResumeRequested);
+    // Then
+    assert_eq!(
+        working.after_fact(&stop).current(),
+        AgentSessionActivity::AwaitingInstruction
+    );
+    assert_eq!(working.after_fact(&exit), working);
+    assert_eq!(resumed.current(), AgentSessionActivity::Working);
+    assert!(resumed.predates_resume());
+    assert_eq!(
+        resumed.after_fact(&NodeFact::AgentActivityObserved(
+            AgentActivityObservedFact {
+                activity: AgentSessionActivity::Working
+            }
+        )),
+        working
+    );
+}

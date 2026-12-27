@@ -105,3 +105,7 @@ impl From<crate::adaptor::gateway::local_event_store::store::LocalEventStoreOpen
         }
     }
 }
+
+#[cfg(test)]
+#[path = "daemon_test.rs"]
+mod daemon_tests;

@@ -59,7 +59,7 @@ fn push_fact(records: &mut Vec<NodeFactRecord>, meta: NodeFactMeta, fact: NodeFa
 }
 
 #[test]
-fn test_agent_session事実導出_session起動木の属性と3種lifecycleを導出する() {
+fn test_単独セッションの導出_実行木の属性と活動を保ち終了後の復元で事実を追加しない() {
     // Given
     let mut records = session_records();
     let meta = records[0].meta.clone();
@@ -118,6 +118,11 @@ fn test_agent_session事実導出_session起動木の属性と3種lifecycleを�
         paused.session_facts.activity().current(),
         AgentSessionActivity::Working
     );
+
+    let session = crate::domain::agent_session::aggregates::AgentSession::restore(paused).unwrap();
+    assert_eq!(session.lifecycle(), AgentSessionLifecycle::Paused);
+    assert_eq!(session.worktree_path(), "/repo");
+    assert!(session.uncommitted_events().is_empty());
 
     push_fact(
         &mut records,
@@ -204,40 +209,6 @@ fn test_agent_session事実導出_workflow定義を渡さずsession自身の事�
     // Then
     assert_eq!(session.lifecycle(), AgentSessionLifecycle::Archived);
     assert_eq!(session.provider, ProviderKind::Claude);
-}
-
-#[test]
-fn test_sessionの復元_終了した会話の活動と作業場所を保持し新しい事実を生成しない() {
-    // Given
-    let mut records = session_records();
-    let meta = records[0].meta.clone();
-    push_fact(
-        &mut records,
-        meta.clone(),
-        NodeFact::AgentActivityObserved(AgentActivityObservedFact {
-            activity: AgentSessionActivity::Working,
-        }),
-    );
-    push_fact(
-        &mut records,
-        meta,
-        NodeFact::ProcessExited(ProcessExitedFact {
-            exit_code: Some(0),
-            result_summary: None,
-            failure_reason: None,
-            failure_kind: None,
-        }),
-    );
-    let fields =
-        derive_session_fields(&records, &context(), "session-1", "session-1", "session-1").unwrap();
-    // When
-    let activity = fields.session_facts().activity();
-    let session = crate::domain::agent_session::aggregates::AgentSession::restore(fields).unwrap();
-    // Then
-    assert_eq!(session.lifecycle(), AgentSessionLifecycle::Paused);
-    assert_eq!(activity.current(), AgentSessionActivity::Working);
-    assert_eq!(session.worktree_path(), "/repo");
-    assert!(session.uncommitted_events().is_empty());
 }
 
 #[test]

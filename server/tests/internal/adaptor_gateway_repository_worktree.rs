@@ -52,10 +52,8 @@ pub fn test_worktree識別パス_解決エラーを返す() {
 }
 
 #[test]
-pub fn test_worktree列挙_途中の取り消しを欠損や成功に変えず返す() {
-    use releashd::test_support::integration::platform::OperationContext;
-    use releashd::test_support::integration::platform::OperationStopped;
-    use std::sync::Arc;
+fn test_worktree列挙_途中の取消と期限切れを欠損や成功に変えず返す() {
+    use releashd::test_support::integration::platform::{sync_scope, Deadline};
     // Given
     let (directory, repo) = crate::test_support_git::create_test_repo();
     crate::test_support_git::create_initial_commit(&repo);
@@ -66,58 +64,32 @@ pub fn test_worktree列挙_途中の取り消しを欠損や成功に変えず�
     let names = repo.worktrees().unwrap();
     let token = tokio_util::sync::CancellationToken::new();
     token.cancel();
-    let context = OperationContext::new(None, Arc::new(token));
-    let mut entries = each_worktree(&repo, &names);
-    assert!(entries.next().unwrap().is_ok());
-    let mut visited = 0;
-    // When
-    let result = releashd::test_support::integration::platform::sync_scope(context, || {
-        entries.try_for_each(|entry| {
-            entry?;
-            visited += 1;
-            Ok::<_, releashd::test_support::integration::platform::GitOperationError>(())
-        })
-    });
-    // Then
-    assert!(
-        matches!(result, Err(releashd::test_support::integration::platform::GitOperationError::Stopped(error)) if error == OperationStopped::Cancelled)
-    );
-    assert_eq!(visited, 0);
-    assert!(entries.next().unwrap().is_ok());
-}
-
-#[test]
-pub fn test_worktree列挙_途中の期限切れを欠損や成功に変えず返す() {
-    use releashd::test_support::integration::platform::Deadline;
-
-    use std::time::Instant;
-    // Given
-    let (directory, repo) = crate::test_support_git::create_test_repo();
-    crate::test_support_git::create_initial_commit(&repo);
-    for name in ["first", "second", "third"] {
-        repo.worktree(name, &directory.path().join(name), None)
-            .unwrap();
+    for (context, expected) in [
+        (
+            OperationContext::new(None, std::sync::Arc::new(token)),
+            OperationStopped::Cancelled,
+        ),
+        (
+            OperationContext::default().with_deadline(Deadline::new(std::time::Instant::now())),
+            OperationStopped::Expired,
+        ),
+    ] {
+        let mut entries = each_worktree(&repo, &names);
+        assert!(entries.next().unwrap().is_ok());
+        let mut visited = 0;
+        // When
+        let result = sync_scope(context, || {
+            entries.try_for_each(|entry| {
+                entry?;
+                visited += 1;
+                Ok::<_, GitOperationError>(())
+            })
+        });
+        // Then
+        assert!(matches!(result,Err(GitOperationError::Stopped(error)) if error==expected));
+        assert_eq!(visited, 0);
+        assert!(entries.next().unwrap().is_ok());
     }
-    let names = repo.worktrees().unwrap();
-
-    let context = OperationContext::default().with_deadline(Deadline::new(Instant::now()));
-    let mut entries = each_worktree(&repo, &names);
-    assert!(entries.next().unwrap().is_ok());
-    let mut visited = 0;
-    // When
-    let result = releashd::test_support::integration::platform::sync_scope(context, || {
-        entries.try_for_each(|entry| {
-            entry?;
-            visited += 1;
-            Ok::<_, releashd::test_support::integration::platform::GitOperationError>(())
-        })
-    });
-    // Then
-    assert!(
-        matches!(result, Err(releashd::test_support::integration::platform::GitOperationError::Stopped(error)) if error == OperationStopped::Expired)
-    );
-    assert_eq!(visited, 0);
-    assert!(entries.next().unwrap().is_ok());
 }
 
 #[test]
@@ -241,36 +213,25 @@ pub fn test_worktree作成失敗_巻き戻しの停止を元のgitエラーへ�
 }
 
 #[test]
-pub fn test_worktree一覧_コミットのないrepositoryも正常に返す() {
-    // Given
-    let (directory, _repo) = crate::test_support_git::create_test_repo();
-
-    // When
-    let entries = list_worktrees(directory.path().to_str().unwrap()).unwrap();
-    // Then
-    assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].branch, "(no commits)");
-    assert!(entries[0].is_main);
-}
-
-#[test]
-pub fn test_worktree一覧_baseがあってもコミットのないbranchを正常に返す() {
-    // Given
-    let (directory, repo) = crate::test_support_git::create_test_repo();
-    crate::test_support_git::create_initial_commit(&repo);
-    let base = repo.head().unwrap().shorthand().unwrap().to_string();
-    releashd::test_support::integration::repository::set_releash_base(
-        directory.path().to_str().unwrap(),
-        Some(&base),
-    )
-    .unwrap();
-    repo.set_head("refs/heads/orphan").unwrap();
-    // When
-    let entries = list_worktrees(directory.path().to_str().unwrap()).unwrap();
-    // Then
-    assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].branch, "(no commits)");
-    assert!(entries[0].is_main);
+fn test_worktree一覧_初期状態とbase設定後の未作成branchをコミットなしとして返す() {
+    for configured in [false, true] {
+        // Given
+        let (directory, repo) = crate::test_support_git::create_test_repo();
+        let path = directory.path().to_str().unwrap();
+        if configured {
+            crate::test_support_git::create_initial_commit(&repo);
+            let base = repo.head().unwrap().shorthand().unwrap().to_string();
+            releashd::test_support::integration::repository::set_releash_base(path, Some(&base))
+                .unwrap();
+            repo.set_head("refs/heads/orphan").unwrap();
+        }
+        // When
+        let entries = list_worktrees(path).unwrap();
+        // Then
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].branch, "(no commits)");
+        assert!(entries[0].is_main);
+    }
 }
 
 #[test]
@@ -310,43 +271,30 @@ pub fn test_worktree一覧_名前読取失敗を行の欠落に変換しない()
 }
 
 #[test]
-pub fn test_worktree一覧_lock読取失敗を正常な行に変換しない() {
-    // Given
-    let (directory, repo) = crate::test_support_git::create_test_repo();
-    crate::test_support_git::create_initial_commit(&repo);
-    let worktree = directory.path().join("linked");
-    let linked = repo.worktree("linked", &worktree, None).unwrap();
-    let administration = repo.path().join("worktrees/linked");
-    std::fs::create_dir(administration.join("locked")).unwrap();
-    // When
-    linked.validate().unwrap();
-    // Then
-    assert!(
-        list_worktrees(directory.path().to_str().unwrap()).is_err(),
-        "lock"
-    );
+fn test_worktree一覧_lockまたはbranchを読めない場合は一覧の取得に失敗する() {
+    for entry in ["locked", "HEAD"] {
+        // Given
+        let (directory, repo) = crate::test_support_git::create_test_repo();
+        crate::test_support_git::create_initial_commit(&repo);
+        let worktree = directory.path().join("linked");
+        let linked = repo.worktree("linked", &worktree, None).unwrap();
+        let path = repo.path().join("worktrees/linked").join(entry);
+        if entry == "locked" {
+            std::fs::create_dir(path).unwrap();
+        } else {
+            std::fs::write(path, "invalid head\n").unwrap();
+        }
+        linked.validate().unwrap();
+        // When / Then
+        assert!(
+            list_worktrees(directory.path().to_str().unwrap()).is_err(),
+            "{entry}"
+        );
+    }
 }
 
 #[test]
-pub fn test_worktree一覧_branch読取失敗を正常な行に変換しない() {
-    // Given
-    let (directory, repo) = crate::test_support_git::create_test_repo();
-    crate::test_support_git::create_initial_commit(&repo);
-    let worktree = directory.path().join("linked");
-    let linked = repo.worktree("linked", &worktree, None).unwrap();
-    let administration = repo.path().join("worktrees/linked");
-    std::fs::write(administration.join("HEAD"), "invalid head\n").unwrap();
-    // When
-    linked.validate().unwrap();
-    // Then
-    assert!(
-        list_worktrees(directory.path().to_str().unwrap()).is_err(),
-        "branch"
-    );
-}
-
-#[test]
-pub fn test_git任意読取_find_main_repo_path_リポジトリでないディレクトリは不在を返す() {
+fn test_git任意読取_リポジトリ外と存在しないパスでは所属repoを返さない() {
     // Given
     let directory = tempfile::tempdir().unwrap();
     assert_eq!(
@@ -356,29 +304,17 @@ pub fn test_git任意読取_find_main_repo_path_リポジトリでないディ�
             .code(),
         git2::ErrorCode::NotFound
     );
-    let path = directory.path().to_path_buf();
-    // When
-    let result = find_main_repo_path(path.to_str().unwrap());
-    // Then
-    assert_eq!(result.unwrap(), None);
-}
-
-#[test]
-pub fn test_git任意読取_find_main_repo_path_存在しないパスは不在を返す() {
-    // Given
-    let directory = tempfile::tempdir().unwrap();
-    assert_eq!(
-        git2::Repository::discover(directory.path())
-            .err()
-            .unwrap()
-            .code(),
-        git2::ErrorCode::NotFound
-    );
-    let path = directory.path().join("missing");
-    // When
-    let result = find_main_repo_path(path.to_str().unwrap());
-    // Then
-    assert_eq!(result.unwrap(), None);
+    // When / Then
+    for path in [
+        directory.path().to_path_buf(),
+        directory.path().join("missing"),
+    ] {
+        assert_eq!(
+            find_main_repo_path(path.to_str().unwrap()).unwrap(),
+            None,
+            "{path:?}"
+        );
+    }
 }
 pub(crate) mod worktree_gateway_tests {
 
@@ -619,33 +555,30 @@ pub(crate) mod worktree_gateway_tests {
 
     #[test]
     pub fn test_メインリポジトリパス取得_不正パス() {
-        let result = get_main_repo_path("/nonexistent/invalid/path");
+        // Given
+        let directory = tempfile::tempdir().unwrap();
+        let missing = directory.path().join("nonexistent/invalid/path");
+        let path = missing.to_str().unwrap();
+        // When
+        let result = get_main_repo_path(path);
+        // Then
         assert!(result.is_err());
-        assert_eq!(
-            find_main_repo_path("/nonexistent/invalid/path").unwrap(),
-            None
-        );
+        assert_eq!(find_main_repo_path(path).unwrap(), None);
         assert!(find_main_repo_path("\0").is_err());
     }
 
     #[test]
-    pub fn test_dirty_count取得_クリーン() {
+    fn test_dirty_count取得_未追跡ファイルの追加でゼロから二件に変わる() {
+        // Given
         let (dir, repo) = create_test_repo();
         create_initial_commit(&repo);
-
-        let count = get_worktree_dirty_count(dir.path().to_str().unwrap()).unwrap();
-        assert_eq!(count, 0);
-    }
-
-    #[test]
-    pub fn test_dirty_count取得_変更あり() {
-        let (dir, repo) = create_test_repo();
-        create_initial_commit(&repo);
+        let path = dir.path().to_str().unwrap();
+        assert_eq!(get_worktree_dirty_count(path).unwrap(), 0);
+        // When
         fs::write(dir.path().join("a.txt"), "a").unwrap();
         fs::write(dir.path().join("b.txt"), "b").unwrap();
-
-        let count = get_worktree_dirty_count(dir.path().to_str().unwrap()).unwrap();
-        assert_eq!(count, 2);
+        // Then
+        assert_eq!(get_worktree_dirty_count(path).unwrap(), 2);
     }
 
     #[test]
@@ -684,16 +617,18 @@ pub(crate) mod worktree_gateway_tests {
 
     #[test]
     pub fn test_worktree一覧_リンク済み() {
+        // Given
         let (_parent, repo_dir, repo) = create_test_repo_with_parent();
         create_initial_commit(&repo);
 
         create_worktree_helper(&repo, _parent.path(), "wt-linked", "feat-linked");
 
+        // When
         let entries = list_worktrees(repo_dir.to_str().unwrap()).unwrap();
+        // Then
         assert_eq!(entries.len(), 2);
 
-        let main_entry = entries.iter().find(|e| e.is_main).unwrap();
-        assert!(main_entry.is_main);
+        assert_eq!(entries.iter().filter(|e| e.is_main).count(), 1);
 
         let linked_entry = entries.iter().find(|e| !e.is_main).unwrap();
         assert_eq!(linked_entry.name, "wt-linked");
@@ -784,12 +719,14 @@ pub(crate) mod worktree_gateway_tests {
 
     #[test]
     pub fn test_worktree作成_base引数でも作成成功() {
+        // Given
         let (_parent, repo_dir, repo) = create_test_repo_with_parent();
         create_initial_commit(&repo);
 
         let main_branch = get_current_branch(repo_dir.to_str().unwrap()).unwrap();
 
         let wt_path = _parent.path().join("wt-withbase");
+        // When
         let entry = create_worktree(
             repo_dir.to_str().unwrap(),
             wt_path.to_str().unwrap(),
@@ -799,9 +736,28 @@ pub(crate) mod worktree_gateway_tests {
         )
         .unwrap();
 
-        // gateway は worktree 作成のみ。base 指定でも worktree が作られる。
+        // Then
         assert_eq!(entry.branch, "feat-withbase");
         assert!(wt_path.exists());
+
+        let base_oid = repo.head().unwrap().target().unwrap();
+        repo.branch("explicit-base", &repo.find_commit(base_oid).unwrap(), false)
+            .unwrap();
+        let head = add_and_commit(&repo, "after-base", "new", "advance HEAD");
+        assert_ne!(head, base_oid);
+        let target = _parent.path().join("wt-explicit-base");
+        create_worktree(
+            repo_dir.to_str().unwrap(),
+            target.to_str().unwrap(),
+            "from-base",
+            true,
+            Some("explicit-base"),
+        )
+        .unwrap();
+        assert_eq!(
+            Repository::open(target).unwrap().head().unwrap().target(),
+            Some(base_oid)
+        );
     }
 
     #[test]

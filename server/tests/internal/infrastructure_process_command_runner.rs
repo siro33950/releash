@@ -164,37 +164,22 @@ pub(crate) mod tests {
     }
 
     #[test]
-    pub fn test_shell環境変数_nulを含む値は既存spawn_errorになる() {
+    pub fn test_shell環境変数_nulと上限超過を起動失敗として返す() {
         let cwd = TempDir::new().unwrap();
-
-        let error = spawn_shell_command(
-            cwd.path(),
-            "true",
-            [("DOC".to_string(), "before\0after".to_string())],
-            TEST_LABEL,
-            TEST_LIMIT,
-        )
-        .err()
-        .expect("NULを含む環境変数ではprocessを起動できない");
-
-        assert!(matches!(error, CommandRunnerError::Spawn(_)));
-    }
-
-    #[test]
-    pub fn test_shell環境変数_platform上限超過は既存spawn_errorになる() {
-        let cwd = TempDir::new().unwrap();
-        let value = "x".repeat(2 * 1024 * 1024);
-
-        let error = spawn_shell_command(
-            cwd.path(),
-            "true",
-            [("DOC".to_string(), value)],
-            TEST_LABEL,
-            TEST_LIMIT,
-        )
-        .err()
-        .expect("platform上限を超える環境変数ではprocessを起動できない");
-
-        assert!(matches!(error, CommandRunnerError::Spawn(_)));
+        for (case, value) in [
+            ("NUL", "before\0after".to_string()),
+            ("上限超過", "x".repeat(2 * 1024 * 1024)),
+        ] {
+            let error = spawn_shell_command(
+                cwd.path(),
+                "true",
+                [("DOC".to_string(), value)],
+                TEST_LABEL,
+                TEST_LIMIT,
+            )
+            .err()
+            .expect(case);
+            assert!(matches!(error, CommandRunnerError::Spawn(_)), "{case}");
+        }
     }
 }

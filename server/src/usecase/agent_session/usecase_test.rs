@@ -153,42 +153,26 @@ mod memory_tests {
     }
 
     #[tokio::test]
-    async fn test_thread送信_別workspaceのthreadを含む場合は全件書かない() {
+    async fn test_thread送信_別workspaceと存在しないthreadを区別せず全件送信を拒否する() {
         // Given
         let mut outside = thread("outside");
         outside.worktree_name = "/other".into();
-        let (usecase, input) = send_usecase(
-            Arc::new(FailingSaveRepository::new(session())),
-            vec![thread("one"), outside],
-        );
-        // When
-        let result = usecase
-            .send_thread("session", vec!["one".into(), "outside".into()], "releash")
-            .await;
-        // Then
-        assert!(matches!(result, Err(SendThreadUsecaseError::Thread(
-            Error::NotFound(id)
-        )) if id == "outside"));
-        assert!(input.0.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn test_thread送信_無いthreadはnotfoundで何も書かない() {
-        // Given
-        let (usecase, input) = send_usecase(
-            Arc::new(FailingSaveRepository::new(session())),
-            vec![thread("one")],
-        );
-        // When
-        let result = usecase
-            .send_thread("session", vec!["one".into(), "missing".into()], "releash")
-            .await;
-        // Then
-        assert!(matches!(
-            result,
-            Err(SendThreadUsecaseError::Thread(Error::NotFound(_)))
-        ));
-        assert!(input.0.lock().unwrap().is_empty());
+        for (id, threads) in [
+            ("outside", vec![thread("one"), outside]),
+            ("missing", vec![thread("one")]),
+        ] {
+            let (usecase, input) =
+                send_usecase(Arc::new(FailingSaveRepository::new(session())), threads);
+            // When
+            let result = usecase
+                .send_thread("session", vec!["one".into(), id.into()], "releash")
+                .await;
+            // Then
+            assert!(
+                matches!(result, Err(SendThreadUsecaseError::Thread(Error::NotFound(missing))) if missing == id)
+            );
+            assert!(input.0.lock().unwrap().is_empty());
+        }
     }
 
     #[tokio::test]

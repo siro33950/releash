@@ -1,27 +1,25 @@
 use super::*;
 
 #[test]
-fn test_実行木一覧購読_引数なしで往復し余計な引数を拒否する() {
+fn test_引数なしの購読_実行木一覧とデーモン情報を往復し余分な引数を拒否する() {
     // Given
-    let target = SubscriptionTarget::ExecutionOverview;
-    // When
-    let parsed = SubscriptionTarget::from_parts("execution-overview", &[]);
-    // Then
-    assert_eq!(parsed, Ok(target.clone()));
-    assert_eq!(target.parts(), ("execution-overview", vec![]));
-    assert_eq!(target.to_string(), "execution-overview");
-    assert_eq!(SubscriptionTarget::parse(&target.to_string()), Ok(target));
-    assert!(SubscriptionTarget::from_parts("execution-overview", &["/repo"]).is_err());
-}
-
-#[test]
-fn test_購読対象_区切り文字と日本語を含む引数が往復する() {
-    // Given
-    let target = SubscriptionTarget::Branches("/作業:repo".into(), Some("feat/test".into()));
-    // When
-    let parsed = SubscriptionTarget::parse(&target.to_string());
-    // Then
-    assert_eq!(parsed, Ok(target));
+    for (name, target, extra) in [
+        (
+            "execution-overview",
+            SubscriptionTarget::ExecutionOverview,
+            "/repo",
+        ),
+        ("daemon-info", SubscriptionTarget::DaemonInfo, "unexpected"),
+    ] {
+        // When
+        let parsed = SubscriptionTarget::from_parts(name, &[]);
+        // Then
+        assert_eq!(parsed, Ok(target.clone()));
+        assert_eq!(target.parts(), (name, vec![]));
+        assert_eq!(target.to_string(), name);
+        assert_eq!(SubscriptionTarget::parse(&target.to_string()), Ok(target));
+        assert!(SubscriptionTarget::from_parts(name, &[extra]).is_err());
+    }
 }
 
 #[test]
@@ -43,7 +41,7 @@ fn test_購読対象_空の引数と不正な件数と未知の名前を拒否�
 }
 
 #[test]
-fn test_購読対象_構造化入力を検証し対象名との変換を所有する() {
+fn test_購読対象_日本語と区切りを含む引数を往復し不正な構造を拒否する() {
     // Given
     let args = ["/作業:repo", "feat/test"];
     // When
@@ -361,18 +359,6 @@ fn test_cli購読対象_絞り込みの正規順序とpathで使える軸を守�
 }
 
 #[test]
-fn test_daemon状態購読_引数なしの対象を往復し余計な引数を拒否する() {
-    // Given / When / Then
-    let target = SubscriptionTarget::from_parts("daemon-info", &[]).unwrap();
-    assert_eq!(target, SubscriptionTarget::DaemonInfo);
-    assert_eq!(
-        SubscriptionTarget::parse(&target.to_string()).unwrap(),
-        target
-    );
-    assert!(SubscriptionTarget::from_parts("daemon-info", &["unexpected"]).is_err());
-}
-
-#[test]
 fn test_terminal購読_タブ用所有者をsessionと区別して往復する() {
     // Given
     let target =
@@ -589,23 +575,20 @@ fn test_履歴購読_空検索を拒否し前後の空白を無視する() {
             Err(SubscriptionError::InvalidId)
         ));
     }
-    for (input, expected) in [(
-        "search= Thread ",
-        crate::domain::search_term::SearchTerm::new("Thread"),
-    )] {
-        let raw = format!("session-history:5:/repo2:20{}:{input}", input.len());
-        assert!(SubscriptionTarget::parse(&raw).is_err());
-        assert_eq!(
-            SubscriptionTarget::from_parts("session-history", &["/repo", "20", input]).unwrap(),
-            SubscriptionTarget::SessionHistory("/repo".into(), 20, expected.clone())
-        );
-        let raw = format!("archived-history:5:/repo{}:{input}", input.len());
-        assert!(SubscriptionTarget::parse(&raw).is_err());
-        assert_eq!(
-            SubscriptionTarget::from_parts("archived-history", &["/repo", input]).unwrap(),
-            SubscriptionTarget::ArchivedHistory("/repo".into(), expected)
-        );
-    }
+    let input = "search= Thread ";
+    let expected = crate::domain::search_term::SearchTerm::new("Thread");
+    let raw = format!("session-history:5:/repo2:20{}:{input}", input.len());
+    assert!(SubscriptionTarget::parse(&raw).is_err());
+    assert_eq!(
+        SubscriptionTarget::from_parts("session-history", &["/repo", "20", input]).unwrap(),
+        SubscriptionTarget::SessionHistory("/repo".into(), 20, expected.clone())
+    );
+    let raw = format!("archived-history:5:/repo{}:{input}", input.len());
+    assert!(SubscriptionTarget::parse(&raw).is_err());
+    assert_eq!(
+        SubscriptionTarget::from_parts("archived-history", &["/repo", input]).unwrap(),
+        SubscriptionTarget::ArchivedHistory("/repo".into(), expected)
+    );
     assert!(SubscriptionTarget::parse("archived-history:05:/repo").is_err());
 }
 
@@ -679,4 +662,91 @@ fn test_一覧購読_メタ情報を型ごと往復し不正な指定を拒否�
             assert_eq!(result, Err(SubscriptionError::InvalidId));
         }
     }
+}
+
+#[test]
+fn test_sessionタブ購読_idだけを受け取り往復する() {
+    // Given
+    let args = ["agent-session"];
+    // When
+    let target = SubscriptionTarget::from_parts("session-tab", &args).unwrap();
+    // Then
+    assert_eq!(
+        SubscriptionTarget::parse(&target.to_string()).unwrap(),
+        target
+    );
+    assert_eq!(
+        target,
+        SubscriptionTarget::SessionTab("agent-session".into())
+    );
+    assert!(SubscriptionTarget::from_parts("session-tab", &[]).is_err());
+    assert!(SubscriptionTarget::from_parts("session-tab", &["/repo", "agent-session"]).is_err());
+    assert!(SubscriptionTarget::from_parts("session-tab", &[" "]).is_err());
+}
+
+#[test]
+fn test_issue絞り込み対象_件数と条件を正規化して往復する() {
+    // Given / When
+    let target = SubscriptionTarget::from_parts(
+        "issues",
+        &[
+            "/repo",
+            "100",
+            "label=z",
+            "search=Fix",
+            "milestone=release",
+            "label=a",
+            "label=z",
+        ],
+    )
+    .unwrap();
+    let expected = SubscriptionTarget::Issues(
+        crate::usecase::git_host::git_host_usecase::IssueListRequest {
+            cursor: None,
+            repo_path: "/repo".into(),
+            count: std::num::NonZeroUsize::new(100).unwrap(),
+            filter: crate::domain::git_host::IssueFilter {
+                labels: vec!["a".into(), "z".into()],
+                milestone: Some("release".into()),
+                search: crate::domain::search_term::SearchTerm::new("Fix"),
+            },
+        },
+    );
+    // Then
+    assert_eq!(target, expected);
+    assert_eq!(
+        SubscriptionTarget::parse(&target.to_string()).unwrap(),
+        target
+    );
+    let options = SubscriptionTarget::from_parts("issue-options", &["/repo"]).unwrap();
+    assert_eq!(
+        SubscriptionTarget::parse(&options.to_string()).unwrap(),
+        SubscriptionTarget::IssueOptions("/repo".into())
+    );
+    for count in ["0", "01", "+1", "no"] {
+        assert!(SubscriptionTarget::from_parts("issues", &["/repo", count]).is_err());
+    }
+    assert_eq!(
+        target.parts().1,
+        [
+            "/repo",
+            "100",
+            "label=a",
+            "label=z",
+            "milestone=release",
+            "search=Fix"
+        ]
+    );
+    for bad in ["label=", "state=open", "milestone=", "search=", "search= "] {
+        assert!(SubscriptionTarget::from_parts("issues", &["/repo", "100", bad]).is_err());
+    }
+    assert!(SubscriptionTarget::from_parts(
+        "issues",
+        &["/repo", "100", "milestone=a", "milestone=b"]
+    )
+    .is_err());
+    assert!(
+        SubscriptionTarget::from_parts("issues", &["/repo", "100", "search=a", "search=b"])
+            .is_err()
+    );
 }

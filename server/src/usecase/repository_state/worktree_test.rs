@@ -14,7 +14,6 @@ struct FakeScanner {
     value: parking_lot::Mutex<String>,
     fail: AtomicBool,
     prunes: parking_lot::Mutex<Vec<String>>,
-    sleep: Duration,
     on_scan: parking_lot::Mutex<Option<OnScanHook>>,
 }
 
@@ -25,14 +24,22 @@ impl FakeScanner {
             value: parking_lot::Mutex::new(value.to_string()),
             fail: AtomicBool::new(false),
             prunes: parking_lot::Mutex::new(Vec::new()),
-            sleep: Duration::ZERO,
             on_scan: parking_lot::Mutex::new(None),
         }
     }
 
-    fn with_sleep(mut self, sleep: Duration) -> Self {
-        self.sleep = sleep;
-        self
+    fn block_second_scan(&self) -> (tokio::sync::oneshot::Receiver<()>, std_mpsc::Sender<()>) {
+        let (started, pending) = tokio::sync::oneshot::channel();
+        let (resume, release) = std_mpsc::channel();
+        let barrier = Mutex::new(Some((started, release)));
+        self.set_on_scan(move |call| {
+            if call == 2 {
+                let (started, release) = barrier.lock().take().unwrap();
+                started.send(()).unwrap();
+                release.recv().unwrap();
+            }
+        });
+        (pending, resume)
     }
 
     fn set_value(&self, value: &str) {
@@ -68,12 +75,9 @@ impl RepositoryScanner for FakeScanner {
 
     fn scan(&self, _repo_path: &str) -> Result<RepositorySnapshotParts, RepositoryStateError> {
         let call = self.scans.fetch_add(1, Ordering::SeqCst) + 1;
+        let value = self.value.lock().clone();
         if let Some(on_scan) = self.on_scan.lock().as_ref() {
             on_scan(call);
-        }
-        let value = self.value.lock().clone();
-        if self.sleep > Duration::ZERO {
-            std::thread::sleep(self.sleep);
         }
         if self.fail.load(Ordering::SeqCst) {
             return Err(RepositoryStateError::Watcher("scan failed".to_string()));
@@ -138,18 +142,23 @@ fn test_state_with_notifier(
 }
 
 async fn wait_for_version(state: &WorktreeState, version: u64) -> Arc<RepositorySnapshot> {
-    for _ in 0..100 {
-        let snapshot = state.snapshot_for_read();
-        if snapshot.version >= version {
-            return snapshot;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("timed out waiting for version {version}");
+    crate::test_support::wait_until(
+        Duration::from_secs(5),
+        &format!("completed snapshot version >= {version}"),
+        async || {
+            (
+                state.snapshot_for_read(),
+                state.refreshing.load(Ordering::SeqCst),
+            )
+        },
+        |(snapshot, refreshing)| snapshot.version >= version && !refreshing,
+    )
+    .await
+    .0
 }
 
-#[tokio::test]
-async fn test_変更状態走査_失敗を差分と未コミット数へ返す() {
+#[tokio::test(start_paused = true)]
+async fn test_変更状態走査_差分と未コミット数に失敗を返し回復で解除する() {
     // Given
     let scanner = Arc::new(FakeScanner::new("first.txt"));
     let state = test_state(scanner.clone(), Duration::ZERO);
@@ -163,22 +172,9 @@ async fn test_変更状態走査_失敗を差分と未コミット数へ返す()
     state.finish_scan(Some(result), InvalidateReason::change());
     // Then
     assert!(state.read_snapshot().is_err());
-    assert_eq!(state.dirty_count().value, Some(1));
-    assert!(state.dirty_count().error.is_some());
-}
-
-#[tokio::test]
-async fn test_変更状態走査_回復で失敗を解除する() {
-    // Given
-    let scanner = Arc::new(FakeScanner::new("first.txt"));
-    let state = test_state(scanner.clone(), Duration::ZERO);
-    state.invalidate(InvalidateReason::change());
-    wait_for_version(&state, 1).await;
-    scanner.set_fail(true);
-    let result = state
-        .scan_once(scanner.clone(), &TestRepositoryStateWorkerRuntime)
-        .await;
-    state.finish_scan(Some(result), InvalidateReason::change());
+    let dirty = state.dirty_count();
+    assert_eq!(dirty.value, Some(1));
+    assert!(dirty.error.is_some());
     // When
     scanner.set_fail(false);
     let result = state
@@ -187,10 +183,10 @@ async fn test_変更状態走査_回復で失敗を解除する() {
     state.finish_scan(Some(result), InvalidateReason::change());
     // Then
     assert!(state.read_snapshot().is_ok());
-    assert_eq!(state.dirty_count().value, Some(1));
+    assert_eq!(state.dirty_count(), Fetched::ready(1));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn loading_snapshot_becomes_ready_after_scan() {
     let scanner = Arc::new(FakeScanner::new("file.txt"));
     let state = test_state(scanner.clone(), Duration::ZERO);
@@ -205,63 +201,31 @@ async fn loading_snapshot_becomes_ready_after_scan() {
     assert_eq!(scanner.take_prune_calls(), vec!["/repo".to_string()]);
 }
 
-#[tokio::test]
-async fn snapshot_keeps_previous_value_while_refresh_is_running() {
-    let scanner = Arc::new(FakeScanner::new("first.txt").with_sleep(Duration::from_millis(80)));
-    let state = test_state(scanner.clone(), Duration::ZERO);
-
-    state.invalidate(InvalidateReason::change());
-    let first = wait_for_version(&state, 1).await;
-    assert_eq!(first.status[0].path, "first.txt");
-
-    scanner.set_value("second.txt");
-    state.invalidate(InvalidateReason::change());
-    tokio::time::sleep(Duration::from_millis(10)).await;
-
-    let stale = state.snapshot_for_read();
-    assert_eq!(stale.version, 1);
-
-    let second = wait_for_version(&state, 2).await;
-    assert_eq!(second.status[0].path, "second.txt");
-}
-
-#[tokio::test]
-async fn test_スキャン通知_開始時は通知せず正常完了時だけ通知する() {
+#[tokio::test(start_paused = true)]
+async fn test_走査通知_更新中は前の版を保ち完了時にだけ新しい版を通知する() {
     // Given
     let scanner = Arc::new(FakeScanner::new("first.txt"));
     let subscriptions = crate::test_support::state_subscription::test_subscriptions();
     let notifier = Arc::new(CapturingNotifier::repositories(&subscriptions));
     let state = test_state_with_notifier(scanner.clone(), subscriptions);
     state.invalidate(InvalidateReason::change());
-    wait_for_version(&state, 1).await;
+    let first = wait_for_version(&state, 1).await;
+    assert_eq!(first.status[0].path, "first.txt");
     assert_eq!(notifier.take().len(), 1);
-
-    let (started_tx, started_rx) = std_mpsc::channel();
-    let (resume_tx, resume_rx) = std_mpsc::channel();
-    let resume_rx = Mutex::new(resume_rx);
-    scanner.set_on_scan(move |_| {
-        started_tx.send(()).unwrap();
-        resume_rx
-            .lock()
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap();
-    });
+    let (pending, resume) = scanner.block_second_scan();
     scanner.set_value("second.txt");
 
     // When
     state.invalidate(InvalidateReason::change());
-    tokio::task::spawn_blocking(move || started_rx.recv_timeout(Duration::from_secs(5)))
-        .await
-        .unwrap()
-        .unwrap();
-
+    pending.await.unwrap();
     // Then
     let snapshot = state.snapshot_for_read();
     assert_eq!(snapshot.version, 1);
+    assert!(Arc::ptr_eq(&snapshot, &first));
     assert!(notifier.take().is_empty());
 
     // When
-    resume_tx.send(()).unwrap();
+    resume.send(()).unwrap();
     let snapshot = wait_for_version(&state, 2).await;
 
     // Then
@@ -272,7 +236,7 @@ async fn test_スキャン通知_開始時は通知せず正常完了時だけ�
     state.shutdown();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn debounce_groups_multiple_invalidations_into_one_scan() {
     let scanner = Arc::new(FakeScanner::new("file.txt"));
     let state = test_state(scanner.clone(), Duration::from_millis(40));
@@ -285,49 +249,51 @@ async fn debounce_groups_multiple_invalidations_into_one_scan() {
     assert_eq!(scanner.scan_count(), 1);
 }
 
-#[tokio::test]
-async fn superseded_scan_result_is_not_committed() {
-    let scanner = Arc::new(FakeScanner::new("old.txt").with_sleep(Duration::from_millis(80)));
+#[tokio::test(start_paused = true)]
+async fn test_走査のやり直し_古い結果を保存しない() {
+    // Given
+    let scanner = Arc::new(FakeScanner::new("old.txt"));
     let state = test_state(scanner.clone(), Duration::ZERO);
 
     state.invalidate(InvalidateReason::change());
     wait_for_version(&state, 1).await;
 
-    let (tx, rx) = std_mpsc::channel();
-    scanner.set_on_scan(move |call| {
-        if call == 2 {
-            tx.send(()).unwrap();
-        }
-    });
-
+    let (pending, resume) = scanner.block_second_scan();
+    // When
     state.invalidate(InvalidateReason::change());
-    tokio::task::spawn_blocking(move || rx.recv_timeout(Duration::from_secs(1)))
-        .await
-        .unwrap()
-        .unwrap();
+    pending.await.unwrap();
     scanner.set_value("new.txt");
     state.invalidate(InvalidateReason::change());
 
+    resume.send(()).unwrap();
     let latest = wait_for_version(&state, 2).await;
+    // Then
     assert_eq!(latest.status[0].path, "new.txt");
     assert!(scanner.scan_count() >= 3);
 }
 
-#[tokio::test]
-async fn failed_scan_is_not_pruned_or_committed() {
+#[tokio::test(start_paused = true)]
+async fn test_走査失敗_整理も保存もしない() {
+    // Given
     let scanner = Arc::new(FakeScanner::new("file.txt"));
     scanner.set_fail(true);
     let state = test_state(scanner.clone(), Duration::ZERO);
 
+    // When
     state.invalidate(InvalidateReason::change());
-    tokio::time::sleep(Duration::from_millis(30)).await;
-
-    let snapshot = state.snapshot_for_read();
+    let (snapshot, _) = crate::test_support::wait_until(
+        Duration::from_secs(5),
+        "initial scan failure",
+        async || (state.snapshot_for_read(), state.scan_failure.read().clone()),
+        |(_, failure)| failure.is_some(),
+    )
+    .await;
+    // Then
     assert_eq!(snapshot.version, 0);
     assert!(scanner.take_prune_calls().is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_worktreeの並び_読み直しに失敗しても最後に読めた並びを残す() {
     // Given
     let scanner = Arc::new(FakeScanner::new("file.txt"));
@@ -342,21 +308,20 @@ async fn test_worktreeの並び_読み直しに失敗しても最後に読めた
     // When
     scanner.set_fail(true);
     state.invalidate(InvalidateReason::refs());
-    for _ in 0..100 {
-        if state.worktrees().error.is_some() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-
+    let worktrees = crate::test_support::wait_until(
+        Duration::from_secs(5),
+        "worktree list refresh failed",
+        async || state.worktrees(),
+        |result| result.error.is_some(),
+    )
+    .await;
     // Then
-    let worktrees = state.worktrees();
     assert_eq!(worktrees.value, Some(vec![main_worktree("/repo")]));
     assert!(worktrees.error.is_some());
     assert_eq!(scanner.scan_count(), 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_worktreeの並び_repositoryのrootでなければ読まない() {
     // Given
     let scanner = Arc::new(FakeScanner::new("file.txt"));
@@ -378,7 +343,7 @@ async fn test_worktreeの並び_repositoryのrootでなければ読まない() {
     assert!(scanner.take_prune_calls().is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_repository走査_駆動への送信失敗は読み込みを終えて性質と対象を公開する() {
     // Given
     let (workers, requests) = tokio::sync::mpsc::unbounded_channel();
@@ -402,4 +367,30 @@ async fn test_repository走査_駆動への送信失敗は読み込みを終え�
     );
     assert!(failure.message.contains("/repo-unavailable"));
     assert!(state.read_snapshot().is_err());
+}
+
+#[tokio::test(start_paused = true)]
+pub async fn test_snapshot公開_失効世代はversionと前回情報を変更しない() {
+    // Given
+    let scanner = Arc::new(FakeScanner::new("scan-0"));
+    let state = test_state(scanner.clone(), Duration::ZERO);
+    let generation = state.requested_generation();
+    let previous = state
+        .commit_snapshot(scanner.scan("/repo").unwrap(), generation)
+        .unwrap();
+    scanner.set_value("scan-1");
+    let obsolete = scanner.scan("/repo").unwrap();
+    // When
+    let _scan = state.test_lock_scan().await;
+    state.invalidate(crate::usecase::repository_state::worker::InvalidateReason::change());
+    let result = state.commit_snapshot(obsolete, generation);
+    // Then
+    assert!(result.is_none());
+    assert!(Arc::ptr_eq(&previous, &state.snapshot_for_read()));
+    scanner.set_value("scan-2");
+    let current = state
+        .commit_snapshot(scanner.scan("/repo").unwrap(), state.requested_generation())
+        .unwrap();
+    assert_eq!(current.version, previous.version + 1);
+    assert_eq!(current.status[0].path, "scan-2");
 }

@@ -24,7 +24,3 @@ fn diagnostics_target(
 > {
     crate::domain::workflow::WorkflowDiagnosticsTarget::new(dir.map(Into::into), worktree)
 }
-
-#[cfg(test)]
-#[path = "diagnostics_test.rs"]
-mod diagnostics_tests;

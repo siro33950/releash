@@ -226,3 +226,51 @@ pub fn terminal_config(
     }
     std::sync::Arc::new(Config(command.into()))
 }
+
+pub async fn wait_until<T: std::fmt::Debug>(
+    limit: std::time::Duration,
+    condition: &str,
+    mut read: impl AsyncFnMut() -> T,
+    mut matches: impl FnMut(&T) -> bool,
+) -> T {
+    let mut last = None;
+    tokio::time::timeout(limit, async {
+        loop {
+            let state = read().await;
+            if matches(&state) {
+                return state;
+            }
+            last = Some(state);
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("waiting for {condition}, last state: {last:?}"))
+}
+
+pub async fn wait_for_daemon_discovery(
+    child: &mut std::process::Child,
+    directory: &Path,
+) -> serde_json::Value {
+    use serde_json::Value;
+    use std::time::Duration;
+    let mut discovered = None;
+    let pid = u64::from(child.id());
+    wait_until(
+        Duration::from_secs(30),
+        "daemon discovery for spawned PID",
+        async || {
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "daemon exited before discovery"
+            );
+            discovered = std::fs::read(directory.join("client-api.json"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+            discovered.as_ref().and_then(|value| value["pid"].as_u64())
+        },
+        |actual| *actual == Some(pid),
+    )
+    .await;
+    discovered.expect("matched daemon discovery")
+}

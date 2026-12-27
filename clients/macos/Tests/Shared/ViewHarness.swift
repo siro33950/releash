@@ -14,6 +14,10 @@ struct ViewElement {
 }
 
 @MainActor final class ViewHarness: NSObject {
+  struct MenuTimeout: Error {
+    let message: String
+  }
+
   let window: NSWindow
   let existingWindows: Set<ObjectIdentifier>
   private var snapshot: [ViewElement] = []
@@ -94,14 +98,21 @@ struct ViewElement {
   func debugDump() -> String {
     snapshot.isEmpty
       ? missingWindow ?? ""
-      : snapshot.map { "\($0.role)#\($0.identifier)[\($0.label)|\($0.value)]" }
-        .joined(separator: " ")
+      : snapshot.map {
+        "\($0.role)#\($0.identifier)[\($0.label)|\($0.value)|enabled=\($0.enabled)]"
+      }
+      .joined(separator: " ")
   }
-  func press(_ name: String, file: StaticString = #filePath, line: UInt = #line) async throws {
+  func waitFailure<State>(_ state: State, file: StaticString, line: UInt) -> String {
+    "\(waitCondition(file, line)) 最後の状態: \(String(describing: state)) 最後の画面: \(debugDump())"
+  }
+  func press(
+    _ name: String, enabled: Bool = true, file: StaticString = #filePath, line: UInt = #line
+  ) async throws {
     func target() -> ViewElement? {
       snapshot.first {
         ($0.identifier == name || $0.label == name || $0.value == name)
-          && $0.actions.contains(kAXPressAction)
+          && $0.enabled == enabled && $0.actions.contains(kAXPressAction)
       }
     }
     try await eventuallyView(self, { target() != nil }, file: file, line: line)
@@ -200,27 +211,19 @@ struct ViewElement {
   ) async throws {
     try await eventuallyView(self, { element(name) != nil }, file: file, line: line)
     let row = try XCTUnwrap(element(name), file: file, line: line)
-    var menu: NSMenu?
-    let deadline = ContinuousClock.now + .seconds(5)
-    repeat {
-      menu = try await resolveMenu(row.reference, role: row.role)
-      if let menu {
-        open(menu)
-        close(menu)
-        if choice.map({ menu.items.map(\.title).contains($0) }) ?? true { break }
-      } else if choice == nil {
-        break
-      }
-      try await Task.sleep(for: .milliseconds(20))
-    } while ContinuousClock.now < deadline
-    let titles = menu?.items.map(\.title) ?? []
-    inspect(titles)
-    guard let choice, let menu, let index = titles.firstIndex(of: choice) else {
-      XCTAssertNil(choice, "\(titles)", file: file, line: line)
+    if let choice {
+      try await menu(
+        at: row.reference, role: row.role, selection: [choice], file: file, line: line
+      ) { inspect($0.items.map(\.title)) }
       return
     }
-    menu.performActionForItem(at: index)
-    await refresh()
+    guard let menu = try await resolveMenu(row.reference, role: row.role) else {
+      inspect([])
+      return
+    }
+    open(menu)
+    close(menu)
+    inspect(menu.items.map(\.title))
   }
   /// 名前で見つけた要素のメニューを `inspect` に渡し、`selection` の順に項目をたどって選ぶ。
   func menu(
@@ -238,28 +241,57 @@ struct ViewElement {
     file: StaticString = #filePath, line: UInt = #line,
     inspect: @MainActor (NSMenu) throws -> Void = { _ in }
   ) async throws {
-    let resolved = try await resolveMenu(element, role: role)
-    var chosen: (NSMenu, Int)?
+    let deadline = ContinuousClock.now + .seconds(5)
+    var chosen: (NSMenu, NSMenuItem)?
     do {
-      var current = try XCTUnwrap(resolved, "メニューを取り出せません", file: file, line: line)
-      var opened = [current]
-      open(current)
+      let resolved = try await resolveMenu(element, role: role)
+      let initial = try XCTUnwrap(resolved, "メニューを取り出せません", file: file, line: line)
+      var opened = [initial]
       defer { for menu in opened.reversed() { close(menu) } }
+      open(initial)
+      var current = initial
+      if let first = selection.first {
+        func matchingMenu() -> NSMenu? { opened.first { $0.item(withTitle: first) != nil } }
+        while true {
+          if let match = matchingMenu() {
+            current = match
+            break
+          }
+          if ContinuousClock.now >= deadline {
+            let titles = opened.map { $0.items.map(\.title) }
+            let message = "メニュー項目「\(first)」を待機。最後の項目: \(titles)"
+            XCTFail(message, file: file, line: line)
+            throw MenuTimeout(message: message)
+          }
+          try await Task.sleep(for: .milliseconds(20))
+          if matchingMenu() != nil { continue }
+          if let next = try await resolveMenu(element, role: role) {
+            if let index = opened.firstIndex(where: { $0 === next }) {
+              close(opened.remove(at: index))
+            }
+            open(next)
+            opened.append(next)
+          }
+        }
+      }
       try inspect(current)
       for (offset, title) in selection.enumerated() {
-        let index = try XCTUnwrap(
-          current.items.firstIndex { $0.title == title }, title, file: file, line: line)
+        let item = try XCTUnwrap(current.item(withTitle: title), title, file: file, line: line)
         if offset == selection.count - 1 {
-          XCTAssertTrue(current.items[index].isEnabled, title, file: file, line: line)
-          chosen = (current, index)
+          XCTAssertTrue(item.isEnabled, title, file: file, line: line)
+          chosen = (current, item)
         } else {
-          current = try XCTUnwrap(current.items[index].submenu, title, file: file, line: line)
+          current = try XCTUnwrap(item.submenu, title, file: file, line: line)
           opened.append(current)
           open(current)
         }
       }
     }
-    if let (menu, index) = chosen { menu.performActionForItem(at: index) }
+    if let (menu, item) = chosen {
+      let index = try XCTUnwrap(
+        menu.items.firstIndex { $0 === item }, item.title, file: file, line: line)
+      menu.performActionForItem(at: index)
+    }
     await refresh()
   }
   func pressAlertButton(_ name: String) async throws {
@@ -275,7 +307,11 @@ struct ViewElement {
     if let sheet {
       let result = await XCTWaiter.fulfillment(of: [dismissed], timeout: 5)
       XCTAssertEqual(result, .completed)
-      try await eventually { !sheet.isVisible && self.window.attachedSheet !== sheet }
+      try await eventually(
+        { (sheet.isVisible, self.window.attachedSheet) },
+        until: {
+          !$0.0 && $0.1 !== sheet
+        })
     }
     await refresh()
   }
@@ -339,8 +375,8 @@ struct ViewElement {
       {
         var current: CFTypeRef?
         AXUIElementCopyAttributeValue(element.reference, kAXValueAttribute as CFString, &current)
-        return current as? String == value
-      }, file: file, line: line)
+        return current as? String
+      }, file: file, line: line, until: { $0 == value })
     await refresh()
   }
 }
@@ -348,13 +384,28 @@ struct ViewElement {
 @MainActor func eventuallyView(
   _ host: ViewHarness, _ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line
 ) async throws {
-  let deadline = ContinuousClock.now + .seconds(5)
-  repeat {
+  try await eventuallyView(host, reading: condition, file: file, line: line, until: { $0 })
+}
+
+@MainActor func eventuallyView<State>(
+  _ host: ViewHarness, reading read: () -> State, timeout: Duration = .seconds(5),
+  file: StaticString = #filePath,
+  line: UInt = #line,
+  until matches: (State) -> Bool
+) async throws {
+  let deadline = ContinuousClock.now + timeout
+  while true {
     await host.refresh()
-    if condition() { return }
+    let state = read()
+    if matches(state) { return }
+    if ContinuousClock.now >= deadline {
+      XCTFail(
+        host.waitFailure(state, file: file, line: line),
+        file: file, line: line)
+      return
+    }
     try await Task.sleep(for: .milliseconds(20))
-  } while ContinuousClock.now < deadline
-  XCTAssertTrue(condition(), host.debugDump(), file: file, line: line)
+  }
 }
 
 class IntegrationTestCase: XCTestCase {

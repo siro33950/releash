@@ -141,10 +141,6 @@ pub struct WorkflowExecutionView {
     pub approval_target: Option<ApprovalTargetView>,
 }
 
-#[cfg(test)]
-#[path = "workflow_wire_test.rs"]
-mod workflow_wire_tests;
-
 impl From<Option<crate::domain::workflow::Artifact>> for WorkflowGetOutputResponse {
     fn from(artifact: Option<crate::domain::workflow::Artifact>) -> Self {
         match artifact {

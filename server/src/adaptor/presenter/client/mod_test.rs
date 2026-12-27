@@ -45,80 +45,39 @@ mod client_tests {
     }
 
     #[test]
-    fn test_workflow値_整数境界と浮動小数を区別して保持する() {
-        let value = json!({"integers": [i64::MIN, u64::MAX, 3], "numbers": [3.0, 0.25]});
-        use crate::adaptor::gateway::workflow::fact_codec::{
-            workflow_value_from_json, workflow_value_to_json,
-        };
-        let wire = WorkflowValue::try_from(workflow_value_from_json(value.clone())).unwrap();
-        let decoded = WorkflowValue::decode(wire.encode_to_vec().as_slice()).unwrap();
-        assert_eq!(workflow_value_to_json(&decoded.try_into().unwrap()), value);
-    }
-
-    #[test]
-    fn test_型に合わない結果は成功応答にせずerrorを返す() {
+    fn test_応答の変換_型に合わない値なら失敗を返す() {
+        // Given / When
         let error = crate::adaptor::presenter::client::value::<_, WorkspaceCenterTab>(
             "invalid".to_string(),
         )
         .unwrap_err();
+        // Then
         assert_eq!(from_value(error).unwrap()["code"], "INVALID_RESPONSE");
     }
 
     #[test]
-    fn test_terminal_eventは最大sequenceと日本語を保持する() {
-        let message = TerminalEvent {
-            item: Some(terminal_event::Item::Output(TerminalOutput {
-                sequence: u64::MAX,
-                data: "日本語".into(),
-            })),
+    fn test_端末出力_最大の連番と日本語を保持する() {
+        // Given
+        let output = crate::adaptor::presenter::terminal::TerminalSurfaceStreamItemV1::Output {
+            sequence: u64::MAX,
+            data: "日本語".into(),
         };
+        // When
+        let message = TerminalEvent::from(output);
+        // Then
+        assert_eq!(
+            message,
+            TerminalEvent {
+                item: Some(terminal_event::Item::Output(TerminalOutput {
+                    sequence: u64::MAX,
+                    data: "日本語".into(),
+                })),
+            }
+        );
         assert_eq!(
             TerminalEvent::decode(message.encode_to_vec().as_slice()).unwrap(),
             message
         );
-    }
-
-    #[test]
-    fn test_workflow応答_connectの詳細と一覧は三状態の値を保ち削除項目を含まない() {
-        // Given / When / Then
-        use crate::adaptor::presenter::workflow_wire as view;
-        for (status, expected) in [
-            (view::ExecutionStatusView::Running, "running"),
-            (view::ExecutionStatusView::Completed, "completed"),
-            (view::ExecutionStatusView::Unreadable, "unreadable"),
-        ] {
-            let value = json!({
-                "id": "execution-1", "workflowName": "review", "status": expected,
-                "currentNode": "review", "worktreePath": "/repo",
-                "startedAt": 1.0, "updatedAt": 2.0, "completedAt": null,
-                "totalTokenUsage": {"inputTokens": 13, "outputTokens": 8},
-                "nodeExecutions": [], "artifacts": [], "fanouts": [], "approvalTarget": null
-            });
-            let view = view::WorkflowExecutionView {
-                id: "execution-1".into(),
-                workflow_name: "review".into(),
-                status,
-                current_node: Some("review".into()),
-                worktree_path: "/repo".into(),
-                started_at: 1.0,
-                updated_at: 2.0,
-                completed_at: None,
-                total_token_usage: view::TokenUsageView {
-                    input_tokens: 13,
-                    output_tokens: 8,
-                },
-                node_executions: vec![],
-                artifacts: vec![],
-                fanouts: vec![],
-                approval_target: None,
-            };
-            let wire = WorkflowExecutionView::try_from(view).unwrap();
-            let decoded = WorkflowExecutionView::decode(wire.encode_to_vec().as_slice()).unwrap();
-            assert_eq!(
-                from_message("releash.client.v1.WorkflowExecutionView", &decoded).unwrap(),
-                value
-            );
-        }
     }
 
     #[test]

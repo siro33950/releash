@@ -542,10 +542,6 @@ impl std::fmt::Display for SubscriptionTarget {
     }
 }
 
-#[cfg(test)]
-#[path = "state_subscription_target_test.rs"]
-mod state_subscription_target_tests;
-
 /// `review-session-threads` の絞り込みの引数を読む。引数の形は `proto/client.proto` の `review_session_threads` の説明に従う。
 fn parse_session_review_filters(
     args: &[&str],
@@ -649,3 +645,7 @@ fn review_filter_parts(
     args.extend(filter.thread_id.iter().map(|id| format!("thread={id}")));
     args
 }
+
+#[cfg(test)]
+#[path = "state_subscription_target_test.rs"]
+mod state_subscription_target_tests;

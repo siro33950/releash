@@ -1,6 +1,7 @@
+use releashd::test_support::wait_until;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use futures_util::StreamExt;
 use serde_json::Value;
@@ -23,11 +24,8 @@ struct Socket {
 type StateStream =
     std::pin::Pin<Box<dyn futures_util::Stream<Item = wire::state_payload::Value> + Send>>;
 async fn read_state(socket: &Socket, target: &str) -> wire::state_payload::Value {
-    subscribe_state(socket, target, vec![])
-        .await
-        .next()
-        .await
-        .unwrap()
+    let mut stream = subscribe_state(socket, target, vec![]).await;
+    expect_state(&mut stream, &format!("first {target} snapshot"), |_| true).await
 }
 async fn read_external_editor(socket: &Socket) -> String {
     let wire::state_payload::Value::ExternalEditor(editor) =
@@ -109,36 +107,36 @@ async fn expect_state(
     phase: &str,
     predicate: impl Fn(&wire::state_payload::Value) -> bool,
 ) -> wire::state_payload::Value {
-    let mut last = None;
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let value = stream.next().await.unwrap();
-            if predicate(&value) {
-                return value;
-            }
-            last = Some(value);
-        }
-    })
+    wait_until(
+        Duration::from_secs(10),
+        phase,
+        async || {
+            stream
+                .next()
+                .await
+                .unwrap_or_else(|| panic!("subscription ended before {phase}"))
+        },
+        predicate,
+    )
     .await
-    .unwrap_or_else(|_| panic!("state subscription did not reflect {phase}: {last:?}"))
 }
 async fn expect_workspace(
     stream: &mut WorkspaceStream,
     phase: &str,
     predicate: impl Fn(&wire::WorkspaceListSnapshot) -> bool,
 ) -> wire::WorkspaceListSnapshot {
-    let mut last = None;
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let value = stream.next().await.unwrap();
-            if predicate(&value) {
-                return value;
-            }
-            last = Some(value);
-        }
-    })
+    wait_until(
+        Duration::from_secs(10),
+        phase,
+        async || {
+            stream
+                .next()
+                .await
+                .unwrap_or_else(|| panic!("subscription ended before {phase}"))
+        },
+        predicate,
+    )
     .await
-    .unwrap_or_else(|_| panic!("workspace subscription did not reflect {phase}: {last:?}"))
 }
 fn find_worktree<'a>(
     value: &'a wire::WorkspaceListSnapshot,
@@ -181,20 +179,25 @@ impl Drop for Daemon {
     }
 }
 
-fn start(directory: &Path) -> (Daemon, Value) {
-    start_with_parent(directory, false)
+async fn start(directory: &Path) -> (Daemon, Value) {
+    start_with_parent(directory, false).await
 }
-fn start_with_parent(directory: &Path, parent_pipe: bool) -> (Daemon, Value) {
+async fn start_with_parent(directory: &Path, parent_pipe: bool) -> (Daemon, Value) {
     start_executable(
         Path::new(env!("CARGO_BIN_EXE_releashd")),
         directory,
         parent_pipe,
     )
+    .await
 }
-fn start_executable(executable: &Path, directory: &Path, parent_pipe: bool) -> (Daemon, Value) {
-    start_with_workflows(executable, directory, parent_pipe, None)
+async fn start_executable(
+    executable: &Path,
+    directory: &Path,
+    parent_pipe: bool,
+) -> (Daemon, Value) {
+    start_with_workflows(executable, directory, parent_pipe, None).await
 }
-fn start_with_workflows(
+async fn start_with_workflows(
     executable: &Path,
     directory: &Path,
     parent_pipe: bool,
@@ -222,26 +225,13 @@ fn start_with_workflows(
     if let Some(path) = workflows {
         command.env("RELEASH_WORKFLOWS_DIR", path);
     }
-    wait_for_discovery(Daemon(command.spawn().unwrap()), directory)
+    wait_for_discovery(Daemon(command.spawn().unwrap()), directory).await
 }
 
-fn wait_for_discovery(mut child: Daemon, directory: &Path) -> (Daemon, Value) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        assert!(
-            child.0.try_wait().unwrap().is_none(),
-            "daemon exited before discovery"
-        );
-        if let Ok(bytes) = std::fs::read(directory.join("client-api.json")) {
-            if let Ok(discovery) = serde_json::from_slice::<Value>(&bytes) {
-                if discovery["pid"].as_u64() == Some(child.0.id() as u64) {
-                    return (child, discovery);
-                }
-            }
-        }
-        assert!(Instant::now() < deadline, "daemon discovery timed out");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+async fn wait_for_discovery(mut child: Daemon, directory: &Path) -> (Daemon, Value) {
+    let discovery =
+        releashd::test_support::wait_for_daemon_discovery(&mut child.0, directory).await;
+    (child, discovery)
 }
 
 async fn connect(discovery: &Value) -> (Socket, String) {
@@ -255,7 +245,7 @@ async fn connect(discovery: &Value) -> (Socket, String) {
         "authorization",
         format!("Bearer {}", discovery["token"].as_str().unwrap()),
     );
-    let client = rpc::ClientServiceClient::new(HttpClient::plaintext(), config);
+    let client = rpc::ClientServiceClient::new(HttpClient::plaintext_http2_only(), config);
     let info = client
         .get_server_info(rpc::GetServerInfoRequest::default())
         .await
@@ -323,7 +313,7 @@ async fn test_daemon起動_data_dirの全解決経路で子プロセスへ解決
         }
         // When
         let (mut daemon, discovery) =
-            wait_for_discovery(Daemon(command.spawn().unwrap()), &resolved);
+            wait_for_discovery(Daemon(command.spawn().unwrap()), &resolved).await;
         let (mut socket, _) = connect(&discovery).await;
         request(
             &mut socket,
@@ -358,15 +348,14 @@ async fn test_daemon起動_data_dirの全解決経路で子プロセスへ解決
         .await;
         // Then
         let expected = resolved.to_string_lossy();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while std::fs::read_to_string(root.join("child-data-dir"))
-            .ok()
-            .as_deref()
-            != Some(expected.as_ref())
-        {
-            assert!(Instant::now() < deadline, "{mode}: child data dir mismatch");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        wait_until(
+            Duration::from_secs(10),
+            &format!("{mode}: child data dir {expected}"),
+            async || std::fs::read_to_string(root.join("child-data-dir")),
+            |value| value.as_deref().ok() == Some(expected.as_ref()),
+        )
+        .await
+        .expect("read matched child data dir");
         quit(&mut daemon, &mut socket).await;
     }
 }
@@ -378,24 +367,43 @@ async fn request(
     call(&socket.client, command).await.unwrap()
 }
 
+async fn wait_for_pid(path: &Path) -> i32 {
+    wait_until(
+        Duration::from_secs(10),
+        &format!("positive PID in {}", path.display()),
+        async || std::fs::read_to_string(path).map(|s| s.trim().parse::<i32>()),
+        |result| matches!(result, Ok(Ok(pid)) if *pid > 0),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+}
+
+async fn wait_for_file(path: &Path) {
+    wait_until(
+        Duration::from_secs(10),
+        &format!("{} exists", path.display()),
+        async || path.exists(),
+        |exists| *exists,
+    )
+    .await;
+}
+
 async fn quit(daemon: &mut Daemon, socket: &mut Socket) {
     let _ = call(
         &socket.client,
         wire::command_request::Command::StopDaemon(wire::StopDaemonRequest {}),
     )
     .await;
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        if let Some(status) = daemon.0.try_wait().unwrap() {
-            assert!(status.success(), "{status}");
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "daemon did not finish coordinated shutdown"
-        );
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+    let status = wait_until(
+        Duration::from_secs(15),
+        "coordinated daemon shutdown",
+        async || daemon.0.try_wait().unwrap(),
+        Option::is_some,
+    )
+    .await
+    .unwrap();
+    assert!(status.success(), "{status}");
 }
 
 /// サーバが隣の `releash` を CLI として扱うため、`releashd` を偽の `releash` と並べる。
@@ -433,7 +441,7 @@ async fn test_daemon起動_同梱定義のディレクトリが無ければパ�
             .output(),
     )
     .await
-    .unwrap()
+    .expect("timed out waiting for daemon起動_同梱定義のディレクトリが無ければパスを示して失敗する")
     .unwrap();
     // Then
     let error = String::from_utf8_lossy(&output.stderr);
@@ -450,7 +458,7 @@ async fn test_headless単独起動_commandと永続化と再起動とexitを実p
     let directory = tempfile::tempdir().unwrap();
     let installation = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let releashd = install_beside_fake_cli(installation.path());
-    let (mut daemon, discovery) = start_executable(&releashd, directory.path(), false);
+    let (mut daemon, discovery) = start_executable(&releashd, directory.path(), false).await;
     assert_ne!(
         discovery["pid"].as_u64().unwrap(),
         u64::from(std::process::id())
@@ -531,19 +539,13 @@ async fn test_headless単独起動_commandと永続化と再起動とexitを実p
         .await;
 
         // Then
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !workspace.join("child-pid").exists() {
-            assert!(
-                Instant::now() < deadline,
-                "terminal startup command did not finish"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        wait_for_pid(&workspace.join("child-pid")).await;
         assert_eq!(
             std::fs::read_to_string(workspace.join("child-pty-id")).unwrap(),
             expected_id
         );
     }
+    let child_pid = wait_for_pid(&directory.path().join("child-pid")).await;
     assert_eq!(
         std::fs::read_to_string(directory.path().join("child-data-dir")).unwrap(),
         directory.path().to_string_lossy()
@@ -566,10 +568,6 @@ async fn test_headless単独起動_commandと永続化と再起動とexitを実p
             .to_string_lossy()
             .as_ref()
     ));
-    let child_pid = std::fs::read_to_string(directory.path().join("child-pid"))
-        .unwrap()
-        .parse::<i32>()
-        .unwrap();
     quit(&mut daemon, &mut socket).await;
     assert_eq!(
         unsafe { libc::kill(child_pid, 0) },
@@ -577,12 +575,11 @@ async fn test_headless単独起動_commandと永続化と再起動とexitを実p
         "terminal child survived coordinated shutdown"
     );
     assert!(!directory.path().join("client-api.json").exists());
-    let (mut restarted, next_discovery) = start(directory.path());
+    let (mut restarted, next_discovery) = start(directory.path()).await;
     assert_ne!(discovery["daemon_id"], next_discovery["daemon_id"]);
     assert_ne!(discovery["token"], next_discovery["token"]);
     let (mut socket, next_instance) = connect(&next_discovery).await;
     assert_ne!(instance, next_instance);
-    assert_eq!(read_external_editor(&socket).await, "daemon-smoke");
     assert_eq!(read_external_editor(&socket).await, "daemon-smoke");
     quit(&mut restarted, &mut socket).await;
 }
@@ -593,7 +590,7 @@ async fn test_daemon起動_ログ作成失敗でも従来どおりstoreとapiを
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(directory.path().join("logs"), "unavailable log directory").unwrap();
     // When
-    let (mut daemon, discovery) = start(directory.path());
+    let (mut daemon, discovery) = start(directory.path()).await;
     let (mut socket, _) = connect(&discovery).await;
     let wire::state_payload::Value::DesktopSettings(_) =
         read_state(&socket, "desktop-settings").await
@@ -616,7 +613,7 @@ async fn test_daemon本番配線_repository一覧が購読へ配信される() {
     std::fs::create_dir_all(legacy.join(".releash")).unwrap();
     std::fs::write(legacy.join(".releash/releash.lua"), "old").unwrap();
     std::fs::write(legacy.join("example.lua"), "return 42").unwrap();
-    let (mut daemon, discovery) = start(directory.path());
+    let (mut daemon, discovery) = start(directory.path()).await;
     let (mut socket, _) = connect(&discovery).await;
     let repository = directory
         .path()
@@ -674,37 +671,40 @@ async fn test_daemon本番配線_repository一覧が購読へ配信される() {
     )
     .await;
     // Then
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let event: wire::OpenStateStreamResponse = to_wire(
-                &states
-                    .message::<rpc::OpenStateStreamResponse>()
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .to_owned_message(),
-            )
-            .unwrap();
-            let Some(wire::open_state_stream_response::Event::Change(change)) = event.event else {
-                continue;
-            };
-            let Some(wire::state_payload::Value::Workspaces(list)) = change.payload.unwrap().value
-            else {
-                panic!("workspaces");
-            };
-            if list
-                .repositories
+    wait_until(
+        Duration::from_secs(5),
+        &format!("workspaces change includes {repository}"),
+        async || {
+            let message = states
+                .message::<rpc::OpenStateStreamResponse>()
+                .await
                 .unwrap()
-                .items
-                .iter()
-                .any(|item| item.path.as_deref() == Some(repository.as_str()))
-            {
-                break;
+                .unwrap();
+            to_wire::<wire::OpenStateStreamResponse>(&message.to_owned_message()).unwrap()
+        },
+        |event| match &event.event {
+            Some(wire::open_state_stream_response::Event::Change(change)) => {
+                let Some(wire::state_payload::Value::Workspaces(list)) = change
+                    .payload
+                    .as_ref()
+                    .and_then(|payload| payload.value.as_ref())
+                else {
+                    panic!("workspaces");
+                };
+                list.repositories
+                    .as_ref()
+                    .unwrap()
+                    .items
+                    .iter()
+                    .any(|item| item.path.as_deref() == Some(repository.as_str()))
             }
-        }
-    })
-    .await
-    .unwrap();
+            Some(wire::open_state_stream_response::Event::Failure(error)) => {
+                panic!("workspace subscription failed: {error:?}")
+            }
+            _ => false,
+        },
+    )
+    .await;
     drop(states);
     let wire::command_result::Command::AddRepoPath(added) = result else {
         panic!("add repo result");
@@ -748,7 +748,7 @@ async fn test_daemon本番配線_状態を購読へ配信する() {
     let fixture = root.join("provider-fixture");
     std::fs::write(&fixture, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'claude 1.0.0'; exit; fi\nprintf '%s' \"$RELEASH_DATA_DIR\" > \"$0.data-dir.tmp\"; mv \"$0.data-dir.tmp\" \"$0.data-dir\"\nwhile :; do sleep 3600 & wait $!; done\n").unwrap();
     std::fs::set_permissions(&fixture, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let (mut daemon, discovery) = start(&root);
+    let (mut daemon, discovery) = start(&root).await;
     let (mut socket, _) = connect(&discovery).await;
     request(
         &mut socket,
@@ -834,17 +834,14 @@ async fn test_daemon本番配線_状態を購読へ配信する() {
         panic!("session creation result");
     };
     let provider_data_dir = root.join("provider-fixture.data-dir");
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while !provider_data_dir.exists() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
+    wait_until(
+        Duration::from_secs(10),
+        "provider reports its data directory",
+        async || std::fs::read_to_string(&provider_data_dir),
+        |result| matches!(result, Ok(value) if value.as_str() == root.to_string_lossy()),
+    )
     .await
-    .expect("provider did not start");
-    assert_eq!(
-        std::fs::read_to_string(provider_data_dir).unwrap(),
-        root.to_string_lossy()
-    );
+    .unwrap();
     let selected = selected.selection.unwrap();
     let selected_node_id = selected.node_id.unwrap();
     assert_eq!(
@@ -1203,7 +1200,7 @@ async fn test_daemon本番配線_状態を購読へ配信する() {
     // When / Then: the directory subscription owns the worktree watch.
     let mut directory =
         subscribe_state(&socket, "directory", vec![worktree.into(), ".".into()]).await;
-    directory.next().await.unwrap();
+    expect_state(&mut directory, "initial directory snapshot", |_| true).await;
     std::fs::write(repo_path.join("smoke.txt"), "smoke").unwrap();
     expect_state(&mut directory, "directory after file change", |value| matches!(value, wire::state_payload::Value::Directory(snapshot) if snapshot.entries.iter().any(|entry| entry.path == "smoke.txt"))).await;
     // Given: a branch merged into the default branch through a merge commit.
@@ -1331,7 +1328,7 @@ async fn test_daemon本番配線_状態を購読へ配信する() {
 #[tokio::test(flavor = "multi_thread")]
 async fn test_親ui終了_stdinを閉じてもdaemonとterminalが動き続ける() {
     let directory = tempfile::tempdir().unwrap();
-    let (mut daemon, discovery) = start_with_parent(directory.path(), true);
+    let (mut daemon, discovery) = start_with_parent(directory.path(), true).await;
     let (mut socket, _) = connect(&discovery).await;
     request(
         &mut socket,
@@ -1366,33 +1363,21 @@ async fn test_親ui終了_stdinを閉じてもdaemonとterminalが動き続け�
         ),
     )
     .await;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !directory.path().join("child-pid").exists() {
-        assert!(Instant::now() < deadline);
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    let pids: Vec<i32> = ["child-pid", "grandchild-pid"]
-        .iter()
-        .map(|name| {
-            std::fs::read_to_string(directory.path().join(name))
-                .unwrap()
-                .trim()
-                .parse()
-                .unwrap()
-        })
-        .collect();
+    let pids = [
+        wait_for_pid(&directory.path().join("child-pid")).await,
+        wait_for_pid(&directory.path().join("grandchild-pid")).await,
+    ];
     drop(daemon.0.stdin.take());
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(daemon.0.try_wait().unwrap().is_none());
-    assert!(directory.path().join("client-api.json").exists());
-    for pid in pids {
-        assert_eq!(unsafe { libc::kill(pid, 0) }, 0);
-    }
     socket
         .client
         .get_server_info(rpc::GetServerInfoRequest::default())
         .await
         .unwrap();
+    assert!(daemon.0.try_wait().unwrap().is_none());
+    assert!(directory.path().join("client-api.json").exists());
+    for pid in pids {
+        assert_eq!(unsafe { libc::kill(pid, 0) }, 0);
+    }
     quit(&mut daemon, &mut socket).await;
     assert!(!directory.path().join("client-api.json").exists());
 }
@@ -1422,7 +1407,7 @@ async fn test_connect提出_worktreeなしで待機中nodeにartifactを記録�
     let fixture = root.join("provider-fixture");
     std::fs::write(&fixture, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'claude 1.0.0'; exit; fi\nwhile :; do sleep 3600 & wait $!; done\n").unwrap();
     std::fs::set_permissions(&fixture, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let (mut daemon, discovery) = start(&root);
+    let (mut daemon, discovery) = start(&root).await;
     let (mut socket, _) = connect(&discovery).await;
     request(
         &mut socket,
@@ -1532,7 +1517,7 @@ async fn test_connect提出_worktreeなしで待機中nodeにartifactを記録�
 async fn test_daemon状態購読_server_infoと一致し停止受理後にstoppingを配信する() {
     // Given
     let directory = tempfile::tempdir().unwrap();
-    let (mut daemon, discovery) = start(directory.path());
+    let (mut daemon, discovery) = start(directory.path()).await;
     let (socket, _) = connect(&discovery).await;
     let response = socket
         .client
@@ -1592,10 +1577,7 @@ async fn test_daemon状態購読_server_infoと一致し停止受理後にstoppi
     let mut stream = subscribe_state(&socket, "daemon-info", vec![]).await;
     // When / Then
     assert_eq!(
-        tokio::time::timeout(Duration::from_secs(5), stream.next())
-            .await
-            .unwrap()
-            .unwrap(),
+        expect_state(&mut stream, "initial daemon info", |_| true).await,
         wire::state_payload::Value::DaemonInfo(info.clone())
     );
     assert_eq!(info.serving_status, wire::ServingStatus::Serving as i32);
@@ -1607,23 +1589,40 @@ async fn test_daemon状態購読_server_infoと一致し停止受理後にstoppi
     let mut stopping = info;
     stopping.serving_status = wire::ServingStatus::Stopping as i32;
     assert_eq!(
-        tokio::time::timeout(Duration::from_secs(5), stream.next())
-            .await
-            .unwrap()
-            .unwrap(),
+        expect_state(&mut stream, "daemon stopping after stop request", |_| true).await,
         wire::state_payload::Value::DaemonInfo(stopping)
     );
     drop(stream);
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while daemon.0.try_wait().unwrap().is_none() {
-        assert!(Instant::now() < deadline);
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    wait_until(
+        Duration::from_secs(20),
+        "daemon exit",
+        async || daemon.0.try_wait().unwrap(),
+        Option::is_some,
+    )
+    .await;
     assert!(!directory.path().join("client-api.json").exists());
 }
 
 #[path = "daemon_smoke/file_workspace_acceptance.rs"]
 mod file_workspace_acceptance;
+
+#[cfg(unix)]
+async fn wait_for_next_history_second() {
+    let second = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    };
+    let previous = second();
+    wait_until(
+        Duration::from_secs(5),
+        &format!("history timestamp after {previous}"),
+        async || second(),
+        |now| *now > previous,
+    )
+    .await;
+}
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
@@ -1651,7 +1650,7 @@ async fn test_履歴_B007_B020_ArchiveのSessionとWorkflowを時刻順に購読
     let fixture = root.join("provider-fixture");
     std::fs::write(&fixture, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'claude 1.0.0'; exit; fi\nexec sleep 3600\n").unwrap();
     std::fs::set_permissions(&fixture, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let (mut daemon, discovery) = start(&root);
+    let (mut daemon, discovery) = start(&root).await;
     let (mut socket, _) = connect(&discovery).await;
     request(
         &mut socket,
@@ -1713,7 +1712,7 @@ async fn test_履歴_B007_B020_ArchiveのSessionとWorkflowを時刻順に購読
         })
     };
     request(&mut socket, "archive", archive(&sessions[1].1)).await;
-    tokio::time::sleep(Duration::from_millis(1100)).await;
+    wait_for_next_history_second().await;
     let started = request(
         &mut socket,
         "workflow",
@@ -1736,7 +1735,7 @@ async fn test_履歴_B007_B020_ArchiveのSessionとWorkflowを時刻順に購読
                 .flat_map(|nodes| &nodes.items).any(|node| node.can_approve == Some(true)))
     })
     .await;
-    tokio::time::sleep(Duration::from_millis(1100)).await;
+    wait_for_next_history_second().await;
     request(&mut socket, "archive", archive(&workflow)).await;
     request(&mut socket, "archive", archive(&sessions[0].1)).await;
     // When
@@ -1836,7 +1835,8 @@ async fn test_利用者の層_既存の移行先または指定先だけに補�
             root,
             false,
             specified.then_some(custom.as_path()),
-        );
+        )
+        .await;
         let (mut socket, _) = connect(&discovery).await;
         quit(&mut daemon, &mut socket).await;
         // Then
@@ -1896,7 +1896,7 @@ async fn registered_worktree_with_executable(
         &[],
     )
     .unwrap();
-    let (daemon, discovery) = start_executable(executable, root, false);
+    let (daemon, discovery) = start_executable(executable, root, false).await;
     let (mut socket, _) = connect(&discovery).await;
     let worktree = path.to_str().unwrap();
     request(
@@ -2031,13 +2031,7 @@ nodes:
     )
     .await;
     // Then
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while !path.join("done").exists() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("Command did not finish");
+    wait_for_file(&path.join("done")).await;
     let read = |file: &str| std::fs::read_to_string(path.join(file)).unwrap();
     assert_eq!(
         read("primary-path").trim(),
@@ -2102,13 +2096,7 @@ nodes:
     .await;
 
     // Then
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while !path.join("provider-done").exists() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("provider did not start");
+    wait_for_file(&path.join("provider-done")).await;
     assert_eq!(read("provider-data-dir"), root.to_string_lossy());
     assert_eq!(read("provider-path"), read("primary-path"));
     assert_eq!(read("provider-output"), read("primary-output"));

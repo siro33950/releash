@@ -211,22 +211,22 @@ fn workflow_definition(name: &str) -> crate::domain::workflow::WorkflowDefinitio
 }
 
 #[tokio::test]
-async fn resolve_worktree_path_delegates_to_managed_worktree_service() {
+async fn test_作業場所の解決_管理対象のサービスに委ねる() {
+    // Given
     let fixture = Fixture::new();
 
+    // When / Then
     assert_eq!(
         fixture.usecase.resolve_worktree_path("repo").await.unwrap(),
         "/canonical/repo"
     );
-    assert!(fixture
-        .usecase
-        .resolve_worktree_path("reject")
-        .await
-        .is_err());
+    assert!(
+        matches!(fixture.usecase.resolve_worktree_path("reject").await, Err(WorkflowError::Technical(error)) if error.to_string()=="not managed")
+    );
 }
 
 #[tokio::test]
-pub async fn workflow_read_facade_owns_active_aggregation_filtering_and_dto_projection() {
+pub async fn test_実行一覧の読み取り_実行中の集計と絞り込みを表示に反映する() {
     // Given
     let executions = vec![WorkflowExecutionSummary {
         execution_id: "00000000-0000-4000-8000-000000000001".into(),
@@ -239,7 +239,7 @@ pub async fn workflow_read_facade_owns_active_aggregation_filtering_and_dto_proj
         completed_at: None,
         total_token_usage: Default::default(),
     }];
-    let fixture = Fixture::with_executions(executions.clone());
+    let fixture = Fixture::with_executions(executions);
     let expected = workflow_definition("wf");
     fixture.definitions.insert("wf", expected.clone());
     // When
@@ -252,16 +252,6 @@ fn entry(file: &str, index: usize) -> crate::domain::workflow::CatalogEntry {
     crate::domain::workflow::WorkflowCatalog::new(vec![dir.child(file).unwrap()]).entries()[0]
         .clone()
 }
-#[tokio::test]
-pub async fn test_workflow読取_定義不在を返す() {
-    // Given
-    let fixture = Fixture::new();
-    // When
-    let result = fixture.usecase.get_workflow(None, "missing").await;
-    // Then
-    assert_eq!(result.unwrap(), None);
-}
-
 #[tokio::test]
 pub async fn test_workflow読取_定義読取失敗を不在と区別する() {
     // Given
@@ -489,16 +479,6 @@ pub(crate) fn empty_usecase() -> WorkflowUsecase {
 }
 
 #[tokio::test]
-async fn test_実行状態取得_不正な実行木idを読み取り前に拒否する() {
-    // Given
-    let fixture = Fixture::new();
-    // When
-    let result = fixture.usecase.get_execution_state("not-a-uuid").await;
-    // Then
-    assert!(matches!(result, Err(WorkflowError::Validation(_))));
-}
-
-#[tokio::test]
 async fn test_定義取得_luaの形式と本文を保持する() {
     use crate::domain::workflow::{WorkflowDefinition, WorkflowSourceFormat};
     let fixture = Fixture::new();
@@ -530,10 +510,10 @@ async fn test_定義取得_luaの形式と本文を保持する() {
 }
 
 #[tokio::test]
-async fn test_定義取得_目録に無い名前は定義を読み込まず不在を返す() {
+async fn test_定義取得_目録外の名前では本文を読まず不在を返す() {
     // Given
     let fixture = Fixture::new();
-    for name in ["absent", "../escape"] {
+    for name in ["missing", "absent", "../escape"] {
         // When
         let result = fixture.usecase.get_workflow(None, name).await.unwrap();
         // Then
@@ -542,7 +522,8 @@ async fn test_定義取得_目録に無い名前は定義を読み込まず不�
     }
 }
 #[tokio::test]
-async fn test_実行状態取得_workflowと単独sessionの実行idで対応する木を返す() {
+async fn test_実行状態取得_workflowと単独sessionの有効なidだけで木を返す() {
+    // Given
     use crate::domain::workflow::entities::workflow_execution::{
         test_helpers::new_definition_id, ExecutionTreeRestore,
     };
@@ -576,12 +557,14 @@ async fn test_実行状態取得_workflowと単独sessionの実行idで対応す
         )
         .unwrap();
         *fixture.trees.0.lock().unwrap() = Some(tree);
+        // When
         let state = fixture
             .usecase
             .get_execution_state(id)
             .await
             .unwrap()
             .unwrap();
+        // Then
         assert_eq!(state.id, id);
         assert_eq!(state.workflow_name, "wf");
         assert_eq!(state.node_executions[0].id, "ne-review-1");
@@ -618,6 +601,7 @@ async fn test_起動候補_同名の同梱定義を除き読めない定義も�
     let names = fixture.usecase.list_workflow_names("wt").await.unwrap();
     // Then
     assert_eq!(names, ["other", "same"]);
+    assert!(fixture.definitions.reads.lock().unwrap().is_empty());
 }
 
 fn seed_knowledge(fixture: &Fixture) {

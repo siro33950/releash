@@ -131,7 +131,10 @@ async fn test_使用率_変更を通知し同じrolloutの再読では上書き�
     assert_eq!(usecase.snapshot()[0].windows[0].used_percent, 20.0);
     *source.0.lock().unwrap() = Some(record("first", 30.0, 101));
     usecase.observe_codex("session").await.unwrap();
-    assert!(changes.try_recv().is_err());
+    assert_eq!(
+        changes.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    );
     assert_eq!(usecase.snapshot()[0].windows[0].used_percent, 20.0);
     *source.0.lock().unwrap() = Some(record("second", 40.0, 101));
     usecase.observe_codex("session").await.unwrap();
@@ -159,9 +162,15 @@ fn test_使用率_claudeの未取得と不正入力では通知も状態変更�
     );
     // When / Then
     usecase.receive_claude(b"missing").unwrap();
-    assert!(usecase.receive_claude(b"invalid").is_err());
+    assert!(matches!(
+        usecase.receive_claude(b"invalid"),
+        Err(UsageError::Invalid)
+    ));
     assert!(usecase.snapshot().is_empty());
-    assert!(changes.try_recv().is_err());
+    assert_eq!(
+        changes.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    );
     *source.0.lock().unwrap() = Some(record("value", 70.0, 101));
     usecase.receive_claude(b"valid").unwrap();
     assert_eq!(
@@ -193,7 +202,10 @@ async fn test_使用率_開始境界前を除外し同じミリ秒の新しい�
     usecase.start_codex_session("session");
     usecase.observe_codex("session").await.unwrap();
     assert!(usecase.snapshot().is_empty());
-    assert!(changes.try_recv().is_err());
+    assert_eq!(
+        changes.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    );
     let mut new = record("new", 30.0, 100);
     new.timestamp += std::time::Duration::from_millis(123);
     new.usage.windows = vec![UsageWindow::new(30.0, 300, 456).unwrap()];
@@ -211,7 +223,10 @@ async fn test_使用率_開始境界前を除外し同じミリ秒の新しい�
     );
     usecase.observe_codex("session").await.unwrap();
     assert_eq!(usecase.snapshot(), snapshot);
-    assert!(changes.try_recv().is_err());
+    assert_eq!(
+        changes.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    );
 }
 
 #[tokio::test]
@@ -235,6 +250,6 @@ async fn test_使用率_一つのcodex読取失敗でも別のsessionの使用�
         .poll_codex(&["invalid".into(), "valid".into()], usecase.clock.now())
         .await;
     // Then
-    assert_eq!(failures.len(), 1);
+    assert!(matches!(failures.as_slice(), [UsageError::Invalid]));
     assert_eq!(usecase.snapshot()[0].windows[0].used_percent, 70.0);
 }

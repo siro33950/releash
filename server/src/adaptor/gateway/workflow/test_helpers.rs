@@ -1,3 +1,4 @@
+use crate::domain::workflow::value_objects::diagnostic::DiagnosticStage;
 use crate::domain::workflow::WorkflowDefinitionContent;
 
 pub const PREDICATE_ROUTING: &str = include_str!("fixtures/valid/predicate-routing.yml");
@@ -62,4 +63,13 @@ pub fn parse_workflow_yaml(source: &str) -> Result<WorkflowDefinitionContent, se
         definition.name = name.to_owned();
         definition.into_content()
     })
+}
+
+pub fn expected_stage_for_code(code: &str) -> DiagnosticStage {
+    match &code[..3] {
+        "WFR" | "WFU" => DiagnosticStage::Resolve,
+        "WFT" => DiagnosticStage::Typecheck,
+        "WFC" => DiagnosticStage::ControlFlow,
+        _ => DiagnosticStage::ParseShape,
+    }
 }

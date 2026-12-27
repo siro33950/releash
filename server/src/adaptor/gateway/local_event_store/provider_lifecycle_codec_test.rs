@@ -72,6 +72,7 @@ fn test_providerライフサイクルcodec_payloadにtranscript_bodyとcapabilit
 
 #[test]
 fn test_providerライフサイクルcodec_空のdomain識別値をmalformedとして拒否する() {
+    // Given
     let codec = ProviderLifecycleEventCodec;
     let invalid_payloads = [
         serde_json::json!({
@@ -82,6 +83,13 @@ fn test_providerライフサイクルcodec_空のdomain識別値をmalformedと�
             "workflow_execution_id": "workflow-execution-1",
             "node_execution_id": "node-execution-1",
             "attempt": 1,
+        }),
+        serde_json::json!({
+            "event": "binding_armed",
+            "slot_id": "slot-1",
+            "binding_id": "",
+            "provider": "codex",
+            "agent_session_id": "agent-session-1",
         }),
         serde_json::json!({
             "event": "session_associated",
@@ -107,6 +115,7 @@ fn test_providerライフサイクルcodec_空のdomain識別値をmalformedと�
 
     for payload in invalid_payloads {
         let value = CborValue::Text(payload.to_string());
+        // When / Then
         assert!(
             codec.decode(1, &value).is_err(),
             "invalid stored event decoded as a Domain fact: {payload}"

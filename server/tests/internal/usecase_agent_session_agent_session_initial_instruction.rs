@@ -44,35 +44,9 @@ async fn seed_workflow_tree(
     .unwrap();
 }
 
-#[derive(Default)]
-struct FailingTerminalInput {
-    writes: Mutex<Vec<(TerminalSurfaceOwner, String)>>,
-    write_observed: tokio::sync::Notify,
-}
-
-impl ProviderAgentTerminalInputGateway for FailingTerminalInput {
-    fn write_instruction(
-        &self,
-        owner: &TerminalSurfaceOwner,
-        input: &str,
-    ) -> Result<(), ProviderAgentTerminalGatewayError> {
-        self.writes
-            .lock()
-            .unwrap()
-            .push((owner.clone(), input.to_string()));
-        self.write_observed.notify_one();
-        Err(ProviderAgentTerminalGatewayError::Technical(
-            releashd::test_support::integration::platform::TechnicalFailure {
-                nature:
-                    releashd::test_support::integration::platform::TechnicalFailureNature::Transient,
-                message: "unavailable".into(),
-            },
-        ))
-    }
-}
-
 #[tokio::test]
-pub async fn test_agent_session_continuation_session操作lock解放後に送る() {
+pub async fn test_続行指示_操作ロック解放後に送る() {
+    // Given
     let directory = tempfile::tempdir().unwrap();
     let store = LocalEventStore::open(LocalEventStoreConfig::production(
         directory.path().to_path_buf(),
@@ -104,43 +78,38 @@ pub async fn test_agent_session_continuation_session操作lock解放後に送る
         )
         .await
         .unwrap();
-    let terminal = Arc::new(FailingTerminalInput::default());
-    let usecase = Arc::new(AgentSessionInitialInstructionUsecase::new(
-        sessions.clone(),
-        terminal.clone(),
-    ));
+    let terminal = Arc::new(ContinuationTerminalInput {
+        fail: true,
+        ..Default::default()
+    });
+    let usecase = AgentSessionInitialInstructionUsecase::new(sessions.clone(), terminal.clone());
     let operation = sessions
         .lock_operation("agent-workflow-locked")
         .await
         .unwrap();
-    let dispatch = tokio::spawn({
-        let usecase = usecase.clone();
-        async move {
-            usecase
-                .dispatch_continuation(&continuation(
-                    "agent-workflow-locked",
-                    "node-execution-1",
-                    "initial instruction",
-                ))
-                .await
-        }
-    });
-
-    assert!(
-        tokio::time::timeout(
-            std::time::Duration::from_millis(100),
-            terminal.write_observed.notified(),
-        )
-        .await
-        .is_err(),
-        "同じAgentSessionの操作lock中に初期指示を書き込んではならない"
+    let instruction = continuation(
+        "agent-workflow-locked",
+        "node-execution-1",
+        "initial instruction",
     );
-
+    // When / Then
+    let mut dispatch = std::pin::pin!(usecase.dispatch_continuation(&instruction));
+    assert!(futures_util::poll!(dispatch.as_mut()).is_pending());
+    assert!(terminal.writes.lock().unwrap().is_empty());
     drop(operation);
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), dispatch)
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "操作ロック解放後も続行指示の配送が完了しない。書き込み回数={}",
+                terminal.writes.lock().unwrap().len()
+            )
+        });
     assert_eq!(
-        dispatch.await.unwrap().unwrap(),
+        outcome.unwrap(),
         AgentSessionInitialInstructionDeliveryOutcome::DeliveryUnknown
     );
+    assert_eq!(terminal.writes.lock().unwrap().len(), 1);
 }
 
 #[derive(Default)]
@@ -175,7 +144,11 @@ impl ProviderAgentTerminalInputGateway for ContinuationTerminalInput {
 pub async fn test_続行指示_続行指示は識別子ごとに一度だけ送り再送は受理済みとして書かない() {
     use releashd::test_support::integration::sessions::AgentSessionInitialInstructionError;
     use releashd::test_support::integration::sessions::AgentSessionInitialInstructionOutcome;
-    for fail in [false, true] {
+    for (fail, input) in [
+        (false, "first\n"),
+        (true, "first\n"),
+        (false, "first\nsecond \r\n\r"),
+    ] {
         // Given
         let directory = tempfile::tempdir().unwrap();
         let store = LocalEventStore::open(LocalEventStoreConfig::production(
@@ -227,7 +200,7 @@ pub async fn test_続行指示_続行指示は識別子ごとに一度だけ送�
         };
         assert_eq!(
             usecase
-                .dispatch_continuation(&continuation("agent", "node", "first\n"))
+                .dispatch_continuation(&continuation("agent", "node", input))
                 .await
                 .unwrap(),
             first_delivery
@@ -246,7 +219,7 @@ pub async fn test_続行指示_続行指示は識別子ごとに一度だけ送�
                 writes[0].0,
                 TerminalSurfaceOwner::session(WorkspaceIdentity::new("/repo"), "agent").unwrap()
             );
-            assert_eq!(writes[0].1, "first\n");
+            assert_eq!(writes[0].1, input);
         }
         // 受理は terminal への書き込み結果によらず永続化され、再読込後も同じ識別子を拒む。
         let reloaded = test_sessions(
@@ -263,47 +236,4 @@ pub async fn test_続行指示_続行指示は識別子ごとに一度だけ送�
             AgentSessionInitialInstructionOutcome::AlreadyAdmitted
         );
     }
-}
-
-#[tokio::test]
-pub async fn test_terminal投入_継続指示は包まずそのまま一回渡す() {
-    // Given
-    let directory = tempfile::tempdir().unwrap();
-    let store = LocalEventStore::open(LocalEventStoreConfig::production(
-        directory.path().into(),
-        std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
-    ))
-    .unwrap();
-    let sessions = Arc::new(test_sessions(
-        Arc::new(LocalAgentSessionRepository::new(store.clone())),
-        Arc::default(),
-        Arc::default(),
-        Arc::default(),
-    ));
-    seed_workflow_tree(&store, "tree", "node", "agent", ProviderKind::Codex).await;
-    sessions
-        .create(
-            "agent",
-            WorkspaceIdentity::new("/repo"),
-            "/repo/worktree",
-            ProviderKind::Codex,
-            workflow_location("tree", "node"),
-            "create",
-        )
-        .await
-        .unwrap();
-    let terminal = Arc::new(ContinuationTerminalInput::default());
-    let usecase = AgentSessionInitialInstructionUsecase::new(sessions, terminal.clone());
-    // When
-    assert_eq!(
-        usecase
-            .dispatch_continuation(&continuation("agent", "node", "first\nsecond \r\n\r"))
-            .await
-            .unwrap(),
-        AgentSessionInitialInstructionDeliveryOutcome::Delivered
-    );
-    // Then
-    let writes = terminal.writes.lock().unwrap();
-    assert_eq!(writes.len(), 1);
-    assert_eq!(writes[0].1, "first\nsecond \r\n\r");
 }

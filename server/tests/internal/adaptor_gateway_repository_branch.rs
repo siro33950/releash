@@ -42,54 +42,33 @@ pub(crate) mod branch_gateway_tests {
     }
 
     #[test]
-    pub fn test_現在ブランチ取得_初期コミット後() {
+    pub fn test_現在ブランチ取得_初回コミット前後と切り離したheadを区別する() {
+        // Given
         let (dir, repo) = create_test_repo();
-        create_initial_commit(&repo);
-
-        let result = get_current_branch(&path_str(dir.path())).unwrap();
-        assert!(result == "main" || result == "master");
-    }
-
-    #[test]
-    pub fn test_現在ブランチ取得_空リポジトリ() {
-        let (dir, _repo) = create_test_repo();
-
-        let result = get_current_branch(&path_str(dir.path())).unwrap();
-        assert_eq!(result, "(no commits)");
-    }
-
-    #[test]
-    pub fn test_現在ブランチ取得_detached_head() {
-        let (dir, repo) = create_test_repo();
+        let path = path_str(dir.path());
+        repo.set_head("refs/heads/main").unwrap();
+        // When / Then
+        assert_eq!(get_current_branch(&path).unwrap(), "(no commits)");
         let oid = create_initial_commit(&repo);
-
+        assert_eq!(get_current_branch(&path).unwrap(), "main");
         repo.set_head_detached(oid).unwrap();
-
-        let result = get_current_branch(&path_str(dir.path())).unwrap();
-        assert!(result.starts_with('('));
-        assert!(result.ends_with(')'));
-        assert_eq!(result.len(), 9); // "(1234567)"
+        assert_eq!(
+            get_current_branch(&path).unwrap(),
+            format!("({})", &oid.to_string()[..7])
+        );
     }
 
     #[test]
-    pub fn test_ブランチ作成() {
+    pub fn test_ブランチ作成_新しいブランチに切り替え同名の再作成を拒否する() {
+        // Given
         let (dir, repo) = create_test_repo();
         create_initial_commit(&repo);
-
-        git_create_branch(&path_str(dir.path()), "feature").unwrap();
-
-        let branch = get_current_branch(&path_str(dir.path())).unwrap();
-        assert_eq!(branch, "feature");
-    }
-
-    #[test]
-    pub fn test_ブランチ作成_既存名でエラー() {
-        let (dir, repo) = create_test_repo();
-        create_initial_commit(&repo);
-        git_create_branch(&path_str(dir.path()), "feature").unwrap();
-
-        let result = git_create_branch(&path_str(dir.path()), "feature");
-        assert!(result.is_err());
+        let path = path_str(dir.path());
+        // When
+        git_create_branch(&path, "feature").unwrap();
+        // Then
+        assert_eq!(get_current_branch(&path).unwrap(), "feature");
+        assert!(git_create_branch(&path, "feature").is_err());
     }
 
     #[test]
@@ -134,18 +113,16 @@ pub(crate) mod branch_gateway_tests {
     }
 
     #[test]
-    pub fn test_既定ブランチ取得() {
+    pub fn test_既定ブランチ取得_mainの削除後はmasterを返す() {
         let (_dir, repo) = create_test_repo();
+        repo.set_head("refs/heads/main").unwrap();
         create_initial_commit(&repo);
 
         let branch = detect_default_branch(&repo).unwrap().unwrap();
-        assert!(
-            branch == "main" || branch == "master",
-            "expected main or master, got {branch}"
-        );
+        assert_eq!(branch, "main");
 
         let head_commit = repo.head().unwrap().peel_to_commit().unwrap();
-        let other = if branch == "main" { "master" } else { "main" };
+        let other = "master";
         repo.branch(other, &head_commit, false).unwrap();
         repo.set_head(&format!("refs/heads/{other}")).unwrap();
         repo.checkout_head(Some(CheckoutBuilder::new().force()))
@@ -160,6 +137,7 @@ pub(crate) mod branch_gateway_tests {
     #[test]
     pub fn test_既定ブランチ検出_remote_head() {
         let (_dir, repo) = create_test_repo();
+        repo.set_head("refs/heads/main").unwrap();
         create_initial_commit(&repo);
 
         let head = repo.head().unwrap().peel_to_commit().unwrap();
@@ -180,19 +158,13 @@ pub(crate) mod branch_gateway_tests {
         )
         .unwrap();
 
-        let default_name = repo
-            .head()
-            .ok()
-            .and_then(|h| h.shorthand().ok().map(|s| s.to_string()));
-        if let Some(name) = default_name {
-            if name == "main" || name == "master" {
-                repo.set_head("refs/heads/develop").unwrap();
-                repo.checkout_head(Some(CheckoutBuilder::new().force()))
-                    .unwrap();
-                let mut b = repo.find_branch(&name, BranchType::Local).unwrap();
-                b.delete().unwrap();
-            }
-        }
+        repo.set_head("refs/heads/develop").unwrap();
+        repo.checkout_head(Some(CheckoutBuilder::new().force()))
+            .unwrap();
+        repo.find_branch("main", BranchType::Local)
+            .unwrap()
+            .delete()
+            .unwrap();
 
         let result = detect_default_branch(&repo).unwrap();
         assert_eq!(result, Some("develop".to_string()));

@@ -107,7 +107,7 @@ async fn test_読めない実行木と同じworktreeで一覧と詳細と開始�
         )
         .unwrap();
     let repo = repo.to_str().unwrap();
-    let (mut daemon, discovery) = start(&root);
+    let (mut daemon, discovery) = start(&root).await;
     let (mut socket, _) = connect(&discovery).await;
     request(
         &mut socket,
@@ -181,7 +181,7 @@ async fn test_読めない実行木と同じworktreeで一覧と詳細と開始�
     assert!(db.execute("DELETE FROM node_events WHERE tree_id=?1 AND seq >= (SELECT min(seq) FROM node_events WHERE tree_id=?1 AND node_name='second' AND event_type='started')",[&recovery]).unwrap()>0);
     drop(db);
     // When
-    let (mut daemon, discovery) = start(&root);
+    let (mut daemon, discovery) = start(&root).await;
     let (mut socket, _) = connect(&discovery).await;
     let mut states = subscribe_workspaces(&socket).await;
     // Then: recovery advances the second node and both kinds of execution are visible.
@@ -295,7 +295,7 @@ async fn test_読めない実行木と同じworktreeで一覧と詳細と開始�
     );
     // Given: copy the recovered execution and remove the injected unknown fact so its status can be read.
     let probe = tempfile::tempdir().unwrap();
-    let (mut seed, discovery) = start(probe.path());
+    let (mut seed, discovery) = start(probe.path()).await;
     let (mut seed_socket, _) = connect(&discovery).await;
     request(
         &mut seed_socket,
@@ -327,7 +327,7 @@ async fn test_読めない実行木と同じworktreeで一覧と詳細と開始�
     );
     drop(db);
     // When: read the recovered execution through the API.
-    let (mut probe_daemon, discovery) = start(probe.path());
+    let (mut probe_daemon, discovery) = start(probe.path()).await;
     let (mut probe_socket, _) = connect(&discovery).await;
     let mut execution =
         subscribe_state(&probe_socket, "workflow-execution", vec![UNKNOWN.into()]).await;
@@ -478,18 +478,15 @@ async fn test_読めない実行木と同じworktreeで一覧と詳細と開始�
     let expired = filetime::FileTime::from_unix_time(1, 0);
     filetime::set_file_mtime(&entry, expired).unwrap();
     filetime::set_file_mtime(&cache, expired).unwrap();
-    let (mut daemon, discovery) = start(&root);
+    let (mut daemon, discovery) = start(&root).await;
     let (mut socket, _) = connect(&discovery).await;
-    tokio::time::timeout(Duration::from_secs(15), async {
-        loop {
-            if !cache.try_exists().unwrap() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(30)).await;
-        }
-    })
-    .await
-    .expect("startup GC finished");
+    wait_until(
+        Duration::from_secs(15),
+        "startup GC removes expired cache",
+        async || cache.try_exists().unwrap(),
+        |exists| !*exists,
+    )
+    .await;
     // When
     assert_eq!(create_worktree(&mut socket, repo).await, path);
     let mut states = subscribe_workspaces(&socket).await;

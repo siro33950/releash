@@ -237,29 +237,33 @@ final class ThreadPanelViewTests: XCTestCase {
     view.createGeneral(content: "General本文") { if $0 { creations += 1 } }
     view.send(to: "session")
     // Then
-    try await eventually {
-      replies == 1 && creations == 1 && !http.requests("SendThreadsToSession").isEmpty
-        && !http.requests("ResolveReviewThread").isEmpty
-    }
+    let (_, _, sendRequests, resolveRequests, replyRequests, createRequests) = try await eventually(
+      {
+        (
+          replies, creations, http.requests("SendThreadsToSession"),
+          http.requests("ResolveReviewThread"), http.requests("AppendReviewComment"),
+          http.requests("CreateReviewThread")
+        )
+      }, until: { $0.0 == 1 && $0.1 == 1 && !$0.2.isEmpty && !$0.3.isEmpty })
     let reply = try Releash_Client_V1_AppendReviewCommentRequest(
-      serializedBytes: XCTUnwrap(http.requests("AppendReviewComment").first?.message))
+      serializedBytes: XCTUnwrap(replyRequests.first?.message))
     XCTAssertEqual(reply.worktreeName, "/repo")
     XCTAssertEqual(reply.threadID, "a")
     XCTAssertEqual(reply.content, "返信")
     let resolve = try Releash_Client_V1_ResolveReviewThreadRequest(
-      serializedBytes: XCTUnwrap(http.requests("ResolveReviewThread").first?.message))
+      serializedBytes: XCTUnwrap(resolveRequests.first?.message))
     XCTAssertEqual(resolve.worktreeName, "/repo")
     XCTAssertEqual(resolve.threadID, "a")
     XCTAssertEqual(resolve.outcome, "resolved")
     XCTAssertEqual(resolve.summary, "Threadの面で解決")
     let create = try Releash_Client_V1_CreateReviewThreadRequest(
-      serializedBytes: XCTUnwrap(http.requests("CreateReviewThread").first?.message))
+      serializedBytes: XCTUnwrap(createRequests.first?.message))
     XCTAssertEqual(create.worktreeName, "/repo")
     XCTAssertEqual(create.content, "General本文")
     XCTAssertFalse(create.hasFilePath)
     XCTAssertFalse(create.hasLineNumber)
     let send = try Releash_Client_V1_SendThreadsToSessionRequest(
-      serializedBytes: XCTUnwrap(http.requests("SendThreadsToSession").first?.message))
+      serializedBytes: XCTUnwrap(sendRequests.first?.message))
     XCTAssertEqual(send.agentSessionID, "session")
     XCTAssertEqual(send.threadIds.items, ["a", "b"])
     await model.stop()
@@ -281,8 +285,9 @@ final class ThreadPanelViewTests: XCTestCase {
       default: view.resolve("a")
       }
       // Then
-      try await eventually { model.failure == "\(method) failed" }
-      XCTAssertFalse(accepted)
+      let (_, wasAccepted) = try await eventually(
+        { (model.failure, accepted) }, until: { $0.0 == "\(method) failed" })
+      XCTAssertFalse(wasAccepted)
     }
     for code in [Code.failedPrecondition, .notFound] {
       http.state.withLock {
@@ -293,7 +298,7 @@ final class ThreadPanelViewTests: XCTestCase {
       // When
       view.send(to: "session")
       // Then
-      try await eventually { model.failure == "SendThreadsToSession failed" }
+      try await eventually({ model.failure }, until: { $0 == "SendThreadsToSession failed" })
     }
     await model.stop()
   }
@@ -311,12 +316,17 @@ final class ThreadPanelViewTests: XCTestCase {
     view.sendReply("a")
     view.addGeneral()
     // Then
-    try await eventually {
-      view.state.drafts["a"] == nil && view.state.generalDraft.isEmpty
-        && view.state.sending.isEmpty && !view.state.creatingGeneral
-    }
-    XCTAssertEqual(http.requests("AppendReviewComment").count, 1)
-    XCTAssertEqual(http.requests("CreateReviewThread").count, 1)
+    let (_, observedRequests, createCount) = try await eventually(
+      {
+        (
+          (
+            view.state.drafts["a"], view.state.generalDraft, view.state.sending,
+            view.state.creatingGeneral
+          ), http.requests("AppendReviewComment").count, http.requests("CreateReviewThread").count
+        )
+      }, until: { $0.0.0 == nil && $0.0.1.isEmpty && $0.0.2.isEmpty && !$0.0.3 })
+    XCTAssertEqual(observedRequests, 1)
+    XCTAssertEqual(createCount, 1)
     // When
     view.state.drafts["a"] = "  "
     view.state.generalDraft = "\n"
@@ -330,9 +340,11 @@ final class ThreadPanelViewTests: XCTestCase {
     view.state.drafts["a"] = "再送する返信"
     view.sendReply("a")
     // Then
-    try await eventually { model.failure == "AppendReviewComment failed" }
-    XCTAssertEqual(view.state.drafts["a"], "再送する返信")
-    XCTAssertTrue(view.state.sending.isEmpty)
+    let (_, observedState, sendingEmpty) = try await eventually(
+      { (model.failure, view.state.drafts["a"], view.state.sending.isEmpty) },
+      until: { $0.0 == "AppendReviewComment failed" })
+    XCTAssertEqual(observedState, "再送する返信")
+    XCTAssertTrue(sendingEmpty)
     await model.stop()
   }
 }

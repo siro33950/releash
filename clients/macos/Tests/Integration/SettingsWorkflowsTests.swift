@@ -17,14 +17,12 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     try await eventuallyView(host) {
       host.element("settings-workflow-01_author-spec")?.label
         == "01_author-spec, user, 01_author-spec.lua, 実行中, error: 1"
+        && host.element("settings-workflow-builtin-flow")?.label
+          == "builtin-flow, builtin, builtin-flow.yml"
+        && host.element("settings-workflow-broken")?.label == "broken, user, broken.yml, error: 1"
+        && host.element("error: 0") != nil
+        && host.element("info: 0") != nil
     }
-    XCTAssertEqual(
-      host.element("settings-workflow-builtin-flow")?.label,
-      "builtin-flow, builtin, builtin-flow.yml")
-    XCTAssertEqual(
-      host.element("settings-workflow-broken")?.label, "broken, user, broken.yml, error: 1")
-    XCTAssertNotNil(host.element("error: 0"))
-    XCTAssertNotNil(host.element("info: 0"))
     // When
     var payload = Releash_Client_V1_StatePayload()
     payload.workflows = http.state.withLock { $0.workflows }
@@ -45,8 +43,10 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     http.state.withLock { $0.failedMethod = "OpenWorkflowDirectoryInEditor" }
     try await host.press("settings-open-workflows-directory")
     // Then
-    try await eventuallyView(host) { host.texts().contains("OpenWorkflowDirectoryInEditor failed") }
-    XCTAssertNotNil(host.element("snackbar"))
+    try await eventuallyView(host) {
+      host.texts().contains("OpenWorkflowDirectoryInEditor failed")
+        && host.element("snackbar") != nil
+    }
     model.connected = false
     try await eventuallyView(host) {
       host.element("settings-open-workflows-directory")?.enabled == false
@@ -148,12 +148,12 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     defer { host.close() }
     // Then
     try await eventuallyView(host) {
-      host.element("settings-workflow-01_author-spec")?.label.contains("error: 2") == true
+      guard let label = host.element("settings-workflow-01_author-spec")?.label else {
+        return false
+      }
+      return label.contains("error: 2") && label.contains("名前が重複")
+        && label.contains("01_author-spec.lua") && label.contains("01_author-spec.yml")
     }
-    let row = try XCTUnwrap(host.element("settings-workflow-01_author-spec"))
-    XCTAssertTrue(row.label.contains("名前が重複"))
-    XCTAssertTrue(row.label.contains("01_author-spec.lua"))
-    XCTAssertTrue(row.label.contains("01_author-spec.yml"))
     try await eventuallyView(host) {
       host.element("error: 3") != nil && host.element("info: 0") != nil
     }
@@ -161,18 +161,16 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     try await host.press("settings-workflow-01_author-spec")
     // Then
     try await eventuallyView(host) {
-      host.texts().contains("名前が重複")
-        && host.texts().contains {
+      let texts = host.texts()
+      return texts.contains("名前が重複")
+        && texts.contains {
           $0.contains("01_author-spec.lua") && $0.contains("01_author-spec.yml")
-        }
+        } && texts.filter { $0 == "WFS006 / error / parse_shape" }.count == 2
+        && texts.contains("user / 01_author-spec.lua")
+        && texts.contains("user / 01_author-spec.yml")
+        && !texts.contains("利用者の定義") && host.element("settings-workflow-node-review") == nil
+        && host.element("settings-open-workflow-in-editor") == nil
     }
-    let texts = host.texts()
-    XCTAssertEqual(texts.filter { $0 == "WFS006 / error / parse_shape" }.count, 2)
-    XCTAssertTrue(texts.contains("user / 01_author-spec.lua"))
-    XCTAssertTrue(texts.contains("user / 01_author-spec.yml"))
-    XCTAssertFalse(texts.contains("利用者の定義"))
-    XCTAssertNil(host.element("settings-workflow-node-review"))
-    XCTAssertNil(host.element("settings-open-workflow-in-editor"))
     // When
     var update = Releash_Client_V1_StatePayload()
     update.workflow.value.name = "01_author-spec"
@@ -187,7 +185,7 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     try http.publish(update, target: "workflow", args: ["01_author-spec"])
     try await host.press("settings-open-workflow-in-editor")
     // Then
-    try await eventually { model.failure == "OpenWorkflowInEditor failed" }
+    try await eventually({ model.failure }, until: { $0 == "OpenWorkflowInEditor failed" })
   }
 
   @MainActor func test_形式のない定義_重複していなければ一覧と詳細に重複を表示しない() async throws {
@@ -205,15 +203,16 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     let host = await ViewHarness(WorkflowsSettingsView(model: model))
     defer { host.close() }
     // When
-    try await eventuallyView(host) { host.element("settings-workflow-01_author-spec") != nil }
-    let row = try XCTUnwrap(host.element("settings-workflow-01_author-spec"))
-    // Then
-    XCTAssertFalse(row.label.contains("名前が重複"))
+    try await eventuallyView(host) {
+      host.element("settings-workflow-01_author-spec")?.label.contains("名前が重複") == false
+    }
     // When
     try await host.press("settings-workflow-01_author-spec")
     // Then
-    try await eventuallyView(host) { host.element("settings-diagnostic-WFE001") != nil }
-    XCTAssertFalse(host.texts().contains("名前が重複"))
+    try await eventuallyView(host) {
+      host.element("settings-diagnostic-WFE001") != nil
+        && !host.texts().contains("名前が重複")
+    }
   }
 
   @MainActor func test_定義詳細_同名でも出所かファイルが違う診断は表示しない() async throws {
@@ -237,16 +236,18 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     let state = WorkflowsSettingsState()
     let host = await ViewHarness(WorkflowsSettingsView(model: model, state: state))
     defer { host.close() }
-    try await eventually {
-      state.diagnostics.items.items.suffix(2).map(\.code) == ["WFS006", "WFS002"]
-    }
+    try await eventually(
+      { Set(state.diagnostics.items.items.map(\.code)) },
+      until: { $0.isSuperset(of: ["WFS006", "WFS002"]) })
     try await eventuallyView(host) { host.element("settings-workflow-01_author-spec") != nil }
     // When
     try await host.press("settings-workflow-01_author-spec")
     // Then
-    try await eventuallyView(host) { host.element("settings-diagnostic-WFE001") != nil }
-    XCTAssertNil(host.element("settings-diagnostic-WFS006"))
-    XCTAssertNil(host.element("settings-diagnostic-WFS002"))
+    try await eventuallyView(host) {
+      host.element("settings-diagnostic-WFE001") != nil
+        && host.element("settings-diagnostic-WFS006") == nil
+        && host.element("settings-diagnostic-WFS002") == nil
+    }
   }
 
   @MainActor func test_定義詳細_Nodeの内容と診断を表示し購読更新とFacetへの往復に追従する() async throws {
@@ -263,35 +264,37 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     try await eventuallyView(host) {
       host.element("settings-workflow-node-review") != nil
         && host.element("settings-diagnostic-WFE001") != nil
+        && ["利用者の定義", "WFE001 / error / parse_shape", "01_author-spec.lua:2:3–4:5", "定義のエラー"]
+          .allSatisfy { host.texts().contains($0) }
+        && host.element("settings-diagnostic-WFI000") == nil
+        && host.element("settings-open-workflow-in-editor") != nil
     }
-    for text in ["利用者の定義", "WFE001 / error / parse_shape", "01_author-spec.lua:2:3–4:5", "定義のエラー"] {
-      XCTAssertTrue(host.texts().contains(text), text + host.debugDump())
-    }
-    XCTAssertNil(host.element("settings-diagnostic-WFI000"))
-    XCTAssertNotNil(host.element("settings-open-workflow-in-editor"))
     // When
     try await host.press("settings-workflow-node-review")
     // Then
-    try await eventuallyView(host) { host.texts().contains("test-model") }
-    for text in [
-      "codex", "read-only", "policy: coding", "knowledge: guide", "instruction: implement",
-      "report", "source", "ReviewInput", "approval", "isolated",
-    ] {
-      XCTAssertTrue(host.texts().contains(text), text + host.debugDump())
+    try await eventuallyView(host) {
+      let texts = host.texts()
+      return [
+        "test-model", "codex", "read-only", "policy: coding", "knowledge: guide",
+        "instruction: implement",
+        "report", "source", "ReviewInput", "approval", "isolated",
+      ].allSatisfy { texts.contains($0) }
     }
     for (name, text) in [("check", "echo checked"), ("parallel", "worker"), ("serial", "first")] {
       try await host.press("settings-workflow-node-\(name)")
-      try await eventuallyView(host) { host.texts().contains(text) }
+      try await eventuallyView(host) {
+        host.texts().contains(text)
+          && (name != "serial" || host.texts().contains { $0.contains("tasks") })
+      }
     }
-    XCTAssertTrue(host.texts().contains(where: { $0.contains("tasks") }))
     // When
     http.state.withLock { $0.failedMethod = "OpenWorkflowInEditor" }
     try await host.press("settings-open-workflow-in-editor")
     // Then
-    try await eventually { model.failure == "OpenWorkflowInEditor failed" }
+    try await eventually({ model.failure }, until: { $0 == "OpenWorkflowInEditor failed" })
     // When
     var payload = Releash_Client_V1_StatePayload()
-    payload.workflow = http.state.withLock { $0.workflowDetails["01_author-spec"]! }
+    payload.workflow = try XCTUnwrap(http.state.withLock { $0.workflowDetails["01_author-spec"] })
     payload.workflow.value.description_p = "詳細の更新"
     payload.workflow.value.origin = .builtin
     payload.workflow.value.canOpenInEditor = false
@@ -309,26 +312,28 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     // When
     try await host.press("policy: coding")
     // Then
-    try await eventuallyView(host) {
-      host.element("settings-facet-usage-01_author-spec-review") != nil
-    }
-    XCTAssertTrue(host.texts().contains("共有Facetの説明"))
-    XCTAssertNotNil(host.element("settings-facet-usage-builtin-flow-review"))
-    XCTAssertNotNil(host.element("settings-diagnostic-WFE003"))
-    XCTAssertNil(host.element("settings-diagnostic-WFE001"))
-    XCTAssertNotNil(host.element("settings-open-facet-in-editor"))
-    XCTAssertTrue(
-      http.state.withLock {
-        $0.subscriptions.contains { $0.target == "facet" && $0.args == ["policy", "coding"] }
+    try await eventuallyView(
+      host,
+      reading: {
+        http.state.withLock { $0.subscriptions.map { (target: $0.target, args: $0.args) } }
+      },
+      until: { observed in
+        host.element("settings-facet-usage-01_author-spec-review") != nil
+          && host.texts().contains("共有Facetの説明")
+          && host.element("settings-facet-usage-builtin-flow-review") != nil
+          && host.element("settings-diagnostic-WFE003") != nil
+          && host.element("settings-diagnostic-WFE001") == nil
+          && host.element("settings-open-facet-in-editor") != nil
+          && observed.contains(where: { $0.target == "facet" && $0.args == ["policy", "coding"] })
       })
     // When
     http.state.withLock { $0.failedMethod = "OpenFacetInEditor" }
     try await host.press("settings-open-facet-in-editor")
     // Then
-    try await eventually { model.failure == "OpenFacetInEditor failed" }
+    try await eventually({ model.failure }, until: { $0 == "OpenFacetInEditor failed" })
     // When
     payload = .init()
-    payload.facet = http.state.withLock { $0.facetDetails[["policy", "coding"]]! }
+    payload.facet = try XCTUnwrap(http.state.withLock { $0.facetDetails[["policy", "coding"]] })
     payload.facet.value.content = "Facetの更新"
     payload.facet.value.origin = .builtin
     payload.facet.value.canOpenInEditor = false
@@ -340,10 +345,12 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     // When
     try await host.press("settings-facet-usage-builtin-flow-review")
     // Then
-    try await eventuallyView(host) { host.element("settings-workflow-node-review") != nil }
-    XCTAssertTrue(host.texts().contains("組み込みの定義"))
-    XCTAssertTrue(host.texts().contains("組み込みの情報"))
-    XCTAssertNil(host.element("settings-open-workflow-in-editor"))
+    try await eventuallyView(host) {
+      host.element("settings-workflow-node-review") != nil
+        && host.texts().contains("組み込みの定義")
+        && host.texts().contains("組み込みの情報")
+        && host.element("settings-open-workflow-in-editor") == nil
+    }
     await model.stop()
   }
 
@@ -393,16 +400,17 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     // When
     try await host.press("settings-workflow-broken")
     // Then
-    try await eventuallyView(host) { host.element("settings-diagnostic-WFS001") != nil }
-    for text in [
-      "WFS001 / error / parse_shape", "user / broken.yml",
-      "ワークフロー 'broken' の読み込みに失敗: Permission denied (os error 13)",
-    ] {
-      XCTAssertTrue(host.texts().contains(text), text + host.debugDump())
+    try await eventuallyView(host) {
+      let texts = host.texts()
+      return host.element("settings-diagnostic-WFS001") != nil
+        && [
+          "WFS001 / error / parse_shape", "user / broken.yml",
+          "ワークフロー 'broken' の読み込みに失敗: Permission denied (os error 13)",
+        ].allSatisfy { texts.contains($0) }
+        && host.element("settings-open-workflow-in-editor") != nil
+        && host.element("settings-workflow-node-review") == nil
+        && !texts.contains(where: { $0.contains("01_author-spec.lua:") })
     }
-    XCTAssertNotNil(host.element("settings-open-workflow-in-editor"))
-    XCTAssertNil(host.element("settings-workflow-node-review"))
-    XCTAssertFalse(host.texts().contains(where: { $0.contains("01_author-spec.lua:") }))
     await model.stop()
   }
 
@@ -419,10 +427,9 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     // Then
     try await eventuallyView(host) {
       host.element("settings-facet-policy-coding")?.label == "coding, policy, user, error: 3"
+        && host.element("settings-facet-policy-builtin-facet")?.label
+          == "builtin-facet, policy, builtin"
     }
-    XCTAssertEqual(
-      host.element("settings-facet-policy-builtin-facet")?.label,
-      "builtin-facet, policy, builtin")
     for kind in ["knowledge", "instruction", "policy"] {
       // When
       try await host.press(kind)
@@ -434,8 +441,8 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     // Then
     try await eventuallyView(host) {
       host.texts().contains("組み込みFacet") && host.element("settings-facet-kind") == nil
+        && host.element("settings-open-facet-in-editor") == nil
     }
-    XCTAssertNil(host.element("settings-open-facet-in-editor"))
     await model.stop()
   }
 
@@ -459,17 +466,17 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
       let model = try await testModel(http)
       let host = await ViewHarness(WorkflowsSettingsView(model: model))
       defer { host.close() }
-      try await eventually { !model.repositories.isEmpty }
+      try await eventually({ model.repositories }, until: { !$0.isEmpty })
       let sheet = XCTNSNotificationExpectation(
         name: NSWindow.willBeginSheetNotification, object: host.window)
       sheet.isInverted = true
       // When
       try await host.menu("settings-workflows-worktree", selection: ["/wt"])
-      try await eventually {
-        http.state.withLock {
-          $0.subscriptions.contains { $0.target == "repository-layer" && $0.args == ["/wt"] }
-        }
-      }
+      try await eventually(
+        { http.state.withLock { $0.subscriptions } },
+        until: { snapshot in
+          snapshot.contains { $0.target == "repository-layer" && $0.args == ["/wt"] }
+        })
       // Then
       let result = await XCTWaiter.fulfillment(of: [sheet], timeout: 0.3)
       XCTAssertEqual(result, .completed, "\(use)")
@@ -498,23 +505,28 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     addTeardownBlock { @MainActor in await model.stop() }
     let host = await ViewHarness(WorkflowsSettingsView(model: model))
     defer { host.close() }
-    try await eventually { !model.repositories.isEmpty }
-    XCTAssertNil(host.window.attachedSheet)
+    let (_, initialSheet) = try await eventually(
+      { (model.repositories, host.window.attachedSheet) }, until: { !$0.0.isEmpty })
+    XCTAssertNil(initialSheet)
     // When
     try await host.menu("settings-workflows-worktree", selection: ["/wt"])
     // Then
     try await eventuallyView(host) { host.window.attachedSheet != nil }
-    try await eventually {
-      http.state.withLock { state in
+    try await eventually(
+      { http.state.withLock { $0.subscriptions } },
+      until: { snapshot in
         ["diagnostics", "workflows"].allSatisfy { name in
-          state.subscriptions.contains { $0.target == name && $0.args == ["/wt"] }
+          snapshot.contains { $0.target == name && $0.args == ["/wt"] }
         }
-      }
-    }
+      })
     try await host.pressAlertButton("信用しない")
-    try await eventually { !http.requests("DecideRepositoryTrust").isEmpty }
+    let decisionRequests = try await eventually(
+      { http.requests("DecideRepositoryTrust") },
+      until: {
+        !$0.isEmpty
+      })
     let decision = try Releash_Client_V1_DecideRepositoryTrustRequest(
-      serializedBytes: XCTUnwrap(http.requests("DecideRepositoryTrust").last?.message))
+      serializedBytes: XCTUnwrap(decisionRequests.last?.message))
     XCTAssertEqual(decision.repoPath, "/repo")
     XCTAssertFalse(decision.trusted)
     var payload = Releash_Client_V1_StatePayload()
@@ -522,12 +534,12 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     payload.repositoryLayer.use = .declined
     try http.publish(payload, target: "repository-layer", args: ["/wt"])
     try await host.menu("settings-workflows-worktree", selection: ["選択なし"])
-    try await eventually {
-      http.state.withLock {
-        $0.subscriptions.filter { $0.target == "workflows" && $0.args.isEmpty }.count == 2
-      }
-    }
-    XCTAssertNil(host.window.attachedSheet)
+    let (_, reopenedSheet) = try await eventually(
+      { (http.state.withLock { $0.subscriptions }, host.window.attachedSheet) },
+      until: { snapshot in
+        snapshot.0.filter { $0.target == "workflows" && $0.args.isEmpty }.count == 2
+      })
+    XCTAssertNil(reopenedSheet)
   }
 
   @MainActor func test_優先された定義とFacetを示し一覧の切替で購読を止める() async throws {
@@ -555,12 +567,16 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     let host = await ViewHarness(WorkflowsSettingsView(model: model))
     defer { host.close() }
     // When
-    try await eventuallyView(host) { host.element("settings-workflow-builtin-flow") != nil }
-    let row = try XCTUnwrap(host.element("settings-workflow-builtin-flow"))
-    // Then
-    XCTAssertTrue(row.label.contains("優先: user の builtin-flow.lua"))
-    XCTAssertFalse(row.enabled)
-    XCTAssertFalse(http.state.withLock { $0.subscriptions.contains { $0.target == "facets" } })
+    try await eventuallyView(
+      host,
+      reading: {
+        http.state.withLock { $0.subscriptions.map { (target: $0.target, args: $0.args) } }
+      },
+      until: { observed in
+        guard let row = host.element("settings-workflow-builtin-flow") else { return false }
+        return row.label.contains("優先: user の builtin-flow.lua") && !row.enabled
+          && !observed.contains(where: { $0.target == "facets" })
+      })
     // When
     try await host.press("Facet")
     // Then
@@ -572,11 +588,15 @@ final class SettingsWorkflowsTests: IntegrationTestCase {
     // When
     try await host.press("定義")
     // Then
-    try await eventually {
-      http.requests("StopStateSubscription").contains {
-        (try? Releash_Client_V1_StopStateSubscriptionRequest(serializedBytes: $0.message ?? Data())
+    try await eventually(
+      { http.requests("StopStateSubscription") },
+      until: { observed in
+        observed.contains {
+          (try? Releash_Client_V1_StopStateSubscriptionRequest(
+            serializedBytes: $0.message ?? Data()
+          )
           .subscriptionID) == id
-      }
-    }
+        }
+      })
   }
 }

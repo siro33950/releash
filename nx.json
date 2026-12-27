@@ -34,6 +34,7 @@
   "namedInputs": {
     "sharedGlobals": [
       "{workspaceRoot}/mise.toml",
+      "{workspaceRoot}/.github/scripts/macos-tests.cjs",
       "{workspaceRoot}/nx.json",
       "{workspaceRoot}/.nx/nxw.js",
       "{workspaceRoot}/.github/workflows/**/*",

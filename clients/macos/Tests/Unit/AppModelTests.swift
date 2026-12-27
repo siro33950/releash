@@ -29,15 +29,19 @@ final class AppModelTests: XCTestCase {
     try await model.createBranch("feature/menu", path: "/repo/linked")
     model.selectedWorktree = "/repo/other"
     // Then
-    try await eventually {
-      ["GitStage", "GitUnstage", "GitCreateBranch"].allSatisfy { !http.requests($0).isEmpty }
-    }
+    let (stages, unstages, branches, failure) = try await eventually(
+      {
+        (
+          http.requests("GitStage"), http.requests("GitUnstage"), http.requests("GitCreateBranch"),
+          model.failure
+        )
+      }, until: { !$0.0.isEmpty && !$0.1.isEmpty && !$0.2.isEmpty })
     let stage = try Releash_Client_V1_GitStageRequest(
-      serializedBytes: XCTUnwrap(http.requests("GitStage").first?.message))
+      serializedBytes: XCTUnwrap(stages.first?.message))
     let unstage = try Releash_Client_V1_GitUnstageRequest(
-      serializedBytes: XCTUnwrap(http.requests("GitUnstage").first?.message))
+      serializedBytes: XCTUnwrap(unstages.first?.message))
     let branch = try Releash_Client_V1_GitCreateBranchRequest(
-      serializedBytes: XCTUnwrap(http.requests("GitCreateBranch").first?.message))
+      serializedBytes: XCTUnwrap(branches.first?.message))
     XCTAssertEqual(stage.repoPath, "/repo/linked")
     XCTAssertTrue(stage.hasPaths)
     XCTAssertTrue(stage.paths.items.isEmpty)
@@ -46,7 +50,7 @@ final class AppModelTests: XCTestCase {
     XCTAssertTrue(unstage.paths.items.isEmpty)
     XCTAssertEqual(branch.repoPath, "/repo/linked")
     XCTAssertEqual(branch.branchName, "feature/menu")
-    XCTAssertNil(model.failure)
+    XCTAssertNil(failure)
     await model.stop()
   }
 
@@ -92,7 +96,7 @@ final class AppModelTests: XCTestCase {
       default: XCTFail("Unexpected method")
       }
       // Then
-      try await eventually { model.failure == "\(method) failed" }
+      try await eventually({ model.failure }, until: { $0 == "\(method) failed" })
       model.failure = nil
     }
     http.state.withLock { $0.failedMethod = "GitCreateBranch" }
@@ -165,7 +169,7 @@ final class AppModelTests: XCTestCase {
   @MainActor func test_通知_同じ文言は一つにまとめ一定時間で消える() async throws {
     // Given
     let model = AppModel()
-    model.noticeDuration = .milliseconds(100)
+    model.waitForNoticeExpiry = {}
     // When
     model.failure = "first"
     model.failure = "second"
@@ -173,23 +177,32 @@ final class AppModelTests: XCTestCase {
     // Then
     XCTAssertEqual(model.notices.map(\.message), ["second", "first"])
     XCTAssertEqual(model.failure, "first")
-    try await eventually { model.notices.isEmpty }
+    try await eventually({ model.notices }, until: { $0.isEmpty })
   }
 
   @MainActor func test_通知_マウスを載せている間は消さず離すと消える() async throws {
     // Given
     let model = AppModel()
-    model.noticeDuration = .milliseconds(100)
+    var ticks = 0
+    var resume: CheckedContinuation<Void, Never>?
+    model.waitForNoticeExpiry = {
+      ticks += 1
+      await withCheckedContinuation { resume = $0 }
+    }
     model.failure = "hovered"
     // When
     model.hoveredNotice = model.notices.first?.id
-    try await Task.sleep(for: .milliseconds(400))
-    // Then
-    XCTAssertEqual(model.failure, "hovered")
+    let (_, first) = try await eventually({ (ticks, resume) }, until: { $0.0 == 1 && $0.1 != nil })
+    resume = nil
+    try XCTUnwrap(first).resume()
+    let (_, second, observedFailure) = try await eventually(
+      { (ticks, resume, model.failure) }, until: { $0.0 == 2 && $0.1 != nil })
+    XCTAssertEqual(observedFailure, "hovered")
     // When
     model.hoveredNotice = nil
+    try XCTUnwrap(second).resume()
     // Then
-    try await eventually { model.notices.isEmpty }
+    try await eventually({ model.notices }, until: { $0.isEmpty })
   }
 
   @MainActor func test_配置復元エラー_知らせた継続失敗を再び知らせず新規と解消後の再発を知らせる() {
@@ -341,10 +354,11 @@ final class AppModelTests: XCTestCase {
     XCTAssertEqual(model.failure, "Session reference could not be read")
     // When
     model.editLayout { $0 = .empty() }
-    try await eventually { !http.requests("SaveWorkspaceState").isEmpty }
+    let saveRequests = try await eventually(
+      { http.requests("SaveWorkspaceState") }, until: { !$0.isEmpty })
     // Then
     let saved = try Releash_Client_V1_SaveWorkspaceStateRequest(
-      serializedBytes: XCTUnwrap(http.requests("SaveWorkspaceState").last?.message))
+      serializedBytes: XCTUnwrap(saveRequests.last?.message))
     XCTAssertTrue(saved.state.readFailures.isEmpty)
     await model.stop()
   }
@@ -355,9 +369,11 @@ final class AppModelTests: XCTestCase {
     let model = try await testModel(http)
     http.state.withLock { $0.deferredSubscriptionTarget = "session-tab" }
     let subscriber = model.subscribe("session-tab", ["agent"]) { _ in }
-    try await eventually { http.state.withLock { $0.pendingTerminal != nil } }
+    let (pending, requests) = try await eventually(
+      { (http.state.withLock { $0.pendingTerminal }, http.requests("StartStateSubscription")) },
+      until: { $0.0 != nil })
     let id = try XCTUnwrap(
-      http.requests("StartStateSubscription").map {
+      requests.map {
         try Releash_Client_V1_StartStateSubscriptionRequest(serializedBytes: $0.message ?? Data())
       }.last { $0.target == "session-tab" }
     ).subscriptionID
@@ -369,14 +385,14 @@ final class AppModelTests: XCTestCase {
     }
     // When
     model.unsubscribe(subscriber)
-    try await eventually { stops() == 1 }
-    let release = try XCTUnwrap(http.state.withLock { $0.pendingTerminal })
+    try await eventually({ stops() }, until: { $0 == 1 })
+    let release = try XCTUnwrap(pending)
     release(
       HTTPResponse(
         code: .ok, headers: ["content-type": ["application/proto"]], message: Data(), trailers: [:],
         error: nil, tracingInfo: .init(httpStatus: 200)))
     // Then
-    try await eventually { stops() == 2 }
+    try await eventually({ stops() }, until: { $0 == 2 })
     await model.stop()
   }
 }
@@ -398,7 +414,7 @@ extension AppModelTests {
             payload: try detail.serializedData())
         ])
       model.perform { throw error }
-      try await eventually { model.failure == expected }
+      try await eventually({ model.failure }, until: { $0 == expected })
     }
     let malformed = ConnectError(
       code: .internalError, message: "Fallback reason",
@@ -408,16 +424,16 @@ extension AppModelTests {
           payload: Data([0xff]))
       ])
     model.perform { throw malformed }
-    try await eventually { model.failure == "Fallback reason" }
+    try await eventually({ model.failure }, until: { $0 == "Fallback reason" })
   }
 
   @MainActor func testLocalFailureAndConnectFailureWithoutMessageRemainVisible() async throws {
     let model = AppModel()
     model.perform { throw CLIFailure(message: "local failure") }
-    try await eventually { model.failure == "local failure" }
+    try await eventually({ model.failure }, until: { $0 == "local failure" })
     let error = ConnectError(code: .internalError, message: nil)
     model.perform { throw error }
-    try await eventually { model.failure == error.localizedDescription }
+    try await eventually({ model.failure }, until: { $0 == error.localizedDescription })
   }
 
   @MainActor func testLayoutsSavePerWorktreeAndRestoreOnReselectionAndNewClient() async throws {
@@ -426,7 +442,7 @@ extension AppModelTests {
     var layouts: [String: PaneLayout] = [:]
     for (path, axis) in [("/repo/a", PaneLayout.Axis.horizontal), ("/repo/b", .vertical)] {
       model.selectWorktree(path)
-      try await eventually { model.layoutLoaded }
+      try await eventually({ model.layoutLoaded }, until: { $0 })
       let tabs = PaneTab.Kind.allCases.filter { $0 != .file && $0 != .checkLog }.map {
         PaneTab(kind: $0)
       }
@@ -437,7 +453,7 @@ extension AppModelTests {
           second: .pane(id: "right", tabs: [tabs[0]], active: tabs[0].id))
       }
       layouts[path] = model.layout
-      try await eventually { model.pendingSaves[path] == nil }
+      try await eventually({ model.pendingSaves[path] }, until: { $0 == nil })
     }
     let requests = http.requests("SaveWorkspaceState")
     XCTAssertEqual(requests.count, 2)
@@ -450,13 +466,18 @@ extension AppModelTests {
     }
     for path in ["/repo/a", "/repo/b"] {
       model.selectWorktree(path)
-      try await eventually { model.layoutLoaded && model.layout == layouts[path] }
+      try await eventually(
+        { (model.layoutLoaded, model.layout) }, until: { $0.0 && $0.1 == layouts[path] })
     }
     await model.stop()
     let restarted = try await testModel(http)
     for path in ["/repo/a", "/repo/b"] {
       restarted.selectWorktree(path)
-      try await eventually { restarted.layoutLoaded && restarted.layout == layouts[path] }
+      try await eventually(
+        { (restarted.layoutLoaded, restarted.layout) },
+        until: {
+          $0.0 && $0.1 == layouts[path]
+        })
     }
     await restarted.stop()
   }
@@ -465,18 +486,23 @@ extension AppModelTests {
     let http = TestHTTPClient()
     let model = try await testModel(http)
     model.selectWorktree("/repo/a")
-    try await eventually { model.layoutLoaded }
+    try await eventually({ model.layoutLoaded }, until: { $0 })
     http.state.withLock { $0.failedMethod = "SaveWorkspaceState" }
     model.editLayout { $0 = testLayout(.session) }
-    try await eventually {
-      model.pendingSaves["/repo/a"] == nil
-        && model.failure?.contains("SaveWorkspaceState failed") == true
-    }
-    XCTAssertNil(http.state.withLock { $0.layouts["/repo/a"] })
-    try await eventually {
-      if case .pane(_, let tabs, let active) = model.layout { return tabs.isEmpty && active == nil }
-      return false
-    }
+    let (_, _, saved) = try await eventually(
+      {
+        (
+          model.pendingSaves["/repo/a"], model.failure?.contains("SaveWorkspaceState failed"),
+          http.state.withLock { $0.layouts["/repo/a"] }
+        )
+      }, until: { $0.0 == nil && $0.1 == true })
+    XCTAssertNil(saved)
+    try await eventually(
+      { model.layout },
+      until: {
+        if case .pane(_, let tabs, let active) = $0 { return tabs.isEmpty && active == nil }
+        return false
+      })
     await model.stop()
   }
 }
@@ -485,19 +511,22 @@ extension AppModelTests {
   @MainActor func testFailedSubscriptionCanBeRegisteredAgain() async throws {
     let http = TestHTTPClient()
     let model = try await testModel(http)
-    try await eventually { http.requests("StartStateSubscription").count >= 3 }
+    try await eventually({ http.requests("StartStateSubscription").count }, until: { $0 >= 3 })
     http.state.withLock { $0.failedMethod = "StartStateSubscription" }
     model.subscribe("repository-group-state", ["/retry"]) { _ in }
-    try await eventually { model.failure?.contains("StartStateSubscription failed") == true }
-    let count = http.requests("StartStateSubscription").count
+    let (_, count) = try await eventually(
+      { (model.failure, http.requests("StartStateSubscription").count) },
+      until: { $0.0?.contains("StartStateSubscription failed") == true })
     http.state.withLock { $0.failedMethod = nil }
     model.subscribe("repository-group-state", ["/retry"]) { _ in }
-    try await eventually {
-      http.requests("StartStateSubscription").dropFirst(count).contains {
-        (try? Releash_Client_V1_StartStateSubscriptionRequest(serializedBytes: $0.message!))?
-          .args == ["/retry"]
-      }
-    }
+    try await eventually(
+      { http.requests("StartStateSubscription").dropFirst(count) },
+      until: { observed in
+        observed.contains {
+          (try? Releash_Client_V1_StartStateSubscriptionRequest(serializedBytes: $0.message!))?
+            .args == ["/retry"]
+        }
+      })
     await model.stop()
   }
   @MainActor func testRemovedRepositoryStopsSubscriptionAndClearsCollapsed() async throws {
@@ -509,20 +538,20 @@ extension AppModelTests {
       $0.collapsed["/repo"] = true
     }
     let model = try await testModel(http)
-    try await eventually { model.collapsed["/repo"] == true }
-    let subscriptions = http.state.withLock { $0.subscriptions }
+    let (_, subscriptions) = try await eventually(
+      { (model.collapsed["/repo"], http.state.withLock { $0.subscriptions }) },
+      until: { $0.0 == true })
     let group = try XCTUnwrap(subscriptions.first { $0.target == "repository-group-state" })
     let workspaces = try XCTUnwrap(subscriptions.first { $0.target == "workspaces" })
     var event = Releash_Client_V1_OpenStateStreamResponse()
     event.subscriptionID = workspaces.subscriptionID
     event.snapshot.workspaces.repositories = .init()
     try TestHTTPClient.send(event, on: http.state.withLock { $0.streams.last! })
-    try await eventually {
-      model.repositories.isEmpty && model.collapsed["/repo"] == nil
-        && !http.requests("StopStateSubscription").isEmpty
-    }
+    let (_, _, stopRequests) = try await eventually(
+      { (model.repositories, model.collapsed["/repo"], http.requests("StopStateSubscription")) },
+      until: { $0.0.isEmpty && $0.1 == nil && !$0.2.isEmpty })
     let stop = try Releash_Client_V1_StopStateSubscriptionRequest(
-      serializedBytes: http.requests("StopStateSubscription").last!.message!)
+      serializedBytes: stopRequests.last!.message!)
     XCTAssertEqual(stop.subscriptionID, group.subscriptionID)
     await model.stop()
   }
@@ -536,17 +565,27 @@ extension AppModelTests {
       }
     }
     let model = try await testModel(http)
-    try await eventually { model.collapsed["/a"] == false && model.collapsed["/b"] == false }
+    try await eventually(
+      { (model.collapsed["/a"], model.collapsed["/b"]) },
+      until: {
+        $0.0 == false && $0.1 == false
+      })
     model.setCollapsed("/a", true)
-    try await eventually { http.state.withLock { $0.collapsed["/a"] == true } }
+    let (collapsed, groupRequests) = try await eventually(
+      { (http.state.withLock { $0.collapsed }, http.requests("SaveRepositoryGroupState")) },
+      until: { $0.0["/a"] == true })
     let save = try Releash_Client_V1_SaveRepositoryGroupStateRequest(
-      serializedBytes: http.requests("SaveRepositoryGroupState")[0].message!)
+      serializedBytes: groupRequests[0].message!)
     XCTAssertEqual(save.repositoryPath, "/a")
     XCTAssertTrue(save.collapsed)
-    XCTAssertNil(http.state.withLock { $0.collapsed["/b"] })
+    XCTAssertNil(collapsed["/b"])
     await model.stop()
     let restarted = try await testModel(http)
-    try await eventually { restarted.collapsed["/a"] == true && restarted.collapsed["/b"] == false }
+    try await eventually(
+      { (restarted.collapsed["/a"], restarted.collapsed["/b"]) },
+      until: {
+        $0.0 == true && $0.1 == false
+      })
     await restarted.stop()
   }
   @MainActor func testStartFailureKeepsCLIGuidanceAndRetryDiscoversAndStartsAgain() async throws {
@@ -587,10 +626,16 @@ extension AppModelTests {
     XCTAssertFalse(model.connected)
     fail.withLock { $0 = false }
     await model.start()
-    try await eventually { model.connected && !http.requests("StartStateSubscription").isEmpty }
-    XCTAssertNil(model.connectionFailure)
+    let (_, observedConnectionFailure, observedCalls) = try await eventually(
+      {
+        (
+          (model.connected, http.requests("StartStateSubscription")), model.connectionFailure,
+          calls.withLock { $0 }
+        )
+      }, until: { $0.0.0 && !$0.0.1.isEmpty })
+    XCTAssertNil(observedConnectionFailure)
     XCTAssertEqual(
-      calls.withLock { $0 },
+      observedCalls,
       [
         "status --json", "server start --json", "status --json", "server start --json",
         "status --json",
@@ -749,14 +794,18 @@ extension AppModelTests {
     let model = try await testModel(http)
     let path = "/repo/a"
     model.selectWorktree(path)
-    try await eventually { model.layoutLoaded }
-    let subscription = try XCTUnwrap(
-      http.state.withLock {
-        $0.subscriptions.last { $0.target == "workspace-state" }
-      })
+    let (_, observed) = try await eventually(
+      {
+        (
+          model.layoutLoaded,
+          http.state.withLock { $0.subscriptions.last { $0.target == "workspace-state" } }
+        )
+      }, until: { $0.0 && $0.1 != nil })
+    let subscription = try XCTUnwrap(observed)
     http.state.withLock { $0.deferSave = true }
     model.editLayout { $0 = testLayout(.terminal) }
-    try await eventually { http.state.withLock { $0.pendingSave != nil } }
+    let (pending, stored) = try await eventually(
+      { http.state.withLock { ($0.pendingSave, $0.layouts[path]) } }, until: { $0.0 != nil })
     model.editLayout { $0 = testLayout(.session) }
     model.editLayout { $0 = testLayout(.command) }
     let last = model.layout
@@ -773,26 +822,26 @@ extension AppModelTests {
     echo.subscriptionID = subscription.subscriptionID
     echo.snapshot.workspaceState.value.paneLayout = oldLayout.message
     try TestHTTPClient.send(echo, on: http.state.withLock { $0.streams.last! })
-    try await eventually { receivedEcho }
-    XCTAssertEqual(model.pendingSaves[path], 3)
-    XCTAssertEqual(model.layout, last)
+    let (_, observedPendingSaves, observedLayout) = try await eventually(
+      { (receivedEcho, model.pendingSaves[path], model.layout) }, until: { $0.0 })
+    XCTAssertEqual(observedPendingSaves, 3)
+    XCTAssertEqual(observedLayout, last)
     model.unsubscribe(echoSubscriber)
-    let release = try XCTUnwrap(
-      http.state.withLock { state in
-        let callback = state.pendingSave
-        state.pendingSave = nil
-        state.deferSave = false
-        return callback
-      })
-    let layout = try http.state.withLock { try XCTUnwrap($0.layouts[path]) }
-    let saved = try Releash_Client_V1_SaveWorkspaceStateResponse.with { $0.state = layout }
+    let release = try XCTUnwrap(pending)
+    let state = try XCTUnwrap(stored)
+    let saved = try Releash_Client_V1_SaveWorkspaceStateResponse.with { $0.state = state }
       .serializedData()
+    http.state.withLock {
+      $0.pendingSave = nil
+      $0.deferSave = false
+    }
     release(
       HTTPResponse(
         code: .ok, headers: ["content-type": ["application/proto"]], message: saved, trailers: [:],
         error: nil, tracingInfo: .init(httpStatus: 200)))
-    try await eventually { model.pendingSaves[path] == nil }
-    let saves = try http.requests("SaveWorkspaceState").map {
+    let (_, savedRequests) = try await eventually(
+      { (model.pendingSaves[path], http.requests("SaveWorkspaceState")) }, until: { $0.0 == nil })
+    let saves = try savedRequests.map {
       try Releash_Client_V1_SaveWorkspaceStateRequest(serializedBytes: $0.message!)
     }
     XCTAssertEqual(saves.count, 3)
@@ -804,13 +853,14 @@ extension AppModelTests {
     }
     XCTAssertEqual(try PaneLayout(saves.last!.state.paneLayout), last)
     model.selectWorktree("/repo/b")
-    try await eventually { model.layoutLoaded }
+    try await eventually({ model.layoutLoaded }, until: { $0 })
     model.selectWorktree(path)
-    try await eventually { model.layoutLoaded && model.layout == last }
+    try await eventually({ (model.layoutLoaded, model.layout) }, until: { $0.0 && $0.1 == last })
     await model.stop()
     let restarted = try await testModel(http)
     restarted.selectWorktree(path)
-    try await eventually { restarted.layoutLoaded && restarted.layout == last }
+    try await eventually(
+      { (restarted.layoutLoaded, restarted.layout) }, until: { $0.0 && $0.1 == last })
     await restarted.stop()
   }
 
@@ -822,7 +872,7 @@ extension AppModelTests {
     let one = model.subscribe("repository-group-state", ["/shared"]) {
       first.append($0.repositoryGroupState.collapsed)
     }
-    try await eventually { first == [false] }
+    try await eventually({ first }, until: { $0 == [false] })
     let two = model.subscribe("repository-group-state", ["/shared"]) {
       second.append($0.repositoryGroupState.collapsed)
     }
@@ -836,21 +886,23 @@ extension AppModelTests {
     event.subscriptionID = subscription.subscriptionID
     event.change.payload.repositoryGroupState.collapsed = true
     try TestHTTPClient.send(event, on: http.state.withLock { $0.streams.last! })
-    try await eventually { first == [false, true] && second == [false, true] }
+    try await eventually(
+      { (first, second) }, until: { $0.0 == [false, true] && $0.1 == [false, true] })
     model.unsubscribe(one)
     XCTAssertTrue(http.requests("StopStateSubscription").isEmpty)
     event.change.payload.repositoryGroupState.collapsed = false
     try TestHTTPClient.send(event, on: http.state.withLock { $0.streams.last! })
-    try await eventually { second == [false, true, false] }
-    XCTAssertEqual(first, [false, true])
+    let (_, firstEvents) = try await eventually(
+      { (second, first) }, until: { $0.0 == [false, true, false] })
+    XCTAssertEqual(firstEvents, [false, true])
     model.unsubscribe(two)
-    try await eventually { http.requests("StopStateSubscription").count == 1 }
+    try await eventually({ http.requests("StopStateSubscription").count }, until: { $0 == 1 })
     var third: [Bool] = []
     let three = model.subscribe("repository-group-state", ["/shared"]) {
       third.append($0.repositoryGroupState.collapsed)
     }
     XCTAssertTrue(third.isEmpty)
-    try await eventually { third == [false] }
+    try await eventually({ third }, until: { $0 == [false] })
     model.unsubscribe(three)
     await model.stop()
   }
@@ -861,11 +913,10 @@ extension AppModelTests {
     let first = model.subscribe("directory", ["/repo", "."]) { payload in
       if case .directory(let value) = payload.value, value.delta { received = true }
     }
-    try await eventually {
-      http.state.withLock { $0.subscriptions.contains(where: { $0.target == "directory" }) }
-    }
-    let subscription = try XCTUnwrap(
-      http.state.withLock { $0.subscriptions.first(where: { $0.target == "directory" }) })
+    let observed = try await eventually(
+      { http.state.withLock { $0.subscriptions.first { $0.target == "directory" } } },
+      until: { $0 != nil })
+    let subscription = try XCTUnwrap(observed)
     func entry(_ path: String) -> Releash_Client_V1_DirectoryEntry {
       var value = Releash_Client_V1_DirectoryEntry()
       value.path = path
@@ -884,7 +935,7 @@ extension AppModelTests {
     delta.change.payload.directory.removed = ["old"]
     delta.change.payload.directory.order = ["same", "new"]
     try TestHTTPClient.send(delta, on: http.state.withLock { $0.streams.last! })
-    try await eventually { received }
+    try await eventually({ received }, until: { $0 })
     var mirror = Releash_Client_V1_DirectorySnapshot()
     let second = model.subscribe("directory", ["/repo", "."]) { payload in
       mirror = payload.directory
@@ -901,16 +952,15 @@ extension AppModelTests {
     let http = TestHTTPClient()
     let model = try await testModel(http)
     let id = model.subscribe("directory", ["/repo", "."]) { _ in }
-    try await eventually {
-      http.state.withLock { $0.subscriptions.contains(where: { $0.target == "directory" }) }
-    }
-    let subscription = try XCTUnwrap(
-      http.state.withLock { $0.subscriptions.first(where: { $0.target == "directory" }) })
+    let observed = try await eventually(
+      { http.state.withLock { $0.subscriptions.first { $0.target == "directory" } } },
+      until: { $0 != nil })
+    let subscription = try XCTUnwrap(observed)
     var delta = Releash_Client_V1_OpenStateStreamResponse()
     delta.subscriptionID = subscription.subscriptionID
     delta.change.payload.directory.delta = true
     try TestHTTPClient.send(delta, on: http.state.withLock { $0.streams.last! })
-    try await eventually { model.failure == "ディレクトリの初期状態を受信していません" }
+    try await eventually({ model.failure }, until: { $0 == "ディレクトリの初期状態を受信していません" })
     model.unsubscribe(id)
     await model.stop()
   }
@@ -979,14 +1029,13 @@ extension AppModelTests {
       state.daemonInfo.release = "1.0.0"
     }
     let model = try await testModel(http)
-    try await eventually {
-      model.providerUsage.count == 1 && model.daemonInfo != nil
-        && !model.hookHealth.warnings.items.isEmpty
-    }
-    XCTAssertEqual(try XCTUnwrap(model.providerUsage.first?.windows.first).usedPercent, 81)
-    XCTAssertEqual(try XCTUnwrap(model.hookHealth.warnings.items.first).reason, "hook missing")
-    XCTAssertEqual(model.hookHealth.readErrors, ["record unreadable"])
-    XCTAssertEqual(model.daemonInfo?.release, "1.0.0")
+    let (usage, daemon, health) = try await eventually(
+      { (model.providerUsage, model.daemonInfo, model.hookHealth) },
+      until: { $0.0.count == 1 && $0.1 != nil && !$0.2.warnings.items.isEmpty })
+    XCTAssertEqual(try XCTUnwrap(usage.first?.windows.first).usedPercent, 81)
+    XCTAssertEqual(try XCTUnwrap(health.warnings.items.first).reason, "hook missing")
+    XCTAssertEqual(health.readErrors, ["record unreadable"])
+    XCTAssertEqual(daemon?.release, "1.0.0")
     await model.stop()
   }
 
@@ -994,10 +1043,11 @@ extension AppModelTests {
     let http = TestHTTPClient()
     http.state.withLock { $0.failedSubscriptionTargets["provider-hook-health"] = 1 }
     let model = try await testModel(http)
-    try await eventually { model.hookSubscriptionFailure != nil }
-    XCTAssertTrue(model.hookSubscriptionFailure?.contains("StartStateSubscription failed") == true)
-    XCTAssertNil(model.failure)
-    XCTAssertTrue(model.connected)
+    let (failure, alert, connected) = try await eventually(
+      { (model.hookSubscriptionFailure, model.failure, model.connected) }, until: { $0.0 != nil })
+    XCTAssertTrue(failure?.contains("StartStateSubscription failed") == true)
+    XCTAssertNil(alert)
+    XCTAssertTrue(connected)
     await model.stop()
   }
 }
@@ -1015,34 +1065,40 @@ extension AppModelTests {
           return status
         }), httpClient: http)
     await model.start()
-    try await eventually { model.connected }
+    try await eventually({ model.connected }, until: { $0 })
     var usage = Releash_Client_V1_ProviderUsageEntry()
     usage.provider = "codex"
     model.providerUsage = [usage]
     await model.restartDaemon()
-    try await eventually { model.connected }
+    let (_, restartCalls, usageEmpty, compatibility, connectionFailure) = try await eventually(
+      {
+        (
+          model.connected, calls.withLock { $0 }, model.providerUsage.isEmpty,
+          model.releaseCompatibility, model.connectionFailure
+        )
+      }, until: { $0.0 })
     XCTAssertEqual(
-      calls.withLock { $0 }, [["status", "--json"], ["server", "restart"], ["status", "--json"]])
-    XCTAssertTrue(model.providerUsage.isEmpty)
-    XCTAssertEqual(model.releaseCompatibility, "server_older")
-    XCTAssertNil(model.connectionFailure)
+      restartCalls, [["status", "--json"], ["server", "restart"], ["status", "--json"]])
+    XCTAssertTrue(usageEmpty)
+    XCTAssertEqual(compatibility, "server_older")
+    XCTAssertNil(connectionFailure)
     await model.stop()
   }
 
   @MainActor func testHookStreamFailureStaysInFooter() async throws {
     let http = TestHTTPClient()
     let model = try await testModel(http)
-    try await eventually {
-      http.state.withLock { $0.subscriptions.contains { $0.target == "provider-hook-health" } }
-    }
-    let subscription = try XCTUnwrap(
-      http.state.withLock { $0.subscriptions.first { $0.target == "provider-hook-health" } })
+    let observed = try await eventually(
+      { http.state.withLock { $0.subscriptions.first { $0.target == "provider-hook-health" } } },
+      until: { $0 != nil })
+    let subscription = try XCTUnwrap(observed)
     var event = Releash_Client_V1_OpenStateStreamResponse()
     event.subscriptionID = subscription.subscriptionID
     event.failure.message = "hook stream failed"
     try TestHTTPClient.send(event, on: http.state.withLock { $0.streams.last! })
-    try await eventually { model.hookSubscriptionFailure == "hook stream failed" }
-    XCTAssertNil(model.failure)
+    let (_, observedFailure) = try await eventually(
+      { (model.hookSubscriptionFailure, model.failure) }, until: { $0.0 == "hook stream failed" })
+    XCTAssertNil(observedFailure)
     await model.stop()
   }
 }
@@ -1056,12 +1112,19 @@ extension AppModelTests {
       state.daemonInfo.release = "0.0.1"
     }
     let model = try await testModel(http)
-    try await eventually { model.failure != nil && model.daemonInfo != nil }
-    XCTAssertTrue(model.failure?.contains("StartStateSubscription failed") == true)
-    XCTAssertEqual(model.daemonInfo?.release, "0.0.1")
-    XCTAssertTrue(model.connected)
-    XCTAssertFalse(model.reconnecting)
-    XCTAssertEqual(http.state.withLock { $0.streams.count }, 1)
+    let (failure, daemon, connected, reconnecting, streams) = try await eventually(
+      {
+        (
+          model.failure, model.daemonInfo, model.connected, model.reconnecting,
+          http.state.withLock { $0.streams.count }
+        )
+      },
+      until: { $0.0 != nil && $0.1 != nil })
+    XCTAssertTrue(failure?.contains("StartStateSubscription failed") == true)
+    XCTAssertEqual(daemon?.release, "0.0.1")
+    XCTAssertTrue(connected)
+    XCTAssertFalse(reconnecting)
+    XCTAssertEqual(streams, 1)
     await model.stop()
   }
 }
@@ -1088,15 +1151,15 @@ extension AppModelTests {
     repository.worktrees.items = [worktree]
     http.state.withLock { $0.repositories = [repository] }
     let model = try await testModel(http)
-    try await eventually { !model.repositories.isEmpty }
+    try await eventually({ model.repositories }, until: { !$0.isEmpty })
     model.selectWorktree("/repo/a")
-    try await eventually { model.layoutLoaded }
+    try await eventually({ model.layoutLoaded }, until: { $0 })
     for root in roots { model.openRoot(root) }
-    try await eventually { model.pendingSaves["/repo/a"] == nil }
+    try await eventually({ model.pendingSaves["/repo/a"] }, until: { $0 == nil })
     model.selectWorktree("/repo/b")
-    try await eventually { model.layoutLoaded }
+    try await eventually({ model.layoutLoaded }, until: { $0 })
     model.selectWorktree("/repo/a")
-    try await eventually { model.layoutLoaded }
+    try await eventually({ model.layoutLoaded }, until: { $0 })
     let tab = try XCTUnwrap(
       model.panes.controller.allTabIds.first {
         model.panes.tab($0)?.agentSessionID == "agent-session"
@@ -1108,13 +1171,16 @@ extension AppModelTests {
     var payload = Releash_Client_V1_StatePayload()
     payload.workspaces.repositories.items = [repository]
     try http.publish(payload, target: "workspaces")
-    try await eventually {
-      model.repositories.first?.worktrees.items.first?.snapshot.nodes.items.first?.node.title
-        == "List title"
-    }
+    let (_, tabTitles) = try await eventually(
+      {
+        (
+          model.repositories.first?.worktrees.items.first?.snapshot.nodes.items.first?.node.title,
+          model.panes.controller.allPaneIds.flatMap { model.panes.controller.tabs(inPane: $0) }.map(
+            \.title)
+        )
+      }, until: { $0.0 == "List title" })
     XCTAssertEqual(
-      model.panes.controller.allPaneIds.flatMap { model.panes.controller.tabs(inPane: $0) }.map(
-        \.title), ["Session name", "Command name"])
+      tabTitles, ["Session name", "Command name"])
     await model.stop()
   }
 
@@ -1124,9 +1190,11 @@ extension AppModelTests {
     let http = TestHTTPClient()
     let model = try await testModel(http)
     model.subscribe("terminal", ["/repo", "deleted-session"]) { _ in }
-    try await eventually {
-      http.state.withLock { $0.subscriptions.contains { $0.target == "terminal" } }
-    }
+    try await eventually(
+      { http.state.withLock { $0.subscriptions } },
+      until: { snapshot in
+        snapshot.contains { $0.target == "terminal" }
+      })
     let stream = http.state.withLock { state in
       state.failedSubscriptionTargets["terminal"] = 1
       state.subscriptionFailureCode = .notFound
@@ -1137,13 +1205,18 @@ extension AppModelTests {
     }
     stream.receiveClose(
       .unavailable, [:], ConnectError(code: .unavailable, message: "disconnected"))
-    try await eventually {
-      model.repositories.first?.path == "/updated" && !model.reconnecting
-        && http.state.withLock {
-          $0.streams.count == 2 && $0.failedSubscriptionTargets["terminal"] == 0
-        }
-    }
-    XCTAssertNotNil(model.failure)
+    let (_, observedFailure) = try await eventually(
+      {
+        (
+          (
+            model.repositories.first?.path, model.reconnecting,
+            http.state.withLock {
+              $0.streams.count == 2 && $0.failedSubscriptionTargets["terminal"] == 0
+            }
+          ), model.failure
+        )
+      }, until: { $0.0.0 == "/updated" && !$0.0.1 && $0.0.2 && $0.1 != nil })
+    XCTAssertNotNil(observedFailure)
     let recovered = http.state.withLock { state in
       var repository = Releash_Client_V1_WorkspaceRepositoryList()
       repository.path = "/reconnected"
@@ -1152,8 +1225,14 @@ extension AppModelTests {
     }
     recovered.receiveClose(
       .unavailable, [:], ConnectError(code: .unavailable, message: "disconnected"))
-    try await eventually { model.repositories.first?.path == "/reconnected" && !model.reconnecting }
-    let attempts = http.requests("StartStateSubscription").compactMap {
+    let (_, _, starts) = try await eventually(
+      {
+        (
+          model.repositories.first?.path, model.reconnecting,
+          http.requests("StartStateSubscription")
+        )
+      }, until: { $0.0 == "/reconnected" && !$0.1 })
+    let attempts = starts.compactMap {
       try? Releash_Client_V1_StartStateSubscriptionRequest(serializedBytes: $0.message ?? Data())
     }.filter { $0.target == "terminal" }
     XCTAssertEqual(attempts.count, 2)
@@ -1166,9 +1245,11 @@ extension AppModelTests {
     let http = TestHTTPClient()
     let model = try await testModel(http)
     model.subscribe("terminal", ["/repo", "session"]) { _ in }
-    try await eventually {
-      http.state.withLock { $0.subscriptions.contains { $0.target == "terminal" } }
-    }
+    try await eventually(
+      { http.state.withLock { $0.subscriptions } },
+      until: { snapshot in
+        snapshot.contains { $0.target == "terminal" }
+      })
     let stream = http.state.withLock { state in
       state.failedSubscriptionTargets["terminal"] = 1
       state.subscriptionFailureCode = .internalError
@@ -1176,12 +1257,15 @@ extension AppModelTests {
     }
     stream.receiveClose(
       .unavailable, [:], ConnectError(code: .unavailable, message: "disconnected"))
-    try await eventually {
-      http.state.withLock {
-        $0.streams.count >= 3 && $0.subscriptions.filter { $0.target == "terminal" }.count == 2
-      } && !model.reconnecting
-    }
-    let attempts = http.requests("StartStateSubscription").compactMap {
+    let (_, _, starts) = try await eventually(
+      {
+        (
+          http.state.withLock {
+            ($0.streams.count, $0.subscriptions.filter { $0.target == "terminal" }.count)
+          }, model.reconnecting, http.requests("StartStateSubscription")
+        )
+      }, until: { $0.0.0 >= 3 && $0.0.1 == 2 && !$0.1 })
+    let attempts = starts.compactMap {
       try? Releash_Client_V1_StartStateSubscriptionRequest(serializedBytes: $0.message ?? Data())
     }.filter { $0.target == "terminal" }
     XCTAssertEqual(attempts.count, 3)
@@ -1195,18 +1279,24 @@ extension AppModelTests {
     let model = try await testModel(http)
     let path = "/repo/a"
     model.selectWorktree(path)
-    try await eventually { model.layoutLoaded }
+    try await eventually({ model.layoutLoaded }, until: { $0 })
     let last = testLayout(.session)
     model.editLayout { $0 = testLayout(.terminal) }
     model.editLayout { $0 = last }
-    try await eventually { model.pendingSaves[path] == nil }
-    let saves = try http.requests("SaveWorkspaceState").map {
+    let (_, savedRequests, savedETag, failure) = try await eventually(
+      {
+        (
+          model.pendingSaves[path], http.requests("SaveWorkspaceState"),
+          http.state.withLock { $0.layouts[path]?.etag }, model.failure
+        )
+      }, until: { $0.0 == nil })
+    let saves = try savedRequests.map {
       try Releash_Client_V1_SaveWorkspaceStateRequest(serializedBytes: $0.message!)
     }
     XCTAssertEqual(saves.map(\.state.etag), ["0", "1"])
-    XCTAssertEqual(http.state.withLock { $0.layouts[path]?.etag }, "2")
+    XCTAssertEqual(savedETag, "2")
     XCTAssertEqual(try PaneLayout(saves.last!.state.paneLayout), last)
-    XCTAssertNil(model.failure)
+    XCTAssertNil(failure)
     await model.stop()
   }
 
@@ -1216,7 +1306,7 @@ extension AppModelTests {
     let model = try await testModel(http)
     let path = "/repo/a"
     model.selectWorktree(path)
-    try await eventually { model.layoutLoaded }
+    try await eventually({ model.layoutLoaded }, until: { $0 })
     let serverLayout = testLayout(.command)
     var server = Releash_Client_V1_WorkspaceStateDto()
     server.version = 1
@@ -1226,11 +1316,20 @@ extension AppModelTests {
     // When
     model.editLayout { $0 = testLayout(.session) }
     // Then
-    try await eventually { model.pendingSaves[path] == nil && model.layout == serverLayout }
-    XCTAssertEqual(http.state.withLock { $0.layouts[path] }, server)
-    XCTAssertNil(model.failure)
+    let (_, _, saved, failure, requests) = try await eventually(
+      {
+        (
+          model.pendingSaves[path], model.layout, http.state.withLock { $0.layouts[path] },
+          model.failure, http.requests("SaveWorkspaceState")
+        )
+      },
+      until: {
+        $0.0 == nil && $0.1 == serverLayout
+      })
+    XCTAssertEqual(saved, server)
+    XCTAssertNil(failure)
     let request = try Releash_Client_V1_SaveWorkspaceStateRequest(
-      serializedBytes: XCTUnwrap(http.requests("SaveWorkspaceState").last?.message))
+      serializedBytes: XCTUnwrap(requests.last?.message))
     XCTAssertEqual(request.state.etag, "0")
     await model.stop()
   }

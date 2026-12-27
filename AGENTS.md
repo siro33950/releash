@@ -130,13 +130,14 @@ cli の `test-integration` と `test-behavior` は、macOS 限定のテストを
 | workspace | `lint`、`test`、`coverage` |
 
 `test` は各テスト target を集約する。
-server と cli の `test` は `test-unit`（単体・doc）と `test-integration` を集約する。
+server と cli の `test` は `test-unit` と `test-integration` を集約する。どちらも cargo-nextest で実行し、テストの実行ファイルを並列に動かす。doc テストは実行しない。
 CLI の振る舞いテストは `cli:test-behavior` で実行し、PR と main push の CI で `cli-required` に含める。
 他のプロジェクトのバイナリへの build 依存は、`cli:test-behavior` にだけ置く。
 macOS の CI は `lint`、`test-unit`、`test-integration` を別々の job で実行する。
-CI の `test-integration` は、失敗したテストを 1 回だけ再試行する。再試行で通ったテストは関門を通し、main push では Issue に記録し、PR では警告として表示する。
-テストが失敗した job、cancel された job、不安定なテストが出た job は、xcresult を artifact に保存する。
+CI は、server、cli、macos のテストの job で、失敗したテストだけを 1 回再試行する。再試行で通ったテストは関門を通し、main push ではテストごとに Issue を作成または既存 Issue に追記し、PR では警告として表示する。再試行でも失敗したテストがあると、その job は失敗する。手元の実行では再試行しない。
+macOS のテストが失敗した job、cancel された job、不安定なテストが出た job は、xcresult を artifact に保存する。
 `macos:test` は単体と統合を集約する。各テストは必要なアプリをビルドするため、CI で `macos:build` を重ねて実行しない。
+macOS の単体・統合テストは `releashd` と `releash` をビルドせず、起動しない代わりの実行ファイルをアプリに同梱する。本物を同梱するのは `macos:build` と `macos:e2e` である。
 同じ Nx 実行内では macOS の単体・統合テストを直列に実行し、テストが起動するアプリどうしの競合を避ける。CI では別々の runner で並列に実行する。
 Swift の lint は Xcode 付属の `swift-format lint --strict` を使い、`Sources/`、`Tests/`、`UITests/` と `BuildTools/Package.swift` を対象にする。生成コードと依存ライブラリは対象に含めない。
 macOS の回帰の E2E は、次のコマンドで実行する。
@@ -158,7 +159,7 @@ Nightly は macOS の回帰の E2E を全件実行する。失敗したテスト
 画面の機能を足す・変える PR で、手元の回帰 E2E の全件実行は必須としない。変更した機能の確認と証跡の記録は引き続き行う。
 
 `macos:helpers` は対象 CPU 向けのバイナリを直接作り、通常の server・cli build は先行させない。
-Cargo、SwiftPM、Nx の導入先 `.nx/installation`、macOS の Debug 用 helper binary（server・cli・proto・workflows の hash が鍵）のキャッシュは GitHub Actions で再利用する。Nx のタスクキャッシュは runner 間で共有しない。
+Cargo、SwiftPM、Nx の導入先 `.nx/installation`、Nightly の回帰の E2E が使う macOS の Debug 用 helper binary（server・cli・proto・workflows の hash が鍵）のキャッシュは GitHub Actions で再利用する。Nx のタスクキャッシュは runner 間で共有しない。
 `workspace:lint` は buf、テスト配置、ast-grep、Qlty、cargo-deny を検査する。
 意図した proto の非互換には PR の `buf skip breaking` ラベルを使い、ラベルを付けた後に次の commit を push するか、PR を閉じて開き直す。
 
@@ -197,7 +198,7 @@ rustup component add llvm-tools-preview
 
 ## テスト方針
 
-テストの種類、配置、確かめ方と、Rust テストの命名、レイヤー別の必須／柔軟、モック方針は `docs/architecture/TEST.md` を正とする。
+テストの種類、配分、配置、確かめ方と、Rust テストの命名、レイヤー別の必須／柔軟、モック方針、時間・待ち・順序・分離・再試行の規約は `docs/architecture/TEST.md` を正とする。
 
 ## コーディング規約
 

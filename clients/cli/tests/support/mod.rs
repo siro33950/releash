@@ -181,11 +181,13 @@ impl Server {
                 socket.set_nonblocking(false).unwrap();
                 socket
                     .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
+                    .expect("set CLI request read timeout");
                 let mut request = Vec::new();
                 let mut byte = [0];
                 while !request.ends_with(b"\r\n\r\n") {
-                    socket.read_exact(&mut byte).unwrap();
+                    socket
+                        .read_exact(&mut byte)
+                        .expect("read CLI request headers");
                     request.push(byte[0]);
                 }
                 let header = String::from_utf8(request).unwrap();
@@ -198,7 +200,7 @@ impl Server {
                     })
                     .unwrap_or(0);
                 let mut body = vec![0; length];
-                socket.read_exact(&mut body).unwrap();
+                socket.read_exact(&mut body).expect("read CLI request body");
                 requests.push(header.lines().next().unwrap().to_owned());
                 assert!(header
                     .to_ascii_lowercase()

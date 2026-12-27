@@ -27,13 +27,10 @@ final class SettingsGeneralTests: IntegrationTestCase {
       host.element("settings-terminal-command")?.value == "echo saved"
         && host.element("settings-external-editor")?.value == "Code"
         && host.element("settings-approval-automation")?.value == "1"
+        && ["General", "Repositories", "Providers", "System", "settings-diff-base"].allSatisfy {
+          host.element($0) != nil
+        }
     }
-    for title in ["General", "Repositories", "Providers", "System"] {
-      XCTAssertNotNil(host.element(title), title)
-    }
-    XCTAssertEqual(host.element("settings-external-editor")?.value, "Code")
-    XCTAssertEqual(host.element("settings-approval-automation")?.value, "1")
-    XCTAssertNotNil(host.element("settings-diff-base"))
     // When
     var payload = Releash_Client_V1_StatePayload()
     payload.terminalStartupCommand.value = "changed elsewhere"
@@ -66,25 +63,30 @@ final class SettingsGeneralTests: IntegrationTestCase {
     // When
     try await host.press("settings-approval-automation")
     // Then
-    try await eventuallyView(host) {
-      model.failure == "UpdateWorkflowConfig failed"
-        && host.element("settings-approval-automation")?.value == "0"
-        && host.element("settings-approval-automation")?.enabled == true
-    }
-    XCTAssertEqual(http.requests("UpdateWorkflowConfig").count, 1)
+    try await eventuallyView(
+      host,
+      reading: { (failure: model.failure, count: http.requests("UpdateWorkflowConfig").count) },
+      until: { observed in
+        observed.failure == "UpdateWorkflowConfig failed"
+          && host.element("settings-approval-automation")?.value == "0"
+          && host.element("settings-approval-automation")?.enabled == true
+          && observed.count == 1
+      })
     // When
     http.state.withLock { $0.failedMethod = nil }
     model.failure = nil
     try await host.press("settings-approval-automation")
-    try await eventually { http.requests("UpdateWorkflowConfig").count == 2 }
+    try await eventually({ http.requests("UpdateWorkflowConfig").count }, until: { $0 == 2 })
     var payload = Releash_Client_V1_StatePayload()
     payload.workflowConfig.approvalAutoApprove = true
     try http.publish(payload, target: "workflow-config")
     // Then
-    try await eventuallyView(host) {
-      host.element("settings-approval-automation")?.value == "1"
-        && model.failure == nil
-    }
+    try await eventuallyView(
+      host, reading: { model.failure },
+      until: { observed in
+        host.element("settings-approval-automation")?.value == "1"
+          && observed == nil
+      })
     await model.stop()
   }
 
@@ -117,11 +119,16 @@ final class SettingsGeneralTests: IntegrationTestCase {
         charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
     host.window.sendEvent(enter)
     // Then
-    try await eventuallyView(host) {
-      model.failure == "UpdateTerminalStartupCommand failed"
-        && host.element("settings-terminal-command")?.value == "saved"
-    }
-    XCTAssertEqual(http.requests("UpdateTerminalStartupCommand").count, 1)
+    try await eventuallyView(
+      host,
+      reading: {
+        (failure: model.failure, count: http.requests("UpdateTerminalStartupCommand").count)
+      },
+      until: { observed in
+        observed.failure == "UpdateTerminalStartupCommand failed"
+          && host.element("settings-terminal-command")?.value == "saved"
+          && observed.count == 1
+      })
     await model.stop()
   }
 

@@ -73,15 +73,6 @@ impl FixtureLifecycleEmission {
         }
     }
 
-    pub fn delayed_signal(event: &str, sequence: u64, delay_before_ms: u64) -> Self {
-        Self {
-            delay_before_ms,
-            payload: FixtureLifecyclePayload::Signal {
-                signal: FixtureLifecycleSignal::new(event, sequence),
-            },
-        }
-    }
-
     pub fn raw(value: &str) -> Self {
         Self {
             delay_before_ms: 0,
@@ -401,7 +392,7 @@ async fn send_provider_signal(provider: &str) -> Result<(), String> {
         &prost::Message::encode_to_vec(&request),
     )
     .expect("convert provider signal request");
-    let response = rpc::ClientServiceClient::new(HttpClient::plaintext(), config)
+    let response = rpc::ClientServiceClient::new(HttpClient::plaintext_http2_only(), config)
         .receive_provider_signal(request)
         .await
         .map_err(|error| {

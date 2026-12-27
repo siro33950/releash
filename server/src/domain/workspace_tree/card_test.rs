@@ -7,6 +7,19 @@ use crate::domain::workspace_tree::{
 };
 use crate::domain::workspace_tree::{WorkspaceNodeStatusClassification, WorkspaceTree};
 
+fn assert_leaf_ids(nodes: &super::ExecutionNodes<'_>, expected: &[&str]) {
+    let mut ids: Vec<_> = nodes
+        .leaves
+        .iter()
+        .map(|node| node.node_execution_id.as_deref().unwrap())
+        .collect();
+    let mut expected = expected.to_vec();
+    ids.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(nodes.node_count(), expected.len());
+    assert_eq!(ids, expected);
+}
+
 #[test]
 fn test_カード集計_実行木単位で過去の試行と構造nodeとarchiveを除く() {
     // Given
@@ -80,7 +93,7 @@ fn test_カード集計_実行木単位で過去の試行と構造nodeとarchive
     let summaries = tree.card_executions();
     // Then
     assert_eq!(summaries.len(), 1);
-    assert_eq!(summaries[0].1.node_count(), 3);
+    assert_leaf_ids(&summaries[0].1, &["s1-retry", "s2", "cmd"]);
     assert_eq!(summaries[0].1.node().title.as_str(), "review");
     assert_eq!(
         summaries[0].1.node().status_classification,
@@ -490,15 +503,10 @@ fn test_カード集計_ループ再訪とその子とfanoutの別項目をす�
     // When
     let rows = tree.card_executions();
     // Then
-    assert_eq!(rows[0].1.node_count(), 10);
-    assert_eq!(
-        rows[0]
-            .1
-            .leaves
-            .iter()
-            .map(|node| node.node_execution_id.as_deref().unwrap())
-            .collect::<Vec<_>>(),
-        [
+    assert_eq!(rows.len(), 1);
+    assert_leaf_ids(
+        &rows[0].1,
+        &[
             "s1",
             "s2",
             "c1",
@@ -508,8 +516,8 @@ fn test_カード集計_ループ再訪とその子とfanoutの別項目をす�
             "old",
             "item0",
             "item1",
-            "item0-retry"
-        ]
+            "item0-retry",
+        ],
     );
 }
 
@@ -599,15 +607,7 @@ fn test_カード集計_retry履歴とその部分木を除き置き換え後の
         } else {
             vec!["current-session", "current-command"]
         };
-        assert_eq!(rows[0].1.node_count(), expected.len());
-        assert_eq!(
-            rows[0]
-                .1
-                .leaves
-                .iter()
-                .map(|node| node.node_execution_id.as_deref().unwrap())
-                .collect::<Vec<_>>(),
-            expected
-        );
+        assert_eq!(rows.len(), 1);
+        assert_leaf_ids(&rows[0].1, &expected);
     }
 }

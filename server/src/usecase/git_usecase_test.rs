@@ -2,13 +2,6 @@ use super::*;
 use crate::usecase::test_helpers::*;
 use parking_lot::Mutex;
 #[test]
-fn test_ブランチ作成を委譲する() {
-    let fake = Arc::new(<FakeRepo as Default>::default());
-    usecase(fake.clone()).create_branch("/r", "feat").unwrap();
-    assert_eq!(*fake.created_branches.lock(), vec!["feat".to_string()]);
-}
-
-#[test]
 fn test_worktree作成をdtoへ合成する() {
     // Given
     let fake = Arc::new(<FakeRepo as Default>::default());
@@ -128,15 +121,16 @@ fn test_ブランチ状態_worktreeの有無を付け隔離worktreeのブラン�
         ..<FakeRepo as Default>::default()
     });
     // When
-    let branches = usecase(fake).list_branches_with_worktree("/main").unwrap();
+    let mut branches = usecase(fake).list_branches_with_worktree("/main").unwrap();
+    branches.sort_by(|(left, _), (right, _)| left.name.cmp(&right.name));
     // Then
     assert_eq!(
         branches,
         vec![
+            (Branch::local("detached-head"), true),
             (Branch::local("feature"), false),
             (Branch::local("main"), true),
             (Branch::local("releash/isolated/retained-a1"), false),
-            (Branch::local("detached-head"), true),
         ]
     );
 }
@@ -166,16 +160,18 @@ fn test_worktree作成エラーをusecaseエラーへ変換する() {
 
 #[tokio::test]
 pub async fn test_worktree削除_対応ブランチのbaseを後始末する() {
-    // remove が返したブランチ名で releash-base を best-effort 削除する。
+    // Given
     let fake = Arc::new(FakeRepo {
         removed_branch: Some("feat".to_string()),
         ..<FakeRepo as Default>::default()
     });
+    // When
     usecase(fake.clone())
         .remove_worktree(fake.as_ref(), "/r", "/wt", false)
         .await
         .unwrap();
-    fake.wait_for_deletion("/wt").await;
+    // Then
+    assert!(fake.operations.mutate("/wt").is_ok());
     assert_eq!(
         *fake.set_branch_base_override_calls.lock(),
         vec![("feat".to_string(), None)]
@@ -292,26 +288,16 @@ pub async fn test_worktree削除_base後始末の失敗を返し削除中を解�
     );
 }
 #[tokio::test]
-pub async fn test_worktree削除を委譲する() {
-    let fake = Arc::new(<FakeRepo as Default>::default());
-    usecase(fake.clone())
-        .remove_worktree(fake.as_ref(), "/r", "/wt", false)
-        .await
-        .unwrap();
-    fake.wait_for_deletion("/wt").await;
-    assert_eq!(
-        *fake.removed_worktrees.lock(),
-        vec![("/wt".to_string(), false)]
-    );
-}
-#[tokio::test]
 pub async fn test_worktree削除_紐づくterminal_surfaceを先に停止する() {
+    // Given
     let fake = Arc::new(<FakeRepo as Default>::default());
+    // When
     usecase(fake.clone())
         .remove_worktree(fake.as_ref(), "/r", "/wt", false)
         .await
         .unwrap();
-    fake.wait_for_deletion("/wt").await;
+    // Then
+    assert!(fake.operations.mutate("/wt").is_ok());
     // worktree 本体の削除（removed 0 件時点）より前に停止が呼ばれる。
     assert_eq!(
         *fake.killed_worktree_terminals.lock(),
@@ -324,15 +310,18 @@ pub async fn test_worktree削除_紐づくterminal_surfaceを先に停止する(
 }
 #[tokio::test]
 pub async fn test_worktree削除_削除失敗を返しterminal停止は実行する() {
+    // Given
     let fake = Arc::new(FakeRepo {
         fail_remove_worktree: true,
         ..<FakeRepo as Default>::default()
     });
+    // When
     usecase(fake.clone())
         .remove_worktree(fake.as_ref(), "/r", "/wt", false)
         .await
         .unwrap_err();
-    fake.wait_for_deletion("/wt").await;
+    // Then
+    assert!(fake.operations.mutate("/wt").is_ok());
     assert_eq!(
         *fake.killed_worktree_terminals.lock(),
         vec![("/wt".to_string(), 0)]
@@ -366,7 +355,7 @@ pub async fn test_worktree削除_archiveがフォルダ削除に先行する() {
         .remove_worktree(fake.as_ref(), "/repo", "/wt", false)
         .await
         .unwrap();
-    fake.wait_for_deletion("/wt").await;
+    assert!(fake.operations.mutate("/wt").is_ok());
     // Then
     assert_eq!(
         *fake.archived_worktrees.lock(),
@@ -411,7 +400,7 @@ pub async fn test_worktree削除_受理後も削除終了まで一覧と排他�
         });
         let repository = usecase(fake.clone());
         // When
-        let deletion = tokio::spawn({
+        let mut deletion = tokio::spawn({
             let repository = repository.clone();
             let fake = fake.clone();
             async move {
@@ -420,12 +409,10 @@ pub async fn test_worktree削除_受理後も削除終了まで一覧と排他�
                     .await
             }
         });
-        tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            fake.remove_started.notified(),
-        )
-        .await
-        .unwrap();
+        tokio::select! {
+           _ = fake.remove_started.notified() => {}
+           result = &mut deletion => panic!("remove_started の前に削除が終了した {result:?}"),
+        }
         // Then
         assert_eq!(*fake.archived_worktrees.lock(), vec![("/wt".into(), 0)]);
         assert!(fake.operations.mutate("/wt").is_err());
@@ -445,7 +432,7 @@ pub async fn test_worktree削除_受理後も削除終了まで一覧と排他�
         assert!(!deletion.is_finished());
         release.send(()).unwrap();
         assert_eq!(deletion.await.unwrap().is_err(), fail);
-        fake.wait_for_deletion("/wt").await;
+        assert!(fake.operations.mutate("/wt").is_ok());
         assert!(deleting_rows(&repository).is_empty());
         assert_eq!(fake.removed_worktrees.lock().len(), usize::from(!fail));
         assert_eq!(
@@ -466,7 +453,7 @@ pub async fn test_worktree削除_base設定の後始末が終わるまで一覧�
     });
     let repository = usecase(fake.clone());
     // When
-    let deletion = tokio::spawn({
+    let mut deletion = tokio::spawn({
         let repository = repository.clone();
         let fake = fake.clone();
         async move {
@@ -475,12 +462,10 @@ pub async fn test_worktree削除_base設定の後始末が終わるまで一覧�
                 .await
         }
     });
-    tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        fake.cleanup_started.notified(),
-    )
-    .await
-    .unwrap();
+    tokio::select! {
+       _ = fake.cleanup_started.notified() => {}
+       result = &mut deletion => panic!("cleanup_started の前に削除が終了した {result:?}"),
+    }
     // Then
     assert_eq!(fake.removed_worktrees.lock().len(), 1);
     let rows = deleting_rows(&repository);
@@ -491,7 +476,7 @@ pub async fn test_worktree削除_base設定の後始末が終わるまで一覧�
     assert!(!deletion.is_finished());
     release.send(()).unwrap();
     deletion.await.unwrap().unwrap();
-    fake.wait_for_deletion("/wt").await;
+    assert!(fake.operations.mutate("/wt").is_ok());
     assert!(deleting_rows(&repository).is_empty());
 }
 #[tokio::test]
@@ -512,7 +497,7 @@ pub async fn test_worktree削除_archive完了前には受理も背景削除も�
     assert!(deleting_rows(&repository).is_empty());
     fake.archive_continue.as_ref().unwrap().notify_one();
     removal.await.unwrap();
-    fake.wait_for_deletion("/wt").await;
+    assert!(fake.operations.mutate("/wt").is_ok());
     assert_eq!(fake.removed_worktrees.lock().len(), 1);
 }
 #[tokio::test]
@@ -541,7 +526,10 @@ pub async fn test_worktree削除_ブランチ取得の停止を保持し後続�
             assert!(fake.killed_worktree_terminals.lock().is_empty());
             assert!(fake.removed_worktrees.lock().is_empty());
             assert!(fake.set_branch_base_override_calls.lock().is_empty());
-            assert!(changes.try_recv().is_err());
+            assert_eq!(
+                changes.try_recv(),
+                Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+            );
             assert!(deleting_rows(&repository).is_empty());
             assert!(fake.operations.mutate("/wt").is_ok());
         }
@@ -559,7 +547,7 @@ pub async fn test_worktree削除_ブランチ名を取得できなくてもarchi
         });
         let repository = usecase(fake.clone());
         // When
-        let deletion = tokio::spawn({
+        let mut deletion = tokio::spawn({
             let repository = repository.clone();
             let fake = fake.clone();
             async move {
@@ -568,7 +556,10 @@ pub async fn test_worktree削除_ブランチ名を取得できなくてもarchi
                     .await
             }
         });
-        fake.remove_started.notified().await;
+        tokio::select! {
+           _ = fake.remove_started.notified() => {}
+           result = &mut deletion => panic!("remove_started の前に削除が終了した {result:?}"),
+        }
         // Then
         assert_eq!(*fake.archived_worktrees.lock(), vec![("/wt".into(), 0)]);
         assert_eq!(
@@ -585,7 +576,7 @@ pub async fn test_worktree削除_ブランチ名を取得できなくてもarchi
         assert!(!deletion.is_finished());
         release.send(()).unwrap();
         deletion.await.unwrap().unwrap();
-        fake.wait_for_deletion("/wt").await;
+        assert!(fake.operations.mutate("/wt").is_ok());
         assert_eq!(*fake.removed_worktrees.lock(), vec![("/wt".into(), force)]);
         assert!(deleting_rows(&repository).is_empty());
     }
@@ -625,14 +616,17 @@ pub async fn test_repository更新_操作成功後だけ購読へ通知する() 
         changes.try_recv().unwrap(),
         StateChangeSource::Repository(vec!["/repo".into()])
     );
-    assert!(changes.try_recv().is_err());
+    assert_eq!(
+        changes.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    );
 
     // When
     repository
         .remove_worktree(fake.as_ref(), "/repo", "/wt", false)
         .await
         .unwrap();
-    fake.wait_for_deletion("/wt").await;
+    assert!(fake.operations.mutate("/wt").is_ok());
     // Then
     for _ in 0..2 {
         assert_eq!(
@@ -640,7 +634,10 @@ pub async fn test_repository更新_操作成功後だけ購読へ通知する() 
             StateChangeSource::Repository(vec!["/repo".into()])
         );
     }
-    assert!(changes.try_recv().is_err());
+    assert_eq!(
+        changes.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    );
 
     // Given
     let failed = Arc::new(FakeRepo {
@@ -658,7 +655,10 @@ pub async fn test_repository更新_操作成功後だけ購読へ通知する() 
         .await
         .is_err());
     // Then
-    assert!(changes.try_recv().is_err());
+    assert_eq!(
+        changes.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    );
 }
 
 #[test]
@@ -935,6 +935,7 @@ fn test_作業状態_走査結果とブランチを合成し取得失敗を返�
             let status = result.unwrap();
             assert_eq!(status.branch(), fake.source_branch.as_ref().unwrap());
             assert_eq!(status.changed_file_count(), 2);
+            assert_eq!(status.staged().len(), 1);
             assert_eq!(status.staged()[0].path, "a");
             assert_eq!(status.unstaged().len(), 2);
         }

@@ -75,19 +75,24 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn retention_uses_the_strict_seven_day_boundary() {
+    fn test_保持期限_七日を超えたときだけ期限切れとする() {
+        // Given — 七日ちょうどと超過と非数
+        // When / Then
         assert!(!is_expired(604_800.0, 0.0, 604_800));
         assert!(is_expired(604_800.001, 0.0, 604_800));
         assert!(!is_expired(f64::NAN, 0.0, 604_800));
     }
 
     #[test]
-    fn report_keeps_category_and_total_accounting() {
+    fn test_回収報告_削除数と容量を分類別と全体に反映し失敗を数える() {
+        // Given
         let mut report = GcReport::default();
+        // When
         report.record_deleted(GcCategory::RegenerableCache, 10);
         report.record_deleted(GcCategory::RegenerableCache, 5);
         report.record_error();
 
+        // Then
         assert_eq!(report.total_files, 2);
         assert_eq!(report.total_bytes, 15);
         assert_eq!(report.errors, 1);

@@ -247,7 +247,16 @@ fn test_node参照解決_包含cycleへの再訪をその段で打ち切る() {
     let errors = crate::domain::workflow::services::validation::validate_all(&workflow);
 
     // Then
-    assert_eq!(result, Err(missing_node_field(1, "main")));
+    assert_eq!(
+        result,
+        Err(NodeFieldPathError::Segment(
+            contract_schema::FieldPathResolutionError {
+                position: 1,
+                segment: "main".into(),
+                kind: contract_schema::FieldPathResolutionErrorKind::MissingProperty,
+            }
+        ))
+    );
     assert!(errors.iter().any(|error| matches!(error, crate::domain::workflow::services::validation::ValidationError::CompositeInclusionCycle { .. })));
 }
 
@@ -438,8 +447,75 @@ fn test_node参照解決_fanout内のsequenceとfanoutを経由してleafへ届�
             required: true
         })
     );
-    assert_eq!(missing, Err(missing_node_field(2, "missing")));
+    assert_eq!(
+        missing,
+        Err(NodeFieldPathError::Segment(
+            contract_schema::FieldPathResolutionError {
+                position: 2,
+                segment: "missing".into(),
+                kind: contract_schema::FieldPathResolutionErrorKind::MissingProperty,
+            }
+        ))
+    );
 }
+#[test]
+fn test_fanout参照検証_items供給元の直接child参照と既存エラーを維持する() {
+    // Given
+    let workflow: WorkflowDefinitionContent = {
+        use crate::domain::workflow::*;
+        WorkflowDefinitionContent {
+            schemas: [("text".into(), SchemaDef::String { r#enum: None })].into(),
+            ..fixture::workflow(
+                "items-errors",
+                vec![
+                    fixture::sequence(
+                        "main",
+                        vec![
+                            ChildEntry::reference("fan"),
+                            ChildEntry::reference("invalid"),
+                            ChildEntry::reference("silent"),
+                            ChildEntry::reference("missing"),
+                        ],
+                    ),
+                    fixture::fanout("fan", vec![ChildEntry::reference("a")], None),
+                    fixture::command("a", "collect"),
+                    NodeDefinition {
+                        artifact: Some("text".into()),
+                        ..fixture::command("invalid", "collect")
+                    },
+                    fixture::codex_session("silent"),
+                    NodeDefinition {
+                        artifact: Some("unknown".into()),
+                        ..fixture::codex_session("missing")
+                    },
+                ],
+            )
+        }
+    };
+    for (name, expected) in [
+        (
+            "a",
+            "node 'a' is a fanout child and its Artifact is not referenceable",
+        ),
+        (
+            "invalid",
+            "node 'invalid' Artifact Contract is not an object",
+        ),
+        ("silent", "node 'silent' does not produce an Artifact"),
+        (
+            "missing",
+            "node 'missing' has no Artifact field path 'tasks'",
+        ),
+        ("unknown", "unknown Artifact-producing node 'unknown'"),
+    ] {
+        // When / Then
+        assert_eq!(
+            artifact_field_schema(&workflow, name, &FieldPath::new(["tasks"])),
+            Err(expected.to_string())
+        );
+    }
+}
+
 pub(crate) mod tests {
     use super::super::*;
     use super::{new_definition_id, resolved_node, ResolvedInputSource};
@@ -485,42 +561,35 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn test_本文検証_宣言済みパラメータ名のみ参照できる() {
+    fn test_本文検証_宣言済みの参照を受け付け未宣言の名前を報告する() {
         // Given
-        let node = command_node_with_params(
-            "delete",
-            "rm -f -- '{{ spec }}/behavior.md'",
-            vec![untyped("spec")],
-        );
-        let mut errors = Vec::new();
-        // When
-        validate_node_template_content(
-            &node.input,
-            &BTreeMap::new(),
-            node.command().unwrap(),
-            &mut errors,
-        );
-        // Then
-        assert!(errors.is_empty());
-    }
-
-    #[test]
-    fn test_本文検証_未宣言の参照を拒否する() {
-        // Given
-        let node = command_node_with_params("echo", "echo '{{ item }}'", vec![untyped("task")]);
-        let mut errors = Vec::new();
-        // When
-        validate_node_template_content(
-            &node.input,
-            &BTreeMap::new(),
-            node.command().unwrap(),
-            &mut errors,
-        );
-        // Then
-        assert!(errors.iter().any(|error| matches!(
-            error,
-            ReferenceResolveError::UnknownParameter { name } if name == "item"
-        )));
+        for (node, expected) in [
+            (
+                command_node_with_params(
+                    "delete",
+                    "rm -f -- '{{ spec }}/behavior.md'",
+                    vec![untyped("spec")],
+                ),
+                vec![],
+            ),
+            (
+                command_node_with_params("echo", "echo '{{ item }}'", vec![untyped("task")]),
+                vec![ReferenceResolveError::UnknownParameter {
+                    name: "item".into(),
+                }],
+            ),
+        ] {
+            // When
+            let mut errors = Vec::new();
+            validate_node_template_content(
+                &node.input,
+                &BTreeMap::new(),
+                node.command().unwrap(),
+                &mut errors,
+            );
+            // Then
+            assert_eq!(errors, expected);
+        }
     }
 
     #[test]
@@ -1099,55 +1168,45 @@ mod reference_path_test {
     }
 
     #[test]
-    fn test_command_env参照検証_型ありinputの多段fieldが通る() {
+    fn test_command_env参照検証_型ありinputの多段fieldを解決し不正な段ごとに報告する() {
         // Given
-        let workflow = WorkflowDefinitionContent {
-            name: "wf".to_string(),
-            schemas: BTreeMap::from([("document".to_string(), nested_parameter_schema())]),
-            nodes: vec![command_with_env(
-                vec![crate::domain::workflow::InputParam {
-                    name: "doc".to_string(),
-                    contract: Some("document".to_string()),
-                }],
-                &[("VALUE", "doc.outer.leaf")],
-            )],
-            ..Default::default()
+        let validate = |references: &[(&str, &str)]| {
+            let workflow = WorkflowDefinitionContent {
+                name: "wf".into(),
+                schemas: BTreeMap::from([("document".into(), nested_parameter_schema())]),
+                nodes: vec![command_with_env(
+                    vec![crate::domain::workflow::InputParam {
+                        name: "doc".into(),
+                        contract: Some("document".into()),
+                    }],
+                    references,
+                )],
+                ..Default::default()
+            };
+            validate_workflow_command_environment_references(&workflow)
         };
 
-        // When
-        let errors = validate_workflow_command_environment_references(&workflow);
-
-        // Then
-        assert!(errors.is_empty(), "{errors:?}");
-    }
-
-    #[test]
-    fn test_command_env参照検証_存在しない段と非object中間段を拒否する() {
-        // Given
-        let workflow = WorkflowDefinitionContent {
-            name: "wf".to_string(),
-            schemas: BTreeMap::from([("document".to_string(), nested_parameter_schema())]),
-            nodes: vec![command_with_env(
-                vec![crate::domain::workflow::InputParam {
-                    name: "doc".to_string(),
-                    contract: Some("document".to_string()),
-                }],
-                &[
-                    ("MISSING", "doc.outer.missing"),
-                    ("NON_OBJECT", "doc.scalar.leaf"),
-                ],
-            )],
-            ..Default::default()
-        };
-
-        // When
-        let errors = validate_workflow_command_environment_references(&workflow);
-
-        // Then
+        // When / Then
+        assert!(validate(&[("VALUE", "doc.outer.leaf")]).is_empty());
+        let errors = validate(&[
+            ("MISSING", "doc.outer.missing"),
+            ("NON_OBJECT", "doc.scalar.leaf"),
+        ]);
         assert_eq!(errors.len(), 2, "{errors:?}");
-        assert!(errors
-            .iter()
-            .all(|error| matches!(error.source, ReferenceResolveError::UnknownField { .. })));
+        for (variable, field) in [("MISSING", "outer.missing"), ("NON_OBJECT", "scalar.leaf")] {
+            assert!(
+                errors.contains(&CommandEnvironmentReferenceError {
+                    node: "main".into(),
+                    variable: variable.into(),
+                    reference: format!("doc.{field}"),
+                    source: ReferenceResolveError::UnknownField {
+                        reference: "doc".into(),
+                        field: field.into()
+                    },
+                }),
+                "{errors:?}"
+            );
+        }
     }
 
     #[test]

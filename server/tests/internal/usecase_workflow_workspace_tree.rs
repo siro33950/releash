@@ -5,7 +5,6 @@ use crate::test_support_git::create_initial_commit;
 use crate::test_support_git::create_test_repo;
 use releashd::test_support::integration::platform::build_repository_usecase;
 use releashd::test_support::integration::platform::build_workflow_usecase_and_store;
-use releashd::test_support::integration::platform::Fetched;
 use releashd::test_support::integration::providers::ProviderKind;
 use releashd::test_support::integration::workflow::ConfiguredWorktreeGateway;
 use releashd::test_support::integration::workflow::SessionExecutionTreeRootFacts;
@@ -79,172 +78,6 @@ pub async fn test_archive_restore認可_別名は受理し非管理対象と別w
 }
 
 /// worktree ごとに、読めた実行木か失敗を返す。
-#[derive(Default)]
-struct Trees {
-    results:
-        parking_lot::Mutex<std::collections::HashMap<String, Result<WorkspaceTree, WorkflowError>>>,
-}
-
-impl Trees {
-    fn set(&self, path: &str, result: Result<WorkspaceTree, WorkflowError>) {
-        self.results.lock().insert(path.to_string(), result);
-    }
-}
-
-#[async_trait::async_trait]
-impl releashd::test_support::integration::workspace::WorkspaceTreeRepository for Trees {
-    async fn load_all_trees(
-        &self,
-    ) -> Result<(Vec<WorkspaceTree>, Vec<(String, WorkflowError)>), WorkflowError> {
-        self.results
-            .lock()
-            .values()
-            .cloned()
-            .collect::<Result<Vec<_>, _>>()
-            .map(|trees| (trees, Vec::new()))
-    }
-
-    async fn load_trees(
-        &self,
-        workspace_identities: &[WorkspaceIdentity],
-    ) -> Vec<Result<WorkspaceTree, WorkflowError>> {
-        let results = self.results.lock();
-        workspace_identities
-            .iter()
-            .map(|identity| results[identity.as_str()].clone())
-            .collect()
-    }
-
-    async fn load_execution_tree(
-        &self,
-        _: &releashd::test_support::integration::workspace::WorkspaceIdentity,
-        _: &str,
-    ) -> Result<
-        Option<releashd::test_support::integration::workspace::WorkspaceTree>,
-        releashd::test_support::integration::workflow::WorkflowError,
-    > {
-        Ok(None)
-    }
-
-    async fn load_node_by_session_id(
-        &self,
-        _: &releashd::test_support::integration::workspace::WorkspaceIdentity,
-        _: &str,
-    ) -> Result<
-        Option<releashd::test_support::integration::workspace::WorkspaceTreeNode>,
-        releashd::test_support::integration::platform::LocalEventQueryError,
-    > {
-        Ok(None)
-    }
-
-    async fn load_node(
-        &self,
-        _: &WorkspaceIdentity,
-        _: &str,
-    ) -> Result<
-        Option<releashd::test_support::integration::workspace::WorkspaceTreeNode>,
-        releashd::test_support::integration::platform::LocalEventQueryError,
-    > {
-        Ok(None)
-    }
-}
-
-#[tokio::test]
-pub async fn test_一覧の実行木_初回読取失敗を未取得と区別する() {
-    // Given
-    let directory = tempfile::tempdir().unwrap();
-    let (mut usecase, _store) =
-        build_workflow_usecase_and_store(directory.path().join("data"), None);
-    let trees = Arc::new(Trees::default());
-    usecase.test_replace_workspace_tree_repository(trees.clone());
-    // 一覧が渡す場所は走査で読めたものなので、フォルダが無くても（削除中でも）読む。
-    let paths = [
-        "/repo-worktrees/a".to_string(),
-        "/repo-worktrees/b".to_string(),
-    ];
-    let (a, b) = (paths[0].as_str(), paths[1].as_str());
-    trees.set(a, Ok(WorkspaceTree::empty(a)));
-    trees.set(b, Err(WorkflowError::technical("store busy")));
-
-    // When
-    let first = usecase.retained_workspace_trees(&paths).await;
-
-    // Then
-    assert_eq!(first[0], Fetched::ready(WorkspaceTree::empty(a)));
-    assert!(!first[1].loaded());
-    assert!(first[1]
-        .error
-        .as_ref()
-        .map(|failure| failure.message.as_str())
-        .unwrap()
-        .contains("store busy"));
-}
-
-#[tokio::test]
-pub async fn test_一覧の実行木_取り直しの失敗で前の木を残し回復した木の失敗を解除する() {
-    // Given
-    let directory = tempfile::tempdir().unwrap();
-    let (mut usecase, _store) =
-        build_workflow_usecase_and_store(directory.path().join("data"), None);
-    let trees = Arc::new(Trees::default());
-    usecase.test_replace_workspace_tree_repository(trees.clone());
-    // 一覧が渡す場所は走査で読めたものなので、フォルダが無くても（削除中でも）読む。
-    let paths = [
-        "/repo-worktrees/a".to_string(),
-        "/repo-worktrees/b".to_string(),
-    ];
-    let (a, b) = (paths[0].as_str(), paths[1].as_str());
-    trees.set(a, Ok(WorkspaceTree::empty(a)));
-    trees.set(b, Err(WorkflowError::technical("store busy")));
-
-    usecase.retained_workspace_trees(&paths).await;
-    // When
-    trees.set(a, Err(WorkflowError::technical("store busy")));
-    trees.set(b, Ok(WorkspaceTree::empty(b)));
-    let second = usecase.retained_workspace_trees(&paths).await;
-
-    // Then
-    assert_eq!(second[0].value, Some(WorkspaceTree::empty(a)));
-    assert!(second[0]
-        .error
-        .as_ref()
-        .map(|failure| failure.message.as_str())
-        .unwrap()
-        .contains("store busy"));
-    assert_eq!(second[1], Fetched::ready(WorkspaceTree::empty(b)));
-}
-
-#[tokio::test]
-pub async fn test_一覧の実行木_一覧から外れた木の保持を捨てる() {
-    // Given
-    let directory = tempfile::tempdir().unwrap();
-    let (mut usecase, _store) =
-        build_workflow_usecase_and_store(directory.path().join("data"), None);
-    let trees = Arc::new(Trees::default());
-    usecase.test_replace_workspace_tree_repository(trees.clone());
-    // 一覧が渡す場所は走査で読めたものなので、フォルダが無くても（削除中でも）読む。
-    let paths = [
-        "/repo-worktrees/a".to_string(),
-        "/repo-worktrees/b".to_string(),
-    ];
-    let (a, b) = (paths[0].as_str(), paths[1].as_str());
-    trees.set(a, Ok(WorkspaceTree::empty(a)));
-    trees.set(b, Err(WorkflowError::technical("store busy")));
-
-    usecase.retained_workspace_trees(&paths).await;
-    trees.set(a, Err(WorkflowError::technical("store busy")));
-    trees.set(b, Ok(WorkspaceTree::empty(b)));
-    usecase.retained_workspace_trees(&paths).await;
-
-    // When
-    usecase.retained_workspace_trees(&paths[1..]).await;
-    let returned = usecase.retained_workspace_trees(&paths).await;
-
-    // Then
-    assert!(!returned[0].loaded());
-    assert!(returned[0].error.is_some());
-}
-
 /// 実行中の session を 1 つ持つ workflow を、実在する worktree に作る。worktree の場所を返す。
 async fn seeded_workflow(
     failures: Arc<releashd::test_support::integration::platform::FailureRecordStore>,
@@ -398,6 +231,7 @@ pub async fn test_実行木一覧保持_query失敗では直前の結果を残�
     use releashd::test_support::integration::workflow::{
         seed_workflow_session_facts, WorkflowSessionFactSeed,
     };
+    // Given
     let directory = tempfile::tempdir().unwrap();
     let (usecase, store) = build_workflow_usecase_and_store(directory.path().join("data"), None);
     seed_workflow_session_facts(
@@ -416,7 +250,9 @@ pub async fn test_実行木一覧保持_query失敗では直前の結果を残�
     .await
     .unwrap();
     let paths = vec!["/repo".into()];
+    // When
     let before = usecase.retained_workspace_trees(&paths).await.remove(0);
+    // Then
     assert_eq!(before.value.as_ref().unwrap().card_executions().len(), 1);
     store.fail_next_read(ReadFailure::Sqlite(rusqlite::ffi::SQLITE_IOERR));
     let failed = usecase.retained_workspace_trees(&paths).await.remove(0);

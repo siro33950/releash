@@ -100,27 +100,33 @@ final class ThreadPanelViewTests: IntegrationTestCase {
     try await host.press("thread-toggle:resolved")
     // Then
     try await eventuallyView(host) { host.element("thread-body:resolved") != nil }
-    try await eventually {
-      http.state.withLock {
-        $0.subscriptions.contains {
+    try await eventually(
+      { http.state.withLock { $0.subscriptions } },
+      until: { snapshot in
+        snapshot.contains {
           $0.target == "review-threads" && $0.args == ["/repo", "head", "thread=resolved"]
         }
-      }
+      })
+    try await eventuallyView(host) {
+      host.element("thread-check:resolved") != nil
+        && host.element("thread-resolution:resolved") != nil
+        && host.element("thread-reply-content:resolved") == nil
+        && host.element("thread-resolve:resolved") == nil
     }
-    XCTAssertNotNil(host.element("thread-check:resolved"))
-    XCTAssertNotNil(host.element("thread-resolution:resolved"))
-    XCTAssertNil(host.element("thread-reply-content:resolved"))
-    XCTAssertNil(host.element("thread-resolve:resolved"))
     // When
     try await host.press("thread-check:resolved")
     // Then
-    try await eventuallyView(host) { host.texts().contains("2 件を選択") }
-    XCTAssertFalse(try XCTUnwrap(host.element("thread-send")).enabled)
+    try await eventuallyView(host) {
+      host.texts().contains("2 件を選択")
+        && host.element("thread-send")?.enabled == false
+    }
     // When
     try await host.press("thread-toggle:resolved")
     // Then
-    try await eventuallyView(host) { host.element("thread-body:resolved") == nil }
-    XCTAssertTrue(host.texts().contains("2 件を選択"))
+    try await eventuallyView(host) {
+      host.element("thread-body:resolved") == nil
+        && host.texts().contains("2 件を選択")
+    }
     host.close()
     await model.stop()
   }
@@ -133,34 +139,48 @@ final class ThreadPanelViewTests: IntegrationTestCase {
     }
     let model = try await testModel(http)
     let host = await ViewHarness(AnyView(ThreadPanelView(model: model, worktree: "/repo")))
-    try await eventuallyView(host) { host.element("thread-reply-content:open") != nil }
-    XCTAssertEqual(host.element("thread-resolve:open")?.enabled, true)
+    try await eventuallyView(host) {
+      host.element("thread-reply-content:open") != nil
+        && host.element("thread-resolve:open")?.enabled == true
+    }
     // When
     try await host.focusTextField(index: 0)
     try await host.setTextField("その場の返信\n2 行目")
     // Then
-    try await eventuallyView(host) { host.element("thread-reply-send:open") != nil }
-    XCTAssertEqual(host.element("thread-resolve:open")?.enabled, false)
+    try await eventuallyView(host) {
+      host.element("thread-reply-send:open") != nil
+        && host.element("thread-resolve:open")?.enabled == false
+    }
     // When
     try await host.press("thread-reply-send:open")
     // Then
-    try await eventually { !http.requests("AppendReviewComment").isEmpty }
+    let replyRequests = try await eventually(
+      { http.requests("AppendReviewComment") },
+      until: {
+        !$0.isEmpty
+      })
     let reply = try Releash_Client_V1_AppendReviewCommentRequest(
-      serializedBytes: XCTUnwrap(http.requests("AppendReviewComment").first?.message))
+      serializedBytes: XCTUnwrap(replyRequests.first?.message))
     XCTAssertEqual(reply.threadID, "open")
     XCTAssertEqual(reply.content, "その場の返信\n2 行目")
-    try await eventuallyView(host) { host.element("thread-reply-send:open") == nil }
-    XCTAssertEqual(host.element("thread-reply-content:open")?.value, "")
-    XCTAssertEqual(host.element("thread-resolve:open")?.enabled, true)
+    try await eventuallyView(host) {
+      host.element("thread-reply-send:open") == nil
+        && host.element("thread-reply-content:open")?.value == ""
+        && host.element("thread-resolve:open")?.enabled == true
+    }
     // When
     try await host.focusTextField(index: 1)
     try await host.setTextField("その場のGeneral")
     try await eventuallyView(host) { host.element("thread-general-create")?.enabled == true }
     try await host.confirm("thread-general-content")
     // Then
-    try await eventually { !http.requests("CreateReviewThread").isEmpty }
+    let createRequests = try await eventually(
+      { http.requests("CreateReviewThread") },
+      until: {
+        !$0.isEmpty
+      })
     let create = try Releash_Client_V1_CreateReviewThreadRequest(
-      serializedBytes: XCTUnwrap(http.requests("CreateReviewThread").first?.message))
+      serializedBytes: XCTUnwrap(createRequests.first?.message))
     XCTAssertEqual(create.content, "その場のGeneral")
     XCTAssertFalse(create.hasFilePath)
     try await eventuallyView(host) { host.element("thread-general-create")?.enabled == false }
@@ -193,9 +213,9 @@ final class ThreadPanelViewTests: IntegrationTestCase {
     // Then
     try await eventuallyView(host) {
       host.element("thread-reply-content:open")?.value == "書きかけ"
+        && host.texts().contains("1 件を選択")
+        && host.element("thread-reply-send:open") != nil
     }
-    XCTAssertTrue(host.texts().contains("1 件を選択"))
-    XCTAssertNotNil(host.element("thread-reply-send:open"))
     host.close()
     await model.stop()
   }
@@ -205,21 +225,21 @@ final class ThreadPanelViewTests: IntegrationTestCase {
     let http = TestHTTPClient()
     let model = try await testModel(http)
     let host = await ViewHarness(AnyView(ThreadPanelView(model: model, worktree: "/repo")))
-    try await eventually {
-      http.state.withLock {
-        $0.subscriptions.contains { $0.target == "review-threads" && $0.args == ["/repo", "head"] }
-      }
-    }
+    try await eventually(
+      { http.state.withLock { $0.subscriptions } },
+      until: { snapshot in
+        snapshot.contains { $0.target == "review-threads" && $0.args == ["/repo", "head"] }
+      })
     // When
     UserDefaults.standard.set("branch-base", forKey: "diffBase")
     // Then
-    try await eventually {
-      http.state.withLock {
-        $0.subscriptions.contains {
+    try await eventually(
+      { http.state.withLock { $0.subscriptions } },
+      until: { snapshot in
+        snapshot.contains {
           $0.target == "review-threads" && $0.args == ["/repo", "branch-base"]
         }
-      }
-    }
+      })
     host.close()
     await model.stop()
   }
@@ -229,9 +249,11 @@ final class ThreadPanelViewTests: IntegrationTestCase {
     let http = TestHTTPClient()
     let model = try await testModel(http)
     let host = await ViewHarness(AnyView(ThreadPanelView(model: model, worktree: "/repo")))
-    try await eventually {
-      http.state.withLock { $0.subscriptions.contains { $0.target == "review-threads" } }
-    }
+    try await eventually(
+      { http.state.withLock { $0.subscriptions } },
+      until: { snapshot in
+        snapshot.contains { $0.target == "review-threads" && $0.args == ["/repo", "head"] }
+      })
     var payload = Releash_Client_V1_StatePayload()
     payload.threadExcerpts.items = [
       .with {
@@ -242,10 +264,12 @@ final class ThreadPanelViewTests: IntegrationTestCase {
     // When
     try http.publish(payload, target: "review-threads", args: ["/repo", "head"])
     // Then
-    try await eventuallyView(host) { host.element("thread-diff-error:broken") != nil }
-    XCTAssertTrue(host.texts().contains("差分を読めません: read failed"))
-    XCTAssertNotNil(host.element("thread-body:broken"))
-    XCTAssertNil(host.element("thread-diff:broken"))
+    try await eventuallyView(host) {
+      host.element("thread-diff-error:broken") != nil
+        && host.texts().contains("差分を読めません: read failed")
+        && host.element("thread-body:broken") != nil
+        && host.element("thread-diff:broken") == nil
+    }
     host.close()
     await model.stop()
   }
@@ -256,19 +280,25 @@ final class ThreadPanelViewTests: IntegrationTestCase {
     let model = try await testModel(http)
     let host = await ViewHarness(
       AnyView(ThreadPanelView(model: model, worktree: "/repo")))
-    try await eventually {
-      http.state.withLock {
-        $0.subscriptions.contains { $0.target == "review-threads" && $0.args == ["/repo", "head"] }
-      }
-    }
+    let observed = try await eventually(
+      {
+        http.state.withLock { state in
+          state.subscriptions.first {
+            $0.target == "review-threads" && $0.args == ["/repo", "head"]
+          }
+        }
+      }, until: { $0 != nil })
+    let subscription = try XCTUnwrap(observed)
     var thread = testReviewThread("created")
     var payload = Releash_Client_V1_StatePayload()
     payload.threadExcerpts = testThreadExcerpts([thread])
     // When
     try http.publish(payload, target: "review-threads", args: ["/repo", "head"])
     // Then
-    try await eventuallyView(host) { host.element("thread:created") != nil }
-    XCTAssertTrue(host.texts().contains("未解決 1 · 解決済み 0"))
+    try await eventuallyView(host) {
+      host.element("thread:created") != nil
+        && host.texts().contains("未解決 1 · 解決済み 0")
+    }
     // When
     var reply = thread.comments.items[0]
     reply.id = "reply"
@@ -277,41 +307,45 @@ final class ThreadPanelViewTests: IntegrationTestCase {
     payload.threadExcerpts = testThreadExcerpts([thread])
     try http.publish(payload, target: "review-threads", args: ["/repo", "head"])
     // Then
-    try await eventuallyView(host) { host.texts().contains("返信本文") }
-    XCTAssertNotNil(host.element("thread-comment:reply"))
+    try await eventuallyView(host) {
+      host.texts().contains("返信本文")
+        && host.element("thread-comment:reply") != nil
+    }
     // When
     thread.state.value = .resolved
     payload.threadExcerpts = testThreadExcerpts([thread])
     try http.publish(payload, target: "review-threads", args: ["/repo", "head"])
     // Then
-    try await eventuallyView(host) { host.element("thread-resolved:created") != nil }
-    XCTAssertTrue(host.texts().contains("未解決 0 · 解決済み 1"))
-    XCTAssertNil(host.element("thread-reply-content:created"))
-    XCTAssertNil(host.element("thread-body:created"))
+    try await eventuallyView(host) {
+      host.element("thread-resolved:created") != nil
+        && host.texts().contains("未解決 0 · 解決済み 1")
+        && host.element("thread-reply-content:created") == nil
+        && host.element("thread-body:created") == nil
+    }
     // When
     payload.threadExcerpts = testThreadExcerpts([])
     try http.publish(payload, target: "review-threads", args: ["/repo", "head"])
     // Then
     try await eventuallyView(host) { host.element("thread:created") == nil }
-    let subscription = try XCTUnwrap(
-      http.state.withLock { $0.subscriptions.first { $0.target == "review-threads" } })
     let hostingView = try XCTUnwrap(host.window.contentView as? NSHostingView<AnyView>)
     // When
     hostingView.rootView = AnyView(EmptyView())
     // Then
-    try await eventually {
-      http.requests("StopStateSubscription").contains {
-        (try? Releash_Client_V1_StopStateSubscriptionRequest(serializedBytes: $0.message ?? Data())
+    try await eventually(
+      { http.requests("StopStateSubscription") },
+      until: { observed in
+        observed.contains {
+          (try? Releash_Client_V1_StopStateSubscriptionRequest(
+            serializedBytes: $0.message ?? Data()
+          )
           .subscriptionID) == subscription.subscriptionID
-      }
-    }
+        }
+      })
     host.close()
     await model.stop()
   }
 
-  @MainActor func test_実行木購読_生きている送り先が無くなると送信できない() async throws {
-    // Given
-    let http = TestHTTPClient()
+  private func threadDestination() -> Releash_Client_V1_WorkspaceRepositoryList {
     var node = Releash_Client_V1_WorkspaceTreeItem()
     node.node.id = "node"
     node.node.sessionID = "agent"
@@ -322,6 +356,43 @@ final class ThreadPanelViewTests: IntegrationTestCase {
     tree.snapshot.nodes.items = [node]
     var repo = Releash_Client_V1_WorkspaceRepositoryList()
     repo.worktrees.items = [tree]
+    return repo
+  }
+
+  @MainActor func test_送信_選択したthreadを指定したsessionへ送る() async throws {
+    // Given
+    let http = TestHTTPClient()
+    let repo = threadDestination()
+    http.state.withLock {
+      $0.repositories = [repo]
+      $0.reviewThreads["/repo"] = .with { $0.items = [testReviewThread("thread")] }
+    }
+    let model = try await testModel(http)
+    let host = await ViewHarness(AnyView(ThreadPanelView(model: model, worktree: "/repo")))
+    try await eventuallyView(host) { host.element("thread-check:thread") != nil }
+    // When
+    try await host.press("thread-check:thread")
+    // Then
+    try await eventuallyView(host) { host.element("thread-send")?.enabled == true }
+    try await host.menu("thread-send", selection: ["Session"])
+    let sendThreadsToSessionRequests = try await eventually(
+      {
+        http.requests("SendThreadsToSession")
+      }, until: { !$0.isEmpty })
+    let request = try Releash_Client_V1_SendThreadsToSessionRequest(
+      serializedBytes: XCTUnwrap(sendThreadsToSessionRequests.first?.message))
+    XCTAssertEqual(request.threadIds.items, ["thread"])
+    XCTAssertEqual(request.agentSessionID, "agent")
+    host.close()
+    await model.stop()
+  }
+
+  @MainActor func test_実行木購読_生きている送り先が無くなると送信できない() async throws {
+    // Given
+    let http = TestHTTPClient()
+    var repo = threadDestination()
+    var tree = try XCTUnwrap(repo.worktrees.items.first)
+    var node = try XCTUnwrap(tree.snapshot.nodes.items.first)
     http.state.withLock {
       $0.repositories = [repo]
       $0.reviewThreads["/repo"] = .with { $0.items = [testReviewThread("thread")] }
@@ -352,8 +423,15 @@ final class ThreadPanelViewTests: IntegrationTestCase {
     payload.workspaces.repositories.items = [repo]
     try http.publish(payload, target: "workspaces")
     // Then
-    try await eventuallyView(host) { host.element("thread-send")?.enabled == true }
-    XCTAssertFalse(http.state.withLock { $0.subscriptions.contains { $0.target == "session-tab" } })
+    try await eventuallyView(
+      host,
+      reading: {
+        http.state.withLock { $0.subscriptions.map { (target: $0.target, args: $0.args) } }
+      },
+      until: { observed in
+        host.element("thread-send")?.enabled == true
+          && !observed.contains(where: { $0.target == "session-tab" })
+      })
     // When
     payload.workspaces.repositories.items = []
     try http.publish(payload, target: "workspaces")

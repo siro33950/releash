@@ -175,10 +175,9 @@ mod execution_tree_gc_tests {
         // Then
         assert!(errors.stopped.is_none());
         assert_eq!(errors.report.errors, 2);
-        assert_eq!(
-            *trees.archives.lock().unwrap(),
-            ["2-fail", "4-removed", "5-legacy", "8-removed"]
-        );
+        let mut archives = trees.archives.lock().unwrap().clone();
+        archives.sort();
+        assert_eq!(archives, ["2-fail", "4-removed", "5-legacy", "8-removed"]);
         assert_eq!(
             *trees.pages.lock().unwrap(),
             [
@@ -341,77 +340,56 @@ mod workspace_state_gc_tests {
         })
     }
     #[tokio::test]
-    async fn test_ui状態gc_候補読取後に作成されたworktreeの状態は無効化しない() {
-        use crate::domain::workspace_state::WorkspaceStateRepository;
+    async fn test_ui状態gc_候補読取後の追加と両時点の実行中と現存を守り削除済みだけ無効化する() {
         // Given
-        let states = States {
-            scanned: Default::default(),
-            fail_inventory: false,
-            fail_invalidation: false,
-            invalidated: Mutex::default(),
-            added: Mutex::default(),
-        };
-        let inventory = WorkspaceStateCandidates::from(states.states().await);
-        states.added.lock().unwrap().push("new-worktree".into());
-        let request = plan(false, true).request;
-        let runtime = RuntimeProtection::complete(worktrees(&["newly-active"]));
-        let mut report = GcResult::default();
-        // When
-        sweep_workspace_states(
-            &plan_startup_gc(request),
-            &runtime,
-            &states,
-            inventory,
-            &mut report,
-        )
-        .await;
-        // Then
-        assert!(states
-            .states()
-            .await
-            .unwrap()
-            .iter()
-            .any(|(key, _)| key == &WorkspaceStateKey::for_test("new-worktree")));
-        assert_eq!(
-            *states.invalidated.lock().unwrap(),
-            [WorkspaceStateKey::for_test("removed")]
-        );
+        use crate::domain::workspace_state::WorkspaceStateRepository;
+        for added in [false, true] {
+            let states = States {
+                scanned: Default::default(),
+                fail_inventory: false,
+                fail_invalidation: false,
+                invalidated: Mutex::default(),
+                added: Mutex::default(),
+            };
+            let inventory = WorkspaceStateCandidates::from(states.states().await);
+            if added {
+                states.added.lock().unwrap().push("new-worktree".into());
+            }
+            let runtime = RuntimeProtection::complete(worktrees(&["newly-active"]));
+            // When
+            let mut report = GcResult::default();
+
+            sweep_workspace_states(
+                &plan(false, true),
+                &runtime,
+                &states,
+                inventory,
+                &mut report,
+            )
+            .await;
+
+            // Then
+            assert_eq!(
+                states
+                    .states()
+                    .await
+                    .unwrap()
+                    .iter()
+                    .any(|(key, _)| key == &WorkspaceStateKey::for_test("new-worktree")),
+                added
+            );
+            assert_eq!(
+                *states.invalidated.lock().unwrap(),
+                [WorkspaceStateKey::for_test("removed")]
+            );
+            assert_eq!(
+                report.report.categories[&GcCategory::DeletedWorkspace].deleted,
+                1
+            );
+            assert_eq!(report.report.errors, 0);
+        }
     }
 
-    #[tokio::test]
-    async fn test_ui状態gc_現存と両時点の実行中を守り削除済みだけ無効化する() {
-        // Given
-        let states = States {
-            scanned: Default::default(),
-            fail_inventory: false,
-            fail_invalidation: false,
-            invalidated: Mutex::default(),
-            added: Mutex::default(),
-        };
-        let runtime = RuntimeProtection::complete(worktrees(&["newly-active"]));
-        let mut report = GcResult::default();
-        // When
-        sweep_workspace_states(
-            &plan(false, true),
-            &runtime,
-            &states,
-            WorkspaceStateCandidates::from(
-                crate::domain::workspace_state::WorkspaceStateRepository::states(&states).await,
-            ),
-            &mut report,
-        )
-        .await;
-        // Then
-        assert_eq!(
-            *states.invalidated.lock().unwrap(),
-            [WorkspaceStateKey::for_test("removed")]
-        );
-        assert_eq!(
-            report.report.categories[&GcCategory::DeletedWorkspace].deleted,
-            1
-        );
-        assert_eq!(report.report.errors, 0);
-    }
     #[tokio::test]
     async fn test_ui状態gc_未解決と不完全な保護は処理せず読取と無効化の失敗を報告する() {
         for (
@@ -626,7 +604,9 @@ mod workspace_state_gc_tests {
             Ok(true)
         }
         fn recursive_size(&self, _: &Path) -> Result<u64, GcFileSystemError> {
-            assert!(!self.panic_on_measure, "sweep failed");
+            if self.panic_on_measure {
+                std::panic::resume_unwind(Box::new("sweep failed"));
+            }
             Ok(10)
         }
     }
@@ -658,7 +638,9 @@ mod workspace_state_gc_tests {
         .await;
         // Then
         assert!(report.stopped.is_none());
-        assert_eq!(*trees.archived.lock().unwrap(), ["ok", "fail"]);
+        let mut archived = trees.archived.into_inner().unwrap();
+        archived.sort();
+        assert_eq!(archived, ["fail", "ok"]);
         assert_eq!(
             *states.invalidated.lock().unwrap(),
             [WorkspaceStateKey::for_test("removed")]
@@ -713,9 +695,9 @@ mod workspace_state_gc_tests {
             matches!(&failure.stopped, Some(GcStopCause::ExecutionTrees(crate::domain::workflow::WorkflowError::Technical(crate::domain::workflow::WorkflowTechnicalFailure::Failure(error)))) if error.message == "next page failed" && error.nature == crate::domain::failure::TechnicalFailureNature::Transient)
         );
         assert_eq!(failure.report.errors, 2);
-        assert!(
-            matches!(&failure.notices[..], [GcNotice::ArchiveFailed { execution_id, error }, GcNotice::RepositoryRecordFailed { execution_id: owner, error: owner_error }] if execution_id == "fail" && error.to_string().contains("archive failed") && owner == "record-fail" && owner_error.to_string().contains("record failed"))
-        );
+        assert_eq!(failure.notices.len(), 2);
+        assert!(failure.notices.iter().any(|notice| matches!(notice, GcNotice::ArchiveFailed { execution_id, error } if execution_id == "fail" && error.to_string().contains("archive failed"))));
+        assert!(failure.notices.iter().any(|notice| matches!(notice, GcNotice::RepositoryRecordFailed { execution_id, error } if execution_id == "record-fail" && error.to_string().contains("record failed"))));
         assert!(states.invalidated.lock().unwrap().is_empty());
         assert!(files.removed.lock().unwrap().is_empty());
     }
@@ -750,9 +732,12 @@ mod workspace_state_gc_tests {
         assert_eq!(result.report.errors, 2);
         assert_eq!(result.report.total_files, 1);
         assert_eq!(result.report.total_bytes, 10);
-        assert!(
-            matches!(result.notices.as_slice(), [GcNotice::ArchiveFailed { .. }, GcNotice::WorkspaceInventoryFailed(WorkspaceStateError::Technical(error))] if error.message == "inventory failed")
-        );
+        assert_eq!(result.notices.len(), 2);
+        assert!(result
+            .notices
+            .iter()
+            .any(|notice| matches!(notice, GcNotice::ArchiveFailed { .. })));
+        assert!(result.notices.iter().any(|notice| matches!(notice, GcNotice::WorkspaceInventoryFailed(WorkspaceStateError::Technical(error)) if error.message == "inventory failed")));
         assert!(states.invalidated.lock().unwrap().is_empty());
         assert_eq!(
             *files.removed.lock().unwrap(),
@@ -795,18 +780,18 @@ mod workspace_state_gc_tests {
             assert!(states.invalidated.lock().unwrap().is_empty());
             assert_eq!(result.report.total_files, 1);
             assert_eq!(result.report.total_bytes, 10);
+            assert!(result
+                .notices
+                .iter()
+                .any(|notice| matches!(notice, GcNotice::ArchiveFailed { .. })));
             if fail_on == 1 {
-                assert!(
-                    matches!(&result.notices[1], GcNotice::CanonicalProtectionFailed { error } if error.contains("owners unavailable"))
-                );
-                assert!(matches!(
-                    &result.notices[2],
+                assert!(result.notices.iter().any(|notice| matches!(notice, GcNotice::CanonicalProtectionFailed { error } if error.contains("owners unavailable"))));
+                assert!(result.notices.iter().any(|notice| matches!(
+                    notice,
                     GcNotice::RulesSkipped(GcSkipReason::RuntimeProtectionIncomplete)
-                ));
+                )));
             } else {
-                assert!(
-                    matches!(&result.notices[1], GcNotice::CanonicalRevalidationFailed { error } if error.contains("owners unavailable"))
-                );
+                assert!(result.notices.iter().any(|notice| matches!(notice, GcNotice::CanonicalRevalidationFailed { error } if error.contains("owners unavailable"))));
             }
         }
     }

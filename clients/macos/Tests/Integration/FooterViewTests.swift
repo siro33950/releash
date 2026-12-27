@@ -15,7 +15,8 @@ import XCTest
       contentRect: NSRect(x: 0, y: 0, width: 1600, height: 80),
       styleMask: [.titled], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
-    window.contentView = NSHostingView(rootView: FooterView(model: model))
+    window.contentView = NSHostingView(
+      rootView: FooterView(model: model))
     orderOffscreen(window)
     let result = await Task.detached {
       let application = AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier)
@@ -80,11 +81,12 @@ final class FooterViewTests: IntegrationTestCase {
       model.providerUsage = [usage(plan: plan)]
       let footer = await FooterHarness(model)
       defer { footer.close() }
-      try await eventually { footer.provider("claude") != nil }
-      XCTAssertTrue(try XCTUnwrap(footer.provider("claude")).accessibilityPerformPress?() == true)
-      try await eventually { footer.texts().contains("5h: resetまで2時間0分") }
-      XCTAssertTrue(footer.texts().contains("wk: resetまで7時間0分"), "\(footer.texts())")
-      XCTAssertEqual(footer.texts().contains("test-plan"), plan != nil)
+      let provider = try await eventually({ footer.provider("claude") }, until: { $0 != nil })
+      XCTAssertTrue(try XCTUnwrap(provider).accessibilityPerformPress?() == true)
+      let texts = try await eventually(
+        { footer.texts() },
+        until: { $0.contains("5h: resetまで2時間0分") && $0.contains("wk: resetまで7時間0分") })
+      XCTAssertEqual(texts.contains("test-plan"), plan != nil)
     }
   }
 
@@ -96,18 +98,23 @@ final class FooterViewTests: IntegrationTestCase {
     model.hookHealth.warnings.items = [warning]
     let footer = await FooterHarness(model)
     defer { footer.close() }
-    try await eventually { footer.provider("codex") != nil }
-    XCTAssertNil(footer.provider("claude"))
-    let provider = try XCTUnwrap(footer.provider("codex"))
+    let (codex, claude) = try await eventually(
+      { (footer.provider("codex"), footer.provider("claude")) }, until: { $0.0 != nil })
+    XCTAssertNil(claude)
+    let provider = try XCTUnwrap(codex)
     XCTAssertTrue(provider.accessibilityLabel?()?.contains("hook警告") == true)
     XCTAssertTrue(provider.accessibilityPerformPress?() == true)
-    try await eventually { footer.texts().contains("codex hook warning") }
+    try await eventually({ footer.texts() }, until: { $0.contains("codex hook warning") })
   }
 
   @MainActor func testProvidersWithoutUsageOrHookWarningsAreHidden() async throws {
-    let footer = await FooterHarness(AppModel())
+    let model = AppModel()
+    model.daemonInfo = .init()
+    let footer = await FooterHarness(model)
     defer { footer.close() }
-    await Task.yield()
+    try await eventually(
+      { footer.elements().compactMap { $0.accessibilityIdentifier?() } },
+      until: { $0.contains("footer-server") })
     XCTAssertNil(footer.provider("claude"))
     XCTAssertNil(footer.provider("codex"))
   }
@@ -120,13 +127,17 @@ final class FooterViewTests: IntegrationTestCase {
       if subscription { model.hookSubscriptionFailure = "subscription failure" }
       let footer = await FooterHarness(model)
       defer { footer.close() }
-      try await eventually {
-        footer.elements().contains { $0.accessibilityLabel?() == "hookの状態を確認できません" }
-      }
+      let (warnings, claude, codex) = try await eventually(
+        {
+          (
+            footer.elements().filter { $0.accessibilityLabel?() == "hookの状態を確認できません" }.count,
+            footer.provider("claude"), footer.provider("codex")
+          )
+        }, until: { $0.0 > 0 })
       XCTAssertEqual(
-        footer.elements().filter { $0.accessibilityLabel?() == "hookの状態を確認できません" }.count, 1)
-      XCTAssertNil(footer.provider("claude"))
-      XCTAssertNil(footer.provider("codex"))
+        warnings, 1)
+      XCTAssertNil(claude)
+      XCTAssertNil(codex)
     }
   }
 
@@ -138,12 +149,12 @@ final class FooterViewTests: IntegrationTestCase {
     model.releaseCompatibility = "compatible"
     let footer = await FooterHarness(model)
     defer { footer.close() }
-    try await eventually {
-      footer.elements().contains { $0.accessibilityIdentifier?() == "footer-server" }
-    }
-    let server = try XCTUnwrap(
-      footer.elements().first { $0.accessibilityIdentifier?() == "footer-server" })
-    let label = try XCTUnwrap(server.accessibilityLabel?())
+    let observedLabel = try await eventually(
+      {
+        footer.elements().first { $0.accessibilityIdentifier?() == "footer-server" }?
+          .accessibilityLabel?()
+      }, until: { $0 != nil })
+    let label = try XCTUnwrap(observedLabel)
     XCTAssertTrue(label.contains("v0.4.20"), label)
     XCTAssertTrue(label.contains("serving"), label)
     XCTAssertTrue(label.contains("compatible"), label)
@@ -159,10 +170,10 @@ final class FooterViewTests: IntegrationTestCase {
       model.releaseCompatibility = compatibility
       let footer = await FooterHarness(model)
       defer { footer.close() }
-      try await eventually { footer.texts().contains(guidance) }
+      let texts = try await eventually({ footer.texts() }, until: { $0.contains(guidance) })
 
       XCTAssertFalse(
-        footer.texts().contains(compatibility == "server_older" ? "クライアントが古いです" : "再起動で更新できます"))
+        texts.contains(compatibility == "server_older" ? "クライアントが古いです" : "再起動で更新できます"))
     }
   }
 }

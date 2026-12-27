@@ -23,7 +23,7 @@ fn test_席数_全体64をsharesの比で切り上げて配る() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_受理_席が空いていれば待たずに通し解放で戻る() {
     // Given
     let limits = limits();
@@ -35,38 +35,33 @@ async fn test_受理_席が空いていれば待たずに通し解放で戻る()
     assert_eq!(limits.available("interactive"), 11);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_待ち行列_席が埋まると待ち空いたら通す() {
     // Given
-    let limits = Arc::new(PriorityLimits::new(1, &[("only", 1)], 50));
+    let limits = PriorityLimits::new(1, &[("only", 1)], 50);
     let held = limits.admit("only", None).await.unwrap();
-    let waiting = {
-        let limits = limits.clone();
-        tokio::spawn(async move { limits.admit("only", None).await.map(|_| ()) })
-    };
-    tokio::task::yield_now().await;
-    assert!(!waiting.is_finished());
+    let mut waiting = Box::pin(limits.admit("only", None));
+    assert!(futures_util::poll!(&mut waiting).is_pending());
     assert_eq!(limits.queue_length("only"), 49);
     // When
     drop(held);
     // Then
-    assert_eq!(waiting.await.unwrap(), Ok(()));
+    drop(waiting.await.unwrap());
     assert_eq!(limits.queue_length("only"), 50);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_拒否_待ち行列が上限に達すると即拒否する() {
     // Given
-    let limits = Arc::new(PriorityLimits::new(1, &[("only", 1)], 2));
+    let limits = PriorityLimits::new(1, &[("only", 1)], 2);
     let _held = limits.admit("only", None).await.unwrap();
-    let mut queued = Vec::new();
-    for _ in 0..2 {
-        let limits = limits.clone();
-        queued.push(tokio::spawn(
-            async move { limits.admit("only", None).await },
-        ));
+    let mut queued = [
+        Box::pin(limits.admit("only", None)),
+        Box::pin(limits.admit("only", None)),
+    ];
+    for waiting in &mut queued {
+        assert!(futures_util::poll!(waiting).is_pending());
     }
-    tokio::task::yield_now().await;
     // When
     let rejected = limits.admit("only", None).await.unwrap_err();
     // Then
@@ -78,9 +73,6 @@ async fn test_拒否_待ち行列が上限に達すると即拒否する() {
         }
     );
     assert_eq!(rejected.to_string(), "only requests rejected: queue_full");
-    for task in queued {
-        task.abort();
-    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -88,7 +80,7 @@ async fn test_拒否_残り期限の4分の1を待っても空かなければ拒
     // Given
     let limits = PriorityLimits::new(1, &[("only", 1)], 50);
     let _held = limits.admit("only", None).await.unwrap();
-    let deadline = Instant::now() + Duration::from_secs(120);
+    let deadline = tokio::time::Instant::now().into_std() + Duration::from_secs(120);
     // When
     let started = tokio::time::Instant::now();
     let rejected = limits.admit("only", Some(deadline)).await.unwrap_err();
@@ -111,7 +103,7 @@ async fn test_拒否_期限が無ければ最大60秒待つ() {
     assert_eq!(started.elapsed(), Duration::from_secs(60));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_優先度_段が違えば互いの枠に影響しない() {
     // Given
     let limits = PriorityLimits::new(2, &[("a", 1), ("b", 1)], 0);

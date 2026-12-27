@@ -1,14 +1,17 @@
 use super::*;
 
 #[test]
-fn parse_open_prs_valid_json() {
+fn test_pr一覧_ブランチごとに番号とurlを読み取る() {
+    // Given
     let json = r#"[
             {"headRefName":"feat/login","number":42,"url":"https://github.com/owner/repo/pull/42"},
             {"headRefName":"fix/typo","number":7,"url":"https://github.com/owner/repo/pull/7"}
         ]"#;
 
+    // When
     let map = parse_gh_pr_list_output(json, PrState::Open).unwrap();
 
+    // Then
     assert_eq!(map.len(), 2);
     let pr = &map
         .iter()
@@ -20,23 +23,31 @@ fn parse_open_prs_valid_json() {
 }
 
 #[test]
-fn parse_open_prs_empty_array() {
+fn test_pr一覧_空配列なら空を返す() {
+    // Given — 空の配列
+    // When
     let map = parse_gh_pr_list_output("[]", PrState::Open).unwrap();
 
+    // Then
     assert!(map.is_empty());
 }
 
 #[test]
-fn parse_open_prs_invalid_json() {
+fn test_pr一覧_不正なjsonを拒否する() {
+    // Given — 不正なJSON
+    // When / Then
     assert!(parse_gh_pr_list_output("not json", PrState::Open).is_err());
 }
 
 #[test]
-fn parse_open_prs_missing_fields() {
+fn test_pr一覧_必須項目のない行を除く() {
+    // Given
     let json = r#"[{"headRefName":"feat/x"}]"#;
 
+    // When
     let map = parse_gh_pr_list_output(json, PrState::Open).unwrap();
 
+    // Then
     assert!(map.is_empty());
 }
 
@@ -53,7 +64,7 @@ fn test_pr状態_draftと完了状態を保持する() {
 }
 
 #[test]
-fn parse_issue_list_valid_json() {
+fn test_issue一覧_題とラベルと担当者を読み取る() {
     // Given
     let json = serde_json::json!([
         {
@@ -103,7 +114,7 @@ fn parse_issue_list_valid_json() {
 }
 
 #[test]
-fn parse_issue_list_empty_array() {
+fn test_issue一覧_空のページを読み取る() {
     // Given
     let json = r#"{"has_more":false,"issues":[]}"#;
     // When
@@ -113,7 +124,7 @@ fn parse_issue_list_empty_array() {
 }
 
 #[test]
-fn parse_issue_list_invalid_json() {
+fn test_issue一覧_不正なjsonを拒否する() {
     // Given
     let json = "not json";
     // When
@@ -123,7 +134,7 @@ fn parse_issue_list_invalid_json() {
 }
 
 #[test]
-fn parse_issue_list_missing_optional_fields() {
+fn test_issue一覧_任意項目の省略時は空で補う() {
     // Given
     let json = serde_json::json!([
         {
@@ -154,7 +165,7 @@ fn parse_issue_list_missing_optional_fields() {
 }
 
 #[test]
-fn parse_issue_list_real_gh_output() {
+fn test_issue一覧_追加の属性とマイルストーンの有無を読み取る() {
     // Given
     let json = serde_json::json!([
             {
@@ -205,7 +216,7 @@ fn parse_issue_list_real_gh_output() {
 }
 
 #[test]
-fn list_issue_parse_empty_log_message_omits_raw_payload() {
+fn test_issue一覧_解析失敗に出力の長さだけを含めて内容を伏せる() {
     // Given
     let stdout = serde_json::json!({
         "title": "Sensitive title",
@@ -230,77 +241,48 @@ mod cancellation_contract {
     use crate::usecase::git_host::test_helpers::FakePrCache;
     use std::sync::Arc;
     #[tokio::test]
-    async fn test_github検出_停止時に既定pr状態を保存しない() {
-        // Given
-        use crate::common::operation_context::{OperationContext, OperationStopped};
-        let pr_cache = Arc::new(FakePrCache::default());
-        let host = Arc::new(super::GitHubGitHostGateway::default());
-        let uc = GitHostUsecase::new(host.clone(), pr_cache.clone());
-        let token = tokio_util::sync::CancellationToken::new();
-        token.cancel();
-        let context = OperationContext::new(None, Arc::new(token));
-        // When
-        let (pr, issues) = crate::common::operation_context::scope(context, async {
-            (
-                uc.refresh_pr_status("/missing").await,
-                host.list_open_issues(
-                    "/missing",
-                    &IssueCriteria::default(),
-                    std::num::NonZeroUsize::MIN,
-                )
-                .await,
-            )
-        })
-        .await;
-        // Then
-        assert!(
-            matches!(pr, Err(GitHostError::Technical(error)) if error == OperationStopped::Cancelled.into())
-        );
-        assert!(
-            matches!(issues, Err(GitHostError::Technical(error)) if error == OperationStopped::Cancelled.into())
-        );
-        assert!(pr_cache.stored_values().is_empty());
-    }
-
-    #[tokio::test]
-    async fn test_github検出_期限切れ時に既定pr状態を保存しない() {
-        // Given
+    async fn test_github検出_取消と期限切れで既定のpr状態を保存しない() {
         use crate::common::operation_context::{Deadline, OperationContext, OperationStopped};
-        let pr_cache = Arc::new(FakePrCache::default());
-        let host = Arc::new(super::GitHubGitHostGateway::default());
-        let uc = GitHostUsecase::new(host.clone(), pr_cache.clone());
-        let token = tokio_util::sync::CancellationToken::new();
-        token.cancel();
-        let context = OperationContext::new(
-            Some(Deadline::new(std::time::Instant::now())),
-            Arc::new(token),
-        );
-        // When
-        let (pr, issues) = crate::common::operation_context::scope(context, async {
+        for (deadline, expected) in [
+            (None, OperationStopped::Cancelled),
             (
-                uc.refresh_pr_status("/missing").await,
-                host.list_open_issues(
-                    "/missing",
-                    &IssueCriteria::default(),
-                    std::num::NonZeroUsize::MIN,
+                Some(Deadline::new(std::time::Instant::now())),
+                OperationStopped::Expired,
+            ),
+        ] {
+            // Given
+            let pr_cache = Arc::new(FakePrCache::default());
+            let host = Arc::new(super::GitHubGitHostGateway::default());
+            let uc = GitHostUsecase::new(host.clone(), pr_cache.clone());
+            let token = tokio_util::sync::CancellationToken::new();
+            token.cancel();
+            let context = OperationContext::new(deadline, Arc::new(token));
+            // When
+            let (pr, issues) = crate::common::operation_context::scope(context, async {
+                (
+                    uc.refresh_pr_status("/missing").await,
+                    host.list_open_issues(
+                        "/missing",
+                        &IssueCriteria::default(),
+                        std::num::NonZeroUsize::MIN,
+                    )
+                    .await,
                 )
-                .await,
-            )
-        })
-        .await;
-        // Then
-        assert!(
-            matches!(pr, Err(GitHostError::Technical(error)) if error == OperationStopped::Expired.into())
-        );
-        assert!(
-            matches!(issues, Err(GitHostError::Technical(error)) if error == OperationStopped::Expired.into())
-        );
-        assert!(pr_cache.stored_values().is_empty());
+            })
+            .await;
+            // Then
+            assert!(matches!(pr, Err(GitHostError::Technical(error)) if error == expected.into()));
+            assert!(
+                matches!(issues, Err(GitHostError::Technical(error)) if error == expected.into())
+            );
+            assert!(pr_cache.stored_values().is_empty());
+        }
     }
 }
 
 #[tokio::test]
 async fn test_pr取得_状態ごとに百件を取得し全件を順序どおり渡す() {
+    // Given
     struct Runner(parking_lot::Mutex<Vec<Vec<String>>>);
     #[async_trait::async_trait]
     impl GhCommandRunner for Runner {
@@ -323,10 +305,14 @@ async fn test_pr取得_状態ごとに百件を取得し全件を順序どおり
     }
     let runner = Arc::new(Runner(Default::default()));
     let gateway = GitHubGitHostGateway::with_runner(runner.clone());
+    // When
     let status = gateway.fetch_github_prs("/repo").await.unwrap();
+    let mut calls = runner.0.lock().clone();
+    calls.sort();
+    // Then
     assert_eq!(
-        *runner.0.lock(),
-        ["open", "merged", "closed"].map(|state| vec![
+        calls,
+        ["closed", "merged", "open"].map(|state| vec![
             "pr",
             "list",
             "--state",

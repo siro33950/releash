@@ -170,7 +170,8 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn approve_workspace_node_resolves_target_and_executes_one_workflow_command() {
+    async fn test_承認_対象を解決して一度だけ承認する() {
+        // Given
         let resolver = Arc::new(FakeWorkspaceNodeActionResolver::approval(
             WorkspaceNodeApprovalTarget {
                 execution_id: "execution-1".to_string(),
@@ -183,6 +184,7 @@ pub(crate) mod tests {
         let usecase =
             WorkspaceNodeCommandUsecase::new(resolver.clone(), workflows.clone(), renames);
 
+        // When
         usecase
             .approve_workspace_node(ApproveWorkspaceNodeCommand {
                 worktree_path: "/repo".to_string(),
@@ -191,6 +193,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
 
+        // Then
         assert_eq!(
             *resolver.requests.lock().unwrap(),
             vec![(
@@ -199,12 +202,21 @@ pub(crate) mod tests {
                 "opaque-node-id".to_string()
             )]
         );
-        assert_eq!(workflows.approvals.lock().unwrap().len(), 1);
+        let approvals = workflows.approvals.lock().unwrap();
+        assert_eq!(approvals.len(), 1);
+        assert_eq!(approvals[0].execution_id, "execution-1");
+        assert_eq!(approvals[0].node_name, "review");
+        assert_eq!(
+            approvals[0].node_execution_id.as_ref().unwrap().as_str(),
+            "node-execution-1"
+        );
+        assert_eq!(approvals[0].comment, None);
         assert!(workflows.retries.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
-    async fn retry_workspace_node_resolves_target_and_executes_one_workflow_command() {
+    async fn test_再試行_対象を解決して一度だけ再試行する() {
+        // Given
         let resolver = Arc::new(FakeWorkspaceNodeActionResolver::retry(
             WorkspaceNodeRetryTarget {
                 execution_id: "execution-1".to_string(),
@@ -216,6 +228,7 @@ pub(crate) mod tests {
         let usecase =
             WorkspaceNodeCommandUsecase::new(resolver.clone(), workflows.clone(), renames);
 
+        // When
         usecase
             .retry_workspace_node(RetryWorkspaceNodeCommand {
                 worktree_path: "/repo".to_string(),
@@ -224,6 +237,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
 
+        // Then
         assert_eq!(
             *resolver.requests.lock().unwrap(),
             vec![(
@@ -233,7 +247,10 @@ pub(crate) mod tests {
             )]
         );
         assert!(workflows.approvals.lock().unwrap().is_empty());
-        assert_eq!(workflows.retries.lock().unwrap().len(), 1);
+        let retries = workflows.retries.lock().unwrap();
+        assert_eq!(retries.len(), 1);
+        assert_eq!(retries[0].execution_id, "execution-1");
+        assert_eq!(retries[0].node_execution_id, "node-execution-1");
     }
 
     #[tokio::test]

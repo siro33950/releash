@@ -96,16 +96,21 @@ pub(crate) mod tests {
         reset_test_metrics();
     }
 
-    #[test]
-    fn first_repo_snapshot_ready_records_once_from_startup_origin() {
+    #[tokio::test(start_paused = true)]
+    async fn test_初回走査の計測_起動時点から最初の準備完了だけを記録する() {
+        // Given
+        let origin = tokio::time::Instant::now().into_std();
+        tokio::time::advance(Duration::from_millis(250)).await;
         let _guard = lock_test_telemetry();
         reset_test_metrics();
         set_active(true);
-        set_startup_origin(Instant::now() - Duration::from_millis(250));
+        set_startup_origin(origin);
+        // When
 
         record_first_repo_snapshot_ready();
         record_first_repo_snapshot_ready();
 
+        // Then
         let startup_records = records_named("releash.startup.duration_ms");
         assert_eq!(startup_records.len(), 1);
         assert!(has_attr(
@@ -113,7 +118,7 @@ pub(crate) mod tests {
             KEY_OPERATION,
             "startup.first_repo_snapshot_ready"
         ));
-        assert!(startup_records[0].value >= 250.0);
+        assert_eq!(startup_records[0].value, 250.0);
         assert!(first_repo_snapshot_recorded_for_tests());
         reset_test_metrics();
     }

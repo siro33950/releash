@@ -22,16 +22,18 @@ final class NodeInspectorTests: IntegrationTestCase {
     defer { host.close() }
     try await eventuallyView(host) {
       host.element("Retry")?.enabled == true
+        && host.texts().contains("Selected node failed")
+        && host.texts().contains("No Artifact")
+        && host.element("artifact-json") == nil
     }
-    XCTAssertTrue(host.texts().contains("Selected node failed"))
-    XCTAssertTrue(host.texts().contains("No Artifact"))
-    XCTAssertNil(host.element("artifact-json"))
     try await host.press("Retry")
-    try await eventually {
-      !http.requests("RetryWorkspaceNode").isEmpty
-    }
+    let retryRequests = try await eventually(
+      { http.requests("RetryWorkspaceNode") },
+      until: {
+        !$0.isEmpty
+      })
     let retry = try Releash_Client_V1_RetryWorkspaceNodeRequest(
-      serializedBytes: XCTUnwrap(http.requests("RetryWorkspaceNode").last?.message))
+      serializedBytes: XCTUnwrap(retryRequests.last?.message))
     XCTAssertEqual(retry.worktreePath, "/selected-worktree")
     XCTAssertEqual(retry.nodeID, "selected-child")
     detail.clearErrorReason()
@@ -41,8 +43,8 @@ final class NodeInspectorTests: IntegrationTestCase {
     try http.publish(payload, target: "node-detail")
     try await eventuallyView(host) {
       host.element("Retry")?.enabled == false
+        && !host.texts().contains("Selected node failed")
     }
-    XCTAssertFalse(host.texts().contains("Selected node failed"))
     await model.stop()
   }
 
@@ -64,12 +66,13 @@ final class NodeInspectorTests: IntegrationTestCase {
       ("sequence", "spec", "releash/isolated/spec · /isolated/spec"), ("fanout", "review", nil),
     ] {
       let host = await ViewHarness(NodeInspector(model: model, path: "/repo", nodeID: id))
-      try await eventuallyView(host) { host.texts().contains(title) }
-      XCTAssertTrue(host.texts().contains("Elapsed — · Active — · Token — · Cost —"))
-      XCTAssertEqual(host.element("Retry")?.enabled, false)
-      XCTAssertEqual(host.element("node-detail-worktree")?.value, worktree)
-      XCTAssertNil(host.element("node-detail-failure"))
-      XCTAssertTrue(host.texts().contains("No Artifact"))
+      try await eventuallyView(host) {
+        host.texts().contains(title)
+          && host.texts().contains("Elapsed — · Active — · Token — · Cost —")
+          && host.element("Retry")?.enabled == false
+          && host.element("node-detail-worktree")?.value == worktree
+          && host.element("node-detail-failure") == nil && host.texts().contains("No Artifact")
+      }
       host.close()
     }
     await model.stop()
@@ -98,16 +101,18 @@ final class NodeInspectorTests: IntegrationTestCase {
     let model = try await testModel(http)
     for (id, artifact) in [("first", "first artifact"), ("second", "second artifact")] {
       let host = await ViewHarness(AnyView(NodeInspector(model: model, path: "/repo", nodeID: id)))
-      try await eventuallyView(host) { host.texts().contains(artifact) }
-      XCTAssertTrue(host.texts().contains("Human session"))
-      XCTAssertTrue(host.texts().contains("model-1 · Elapsed — · Active — · Token — · Cost —"))
-      XCTAssertTrue(host.texts().contains("1 field"))
-      for column in ["FIELD", "TYPE", "VALUE", "string"] {
-        XCTAssertTrue(host.texts().contains(column), column)
+      try await eventuallyView(host) {
+        host.texts().contains(artifact)
+          && host.texts().contains("Human session")
+          && host.texts().contains("model-1 · Elapsed — · Active — · Token — · Cost —")
+          && host.texts().contains("1 field")
+          && ["FIELD", "TYPE", "VALUE", "string"].allSatisfy { host.texts().contains($0) }
       }
       try await host.press("artifact-json")
-      try await eventuallyView(host) { host.texts().contains("\"" + artifact + "\"") }
-      XCTAssertEqual(host.element("Retry")?.enabled, false)
+      try await eventuallyView(host) {
+        host.texts().contains("\"" + artifact + "\"")
+          && host.element("Retry")?.enabled == false
+      }
       let subscriptions = http.state.withLock { state in
         state.subscriptions.filter {
           ($0.target == "node-detail" && $0.args == ["/repo", id]) || $0.target == "node-artifact"
@@ -115,13 +120,17 @@ final class NodeInspectorTests: IntegrationTestCase {
       }
       let hostingView = try XCTUnwrap(host.window.contentView as? NSHostingView<AnyView>)
       hostingView.rootView = AnyView(EmptyView())
-      try await eventually {
-        let stopped = http.requests("StopStateSubscription").compactMap {
-          try? Releash_Client_V1_StopStateSubscriptionRequest(serializedBytes: $0.message ?? Data())
+      try await eventually(
+        { http.requests("StopStateSubscription") },
+        until: { observed in
+          let stopped = observed.compactMap {
+            try? Releash_Client_V1_StopStateSubscriptionRequest(
+              serializedBytes: $0.message ?? Data()
+            )
             .subscriptionID
-        }
-        return subscriptions.allSatisfy { stopped.contains($0) }
-      }
+          }
+          return subscriptions.allSatisfy { stopped.contains($0) }
+        })
       host.close()
     }
     let ids = http.state.withLock {

@@ -87,11 +87,16 @@ final class FileTabPaneTests: XCTestCase {
     selectedPane().action(send)
     // When
     selectedPane().action(send)
-    try await eventually { draft.sendingReplies.isEmpty }
-    // Then
-    XCTAssertEqual(http.requests("AppendReviewComment").count, 1)
-    let restored = selectedPane().bridgePayload(.init(), .init(), colorScheme: .light)
-    XCTAssertNil((try XCTUnwrap(restored["replies"] as? [String: String]))["t"])
+    let (_, observedRequests, replies) = try await eventually(
+      {
+        (
+          draft.sendingReplies, http.requests("AppendReviewComment").count,
+          selectedPane().bridgePayload(.init(), .init(), colorScheme: .light)["replies"]
+        )
+      },
+      until: { $0.0.isEmpty })
+    XCTAssertEqual(observedRequests, 1)
+    XCTAssertNil((try XCTUnwrap(replies as? [String: String]))["t"])
     await model.stop()
   }
 
@@ -123,10 +128,11 @@ final class FileTabPaneTests: XCTestCase {
     view.action(["kind": "reply", "id": "t", "content": "送信"]) { accepted = $0 }
     // When
     view.action(["kind": "editReply", "id": "t", "content": "次の返信"])
-    try await eventually { accepted != nil }
+    let (result, reply) = try await eventually(
+      { (accepted, view.draft.replies["t"]) }, until: { $0.0 != nil })
     // Then
-    XCTAssertEqual(accepted, true)
-    XCTAssertEqual(view.draft.replies["t"], "次の返信")
+    XCTAssertEqual(result, true)
+    XCTAssertEqual(reply, "次の返信")
     await model.stop()
   }
 
@@ -155,10 +161,11 @@ final class FileTabPaneTests: XCTestCase {
     http.state.withLock { $0.failedMethod = "ResolveReviewThread" }
     // When
     view.action(["kind": "resolve", "id": "thread"])
-    try await eventually { model.failure?.contains("ResolveReviewThread failed") == true }
+    let (_, expanded) = try await eventually(
+      { (model.failure, view.bridgePayload(.init(), .init(), colorScheme: .light)["expanded"]) },
+      until: { $0.0?.contains("ResolveReviewThread failed") == true })
     // Then
-    let payload = view.bridgePayload(.init(), .init(), colorScheme: .light)
-    XCTAssertEqual(payload["expanded"] as? [String], ["thread"])
+    XCTAssertEqual(expanded as? [String], ["thread"])
     await model.stop()
   }
 
@@ -183,29 +190,36 @@ final class FileTabPaneTests: XCTestCase {
     XCTAssertEqual(view.draft.side, .deletions)
     view.draft.content = "selected line"
     view.createThread()
-    try await eventually {
-      http.requests("CreateReviewThread").count == 1
-        && http.requests("ResolveReviewThread").count == 1
-        && http.requests("AppendReviewComment").count == 1
-        && http.requests("OpenInEditor").count == 1 && acceptedReplies == 1
-    }
+    let observed = try await eventually(
+      {
+        (
+          create: http.requests("CreateReviewThread"),
+          resolve: http.requests("ResolveReviewThread"),
+          reply: http.requests("AppendReviewComment"), open: http.requests("OpenInEditor"),
+          accepted: acceptedReplies, line: view.draft.line
+        )
+      },
+      until: { state in
+        state.line == nil && state.accepted == 1 && state.create.count == 1
+          && state.resolve.count == 1 && state.reply.count == 1 && state.open.count == 1
+      })
     let open = try Releash_Client_V1_OpenInEditorRequest(
-      serializedBytes: XCTUnwrap(http.requests("OpenInEditor").first?.message))
+      serializedBytes: XCTUnwrap(observed.open.first?.message))
     XCTAssertEqual(open.worktreePath, "/repo")
     XCTAssertEqual(open.file, "src/file.rs")
-    XCTAssertEqual(acceptedReplies, 1)
+    XCTAssertEqual(observed.accepted, 1)
     let reply = try Releash_Client_V1_AppendReviewCommentRequest(
-      serializedBytes: XCTUnwrap(http.requests("AppendReviewComment").first?.message))
+      serializedBytes: XCTUnwrap(observed.reply.first?.message))
     XCTAssertEqual(reply.worktreeName, "/repo")
     XCTAssertEqual(reply.threadID, "thread")
     XCTAssertEqual(reply.content, "reply body")
     let resolve = try Releash_Client_V1_ResolveReviewThreadRequest(
-      serializedBytes: XCTUnwrap(http.requests("ResolveReviewThread").first?.message))
+      serializedBytes: XCTUnwrap(observed.resolve.first?.message))
     XCTAssertEqual(resolve.threadID, "thread")
     XCTAssertEqual(resolve.worktreeName, "/repo")
     XCTAssertEqual(resolve.outcome, "resolved")
     let create = try Releash_Client_V1_CreateReviewThreadRequest(
-      serializedBytes: XCTUnwrap(http.requests("CreateReviewThread").first?.message))
+      serializedBytes: XCTUnwrap(observed.create.first?.message))
     XCTAssertEqual(create.worktreeName, "/repo")
     XCTAssertEqual(create.filePath, "src/file.rs")
     XCTAssertEqual(create.lineNumber, 2)
@@ -213,7 +227,7 @@ final class FileTabPaneTests: XCTestCase {
     XCTAssertEqual(create.content, "selected line")
     XCTAssertEqual(create.side.value, .deletions)
     XCTAssertEqual(create.endSide.value, .deletions)
-    XCTAssertNil(view.draft.line)
+    XCTAssertNil(observed.line)
     view.action([
       "kind": "select", "line": NSNumber(value: 4), "endLine": NSNumber(value: 4),
       "side": "additions", "endSide": "additions",
@@ -223,13 +237,15 @@ final class FileTabPaneTests: XCTestCase {
     XCTAssertEqual(view.draft.content, "")
     view.draft.content = "added line"
     view.createThread()
-    try await eventually {
-      http.requests("CreateReviewThread").count == 2 && view.draft.line == nil
-    }
+    let addedState = try await eventually(
+      { (http.requests("CreateReviewThread"), view.draft.line) },
+      until: {
+        $0.0.count == 2 && $0.1 == nil
+      })
     view.action(["kind": "select"])
     XCTAssertNil(view.draft.selection)
     let added = try Releash_Client_V1_CreateReviewThreadRequest(
-      serializedBytes: XCTUnwrap(http.requests("CreateReviewThread").last?.message))
+      serializedBytes: XCTUnwrap(addedState.0.last?.message))
     XCTAssertEqual(added.side.value, .additions)
     XCTAssertEqual(added.lineNumber, 4)
     http.state.withLock { $0.failedMethod = "AppendReviewComment" }
@@ -239,19 +255,26 @@ final class FileTabPaneTests: XCTestCase {
       replyResult = accepted
       if accepted { acceptedReplies += 1 }
     }
-    try await eventually { model.failure != nil }
-    XCTAssertTrue(try XCTUnwrap(model.failure).contains("AppendReviewComment failed"))
-    XCTAssertEqual(acceptedReplies, 1)
-    XCTAssertEqual(replyResult, false)
-    XCTAssertTrue(view.draft.sendingReplies.isEmpty)
-    XCTAssertEqual(view.draft.replies["thread"], "failure")
+    let (failure, acceptedCount, resultOnFailure, sendingEmpty, failedReply) = try await eventually(
+      {
+        (
+          model.failure, acceptedReplies, replyResult, view.draft.sendingReplies.isEmpty,
+          view.draft.replies["thread"]
+        )
+      }, until: { $0.0 != nil && $0.2 != nil })
+    XCTAssertTrue(try XCTUnwrap(failure).contains("AppendReviewComment failed"))
+    XCTAssertEqual(acceptedCount, 1)
+    XCTAssertEqual(resultOnFailure, false)
+    XCTAssertTrue(sendingEmpty)
+    XCTAssertEqual(failedReply, "failure")
     // When
     http.state.withLock { $0.failedMethod = nil }
     replyResult = nil
     view.action(["kind": "reply", "id": "thread", "content": "failure"]) { replyResult = $0 }
     // Then
-    try await eventually { replyResult == true }
-    XCTAssertNil(view.draft.replies["thread"])
+    let (_, observedDraft) = try await eventually(
+      { (replyResult, view.draft.replies["thread"]) }, until: { $0.0 == true })
+    XCTAssertNil(observedDraft)
     await model.stop()
   }
 
@@ -266,12 +289,18 @@ final class FileTabPaneTests: XCTestCase {
     // When
     view.action(["kind": "create", "content": "draft"])
     view.action(["kind": "create", "content": "draft"])
-    try await eventually { model.failure != nil && !view.draft.sending }
-    // Then
-    XCTAssertEqual(http.requests("CreateReviewThread").count, 1)
-    XCTAssertEqual(view.draft.content, "draft")
-    XCTAssertEqual(view.draft.line, 2)
-    XCTAssertNotNil(view.bridgePayload(.init(), .init(), colorScheme: .light)["composer"])
+    let (_, observedRequests, content, line, composer) = try await eventually(
+      {
+        (
+          (model.failure, view.draft.sending), http.requests("CreateReviewThread").count,
+          view.draft.content, view.draft.line,
+          view.bridgePayload(.init(), .init(), colorScheme: .light)["composer"]
+        )
+      }, until: { $0.0.0 != nil && !$0.0.1 })
+    XCTAssertEqual(observedRequests, 1)
+    XCTAssertEqual(content, "draft")
+    XCTAssertEqual(line, 2)
+    XCTAssertNotNil(composer)
     view.action(["kind": "cancelCreate"])
     XCTAssertNil(view.draft.line)
     XCTAssertNil(view.bridgePayload(.init(), .init(), colorScheme: .light)["composer"])
@@ -293,10 +322,10 @@ final class FileTabPaneTests: XCTestCase {
     // Then
     XCTAssertEqual(view.draft.line, 2)
     XCTAssertNotNil(view.bridgePayload(.init(), .init(), colorScheme: .light)["composer"])
-    try await eventually {
-      http.requests("CreateReviewThread").count == 1 && !view.draft.sending
-    }
-    XCTAssertNil(view.draft.line)
+    let (_, observedDraft) = try await eventually(
+      { ((http.requests("CreateReviewThread").count, view.draft.sending), view.draft.line) },
+      until: { $0.0.0 == 1 && !$0.0.1 })
+    XCTAssertNil(observedDraft)
     await model.stop()
   }
 

@@ -97,24 +97,25 @@ pub(crate) mod tests {
         );
 
         state.invalidate(releashd::test_support::integration::platform::InvalidateReason::change());
-        let mut ready = false;
-        for _ in 0..100 {
-            let snapshot = state.snapshot_for_read();
-            if snapshot.version >= 1 {
-                ready = true;
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        assert!(ready, "timed out waiting for initial repository scan");
-
-        let config = repo.config().unwrap();
-        assert_eq!(
-            config
-                .get_string(&format!("branch.{branch_name}.releash-base"))
-                .unwrap(),
-            "main"
-        );
-        assert!(config.get_string("branch.deleted.releash-base").is_err());
+        // Then
+        let current = format!("branch.{branch_name}.releash-base");
+        let (_, base, _) = releashd::test_support::wait_until(
+            std::time::Duration::from_secs(10),
+            "initial scan committed and branch.deleted.releash-base removed",
+            async || {
+                let config = repo.config().unwrap().snapshot().unwrap();
+                (
+                    state.snapshot_for_read().version,
+                    config.get_string(&current),
+                    config.get_string("branch.deleted.releash-base"),
+                )
+            },
+            |(version, _, deleted)| {
+                *version >= 1
+                    && matches!(deleted, Err(error) if error.code() == git2::ErrorCode::NotFound)
+            },
+        )
+        .await;
+        assert_eq!(base.unwrap(), "main");
     }
 }

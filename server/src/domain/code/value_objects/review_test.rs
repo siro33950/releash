@@ -1,18 +1,19 @@
-pub(crate) mod tests {
-    use super::super::*;
+use super::ReviewBlobContentType;
 
-    #[test]
-    fn review_blob_content_type_classifies_images_without_mime() {
-        let png = ReviewBlobContentType::from_path("assets/LOGO.PNG");
-        assert!(png.is_image());
+#[test]
+fn test_画像の判別_大文字の拡張子とsvgを受け付けバイナリと区別する() {
+    // Given — 大文字の拡張子とSVGとバイナリ
+    // When
+    let png = ReviewBlobContentType::from_path("assets/LOGO.PNG");
+    // Then
+    assert!(png.is_image());
 
-        let svg = ReviewBlobContentType::image_from_path("icons/app.svg").unwrap();
-        assert!(svg.is_image());
+    let svg = ReviewBlobContentType::image_from_path("icons/app.svg").unwrap();
+    assert!(svg.is_image());
 
-        let binary = ReviewBlobContentType::from_path("archive.bin");
-        assert!(!binary.is_image());
-        assert_eq!(ReviewBlobContentType::image_from_path("archive.bin"), None);
-    }
+    let binary = ReviewBlobContentType::from_path("archive.bin");
+    assert!(!binary.is_image());
+    assert_eq!(ReviewBlobContentType::image_from_path("archive.bin"), None);
 }
 
 #[test]
@@ -50,21 +51,14 @@ fn test_表示分類_画像と属性でのbinaryをdomainが決める() {
 }
 
 #[test]
-fn test_初期表示_選択した比較元との一致でfileとdiffを決める() {
-    // Given / When / Then
-    assert_eq!(
-        super::ReviewPresentation::initial_file_mode(true),
-        super::FileMode::File
-    );
-    assert_eq!(
-        super::ReviewPresentation::initial_file_mode(false),
-        super::FileMode::Diff
-    );
-}
-
-#[test]
-fn test_属性バイナリの初期表示_比較の変更有無を表示選択にする() {
-    // Given / When / Then
-    assert_eq!(super::FileMode::for_change(false), super::FileMode::File);
-    assert_eq!(super::FileMode::for_change(true), super::FileMode::Diff);
+fn test_初期表示_比較元と同じならファイルを変更があれば差分を表示する() {
+    // Given
+    use super::{FileMode, ReviewPresentation};
+    for (matches, changed, expected) in
+        [(true, false, FileMode::File), (false, true, FileMode::Diff)]
+    {
+        // When / Then
+        assert_eq!(ReviewPresentation::initial_file_mode(matches), expected);
+        assert_eq!(FileMode::for_change(changed), expected);
+    }
 }

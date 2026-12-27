@@ -57,3 +57,7 @@ impl std::fmt::Display for InvalidLuaModuleName {
         write!(f, "invalid require module name '{}'", self.name)
     }
 }
+
+#[cfg(test)]
+#[path = "lua_module_test.rs"]
+mod lua_module_tests;

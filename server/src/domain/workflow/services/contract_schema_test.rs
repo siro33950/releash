@@ -1,6 +1,5 @@
 mod contract_schema_tests {
     use super::super::*;
-    use std::collections::BTreeSet;
 
     fn object(properties: BTreeMap<String, SchemaDef>, required: &[&str]) -> SchemaDef {
         SchemaDef::Object {
@@ -140,52 +139,39 @@ mod contract_schema_tests {
 
     #[test]
     fn test_routing_field判定_required_boolean_or_enumだけ許可する() {
-        let schema = SchemaDef::Object {
-            properties: BTreeMap::from([
-                ("flag".to_string(), SchemaDef::Boolean),
-                (
-                    "verdict".to_string(),
-                    SchemaDef::String {
-                        r#enum: Some(vec!["YES".to_string(), "NO".to_string()]),
-                    },
-                ),
-                ("note".to_string(), SchemaDef::String { r#enum: None }),
-            ]),
-            required: BTreeSet::from(["flag".to_string(), "verdict".to_string()]),
+        // Given
+        let verdict = SchemaDef::String {
+            r#enum: Some(vec!["YES".into(), "NO".into()]),
         };
+        let note = SchemaDef::String { r#enum: None };
+        // When / Then
         assert_eq!(
-            routing_field_kind(
-                match &schema {
-                    SchemaDef::Object { properties, .. } => &properties["flag"],
-                    _ => unreachable!(),
-                },
-                true,
-                "flag",
-            ),
+            routing_field_kind(&SchemaDef::Boolean, true, "flag"),
             Ok(RoutingFieldKind::Boolean)
         );
         assert_eq!(
-            routing_field_kind(
-                match &schema {
-                    SchemaDef::Object { properties, .. } => &properties["verdict"],
-                    _ => unreachable!(),
-                },
-                true,
-                "verdict",
-            ),
+            routing_field_kind(&verdict, true, "verdict"),
             Ok(RoutingFieldKind::Enum)
         );
-        assert!(matches!(
-            routing_field_kind(
-                match &schema {
-                    SchemaDef::Object { properties, .. } => &properties["note"],
-                    _ => unreachable!(),
-                },
-                false,
-                "note",
-            ),
-            Err(RoutingFieldError::NotRequired { .. })
-        ));
+        assert_eq!(
+            routing_field_kind(&note, false, "note"),
+            Err(RoutingFieldError::NotRequired {
+                field: "note".into()
+            })
+        );
+        for schema in [
+            note,
+            SchemaDef::String {
+                r#enum: Some(vec![]),
+            },
+        ] {
+            assert_eq!(
+                routing_field_kind(&schema, true, "note"),
+                Err(RoutingFieldError::NotBooleanOrEnum {
+                    field: "note".into()
+                })
+            );
+        }
     }
 }
 
@@ -210,37 +196,20 @@ mod contract_schema_path_test {
     }
 
     #[test]
-    fn test_field_path静的解決_多段の終端schemaと直上のrequiredを返す() {
-        // Given
-        let schema = object(
-            [("outer", object([("leaf", SchemaDef::Boolean)], &["leaf"]))],
-            &[],
-        );
-
-        // When
-        let resolved = resolve_field_path(&schema, &path("root.outer.leaf")).unwrap();
-
-        // Then
-        assert_eq!(resolved.schema, &SchemaDef::Boolean);
-        assert!(resolved.required);
-    }
-
-    #[test]
-    fn test_field_path静的解決_中間段にrequiredを要求しない() {
-        // Given
-        let schema = object(
-            [(
-                "optional",
-                object([("leaf", SchemaDef::Boolean)], &["leaf"]),
-            )],
-            &[],
-        );
-
-        // When
-        let result = resolve_field_path(&schema, &path("root.optional.leaf"));
-
-        // Then
-        assert!(result.is_ok());
+    fn test_field_path静的解決_中間段が任意でも終端schemaと直上のrequiredを返す() {
+        for name in ["outer", "optional"] {
+            // Given
+            let schema = object(
+                [(name, object([("leaf", SchemaDef::Boolean)], &["leaf"]))],
+                &[],
+            );
+            let field = path(&format!("root.{name}.leaf"));
+            // When
+            let resolved = resolve_field_path(&schema, &field).unwrap();
+            // Then
+            assert_eq!(resolved.schema, &SchemaDef::Boolean);
+            assert!(resolved.required);
+        }
     }
 
     #[test]
@@ -309,54 +278,26 @@ mod contract_schema_path_test {
     }
 
     #[test]
-    fn test_command参照schema_artifactと予約fieldを合成する() {
-        // Given
+    fn test_command参照schema_予約fieldを必須にし宣言済みの成果を保持する() {
         let artifact = object([("payload", SchemaDef::Number)], &["payload"]);
-
-        // When
-        let schema = command_reference_schema(Some(&artifact)).unwrap();
-
-        // Then
-        let SchemaDef::Object {
-            properties,
-            required,
-        } = schema
-        else {
-            panic!("command reference schema must be an object");
-        };
-        assert_eq!(properties.get("payload"), Some(&SchemaDef::Number));
-        assert_eq!(properties.get("ok"), Some(&SchemaDef::Boolean));
-        assert_eq!(properties.get("exit_code"), Some(&SchemaDef::Integer));
-        assert_eq!(
-            properties.get("stdout"),
-            Some(&SchemaDef::String { r#enum: None })
-        );
-        assert_eq!(
-            properties.get("stderr"),
-            Some(&SchemaDef::String { r#enum: None })
-        );
-        assert_eq!(properties.get("duration"), Some(&SchemaDef::Integer));
-        assert!(required.contains("payload"));
-        assert!(COMMAND_RESERVED_FIELDS
-            .iter()
-            .all(|field| required.contains(*field)));
-    }
-
-    #[test]
-    fn test_command参照schema_artifact無しは予約fieldだけを合成する() {
-        // Given / When
-        let schema = command_reference_schema(None).unwrap();
-
-        // Then
-        let SchemaDef::Object {
-            properties,
-            required,
-        } = schema
-        else {
-            panic!("command reference schema must be an object");
-        };
-        assert_eq!(properties.len(), COMMAND_RESERVED_FIELDS.len());
-        assert_eq!(required.len(), COMMAND_RESERVED_FIELDS.len());
+        for input in [None, Some(&artifact)] {
+            // Given
+            let mut fields = vec![
+                ("ok", SchemaDef::Boolean),
+                ("exit_code", SchemaDef::Integer),
+                ("stdout", SchemaDef::String { r#enum: None }),
+                ("stderr", SchemaDef::String { r#enum: None }),
+                ("duration", SchemaDef::Integer),
+            ];
+            if input.is_some() {
+                fields.push(("payload", SchemaDef::Number));
+            }
+            let required = fields.iter().map(|(name, _)| *name).collect::<Vec<_>>();
+            // When
+            let schema = command_reference_schema(input).unwrap();
+            // Then
+            assert_eq!(schema, object(fields, &required));
+        }
     }
 
     #[test]

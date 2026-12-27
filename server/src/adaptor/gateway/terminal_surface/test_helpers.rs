@@ -10,10 +10,27 @@ use crate::adaptor::gateway::terminal_surface::runtime_gateway_impl::*;
 use crate::domain::terminal_surface::TerminalSurfaceOwner;
 use crate::domain::workspace_tree::WorkspaceIdentity;
 use crate::infrastructure::terminal::native_pty::NativePtyResizer;
-pub struct MockWriter(pub Arc<Mutex<Vec<u8>>>);
+#[derive(Default)]
+pub struct WrittenBytes {
+    bytes: Mutex<Vec<u8>>,
+    changed: parking_lot::Condvar,
+}
+
+#[cfg(test)]
+impl WrittenBytes {
+    pub fn assert_contents(&self, expected: &[u8]) {
+        let mut bytes = self.bytes.lock();
+        self.changed
+            .wait_while(&mut bytes, |data| data.len() < expected.len());
+        assert_eq!(bytes.as_slice(), expected);
+    }
+}
+
+struct MockWriter(Arc<WrittenBytes>);
 impl std::io::Write for MockWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().extend_from_slice(buf);
+        self.0.bytes.lock().extend_from_slice(buf);
+        self.0.changed.notify_all();
         Ok(buf.len())
     }
 
@@ -47,8 +64,8 @@ pub fn insert_test_session_with_resizer(
     worktree_path: Option<&str>,
     label: Option<&str>,
     resizer: Box<dyn NativePtyResizer + Send>,
-) -> (Arc<std::sync::atomic::AtomicBool>, Arc<Mutex<Vec<u8>>>) {
-    let written = Arc::new(Mutex::new(Vec::<u8>::new()));
+) -> (Arc<std::sync::atomic::AtomicBool>, Arc<WrittenBytes>) {
+    let written = Arc::new(WrittenBytes::default());
     let killed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let terminal_surface = Arc::new(Mutex::new(NativeTerminalEmulator::new(
         80,

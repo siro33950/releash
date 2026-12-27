@@ -61,18 +61,19 @@ final class FileTabPaneTests: IntegrationTestCase {
         if element.accessibilityRole?() == .scrollArea { scrollAreas += 1 }
         for child in element.accessibilityChildren?() ?? [] { collect(child) }
       }
-      try await eventually {
-        elements.removeAll()
-        visited.removeAll()
-        scrollAreas = 0
-        collect(host)
-        return common.allSatisfy { elements[$0] != nil }
-      }
-      XCTAssertEqual(scrollAreas, 0)
+      let (keys, areaCount, observedWidth) = try await eventually(
+        {
+          elements.removeAll()
+          visited.removeAll()
+          scrollAreas = 0
+          collect(host)
+          return (Set(elements.keys), scrollAreas, host.bounds.width)
+        }, until: { seen in common.allSatisfy { seen.0.contains($0) } })
+      XCTAssertEqual(areaCount, 0)
       XCTAssertEqual(
-        Set(elements.keys).intersection(Set(common + diffOnly)),
+        keys.intersection(Set(common + diffOnly)),
         Set(common + (mode == "diff" ? diffOnly : [])))
-      XCTAssertLessThanOrEqual(host.bounds.width, width)
+      XCTAssertLessThanOrEqual(observedWidth, width)
       let visible = window.convertToScreen(host.bounds).insetBy(dx: -1, dy: -1)
       for id in common + (mode == "diff" ? diffOnly : []) {
         let element = try XCTUnwrap(elements[id], id)
@@ -146,13 +147,13 @@ final class FileTabPaneTests: IntegrationTestCase {
     window.contentView = host
     defer { window.close() }
     host.layoutSubtreeIfNeeded()
-    try await eventually { liveStyle == "split" && !liveFull }
+    try await eventually({ (liveStyle, liveFull) }, until: { $0.0 == "split" && !$0.1 })
     first.settings.style = "unified"
     first.settings.full = true
-    try await eventually { liveStyle == "unified" && liveFull }
+    try await eventually({ (liveStyle, liveFull) }, until: { $0.0 == "unified" && $0.1 })
     second.settings.style = "split"
     second.settings.full = false
-    try await eventually { liveStyle == "split" && !liveFull }
+    try await eventually({ (liveStyle, liveFull) }, until: { $0.0 == "split" && !$0.1 })
   }
 }
 private struct SettingsProbe: View {
@@ -174,11 +175,11 @@ final class FileTabSubscriptionAcceptanceTests: IntegrationTestCase, FileViewerA
     let (http, model, host) = try await filesPanel(fileLayout(["hidden.rs", path]))
     model.selectWorktree("/other")
     try await press(host, "right-panel:files")
-    try await eventually {
-      http.state.withLock {
-        $0.subscriptions.contains { $0.target == "directory" && $0.args.first == "/other" }
-      }
-    }
+    try await eventually(
+      { http.state.withLock { $0.subscriptions } },
+      until: { snapshot in
+        snapshot.contains { $0.target == "directory" && $0.args.first == "/other" }
+      })
     let count = subscriptions(http).count
     // When
     model.selectWorktree("/repo")
@@ -209,9 +210,9 @@ final class FileTabSubscriptionAcceptanceTests: IntegrationTestCase, FileViewerA
     try await press(host, "other.rs")
     // Then
     try await expectStarts(http, in: host, paths: ["other.rs"], after: started.count)
-    try await eventually {
-      Set(started.map(\.subscriptionID)).isSubset(of: self.stoppedSubscriptionIDs(http))
-    }
+    let ids = Set(started.map(\.subscriptionID))
+    try await eventually(
+      { self.stoppedSubscriptionIDs(http) }, until: { ids.isSubset(of: $0) })
   }
 
   func test_ファイルタブ_B004_選択したファイルの最新の内容と差分とThreadを表示する() async throws {
@@ -250,9 +251,11 @@ final class FileTabSubscriptionAcceptanceTests: IntegrationTestCase, FileViewerA
     // Given
     let (http, _, host) = try await filesPanel(fileLayout(["other.rs", path]))
     try await press(host, "right-panel:files")
-    try await eventually {
-      self.subscriptions(http).contains { $0.target == "file-tab" && $0.args.contains(self.path) }
-    }
+    try await eventually(
+      { self.subscriptions(http) },
+      until: { observed in
+        observed.contains { $0.target == "file-tab" && $0.args.contains(self.path) }
+      })
     let payload = snapshot((1...180).map { "line-\($0)" }.joined(separator: "\n"), mode: "file")
     let args = ["/repo", path, "head"]
     try http.publish(payload, target: "file-tab", args: args)
@@ -266,7 +269,8 @@ final class FileTabSubscriptionAcceptanceTests: IntegrationTestCase, FileViewerA
     try await wait(web, "all('[data-line]').length > 0")
     try await toggleThread(web)
     try await selectLines(web)
-    try await eventually { self.findElement(host, name: "file-create-thread") != nil }
+    try await eventually(
+      { self.findElement(host, name: "file-create-thread") }, until: { $0 != nil })
     try pressCreate(host)
     let creation = "all('textarea').find(e => visible(e) && e.placeholder.startsWith('コメントを書く'))"
     let reply = "all('textarea').find(e => visible(e) && e.placeholder === '返信を書く…')"
@@ -395,7 +399,8 @@ final class FileTabSubscriptionAcceptanceTests: IntegrationTestCase, FileViewerA
     // Given
     let (host, web) = try await manuallyExpandedDiff()
     try await selectLines(web)
-    try await eventually { self.findElement(host, name: "file-create-thread") != nil }
+    try await eventually(
+      { self.findElement(host, name: "file-create-thread") }, until: { $0 != nil })
     try pressCreate(host)
     try await wait(web, "input()")
     _ = try await js(
@@ -439,22 +444,30 @@ final class FileTabSubscriptionAcceptanceTests: IntegrationTestCase, FileViewerA
     try await selectedPath(path, in: host)
     try await waitForFileSubscriptions(http, paths: [path], after: count)
     // Then
-    try await eventually {
-      self.findElement(host, name: "", role: kAXProgressIndicatorRole as String) != nil
-        && self.findElement(host, name: "100 bytes") == nil
-    }
+    try await eventually(
+      {
+        (
+          self.findElement(host, name: "", role: kAXProgressIndicatorRole as String),
+          self.findElement(host, name: "100 bytes")
+        )
+      }, until: { $0.0 != nil && $0.1 == nil })
     var content = Releash_Client_V1_StatePayload()
     content.fileTab.view.binary.modifiedSize = 234
     try http.publish(content, target: "file-tab", args: ["/repo", path, "head"])
     let deadline = ContinuousClock.now + .seconds(1)
     repeat {
-      XCTAssertNotNil(findElement(host, name: "", role: kAXProgressIndicatorRole as String))
-      XCTAssertNil(findElement(host, name: "100 bytes"))
-      XCTAssertNil(findElement(host, name: "234 bytes"))
+      let loading = findElement(host, name: "", role: kAXProgressIndicatorRole as String) != nil
+      let previous = findElement(host, name: "100 bytes") != nil
+      let updated = findElement(host, name: "234 bytes") != nil
+      guard loading && !previous && !updated else {
+        return XCTFail(
+          "file-threads の受信まで読み込み中だけを表示する。最後の表示: 読み込み中=\(loading), 100 bytes=\(previous), 234 bytes=\(updated)"
+        )
+      }
       try await Task.sleep(for: .milliseconds(20))
     } while ContinuousClock.now < deadline
     try http.publish(threads, target: "file-threads", args: threadArgs)
-    try await eventually { self.findElement(host, name: "234 bytes") != nil }
+    try await eventually({ self.findElement(host, name: "234 bytes") }, until: { $0 != nil })
   }
 
   func test_ファイルタブ_B007_選択を外れたタブの中身を破棄する() async throws {
@@ -476,9 +489,12 @@ final class FileTabSubscriptionAcceptanceTests: IntegrationTestCase, FileViewerA
     // Then
     let deadline = ContinuousClock.now + .seconds(5)
     while let web = original {
-      if try await js(web, "return \(containsLine);") as? Bool == false { return }
+      let result = try await js(web, "return \(containsLine);")
+      if result as? Bool == false { return }
       guard ContinuousClock.now < deadline else {
-        return XCTFail("選択を外れたタブに discarded-line が残っています")
+        return XCTFail(
+          "選択を外れたタブの解放または discarded-line の消去を待ちました。最後の状態: WKWebView あり、\(containsLine) = \(String(describing: result))"
+        )
       }
       try await Task.sleep(for: .milliseconds(20))
     }

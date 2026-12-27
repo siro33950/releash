@@ -200,90 +200,33 @@ pub async fn test_agent_session_repository_活動遷移だけをnode行へ追記
         .unwrap();
 
     // When: Working と AwaitingInstruction を2往復し、同値も再観測する
-    assert_eq!(
-        sessions
-            .observe_activity(
-                "agent-session-activity",
-                AgentSessionActivity::Working,
-                "activity-working",
-            )
+    use releashd::test_support::integration::sessions::AgentSessionMutationOutcome::{
+        AlreadyApplied, Applied,
+    };
+    use AgentSessionActivity::{AwaitingInstruction, Working};
+    for (activity, request, expected) in [
+        (Working, "activity-working", Applied),
+        (Working, "activity-working-duplicate", AlreadyApplied),
+        (
+            AwaitingInstruction,
+            "activity-awaiting-instruction-1",
+            Applied,
+        ),
+        (Working, "activity-working-2", Applied),
+        (
+            AwaitingInstruction,
+            "activity-awaiting-instruction-2",
+            Applied,
+        ),
+        (Working, "activity-working-3", Applied),
+        (Working, "activity-working-3-duplicate", AlreadyApplied),
+    ] {
+        let observation = sessions
+            .observe_activity("agent-session-activity", activity, request)
             .await
-            .unwrap()
-            .outcome,
-        releashd::test_support::integration::sessions::AgentSessionMutationOutcome::Applied
-    );
-    assert_eq!(
-        sessions
-            .observe_activity(
-                "agent-session-activity",
-                AgentSessionActivity::Working,
-                "activity-working-duplicate",
-            )
-            .await
-            .unwrap()
-            .outcome,
-        releashd::test_support::integration::sessions::AgentSessionMutationOutcome::AlreadyApplied
-    );
-    assert_eq!(
-        sessions
-            .observe_activity(
-                "agent-session-activity",
-                AgentSessionActivity::AwaitingInstruction,
-                "activity-awaiting-instruction-1",
-            )
-            .await
-            .unwrap()
-            .outcome,
-        releashd::test_support::integration::sessions::AgentSessionMutationOutcome::Applied
-    );
-    assert_eq!(
-        sessions
-            .observe_activity(
-                "agent-session-activity",
-                AgentSessionActivity::Working,
-                "activity-working-2",
-            )
-            .await
-            .unwrap()
-            .outcome,
-        releashd::test_support::integration::sessions::AgentSessionMutationOutcome::Applied
-    );
-    assert_eq!(
-        sessions
-            .observe_activity(
-                "agent-session-activity",
-                AgentSessionActivity::AwaitingInstruction,
-                "activity-awaiting-instruction-2",
-            )
-            .await
-            .unwrap()
-            .outcome,
-        releashd::test_support::integration::sessions::AgentSessionMutationOutcome::Applied
-    );
-    assert_eq!(
-        sessions
-            .observe_activity(
-                "agent-session-activity",
-                AgentSessionActivity::Working,
-                "activity-working-3",
-            )
-            .await
-            .unwrap()
-            .outcome,
-        releashd::test_support::integration::sessions::AgentSessionMutationOutcome::Applied
-    );
-    assert_eq!(
-        sessions
-            .observe_activity(
-                "agent-session-activity",
-                AgentSessionActivity::Working,
-                "activity-working-3-duplicate",
-            )
-            .await
-            .unwrap()
-            .outcome,
-        releashd::test_support::integration::sessions::AgentSessionMutationOutcome::AlreadyApplied
-    );
+            .unwrap();
+        assert_eq!(observation.outcome, expected, "{request}");
+    }
 
     // Then: 遷移だけが事実として同じ Session Node へ追記される
     let records = releashd::test_support::integration::workflow::read_tree_records(
@@ -567,13 +510,12 @@ pub async fn test_セッション保存_引き継ぎ拒否後もタイトルと�
     let directory = TempDir::new().unwrap();
     let (store, next) = rejected_session_inheritance(&directory).await;
     let repository = new_repository(&store);
-    let current = repository.find("agent").await.unwrap().unwrap();
+    let mut saved = repository.find("agent").await.unwrap().unwrap();
     assert_eq!(
-        current.session().tree_location(),
+        saved.session().tree_location(),
         &workflow_location(&next.tree_id, "next")
     );
     // When
-    let mut saved = repository.find("agent").await.unwrap().unwrap();
     saved
         .session_mut()
         .observe_provider_session_title("title")
@@ -1389,9 +1331,11 @@ pub async fn test_agent_session_repository_restore後も最後に観測した活
 
 #[tokio::test]
 pub async fn test_agent_session_repository_resumeとarchiveとrestoreを行として記録し導出する() {
+    // Given
     let directory = TempDir::new().unwrap();
     let store = open_store(&directory);
     let repository = new_repository(&store);
+    // When
     let mut saved = repository
         .create(
             standalone_session("agent-session-flow", "/repo", ProviderKind::Claude),
@@ -1407,12 +1351,13 @@ pub async fn test_agent_session_repository_resumeとarchiveとrestoreを行と�
     let mut saved = repository.save(saved, "pause-request-1").await.unwrap();
 
     releashd::test_support::integration::sessions::complete_successful_resume(saved.session_mut());
-    let _saved = repository.save(saved, "resume-request-1").await.unwrap();
+    repository.save(saved, "resume-request-1").await.unwrap();
     let resumed = repository
         .find("agent-session-flow")
         .await
         .unwrap()
         .unwrap();
+    // Then
     assert_eq!(resumed.session().lifecycle(), AgentSessionLifecycle::Open);
 
     archive_session(&store, "agent-session-flow").await;
@@ -2798,7 +2743,14 @@ nodes:
     let mut new_id = id_source();
     for (index, session_id) in ["seed", "agent", "agent"].into_iter().enumerate() {
         // Given
-        let node = tree.node_executions().last().unwrap();
+        let node = tree
+            .node_executions()
+            .iter()
+            .find(|node| {
+                node.kind == NodeKindName::Session
+                    && node.status == wf::NodeExecutionStatus::Running
+            })
+            .expect("running session in sequence");
         let id = node.id.clone();
         let name = node.node_name.clone();
         let attempt = node.attempt;

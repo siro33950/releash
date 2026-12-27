@@ -60,9 +60,13 @@ final class ConnectionTests: XCTestCase {
     http.state.withLock { $0.repositories = [repository] }
     let model = try await testModel(http)
     model.selectWorktree("/repo/a")
-    try await eventually { model.layoutLoaded && !http.requests("StartStateSubscription").isEmpty }
+    try await eventually(
+      { (model.layoutLoaded, http.requests("StartStateSubscription")) },
+      until: {
+        $0.0 && !$0.1.isEmpty
+      })
     model.refresh()
-    try await eventually { !http.requests("RefreshWorkspaces").isEmpty }
+    try await eventually({ http.requests("RefreshWorkspaces") }, until: { !$0.isEmpty })
     let previousIDs = http.state.withLock { $0.subscriptions.map(\.subscriptionID) }
     let updated = connectionLayout(.command)
     var state = Releash_Client_V1_WorkspaceStateDto()
@@ -75,12 +79,15 @@ final class ConnectionTests: XCTestCase {
     }
     stream.receiveClose(
       .unavailable, [:], ConnectError(code: .unavailable, message: "disconnected"))
-    try await eventually { model.reconnecting }
-    try await eventually {
-      !model.reconnecting && model.layout == updated
-        && model.repositories.first?.status.error == "read failed while disconnected"
-    }
-    let subscriptions = http.state.withLock { $0.subscriptions }
+    try await eventually({ model.reconnecting }, until: { $0 })
+    let (_, _, _, transport) = try await eventually(
+      {
+        (
+          model.reconnecting, model.layout, model.repositories.first?.status.error,
+          http.state.withLock { ($0.subscriptions, $0.requests) }
+        )
+      }, until: { !$0.0 && $0.1 == updated && $0.2 == "read failed while disconnected" })
+    let (subscriptions, requests) = transport
     XCTAssertTrue(
       subscriptions.contains {
         $0.target == "workspaces" && !previousIDs.contains($0.subscriptionID)
@@ -90,7 +97,7 @@ final class ConnectionTests: XCTestCase {
         $0.target == "workspace-state" && $0.args == ["/repo/a", "/repo/a"]
           && !previousIDs.contains($0.subscriptionID)
       })
-    let requests = http.state.withLock { $0.requests }
+
     XCTAssertGreaterThanOrEqual(
       requests.filter { $0.url.lastPathComponent == "OpenStateStream" }.count, 2)
     for request in requests {
@@ -107,23 +114,26 @@ extension ConnectionTests {
       let http = TestHTTPClient()
       let model = try await testModel(http)
       model.selectWorktree("/repo/a")
-      try await eventually { model.layoutLoaded }
+      try await eventually({ model.layoutLoaded }, until: { $0 })
       model.editLayout { $0 = connectionLayout(.terminal) }
-      try await eventually { model.pendingSaves["/repo/a"] == nil }
-      XCTAssertEqual(model.layout.tabs.map(\.kind), [.terminal])
+      let (_, observedLayout) = try await eventually(
+        { (model.pendingSaves["/repo/a"], model.layout.tabs.map(\.kind)) }, until: { $0.0 == nil })
+      XCTAssertEqual(observedLayout, [.terminal])
       let stream = http.state.withLock { storage in
         storage.layouts["/repo/a"] = hasState ? Releash_Client_V1_WorkspaceStateDto() : nil
         return storage.streams.last!
       }
       stream.receiveClose(
         .unavailable, [:], ConnectError(code: .unavailable, message: "disconnected"))
-      try await eventually { model.reconnecting }
-      try await eventually {
-        if case .pane(_, let tabs, let active) = model.layout {
-          return !model.reconnecting && tabs.isEmpty && active == nil
-        }
-        return false
-      }
+      try await eventually({ model.reconnecting }, until: { $0 })
+      try await eventually(
+        { (model.layout, model.reconnecting) },
+        until: {
+          if case .pane(_, let tabs, let active) = $0.0 {
+            return !$0.1 && tabs.isEmpty && active == nil
+          }
+          return false
+        })
       await model.stop()
     }
   }
@@ -138,10 +148,13 @@ extension ConnectionTests {
       let model = try await testModel(http)
       model.selectWorktree("/repo/a")
       let removed = model.subscribe("removed", ["/old"]) { _ in }
-      try await eventually {
-        model.layoutLoaded
-          && http.state.withLock { $0.subscriptions.contains { $0.target == "removed" } }
-      }
+      try await eventually(
+        {
+          (
+            model.layoutLoaded,
+            http.state.withLock { $0.subscriptions.contains { $0.target == "removed" } }
+          )
+        }, until: { $0.0 && $0.1 })
       model.unsubscribe(removed)
       let removedCount = http.state.withLock {
         $0.subscriptions.filter { $0.target == "removed" }.count
@@ -159,25 +172,27 @@ extension ConnectionTests {
       }
       stream.receiveClose(
         .unavailable, [:], ConnectError(code: .unavailable, message: "disconnected"))
-      try await eventually {
-        http.state.withLock { $0.streams.count >= 3 && $0.failedSubscriptionTargets[target] == 0 }
-          && model.layout == updated && model.repositories.first?.path == "/updated"
-          && !model.reconnecting
-      }
-      XCTAssertEqual(
-        http.state.withLock { $0.subscriptions.filter { $0.target == "removed" }.count },
-        removedCount)
-      let subscription = http.state.withLock {
-        $0.subscriptions.last { $0.target == "workspace-state" }!
-      }
+      let (subscriptions, _, _, _) = try await eventually(
+        {
+          (
+            http.state.withLock {
+              ($0.streams.count, $0.failedSubscriptionTargets[target], $0.subscriptions)
+            },
+            model.layout, model.repositories.first?.path, model.reconnecting
+          )
+        }, until: { $0.0.0 >= 3 && $0.0.1 == 0 && $0.1 == updated && $0.2 == "/updated" && !$0.3 })
+      XCTAssertEqual(subscriptions.2.filter { $0.target == "removed" }.count, removedCount)
+      let subscription = try XCTUnwrap(subscriptions.2.last { $0.target == "workspace-state" })
       var notification = Releash_Client_V1_OpenStateStreamResponse()
       notification.subscriptionID = subscription.subscriptionID
       notification.change.payload.workspaceState = .init()
       try TestHTTPClient.send(notification, on: http.state.withLock { $0.streams.last! })
-      try await eventually {
-        if case .pane(_, let tabs, _) = model.layout { return tabs.isEmpty }
-        return false
-      }
+      try await eventually(
+        { model.layout },
+        until: {
+          if case .pane(_, let tabs, _) = $0 { return tabs.isEmpty }
+          return false
+        })
       await model.stop()
     }
   }

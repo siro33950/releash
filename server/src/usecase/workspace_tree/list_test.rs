@@ -37,62 +37,88 @@ fn failure(message: &str) -> crate::domain::failure::WorkFailure {
 }
 
 #[test]
-fn test_一覧の合成_prの状態でpr情報を決める() {
+fn test_一覧の合成_各ブランチにopenと完了済みのprを対応させる() {
     // Given
-    let repositories = vec![RepositoryValues {
-        path: "/a".into(),
-        name: "repository".into(),
-        worktrees: Fetched::ready(vec![
-            values("/a", "open"),
-            values("/a/merged", "merged"),
-            values("/a/no-pr", "no-pr"),
-        ]),
-        pull_requests: Fetched::ready(PrStatus {
-            open_prs: Vec::from([(
-                "open".into(),
-                PrInfo {
-                    number: 42,
-                    url: "https://example.test/pull/42".into(),
-                    state: crate::domain::git_host::PrState::Open,
-                    draft: false,
-                },
-            )]),
-            completed_prs: vec!["open".into(), "merged".into()]
-                .into_iter()
-                .map(|name: String| {
-                    (
-                        name,
-                        PrInfo {
-                            number: 1,
-                            url: "merged-url".into(),
-                            state: crate::domain::git_host::PrState::Merged,
-                            draft: false,
-                        },
-                    )
-                })
-                .collect(),
-        }),
-    }];
-
-    // When
-    let list = compose(repositories, vec![Fetched::default(); 3]);
-
-    // Then
-    let rows = list.repositories[0].worktrees.value.as_ref().unwrap();
-    assert_eq!(
-        rows[0].state_pull_request,
-        Some(PrInfo {
+    for state in [
+        crate::domain::git_host::PrState::Merged,
+        crate::domain::git_host::PrState::Closed,
+    ] {
+        let completed = PrInfo {
             number: 42,
-            url: "https://example.test/pull/42".into(),
-            state: crate::domain::git_host::PrState::Open,
+            url: "https://example.test/42".into(),
+            state,
             draft: false,
-        })
-    );
-    assert!(rows[2].state_pull_request.is_none());
-    assert_eq!(
-        rows[1].state_pull_request.as_ref().unwrap().state,
-        crate::domain::git_host::PrState::Merged
-    );
+        };
+        let repository = RepositoryValues {
+            path: "/a".into(),
+            name: "repository".into(),
+            worktrees: Fetched::ready(vec![
+                values("/a", "open"),
+                values("/a/merged", "merged"),
+                values("/a/no-pr", "no-pr"),
+            ]),
+            pull_requests: Fetched::ready(PrStatus {
+                open_prs: Vec::from([(
+                    "open".into(),
+                    PrInfo {
+                        number: 42,
+                        url: "https://example.test/pull/42".into(),
+                        state: crate::domain::git_host::PrState::Open,
+                        draft: false,
+                    },
+                )]),
+                completed_prs: vec!["open".into(), "merged".into()]
+                    .into_iter()
+                    .map(|name: String| {
+                        (
+                            name,
+                            PrInfo {
+                                number: 1,
+                                url: "merged-url".into(),
+                                state: crate::domain::git_host::PrState::Merged,
+                                draft: false,
+                            },
+                        )
+                    })
+                    .collect(),
+            }),
+        };
+
+        // When
+        let list = compose(
+            vec![
+                repository,
+                RepositoryValues {
+                    path: "/repo".into(),
+                    name: "repository".into(),
+                    worktrees: Fetched::ready(vec![values("/repo", "feature")]),
+                    pull_requests: Fetched::ready(PrStatus {
+                        open_prs: Default::default(),
+                        completed_prs: [("feature".into(), completed.clone())].into(),
+                    }),
+                },
+            ],
+            vec![Fetched::default(); 4],
+        );
+        // Then
+        let rows = list.repositories[0].worktrees.value.as_ref().unwrap();
+        assert_eq!(
+            rows[0].state_pull_request,
+            Some(PrInfo {
+                number: 42,
+                url: "https://example.test/pull/42".into(),
+                state: crate::domain::git_host::PrState::Open,
+                draft: false,
+            })
+        );
+        assert!(rows[2].state_pull_request.is_none());
+        assert_eq!(
+            rows[1].state_pull_request.as_ref().unwrap().state,
+            crate::domain::git_host::PrState::Merged
+        );
+        let row = &list.repositories[1].worktrees.value.as_ref().unwrap()[0];
+        assert_eq!(row.state_pull_request, Some(completed));
+    }
 }
 
 #[test]
@@ -220,37 +246,6 @@ fn test_一覧の合成_未コミット数とprの読取失敗を未設定と区
             .map(|failure| failure.message.as_str()),
         Some("PR failed")
     );
-}
-
-#[test]
-fn test_一覧の合成_完了済みprとopenのprを別々に保持する() {
-    // Given
-    for state in [
-        crate::domain::git_host::PrState::Merged,
-        crate::domain::git_host::PrState::Closed,
-    ] {
-        let completed = PrInfo {
-            number: 42,
-            url: "https://example.test/42".into(),
-            state,
-            draft: false,
-        };
-        let list = compose(
-            vec![RepositoryValues {
-                path: "/repo".into(),
-                name: "repository".into(),
-                worktrees: Fetched::ready(vec![values("/repo", "feature")]),
-                pull_requests: Fetched::ready(PrStatus {
-                    open_prs: Default::default(),
-                    completed_prs: [("feature".into(), completed.clone())].into(),
-                }),
-            }],
-            vec![Fetched::default()],
-        );
-        // Then
-        let row = &list.repositories[0].worktrees.value.as_ref().unwrap()[0];
-        assert_eq!(row.state_pull_request, Some(completed));
-    }
 }
 
 struct RegisteredPaths(Vec<String>);
@@ -511,4 +506,83 @@ async fn test_一覧の読取_収集処理の失敗を空の一覧に変えな�
         crate::domain::failure::TechnicalFailureNature::Other
     );
     assert!(error.message.contains("repository collection failed"));
+}
+
+#[tokio::test]
+async fn test_監視対象_一覧とルートの読取失敗をリポジトリに対応させる() {
+    use crate::usecase::repository_state::{
+        scanner::RepositoryScanner,
+        service::RepositoryStateRepository,
+        snapshot::RepositorySnapshotParts,
+        test_helpers::tests_support::{
+            IdentityWorktreePathNormalizer, TestRepositoryStateWorkerRuntime,
+        },
+        worktree::NoopRepositoryStateWatcher,
+        RepositoryStateError,
+    };
+    struct Root(bool);
+    impl RepositoryStateRepository for Root {
+        fn main_repo_path(&self, path: &str) -> Result<String, RepositoryStateError> {
+            if self.0 {
+                Err(RepositoryStateError::Watcher("root failed".into()))
+            } else {
+                Ok(path.into())
+            }
+        }
+    }
+    struct Scan;
+    #[async_trait::async_trait]
+    impl RepositoryScanner for Scan {
+        fn scan(&self, _: &str) -> Result<RepositorySnapshotParts, RepositoryStateError> {
+            Ok(RepositorySnapshotParts {
+                status: vec![],
+                dirty_count: 0,
+            })
+        }
+        async fn scan_async(
+            &self,
+            path: &str,
+        ) -> Result<RepositorySnapshotParts, RepositoryStateError> {
+            self.scan(path)
+        }
+        fn scan_worktrees(&self, _: &str) -> Result<Vec<Worktree>, RepositoryStateError> {
+            Err(RepositoryStateError::Watcher("list failed".into()))
+        }
+        fn prune_stale_branch_bases(&self, _: &str) -> Result<(), RepositoryStateError> {
+            Ok(())
+        }
+    }
+    for root_failed in [false, true] {
+        // Given
+        let path = String::from("/repo");
+        let mut usecase = repository_list(&[&path], Arc::default());
+        let state = Arc::new(RepositoryStateService::new(
+            Arc::new(Root(root_failed)),
+            Arc::new(Scan),
+            crate::test_support::state_subscription::test_subscriptions(),
+            Arc::new(NoopRepositoryStateWatcher),
+            Arc::new(TestRepositoryStateWorkerRuntime),
+            Arc::new(IdentityWorktreePathNormalizer),
+            crate::test_support::state_subscription::repository_driver(),
+        ));
+        usecase.repository_state = state.clone();
+        if !root_failed {
+            state.start_git_dir_watching(&path).unwrap();
+            state.rescan(&path).await.unwrap();
+            assert!(state.worktrees(&path).error.is_some());
+        }
+        // When
+        let (paths, failures) = usecase.watch_paths();
+        // Then
+        assert!(paths.contains(&path));
+        assert!(!failures.is_empty());
+        assert!(failures.iter().all(|(failed, _)| failed == &path));
+        assert!(failures
+            .iter()
+            .any(|(_, failure)| failure.message.contains(if root_failed {
+                "root failed"
+            } else {
+                "list failed"
+            })));
+    }
 }

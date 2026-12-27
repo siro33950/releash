@@ -454,7 +454,7 @@ impl ReaderPool {
                             .progress_handler(
                                 1,
                                 Some(move || {
-                                    progress_context.check(std::time::Instant::now()).is_err()
+                                    progress_context.check(progress_context.sync_now()).is_err()
                                 }),
                             )
                             .map_err(|error| storage_unavailable(&error))?;
@@ -467,7 +467,7 @@ impl ReaderPool {
                                     Ok(())
                                     | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                                        if context.check(std::time::Instant::now()).is_err() {
+                                        if context.check(context.sync_now()).is_err() {
                                             interrupt.interrupt();
                                         }
                                     }

@@ -82,7 +82,11 @@ impl PriorityLimits {
             });
         };
         let wait = deadline
-            .map(|deadline| deadline.saturating_duration_since(Instant::now()) / 4)
+            .map(|deadline| {
+                deadline.saturating_duration_since(
+                    crate::common::operation_context::current().sync_now(),
+                ) / 4
+            })
             .unwrap_or(WAIT_LIMIT)
             .min(WAIT_LIMIT);
         tokio::time::timeout(wait, level.seats.clone().acquire_owned())

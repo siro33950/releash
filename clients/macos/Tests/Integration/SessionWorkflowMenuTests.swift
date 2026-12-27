@@ -28,7 +28,7 @@ final class SessionWorkflowMenuTests: IntegrationTestCase {
     let http = TestHTTPClient()
     let model = try await testModel(http)
     model.selectWorktree("/repo/a")
-    try await eventually { model.layoutLoaded }
+    try await eventually({ model.layoutLoaded }, until: { $0 })
     model.providers = [.with { $0.value = .codex }, .with { $0.value = .claude }]
     let pane = try XCTUnwrap(model.panes.controller.allPaneIds.first)
     let host = await ViewHarness(PaneOpenMenu(model: model, pane: pane))
@@ -43,11 +43,13 @@ final class SessionWorkflowMenuTests: IntegrationTestCase {
           XCTAssertEqual(submenu.items.map(\.title), model.providers.map(\.displayName))
         })
       // Then
-      try await eventually {
-        http.requests("CreateAgentSession").count == index + 1
-      }
+      let recordedRequests = try await eventually(
+        { http.requests("CreateAgentSession") },
+        until: {
+          $0.count == index + 1
+        })
       let request = try Releash_Client_V1_CreateAgentSessionRequest(
-        serializedBytes: XCTUnwrap(http.requests("CreateAgentSession").last?.message))
+        serializedBytes: XCTUnwrap(recordedRequests.last?.message))
       XCTAssertEqual(request.provider, provider.wireName)
       XCTAssertEqual(request.worktreePath, "/repo/a")
       XCTAssertEqual(request.paneID, model.panes.paneIdentifier(pane))
@@ -80,10 +82,17 @@ final class SessionWorkflowMenuTests: IntegrationTestCase {
             path == nil ? ["Terminal"] : ["Session", "Workflow", "Terminal"])
         })
       // Then
-      try await eventually { model.panes.controller.tabs(inPane: second).count == 1 }
-      XCTAssertTrue(model.panes.controller.tabs(inPane: first).isEmpty)
-      let selected = try XCTUnwrap(model.panes.controller.selectedTab(inPane: second))
-      XCTAssertEqual(model.panes.tab(selected.id)?.kind, .terminal)
+      let (_, empty, kind) = try await eventually(
+        {
+          let selected = model.panes.controller.selectedTab(inPane: second)
+          return (
+            model.panes.controller.tabs(inPane: second).count,
+            model.panes.controller.tabs(inPane: first).isEmpty,
+            selected.flatMap { model.panes.tab($0.id)?.kind }
+          )
+        }, until: { $0.0 == 1 })
+      XCTAssertTrue(empty)
+      XCTAssertEqual(kind, .terminal)
     }
   }
 }

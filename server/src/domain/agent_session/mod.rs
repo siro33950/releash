@@ -30,8 +30,6 @@ pub(crate) use provider_history_gateway::{
     AgentSessionOwnershipQuery, ProviderSessionTitleEntry,
 };
 pub(crate) use provider_history_label::provider_history_label;
-#[cfg(test)]
-pub(crate) use provider_launch::ProviderSessionLaunchError;
 pub(crate) use provider_launch::{
     InitialSessionLaunch, ProviderLaunchOptions, ProviderSessionLaunch,
 };

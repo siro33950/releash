@@ -10,10 +10,12 @@ fn test_worktree継承_省略とsharedは親を継承しisolatedは自身のatte
     let parent = parent_rule
         .for_attempt(Some(root), &test_execution_id("parent"), 1)
         .unwrap();
-    for mode in [
-        None,
-        Some(WorktreeMode::Shared),
-        Some(WorktreeMode::Isolated),
+    let parent_path = "/repo-worktrees/.releash-isolated/parent-a1";
+    let child_path = "/repo-worktrees/.releash-isolated/child-a2";
+    for (mode, isolated, expected_path) in [
+        (None, false, parent_path),
+        (Some(WorktreeMode::Shared), false, parent_path),
+        (Some(WorktreeMode::Isolated), true, child_path),
     ] {
         let rule = WorktreeInheritance::new(mode);
         // When
@@ -31,9 +33,13 @@ fn test_worktree継承_省略とsharedは親を継承しisolatedは自身のatte
         ];
         let path = ConversationInheritance::effective_worktree_path(root, &chain);
         // Then
-        assert_eq!(rule.is_isolated(), mode == Some(WorktreeMode::Isolated));
-        assert_eq!(path, own.as_ref().or(parent.as_ref()).unwrap().path);
-        if mode != Some(WorktreeMode::Isolated) {
+        assert_eq!(rule.is_isolated(), isolated);
+        assert_eq!(
+            own.as_ref().map(|tree| tree.path.as_str()),
+            isolated.then_some(child_path)
+        );
+        assert_eq!(path, expected_path);
+        if !isolated {
             assert_eq!(
                 rule.for_attempt(None, &test_execution_id("child"), 2)
                     .unwrap(),

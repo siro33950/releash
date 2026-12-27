@@ -46,15 +46,15 @@ final class UpdateCandidateTests: IntegrationTestCase {
       // When
       updater.checkForUpdateInformation()
       XCTAssertFalse(updater.canCheckForUpdates)
-      let deadline = Date().addingTimeInterval(15)
-      while updater.sessionInProgress && Date() < deadline {
-        try await Task.sleep(for: .milliseconds(20))
-      }
       // Then
-      XCTAssertFalse(updater.sessionInProgress)
-      XCTAssertTrue(updater.canCheckForUpdates)
-      XCTAssertTrue(delegate.receivedResult, "Sparkle did not report a candidate result")
-      XCTAssertEqual(app.availableVersion, expected, behavior)
+      let result = try await eventually(
+        {
+          (
+            running: updater.sessionInProgress, canCheck: updater.canCheckForUpdates,
+            received: delegate.receivedResult, version: app.availableVersion
+          )
+        }, timeout: .seconds(15), until: { !$0.running && $0.canCheck && $0.received })
+      XCTAssertEqual(result.version, expected, behavior)
     }
   }
 }
@@ -86,13 +86,10 @@ private final class CandidateFeed: @unchecked Sendable {
     listener.start(queue: .global())
   }
 
-  func port() async throws -> UInt16 {
-    let deadline = Date().addingTimeInterval(5)
-    while Date() < deadline {
-      if let port = listener.port, port != .any { return port.rawValue }
-      try await Task.sleep(for: .milliseconds(20))
-    }
-    throw NSError(domain: "CandidateFeed", code: 1)
+  @MainActor func port() async throws -> UInt16 {
+    let port = try await eventually(
+      { listener.port }, until: { $0 != nil && $0 != .any })
+    return try XCTUnwrap(port).rawValue
   }
 
   func stop() { listener.cancel() }

@@ -126,17 +126,18 @@ fn test_述語評価_参照型と値の取得方法を呼び出し側が決め�
 #[test]
 fn test_述語評価_論理演算は不要な参照取得を短絡する() {
     // Given
-    for predicate in [
-        And(vec![Ref(false), Ref(true)]),
-        Or(vec![Ref(true), Ref(false)]),
+    for (predicate, expected) in [
+        (And(vec![Ref(false), Ref(true)]), false),
+        (Or(vec![Ref(true), Ref(false)]), true),
     ] {
         let mut visited = Vec::new();
         // When
-        predicate.evaluate(&mut |reference| {
+        let actual = predicate.evaluate(&mut |reference| {
             visited.push(*reference);
             *reference
         });
         // Then
-        assert_eq!(visited.len(), 1);
+        assert_eq!(visited, [expected]);
+        assert_eq!(actual, expected);
     }
 }

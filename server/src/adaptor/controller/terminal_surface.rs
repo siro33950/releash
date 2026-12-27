@@ -89,7 +89,3 @@ pub(crate) fn get_or_spawn_terminal_surface_shared(
             TerminalCommandError::from_usecase(error, TerminalCommandOperation::Initialize)
         })
 }
-
-#[cfg(test)]
-#[path = "terminal_surface_test.rs"]
-mod terminal_surface_tests;

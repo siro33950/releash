@@ -149,7 +149,7 @@ fn test_指示入力_書き込み失敗をgatewayのエラーとして返す() {
 }
 
 #[test]
-fn test_provider_agent_terminal_spawn_error_残る分類とpayloadを保持する() {
+fn test_terminal失敗_設定と操作の分類と技術的失敗の性質と本文を保持する() {
     let cases = [
         (
             crate::usecase::terminal_surface::error::UsecaseError::AppConfig(
@@ -220,6 +220,27 @@ fn test_provider_agent_terminal_spawn_error_残る分類とpayloadを保持す�
 
     for (source, expected) in cases {
         assert_eq!(super::map_terminal_error(source), expected);
+    }
+    use crate::domain::failure::{TechnicalFailure, TechnicalFailureNature};
+    use crate::usecase::terminal_surface::error::UsecaseError;
+    for nature in [
+        TechnicalFailureNature::Transient,
+        TechnicalFailureNature::TimedOut,
+        TechnicalFailureNature::Cancelled,
+        TechnicalFailureNature::Other,
+    ] {
+        // Given
+        let failure = TechnicalFailure {
+            nature,
+            message: "terminal failure".into(),
+        };
+        // When
+        let mapped = super::map_terminal_error(UsecaseError::Technical(failure.clone()));
+        // Then
+        assert_eq!(
+            mapped,
+            ProviderAgentTerminalGatewayError::Technical(failure)
+        );
     }
 }
 
@@ -298,35 +319,6 @@ fn test_provider_agent_terminal_exit_code_終了済みsurfaceのexit_codeを返�
 }
 
 #[test]
-fn test_terminal失敗_全ての性質とメッセージを操作と起動で保持する() {
-    use crate::domain::failure::{TechnicalFailure, TechnicalFailureNature};
-    use crate::usecase::terminal_surface::error::UsecaseError;
-    for nature in [
-        TechnicalFailureNature::Transient,
-        TechnicalFailureNature::TimedOut,
-        TechnicalFailureNature::Cancelled,
-        TechnicalFailureNature::Other,
-    ] {
-        // Given
-        let failure = TechnicalFailure {
-            nature,
-            message: "terminal failure".into(),
-        };
-        // When
-        let operation = super::map_terminal_error(UsecaseError::Technical(failure.clone()));
-        let spawn = super::map_terminal_error(UsecaseError::Technical(failure.clone()));
-        // Then
-        assert_eq!(
-            operation,
-            crate::domain::agent_session::ProviderAgentTerminalGatewayError::Technical(
-                failure.clone()
-            )
-        );
-        assert_eq!(spawn, ProviderAgentTerminalGatewayError::Technical(failure));
-    }
-}
-
-#[test]
 fn test_指示入力_制御文字だけなら空の本文と宛先を渡し結果を変換する() {
     use crate::domain::terminal_surface::gateway::TerminalSurfaceGatewayError;
 
@@ -366,32 +358,4 @@ fn test_指示入力_制御文字だけなら空の本文と宛先を渡し結�
         );
         assert_eq!(actual, expected);
     }
-}
-
-#[test]
-fn test_sessionの端末起動_準備した実行ファイルと引数と環境変数を保つ() {
-    use crate::domain::agent_session::PreparedProviderLaunch;
-    use crate::domain::child_process_environment::{ChildProcessEnvironment, CliSearchPath};
-    // Given
-    let gateway = Arc::new(FakePtyGateway::new());
-    let application = application_with_gateway(gateway.clone());
-    let owner = TerminalSurfaceOwner::session(WorkspaceIdentity::new("/repo"), "agent").unwrap();
-    let launch = PreparedProviderLaunch::new(
-        "/bin/provider",
-        vec!["resume".into()],
-        &ChildProcessEnvironment::new(vec![("HOOK".into(), "value".into())]).unwrap(),
-        &CliSearchPath::new("/data/bin".as_ref(), None),
-        "agent",
-        Some("main"),
-        None,
-        None,
-    )
-    .unwrap();
-    let expected = launch.process().clone();
-    // When
-    application.spawn(owner, "/repo", launch, 24, 80).unwrap();
-    // Then
-    let spawns = gateway.spawns.lock();
-    assert_eq!(spawns.len(), 1);
-    assert_eq!(spawns[0].process.as_ref(), Some(&expected));
 }

@@ -32,7 +32,6 @@ mod tests {
         reads: Mutex<Vec<String>>,
         source_metadata: HashMap<(String, &'static str), ReviewSideMetadata>,
         source_bytes: HashMap<(String, &'static str), ReviewSideBytes>,
-        source_byte_sequences: Mutex<HashMap<(String, &'static str), VecDeque<ReviewSideBytes>>>,
         binary_attributes: HashMap<String, bool>,
         read_failures: Vec<String>,
         hunk_count_by_path: HashMap<String, usize>,
@@ -46,7 +45,6 @@ mod tests {
                 reads: Mutex::new(Vec::new()),
                 source_metadata: HashMap::new(),
                 source_bytes: HashMap::new(),
-                source_byte_sequences: Mutex::new(HashMap::new()),
                 binary_attributes: HashMap::new(),
                 read_failures: Vec::new(),
                 hunk_count_by_path: HashMap::new(),
@@ -109,20 +107,6 @@ mod tests {
 
         fn metadata_for(&self, file_path: &str, source: ReviewContentSource) -> ReviewSideMetadata {
             let key = (file_path.to_string(), review_source_key(source));
-            if let Some(bytes) = self
-                .source_byte_sequences
-                .lock()
-                .unwrap()
-                .get(&key)
-                .and_then(|sequence| sequence.front())
-            {
-                return match bytes {
-                    ReviewSideBytes::Present(bytes) => ReviewSideMetadata::Present {
-                        size_bytes: bytes.len() as u64,
-                    },
-                    ReviewSideBytes::Missing => ReviewSideMetadata::Missing,
-                };
-            }
             self.source_metadata.get(&key).copied().unwrap_or_else(|| {
                 match self.source_bytes.get(&key) {
                     Some(ReviewSideBytes::Present(bytes)) => ReviewSideMetadata::Present {
@@ -190,17 +174,6 @@ mod tests {
         ) -> Result<ReviewSideBytes, CodeUsecaseError> {
             self.reads.lock().unwrap().push(file_path.into());
             let key = (file_path.to_string(), review_source_key(source));
-            {
-                let mut sequences = self.source_byte_sequences.lock().unwrap();
-                if let Some(sequence) = sequences.get_mut(&key) {
-                    if sequence.len() > 1 {
-                        return Ok(sequence.pop_front().unwrap());
-                    }
-                    if let Some(bytes) = sequence.front() {
-                        return Ok(bytes.clone());
-                    }
-                }
-            }
             Ok(self
                 .source_bytes
                 .get(&key)
@@ -386,10 +359,13 @@ mod tests {
         assert!(code.calls().is_empty());
     }
 
-    #[tokio::test]
-    async fn review_target_rejects_invalid_and_empty_paths() {
+    #[test]
+    fn test_レビュー対象_不正なパスと空のパスを拒否する() {
+        // Given
         for raw in ["../secret.txt", "src/../secret.txt", "/etc/passwd", "/"] {
+            // When
             let err = resolve_review_target("/repo", raw).unwrap_err().to_string();
+            // Then
             assert!(
                 err.contains("invalid review target path"),
                 "unexpected error for {raw}: {err}"
@@ -400,8 +376,10 @@ mod tests {
         assert!(err.contains("empty review target path"));
     }
 
-    #[tokio::test]
-    async fn review_blob_mime_mapping_lives_in_usecase() {
+    #[test]
+    fn test_画像形式_拡張子からmimeを選ぶ() {
+        // Given — 形式の異なる画像のパス
+        // When / Then
         assert_eq!(review_blob_mime_for_path("assets/LOGO.PNG"), "image/png");
         assert_eq!(review_blob_mime_for_path("photo.jpg"), "image/jpeg");
         assert_eq!(review_blob_mime_for_path("photo.jpeg"), "image/jpeg");
@@ -483,50 +461,6 @@ mod tests {
         assert!(view.patch.is_empty());
         assert!(matches!(view.view, ReviewFileViewDto::TextDiff(_)));
     }
-    #[test]
-    fn test_ファイルタブ_indexが非テキストでもheadと作業ツリーの差分を返す() {
-        // Given
-        let result = DiffHunksResultDto {
-            hunks: vec![HunkDto {
-                old_start: 1,
-                old_lines: 1,
-                new_start: 1,
-                new_lines: 1,
-                lines: vec!["-old".into(), "+new".into()],
-            }],
-        };
-        for _index in [vec![0xff], vec![0]] {
-            let code = FakeReviewCode::new()
-                .with_source_bytes(
-                    "/repo/file.rs",
-                    ReviewContentSource::Head,
-                    present_text("old\n"),
-                )
-                .with_source_bytes(
-                    "/repo/file.rs",
-                    ReviewContentSource::WorkingTree,
-                    present_text("new\n"),
-                )
-                .with_diff_result("old\n", "new\n", result.clone());
-            let usecase = usecase_with_code(vec![repository_snapshot(1)], code);
-            // When
-            let view = usecase
-                .get_file_tab_view("/repo", "file.rs", "head")
-                .unwrap();
-            // Then
-            assert_eq!(
-                view.initial_mode,
-                crate::domain::code::value_objects::review::FileMode::Diff
-            );
-            assert!(view.patch.contains("-old\n+new\n"));
-            let ReviewFileViewDto::TextDiff(text) = view.view else {
-                panic!("text diff")
-            };
-            assert_eq!(text.original, "old\n");
-            assert_eq!(text.modified, "new\n");
-        }
-    }
-
     #[test]
     fn test_ファイルタブ_画像の変更追加削除と変更なしで存在する側だけを返す() {
         for (original, modified, mode) in [
@@ -765,7 +699,7 @@ mod tests {
     }
 
     #[test]
-    fn test_Threadの差分_基準との差分から対象行を添えファイルは一度だけ読む() {
+    fn test_スレッドの差分_基準との差分から対象行を添えファイルは一度だけ読む() {
         // Given
         let code = Arc::new(added_line_code());
         let usecase = ReviewUsecase::new_with_ports(
@@ -810,7 +744,7 @@ mod tests {
     }
 
     #[test]
-    fn test_Threadの差分_解決済みは求められたThreadにだけ添える() {
+    fn test_スレッドの差分_解決済みは求められたスレッドにだけ添える() {
         // Given
         let code = Arc::new(added_line_code());
         let usecase = ReviewUsecase::new_with_ports(
@@ -841,7 +775,7 @@ mod tests {
     }
 
     #[test]
-    fn test_Threadの差分_文字にできないファイルと無いファイルには空を添える() {
+    fn test_スレッドの差分_文字にできないファイルと無いファイルには空を添える() {
         // Given
         let code = FakeReviewCode::new()
             .with_source_bytes(
@@ -878,7 +812,7 @@ mod tests {
     }
 
     #[test]
-    fn test_Threadの差分_読み取りの失敗はそのファイルのThreadにだけ添える() {
+    fn test_スレッドの差分_読み取りの失敗はそのファイルのスレッドにだけ添える() {
         // Given
         let code = added_line_code().with_read_failure("/repo/broken.rs");
         let usecase = usecase_with_code(vec![], code);

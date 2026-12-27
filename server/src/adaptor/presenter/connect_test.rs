@@ -5,56 +5,36 @@ use connectrpc::ErrorCode;
 
 #[test]
 fn test_失敗分類を単一の対応表でconnectへ変換する() {
-    // Given / When / Then
-    for (kind, expected) in [
-        (ErrorCode::Unavailable, connectrpc::ErrorCode::Unavailable),
-        (ErrorCode::Aborted, connectrpc::ErrorCode::Aborted),
-        (
-            ErrorCode::FailedPrecondition,
-            connectrpc::ErrorCode::FailedPrecondition,
-        ),
-        (
-            ErrorCode::DeadlineExceeded,
-            connectrpc::ErrorCode::DeadlineExceeded,
-        ),
-        (ErrorCode::DataLoss, connectrpc::ErrorCode::DataLoss),
-        (ErrorCode::Internal, connectrpc::ErrorCode::Internal),
-        (
-            ErrorCode::InvalidArgument,
-            connectrpc::ErrorCode::InvalidArgument,
-        ),
-        (ErrorCode::NotFound, connectrpc::ErrorCode::NotFound),
-        (
-            ErrorCode::AlreadyExists,
-            connectrpc::ErrorCode::AlreadyExists,
-        ),
-        (
-            ErrorCode::PermissionDenied,
-            connectrpc::ErrorCode::PermissionDenied,
-        ),
-        (
-            ErrorCode::ResourceExhausted,
-            connectrpc::ErrorCode::ResourceExhausted,
-        ),
-        (
-            ErrorCode::Unimplemented,
-            connectrpc::ErrorCode::Unimplemented,
-        ),
-        (ErrorCode::Canceled, connectrpc::ErrorCode::Canceled),
-        (ErrorCode::Unknown, connectrpc::ErrorCode::Unknown),
-        (ErrorCode::OutOfRange, connectrpc::ErrorCode::OutOfRange),
-        (
-            ErrorCode::Unauthenticated,
-            connectrpc::ErrorCode::Unauthenticated,
-        ),
+    // Given
+    for kind in [
+        ErrorCode::Unavailable,
+        ErrorCode::Aborted,
+        ErrorCode::FailedPrecondition,
+        ErrorCode::DeadlineExceeded,
+        ErrorCode::DataLoss,
+        ErrorCode::Internal,
+        ErrorCode::InvalidArgument,
+        ErrorCode::NotFound,
+        ErrorCode::AlreadyExists,
+        ErrorCode::PermissionDenied,
+        ErrorCode::ResourceExhausted,
+        ErrorCode::Unimplemented,
+        ErrorCode::Canceled,
+        ErrorCode::Unknown,
+        ErrorCode::OutOfRange,
+        ErrorCode::Unauthenticated,
     ] {
         let error = AppError::new("failure").with_status(kind);
-        assert_eq!(classified_error(error.clone()).code, expected);
         let coded = AppError::coded("SAME_CODE", "failure", kind);
-        assert_eq!(coded.connect_code(), kind);
-        assert_eq!(command_error(coded.into()).code, expected);
+        // When
+        let classified = classified_error(error.clone());
         let command = command_error(error.into());
-        assert_eq!(command.code, expected);
+        let with_code = command_error(coded.clone().into());
+        // Then
+        assert_eq!(classified.code, kind);
+        assert_eq!(coded.connect_code(), kind);
+        assert_eq!(with_code.code, kind);
+        assert_eq!(command.code, kind);
         assert_eq!(command.details.len(), 1);
     }
 }
@@ -157,14 +137,60 @@ fn test_作業手順の失敗_storeに包んでも転送コードを保持する
 }
 
 #[test]
-fn test_mainでstoreだった経路_connectのコードを保持する() {
+fn test_ワークフローの停止_期限切れと取消を通信コードに変換する() {
+    use crate::common::operation_context::OperationStopped;
+    // Given
+    for (stopped, code) in [
+        (OperationStopped::Expired, ErrorCode::DeadlineExceeded),
+        (OperationStopped::Cancelled, ErrorCode::Canceled),
+    ] {
+        // When
+        let error = crate::domain::workflow::WorkflowError::from(stopped);
+        // Then
+        assert_eq!(error.connect_code(), code);
+        assert_eq!(
+            error.connect_code(),
+            crate::domain::failure::TechnicalFailure::from(stopped).connect_code()
+        );
+    }
+}
+
+#[test]
+fn test_保存の失敗_事実の追記と照会と所有競合を通信コードに変換する() {
     use crate::adaptor::gateway::shared::storage_failure::workflow_storage_error;
-    use crate::domain::agent_session::repository::AgentSessionRepositoryError;
     use crate::domain::failure::TechnicalFailure;
     use crate::domain::local_event::{CommitBatchError, LocalEventQueryError};
     use crate::domain::workflow::WorkflowError;
 
+    // Given
     let cases = [
+        (
+            workflow_storage_error(
+                CommitBatchError::Corrupt {
+                    correlation_id: "id".into(),
+                },
+                "node append failed",
+            ),
+            ErrorCode::DataLoss,
+        ),
+        (
+            workflow_storage_error(CommitBatchError::AppendOutcomeUnknown, "node append failed"),
+            ErrorCode::Aborted,
+        ),
+        (
+            workflow_storage_error(CommitBatchError::QueueBusy, "node append failed"),
+            ErrorCode::Unavailable,
+        ),
+        (
+            workflow_storage_error(
+                TechnicalFailure {
+                    nature: crate::domain::failure::TechnicalFailureNature::TimedOut,
+                    message: "timeout".into(),
+                },
+                "node append failed",
+            ),
+            ErrorCode::DeadlineExceeded,
+        ),
         (
             workflow_storage_error(CommitBatchError::QueueBusy, "commit"),
             ErrorCode::Unavailable,
@@ -209,23 +235,88 @@ fn test_mainでstoreだった経路_connectのコードを保持する() {
         ),
     ];
     for (error, code) in cases {
+        // When / Then
         assert_eq!(error.connect_code(), code);
+        assert_eq!(classified_error(error).code, code);
     }
-
-    let owned = AgentSessionRepositoryError::ProviderSessionAlreadyOwned {
-        agent_session_id: "owner".into(),
-    };
-    let ingress = crate::usecase::provider_lifecycle::ProviderLifecycleIngressUsecaseError::Store(
-        owned.into(),
-    );
-    assert_eq!(ingress.connect_code(), ErrorCode::FailedPrecondition);
-    assert_eq!(
-        ingress.connect_code().http_status(),
-        ErrorCode::FailedPrecondition.http_status()
-    );
 }
 
 mod connect_mapping_tests {
+    fn storage_cases<E>(
+        wrap: fn(crate::domain::failure::StorageFailure) -> E,
+    ) -> [(E, connectrpc::ErrorCode); 11] {
+        use crate::domain::failure::{TechnicalFailure, TechnicalFailureNature};
+        use crate::domain::local_event::{CommitBatchError, LocalEventQueryError};
+        use crate::domain::workflow::WorkflowError;
+        use connectrpc::ErrorCode as F;
+        [
+            (wrap((CommitBatchError::QueueBusy).into()), F::Unavailable),
+            (
+                wrap((CommitBatchError::TreeHeadConflict).into()),
+                F::Aborted,
+            ),
+            (
+                wrap((CommitBatchError::PayloadConflict).into()),
+                F::FailedPrecondition,
+            ),
+            (
+                wrap((LocalEventQueryError::InvalidRequest).into()),
+                F::InvalidArgument,
+            ),
+            (
+                wrap(
+                    (TechnicalFailure {
+                        nature: TechnicalFailureNature::TimedOut,
+                        message: "failure".into(),
+                    })
+                    .into(),
+                ),
+                F::DeadlineExceeded,
+            ),
+            (
+                wrap((WorkflowError::NotFound("missing".into())).into()),
+                F::NotFound,
+            ),
+            (
+                wrap((WorkflowError::UnauthorizedApprovalTarget("denied".into())).into()),
+                F::PermissionDenied,
+            ),
+            (
+                wrap((CommitBatchError::CapacityExceeded).into()),
+                F::ResourceExhausted,
+            ),
+            (
+                wrap(
+                    (TechnicalFailure {
+                        nature: TechnicalFailureNature::Other,
+                        message: "failure".into(),
+                    })
+                    .into(),
+                ),
+                F::Internal,
+            ),
+            (
+                wrap(
+                    (CommitBatchError::Corrupt {
+                        correlation_id: "id".into(),
+                    })
+                    .into(),
+                ),
+                F::DataLoss,
+            ),
+            (
+                wrap(
+                    (TechnicalFailure {
+                        nature: TechnicalFailureNature::Cancelled,
+                        message: "failure".into(),
+                    })
+                    .into(),
+                ),
+                F::Canceled,
+            ),
+        ]
+    }
+
     mod usecase_repository_state_error_test {
         #[test]
         fn test_失敗分類_全変種と委譲した理由を保持する() {
@@ -289,105 +380,25 @@ mod connect_mapping_tests {
         #[test]
         fn test_失敗分類_usecase_全変種と委譲した理由を保持する() {
             use crate::adaptor::presenter::connect::ConnectFailure;
+            use crate::usecase::provider_lifecycle::ProviderHookHealthUsecaseError;
             use connectrpc::ErrorCode as F;
             // Given
             let cases = [
-        (crate::usecase::provider_lifecycle::ProviderHookHealthUsecaseError::Conflict, F::Aborted),
-        (
-            crate::usecase::provider_lifecycle::ProviderHookHealthUsecaseError::InvalidInput,
-            F::InvalidArgument,
-        ),
-        (
-            crate::usecase::provider_lifecycle::ProviderHookHealthUsecaseError::StorageUnavailable,
-            F::Unavailable,
-        ),
-        (crate::usecase::provider_lifecycle::ProviderHookHealthUsecaseError::Corrupt, F::DataLoss),
-        (
-            crate::usecase::provider_lifecycle::ProviderHookHealthUsecaseError::Store(
-                (crate::domain::local_event::CommitBatchError::QueueBusy).into(),
-            ),
-            F::Unavailable,
-        ),
-        (
-            crate::usecase::provider_lifecycle::ProviderHookHealthUsecaseError::Store(
-                (crate::domain::local_event::CommitBatchError::TreeHeadConflict).into(),
-            ),
-            F::Aborted,
-        ),
-        (
-            crate::usecase::provider_lifecycle::ProviderHookHealthUsecaseError::Store(
-                (crate::domain::local_event::CommitBatchError::PayloadConflict).into(),
-            ),
-            F::FailedPrecondition,
-        ),
-        (
-            crate::usecase::provider_lifecycle::ProviderHookHealthUsecaseError::Store(
-                (crate::domain::local_event::LocalEventQueryError::InvalidRequest).into(),
-            ),
-            F::InvalidArgument,
-        ),
-        (
-            crate::usecase::provider_lifecycle::ProviderHookHealthUsecaseError::Store(
-                (crate::domain::failure::TechnicalFailure {
-                    nature: crate::domain::failure::TechnicalFailureNature::TimedOut,
-                    message: "failure".into(),
-                })
-                .into(),
-            ),
-            F::DeadlineExceeded,
-        ),
-        (
-            crate::usecase::provider_lifecycle::ProviderHookHealthUsecaseError::Store(
-                (crate::domain::workflow::WorkflowError::NotFound("missing".into())).into(),
-            ),
-            F::NotFound,
-        ),
-        (
-            crate::usecase::provider_lifecycle::ProviderHookHealthUsecaseError::Store(
-                (crate::domain::workflow::WorkflowError::UnauthorizedApprovalTarget(
-                    "denied".into(),
-                ))
-                .into(),
-            ),
-            F::PermissionDenied,
-        ),
-        (
-            crate::usecase::provider_lifecycle::ProviderHookHealthUsecaseError::Store(
-                (crate::domain::local_event::CommitBatchError::CapacityExceeded).into(),
-            ),
-            F::ResourceExhausted,
-        ),
-        (
-            crate::usecase::provider_lifecycle::ProviderHookHealthUsecaseError::Store(
-                (crate::domain::failure::TechnicalFailure {
-                    nature: crate::domain::failure::TechnicalFailureNature::Other,
-                    message: "failure".into(),
-                })
-                .into(),
-            ),
-            F::Internal,
-        ),
-        (
-            crate::usecase::provider_lifecycle::ProviderHookHealthUsecaseError::Store(
-                (crate::domain::local_event::CommitBatchError::Corrupt {
-                    correlation_id: "id".into(),
-                })
-                .into(),
-            ),
-            F::DataLoss,
-        ),
-        (
-            crate::usecase::provider_lifecycle::ProviderHookHealthUsecaseError::Store(
-                (crate::domain::failure::TechnicalFailure {
-                    nature: crate::domain::failure::TechnicalFailureNature::Cancelled,
-                    message: "failure".into(),
-                })
-                .into(),
-            ),
-            F::Canceled,
-        ),
-    ];
-            for (error, expected) in cases {
+                (ProviderHookHealthUsecaseError::Conflict, F::Aborted),
+                (
+                    ProviderHookHealthUsecaseError::InvalidInput,
+                    F::InvalidArgument,
+                ),
+                (
+                    ProviderHookHealthUsecaseError::StorageUnavailable,
+                    F::Unavailable,
+                ),
+                (ProviderHookHealthUsecaseError::Corrupt, F::DataLoss),
+            ];
+            for (error, expected) in cases
+                .into_iter()
+                .chain(super::storage_cases(ProviderHookHealthUsecaseError::Store))
+            {
                 // When / Then
                 assert_eq!(error.connect_code(), expected, "{error:?}");
             }
@@ -426,113 +437,33 @@ mod connect_mapping_tests {
         #[test]
         fn test_失敗分類_usecase_全変種と委譲した理由を保持する() {
             use crate::adaptor::presenter::connect::ConnectFailure;
+            use crate::usecase::provider_lifecycle::ProviderLifecycleIngressUsecaseError;
             use connectrpc::ErrorCode as F;
             // Given
             let cases = [
         (
-            crate::usecase::provider_lifecycle::ProviderLifecycleIngressUsecaseError::Store(
+            ProviderLifecycleIngressUsecaseError::Store(
                 crate::domain::agent_session::repository::AgentSessionRepositoryError::ProviderSessionAlreadyOwned { agent_session_id: "owner".into() }.into(),
             ),
             F::FailedPrecondition,
         ),
         (
-            crate::usecase::provider_lifecycle::ProviderLifecycleIngressUsecaseError::InvalidInput,
+            ProviderLifecycleIngressUsecaseError::InvalidInput,
             F::InvalidArgument,
         ),
-        (crate::usecase::provider_lifecycle::ProviderLifecycleIngressUsecaseError::Conflict, F::Aborted),
+        (ProviderLifecycleIngressUsecaseError::Conflict, F::Aborted),
         (
-            crate::usecase::provider_lifecycle::ProviderLifecycleIngressUsecaseError::StorageUnavailable,
+            ProviderLifecycleIngressUsecaseError::StorageUnavailable,
             F::Unavailable,
         ),
-        (crate::usecase::provider_lifecycle::ProviderLifecycleIngressUsecaseError::Corrupt, F::DataLoss),
-        (
-            crate::usecase::provider_lifecycle::ProviderLifecycleIngressUsecaseError::Store(
-                (crate::domain::local_event::CommitBatchError::QueueBusy).into(),
-            ),
-            F::Unavailable,
-        ),
-        (
-            crate::usecase::provider_lifecycle::ProviderLifecycleIngressUsecaseError::Store(
-                (crate::domain::local_event::CommitBatchError::TreeHeadConflict).into(),
-            ),
-            F::Aborted,
-        ),
-        (
-            crate::usecase::provider_lifecycle::ProviderLifecycleIngressUsecaseError::Store(
-                (crate::domain::local_event::CommitBatchError::PayloadConflict).into(),
-            ),
-            F::FailedPrecondition,
-        ),
-        (
-            crate::usecase::provider_lifecycle::ProviderLifecycleIngressUsecaseError::Store(
-                (crate::domain::local_event::LocalEventQueryError::InvalidRequest).into(),
-            ),
-            F::InvalidArgument,
-        ),
-        (
-            crate::usecase::provider_lifecycle::ProviderLifecycleIngressUsecaseError::Store(
-                (crate::domain::failure::TechnicalFailure {
-                    nature: crate::domain::failure::TechnicalFailureNature::TimedOut,
-                    message: "failure".into(),
-                })
-                .into(),
-            ),
-            F::DeadlineExceeded,
-        ),
-        (
-            crate::usecase::provider_lifecycle::ProviderLifecycleIngressUsecaseError::Store(
-                (crate::domain::workflow::WorkflowError::NotFound("missing".into())).into(),
-            ),
-            F::NotFound,
-        ),
-        (
-            crate::usecase::provider_lifecycle::ProviderLifecycleIngressUsecaseError::Store(
-                (crate::domain::workflow::WorkflowError::UnauthorizedApprovalTarget(
-                    "denied".into(),
-                ))
-                .into(),
-            ),
-            F::PermissionDenied,
-        ),
-        (
-            crate::usecase::provider_lifecycle::ProviderLifecycleIngressUsecaseError::Store(
-                (crate::domain::local_event::CommitBatchError::CapacityExceeded).into(),
-            ),
-            F::ResourceExhausted,
-        ),
-        (
-            crate::usecase::provider_lifecycle::ProviderLifecycleIngressUsecaseError::Store(
-                (crate::domain::failure::TechnicalFailure {
-                    nature: crate::domain::failure::TechnicalFailureNature::Other,
-                    message: "failure".into(),
-                })
-                .into(),
-            ),
-            F::Internal,
-        ),
-        (
-            crate::usecase::provider_lifecycle::ProviderLifecycleIngressUsecaseError::Store(
-                (crate::domain::local_event::CommitBatchError::Corrupt {
-                    correlation_id: "id".into(),
-                })
-                .into(),
-            ),
-            F::DataLoss,
-        ),
-        (
-            crate::usecase::provider_lifecycle::ProviderLifecycleIngressUsecaseError::Store(
-                (crate::domain::failure::TechnicalFailure {
-                    nature: crate::domain::failure::TechnicalFailureNature::Cancelled,
-                    message: "failure".into(),
-                })
-                .into(),
-            ),
-            F::Canceled,
-        ),
-    ];
-            for (error, expected) in cases {
+        (ProviderLifecycleIngressUsecaseError::Corrupt, F::DataLoss),
+            ];
+            for (error, expected) in cases.into_iter().chain(super::storage_cases(
+                ProviderLifecycleIngressUsecaseError::Store,
+            )) {
                 // When / Then
                 assert_eq!(error.connect_code(), expected, "{error:?}");
+                assert_eq!(error.connect_code().http_status(), expected.http_status());
             }
         }
     }
@@ -541,104 +472,24 @@ mod connect_mapping_tests {
         #[test]
         fn test_失敗分類_usecase_全変種と委譲した理由を保持する() {
             use crate::adaptor::presenter::connect::ConnectFailure;
+            use crate::usecase::provider_lifecycle::ProviderLifecycleUsecaseError;
             use connectrpc::ErrorCode as F;
             // Given
             let cases = [
-        (
-            crate::usecase::provider_lifecycle::ProviderLifecycleUsecaseError::InvalidInput,
-            F::InvalidArgument,
-        ),
-        (
-            crate::usecase::provider_lifecycle::ProviderLifecycleUsecaseError::StorageUnavailable,
-            F::Unavailable,
-        ),
-        (crate::usecase::provider_lifecycle::ProviderLifecycleUsecaseError::Corrupt, F::DataLoss),
-        (
-            crate::usecase::provider_lifecycle::ProviderLifecycleUsecaseError::Store(
-                (crate::domain::local_event::CommitBatchError::QueueBusy).into(),
-            ),
-            F::Unavailable,
-        ),
-        (
-            crate::usecase::provider_lifecycle::ProviderLifecycleUsecaseError::Store(
-                (crate::domain::local_event::CommitBatchError::TreeHeadConflict).into(),
-            ),
-            F::Aborted,
-        ),
-        (
-            crate::usecase::provider_lifecycle::ProviderLifecycleUsecaseError::Store(
-                (crate::domain::local_event::CommitBatchError::PayloadConflict).into(),
-            ),
-            F::FailedPrecondition,
-        ),
-        (
-            crate::usecase::provider_lifecycle::ProviderLifecycleUsecaseError::Store(
-                (crate::domain::local_event::LocalEventQueryError::InvalidRequest).into(),
-            ),
-            F::InvalidArgument,
-        ),
-        (
-            crate::usecase::provider_lifecycle::ProviderLifecycleUsecaseError::Store(
-                (crate::domain::failure::TechnicalFailure {
-                    nature: crate::domain::failure::TechnicalFailureNature::TimedOut,
-                    message: "failure".into(),
-                })
-                .into(),
-            ),
-            F::DeadlineExceeded,
-        ),
-        (
-            crate::usecase::provider_lifecycle::ProviderLifecycleUsecaseError::Store(
-                (crate::domain::workflow::WorkflowError::NotFound("missing".into())).into(),
-            ),
-            F::NotFound,
-        ),
-        (
-            crate::usecase::provider_lifecycle::ProviderLifecycleUsecaseError::Store(
-                (crate::domain::workflow::WorkflowError::UnauthorizedApprovalTarget(
-                    "denied".into(),
-                ))
-                .into(),
-            ),
-            F::PermissionDenied,
-        ),
-        (
-            crate::usecase::provider_lifecycle::ProviderLifecycleUsecaseError::Store(
-                (crate::domain::local_event::CommitBatchError::CapacityExceeded).into(),
-            ),
-            F::ResourceExhausted,
-        ),
-        (
-            crate::usecase::provider_lifecycle::ProviderLifecycleUsecaseError::Store(
-                (crate::domain::failure::TechnicalFailure {
-                    nature: crate::domain::failure::TechnicalFailureNature::Other,
-                    message: "failure".into(),
-                })
-                .into(),
-            ),
-            F::Internal,
-        ),
-        (
-            crate::usecase::provider_lifecycle::ProviderLifecycleUsecaseError::Store(
-                (crate::domain::local_event::CommitBatchError::Corrupt {
-                    correlation_id: "id".into(),
-                })
-                .into(),
-            ),
-            F::DataLoss,
-        ),
-        (
-            crate::usecase::provider_lifecycle::ProviderLifecycleUsecaseError::Store(
-                (crate::domain::failure::TechnicalFailure {
-                    nature: crate::domain::failure::TechnicalFailureNature::Cancelled,
-                    message: "failure".into(),
-                })
-                .into(),
-            ),
-            F::Canceled,
-        ),
-    ];
-            for (error, expected) in cases {
+                (
+                    ProviderLifecycleUsecaseError::InvalidInput,
+                    F::InvalidArgument,
+                ),
+                (
+                    ProviderLifecycleUsecaseError::StorageUnavailable,
+                    F::Unavailable,
+                ),
+                (ProviderLifecycleUsecaseError::Corrupt, F::DataLoss),
+            ];
+            for (error, expected) in cases
+                .into_iter()
+                .chain(super::storage_cases(ProviderLifecycleUsecaseError::Store))
+            {
                 // When / Then
                 assert_eq!(error.connect_code(), expected, "{error:?}");
             }
@@ -739,111 +590,30 @@ mod connect_mapping_tests {
         #[test]
         fn test_失敗分類_全変種と委譲した理由を保持する() {
             use crate::adaptor::presenter::connect::ConnectFailure;
+            use crate::usecase::agent_session::AgentSessionInitialInstructionError;
             use connectrpc::ErrorCode as F;
             // Given
             let cases = [
-        (
-            crate::usecase::agent_session::AgentSessionInitialInstructionError::InvalidInput,
-            F::InvalidArgument,
-        ),
-        (crate::usecase::agent_session::AgentSessionInitialInstructionError::NotFound, F::NotFound),
-        (
-            crate::usecase::agent_session::AgentSessionInitialInstructionError::Conflict(
-                (crate::domain::local_event::CommitBatchError::TreeHeadConflict).into(),
-            ),
-            F::Aborted,
-        ),
-        (
-            crate::usecase::agent_session::AgentSessionInitialInstructionError::StorageUnavailable,
-            F::Unavailable,
-        ),
-        (crate::usecase::agent_session::AgentSessionInitialInstructionError::Corrupt, F::DataLoss),
-        (
-            crate::usecase::agent_session::AgentSessionInitialInstructionError::Store(
-                (crate::domain::local_event::CommitBatchError::QueueBusy).into(),
-            ),
-            F::Unavailable,
-        ),
-        (
-            crate::usecase::agent_session::AgentSessionInitialInstructionError::Store(
-                (crate::domain::local_event::CommitBatchError::TreeHeadConflict).into(),
-            ),
-            F::Aborted,
-        ),
-        (
-            crate::usecase::agent_session::AgentSessionInitialInstructionError::Store(
-                (crate::domain::local_event::CommitBatchError::PayloadConflict).into(),
-            ),
-            F::FailedPrecondition,
-        ),
-        (
-            crate::usecase::agent_session::AgentSessionInitialInstructionError::Store(
-                (crate::domain::local_event::LocalEventQueryError::InvalidRequest).into(),
-            ),
-            F::InvalidArgument,
-        ),
-        (
-            crate::usecase::agent_session::AgentSessionInitialInstructionError::Store(
-                (crate::domain::failure::TechnicalFailure {
-                    nature: crate::domain::failure::TechnicalFailureNature::TimedOut,
-                    message: "failure".into(),
-                })
-                .into(),
-            ),
-            F::DeadlineExceeded,
-        ),
-        (
-            crate::usecase::agent_session::AgentSessionInitialInstructionError::Store(
-                (crate::domain::workflow::WorkflowError::NotFound("missing".into())).into(),
-            ),
-            F::NotFound,
-        ),
-        (
-            crate::usecase::agent_session::AgentSessionInitialInstructionError::Store(
-                (crate::domain::workflow::WorkflowError::UnauthorizedApprovalTarget(
-                    "denied".into(),
-                ))
-                .into(),
-            ),
-            F::PermissionDenied,
-        ),
-        (
-            crate::usecase::agent_session::AgentSessionInitialInstructionError::Store(
-                (crate::domain::local_event::CommitBatchError::CapacityExceeded).into(),
-            ),
-            F::ResourceExhausted,
-        ),
-        (
-            crate::usecase::agent_session::AgentSessionInitialInstructionError::Store(
-                (crate::domain::failure::TechnicalFailure {
-                    nature: crate::domain::failure::TechnicalFailureNature::Other,
-                    message: "failure".into(),
-                })
-                .into(),
-            ),
-            F::Internal,
-        ),
-        (
-            crate::usecase::agent_session::AgentSessionInitialInstructionError::Store(
-                (crate::domain::local_event::CommitBatchError::Corrupt {
-                    correlation_id: "id".into(),
-                })
-                .into(),
-            ),
-            F::DataLoss,
-        ),
-        (
-            crate::usecase::agent_session::AgentSessionInitialInstructionError::Store(
-                (crate::domain::failure::TechnicalFailure {
-                    nature: crate::domain::failure::TechnicalFailureNature::Cancelled,
-                    message: "failure".into(),
-                })
-                .into(),
-            ),
-            F::Canceled,
-        ),
-    ];
-            for (error, expected) in cases {
+                (
+                    AgentSessionInitialInstructionError::InvalidInput,
+                    F::InvalidArgument,
+                ),
+                (AgentSessionInitialInstructionError::NotFound, F::NotFound),
+                (
+                    AgentSessionInitialInstructionError::Conflict(
+                        (crate::domain::local_event::CommitBatchError::TreeHeadConflict).into(),
+                    ),
+                    F::Aborted,
+                ),
+                (
+                    AgentSessionInitialInstructionError::StorageUnavailable,
+                    F::Unavailable,
+                ),
+                (AgentSessionInitialInstructionError::Corrupt, F::DataLoss),
+            ];
+            for (error, expected) in cases.into_iter().chain(super::storage_cases(
+                AgentSessionInitialInstructionError::Store,
+            )) {
                 // When / Then
                 assert_eq!(error.connect_code(), expected, "{error:?}");
             }
@@ -854,109 +624,29 @@ mod connect_mapping_tests {
         #[test]
         fn test_失敗分類_全変種と委譲した理由を保持する() {
             use crate::adaptor::presenter::connect::ConnectFailure;
+            use crate::usecase::agent_session::AgentSessionUsecaseError;
             use connectrpc::ErrorCode as F;
             // Given
             let cases = [
-        (crate::usecase::agent_session::AgentSessionUsecaseError::NotFound, F::NotFound),
-        (
-            crate::usecase::agent_session::AgentSessionUsecaseError::InvalidOperation,
-            F::FailedPrecondition,
-        ),
-        (crate::usecase::agent_session::AgentSessionUsecaseError::Conflict, F::Aborted),
-        (
-            crate::usecase::agent_session::AgentSessionUsecaseError::ProviderSessionAlreadyOwned {
-                agent_session_id: "session".into(),
-            },
-            F::FailedPrecondition,
-        ),
-        (crate::usecase::agent_session::AgentSessionUsecaseError::Unavailable, F::Unavailable),
-        (crate::usecase::agent_session::AgentSessionUsecaseError::Corrupt, F::DataLoss),
-        (
-            crate::usecase::agent_session::AgentSessionUsecaseError::Store(
-                (crate::domain::local_event::CommitBatchError::QueueBusy).into(),
-            ),
-            F::Unavailable,
-        ),
-        (
-            crate::usecase::agent_session::AgentSessionUsecaseError::Store(
-                (crate::domain::local_event::CommitBatchError::TreeHeadConflict).into(),
-            ),
-            F::Aborted,
-        ),
-        (
-            crate::usecase::agent_session::AgentSessionUsecaseError::Store(
-                (crate::domain::local_event::CommitBatchError::PayloadConflict).into(),
-            ),
-            F::FailedPrecondition,
-        ),
-        (
-            crate::usecase::agent_session::AgentSessionUsecaseError::Store(
-                (crate::domain::local_event::LocalEventQueryError::InvalidRequest).into(),
-            ),
-            F::InvalidArgument,
-        ),
-        (
-            crate::usecase::agent_session::AgentSessionUsecaseError::Store(
-                (crate::domain::failure::TechnicalFailure {
-                    nature: crate::domain::failure::TechnicalFailureNature::TimedOut,
-                    message: "failure".into(),
-                })
-                .into(),
-            ),
-            F::DeadlineExceeded,
-        ),
-        (
-            crate::usecase::agent_session::AgentSessionUsecaseError::Store(
-                (crate::domain::workflow::WorkflowError::NotFound("missing".into())).into(),
-            ),
-            F::NotFound,
-        ),
-        (
-            crate::usecase::agent_session::AgentSessionUsecaseError::Store(
-                (crate::domain::workflow::WorkflowError::UnauthorizedApprovalTarget(
-                    "denied".into(),
-                ))
-                .into(),
-            ),
-            F::PermissionDenied,
-        ),
-        (
-            crate::usecase::agent_session::AgentSessionUsecaseError::Store(
-                (crate::domain::local_event::CommitBatchError::CapacityExceeded).into(),
-            ),
-            F::ResourceExhausted,
-        ),
-        (
-            crate::usecase::agent_session::AgentSessionUsecaseError::Store(
-                (crate::domain::failure::TechnicalFailure {
-                    nature: crate::domain::failure::TechnicalFailureNature::Other,
-                    message: "failure".into(),
-                })
-                .into(),
-            ),
-            F::Internal,
-        ),
-        (
-            crate::usecase::agent_session::AgentSessionUsecaseError::Store(
-                (crate::domain::local_event::CommitBatchError::Corrupt {
-                    correlation_id: "id".into(),
-                })
-                .into(),
-            ),
-            F::DataLoss,
-        ),
-        (
-            crate::usecase::agent_session::AgentSessionUsecaseError::Store(
-                (crate::domain::failure::TechnicalFailure {
-                    nature: crate::domain::failure::TechnicalFailureNature::Cancelled,
-                    message: "failure".into(),
-                })
-                .into(),
-            ),
-            F::Canceled,
-        ),
-    ];
-            for (error, expected) in cases {
+                (AgentSessionUsecaseError::NotFound, F::NotFound),
+                (
+                    AgentSessionUsecaseError::InvalidOperation,
+                    F::FailedPrecondition,
+                ),
+                (AgentSessionUsecaseError::Conflict, F::Aborted),
+                (
+                    AgentSessionUsecaseError::ProviderSessionAlreadyOwned {
+                        agent_session_id: "session".into(),
+                    },
+                    F::FailedPrecondition,
+                ),
+                (AgentSessionUsecaseError::Unavailable, F::Unavailable),
+                (AgentSessionUsecaseError::Corrupt, F::DataLoss),
+            ];
+            for (error, expected) in cases
+                .into_iter()
+                .chain(super::storage_cases(AgentSessionUsecaseError::Store))
+            {
                 // When / Then
                 assert_eq!(error.connect_code(), expected, "{error:?}");
             }
@@ -967,119 +657,52 @@ mod connect_mapping_tests {
         #[test]
         fn test_失敗分類_全変種と委譲した理由を保持する() {
             use crate::adaptor::presenter::connect::ConnectFailure;
+            use crate::usecase::agent_session::AgentSessionLifecycleUsecaseError;
             use connectrpc::ErrorCode as F;
             // Given
             let cases = [
-        (crate::usecase::agent_session::AgentSessionLifecycleUsecaseError::NotFound, F::NotFound),
-        (
-            crate::usecase::agent_session::AgentSessionLifecycleUsecaseError::InvalidOperation,
-            F::FailedPrecondition,
-        ),
-        (
-            crate::usecase::agent_session::AgentSessionLifecycleUsecaseError::Conflict(
-                (crate::domain::local_event::CommitBatchError::TreeHeadConflict).into(),
-            ),
-            F::Aborted,
-        ),
-        (
-            crate::usecase::agent_session::AgentSessionLifecycleUsecaseError::StorageUnavailable,
-            F::Unavailable,
-        ),
-        (
-            crate::usecase::agent_session::AgentSessionLifecycleUsecaseError::Launch(crate::domain::agent_session::ProviderAgentLaunchGatewayError::Technical(crate::domain::failure::TechnicalFailure { nature: crate::domain::failure::TechnicalFailureNature::Transient, message: "unavailable".into() })),
-            F::Unavailable,
-        ),
-        (
-            crate::usecase::agent_session::AgentSessionLifecycleUsecaseError::Terminal(crate::domain::agent_session::ProviderAgentTerminalGatewayError::Technical(crate::domain::failure::TechnicalFailure { nature: crate::domain::failure::TechnicalFailureNature::Transient, message: "unavailable".into() })),
-            F::Unavailable,
-        ),
-        (crate::usecase::agent_session::AgentSessionLifecycleUsecaseError::Corrupt, F::DataLoss),
-        (
-            crate::usecase::agent_session::AgentSessionLifecycleUsecaseError::Store(
-                (crate::domain::local_event::CommitBatchError::QueueBusy).into(),
-            ),
-            F::Unavailable,
-        ),
-        (
-            crate::usecase::agent_session::AgentSessionLifecycleUsecaseError::Store(
-                (crate::domain::local_event::CommitBatchError::TreeHeadConflict).into(),
-            ),
-            F::Aborted,
-        ),
-        (
-            crate::usecase::agent_session::AgentSessionLifecycleUsecaseError::Store(
-                (crate::domain::local_event::CommitBatchError::PayloadConflict).into(),
-            ),
-            F::FailedPrecondition,
-        ),
-        (
-            crate::usecase::agent_session::AgentSessionLifecycleUsecaseError::Store(
-                (crate::domain::local_event::LocalEventQueryError::InvalidRequest).into(),
-            ),
-            F::InvalidArgument,
-        ),
-        (
-            crate::usecase::agent_session::AgentSessionLifecycleUsecaseError::Store(
-                (crate::domain::failure::TechnicalFailure {
-                    nature: crate::domain::failure::TechnicalFailureNature::TimedOut,
-                    message: "failure".into(),
-                })
-                .into(),
-            ),
-            F::DeadlineExceeded,
-        ),
-        (
-            crate::usecase::agent_session::AgentSessionLifecycleUsecaseError::Store(
-                (crate::domain::workflow::WorkflowError::NotFound("missing".into())).into(),
-            ),
-            F::NotFound,
-        ),
-        (
-            crate::usecase::agent_session::AgentSessionLifecycleUsecaseError::Store(
-                (crate::domain::workflow::WorkflowError::UnauthorizedApprovalTarget(
-                    "denied".into(),
-                ))
-                .into(),
-            ),
-            F::PermissionDenied,
-        ),
-        (
-            crate::usecase::agent_session::AgentSessionLifecycleUsecaseError::Store(
-                (crate::domain::local_event::CommitBatchError::CapacityExceeded).into(),
-            ),
-            F::ResourceExhausted,
-        ),
-        (
-            crate::usecase::agent_session::AgentSessionLifecycleUsecaseError::Store(
-                (crate::domain::failure::TechnicalFailure {
-                    nature: crate::domain::failure::TechnicalFailureNature::Other,
-                    message: "failure".into(),
-                })
-                .into(),
-            ),
-            F::Internal,
-        ),
-        (
-            crate::usecase::agent_session::AgentSessionLifecycleUsecaseError::Store(
-                (crate::domain::local_event::CommitBatchError::Corrupt {
-                    correlation_id: "id".into(),
-                })
-                .into(),
-            ),
-            F::DataLoss,
-        ),
-        (
-            crate::usecase::agent_session::AgentSessionLifecycleUsecaseError::Store(
-                (crate::domain::failure::TechnicalFailure {
-                    nature: crate::domain::failure::TechnicalFailureNature::Cancelled,
-                    message: "failure".into(),
-                })
-                .into(),
-            ),
-            F::Canceled,
-        ),
-    ];
-            for (error, expected) in cases {
+                (AgentSessionLifecycleUsecaseError::NotFound, F::NotFound),
+                (
+                    AgentSessionLifecycleUsecaseError::InvalidOperation,
+                    F::FailedPrecondition,
+                ),
+                (
+                    AgentSessionLifecycleUsecaseError::Conflict(
+                        (crate::domain::local_event::CommitBatchError::TreeHeadConflict).into(),
+                    ),
+                    F::Aborted,
+                ),
+                (
+                    AgentSessionLifecycleUsecaseError::StorageUnavailable,
+                    F::Unavailable,
+                ),
+                (
+                    AgentSessionLifecycleUsecaseError::Launch(
+                        crate::domain::agent_session::ProviderAgentLaunchGatewayError::Technical(
+                            crate::domain::failure::TechnicalFailure {
+                                nature: crate::domain::failure::TechnicalFailureNature::Transient,
+                                message: "unavailable".into(),
+                            },
+                        ),
+                    ),
+                    F::Unavailable,
+                ),
+                (
+                    AgentSessionLifecycleUsecaseError::Terminal(
+                        crate::domain::agent_session::ProviderAgentTerminalGatewayError::Technical(
+                            crate::domain::failure::TechnicalFailure {
+                                nature: crate::domain::failure::TechnicalFailureNature::Transient,
+                                message: "unavailable".into(),
+                            },
+                        ),
+                    ),
+                    F::Unavailable,
+                ),
+                (AgentSessionLifecycleUsecaseError::Corrupt, F::DataLoss),
+            ];
+            for (error, expected) in cases.into_iter().chain(super::storage_cases(
+                AgentSessionLifecycleUsecaseError::Store,
+            )) {
                 // When / Then
                 assert_eq!(error.connect_code(), expected, "{error:?}");
             }
@@ -1090,107 +713,18 @@ mod connect_mapping_tests {
         #[test]
         fn test_失敗分類_全変種と委譲した理由を保持する() {
             use crate::adaptor::presenter::connect::ConnectFailure;
+            use crate::usecase::agent_session::AgentSessionQueryError;
             use connectrpc::ErrorCode as F;
             // Given
             let cases = [
-                (
-                    crate::usecase::agent_session::AgentSessionQueryError::InvalidRequest,
-                    F::InvalidArgument,
-                ),
-                (
-                    crate::usecase::agent_session::AgentSessionQueryError::Unavailable,
-                    F::Unavailable,
-                ),
-                (
-                    crate::usecase::agent_session::AgentSessionQueryError::Corrupt,
-                    F::DataLoss,
-                ),
-                (
-                    crate::usecase::agent_session::AgentSessionQueryError::Store(
-                        (crate::domain::local_event::CommitBatchError::QueueBusy).into(),
-                    ),
-                    F::Unavailable,
-                ),
-                (
-                    crate::usecase::agent_session::AgentSessionQueryError::Store(
-                        (crate::domain::local_event::CommitBatchError::TreeHeadConflict).into(),
-                    ),
-                    F::Aborted,
-                ),
-                (
-                    crate::usecase::agent_session::AgentSessionQueryError::Store(
-                        (crate::domain::local_event::CommitBatchError::PayloadConflict).into(),
-                    ),
-                    F::FailedPrecondition,
-                ),
-                (
-                    crate::usecase::agent_session::AgentSessionQueryError::Store(
-                        (crate::domain::local_event::LocalEventQueryError::InvalidRequest).into(),
-                    ),
-                    F::InvalidArgument,
-                ),
-                (
-                    crate::usecase::agent_session::AgentSessionQueryError::Store(
-                        (crate::domain::failure::TechnicalFailure {
-                            nature: crate::domain::failure::TechnicalFailureNature::TimedOut,
-                            message: "failure".into(),
-                        })
-                        .into(),
-                    ),
-                    F::DeadlineExceeded,
-                ),
-                (
-                    crate::usecase::agent_session::AgentSessionQueryError::Store(
-                        (crate::domain::workflow::WorkflowError::NotFound("missing".into())).into(),
-                    ),
-                    F::NotFound,
-                ),
-                (
-                    crate::usecase::agent_session::AgentSessionQueryError::Store(
-                        (crate::domain::workflow::WorkflowError::UnauthorizedApprovalTarget(
-                            "denied".into(),
-                        ))
-                        .into(),
-                    ),
-                    F::PermissionDenied,
-                ),
-                (
-                    crate::usecase::agent_session::AgentSessionQueryError::Store(
-                        (crate::domain::local_event::CommitBatchError::CapacityExceeded).into(),
-                    ),
-                    F::ResourceExhausted,
-                ),
-                (
-                    crate::usecase::agent_session::AgentSessionQueryError::Store(
-                        (crate::domain::failure::TechnicalFailure {
-                            nature: crate::domain::failure::TechnicalFailureNature::Other,
-                            message: "failure".into(),
-                        })
-                        .into(),
-                    ),
-                    F::Internal,
-                ),
-                (
-                    crate::usecase::agent_session::AgentSessionQueryError::Store(
-                        (crate::domain::local_event::CommitBatchError::Corrupt {
-                            correlation_id: "id".into(),
-                        })
-                        .into(),
-                    ),
-                    F::DataLoss,
-                ),
-                (
-                    crate::usecase::agent_session::AgentSessionQueryError::Store(
-                        (crate::domain::failure::TechnicalFailure {
-                            nature: crate::domain::failure::TechnicalFailureNature::Cancelled,
-                            message: "failure".into(),
-                        })
-                        .into(),
-                    ),
-                    F::Canceled,
-                ),
+                (AgentSessionQueryError::InvalidRequest, F::InvalidArgument),
+                (AgentSessionQueryError::Unavailable, F::Unavailable),
+                (AgentSessionQueryError::Corrupt, F::DataLoss),
             ];
-            for (error, expected) in cases {
+            for (error, expected) in cases
+                .into_iter()
+                .chain(super::storage_cases(AgentSessionQueryError::Store))
+            {
                 // When / Then
                 assert_eq!(error.connect_code(), expected, "{error:?}");
             }
@@ -1201,119 +735,27 @@ mod connect_mapping_tests {
         #[test]
         fn test_失敗分類_全変種と委譲した理由を保持する() {
             use crate::adaptor::presenter::connect::ConnectFailure;
+            use crate::usecase::agent_session::AgentSessionRenameError;
             use connectrpc::ErrorCode as F;
             // Given
             let cases = [
-            (
-                crate::usecase::agent_session::AgentSessionRenameError::NotFound,
-                F::NotFound,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionRenameError::InvalidOperation,
-                F::FailedPrecondition,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionRenameError::Conflict,
-                F::Aborted,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionRenameError::ProviderSessionAlreadyOwned,
-                F::FailedPrecondition,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionRenameError::Unavailable,
-                F::Unavailable,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionRenameError::Corrupt,
-                F::DataLoss,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionRenameError::Store(
-                    (crate::domain::local_event::CommitBatchError::QueueBusy).into(),
+                (AgentSessionRenameError::NotFound, F::NotFound),
+                (
+                    AgentSessionRenameError::InvalidOperation,
+                    F::FailedPrecondition,
                 ),
-                F::Unavailable,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionRenameError::Store(
-                    (crate::domain::local_event::CommitBatchError::TreeHeadConflict).into(),
+                (AgentSessionRenameError::Conflict, F::Aborted),
+                (
+                    AgentSessionRenameError::ProviderSessionAlreadyOwned,
+                    F::FailedPrecondition,
                 ),
-                F::Aborted,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionRenameError::Store(
-                    (crate::domain::local_event::CommitBatchError::PayloadConflict).into(),
-                ),
-                F::FailedPrecondition,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionRenameError::Store(
-                    (crate::domain::local_event::LocalEventQueryError::InvalidRequest).into(),
-                ),
-                F::InvalidArgument,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionRenameError::Store(
-                    (crate::domain::failure::TechnicalFailure {
-                        nature: crate::domain::failure::TechnicalFailureNature::TimedOut,
-                        message: "failure".into(),
-                    })
-                    .into(),
-                ),
-                F::DeadlineExceeded,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionRenameError::Store(
-                    (crate::domain::workflow::WorkflowError::NotFound("missing".into())).into(),
-                ),
-                F::NotFound,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionRenameError::Store(
-                    (crate::domain::workflow::WorkflowError::UnauthorizedApprovalTarget(
-                        "denied".into(),
-                    ))
-                    .into(),
-                ),
-                F::PermissionDenied,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionRenameError::Store(
-                    (crate::domain::local_event::CommitBatchError::CapacityExceeded).into(),
-                ),
-                F::ResourceExhausted,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionRenameError::Store(
-                    (crate::domain::failure::TechnicalFailure {
-                        nature: crate::domain::failure::TechnicalFailureNature::Other,
-                        message: "failure".into(),
-                    })
-                    .into(),
-                ),
-                F::Internal,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionRenameError::Store(
-                    (crate::domain::local_event::CommitBatchError::Corrupt {
-                        correlation_id: "id".into(),
-                    })
-                    .into(),
-                ),
-                F::DataLoss,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionRenameError::Store(
-                    (crate::domain::failure::TechnicalFailure {
-                        nature: crate::domain::failure::TechnicalFailureNature::Cancelled,
-                        message: "failure".into(),
-                    })
-                    .into(),
-                ),
-                F::Canceled,
-            ),
-        ];
-            for (error, expected) in cases {
+                (AgentSessionRenameError::Unavailable, F::Unavailable),
+                (AgentSessionRenameError::Corrupt, F::DataLoss),
+            ];
+            for (error, expected) in cases
+                .into_iter()
+                .chain(super::storage_cases(AgentSessionRenameError::Store))
+            {
                 // When / Then
                 assert_eq!(error.connect_code(), expected, "{error:?}");
             }
@@ -1324,111 +766,31 @@ mod connect_mapping_tests {
         #[test]
         fn test_失敗分類_全変種と委譲した理由を保持する() {
             use crate::adaptor::presenter::connect::ConnectFailure;
+            use crate::usecase::agent_session::AgentSessionReadUsecaseError;
             use connectrpc::ErrorCode as F;
             // Given
             let cases = [
             (
-                crate::usecase::agent_session::AgentSessionReadUsecaseError::InvalidRequest,
+                AgentSessionReadUsecaseError::InvalidRequest,
                 F::InvalidArgument,
             ),
             (
-                crate::usecase::agent_session::AgentSessionReadUsecaseError::StorageUnavailable,
+                AgentSessionReadUsecaseError::StorageUnavailable,
                 F::Unavailable,
             ),
             (
-                crate::usecase::agent_session::AgentSessionReadUsecaseError::Lifecycle(crate::usecase::agent_session::AgentSessionLifecycleUsecaseError::Terminal(crate::domain::agent_session::ProviderAgentTerminalGatewayError::InvalidOperation("exited".into()))),
+                AgentSessionReadUsecaseError::Lifecycle(crate::usecase::agent_session::AgentSessionLifecycleUsecaseError::Terminal(crate::domain::agent_session::ProviderAgentTerminalGatewayError::InvalidOperation("exited".into()))),
                 F::FailedPrecondition,
             ),
             (
-                crate::usecase::agent_session::AgentSessionReadUsecaseError::Corrupt,
+                AgentSessionReadUsecaseError::Corrupt,
                 F::DataLoss,
             ),
-            (
-                crate::usecase::agent_session::AgentSessionReadUsecaseError::Store(
-                    (crate::domain::local_event::CommitBatchError::QueueBusy).into(),
-                ),
-                F::Unavailable,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionReadUsecaseError::Store(
-                    (crate::domain::local_event::CommitBatchError::TreeHeadConflict).into(),
-                ),
-                F::Aborted,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionReadUsecaseError::Store(
-                    (crate::domain::local_event::CommitBatchError::PayloadConflict).into(),
-                ),
-                F::FailedPrecondition,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionReadUsecaseError::Store(
-                    (crate::domain::local_event::LocalEventQueryError::InvalidRequest).into(),
-                ),
-                F::InvalidArgument,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionReadUsecaseError::Store(
-                    (crate::domain::failure::TechnicalFailure {
-                        nature: crate::domain::failure::TechnicalFailureNature::TimedOut,
-                        message: "failure".into(),
-                    })
-                    .into(),
-                ),
-                F::DeadlineExceeded,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionReadUsecaseError::Store(
-                    (crate::domain::workflow::WorkflowError::NotFound("missing".into())).into(),
-                ),
-                F::NotFound,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionReadUsecaseError::Store(
-                    (crate::domain::workflow::WorkflowError::UnauthorizedApprovalTarget(
-                        "denied".into(),
-                    ))
-                    .into(),
-                ),
-                F::PermissionDenied,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionReadUsecaseError::Store(
-                    (crate::domain::local_event::CommitBatchError::CapacityExceeded).into(),
-                ),
-                F::ResourceExhausted,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionReadUsecaseError::Store(
-                    (crate::domain::failure::TechnicalFailure {
-                        nature: crate::domain::failure::TechnicalFailureNature::Other,
-                        message: "failure".into(),
-                    })
-                    .into(),
-                ),
-                F::Internal,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionReadUsecaseError::Store(
-                    (crate::domain::local_event::CommitBatchError::Corrupt {
-                        correlation_id: "id".into(),
-                    })
-                    .into(),
-                ),
-                F::DataLoss,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionReadUsecaseError::Store(
-                    (crate::domain::failure::TechnicalFailure {
-                        nature: crate::domain::failure::TechnicalFailureNature::Cancelled,
-                        message: "failure".into(),
-                    })
-                    .into(),
-                ),
-                F::Canceled,
-            ),
-        ];
-            for (error, expected) in cases {
+            ];
+            for (error, expected) in cases
+                .into_iter()
+                .chain(super::storage_cases(AgentSessionReadUsecaseError::Store))
+            {
                 // When / Then
                 assert_eq!(error.connect_code(), expected, "{error:?}");
             }
@@ -1439,29 +801,30 @@ mod connect_mapping_tests {
         #[test]
         fn test_失敗分類_全変種と委譲した理由を保持する() {
             use crate::adaptor::presenter::connect::ConnectFailure;
+            use crate::usecase::agent_session::AgentSessionLaunchUsecaseError;
             use connectrpc::ErrorCode as F;
             // Given
             let cases = [
             (
-                crate::usecase::agent_session::AgentSessionLaunchUsecaseError::ProviderUnavailable,
+                AgentSessionLaunchUsecaseError::ProviderUnavailable,
                 F::FailedPrecondition,
             ),
             (
-                crate::usecase::agent_session::AgentSessionLaunchUsecaseError::InvalidInput,
+                AgentSessionLaunchUsecaseError::InvalidInput,
                 F::InvalidArgument,
             ),
             (
-                crate::usecase::agent_session::AgentSessionLaunchUsecaseError::Conflict(
+                AgentSessionLaunchUsecaseError::Conflict(
                     (crate::domain::local_event::CommitBatchError::TreeHeadConflict).into(),
                 ),
                 F::Aborted,
             ),
             (
-                crate::usecase::agent_session::AgentSessionLaunchUsecaseError::StorageUnavailable,
+                AgentSessionLaunchUsecaseError::StorageUnavailable,
                 F::Unavailable,
             ),
             (
-                crate::usecase::agent_session::AgentSessionLaunchUsecaseError::Launch(
+                AgentSessionLaunchUsecaseError::Launch(
                     crate::domain::agent_session::ProviderAgentLaunchGatewayError::Technical(
                         crate::domain::failure::TechnicalFailure {
                             nature: crate::domain::failure::TechnicalFailureNature::Transient,
@@ -1472,7 +835,7 @@ mod connect_mapping_tests {
                 F::Unavailable,
             ),
             (
-                crate::usecase::agent_session::AgentSessionLaunchUsecaseError::Terminal(
+                AgentSessionLaunchUsecaseError::Terminal(
                     crate::domain::agent_session::ProviderAgentTerminalGatewayError::Technical(
                         crate::domain::failure::TechnicalFailure {
                             nature: crate::domain::failure::TechnicalFailureNature::Transient,
@@ -1483,17 +846,17 @@ mod connect_mapping_tests {
                 F::Unavailable,
             ),
             (
-                crate::usecase::agent_session::AgentSessionLaunchUsecaseError::Corrupt,
+                AgentSessionLaunchUsecaseError::Corrupt,
                 F::DataLoss,
             ),
             (
-                crate::usecase::agent_session::AgentSessionLaunchUsecaseError::Terminal(
+                AgentSessionLaunchUsecaseError::Terminal(
                     crate::domain::agent_session::ProviderAgentTerminalGatewayError::OwnerConflict,
                 ),
                 F::FailedPrecondition,
             ),
             (
-                crate::usecase::agent_session::AgentSessionLaunchUsecaseError::Terminal(
+                AgentSessionLaunchUsecaseError::Terminal(
                     crate::domain::agent_session::ProviderAgentTerminalGatewayError::Technical(
                         crate::domain::failure::TechnicalFailure {
                             nature: crate::domain::failure::TechnicalFailureNature::Other,
@@ -1504,7 +867,7 @@ mod connect_mapping_tests {
                 F::Internal,
             ),
             (
-                crate::usecase::agent_session::AgentSessionLaunchUsecaseError::Terminal(
+                AgentSessionLaunchUsecaseError::Terminal(
                     crate::domain::agent_session::ProviderAgentTerminalGatewayError::Technical(
                         crate::domain::failure::TechnicalFailure {
                             nature: crate::domain::failure::TechnicalFailureNature::Other,
@@ -1514,92 +877,11 @@ mod connect_mapping_tests {
                 ),
                 F::Internal,
             ),
-            (
-                crate::usecase::agent_session::AgentSessionLaunchUsecaseError::Store(
-                    (crate::domain::local_event::CommitBatchError::QueueBusy).into(),
-                ),
-                F::Unavailable,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionLaunchUsecaseError::Store(
-                    (crate::domain::local_event::CommitBatchError::TreeHeadConflict).into(),
-                ),
-                F::Aborted,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionLaunchUsecaseError::Store(
-                    (crate::domain::local_event::CommitBatchError::PayloadConflict).into(),
-                ),
-                F::FailedPrecondition,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionLaunchUsecaseError::Store(
-                    (crate::domain::local_event::LocalEventQueryError::InvalidRequest).into(),
-                ),
-                F::InvalidArgument,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionLaunchUsecaseError::Store(
-                    (crate::domain::failure::TechnicalFailure {
-                        nature: crate::domain::failure::TechnicalFailureNature::TimedOut,
-                        message: "failure".into(),
-                    })
-                    .into(),
-                ),
-                F::DeadlineExceeded,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionLaunchUsecaseError::Store(
-                    (crate::domain::workflow::WorkflowError::NotFound("missing".into())).into(),
-                ),
-                F::NotFound,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionLaunchUsecaseError::Store(
-                    (crate::domain::workflow::WorkflowError::UnauthorizedApprovalTarget(
-                        "denied".into(),
-                    ))
-                    .into(),
-                ),
-                F::PermissionDenied,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionLaunchUsecaseError::Store(
-                    (crate::domain::local_event::CommitBatchError::CapacityExceeded).into(),
-                ),
-                F::ResourceExhausted,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionLaunchUsecaseError::Store(
-                    (crate::domain::failure::TechnicalFailure {
-                        nature: crate::domain::failure::TechnicalFailureNature::Other,
-                        message: "failure".into(),
-                    })
-                    .into(),
-                ),
-                F::Internal,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionLaunchUsecaseError::Store(
-                    (crate::domain::local_event::CommitBatchError::Corrupt {
-                        correlation_id: "id".into(),
-                    })
-                    .into(),
-                ),
-                F::DataLoss,
-            ),
-            (
-                crate::usecase::agent_session::AgentSessionLaunchUsecaseError::Store(
-                    (crate::domain::failure::TechnicalFailure {
-                        nature: crate::domain::failure::TechnicalFailureNature::Cancelled,
-                        message: "failure".into(),
-                    })
-                    .into(),
-                ),
-                F::Canceled,
-            ),
-        ];
-            for (error, expected) in cases {
+            ];
+            for (error, expected) in cases
+                .into_iter()
+                .chain(super::storage_cases(AgentSessionLaunchUsecaseError::Store))
+            {
                 // When / Then
                 assert_eq!(error.connect_code(), expected, "{error:?}");
             }
@@ -1610,15 +892,16 @@ mod connect_mapping_tests {
         #[test]
         fn test_失敗分類_全変種と委譲した理由を保持する() {
             use crate::adaptor::presenter::connect::ConnectFailure;
+            use crate::usecase::agent_session::AgentSessionHistoryQueryError;
             use connectrpc::ErrorCode as F;
             // Given
             let cases = [
                 (
-                    crate::usecase::agent_session::AgentSessionHistoryQueryError::InvalidRequest,
+                    AgentSessionHistoryQueryError::InvalidRequest,
                     F::InvalidArgument,
                 ),
                 (
-                    crate::usecase::agent_session::AgentSessionHistoryQueryError::Technical(
+                    AgentSessionHistoryQueryError::Technical(
                         crate::domain::failure::TechnicalFailure {
                             nature: crate::domain::failure::TechnicalFailureNature::Transient,
                             message: "unavailable".into(),
@@ -1626,96 +909,12 @@ mod connect_mapping_tests {
                     ),
                     F::Unavailable,
                 ),
-                (
-                    crate::usecase::agent_session::AgentSessionHistoryQueryError::Corrupt,
-                    F::DataLoss,
-                ),
-                (
-                    crate::usecase::agent_session::AgentSessionHistoryQueryError::Store(
-                        (crate::domain::local_event::CommitBatchError::QueueBusy).into(),
-                    ),
-                    F::Unavailable,
-                ),
-                (
-                    crate::usecase::agent_session::AgentSessionHistoryQueryError::Store(
-                        (crate::domain::local_event::CommitBatchError::TreeHeadConflict).into(),
-                    ),
-                    F::Aborted,
-                ),
-                (
-                    crate::usecase::agent_session::AgentSessionHistoryQueryError::Store(
-                        (crate::domain::local_event::CommitBatchError::PayloadConflict).into(),
-                    ),
-                    F::FailedPrecondition,
-                ),
-                (
-                    crate::usecase::agent_session::AgentSessionHistoryQueryError::Store(
-                        (crate::domain::local_event::LocalEventQueryError::InvalidRequest).into(),
-                    ),
-                    F::InvalidArgument,
-                ),
-                (
-                    crate::usecase::agent_session::AgentSessionHistoryQueryError::Store(
-                        (crate::domain::failure::TechnicalFailure {
-                            nature: crate::domain::failure::TechnicalFailureNature::TimedOut,
-                            message: "failure".into(),
-                        })
-                        .into(),
-                    ),
-                    F::DeadlineExceeded,
-                ),
-                (
-                    crate::usecase::agent_session::AgentSessionHistoryQueryError::Store(
-                        (crate::domain::workflow::WorkflowError::NotFound("missing".into())).into(),
-                    ),
-                    F::NotFound,
-                ),
-                (
-                    crate::usecase::agent_session::AgentSessionHistoryQueryError::Store(
-                        (crate::domain::workflow::WorkflowError::UnauthorizedApprovalTarget(
-                            "denied".into(),
-                        ))
-                        .into(),
-                    ),
-                    F::PermissionDenied,
-                ),
-                (
-                    crate::usecase::agent_session::AgentSessionHistoryQueryError::Store(
-                        (crate::domain::local_event::CommitBatchError::CapacityExceeded).into(),
-                    ),
-                    F::ResourceExhausted,
-                ),
-                (
-                    crate::usecase::agent_session::AgentSessionHistoryQueryError::Store(
-                        (crate::domain::failure::TechnicalFailure {
-                            nature: crate::domain::failure::TechnicalFailureNature::Other,
-                            message: "failure".into(),
-                        })
-                        .into(),
-                    ),
-                    F::Internal,
-                ),
-                (
-                    crate::usecase::agent_session::AgentSessionHistoryQueryError::Store(
-                        (crate::domain::local_event::CommitBatchError::Corrupt {
-                            correlation_id: "id".into(),
-                        })
-                        .into(),
-                    ),
-                    F::DataLoss,
-                ),
-                (
-                    crate::usecase::agent_session::AgentSessionHistoryQueryError::Store(
-                        (crate::domain::failure::TechnicalFailure {
-                            nature: crate::domain::failure::TechnicalFailureNature::Cancelled,
-                            message: "failure".into(),
-                        })
-                        .into(),
-                    ),
-                    F::Canceled,
-                ),
+                (AgentSessionHistoryQueryError::Corrupt, F::DataLoss),
             ];
-            for (error, expected) in cases {
+            for (error, expected) in cases
+                .into_iter()
+                .chain(super::storage_cases(AgentSessionHistoryQueryError::Store))
+            {
                 // When / Then
                 assert_eq!(error.connect_code(), expected, "{error:?}");
             }
@@ -1724,11 +923,15 @@ mod connect_mapping_tests {
 
     mod usecase_terminal_surface_error_test {
         #[test]
-        fn test_失敗分類_全変種と委譲した理由を保持する() {
+        fn test_端末操作の失敗_技術障害と所有競合と接続失効を区別する() {
             use crate::adaptor::presenter::connect::ConnectFailure;
             use connectrpc::ErrorCode as F;
             // Given
             let cases = [
+                (
+                    crate::usecase::terminal_surface::error::UsecaseError::StaleAttachment,
+                    F::FailedPrecondition,
+                ),
                 (
                     crate::usecase::terminal_surface::error::UsecaseError::Technical(
                         crate::domain::failure::TechnicalFailure {
@@ -1967,11 +1170,15 @@ mod connect_mapping_tests {
 
     mod domain_workflow_error_test {
         #[test]
-        fn test_失敗分類_workflow_error_理由に対応する() {
+        fn test_ワークフローの失敗_診断と状態と権限と保存失敗を区別する() {
             use crate::adaptor::presenter::connect::ConnectFailure;
             use connectrpc::ErrorCode as F;
             // Given
             let cases = [
+                (
+                    crate::domain::workflow::WorkflowError::Diagnostics(Vec::new()),
+                    F::InvalidArgument,
+                ),
                 (
                     crate::domain::workflow::error::WorkflowError::technical("reason"),
                     F::Internal,
@@ -2128,7 +1335,7 @@ mod connect_mapping_tests {
 
     mod domain_local_event_batch_test {
         #[test]
-        fn test_失敗分類_commit_batch_error_理由に対応する() {
+        fn test_事実追記_競合と結果不明と混雑と期限切れを含む各理由を通信分類に変換する() {
             use crate::adaptor::presenter::connect::ConnectFailure;
             use connectrpc::ErrorCode as F;
             // Given
@@ -2182,6 +1389,17 @@ mod connect_mapping_tests {
                         crate::domain::failure::TechnicalFailureNature::TimedOut,
                         "busy",
                         "id",
+                    ),
+                },
+                F::DeadlineExceeded,
+            ),
+            (
+                crate::domain::local_event::CommitBatchError::StorageUnavailable {
+                    failure: crate::domain::local_event::SafeOperationFailure::new(
+                        crate::domain::local_event::SessionOperationFailureKind::StorageUnavailable,
+                        crate::domain::failure::TechnicalFailureNature::TimedOut,
+                        "expired",
+                        "test",
                     ),
                 },
                 F::DeadlineExceeded,
@@ -2640,21 +1858,6 @@ mod connect_mapping_tests {
         }
     }
 
-    mod terminal_input_tests {
-        use crate::adaptor::presenter::connect::ConnectFailure;
-        use crate::usecase::terminal_surface::error::UsecaseError;
-
-        #[test]
-        fn test_入力失敗_失効attachmentをfailed_preconditionにする() {
-            // Given
-            let error = UsecaseError::StaleAttachment;
-            // When
-            let code = error.connect_code();
-            // Then
-            assert_eq!(code, connectrpc::ErrorCode::FailedPrecondition);
-        }
-    }
-
     #[test]
     fn test_技術的失敗_依存先の全ての性質でステータスを決める() {
         use crate::adaptor::presenter::connect::ConnectFailure;
@@ -2699,13 +1902,6 @@ mod connect_mapping_tests {
             assert_eq!(
                 AgentSessionLifecycleUsecaseError::Launch(
                     ProviderAgentLaunchGatewayError::Technical(failure.clone())
-                )
-                .connect_code(),
-                code
-            );
-            assert_eq!(
-                AgentSessionLaunchUsecaseError::Terminal(
-                    ProviderAgentTerminalGatewayError::Technical(failure.clone())
                 )
                 .connect_code(),
                 code
@@ -2937,15 +2133,6 @@ fn test_thread送信失敗_原因のconnect_codeと固定文言を返す() {
 }
 
 #[test]
-fn test_workflow診断失敗_invalid_argumentとして返す() {
-    // Given / When / Then
-    assert_eq!(
-        crate::domain::workflow::WorkflowError::Diagnostics(Vec::new()).connect_code(),
-        connectrpc::ErrorCode::InvalidArgument
-    );
-}
-
-#[test]
 fn test_pr操作失敗_業務と外部とrepositoryのコードを保つ() {
     use crate::domain::git::GitError;
     use crate::domain::git_host::{GitHostError, PrCommentError, PullRequestCreationError};
@@ -2997,5 +2184,185 @@ fn test_pr操作失敗_業務と外部とrepositoryのコードを保つ() {
     // When / Then
     for (error, expected) in cases {
         assert_eq!(error.connect_code(), expected);
+    }
+}
+
+#[test]
+fn test_拒否_構造化エラーで段と理由を返す() {
+    use crate::adaptor::presenter::client as wire;
+    use prost::Message;
+    // Given
+    let rejection = crate::common::concurrency::Rejection {
+        level: "default",
+        reason: crate::common::concurrency::RejectReason::TimedOut,
+    };
+    // When
+    let error = request_rejected(&rejection);
+    // Then
+    assert_eq!(error.code, connectrpc::ErrorCode::ResourceExhausted);
+    assert_eq!(error.details.len(), 1);
+    assert_eq!(error.details[0].type_url, "releash.client.v1.CommandError");
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD_NO_PAD
+        .decode(error.details[0].value.as_ref().unwrap())
+        .unwrap();
+    let detail = wire::CommandError::decode(bytes.as_slice()).unwrap();
+    let Some(wire::command_error::Variant::Coded(detail)) = detail.variant else {
+        panic!("coded error");
+    };
+    assert_eq!(detail.code.as_deref(), Some("CLIENT_REQUEST_LIMIT"));
+    assert_eq!(
+        detail.message.as_deref(),
+        Some("default requests rejected: time-out")
+    );
+    assert_eq!(
+        error.message.as_deref(),
+        Some("default requests rejected: time-out")
+    );
+}
+
+use crate::domain::provider_lifecycle::ProviderKind;
+use std::sync::Arc;
+#[derive(Clone, Copy, Debug)]
+enum HistoryFailurePoint {
+    Metadata,
+    Ownership,
+    Titles,
+}
+
+struct FailingHistoryPorts {
+    point: HistoryFailurePoint,
+    kind: crate::domain::failure::StorageFailure,
+}
+
+#[async_trait::async_trait]
+impl crate::domain::agent_session::AgentSessionHistoryGateway for FailingHistoryPorts {
+    async fn list_metadata(
+        &self,
+        provider: ProviderKind,
+        worktree_path: &str,
+        _: usize,
+    ) -> Result<
+        Vec<crate::domain::agent_session::AgentSessionHistoryMetadata>,
+        crate::domain::agent_session::AgentSessionHistoryGatewayError,
+    > {
+        if matches!(self.point, HistoryFailurePoint::Metadata) {
+            return Err(
+                crate::domain::agent_session::AgentSessionHistoryGatewayError::Store(
+                    self.kind.clone(),
+                ),
+            );
+        }
+        Ok(vec![
+            crate::domain::agent_session::AgentSessionHistoryMetadata {
+                provider,
+                provider_session_id: "session".into(),
+                worktree_path: worktree_path.into(),
+                updated_at_ms: 1,
+            },
+        ])
+    }
+
+    async fn list_session_titles(
+        &self,
+        _: ProviderKind,
+        _: &str,
+        _: &[String],
+    ) -> Result<
+        Vec<crate::domain::agent_session::ProviderSessionTitleEntry>,
+        crate::domain::agent_session::AgentSessionHistoryGatewayError,
+    > {
+        assert!(matches!(self.point, HistoryFailurePoint::Titles));
+        Err(crate::domain::agent_session::AgentSessionHistoryGatewayError::Store(self.kind.clone()))
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::domain::agent_session::AgentSessionOwnershipQuery for FailingHistoryPorts {
+    async fn is_owned(
+        &self,
+        _: ProviderKind,
+        _: &str,
+    ) -> Result<bool, crate::domain::agent_session::AgentSessionHistoryGatewayError> {
+        if matches!(self.point, HistoryFailurePoint::Ownership) {
+            return Err(
+                crate::domain::agent_session::AgentSessionHistoryGatewayError::Store(
+                    self.kind.clone(),
+                ),
+            );
+        }
+        Ok(false)
+    }
+}
+
+#[tokio::test]
+async fn test_履歴失敗分類_全gateway経路から購読を通じconnectへ保持する() {
+    use crate::adaptor::presenter::connect::ConnectFailure;
+    use connectrpc::ErrorCode as C;
+    // Given
+    for point in [
+        HistoryFailurePoint::Metadata,
+        HistoryFailurePoint::Ownership,
+        HistoryFailurePoint::Titles,
+    ] {
+        for (kind, expected) in [
+            (
+                crate::domain::failure::TechnicalFailure {
+                    nature: crate::domain::failure::TechnicalFailureNature::TimedOut,
+                    message: "timeout".into(),
+                }
+                .into(),
+                C::DeadlineExceeded,
+            ),
+            (
+                crate::domain::local_event::CommitBatchError::Corrupt {
+                    correlation_id: "id".into(),
+                }
+                .into(),
+                C::DataLoss,
+            ),
+            (
+                crate::domain::local_event::CommitBatchError::QueueBusy.into(),
+                C::Unavailable,
+            ),
+            (
+                crate::domain::local_event::CommitBatchError::AppendOutcomeUnknown.into(),
+                C::Aborted,
+            ),
+            (
+                crate::domain::local_event::CommitBatchError::PayloadConflict.into(),
+                C::FailedPrecondition,
+            ),
+        ] {
+            let ports = Arc::new(FailingHistoryPorts { point, kind });
+            let query = Arc::new(
+                crate::adaptor::gateway::agent_session::LocalAgentSessionHistoryQueryService::new(
+                    ports.clone(),
+                    ports,
+                ),
+            );
+            let usecase =
+                Arc::new(crate::usecase::agent_session::AgentSessionHistoryReadUsecase::new(query));
+            // When
+            let error = usecase
+                .list(crate::usecase::agent_session::AgentSessionHistoryRequest {
+                    search: None,
+                    worktree_path: "/repo".into(),
+                    visible_count: 1,
+                })
+                .await
+                .unwrap_err();
+            // Then
+            assert_eq!(error.connect_code(), expected, "{point:?}");
+            let message = format!("{error:?}");
+            let connect = crate::adaptor::presenter::connect::classified_error(
+                crate::usecase::state_subscription::StateReadError {
+                    message: message.clone(),
+                    source: error.into(),
+                },
+            );
+            assert_eq!(connect.code, expected, "{point:?}");
+            assert_eq!(connect.message, Some(message));
+        }
     }
 }

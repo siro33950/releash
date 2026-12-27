@@ -77,32 +77,26 @@ fn test_node_definition_facet参照を検出する() {
 }
 
 #[test]
-fn test_entry解決_mainが先頭以外でもrootとして解決される() {
-    let node = |name: &str| NodeDefinition {
-        name: name.to_string(),
-        ..Default::default()
-    };
-    let workflow = WorkflowDefinitionContent {
-        nodes: vec![node("helper"), node("main"), node("done")],
-        ..Default::default()
-    };
-
-    assert_eq!(workflow.entry_index(), Some(1));
-    assert_eq!(workflow.entry_node().map(|n| n.name.as_str()), Some("main"));
-}
-
-#[test]
-fn test_entry解決_entryと同名nodeが無ければ解決しない() {
-    let workflow = WorkflowDefinitionContent {
-        nodes: vec![NodeDefinition {
-            name: "helper".to_string(),
+fn test_entry解決_mainを位置によらず検索し不在なら解決しない() {
+    // Given
+    for (names, index, entry) in [
+        (vec!["helper", "main", "done"], Some(1), Some("main")),
+        (vec!["helper"], None, None),
+    ] {
+        let workflow = WorkflowDefinitionContent {
+            nodes: names
+                .into_iter()
+                .map(|name| NodeDefinition {
+                    name: name.to_string(),
+                    ..Default::default()
+                })
+                .collect(),
             ..Default::default()
-        }],
-        ..Default::default()
-    };
-
-    assert_eq!(workflow.entry_index(), None);
-    assert!(workflow.entry_node().is_none());
+        };
+        // When / Then
+        assert_eq!(workflow.entry_index(), index);
+        assert_eq!(workflow.entry_node().map(|n| n.name.as_str()), entry);
+    }
 }
 
 #[test]
@@ -174,11 +168,19 @@ fn test_entry解決_sequenceのentry省略時はリスト先頭() {
 }
 
 #[test]
-fn test_node名前空間_明示名と自動生成名を同じ空間で一意にする() {
+fn test_node名前空間_明示名と入れ子の自動生成名を同じ空間で一意にする() {
+    // Given
     let mut namespace = NodeNamespace::default();
 
+    // When / Then
     assert_eq!(namespace.register_explicit("prepare").unwrap(), "prepare");
-    assert_eq!(namespace.register_synthesized("main", 0).unwrap(), "main#0");
+    assert_eq!(namespace.register_explicit("worker").unwrap(), "worker");
+    let inline = namespace.register_synthesized("main", 0).unwrap();
+    assert_eq!(inline, "main#0");
+    assert_eq!(
+        namespace.register_synthesized(&inline, 1).unwrap(),
+        "main#0#1"
+    );
     assert!(namespace.contains("prepare"));
     assert!(namespace.contains("main#0"));
     assert_eq!(
@@ -232,13 +234,19 @@ fn test_fanoutキー_itemsなしではエントリ名で相互解決する() {
 #[test]
 fn test_fanoutキー_itemsありでは単一と複数childrenをフラットな添字で相互解決する() {
     // Given
-    for names in [vec!["a"], vec!["a", "b"]] {
+    for (names, keys) in [
+        (vec!["a"], vec![vec!["0"], vec!["1"], vec!["2"]]),
+        (
+            vec!["a", "b"],
+            vec![vec!["0", "1"], vec!["2", "3"], vec!["4", "5"]],
+        ),
+    ] {
         let spec = FanoutSpec {
             children: names.into_iter().map(ChildEntry::reference).collect(),
             items: Some(ItemsSource::Literal(vec![])),
         };
-        for item_index in 0..3 {
-            for child_index in 0..spec.children.len() {
+        for (item_index, row) in keys.into_iter().enumerate() {
+            for (child_index, expected) in row.into_iter().enumerate() {
                 // When
                 let key = spec
                     .artifact_keys()
@@ -250,10 +258,7 @@ fn test_fanoutキー_itemsありでは単一と複数childrenをフラットな�
                 let entry = spec.artifact_keys().child_index(&key);
 
                 // Then
-                assert_eq!(
-                    key,
-                    (item_index * spec.children.len() + child_index).to_string()
-                );
+                assert_eq!(key, expected);
                 assert_eq!(entry, Some(child_index));
             }
         }
@@ -347,24 +352,15 @@ fn test_completion要求_省略時は要求なしで承認要求だけが完了�
 }
 
 #[test]
-fn test_node名前空間_無名inlineに親と添字から名前を付ける() {
-    // Given
-    let mut namespace = NodeNamespace::default();
-    let explicit = namespace.register_explicit("worker").unwrap();
-    let inline = namespace.register_synthesized("main", 0).unwrap();
-    let nested = namespace.register_synthesized(&inline, 1).unwrap();
-    // When / Then
-    assert_eq!(explicit, "worker");
-    assert_eq!(inline, "main#0");
-    assert_eq!(nested, "main#0#1");
-}
-
-#[test]
 fn test_session_lifetimeは指定できる値だけを受け付ける() {
     // Given
-    for lifetime in [SessionLifetime::Transient, SessionLifetime::Singleton] {
+    for (name, lifetime) in [
+        ("transient", SessionLifetime::Transient),
+        ("singleton", SessionLifetime::Singleton),
+    ] {
         // When
-        let parsed = lifetime.as_str().parse();
+        let parsed = name.parse();
+        assert_eq!(lifetime.as_str(), name);
         // Then
         assert_eq!(parsed, Ok(lifetime));
     }
@@ -398,4 +394,64 @@ fn test_名前空間_重複したラベルには登録済みの接尾辞を避�
     assert!(explicit_duplicate.is_err());
     assert!(names.contains(&second));
     assert_eq!(children, "children");
+}
+
+#[test]
+fn test_lookup_node_contract_top_level_fanout_childも探索する() {
+    // Given
+    let workflow = WorkflowDefinitionContent {
+        name: "wf".to_string(),
+        description: String::new(),
+        schemas: BTreeMap::from([(
+            "review".to_string(),
+            SchemaDef::Object {
+                properties: BTreeMap::from([(
+                    "verdict".to_string(),
+                    SchemaDef::String {
+                        r#enum: Some(vec!["LGTM".to_string(), "FIX".to_string()]),
+                    },
+                )]),
+                required: BTreeSet::from(["verdict".to_string()]),
+            },
+        )]),
+        nodes: vec![
+            NodeDefinition {
+                name: "fanout".to_string(),
+                kind: NodeKind::Fanout(FanoutSpec {
+                    children: vec![crate::domain::workflow::ChildEntry::reference("child")],
+                    items: None,
+                }),
+                ..Default::default()
+            },
+            NodeDefinition {
+                name: "child".to_string(),
+                kind: NodeKind::Session(SessionSpec {
+                    facets: FacetRefs {
+                        instruction: Some("review".to_string()),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+                artifact: Some("review".to_string()),
+                ..Default::default()
+            },
+        ],
+        entry: "fanout".to_string(),
+    };
+    // When / Then
+    assert_eq!(
+        workflow.node_by_name("child").unwrap().artifact.as_deref(),
+        Some("review")
+    );
+}
+
+#[test]
+fn test_パラメータ配線_供給元参照のroot分解() {
+    // Given — 供給元の参照
+    // When
+    let source = InputSourceRef::new("collect_inputs.spec_dir");
+    // Then
+    assert_eq!(source.root(), "collect_inputs");
+    assert_eq!(source.raw(), "collect_inputs.spec_dir");
+    assert_eq!(source.field_path(), Some(FieldPath::new(["spec_dir"])));
 }

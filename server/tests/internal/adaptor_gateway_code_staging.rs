@@ -219,106 +219,79 @@ pub(crate) mod staging_gateway_tests {
         assert!(index.get_path(Path::new("new-conflict"), 0).is_none());
     }
 
-    #[tokio::test]
-    pub async fn test_stage_特定ファイル() {
+    #[test]
+    fn test_ステージ操作_指定した未追跡ファイルを登録して解除する() {
+        // Given
         let (dir, repo) = create_test_repo();
         create_initial_commit(&repo);
+        let path = dir.path().to_str().unwrap();
         fs::write(dir.path().join("new.txt"), "hello").unwrap();
+        let before = get_git_status(path).unwrap();
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].worktree_status, "new");
 
-        git_stage(dir.path().to_str().unwrap(), vec!["new.txt".to_string()]).unwrap();
+        // When / Then
+        git_stage(path, vec!["new.txt".into()]).unwrap();
+        let staged = get_git_status(path).unwrap();
+        assert_eq!(staged.len(), 1);
+        assert_eq!(staged[0].index_status, "new");
+        assert_eq!(staged[0].worktree_status, "none");
 
-        let statuses = get_git_status(dir.path().to_str().unwrap()).unwrap();
-        assert_eq!(statuses.len(), 1);
-        assert_eq!(statuses[0].index_status, "new");
-        assert_eq!(statuses[0].worktree_status, "none");
+        git_unstage(path, vec!["new.txt".into()]).unwrap();
+        let after = get_git_status(path).unwrap();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].index_status, "none");
+        assert_eq!(after[0].worktree_status, "new");
     }
 
-    #[tokio::test]
-    pub async fn test_stage_全ファイル() {
+    #[test]
+    fn test_ステージ操作_全ファイルを登録して解除する() {
+        // Given
         let (dir, repo) = create_test_repo();
         create_initial_commit(&repo);
+        let path = dir.path().to_str().unwrap();
         fs::write(dir.path().join("a.txt"), "a").unwrap();
         fs::write(dir.path().join("b.txt"), "b").unwrap();
 
-        git_stage(dir.path().to_str().unwrap(), vec![]).unwrap();
+        // When / Then
+        git_stage(path, vec![]).unwrap();
+        let staged = get_git_status(path).unwrap();
+        assert_eq!(staged.len(), 2);
+        for status in staged {
+            assert_eq!(status.index_status, "new");
+            assert_eq!(status.worktree_status, "none");
+        }
 
-        let statuses = get_git_status(dir.path().to_str().unwrap()).unwrap();
-        assert_eq!(statuses.len(), 2);
-        for s in &statuses {
-            assert_eq!(s.index_status, "new");
-            assert_eq!(s.worktree_status, "none");
+        git_unstage(path, vec![]).unwrap();
+        let after = get_git_status(path).unwrap();
+        assert_eq!(after.len(), 2);
+        for status in after {
+            assert_eq!(status.index_status, "none");
+            assert_eq!(status.worktree_status, "new");
         }
     }
 
-    #[tokio::test]
-    pub async fn test_stage_削除ファイル() {
+    #[test]
+    fn test_ステージ操作_指定したファイルの削除を登録する() {
+        // Given
         let (dir, repo) = create_test_repo();
         create_initial_commit(&repo);
         add_and_commit(&repo, "file.txt", "content", "add file");
         fs::remove_file(dir.path().join("file.txt")).unwrap();
 
+        // When
         git_stage(dir.path().to_str().unwrap(), vec!["file.txt".to_string()]).unwrap();
 
+        // Then
         let statuses = get_git_status(dir.path().to_str().unwrap()).unwrap();
         assert_eq!(statuses.len(), 1);
         assert_eq!(statuses[0].index_status, "deleted");
         assert_eq!(statuses[0].worktree_status, "none");
     }
 
-    #[tokio::test]
-    pub async fn test_stage_未追跡ファイル() {
-        let (dir, repo) = create_test_repo();
-        create_initial_commit(&repo);
-        fs::write(dir.path().join("untracked.txt"), "data").unwrap();
-
-        let before = get_git_status(dir.path().to_str().unwrap()).unwrap();
-        assert_eq!(before[0].worktree_status, "new");
-
-        git_stage(
-            dir.path().to_str().unwrap(),
-            vec!["untracked.txt".to_string()],
-        )
-        .unwrap();
-
-        let after = get_git_status(dir.path().to_str().unwrap()).unwrap();
-        assert_eq!(after[0].index_status, "new");
-        assert_eq!(after[0].worktree_status, "none");
-    }
-
-    #[tokio::test]
-    pub async fn test_unstage_特定ファイル() {
-        let (dir, repo) = create_test_repo();
-        create_initial_commit(&repo);
-        fs::write(dir.path().join("file.txt"), "content").unwrap();
-        git_stage(dir.path().to_str().unwrap(), vec!["file.txt".to_string()]).unwrap();
-
-        git_unstage(dir.path().to_str().unwrap(), vec!["file.txt".to_string()]).unwrap();
-
-        let statuses = get_git_status(dir.path().to_str().unwrap()).unwrap();
-        assert_eq!(statuses.len(), 1);
-        assert_eq!(statuses[0].worktree_status, "new");
-        assert_eq!(statuses[0].index_status, "none");
-    }
-
-    #[tokio::test]
-    pub async fn test_unstage_全ファイル() {
-        let (dir, repo) = create_test_repo();
-        create_initial_commit(&repo);
-        fs::write(dir.path().join("a.txt"), "a").unwrap();
-        fs::write(dir.path().join("b.txt"), "b").unwrap();
-        git_stage(dir.path().to_str().unwrap(), vec![]).unwrap();
-
-        git_unstage(dir.path().to_str().unwrap(), vec![]).unwrap();
-
-        let statuses = get_git_status(dir.path().to_str().unwrap()).unwrap();
-        for s in &statuses {
-            assert_eq!(s.index_status, "none");
-            assert_eq!(s.worktree_status, "new");
-        }
-    }
-
-    #[tokio::test]
-    pub async fn test_unstage_unborn_branch() {
+    #[test]
+    fn test_ステージ操作_初回コミット前でも登録を解除できる() {
+        // Given
         let (dir, _repo) = create_test_repo();
         fs::write(dir.path().join("file.txt"), "content").unwrap();
         git_stage(dir.path().to_str().unwrap(), vec!["file.txt".to_string()]).unwrap();
@@ -326,8 +299,10 @@ pub(crate) mod staging_gateway_tests {
         let before = get_git_status(dir.path().to_str().unwrap()).unwrap();
         assert_eq!(before[0].index_status, "new");
 
+        // When
         git_unstage(dir.path().to_str().unwrap(), vec!["file.txt".to_string()]).unwrap();
 
+        // Then
         let after = get_git_status(dir.path().to_str().unwrap()).unwrap();
         assert_eq!(after[0].index_status, "none");
         assert_eq!(after[0].worktree_status, "new");

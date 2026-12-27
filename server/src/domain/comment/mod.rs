@@ -590,7 +590,7 @@ impl ReviewThreadFilter {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(crate) mod test_helpers;
 
 #[cfg(test)]

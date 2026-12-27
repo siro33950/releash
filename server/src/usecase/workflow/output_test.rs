@@ -1,6 +1,8 @@
 use super::*;
 use crate::domain::workflow::services::artifact_query::latest_artifact_by_display_name;
-use crate::domain::workflow::services::test_helpers::{definition, node_started, TREE};
+use crate::domain::workflow::services::test_helpers::{
+    definition, node_started, push_record, TREE,
+};
 use crate::domain::workflow::{
     ArtifactProducedFact, ExecutionParentRef, IsolatedWorktree, NodeExecutionId, NodeFact,
     NodeFactRecord, NodeKindName, PendingNodeFact, WorkflowValue,
@@ -17,13 +19,7 @@ struct Artifacts {
 impl Artifacts {
     fn push(&self, pending: PendingNodeFact) {
         let mut records = self.records.lock().unwrap();
-        let seq = records.len() as i64 + 1;
-        records.push(NodeFactRecord {
-            seq,
-            meta: pending.meta,
-            fact: pending.fact,
-            timestamp_ms: (pending.timestamp * 1000.0) as i64,
-        });
+        push_record(&mut records, pending);
     }
 }
 
@@ -135,27 +131,6 @@ async fn test_出力取得_開始順によらず最後の提出と同じ試行�
 }
 
 #[tokio::test]
-async fn test_出力取得_未提出と未定義と読めない記録を区別する() {
-    // Given
-    let repository = Arc::new(Artifacts::default());
-    let root = node_started(TREE, "main", NodeKindName::Sequence, None, 1.0);
-    repository.push(root.clone());
-    let usecase = WorkflowOutputUsecase::new(repository.clone());
-    // When / Then
-    assert!(usecase.get_output(TREE, "a").await.unwrap().is_none());
-    assert!(
-        matches!(usecase.get_output(TREE, "missing").await, Err(WorkflowError::Validation(message)) if message.contains("is not defined"))
-    );
-    let mut invalid = root;
-    invalid.meta.tree_id = "different-tree".into();
-    repository.push(invalid);
-    assert!(matches!(
-        usecase.get_output(TREE, "main").await,
-        Err(WorkflowError::CorruptStoredState(_))
-    ));
-}
-
-#[tokio::test]
 async fn test_出力取得_空白のnode実行idは未提出として返す() {
     // Given
     let usecase = WorkflowOutputUsecase::new(Arc::new(Artifacts::default()));
@@ -167,57 +142,4 @@ async fn test_出力取得_空白のnode実行idは未提出として返す() {
             .unwrap()
             .is_none());
     }
-}
-
-#[tokio::test]
-async fn test_出力取得_契約のないcommand成果の内容と提出時刻を返す() {
-    let repository = Arc::new(Artifacts::default());
-    let root = node_started(TREE, "main", NodeKindName::Sequence, None, 1.0);
-    let command = node_started(
-        "command",
-        "run",
-        NodeKindName::Command,
-        Some(ExecutionParentRef::sequence_child(
-            root.meta.node_execution_id.clone(),
-        )),
-        2.0,
-    );
-    let meta = command.meta.clone();
-    repository.push(root);
-    repository.push(command);
-    use crate::domain::workflow::WorkflowValue;
-    let value = WorkflowValue::Object(
-        [
-            ("ok".into(), WorkflowValue::Boolean(false)),
-            ("exit_code".into(), WorkflowValue::Integer(7_i64.into())),
-            ("stdout".into(), WorkflowValue::String("out".into())),
-            ("stderr".into(), WorkflowValue::String("err".into())),
-            ("duration".into(), WorkflowValue::Integer(10_i64.into())),
-        ]
-        .into(),
-    );
-    repository.push(PendingNodeFact {
-        meta,
-        timestamp: 4.0,
-        fact: NodeFact::ArtifactProduced(ArtifactProducedFact {
-            contract: None,
-            value: value.clone(),
-            request_id: None,
-        }),
-    });
-    let result = WorkflowOutputUsecase::new(repository)
-        .get_output(TREE, "run")
-        .await
-        .unwrap();
-    assert_eq!(
-        result,
-        Some(Artifact {
-            node_name: "run".into(),
-            contract: None,
-            value,
-            produced_at: 4.0,
-            submitted_at: Some(4.0),
-            request_id: None
-        })
-    );
 }

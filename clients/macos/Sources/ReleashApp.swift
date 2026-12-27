@@ -21,17 +21,7 @@ import SwiftUI
             .disabled(!model.connected || model.selectedWorktree == nil)
         }
         CommandMenu("タブ") {
-          Button("タブを閉じる") { model.focusedPanes.closeCurrentTab() }
-            .keyboardShortcut("w").disabled(!model.layoutLoaded)
-          Button("ほかのタブを閉じる") { model.focusedPanes.closeOtherTabs() }
-            .keyboardShortcut("t", modifiers: [.command, .option]).disabled(!model.layoutLoaded)
-          Divider()
-          Button("前のタブ") { model.focusedPanes.controller.selectPreviousTab() }
-            .keyboardShortcut(.leftArrow, modifiers: [.command, .option]).disabled(
-              !model.layoutLoaded)
-          Button("次のタブ") { model.focusedPanes.controller.selectNextTab() }
-            .keyboardShortcut(.rightArrow, modifiers: [.command, .option]).disabled(
-              !model.layoutLoaded)
+          TabCommands(model: model)
         }
       }
   }
@@ -331,5 +321,22 @@ struct WindowControls: NSViewRepresentable {
       }
     }
     override var mouseDownCanMoveWindow: Bool { false }
+  }
+}
+
+struct TabCommands: View {
+  let model: AppModel
+  var body: some View {
+    Button("タブを閉じる") { model.focusedPanes.closeCurrentTab() }
+      .keyboardShortcut("w").disabled(!model.layoutLoaded)
+    Button("ほかのタブを閉じる") { model.focusedPanes.closeOtherTabs() }
+      .keyboardShortcut("t", modifiers: [.command, .option]).disabled(!model.layoutLoaded)
+    Divider()
+    Button("前のタブ") { model.focusedPanes.controller.selectPreviousTab() }
+      .keyboardShortcut(.leftArrow, modifiers: [.command, .option]).disabled(
+        !model.layoutLoaded)
+    Button("次のタブ") { model.focusedPanes.controller.selectNextTab() }
+      .keyboardShortcut(.rightArrow, modifiers: [.command, .option]).disabled(
+        !model.layoutLoaded)
   }
 }

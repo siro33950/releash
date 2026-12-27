@@ -18,7 +18,7 @@ async fn test_プロセス回収_終了を回収せず観測してsignal後に�
     let pid = child.id().unwrap();
     tokio::time::timeout(Duration::from_secs(2), wait_without_reaping(pid))
         .await
-        .unwrap()
+        .expect("timed out waiting for wait_without_reaping(pid)")
         .unwrap();
     wait_without_reaping(pid).await.unwrap();
     #[cfg(target_os = "macos")]

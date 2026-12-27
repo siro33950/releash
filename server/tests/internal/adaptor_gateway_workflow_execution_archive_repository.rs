@@ -127,15 +127,18 @@ pub async fn test_実行木restore_終了状態を保ちsessionはpausedにな�
 
 #[tokio::test]
 pub async fn test_実行木restore_archiveされていない実行に終了事実を追加しない() {
+    // Given
     let (_directory, store, repository, meta) = fixture();
     let before =
         releashd::test_support::integration::workflow::read_tree_records(&store, &meta.tree_id)
             .await
             .unwrap();
+    // When
     repository
         .restore(&ExecutionTreeId::new(meta.tree_id.clone()).unwrap(), 2.0)
         .await
         .unwrap();
+    // Then
     assert_eq!(
         releashd::test_support::integration::workflow::read_tree_records(&store, &meta.tree_id)
             .await
@@ -290,11 +293,21 @@ pub async fn test_archive候補_履歴や定義をfoldせずページングしgc
         let page = repository.candidate_page(after.as_deref()).await.unwrap();
         assert!(page.len() <= 128);
         let Some(last) = page.last() else { break };
+        assert!(
+            after.as_ref().is_none_or(|id| id < &last.execution_id),
+            "archive cursor did not advance: {after:?} -> {}",
+            last.execution_id
+        );
         after = Some(last.execution_id.clone());
         ids.extend(page.into_iter().map(|target| target.execution_id));
     }
     // Then
-    assert_eq!(ids.len(), 260);
+    assert_eq!(
+        ids,
+        (0..260)
+            .map(|index| format!("tree-{index:03}"))
+            .collect::<Vec<_>>()
+    );
     assert!(!ids.contains(&meta.tree_id));
     let mut count = 0;
     let mut after = None;
@@ -305,6 +318,11 @@ pub async fn test_archive候補_履歴や定義をfoldせずページングしgc
             .unwrap();
         assert!(page.len() <= 128);
         let Some(last) = page.last() else { break };
+        assert!(
+            after.as_ref().is_none_or(|id| id < &last.execution_id),
+            "archive cursor did not advance: {after:?} -> {}",
+            last.execution_id
+        );
         after = Some(last.execution_id.clone());
         count += page.len();
     }
@@ -495,7 +513,7 @@ pub async fn test_archive候補_repo補完の期限と取消を保持し次のpa
         let (_directory, store, repository, _) = fixture();
         let mut blockers = Vec::new();
         let mut releases = Vec::new();
-        for _ in 0..releashd::test_support::integration::persistence::READER_POOL_SIZE {
+        for index in 0..releashd::test_support::integration::persistence::READER_POOL_SIZE {
             let store = store.clone();
             let (started, ready) = tokio::sync::oneshot::channel();
             let (release, wait) = std::sync::mpsc::channel();
@@ -503,13 +521,14 @@ pub async fn test_archive候補_repo補完の期限と取消を保持し次のpa
                 store
                     .submit_query(move |_| {
                         started.send(()).unwrap();
-                        wait.recv_timeout(Duration::from_secs(2)).unwrap();
+                        wait.recv()
+                            .expect("archive candidate poll dropped the reader release sender");
                         Ok(())
                     })
                     .await
                     .unwrap();
             }));
-            ready.await.unwrap();
+            tokio::time::timeout(Duration::from_secs(2),ready).await.unwrap_or_else(|_|panic!("waiting for archive reader {index} to start its query; {} readers already blocked",releases.len())).unwrap();
             releases.push(release);
         }
         let mut page = Box::pin(repository.candidate_page(None));
@@ -547,6 +566,7 @@ pub async fn test_archive候補_repo補完の期限と取消を保持し次のpa
 
 #[tokio::test]
 async fn test_所属不明の木_id指定は見つからず一覧は空白と壊れた所属を除く() {
+    // Given
     let (directory, _store, repository, meta) = fixture();
     let id = ExecutionTreeId::new(meta.tree_id.clone()).unwrap();
     let db =
@@ -564,8 +584,10 @@ async fn test_所属不明の木_id指定は見つからず一覧は空白と壊
         } else {
             root.to_string()
         };
+        // When
         db.execute("UPDATE node_events SET detail=?1 WHERE seq=1", [detail])
             .unwrap();
+        // Then
         for error in [
             repository.location(id.as_str()).await.unwrap_err(),
             repository.archive(&id, 2.0).await.unwrap_err(),

@@ -303,3 +303,7 @@ fn claude_plugin_files(hook_command: &str) -> Vec<ProviderLaunchFile> {
         },
     ]
 }
+
+#[cfg(test)]
+#[path = "launch_spec_test.rs"]
+mod launch_spec_tests;

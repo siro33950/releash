@@ -2,63 +2,52 @@ pub(crate) mod tests {
     use super::super::*;
 
     #[test]
-    fn worktree_dir_uses_repo_parent_and_repo_name() {
-        assert_eq!(
-            worktree_dir("/home/user/projects/my-repo"),
-            "/home/user/projects/my-repo-worktrees"
-        );
+    fn test_作業場所_区切りを正規化し共有名を保って親とリポジトリ名からディレクトリを決める() {
+        // Given
+        for (input, expected) in [
+            (
+                "/home/user/projects/my-repo",
+                "/home/user/projects/my-repo-worktrees",
+            ),
+            (
+                "/home/user/projects/my-repo/",
+                "/home/user/projects/my-repo-worktrees",
+            ),
+            (r"C:\Users\test\my-repo", "C:/Users/test/my-repo-worktrees"),
+            (
+                r"\\server\share\my-repo",
+                "//server/share/my-repo-worktrees",
+            ),
+        ] {
+            // When
+            let actual = worktree_dir(input);
+            // Then
+            assert_eq!(actual, expected, "{input:?}");
+        }
     }
 
     #[test]
-    fn worktree_dir_handles_trailing_slash() {
-        assert_eq!(
-            worktree_dir("/home/user/projects/my-repo/"),
-            "/home/user/projects/my-repo-worktrees"
-        );
-    }
-
-    #[test]
-    fn worktree_dir_handles_windows_path() {
-        assert_eq!(
-            worktree_dir(r"C:\Users\test\my-repo"),
-            "C:/Users/test/my-repo-worktrees"
-        );
-    }
-
-    #[test]
-    fn worktree_dir_preserves_unc_prefix() {
-        assert_eq!(
-            worktree_dir(r"\\server\share\my-repo"),
-            "//server/share/my-repo-worktrees"
-        );
-    }
-
-    #[test]
-    fn test_worktreeパス_階層とハイフンを区別する() {
-        assert_eq!(
-            worktree_path("/repo", "feature/a"),
-            "/repo-worktrees/feature/a"
-        );
-        assert_eq!(
-            worktree_path("/repo", "feature-a"),
-            "/repo-worktrees/feature-a"
-        );
-    }
-
-    #[test]
-    fn worktree_path_combines_derived_dir_and_branch_dir() {
-        assert_eq!(
-            worktree_path("/home/user/projects/my-repo", "feat/issues/1302"),
-            "/home/user/projects/my-repo-worktrees/feat/issues/1302"
-        );
-    }
-
-    #[test]
-    fn worktree_path_preserves_unc_prefix() {
-        assert_eq!(
-            worktree_path(r"\\server\share\my-repo", "feat/issues/1302"),
-            "//server/share/my-repo-worktrees/feat/issues/1302"
-        );
+    fn test_worktreeパス_共有名を保ちブランチの階層とハイフンを区別する() {
+        // Given
+        for (repo, branch, expected) in [
+            ("/repo", "feature/a", "/repo-worktrees/feature/a"),
+            ("/repo", "feature-a", "/repo-worktrees/feature-a"),
+            (
+                "/home/user/projects/my-repo",
+                "feat/issues/1302",
+                "/home/user/projects/my-repo-worktrees/feat/issues/1302",
+            ),
+            (
+                r"\\server\share\my-repo",
+                "feat/issues/1302",
+                "//server/share/my-repo-worktrees/feat/issues/1302",
+            ),
+        ] {
+            // When
+            let actual = worktree_path(repo, branch);
+            // Then
+            assert_eq!(actual, expected, "{repo:?} {branch:?}");
+        }
     }
 }
 

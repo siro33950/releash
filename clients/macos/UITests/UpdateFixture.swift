@@ -66,12 +66,18 @@ final class UpdateFixture: @unchecked Sendable {
   func prepare(
     automatic: Bool? = nil, debug: Bool = false
   ) async throws {
-    let deadline = Date().addingTimeInterval(5)
-    while (listener.port == nil || listener.port == .any) && Date() < deadline {
+    let deadline = ContinuousClock.now + .seconds(5)
+    var observed = listener.port
+    while observed == nil || observed == .any {
+      guard ContinuousClock.now < deadline else {
+        let message = "更新サーバのポート割り当てを待機中に期限切れ。最後のポート: \(String(describing: observed))"
+        throw NSError(
+          domain: "UpdateFixture", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+      }
       try await Task.sleep(for: .milliseconds(20))
+      observed = listener.port
     }
-    let port = try XCTUnwrap(listener.port).rawValue
-    guard port != 0 else { throw NSError(domain: "UpdateFixture", code: 1) }
+    let port = try XCTUnwrap(observed).rawValue
     let key = Curve25519.Signing.PrivateKey()
     let source = fixture.root.appendingPathComponent(
       "clients/macos/.build/E2EDerivedData/Build/Products/Debug/Releash Dev.app")

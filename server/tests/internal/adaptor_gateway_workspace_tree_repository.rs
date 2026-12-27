@@ -1091,123 +1091,71 @@ pub async fn test_ツリー読み出し_command形のsession成果物を含む�
 }
 
 #[tokio::test]
-pub async fn test_workspace_tree読み出し_同一worktreeの複数executionでfanout子sequenceが衝突しない()
-{
-    // Given
-    let directory = tempfile::TempDir::new().unwrap();
-    let store = LocalEventStore::open(LocalEventStoreConfig::production(
-        directory.path().to_path_buf(),
-        std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
-    ))
-    .unwrap();
-    let workspace = WorkspaceIdentity::new("/repo/.worktrees/multiple-executions");
-    let first_execution_id = "00000000-0000-4000-8000-000000000702";
-    let second_execution_id = "00000000-0000-4000-8000-000000000703";
-    releashd::test_support::integration::workflow::append_canonical_events(
-        &store,
-        &fanout_with_sequence_child_events(first_execution_id, workspace.as_str()),
-    )
-    .await
-    .unwrap();
-    releashd::test_support::integration::workflow::append_canonical_events(
-        &store,
-        &fanout_with_sequence_child_events(second_execution_id, workspace.as_str()),
-    )
-    .await
-    .unwrap();
-    let repository = SqliteWorkspaceTreeRepository::new(
-        store,
-        std::sync::Arc::new(FailureRecordStore::default()),
-    );
-
-    // When
-    let folded = repository
-        .folded_workspace_trees(workspace.as_str())
-        .await
+async fn test_作業ツリーの復元_固定と動的な並列の子が実行ごとに異なる識別子を持つ() {
+    for (path, first_execution_id, second_execution_id, events) in [
+        (
+            "/repo/.worktrees/multiple-executions",
+            "00000000-0000-4000-8000-000000000702",
+            "00000000-0000-4000-8000-000000000703",
+            fanout_with_sequence_child_events as fn(&str, &str) -> Vec<PendingNodeFact>,
+        ),
+        (
+            "/repo/.worktrees/dynamic-multiple-executions",
+            "00000000-0000-4000-8000-000000000705",
+            "00000000-0000-4000-8000-000000000706",
+            dynamic_fanout_with_sequence_child_events,
+        ),
+    ] {
+        // Given
+        let directory = tempfile::TempDir::new().unwrap();
+        let store = LocalEventStore::open(LocalEventStoreConfig::production(
+            directory.path().to_path_buf(),
+            std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
+        ))
         .unwrap();
-    let tree = repository
-        .workspace_tree_from_folded(workspace.as_str(), &folded)
-        .unwrap()
-        .unwrap();
+        let workspace = WorkspaceIdentity::new(path);
+        for execution_id in [first_execution_id, second_execution_id] {
+            releashd::test_support::integration::workflow::append_canonical_events(
+                &store,
+                &events(execution_id, workspace.as_str()),
+            )
+            .await
+            .unwrap();
+        }
+        let repository = SqliteWorkspaceTreeRepository::new(
+            store,
+            std::sync::Arc::new(FailureRecordStore::default()),
+        );
 
-    // Then
-    assert_eq!(folded.len(), 2);
-    let ids = tree
-        .nodes()
-        .iter()
-        .map(|node| node.id.as_str())
-        .collect::<std::collections::HashSet<_>>();
-    assert_eq!(ids.len(), tree.nodes().len());
-    let sequence_ids = [first_execution_id, second_execution_id].map(|execution_id| {
-        let node_execution_id = format!("{execution_id}-review-sequence");
-        tree.nodes()
-            .iter()
-            .find(|node| node.node_execution_id.as_deref() == Some(node_execution_id.as_str()))
+        // When
+        let folded = repository
+            .folded_workspace_trees(workspace.as_str())
+            .await
+            .unwrap();
+        let tree = repository
+            .workspace_tree_from_folded(workspace.as_str(), &folded)
             .unwrap()
-            .id
-            .as_str()
-    });
-    assert_ne!(sequence_ids[0], sequence_ids[1]);
-}
+            .unwrap();
 
-#[tokio::test]
-pub async fn test_workspace_tree読み出し_同一worktreeの複数executionで動的fanout子sequenceが衝突しない(
-) {
-    // Given
-    let directory = tempfile::TempDir::new().unwrap();
-    let store = LocalEventStore::open(LocalEventStoreConfig::production(
-        directory.path().to_path_buf(),
-        std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
-    ))
-    .unwrap();
-    let workspace = WorkspaceIdentity::new("/repo/.worktrees/dynamic-multiple-executions");
-    let first_execution_id = "00000000-0000-4000-8000-000000000705";
-    let second_execution_id = "00000000-0000-4000-8000-000000000706";
-    releashd::test_support::integration::workflow::append_canonical_events(
-        &store,
-        &dynamic_fanout_with_sequence_child_events(first_execution_id, workspace.as_str()),
-    )
-    .await
-    .unwrap();
-    releashd::test_support::integration::workflow::append_canonical_events(
-        &store,
-        &dynamic_fanout_with_sequence_child_events(second_execution_id, workspace.as_str()),
-    )
-    .await
-    .unwrap();
-    let repository = SqliteWorkspaceTreeRepository::new(
-        store,
-        std::sync::Arc::new(FailureRecordStore::default()),
-    );
-
-    // When
-    let folded = repository
-        .folded_workspace_trees(workspace.as_str())
-        .await
-        .unwrap();
-    let tree = repository
-        .workspace_tree_from_folded(workspace.as_str(), &folded)
-        .unwrap()
-        .unwrap();
-
-    // Then
-    assert_eq!(folded.len(), 2);
-    let ids = tree
-        .nodes()
-        .iter()
-        .map(|node| node.id.as_str())
-        .collect::<std::collections::HashSet<_>>();
-    assert_eq!(ids.len(), tree.nodes().len());
-    let sequence_ids = [first_execution_id, second_execution_id].map(|execution_id| {
-        let node_execution_id = format!("{execution_id}-review-sequence");
-        tree.nodes()
+        // Then
+        assert_eq!(folded.len(), 2);
+        let ids = tree
+            .nodes()
             .iter()
-            .find(|node| node.node_execution_id.as_deref() == Some(node_execution_id.as_str()))
-            .unwrap()
-            .id
-            .as_str()
-    });
-    assert_ne!(sequence_ids[0], sequence_ids[1]);
+            .map(|node| node.id.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(ids.len(), tree.nodes().len());
+        let sequence_ids = [first_execution_id, second_execution_id].map(|execution_id| {
+            let node_execution_id = format!("{execution_id}-review-sequence");
+            tree.nodes()
+                .iter()
+                .find(|node| node.node_execution_id.as_deref() == Some(node_execution_id.as_str()))
+                .unwrap()
+                .id
+                .as_str()
+        });
+        assert_ne!(sequence_ids[0], sequence_ids[1]);
+    }
 }
 
 #[tokio::test]
@@ -1257,32 +1205,17 @@ pub async fn test_workspace_tree読み出し_sessionの二重接続を拒否し�
 }
 
 #[tokio::test]
-pub async fn public_session_root_id_loads_the_session_node_instead_of_the_internal_owner() {
-    let directory = tempfile::TempDir::new().unwrap();
-    let store = LocalEventStore::open(LocalEventStoreConfig::production(
-        directory.path().to_path_buf(),
-        std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
-    ))
-    .unwrap();
+async fn test_単独会話の検索_所属する作業ツリーだけで公開識別子から会話を復元できる() {
+    // Given
     let workspace = WorkspaceIdentity::new("/repo/.worktrees/feature");
-    let session = AgentSession::create(
-        "agent-session-1",
-        workspace.clone(),
-        workspace.as_str(),
-        ProviderKind::Codex,
-        Default::default(),
-        AgentSessionTreeLocation::session_tree_root("agent-session-1").unwrap(),
-    )
-    .unwrap();
-    LocalAgentSessionRepository::new(Arc::clone(&store))
-        .create(session, "create-request-1")
-        .await
-        .unwrap();
+    let other = WorkspaceIdentity::new("/repo/.worktrees/other");
+    let (_directory, store) = standalone_session_store("agent-session-1", &workspace).await;
     let repository = SqliteWorkspaceTreeRepository::new(
         store,
         std::sync::Arc::new(FailureRecordStore::default()),
     );
 
+    // When
     let node_id = repository
         .load_node_by_session_id(&workspace, "agent-session-1")
         .await
@@ -1295,6 +1228,7 @@ pub async fn public_session_root_id_loads_the_session_node_instead_of_the_intern
         .unwrap()
         .expect("the public Node id must resolve");
 
+    // Then
     assert_eq!(node_id, "agent-session-1");
     assert_eq!(
         node.kind,
@@ -1303,6 +1237,24 @@ pub async fn public_session_root_id_loads_the_session_node_instead_of_the_intern
     assert_eq!(node.node_execution_id.as_deref(), Some("agent-session-1"));
     assert_eq!(node.session.current(), Some("agent-session-1"));
     assert!(!node.can_retry);
+    assert!(
+        repository
+            .load_node_by_session_id(&other, "agent-session-1")
+            .await
+            .unwrap()
+            .map(|selection| selection.id)
+            .is_none(),
+        "another Worktree must not resolve a public Node id for this Session"
+    );
+    assert!(
+        repository
+            .load_node_by_session_id(&workspace, "unknown-session")
+            .await
+            .unwrap()
+            .map(|selection| selection.id)
+            .is_none(),
+        "an unknown Session has no execution tree to publish"
+    );
 }
 
 #[tokio::test]
@@ -1368,54 +1320,6 @@ pub async fn test_workspace_tree_repository_workspace同定子がworktreeと異�
     assert_eq!(
         node.session.current(),
         Some("agent-session-workspace-identity")
-    );
-}
-
-#[tokio::test]
-pub async fn a_session_owned_by_another_worktree_has_no_public_node_id() {
-    let directory = tempfile::TempDir::new().unwrap();
-    let store = LocalEventStore::open(LocalEventStoreConfig::production(
-        directory.path().to_path_buf(),
-        std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
-    ))
-    .unwrap();
-    let owner = WorkspaceIdentity::new("/repo/.worktrees/feature");
-    let other = WorkspaceIdentity::new("/repo/.worktrees/other");
-    let session = AgentSession::create(
-        "agent-session-1",
-        owner.clone(),
-        owner.as_str(),
-        ProviderKind::Codex,
-        Default::default(),
-        AgentSessionTreeLocation::session_tree_root("agent-session-1").unwrap(),
-    )
-    .unwrap();
-    LocalAgentSessionRepository::new(Arc::clone(&store))
-        .create(session, "create-request-1")
-        .await
-        .unwrap();
-    let repository = SqliteWorkspaceTreeRepository::new(
-        store,
-        std::sync::Arc::new(FailureRecordStore::default()),
-    );
-
-    assert!(
-        repository
-            .load_node_by_session_id(&other, "agent-session-1")
-            .await
-            .unwrap()
-            .map(|selection| selection.id)
-            .is_none(),
-        "another Worktree must not resolve a public Node id for this Session"
-    );
-    assert!(
-        repository
-            .load_node_by_session_id(&owner, "unknown-session")
-            .await
-            .unwrap()
-            .map(|selection| selection.id)
-            .is_none(),
-        "an unknown Session has no execution tree to publish"
     );
 }
 
@@ -2037,7 +1941,6 @@ pub async fn test_workspace_tree読取_読まれなくなった木の保持を�
         .unwrap()
         .unwrap();
     let folds = tree_fold_count();
-    std::thread::sleep(std::time::Duration::from_millis(5));
 
     // When
     let tree = repository

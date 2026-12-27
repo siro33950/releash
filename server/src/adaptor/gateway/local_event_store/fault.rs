@@ -45,10 +45,11 @@ impl NodeEventAppendStallGuard {
             .arrived
             .wait_timeout_while(state, Duration::from_secs(10), |state| !state.arrived)
             .expect("node event append stall poisoned");
-        assert!(
-            state.arrived,
-            "writer did not reach the node event append stall"
-        );
+        if !state.arrived {
+            let last = format!("{state:?}");
+            drop(state);
+            panic!("waiting for writer to reach the node event append stall, last state: {last}");
+        }
     }
 
     pub fn release(&self) {

@@ -1,42 +1,6 @@
 use super::*;
 
 #[test]
-fn test_storeの版競合_workflowの競合に書込失敗の理由を保持する() {
-    use crate::domain::local_event::{CommitBatchError, StreamVersion};
-    // Given
-    for source in [
-        CommitBatchError::TreeHeadConflict,
-        CommitBatchError::StreamHeadConflict {
-            current: StreamVersion::new(2).unwrap(),
-        },
-    ] {
-        let expected = format!("node fact append failed: {source}");
-        // When
-        let error = WorkflowError::from(source);
-        // Then
-        assert_eq!(error, WorkflowError::Conflict(expected));
-    }
-}
-
-#[test]
-fn test_書込失敗_workflow変換後も分類を保持する() {
-    use crate::domain::local_event::CommitBatchError;
-    // Given
-    for error in [
-        CommitBatchError::QueueBusy,
-        CommitBatchError::CapacityExceeded,
-        CommitBatchError::AppendOutcomeUnknown,
-    ] {
-        let expected = error.clone();
-        // When / Then
-        let actual = WorkflowError::from(error);
-        assert!(
-            matches!(actual, WorkflowError::Technical(crate::domain::workflow::WorkflowTechnicalFailure::Store(failure)) if failure.source == crate::domain::failure::StorageFailureSource::Commit(expected))
-        );
-    }
-}
-
-#[test]
 fn test_workflow停止_分類とメッセージを保持する() {
     use crate::domain::failure::TechnicalFailure;
     // Given
@@ -51,9 +15,12 @@ fn test_workflow停止_分類とメッセージを保持する() {
         },
     ] {
         // When
-        let error = WorkflowError::Technical(stopped.clone().into());
+        let error = WorkflowError::from(stopped.clone());
         // Then
-        assert_eq!(error, WorkflowError::Technical(stopped.clone().into()));
+        assert_eq!(
+            error,
+            WorkflowError::Technical(WorkflowTechnicalFailure::Failure(stopped.clone()))
+        );
         assert_eq!(error.to_string(), stopped.to_string());
     }
 }
@@ -139,20 +106,6 @@ fn test_node事実追記_分類と失敗理由と実行木の失敗種別を保�
     }
 }
 
-#[test]
-fn test_managed_worktree停止_runtime境界で分類を保持する() {
-    use crate::common::operation_context::OperationStopped;
-    // Given
-    for stopped in [OperationStopped::Expired, OperationStopped::Cancelled] {
-        // When
-        let error = WorkflowError::from(stopped);
-        // Then
-        assert!(
-            matches!(error, WorkflowError::Technical(WorkflowTechnicalFailure::Failure(ref actual)) if *actual == stopped.into())
-        );
-        assert_eq!(error.to_string(), stopped.to_string());
-    }
-}
 mod runtime_failure_classification {
     use super::*;
     use crate::domain::workflow::NodeExecutionFailureKind;

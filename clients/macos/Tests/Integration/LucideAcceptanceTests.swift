@@ -252,7 +252,7 @@ final class LucideAcceptanceTests: IntegrationTestCase {
     http.state.withLock { $0.nodeDetails[detail.id] = detail }
     let model = try await testModel(http)
     model.selectWorktree("/icons")
-    try await eventually { model.layoutLoaded }
+    try await eventually({ model.layoutLoaded }, until: { $0 })
     model.panes.openPendingSession(id: detail.id, title: detail.title)
     // When
     let host = await ViewHarness(
@@ -354,14 +354,16 @@ final class LucideAcceptanceTests: IntegrationTestCase {
     let http = TestHTTPClient()
     let model = try await testModel(http)
     model.selectWorktree("/icons")
-    try await eventually { model.layoutLoaded }
+    try await eventually({ model.layoutLoaded }, until: { $0 })
     let host = await ViewHarness(FileWorkspaceView(model: model, worktree: "/icons"))
     defer { host.close() }
     http.state.withLock { $0.fileThreads[["/icons", "example.txt"]] = .init() }
     model.openFile("example.txt")
-    try await eventually {
-      http.state.withLock { $0.subscriptions.contains { $0.target == "file-tab" } }
-    }
+    try await eventually(
+      { http.state.withLock { $0.subscriptions } },
+      until: { snapshot in
+        snapshot.contains { $0.target == "file-tab" }
+      })
     var payload = Releash_Client_V1_StatePayload()
     payload.fileTab.initialMode = "file"
     payload.fileTab.view.textDiff.original = "old\n"
@@ -395,7 +397,9 @@ final class LucideAcceptanceTests: IntegrationTestCase {
     for compatibility in ["compatible", "server_older"] {
       model.releaseCompatibility = compatibility
       // When
-      let host = await ViewHarness(FooterView(model: model), size: NSSize(width: 1000, height: 40))
+      let host = await ViewHarness(
+        FooterView(model: model), size: NSSize(width: 1000, height: 40)
+      )
       // Then
       try await assertIcon("sparkles", in: host, element: "footer-provider:claude")
       try await assertIcon("terminal", in: host, element: "footer-provider:codex")

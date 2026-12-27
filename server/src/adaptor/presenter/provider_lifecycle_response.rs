@@ -15,10 +15,6 @@ pub(crate) fn rejection_reason(reason: ProviderLifecycleRejection) -> &'static s
     }
 }
 
-#[cfg(test)]
-#[path = "provider_lifecycle_response_test.rs"]
-mod provider_lifecycle_response_tests;
-
 impl From<ProviderLifecycleIngressResult>
     for crate::adaptor::presenter::client::ReceiveProviderSignalResponse
 {
@@ -50,3 +46,7 @@ pub(crate) fn usage_result(
         _ => Ok(()),
     }
 }
+
+#[cfg(test)]
+#[path = "provider_lifecycle_response_test.rs"]
+mod provider_lifecycle_response_tests;

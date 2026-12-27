@@ -11,26 +11,37 @@ use std::time::Duration;
 use std::time::Instant;
 
 #[cfg(unix)]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 pub async fn test_gh実runner_呼出期限と資源期限の早い方で停止する() {
     // Given
     let runner = SystemGhCommandRunner::test_new(Some("/bin/sh".into()));
     for deadline in [Some(Duration::from_millis(50)), Some(GH_TIMEOUT * 3), None] {
-        let start = Instant::now();
+        let start = tokio::time::Instant::now().into_std();
         let context = OperationContext::default();
         let context = deadline.map_or(context.clone(), |duration| {
             context.with_deadline(Deadline::new(start + duration))
         });
         // When
-        let output = scope(context, async {
-            runner.output(&["-c", "exec sleep 30"], "/").await
-        })
-        .await;
-        // Then
-        assert_eq!(output, GhCommandOutput::Timeout);
+        let operation = scope(context, runner.output(&["-c", "exec sleep 30"], "/"));
+        tokio::pin!(operation);
         let expected = deadline.unwrap_or(GH_TIMEOUT).min(GH_TIMEOUT);
-        assert!(start.elapsed() >= expected);
-        assert!(start.elapsed() < expected + Duration::from_secs(3));
+        assert!(futures_util::poll!(&mut operation).is_pending());
+        tokio::time::advance(expected - Duration::from_millis(1)).await;
+        // Then
+        let before = futures_util::poll!(&mut operation);
+        assert!(
+            before.is_pending(),
+            "gh ended before {expected:?}: {before:?}"
+        );
+        tokio::time::advance(Duration::from_millis(1)).await;
+        tokio::time::resume();
+        let output = tokio::time::timeout(Duration::from_secs(3), operation)
+            .await
+            .unwrap_or_else(|_| {
+                panic!("waiting for gh timeout at {expected:?}, command still pending")
+            });
+        assert_eq!(output, GhCommandOutput::Timeout);
+        tokio::time::pause();
     }
 }
 
@@ -55,15 +66,22 @@ pub async fn test_gh実runner_実行中の取消を保持する() {
         .await
     });
     let start = Instant::now();
-    while !started.exists() {
-        assert!(start.elapsed() < Duration::from_secs(3));
+    while !started.try_exists().unwrap() {
+        assert!(
+            !task.is_finished() && start.elapsed() < Duration::from_secs(3),
+            "waiting for gh startup, marker missing at {started:?}, task finished={}",
+            task.is_finished()
+        );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     // When
     token.cancel();
     // Then
     assert_eq!(
-        task.await.unwrap(),
+        tokio::time::timeout(Duration::from_secs(3), task)
+            .await
+            .expect("waiting for gh cancellation, startup marker present but task still pending")
+            .unwrap(),
         GhCommandOutput::Stopped(OperationStopped::Cancelled)
     );
 }
@@ -114,7 +132,7 @@ pub(crate) mod tests {
         output_calls: Mutex<Vec<FakeOutputCall>>,
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq)]
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
     struct FakeOutputCall {
         args: Vec<String>,
         repo_path: String,
@@ -232,41 +250,35 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    pub async fn fetch_pr_status_returns_empty_for_non_github_repo() {
+    async fn test_リポジトリ判別_github以外ではghを呼ばずprとissueを空にする() {
+        // Given
         let dir = tempfile::TempDir::new().unwrap();
         let repo = git2::Repository::init(dir.path()).unwrap();
         repo.remote("origin", "https://gitlab.com/user/repo.git")
             .unwrap();
-
-        let status = GitHubGitHostGateway::default()
-            .fetch_pr_status(dir.path().to_str().unwrap())
-            .await;
-
-        assert_eq!(status, Ok(PrStatus::default()));
-    }
-
-    #[tokio::test]
-    pub async fn list_issues_returns_empty_for_non_github_repo() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let repo = git2::Repository::init(dir.path()).unwrap();
-        repo.remote("origin", "https://gitlab.com/user/repo.git")
-            .unwrap();
-
-        let issues = GitHubGitHostGateway::default()
+        let runner = Arc::new(FakeGhRunner::new());
+        let gateway = GitHubGitHostGateway::with_runner(runner.clone());
+        let path = dir.path().to_str().unwrap();
+        // When
+        let status = gateway.fetch_pr_status(path).await;
+        let issues = gateway
             .list_open_issues(
-                dir.path().to_str().unwrap(),
+                path,
                 &IssueCriteria::default(),
-                std::num::NonZeroUsize::new(100).unwrap(),
+                NonZeroUsize::new(100).unwrap(),
             )
             .await
             .unwrap();
-
+        // Then
+        assert_eq!(status, Ok(PrStatus::default()));
         assert!(issues.issues.is_empty());
         assert!(!issues.has_more);
+        assert!(runner.output_calls().is_empty());
     }
 
     #[tokio::test]
-    pub async fn fetch_pr_status_combines_open_and_merged_runner_outputs() {
+    pub async fn test_pr取得_githubの作業場所で未完了とマージ済みと終了のprをまとめる() {
+        // Given
         let dir = github_repo();
         let runner = Arc::new(
             FakeGhRunner::new()
@@ -285,11 +297,13 @@ pub(crate) mod tests {
                 ).with_output(&closed_pr_list_args(), GhCommandOutput::Success(r#"[{"headRefName":"feat/closed","number":44,"url":"closed-url","isDraft":false}]"#.to_string())),
         );
 
+        // When
         let status = GitHubGitHostGateway::with_runner(runner.clone())
             .fetch_pr_status(dir.path().to_str().unwrap())
             .await
             .unwrap();
 
+        // Then
         assert_eq!(status.open_prs.len(), 1);
         assert_eq!(status.open_for_branch("feat/login").unwrap().number, 42);
         assert_eq!(
@@ -297,27 +311,26 @@ pub(crate) mod tests {
             "https://github.com/owner/repo/pull/42"
         );
         assert_eq!(status.for_branch("feat/closed").unwrap().number, 44);
+        assert_eq!(status.for_branch("feat/done").unwrap().number, 43);
+        let mut calls = runner.output_calls();
+        calls.sort();
         assert_eq!(
-            runner.output_calls(),
-            vec![
-                FakeOutputCall {
-                    args: args_key(&open_pr_list_args()),
-                    repo_path: dir.path().to_string_lossy().to_string(),
-                },
-                FakeOutputCall {
-                    args: args_key(&merged_pr_list_args()),
-                    repo_path: dir.path().to_string_lossy().to_string(),
-                },
-                FakeOutputCall {
-                    args: args_key(&closed_pr_list_args()),
-                    repo_path: dir.path().to_string_lossy().to_string()
-                },
+            calls,
+            [
+                closed_pr_list_args(),
+                merged_pr_list_args(),
+                open_pr_list_args()
             ]
+            .map(|args| FakeOutputCall {
+                args: args_key(&args),
+                repo_path: dir.path().to_string_lossy().to_string()
+            })
         );
     }
 
     #[tokio::test]
-    pub async fn list_issues_returns_runner_output_as_issue_info() {
+    pub async fn test_issue一覧_githubの作業場所で未完了のissueを取得する() {
+        // Given
         let dir = github_repo();
         let runner = Arc::new(
             FakeGhRunner::new().with_output(
@@ -343,6 +356,7 @@ pub(crate) mod tests {
             ),
         );
 
+        // When
         let issues = GitHubGitHostGateway::with_runner(runner.clone())
             .list_open_issues(
                 dir.path().to_str().unwrap(),
@@ -352,6 +366,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
 
+        // Then
         let issues = issues.issues;
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].number, 305);
@@ -752,58 +767,43 @@ esac
     }
 
     #[tokio::test]
-    pub async fn test_gh出力_起動失敗をprとissueの空に変換しない() {
-        // Given
-        let failure = GhCommandOutput::SpawnFailed("gh is missing".to_string());
-        let dir = github_repo();
-        let runner = Arc::new(
-            FakeGhRunner::new()
-                .with_output(&open_pr_list_args(), failure.clone())
-                .with_output(&merged_pr_list_args(), failure.clone())
-                .with_output(&issue_list_args(), failure),
-        );
-        let gateway = GitHubGitHostGateway::with_runner(runner);
-        // When
-        let pr = gateway.fetch_pr_status(dir.path().to_str().unwrap()).await;
-        let issues = gateway
-            .list_open_issues(
-                dir.path().to_str().unwrap(),
-                &IssueCriteria::default(),
-                std::num::NonZeroUsize::new(100).unwrap(),
-            )
-            .await;
-        // Then
-        assert!(pr.is_err());
-        assert!(issues.is_err());
-    }
-
-    #[tokio::test]
-    pub async fn test_gh出力_異常終了をprとissueの空に変換しない() {
-        // Given
-        let failure = GhCommandOutput::NonZero {
-            status: "exit status: 1".to_string(),
-            stderr: "x".repeat(70 * 1024),
-        };
-        let dir = github_repo();
-        let runner = Arc::new(
-            FakeGhRunner::new()
-                .with_output(&open_pr_list_args(), failure.clone())
-                .with_output(&merged_pr_list_args(), failure.clone())
-                .with_output(&issue_list_args(), failure),
-        );
-        let gateway = GitHubGitHostGateway::with_runner(runner);
-        // When
-        let pr = gateway.fetch_pr_status(dir.path().to_str().unwrap()).await;
-        let issues = gateway
-            .list_open_issues(
-                dir.path().to_str().unwrap(),
-                &IssueCriteria::default(),
-                std::num::NonZeroUsize::new(100).unwrap(),
-            )
-            .await;
-        // Then
-        assert!(pr.is_err());
-        assert!(issues.is_err());
+    pub async fn test_gh出力_起動失敗と異常終了とjson破損をprとissueの空に変換しない() {
+        for (case, failure) in [
+            (
+                "起動失敗",
+                GhCommandOutput::SpawnFailed("gh is missing".to_string()),
+            ),
+            (
+                "異常終了",
+                GhCommandOutput::NonZero {
+                    status: "exit status: 1".to_string(),
+                    stderr: "x".repeat(70 * 1024),
+                },
+            ),
+            ("json破損", GhCommandOutput::Success("not json".to_string())),
+        ] {
+            // Given
+            let dir = github_repo();
+            let runner = Arc::new(
+                FakeGhRunner::new()
+                    .with_output(&open_pr_list_args(), failure.clone())
+                    .with_output(&merged_pr_list_args(), failure.clone())
+                    .with_output(&issue_list_args(), failure),
+            );
+            let gateway = GitHubGitHostGateway::with_runner(runner);
+            // When
+            let pr = gateway.fetch_pr_status(dir.path().to_str().unwrap()).await;
+            let issues = gateway
+                .list_open_issues(
+                    dir.path().to_str().unwrap(),
+                    &IssueCriteria::default(),
+                    std::num::NonZeroUsize::new(100).unwrap(),
+                )
+                .await;
+            // Then
+            assert!(pr.is_err(), "{case}");
+            assert!(issues.is_err(), "{case}");
+        }
     }
 
     #[tokio::test]
@@ -838,32 +838,6 @@ esac
                 }
             ))
         ));
-    }
-
-    #[tokio::test]
-    pub async fn test_gh出力_json破損をprとissueの空に変換しない() {
-        // Given
-        let failure = GhCommandOutput::Success("not json".to_string());
-        let dir = github_repo();
-        let runner = Arc::new(
-            FakeGhRunner::new()
-                .with_output(&open_pr_list_args(), failure.clone())
-                .with_output(&merged_pr_list_args(), failure.clone())
-                .with_output(&issue_list_args(), failure),
-        );
-        let gateway = GitHubGitHostGateway::with_runner(runner);
-        // When
-        let pr = gateway.fetch_pr_status(dir.path().to_str().unwrap()).await;
-        let issues = gateway
-            .list_open_issues(
-                dir.path().to_str().unwrap(),
-                &IssueCriteria::default(),
-                std::num::NonZeroUsize::new(100).unwrap(),
-            )
-            .await;
-        // Then
-        assert!(pr.is_err());
-        assert!(issues.is_err());
     }
 }
 

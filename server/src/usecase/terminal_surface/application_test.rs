@@ -66,11 +66,13 @@ fn make_application(
 
 #[test]
 fn test_ターミナル画面_所有者概要lookup_不在とowner不整合を区別する() {
+    // Given
     let owner =
         TerminalSurfaceOwner::session(WorkspaceIdentity::new("/repo"), "agent-session-1").unwrap();
     let gateway = Arc::new(crate::usecase::terminal_surface::test_helpers::FakePtyGateway::new());
     let application = make_application(gateway);
 
+    // When / Then
     assert_eq!(
         application.find_owned_summary(&owner),
         super::OwnedTerminalSummaryLookup::Absent
@@ -98,11 +100,15 @@ fn test_ターミナル画面_所有者概要lookup_不在とowner不整合を�
         application.find_owned_summary(&owner),
         super::OwnedTerminalSummaryLookup::OwnerMismatch
     );
-    assert!(application.get_summary(&owner).is_err());
+    assert!(matches!(
+        application.get_summary(&owner),
+        Err(super::UsecaseError::NotFound(_))
+    ));
 }
 
 #[test]
 fn test_summary系読み取りはsnapshot全量再構築を伴わない() {
+    // Given
     let owner =
         TerminalSurfaceOwner::session(WorkspaceIdentity::new("/repo"), "agent-session-1").unwrap();
     let mut gateway = crate::usecase::terminal_surface::test_helpers::FakePtyGateway::new();
@@ -124,6 +130,7 @@ fn test_summary系読み取りはsnapshot全量再構築を伴わない() {
     release.send(()).unwrap();
     *gateway.snapshot_gate.lock() = Some((started, blocked));
 
+    // When / Then
     assert!(matches!(
         application.find_owned_summary(&owner),
         super::OwnedTerminalSummaryLookup::Found(summary)
@@ -135,11 +142,14 @@ fn test_summary系読み取りはsnapshot全量再構築を伴わない() {
     assert_eq!(summary.session_key, owner.stable_key());
     assert!(!summary.process_state.is_exited());
     assert!(gateway.snapshot_gate.lock().is_some());
-    assert!(observed.try_recv().is_err());
+    assert_eq!(
+        observed.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Empty)
+    );
 }
 
-#[tokio::test]
-async fn test_サイズ更新_別入口からも予約順を守り別terminalを待たせない() {
+#[test]
+fn test_サイズ更新_別入口からも予約順を守り別terminalを待たせない() {
     // Given
     let gateway = Arc::new(crate::usecase::terminal_surface::test_helpers::FakePtyGateway::new());
     let application = make_application(gateway.clone());
@@ -149,16 +159,11 @@ async fn test_サイズ更新_別入口からも予約順を守り別terminalを
     let first = application.prepare_resize(owner.clone(), 40, 80);
     let second = other_entry.prepare_resize(owner.clone(), 50, 100);
     // When
-    let second = tokio::task::spawn_blocking(second);
-    let unrelated = tokio::task::spawn_blocking(move || other_entry.resize(&other_owner, 20, 60));
-    tokio::time::timeout(std::time::Duration::from_secs(1), unrelated)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+    let second = std::thread::spawn(second);
+    other_entry.resize(&other_owner, 20, 60).unwrap();
     assert_eq!(gateway.resizes.lock().len(), 1);
-    tokio::task::spawn_blocking(first).await.unwrap().unwrap();
-    second.await.unwrap().unwrap();
+    first().unwrap();
+    second.join().unwrap().unwrap();
     // Then
     assert_eq!(
         gateway

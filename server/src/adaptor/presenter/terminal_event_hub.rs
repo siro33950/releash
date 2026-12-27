@@ -47,6 +47,22 @@ impl TerminalSurfaceEventHub {
         self.sender.clone()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn wait_for_output_workers(&self, session: &str, count: usize) {
+        self.output
+            .test_pause(session)
+            .expect("output flow registered")
+            .wait_for_workers(count);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_paused(&self, session: &str) -> bool {
+        self.output
+            .test_pause(session)
+            .expect("registered session")
+            .test_paused()
+    }
+
     #[cfg(test)]
     pub(crate) fn test_subscribed(&self, session: &str, client: &str) -> bool {
         self.output.test_subscribed(session, client)
@@ -95,10 +111,6 @@ impl TerminalSurfaceOutputControl for TerminalSurfaceEventHub {
         self.output.processed(session_key, client, units);
     }
 }
-
-#[cfg(test)]
-#[path = "terminal_event_hub_test.rs"]
-mod terminal_event_hub_tests;
 
 impl TerminalSurfaceEventSink for TerminalSurfaceEventHub {
     fn remove(&self, runtime_generation: u64) -> bool {
@@ -166,3 +178,7 @@ impl TerminalSurfaceEventSink for TerminalSurfaceEventHub {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "terminal_event_hub_test.rs"]
+mod terminal_event_hub_tests;

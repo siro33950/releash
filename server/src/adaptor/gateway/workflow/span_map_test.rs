@@ -22,9 +22,11 @@ nodes:
 "#;
 
     #[test]
-    fn field_span_uses_exact_key_coordinates_with_one_based_columns() {
+    fn test_診断の位置_キーの列を一から数える() {
+        // Given
         let map = YamlSpanMap::parse(SOURCE).unwrap();
 
+        // When / Then
         assert_eq!(
             map.field_span("name"),
             Some(DiagnosticSpan {
@@ -48,9 +50,11 @@ nodes:
     }
 
     #[test]
-    fn sequence_index_paths_are_recorded_for_nested_items() {
+    fn test_診断の位置_入れ子の配列の添字とキーを記録する() {
+        // Given
         let map = YamlSpanMap::parse(SOURCE).unwrap();
 
+        // When / Then
         assert_eq!(
             map.key_span("nodes.done"),
             Some(DiagnosticSpan {
@@ -66,20 +70,23 @@ nodes:
     }
 
     #[test]
-    fn nearest_span_falls_back_to_nearest_parent_not_root() {
+    fn test_診断の位置_項目がなければ最も近い親を指す() {
+        // Given
         let map = YamlSpanMap::parse(SOURCE).unwrap();
         let nearest_parent = map.nearest_span("nodes.main.rules[0].when").unwrap();
         let missing_child = map
             .nearest_span("nodes.main.rules[0].when.missing_field")
             .unwrap();
 
+        // When / Then
         assert_eq!(missing_child, nearest_parent);
         assert_ne!(missing_child, map.value_span("").unwrap());
     }
 
     #[test]
-    fn alias_paths_fall_back_to_the_alias_token() {
+    fn test_診断の位置_別名の参照先の項目には別名の位置を使う() {
         let source = "defaults: &defaults\n  provider: claude\nsession: *defaults\n";
+        // Given
         let map = YamlSpanMap::parse(source).unwrap();
         let alias_span = DiagnosticSpan {
             source: None,
@@ -89,6 +96,7 @@ nodes:
             end_col: 19,
         };
 
+        // When / Then
         assert_eq!(map.value_span("session"), Some(alias_span.clone()));
         assert_eq!(map.nearest_span("session.provider"), Some(alias_span));
     }

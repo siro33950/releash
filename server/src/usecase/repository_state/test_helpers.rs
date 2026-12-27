@@ -1,15 +1,17 @@
-use crate::usecase::repository_state::worktree::RepositoryStateWatcher;
-
 use crate::domain::git::Worktree;
 use crate::usecase::repository_dto::FileStatusDto;
 use crate::usecase::repository_state::error::RepositoryStateError;
 use crate::usecase::repository_state::scanner::RepositoryScanner;
 use crate::usecase::repository_state::service::RepositoryStateRepository;
-use crate::usecase::repository_state::service::*;
+#[cfg(test)]
+use crate::usecase::repository_state::service::RepositoryStateService;
 use crate::usecase::repository_state::snapshot::RepositorySnapshotParts;
+#[cfg(test)]
 use crate::usecase::repository_state::test_helpers::tests_support::{
     IdentityWorktreePathNormalizer, TestRepositoryStateWorkerRuntime,
 };
+#[cfg(test)]
+use crate::usecase::repository_state::worktree::RepositoryStateWatcher;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -108,6 +110,7 @@ impl RepositoryScanner for CountingScanner {
     }
 }
 
+#[cfg(test)]
 pub fn counting_service(
     scanner: Arc<CountingScanner>,
     watcher: Arc<dyn RepositoryStateWatcher>,

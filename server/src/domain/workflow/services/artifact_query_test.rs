@@ -1,12 +1,14 @@
 use super::*;
 use crate::domain::workflow::entities::workflow_execution::test_helpers::definition_fixture as fixture;
 use crate::domain::workflow::services::test_helpers::execution_id as test_execution_id;
+use crate::domain::workflow::services::test_helpers::{node_started, push_record, TREE};
 use crate::domain::workflow::NodeExecutionId;
 use crate::domain::workflow::{
     ApprovalGrantedFact, ArtifactProducedFact, ExecutionParentRef, ExecutionTreeLaunch,
     NodeFactMeta, ProcessExitedFact, StartedFact, StopReceivedFact, SubmitReceivedFact,
     WorkflowDefinitionContent,
 };
+use crate::domain::workflow::{NodeKindName, PendingNodeFact};
 
 struct Log {
     root: TreeRootFact,
@@ -154,122 +156,117 @@ impl Log {
 
 #[test]
 fn test_終端の成果_定義なしで子孫を復元し終端後の事実を無視する() {
-    {
-        let terminal = NodeFact::ExecutionCompleted;
-        for keep_definition in [false, true] {
-            // Given
-            let mut log = Log::new({
-                use crate::domain::workflow::*;
-                fixture::workflow(
-                    "test",
-                    vec![
-                        fixture::sequence(
-                            "main",
-                            vec![
-                                ChildEntry::reference("group"),
-                                ChildEntry::reference("other"),
-                            ],
-                        ),
-                        NodeDefinition {
-                            worktree: Some(WorktreeMode::Isolated),
-                            ..fixture::fanout("group", vec![ChildEntry::reference("work")], None)
-                        },
-                        NodeDefinition {
-                            worktree: Some(WorktreeMode::Isolated),
-                            ..fixture::codex_session("work")
-                        },
-                        fixture::command("other", "true"),
-                    ],
-                )
-            });
-            log.start("main-id", "main", None, 1);
-            log.start(
-                "group-id",
-                "group",
-                Some(ExecutionParentRef::sequence_child(
-                    NodeExecutionId::new("main-id".into()).unwrap(),
-                )),
-                1,
-            );
-            log.start(
-                "work-id",
-                "work",
-                Some(ExecutionParentRef::fanout_child(
-                    NodeExecutionId::new("group-id".into()).unwrap(),
-                    None,
-                    0,
-                )),
-                1,
-            );
-            log.submit(
-                "work-id",
-                Some(WorkflowValue::Object(
-                    [("answer".into(), WorkflowValue::String("kept".into()))].into(),
-                )),
-            );
-            log.stop("work-id");
-            log.start(
-                "other-id",
-                "other",
-                Some(ExecutionParentRef::sequence_child(
-                    NodeExecutionId::new("main-id".into()).unwrap(),
-                )),
-                1,
-            );
-            log.fact("main-id", terminal.clone());
-            if !keep_definition {
-                let NodeFact::Started(started) = &mut log.records[0].fact else {
-                    panic!()
-                };
-                started.root.as_mut().unwrap().definition = None;
-            }
-            // When / Then
-            let group = log.output("group");
-            if keep_definition || matches!(terminal, NodeFact::ExecutionCompleted) {
-                let group = group.unwrap();
-                assert_eq!(
-                    group
-                        .value
-                        .get("work")
-                        .unwrap()
-                        .get("answer")
-                        .unwrap()
-                        .as_str()
-                        .unwrap(),
-                    "kept"
-                );
-                assert_eq!(group.produced_at, if keep_definition { 6.0 } else { 8.0 });
-            } else {
-                assert!(group.is_none());
-            }
-            let output = log.output("work").unwrap();
-            assert_eq!(
-                output.value.get("answer").unwrap().as_str().unwrap(),
-                "kept"
-            );
-            assert_eq!(
-                output
-                    .value
-                    .get("worktree")
-                    .unwrap()
-                    .get("branch")
-                    .unwrap()
-                    .as_str()
-                    .unwrap(),
-                "releash/isolated/work-id-a1"
-            );
-            log.submit(
-                "work-id",
-                Some(WorkflowValue::Object(
-                    [("answer".into(), WorkflowValue::String("late".into()))].into(),
-                )),
-            );
-            assert_eq!(log.output("work").unwrap(), output);
-            if finished_without_definition(&log.records) {
-                assert!(log.output("missing").is_none());
-            } else {
-                assert!(latest_artifact_by_display_name("tree", &log.records, "missing").is_err());
-            }
+    for keep_definition in [false, true] {
+        // Given
+        let mut log = Log::new({
+            use crate::domain::workflow::*;
+            fixture::workflow(
+                "test",
+                vec![
+                    fixture::sequence(
+                        "main",
+                        vec![
+                            ChildEntry::reference("group"),
+                            ChildEntry::reference("other"),
+                        ],
+                    ),
+                    NodeDefinition {
+                        worktree: Some(WorktreeMode::Isolated),
+                        ..fixture::fanout("group", vec![ChildEntry::reference("work")], None)
+                    },
+                    NodeDefinition {
+                        worktree: Some(WorktreeMode::Isolated),
+                        ..fixture::codex_session("work")
+                    },
+                    fixture::command("other", "true"),
+                ],
+            )
+        });
+        log.start("main-id", "main", None, 1);
+        log.start(
+            "group-id",
+            "group",
+            Some(ExecutionParentRef::sequence_child(
+                NodeExecutionId::new("main-id".into()).unwrap(),
+            )),
+            1,
+        );
+        log.start(
+            "work-id",
+            "work",
+            Some(ExecutionParentRef::fanout_child(
+                NodeExecutionId::new("group-id".into()).unwrap(),
+                None,
+                0,
+            )),
+            1,
+        );
+        log.submit(
+            "work-id",
+            Some(WorkflowValue::Object(
+                [("answer".into(), WorkflowValue::String("kept".into()))].into(),
+            )),
+        );
+        log.stop("work-id");
+        log.start(
+            "other-id",
+            "other",
+            Some(ExecutionParentRef::sequence_child(
+                NodeExecutionId::new("main-id".into()).unwrap(),
+            )),
+            1,
+        );
+        log.fact("main-id", NodeFact::ExecutionCompleted);
+        if !keep_definition {
+            let NodeFact::Started(started) = &mut log.records[0].fact else {
+                panic!()
+            };
+            started.root.as_mut().unwrap().definition = None;
+        }
+        // When / Then
+        let group = log.output("group").unwrap();
+        assert_eq!(
+            group
+                .value
+                .get("work")
+                .unwrap()
+                .get("answer")
+                .unwrap()
+                .as_str()
+                .unwrap(),
+            "kept"
+        );
+        assert_eq!(group.produced_at, if keep_definition { 6.0 } else { 8.0 });
+        let output = log.output("work").unwrap();
+        assert_eq!(
+            output.value.get("answer").unwrap().as_str().unwrap(),
+            "kept"
+        );
+        assert_eq!(
+            output
+                .value
+                .get("worktree")
+                .unwrap()
+                .get("branch")
+                .unwrap()
+                .as_str()
+                .unwrap(),
+            "releash/isolated/work-id-a1"
+        );
+        log.submit(
+            "work-id",
+            Some(WorkflowValue::Object(
+                [("answer".into(), WorkflowValue::String("late".into()))].into(),
+            )),
+        );
+        assert_eq!(log.output("work").unwrap(), output);
+        if !keep_definition {
+            assert!(log.output("missing").is_none());
+        } else {
+            assert!(matches!(
+                latest_artifact_by_display_name("tree", &log.records, "missing"),
+                Err(WorkflowError::Validation(_))
+            ));
         }
     }
 }
@@ -626,7 +623,10 @@ fn test_隔離合成子の成果_途中のarchiveと欠損したrepository_root�
         unreachable!()
     };
     started.root.as_mut().unwrap().repository_root = None;
-    assert!(latest_artifact_by_display_name("tree", &log.records, "main").is_err());
+    assert!(matches!(
+        latest_artifact_by_display_name("tree", &log.records, "main"),
+        Err(WorkflowError::CorruptStoredState(_))
+    ));
 }
 
 #[test]
@@ -862,9 +862,16 @@ fn test_隔離合成子の成果_破損した実行木を成果に置き換え�
     log.submit("work-id", None);
     log.stop("work-id");
     // When / Then
-    assert!(latest_artifact_by_display_name("other-tree", &log.records, "main").is_err());
-    assert!(latest_artifact_by_display_name("tree", &log.records[1..], "main").is_err());
-    assert!(latest_artifact_by_display_name("tree", &log.records[2..], "main").is_err());
+    assert!(matches!(
+        latest_artifact_by_display_name("other-tree", &log.records, "main"),
+        Err(WorkflowError::CorruptStoredState(_))
+    ));
+    for records in [&log.records[1..], &log.records[2..]] {
+        assert!(matches!(
+            latest_artifact_by_display_name("tree", records, "main"),
+            Err(WorkflowError::IncompatibleStoredEvent(_))
+        ));
+    }
 }
 
 #[test]
@@ -937,6 +944,10 @@ fn test_隔離合成子の成果_同じtimestampの遅延事実で完了順を�
     );
     log.submit("done-id", None);
     log.stop("done-id");
+    for record in &mut log.records {
+        record.timestamp_ms = 1000;
+    }
+    let completed = log.output("main").unwrap();
     log.fact(
         "failed-id",
         NodeFact::ProcessExited(ProcessExitedFact {
@@ -946,11 +957,10 @@ fn test_隔離合成子の成果_同じtimestampの遅延事実で完了順を�
             failure_reason: None,
         }),
     );
-    for record in &mut log.records {
-        record.timestamp_ms = 1000;
-    }
+    log.records.last_mut().unwrap().timestamp_ms = 1000;
     // When / Then
-    assert_eq!(log.output("main").unwrap().produced_at, 1.0);
+    assert_eq!(completed.produced_at, 1.0);
+    assert_eq!(log.output("main"), Some(completed));
 }
 
 #[test]
@@ -1515,5 +1525,82 @@ fn test_隔離成果選択_提出順と完了順が逆転しても最後の提�
             .as_str()
             .unwrap(),
         "releash/isolated/second-a1"
+    );
+}
+
+#[test]
+fn test_出力取得_未提出と未定義と読めない記録を区別する() {
+    // Given
+    let mut records = Vec::new();
+    let root = node_started(TREE, "main", NodeKindName::Sequence, None, 1.0);
+    push_record(&mut records, root.clone());
+    // When / Then
+    assert!(latest_artifact_by_display_name(TREE, &records, "a")
+        .unwrap()
+        .is_none());
+    assert!(
+        matches!(latest_artifact_by_display_name(TREE, &records, "missing"), Err(WorkflowError::Validation(message)) if message.contains("is not defined"))
+    );
+    let mut invalid = root;
+    invalid.meta.tree_id = "different-tree".into();
+    push_record(&mut records, invalid);
+    assert!(matches!(
+        latest_artifact_by_display_name(TREE, &records, "main"),
+        Err(WorkflowError::CorruptStoredState(_))
+    ));
+}
+
+#[test]
+fn test_出力取得_契約のないcommand成果の内容と提出時刻を返す() {
+    // Given
+    let mut records = Vec::new();
+    let root = node_started(TREE, "main", NodeKindName::Sequence, None, 1.0);
+    let command = node_started(
+        "command",
+        "run",
+        NodeKindName::Command,
+        Some(ExecutionParentRef::sequence_child(
+            root.meta.node_execution_id.clone(),
+        )),
+        2.0,
+    );
+    let meta = command.meta.clone();
+    push_record(&mut records, root);
+    push_record(&mut records, command);
+    let value = WorkflowValue::Object(
+        [
+            ("ok".into(), WorkflowValue::Boolean(false)),
+            ("exit_code".into(), WorkflowValue::Integer(7_i64.into())),
+            ("stdout".into(), WorkflowValue::String("out".into())),
+            ("stderr".into(), WorkflowValue::String("err".into())),
+            ("duration".into(), WorkflowValue::Integer(10_i64.into())),
+        ]
+        .into(),
+    );
+    push_record(
+        &mut records,
+        PendingNodeFact {
+            meta,
+            timestamp: 4.0,
+            fact: NodeFact::ArtifactProduced(ArtifactProducedFact {
+                contract: None,
+                value: value.clone(),
+                request_id: None,
+            }),
+        },
+    );
+    // When
+    let result = latest_artifact_by_display_name(TREE, &records, "run").unwrap();
+    // Then
+    assert_eq!(
+        result,
+        Some(Artifact {
+            node_name: "run".into(),
+            contract: None,
+            value,
+            produced_at: 4.0,
+            submitted_at: Some(4.0),
+            request_id: None
+        })
     );
 }

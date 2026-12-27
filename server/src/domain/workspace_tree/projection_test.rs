@@ -91,41 +91,40 @@ fn test_未紐づけsession_プロセス不在判定でも青になる() {
 }
 
 #[test]
-fn test_完了済みworkflow_session_プロセス消失後も緑になる() {
+fn test_完了済みsession_活動とプロセスに応じて分類し実行木終了後もretryできない() {
+    use crate::domain::agent_session::AgentSessionActivity::Working;
     use crate::domain::workflow::NodeProcessPresence as P;
-    // Given
-    let mut runtime = node(
-        "workflow-session",
-        EXECUTION_ID,
-        RuntimeNodeExecutionStatus::Completed,
-    );
-    runtime.kind = NodeKindName::Session;
-    runtime.display_command = None;
-    let activities = [(
-        "session".to_string(),
-        observed_activity(crate::domain::agent_session::AgentSessionActivity::Working),
-    )]
-    .into_iter()
-    .collect();
-    for (presence, expected) in [
-        (P::Live, WorkspaceNodeStatusClassification::Active),
+    use WorkspaceNodeStatusClassification::{Active, Attention};
+    for (id, active, presence, expected) in [
+        ("workflow-session", true, P::Live, Some(Active)),
         (
+            "workflow-session",
+            true,
             P::ConfirmedAbsent,
-            WorkspaceNodeStatusClassification::Attention,
+            Some(Attention),
         ),
+        ("leaf", false, P::ConfirmedAbsent, None),
     ] {
+        // Given
+        let mut runtime = node(id, EXECUTION_ID, RuntimeNodeExecutionStatus::Completed);
+        runtime.kind = NodeKindName::Session;
+        runtime.display_command = None;
+        let mut activities = std::collections::HashMap::new();
+        if active {
+            activities.insert("session".to_string(), observed_activity(Working));
+        } else {
+            runtime.completed_at = Some(2.0);
+        }
         // When
         let nodes = runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
-            process_presences: &[(test_execution_id("workflow-session"), presence)]
-                .into_iter()
-                .collect(),
+            process_presences: &[(test_execution_id(id), presence)].into_iter().collect(),
             folded: &snapshot(
                 std::slice::from_ref(&runtime),
                 &["session"],
                 &activities,
                 None,
                 2.0,
-                true,
+                active,
                 &Default::default(),
             ),
             session_presences: &[("session".into(), presence)].into(),
@@ -135,16 +134,22 @@ fn test_完了済みworkflow_session_プロセス消失後も緑になる() {
         .unwrap();
         let session = nodes
             .iter()
-            .find(|node| node.node_execution_id.as_deref() == Some("workflow-session"))
+            .find(|node| node.node_execution_id.as_deref() == Some(id))
             .unwrap();
         // Then
         assert!(!session.is_standalone_session_root());
         assert_eq!(session.status, WorkspaceNodeStatus::Completed);
-        assert_eq!(
-            session.activity.map(|activity| activity.current()),
-            Some(crate::domain::agent_session::AgentSessionActivity::Working)
-        );
-        assert_eq!(session.status_classification, expected, "{presence:?}");
+        assert!(!session.can_retry);
+        if let Some(classification) = expected {
+            assert_eq!(
+                session.activity.map(|activity| activity.current()),
+                Some(Working)
+            );
+            assert_eq!(
+                session.status_classification, classification,
+                "{presence:?}"
+            );
+        }
     }
 }
 
@@ -456,7 +461,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn runtime_snapshot_projects_completion_wait_and_retry_from_the_current_attempt() {
+    fn test_実行状態の投影_現在の試行から完了待ちと再試行可否を求める() {
+        // Given
         let mut waiting = node(
             "waiting-submit",
             EXECUTION_ID,
@@ -479,6 +485,7 @@ pub(crate) mod tests {
         };
         let execution = execution();
 
+        // When
         let nodes = runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
             process_presences: &std::collections::HashMap::new(),
             folded: &snapshot(
@@ -500,6 +507,7 @@ pub(crate) mod tests {
             .iter()
             .find(|node| node.node_execution_id.as_deref() == Some("waiting-submit"))
             .unwrap();
+        // Then
         assert_eq!(
             waiting_node.completion_signals,
             NodeCompletionSignalState::SubmitReceived
@@ -523,7 +531,13 @@ pub(crate) mod tests {
             execution: &execution,
         })
         .unwrap();
-        assert!(!nodes[0].can_retry);
+        for id in [None, Some("waiting-submit")] {
+            let row = nodes
+                .iter()
+                .find(|node| node.node_execution_id.as_deref() == id)
+                .unwrap();
+            assert!(!row.can_retry, "{id:?}");
+        }
     }
 
     #[test]
@@ -773,57 +787,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn test_runtime_snapshot分類_session承認待ちはworkingでも黄になる() {
-        // Given
-        let mut waiting = node(
-            "waiting-session",
-            EXECUTION_ID,
-            RuntimeNodeExecutionStatus::WaitingApproval,
-        );
-        waiting.kind = NodeKindName::Session;
-        waiting.display_command = None;
-        let execution = execution();
-        let session_activities = std::collections::HashMap::from([(
-            "agent-session".to_string(),
-            observed_activity(crate::domain::agent_session::AgentSessionActivity::Working),
-        )]);
-
-        // When
-        let nodes = runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
-            process_presences: &std::collections::HashMap::new(),
-            folded: &snapshot(
-                &[waiting],
-                &["agent-session"],
-                &session_activities,
-                None,
-                10.0,
-                true,
-                &Default::default(),
-            ),
-            session_presences: &Default::default(),
-            workspace_identity: "/repo",
-            execution: &execution,
-        })
-        .unwrap();
-        let waiting = nodes
-            .iter()
-            .find(|node| node.node_execution_id.as_deref() == Some("waiting-session"))
-            .unwrap();
-
-        // Then
-        assert_eq!(
-            waiting.status_classification,
-            WorkspaceNodeStatusClassification::Attention
-        );
-        assert!(waiting.can_approve);
-        assert_eq!(
-            waiting.activity.map(|activity| activity.current()),
-            Some(crate::domain::agent_session::AgentSessionActivity::Working)
-        );
-    }
-
-    #[test]
-    fn test_runtime_snapshot操作可否_session活動状態が変わっても不変になる() {
+    fn test_session活動の投影_stop受領と承認待ちの分類と操作可否を保つ() {
         // Given: Stop 受領済みの実行中 Session と承認待ち Session
         let cases = [
             (
@@ -848,17 +812,16 @@ pub(crate) mod tests {
             let execution = execution();
 
             // When: Node 状態を固定して3つの活動状態を投影する
-            let snapshots = [
+            for activity in [
                 crate::domain::agent_session::AgentSessionActivity::Working,
                 crate::domain::agent_session::AgentSessionActivity::AwaitingAnswer,
                 crate::domain::agent_session::AgentSessionActivity::AwaitingInstruction,
-            ]
-            .map(|activity| {
+            ] {
                 let session_activities = std::collections::HashMap::from([(
                     "agent-session".to_string(),
                     observed_activity(activity),
                 )]);
-                runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
+                let snapshot = runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
                     process_presences: &std::collections::HashMap::new(),
                     folded: &snapshot(
                         &runtime_nodes,
@@ -873,20 +836,7 @@ pub(crate) mod tests {
                     workspace_identity: "/repo",
                     execution: &execution,
                 })
-                .unwrap()
-            });
-
-            let baseline_leaf = snapshots[0]
-                .iter()
-                .find(|node| node.node_execution_id.as_deref() == Some(node_execution_id))
                 .unwrap();
-            let baseline_root = snapshots[0]
-                .iter()
-                .find(|node| node.node_execution_id.is_none())
-                .unwrap();
-
-            // Then: leaf と workflow root の操作可否・resume 不能理由は一致する
-            for snapshot in &snapshots[1..] {
                 let leaf = snapshot
                     .iter()
                     .find(|node| node.node_execution_id.as_deref() == Some(node_execution_id))
@@ -895,46 +845,22 @@ pub(crate) mod tests {
                     .iter()
                     .find(|node| node.node_execution_id.is_none())
                     .unwrap();
-                assert_eq!(capability_state(leaf), capability_state(baseline_leaf));
-                assert_eq!(capability_state(root), capability_state(baseline_root));
+                // Then
+                assert_eq!(leaf.activity.map(|value| value.current()), Some(activity));
+                let waiting = status == RuntimeNodeExecutionStatus::WaitingApproval;
+                let expected = match activity {
+                    crate::domain::agent_session::AgentSessionActivity::Working if !waiting => {
+                        WorkspaceNodeStatusClassification::Active
+                    }
+                    _ => WorkspaceNodeStatusClassification::Attention,
+                };
+                assert_eq!(
+                    leaf.status_classification, expected,
+                    "{node_execution_id} {activity:?}"
+                );
+                assert_eq!(capability_state(leaf), (waiting, false, false, false));
+                assert_eq!(capability_state(root), (false, false, true, true));
             }
-        }
-    }
-
-    #[test]
-    fn test_session再開可否_終わった実行木の終わったnodeでもプロセスが居なければ再開できる() {
-        use crate::domain::workflow::NodeProcessPresence as P;
-        for status in [RuntimeNodeExecutionStatus::Completed] {
-            // Given
-            let mut runtime = node("leaf", EXECUTION_ID, status);
-            runtime.kind = NodeKindName::Session;
-            runtime.display_command = None;
-            runtime.completed_at = Some(2.0);
-            // When
-            let nodes = runtime_snapshot_nodes(RuntimeSnapshotNodeProjection {
-                process_presences: &[(test_execution_id("leaf"), P::ConfirmedAbsent)]
-                    .into_iter()
-                    .collect(),
-                folded: &snapshot(
-                    &[runtime],
-                    &["session"],
-                    &Default::default(),
-                    None,
-                    2.0,
-                    false,
-                    &Default::default(),
-                ),
-                session_presences: &[("session".into(), P::ConfirmedAbsent)].into(),
-                workspace_identity: "/repo",
-                execution: &execution(),
-            })
-            .unwrap();
-            // Then
-            let leaf = nodes
-                .iter()
-                .find(|node| node.node_execution_id.as_deref() == Some("leaf"))
-                .unwrap();
-            assert!(!leaf.can_retry, "{status:?}");
         }
     }
 

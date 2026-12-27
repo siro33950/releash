@@ -42,9 +42,11 @@ final class TerminalInputModesTests: IntegrationTestCase {
       let model = try await testModel(http)
       let live = model.terminal(path: "/repo", id: "live")
       let restored = model.terminal(path: "/repo", id: "restored")
-      try await eventually {
-        live.hasForegroundProcess != nil && restored.hasForegroundProcess != nil
-      }
+      try await eventually(
+        { (live.hasForegroundProcess, restored.hasForegroundProcess) },
+        until: {
+          $0.0 != nil && $0.1 != nil
+        })
       let windows = [live, restored].map { session in
         let window = NSWindow(
           contentRect: NSRect(x: 0, y: 0, width: 640, height: 480), styleMask: .borderless,
@@ -107,9 +109,19 @@ final class TerminalInputModesTests: IntegrationTestCase {
     await withCheckedContinuation { continuation in
       DispatchQueue.main.async { continuation.resume() }
     }
-    session.input("start-input")
-    try await eventually { (try? self.writes(session, http: http).last?.data) == "start-input" }
-    let start = try writes(session, http: http).count
+    func writesThrough(_ marker: String) async throws
+      -> [Releash_Client_V1_WriteTerminalSurfaceRequest]
+    {
+      session.input(marker)
+      let observed = try await eventually(
+        { Result { try self.writes(session, http: http) } },
+        until: { result in
+          guard case .success(let writes) = result else { return true }
+          return writes.last?.data == marker
+        })
+      return try observed.get()
+    }
+    let start = try await writesThrough("start-input").count
     session.screen.feed(text: "\u{1b}[?u")
     session.screen.pasteText("pasted")
     let key = try XCTUnwrap(
@@ -130,9 +142,8 @@ final class TerminalInputModesTests: IntegrationTestCase {
     await withCheckedContinuation { continuation in
       DispatchQueue.main.async { continuation.resume() }
     }
-    session.input("end-input")
-    try await eventually { (try? self.writes(session, http: http).last?.data) == "end-input" }
-    return try writes(session, http: http).dropFirst(start).map(\.data).joined()
+    let end = try await writesThrough("end-input")
+    return end.dropFirst(start).map(\.data).joined()
   }
 
   @MainActor private func writes(_ session: TerminalSession, http: TestHTTPClient) throws

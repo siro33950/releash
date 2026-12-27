@@ -47,3 +47,7 @@ impl StartupFailure {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "failure_test.rs"]
+mod failure_tests;

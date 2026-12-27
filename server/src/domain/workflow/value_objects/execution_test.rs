@@ -5,14 +5,14 @@ pub(crate) mod tests {
     #[test]
     fn test_workflow状態_実行中と完了と読み込めない状態の語彙と操作可否を保つ() {
         // Given / When / Then
-        for (status, name, active) in [
-            (ExecutionStatus::Running, "running", true),
-            (ExecutionStatus::Completed, "completed", false),
-            (ExecutionStatus::Unreadable, "unreadable", false),
+        for (status, name, active, finished) in [
+            (ExecutionStatus::Running, "running", true, false),
+            (ExecutionStatus::Completed, "completed", false, true),
+            (ExecutionStatus::Unreadable, "unreadable", false, false),
         ] {
             assert_eq!(status.as_str(), name);
             assert_eq!(status.is_active(), active);
-            assert_eq!(status.is_finished(), status == ExecutionStatus::Completed);
+            assert_eq!(status.is_finished(), finished);
         }
     }
 

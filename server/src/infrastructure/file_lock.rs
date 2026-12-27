@@ -1,6 +1,5 @@
 use std::fs::File;
 use std::io;
-use std::time::Instant;
 
 use crate::common::operation_context::{OperationContext, OperationStopped};
 
@@ -10,7 +9,9 @@ pub enum LockError {
 }
 
 fn try_exclusive(file: &File, context: &OperationContext) -> Result<bool, LockError> {
-    context.check(Instant::now()).map_err(LockError::Stopped)?;
+    context
+        .check(context.sync_now())
+        .map_err(LockError::Stopped)?;
     match fs2::FileExt::try_lock_exclusive(file) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(false),
@@ -21,6 +22,8 @@ fn try_exclusive(file: &File, context: &OperationContext) -> Result<bool, LockEr
 pub fn exclusive(file: &File) -> Result<(), LockError> {
     let context = crate::common::operation_context::current();
     while !try_exclusive(file, &context)? {
+        #[cfg(feature = "test-support")]
+        context.lock_wait_started();
         crate::common::operation_context::sleep(
             &context,
             crate::common::retry::RetryBackoff::POLL.delay(1, 1.0),

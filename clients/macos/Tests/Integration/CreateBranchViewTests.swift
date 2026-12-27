@@ -22,17 +22,23 @@ final class CreateBranchViewTests: IntegrationTestCase {
     model.selectedWorktree = "/repo/other"
     model.connected = false
     // Then
-    try await eventuallyView(host) { host.element("作成")?.enabled == false }
-    XCTAssertNotNil(host.window.attachedSheet)
-    XCTAssertEqual(host.value(host.element("create-branch-name")), "feature/original")
+    try await eventuallyView(host) {
+      host.element("作成")?.enabled == false
+        && host.window.attachedSheet != nil
+        && host.value(host.element("create-branch-name")) == "feature/original"
+    }
     // When
     model.connected = true
     try await eventuallyView(host) { host.element("作成")?.enabled == true }
     try await host.press("作成")
     // Then
-    try await eventually { http.requests("GitCreateBranch").count == 1 }
+    let recordedRequests = try await eventually(
+      { http.requests("GitCreateBranch") },
+      until: {
+        $0.count == 1
+      })
     let request = try Releash_Client_V1_GitCreateBranchRequest(
-      serializedBytes: XCTUnwrap(http.requests("GitCreateBranch").first?.message))
+      serializedBytes: XCTUnwrap(recordedRequests.first?.message))
     XCTAssertEqual(request.repoPath, "/repo/original")
     XCTAssertEqual(request.branchName, "feature/original")
     await model.stop()
@@ -51,13 +57,21 @@ final class CreateBranchViewTests: IntegrationTestCase {
     let stream = http.state.withLock { $0.streams.last! }
     stream.receiveClose(
       .unavailable, [:], ConnectError(code: .unavailable, message: "disconnected"))
-    try await eventually { model.reconnecting }
-    XCTAssertTrue(model.connected)
-    XCTAssertNotNil(host.window.attachedSheet)
-    XCTAssertEqual(host.value(host.element("create-branch-name")), "feature/recover")
-    try await eventually { !model.reconnecting }
-    try await eventuallyView(host) { host.element("作成")?.enabled == true }
-    XCTAssertEqual(host.value(host.element("create-branch-name")), "feature/recover")
+    let (_, observedConnected, sheet, branchName) = try await eventually(
+      {
+        (
+          model.reconnecting, model.connected, host.window.attachedSheet,
+          host.value(host.element("create-branch-name"))
+        )
+      }, until: { $0.0 })
+    XCTAssertTrue(observedConnected)
+    XCTAssertNotNil(sheet)
+    XCTAssertEqual(branchName, "feature/recover")
+    try await eventually({ model.reconnecting }, until: { !$0 })
+    try await eventuallyView(host) {
+      host.element("作成")?.enabled == true
+        && host.value(host.element("create-branch-name")) == "feature/recover"
+    }
     await model.stop()
   }
 
@@ -88,9 +102,13 @@ final class CreateBranchViewTests: IntegrationTestCase {
     // When
     try await host.press("作成")
     // Then
-    try await eventually { http.requests("GitCreateBranch").count == 1 }
+    let recordedRequests = try await eventually(
+      { http.requests("GitCreateBranch") },
+      until: {
+        $0.count == 1
+      })
     let request = try Releash_Client_V1_GitCreateBranchRequest(
-      serializedBytes: XCTUnwrap(http.requests("GitCreateBranch").first?.message))
+      serializedBytes: XCTUnwrap(recordedRequests.first?.message))
     XCTAssertEqual(request.repoPath, "/repo/linked")
     XCTAssertEqual(request.branchName, "feature/menu")
     await model.stop()
@@ -108,8 +126,10 @@ final class CreateBranchViewTests: IntegrationTestCase {
     // When
     try await host.press("キャンセル")
     // Then
-    try await eventually { host.window.attachedSheet == nil }
-    XCTAssertTrue(http.requests("GitCreateBranch").isEmpty)
+    let (_, observedRequests) = try await eventually(
+      { (host.window.attachedSheet, http.requests("GitCreateBranch").isEmpty) },
+      until: { $0.0 == nil })
+    XCTAssertTrue(observedRequests)
     await model.stop()
   }
 
@@ -124,8 +144,10 @@ final class CreateBranchViewTests: IntegrationTestCase {
     // When
     try await first.press("open-branch-sheet")
     // Then
-    try await eventuallyView(first) { first.element("create-branch-name") != nil }
-    XCTAssertNil(second.window.attachedSheet)
+    try await eventuallyView(first) {
+      first.element("create-branch-name") != nil
+        && second.window.attachedSheet == nil
+    }
     // When
     try focusSheet(first)
     try await first.setTextField("feature/first")
@@ -135,15 +157,16 @@ final class CreateBranchViewTests: IntegrationTestCase {
     // When
     try await second.press("キャンセル")
     // Then
-    try await eventually { second.window.attachedSheet == nil }
-    XCTAssertNotNil(first.window.attachedSheet)
+    let (_, firstSheet) = try await eventually(
+      { (second.window.attachedSheet, first.window.attachedSheet) }, until: { $0.0 == nil })
+    XCTAssertNotNil(firstSheet)
     try await eventuallyView(first) {
       first.value(first.element("create-branch-name")) == "feature/first"
     }
     // When
     try await first.press("キャンセル")
     // Then
-    try await eventually { first.window.attachedSheet == nil }
+    try await eventually({ first.window.attachedSheet }, until: { $0 == nil })
     await model.stop()
   }
 
@@ -167,18 +190,24 @@ final class CreateBranchViewTests: IntegrationTestCase {
     // When
     try await host.press("作成")
     // Then
-    try await eventuallyView(host) { host.texts().contains("GitCreateBranch failed") }
-    XCTAssertNotNil(host.window.attachedSheet)
-    XCTAssertEqual(host.value(host.element("create-branch-name")), "feature/menu")
-    XCTAssertNil(model.failure)
+    try await eventuallyView(
+      host, reading: { model.failure },
+      until: { observed in
+        host.texts().contains("GitCreateBranch failed")
+          && host.window.attachedSheet != nil
+          && host.value(host.element("create-branch-name")) == "feature/menu"
+          && observed == nil
+      })
     // Given
     http.state.withLock { $0.failedMethod = nil }
     try await eventuallyView(host) { host.element("作成")?.enabled == true }
     // When
     try await host.press("作成")
     // Then
-    try await eventually { host.window.attachedSheet == nil }
-    XCTAssertEqual(http.requests("GitCreateBranch").count, 2)
+    let (_, observedRequests) = try await eventually(
+      { (host.window.attachedSheet, http.requests("GitCreateBranch").count) },
+      until: { $0.0 == nil })
+    XCTAssertEqual(observedRequests, 2)
     await model.stop()
   }
 

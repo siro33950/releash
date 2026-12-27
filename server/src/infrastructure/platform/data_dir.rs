@@ -55,22 +55,32 @@ pub fn default_data_dir_for_profile(profile: BuildProfile) -> Option<PathBuf> {
     dirs::data_dir().map(|base| base.join(default_data_dir_name_for_profile(profile)))
 }
 
-pub(crate) fn explicit_data_dir(explicit: Option<PathBuf>) -> Option<PathBuf> {
-    explicit.or_else(|| {
-        std::env::var_os(protocol_constant("data_dir_env"))
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-    })
+pub fn resolve_data_dir(explicit: Option<PathBuf>) -> Result<PathBuf, String> {
+    resolve_data_dir_with(explicit, |name| std::env::var_os(name))
 }
 
-pub fn resolve_data_dir(explicit: Option<PathBuf>) -> Result<PathBuf, String> {
-    explicit_data_dir(explicit)
+fn resolve_data_dir_with(
+    explicit: Option<PathBuf>,
+    read: impl FnOnce(&str) -> Option<std::ffi::OsString>,
+) -> Result<PathBuf, String> {
+    explicit
+        .or_else(|| {
+            read(&protocol_constant("data_dir_env"))
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        })
         .or_else(|| default_data_dir_for_profile(BuildProfile::current()))
         .ok_or_else(|| "OS data directory is unavailable".to_string())
 }
 
 pub(crate) fn specified_workflows_dir() -> std::io::Result<Option<PathBuf>> {
-    std::env::var_os("RELEASH_WORKFLOWS_DIR")
+    specified_workflows_dir_with(|name| std::env::var_os(name))
+}
+
+fn specified_workflows_dir_with(
+    read: impl FnOnce(&str) -> Option<std::ffi::OsString>,
+) -> std::io::Result<Option<PathBuf>> {
+    read("RELEASH_WORKFLOWS_DIR")
         .filter(|value| !value.is_empty())
         .map(std::path::absolute)
         .transpose()

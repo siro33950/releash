@@ -1,32 +1,4 @@
 use super::*;
-use crate::usecase::terminal_surface::error::UsecaseError;
-
-#[test]
-fn test_ターミナル操作_gateway失敗を操作ごとの固定文言へ変換する() {
-    // Given
-    let cases = [(
-        TerminalCommandOperation::Initialize,
-        "Terminal initialization failed. Try again.",
-    )];
-
-    // When / Then
-    for (operation, expected_message) in cases {
-        let command_error = TerminalCommandError::from_usecase(
-            UsecaseError::Technical(crate::domain::failure::TechnicalFailure {
-                nature: crate::domain::failure::TechnicalFailureNature::Other,
-                message: "internal PTY failure".to_string(),
-            }),
-            operation,
-        );
-        assert_eq!(
-            serde_json::to_value(command_error).unwrap(),
-            serde_json::json!({
-                "code": "PTY_ERROR",
-                "message": expected_message,
-            })
-        );
-    }
-}
 
 #[test]
 fn test_ターミナル操作_不正なownerを操作ごとの固定文言へ変換する() {
@@ -128,10 +100,14 @@ fn test_ターミナル画面変形_resize失敗をtransport共通の固定文�
 }
 
 #[test]
-fn test_ターミナル画面生成_spawn失敗を汎用codeと固定文言へ変換する() {
+fn test_ターミナル初期化_所有競合と技術的失敗を内部情報を含まない共通文言に変換する() {
     // Given
     let errors = [
         UsecaseError::OwnerConflict,
+        UsecaseError::Technical(crate::domain::failure::TechnicalFailure {
+            nature: crate::domain::failure::TechnicalFailureNature::Other,
+            message: "internal PTY failure".to_string(),
+        }),
         UsecaseError::Technical(crate::domain::failure::TechnicalFailure {
             nature: crate::domain::failure::TechnicalFailureNature::Other,
             message: "openpty failed".to_string(),
@@ -157,5 +133,34 @@ fn test_ターミナル画面生成_spawn失敗を汎用codeと固定文言へ�
             })
         );
         assert!(!wire.to_string().contains(&internal_cause));
+    }
+}
+
+#[test]
+fn test_terminal初期化失敗_設定のvariantを通信の分類と表示へ変換する() {
+    use crate::domain::app_config::AppConfigError;
+    // Given / When / Then
+    for (source, kind, code, cause) in [
+        (
+            AppConfigError::Technical(crate::domain::failure::TechnicalFailure {
+                nature: crate::domain::failure::TechnicalFailureNature::Other,
+                message: "config unavailable".into(),
+            }),
+            connectrpc::ErrorCode::Internal,
+            "PTY_ERROR",
+            Some("config unavailable"),
+        ),
+        (
+            AppConfigError::InvalidInput("invalid config".into()),
+            connectrpc::ErrorCode::InvalidArgument,
+            "INVALID_REQUEST",
+            None,
+        ),
+    ] {
+        let error =
+            TerminalCommandError::from_usecase(source.into(), TerminalCommandOperation::Initialize);
+        assert_eq!(error.kind, kind);
+        assert_eq!(error.code, code);
+        assert_eq!(error.cause.as_deref(), cause);
     }
 }

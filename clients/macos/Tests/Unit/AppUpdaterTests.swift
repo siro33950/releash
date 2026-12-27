@@ -56,9 +56,14 @@ final class AppUpdaterTests: XCTestCase {
     }
   }
 
-  @MainActor func test_更新対象_本番アプリは確認できる() {
-    // Given / When / Then
-    XCTAssertTrue(AppUpdater.checksForUpdates(bundleIdentifier: "com.releash.macos"))
+  @MainActor func test_更新対象_本番と隔離用のbundleは確認できる() {
+    // Given
+    for identifier in ["com.releash.macos", "test.releash.update.\(UUID().uuidString)"] {
+      // When
+      let allowed = AppUpdater.checksForUpdates(bundleIdentifier: identifier)
+      // Then
+      XCTAssertTrue(allowed, identifier)
+    }
   }
 
   @MainActor func test_更新対象_bundleIDが無い場合は確認しない() {

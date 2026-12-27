@@ -8,8 +8,6 @@ mod adaptor_controller_api_client_auth;
 mod adaptor_controller_api_mod;
 #[path = "internal/adaptor_controller_app_data_composition.rs"]
 mod adaptor_controller_app_data_composition;
-#[path = "internal/adaptor_controller_client_app_config_commands.rs"]
-mod adaptor_controller_client_app_config_commands;
 #[path = "internal/adaptor_controller_client_app_config_shared.rs"]
 mod adaptor_controller_client_app_config_shared;
 #[path = "internal/adaptor_controller_client_dispatch.rs"]
@@ -134,8 +132,6 @@ mod adaptor_gateway_workflow_fact_log;
 mod adaptor_gateway_workflow_lua_mod;
 #[path = "internal/adaptor_gateway_workflow_lua_stubs.rs"]
 mod adaptor_gateway_workflow_lua_stubs;
-#[path = "internal/adaptor_gateway_workflow_secret_source_gateway.rs"]
-mod adaptor_gateway_workflow_secret_source_gateway;
 #[path = "internal/adaptor_gateway_workflow_startup_repository.rs"]
 mod adaptor_gateway_workflow_startup_repository;
 #[path = "internal/adaptor_gateway_workflow_worktree_context.rs"]
@@ -158,8 +154,6 @@ mod domain_external_editor_services;
 mod domain_workflow_entities_workflow_execution_mod;
 #[path = "internal/domain_workflow_prompt_composition.rs"]
 mod domain_workflow_prompt_composition;
-#[path = "internal/domain_workspace_state_services.rs"]
-mod domain_workspace_state_services;
 #[path = "internal/infrastructure_file_lock.rs"]
 mod infrastructure_file_lock;
 #[path = "internal/infrastructure_file_watcher_mod.rs"]
@@ -204,18 +198,16 @@ mod usecase_agent_session_agent_session;
 mod usecase_agent_session_agent_session_initial_instruction;
 #[path = "internal/usecase_agent_session_agent_session_lifecycle.rs"]
 mod usecase_agent_session_agent_session_lifecycle;
-#[path = "internal/usecase_comment_mod.rs"]
-mod usecase_comment_mod;
 #[path = "internal/usecase_repository_state_service.rs"]
 mod usecase_repository_state_service;
 #[path = "internal/usecase_repository_state_test_helpers_runtime.rs"]
 mod usecase_repository_state_test_helpers_runtime;
 #[path = "internal/usecase_repository_usecase.rs"]
 mod usecase_repository_usecase;
+#[path = "internal/usecase_review.rs"]
+mod usecase_review;
 #[path = "internal/usecase_state_subscription.rs"]
 mod usecase_state_subscription;
-#[path = "internal/usecase_watcher.rs"]
-mod usecase_watcher;
 #[path = "internal/usecase_workflow_execution_archive.rs"]
 mod usecase_workflow_execution_archive;
 #[path = "internal/usecase_workflow_execution_progress.rs"]

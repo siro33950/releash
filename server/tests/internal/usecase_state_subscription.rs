@@ -185,7 +185,12 @@ pub async fn test_notion購読_旧client終了中の新規開始は旧workerの�
         });
         tokio::time::timeout(std::time::Duration::from_secs(2), reads.entered.notified())
             .await
-            .unwrap();
+            .unwrap_or_else(|_| {
+                panic!(
+                    "{target}: new refresh not entered, workers={}",
+                    subscriptions.test_worker_count()
+                )
+            });
         let old_workers = subscriptions.test_worker_count();
         subscriptions.close_client("old");
         let pending = reads.read(&target).await;
@@ -194,12 +199,26 @@ pub async fn test_notion購読_旧client終了中の新規開始は旧workerの�
             .pause
             .store(false, std::sync::atomic::Ordering::SeqCst);
         reads.resume.notify_one();
-        let started = start.await.unwrap();
+        let started = tokio::time::timeout(std::time::Duration::from_secs(2), start)
+            .await
+            .unwrap_or_else(|_| {
+                panic!(
+                    "{target}: subscription pending after resume, workers={}",
+                    subscriptions.test_worker_count()
+                )
+            })
+            .unwrap();
         let initial = reads.read(&target).await;
         subscriptions.notify(StateChangeSource::NotionConfig(fixture.path.clone()));
         tokio::time::timeout(std::time::Duration::from_secs(2), output.updated.notified())
             .await
-            .unwrap();
+            .unwrap_or_else(|_| {
+                panic!(
+                    "{target}: expected update after NotionConfig, updates={:?}, failures={:?}",
+                    output.update_values.lock(),
+                    output.failures.lock()
+                )
+            });
         let updated = reads.read(&target).await;
         let initial_values = output.initial_values.lock().clone();
         let update_values = output.update_values.lock().clone();

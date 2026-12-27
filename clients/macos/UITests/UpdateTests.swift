@@ -56,9 +56,11 @@ import XCTest
     // When
     // The accessibility frame includes the label; the switch is at the trailing edge.
     automatic.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).click()
-    try await waitUntil { (automatic.value as? NSNumber)?.boolValue == false }
+    try await waitUntil(
+      "自動更新がオフ", { (automatic.value as? NSNumber)?.boolValue }, until: { $0 == false })
     nightly.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).click()
-    try await waitUntil { (nightly.value as? NSNumber)?.boolValue == true }
+    try await waitUntil(
+      "nightly がオン", { (nightly.value as? NSNumber)?.boolValue }, until: { $0 == true })
     app.typeKey("q", modifierFlags: .command)
     XCTAssertTrue(app.wait(for: .notRunning, timeout: 15))
     app.launch()
@@ -147,10 +149,7 @@ import XCTest
     XCTAssertTrue(check.isEnabled)
     check.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
     // Then
-    try await waitUntil {
-      FileManager.default.fileExists(
-        atPath: self.fixture.directory.appendingPathComponent("feed-requested").path)
-    }
+    try await waitForMarker("feed-requested")
     app.descendants(matching: .statusItem)["Releash"].click()
     XCTAssertTrue(check.waitForExistence(timeout: 10))
     XCTAssertTrue(check.isEnabled)
@@ -176,12 +175,18 @@ import XCTest
     XCTAssertTrue(check.isEnabled)
     check.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
     // Then
-    try await waitUntil {
-      NSWorkspace.shared.frontmostApplication?.processIdentifier == running.processIdentifier
-        && self.app.debugDescription.split(separator: "\n").contains {
-          $0.contains("Window (Main)") && $0.contains("identifier: 'SUUpdateAlert'")
-        }
-    }
+    try await waitUntil(
+      "PID \(running.processIdentifier) が前面で SUUpdateAlert がメインウィンドウ",
+      {
+        (
+          pid: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+          main: app.debugDescription.split(separator: "\n").filter { $0.contains("Window (Main)") }
+        )
+      },
+      until: { state in
+        state.pid == running.processIdentifier
+          && state.main.contains { $0.contains("identifier: 'SUUpdateAlert'") }
+      })
   }
 
   @MainActor private func applyUpdate(immediately: Bool) async throws {
@@ -219,10 +224,7 @@ import XCTest
       NSRunningApplication.runningApplications(withBundleIdentifier: update.identifier).first
     ).processIdentifier
     // When: Sparkle downloads automatically, without pressing a check or download button.
-    try await waitUntil {
-      FileManager.default.fileExists(
-        atPath: self.fixture.directory.appendingPathComponent("feed-requested").path)
-    }
+    try await waitForMarker("feed-requested")
     // Then
     app.descendants(matching: .statusItem)["Releash"].click()
     let check = app.menuItems["アップデートを確認"]
@@ -231,10 +233,7 @@ import XCTest
     app.typeKey(.escape, modifierFlags: [])
     // When
     try FileManager.default.removeItem(at: fixture.directory.appendingPathComponent("hold-feed"))
-    try await waitUntil {
-      FileManager.default.fileExists(
-        atPath: self.fixture.directory.appendingPathComponent("download-requested").path)
-    }
+    try await waitForMarker("download-requested")
     // Then
     XCTAssertEqual(try update.installedVersion(), update.currentVersion)
     XCTAssertTrue(app.buttons["footer-update"].waitForExistence(timeout: 10))
@@ -246,7 +245,7 @@ import XCTest
     app.typeKey(.escape, modifierFlags: [])
     XCTAssertTrue(app.state == .runningForeground || app.state == .runningBackground)
     try Data().write(to: fixture.directory.appendingPathComponent("release-download"))
-    try await waitUntil { self.app.buttons["footer-update"].isEnabled }
+    try await waitUntil("更新ボタンが有効", { app.buttons["footer-update"].isEnabled }, until: { $0 })
     XCTAssertEqual(try update.installedVersion(), update.currentVersion)
     XCTAssertEqual(
       NSRunningApplication.runningApplications(withBundleIdentifier: update.identifier)
@@ -267,16 +266,21 @@ import XCTest
     } else {
       app.typeKey("q", modifierFlags: .command)
     }
-    try await waitUntil { try self.update.installedVersion() == self.update.updatedVersion }
+    try await waitUntil(
+      "インストール済みの版が \(update.updatedVersion)", { try update.installedVersion() },
+      until: { $0 == update.updatedVersion })
     // Then
     if !immediately {
       XCTAssertTrue(app.wait(for: .notRunning, timeout: 15))
       app.launch()
     }
-    try await waitUntil {
-      NSRunningApplication.runningApplications(withBundleIdentifier: self.update.identifier)
-        .contains { $0.processIdentifier != originalProcess }
-    }
+    try await waitUntil(
+      "更新後のアプリが PID \(originalProcess) 以外で起動",
+      {
+        NSRunningApplication.runningApplications(withBundleIdentifier: update.identifier).map(
+          \.processIdentifier)
+      },
+      until: { $0.contains { $0 != originalProcess } })
     XCTAssertTrue(app.buttons["Worktreeを作成"].waitForExistence(timeout: 30), app.debugDescription)
     let connection = app.menuButtons["footer-server"]
     XCTAssertTrue(connection.waitForExistence(timeout: 30), app.debugDescription)
@@ -291,18 +295,32 @@ import XCTest
       return Fixture.hasRunningWorkflow(
         workspaces, repository: repository.path, executionID: execution.executionID)
     }
-    try await waitUntil {
-      self.app.buttons["worktree:main"].firstMatch.label.contains("update-continuity")
-    }
+    try await waitUntil(
+      "main に update-continuity が表示される", { app.buttons["worktree:main"].firstMatch.label },
+      until: { $0.contains("update-continuity") })
   }
 
-  @MainActor private func waitUntil(_ condition: () throws -> Bool) async throws {
-    let deadline = Date().addingTimeInterval(45)
-    while Date() < deadline {
-      if try condition() { return }
+  private func waitForMarker(_ name: String) async throws {
+    let path = fixture.directory.appendingPathComponent(name).path
+    try await waitUntil(
+      "\(name) が作成される", { FileManager.default.fileExists(atPath: path) }, until: { $0 })
+  }
+
+  private func waitUntil<State>(
+    _ condition: String, _ read: () throws -> State, until matches: (State) -> Bool,
+    file: StaticString = #filePath, line: UInt = #line
+  ) async throws {
+    let deadline = ContinuousClock.now + .seconds(45)
+    while true {
+      let state = try read()
+      if matches(state) { return }
+      guard ContinuousClock.now < deadline else {
+        let message = "\(condition) を待機中に期限切れ。最後の状態: \(String(describing: state))"
+        XCTFail("\(message)\n\(app.debugDescription)", file: file, line: line)
+        throw NSError(
+          domain: "UpdateTests", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+      }
       try await Task.sleep(for: .milliseconds(100))
     }
-    XCTFail(app?.debugDescription ?? "Update condition timed out")
-    throw NSError(domain: "UpdateTests", code: 1)
   }
 }

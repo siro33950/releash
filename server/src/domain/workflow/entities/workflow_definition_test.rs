@@ -192,3 +192,115 @@ fn test_起動判定_facetの未定義参照と欠損を定義ファイル付き
         assert_eq!(items[0].file.as_ref(), Some(&file));
     }
 }
+
+mod facets {
+    use super::*;
+    use crate::domain::workflow::{
+        services::test_helpers::facets::{
+            assert_reference_errors, origins, workflow_with_shared_facets, INVALID_CONTENT,
+        },
+        Facet, FacetKind, FacetRefs, NodeDefinition, NodeKind, SessionSpec,
+    };
+
+    fn review_content() -> WorkflowDefinitionContent {
+        WorkflowDefinitionContent {
+            name: "wf".into(),
+            nodes: vec![NodeDefinition {
+                name: "main".into(),
+                kind: NodeKind::Session(SessionSpec {
+                    facets: FacetRefs {
+                        instruction: Some("review".into()),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn review_definition() -> WorkflowDefinition {
+        let file = origins().directories()[0].child("wf.yml").unwrap();
+        let entry = WorkflowCatalog::new(vec![file]).entries()[0].clone();
+        let span = DiagnosticSpan {
+            source: Some("wf.yml".into()),
+            start_line: 1,
+            start_col: 1,
+            end_line: 1,
+            end_col: 10,
+        };
+        WorkflowDefinition::restore(entry, |_| ParsedDefinition::Valid {
+            content: review_content(),
+            node_spans: [("main".into(), span)].into(),
+        })
+    }
+
+    fn resolved(path: &str, content: &str) -> ResolvedFacets {
+        let path = FacetPath::new(path).unwrap();
+        let file = origins().directories()[0].facet(&path);
+        FacetLocations::new(&origins(), vec![(path, [file.origin()].into())])
+            .resolve(vec![Facet::restore(file, content.into())])
+            .unwrap()
+    }
+
+    #[test]
+    fn test_facet本文の取得_定義の診断と同じ参照エラーを本文の順にすべて返す() {
+        // Given
+        let definition = review_definition();
+        let facets = resolved("review", INVALID_CONTENT);
+        // When
+        let mut diagnostics = definition.diagnostics(&facets);
+        let result = definition.startable_content(&facets);
+        // Then
+        let WorkflowError::Diagnostics(items) = result.unwrap_err() else {
+            panic!("expected diagnostics")
+        };
+        assert_eq!(diagnostics, items);
+        for item in &mut diagnostics {
+            assert!(item.file.take().is_some());
+            assert!(item.span.take().is_some());
+        }
+        assert_reference_errors(&diagnostics);
+    }
+
+    #[test]
+    fn test_参照検査_欠損した種類と参照元を定義順に返す() {
+        // Given
+        let workflow = workflow_with_shared_facets();
+        // When
+        let file = origins().directories()[0].child("wf.yml").unwrap();
+        let entry = crate::domain::workflow::WorkflowCatalog::new(vec![file]).entries()[0].clone();
+        let definition = WorkflowDefinition::restore(entry, |_| {
+            crate::domain::workflow::ParsedDefinition::Valid {
+                content: workflow,
+                node_spans: Default::default(),
+            }
+        });
+        let errors = definition.diagnostics(&resolved("ok", "本文"));
+        // Then
+        assert_eq!(
+            errors
+                .iter()
+                .map(|e| (
+                    e.node_name.as_deref().unwrap(),
+                    e.facet.as_ref().unwrap().kind,
+                    e.facet.as_ref().unwrap().path.as_str()
+                ))
+                .collect::<Vec<_>>(),
+            [
+                ("first", FacetKind::Policy, "p"),
+                ("first", FacetKind::Knowledge, "k"),
+                ("first", FacetKind::Instruction, "i"),
+                ("second", FacetKind::Policy, "p"),
+                ("second", FacetKind::Knowledge, "k"),
+                ("second", FacetKind::Instruction, "i")
+            ]
+        );
+        assert_eq!(errors[0].code, "FAC002");
+        assert_eq!(
+            errors[0].message,
+            "node 'first' が存在しないファセット 'p' (policy) を参照しています"
+        );
+    }
+}

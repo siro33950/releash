@@ -102,9 +102,9 @@ pub async fn test_隔離生成_入れ子は直近親のheadを使いslotと再�
 }
 
 #[tokio::test]
-pub async fn test_隔離生成_衝突時は既存branchとworktreeを削除しない() {
+pub async fn test_隔離生成_ブランチ不一致では既存の変更を保ち実体がなくても再作成しない() {
     // Given
-    let (_directory, _repo, root) = repository();
+    let (_directory, repo, root) = repository();
     let gateway = RepositoryIsolatedWorktreeGateway;
     let first = worktree_for_attempt(&root, "node", 1);
     gateway.ensure_created(&root, &first).await.unwrap();
@@ -124,6 +124,14 @@ pub async fn test_隔離生成_衝突時は既存branchとworktreeを削除し�
         "keep"
     );
     assert!(git2::Repository::open(&first.path).is_ok());
+
+    assert!(repo
+        .find_branch(&first.branch, git2::BranchType::Local)
+        .is_ok());
+    drop(isolated);
+    std::fs::remove_dir_all(&first.path).unwrap();
+    assert!(gateway.ensure_created(&root, &first).await.is_err());
+    assert!(!std::path::Path::new(&first.path).exists());
 }
 
 #[tokio::test]
@@ -190,25 +198,6 @@ pub async fn test_隔離生成確認_branchだけが存在する場合は生成�
 
     // When / Then
     assert!(!gateway.exists(&worktree.path).await.unwrap());
-    assert!(gateway.ensure_created(&root, &worktree).await.is_err());
-    assert!(!std::path::Path::new(&worktree.path).exists());
-}
-
-#[tokio::test]
-pub async fn test_隔離生成確認_branch不一致と実体喪失は再利用せず失敗する() {
-    // Given
-    let (_directory, _repo, root) = repository();
-    let gateway = RepositoryIsolatedWorktreeGateway;
-    let worktree = worktree_for_attempt(&root, "node", 1);
-    gateway.ensure_created(&root, &worktree).await.unwrap();
-    let isolated = git2::Repository::open(&worktree.path).unwrap();
-    isolated
-        .set_head_detached(isolated.head().unwrap().target().unwrap())
-        .unwrap();
-
-    // When / Then
-    assert!(gateway.ensure_created(&root, &worktree).await.is_err());
-    std::fs::remove_dir_all(&worktree.path).unwrap();
     assert!(gateway.ensure_created(&root, &worktree).await.is_err());
     assert!(!std::path::Path::new(&worktree.path).exists());
 }
@@ -350,7 +339,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    pub fn canonicalize_managed_worktree_path_accepts_configured_git_worktree_only() {
+    pub fn test_作業ツリーの正規化_登録済みの作業ツリーだけを受け入れる() {
+        // Given
         let (repo_dir, repo) = crate::test_support_git::create_test_repo();
         crate::test_support_git::create_initial_commit(&repo);
         let worktree_parent = tempfile::TempDir::new().unwrap();
@@ -359,12 +349,14 @@ pub(crate) mod tests {
 
         let usecase = test_usecase();
         let canonical = worktree_path.canonicalize().unwrap();
+        // When
         let accepted = canonicalize_managed_worktree_path_inner(
             &usecase,
             vec![repo_dir.path().to_string_lossy().to_string()],
             worktree_path.join(".").to_string_lossy().to_string(),
         )
         .unwrap();
+        // Then
         assert_eq!(std::path::PathBuf::from(accepted), canonical);
 
         let outside = tempfile::TempDir::new().unwrap();

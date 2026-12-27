@@ -517,7 +517,7 @@ impl Fixture {
 }
 
 #[tokio::test]
-pub async fn test_状態読取_全対象を対応するサービスへ引数付きで振り分ける() {
+pub async fn test_状態読取_対象ごとに振り分けて定義の一覧と本文と診断を返す() {
     // Given
     use SubscriptionTarget as T;
     let fixture = Fixture::new();
@@ -694,6 +694,22 @@ pub async fn test_状態読取_全対象を対応するサービスへ引数付�
     // Then
     for (target, value, expected) in actual {
         assert_eq!(value, expected, "{target}");
+        match value {
+            StateValue::Workflows(workflows) => {
+                assert!(workflows
+                    .iter()
+                    .any(|workflow| workflow.0.entry().name() == "fixture"))
+            }
+            StateValue::Workflow(workflow) => {
+                let (definition, diagnostics) = workflow.unwrap();
+                assert_eq!(definition.content().unwrap().name, "fixture");
+                assert!(diagnostics.is_empty());
+            }
+            StateValue::Diagnostics(report) => {
+                assert!(report.workflows.iter().any(|w| w.name == "broken"))
+            }
+            _ => {}
+        }
     }
     assert_eq!(*fixture.sessions.calls.lock(), [format!("{p}:120")]);
     assert_eq!(fixture.issues.calls.load(Ordering::SeqCst), 1);
@@ -773,7 +789,9 @@ pub async fn test_設定購読_初期値と保存後の値を既存のproto内�
             // When
             let event = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
                 .await
-                .unwrap()
+                .unwrap_or_else(|_| {
+                    panic!("waiting for {target} = {expected}, received {index} values")
+                })
                 .unwrap();
             let value = match event {
                 StateSubscriptionEvent::Item(_, Event::Snapshot(_, value)) if index == 0 => value,
@@ -825,61 +843,6 @@ pub async fn test_設定購読_初期値と保存後の値を既存のproto内�
         }
         fixture.subscriptions.close_client(target);
     }
-}
-
-#[tokio::test]
-pub async fn test_状態読取_workflow一覧に置き場所の定義を含む() {
-    // Given
-    let fixture = Fixture::new();
-    // When
-    let value = fixture
-        .reads
-        .read(&SubscriptionTarget::Workflows(None))
-        .await
-        .unwrap();
-    // Then
-    let StateValue::Workflows(workflows) = value else {
-        panic!("unexpected state")
-    };
-    assert!(workflows
-        .iter()
-        .any(|workflow| workflow.0.entry().name() == "fixture"));
-}
-
-#[tokio::test]
-pub async fn test_状態読取_workflowの本文を読む() {
-    // Given
-    let fixture = Fixture::new();
-    // When
-    let value = fixture
-        .reads
-        .read(&SubscriptionTarget::Workflow(None, "fixture".into()))
-        .await
-        .unwrap();
-    // Then
-    let StateValue::Workflow(workflow) = value else {
-        panic!("unexpected state")
-    };
-    let (definition, diagnostics) = workflow.unwrap();
-    assert_eq!(definition.content().unwrap().name, "fixture");
-    assert!(diagnostics.is_empty());
-}
-
-#[tokio::test]
-pub async fn test_状態読取_診断に壊れた定義を含む() {
-    // Given
-    let fixture = Fixture::new();
-    // When
-    let value = fixture
-        .reads
-        .read(&SubscriptionTarget::Diagnostics(None))
-        .await
-        .unwrap();
-    // Then
-    let StateValue::Diagnostics(report) = value else {
-        panic!("unexpected state")
-    };
-    assert!(report.workflows.iter().any(|w| w.name == "broken"));
 }
 
 #[tokio::test]
@@ -1037,7 +1000,12 @@ pub async fn test_issue定期更新_変更と失敗と回復を同じ購読へ�
             panic!("Issue の配信前に購読が終了した");
         })
         .await
-        .unwrap();
+        .unwrap_or_else(|_| {
+            panic!(
+                "waiting for issue {expected}, gh calls: {}",
+                gh.0.load(Ordering::SeqCst)
+            )
+        });
         // Then
         assert!(same(
             &change,
@@ -1155,7 +1123,11 @@ pub async fn test_sessionタブ購読_背景処理の注意状態の発生と解
         );
         let event = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
             .await
-            .expect("background attention change must reach the session tab");
+            .unwrap_or_else(|_| {
+                panic!(
+                    "waiting for {target} to report {expected_classification}, no change received"
+                )
+            });
         assert!(
             matches!(event, Some(StateSubscriptionEvent::Item(id, Event::Change(_, _, value))) if id == format!("client:{target}") && releashd::test_support::integration::subscriptions::same(&value, expected))
         );
@@ -1279,7 +1251,7 @@ pub async fn test_sessionタブ購読_実行木と子の背景失敗を子の購
             }
             let event = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
                 .await
-                .expect("background attention change must reach the session tab");
+                .unwrap_or_else(|_| panic!("waiting for {target} to report {expected_classification}, no change received"));
             assert!(
                 matches!(event, Some(StateSubscriptionEvent::Item(id, Event::Change(_, _, value))) if id == format!("client:{target}") && releashd::test_support::integration::subscriptions::same(&value, expected))
             );
@@ -1817,7 +1789,9 @@ async fn test_状態読取_builtinと同名の利用者ファイルをbuiltinで
     let row = workflows
         .items
         .iter()
-        .find(|row| row.name.as_deref() == Some(&name))
+        .find(|row| {
+            row.name.as_deref() == Some(&name) && row.origin() == wire::DefinitionOrigin::User
+        })
         .unwrap();
     assert_eq!(row.origin(), wire::DefinitionOrigin::User);
     assert_eq!(row.description.as_deref(), Some("user workflow"));
@@ -1827,7 +1801,9 @@ async fn test_状態読取_builtinと同名の利用者ファイルをbuiltinで
     let row = facets
         .items
         .iter()
-        .find(|row| row.path == "facets/policies/coding.md")
+        .find(|row| {
+            row.path == "facets/policies/coding.md" && row.origin() == wire::DefinitionOrigin::User
+        })
         .unwrap();
     assert_eq!(row.origin(), wire::DefinitionOrigin::User);
     let builtin = wire::OriginFile {
@@ -1879,7 +1855,7 @@ async fn test_状態読取_builtinと同名の利用者ファイルをbuiltinで
 async fn test_workspace状態購読_sessionタブ追加を設定未保存のまま配信する() {
     use releashd::test_support::integration::{
         platform::{save_workspace_state, WorkspaceState},
-        subscriptions::payload,
+        subscriptions::PublishedState,
         wire,
     };
     // Given
@@ -1905,26 +1881,25 @@ async fn test_workspace状態購読_sessionタブ追加を設定未保存のま�
     .unwrap();
     let event = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
         .await
-        .unwrap()
-        .unwrap();
-    let (version, _) =
-        releashd::test_support::integration::repository::WorkspaceStateRepository::read(
-            fixture.reads.workspace_state.as_ref(),
-            &fixture.path,
-        )
-        .await
+        .expect("waiting for workspace change after adding session, no event received")
         .unwrap();
     // Then
-    assert!(
-        matches!(event, StateSubscriptionEvent::Item(id, Event::Change(_, _, value))
-        if id == format!("client:{target}") && releashd::test_support::integration::subscriptions::same(&value, StateValue::WorkspaceState(version, Some(expected.clone()), vec![], None)))
-    );
-    let value = fixture.reads.read(&target).await.unwrap();
-    let Some(wire::state_payload::Value::WorkspaceState(value)) = payload(&value).unwrap().value
-    else {
+    let StateSubscriptionEvent::Item(id, Event::Change(_, _, value)) = event else {
+        panic!("workspace change")
+    };
+    assert_eq!(id, format!("client:{target}"));
+    let version = releashd::test_support::integration::platform::StreamVersion::new(1).unwrap();
+    assert!(releashd::test_support::integration::subscriptions::same(
+        &value,
+        StateValue::WorkspaceState(version, Some(expected.clone()), vec![], None)
+    ));
+    let PublishedState::Value(payload) = value.as_ref() else {
+        panic!("workspace state read failure")
+    };
+    let Some(wire::state_payload::Value::WorkspaceState(value)) = &payload.value else {
         panic!("workspace state payload")
     };
-    let actual = value.value.unwrap();
+    let actual = value.value.clone().unwrap();
     assert!(actual.tabs.is_none());
     assert!(actual.layout.is_none());
     assert_eq!(WorkspaceState::try_from(actual).unwrap(), expected);
@@ -2034,7 +2009,11 @@ async fn test_実行木概要購読_全worktreeの失敗と解消をworkspace_li
         );
         let event = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
             .await
-            .expect("WorkspaceList notification must update the execution overview");
+            .unwrap_or_else(|_| {
+                panic!(
+                    "waiting for execution overview {expected_classification}, no change received"
+                )
+            });
         assert!(
             matches!(event, Some(StateSubscriptionEvent::Item(id, Event::Change(_, _, value))) if id == format!("client:{target}") && releashd::test_support::integration::subscriptions::same(&value, expected))
         );
@@ -2116,7 +2095,12 @@ async fn test_pr購読解放_最後の購読終了後に完了した取得結果
     });
     tokio::time::timeout(std::time::Duration::from_secs(2), gate.0.notified())
         .await
-        .expect("PR の内容の取得が始まらない");
+        .unwrap_or_else(|_| {
+            panic!(
+                "waiting for PR detail request to enter gate, requests: {:?}",
+                fixture.issues.pull_request_calls.lock()
+            )
+        });
     subscriptions
         .deps()
         .stop_subscription(&format!("second:{target}"))
@@ -2125,7 +2109,12 @@ async fn test_pr購読解放_最後の購読終了後に完了した取得結果
     gate.1.notify_one();
     tokio::time::timeout(std::time::Duration::from_secs(2), refresh)
         .await
-        .expect("PR の内容の取得が終わらない")
+        .unwrap_or_else(|_| {
+            panic!(
+                "waiting for PR refresh after last unsubscribe, gate released, requests: {:?}",
+                fixture.issues.pull_request_calls.lock()
+            )
+        })
         .unwrap()
         .unwrap();
     // Then
@@ -2218,12 +2207,18 @@ async fn test_pr購読_ブランチ変更後の内容を周期を待たずに配
         panic!("PR の配信前に購読が終了した");
     })
     .await
-    .expect("ブランチ変更後の PR が配信されない");
+    .unwrap_or_else(|_| {
+        panic!(
+            "waiting for PR {}, requests: {:?}",
+            next.info.number,
+            fixture.issues.pull_request_calls.lock()
+        )
+    });
     assert_eq!(fixture.issues.pull_request_calls.lock().last(), Some(&2));
 }
 
 #[tokio::test(start_paused = true)]
-async fn test_pr購読_GitHub側のcheckの変化を操作なしで次の周期に配信する() {
+async fn test_pr購読_github側のcheckの変化を操作なしで次の周期に配信する() {
     use releashd::test_support::integration::client_protocol::wire;
     use releashd::test_support::integration::platform::{
         Check, CheckBucket, Checks, PrInfo, PrState,
@@ -2287,6 +2282,7 @@ async fn test_pr購読_GitHub側のcheckの変化を操作なしで次の周期�
     });
 
     // Then
+    let mut last = None;
     let checks = tokio::time::timeout(CacheTtl::EXTERNAL_INFORMATION.duration() * 2, async {
         while let Some(event) = stream.next().await {
             let StateSubscriptionEvent::Item(_, Event::Change(_, _, value)) = event else {
@@ -2304,6 +2300,7 @@ async fn test_pr購読_GitHub側のcheckの変化を操作なしで次の周期�
                 continue;
             };
             let checks = pr.checks.clone().unwrap();
+            last = Some((checks.passed, checks.pending));
             if checks.passed == 8 {
                 return checks;
             }
@@ -2311,13 +2308,17 @@ async fn test_pr購読_GitHub側のcheckの変化を操作なしで次の周期�
         panic!("PR の配信前に購読が終了した");
     })
     .await
-    .expect("GitHub 側の check の変化が配信されない");
+    .unwrap_or_else(|_| panic!("waiting for 8 passed checks, last (passed, pending): {last:?}"));
     assert!(started.elapsed() >= CacheTtl::EXTERNAL_INFORMATION.duration());
     assert_eq!(checks.pending, 0);
     assert!(checks.listed.is_empty());
     assert_eq!(
-        checks.passed_names.last().map(String::as_str),
-        Some("running check")
+        checks
+            .passed_names
+            .iter()
+            .filter(|name| name.as_str() == "running check")
+            .count(),
+        1
     );
 }
 

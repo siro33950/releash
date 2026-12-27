@@ -1715,10 +1715,6 @@ pub(crate) fn session_selection(
     }
 }
 
-#[cfg(test)]
-#[path = "conversions_test.rs"]
-mod conversions_tests;
-
 impl TryFrom<crate::domain::workflow::value_objects::diagnostic::DiagnosticReport>
     for wire::DiagnoseWorkflowDirectoryResponse
 {
@@ -1957,3 +1953,7 @@ fn origin_file(file: &crate::domain::workflow::OriginFile) -> wire::OriginFile {
 fn definition_files(files: &[crate::domain::workflow::DefinitionFile]) -> Vec<wire::OriginFile> {
     files.iter().map(|file| origin_file(file.file())).collect()
 }
+
+#[cfg(test)]
+#[path = "conversions_test.rs"]
+mod conversions_tests;

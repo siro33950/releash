@@ -437,10 +437,6 @@ fn archived_history_item(
     })
 }
 
-#[cfg(test)]
-#[path = "state_subscription_wire_test.rs"]
-pub(crate) mod state_subscription_wire_tests;
-
 fn source_control(
     status: &crate::domain::git::WorktreeStatus,
     lines: &crate::domain::git::LineChanges,
@@ -586,3 +582,7 @@ fn session_access(
         }),
     }
 }
+
+#[cfg(test)]
+#[path = "state_subscription_wire_test.rs"]
+pub(crate) mod state_subscription_wire_tests;

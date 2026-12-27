@@ -15,26 +15,28 @@ final class TerminalSessionTests: XCTestCase {
       model.failure = nil
       let session = model.terminal(path: "/repo", id: agent ? "agent" : "shell", agent: agent)
       XCTAssertFalse(session.writePaths(paths))
-      try await eventually { session.hasForegroundProcess != nil }
+      try await eventually({ session.hasForegroundProcess }, until: { $0 != nil })
       session.input("before ")
       XCTAssertTrue(session.writePaths(paths))
       session.input(" after")
-      try await eventually {
-        http.requests("WriteTerminalSurface").count == (agent ? 4 : 2)
-      }
+      let (writeRequests, pathRequests, methodNames) = try await eventually(
+        {
+          (
+            http.requests("WriteTerminalSurface"), http.requests("WritePathsToTerminalSurface"),
+            http.state.withLock { $0.requests.map(\.url.lastPathComponent) }
+          )
+        }, until: { $0.0.count == (agent ? 4 : 2) })
       let drop = try Releash_Client_V1_WritePathsToTerminalSurfaceRequest(
-        serializedBytes: XCTUnwrap(http.requests("WritePathsToTerminalSurface").last?.message))
+        serializedBytes: XCTUnwrap(pathRequests.last?.message))
       XCTAssertEqual(drop.owner, session.owner)
       XCTAssertEqual(drop.paths.items, paths)
-      let writes = try http.requests("WriteTerminalSurface").suffix(2).map {
+      let writes = try writeRequests.suffix(2).map {
         try Releash_Client_V1_WriteTerminalSurfaceRequest(serializedBytes: $0.message ?? Data())
       }
       XCTAssertEqual(writes.map(\.data), ["before ", " after"])
       XCTAssertEqual(writes.map(\.sequence), [0, 1])
-      let methods = http.state.withLock {
-        $0.requests.map(\.url.lastPathComponent).filter {
-          ["WriteTerminalSurface", "WritePathsToTerminalSurface"].contains($0)
-        }
+      let methods = methodNames.filter {
+        ["WriteTerminalSurface", "WritePathsToTerminalSurface"].contains($0)
       }
       XCTAssertEqual(
         Array(methods.suffix(3)),
@@ -42,7 +44,11 @@ final class TerminalSessionTests: XCTestCase {
       XCTAssertFalse(session.writePaths([]))
       XCTAssertTrue(session.writePaths(["/tmp/stale"]))
       session.disconnect()
-      try await eventually { model.notices.contains { $0.message.contains("/tmp/stale") } }
+      try await eventually(
+        { model.notices },
+        until: { observed in
+          observed.contains { $0.message.contains("/tmp/stale") }
+        })
       XCTAssertFalse(session.writePaths(paths))
       var event = Releash_Client_V1_TerminalEvent()
       event.snapshot.isExited = true
@@ -59,24 +65,36 @@ final class TerminalSessionTests: XCTestCase {
     let http = TestHTTPClient()
     let model = try await testModel(http)
     let session = model.terminal(path: "/repo", id: "drop-failure")
-    try await eventually { session.hasForegroundProcess != nil }
+    try await eventually({ session.hasForegroundProcess }, until: { $0 != nil })
     let previous = model.terminalAttachment(path: "/repo", id: "drop-failure")
     http.state.withLock {
       $0.failedMethod = "WritePathsToTerminalSurface"
       $0.failedSubscriptionTargets["workspace-terminal"] = 1
     }
     XCTAssertTrue(session.writePaths(["/tmp/file"]))
-    try await eventually {
-      model.terminalAttachment(path: "/repo", id: "drop-failure") != previous
-    }
-    XCTAssertEqual(http.requests("WritePathsToTerminalSurface").count, 1)
-    XCTAssertTrue(session.failure?.contains("WritePathsToTerminalSurface failed") == true)
-    XCTAssertTrue(model.notices.contains { $0.message.contains("/tmp/file") })
+    let (_, observedRequests, writeFailed, fileNotice) = try await eventually(
+      {
+        (
+          model.terminalAttachment(path: "/repo", id: "drop-failure"),
+          http.requests("WritePathsToTerminalSurface").count,
+          session.failure?.contains("WritePathsToTerminalSurface failed") == true,
+          model.notices.contains { $0.message.contains("/tmp/file") }
+        )
+      }, until: { $0.0 != previous })
+    XCTAssertEqual(observedRequests, 1)
+    XCTAssertTrue(writeFailed)
+    XCTAssertTrue(fileNotice)
     let stream = http.state.withLock { $0.streams.last! }
     stream.receiveClose(
       .unavailable, [:], ConnectError(code: .unavailable, message: "disconnected"))
-    try await eventually { session.hasForegroundProcess != nil && session.failure == nil }
-    XCTAssertTrue(model.notices.contains { $0.message.contains("確認できませんでした") })
+    let (_, observedNotices) = try await eventually(
+      {
+        (
+          (session.hasForegroundProcess, session.failure),
+          model.notices.contains { $0.message.contains("確認できませんでした") }
+        )
+      }, until: { $0.0.0 != nil && $0.0.1 == nil })
+    XCTAssertTrue(observedNotices)
     session.stop()
     await model.stop()
   }
@@ -85,24 +103,35 @@ final class TerminalSessionTests: XCTestCase {
     let http = TestHTTPClient()
     let model = try await testModel(http)
     let session = model.terminal(path: "/repo", id: "exit-before-drop")
-    try await eventually { session.hasForegroundProcess != nil }
+    try await eventually({ session.hasForegroundProcess }, until: { $0 != nil })
     http.state.withLock { $0.deferredTerminalMethod = "WriteTerminalSurface" }
     session.input("before")
-    try await eventually { http.state.withLock { $0.pendingTerminal != nil } }
+    let response = try await eventually(
+      { http.state.withLock { $0.pendingTerminal } }, until: { $0 != nil })
     XCTAssertTrue(session.writePaths(["/tmp/queued"]))
     let attachment = model.terminalAttachment(path: "/repo", id: "exit-before-drop")
     var event = Releash_Client_V1_TerminalEvent()
     event.exit.exitCode = 0
     session.receive(event)
-    let pending = try XCTUnwrap(http.state.withLock { $0.pendingTerminal })
+    let pending = try XCTUnwrap(response)
     pending(
       HTTPResponse(
         code: .ok, headers: ["content-type": ["application/proto"]], message: Data(),
         trailers: [:], error: nil, tracingInfo: .init(httpStatus: 200)))
-    try await eventually { model.notices.contains { $0.message.contains("端末が終了") } }
-    XCTAssertTrue(http.requests("WritePathsToTerminalSurface").isEmpty)
-    XCTAssertEqual(model.terminalAttachment(path: "/repo", id: "exit-before-drop"), attachment)
-    XCTAssertNil(session.failure)
+    let (_, observedRequests, currentAttachment, exitFailure) = try await eventually(
+      {
+        (
+          model.notices, http.requests("WritePathsToTerminalSurface").isEmpty,
+          model.terminalAttachment(path: "/repo", id: "exit-before-drop"), session.failure
+        )
+      },
+      until: { pair in
+        let observed = pair.0
+        return observed.contains { $0.message.contains("端末が終了") }
+      })
+    XCTAssertTrue(observedRequests)
+    XCTAssertEqual(currentAttachment, attachment)
+    XCTAssertNil(exitFailure)
     session.stop()
     await model.stop()
   }
@@ -113,24 +142,35 @@ final class TerminalSessionTests: XCTestCase {
     let http = TestHTTPClient()
     let model = try await testModel(http)
     let session = model.terminal(path: "/repo", id: "in-flight-drop")
-    try await eventually { session.hasForegroundProcess != nil }
+    try await eventually({ session.hasForegroundProcess }, until: { $0 != nil })
     http.state.withLock { $0.deferredTerminalMethod = "WritePathsToTerminalSurface" }
     XCTAssertTrue(session.writePaths(["/tmp/in-flight"]))
-    try await eventually { http.state.withLock { $0.pendingTerminal != nil } }
+    let response = try await eventually(
+      { http.state.withLock { $0.pendingTerminal } }, until: { $0 != nil })
     let previous = model.terminalAttachment(path: "/repo", id: "in-flight-drop")
     model.restartTerminalSubscription(path: "/repo", id: "in-flight-drop", agent: false)
-    try await eventually {
-      model.terminalAttachment(path: "/repo", id: "in-flight-drop") != previous
-        && session.hasForegroundProcess != nil
-    }
-    let current = model.terminalAttachment(path: "/repo", id: "in-flight-drop")
-    let pending = try XCTUnwrap(http.state.withLock { $0.pendingTerminal })
+    let (current, _) = try await eventually(
+      {
+        (
+          model.terminalAttachment(path: "/repo", id: "in-flight-drop"),
+          session.hasForegroundProcess
+        )
+      }, until: { $0.0 != previous && $0.1 != nil })
+    let pending = try XCTUnwrap(response)
     pending(TestHTTPClient.failure("connection changed"))
-    try await eventually { model.notices.contains { $0.message.contains("/tmp/in-flight") } }
-    XCTAssertTrue(model.notices.contains { $0.message.contains("確認できませんでした") })
-    XCTAssertNil(session.failure)
-    XCTAssertEqual(model.terminalAttachment(path: "/repo", id: "in-flight-drop"), current)
-    XCTAssertEqual(http.requests("WritePathsToTerminalSurface").count, 1)
+    let (notices, failure, attachment, requestCount) = try await eventually(
+      {
+        (
+          model.notices, session.failure,
+          model.terminalAttachment(path: "/repo", id: "in-flight-drop"),
+          http.requests("WritePathsToTerminalSurface").count
+        )
+      },
+      until: { $0.0.contains { $0.message.contains("/tmp/in-flight") } })
+    XCTAssertTrue(notices.contains { $0.message.contains("確認できませんでした") })
+    XCTAssertNil(failure)
+    XCTAssertEqual(attachment, current)
+    XCTAssertEqual(requestCount, 1)
     session.stop()
     await model.stop()
   }
@@ -141,8 +181,9 @@ final class TerminalSessionTests: XCTestCase {
     let session = model.terminal(path: "/repo", id: "first")
     session.input("echo ")
     session.input("ready\r")
-    try await eventually { !http.requests("WriteTerminalSurface").isEmpty }
-    let writes = try http.requests("WriteTerminalSurface").map {
+    let writeRequests = try await eventually(
+      { http.requests("WriteTerminalSurface") }, until: { !$0.isEmpty })
+    let writes = try writeRequests.map {
       try Releash_Client_V1_WriteTerminalSurfaceRequest(serializedBytes: $0.message ?? Data())
     }
     XCTAssertEqual(writes.map(\.data).joined(), "echo ready\r")
@@ -152,8 +193,9 @@ final class TerminalSessionTests: XCTestCase {
     var event = Releash_Client_V1_TerminalEvent()
     event.output.data = String(repeating: "😀", count: 7501)
     session.receive(event)
-    try await eventually { http.requests("ReportTerminalProcessed").count == 3 }
-    for request in http.requests("ReportTerminalProcessed") {
+    let reports = try await eventually(
+      { http.requests("ReportTerminalProcessed") }, until: { $0.count == 3 })
+    for request in reports {
       let report = try Releash_Client_V1_ReportTerminalProcessedRequest(
         serializedBytes: request.message ?? Data())
       XCTAssertEqual(report.units, 5000)
@@ -171,7 +213,7 @@ extension TerminalSessionTests {
     let http = TestHTTPClient()
     let model = try await testModel(http)
     let session = model.terminal(path: "/repo", id: "exit-status")
-    try await eventually { session.hasForegroundProcess != nil }
+    try await eventually({ session.hasForegroundProcess }, until: { $0 != nil })
     var event = Releash_Client_V1_TerminalEvent()
     event.exit.exitCode = 0
     event.exit.status.cwd = "/server"
@@ -197,7 +239,7 @@ extension TerminalSessionTests {
     let model = try await testModel(http)
     model.selectedWorktree = "/repo"
     let session = model.terminal(path: "/repo", id: "first")
-    try await eventually { session.hasForegroundProcess == false }
+    try await eventually({ session.hasForegroundProcess }, until: { $0 == false })
     model.confirmTerminalClose = {
       XCTFail("Idle shell must not require confirmation")
       return false
@@ -226,11 +268,11 @@ extension TerminalSessionTests {
     let model = try await testModel(http)
     let session = model.terminal(path: "/repo", id: "sized")
     session.sizeChanged(source: session.screen, newCols: 110, newRows: 32)
-    try await eventually {
-      session.hasForegroundProcess != nil && !http.requests("ResizeTerminalSurface").isEmpty
-    }
+    let (_, initialResizes) = try await eventually(
+      { (session.hasForegroundProcess, http.requests("ResizeTerminalSurface")) },
+      until: { $0.0 != nil && !$0.1.isEmpty })
     let firstResize = try Releash_Client_V1_ResizeTerminalSurfaceRequest(
-      serializedBytes: http.requests("ResizeTerminalSurface").first?.message ?? Data())
+      serializedBytes: initialResizes.first?.message ?? Data())
     XCTAssertEqual(firstResize.cols, 110)
     XCTAssertEqual(firstResize.rows, 32)
     var status = Releash_Client_V1_TerminalEvent()
@@ -240,27 +282,32 @@ extension TerminalSessionTests {
     XCTAssertEqual(session.cwd, "/repo/moved")
     XCTAssertEqual(session.hasForegroundProcess, true)
     session.sizeChanged(source: session.screen, newCols: 120, newRows: 40)
-    try await eventually {
-      guard let data = http.requests("ResizeTerminalSurface").last?.message,
-        let resize = try? Releash_Client_V1_ResizeTerminalSurfaceRequest(serializedBytes: data)
-      else { return false }
-      return resize.cols == 120 && resize.rows == 40
-    }
-    let count = http.requests("ResizeTerminalSurface").count
+    let resizes = try await eventually(
+      { http.requests("ResizeTerminalSurface") },
+      until: { observed in
+        guard let data = observed.last?.message,
+          let resize = try? Releash_Client_V1_ResizeTerminalSurfaceRequest(serializedBytes: data)
+        else { return false }
+        return resize.cols == 120 && resize.rows == 40
+      })
+    let count = resizes.count
     var empty = Releash_Client_V1_TerminalEvent()
     empty.snapshot.processedReportUnits = 5000
     session.receive(empty)
     session.input("after resend")
-    try await eventually { http.requests("WriteTerminalSurface").count == 1 }
-    XCTAssertEqual(http.requests("ResizeTerminalSurface").count, count)
-    for request in http.requests("ResizeTerminalSurface") {
+    let (_, observedRequests) = try await eventually(
+      {
+        (http.requests("WriteTerminalSurface").count, http.requests("ResizeTerminalSurface"))
+      }, until: { $0.0 == 1 })
+    XCTAssertEqual(observedRequests.count, count)
+    for request in observedRequests {
       let resize = try Releash_Client_V1_ResizeTerminalSurfaceRequest(
         serializedBytes: request.message ?? Data())
       XCTAssertEqual(resize.owner.workspaceTerminal.workspacePath, "/repo")
       XCTAssertEqual(resize.owner.workspaceTerminal.terminalID, "sized")
     }
     let initial = try Releash_Client_V1_ResizeTerminalSurfaceRequest(
-      serializedBytes: http.requests("ResizeTerminalSurface").last?.message ?? Data())
+      serializedBytes: observedRequests.last?.message ?? Data())
     XCTAssertEqual(initial.cols, 120)
     XCTAssertEqual(initial.rows, 40)
     var received = Releash_Client_V1_TerminalEvent()
@@ -282,7 +329,7 @@ extension TerminalSessionTests {
     model.panes.open(.terminal, in: pane)
     let tab = try XCTUnwrap(try model.panes.layout().tabs.first)
     let session = model.terminal(path: "/repo", id: tab.id)
-    try await eventually { session.hasForegroundProcess != nil }
+    try await eventually({ session.hasForegroundProcess }, until: { $0 != nil })
     var event = Releash_Client_V1_TerminalEvent()
     event.status.hasForegroundProcess_p = true
     session.receive(event)
@@ -295,17 +342,19 @@ extension TerminalSessionTests {
     }
     model.panes.requestClose = { await model.closeTerminal($0) }
     model.panes.closeCurrentTab()
-    try await eventually { confirmations == 1 }
+    try await eventually({ confirmations }, until: { $0 == 1 })
     await Task.yield()
     XCTAssertTrue(http.requests("KillTerminalSurface").isEmpty)
     XCTAssertEqual(try model.panes.layout().tabs.map(\.id), [tab.id])
     XCTAssertEqual(model.terminalAttachment(path: "/repo", id: tab.id), attachment)
     approved = true
     model.panes.closeCurrentTab()
-    try await eventually { model.panes.controller.allTabIds.isEmpty }
-    XCTAssertEqual(confirmations, 2)
+    let (_, confirmationCount, killRequests) = try await eventually(
+      { (model.panes.controller.allTabIds, confirmations, http.requests("KillTerminalSurface")) },
+      until: { $0.0.isEmpty })
+    XCTAssertEqual(confirmationCount, 2)
     let kill = try Releash_Client_V1_KillTerminalSurfaceRequest(
-      serializedBytes: http.requests("KillTerminalSurface").last?.message ?? Data())
+      serializedBytes: killRequests.last?.message ?? Data())
     XCTAssertEqual(kill.owner, session.owner)
     await model.stop()
   }
@@ -315,10 +364,13 @@ extension TerminalSessionTests {
     let http = TestHTTPClient()
     let model = try await testModel(http)
     let session = model.terminal(path: "/repo", id: "same-size", agent: true)
-    try await eventually { session.hasForegroundProcess != nil }
+    try await eventually({ session.hasForegroundProcess }, until: { $0 != nil })
     session.input("first")
-    try await eventually { http.requests("WriteTerminalSurface").count == 1 }
-    XCTAssertEqual(http.requests("ResizeTerminalSurface").count, 0)
+    let (_, observedRequests) = try await eventually(
+      {
+        (http.requests("WriteTerminalSurface").count, http.requests("ResizeTerminalSurface").count)
+      }, until: { $0.0 == 1 })
+    XCTAssertEqual(observedRequests, 0)
 
     // When
     var resent = Releash_Client_V1_TerminalEvent()
@@ -327,10 +379,13 @@ extension TerminalSessionTests {
     resent.snapshot.processedReportUnits = 5000
     session.receive(resent)
     session.input("second")
-    try await eventually { http.requests("WriteTerminalSurface").count == 2 }
+    let (_, resizeCount) = try await eventually(
+      {
+        (http.requests("WriteTerminalSurface").count, http.requests("ResizeTerminalSurface").count)
+      }, until: { $0.0 == 2 })
 
     // Then
-    XCTAssertEqual(http.requests("ResizeTerminalSurface").count, 0)
+    XCTAssertEqual(resizeCount, 0)
     session.stop()
     await model.stop()
   }
@@ -340,9 +395,9 @@ extension TerminalSessionTests {
     let http = TestHTTPClient()
     let model = try await testModel(http)
     let session = model.terminal(path: "/repo", id: "report-size", agent: true)
-    try await eventually { session.hasForegroundProcess != nil }
+    try await eventually({ session.hasForegroundProcess }, until: { $0 != nil })
     session.sizeChanged(source: session.screen, newCols: 125, newRows: 78)
-    try await eventually { http.requests("ResizeTerminalSurface").count == 1 }
+    try await eventually({ http.requests("ResizeTerminalSurface").count }, until: { $0 == 1 })
 
     // When: 同じ接続のまま、別の寸法の snapshot が送り直される
     var resent = Releash_Client_V1_TerminalEvent()
@@ -352,23 +407,30 @@ extension TerminalSessionTests {
     resent.snapshot.processedReportUnits = 5000
     session.receive(resent)
     session.input("after resend")
-    try await eventually { http.requests("WriteTerminalSurface").count == 1 }
+    let (_, resizeCount) = try await eventually(
+      {
+        (http.requests("WriteTerminalSurface").count, http.requests("ResizeTerminalSurface").count)
+      }, until: { $0.0 == 1 })
 
     // Then: 送り直しには応答しない
-    XCTAssertEqual(http.requests("ResizeTerminalSurface").count, 1)
+    XCTAssertEqual(resizeCount, 1)
 
     // When: 接続を作り直し、新しい接続の最初の snapshot（80x24）が届く
     model.restartTerminalSubscription(path: "/repo", id: "report-size", agent: true)
-    try await eventually { http.requests("ResizeTerminalSurface").count == 2 }
+    let resizes = try await eventually(
+      { http.requests("ResizeTerminalSurface") }, until: { $0.count == 2 })
 
     // Then: 表示領域の寸法を一度だけ報告する
     let request = try Releash_Client_V1_ResizeTerminalSurfaceRequest(
-      serializedBytes: XCTUnwrap(http.requests("ResizeTerminalSurface").last?.message))
+      serializedBytes: XCTUnwrap(resizes.last?.message))
     XCTAssertEqual(request.cols, 125)
     XCTAssertEqual(request.rows, 78)
     session.input("after reattach")
-    try await eventually { http.requests("WriteTerminalSurface").count == 2 }
-    XCTAssertEqual(http.requests("ResizeTerminalSurface").count, 2)
+    let (_, observedRequests) = try await eventually(
+      {
+        (http.requests("WriteTerminalSurface").count, http.requests("ResizeTerminalSurface").count)
+      }, until: { $0.0 == 2 })
+    XCTAssertEqual(observedRequests, 2)
     session.stop()
     await model.stop()
   }
@@ -416,7 +478,7 @@ extension TerminalSessionTests {
     try model.panes.restore(layout(moved: false))
     let pane = try XCTUnwrap(model.panes.controller.allPaneIds.first { $0.id.uuidString == paneID })
     let firstSession = model.terminal(path: "/repo", id: first.id)
-    try await eventually { firstSession.hasForegroundProcess != nil }
+    try await eventually({ firstSession.hasForegroundProcess }, until: { $0 != nil })
     var release: CheckedContinuation<Void, Never>?
     var cancelled = false
     model.panes.requestClose = { tab in
@@ -426,7 +488,7 @@ extension TerminalSessionTests {
       return result
     }
     model.panes.controller.closePane(pane)
-    try await eventually { release != nil }
+    let continuation = try await eventually({ release }, until: { $0 != nil })
     let added: PaneTab
     if move {
       try model.panes.restore(layout(moved: true))
@@ -439,38 +501,41 @@ extension TerminalSessionTests {
         })
     }
     let addedSession = model.terminal(path: "/repo", id: added.id)
-    try await eventually { addedSession.hasForegroundProcess != nil }
+    try await eventually({ addedSession.hasForegroundProcess }, until: { $0 != nil })
     if cancel {
       var event = Releash_Client_V1_TerminalEvent()
       event.status.hasForegroundProcess_p = true
       addedSession.receive(event)
       model.confirmTerminalClose = { false }
     }
-    release?.resume()
-    try await eventually { !http.requests("KillTerminalSurface").isEmpty }
+    try XCTUnwrap(continuation).resume()
+    try await eventually({ http.requests("KillTerminalSurface") }, until: { !$0.isEmpty })
     if cancel {
-      try await eventually { cancelled }
-      XCTAssertTrue(model.panes.controller.allPaneIds.contains(pane))
+      let (_, observedPanes, remainingIDs, killCount) = try await eventually(
+        {
+          (
+            cancelled, model.panes.controller.allPaneIds.contains(pane),
+            Set(
+              model.panes.controller.tabs(inPane: pane).compactMap { model.panes.tab($0.id)?.id }),
+            http.requests("KillTerminalSurface").count
+          )
+        }, until: { $0.0 })
+      XCTAssertTrue(observedPanes)
       XCTAssertEqual(
-        Set(model.panes.controller.tabs(inPane: pane).compactMap { model.panes.tab($0.id)?.id }),
+        remainingIDs,
         Set([added.id]))
-      XCTAssertEqual(http.requests("KillTerminalSurface").count, 1)
+      XCTAssertEqual(killCount, 1)
       model.confirmTerminalClose = { true }
       model.panes.controller.closePane(pane)
-      try await eventually { !model.panes.controller.allPaneIds.contains(pane) }
-      let kills = try http.requests("KillTerminalSurface").map {
-        try Releash_Client_V1_KillTerminalSurfaceRequest(serializedBytes: $0.message ?? Data())
-          .owner.workspaceTerminal.terminalID
-      }
-      XCTAssertEqual(kills, [first.id, added.id])
-    } else {
-      try await eventually { !model.panes.controller.allPaneIds.contains(pane) }
-      let kills = try http.requests("KillTerminalSurface").map {
-        try Releash_Client_V1_KillTerminalSurfaceRequest(serializedBytes: $0.message ?? Data())
-          .owner.workspaceTerminal.terminalID
-      }
-      XCTAssertEqual(kills, [first.id, added.id])
     }
+    let (_, killRequests) = try await eventually(
+      { (model.panes.controller.allPaneIds, http.requests("KillTerminalSurface")) },
+      until: { !$0.0.contains(pane) })
+    let kills = try killRequests.map {
+      try Releash_Client_V1_KillTerminalSurfaceRequest(serializedBytes: $0.message ?? Data())
+        .owner.workspaceTerminal.terminalID
+    }
+    XCTAssertEqual(kills, [first.id, added.id])
     await model.stop()
   }
 
@@ -500,7 +565,7 @@ extension TerminalSessionTests {
     for restored in [false, true] {
       let id = restored ? "snapshot" : "exit"
       let session = model.terminal(path: "/repo", id: id)
-      try await eventually { session.hasForegroundProcess != nil }
+      try await eventually({ session.hasForegroundProcess }, until: { $0 != nil })
       var event = Releash_Client_V1_TerminalEvent()
       event.status.hasForegroundProcess_p = true
       session.receive(event)
@@ -538,9 +603,13 @@ extension TerminalSessionTests {
     let model = try await testModel(http)
     let terminal = model.terminal(path: "/repo", id: "agent-session", agent: true)
     terminal.input("hello\r")
-    try await eventually { !http.requests("WriteTerminalSurface").isEmpty }
+    let writeRequests = try await eventually(
+      { http.requests("WriteTerminalSurface") },
+      until: {
+        !$0.isEmpty
+      })
     let write = try Releash_Client_V1_WriteTerminalSurfaceRequest(
-      serializedBytes: XCTUnwrap(http.requests("WriteTerminalSurface").last?.message))
+      serializedBytes: XCTUnwrap(writeRequests.last?.message))
     XCTAssertEqual(write.owner.session.sessionID, "agent-session")
     XCTAssertEqual(write.owner.session.workspacePath, "/repo")
     XCTAssertEqual(write.sequence, 0)
@@ -571,7 +640,11 @@ extension TerminalSessionTests {
       }
     }
     let terminal = model.terminal(path: "/repo", id: "deleted", agent: true)
-    try await eventually { receivedSession && terminal.hasForegroundProcess != nil }
+    try await eventually(
+      { (receivedSession, terminal.hasForegroundProcess) },
+      until: {
+        $0.0 && $0.1 != nil
+      })
     let previous = try XCTUnwrap(
       model.terminalAttachment(path: "/repo", id: "deleted", agent: true))
     let stream = http.state.withLock { state in
@@ -585,10 +658,13 @@ extension TerminalSessionTests {
     stream.receiveClose(
       .unavailable, [:], ConnectError(code: .unavailable, message: "disconnected"))
     // Then
-    try await eventually {
-      receivedDeletion && model.repositories.first?.path == "/recovered" && !model.reconnecting
-        && model.terminalAttachment(path: "/repo", id: "deleted", agent: true) != previous
-    }
+    try await eventually(
+      {
+        (
+          receivedDeletion, model.repositories.first?.path, model.reconnecting,
+          model.terminalAttachment(path: "/repo", id: "deleted", agent: true)
+        )
+      }, until: { $0.0 && $0.1 == "/recovered" && !$0.2 && $0.3 != previous })
     model.unsubscribe(subscription)
     model.releaseAgentTerminal(path: "/repo", id: "deleted")
     await model.stop()

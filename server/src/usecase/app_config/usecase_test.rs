@@ -162,7 +162,7 @@ impl crate::usecase::state_subscription::StateSubscriptionRead for TerminalSetti
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_terminal起動設定_保存成功だけが購読へ通知され新値を配信する() {
     use crate::usecase::state_subscription::{
         StateSubscriptionUsecase, StateValue, SubscriptionTarget,
@@ -202,7 +202,14 @@ async fn test_terminal起動設定_保存成功だけが購読へ通知され新
         .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(2), output.updated.notified())
         .await
-        .unwrap();
+        .unwrap_or_else(|_| {
+            panic!(
+                "TerminalStartupCommand の更新待ち、配信件数={}, 失敗={:?}",
+                output.update_values.lock().len(),
+                output.failures.lock().as_slice()
+            )
+        });
+    assert!(output.failures.lock().is_empty());
     // Then
     let values = output.update_values.lock();
     assert!(
@@ -223,7 +230,10 @@ async fn test_terminal起動設定_保存成功だけが購読へ通知され新
         .is_err());
     // Then
     assert_eq!(usecase.terminal_startup_command().unwrap(), "echo saved");
-    assert!(changes.try_recv().is_err());
+    assert!(matches!(
+        changes.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
     assert_eq!(output.update_values.lock().len(), 1);
     subscriptions
         .stop_subscription("settings", &target, &FakeDelivery)
@@ -310,5 +320,8 @@ fn test_信用の決定と取消_保存成功だけを購読に知らせる() {
     // When
     assert!(app.decide_repository_trust("/repo", true).is_err());
     // Then
-    assert!(changes.try_recv().is_err());
+    assert!(matches!(
+        changes.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
 }

@@ -158,17 +158,17 @@ pub async fn test_隔離起動_生成失敗後は自動で新しいattemptだけ
         .test_load_execution(&execution_id)
         .await
         .unwrap();
-    let attempts = snapshot
+    let mut attempts = snapshot
         .node_executions
         .iter()
         .filter(|node| node.node_name == "work")
         .collect::<Vec<_>>();
-    let failures = releashd::test_support::integration::platform::shared_store()
-        .records(attempts[0].id.as_str());
+    attempts.sort_by_key(|node| node.attempt);
+    assert_eq!(attempts.len(), 2);
+    let failures = fixture.host.failures.records(attempts[0].id.as_str());
     assert!(failures
         .iter()
         .all(|failure| failure.record.operation != "workflow_node_start"));
-    assert_eq!(attempts.len(), 2);
     assert_eq!(attempts[0].status, NodeExecutionStatus::Completed);
     assert_eq!(
         attempts[0]
@@ -224,7 +224,9 @@ pub async fn test_隔離起動_合成子の生成失敗では子を起動せず�
         .test_load_execution(&execution_id)
         .await
         .unwrap();
-    let failures = releashd::test_support::integration::platform::shared_store()
+    let failures = fixture
+        .host
+        .failures
         .records(snapshot.node_executions[0].id.as_str());
     assert!(failures
         .iter()
@@ -395,12 +397,14 @@ pub async fn test_起動再試行_停止する分類では最初のattemptだけ
         "session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}",
         "command: 'must-not-start'",
     ] {
-        let fixture = Fixture::new(0);
+        // Given
+let fixture = Fixture::new(0);
         fixture
             .sessions
             .preparation_fails
             .store(true, Ordering::SeqCst);
-        let id = fixture
+        // When
+let id = fixture
             .start(&format!("  main: {{worktree: isolated, {kind}}}"))
             .await;
         fixture.wait_startup_retries().await;
@@ -413,7 +417,8 @@ pub async fn test_起動再試行_停止する分類では最初のattemptだけ
         .await
         .unwrap()
         .unwrap();
-        let attempts = folded.aggregate.node_executions();
+        // Then
+let attempts = folded.aggregate.node_executions();
         assert_eq!(attempts.len(), 1);
         let last = &attempts[0];
         assert_eq!(last.status, NodeExecutionStatus::Running);
@@ -487,6 +492,7 @@ pub async fn test_自動再試行_archiveとshutdownは待機を終了し追加�
             .start("  main: {worktree: isolated, session: {provider: codex}}")
             .await;
         assert_eq!(fixture.host.progress.test_startup_retry_count().await, 1);
+        // When
         if abort {
             fixture.archive_tree(&tree).await.unwrap();
         } else {
@@ -501,6 +507,7 @@ pub async fn test_自動再試行_archiveとshutdownは待機を終了し追加�
         tokio::time::pause();
         tokio::time::advance(std::time::Duration::from_secs(20)).await;
         tokio::time::resume();
+        // Then
         assert_eq!(fixture.worktrees.calls.lock().unwrap().len(), 1);
         assert!(
             !releashd::test_support::integration::workflow::read_tree_records(
@@ -590,7 +597,7 @@ pub async fn test_自動再試行_archiveは準備中のsession起動を取り�
         fixture.sessions.preparation_entered.notified(),
     )
     .await
-    .unwrap();
+    .expect("waiting for retry session preparation, entry notification not received");
     fixture
         .sessions
         .preparation_conflicts
@@ -598,6 +605,7 @@ pub async fn test_自動再試行_archiveは準備中のsession起動を取り�
     // When / Then
     let archive = fixture.archive_tree(&tree);
     tokio::pin!(archive);
+    let mut archive_requested = false;
     let archived = async {
         loop {
             let records = releashd::test_support::integration::workflow::read_tree_records(
@@ -610,6 +618,7 @@ pub async fn test_自動再試行_archiveは準備中のsession起動を取り�
                 .iter()
                 .any(|record| matches!(record.fact, NodeFact::ArchiveRequested(_)))
             {
+                archive_requested = true;
                 break;
             }
             tokio::task::yield_now().await;
@@ -624,7 +633,7 @@ pub async fn test_自動再試行_archiveは準備中のsession起動を取り�
         archive.await.unwrap();
     })
     .await
-    .unwrap();
+    .unwrap_or_else(|_| panic!("waiting for archive and cancellation of preparation, archive_requested={archive_requested}, archive pending"));
     fixture.wait_startup_retries().await;
     assert!(fixture.sessions.live_sessions.lock().unwrap().is_empty());
     assert!(fixture.sessions.activated.lock().unwrap().is_empty());
@@ -632,6 +641,7 @@ pub async fn test_自動再試行_archiveは準備中のsession起動を取り�
 
 #[tokio::test]
 pub async fn test_自動再試行_shutdownは進行中の準備の終了を待つ() {
+    // Given
     let fixture = Fixture::new(0);
     fixture
         .sessions
@@ -649,20 +659,18 @@ pub async fn test_自動再試行_shutdownは進行中の準備の終了を待�
         fixture.sessions.preparation_entered.notified(),
     )
     .await
-    .unwrap();
+    .expect("waiting for retry session preparation, entry notification not received");
+    // When
     releashd::test_support::integration::daemon::DaemonUsecase::test_with_repository(
         fixture.host.daemon.clone(),
     )
     .stop(releashd::test_support::integration::daemon::StopRequest::Exit { code: 23 })
     .await;
     let mut shutdown = Box::pin(fixture.host.runtime.shutdown_active_commands());
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(1), &mut shutdown)
-            .await
-            .is_err()
-    );
+    assert!(futures_util::poll!(&mut shutdown).is_pending());
     fixture.sessions.preparation_release.notify_one();
     shutdown.await;
+    // Then
     assert!(!fixture.host.progress.test_has_startup_retries().await);
     assert_eq!(
         fixture
@@ -750,9 +758,9 @@ pub async fn test_session起動_準備済みの旧attemptを除外して兄弟�
 }
 
 #[tokio::test]
-pub async fn resume_recreates_a_lost_isolated_worktree_but_recovers_an_existing_conversation_in_place(
-) {
+pub async fn test_会話再開_隔離先を失えば作り直し存在すれば同じ会話を再開する() {
     for lost_worktree in [false, true] {
+        // Given
         let (fixture, root) = Fixture::with_repository();
         let id = fixture.start_at("  main: {worktree: isolated, session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}", &root).await;
         let original = fixture
@@ -766,6 +774,7 @@ pub async fn resume_recreates_a_lost_isolated_worktree_but_recovers_an_existing_
         if lost_worktree {
             std::fs::remove_dir_all(&previous.inheritance.own_worktree().unwrap().path).unwrap();
         }
+        // When
         fixture
             .host
             .runtime
@@ -777,6 +786,7 @@ pub async fn resume_recreates_a_lost_isolated_worktree_but_recovers_an_existing_
             )
             .await
             .unwrap();
+        // Then
         let executions = fixture
             .host
             .progress
@@ -784,7 +794,7 @@ pub async fn resume_recreates_a_lost_isolated_worktree_but_recovers_an_existing_
             .await
             .unwrap();
         let nodes = &executions.node_executions;
-        let current = nodes.last().unwrap();
+        let current = nodes.iter().max_by_key(|node| node.attempt).unwrap();
         assert_eq!(current.status, NodeExecutionStatus::Running);
         assert!(std::path::Path::new(&current.inheritance.own_worktree().unwrap().path).is_dir());
         if lost_worktree {
@@ -819,7 +829,8 @@ pub async fn resume_recreates_a_lost_isolated_worktree_but_recovers_an_existing_
 }
 
 #[tokio::test]
-pub async fn session_resume_requires_confirmed_absence_and_manual_retry_is_rejected() {
+pub async fn test_会話再開_不在が未確認なら再開できず紐付け済みなら手動再試行もできない() {
+    // Given
     let (fixture, root) = Fixture::with_repository();
     let id = fixture
         .start_at(
@@ -838,6 +849,7 @@ pub async fn session_resume_requires_confirmed_absence_and_manual_retry_is_rejec
         .sessions
         .conversation_missing
         .store(true, Ordering::SeqCst);
+    // When
     for unknown in [false, true] {
         fixture
             .sessions
@@ -871,6 +883,7 @@ pub async fn session_resume_requires_confirmed_absence_and_manual_retry_is_rejec
         )
         .await
         .is_err());
+    // Then
     assert_eq!(
         fixture
             .host
@@ -886,7 +899,7 @@ pub async fn session_resume_requires_confirmed_absence_and_manual_retry_is_rejec
 }
 
 #[tokio::test]
-pub async fn resume_without_a_conversation_starts_a_new_attempt_even_when_the_worktree_exists() {
+pub async fn test_会話再開_会話を失えば作業場所が残っていても新しい試行を始める() {
     // Given
     let (fixture, root) = Fixture::with_repository();
     let id = fixture
@@ -945,7 +958,7 @@ pub async fn resume_without_a_conversation_starts_a_new_attempt_even_when_the_wo
 }
 
 #[tokio::test]
-pub async fn missing_worktree_rejects_command_retry_but_does_not_prevent_archive() {
+pub async fn test_作業場所の消失_コマンド再試行を拒んでもアーカイブは許す() {
     // Given
     let mut fixture = Fixture::new(0);
     fixture.host = crate::workflow_execution_progress_fixture::ProgressFixture::new(
@@ -1012,7 +1025,8 @@ pub async fn missing_worktree_rejects_command_retry_but_does_not_prevent_archive
 }
 
 #[tokio::test]
-pub async fn new_attempt_commit_rechecks_process_presence_before_recording_retry() {
+pub async fn test_再試行の保存_プロセスの存在を再確認して追記を拒む() {
+    // Given
     let fixture = Fixture::new(0);
     let id = fixture
         .start("  main: {session: {provider: codex, facets: {instruction: facets/instructions/policy-confirmation.md}}}")
@@ -1032,11 +1046,13 @@ pub async fn new_attempt_commit_rechecks_process_presence_before_recording_retry
             current_timestamp(),
         )
         .unwrap();
+    // When
     let result = fixture
         .host
         .progress
         .test_commit_transition(&id, revision, &before, &candidate, &restarted.facts)
         .await;
+    // Then
     assert!(result.is_err());
     assert_eq!(
         fixture
@@ -1058,6 +1074,7 @@ pub async fn new_attempt_commit_rechecks_process_presence_before_recording_retry
 
 #[tokio::test]
 pub async fn test_session再試行_fanoutの準備中は起動を待ち兄弟を取り消さない() {
+    // Given
     let (fixture, root) = Fixture::with_repository();
     fixture
         .sessions
@@ -1092,17 +1109,14 @@ pub async fn test_session再試行_fanoutの準備中は起動を待ち兄弟を
         .find(|node| node.node_name == "one")
         .unwrap();
     let control = fixture.host.runtime.clone();
+    // When
     let mut resume = Box::pin(control.retry_node(
         releashd::test_support::integration::workflow::RetryNodeCommand {
             execution_id: before.id.clone(),
             node_execution_id: target.id.to_string(),
         },
     ));
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(20), &mut resume)
-            .await
-            .is_err()
-    );
+    assert!(futures_util::poll!(&mut resume).is_pending());
     assert_eq!(
         fixture
             .host
@@ -1114,6 +1128,7 @@ pub async fn test_session再試行_fanoutの準備中は起動を待ち兄弟を
     );
     fixture.sessions.preparation_release.notify_one();
     let (_, result) = tokio::join!(start, resume);
+    // Then
     assert!(result.is_err());
     let after = fixture
         .host
@@ -1191,8 +1206,10 @@ pub async fn test_command再試行_プロセス無しでフォルダがあれば
         .await
         .unwrap();
     // Then
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        loop {
+    let tree = releashd::test_support::wait_until(
+        std::time::Duration::from_secs(10),
+        "retry command completes",
+        async || {
             let current = releashd::test_support::integration::workflow::fold_tree_from(
                 &releashd::test_support::integration::workflow::FactLogReadBackend::Live(
                     fixture.store.clone(),
@@ -1202,46 +1219,32 @@ pub async fn test_command再試行_プロセス無しでフォルダがあれば
             .await
             .unwrap()
             .unwrap();
-            if current.aggregate.node_executions.last().unwrap().status
-                == NodeExecutionStatus::Completed
-            {
-                assert_eq!(
-                    current
-                        .aggregate
-                        .node_executions
-                        .last()
-                        .unwrap()
-                        .artifact
-                        .as_ref()
-                        .unwrap()
-                        .get("stdout")
-                        .unwrap()
-                        .as_str()
-                        .unwrap(),
-                    "retried"
-                );
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
-    let folded = releashd::test_support::integration::workflow::fold_tree_from(
-        &releashd::test_support::integration::workflow::FactLogReadBackend::Live(
-            fixture.store.clone(),
-        ),
-        &snapshot.id,
+            current.aggregate
+        },
+        |tree| {
+            tree.node_executions
+                .iter()
+                .any(|node| node.attempt == 2 && node.status == NodeExecutionStatus::Completed)
+        },
     )
-    .await
-    .unwrap()
-    .unwrap();
-    assert_eq!(folded.aggregate.node_executions.len(), 2);
+    .await;
+    let nodes = &tree.node_executions;
+    assert_eq!(nodes.len(), 2);
     assert_eq!(
-        folded.aggregate.node_executions[0].status,
+        tree.node_execution(&old.id).unwrap().status,
         NodeExecutionStatus::Completed
     );
-    let next = &folded.aggregate.node_executions[1];
+    let next = nodes.iter().find(|node| node.attempt == 2).unwrap();
+    assert_eq!(
+        next.artifact
+            .as_ref()
+            .unwrap()
+            .get("stdout")
+            .unwrap()
+            .as_str()
+            .unwrap(),
+        "retried"
+    );
     assert_ne!(next.id, old.id);
     assert_eq!(next.attempt, 2);
     assert_eq!(next.status, NodeExecutionStatus::Completed);
@@ -1481,7 +1484,7 @@ pub async fn test_空の隔離fanout_記録で完了が導出されても準備�
 #[tokio::test]
 pub async fn test_隔離合成子競合_最新記録で子開始を再評価し競合を障害にしない() {
     const CONFLICT_COUNT: usize = 5;
-    for change in ["sibling", "archive", "exhausted"] {
+    for change in ["sibling", "archive", "repeated"] {
         for kind in ["sequence", "fanout"] {
             // Given
             let fixture = Fixture::new(0);
@@ -1506,7 +1509,7 @@ pub async fn test_隔離合成子競合_最新記録で子開始を再評価し�
                     .progress
                     .test_commit_prepared_composite(&snapshot.id, &target.id),
             );
-            let attempts = if change == "exhausted" {
+            let attempts = if change == "repeated" {
                 CONFLICT_COUNT
             } else {
                 1
@@ -1580,7 +1583,7 @@ pub async fn test_隔離合成子競合_最新記録で子開始を再評価し�
                     .filter(|record| record.meta.node_name == "work"
                         && matches!(record.fact, NodeFact::Started(_)))
                     .count(),
-                usize::from(matches!(change, "sibling" | "exhausted"))
+                usize::from(matches!(change, "sibling" | "repeated"))
             );
             assert!(!records
                 .iter()
@@ -1600,8 +1603,7 @@ pub async fn test_隔離合成子競合_最新記録で子開始を再評価し�
 }
 
 #[tokio::test]
-pub async fn test_隔離合成子競合_上限後も兄弟と競合したchildを起動して生成失敗の自動再試行を続ける()
-{
+pub async fn test_隔離合成子競合_五回競合しても子と兄弟を起動し生成失敗を再試行する() {
     // Given
     let fixture = Fixture::new(1);
     let snapshot = fixture.persist_started(
@@ -1631,8 +1633,6 @@ pub async fn test_隔離合成子競合_上限後も兄弟と競合したchild�
         NodeStart::Leaf(execution.leaf_start_for(&other).unwrap()),
         NodeStart::PrepareComposite(execution.isolated_composite_start(&isolated).unwrap()),
     ];
-    let barrier = Arc::new(std::sync::Barrier::new(2));
-    *fixture.worktrees.creation_barrier.lock().unwrap() = Some(barrier.clone());
     let commit_lock = fixture.host.progress.test_commit_lock(&snapshot.id).await;
     let mut guard = commit_lock.lock().await;
     let mut operation = Box::pin(fixture.host.progress.test_start_nodes(
@@ -1641,26 +1641,13 @@ pub async fn test_隔離合成子競合_上限後も兄弟と競合したchild�
         starts,
     ));
     // When
-    // 2件のworktree準備が完了してからchild commitを競合させる。
-    for _ in 0..2 {
-        let barrier = barrier.clone();
-        let preparation = tokio::task::spawn_blocking(move || barrier.wait());
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            tokio::select! {
-                result = preparation => { result.unwrap(); },
-                _ = operation.as_mut() => panic!("operation must wait for child commit"),
-            }
-        })
-        .await
-        .unwrap();
-    }
-    *fixture.worktrees.creation_barrier.lock().unwrap() = None;
     for attempt in 0..5 {
         crate::usecase_workflow_execution_progress_test_helpers::poll_until_pending(
             operation.as_mut(),
             || Arc::strong_count(&commit_lock) > 1,
         )
         .await;
+        assert_eq!(fixture.worktrees.calls.lock().unwrap().len(), 2);
         append_recorded_fact(
             &fixture.store,
             &snapshot.id,
@@ -1855,15 +1842,18 @@ pub async fn test_session再開_完了したnodeは状態を変えずに会話�
 #[tokio::test]
 pub async fn test_起動時再開_実経路でstore失敗の分類を保持する() {
     use releashd::test_support::integration::persistence::ReadFailure;
+    // Given
     let fixture = Fixture::new(0);
     for (failure, expected) in ReadFailure::cases() {
         fixture.store.fail_next_read(failure);
+        // When
         let error = fixture
             .host
             .progress
             .test_continue_execution_tree(workflow::TREE)
             .await
             .unwrap_err();
+        // Then
         assert_eq!(
             releashd::test_support::integration::transport::classified_error(error).code,
             expected
@@ -1945,7 +1935,7 @@ pub async fn test_node起動失敗_版競合だけは失敗として記録しな
             // Then
             assert_eq!(failed.len(), usize::from(retry), "{error:?}");
             if let Some(failure) = failed.first() { assert_eq!(failure.kind, kind); assert_eq!(&failure.id, node_id); }
-            let records = releashd::test_support::integration::platform::shared_store().records(node_id.as_str());
+            let records = fixture.host.failures.records(node_id.as_str());
             assert!(records.iter().all(|record| record.record.operation != "workflow_node_start"));
             let facts = releashd::test_support::integration::workflow::read_tree_records(&fixture.store, &execution.id).await.unwrap();
             assert_eq!(facts.iter().any(|record| matches!(record.fact, NodeFact::RuntimeFailureObserved(_))), !version_conflict);

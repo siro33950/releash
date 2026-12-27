@@ -115,75 +115,39 @@ fn test_表示状態分類_紐づく前のsessionは青() {
 }
 
 #[test]
-fn test_表示状態分類_実行中の紐づき済みsessionがworkingなら青() {
+fn test_表示状態分類_実行中と完了後の生存セッションは作業中なら青で回答待ちなら黄() {
     // Given
-    let mut session = node(
-        WorkspaceNodeKind::WorkflowSession,
-        WorkspaceNodeStatus::Running,
-    );
-    session.process_presence = NodeProcessPresence::Live;
-    session.activity = Some(
-        crate::domain::agent_session::SessionActivity::default()
-            .observed(AgentSessionActivity::Working),
-    );
-    // When
-    let status = session.classify_status([]);
-    // Then
-    assert_eq!(status, WorkspaceNodeStatusClassification::Active);
-}
-
-#[test]
-fn test_表示状態分類_実行中の紐づき済みsessionがawaiting_answerなら黄() {
-    // Given
-    let mut session = node(
-        WorkspaceNodeKind::WorkflowSession,
-        WorkspaceNodeStatus::Running,
-    );
-    session.process_presence = NodeProcessPresence::Live;
-    session.activity = Some(
-        crate::domain::agent_session::SessionActivity::default()
-            .observed(AgentSessionActivity::AwaitingAnswer),
-    );
-    // When
-    let status = session.classify_status([]);
-    // Then
-    assert_eq!(status, WorkspaceNodeStatusClassification::Attention);
-}
-
-#[test]
-fn test_表示状態分類_完了済みsessionのworkingは青() {
-    // Given
-    let mut session = node(
-        WorkspaceNodeKind::WorkflowSession,
-        WorkspaceNodeStatus::Completed,
-    );
-    session.process_presence = NodeProcessPresence::Live;
-    session.activity = Some(
-        crate::domain::agent_session::SessionActivity::default()
-            .observed(AgentSessionActivity::Working),
-    );
-    // When
-    let status = session.classify_status([]);
-    // Then
-    assert_eq!(status, WorkspaceNodeStatusClassification::Active);
-}
-
-#[test]
-fn test_表示状態分類_完了済みsessionの回答待ちは黄() {
-    // Given
-    let mut session = node(
-        WorkspaceNodeKind::WorkflowSession,
-        WorkspaceNodeStatus::Completed,
-    );
-    session.process_presence = NodeProcessPresence::Live;
-    session.activity = Some(
-        crate::domain::agent_session::SessionActivity::default()
-            .observed(AgentSessionActivity::AwaitingAnswer),
-    );
-    // When
-    let status = session.classify_status([]);
-    // Then
-    assert_eq!(status, WorkspaceNodeStatusClassification::Attention);
+    for (state, activity, expected) in [
+        (
+            WorkspaceNodeStatus::Running,
+            AgentSessionActivity::Working,
+            WorkspaceNodeStatusClassification::Active,
+        ),
+        (
+            WorkspaceNodeStatus::Running,
+            AgentSessionActivity::AwaitingAnswer,
+            WorkspaceNodeStatusClassification::Attention,
+        ),
+        (
+            WorkspaceNodeStatus::Completed,
+            AgentSessionActivity::Working,
+            WorkspaceNodeStatusClassification::Active,
+        ),
+        (
+            WorkspaceNodeStatus::Completed,
+            AgentSessionActivity::AwaitingAnswer,
+            WorkspaceNodeStatusClassification::Attention,
+        ),
+    ] {
+        let mut session = node(WorkspaceNodeKind::WorkflowSession, state);
+        session.process_presence = NodeProcessPresence::Live;
+        session.activity =
+            Some(crate::domain::agent_session::SessionActivity::default().observed(activity));
+        // When
+        let status = session.classify_status([]);
+        // Then
+        assert_eq!(status, expected);
+    }
 }
 
 #[test]
@@ -205,75 +169,28 @@ fn test_表示状態分類_完了済みsessionのstopは緑() {
 }
 
 #[test]
-fn test_表示状態分類_完了済みsessionの記録上workingでもプロセス消失なら黄() {
+fn test_表示状態分類_プロセス消失時は記録上の活動にかかわらず黄() {
     // Given
-    let mut session = node(
-        WorkspaceNodeKind::WorkflowSession,
-        WorkspaceNodeStatus::Completed,
-    );
-    session.activity = Some(
-        crate::domain::agent_session::SessionActivity::default()
-            .observed(AgentSessionActivity::Working),
-    );
-    session.process_presence = NodeProcessPresence::ConfirmedAbsent;
-    // When
-    let status = session.classify_status([]);
-    // Then
-    assert_eq!(status, WorkspaceNodeStatusClassification::Attention);
-}
-
-#[test]
-fn test_表示状態分類_完了済みsessionの記録上awaiting_answerでもプロセス消失なら黄() {
-    // Given
-    let mut session = node(
-        WorkspaceNodeKind::WorkflowSession,
-        WorkspaceNodeStatus::Completed,
-    );
-    session.activity = Some(
-        crate::domain::agent_session::SessionActivity::default()
-            .observed(AgentSessionActivity::AwaitingAnswer),
-    );
-    session.process_presence = NodeProcessPresence::ConfirmedAbsent;
-    // When
-    let status = session.classify_status([]);
-    // Then
-    assert_eq!(status, WorkspaceNodeStatusClassification::Attention);
-}
-
-#[test]
-fn test_表示状態分類_実行中sessionの記録上workingでもプロセス消失なら黄() {
-    // Given
-    let mut session = node(
-        WorkspaceNodeKind::WorkflowSession,
-        WorkspaceNodeStatus::Running,
-    );
-    session.activity = Some(
-        crate::domain::agent_session::SessionActivity::default()
-            .observed(AgentSessionActivity::Working),
-    );
-    session.process_presence = NodeProcessPresence::ConfirmedAbsent;
-    // When
-    let status = session.classify_status([]);
-    // Then
-    assert_eq!(status, WorkspaceNodeStatusClassification::Attention);
-}
-
-#[test]
-fn test_表示状態分類_完了済みsessionがstopして子がなければ緑() {
-    // Given
-    let mut session = node(
-        WorkspaceNodeKind::WorkflowSession,
-        WorkspaceNodeStatus::Completed,
-    );
-    session.activity = Some(
-        crate::domain::agent_session::SessionActivity::default()
-            .observed(AgentSessionActivity::AwaitingInstruction),
-    );
-    session.process_presence = NodeProcessPresence::Live;
-    // When
-    let status = session.classify_status([]);
-    // Then
-    assert_eq!(status, WorkspaceNodeStatusClassification::Idle);
+    for (state, activity) in [
+        (
+            WorkspaceNodeStatus::Completed,
+            AgentSessionActivity::Working,
+        ),
+        (
+            WorkspaceNodeStatus::Completed,
+            AgentSessionActivity::AwaitingAnswer,
+        ),
+        (WorkspaceNodeStatus::Running, AgentSessionActivity::Working),
+    ] {
+        let mut session = node(WorkspaceNodeKind::WorkflowSession, state);
+        session.activity =
+            Some(crate::domain::agent_session::SessionActivity::default().observed(activity));
+        session.process_presence = NodeProcessPresence::ConfirmedAbsent;
+        // When
+        let status = session.classify_status([]);
+        // Then
+        assert_eq!(status, WorkspaceNodeStatusClassification::Attention);
+    }
 }
 
 #[test]
@@ -322,139 +239,59 @@ fn test_表示状態分類_裏の失敗は黄() {
 }
 
 #[test]
-fn test_表示状態分類_実行中commandは青() {
-    // Given
-    let command = node(
-        WorkspaceNodeKind::WorkflowCommand,
-        WorkspaceNodeStatus::Running,
-    );
-    // When
-    let status = command.classify_status([]);
-    // Then
-    assert_eq!(status, WorkspaceNodeStatusClassification::Active);
+fn test_表示状態分類_commandは実行中のプロセス不在を黄とし完了後は緑にする() {
+    use NodeProcessPresence::{ConfirmedAbsent, Unknown};
+    use WorkspaceNodeStatus::{Completed, Running};
+    use WorkspaceNodeStatusClassification::{Active, Attention, Idle};
+
+    for (state, presence, expected) in [
+        (Running, Unknown, Active),
+        (Running, ConfirmedAbsent, Attention),
+        (Completed, Unknown, Idle),
+        (Completed, ConfirmedAbsent, Idle),
+    ] {
+        // Given
+        let mut command = node(WorkspaceNodeKind::WorkflowCommand, state);
+        command.process_presence = presence;
+        // When
+        let status = command.classify_status([]);
+        // Then
+        assert_eq!(status, expected, "{state:?} {presence:?}");
+    }
 }
 
 #[test]
-fn test_表示状態分類_実行中commandのプロセス消失は黄() {
+fn test_表示状態分類_sequenceとfanoutは子の状態を反映して黄を優先する() {
+    use WorkspaceNodeStatusClassification as Status;
     // Given
-    let mut command = node(
-        WorkspaceNodeKind::WorkflowCommand,
-        WorkspaceNodeStatus::Running,
-    );
-    command.process_presence = NodeProcessPresence::ConfirmedAbsent;
-    // When
-    let status = command.classify_status([]);
-    // Then
-    assert_eq!(status, WorkspaceNodeStatusClassification::Attention);
+    for kind in [WorkspaceNodeKind::Sequence, WorkspaceNodeKind::Fanout] {
+        let branch = node(kind, WorkspaceNodeStatus::Completed);
+        for (children, expected) in [
+            (&[Status::Active][..], Status::Active),
+            (&[Status::Idle][..], Status::Idle),
+            (&[Status::Active, Status::Attention][..], Status::Attention),
+        ] {
+            // When
+            let status = branch.classify_status(children.iter().copied());
+            // Then
+            assert_eq!(status, expected, "{kind:?} {children:?}");
+        }
+    }
 }
 
 #[test]
-fn test_表示状態分類_完了済みcommandは緑() {
+fn test_表示状態分類_各状態を公開値に変換する() {
     // Given
-    let command = node(
-        WorkspaceNodeKind::WorkflowCommand,
-        WorkspaceNodeStatus::Completed,
-    );
-    // When
-    let status = command.classify_status([]);
-    // Then
-    assert_eq!(status, WorkspaceNodeStatusClassification::Idle);
-}
-
-#[test]
-fn test_表示状態分類_sequenceの青い子は青として反映する() {
-    // Given
-    let branch = node(WorkspaceNodeKind::Sequence, WorkspaceNodeStatus::Completed);
-    // When
-    let status = branch.classify_status([WorkspaceNodeStatusClassification::Active]);
-    // Then
-    assert_eq!(status, WorkspaceNodeStatusClassification::Active);
-}
-
-#[test]
-fn test_表示状態分類_sequenceの緑の子は緑として反映する() {
-    // Given
-    let branch = node(WorkspaceNodeKind::Sequence, WorkspaceNodeStatus::Completed);
-    // When
-    let status = branch.classify_status([WorkspaceNodeStatusClassification::Idle]);
-    // Then
-    assert_eq!(status, WorkspaceNodeStatusClassification::Idle);
-}
-
-#[test]
-fn test_表示状態分類_sequenceの子に黄があれば黄として反映する() {
-    // Given
-    let branch = node(WorkspaceNodeKind::Sequence, WorkspaceNodeStatus::Completed);
-    // When
-    let status = branch.classify_status([
-        WorkspaceNodeStatusClassification::Active,
-        WorkspaceNodeStatusClassification::Attention,
-    ]);
-    // Then
-    assert_eq!(status, WorkspaceNodeStatusClassification::Attention);
-}
-
-#[test]
-fn test_表示状態分類_fanoutの青い子は青として反映する() {
-    // Given
-    let branch = node(WorkspaceNodeKind::Fanout, WorkspaceNodeStatus::Completed);
-    // When
-    let status = branch.classify_status([WorkspaceNodeStatusClassification::Active]);
-    // Then
-    assert_eq!(status, WorkspaceNodeStatusClassification::Active);
-}
-
-#[test]
-fn test_表示状態分類_fanoutの緑の子は緑として反映する() {
-    // Given
-    let branch = node(WorkspaceNodeKind::Fanout, WorkspaceNodeStatus::Completed);
-    // When
-    let status = branch.classify_status([WorkspaceNodeStatusClassification::Idle]);
-    // Then
-    assert_eq!(status, WorkspaceNodeStatusClassification::Idle);
-}
-
-#[test]
-fn test_表示状態分類_fanoutの子に黄があれば黄として反映する() {
-    // Given
-    let branch = node(WorkspaceNodeKind::Fanout, WorkspaceNodeStatus::Completed);
-    // When
-    let status = branch.classify_status([
-        WorkspaceNodeStatusClassification::Active,
-        WorkspaceNodeStatusClassification::Attention,
-    ]);
-    // Then
-    assert_eq!(status, WorkspaceNodeStatusClassification::Attention);
-}
-
-#[test]
-fn test_表示状態分類_青の公開値はactive() {
-    // Given
-    let classification = WorkspaceNodeStatusClassification::Active;
-    // When
-    let value = classification.as_public_str();
-    // Then
-    assert_eq!(value, "active");
-}
-
-#[test]
-fn test_表示状態分類_黄の公開値はattention() {
-    // Given
-    let classification = WorkspaceNodeStatusClassification::Attention;
-    // When
-    let value = classification.as_public_str();
-    // Then
-    assert_eq!(value, "attention");
-}
-
-#[test]
-fn test_表示状態分類_緑の公開値はidle() {
-    // Given
-    let classification = WorkspaceNodeStatusClassification::Idle;
-    // When
-    let value = classification.as_public_str();
-    // Then
-    assert_eq!(value, "idle");
+    for (classification, expected) in [
+        (WorkspaceNodeStatusClassification::Active, "active"),
+        (WorkspaceNodeStatusClassification::Attention, "attention"),
+        (WorkspaceNodeStatusClassification::Idle, "idle"),
+    ] {
+        // When
+        let value = classification.as_public_str();
+        // Then
+        assert_eq!(value, expected);
+    }
 }
 
 #[test]

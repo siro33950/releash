@@ -134,15 +134,6 @@ impl ProviderSessionTitleIngestionUsecase {
             .notify(StateChangeSource::Worktree(worktree));
         Ok(())
     }
-
-    #[cfg(test)]
-    pub(crate) async fn ingest_due(&self) {
-        if let Ok(ids) = self.list_due().await {
-            for id in ids {
-                let _ = self.ingest(&id, AttemptProgress::Continue).await;
-            }
-        }
-    }
 }
 
 #[cfg(test)]

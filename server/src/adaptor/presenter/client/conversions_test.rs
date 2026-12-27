@@ -248,12 +248,6 @@ fn test_pane転送_分割と全タブを往復して欠落と未知の種類を�
         ),
     };
     state.panes = Some(pane.clone());
-    let message = wire::WorkspaceStateDto::try_from(state.clone()).unwrap();
-    assert!(message.pane_layout.is_some());
-    assert_eq!(
-        crate::domain::workspace_state::WorkspaceState::try_from(message).unwrap(),
-        state
-    );
     for tabs in [false, true] {
         for layout in [false, true] {
             // Given
@@ -267,6 +261,7 @@ fn test_pane転送_分割と全タブを往復して欠落と未知の種類を�
             // When
             let message = wire::WorkspaceStateDto::try_from(expected.clone()).unwrap();
             // Then
+            assert!(message.pane_layout.is_some());
             assert_eq!(message.tabs.is_some(), tabs);
             assert_eq!(message.layout.is_some(), layout);
             assert_eq!(
@@ -501,24 +496,29 @@ mod workflow_definition {
     use crate::domain::workflow as domain;
 
     #[test]
-    fn test_completion表示dto_承認要求はmapで示し要求なしは省略する() {
+    fn test_完了要求の転送_承認を往復し指定がなければ省略する() {
         // Given
-        for (completion, expected) in [
-            (domain::NodeCompletion::default(), None),
+        let workflow = crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml("name: test\ndescription: test\nnodes:\n  main: {session: {provider: codex}, artifact: result, completion: {require: approval}}").unwrap();
+        let approval = serde_json::json!({"require": "approval"});
+        for (node, expected) in [
+            (domain::NodeDefinition::default(), None),
             (
-                domain::NodeCompletion::require_approval(),
-                Some(serde_json::json!({"require": "approval"})),
+                domain::NodeDefinition {
+                    completion: domain::NodeCompletion::require_approval(),
+                    ..Default::default()
+                },
+                Some(&approval),
+            ),
+            (
+                workflow.node_by_name("main").unwrap().clone(),
+                Some(&approval),
             ),
         ] {
-            let node = domain::NodeDefinition {
-                completion,
-                ..Default::default()
-            };
             // When
             let dto = wire::NodeDefinitionDto::try_from(node).unwrap();
             let value = wire::from_message("releash.client.v1.NodeDefinitionDto", &dto).unwrap();
             // Then
-            assert_eq!(value.get("completion"), expected.as_ref());
+            assert_eq!(value.get("completion"), expected);
             assert_eq!(
                 wire::from_message(
                     "releash.client.v1.NodeDefinitionDto",
@@ -532,30 +532,6 @@ mod workflow_definition {
                 value
             );
         }
-    }
-
-    #[test]
-    fn test_完了要求の転送_承認を保持する() {
-        // Given
-        let workflow = crate::adaptor::gateway::workflow::test_helpers::parse_workflow_yaml("name: test\ndescription: test\nnodes:\n  main: {session: {provider: codex}, artifact: result, completion: {require: approval}}").unwrap();
-        // When
-        let dto = wire::NodeDefinitionDto::try_from(workflow.node_by_name("main").unwrap().clone())
-            .unwrap();
-        let value = wire::from_message("releash.client.v1.NodeDefinitionDto", &dto).unwrap();
-        // Then
-        assert_eq!(value["completion"]["require"], "approval");
-        assert_eq!(
-            wire::from_message(
-                "releash.client.v1.NodeDefinitionDto",
-                &wire::to_message::<wire::NodeDefinitionDto>(
-                    "releash.client.v1.NodeDefinitionDto",
-                    value.clone()
-                )
-                .unwrap()
-            )
-            .unwrap(),
-            value
-        );
     }
 
     #[test]
@@ -605,15 +581,18 @@ nodes:
     }
 
     #[test]
-    fn workflow_dto_exposes_lua_only_as_definition_source_metadata() {
+    fn test_定義の形式_luaを出所の情報だけに含める() {
+        // Given
         let workflow = domain::WorkflowDefinitionContent {
             name: "lua-workflow".to_string(),
             description: "Lua".to_string(),
             ..domain::WorkflowDefinitionContent::default()
         };
 
+        // When
         let value = workflow_json(&workflow, domain::WorkflowSourceFormat::Lua);
 
+        // Then
         assert_eq!(value["sourceFormat"], "lua");
         assert!(serde_json::to_value(
             crate::adaptor::gateway::workflow::schema::WorkflowDefinitionYaml {
@@ -629,7 +608,8 @@ nodes:
     }
 
     #[test]
-    fn workflow_to_dto_maps_knowledge_refs_to_ordered_json_array() {
+    fn test_セッションの転送_知識の指定順とproviderと権限を保つ() {
+        // Given
         let definition = domain::WorkflowDefinitionContent {
             name: "wf".to_string(),
             description: String::new(),
@@ -650,26 +630,27 @@ nodes:
             ..Default::default()
         };
 
+        // When
         let value = workflow_json(&definition, domain::WorkflowSourceFormat::Yaml);
 
+        // Then
         assert_eq!(
             value["nodes"][0]["session"]["facets"]["knowledge"],
             serde_json::json!(["knowledge-a", "knowledge-b"])
         );
         assert_eq!(
-            workflow_json(&definition, domain::WorkflowSourceFormat::Yaml)["nodes"][0]["session"]
-                ["provider"],
+            value["nodes"][0]["session"]["provider"],
             serde_json::json!("codex")
         );
         assert_eq!(
-            workflow_json(&definition, domain::WorkflowSourceFormat::Yaml)["nodes"][0]["session"]
-                ["permission"],
+            value["nodes"][0]["session"]["permission"],
             serde_json::json!("read-only")
         );
     }
 
     #[test]
-    fn fanout_spec_dto_serializes_child_and_items_sources() {
+    fn test_並列実行の転送_子と配列または成果物の参照を保持する() {
+        // Given
         let literal = domain::FanoutSpec {
             children: vec![domain::ChildEntry {
                 name: "review".into(),
@@ -682,6 +663,7 @@ nodes:
                 ),
             ])),
         };
+        // When / Then
         assert_eq!(
             wire::from_message(
                 "releash.client.v1.FanoutSpecDto",
@@ -805,4 +787,305 @@ fn test_thread状態_未指定を拒否する() {
     let result = crate::domain::comment::State::try_from(state);
     // Then
     assert_eq!(result.unwrap_err(), "Invalid ReviewThreadStateDto");
+}
+
+#[test]
+fn test_workflow応答_connectの詳細と一覧は三状態の値を保ち削除項目を含まない() {
+    use prost::Message;
+    use serde_json::json;
+    use wire::{from_message, WorkflowExecutionView};
+    // Given / When / Then
+    use crate::adaptor::presenter::workflow_wire as view;
+    for (status, expected) in [
+        (view::ExecutionStatusView::Running, "running"),
+        (view::ExecutionStatusView::Completed, "completed"),
+        (view::ExecutionStatusView::Unreadable, "unreadable"),
+    ] {
+        let value = json!({
+            "id": "execution-1", "workflowName": "review", "status": expected,
+            "currentNode": "review", "worktreePath": "/repo",
+            "startedAt": 1.0, "updatedAt": 2.0, "completedAt": null,
+            "totalTokenUsage": {"inputTokens": 13, "outputTokens": 8},
+            "nodeExecutions": [], "artifacts": [], "fanouts": [], "approvalTarget": null
+        });
+        let view = view::WorkflowExecutionView {
+            id: "execution-1".into(),
+            workflow_name: "review".into(),
+            status,
+            current_node: Some("review".into()),
+            worktree_path: "/repo".into(),
+            started_at: 1.0,
+            updated_at: 2.0,
+            completed_at: None,
+            total_token_usage: view::TokenUsageView {
+                input_tokens: 13,
+                output_tokens: 8,
+            },
+            node_executions: vec![],
+            artifacts: vec![],
+            fanouts: vec![],
+            approval_target: None,
+        };
+        let wire = WorkflowExecutionView::try_from(view).unwrap();
+        let decoded = WorkflowExecutionView::decode(wire.encode_to_vec().as_slice()).unwrap();
+        assert_eq!(
+            from_message("releash.client.v1.WorkflowExecutionView", &decoded).unwrap(),
+            value
+        );
+    }
+}
+
+#[test]
+fn test_三層のファセット_一覧と診断で隠れた二件を順に送る() {
+    use crate::domain::workflow::{
+        services::facet_loading::ReferencedFacet,
+        value_objects::diagnostic::{DiagnosedFacet, DiagnosticReport},
+        Facet, FacetKind, FacetPath, ManagedWorktree, RepositoryTrust,
+    };
+    // Given
+    let tree = ManagedWorktree::new("/wt".into(), "/repo".into(), RepositoryTrust::Trusted);
+    let origins = crate::usecase::workflow::test_helpers::test_origins().for_worktree(&tree);
+    let path = FacetPath::new("a.md").unwrap();
+    let files = origins
+        .directories()
+        .iter()
+        .map(|dir| dir.facet(&path))
+        .collect::<Vec<_>>();
+    let item = ReferencedFacet {
+        kind: FacetKind::Policy,
+        facet: Facet::restore(files[0].clone(), "abc".into()),
+        hidden: files[1..].to_vec(),
+        usage: vec![],
+    };
+    let report = DiagnosticReport {
+        items: vec![],
+        workflows: vec![],
+        facets: vec![DiagnosedFacet {
+            kind: item.kind,
+            path,
+            file: files[0].clone(),
+            hidden: item.hidden.clone(),
+            summary: Default::default(),
+        }],
+    };
+    // When
+    let summary = wire::FacetSummaryDto::try_from(item).unwrap();
+    let report = wire::DiagnosticReport::try_from(report).unwrap();
+    // Then
+    assert_eq!(summary.hidden_files, report.facets[0].hidden_files);
+    assert_eq!(
+        summary
+            .hidden_files
+            .iter()
+            .map(|f| f.origin())
+            .collect::<Vec<_>>(),
+        [
+            wire::DefinitionOrigin::User,
+            wire::DefinitionOrigin::Builtin
+        ]
+    );
+}
+
+#[test]
+fn test_定義概要_転送型に各項目を保持する() {
+    use crate::domain::workflow;
+    // Given
+    let domain = (
+        crate::usecase::workflow::test_helpers::definition(workflow::WorkflowDefinitionContent {
+            name: "wf".into(),
+            description: "desc".into(),
+            ..Default::default()
+        }),
+        true,
+    );
+    // When
+    let mapped = crate::adaptor::presenter::client::WorkflowSummaryDto::try_from(domain).unwrap();
+    // Then
+    assert_eq!(mapped.name.as_deref(), Some("wf"));
+    assert_eq!(mapped.description.as_deref(), Some("desc"));
+    assert_eq!(mapped.origin, 1);
+    assert_eq!(mapped.is_running, Some(true));
+    assert_eq!(
+        mapped.source_format.unwrap().value,
+        Some(crate::adaptor::presenter::client::workflow_source_format::Value::Yaml as i32)
+    );
+    assert!(!mapped.duplicated);
+}
+
+#[test]
+fn test_facet概要_転送型に各項目を保持する() {
+    use crate::domain::workflow;
+    // Given
+    let file = crate::usecase::workflow::test_helpers::test_origins().directories()[0]
+        .child("coding")
+        .unwrap();
+    let domain = workflow::services::facet_loading::ReferencedFacet {
+        facet: workflow::Facet::restore(
+            file,
+            "
+# desc
+body"
+                .into(),
+        ),
+        kind: workflow::FacetKind::Policy,
+        usage: vec![],
+        hidden: vec![],
+    };
+    // When
+    let mapped = crate::adaptor::presenter::client::FacetSummaryDto::try_from(domain).unwrap();
+    // Then
+    assert_eq!(mapped.path, "coding");
+    assert_eq!(mapped.kind.as_deref(), Some("policy"));
+    assert!(mapped.hidden_files.is_empty());
+    assert_eq!(mapped.origin, 1);
+}
+
+#[test]
+fn test_定義の概要と詳細_読取失敗と名前の重複を区別する() {
+    use crate::adaptor::presenter::client::{WorkflowDto, WorkflowSummaryDto};
+    use crate::domain::workflow::*;
+    // Given
+    let directories = crate::usecase::workflow::test_helpers::test_origins().directories();
+    let user = &directories[0];
+    let catalog = WorkflowCatalog::new(vec![
+        user.child("broken.yml").unwrap(),
+        user.child("duplicate.yml").unwrap(),
+        user.child("duplicate.lua").unwrap(),
+        directories[1].child("builtin.yml").unwrap(),
+    ]);
+    for entry in catalog.entries() {
+        let definition = WorkflowDefinition::restore(entry.clone(), |_| {
+            crate::usecase::workflow::test_helpers::unreadable("broken", "unreadable")
+        });
+        let Err(WorkflowError::Diagnostics(items)) = definition.content() else {
+            panic!()
+        };
+        // When
+        let summary = WorkflowSummaryDto::try_from((definition.clone(), false)).unwrap();
+        let detail = WorkflowDto::try_from((definition.clone(), items.clone())).unwrap();
+        // Then
+        assert_eq!(summary.duplicated, entry.is_duplicated());
+        assert_eq!(detail.duplicated, entry.is_duplicated());
+        assert_eq!(
+            detail.can_open_in_editor,
+            !entry.is_duplicated() && entry.origin() == DefinitionOrigin::User
+        );
+        assert_eq!(
+            detail.diagnostics[0].code.as_deref(),
+            Some(if entry.is_duplicated() {
+                "WFS006"
+            } else {
+                "WFS001"
+            })
+        );
+    }
+}
+
+#[test]
+fn test_実行の転送_公開項目の名前と実行状態と成果物を保持する() {
+    // Given
+    use crate::adaptor::presenter::workflow_wire::*;
+    fn execution() -> WorkflowExecutionView {
+        WorkflowExecutionView {
+            id: "execution-1".to_string(),
+            workflow_name: "review".to_string(),
+            status: ExecutionStatusView::Running,
+            current_node: Some("review".to_string()),
+            worktree_path: "/repo".to_string(),
+            started_at: 1.0,
+            updated_at: 2.0,
+            completed_at: None,
+            total_token_usage: TokenUsageView::default(),
+            node_executions: Vec::new(),
+            artifacts: vec![ArtifactView {
+                node_name: "request".to_string(),
+                contract: None,
+                value: crate::domain::workflow::WorkflowValue::String("review".to_string()),
+                produced_at: 1.0,
+            }],
+            fanouts: Vec::new(),
+            approval_target: None,
+        }
+    }
+
+    // When
+    let value = crate::adaptor::presenter::client::from_message(
+        "releash.client.v1.WorkflowExecutionView",
+        &crate::adaptor::presenter::client::WorkflowExecutionView::try_from(execution()).unwrap(),
+    )
+    .unwrap();
+    // Then
+    assert_eq!(value["id"], "execution-1");
+    assert_eq!(value["status"], "running");
+    assert_eq!(value["artifacts"][0]["nodeName"], "request");
+    let mut keys = value
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
+    keys.sort();
+    assert_eq!(
+        keys,
+        vec![
+            "approvalTarget",
+            "artifacts",
+            "completedAt",
+            "currentNode",
+            "fanouts",
+            "id",
+            "nodeExecutions",
+            "startedAt",
+            "status",
+            "totalTokenUsage",
+            "updatedAt",
+            "workflowName",
+            "worktreePath",
+        ]
+    );
+}
+
+#[test]
+fn test_公開actor投影_sessionidを公開しない() {
+    // Given
+    use crate::domain::comment::{Author, Comment, State, Target, Thread};
+    let thread = Thread {
+        id: "thread".into(),
+        worktree_name: "wt".into(),
+        target: Target {
+            file_path: None,
+            line_number: None,
+            end_line: None,
+            side: None,
+            end_side: None,
+        },
+        state: State::Open,
+        comments: vec![Comment {
+            id: "comment".into(),
+            thread_id: "thread".into(),
+            author: Author::provider_agent("codex".into(), Some("secret-session".into())),
+            content: "Claim".into(),
+            created_at: 1.0,
+        }],
+        resolve: None,
+        created_at: 1.0,
+        updated_at: 1.0,
+        version: 1,
+        can_resolve: true,
+        metadata: Default::default(),
+    };
+    assert_eq!(
+        thread.comments[0].author.session_id.as_deref(),
+        Some("secret-session")
+    );
+
+    // When
+    let wire = wire::ReviewThreadDto::try_from(thread).unwrap();
+    let json = wire::from_message("releash.client.v1.ReviewThreadDto", &wire).unwrap();
+    // Then
+    assert_eq!(json["author"]["kind"], "agent");
+    assert_eq!(json["comments"][0]["author"]["kind"], "agent");
+    let json = json.to_string();
+    assert!(!json.contains("sessionId"));
+    assert!(!json.contains("secret-session"));
 }

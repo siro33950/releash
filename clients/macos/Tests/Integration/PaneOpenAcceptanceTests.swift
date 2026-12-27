@@ -8,32 +8,7 @@ import XCTest
 
 final class PaneOpenAcceptanceTests: IntegrationTestCase {
 
-  @MainActor func test_B001_中央メニューの項目と順序() async throws {
-    // Given
-    let (_, model) = try await setup()
-    let pane = try XCTUnwrap(model.panes.controller.allPaneIds.last)
-    let host = await ViewHarness(PaneOpenMenu(model: model, pane: pane))
-    defer { host.close() }
-    // When / Then
-    try await menu(host, button: "開く") {
-      XCTAssertEqual($0.items.map(\.title), ["Session", "Workflow", "Terminal"])
-    }
-    await model.stop()
-  }
-
-  @MainActor func test_B003_Nodeメニューの項目と順序() async throws {
-    // Given
-    let (_, model) = try await setup()
-    let host = await ViewHarness(RootListView(model: model, path: "/repo/a"))
-    defer { host.close() }
-    // When / Then
-    try await menu(host, button: "New") {
-      XCTAssertEqual($0.items.map(\.title), ["Session", "Workflow"])
-    }
-    await model.stop()
-  }
-
-  @MainActor func test_B002_中央とNodeの開始メニューの一覧が一致する() async throws {
+  @MainActor func test_B001_B002_B003_中央とNodeの開始メニューの項目と順序と候補一覧() async throws {
     // Given
     let (http, model) = try await setup()
     let pane = try XCTUnwrap(model.panes.controller.allPaneIds.last)
@@ -42,6 +17,7 @@ final class PaneOpenAcceptanceTests: IntegrationTestCase {
     var centralLists: [[String]] = []
     // When / Then
     try await menu(central, button: "開く") { menu in
+      XCTAssertEqual(menu.items.map(\.title), ["Session", "Workflow", "Terminal"])
       centralLists = try ["Session", "Workflow"].map { title in
         try XCTUnwrap(menu.items.first { $0.title == title }?.submenu).items.map(\.title)
       }
@@ -49,6 +25,7 @@ final class PaneOpenAcceptanceTests: IntegrationTestCase {
     let node = await ViewHarness(RootListView(model: model, path: "/repo/a"))
     defer { node.close() }
     try await menu(node, button: "New") { menu in
+      XCTAssertEqual(menu.items.map(\.title), ["Session", "Workflow"])
       let lists = try ["Session", "Workflow"].map { title in
         try XCTUnwrap(menu.items.first { $0.title == title }?.submenu).items.map(\.title)
       }
@@ -76,9 +53,13 @@ final class PaneOpenAcceptanceTests: IntegrationTestCase {
     // When
     try await menu(host, button: "開く", selection: ["Session", "Claude"], rightmost: true)
     // Then
-    try await eventually { !http.requests("CreateAgentSession").isEmpty }
+    let recordedRequests = try await eventually(
+      { http.requests("CreateAgentSession") },
+      until: {
+        !$0.isEmpty
+      })
     let request = try Releash_Client_V1_CreateAgentSessionRequest(
-      serializedBytes: XCTUnwrap(http.requests("CreateAgentSession").last?.message))
+      serializedBytes: XCTUnwrap(recordedRequests.last?.message))
     XCTAssertEqual(request.paneID, "second")
     XCTAssertEqual(request.provider, "claude")
     XCTAssertEqual(request.worktreePath, "/repo/a")
@@ -109,10 +90,11 @@ final class PaneOpenAcceptanceTests: IntegrationTestCase {
     try await eventuallyView(host) { host.element("thread:retained-thread") != nil }
     // When
     try await menu(host, button: "開く", selection: ["Workflow", "acceptance-flow"])
-    try await eventually { !http.requests("StartWorkflow").isEmpty }
+    let workflowRequests = try await eventually(
+      { http.requests("StartWorkflow") }, until: { !$0.isEmpty })
     // Then
     let request = try Releash_Client_V1_StartWorkflowRequest(
-      serializedBytes: XCTUnwrap(http.requests("StartWorkflow").last?.message))
+      serializedBytes: XCTUnwrap(workflowRequests.last?.message))
     XCTAssertEqual(request.workflowName, "acceptance-flow")
     XCTAssertEqual(request.worktreePath, "/repo/a")
     try deliverRoot(http)
@@ -122,7 +104,6 @@ final class PaneOpenAcceptanceTests: IntegrationTestCase {
     }
     try await host.press("right-panel:roots")
     try await eventuallyView(host) { host.element("root:workflow-execution") != nil }
-    host.close()
     await model.stop()
   }
 
@@ -140,7 +121,7 @@ final class PaneOpenAcceptanceTests: IntegrationTestCase {
       try await menu(
         host, button: central ? "開く" : "New", selection: ["Workflow", "acceptance-flow"],
         rightmost: central)
-      try await eventually { !http.requests("StartWorkflow").isEmpty }
+      try await eventually({ http.requests("StartWorkflow") }, until: { !$0.isEmpty })
       try deliverRoot(http)
       // Then
       try await eventuallyView(host) {
@@ -199,7 +180,8 @@ final class PaneOpenAcceptanceTests: IntegrationTestCase {
     let model = try await testModel(http)
     model.providers = [.with { $0.value = .codex }, .with { $0.value = .claude }]
     model.selectWorktree("/repo/a")
-    try await eventually { model.layoutLoaded && model.workflowNames.count == 2 }
+    try await eventually(
+      { (model.layoutLoaded, model.workflowNames.count) }, until: { $0.0 && $0.1 == 2 })
     try model.panes.restore(
       .split(
         id: "split", axis: .horizontal, ratio: 0.5,
@@ -291,8 +273,12 @@ final class PaneOpenAcceptanceTests: IntegrationTestCase {
     inspect: @escaping @MainActor (NSMenu) throws -> Void = { _ in }
   ) async throws {
     if rightmost {
-      try await eventuallyView(host) { PaneOpenScreen.elements(host, named: button).count == 2 }
-      let buttons = try PaneOpenScreen.elements(host, named: button).sorted {
+      var observed: [AXUIElement] = []
+      try await eventuallyView(host) {
+        observed = PaneOpenScreen.elements(host, named: button)
+        return observed.count == 2
+      }
+      let buttons = try observed.sorted {
         try PaneOpenScreen.x($0) < PaneOpenScreen.x($1)
       }
       try await host.menu(at: try XCTUnwrap(buttons.last), selection: selection, inspect: inspect)

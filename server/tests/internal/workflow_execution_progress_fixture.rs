@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 #[derive(Clone)]
 pub(crate) struct ProgressFixture {
+    pub(crate) failures: Arc<platform::FailureRecordStore>,
     pub(crate) control_plane: workflow::WorkflowControlPlaneUsecase,
     pub(crate) progress: workflow::ExecutionProgressUsecase,
     pub(crate) runtime: workflow::WorkflowRuntimeUsecase,
@@ -25,17 +26,16 @@ impl ProgressFixture {
         node_processes: Arc<workflow::WorkflowNodeProcesses>,
     ) -> Self {
         let store = app.store.clone().unwrap();
-        let retrying = platform::shared().clone();
+        let (retrying, failures) = platform::test_retrying_with_store();
         let gateway = Arc::new(workflow::WorkflowRuntimeCommandGateway::new(
             app.clone(),
             retrying.clone(),
         ));
-        let facets = Arc::new(workflow::WorkflowFacetFileRepository);
         let definitions = Arc::new(workflow::FakeDefinitionRepository::default());
         let daemon = daemon::serving();
         let progress =
             workflow::ExecutionProgressUsecase::new(workflow::ExecutionProgressDependencies {
-                retrying,
+                retrying: retrying.clone(),
                 trees: Arc::new(workflow::ExecutionTreeFactRepository::new(Some(
                     store.clone(),
                 ))),
@@ -65,7 +65,7 @@ impl ProgressFixture {
             progress.clone(),
             tabs,
             Arc::new(workflow::ExecutionTreeArchiveFactRepository::new(store)),
-            facets,
+            retrying.clone(),
             workflow::DefinitionOrigins::new(
                 workflow::WorkflowDirectory::new(directory.join("workflows")),
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../workflows"),
@@ -74,7 +74,7 @@ impl ProgressFixture {
             managed.clone(),
         );
         let control_plane = workflow::WorkflowControlPlaneUsecase::new(
-            platform::shared().clone(),
+            retrying,
             progress.clone(),
             Arc::new(
                 releashd::test_support::integration::settings::AppConfig::new(
@@ -84,6 +84,7 @@ impl ProgressFixture {
             ),
         );
         Self {
+            failures,
             control_plane,
             progress,
             runtime,

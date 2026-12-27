@@ -14,6 +14,7 @@ fn base() -> NativeTerminalCheckpoint {
 
 #[test]
 fn test_増分収集_連番をdrainし失敗時は同じ順序で戻す() {
+    // Given
     let mut journal = IncrementalCheckpointJournal::new(base(), false);
     journal
         .record(NativeTerminalCheckpointRecord::Output {
@@ -29,50 +30,57 @@ fn test_増分収集_連番をdrainし失敗時は同じ順序で戻す() {
         })
         .unwrap();
 
+    // When
     let flush = journal.take_pending();
+    // Then
     assert_eq!(flush.base.as_ref().map(|base| base.sequence), Some(0));
-    assert_eq!(
-        flush
-            .records
-            .iter()
-            .map(NativeTerminalCheckpointRecord::sequence)
-            .collect::<Vec<_>>(),
-        vec![1, 1]
-    );
+    let assert_first = |records: &[NativeTerminalCheckpointRecord]| {
+        assert!(matches!(records, [
+            NativeTerminalCheckpointRecord::Output {sequence: 1, data},
+            NativeTerminalCheckpointRecord::Resize {sequence: 1, cols:100, rows:30},
+        ] if data.as_ref()=="first"));
+    };
+    assert_first(&flush.records);
+    assert!(journal.take_pending().records.is_empty());
+
+    // When
+    journal
+        .record(NativeTerminalCheckpointRecord::Output {
+            sequence: 2,
+            data: "second".into(),
+        })
+        .unwrap();
     journal.restore_failed(flush);
     let retry = journal.take_pending();
-    assert_eq!(
-        retry
-            .records
-            .iter()
-            .map(NativeTerminalCheckpointRecord::sequence)
-            .collect::<Vec<_>>(),
-        vec![1, 1]
+    // Then
+    assert_eq!(retry.base.as_ref().map(|base| base.sequence), Some(0));
+    assert_first(&retry.records[..2]);
+    assert!(
+        matches!(&retry.records[2..], [NativeTerminalCheckpointRecord::Output {sequence:2,data}] if data.as_ref()=="second")
     );
 }
 
 #[test]
 fn test_増分収集_重複逆転欠落を拒否する() {
+    // Given
     let mut journal = IncrementalCheckpointJournal::new(base(), true);
-    journal
-        .record(NativeTerminalCheckpointRecord::Output {
-            sequence: 1,
-            data: "x".into(),
-        })
-        .unwrap();
-
-    assert!(journal
-        .record(NativeTerminalCheckpointRecord::Output {
-            sequence: 1,
-            data: "x".into()
-        })
-        .is_err());
-    assert!(journal
-        .record(NativeTerminalCheckpointRecord::Output {
-            sequence: 3,
-            data: "x".into()
-        })
-        .is_err());
+    let output = |sequence| NativeTerminalCheckpointRecord::Output {
+        sequence,
+        data: "x".into(),
+    };
+    journal.record(output(1)).unwrap();
+    // When / Then
+    for sequence in [1, 0, 3] {
+        assert!(journal.record(output(sequence)).is_err(), "{sequence}");
+    }
+    journal.record(output(2)).unwrap();
+    assert!(matches!(
+        journal.take_pending().records.as_slice(),
+        [
+            NativeTerminalCheckpointRecord::Output { sequence: 1, .. },
+            NativeTerminalCheckpointRecord::Output { sequence: 2, .. },
+        ]
+    ));
 }
 
 #[test]

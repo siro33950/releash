@@ -140,7 +140,7 @@ pub fn test_daemon終了_subprocess() {
     log::set_max_level(log::LevelFilter::Error);
     let scenario = std::env::var("RELEASH_SHUTDOWN_TEST_CASE").unwrap();
     let mut shutdown = releashd::test_support::integration::platform::FakeShutdown {
-        delay: std::time::Duration::from_secs(2),
+        delay: Some(|| tokio::time::sleep(std::time::Duration::from_secs(2))),
         ..Default::default()
     };
     for stage in releashd::test_support::integration::platform::STAGES {
@@ -262,7 +262,7 @@ pub async fn test_終了処理_どの段階が停止しても全体で15秒以�
         // Given
         let gateway = FakeShutdown {
             blocked: Some(blocked),
-            delay: std::time::Duration::from_secs(2),
+            delay: Some(|| tokio::time::sleep(std::time::Duration::from_secs(2))),
             ..Default::default()
         };
         let directory = tempfile::tempdir().unwrap();

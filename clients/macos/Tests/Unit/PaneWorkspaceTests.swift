@@ -303,11 +303,12 @@ extension PaneWorkspaceTests {
       return false
     }
     workspace.closeCurrentTab()
-    try await eventually { cancelled }
-    XCTAssertEqual(workspace.controller.allTabIds.count, 2)
+    let (_, observedController) = try await eventually(
+      { (cancelled, workspace.controller.allTabIds.count) }, until: { $0.0 })
+    XCTAssertEqual(observedController, 2)
     workspace.requestClose = { _ in true }
     workspace.closeCurrentTab()
-    try await eventually { workspace.controller.allTabIds.count == 1 }
+    try await eventually({ workspace.controller.allTabIds.count }, until: { $0 == 1 })
   }
 }
 
@@ -327,18 +328,25 @@ extension PaneWorkspaceTests {
       return requests.count == 1
     }
     workspace.controller.closePane(pane)
-    try await eventually { requests.count == 2 }
-    XCTAssertTrue(workspace.controller.allPaneIds.contains(pane))
-    XCTAssertEqual(workspace.controller.tabs(inPane: pane).map(\.id), [terminals[1].id])
+    let (_, observedController, remainingTabs) = try await eventually(
+      {
+        (
+          requests.count, workspace.controller.allPaneIds.contains(pane),
+          workspace.controller.tabs(inPane: pane).map(\.id)
+        )
+      }, until: { $0.0 == 2 })
+    XCTAssertTrue(observedController)
+    XCTAssertEqual(remainingTabs, [terminals[1].id])
     workspace.requestClose = { tab in
       requests.append(tab.id)
       return true
     }
     workspace.controller.closePane(pane)
-    try await eventually { !workspace.controller.allPaneIds.contains(pane) }
+    let (panes, closed) = try await eventually(
+      { (workspace.controller.allPaneIds, requests) }, until: { !$0.0.contains(pane) })
     XCTAssertEqual(
-      requests, terminals.map { $0.id.id.uuidString } + [terminals[1].id.id.uuidString])
-    XCTAssertEqual(workspace.controller.allPaneIds, [other])
+      closed, terminals.map { $0.id.id.uuidString } + [terminals[1].id.id.uuidString])
+    XCTAssertEqual(panes, [other])
   }
 }
 

@@ -28,26 +28,34 @@ final class WorkspaceWindowsTests: IntegrationTestCase {
           let presented = PresentedWindows(delegate)
           // When
           delegate.prepareLaunch(event: login ? loginEvent() : nil)
-          try await eventually {
-            autoLaunch ? http.requests("CheckLoginRegistration").count == 1 : unregistered == 1
-          }
+          try await eventually(
+            {
+              autoLaunch ? http.requests("CheckLoginRegistration").count : unregistered
+            }, until: { $0 == 1 })
           // Then
           let hidden = login && autoLaunch && minimized
-          try await eventually { self.windows(delegate).count == (hidden ? 0 : 1) }
-          XCTAssertTrue(windows(delegate).allSatisfy(\.isVisible))
-          XCTAssertEqual(presented.windows.count, hidden ? 0 : 1)
+          try await eventually(
+            { (self.windows(delegate), presented.windows.count) },
+            until: {
+              $0.0.count == (hidden ? 0 : 1) && $0.0.allSatisfy(\.isVisible)
+                && $0.1 == (hidden ? 0 : 1)
+            })
           // When
           var payload = Releash_Client_V1_StatePayload()
           payload.desktopSettings.autoLaunch = !autoLaunch
           payload.desktopSettings.startMinimized = !minimized
           try http.publish(payload, target: "desktop-settings")
-          try await eventually {
-            autoLaunch ? unregistered == 1 : http.requests("CheckLoginRegistration").count == 1
-          }
-          // Then
-          XCTAssertEqual(windows(delegate).count, hidden ? 0 : 1)
-          XCTAssertEqual(presented.windows.count, hidden ? 0 : 1)
-          XCTAssertTrue(http.requests("InstallCli").isEmpty)
+          let (_, observedDelegate, presentedCount, installEmpty) = try await eventually(
+            {
+              (
+                autoLaunch ? unregistered : http.requests("CheckLoginRegistration").count,
+                windows(delegate).count, presented.windows.count,
+                http.requests("InstallCli").isEmpty
+              )
+            }, until: { $0.0 == 1 })
+          XCTAssertEqual(observedDelegate, hidden ? 0 : 1)
+          XCTAssertEqual(presentedCount, hidden ? 0 : 1)
+          XCTAssertTrue(installEmpty)
           for window in windows(delegate) { window.close() }
           await model.stop()
         }
@@ -145,11 +153,16 @@ final class WorkspaceWindowsTests: IntegrationTestCase {
     // When
     delegate.showWindow()
     let original = try XCTUnwrap(windows(delegate).first)
-    try await eventually { synchronized }
-    // Then
-    XCTAssertEqual(windows(delegate).count, 1)
-    XCTAssertTrue(windows(delegate).first === original)
-    XCTAssertTrue(presented.windows == [original])
+    let (_, observedDelegate, sameWindow, presentedOriginal) = try await eventually(
+      {
+        (
+          synchronized, windows(delegate).count, windows(delegate).first === original,
+          presented.windows == [original]
+        )
+      }, until: { $0.0 })
+    XCTAssertEqual(observedDelegate, 1)
+    XCTAssertTrue(sameWindow)
+    XCTAssertTrue(presentedOriginal)
     await model.stop()
   }
 
@@ -163,6 +176,9 @@ final class WorkspaceWindowsTests: IntegrationTestCase {
     }
     let model = try await testModel(http)
     let item = LoginItemRegistration()
+    let suite = "WorkspaceWindowsTests.\(UUID().uuidString)"
+    item.defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { item.defaults.removePersistentDomain(forName: suite) }
     var status: SMAppService.Status = .notRegistered
     var registered = 0
     var unregistered = 0
@@ -179,23 +195,30 @@ final class WorkspaceWindowsTests: IntegrationTestCase {
     let presented = PresentedWindows(delegate)
     delegate.prepareLaunch(event: loginEvent())
     // Then
-    try await eventually { registered == 1 }
-    XCTAssertTrue(windows(delegate).isEmpty)
+    let (_, visible) = try await eventually(
+      { (registered, windows(delegate)) }, until: { $0.0 == 1 })
+    XCTAssertTrue(visible.isEmpty)
     // When
     var payload = Releash_Client_V1_StatePayload()
     payload.desktopSettings.autoLaunch = false
     try http.publish(payload, target: "desktop-settings")
     // Then
-    try await eventually { unregistered == 1 }
+    try await eventually({ unregistered }, until: { $0 == 1 })
     // When
     item.register = { throw CLIFailure(message: "registration failed") }
     payload.desktopSettings.autoLaunch = true
     try http.publish(payload, target: "desktop-settings")
     // Then
-    try await eventually { model.failure == "registration failed" }
-    XCTAssertTrue(windows(delegate).isEmpty)
-    XCTAssertTrue(presented.windows.isEmpty)
-    XCTAssertTrue(http.requests("InstallCli").isEmpty)
+    let (_, observedDelegate, presentationEmpty, installEmpty) = try await eventually(
+      {
+        (
+          model.failure, windows(delegate).isEmpty, presented.windows.isEmpty,
+          http.requests("InstallCli").isEmpty
+        )
+      }, until: { $0.0 == "registration failed" })
+    XCTAssertTrue(observedDelegate)
+    XCTAssertTrue(presentationEmpty)
+    XCTAssertTrue(installEmpty)
     await model.stop()
   }
 
@@ -210,6 +233,9 @@ final class WorkspaceWindowsTests: IntegrationTestCase {
       }
       let model = try await testModel(http)
       let item = LoginItemRegistration()
+      let suite = "WorkspaceWindowsTests.\(UUID().uuidString)"
+      item.defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+      defer { item.defaults.removePersistentDomain(forName: suite) }
       item.status = { .notRegistered }
       var registered = 0
       item.register = { registered += 1 }
@@ -219,14 +245,20 @@ final class WorkspaceWindowsTests: IntegrationTestCase {
       var replies: [Bool] = []
       delegate.replyToTermination = { replies.append($0) }
       delegate.prepareLaunch(event: loginEvent())
-      try await eventually { http.state.withLock { $0.pendingTerminal != nil } }
-      let completion = try XCTUnwrap(http.state.withLock { $0.pendingTerminal })
+      let pending = try await eventually(
+        { http.state.withLock { $0.pendingTerminal } }, until: { $0 != nil })
+      let completion = try XCTUnwrap(pending)
       // When
       XCTAssertEqual(delegate.applicationShouldTerminate(NSApp), .terminateLater)
       XCTAssertEqual(delegate.applicationShouldTerminate(NSApp), .terminateLater)
       XCTAssertTrue(replies.isEmpty)
-      if outcome == "timeout" { try await eventually { replies == [true] } }
+      if outcome == "timeout" { try await eventually({ replies }, until: { $0 == [true] }) }
       let allowed = Releash_Client_V1_CheckLoginRegistrationResponse.with { $0.status = .allowed }
+      let synchronized = expectation(description: "ログイン項目の同期終了 (\(outcome))")
+      let observer = NotificationCenter.default.addObserver(
+        forName: LoginItemRegistration.didSynchronize, object: model, queue: .main
+      ) { _ in synchronized.fulfill() }
+      defer { NotificationCenter.default.removeObserver(observer) }
       completion(
         HTTPResponse(
           code: outcome == "failure" ? .internalError : .ok,
@@ -236,10 +268,11 @@ final class WorkspaceWindowsTests: IntegrationTestCase {
             ? ConnectError(code: .internalError, message: "registration failed") : nil,
           tracingInfo: nil))
       // Then
-      try await eventually { replies == [true] }
-      await Task.yield()
-      XCTAssertEqual(registered, outcome == "success" ? 1 : 0)
-      XCTAssertEqual(replies, [true])
+      await fulfillment(of: [synchronized], timeout: 5)
+      let (observedReplies, count) = try await eventually(
+        { (replies, registered) }, until: { !$0.0.isEmpty })
+      XCTAssertEqual(count, outcome == "success" ? 1 : 0)
+      XCTAssertEqual(observedReplies, [true])
       await model.stop()
     }
   }

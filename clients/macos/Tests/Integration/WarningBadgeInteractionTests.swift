@@ -43,7 +43,11 @@ final class WarningBadgeInteractionTests: IntegrationTestCase {
     }
 
     // Then
-    try await eventuallyView(host) { model.selectedWorktree == "/warning/feature" }
+    try await eventuallyView(
+      host, reading: { model.selectedWorktree },
+      until: { observed in
+        observed == "/warning/feature"
+      })
     await model.stop()
   }
 }

@@ -242,65 +242,40 @@ pub(crate) mod store_round_trip_tests {
     use releashd::test_support::integration::platform::CommitBatchError;
     use releashd::test_support::integration::platform::LocalEventQueryError;
 
-    #[tokio::test]
-    pub async fn test_store事実追記_asyncで記録され結果が返る() {
-        // Given: file-backed store
-        let root = tempfile::TempDir::new().unwrap();
-        let store = LocalEventStore::open(LocalEventStoreConfig::production(
-            root.path().to_path_buf(),
-            std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
-        ))
-        .unwrap();
-
-        // When: store API で2行 append する（1行目は明示時刻・2行目は clock）
-        let first = store
-            .append_node_event(row("tree-1", "root", None), Some(1_000))
-            .await
-            .unwrap();
-        let second = store
-            .append_node_event(row("tree-1", "child", Some("root")), None)
-            .await
-            .unwrap();
-
-        // Then: seq が直列に払い出され、reader pool から読み出せる
-        assert_eq!((first, second), (1, 2));
-        let rows = store
-            .submit_query(|connection| {
-                read_tree(connection, "tree-1").map_err(|_| LocalEventQueryError::InvalidRequest)
-            })
-            .await
-            .unwrap();
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].node_execution_id, "root");
-    }
-
     #[tokio::test(flavor = "current_thread")]
-    pub async fn test_store事実追記_async_runtime上でpanicせず記録され結果が返る() {
-        // Given: current-thread tokio runtime 上で利用する file-backed store
+    async fn test_事実追記_単一スレッドで記録した各行を読み取れる() {
+        // Given
         let root = tempfile::TempDir::new().unwrap();
         let store = LocalEventStore::open(LocalEventStoreConfig::production(
             root.path().to_path_buf(),
             std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
         ))
         .unwrap();
-
-        // When: runtime worker 上から async append を呼ぶ
-        let seq = store
-            .append_node_event(row("tree-async", "root", None), Some(1_000))
-            .await
-            .unwrap();
-
-        // Then: 呼び出しが停止せず結果が返り、事実行を読み出せる
-        assert_eq!(seq, 1);
-        let rows = store
-            .submit_query(|connection| {
-                read_tree(connection, "tree-async")
-                    .map_err(|_| LocalEventQueryError::InvalidRequest)
-            })
-            .await
-            .unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].node_execution_id, "root");
+        for (tree, with_child) in [("tree-1", true), ("tree-async", false)] {
+            // When
+            let first = store
+                .append_node_event(row(tree, "root", None), Some(1_000))
+                .await
+                .unwrap();
+            if with_child {
+                let second = store
+                    .append_node_event(row(tree, "child", Some("root")), None)
+                    .await
+                    .unwrap();
+                assert_eq!(second, 2);
+            }
+            let rows = store
+                .submit_query(move |connection| {
+                    read_tree(connection, tree).map_err(|_| LocalEventQueryError::InvalidRequest)
+                })
+                .await
+                .unwrap();
+            // Then
+            assert_eq!(first, 1);
+            assert_eq!(rows.len(), if with_child { 2 } else { 1 });
+            assert_eq!(rows[0].node_execution_id, "root");
+            assert_eq!(rows[0].timestamp_ms, 1_000);
+        }
     }
 
     #[tokio::test]
@@ -435,7 +410,8 @@ pub fn test_tree先頭seq取得_全treeの最新seqを主キーだけで返す()
     delete_tree(&connection, "tree-b").unwrap();
 
     // When
-    let heads = releashd::test_support::integration::persistence::tree_heads(&connection).unwrap();
+    let mut heads = tree_heads(&connection).unwrap();
+    heads.sort();
 
     // Then
     assert_eq!(
@@ -455,6 +431,7 @@ pub fn test_tree先頭seq取得_全treeの最新seqを主キーだけで返す()
 
 #[test]
 pub fn test_tree先頭seq取得_事実が無ければ空を返す() {
+    // Given / When / Then
     assert!(tree_heads(&connection()).unwrap().is_empty());
 }
 

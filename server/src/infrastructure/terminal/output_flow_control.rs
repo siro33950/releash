@@ -132,7 +132,7 @@ impl TerminalOutputFlow {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn test_pause(&self, session: &str) -> Option<Arc<OutputPause>> {
         self.sessions
             .lock()

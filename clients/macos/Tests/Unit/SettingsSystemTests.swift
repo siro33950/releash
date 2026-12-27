@@ -23,35 +23,40 @@ final class SettingsSystemTests: XCTestCase {
     state.subscribe(model)
     state.subscribe(model)
     // Then
-    try await eventually {
-      state.settings?.autoLaunch == true && state.cliInstallation?.status == .development
-    }
-    XCTAssertEqual(state.settings?.startMinimized, true)
-    XCTAssertEqual(state.settings?.performanceTelemetry, true)
-    XCTAssertEqual(state.settings?.crashReporting, true)
-    XCTAssertEqual(state.cliInstallation?.reason, "開発ビルドです")
     let targets = ["desktop-settings", "daemon-info"]
-    let subscriptions = http.state.withLock {
-      $0.subscriptions.filter { targets.contains($0.target) }
-    }
+    let (settings, installation, subscriptions) = try await eventually(
+      {
+        (
+          state.settings, state.cliInstallation,
+          http.state.withLock { $0.subscriptions.filter { targets.contains($0.target) } }
+        )
+      }, until: { $0.0?.autoLaunch == true && $0.1?.status == .development })
+    XCTAssertEqual(settings?.startMinimized, true)
+    XCTAssertEqual(settings?.performanceTelemetry, true)
+    XCTAssertEqual(settings?.crashReporting, true)
+    XCTAssertEqual(installation?.reason, "開発ビルドです")
     XCTAssertEqual(subscriptions.count, targets.count)
     XCTAssertTrue(subscriptions.allSatisfy { $0.args.isEmpty })
     // When
     state.unsubscribe(model)
     // Then
-    try await eventually {
-      let stopped = http.requests("StopStateSubscription").compactMap {
-        try? Releash_Client_V1_StopStateSubscriptionRequest(serializedBytes: $0.message ?? Data())
-          .subscriptionID
-      }
-      return subscriptions.filter { $0.target == "desktop-settings" }
-        .allSatisfy { stopped.contains($0.subscriptionID) }
-    }
+    try await eventually(
+      { http.requests("StopStateSubscription") },
+      until: { observed in
+        let stopped = observed.compactMap {
+          try? Releash_Client_V1_StopStateSubscriptionRequest(serializedBytes: $0.message ?? Data())
+            .subscriptionID
+        }
+        return subscriptions.filter { $0.target == "desktop-settings" }
+          .allSatisfy { stopped.contains($0.subscriptionID) }
+      })
     var payload = Releash_Client_V1_StatePayload()
     payload.daemonInfo.cliInstallation.status = .allowed
     try http.publish(payload, target: "daemon-info")
-    try await eventually { model.daemonInfo?.cliInstallation.status == .allowed }
-    XCTAssertEqual(state.cliInstallation?.status, .development)
+    let (_, observedCLIInstallation) = try await eventually(
+      { (model.daemonInfo?.cliInstallation.status, state.cliInstallation?.status) },
+      until: { $0.0 == .allowed })
+    XCTAssertEqual(observedCLIInstallation, .development)
     await model.stop()
   }
 
@@ -61,7 +66,7 @@ final class SettingsSystemTests: XCTestCase {
     let model = try await testModel(http)
     let state = SystemSettingsState()
     state.subscribe(model)
-    try await eventually { state.settings != nil }
+    try await eventually({ state.settings }, until: { $0 != nil })
     for value in [true, false] {
       // When
       await state.updateAutoLaunch(value, model: model)
@@ -110,13 +115,13 @@ final class SettingsSystemTests: XCTestCase {
     }
     try http.publish(payload, target: "desktop-settings")
     // Then
-    try await eventually { state.settings == payload.desktopSettings }
+    try await eventually({ state.settings }, until: { $0 == payload.desktopSettings })
     // When
     state.unsubscribe(model)
     let reopened = SystemSettingsState()
     reopened.subscribe(model)
     // Then
-    try await eventually { reopened.settings == payload.desktopSettings }
+    try await eventually({ reopened.settings }, until: { $0 == payload.desktopSettings })
     reopened.unsubscribe(model)
     await model.stop()
   }
@@ -127,8 +132,7 @@ final class SettingsSystemTests: XCTestCase {
     let model = try await testModel(http)
     let state = SystemSettingsState()
     state.subscribe(model)
-    try await eventually { state.settings != nil }
-    let saved = state.settings
+    let saved = try await eventually({ state.settings }, until: { $0 != nil })
     for method in [
       "UpdateLoginItemPreference", "UpdateAppSettings", "UpdatePerformanceTelemetry",
       "UpdateCrashReporting", "InstallCli", "CheckLoginRegistration",

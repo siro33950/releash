@@ -66,39 +66,6 @@ async fn test_購読手順_通知を取りこぼしたときは変更を反映�
 }
 
 #[tokio::test]
-async fn test_購読手順_開始と停止で購読状態と出力を更新する() {
-    // Given
-    let output = Arc::new(RecordingOutput::default());
-    let usecase = StateSubscriptionUsecase::new_with_output(
-        output.clone(),
-        crate::test_support::state_subscription::pending_read_driver(),
-    )
-    .with_reads(
-        Arc::new(RecordingReads {
-            calls: Default::default(),
-        }),
-        None,
-        vec![],
-        String::new(),
-    );
-    let target = SubscriptionTarget::TerminalStartupCommand;
-    usecase.open_client("client".into()).unwrap();
-    // When
-    usecase
-        .start_subscription("client", &target, &FakeDelivery)
-        .await
-        .unwrap();
-    assert!(usecase.active_targets().contains(&target));
-    usecase
-        .stop_subscription("client", &target, &FakeDelivery)
-        .await
-        .unwrap();
-    // Then
-    assert!(usecase.active_targets().is_empty());
-    assert_eq!(*output.initial.lock(), vec![target]);
-}
-
-#[tokio::test]
 async fn test_購読手順_初期配信の失敗時にclientの対象を戻す() {
     // Given
     let output = Arc::new(RecordingOutput::default());
@@ -310,7 +277,7 @@ async fn test_監視失敗_読めたrepositoryを残し対象要素だけ失敗�
     assert!(list.repositories[0].worktrees.error.is_none());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_購読手順_初回読取を共有し変化で再読取して最後の停止でworkerを解放する() {
     // Given
     let output = Arc::new(RecordingOutput::default());
@@ -343,7 +310,7 @@ async fn test_購読手順_初回読取を共有し変化で再読取して最�
     usecase.notify(StateChangeSource::Worktree("/repo".into()));
     tokio::time::timeout(std::time::Duration::from_secs(1), output.updated.notified())
         .await
-        .unwrap();
+        .expect("配信待ちで期限切れ。最後の更新通知は未受信");
     // Then
     assert_eq!(reads.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     assert_eq!(*output.updates.lock(), vec![target.clone()]);
@@ -422,7 +389,7 @@ async fn notify_while_reading(
     usecase.notify(first);
     tokio::time::timeout(std::time::Duration::from_secs(2), reads.blocked.notified())
         .await
-        .unwrap();
+        .expect("2回目の読み取り開始を待機。開始通知は未受信");
     for change in changes {
         usecase.notify(change);
     }
@@ -433,66 +400,47 @@ async fn notify_while_reading(
         }
     })
     .await
-    .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    .unwrap_or_else(|_| {
+        panic!(
+            "waiting for two updates after read release, last count: {}",
+            output.updates.lock().len()
+        )
+    });
+    usecase.close_client("client");
     (reads, output)
 }
 
-#[tokio::test]
-async fn test_購読手順_読み取り中に溜まった知らせを一回の読み取りにまとめる() {
-    // Given / When: 読み取りの間に同じ対象の変化が 5 回届く
-    let target = SubscriptionTarget::Workspaces;
-    let (reads, output) = notify_while_reading(
-        target.clone(),
-        StateChangeSource::Worktree("/repo".into()),
-        vec![StateChangeSource::Worktree("/repo".into()); 5],
-    )
-    .await;
-
-    // Then: 初回・止めていた読み取り・まとめた 1 回だけ読み、外部の情報は取り直さない
-    assert_eq!(reads.reads(), 3);
-    assert_eq!(*output.updates.lock(), vec![target.clone(), target]);
-    assert_eq!(reads.external(), 1);
-}
-
-#[tokio::test]
-async fn test_購読手順_知らせを取りこぼしても読み直すだけで外部の情報は取り直さない() {
-    // Given / When: 読み取りの間に、知らせの保持数を超える変化が届く
-    let target = SubscriptionTarget::Workspaces;
-    let (reads, output) = notify_while_reading(
-        target.clone(),
-        StateChangeSource::Worktree("/repo".into()),
-        vec![StateChangeSource::Worktree("/repo".into()); 200],
-    )
-    .await;
-
-    // Then
-    assert_eq!(reads.reads(), 3);
-    assert_eq!(output.updates.lock().len(), 2);
-    assert_eq!(reads.external(), 1);
-}
-
-#[tokio::test]
-async fn test_購読手順_repositoryの増減がまとめた知らせにあれば外部の情報を取り直す() {
-    // Given / When: 読み取りの間に、Repository の増減とほかの変化が届く
-    let (reads, output) = notify_while_reading(
-        SubscriptionTarget::Workspaces,
-        StateChangeSource::Worktree("/repo".into()),
-        vec![
-            StateChangeSource::Repositories,
+#[tokio::test(start_paused = true)]
+async fn test_購読手順_読取中の通知をまとめ登録増減がある場合だけ外部情報を取り直す() {
+    for (changes, external) in [
+        (vec![StateChangeSource::Worktree("/repo".into()); 5], 1),
+        (vec![StateChangeSource::Worktree("/repo".into()); 200], 1),
+        (
+            vec![
+                StateChangeSource::Repositories,
+                StateChangeSource::Worktree("/repo".into()),
+            ],
+            2,
+        ),
+    ] {
+        // Given
+        let target = SubscriptionTarget::Workspaces;
+        // When
+        let (reads, output) = notify_while_reading(
+            target.clone(),
             StateChangeSource::Worktree("/repo".into()),
-        ],
-    )
-    .await;
-
-    // Then: 開始時の 1 回に加えて、もう 1 回だけ取り直す
-    assert_eq!(reads.reads(), 3);
-    assert_eq!(output.updates.lock().len(), 2);
-    assert_eq!(reads.external(), 2);
+            changes,
+        )
+        .await;
+        // Then
+        assert_eq!(reads.reads(), 3);
+        assert_eq!(*output.updates.lock(), vec![target.clone(), target]);
+        assert_eq!(reads.external(), external);
+    }
 }
 
-#[tokio::test]
-async fn test_購読読取_初回失敗後も登録を残す() {
+#[tokio::test(start_paused = true)]
+async fn test_購読読取_初回失敗後も登録を残して回復と再失敗を配信する() {
     // Given
     let output = Arc::new(RecordingOutput::default());
     let reads = Arc::new(FailingReads {
@@ -514,83 +462,38 @@ async fn test_購読読取_初回失敗後も登録を残す() {
     // Then
     assert!(usecase.active_targets().contains(&target));
     assert_eq!(output.failures.lock().len(), 1);
-}
 
-#[tokio::test]
-async fn test_購読読取_初回失敗から回復した値を配信する() {
-    // Given
-    let output = Arc::new(RecordingOutput::default());
-    let reads = Arc::new(FailingReads {
-        fail_read: true.into(),
-        fail_refresh: false.into(),
-    });
-    let usecase = StateSubscriptionUsecase::new_with_output(
-        output.clone(),
-        crate::test_support::state_subscription::pending_read_driver(),
-    )
-    .with_reads(reads.clone(), None, vec![], String::new());
-    let target = SubscriptionTarget::TerminalStartupCommand;
-    usecase.open_client("client".into()).unwrap();
-    usecase
-        .start_subscription("client", &target, &FakeDelivery)
+    for (fail, expected) in [(false, (1, 1)), (true, (1, 2))] {
+        // When
+        reads
+            .fail_read
+            .store(fail, std::sync::atomic::Ordering::SeqCst);
+        usecase.notify(StateChangeSource::AppConfig);
+        // Then
+        let counts = || (output.updates.lock().len(), output.failures.lock().len());
+        let actual = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                let observed = counts();
+                if observed.0 + observed.1 >= expected.0 + expected.1 {
+                    break observed;
+                }
+                output.updated.notified().await;
+            }
+        })
         .await
-        .unwrap();
-    // When
-    reads
-        .fail_read
-        .store(false, std::sync::atomic::Ordering::SeqCst);
-    output.updated.notified().await;
-    usecase.notify(StateChangeSource::AppConfig);
-    tokio::time::timeout(std::time::Duration::from_secs(2), output.updated.notified())
-        .await
-        .unwrap();
+        .unwrap_or_else(|_| {
+            panic!(
+                "expected (updates, failures)={expected:?}, last={:?}",
+                counts()
+            )
+        });
+        assert_eq!(actual, expected);
+    }
     usecase.close_client("client");
-    // Then
-    assert_eq!(output.updates.lock().len(), 1);
 }
 
 #[tokio::test]
-async fn test_購読読取_回復後の再失敗を配信する() {
-    // Given
-    let output = Arc::new(RecordingOutput::default());
-    let reads = Arc::new(FailingReads {
-        fail_read: true.into(),
-        fail_refresh: false.into(),
-    });
-    let usecase = StateSubscriptionUsecase::new_with_output(
-        output.clone(),
-        crate::test_support::state_subscription::pending_read_driver(),
-    )
-    .with_reads(reads.clone(), None, vec![], String::new());
-    let target = SubscriptionTarget::TerminalStartupCommand;
-    usecase.open_client("client".into()).unwrap();
-    usecase
-        .start_subscription("client", &target, &FakeDelivery)
-        .await
-        .unwrap();
-    reads
-        .fail_read
-        .store(false, std::sync::atomic::Ordering::SeqCst);
-    output.updated.notified().await;
-    usecase.notify(StateChangeSource::AppConfig);
-    tokio::time::timeout(std::time::Duration::from_secs(2), output.updated.notified())
-        .await
-        .unwrap();
-    // When
-    reads
-        .fail_read
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    usecase.notify(StateChangeSource::AppConfig);
-    tokio::time::timeout(std::time::Duration::from_secs(2), output.updated.notified())
-        .await
-        .unwrap();
-    usecase.close_client("client");
-    // Then
-    assert_eq!(output.failures.lock().len(), 2);
-}
-
-#[tokio::test]
-async fn test_notion購読_同じ対象の2つ目の開始では取り直さない() {
+async fn test_notion購読_取得を共有し最後のclient終了でworkerを止める() {
     // Given
     let output = Arc::new(RecordingOutput::default());
     let reads = Arc::new(GatedReads::default());
@@ -619,9 +522,10 @@ async fn test_notion購読_同じ対象の2つ目の開始では取り直さな�
     assert_eq!(reads.reads(), 1);
     assert_eq!(*output.initial.lock(), vec![target]);
     assert_eq!(worker_count, 1);
+    assert_eq!(subscriptions.test_worker_count(), 0);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_notion購読_対象repoの設定変更で取り直す() {
     // Given
     let output = Arc::new(RecordingOutput::default());
@@ -641,44 +545,15 @@ async fn test_notion購読_対象repoの設定変更で取り直す() {
     subscriptions.notify(StateChangeSource::NotionConfig("/repo".into()));
     tokio::time::timeout(std::time::Duration::from_secs(2), reads.blocked.notified())
         .await
-        .unwrap();
+        .expect("2回目の読み取り開始を待機。開始通知は未受信");
     reads.release.notify_one();
     tokio::time::timeout(std::time::Duration::from_secs(2), output.updated.notified())
         .await
-        .unwrap();
+        .expect("配信待ちで期限切れ。最後の更新通知は未受信");
     subscriptions.close_client("a");
     // Then
     assert_eq!(reads.external(), 2);
     assert_eq!(*output.updates.lock(), vec![target]);
-}
-
-#[tokio::test]
-async fn test_notion購読_最後のclientが閉じたらworkerを止める() {
-    // Given
-    let reads = Arc::new(GatedReads::default());
-    let subscriptions = StateSubscriptionUsecase::new_with_output(
-        Arc::new(RecordingOutput::default()),
-        crate::test_support::state_subscription::pending_read_driver(),
-    )
-    .with_reads(reads, None, vec![], String::new());
-    let target = notion_target();
-    subscriptions.open_client("a".into()).unwrap();
-    subscriptions.open_client("b".into()).unwrap();
-    subscriptions
-        .start_subscription("a", &target, &FakeDelivery)
-        .await
-        .unwrap();
-    subscriptions
-        .start_subscription("b", &target, &FakeDelivery)
-        .await
-        .unwrap();
-    subscriptions.close_client("a");
-    let before = subscriptions.test_worker_count();
-    // When
-    subscriptions.close_client("b");
-    // Then
-    assert_eq!(before, 1);
-    assert_eq!(subscriptions.test_worker_count(), 0);
 }
 
 #[derive(Default)]
@@ -746,13 +621,15 @@ async fn test_notion購読_別のclientの開始が失敗しても購読中の�
     subscriptions.close_client("a");
     subscriptions.close_client("b");
     // Then
-    assert!(result.is_err());
+    assert!(
+        matches!(result.unwrap_err().source, StateReadFailure::Subscription(error) if *error == SubscriptionError::StreamEnded)
+    );
     assert!(retained);
     assert!(released.is_empty());
     assert_eq!(workers, 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_購読開始_初回取得のtaskが中断されても開始中の保有と結果を解放する() {
     // Given
     let target = notion_target();
@@ -774,7 +651,7 @@ async fn test_購読開始_初回取得のtaskが中断されても開始中の�
     });
     tokio::time::timeout(std::time::Duration::from_secs(2), reads.entered.notified())
         .await
-        .unwrap();
+        .expect("初回の外部情報取得を待機。開始通知は未受信");
     task.abort();
     let result = task.await;
     let retained = reads.retained.lock().contains(&target);
@@ -928,7 +805,7 @@ async fn test_購読共有_同じclientの片方を停止しても取得とworke
 }
 
 #[tokio::test]
-async fn test_購読連携_usecaseが配信開始と失敗時の読取停止を行う() {
+async fn test_購読連携_初期値の配信後に開始し停止と開始失敗で登録を戻す() {
     // Given
     struct Delivery {
         usecase: StateSubscriptionUsecase,
@@ -938,8 +815,9 @@ async fn test_購読連携_usecaseが配信開始と失敗時の読取停止を�
     }
     impl StateSubscriptionDelivery for Delivery {
         fn start(&self) -> Result<Option<usize>, StateReadError> {
-            assert!(!self.usecase.active_targets().is_empty());
-            assert_eq!(self.output.initial.lock().len(), 1);
+            let target = SubscriptionTarget::TerminalStartupCommand;
+            assert!(self.usecase.active_targets().contains(&target));
+            assert_eq!(*self.output.initial.lock(), vec![target]);
             self.calls.lock().push("start");
             if self.fail {
                 Err(StateReadError::from_error(SubscriptionError::UnknownTarget))
@@ -964,7 +842,7 @@ async fn test_購読連携_usecaseが配信開始と失敗時の読取停止を�
         let output = Arc::new(RecordingOutput::default());
         let usecase = StateSubscriptionUsecase::new_with_output(
             output.clone(),
-            crate::test_support::state_subscription::read_driver(),
+            crate::test_support::state_subscription::pending_read_driver(),
         )
         .with_reads(
             Arc::new(RecordingReads {
@@ -1261,7 +1139,7 @@ async fn test_監視対象読み取り失敗_reconcileから該当repositoryだ�
         .contains("root read failed"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_ファイル監視_読取中の失敗は張り直し成功まで解除しない() {
     use crate::domain::git::file_watcher::{FileWatchGateway, WatchChangeHandler};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -1354,12 +1232,12 @@ async fn test_ファイル監視_読取中の失敗は張り直し成功まで�
     // When
     tokio::time::timeout(std::time::Duration::from_secs(1), reads.started.notified())
         .await
-        .unwrap();
+        .expect("監視中の読み取り開始を待機。開始通知は未受信");
     files.callbacks.lock()[0].clone()(Err("runtime watch failed".into()));
     reads.release.notify_one();
     tokio::time::timeout(std::time::Duration::from_secs(1), pending)
         .await
-        .unwrap()
+        .expect("読み取り再開後の配信完了を待機。タスクは未完了")
         .unwrap();
     // Then
     assert_eq!(files.attempts.load(Ordering::SeqCst), 1);
@@ -1396,14 +1274,21 @@ async fn test_ファイル監視_読取中の失敗は張り直し成功まで�
     assert_eq!(files.attempts.load(Ordering::SeqCst), 3);
     assert_eq!(subscriptions.watches.lock().len(), 1);
     assert!(subscriptions.watch_failures.lock().is_empty());
-    assert_eq!(*output.updates.lock(), vec![source.clone(), target.clone()]);
-    assert_eq!(
-        *output.update_values.lock(),
-        vec![
-            StateValue::TerminalStartupCommand("source".into()),
-            StateValue::Workflows(vec![]),
-        ]
-    );
+    {
+        let targets = output.updates.lock();
+        let values = output.update_values.lock();
+        assert_eq!(targets.len(), 2);
+        assert_eq!(values.len(), 2);
+        for (expected, value) in [
+            (&source, StateValue::TerminalStartupCommand("source".into())),
+            (&target, StateValue::Workflows(vec![])),
+        ] {
+            assert!(targets
+                .iter()
+                .zip(values.iter())
+                .any(|(t, v)| t == expected && *v == value));
+        }
+    }
     // When
     files.callbacks.lock().last().unwrap().clone()(Err("runtime failed again".into()));
     subscriptions.stop("client", &source).unwrap();
@@ -1514,7 +1399,6 @@ async fn test_ファイル監視_稼働中の失敗を配信し張り直しで�
 fn test_ファイル監視_失敗と張り直しの配信順序を排他で保つ() {
     use crate::domain::git::file_watcher::{FileWatchGateway, WatchChangeHandler};
     use std::sync::mpsc;
-    use std::time::Duration;
 
     #[derive(Default)]
     struct Files(Mutex<Vec<WatchChangeHandler>>);
@@ -1537,7 +1421,9 @@ fn test_ファイル監視_失敗と張り直しの配信順序を排他で保�
             let gate = self.gate.lock().take();
             if let Some((started, release)) = gate {
                 started.send(()).unwrap();
-                release.recv_timeout(Duration::from_secs(5)).unwrap();
+                release
+                    .recv()
+                    .expect("record: channel disconnected before release");
             }
             self.publications.lock().push(failed);
             Ok(())
@@ -1606,6 +1492,7 @@ fn test_ファイル監視_失敗と張り直しの配信順序を排他で保�
         // When
         let first_subscriptions = subscriptions.clone();
         let first_callback = callback.clone();
+        let first_output = output.clone();
         let first = std::thread::spawn(move || {
             if failure_first {
                 first_callback(Err("runtime watch failed".into()));
@@ -1618,8 +1505,11 @@ fn test_ファイル監視_失敗と張り直しの配信順序を排他で保�
                     )
                     .unwrap();
             }
+            drop(first_output.gate.lock().take());
         });
-        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        started_rx
+            .recv()
+            .expect("publish: channel disconnected before started_rx");
         let excluded = subscriptions.watch_failures.try_lock().is_none();
         let (attempted, attempted_rx) = mpsc::channel();
         let second_subscriptions = subscriptions.clone();
@@ -1644,7 +1534,9 @@ fn test_ファイル監視_失敗と張り直しの配信順序を排他で保�
                 callback(Err("runtime watch failed".into()));
             }
         });
-        attempted_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        attempted_rx
+            .recv()
+            .expect("publish: channel disconnected before attempted_rx");
         release.send(()).unwrap();
         first.join().unwrap();
         second.join().unwrap();
@@ -1698,7 +1590,7 @@ async fn test_実行概要購読_失敗中だけ定期再取得し配信成功�
         .start_subscription("client", &target, &FakeDelivery)
         .await
         .unwrap();
-    let worker = workers.recv().await.unwrap();
+    let worker = workers.try_recv().unwrap();
     let mut changes = usecase.changes.subscribe();
     assert_eq!(output.failures.lock().len(), 1);
     // When / Then
@@ -1813,7 +1705,7 @@ async fn test_実行概要購読_部分失敗も定期再取得し全件回復�
         .start_subscription("client", &target, &FakeDelivery)
         .await
         .unwrap();
-    let worker = workers.recv().await.unwrap();
+    let worker = workers.try_recv().unwrap();
     let mut changes = usecase.changes.subscribe();
     // When / Then
     assert!(
@@ -1837,7 +1729,7 @@ async fn test_実行概要購読_部分失敗も定期再取得し全件回復�
     usecase.close_client("client");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_notion購読_初回取得中にclientが閉じたら開始の対象だけ解放する() {
     // Given
     let reads = Arc::new(RetainingReads::default());
@@ -1868,7 +1760,7 @@ async fn test_notion購読_初回取得中にclientが閉じたら開始の対�
     });
     tokio::time::timeout(std::time::Duration::from_secs(2), reads.entered.notified())
         .await
-        .unwrap();
+        .expect("初回の外部情報取得を待機。開始通知は未受信");
     subscriptions.close_client("client");
     reads.resume.notify_one();
     let result = task.await.unwrap();
@@ -1946,7 +1838,7 @@ fn session_subscriptions(
     )
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_session購読_登録失敗で取り消し登録できたら試みを走らせる() {
     // Given
     let output = Arc::new(RecordingOutput::default());
@@ -1962,7 +1854,9 @@ async fn test_session購読_登録失敗で取り消し登録できたら試み�
         .start_subscription("a", &target, &FakeDelivery)
         .await;
     // Then
-    assert!(failed.is_err());
+    assert!(
+        matches!(failed.unwrap_err().source, StateReadFailure::Subscription(error) if *error == SubscriptionError::EncodingFailed)
+    );
     assert_eq!(
         openings.access("agent", AgentSessionAvailability::Paused),
         AgentSessionAccess::Unopened
@@ -1979,7 +1873,7 @@ async fn test_session購読_登録失敗で取り消し登録できたら試み�
         .unwrap();
     let change = tokio::time::timeout(std::time::Duration::from_secs(2), changes.recv())
         .await
-        .unwrap()
+        .expect("セッションを開く試みの結果を待機。変更通知は未受信")
         .unwrap();
     // Then
     assert!(matches!(change, StateChangeSource::SessionOpening(id) if id == "agent"));
@@ -2159,7 +2053,9 @@ async fn test_session購読_合流の配信開始に失敗したら合流分だ�
         gate.release.notify_one();
         let result = join.await;
         // Then
-        assert!(result.is_err());
+        assert!(
+            matches!(result.unwrap_err().source, StateReadFailure::Subscription(error) if *error == SubscriptionError::UnknownTarget)
+        );
         if stop_first {
             assert_eq!(before_failure, 1);
             assert_eq!(*delivery.0.lock(), ["claim", "finish", "start", "claim"]);
@@ -2261,13 +2157,15 @@ async fn test_層の初回読取失敗_登録を確認できなければ購読�
             .start_subscription("client", &target, &FakeDelivery)
             .await;
         // Then
-        assert!(result.is_err());
+        assert!(
+            matches!(result.unwrap_err().source, StateReadFailure::Subscription(error) if *error == SubscriptionError::UnknownTarget)
+        );
         assert_eq!(files.next.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert!(!usecase.active_targets().contains(&target));
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_層の初回読取失敗_登録済みなら同じ層の変更で回復した値を配信する() {
     // Given
     struct Reads(std::sync::atomic::AtomicBool);
@@ -2307,7 +2205,7 @@ async fn test_層の初回読取失敗_登録済みなら同じ層の変更で�
     usecase.notify(StateChangeSource::RepositoryLayer("/wt".into()));
     tokio::time::timeout(std::time::Duration::from_secs(2), output.updated.notified())
         .await
-        .unwrap();
+        .expect("配信待ちで期限切れ。最後の更新通知は未受信");
     // Then
     assert!(
         matches!(output.update_values.lock().last(), Some(StateValue::WorkflowNames(names)) if names == &["flow"])

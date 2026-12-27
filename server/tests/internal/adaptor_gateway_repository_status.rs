@@ -46,7 +46,7 @@ pub(crate) mod status_gateway_tests {
     use std::path::Path;
 
     #[test]
-    pub fn test_状態取得_未追跡ファイル() {
+    pub fn test_状態取得_未追跡からステージ済みとコミット後の変更を区別する() {
         let (dir, repo) = create_test_repo();
         create_initial_commit(&repo);
         fs::write(dir.path().join("new_file.txt"), "hello").unwrap();
@@ -56,6 +56,21 @@ pub(crate) mod status_gateway_tests {
         assert_eq!(result[0].path, "new_file.txt");
         assert_eq!(result[0].worktree_status, "new");
         assert_eq!(result[0].index_status, "none");
+
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new("new_file.txt")).unwrap();
+        index.write().unwrap();
+        let result = get_git_status(dir.path().to_str().unwrap()).unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].path, "new_file.txt");
+        assert_eq!(result[0].index_status, "new");
+
+        add_and_commit(&repo, "new_file.txt", "hello", "add file");
+        fs::write(dir.path().join("new_file.txt"), "modified content").unwrap();
+        let result = get_git_status(dir.path().to_str().unwrap()).unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].path, "new_file.txt");
+        assert_eq!(result[0].worktree_status, "modified");
     }
 
     #[test]
@@ -99,36 +114,6 @@ pub(crate) mod status_gateway_tests {
     }
 
     #[test]
-    pub fn test_状態取得_ステージ済み() {
-        let (dir, repo) = create_test_repo();
-        create_initial_commit(&repo);
-
-        fs::write(dir.path().join("staged.txt"), "content").unwrap();
-        let mut index = repo.index().unwrap();
-        index.add_path(Path::new("staged.txt")).unwrap();
-        index.write().unwrap();
-
-        let result = get_git_status(dir.path().to_str().unwrap()).unwrap();
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].path, "staged.txt");
-        assert_eq!(result[0].index_status, "new");
-    }
-
-    #[test]
-    pub fn test_状態取得_変更済み() {
-        let (dir, repo) = create_test_repo();
-        create_initial_commit(&repo);
-        add_and_commit(&repo, "file.txt", "original", "add file");
-
-        fs::write(dir.path().join("file.txt"), "modified content").unwrap();
-
-        let result = get_git_status(dir.path().to_str().unwrap()).unwrap();
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].path, "file.txt");
-        assert_eq!(result[0].worktree_status, "modified");
-    }
-
-    #[test]
     pub fn test_状態取得_空リポジトリ() {
         let (dir, _repo) = create_test_repo();
 
@@ -141,17 +126,12 @@ pub(crate) mod status_gateway_tests {
         let (dir, repo) = create_test_repo();
         create_initial_commit(&repo);
 
-        fs::write(dir.path().join(".gitignore"), "ignored.txt\nbuild/\n").unwrap();
-        let mut index = repo.index().unwrap();
-        index.add_path(Path::new(".gitignore")).unwrap();
-        index.write().unwrap();
-        let sig = git2::Signature::now("Test User", "test@example.com").unwrap();
-        let tree_id = index.write_tree().unwrap();
-        let tree = repo.find_tree(tree_id).unwrap();
-        let parent = repo.head().unwrap().peel_to_commit().unwrap();
-        repo.commit(Some("HEAD"), &sig, &sig, "add gitignore", &tree, &[&parent])
-            .unwrap();
-
+        add_and_commit(
+            &repo,
+            ".gitignore",
+            "ignored.txt\nbuild/\n",
+            "add gitignore",
+        );
         fs::write(dir.path().join("ignored.txt"), "should be ignored").unwrap();
         fs::create_dir(dir.path().join("build")).unwrap();
         fs::write(dir.path().join("build").join("output.js"), "built").unwrap();

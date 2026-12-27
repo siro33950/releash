@@ -29,10 +29,6 @@ pub fn command_error(
     }
 }
 
-#[cfg(test)]
-#[path = "connect_test.rs"]
-pub(crate) mod connect_tests;
-
 pub trait ConnectFailure {
     fn connect_code(&self) -> connectrpc::ErrorCode;
 }
@@ -758,3 +754,7 @@ impl ConnectFailure for crate::domain::git_host::PrCommentError {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "connect_test.rs"]
+pub(crate) mod connect_tests;

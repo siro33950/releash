@@ -367,8 +367,6 @@ struct LifecycleTerminal {
     first_spawn_release: Mutex<Option<mpsc::Receiver<()>>>,
     first_stop_entered: Mutex<Option<mpsc::Sender<()>>>,
     first_stop_release: Mutex<Option<mpsc::Receiver<()>>>,
-    first_delete_entered: Mutex<Option<mpsc::Sender<()>>>,
-    first_delete_release: Mutex<Option<mpsc::Receiver<()>>>,
     stops: Mutex<Vec<TerminalSurfaceOwner>>,
     deletes: Mutex<Vec<TerminalSurfaceOwner>>,
 }
@@ -454,8 +452,6 @@ impl LifecycleTerminal {
             first_spawn_release: Mutex::new(None),
             first_stop_entered: Mutex::new(None),
             first_stop_release: Mutex::new(None),
-            first_delete_entered: Mutex::new(None),
-            first_delete_release: Mutex::new(None),
             stops: Mutex::new(Vec::new()),
             deletes: Mutex::new(Vec::new()),
         }
@@ -481,7 +477,9 @@ impl ProviderAgentTerminalGateway for LifecycleTerminal {
                 sender.send(()).unwrap();
             }
             if let Some(receiver) = self.first_spawn_release.lock().unwrap().take() {
-                receiver.recv_timeout(Duration::from_secs(1)).unwrap();
+                receiver
+                    .recv_timeout(Duration::from_secs(1))
+                    .expect("端末起動の再開を待機中。起動開始を通知済み、再開通知は未受信");
             }
         }
         if *self.fail_spawn.lock().unwrap() {
@@ -513,7 +511,9 @@ impl ProviderAgentTerminalGateway for LifecycleTerminal {
             sender.send(()).unwrap();
         }
         if let Some(receiver) = self.first_stop_release.lock().unwrap().take() {
-            receiver.recv_timeout(Duration::from_secs(1)).unwrap();
+            receiver
+                .recv_timeout(Duration::from_secs(1))
+                .expect("端末停止の再開を待機中。停止開始を通知済み、再開通知は未受信");
         }
         self.stops.lock().unwrap().push(owner.clone());
         if *self.fail_stop.lock().unwrap() {
@@ -532,12 +532,6 @@ impl ProviderAgentTerminalGateway for LifecycleTerminal {
         &self,
         owner: &TerminalSurfaceOwner,
     ) -> Result<(), ProviderAgentTerminalGatewayError> {
-        if let Some(sender) = self.first_delete_entered.lock().unwrap().take() {
-            sender.send(()).unwrap();
-        }
-        if let Some(receiver) = self.first_delete_release.lock().unwrap().take() {
-            receiver.recv_timeout(Duration::from_secs(1)).unwrap();
-        }
         self.deletes.lock().unwrap().push(owner.clone());
         *self.presence.lock().unwrap() = ManagedPtyPresence::ConfirmedAbsent;
         Ok(())
@@ -910,7 +904,7 @@ async fn assert_paused_activity(
 }
 
 #[tokio::test]
-pub async fn test_agent_session活動観測と停止は到着順に従い停止後のworkingを拒否する() {
+pub async fn test_活動観測と停止_到着順に従い停止後のworkingを拒否する() {
     // Given: 停止経路が活動観測より先に確定した AgentSession
     let stop_first = setup_activity_stop_exclusion("stop-first").await;
     stop_activity_fixture(&stop_first, "stop-first").await;
@@ -962,7 +956,7 @@ pub async fn test_agent_session活動観測と停止は到着順に従い停止�
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-pub async fn test_agent_session活動観測と停止_operation_lockが受理とbinding解放を直列化する() {
+pub async fn test_活動観測と停止_operation_lockが受理とbinding解放を直列化する() {
     // Given: 停止処理が operation lock を保持したまま terminal 停止へ到達している
     let receive_events = Arc::new(CoordinatedLifecycleEvents::default());
     let receive_fixture = Arc::new(
@@ -990,25 +984,18 @@ pub async fn test_agent_session活動観測と停止_operation_lockが受理とb
     });
     stop_entered_receiver
         .recv_timeout(Duration::from_secs(1))
-        .unwrap();
-    let activity = tokio::spawn({
-        let fixture = receive_fixture.clone();
-        async move {
-            observe_working_with_transcript(&fixture, Some("transcript-receive-lock".to_string()))
-                .await
-        }
-    });
-
-    // When: 後着の活動観測が停止側の operation lock を待つ
-    let lifecycle_received_before_stop = tokio::time::timeout(
-        Duration::from_millis(100),
-        receive_events.transcript_associated.notified(),
-    )
-    .await
-    .is_ok();
+        .expect("端末停止の開始を待機中。開始通知は未受信");
+    // When
+    let activity =
+        observe_working_with_transcript(&receive_fixture, Some("transcript-receive-lock".into()));
+    tokio::pin!(activity);
+    let activity_pending = futures_util::poll!(&mut activity).is_pending();
+    let lifecycle_received_before_stop =
+        futures_util::poll!(Box::pin(receive_events.transcript_associated.notified())).is_ready();
     stop_release_sender.send(()).unwrap();
     stop.await.unwrap();
-    let activity_result = activity.await.unwrap();
+    assert!(activity_pending, "停止中に活動観測が完了した");
+    let activity_result = activity.await;
 
     // Then: lifecycle 受理も停止確定後となり、解放済み binding として拒否される
     assert!(
@@ -1046,27 +1033,23 @@ pub async fn test_agent_session活動観測と停止_operation_lockが受理とb
         release_events.binding_expired_entered.notified(),
     )
     .await
-    .unwrap();
+    .expect("紐付け解放の記録開始を待機中。記録開始の通知は未受信");
 
     // When: binding 解放の完了前に同じ AgentSession の operation lock を取得する
-    let operation = tokio::time::timeout(
-        Duration::from_millis(100),
+    let operation_was_available = futures_util::poll!(Box::pin(
         release_fixture
             .context
             .sessions
-            .lock_operation(&release_fixture.agent_session_id),
-    )
-    .await;
-    let operation_was_available = operation.is_ok();
-    drop(operation);
-    let activity = tokio::spawn({
-        let fixture = release_fixture.clone();
-        async move { observe_working(&fixture).await }
-    });
-    tokio::task::yield_now().await;
+            .lock_operation(&release_fixture.agent_session_id)
+    ))
+    .is_ready();
+    let activity = observe_working(&release_fixture);
+    tokio::pin!(activity);
+    let activity_pending = futures_util::poll!(&mut activity).is_pending();
     release_events.release_binding_expired();
     stop.await.unwrap();
-    let activity_result = activity.await.unwrap();
+    assert!(activity_pending, "停止中に活動観測が完了した");
+    let activity_result = activity.await;
 
     // Then: binding 解放まで lock は保持され、活動観測は停止後に拒否される
     assert!(
@@ -1090,6 +1073,7 @@ pub async fn test_agent_session活動観測と停止_operation_lockが受理とb
 
 #[tokio::test]
 pub async fn test_workflow所有agent_session停止_checkpointとprovider参照を保持してresumeできる() {
+    // Given
     let LifecycleTestContext {
         _directory,
         store,
@@ -1160,6 +1144,7 @@ pub async fn test_workflow所有agent_session停止_checkpointとprovider参照�
     );
     assert!(launches.launches.lock().unwrap().is_empty());
 
+    // When
     lifecycle
         .stop_for_terminal_execution_tree_node_preserving_checkpoint(
             "workflow-agent",
@@ -1169,6 +1154,7 @@ pub async fn test_workflow所有agent_session停止_checkpointとprovider参照�
         .await
         .unwrap();
 
+    // Then
     let stopped = sessions.find("workflow-agent").await.unwrap().unwrap();
     assert_eq!(stopped.session().lifecycle(), AgentSessionLifecycle::Paused);
     assert_eq!(stopped.session().provider_session_id(), Some("provider-1"));
@@ -1216,7 +1202,8 @@ pub async fn test_workflow所有agent_session停止_checkpointとprovider参照�
 }
 
 #[tokio::test]
-pub async fn test_archived_agent_sessionのensure_provider_runningは起動せず拒否する() {
+pub async fn test_アーカイブ済み会話_ensure_provider_runningは起動せず拒否する() {
+    // Given
     let LifecycleTestContext {
         _directory,
         store,
@@ -1257,6 +1244,7 @@ pub async fn test_archived_agent_sessionのensure_provider_runningは起動せ�
         AgentSessionLifecycle::Archived
     );
 
+    // When
     let error = lifecycle
         .ensure_provider_running(
             "archived-agent",
@@ -1268,12 +1256,14 @@ pub async fn test_archived_agent_sessionのensure_provider_runningは起動せ�
         .await
         .unwrap_err();
 
+    // Then
     assert_eq!(error, AgentSessionLifecycleUsecaseError::InvalidOperation);
     assert!(launches.launches.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
 pub async fn test_session起動木node終端停止_checkpoint保持とlaunch資源解放まで行う() {
+    // Given
     let LifecycleTestContext {
         _directory,
         sessions,
@@ -1313,6 +1303,7 @@ pub async fn test_session起動木node終端停止_checkpoint保持とlaunch資�
         .await
         .unwrap();
 
+    // When
     lifecycle
         .stop_for_terminal_execution_tree_node_preserving_checkpoint(
             "standalone-agent",
@@ -1322,6 +1313,7 @@ pub async fn test_session起動木node終端停止_checkpoint保持とlaunch資�
         .await
         .unwrap();
 
+    // Then
     let stopped = sessions.find("standalone-agent").await.unwrap().unwrap();
     assert_eq!(stopped.session().lifecycle(), AgentSessionLifecycle::Paused);
     assert_eq!(
@@ -1350,6 +1342,7 @@ pub async fn test_session起動木node終端停止_checkpoint保持とlaunch資�
 
 #[tokio::test]
 pub async fn test_workflow所有agent_session停止_provider未確定でもgcせずpausedで保持する() {
+    // Given
     let LifecycleTestContext {
         _directory,
         store,
@@ -1385,6 +1378,7 @@ pub async fn test_workflow所有agent_session停止_provider未確定でもgcせ
         .await
         .unwrap();
 
+    // When
     lifecycle
         .stop_for_terminal_execution_tree_node_preserving_checkpoint(
             "workflow-agent-unknown",
@@ -1394,6 +1388,7 @@ pub async fn test_workflow所有agent_session停止_provider未確定でもgcせ
         .await
         .unwrap();
 
+    // Then
     assert_eq!(
         lifecycle
             .open("workflow-agent-unknown", "open-workflow-agent-unknown")
@@ -1427,6 +1422,7 @@ pub async fn test_workflow所有agent_session停止_provider未確定でもgcせ
 
 #[tokio::test]
 pub async fn test_実行木node終端停止_node不一致と停止失敗ではsettleしない() {
+    // Given
     let LifecycleTestContext {
         _directory,
         store,
@@ -1474,6 +1470,7 @@ pub async fn test_実行木node終端停止_node不一致と停止失敗ではse
         .await
         .unwrap();
 
+    // When
     assert_eq!(
         lifecycle
             .stop_for_terminal_execution_tree_node_preserving_checkpoint(
@@ -1496,6 +1493,7 @@ pub async fn test_実行木node終端停止_node不一致と停止失敗ではse
             .unwrap_err(),
         releashd::test_support::integration::sessions::AgentSessionLifecycleUsecaseError::InvalidOperation
     );
+    // Then
     assert!(terminal.stops.lock().unwrap().is_empty());
 
     *terminal.fail_stop.lock().unwrap() = true;
@@ -1531,7 +1529,8 @@ pub async fn test_実行木node終端停止_node不一致と停止失敗ではse
 }
 
 #[tokio::test]
-pub async fn test_agent_session_lifecycle_exit_resume_archive_restore_deleteを接続する() {
+pub async fn test_会話操作_lifecycle_exit_resume_archive_restore_deleteを接続する() {
+    // Given
     let LifecycleTestContext {
         _directory,
         store,
@@ -1559,10 +1558,12 @@ pub async fn test_agent_session_lifecycle_exit_resume_archive_restore_deleteを�
         .unwrap();
 
     *terminal.presence.lock().unwrap() = ManagedPtyPresence::ConfirmedAbsent;
+    // When
     lifecycle
         .observe_process_exit("agent-1", 1, Some(0), "exit-1")
         .await
         .unwrap();
+    // Then
     assert_eq!(
         sessions
             .find("agent-1")
@@ -1658,7 +1659,8 @@ pub async fn test_agent_session_lifecycle_exit_resume_archive_restore_deleteを�
 }
 
 #[tokio::test]
-pub async fn test_agent_session_lifecycle_unknown_idのprocess_exitをgcする() {
+pub async fn test_会話操作_lifecycle_unknown_idのprocess_exitをgcする() {
+    // Given
     let LifecycleTestContext {
         _directory,
         sessions,
@@ -1698,11 +1700,13 @@ pub async fn test_agent_session_lifecycle_unknown_idのprocess_exitをgcする()
         .unwrap();
     *terminal.presence.lock().unwrap() = ManagedPtyPresence::ConfirmedAbsent;
 
+    // When
     lifecycle
         .observe_process_exit("agent-gc", 1, Some(0), "exit-gc")
         .await
         .unwrap();
 
+    // Then
     assert!(sessions.find("agent-gc").await.unwrap().is_none());
     assert_eq!(terminal.deletes.lock().unwrap().len(), 1);
     assert_eq!(launches.cleanups.lock().unwrap().as_slice(), &["agent-gc"]);
@@ -1715,7 +1719,8 @@ pub async fn test_agent_session_lifecycle_unknown_idのprocess_exitをgcする()
 }
 
 #[tokio::test]
-pub async fn test_agent_session_open_liveと生死不明では既存状態を破壊しない() {
+pub async fn test_会話操作_open_liveと生死不明では既存状態を破壊しない() {
+    // Given
     let LifecycleTestContext {
         _directory,
         sessions,
@@ -1736,6 +1741,7 @@ pub async fn test_agent_session_open_liveと生死不明では既存状態を破
         .await
         .unwrap();
 
+    // When
     assert_eq!(
         lifecycle.open("agent-open", "open-live").await.unwrap(),
         AgentSessionOpenOutcome::Attached
@@ -1745,13 +1751,15 @@ pub async fn test_agent_session_open_liveと生死不明では既存状態を破
         lifecycle.open("agent-open", "open-unknown").await,
         Err(AgentSessionOpenFailure::Indeterminate)
     );
+    // Then
     assert!(sessions.find("agent-open").await.unwrap().is_some());
     assert!(launches.launches.lock().unwrap().is_empty());
     assert!(terminal.deletes.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
-pub async fn test_agent_session_open_known_idの再開失敗はlifecycleを変更しない() {
+pub async fn test_会話操作_open_known_idの再開失敗はlifecycleを変更しない() {
+    // Given
     let LifecycleTestContext {
         _directory,
         sessions,
@@ -1778,6 +1786,7 @@ pub async fn test_agent_session_open_known_idの再開失敗はlifecycleを変�
     *terminal.presence.lock().unwrap() = ManagedPtyPresence::ConfirmedAbsent;
     *terminal.fail_spawn.lock().unwrap() = true;
 
+    // When
     assert_eq!(
         lifecycle.open("agent-known", "open-known").await,
         Err(AgentSessionOpenFailure::Procedure(AgentSessionLifecycleUsecaseError::Terminal(
@@ -1789,6 +1798,7 @@ pub async fn test_agent_session_open_known_idの再開失敗はlifecycleを変�
             )
         ))
     ));
+    // Then
     assert_eq!(
         sessions
             .find("agent-known")
@@ -1807,7 +1817,8 @@ pub async fn test_agent_session_open_known_idの再開失敗はlifecycleを変�
 }
 
 #[tokio::test]
-pub async fn test_agent_session_open_pausedは同じ会話を再開しunknown_idはgcする() {
+pub async fn test_会話操作_open_pausedは同じ会話を再開しunknown_idはgcする() {
+    // Given
     let LifecycleTestContext {
         _directory,
         sessions,
@@ -1837,10 +1848,12 @@ pub async fn test_agent_session_open_pausedは同じ会話を再開しunknown_id
         .await
         .unwrap();
 
+    // When
     assert_eq!(
         lifecycle.open("agent-paused", "open-paused").await.unwrap(),
         AgentSessionOpenOutcome::Resumed
     );
+    // Then
     assert_eq!(
         launches.launches.lock().unwrap().as_slice(),
         &[
@@ -1869,7 +1882,8 @@ pub async fn test_agent_session_open_pausedは同じ会話を再開しunknown_id
 }
 
 #[tokio::test]
-pub async fn test_agent_session_gc再照合は確定不在かつunknown_idだけを削除する() {
+pub async fn test_会話操作_gc再照合は確定不在かつunknown_idだけを削除する() {
+    // Given
     let LifecycleTestContext {
         _directory,
         sessions,
@@ -1890,6 +1904,7 @@ pub async fn test_agent_session_gc再照合は確定不在かつunknown_idだけ
         .unwrap();
 
     *terminal.presence.lock().unwrap() = ManagedPtyPresence::Unknown;
+    // When
     assert_eq!(
         lifecycle
             .reconcile_garbage_collection("agent-reconcile", "reconcile-unknown")
@@ -1897,6 +1912,7 @@ pub async fn test_agent_session_gc再照合は確定不在かつunknown_idだけ
             .unwrap(),
         releashd::test_support::integration::sessions::AgentSessionGarbageCollectionOutcome::Retained
     );
+    // Then
     assert!(sessions.find("agent-reconcile").await.unwrap().is_some());
 
     *terminal.presence.lock().unwrap() = ManagedPtyPresence::ConfirmedAbsent;
@@ -1911,7 +1927,8 @@ pub async fn test_agent_session_gc再照合は確定不在かつunknown_idだけ
 }
 
 #[tokio::test]
-pub async fn test_agent_session_resume_codexでも既知の配送失敗がなければ警告しない() {
+pub async fn test_会話操作_resume_codexでも既知の配送失敗がなければ警告しない() {
+    // Given
     let LifecycleTestContext {
         _directory,
         sessions,
@@ -1941,6 +1958,7 @@ pub async fn test_agent_session_resume_codexでも既知の配送失敗がなけ
         .await
         .unwrap();
 
+    // When
     assert_eq!(
         lifecycle
             .ensure_provider_running("agent-hook", "agent-hook", 24, 80, "resume-hook")
@@ -1948,11 +1966,13 @@ pub async fn test_agent_session_resume_codexでも既知の配送失敗がなけ
             .unwrap(),
         AgentSessionOpenOutcome::Resumed
     );
+    // Then
     assert!(hook_health.warnings().await.unwrap().is_empty());
 }
 
 #[tokio::test]
-pub async fn test_agent_session_resume_spawn失敗時は未起動launchのhook警告を残さない() {
+pub async fn test_会話操作_resume_spawn失敗時は未起動launchのhook警告を残さない() {
+    // Given
     let LifecycleTestContext {
         _directory,
         sessions,
@@ -1997,6 +2017,7 @@ pub async fn test_agent_session_resume_spawn失敗時は未起動launchのhook�
     );
     *terminal.fail_spawn.lock().unwrap() = true;
 
+    // When
     assert_eq!(
         lifecycle
             .ensure_provider_running("agent-hook-spawn-failure", "agent-hook-spawn-failure", 24, 80,
@@ -2013,11 +2034,13 @@ pub async fn test_agent_session_resume_spawn失敗時は未起動launchのhook�
             )
         ),
     );
+    // Then
     assert!(hook_health.warnings().await.unwrap().is_empty());
 }
 
 #[tokio::test]
-pub async fn test_agent_session_resume状態保存失敗時は起動済みprocessを停止する() {
+pub async fn test_会話操作_resume状態保存失敗時は起動済みprocessを停止する() {
+    // Given
     let directory = tempfile::tempdir().unwrap();
     let store = LocalEventStore::open(LocalEventStoreConfig::production(
         directory.path().to_path_buf(),
@@ -2086,6 +2109,7 @@ pub async fn test_agent_session_resume状態保存失敗時は起動済みproces
         Arc::new(RepositoryIsolatedWorktreeGateway),
     );
 
+    // When
     assert_eq!(
         lifecycle
             .ensure_provider_running("agent-save-failure", "agent-save-failure", 24, 80, "resume-save-failure")
@@ -2093,6 +2117,7 @@ pub async fn test_agent_session_resume状態保存失敗時は起動済みproces
             .unwrap_err(),
         releashd::test_support::integration::sessions::AgentSessionLifecycleUsecaseError::StorageUnavailable
     );
+    // Then
     assert_eq!(
         *terminal.presence.lock().unwrap(),
         ManagedPtyPresence::ConfirmedAbsent
@@ -2105,7 +2130,8 @@ pub async fn test_agent_session_resume状態保存失敗時は起動済みproces
 }
 
 #[tokio::test]
-pub async fn test_agent_session_resume_残存bindingを解放して単一launchにする() {
+pub async fn test_会話操作_resume_残存bindingを解放して単一launchにする() {
+    // Given
     let LifecycleTestContext {
         _directory,
         sessions,
@@ -2146,6 +2172,7 @@ pub async fn test_agent_session_resume_残存bindingを解放して単一launch�
         .await
         .unwrap();
 
+    // When
     assert_eq!(
         lifecycle
             .ensure_provider_running(
@@ -2159,6 +2186,7 @@ pub async fn test_agent_session_resume_残存bindingを解放して単一launch�
             .unwrap(),
         AgentSessionOpenOutcome::Resumed
     );
+    // Then
     let active = provider_lifecycle
         .active_launch_id(ProviderKind::Claude, &scope)
         .await
@@ -2168,7 +2196,8 @@ pub async fn test_agent_session_resume_残存bindingを解放して単一launch�
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-pub async fn test_agent_session_resume_同一sessionへの並行要求はptyを一度だけ起動する() {
+pub async fn test_会話操作_resume_同一sessionへの並行要求はptyを一度だけ起動する() {
+    // Given
     let directory = tempfile::tempdir().unwrap();
     let store = LocalEventStore::open(LocalEventStoreConfig::production(
         directory.path().to_path_buf(),
@@ -2241,6 +2270,7 @@ pub async fn test_agent_session_resume_同一sessionへの並行要求はptyを�
         Arc::new(RepositoryIsolatedWorktreeGateway),
     ));
 
+    // When
     let first = tokio::spawn({
         let lifecycle = lifecycle.clone();
         async move {
@@ -2257,25 +2287,24 @@ pub async fn test_agent_session_resume_同一sessionへの並行要求はptyを�
     });
     entered_receiver
         .recv_timeout(Duration::from_secs(1))
-        .unwrap();
-    let second = tokio::spawn({
-        let lifecycle = lifecycle.clone();
-        async move {
-            lifecycle
-                .ensure_provider_running(
-                    "agent-concurrent-resume",
-                    "agent-concurrent-resume",
-                    24,
-                    80,
-                    "resume-concurrent-2",
-                )
-                .await
-        }
-    });
-    tokio::time::sleep(Duration::from_millis(50)).await;
+        .expect("端末起動の開始を待機中。開始通知は未受信");
+    let second = lifecycle.ensure_provider_running(
+        "agent-concurrent-resume",
+        "agent-concurrent-resume",
+        24,
+        80,
+        "resume-concurrent-2",
+    );
+    tokio::pin!(second);
+    let pending = futures_util::poll!(&mut second).is_pending();
     release_sender.send(()).unwrap();
+    // Then
+    assert!(
+        pending,
+        "second completed before the blocked launch was released"
+    );
 
-    let outcomes = [first.await.unwrap(), second.await.unwrap()];
+    let outcomes = [first.await.unwrap(), second.await];
     assert_eq!(
         outcomes
             .iter()
@@ -2295,7 +2324,8 @@ pub async fn test_agent_session_resume_同一sessionへの並行要求はptyを�
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-pub async fn test_agent_session_open_同一sessionへの並行要求は一度だけ自動resumeする() {
+pub async fn test_会話操作_open_同一sessionへの並行要求は一度だけ自動resumeする() {
+    // Given
     let directory = tempfile::tempdir().unwrap();
     let store = LocalEventStore::open(LocalEventStoreConfig::production(
         directory.path().to_path_buf(),
@@ -2358,6 +2388,7 @@ pub async fn test_agent_session_open_同一sessionへの並行要求は一度だ
         Arc::new(RepositoryIsolatedWorktreeGateway),
     ));
 
+    // When
     let first = tokio::spawn({
         let lifecycle = lifecycle.clone();
         async move {
@@ -2368,22 +2399,18 @@ pub async fn test_agent_session_open_同一sessionへの並行要求は一度だ
     });
     entered_receiver
         .recv_timeout(Duration::from_secs(1))
-        .unwrap();
-    let second = tokio::spawn({
-        let lifecycle = lifecycle.clone();
-        async move {
-            lifecycle
-                .open("agent-concurrent-open", "open-concurrent-2")
-                .await
-        }
-    });
-    tokio::time::sleep(Duration::from_millis(50)).await;
+        .expect("端末起動の開始を待機中。開始通知は未受信");
+    let second = lifecycle.open("agent-concurrent-open", "open-concurrent-2");
+    tokio::pin!(second);
+    let pending = futures_util::poll!(&mut second).is_pending();
     release_sender.send(()).unwrap();
+    // Then
+    assert!(
+        pending,
+        "second completed before the blocked launch was released"
+    );
 
-    let outcomes = [
-        first.await.unwrap().unwrap(),
-        second.await.unwrap().unwrap(),
-    ];
+    let outcomes = [first.await.unwrap().unwrap(), second.await.unwrap()];
     assert!(outcomes.contains(&AgentSessionOpenOutcome::Resumed));
     assert!(outcomes.contains(&AgentSessionOpenOutcome::Attached));
     assert_eq!(*terminal.spawn_count.lock().unwrap(), 1);
@@ -2391,7 +2418,8 @@ pub async fn test_agent_session_open_同一sessionへの並行要求は一度だ
 }
 
 #[tokio::test]
-pub async fn test_agent_session_restoreはprocessを起動せずpausedになり手動resumeできる() {
+pub async fn test_会話操作_restoreはprocessを起動せずpausedになり手動resumeできる() {
+    // Given
     let context = setup();
     context
         .sessions
@@ -2430,11 +2458,13 @@ pub async fn test_agent_session_restoreはprocessを起動せずpausedになり�
         assert_eq!(*context.terminal.spawn_count.lock().unwrap(), 0);
     }
     *context.terminal.fail_spawn.lock().unwrap() = true;
+    // When
     let selected = context
         .lifecycle
         .restore_selection("restore-agent", 24, 80, "restore")
         .await
         .unwrap();
+    // Then
     assert_eq!(selected.0, "restore-agent");
     assert_eq!(selected.1.id, "restore-agent");
     assert_eq!(*context.terminal.spawn_count.lock().unwrap(), 0);
@@ -2468,7 +2498,8 @@ pub async fn test_agent_session_restoreはprocessを起動せずpausedになり�
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-pub async fn test_agent_session_exit_open待機中に旧世代になったexitを反映しない() {
+pub async fn test_会話操作_exit_open待機中に旧世代になったexitを反映しない() {
+    // Given
     let LifecycleTestContext {
         _directory,
         sessions,
@@ -2503,6 +2534,7 @@ pub async fn test_agent_session_exit_open待機中に旧世代になったexit�
     *terminal.first_spawn_release.lock().unwrap() = Some(release_receiver);
     let lifecycle = Arc::new(lifecycle);
 
+    // When
     let open = tokio::spawn({
         let lifecycle = lifecycle.clone();
         async move {
@@ -2513,28 +2545,27 @@ pub async fn test_agent_session_exit_open待機中に旧世代になったexit�
     });
     entered_receiver
         .recv_timeout(Duration::from_secs(1))
-        .unwrap();
-    let exit = tokio::spawn({
-        let lifecycle = lifecycle.clone();
-        async move {
-            lifecycle
-                .observe_process_exit(
-                    "agent-open-stale-exit",
-                    1,
-                    Some(0),
-                    "old-runtime-exit-during-open",
-                )
-                .await
-        }
-    });
-    tokio::time::sleep(Duration::from_millis(50)).await;
+        .expect("端末起動の開始を待機中。開始通知は未受信");
+    let exit = lifecycle.observe_process_exit(
+        "agent-open-stale-exit",
+        1,
+        Some(0),
+        "old-runtime-exit-during-open",
+    );
+    tokio::pin!(exit);
+    let pending = futures_util::poll!(&mut exit).is_pending();
     release_sender.send(()).unwrap();
+    // Then
+    assert!(
+        pending,
+        "exit completed before the blocked launch was released"
+    );
 
     assert_eq!(
         open.await.unwrap().unwrap(),
         AgentSessionOpenOutcome::Resumed
     );
-    exit.await.unwrap().unwrap();
+    exit.await.unwrap();
     assert_eq!(*terminal.runtime_generation.lock().unwrap(), 2);
     assert_eq!(
         sessions
@@ -2549,7 +2580,8 @@ pub async fn test_agent_session_exit_open待機中に旧世代になったexit�
 }
 
 #[tokio::test]
-pub async fn test_agent_session_lifecycle_exit由来のpaused遷移で変更通知を発火する() {
+pub async fn test_会話操作_lifecycle_exit由来のpaused遷移で変更通知を発火する() {
+    // Given
     let LifecycleTestContext {
         _directory,
         sessions,
@@ -2575,11 +2607,13 @@ pub async fn test_agent_session_lifecycle_exit由来のpaused遷移で変更通�
         .unwrap();
 
     *terminal.presence.lock().unwrap() = ManagedPtyPresence::ConfirmedAbsent;
+    // When
     lifecycle
         .observe_process_exit("agent-notify", 1, Some(137), "exit-notify")
         .await
         .unwrap();
 
+    // Then
     assert_eq!(
         change_notifier.notified.lock().unwrap().as_slice(),
         &["/repo"]
@@ -2597,8 +2631,7 @@ pub async fn test_agent_session_lifecycle_exit由来のpaused遷移で変更通�
 }
 
 #[tokio::test]
-pub async fn test_agent_session_open_未対応の親または自身の定義があってもattachとprovider再開を行える(
-) {
+pub async fn test_会話操作_open_未対応の親または自身の定義があってもattachとprovider再開を行える() {
     // Given
     for unavailable in ["main", "session", "unused"] {
         let context = setup();
@@ -3106,7 +3139,7 @@ pub async fn test_workflow_session準備_入口から期限と取消の分類を
 }
 
 #[tokio::test]
-pub async fn test_agent_session_resume_実行ファイル未解決はprovider利用不可を返す() {
+pub async fn test_会話操作_resume_実行ファイル未解決はprovider利用不可を返す() {
     struct Unavailable;
     impl ProviderAvailabilityReader for Unavailable {
         fn is_available(&self, _: ProviderKind) -> bool {

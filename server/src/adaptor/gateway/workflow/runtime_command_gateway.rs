@@ -299,7 +299,3 @@ impl crate::domain::provider_lifecycle::ProviderLifecycleEventRepository
         .await
     }
 }
-
-#[cfg(test)]
-#[path = "runtime_command_gateway_test.rs"]
-mod runtime_command_gateway_tests;

@@ -3,7 +3,7 @@ mod application_lifecycle_tests {
     use super::super::*;
 
     #[tokio::test(start_paused = true)]
-    async fn test_終了処理_各段階の失敗後も順序を守って残りを行う() {
+    async fn test_終了処理_正常時は期限を待たず各段階の失敗後も順序を守って残りを行う() {
         crate::test_support::install_capturing_logger();
         for failed in std::iter::once(None).chain(STAGES.map(Some)) {
             // Given
@@ -13,7 +13,11 @@ mod application_lifecycle_tests {
                 ..Default::default()
             };
             // When
+            let started = tokio::time::Instant::now();
             shutdown(&gateway).await;
+            if failed.is_none() {
+                assert!(started.elapsed() < std::time::Duration::from_secs(1));
+            }
             // Then
             let messages = crate::test_support::captured_error_messages()
                 .into_iter()
@@ -39,17 +43,5 @@ mod application_lifecycle_tests {
             assert_eq!(messages, expected);
             assert_eq!(*gateway.calls.lock().unwrap(), STAGES);
         }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn test_終了処理_正常時は期限を待たず終了へ進む() {
-        // Given
-        let gateway = FakeShutdown::default();
-        let started = tokio::time::Instant::now();
-        // When
-        shutdown(&gateway).await;
-        // Then
-        assert!(started.elapsed() < std::time::Duration::from_secs(1));
-        assert_eq!(*gateway.calls.lock().unwrap(), STAGES);
     }
 }

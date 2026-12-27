@@ -814,3 +814,1237 @@ async fn test_使用率監視_hook保存失敗後の再送で欠けた観測を�
     usage.poll_active_codex(&lifecycle).await.unwrap();
     assert_eq!(usage.snapshot()[0].plan.as_deref(), Some("pro"));
 }
+
+mod signals {
+    use super::*;
+    use crate::domain::agent_session::aggregates::AgentSessionTreeLocation;
+    use crate::domain::provider_lifecycle::ProviderLifecycleUnavailableReason;
+    use crate::usecase::agent_session::test_helpers::workflow_location;
+
+    fn unused_interpreter() -> Arc<PayloadInterpreter> {
+        std::sync::Arc::new(PayloadInterpreter {
+            calls: Mutex::default(),
+            result: Ok(crate::domain::provider_lifecycle::ProviderPayloadInterpretation::Subagent),
+        })
+    }
+
+    #[tokio::test]
+    async fn test_実行中の会話の停止_プロバイダーと実行木をまとめて保存する() {
+        let mut session = AgentSession::create(
+            "agent-workflow-stop",
+            WorkspaceIdentity::new("/repo"),
+            "/repo/worktree",
+            ProviderKind::Codex,
+            Default::default(),
+            workflow_location("workflow-1", "node-execution-1"),
+        )
+        .unwrap();
+
+        session.take_uncommitted_events();
+        let agent_repository = Arc::new(MemoryAgentSessions {
+            activity: Mutex::new(Some(AgentSessionActivity::Working)),
+            stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
+            fail_save: false,
+            fail_activity_save: false,
+            save_observed: None,
+        });
+        let transaction = Arc::new(MemoryWorkflowStops::default());
+        let lifecycle = Arc::new(ProviderLifecycleUsecase::new(
+            Arc::new(LocalProviderLifecycleCredentialGateway),
+            Arc::new(MemoryLifecycleEvents),
+        ));
+        let notifier = Arc::new(RecordingChangeNotifier::default());
+        let ingress = ProviderLifecycleIngressUsecase::new(
+            unused_interpreter(),
+            std::sync::Arc::new(crate::usecase::test_helpers::TestIdentity),
+            lifecycle.clone(),
+            Arc::new(AgentSessionUsecase::new(
+                agent_repository.clone(),
+                Arc::new(FakeThreadRepository::default()),
+                AgentSessionService::new(
+                    Arc::new(RecordingTerminal::default()),
+                    Arc::new(RecordingTerminalInput::default()),
+                ),
+                crate::usecase::workspace_state::test_support::test_session_tabs(),
+            )),
+            Arc::new(ProviderHookHealthUsecase::new(Arc::new(
+                MemoryHookHealth::default(),
+            ))),
+            (agent_repository.clone(), transaction.clone()),
+            notifier.subscriptions.clone(),
+        );
+        let slot_id = ProviderLifecycleSlotId::new("slot-workflow-stop").unwrap();
+        let scope = ProviderLifecycleScope::new("agent-workflow-stop").unwrap();
+        let armed = lifecycle
+            .arm(slot_id.clone(), ProviderKind::Codex, scope.clone())
+            .await
+            .unwrap();
+        ingress
+            .receive(
+                &slot_id,
+                armed.capability(),
+                ProviderLifecycleSignal::session_started(
+                    armed.binding_id(),
+                    ProviderKind::Codex,
+                    scope.clone(),
+                    "codex-session-1",
+                    Some("/provider/rollout.jsonl"),
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        // Given: follow-up が slot を再取得でき、完了まで待たれることを確かめる。
+        let live = lifecycle.find_slot(&slot_id).unwrap().unwrap();
+        let completed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let observed = completed.clone();
+        *transaction.follow_up.lock().unwrap() = Some(Box::pin(async move {
+            assert!(
+                live.try_lock().is_ok(),
+                "follow-up must run after slot unlock"
+            );
+            tokio::task::yield_now().await;
+            observed.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }));
+        let revision_before_stop = agent_repository.stored.lock().unwrap().revision();
+        let result = ingress
+            .receive(
+                &slot_id,
+                armed.capability(),
+                ProviderLifecycleSignal::stop_observed(
+                    armed.binding_id(),
+                    ProviderKind::Codex,
+                    scope,
+                    "codex-session-1",
+                    None,
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(result, ProviderLifecycleIngressResult::Applied);
+        assert!(completed.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(
+            agent_repository.stored.lock().unwrap().revision(),
+            revision_before_stop
+        );
+        assert_eq!(
+            agent_repository.activity.lock().unwrap().unwrap(),
+            AgentSessionActivity::Working
+        );
+        assert!(notifier.worktree_paths.lock().unwrap().is_empty());
+        {
+            let commits = transaction.commits.lock().unwrap();
+            assert_eq!(commits.len(), 1);
+            assert_eq!(commits[0].0.agent_session_id, "agent-workflow-stop");
+            assert_eq!(commits[0].0.tree_id, "workflow-1");
+            assert_eq!(commits[0].0.node_execution_id, "node-execution-1");
+            assert_eq!(commits[0].0.binding_id, armed.binding_id());
+            assert_eq!(commits[0].1.len(), 1);
+        }
+
+        // When: 記録後の follow-up が失敗した場合も、呼出元へその失敗を返す。
+        *transaction.follow_up.lock().unwrap() = Some(Box::pin(async {
+            Err(ProviderLifecycleIngressUsecaseError::Conflict)
+        }));
+        let next_turn = ingress
+            .receive(
+                &slot_id,
+                armed.capability(),
+                ProviderLifecycleSignal::stop_observed(
+                    armed.binding_id(),
+                    ProviderKind::Codex,
+                    ProviderLifecycleScope::new("agent-workflow-stop").unwrap(),
+                    "codex-session-1",
+                    None,
+                )
+                .unwrap(),
+            )
+            .await;
+        // Then
+        assert_eq!(
+            next_turn,
+            Err(ProviderLifecycleIngressUsecaseError::Conflict)
+        );
+        {
+            let commits = transaction.commits.lock().unwrap();
+            assert_eq!(commits.len(), 2);
+            assert_eq!(commits[1].1.len(), 1);
+        }
+
+        let wrong_binding = ingress
+            .receive(
+                &slot_id,
+                armed.capability(),
+                ProviderLifecycleSignal::stop_observed(
+                    "different-binding",
+                    ProviderKind::Codex,
+                    ProviderLifecycleScope::new("agent-workflow-stop").unwrap(),
+                    "codex-session-1",
+                    None,
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            wrong_binding,
+            ProviderLifecycleIngressResult::Rejected(
+                crate::domain::provider_lifecycle::ProviderLifecycleRejection::BindingExpired
+            )
+        ));
+        assert_eq!(transaction.commits.lock().unwrap().len(), 2);
+
+        let wrong_session = ingress
+            .receive(
+                &slot_id,
+                armed.capability(),
+                ProviderLifecycleSignal::stop_observed(
+                    armed.binding_id(),
+                    ProviderKind::Codex,
+                    ProviderLifecycleScope::new("different-agent-session").unwrap(),
+                    "codex-session-1",
+                    None,
+                )
+                .unwrap(),
+            )
+            .await;
+        assert_eq!(
+            wrong_session.unwrap_err(),
+            ProviderLifecycleIngressUsecaseError::InvalidInput
+        );
+        assert_eq!(transaction.commits.lock().unwrap().len(), 2);
+
+        let stop_failure = ingress
+            .receive(
+                &slot_id,
+                armed.capability(),
+                ProviderLifecycleSignal::stop_failed(
+                    armed.binding_id(),
+                    ProviderKind::Codex,
+                    ProviderLifecycleScope::new("agent-workflow-stop").unwrap(),
+                    "codex-session-1",
+                    None,
+                    "hook failed",
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stop_failure, ProviderLifecycleIngressResult::Applied);
+        assert_eq!(transaction.commits.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_worktree削除中_provider_hookの状態変更を保存前に拒否する() {
+        // Given
+        let id = "agent-deleting-hook";
+        let mut session = AgentSession::create(
+            id,
+            WorkspaceIdentity::new("/repo/worktree"),
+            "/repo/worktree",
+            ProviderKind::Codex,
+            Default::default(),
+            session_location(id),
+        )
+        .unwrap();
+        session.take_uncommitted_events();
+        let repository = Arc::new(MemoryAgentSessions {
+            activity: Default::default(),
+            stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
+            fail_save: false,
+            fail_activity_save: false,
+            save_observed: None,
+        });
+        let before = repository.stored.lock().unwrap().clone();
+        let transaction = Arc::new(MemoryWorkflowStops::default());
+        let health = Arc::new(MemoryHookHealth::default());
+        let lifecycle = Arc::new(ProviderLifecycleUsecase::new(
+            Arc::new(LocalProviderLifecycleCredentialGateway),
+            Arc::new(MemoryLifecycleEvents),
+        ));
+        let ingress = ProviderLifecycleIngressUsecase::new(
+            unused_interpreter(),
+            std::sync::Arc::new(crate::usecase::test_helpers::TestIdentity),
+            lifecycle.clone(),
+            Arc::new(AgentSessionUsecase::new(
+                repository.clone(),
+                Arc::new(FakeThreadRepository::default()),
+                AgentSessionService::new(
+                    Arc::new(RecordingTerminal::default()),
+                    Arc::new(RecordingTerminalInput::default()),
+                ),
+                crate::usecase::workspace_state::test_support::test_session_tabs(),
+            )),
+            Arc::new(ProviderHookHealthUsecase::new(health.clone())),
+            (repository.clone(), transaction.clone()),
+            crate::test_support::state_subscription::test_subscriptions(),
+        );
+        let slot = ProviderLifecycleSlotId::new("slot-deleting-hook").unwrap();
+        let scope = ProviderLifecycleScope::new(id).unwrap();
+        let armed = lifecycle
+            .arm(slot.clone(), ProviderKind::Codex, scope.clone())
+            .await
+            .unwrap();
+        let _deletion = transaction
+            .operations
+            .delete("/repo/worktree")
+            .await
+            .unwrap();
+        // When / Then
+        for signal in [
+            ProviderLifecycleSignal::session_started(
+                armed.binding_id(),
+                ProviderKind::Codex,
+                scope.clone(),
+                "provider",
+                Some("/provider/rollout.jsonl"),
+            )
+            .unwrap(),
+            ProviderLifecycleSignal::stop_observed(
+                armed.binding_id(),
+                ProviderKind::Codex,
+                scope.clone(),
+                "provider",
+                None,
+            )
+            .unwrap(),
+            ProviderLifecycleSignal::activity_observed(
+                armed.binding_id(),
+                ProviderKind::Codex,
+                scope.clone(),
+                "provider",
+                None,
+                AgentSessionActivity::Working,
+            )
+            .unwrap(),
+        ] {
+            assert_eq!(
+                ingress.receive(&slot, armed.capability(), signal).await,
+                Err(ProviderLifecycleIngressUsecaseError::Conflict)
+            );
+        }
+        assert_eq!(*repository.stored.lock().unwrap(), before);
+        assert!(transaction.commits.lock().unwrap().is_empty());
+        assert!(health.stored.lock().unwrap().is_empty());
+    }
+
+    async fn assert_activity_ingress_for_location(
+        agent_session_id: &str,
+        location: AgentSessionTreeLocation,
+    ) {
+        let mut session = AgentSession::create(
+            agent_session_id,
+            WorkspaceIdentity::new("/repo"),
+            "/repo/worktree",
+            ProviderKind::Codex,
+            Default::default(),
+            location,
+        )
+        .unwrap();
+        session.take_uncommitted_events();
+        let agent_repository = Arc::new(MemoryAgentSessions {
+            activity: Default::default(),
+            stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
+            fail_save: false,
+            fail_activity_save: false,
+            save_observed: None,
+        });
+        let transaction = Arc::new(MemoryWorkflowStops::default());
+        let lifecycle = Arc::new(ProviderLifecycleUsecase::new(
+            Arc::new(LocalProviderLifecycleCredentialGateway),
+            Arc::new(MemoryLifecycleEvents),
+        ));
+        let notifier = Arc::new(RecordingChangeNotifier::default());
+        let ingress = ProviderLifecycleIngressUsecase::new(
+            unused_interpreter(),
+            std::sync::Arc::new(crate::usecase::test_helpers::TestIdentity),
+            lifecycle.clone(),
+            Arc::new(AgentSessionUsecase::new(
+                agent_repository.clone(),
+                Arc::new(FakeThreadRepository::default()),
+                AgentSessionService::new(
+                    Arc::new(RecordingTerminal::default()),
+                    Arc::new(RecordingTerminalInput::default()),
+                ),
+                crate::usecase::workspace_state::test_support::test_session_tabs(),
+            )),
+            Arc::new(ProviderHookHealthUsecase::new(Arc::new(
+                MemoryHookHealth::default(),
+            ))),
+            (agent_repository.clone(), transaction.clone()),
+            notifier.subscriptions.clone(),
+        );
+        let slot_id = ProviderLifecycleSlotId::new(format!("slot-{agent_session_id}")).unwrap();
+        let scope = ProviderLifecycleScope::new(agent_session_id).unwrap();
+        let armed = lifecycle
+            .arm(slot_id.clone(), ProviderKind::Codex, scope.clone())
+            .await
+            .unwrap();
+        ingress
+            .receive(
+                &slot_id,
+                armed.capability(),
+                ProviderLifecycleSignal::session_started(
+                    armed.binding_id(),
+                    ProviderKind::Codex,
+                    scope.clone(),
+                    format!("provider-{agent_session_id}"),
+                    Some("/provider/rollout.jsonl"),
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        let working = || {
+            ProviderLifecycleSignal::activity_observed(
+                armed.binding_id(),
+                ProviderKind::Codex,
+                scope.clone(),
+                format!("provider-{agent_session_id}"),
+                None,
+                AgentSessionActivity::Working,
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            ingress
+                .receive(&slot_id, armed.capability(), working())
+                .await
+                .unwrap(),
+            ProviderLifecycleIngressResult::Applied
+        );
+        let revision_after_transition = agent_repository.stored.lock().unwrap().revision();
+        assert_eq!(
+            ingress
+                .receive(&slot_id, armed.capability(), working())
+                .await
+                .unwrap(),
+            ProviderLifecycleIngressResult::Duplicate
+        );
+        assert_eq!(
+            agent_repository.stored.lock().unwrap().revision(),
+            revision_after_transition
+        );
+        assert_eq!(
+            agent_repository.activity.lock().unwrap().unwrap(),
+            AgentSessionActivity::Working
+        );
+        assert!(transaction.commits.lock().unwrap().is_empty());
+        assert_eq!(
+            notifier.worktree_paths.lock().unwrap().as_slice(),
+            ["/repo"]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_provider_lifecycle_ingress_活動観測はrootとworkflow子で同じ経路を使い同値を保存しない(// Given
+    ) {
+        // When / Then
+        assert_activity_ingress_for_location(
+            "agent-activity-root",
+            session_location("agent-activity-root"),
+        )
+        .await;
+        assert_activity_ingress_for_location(
+            "agent-activity-child",
+            workflow_location("workflow-activity", "node-activity"),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn test_provider_lifecycle_ingress_活動保存失敗は状態とrevisionと通知を変えない() {
+        // Given
+        let mut session = AgentSession::create(
+            "agent-activity-save-failure",
+            WorkspaceIdentity::new("/repo"),
+            "/repo/worktree",
+            ProviderKind::Codex,
+            Default::default(),
+            session_location("agent-activity-save-failure"),
+        )
+        .unwrap();
+        session.take_uncommitted_events();
+        let agent_repository = Arc::new(MemoryAgentSessions {
+            activity: Default::default(),
+            stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
+            fail_save: false,
+            fail_activity_save: true,
+            save_observed: None,
+        });
+        let lifecycle = Arc::new(ProviderLifecycleUsecase::new(
+            Arc::new(LocalProviderLifecycleCredentialGateway),
+            Arc::new(MemoryLifecycleEvents),
+        ));
+        let notifier = Arc::new(RecordingChangeNotifier::default());
+        let ingress = ProviderLifecycleIngressUsecase::new(
+            unused_interpreter(),
+            std::sync::Arc::new(crate::usecase::test_helpers::TestIdentity),
+            lifecycle.clone(),
+            Arc::new(AgentSessionUsecase::new(
+                agent_repository.clone(),
+                Arc::new(FakeThreadRepository::default()),
+                AgentSessionService::new(
+                    Arc::new(RecordingTerminal::default()),
+                    Arc::new(RecordingTerminalInput::default()),
+                ),
+                crate::usecase::workspace_state::test_support::test_session_tabs(),
+            )),
+            Arc::new(ProviderHookHealthUsecase::new(Arc::new(
+                MemoryHookHealth::default(),
+            ))),
+            (
+                agent_repository.clone(),
+                Arc::new(MemoryWorkflowStops::default()),
+            ),
+            notifier.subscriptions.clone(),
+        );
+        let slot_id = ProviderLifecycleSlotId::new("slot-activity-save-failure").unwrap();
+        let scope = ProviderLifecycleScope::new("agent-activity-save-failure").unwrap();
+        let armed = lifecycle
+            .arm(slot_id.clone(), ProviderKind::Codex, scope.clone())
+            .await
+            .unwrap();
+        ingress
+            .receive(
+                &slot_id,
+                armed.capability(),
+                ProviderLifecycleSignal::session_started(
+                    armed.binding_id(),
+                    ProviderKind::Codex,
+                    scope.clone(),
+                    "codex-session-activity-save-failure",
+                    Some("/provider/rollout.jsonl"),
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        let before_activity = *agent_repository.activity.lock().unwrap();
+        let before = agent_repository.stored.lock().unwrap().clone();
+        let notifications_before = notifier.worktree_paths.lock().unwrap().clone();
+
+        // When
+        let error = ingress
+            .receive(
+                &slot_id,
+                armed.capability(),
+                ProviderLifecycleSignal::activity_observed(
+                    armed.binding_id(),
+                    ProviderKind::Codex,
+                    scope,
+                    "codex-session-activity-save-failure",
+                    None,
+                    AgentSessionActivity::Working,
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap_err();
+
+        // Then
+        assert_eq!(
+            error,
+            ProviderLifecycleIngressUsecaseError::StorageUnavailable
+        );
+        let after = agent_repository.stored.lock().unwrap();
+        assert_eq!(*agent_repository.activity.lock().unwrap(), before_activity);
+        assert_eq!(after.revision(), before.revision());
+        assert_eq!(
+            notifier.worktree_paths.lock().unwrap().as_slice(),
+            notifications_before
+        );
+    }
+
+    #[tokio::test]
+    async fn test_provider_lifecycle_ingress_claudeのstop_failureは活動だけをawaiting_instructionへ戻す(// Given
+    ) {
+        let mut session = AgentSession::create(
+            "agent-stop-failure",
+            WorkspaceIdentity::new("/repo"),
+            "/repo/worktree",
+            ProviderKind::Claude,
+            Default::default(),
+            workflow_location("workflow-stop-failure", "node-stop-failure"),
+        )
+        .unwrap();
+
+        session.take_uncommitted_events();
+        let agent_repository = Arc::new(MemoryAgentSessions {
+            activity: Mutex::new(Some(AgentSessionActivity::Working)),
+            stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
+            fail_save: false,
+            fail_activity_save: false,
+            save_observed: None,
+        });
+        let transaction = Arc::new(MemoryWorkflowStops::default());
+        let lifecycle = Arc::new(ProviderLifecycleUsecase::new(
+            Arc::new(LocalProviderLifecycleCredentialGateway),
+            Arc::new(MemoryLifecycleEvents),
+        ));
+        let notifier = Arc::new(RecordingChangeNotifier::default());
+        let ingress = ProviderLifecycleIngressUsecase::new(
+            unused_interpreter(),
+            std::sync::Arc::new(crate::usecase::test_helpers::TestIdentity),
+            lifecycle.clone(),
+            Arc::new(AgentSessionUsecase::new(
+                agent_repository.clone(),
+                Arc::new(FakeThreadRepository::default()),
+                AgentSessionService::new(
+                    Arc::new(RecordingTerminal::default()),
+                    Arc::new(RecordingTerminalInput::default()),
+                ),
+                crate::usecase::workspace_state::test_support::test_session_tabs(),
+            )),
+            Arc::new(ProviderHookHealthUsecase::new(Arc::new(
+                MemoryHookHealth::default(),
+            ))),
+            (agent_repository.clone(), transaction.clone()),
+            notifier.subscriptions.clone(),
+        );
+        let slot_id = ProviderLifecycleSlotId::new("slot-stop-failure").unwrap();
+        let scope = ProviderLifecycleScope::new("agent-stop-failure").unwrap();
+        let armed = lifecycle
+            .arm(slot_id.clone(), ProviderKind::Claude, scope.clone())
+            .await
+            .unwrap();
+        ingress
+            .receive(
+                &slot_id,
+                armed.capability(),
+                ProviderLifecycleSignal::session_started(
+                    armed.binding_id(),
+                    ProviderKind::Claude,
+                    scope.clone(),
+                    "claude-session-stop-failure",
+                    None,
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        let stop_failure = || {
+            ProviderLifecycleSignal::stop_failed(
+                armed.binding_id(),
+                ProviderKind::Claude,
+                scope.clone(),
+                "claude-session-stop-failure",
+                None,
+                "provider request failed",
+            )
+            .unwrap()
+        };
+        let revision_before = agent_repository.stored.lock().unwrap().revision();
+        // When / Then
+        assert_eq!(
+            ingress
+                .receive(&slot_id, armed.capability(), stop_failure())
+                .await
+                .unwrap(),
+            ProviderLifecycleIngressResult::Applied
+        );
+        assert_eq!(
+            agent_repository.activity.lock().unwrap().unwrap(),
+            AgentSessionActivity::AwaitingInstruction
+        );
+        assert_eq!(
+            agent_repository.stored.lock().unwrap().revision(),
+            revision_before + 1
+        );
+        assert!(transaction.commits.lock().unwrap().is_empty());
+        assert_eq!(
+            notifier.worktree_paths.lock().unwrap().as_slice(),
+            ["/repo"]
+        );
+
+        let revision_after_transition = agent_repository.stored.lock().unwrap().revision();
+        ingress
+            .receive(&slot_id, armed.capability(), stop_failure())
+            .await
+            .unwrap();
+        assert_eq!(
+            agent_repository.stored.lock().unwrap().revision(),
+            revision_after_transition
+        );
+        assert!(transaction.commits.lock().unwrap().is_empty());
+        assert_eq!(
+            notifier.worktree_paths.lock().unwrap().as_slice(),
+            ["/repo"]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_単独会話の停止_実行木と同じトランザクションで保存する() {
+        // Given
+        let mut session = AgentSession::create(
+            "agent-standalone-stop",
+            WorkspaceIdentity::new("/repo"),
+            "/repo/worktree",
+            ProviderKind::Claude,
+            Default::default(),
+            session_location("agent-standalone-stop"),
+        )
+        .unwrap();
+        session.take_uncommitted_events();
+        let agent_repository = Arc::new(MemoryAgentSessions {
+            activity: Default::default(),
+            stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
+            fail_save: false,
+            fail_activity_save: false,
+            save_observed: None,
+        });
+        let transaction = Arc::new(MemoryWorkflowStops::default());
+        let lifecycle = Arc::new(ProviderLifecycleUsecase::new(
+            Arc::new(LocalProviderLifecycleCredentialGateway),
+            Arc::new(MemoryLifecycleEvents),
+        ));
+        let ingress = ProviderLifecycleIngressUsecase::new(
+            unused_interpreter(),
+            std::sync::Arc::new(crate::usecase::test_helpers::TestIdentity),
+            lifecycle.clone(),
+            Arc::new(AgentSessionUsecase::new(
+                agent_repository.clone(),
+                Arc::new(FakeThreadRepository::default()),
+                AgentSessionService::new(
+                    Arc::new(RecordingTerminal::default()),
+                    Arc::new(RecordingTerminalInput::default()),
+                ),
+                crate::usecase::workspace_state::test_support::test_session_tabs(),
+            )),
+            Arc::new(ProviderHookHealthUsecase::new(Arc::new(
+                MemoryHookHealth::default(),
+            ))),
+            (agent_repository, transaction.clone()),
+            crate::test_support::state_subscription::test_subscriptions(),
+        );
+        let slot_id = ProviderLifecycleSlotId::new("slot-standalone-stop").unwrap();
+        let scope = ProviderLifecycleScope::new("agent-standalone-stop").unwrap();
+        let armed = lifecycle
+            .arm(slot_id.clone(), ProviderKind::Claude, scope.clone())
+            .await
+            .unwrap();
+        ingress
+            .receive(
+                &slot_id,
+                armed.capability(),
+                ProviderLifecycleSignal::session_started(
+                    armed.binding_id(),
+                    ProviderKind::Claude,
+                    scope.clone(),
+                    "claude-session-1",
+                    None,
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        // When
+        let result = ingress
+            .receive(
+                &slot_id,
+                armed.capability(),
+                ProviderLifecycleSignal::stop_observed(
+                    armed.binding_id(),
+                    ProviderKind::Claude,
+                    scope,
+                    "claude-session-1",
+                    None,
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        // Then
+        assert_eq!(result, ProviderLifecycleIngressResult::Applied);
+        let commits = transaction.commits.lock().unwrap();
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0].0.agent_session_id, "agent-standalone-stop");
+        assert_eq!(commits[0].0.tree_id, "agent-standalone-stop");
+        assert_eq!(commits[0].0.node_execution_id, "agent-standalone-stop");
+    }
+
+    #[tokio::test]
+    async fn test_provider_lifecycle_ingress_session_startでwarningを解除しsession_idを所有する() {
+        // Given
+        let mut session = AgentSession::create(
+            "agent-1",
+            WorkspaceIdentity::new("/repo"),
+            "/repo/worktree",
+            ProviderKind::Codex,
+            Default::default(),
+            session_location("agent-1"),
+        )
+        .unwrap();
+        session.take_uncommitted_events();
+        let agent_repository = Arc::new(MemoryAgentSessions {
+            activity: Default::default(),
+            stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
+            fail_save: false,
+            fail_activity_save: false,
+            save_observed: None,
+        });
+        let sessions = Arc::new(AgentSessionUsecase::new(
+            agent_repository.clone(),
+            Arc::new(FakeThreadRepository::default()),
+            AgentSessionService::new(
+                Arc::new(RecordingTerminal::default()),
+                Arc::new(RecordingTerminalInput::default()),
+            ),
+            crate::usecase::workspace_state::test_support::test_session_tabs(),
+        ));
+        let lifecycle = Arc::new(ProviderLifecycleUsecase::new(
+            Arc::new(LocalProviderLifecycleCredentialGateway),
+            Arc::new(MemoryLifecycleEvents),
+        ));
+        let health = Arc::new(ProviderHookHealthUsecase::new(Arc::new(
+            MemoryHookHealth::default(),
+        )));
+        let ingress = ProviderLifecycleIngressUsecase::new(
+            unused_interpreter(),
+            std::sync::Arc::new(crate::usecase::test_helpers::TestIdentity),
+            lifecycle.clone(),
+            sessions,
+            health.clone(),
+            (
+                agent_repository.clone(),
+                Arc::new(MemoryWorkflowStops::default()),
+            ),
+            crate::test_support::state_subscription::test_subscriptions(),
+        );
+        let slot_id = ProviderLifecycleSlotId::new("slot-1").unwrap();
+        let scope = ProviderLifecycleScope::new("agent-1").unwrap();
+        let armed = lifecycle
+            .arm(slot_id.clone(), ProviderKind::Codex, scope.clone())
+            .await
+            .unwrap();
+        health
+            .record_launch(
+                ProviderKind::Codex,
+                slot_id.as_str(),
+                "launch-before-unavailable",
+            )
+            .await
+            .unwrap();
+        health
+            .record_unavailable(
+                ProviderKind::Codex,
+                slot_id.as_str(),
+                ProviderLifecycleUnavailableReason::CodexHookDeliveryUnconfirmed,
+                "hook-delivery-unconfirmed",
+            )
+            .await
+            .unwrap();
+        assert_eq!(health.warnings().await.unwrap().len(), 1);
+
+        let signal = ProviderLifecycleSignal::session_started(
+            armed.binding_id(),
+            ProviderKind::Codex,
+            scope,
+            "codex-session-1",
+            Some("/provider/rollout.jsonl"),
+        )
+        .unwrap();
+        // When
+        ingress
+            .receive(&slot_id, armed.capability(), signal)
+            .await
+            .unwrap();
+
+        // Then
+        assert!(health.warnings().await.unwrap().is_empty());
+        let stored = agent_repository.stored.lock().unwrap();
+        assert_eq!(
+            stored.session().provider_session_id(),
+            Some("codex-session-1")
+        );
+        assert_eq!(
+            stored.session().transcript_ref(),
+            Some("/provider/rollout.jsonl")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_provider_lifecycle_ingress_session関連付け失敗時はwarningを解除しない() {
+        // Given
+        let mut session = AgentSession::create(
+            "agent-1",
+            WorkspaceIdentity::new("/repo"),
+            "/repo/worktree",
+            ProviderKind::Codex,
+            Default::default(),
+            session_location("agent-1"),
+        )
+        .unwrap();
+        session.take_uncommitted_events();
+        let agent_repository = Arc::new(MemoryAgentSessions {
+            activity: Default::default(),
+            stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
+            fail_save: true,
+            fail_activity_save: false,
+            save_observed: None,
+        });
+        let sessions = Arc::new(AgentSessionUsecase::new(
+            agent_repository.clone(),
+            Arc::new(FakeThreadRepository::default()),
+            AgentSessionService::new(
+                Arc::new(RecordingTerminal::default()),
+                Arc::new(RecordingTerminalInput::default()),
+            ),
+            crate::usecase::workspace_state::test_support::test_session_tabs(),
+        ));
+        let lifecycle = Arc::new(ProviderLifecycleUsecase::new(
+            Arc::new(LocalProviderLifecycleCredentialGateway),
+            Arc::new(MemoryLifecycleEvents),
+        ));
+        let health = Arc::new(ProviderHookHealthUsecase::new(Arc::new(
+            MemoryHookHealth::default(),
+        )));
+        let ingress = ProviderLifecycleIngressUsecase::new(
+            unused_interpreter(),
+            std::sync::Arc::new(crate::usecase::test_helpers::TestIdentity),
+            lifecycle.clone(),
+            sessions,
+            health.clone(),
+            (agent_repository, Arc::new(MemoryWorkflowStops::default())),
+            crate::test_support::state_subscription::test_subscriptions(),
+        );
+        let slot_id = ProviderLifecycleSlotId::new("slot-failed-association").unwrap();
+        let scope = ProviderLifecycleScope::new("agent-1").unwrap();
+        let armed = lifecycle
+            .arm(slot_id.clone(), ProviderKind::Codex, scope.clone())
+            .await
+            .unwrap();
+        health
+            .record_launch(
+                ProviderKind::Codex,
+                slot_id.as_str(),
+                "launch-before-warning",
+            )
+            .await
+            .unwrap();
+        health
+            .record_unavailable(
+                ProviderKind::Codex,
+                slot_id.as_str(),
+                ProviderLifecycleUnavailableReason::CodexHookDeliveryUnconfirmed,
+                "warning-before-session-start",
+            )
+            .await
+            .unwrap();
+
+        // When
+        let error = ingress
+            .receive(
+                &slot_id,
+                armed.capability(),
+                ProviderLifecycleSignal::session_started(
+                    armed.binding_id(),
+                    ProviderKind::Codex,
+                    scope,
+                    "codex-session-1",
+                    Some("/provider/rollout.jsonl"),
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap_err();
+
+        // Then
+        assert_eq!(
+            error,
+            ProviderLifecycleIngressUsecaseError::StorageUnavailable
+        );
+        assert_eq!(health.warnings().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_provider_lifecycle_ingress_session関連付け拒否時にlifecycleを確定しない() {
+        // Given
+        let mut session = AgentSession::create(
+            "agent-consistent",
+            WorkspaceIdentity::new("/repo"),
+            "/repo/worktree",
+            ProviderKind::Codex,
+            Default::default(),
+            session_location("agent-consistent"),
+        )
+        .unwrap();
+        session.take_uncommitted_events();
+        session
+            .associate_provider_session("codex-session-correct", None)
+            .unwrap();
+        session.take_uncommitted_events();
+        let agent_repository = Arc::new(MemoryAgentSessions {
+            activity: Default::default(),
+            stored: Mutex::new(VersionedAgentSession::restored(session, 2)),
+            fail_save: false,
+            fail_activity_save: false,
+            save_observed: None,
+        });
+        let sessions = Arc::new(AgentSessionUsecase::new(
+            agent_repository.clone(),
+            Arc::new(FakeThreadRepository::default()),
+            AgentSessionService::new(
+                Arc::new(RecordingTerminal::default()),
+                Arc::new(RecordingTerminalInput::default()),
+            ),
+            crate::usecase::workspace_state::test_support::test_session_tabs(),
+        ));
+        let lifecycle = Arc::new(ProviderLifecycleUsecase::new(
+            Arc::new(LocalProviderLifecycleCredentialGateway),
+            Arc::new(MemoryLifecycleEvents),
+        ));
+        let ingress = ProviderLifecycleIngressUsecase::new(
+            unused_interpreter(),
+            std::sync::Arc::new(crate::usecase::test_helpers::TestIdentity),
+            lifecycle.clone(),
+            sessions,
+            Arc::new(ProviderHookHealthUsecase::new(Arc::new(
+                MemoryHookHealth::default(),
+            ))),
+            (agent_repository, Arc::new(MemoryWorkflowStops::default())),
+            crate::test_support::state_subscription::test_subscriptions(),
+        );
+        let slot_id = ProviderLifecycleSlotId::new("slot-consistent").unwrap();
+        let scope = ProviderLifecycleScope::new("agent-consistent").unwrap();
+        let armed = lifecycle
+            .arm(slot_id.clone(), ProviderKind::Codex, scope.clone())
+            .await
+            .unwrap();
+
+        // When
+        let wrong = ingress
+            .receive(
+                &slot_id,
+                armed.capability(),
+                ProviderLifecycleSignal::session_started(
+                    armed.binding_id(),
+                    ProviderKind::Codex,
+                    scope.clone(),
+                    "codex-session-wrong",
+                    Some("/provider/rollout.jsonl"),
+                )
+                .unwrap(),
+            )
+            .await;
+        // Then
+        assert_eq!(
+            wrong.unwrap_err(),
+            ProviderLifecycleIngressUsecaseError::InvalidInput
+        );
+
+        let correct = ingress
+            .receive(
+                &slot_id,
+                armed.capability(),
+                ProviderLifecycleSignal::session_started(
+                    armed.binding_id(),
+                    ProviderKind::Codex,
+                    scope,
+                    "codex-session-correct",
+                    Some("/provider/rollout.jsonl"),
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(correct, ProviderLifecycleIngressResult::Applied);
+    }
+
+    #[tokio::test]
+    async fn test_provider_lifecycle_ingress_session操作lock解放後にsession_startを関連付ける() {
+        // Given
+        let mut session = AgentSession::create(
+            "agent-locked",
+            WorkspaceIdentity::new("/repo"),
+            "/repo/worktree",
+            ProviderKind::Claude,
+            Default::default(),
+            session_location("agent-locked"),
+        )
+        .unwrap();
+        session.take_uncommitted_events();
+        let save_observed = Arc::new(tokio::sync::Notify::new());
+        let agent_repository = Arc::new(MemoryAgentSessions {
+            activity: Default::default(),
+            stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
+            fail_save: false,
+            fail_activity_save: false,
+            save_observed: Some(save_observed.clone()),
+        });
+        let sessions = Arc::new(AgentSessionUsecase::new(
+            agent_repository.clone(),
+            Arc::new(FakeThreadRepository::default()),
+            AgentSessionService::new(
+                Arc::new(RecordingTerminal::default()),
+                Arc::new(RecordingTerminalInput::default()),
+            ),
+            crate::usecase::workspace_state::test_support::test_session_tabs(),
+        ));
+        let lifecycle = Arc::new(ProviderLifecycleUsecase::new(
+            Arc::new(LocalProviderLifecycleCredentialGateway),
+            Arc::new(MemoryLifecycleEvents),
+        ));
+        let health = Arc::new(ProviderHookHealthUsecase::new(Arc::new(
+            MemoryHookHealth::default(),
+        )));
+        let ingress = Arc::new(ProviderLifecycleIngressUsecase::new(
+            unused_interpreter(),
+            std::sync::Arc::new(crate::usecase::test_helpers::TestIdentity),
+            lifecycle.clone(),
+            sessions.clone(),
+            health,
+            (agent_repository, Arc::new(MemoryWorkflowStops::default())),
+            crate::test_support::state_subscription::test_subscriptions(),
+        ));
+        let slot_id = ProviderLifecycleSlotId::new("slot-locked").unwrap();
+        let scope = ProviderLifecycleScope::new("agent-locked").unwrap();
+        let armed = lifecycle
+            .arm(slot_id.clone(), ProviderKind::Claude, scope.clone())
+            .await
+            .unwrap();
+        let operation = sessions.lock_operation("agent-locked").await.unwrap();
+        // When
+        let receive = ingress.receive(
+            &slot_id,
+            armed.capability(),
+            ProviderLifecycleSignal::session_started(
+                armed.binding_id(),
+                ProviderKind::Claude,
+                scope,
+                "claude-session-locked",
+                None,
+            )
+            .unwrap(),
+        );
+        tokio::pin!(receive);
+        // Then
+        assert!(futures_util::poll!(&mut receive).is_pending());
+        assert!(
+            futures_util::poll!(std::pin::pin!(save_observed.notified())).is_pending(),
+            "同じAgentSessionの操作lock中にSessionStartを保存してはならない"
+        );
+
+        drop(operation);
+        assert_eq!(
+            receive.await.unwrap(),
+            ProviderLifecycleIngressResult::Applied
+        );
+        assert!(futures_util::poll!(std::pin::pin!(save_observed.notified())).is_ready());
+    }
+
+    #[tokio::test]
+    async fn test_provider_lifecycle_ingress_session操作lock解放後に活動観測を保存する() {
+        // Given: provider session を関連付け済みで、保存通知を観測できる AgentSession
+        let mut session = AgentSession::create(
+            "agent-activity-locked",
+            WorkspaceIdentity::new("/repo"),
+            "/repo/worktree",
+            ProviderKind::Claude,
+            Default::default(),
+            session_location("agent-activity-locked"),
+        )
+        .unwrap();
+        session.take_uncommitted_events();
+        let save_observed = Arc::new(tokio::sync::Notify::new());
+        let agent_repository = Arc::new(MemoryAgentSessions {
+            activity: Default::default(),
+            stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
+            fail_save: false,
+            fail_activity_save: false,
+            save_observed: Some(save_observed.clone()),
+        });
+        let sessions = Arc::new(AgentSessionUsecase::new(
+            agent_repository.clone(),
+            Arc::new(FakeThreadRepository::default()),
+            AgentSessionService::new(
+                Arc::new(RecordingTerminal::default()),
+                Arc::new(RecordingTerminalInput::default()),
+            ),
+            crate::usecase::workspace_state::test_support::test_session_tabs(),
+        ));
+        let lifecycle = Arc::new(ProviderLifecycleUsecase::new(
+            Arc::new(LocalProviderLifecycleCredentialGateway),
+            Arc::new(MemoryLifecycleEvents),
+        ));
+        let ingress = Arc::new(ProviderLifecycleIngressUsecase::new(
+            unused_interpreter(),
+            std::sync::Arc::new(crate::usecase::test_helpers::TestIdentity),
+            lifecycle.clone(),
+            sessions.clone(),
+            Arc::new(ProviderHookHealthUsecase::new(Arc::new(
+                MemoryHookHealth::default(),
+            ))),
+            (
+                agent_repository.clone(),
+                Arc::new(MemoryWorkflowStops::default()),
+            ),
+            crate::test_support::state_subscription::test_subscriptions(),
+        ));
+        let slot_id = ProviderLifecycleSlotId::new("slot-activity-locked").unwrap();
+        let scope = ProviderLifecycleScope::new("agent-activity-locked").unwrap();
+        let armed = lifecycle
+            .arm(slot_id.clone(), ProviderKind::Claude, scope.clone())
+            .await
+            .unwrap();
+        ingress
+            .receive(
+                &slot_id,
+                armed.capability(),
+                ProviderLifecycleSignal::session_started(
+                    armed.binding_id(),
+                    ProviderKind::Claude,
+                    scope.clone(),
+                    "claude-session-activity-locked",
+                    None,
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(futures_util::poll!(std::pin::pin!(save_observed.notified())).is_ready());
+
+        // When: operation lock を外部で保持したまま活動 signal を受信する
+        let operation = sessions
+            .lock_operation("agent-activity-locked")
+            .await
+            .unwrap();
+        let receive = ingress.receive(
+            &slot_id,
+            armed.capability(),
+            ProviderLifecycleSignal::activity_observed(
+                armed.binding_id(),
+                ProviderKind::Claude,
+                scope,
+                "claude-session-activity-locked",
+                None,
+                AgentSessionActivity::Working,
+            )
+            .unwrap(),
+        );
+        tokio::pin!(receive);
+        // Then
+        assert!(futures_util::poll!(&mut receive).is_pending());
+        assert!(
+            futures_util::poll!(std::pin::pin!(save_observed.notified())).is_pending(),
+            "同じAgentSessionの操作lock中に活動状態を保存してはならない"
+        );
+        drop(operation);
+        assert_eq!(
+            receive.await.unwrap(),
+            ProviderLifecycleIngressResult::Applied
+        );
+        assert_eq!(
+            agent_repository.activity.lock().unwrap().unwrap(),
+            AgentSessionActivity::Working
+        );
+    }
+}

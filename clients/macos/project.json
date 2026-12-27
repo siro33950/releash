@@ -67,7 +67,8 @@
         "forwardAllArgs": false
       },
       "dependsOn": [
-        "prepare"
+        "prepare",
+        "helpers"
       ],
       "outputs": [
         "{projectRoot}/.build/DerivedData"
@@ -174,8 +175,8 @@
       "options": {
         "commands": [
           "pnpm --dir FileViewer install --frozen-lockfile",
-          "pnpm --dir FileViewer test",
-          "xcodebuild -project Releash.xcodeproj -scheme ReleashUnitTests -configuration {args.configuration} -destination platform=macOS -derivedDataPath .build/Tests-unit -clonedSourcePackagesDirPath .build/SourcePackages -disableAutomaticPackageResolution -skipPackagePluginValidation test"
+          "if [ -n \"$RELEASH_TEST_RETRY\" ]; then cd FileViewer && node ../../../.github/scripts/macos-tests.cjs file-viewer; else pnpm --dir FileViewer test; fi",
+          "node ../../.github/scripts/macos-tests.cjs unit {args.configuration}"
         ],
         "cwd": "clients/macos",
         "parallel": false,
@@ -203,7 +204,7 @@
       "executor": "nx:run-commands",
       "options": {
         "commands": [
-          "xcodebuild -project Releash.xcodeproj -scheme ReleashIntegrationTests -configuration {args.configuration} -destination platform=macOS -derivedDataPath .build/Tests-integration -clonedSourcePackagesDirPath .build/SourcePackages -disableAutomaticPackageResolution -skipPackagePluginValidation -test-timeouts-enabled YES -default-test-execution-time-allowance 60 $RELEASH_TEST_RETRY test"
+          "node ../../.github/scripts/macos-tests.cjs integration {args.configuration}"
         ],
         "cwd": "clients/macos",
         "parallel": false,
@@ -239,7 +240,6 @@
       "executor": "nx:run-commands",
       "dependsOn": [
         "generate",
-        "helpers",
         "file-viewer"
       ],
       "options": {

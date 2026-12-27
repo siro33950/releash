@@ -36,3 +36,36 @@ fn test_追記の保存_型を保って復元し旧記録では空にする() {
     assert_eq!(current, metadata);
     assert_eq!(legacy, Metadata::default());
 }
+
+#[test]
+fn test_スレッド作成の保存_投稿者が人ならセッションはnullでエージェントなら識別子を保持する() {
+    for (actor, expected) in [
+        (ReviewActor::human(), serde_json::Value::Null),
+        (
+            ReviewActor::provider_agent("codex".into(), Some("secret-session".into())),
+            serde_json::json!("secret-session"),
+        ),
+    ] {
+        // Given
+        let event = ReviewEvent::ThreadCreated {
+            event_id: "event".into(),
+            thread_id: "thread".into(),
+            comment_id: "comment".into(),
+            actor,
+            target: ReviewTarget {
+                file_path: None,
+                line_number: None,
+                end_line: None,
+                side: None,
+                end_side: None,
+            },
+            content: "Claim".into(),
+            metadata: Default::default(),
+            at: 1.0,
+        };
+        // When
+        let stored = serde_json::to_value(StoredReviewEvent::from(&event)).unwrap();
+        // Then
+        assert_eq!(stored["actor"].get("sessionId"), Some(&expected));
+    }
+}
