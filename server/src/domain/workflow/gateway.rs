@@ -146,10 +146,15 @@ pub trait CommandProcessService: Send + Sync {
     /// 渡すかを、この実装は決めない。Command は、その関数が決めなかった名前の変数を、サーバのプロセスの
     /// 環境変数から継承する。
     /// `for_command` に渡す `CliSearchPath` は、その型の説明のとおりに作る。
+    /// `for_command` に渡す base branch は、Command を実行する worktree（`launch.worktree_path`）の
+    /// base branch である。`child_process_environment` のモジュールの説明のとおりに求める。
+    /// Session の provider TUI を起動する実装（`ProviderAgentLaunchGateway::prepare`）と、同じ処理で求める。
+    /// base branch が決まらなければ、`for_command` に渡さずに Command を起動する。
     ///
     /// 起動できなかったときは、技術的な失敗で失敗する。文言は
     /// `failed to spawn command: <理由>` か `failed to prepare command: <理由>` である。
-    /// CLI の wrapper を用意できなかったときの文言は、`failed to prepare command: <理由>` である。
+    /// CLI の wrapper を用意できなかったときと、base branch を求める Git の読み取りが技術的な理由で
+    /// 失敗したときは、Command を起動せず、文言は `failed to prepare command: <理由>` である。
     fn start(
         &self,
         launch: &crate::domain::workflow::CommandLaunch,

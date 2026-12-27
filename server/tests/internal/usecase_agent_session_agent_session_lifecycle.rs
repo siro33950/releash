@@ -313,11 +313,11 @@ struct RecordingResumeLaunches {
 impl ProviderAgentLaunchGateway for RecordingResumeLaunches {
     fn prepare(
         &self,
-        armed: &ArmedProviderLifecycle,
+        target: &releashd::test_support::integration::sessions::ProviderLaunchTarget<'_>,
         _executable: ResolvedProviderExecutable,
         launch: ProviderSessionLaunch,
-        _worktree_path: &str,
     ) -> Result<PreparedProviderLaunch, ProviderAgentLaunchGatewayError> {
+        let armed = target.armed();
         if let Some(stopped) = *self.prepare_stopped.lock().unwrap() {
             return Err(ProviderAgentLaunchGatewayError::Technical(stopped.into()));
         }
@@ -328,7 +328,7 @@ impl ProviderAgentLaunchGateway for RecordingResumeLaunches {
             vec![],
             &ChildProcessEnvironment::new(vec![]).unwrap(),
             &CliSearchPath::new("/bin".as_ref(), None),
-            armed.scope().agent_session_id(),
+            target,
             None,
             None,
             *self.initial_hook_warning.lock().unwrap(),

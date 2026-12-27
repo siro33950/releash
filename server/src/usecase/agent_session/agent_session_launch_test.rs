@@ -1545,7 +1545,14 @@ async fn test_後継の起動_試みがあるタブだけを継ぎ配置の保�
             vec![],
             &ChildProcessEnvironment::new(vec![]).unwrap(),
             &CliSearchPath::new("/opt/bin".as_ref(), None),
-            "new",
+            &ProviderLaunchTarget::new(
+                &crate::domain::agent_session::test_helpers::armed_for_session(
+                    "new",
+                    ProviderKind::Claude,
+                ),
+                repo.snapshot().session(),
+            )
+            .unwrap(),
             None,
             None,
             None,

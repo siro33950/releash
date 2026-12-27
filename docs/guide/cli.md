@@ -478,10 +478,10 @@ workflow・review・hook は、data dir の `client-api.json` から接続し、
 | `PATH` | `{data_dir}/bin` を先頭に追加 | `{data_dir}/bin` を先頭に追加 | `{data_dir}/bin` を先頭に追加 |
 | `RELEASH_DATA_DIR` | data dir | data dir | data dir |
 | `RELEASH_SESSION_ID` | AgentSession の id | — | — |
-| `RELEASH_BASE_BRANCH` | worktree の base branch（解決できた場合） | — | — |
-| `RELEASH_WORKFLOW_EXECUTION_ID` | — | — | WorkflowExecution の id |
+| `RELEASH_BASE_BRANCH` | worktree の base branch（決まる場合） | — | worktree の base branch（決まる場合） |
+| `RELEASH_WORKFLOW_EXECUTION_ID` | workflow の Session は WorkflowExecution の id。単独 Session は — | — | WorkflowExecution の id |
 | `RELEASH_NODE_EXECUTION_ID` | — | — | NodeExecution の id |
-| `RELEASH_WORKTREE_PATH` | — | — | Node が実行される worktree path |
+| `RELEASH_WORKTREE_PATH` | Session が作業する worktree path | shell を開いた worktree path | Node が実行される worktree path |
 | `RELEASH_PTY_ID` | terminal の id | terminal の id | — |
 | `RELEASH_PROVIDER_LIFECYCLE_*` | provider hook 用 | — | — |
 
@@ -506,6 +506,14 @@ releash review list --state open --json
 ```
 
 2 行目は `--session-id` を省略しているため、`RELEASH_WORKTREE_PATH` の worktree が属する workspace の Thread を対象にします。
+
+Terminal パネルの shell から:
+
+```sh
+releash review list --state open --json
+```
+
+Terminal パネルの shell でも、`--session-id` を省略すると、`RELEASH_WORKTREE_PATH` の worktree が属する workspace の Thread を対象にします。
 
 ## 現状の不揃い
 

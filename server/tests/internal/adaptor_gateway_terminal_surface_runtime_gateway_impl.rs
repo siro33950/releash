@@ -78,7 +78,7 @@ pub fn test_ターミナル画面_pty起動は初期checkpoint永続化を待た
     gateway
         .spawn_runtime(TerminalRuntimeSpawnRequest {
             runtime_generation: 1,
-            session_key: "session:test".to_string(),
+            owner: workspace_owner("/repo"),
             rows: 24,
             cols: 80,
             cwd: Some(data_dir.path().to_string_lossy().into_owned()),
@@ -221,10 +221,12 @@ pub fn test_ターミナル画面終了_sighupを無視するプロセスも強�
     let data_dir = tempfile::TempDir::new().unwrap();
     let pid_file = data_dir.path().join("pid");
     let gateway = TerminalSurfaceRuntimeGatewayFor::new(data_dir.path().to_path_buf());
+    let owner =
+        TerminalSurfaceOwner::session(WorkspaceIdentity::new("/repo"), "session:test").unwrap();
     gateway
         .spawn_runtime(TerminalRuntimeSpawnRequest {
             runtime_generation: 1,
-            session_key: "session:test".to_string(),
+            owner: owner.clone(),
             rows: 24,
             cols: 80,
             cwd: Some(data_dir.path().to_string_lossy().into_owned()),
@@ -250,8 +252,8 @@ pub fn test_ターミナル画面終了_sighupを無視するプロセスも強�
         .unwrap();
     gateway.insert_surface(TerminalSurface::new_with_session_key(
         1,
-        "session:test".into(),
-        TerminalSurfaceOwner::session(WorkspaceIdentity::new("/repo"), "session:test").unwrap(),
+        owner.stable_key(),
+        owner,
         None,
     ));
     gateway.start_output_reader(1).unwrap();
@@ -283,6 +285,51 @@ pub fn test_ターミナル画面終了_sighupを無視するプロセスも強�
 }
 
 #[test]
+fn test_端末のシェル起動_移動後もworkspaceの作業場所を渡す() {
+    // Given
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("bash-init.sh"), "").unwrap();
+    let mut gateway = TerminalSurfaceRuntimeGatewayFor::new(dir.path().into());
+    gateway.test_bash_init_dir = Some(dir.path().into());
+    let owner = workspace_owner("/repo");
+    let key = owner.stable_key();
+    gateway
+        .spawn_runtime(TerminalRuntimeSpawnRequest {
+            runtime_generation: 1,
+            owner: owner.clone(),
+            rows: 24,
+            cols: 80,
+            cwd: Some(dir.path().to_string_lossy().into_owned()),
+            process: None,
+            initial_terminal_surface: None,
+        })
+        .unwrap();
+    gateway.insert_surface(TerminalSurface::new(1_u64, owner, None));
+    gateway.start_output_reader(1).unwrap();
+    // When
+    gateway.write(&key, "result=$PWD/result; cd / && printf '%s' \"$RELEASH_WORKTREE_PATH\" > \"$result.tmp\" && /bin/mv \"$result.tmp\" \"$result\"; exit\r").unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let result = dir.path().join("result");
+    let path = loop {
+        match std::fs::read_to_string(&result) {
+            Ok(path) => break path,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "waiting for shell to publish {result:?} after cd: {error}, terminal: {:?}",
+                    gateway.snapshot(1)
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => panic!("reading {result:?}: {error}"),
+        }
+    };
+    gateway.wait_runtime_output_drain(1).unwrap();
+    // Then
+    assert_eq!(path, "/repo");
+}
+
+#[test]
 fn test_端末のシェル起動_wrapperの作成失敗を技術的な失敗として返す() {
     // Given
     let dir = tempfile::tempdir().unwrap();
@@ -291,7 +338,7 @@ fn test_端末のシェル起動_wrapperの作成失敗を技術的な失敗と�
     // When
     let result = gateway.spawn_runtime(TerminalRuntimeSpawnRequest {
         runtime_generation: 1,
-        session_key: "shell".into(),
+        owner: workspace_owner("/repo"),
         rows: 24,
         cols: 80,
         cwd: None,
@@ -328,7 +375,7 @@ pub fn test_端末のプロセス起動_起動内容の変数を保ち端末のi
     gateway
         .spawn_runtime(TerminalRuntimeSpawnRequest {
             runtime_generation: 42,
-            session_key: "session:test".into(),
+            owner: workspace_owner("/repo"),
             rows: 24,
             cols: 80,
             cwd: Some(data_dir.path().to_string_lossy().into_owned()),

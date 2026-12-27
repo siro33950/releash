@@ -226,6 +226,15 @@ impl AgentSessionTreeLocation {
     pub(crate) fn launched_as(&self) -> ExecutionTreeLaunch {
         self.launched_as
     }
+
+    /// AgentSession が属する WorkflowExecution の ID。AgentSession が、その ID を自分のプロセスに伝えるかを決める。
+    ///
+    /// workflow として始めた実行木に属する AgentSession では、その実行木の ID を返す。
+    /// Session として始めた実行木の root である単独の AgentSession は、WorkflowExecution に属さないので、
+    /// None を返す。失敗しない。
+    pub(crate) fn workflow_execution_id(&self) -> Option<&str> {
+        (self.launched_as == ExecutionTreeLaunch::Workflow).then_some(self.tree_id())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

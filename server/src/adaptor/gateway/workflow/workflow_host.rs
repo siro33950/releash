@@ -2,6 +2,7 @@
 
 use crate::adaptor::gateway::shared::cli_search_path::prepare_cli_search_path;
 use crate::domain::child_process_environment::ChildProcessEnvironment;
+use crate::domain::failure::TechnicalFailure;
 use crate::domain::workflow::CommandLaunch;
 use std::sync::Arc;
 
@@ -17,9 +18,18 @@ pub struct WorkflowRuntimeDependencies {
 pub(super) fn command_env(
     data_dir: &std::path::Path,
     launch: &CommandLaunch,
-) -> std::io::Result<ChildProcessEnvironment> {
+    git: &dyn crate::domain::git::GitService,
+) -> Result<ChildProcessEnvironment, TechnicalFailure> {
+    use crate::adaptor::gateway::repository::git_config;
     let path = prepare_cli_search_path(data_dir)?;
-    Ok(ChildProcessEnvironment::for_command(&path, launch))
+    let base_branch = git_config::child_process_base_branch(&launch.worktree_path, |path| {
+        git.resolve_current_base_branch(path)
+    })?;
+    Ok(ChildProcessEnvironment::for_command(
+        &path,
+        launch,
+        base_branch.as_deref(),
+    ))
 }
 
 pub fn current_timestamp() -> f64 {

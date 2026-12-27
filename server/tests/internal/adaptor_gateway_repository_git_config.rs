@@ -540,7 +540,7 @@ fn test_現在ブランチbase解決_注入されたentityと読み込みの失�
 fn resolve_effective_base_branch(
     path: &str,
 ) -> Result<Option<String>, releashd::test_support::integration::repository::GitError> {
-    resolve_effective_base_branch_with_git(path, &git())
+    resolve_effective_base_branch_with_git(path, |path| git().resolve_current_base_branch(path))
 }
 
 #[test]

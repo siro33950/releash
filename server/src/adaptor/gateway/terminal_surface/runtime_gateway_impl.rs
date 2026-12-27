@@ -65,6 +65,8 @@ pub struct TerminalSurfaceRuntimeGatewayFor {
     spawn_resolved: Condvar,
     pub(super) runtimes: Mutex<HashMap<u64, AttachedTerminalRuntime>>,
     native_pty: NativePtySystem,
+    #[cfg(feature = "test-support")]
+    pub test_bash_init_dir: Option<std::path::PathBuf>,
     journal_enabled: bool,
     #[cfg(any(test, feature = "test-support"))]
     snapshot_materialization_count: std::sync::atomic::AtomicUsize,
@@ -90,6 +92,8 @@ impl Default for TerminalSurfaceRuntimeGatewayFor {
             spawn_resolved: Condvar::new(),
             runtimes: Mutex::new(HashMap::new()),
             native_pty: NativePtySystem,
+            #[cfg(feature = "test-support")]
+            test_bash_init_dir: None,
             journal_enabled: true,
             snapshot_materialization_count: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(any(test, feature = "test-support"))]
@@ -662,6 +666,8 @@ impl TerminalSurfaceRuntimeGatewayFor {
             spawn_resolved: Condvar::new(),
             runtimes: Mutex::new(HashMap::new()),
             native_pty: NativePtySystem,
+            #[cfg(feature = "test-support")]
+            test_bash_init_dir: None,
             journal_enabled: true,
             snapshot_materialization_count: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(any(test, feature = "test-support"))]
@@ -690,6 +696,8 @@ impl TerminalSurfaceRuntimeGatewayFor {
             spawn_resolved: Condvar::new(),
             runtimes: Mutex::new(HashMap::new()),
             native_pty: NativePtySystem,
+            #[cfg(feature = "test-support")]
+            test_bash_init_dir: None,
             journal_enabled,
             #[cfg(any(test, feature = "test-support"))]
             snapshot_materialization_count: std::sync::atomic::AtomicUsize::new(0),
@@ -830,6 +838,12 @@ impl TerminalSurfaceGateway for TerminalSurfaceRuntimeGatewayFor {
         };
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string());
 
+        #[cfg(feature = "test-support")]
+        let (shell, integration_dir) = match &self.test_bash_init_dir {
+            Some(dir) => ("/bin/bash".to_owned(), Some(dir.clone())),
+            None => (shell, integration_dir),
+        };
+
         use crate::domain::child_process_environment::ChildProcessEnvironment;
         let child_environment = Instant::now();
         let environment = match &request.process {
@@ -843,7 +857,11 @@ impl TerminalSurfaceGateway for TerminalSurfaceRuntimeGatewayFor {
                         data_dir,
                     )
                     .map_err(io_failure)?;
-                ChildProcessEnvironment::for_terminal_shell(&path, runtime_generation)
+                ChildProcessEnvironment::for_terminal_shell(
+                    &path,
+                    request.owner.workspace_identity().as_str(),
+                    runtime_generation,
+                )
             }
         };
         crate::infrastructure::telemetry::metrics::record_terminal_launch(
@@ -908,13 +926,14 @@ impl TerminalSurfaceGateway for TerminalSurfaceRuntimeGatewayFor {
             initial_checkpoint.is_some(),
         )));
         let checkpoint_io = Arc::new(Mutex::new(()));
+        let session_key = request.owner.stable_key();
         let checkpoint_scheduler = Some({
             let store = checkpoint_store.clone();
             let registry = Arc::clone(&self.registry);
             let terminal_surface = Arc::clone(&terminal_surface);
             let checkpoint_journal = Arc::clone(&checkpoint_journal);
             let checkpoint_io = Arc::clone(&checkpoint_io);
-            let session_key = request.session_key.clone();
+            let session_key = session_key.clone();
             let background = Arc::new(BackgroundCheckpoint {
                 store: store.clone(),
                 session_key: session_key.clone(),
@@ -926,7 +945,7 @@ impl TerminalSurfaceGateway for TerminalSurfaceRuntimeGatewayFor {
             });
             CheckpointScheduler {
                 dirty: self.checkpoint_dirty.clone(),
-                session_key: request.session_key.clone(),
+                session_key: session_key.clone(),
                 flush: Arc::new(move || {
                     let _io = checkpoint_io.lock();
                     flush_incremental_checkpoint(
@@ -948,7 +967,7 @@ impl TerminalSurfaceGateway for TerminalSurfaceRuntimeGatewayFor {
             event_order: Arc::new(TerminalSurfaceEventOrder::default()),
             terminal_surface,
             checkpoint_scheduler,
-            session_key: request.session_key,
+            session_key,
             output_drained: Arc::new((Mutex::new(false), Condvar::new())),
             checkpoint_journal: Some(checkpoint_journal),
             checkpoint_store: Some(checkpoint_store),

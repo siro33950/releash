@@ -50,7 +50,7 @@ fn spawn_reserved<G: TerminalSurfaceGateway + ?Sized>(
     );
     if let Err(error) = manager.spawn_runtime(TerminalRuntimeSpawnRequest {
         runtime_generation,
-        session_key: session_key.clone(),
+        owner: owner.clone(),
         rows: backend_rows,
         cols: backend_cols,
         cwd,

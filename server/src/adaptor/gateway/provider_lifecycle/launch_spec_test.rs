@@ -3,6 +3,49 @@ use super::*;
 use crate::domain::agent_session::test_helpers::launch_with_options;
 use crate::domain::agent_session::{InitialSessionLaunch, ProviderLaunchOptions};
 
+fn prepared_process(
+    spec: &super::ProviderLaunchSpec,
+    executable: &str,
+    launch: crate::domain::agent_session::ProviderSessionLaunch,
+) -> crate::domain::terminal_surface::TerminalProcessLaunch {
+    use crate::domain::agent_session::PreparedProviderLaunch;
+    use crate::domain::child_process_environment::CliSearchPath;
+    use std::path::Path;
+
+    use crate::domain::agent_session::{
+        aggregates::AgentSession,
+        test_helpers::{armed_for_session, session_location},
+    };
+    use crate::domain::workspace_tree::WorkspaceIdentity;
+    let session = AgentSession::create(
+        "agent-1",
+        WorkspaceIdentity::new("/repo"),
+        "/repo",
+        spec.provider,
+        Default::default(),
+        session_location("agent-1"),
+    )
+    .unwrap();
+    let directory = Path::new("/hooks");
+    let hooks = spec.clone().into_hook_variables(directory).unwrap();
+    PreparedProviderLaunch::new(
+        executable,
+        spec.launch_arguments(launch),
+        &hooks,
+        &CliSearchPath::new(Path::new("/data/bin"), Some("/usr/bin")),
+        &crate::domain::agent_session::ProviderLaunchTarget::new(
+            &armed_for_session(session.id(), spec.provider),
+            &session,
+        )
+        .unwrap(),
+        Some("main"),
+        Some(directory.into()),
+        None,
+    )
+    .unwrap()
+    .into_process()
+}
+
 #[test]
 fn test_provider起動設定_codexはprocess_configを使いhook_trustを要求する() {
     // Given — Codexの起動要求
@@ -70,8 +113,9 @@ fn test_provider起動設定_codexのnewとresumeをstructured_root_processへ�
             "/hooks/hook-health.json".into(),
         ),
         ("PATH".into(), "/data/bin:/usr/bin".into()),
-        ("RELEASH_SESSION_ID".into(), "agent-1".into()),
+        ("RELEASH_WORKTREE_PATH".into(), "/repo".into()),
         ("RELEASH_BASE_BRANCH".into(), "main".into()),
+        ("RELEASH_SESSION_ID".into(), "agent-1".into()),
     ]);
     assert_eq!(new.environment().variables(), expected);
 
@@ -426,8 +470,9 @@ fn test_provider起動設定_claudeのnewとresumeをstructured_root_processへ�
             "/hooks/hook-health.json".into(),
         ),
         ("PATH".into(), "/data/bin:/usr/bin".into()),
-        ("RELEASH_SESSION_ID".into(), "agent-1".into()),
+        ("RELEASH_WORKTREE_PATH".into(), "/repo".into()),
         ("RELEASH_BASE_BRANCH".into(), "main".into()),
+        ("RELEASH_SESSION_ID".into(), "agent-1".into()),
     ]);
     assert_eq!(new.environment().variables(), expected);
 

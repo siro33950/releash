@@ -18,6 +18,7 @@ use crate::infrastructure::process::command_runner::{
 };
 
 pub struct WorkflowNodeProcesses {
+    git: Arc<dyn crate::domain::git::GitService>,
     data_dir: std::path::PathBuf,
     pub(super) active_commands: Arc<Mutex<HashMap<NodeExecutionId, ActiveCommandHandle>>>,
     command_exits: Mutex<HashMap<NodeExecutionId, PendingCommandExit>>,
@@ -80,9 +81,14 @@ async fn wait_running_command(
 impl CommandProcessService for WorkflowNodeProcesses {
     fn start(&self, launch: &CommandLaunch) -> Result<SpawnedCommand, WorkflowError> {
         let environment =
-            super::workflow_host::command_env(&self.data_dir, launch).map_err(|error| {
-                WorkflowError::technical(format!("failed to prepare command: {error}"))
-            })?;
+            super::workflow_host::command_env(&self.data_dir, launch, self.git.as_ref()).map_err(
+                |failure| {
+                    WorkflowError::Technical(
+                        WorkflowTechnicalFailure::from(failure)
+                            .with_context("failed to prepare command"),
+                    )
+                },
+            )?;
         let running = command_runner::spawn_shell_command(
             &launch.worktree_path,
             &launch.command,
@@ -176,11 +182,13 @@ impl WorkflowNodeProcesses {
         &self.active_commands
     }
 
-    pub fn new(
+    pub fn with_git(
+        git: Arc<dyn crate::domain::git::GitService>,
         data_dir: std::path::PathBuf,
         terminal: Option<Arc<dyn ProviderAgentTerminalGateway>>,
     ) -> Self {
         Self {
+            git,
             data_dir,
             terminal,
             active_commands: Default::default(),

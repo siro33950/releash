@@ -35,6 +35,7 @@ pub(crate) use provider_launch::{
 };
 pub(crate) use provider_launch_gateway::{
     PreparedProviderLaunch, ProviderAgentLaunchGateway, ProviderAgentLaunchGatewayError,
+    ProviderLaunchTarget, ProviderLaunchTargetError,
 };
 pub(crate) use provider_session_ownership::{
     ProviderSessionOwnership, ProviderSessionOwnershipClaimOutcome, ProviderSessionOwnershipEvent,

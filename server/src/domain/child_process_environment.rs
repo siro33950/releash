@@ -10,6 +10,31 @@
 //! | Terminal パネルの shell | `ChildProcessEnvironment::for_terminal_shell` |
 //! | Command | `ChildProcessEnvironment::for_command` |
 //!
+//! 実行の文脈を伝える変数は、値が何を表すかで、渡す種類が決まる。
+//!
+//! | 値が表すもの | 変数 | 渡す種類 |
+//! |---|---|---|
+//! | サーバが子プロセスを起動した worktree のパス | `RELEASH_WORKTREE_PATH` | 3 種すべて |
+//! | その worktree の base branch | `RELEASH_BASE_BRANCH` | Session の provider TUI と Command。base branch が決まる場合だけ渡す |
+//! | 子プロセスが属する WorkflowExecution の ID | `RELEASH_WORKFLOW_EXECUTION_ID` | workflow の Session の provider TUI と Command。単独 Session には渡さない |
+//! | 子プロセスを起動した NodeExecution の ID | `RELEASH_NODE_EXECUTION_ID` | Command |
+//!
+//! 環境変数は、プロセスを起動した後に変えられない。このため、次の 2 つは渡す種類を絞っている。
+//!
+//! - `RELEASH_NODE_EXECUTION_ID` は、Session の provider TUI に渡さない。`lifetime: singleton` の Session は、
+//!   起きているプロセスを次の呼び出しでも使うので、前の呼び出しの ID が残るためである。Session は、
+//!   今回の NodeExecution の ID を、呼び出しごとに届く指示文で受け取る。
+//! - `RELEASH_BASE_BRANCH` は、Terminal パネルの shell に渡さない。shell を開いたままブランチを切り替えると、
+//!   値が古くなるためである。
+//!
+//! worktree の base branch は、子プロセスを起動するサービスの実装が求めて、種類ごとの関数に渡す。
+//! base branch が決まるのは、サーバが worktree の今のブランチの base の名前を選べて
+//! （`RepositoryConfig::resolve_base_branch`）、その base の参照があり、base と今のブランチに共通の祖先が
+//! ある場合である。決まらない場合は、関数に base branch を渡さない。base branch を求める Git の読み取りが
+//! 技術的な理由で失敗したときは、子プロセスを起動せず、起動の失敗にする。技術的でない理由で失敗したときは、
+//! 決まらない場合と同じに扱う。base branch を求めることと、この失敗の扱いは、1 つの処理にまとめ、
+//! Session の provider TUI を起動する実装と、Command を起動する実装が、その同じ処理を使う。
+//!
 //! 次の変数は、このモジュールの型が決めない。
 //!
 //! - `RELEASH_DATA_DIR`。子プロセスは、サーバのプロセスの環境変数から継承する。
@@ -100,20 +125,28 @@ impl ChildProcessEnvironment {
     ///
     /// 1. provider の hook が CLI を呼ぶときに使う変数 `hook_variables`。`hook_variables` が持つ順である。
     /// 2. `PATH`。値は `search_path` である。
-    /// 3. `RELEASH_SESSION_ID`。値は `agent_session_id` である。
-    /// 4. `RELEASH_BASE_BRANCH`。値は worktree の base branch `base_branch` である。`base_branch` が無ければ渡さない。
+    /// 3. `RELEASH_WORKTREE_PATH`。値は、AgentSession が作業する worktree のパス `worktree_path` である。
+    /// 4. `RELEASH_BASE_BRANCH`。値は、その worktree の base branch `base_branch` である。`base_branch` が
+    ///    無ければ渡さない。
+    /// 5. `RELEASH_WORKFLOW_EXECUTION_ID`。値は、AgentSession が属する WorkflowExecution の ID
+    ///    `workflow_execution_id` である。`workflow_execution_id` が無ければ渡さない。
+    /// 6. `RELEASH_SESSION_ID`。値は `agent_session_id` である。
     ///
-    /// `hook_variables` のうち、2 から 4 と同じ名前のものは渡さない。
+    /// `RELEASH_NODE_EXECUTION_ID` は渡さない。
+    /// `hook_variables` のうち、2 から 6 と同じ名前のものと、`RELEASH_NODE_EXECUTION_ID` は渡さない。
+    /// 4 と 5 を、値が無くて渡さないときも同じである。
     /// terminal の変数は、ここでは決めない。terminal で起動するときに、[`Self::for_terminal_process`] が足す。
     ///
     /// 呼ぶのは `PreparedProviderLaunch::new` だけである。
     pub(in crate::domain) fn for_session(
         search_path: &CliSearchPath,
         agent_session_id: &str,
+        worktree_path: &str,
         base_branch: Option<&str>,
+        workflow_execution_id: Option<&str>,
         hook_variables: &ChildProcessEnvironment,
     ) -> Self {
-        let mut variables = Vec::with_capacity(hook_variables.variables.len() + 3);
+        let mut variables = Vec::with_capacity(hook_variables.variables.len() + 5);
         variables.extend(
             hook_variables
                 .variables
@@ -121,29 +154,45 @@ impl ChildProcessEnvironment {
                 .filter(|(name, _)| {
                     !matches!(
                         name.as_str(),
-                        "PATH" | "RELEASH_SESSION_ID" | "RELEASH_BASE_BRANCH"
+                        "PATH"
+                            | "RELEASH_WORKTREE_PATH"
+                            | "RELEASH_BASE_BRANCH"
+                            | "RELEASH_WORKFLOW_EXECUTION_ID"
+                            | "RELEASH_NODE_EXECUTION_ID"
+                            | "RELEASH_SESSION_ID"
                     )
                 })
                 .cloned(),
         );
-        variables.push(("PATH".into(), search_path.0.clone()));
+        Self::append_context(
+            &mut variables,
+            search_path,
+            worktree_path,
+            base_branch,
+            workflow_execution_id,
+        );
         variables.push(("RELEASH_SESSION_ID".into(), agent_session_id.into()));
-        if let Some(branch) = base_branch {
-            variables.push(("RELEASH_BASE_BRANCH".into(), branch.into()));
-        }
         Self { variables }
     }
 
     /// 世代 `runtime_generation` の terminal で起動する、Terminal パネルの shell に渡す変数を決める。失敗しない。
     ///
-    /// `PATH` に `search_path` を、その後に `RELEASH_PTY_ID` に `runtime_generation` を渡す。
-    pub fn for_terminal_shell(search_path: &CliSearchPath, runtime_generation: u64) -> Self {
-        Self {
-            variables: vec![
-                ("PATH".into(), search_path.0.clone()),
-                Self::pty_id(runtime_generation),
-            ],
-        }
+    /// 次の順に渡す。
+    ///
+    /// 1. `PATH`。値は `search_path` である。
+    /// 2. `RELEASH_WORKTREE_PATH`。値は、shell を開いた worktree のパス `worktree_path` である。
+    /// 3. `RELEASH_PTY_ID`。値は `runtime_generation` である。
+    ///
+    /// `RELEASH_BASE_BRANCH`、`RELEASH_WORKFLOW_EXECUTION_ID`、`RELEASH_NODE_EXECUTION_ID` は渡さない。
+    pub fn for_terminal_shell(
+        search_path: &CliSearchPath,
+        worktree_path: &str,
+        runtime_generation: u64,
+    ) -> Self {
+        let mut variables = Vec::with_capacity(3);
+        Self::append_context(&mut variables, search_path, worktree_path, None, None);
+        variables.push(Self::pty_id(runtime_generation));
+        Self { variables }
     }
 
     /// 世代 `runtime_generation` の terminal で、起動内容を指定して起動するプロセスに渡す変数を決める。失敗しない。
@@ -178,15 +227,21 @@ impl ChildProcessEnvironment {
     ///
     /// 1. 定義の `env` から解決した変数（`launch.definition_env`）。名前の順である。
     /// 2. `PATH`。値は `search_path` である。
-    /// 3. `RELEASH_WORKFLOW_EXECUTION_ID`。値は `launch.execution_tree_id` である。
-    /// 4. `RELEASH_NODE_EXECUTION_ID`。値は `launch.node_execution_id` である。
-    /// 5. `RELEASH_WORKTREE_PATH`。値は `launch.worktree_path` である。
+    /// 3. `RELEASH_WORKTREE_PATH`。値は `launch.worktree_path` である。
+    /// 4. `RELEASH_BASE_BRANCH`。値は、`launch.worktree_path` の worktree の base branch `base_branch` である。
+    ///    `base_branch` が無ければ渡さない。
+    /// 5. `RELEASH_WORKFLOW_EXECUTION_ID`。値は `launch.execution_tree_id` である。
+    /// 6. `RELEASH_NODE_EXECUTION_ID`。値は `launch.node_execution_id` である。
     ///
     /// 定義の `env` から解決した変数のうち、`PATH` は渡さない。定義の `env` に `PATH` を宣言した Command も、
-    /// `PATH` に `search_path` を受け取り、定義から解決した値は受け取らない。3 から 5 の名前は、定義の `env` に
+    /// `PATH` に `search_path` を受け取り、定義から解決した値は受け取らない。3 から 6 の名前は、定義の `env` に
     /// 宣言できない。
-    pub fn for_command(search_path: &CliSearchPath, launch: &CommandLaunch) -> Self {
-        let mut variables = Vec::with_capacity(launch.definition_env.len() + 4);
+    pub fn for_command(
+        search_path: &CliSearchPath,
+        launch: &CommandLaunch,
+        base_branch: Option<&str>,
+    ) -> Self {
+        let mut variables = Vec::with_capacity(launch.definition_env.len() + 5);
         variables.extend(
             launch
                 .definition_env
@@ -194,19 +249,35 @@ impl ChildProcessEnvironment {
                 .filter(|(name, _)| name.as_str() != "PATH")
                 .map(|(name, value)| (name.as_str().to_owned(), value.clone())),
         );
-        variables.extend([
-            ("PATH".into(), search_path.0.clone()),
-            (
-                "RELEASH_WORKFLOW_EXECUTION_ID".into(),
-                launch.execution_tree_id.to_string(),
-            ),
-            (
-                "RELEASH_NODE_EXECUTION_ID".into(),
-                launch.node_execution_id.to_string(),
-            ),
-            ("RELEASH_WORKTREE_PATH".into(), launch.worktree_path.clone()),
-        ]);
+        Self::append_context(
+            &mut variables,
+            search_path,
+            &launch.worktree_path,
+            base_branch,
+            Some(launch.execution_tree_id.as_str()),
+        );
+        variables.push((
+            "RELEASH_NODE_EXECUTION_ID".into(),
+            launch.node_execution_id.to_string(),
+        ));
         Self { variables }
+    }
+
+    fn append_context(
+        variables: &mut Vec<(String, String)>,
+        search_path: &CliSearchPath,
+        worktree_path: &str,
+        base_branch: Option<&str>,
+        workflow_execution_id: Option<&str>,
+    ) {
+        variables.push(("PATH".into(), search_path.0.clone()));
+        variables.push(("RELEASH_WORKTREE_PATH".into(), worktree_path.into()));
+        if let Some(branch) = base_branch {
+            variables.push(("RELEASH_BASE_BRANCH".into(), branch.into()));
+        }
+        if let Some(id) = workflow_execution_id {
+            variables.push(("RELEASH_WORKFLOW_EXECUTION_ID".into(), id.into()));
+        }
     }
 
     /// 渡す変数を、名前と値の組にして、渡す順に返す。

@@ -1,4 +1,5 @@
 use releashd::test_support::integration::platform::TechnicalFailure;
+use releashd::test_support::integration::sessions::ProviderLaunchTarget;
 
 use releashd::test_support::integration::platform::TechnicalFailureNature;
 use releashd::test_support::integration::sessions::ProviderAgentLaunchGatewayError;
@@ -15,6 +16,21 @@ use releashd::test_support::integration::sessions::LocalProviderAgentLaunchGatew
 use releashd::test_support::integration::sessions::ProviderAgentLaunchGateway;
 use releashd::test_support::integration::sessions::ResolvedProviderExecutable;
 use releashd::test_support::integration::sessions::{launch_with_options, InitialSessionLaunch};
+
+use releashd::test_support::integration::sessions::{workflow_location, AgentSession};
+use releashd::test_support::integration::workspace::WorkspaceIdentity;
+
+fn session(path: &str, provider: ProviderKind) -> AgentSession {
+    AgentSession::create(
+        "agent-1",
+        WorkspaceIdentity::new("/workspace"),
+        path,
+        provider,
+        Default::default(),
+        workflow_location("tree", "node"),
+    )
+    .unwrap()
+}
 
 fn armed(provider: ProviderKind) -> ArmedProviderLifecycle {
     ArmedProviderLifecycle::new(
@@ -45,10 +61,13 @@ pub fn test_プロバイダー起動_claudeのpluginをlaunch単位で生成しc
     // When
     let prepared = gateway
         .prepare(
-            &armed(ProviderKind::Claude),
+            &ProviderLaunchTarget::new(
+                &armed(ProviderKind::Claude),
+                &session(data_dir.path().to_str().unwrap(), ProviderKind::Claude),
+            )
+            .unwrap(),
             ResolvedProviderExecutable::new("/opt/bin/claude".into()).unwrap(),
             launch_with_options(InitialSessionLaunch::New, Default::default()),
-            data_dir.path().to_str().unwrap(),
         )
         .unwrap();
 
@@ -108,11 +127,14 @@ pub fn test_プロバイダー起動_codexのresumeを同じroot_process契約�
     // When
     let prepared = gateway
         .prepare(
-            &armed(ProviderKind::Codex),
+            &ProviderLaunchTarget::new(
+                &armed(ProviderKind::Codex),
+                &session(data_dir.path().to_str().unwrap(), ProviderKind::Codex),
+            )
+            .unwrap(),
             ResolvedProviderExecutable::new("/opt/bin/codex".into()).unwrap(),
             releashd::test_support::integration::sessions::resume_launch("codex-session-1")
                 .unwrap(),
-            data_dir.path().to_str().unwrap(),
         )
         .unwrap();
 
@@ -151,7 +173,11 @@ pub fn test_プロバイダー起動_両providerへhook実行環境を渡す() {
         // When
         let prepared = gateway
             .prepare(
-                &armed(provider),
+                &ProviderLaunchTarget::new(
+                    &armed(provider),
+                    &session(data_dir.path().to_str().unwrap(), provider),
+                )
+                .unwrap(),
                 ResolvedProviderExecutable::new(
                     match provider {
                         ProviderKind::Claude => "/opt/bin/claude",
@@ -161,7 +187,6 @@ pub fn test_プロバイダー起動_両providerへhook実行環境を渡す() {
                 )
                 .unwrap(),
                 launch_with_options(InitialSessionLaunch::New, Default::default()),
-                data_dir.path().to_str().unwrap(),
             )
             .unwrap();
         // Then
@@ -185,6 +210,11 @@ pub fn test_プロバイダー起動_両providerへhook実行環境を渡す() {
             .iter()
             .any(|(key, value)| key == "RELEASH_SESSION_ID" && value == "agent-1"));
         let variables = prepared.process().environment().variables();
+        assert!(variables.contains(&(
+            "RELEASH_WORKTREE_PATH".into(),
+            data_dir.path().to_string_lossy().into_owned()
+        )));
+        assert!(variables.contains(&("RELEASH_WORKFLOW_EXECUTION_ID".into(), "tree".into())));
         assert!(variables.iter().all(|(key, _)| key != "RELEASH_DATA_DIR"));
         assert!(variables.iter().any(|(key, value)| key == "PATH"
             && std::env::split_paths(value).next() == Some(data_dir.path().join("bin"))));
@@ -223,7 +253,8 @@ pub fn test_プロバイダー起動_解決済みbase_branchを両providerへ渡
         // When
         let prepared = gateway
             .prepare(
-                &armed(provider),
+                &ProviderLaunchTarget::new(&armed(provider), &session(repo_path, provider))
+                    .unwrap(),
                 ResolvedProviderExecutable::new(
                     match provider {
                         ProviderKind::Claude => "/opt/bin/claude",
@@ -233,7 +264,6 @@ pub fn test_プロバイダー起動_解決済みbase_branchを両providerへ渡
                 )
                 .unwrap(),
                 launch_with_options(InitialSessionLaunch::New, Default::default()),
-                repo_path,
             )
             .unwrap();
 
@@ -265,10 +295,13 @@ pub fn test_プロバイダー起動_base_branch未解決なら環境変数を�
     // When
     let prepared = gateway
         .prepare(
-            &armed(ProviderKind::Claude),
+            &ProviderLaunchTarget::new(
+                &armed(ProviderKind::Claude),
+                &session(repo_dir.path().to_str().unwrap(), ProviderKind::Claude),
+            )
+            .unwrap(),
             ResolvedProviderExecutable::new("/opt/bin/claude".into()).unwrap(),
             launch_with_options(InitialSessionLaunch::New, Default::default()),
-            repo_dir.path().to_str().unwrap(),
         )
         .unwrap();
 
@@ -302,10 +335,13 @@ pub fn test_プロバイダー起動_non_utf8実行pathをterminal_processまで
     // When
     let prepared = gateway
         .prepare(
-            &armed(ProviderKind::Claude),
+            &ProviderLaunchTarget::new(
+                &armed(ProviderKind::Claude),
+                &session(data_dir.path().to_str().unwrap(), ProviderKind::Claude),
+            )
+            .unwrap(),
             ResolvedProviderExecutable::new(executable.clone()).unwrap(),
             launch_with_options(InitialSessionLaunch::New, Default::default()),
-            data_dir.path().to_str().unwrap(),
         )
         .unwrap();
 
@@ -342,10 +378,13 @@ pub fn test_provider起動準備_base解決の停止を欠損へ変換しない(
         // When
         let result = releashd::test_support::integration::platform::sync_scope(context, || {
             gateway.prepare(
-                &armed(ProviderKind::Claude),
+                &ProviderLaunchTarget::new(
+                    &armed(ProviderKind::Claude),
+                    &session(dir.path().to_str().unwrap(), ProviderKind::Claude),
+                )
+                .unwrap(),
                 ResolvedProviderExecutable::new("/opt/bin/claude".into()).unwrap(),
                 launch_with_options(InitialSessionLaunch::New, Default::default()),
-                dir.path().to_str().unwrap(),
             )
         });
         // Then
@@ -382,10 +421,13 @@ pub fn test_provider起動準備_ファイル生成失敗の性質とメッセ�
     };
     // When
     let result = gateway.prepare(
-        &armed,
+        &ProviderLaunchTarget::new(
+            &armed,
+            &session(data_dir.path().to_str().unwrap(), ProviderKind::Claude),
+        )
+        .unwrap(),
         ResolvedProviderExecutable::new("/opt/bin/claude".into()).unwrap(),
         launch_with_options(InitialSessionLaunch::New, Default::default()),
-        data_dir.path().to_str().unwrap(),
     );
     // Then
     assert_eq!(
@@ -534,10 +576,13 @@ fn test_provider起動準備_wrapperの作成失敗を技術的な失敗とし�
     );
     // When
     let result = gateway.prepare(
-        &armed(ProviderKind::Codex),
+        &ProviderLaunchTarget::new(
+            &armed(ProviderKind::Codex),
+            &session(dir.path().to_str().unwrap(), ProviderKind::Codex),
+        )
+        .unwrap(),
         ResolvedProviderExecutable::new("/opt/bin/codex".into()).unwrap(),
         launch_with_options(InitialSessionLaunch::New, Default::default()),
-        dir.path().to_str().unwrap(),
     );
     // Then
     assert!(
