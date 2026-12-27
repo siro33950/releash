@@ -63,6 +63,13 @@ pub trait TerminalSurfaceEventSink: Send + Sync {
     fn release_output(&self, _session_key: &str) {}
 
     fn publish(&self, event: TerminalSurfaceOutputEvent);
+
+    /// `session_key` の Terminal で、世代 `runtime_generation` のプロセスが知らせている状態の記録が
+    /// 変わったことを知らせる。
+    ///
+    /// 受け取った側は、`TerminalSurfaceEventSource` の購読へ
+    /// `TerminalSurfaceEvent::ProgramStatusChanged` を流す。client へは配らない。
+    fn program_status_changed(&self, session_key: &str, runtime_generation: u64);
 }
 
 pub trait TerminalSurfaceOutputControl: Send + Sync {

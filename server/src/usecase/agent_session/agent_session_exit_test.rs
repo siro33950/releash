@@ -50,6 +50,22 @@ impl ProviderAgentTerminalObservationGateway for TerminalObservations {
         self.exited.clone()
     }
 
+    fn current_program_statuses(
+        &self,
+        _: &TerminalSurfaceOwner,
+    ) -> Option<crate::domain::terminal_surface::entities::TerminalProgramStatuses> {
+        None
+    }
+    fn current_program_statuses_version(
+        &self,
+        _: &TerminalSurfaceOwner,
+    ) -> Option<crate::domain::terminal_surface::TerminalProgramStatusesVersion> {
+        None
+    }
+    fn terminal_owners(&self) -> Vec<TerminalSurfaceOwner> {
+        vec![]
+    }
+
     fn session_exit_code(&self, _owner: &TerminalSurfaceOwner) -> Option<i32> {
         self.exit_code
     }

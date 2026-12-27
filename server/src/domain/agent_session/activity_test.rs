@@ -106,3 +106,38 @@ fn test_agent_session活動導出_終了と再開は活動を保ち観測時に�
         working
     );
 }
+
+#[test]
+fn test_端末の活動_最後の確認画面が閉じると会話の状態に戻る() {
+    use crate::domain::terminal_surface::{
+        ProgramStatus as S, ProgramStatusRecordId as Id, ProgramStatusReport as Report,
+    };
+    use AgentSessionActivity::*;
+    for (status, expected) in [
+        (None, AwaitingInstruction),
+        (Some(S::Idle), AwaitingInstruction),
+        (Some(S::Working), Working),
+        (Some(S::Done), AwaitingInstruction),
+        (Some(S::Error), AwaitingInstruction),
+        (Some(S::Blocked), AwaitingAnswer),
+    ] {
+        // Given
+        let mut statuses = TerminalProgramStatuses::new(1.into());
+        let screen = Id::parse("startup").unwrap();
+        statuses.apply(Report::Set {
+            record: screen.clone(),
+            status: S::Blocked,
+        });
+        if let Some(status) = status {
+            statuses.apply(Report::Set {
+                record: Id::root(),
+                status,
+            });
+        }
+        assert_eq!(AgentSessionActivity::reported_by(&statuses), AwaitingAnswer);
+        // When
+        statuses.apply(Report::Clear { record: screen });
+        // Then
+        assert_eq!(AgentSessionActivity::reported_by(&statuses), expected);
+    }
+}

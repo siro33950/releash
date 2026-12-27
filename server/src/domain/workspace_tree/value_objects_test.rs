@@ -212,6 +212,24 @@ fn test_表示状態分類_実行中sessionがstopしてsubmitがなければ黄
 }
 
 #[test]
+fn test_表示状態分類_提出済みsessionは指示待ちならstopの前でも黄() {
+    // Given
+    let mut session = node(
+        WorkspaceNodeKind::WorkflowSession,
+        WorkspaceNodeStatus::Running,
+    );
+    session.activity = Some(
+        crate::domain::agent_session::SessionActivity::default()
+            .observed(AgentSessionActivity::AwaitingInstruction),
+    );
+    session.completion_signals = NodeCompletionSignalState::SubmitReceived;
+    // When
+    let status = session.classify_status([]);
+    // Then
+    assert_eq!(status, WorkspaceNodeStatusClassification::Attention);
+}
+
+#[test]
 fn test_表示状態分類_承認待ちは黄() {
     // Given
     let session = node(

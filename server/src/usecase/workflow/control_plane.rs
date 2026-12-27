@@ -11,7 +11,8 @@ use crate::domain::workflow::entities::workflow_execution::{
 };
 use crate::domain::workflow::services::secret_masker as workflow_secret_masker;
 use crate::domain::workflow::{
-    ExecutionTreeId, ExecutionTreeRevision, NodeExecutionId, PendingNodeFact, WorkflowError,
+    ExecutionTreeId, ExecutionTreeRevision, NodeExecutionId, PendingNodeFact, ReceivedProviderStop,
+    WorkflowError,
 };
 use crate::usecase::agent_session::SessionResumeOutcome;
 
@@ -39,7 +40,15 @@ pub struct RecordedProviderStop {
     committed: Option<CommittedProviderStop>,
 }
 
+impl RecordedProviderStop {
+    /// 実行木が受け付けて、記録し終えた Stop。実行木が見つからず、何も記録しなかったときは None である。
+    pub(crate) fn received_stop(&self) -> Option<&ReceivedProviderStop> {
+        self.committed.as_ref().map(|committed| &committed.stop)
+    }
+}
+
 struct CommittedProviderStop {
+    stop: ReceivedProviderStop,
     execution_id: String,
     worktree_path: String,
     outcome: Option<ExecutionAdvanceDecision>,
@@ -747,6 +756,7 @@ impl WorkflowControlPlaneUsecase {
                 )
             })?;
         let outcome = accepted.advance;
+        let stop = accepted.stop;
         let worktree_path = current.worktree_path.clone();
         let commit = WorkflowControlPlaneCommit {
             execution_id: command.tree_id,
@@ -759,6 +769,7 @@ impl WorkflowControlPlaneUsecase {
         self.commit_control_plane(&commit).await?;
         Ok(RecordedProviderStop {
             committed: Some(CommittedProviderStop {
+                stop,
                 execution_id: commit.after.id.clone(),
                 worktree_path,
                 outcome,

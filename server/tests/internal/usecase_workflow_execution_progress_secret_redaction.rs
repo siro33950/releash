@@ -124,7 +124,7 @@ schemas:
             )
             .await
             .unwrap();
-        recorded.await.unwrap();
+        recorded.follow_up.await.unwrap();
         control
             .resolve_approval(ApprovalCommand {
                 execution_id: execution_id.clone(),

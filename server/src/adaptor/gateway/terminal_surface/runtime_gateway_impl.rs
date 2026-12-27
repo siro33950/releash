@@ -5,10 +5,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::domain::terminal_surface::entities::{
-    TerminalSurface, TerminalSurfaceInputIngressError, TerminalSurfaceInputIngressRegistry,
-    TerminalSurfacePaste, TerminalSurfacePasteError, TerminalSurfaceRegistry,
-    TerminalSurfaceSpawnReservation, TerminalSurfaceSpawnReservationError, TerminalSurfaceSummary,
-    TerminalSurfaceWriteTargetError,
+    TerminalProgramStatuses, TerminalSurface, TerminalSurfaceInputIngressError,
+    TerminalSurfaceInputIngressRegistry, TerminalSurfacePaste, TerminalSurfacePasteError,
+    TerminalSurfaceRegistry, TerminalSurfaceSpawnReservation, TerminalSurfaceSpawnReservationError,
+    TerminalSurfaceSummary, TerminalSurfaceWriteTargetError,
 };
 use crate::domain::terminal_surface::gateway::TerminalResizeOutcome;
 use crate::domain::terminal_surface::gateway::{
@@ -40,6 +40,7 @@ use crate::usecase::failure::WorkFailure;
 
 pub(crate) struct AttachedTerminalRuntime {
     pub(super) native_pty: NativePtyRuntime,
+    pub(super) program_statuses: Arc<Mutex<TerminalProgramStatuses>>,
     pub(super) shell_observation:
         Arc<Mutex<crate::domain::terminal_surface::entities::TerminalShellStatus>>,
     pub(super) output: Option<NativePtyOutput>,
@@ -373,6 +374,7 @@ struct TerminalOutputReaderContext {
     checkpoint_journal: Option<Arc<Mutex<IncrementalCheckpointJournal>>>,
     journal_enabled: bool,
     first_provider_byte_started_at: Instant,
+    program_statuses: Arc<Mutex<TerminalProgramStatuses>>,
     osc7: crate::infrastructure::terminal::shell_observation::SharedOsc7Directory,
     shell_observation: Arc<Mutex<crate::domain::terminal_surface::entities::TerminalShellStatus>>,
 }
@@ -562,6 +564,7 @@ fn spawn_output_reader(mut output: NativePtyOutput, context: TerminalOutputReade
     std::thread::spawn(move || {
         let mut buf = [0u8; 4096];
         let mut pending = Vec::new();
+        let mut reports = super::program_status::ProgramStatusDecoder::default();
         let mut modes = TerminalInputModes::default();
         let mut first_provider_byte_recorded = false;
         loop {
@@ -578,6 +581,17 @@ fn spawn_output_reader(mut output: NativePtyOutput, context: TerminalOutputReade
                             context.first_provider_byte_started_at.elapsed(),
                         );
                     }
+                    reports.feed(&buf[..n], |report| {
+                        let mut statuses = context.program_statuses.lock();
+                        if !statuses.apply(report) {
+                            return;
+                        }
+                        let generation = statuses.runtime_generation().value();
+                        drop(statuses);
+                        if let Some(sink) = &context.event_sink {
+                            sink.program_status_changed(&context.session_key, generation);
+                        }
+                    });
                     context.osc7.lock().feed(&buf[..n]);
                     if let Some(data) = process_pty_output(&buf[..n], &mut pending) {
                         if let Some(accepting) = modes.apply(&data) {
@@ -764,6 +778,18 @@ impl TerminalSurfaceRuntimeGatewayFor {
         };
         materialize_surface(&self.registry, runtime_generation, &terminal_surface)
     }
+
+    fn read_program_statuses<T>(
+        &self,
+        runtime_generation: u64,
+        read: impl FnOnce(&TerminalProgramStatuses) -> T,
+    ) -> Option<T> {
+        self.registry.lock().get(runtime_generation)?;
+        let runtimes = self.runtimes.lock();
+        let runtime = runtimes.get(&runtime_generation)?;
+        let statuses = runtime.program_statuses.lock();
+        Some(read(&statuses))
+    }
 }
 
 impl TerminalSurfaceRepository for TerminalSurfaceRuntimeGatewayFor {
@@ -790,6 +816,18 @@ impl TerminalSurfaceGateway for TerminalSurfaceRuntimeGatewayFor {
             .shell_observation
             .lock()
             .latest()
+    }
+    fn program_statuses(
+        &self,
+        runtime_generation: u64,
+    ) -> Option<crate::domain::terminal_surface::entities::TerminalProgramStatuses> {
+        self.read_program_statuses(runtime_generation, TerminalProgramStatuses::clone)
+    }
+    fn program_statuses_version(
+        &self,
+        runtime_generation: u64,
+    ) -> Option<crate::domain::terminal_surface::TerminalProgramStatusesVersion> {
+        self.read_program_statuses(runtime_generation, TerminalProgramStatuses::version)
     }
     fn next_runtime_generation(&self) -> u64 {
         self.registry.lock().next_runtime_generation()
@@ -962,6 +1000,9 @@ impl TerminalSurfaceGateway for TerminalSurfaceRuntimeGatewayFor {
         });
         let runtime = AttachedTerminalRuntime {
             native_pty: backend_session.runtime,
+            program_statuses: Arc::new(Mutex::new(TerminalProgramStatuses::new(
+                runtime_generation.into(),
+            ))),
             shell_observation: Default::default(),
             output: Some(backend_session.output),
             event_order: Arc::new(TerminalSurfaceEventOrder::default()),
@@ -1017,6 +1058,7 @@ impl TerminalSurfaceGateway for TerminalSurfaceRuntimeGatewayFor {
             checkpoint_journal,
             native,
             shell_observation,
+            program_statuses,
         ) = {
             let mut runtimes = self.runtimes.lock();
             let runtime = runtimes.get_mut(&runtime_generation).ok_or_else(|| {
@@ -1041,6 +1083,7 @@ impl TerminalSurfaceGateway for TerminalSurfaceRuntimeGatewayFor {
                 runtime.checkpoint_journal.clone(),
                 runtime.native_pty.clone(),
                 runtime.shell_observation.clone(),
+                runtime.program_statuses.clone(),
             )
         };
         let osc7 = native.osc7.clone();
@@ -1083,6 +1126,7 @@ impl TerminalSurfaceGateway for TerminalSurfaceRuntimeGatewayFor {
                 checkpoint_journal,
                 journal_enabled: self.journal_enabled,
                 osc7,
+                program_statuses,
                 shell_observation,
                 first_provider_byte_started_at: Instant::now(),
             },

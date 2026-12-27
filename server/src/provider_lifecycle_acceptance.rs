@@ -515,7 +515,8 @@ impl crate::usecase::provider_lifecycle::ProviderPayloadReceiver for AcceptanceP
             .map_err(ProviderLifecycleIngressUsecaseError::Payload)?
         {
             ProviderPayloadInterpretation::Subagent
-            | ProviderPayloadInterpretation::SessionStartWithoutTranscript => {
+            | ProviderPayloadInterpretation::SessionStartWithoutTranscript
+            | ProviderPayloadInterpretation::HookActivityNotUsed => {
                 Ok((ProviderLifecycleIngressResult::Ignored, false))
             }
             ProviderPayloadInterpretation::Signal(signal) => {

@@ -273,6 +273,24 @@ impl TerminalSurfaceApplication {
         self.gateway.shell_state(generation)
     }
 
+    /// 世代 `generation` のプロセスが、いま Terminal に知らせている状態の記録を返す
+    /// （`TerminalSurfaceGateway::program_statuses`）。
+    pub(crate) fn program_statuses(
+        &self,
+        generation: u64,
+    ) -> Option<crate::domain::terminal_surface::entities::TerminalProgramStatuses> {
+        self.gateway.program_statuses(generation)
+    }
+
+    /// 世代 `generation` のプロセスが、いま Terminal に知らせている状態の記録の版を返す
+    /// （`TerminalSurfaceGateway::program_statuses_version`）。記録の本体は複製しない。
+    pub(crate) fn program_statuses_version(
+        &self,
+        generation: u64,
+    ) -> Option<crate::domain::terminal_surface::TerminalProgramStatusesVersion> {
+        self.gateway.program_statuses_version(generation)
+    }
+
     pub(crate) fn get_summary(
         &self,
         owner: &TerminalSurfaceOwner,

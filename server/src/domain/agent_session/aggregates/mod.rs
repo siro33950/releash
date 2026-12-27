@@ -1,5 +1,6 @@
 pub(crate) mod agent_session;
 mod agent_session_openings;
+mod reflected_program_statuses;
 
 pub(crate) mod provider_registry;
 
@@ -20,3 +21,4 @@ pub(crate) use provider_registry::{
     ProviderAvailability, ProviderExecutable, ProviderRegistry, ProviderRegistryEntry,
     ProviderUnavailableReason, ResolvedProviderExecutable,
 };
+pub(crate) use reflected_program_statuses::ReflectedProgramStatuses;

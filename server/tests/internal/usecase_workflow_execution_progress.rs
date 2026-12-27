@@ -917,7 +917,7 @@ pub async fn test_実行木archive_終了済みは状態を保持しrestoreで�
                 })
                 .await
                 .unwrap();
-            let follow_up = fixture
+            let commit = fixture
                 .runtime
                 .commit_provider_stop(
                     ProviderExecutionTreeStopCommand {
@@ -930,7 +930,7 @@ pub async fn test_実行木archive_終了済みは状態を保持しrestoreで�
                 )
                 .await
                 .unwrap();
-            follow_up.await.unwrap();
+            commit.follow_up.await.unwrap();
         }
         fixture.runtime.archive_execution_tree(&id).await.unwrap();
         fixture.runtime.restore_execution_tree(&id).await.unwrap();

@@ -78,15 +78,17 @@ pub(crate) fn parse_provider_payload(
         (
             ProviderKind::Claude | ProviderKind::Codex,
             event @ ("UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "PermissionRequest"),
-        ) => ProviderLifecycleSignal::activity_observed(
-            binding_id,
-            provider,
-            scope,
-            payload.session_id,
-            transcript_ref,
-            activity_for_event(event, payload.tool_name.as_deref()),
-        )
-        .map_err(Into::into),
+        ) => {
+            return ProviderPayloadInterpretation::activity(
+                binding_id,
+                provider,
+                scope,
+                payload.session_id,
+                transcript_ref,
+                activity_for_event(event, payload.tool_name.as_deref()),
+            )
+            .map_err(Into::into)
+        }
         (_, event) => Err(ProviderPayloadError::UnsupportedEvent(event.to_string())),
     }?;
     Ok(ProviderPayloadInterpretation::Signal(signal))

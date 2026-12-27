@@ -84,7 +84,7 @@ fn test_provider信号変換_claudeの子の停止とツール使用を親の信
 }
 
 #[test]
-fn test_provider信号変換_両providerの共通eventを同じ活動状態へ変換する() {
+fn test_provider信号変換_活動通知をclaudeだけ活動へ変換する() {
     // Given
     let cases = [
         ("UserPromptSubmit", None, AgentSessionActivity::Working),
@@ -99,6 +99,9 @@ fn test_provider信号変換_両providerの共通eventを同じ活動状態へ�
 
     for provider in [ProviderKind::Claude, ProviderKind::Codex] {
         for (event, tool_name, expected) in cases {
+            if provider == ProviderKind::Codex && event == "PermissionRequest" {
+                continue;
+            }
             let payload = serde_json::json!({
                 "session_id": "provider-session-1",
                 "transcript_path": "/provider/transcript.jsonl",
@@ -110,7 +113,7 @@ fn test_provider信号変換_両providerの共通eventを同じ活動状態へ�
             });
 
             // When
-            let signal = parse_signal(
+            let result = parse_provider_payload(
                 provider,
                 "binding-1",
                 scope(),
@@ -119,6 +122,13 @@ fn test_provider信号変換_両providerの共通eventを同じ活動状態へ�
             .unwrap();
 
             // Then
+            if provider == ProviderKind::Codex {
+                assert_eq!(result, ProviderPayloadInterpretation::HookActivityNotUsed);
+                continue;
+            }
+            let ProviderPayloadInterpretation::Signal(signal) = result else {
+                panic!("expected Claude activity");
+            };
             assert_eq!(
                 signal.into_kind(),
                 ProviderLifecycleSignalKind::ActivityObserved {
@@ -148,7 +158,7 @@ fn test_provider信号変換_質問系pre_tool_useを正規化して回答待ち
             });
 
             // When
-            let signal = parse_signal(
+            let result = parse_provider_payload(
                 provider,
                 "binding-1",
                 scope(),
@@ -157,6 +167,13 @@ fn test_provider信号変換_質問系pre_tool_useを正規化して回答待ち
             .unwrap();
 
             // Then
+            if provider == ProviderKind::Codex {
+                assert_eq!(result, ProviderPayloadInterpretation::HookActivityNotUsed);
+                continue;
+            }
+            let ProviderPayloadInterpretation::Signal(signal) = result else {
+                panic!("expected Claude activity");
+            };
             assert!(matches!(
                 signal.into_kind(),
                 ProviderLifecycleSignalKind::ActivityObserved {
@@ -173,7 +190,7 @@ fn test_provider信号変換_tool名なしのpre_tool_useをworkingとして扱�
     // Given — ツール名のない通知
     // When
     let signal = parse_signal(
-        ProviderKind::Codex,
+        ProviderKind::Claude,
         "binding-1",
         scope(),
         br#"{"session_id":"provider-session-1","hook_event_name":"PreToolUse"}"#,
@@ -188,6 +205,19 @@ fn test_provider信号変換_tool名なしのpre_tool_useをworkingとして扱�
             ..
         }
     ));
+}
+
+#[test]
+fn test_provider信号変換_codexの承認要求を回答待ちへ変換しない() {
+    // Given
+    let payload = br#"{"session_id":"provider-session-1","hook_event_name":"PermissionRequest","tool_name":"Bash"}"#;
+    // When
+    let result = parse_provider_payload(ProviderKind::Codex, "binding-1", scope(), payload);
+    // Then
+    assert_eq!(
+        result,
+        Ok(ProviderPayloadInterpretation::HookActivityNotUsed)
+    );
 }
 
 #[test]
@@ -321,6 +351,7 @@ fn parse_signal(
     match parse_provider_payload(provider, binding_id, scope, payload)? {
         ProviderPayloadInterpretation::Signal(signal) => Ok(signal),
         ProviderPayloadInterpretation::Subagent
+        | ProviderPayloadInterpretation::HookActivityNotUsed
         | ProviderPayloadInterpretation::SessionStartWithoutTranscript => {
             panic!("expected root signal")
         }

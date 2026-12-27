@@ -4000,6 +4000,7 @@ fn test_archive後の起動と接続とstopは実行木を進めない() {
     let accepted = tree
         .record_provider_stop(id, "session", &mut id_source(), &mut new_definition_id, 7.0)
         .unwrap();
+    assert_eq!(accepted.stop.agent_session_id(), "session");
     assert_eq!(accepted.node_signal, TransitionOutcome::NotApplicable);
     assert_eq!(
         tree.node_execution(id).unwrap().completion_signals,

@@ -370,9 +370,10 @@ pub async fn compose(
         move || cancellation.cancel()
     });
     tokio::spawn(
-        adaptor::controller::agent_session_exit_observer::run_agent_session_exit_observer(
+        adaptor::controller::agent_session_terminal_observer::run_agent_session_terminal_observer(
             provider_agent_terminal_events,
             agent_session_exit.clone(),
+            agent_sessions.program_status.clone(),
         ),
     );
 

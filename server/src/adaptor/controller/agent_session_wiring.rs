@@ -60,6 +60,8 @@ pub struct AgentSessionComposition {
     pub launch: Arc<AgentSessionLaunchUsecase>,
     pub initial_instruction: Arc<AgentSessionInitialInstructionUsecase>,
     pub lifecycle: Arc<AgentSessionLifecycleUsecase>,
+    pub(crate) program_status:
+        Arc<crate::usecase::provider_lifecycle::ProviderProgramStatusUsecase>,
     pub(crate) exit: Arc<AgentSessionExitUsecase>,
     pub(crate) read: Arc<AgentSessionReadUsecase>,
     pub(crate) provider_availability: Arc<ProviderAvailabilityUsecase>,
@@ -239,7 +241,7 @@ impl ProviderExecutionTreeStopTransaction for DeferredProviderExecutionTreeStopT
         command: ProviderExecutionTreeStopCommand,
         lifecycle_events: Vec<crate::domain::provider_lifecycle::ScopedProviderLifecycleEvent>,
     ) -> Result<
-        crate::usecase::provider_lifecycle::ProviderStopFollowUp,
+        crate::usecase::provider_lifecycle::ProviderStopCommit,
         ProviderLifecycleIngressUsecaseError,
     > {
         let target = self
@@ -329,6 +331,7 @@ pub fn compose_agent_sessions(
             (session_repository.clone(), execution_tree_stops.clone()),
             input.subscriptions.clone(),
         )
+        .with_program_statuses(input.terminal.clone())
         .with_usage(usage.clone()),
     );
     let launch_gateway = Arc::new(LocalProviderAgentLaunchGateway::new(
@@ -413,6 +416,12 @@ pub fn compose_agent_sessions(
         sessions.clone(),
         input.terminal.clone(),
     ));
+    let program_status = Arc::new(
+        crate::usecase::provider_lifecycle::ProviderProgramStatusUsecase::new(
+            input.terminal.clone(),
+            lifecycle_ingress.clone(),
+        ),
+    );
     let exit = Arc::new(AgentSessionExitUsecase::new(
         input.terminal,
         lifecycle.clone(),
@@ -430,6 +439,7 @@ pub fn compose_agent_sessions(
         launch,
         initial_instruction,
         lifecycle,
+        program_status,
         exit,
         read,
         provider_availability,

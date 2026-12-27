@@ -577,10 +577,35 @@ pub enum ProviderStopRejection {
     Workflow(crate::domain::workflow::WorkflowError),
 }
 
+/// 実行木が受け付けた provider の Stop。Stop を受領したことを、ほかの集約へ伝える。
+///
+/// 作るのは `WorkflowExecution::record_provider_stop` だけである。この値があることが、実行木が
+/// その Session の Stop を受け付けたことを表す。Stop を受領したときにだけ行う操作は、この値を引数に取る。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReceivedProviderStop {
+    agent_session_id: String,
+}
+
+impl ReceivedProviderStop {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_test(agent_session_id: impl Into<String>) -> Self {
+        Self {
+            agent_session_id: agent_session_id.into(),
+        }
+    }
+
+    /// Stop を受領した AgentSession の ID。
+    pub fn agent_session_id(&self) -> &str {
+        &self.agent_session_id
+    }
+}
+
 /// agent の Stop を受理した結果。Stop は Node の状態に関係なく agent の事実として記録し、
 /// `node_signal` は Node の完了シグナルとしての結果を表す。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProviderStopAccepted {
+    /// 受け付けた Stop。呼び出し側は、`facts` を記録し終えてから、ほかの集約へ渡す。
+    pub stop: ReceivedProviderStop,
     pub node_signal: TransitionOutcome,
     /// Stop で完了の握手を進めたときの、実行木の前進。
     pub advance: Option<ExecutionAdvanceDecision>,
@@ -3399,6 +3424,9 @@ impl ExecutionTree {
             applied.advance
         });
         Ok(ProviderStopAccepted {
+            stop: ReceivedProviderStop {
+                agent_session_id: agent_session_id.to_string(),
+            },
             node_signal,
             advance,
             facts,

@@ -407,7 +407,7 @@ pub(crate) mod tests {
             let mut changes = crate::test_support::state_subscription::changes(&subscriptions);
             let usecase = runtime(gateway.clone(), subscriptions);
             // When
-            let follow_up = usecase
+            let commit = usecase
                 .commit_provider_stop(
                     ProviderExecutionTreeStopCommand {
                         tree_id: TREE.into(),
@@ -428,7 +428,8 @@ pub(crate) mod tests {
                 changes.try_recv(),
                 Err(tokio::sync::broadcast::error::TryRecvError::Empty)
             ));
-            follow_up.await.unwrap();
+            assert_eq!(commit.received_stop.unwrap().agent_session_id(), "session");
+            commit.follow_up.await.unwrap();
             assert!(changes.try_recv().is_ok());
         }
     }
@@ -447,7 +448,7 @@ pub(crate) mod tests {
             crate::test_support::state_subscription::test_subscriptions(),
         );
         // When
-        let follow_up = usecase
+        let commit = usecase
             .commit_provider_stop(
                 ProviderExecutionTreeStopCommand {
                     tree_id: TREE.into(),
@@ -459,8 +460,9 @@ pub(crate) mod tests {
             )
             .await
             .unwrap();
-        let result = follow_up.await;
+        let result = commit.follow_up.await;
         // Then
+        assert!(commit.received_stop.is_none());
         assert_eq!(result, Ok(()));
         assert_eq!(*gateway.calls.lock().unwrap(), vec!["load_active"]);
     }

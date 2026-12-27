@@ -4,8 +4,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use super::entities::{
-    TerminalSurface, TerminalSurfaceSpawnReservation, TerminalSurfaceSpawnReservationError,
-    TerminalSurfaceSummary,
+    TerminalProgramStatuses, TerminalSurface, TerminalSurfaceSpawnReservation,
+    TerminalSurfaceSpawnReservationError, TerminalSurfaceSummary,
 };
 use super::{TerminalProcessLaunch, TerminalSurfaceCheckpoint, TerminalSurfaceOwner};
 
@@ -81,6 +81,16 @@ pub enum TerminalSurfaceEvent {
         exit_code: Option<i32>,
         sequence: u64,
     },
+    /// `session_key` の Terminal で、世代 `runtime_generation` のプロセスが知らせている状態の記録
+    /// （`TerminalProgramStatuses`）が変わった。
+    ///
+    /// 変わった後の記録は持たない。受け取った側は、いまの記録を
+    /// [`TerminalSurfaceGateway::program_statuses`] で読む。
+    /// 記録から決まることは、いまの記録だけで決まる。続けて何度変わっても、途中の記録を読む必要はない。
+    ProgramStatusChanged {
+        session_key: String,
+        runtime_generation: u64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -123,6 +133,40 @@ pub trait TerminalSurfaceGateway: TerminalSurfaceRepository {
     fn next_runtime_generation(&self) -> u64;
     fn shell_state(&self, _runtime_generation: u64) -> Option<super::TerminalShellState> {
         None
+    }
+    /// 世代 `runtime_generation` のプロセスが、いま Terminal に知らせている状態の記録を返す。
+    ///
+    /// 読んでも、記録は変わらない。記録が変わらない間は、何度読んでも同じ版の記録を返す。
+    /// プロセスが 1 件も知らせていないときは、空の記録を返す。
+    /// 実装は、プロセスの出力を読んだ順に、出力の中の Program Status Protocol（OSC 7501）の知らせを
+    /// `ProgramStatusReport` に変え、プロセスごとに持つ `TerminalProgramStatuses::apply` に渡す。
+    /// プロセスごとの記録は、そのプロセスの世代で作る（`TerminalProgramStatuses::new`）。
+    /// 記録を変えるかは、その型が決める。`apply` が true を返したら、[`TerminalSurfaceEventSource`] の
+    /// 購読へ [`TerminalSurfaceEvent::ProgramStatusChanged`] が流れるようにする。
+    /// 知らせに変えるのは、`state` が `idle`、`working`、`blocked`、`done`、`error`、`clear` のどれかで、
+    /// `id` が無いか、`ProgramStatusRecordId::parse` が受け付けるものだけである。ほかの知らせは捨てる。
+    /// 知らせは、client が Terminal の出力を購読していなくても読む。client へ配る出力は変えない。
+    /// 知らせを読むのは、プロセスの出力を読むときである。購読している client の処理が滞り、出力の
+    /// 読み取りを待たせている間は、知らせも読まない。
+    /// プロセスが終わっても、その世代の Terminal Surface が在る間は、プロセスが最後に知らせた記録を返す。
+    /// その世代の Terminal Surface が無いときは None を返す。
+    fn program_statuses(&self, _runtime_generation: u64) -> Option<TerminalProgramStatuses> {
+        None
+    }
+    /// 世代 `runtime_generation` のプロセスが、いま知らせている状態の記録の版を返す。
+    ///
+    /// [`Self::program_statuses`] が同じ時点で返す記録の版（`TerminalProgramStatuses::version`）と
+    /// 同じ値を返す。None を返す条件も同じである。
+    /// 既定の実装は、[`Self::program_statuses`] が返す記録から版を取る。記録を返す実装が、版を返し忘れない
+    /// ためである。
+    /// プロセスの記録を持つ実装は、この操作を上書きし、記録の本体を複製せずに版を返す。版だけを確かめる
+    /// 呼び出しが、記録が変わった知らせのたびに届くからである。
+    fn program_statuses_version(
+        &self,
+        runtime_generation: u64,
+    ) -> Option<crate::domain::terminal_surface::TerminalProgramStatusesVersion> {
+        self.program_statuses(runtime_generation)
+            .map(|statuses| statuses.version())
     }
     fn load_terminal_checkpoint(
         &self,

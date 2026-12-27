@@ -1,5 +1,5 @@
-pub(crate) mod agent_session_exit_observer;
 pub(crate) mod agent_session_launch_retention;
+pub(crate) mod agent_session_terminal_observer;
 pub(crate) mod agent_session_wiring;
 pub(crate) mod api;
 pub(crate) mod app_data_composition;

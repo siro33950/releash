@@ -14,8 +14,8 @@ pub mod services;
 pub mod value_objects;
 
 pub use entities::workflow_execution::{
-    ExecutionTreeStart, NodeSessionUse, ReplayedFact, SessionConnectionError, SessionConnections,
-    StartedFacets, StartedSession, StartedWorkplace,
+    ExecutionTreeStart, NodeSessionUse, ReceivedProviderStop, ReplayedFact, SessionConnectionError,
+    SessionConnections, StartedFacets, StartedSession, StartedWorkplace,
 };
 pub use entities::{Facet, ParsedDefinition, WorkflowDefinition};
 pub use error::{WorkflowError, WorkflowTechnicalFailure};

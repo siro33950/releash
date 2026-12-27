@@ -38,6 +38,14 @@ impl AgentSessionExitPort for RecordingExitPort {
 
 struct FixedTerminalObservation;
 
+fn program_status() -> Arc<crate::usecase::provider_lifecycle::ProviderProgramStatusUsecase> {
+    crate::usecase::provider_lifecycle::test_helpers::program_status_fixture(
+        Arc::new(FixedTerminalObservation),
+        false,
+    )
+    .0
+}
+
 impl ProviderAgentTerminalObservationGateway for FixedTerminalObservation {
     fn owner_for_runtime_generation(
         &self,
@@ -53,13 +61,29 @@ impl ProviderAgentTerminalObservationGateway for FixedTerminalObservation {
         Vec::new()
     }
 
+    fn current_program_statuses(
+        &self,
+        _: &TerminalSurfaceOwner,
+    ) -> Option<crate::domain::terminal_surface::entities::TerminalProgramStatuses> {
+        None
+    }
+    fn current_program_statuses_version(
+        &self,
+        _: &TerminalSurfaceOwner,
+    ) -> Option<crate::domain::terminal_surface::TerminalProgramStatusesVersion> {
+        None
+    }
+    fn terminal_owners(&self) -> Vec<TerminalSurfaceOwner> {
+        vec![]
+    }
+
     fn session_exit_code(&self, _owner: &TerminalSurfaceOwner) -> Option<i32> {
         Some(0)
     }
 }
 
 #[tokio::test(start_paused = true)]
-async fn test_agent_session_exit_observer_frontendなしでexitをusecaseへ渡す() {
+async fn test_agent_session_terminal_observer_frontendなしでexitをusecaseへ渡す() {
     // Given
     let hub = TerminalSurfaceEventHub::new();
     let stream = crate::adaptor::gateway::terminal_surface::event_source::TerminalSurfaceEventSourceGateway::new(hub.event_sender()).subscribe();
@@ -69,7 +93,11 @@ async fn test_agent_session_exit_observer_frontendなしでexitをusecaseへ渡�
         Arc::new(FixedTerminalObservation),
         exits.clone(),
     ));
-    let task = tokio::spawn(super::run_agent_session_exit_observer(stream, usecase));
+    let task = tokio::spawn(super::run_agent_session_terminal_observer(
+        stream,
+        usecase,
+        program_status(),
+    ));
 
     // When
     hub.publish(TerminalSurfaceOutputEvent::Exit {
@@ -122,11 +150,49 @@ async fn test_終了処理_observer停止後のterminal終了をsessionへ記録
     });
     tokio::time::timeout(
         std::time::Duration::from_secs(1),
-        super::run_agent_session_exit_observer(stream, usecase),
+        super::run_agent_session_terminal_observer(stream, usecase, program_status()),
     )
     .await
-    .expect("timed out waiting for super::run_agent_session_exit_observer(stream, usecase)");
+    .expect("timed out waiting for super::run_agent_session_terminal_observer(stream, usecase)");
 
     // Then
     assert!(exits.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_端末の購読_取りこぼした通知を再照合して会話の活動を更新する() {
+    use crate::usecase::provider_lifecycle::test_helpers::{program_status_fixture, Terminal};
+    // Given
+    let hub = TerminalSurfaceEventHub::with_flags(1, false);
+    let stream = crate::adaptor::gateway::terminal_surface::event_source::TerminalSurfaceEventSourceGateway::new(hub.event_sender()).subscribe();
+    let cancel = stream.cancellation.clone();
+    let exits = Arc::new(RecordingExitPort::default());
+    let exit = Arc::new(AgentSessionExitUsecase::new(
+        Arc::new(FixedTerminalObservation),
+        exits.clone(),
+    ));
+    let (status, repository, _) = program_status_fixture(Arc::new(Terminal::default()), false);
+    hub.program_status_changed("key", 2);
+    hub.publish(TerminalSurfaceOutputEvent::Exit {
+        state: crate::domain::terminal_surface::TerminalShellState {
+            cwd: None,
+            has_foreground_process: false,
+        },
+        session_key: "agent-surface".into(),
+        runtime_generation: 3,
+        exit_code: Some(0),
+        sequence: 1,
+    });
+    // When
+    let task = tokio::spawn(super::run_agent_session_terminal_observer(
+        stream, exit, status,
+    ));
+    exits.observed.notified().await;
+    cancel.cancel();
+    task.await.unwrap();
+    // Then
+    assert_eq!(
+        *repository.activity.lock().unwrap(),
+        Some(crate::domain::agent_session::AgentSessionActivity::Working)
+    );
 }

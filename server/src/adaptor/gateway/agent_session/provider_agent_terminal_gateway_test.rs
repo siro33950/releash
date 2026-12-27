@@ -359,3 +359,86 @@ fn test_指示入力_制御文字だけなら空の本文と宛先を渡し結�
         assert_eq!(actual, expected);
     }
 }
+
+#[test]
+fn test_端末の再照合_終了済みも含めて所有者を列挙する() {
+    use crate::domain::agent_session::ProviderAgentTerminalObservationGateway;
+    // Given
+    let gateway = Arc::new(crate::adaptor::gateway::terminal_surface::runtime_gateway_impl::TerminalSurfaceRuntimeGatewayFor::default());
+    let running =
+        TerminalSurfaceOwner::session(WorkspaceIdentity::new("/repo"), "running").unwrap();
+    let exited = TerminalSurfaceOwner::session(WorkspaceIdentity::new("/repo"), "exited").unwrap();
+    gateway.insert_surface(surface_for(
+        &running,
+        running.clone(),
+        TerminalProcessState::Running,
+    ));
+    let mut stopped = surface_for(
+        &exited,
+        exited.clone(),
+        TerminalProcessState::Exited { exit_code: Some(0) },
+    );
+    stopped.runtime_generation = 2.into();
+    gateway.insert_surface(stopped);
+    let application = application_with_gateway(gateway);
+    // When
+    let owners = application.terminal_owners();
+    // Then
+    assert_eq!(owners.len(), 2);
+    assert!(owners.contains(&running));
+    assert!(owners.contains(&exited));
+}
+
+#[test]
+fn test_端末の再照合_終了した世代の最後の記録を返す() {
+    use crate::domain::agent_session::ProviderAgentTerminalObservationGateway;
+    use crate::domain::terminal_surface::{
+        entities::TerminalProgramStatuses, ProgramStatus, ProgramStatusRecordId,
+        ProgramStatusReport,
+    };
+    // Given
+    let mut gateway = FakePtyGateway::new();
+    let exited = TerminalSurfaceOwner::session(WorkspaceIdentity::new("/repo"), "exited").unwrap();
+    let mut stopped = surface_for(
+        &exited,
+        exited.clone(),
+        TerminalProcessState::Exited { exit_code: Some(0) },
+    );
+    stopped.runtime_generation = 2.into();
+    gateway.additional_surfaces.push(stopped);
+    let mut statuses = TerminalProgramStatuses::new(2.into());
+    statuses.apply(ProgramStatusReport::Set {
+        record: ProgramStatusRecordId::root(),
+        status: ProgramStatus::Done,
+    });
+    gateway.statuses = Some(statuses.clone());
+    let application = application_with_gateway(Arc::new(gateway));
+    // When
+    let version = application.current_program_statuses_version(&exited);
+    let last = application.current_program_statuses(&exited);
+    // Then
+    assert_eq!(version, Some(statuses.version()));
+    assert_eq!(last, Some(statuses));
+}
+
+#[test]
+fn test_端末の再照合_登録された所有者が異なるときは記録の版を返さない() {
+    use crate::domain::agent_session::ProviderAgentTerminalObservationGateway;
+    use crate::domain::terminal_surface::entities::TerminalProgramStatuses;
+    // Given
+    let owner = TerminalSurfaceOwner::session(WorkspaceIdentity::new("/repo"), "session").unwrap();
+    let registered =
+        TerminalSurfaceOwner::session(WorkspaceIdentity::new("/other"), "session").unwrap();
+    let mut gateway = FakePtyGateway::new();
+    gateway.surface = Some(surface_for(
+        &owner,
+        registered,
+        TerminalProcessState::Running,
+    ));
+    gateway.statuses = Some(TerminalProgramStatuses::new(1.into()));
+    let application = application_with_gateway(Arc::new(gateway));
+    // When
+    let version = application.current_program_statuses_version(&owner);
+    // Then
+    assert_eq!(version, None);
+}

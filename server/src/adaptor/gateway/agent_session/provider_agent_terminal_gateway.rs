@@ -149,6 +149,33 @@ impl ProviderAgentTerminalObservationGateway for TerminalSurfaceApplication {
             OwnedTerminalSummaryLookup::Absent | OwnedTerminalSummaryLookup::OwnerMismatch => None,
         }
     }
+
+    fn current_program_statuses(
+        &self,
+        owner: &TerminalSurfaceOwner,
+    ) -> Option<crate::domain::terminal_surface::entities::TerminalProgramStatuses> {
+        let OwnedTerminalSummaryLookup::Found(summary) = self.find_owned_summary(owner) else {
+            return None;
+        };
+        self.program_statuses(summary.runtime_generation.value())
+    }
+
+    fn current_program_statuses_version(
+        &self,
+        owner: &TerminalSurfaceOwner,
+    ) -> Option<crate::domain::terminal_surface::TerminalProgramStatusesVersion> {
+        let OwnedTerminalSummaryLookup::Found(summary) = self.find_owned_summary(owner) else {
+            return None;
+        };
+        self.program_statuses_version(summary.runtime_generation.value())
+    }
+
+    fn terminal_owners(&self) -> Vec<TerminalSurfaceOwner> {
+        self.summaries()
+            .into_iter()
+            .map(|surface| surface.owner)
+            .collect()
+    }
 }
 
 #[cfg(test)]

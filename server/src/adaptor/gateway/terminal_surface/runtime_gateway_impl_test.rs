@@ -450,6 +450,7 @@ fn journal_output_context(
             }),
             Box::new(MockResizer { rows: 24, cols: 80 }),
         ),
+        program_statuses: Arc::new(Mutex::new(TerminalProgramStatuses::new(1.into()))),
         shell_observation: Default::default(),
         osc7: Default::default(),
         event_sink: None,
@@ -1167,12 +1168,14 @@ fn test_checkpoint保存_技術的な失敗の性質とメッセージを保持�
 }
 
 impl TerminalSurfaceEventSink for RecordingEventSink {
+    fn program_status_changed(&self, _: &str, _: u64) {}
     fn publish(&self, event: TerminalSurfaceOutputEvent) {
         self.events.lock().unwrap().push(event);
     }
 }
 
 impl TerminalSurfaceEventSink for SummarySink {
+    fn program_status_changed(&self, _: &str, _: u64) {}
     fn remove(&self, runtime_generation: u64) -> bool {
         self.removed.lock().unwrap().push(runtime_generation);
         false
@@ -1182,6 +1185,7 @@ impl TerminalSurfaceEventSink for SummarySink {
 }
 
 impl TerminalSurfaceEventSink for BlockingFirstEventSink {
+    fn program_status_changed(&self, _: &str, _: u64) {}
     fn publish(&self, event: TerminalSurfaceOutputEvent) {
         let sequence = match event {
             TerminalSurfaceOutputEvent::Status { sequence, .. }
@@ -1203,6 +1207,7 @@ impl TerminalSurfaceEventSink for BlockingFirstEventSink {
 }
 
 impl TerminalSurfaceEventSink for FlowControlledSink {
+    fn program_status_changed(&self, _: &str, _: u64) {}
     fn wait_output(&self, session_key: &str) {
         self.waiting.send(std::thread::current().id()).unwrap();
         self.hub.wait_output(session_key);
@@ -1388,6 +1393,7 @@ fn output_context(gateway: &TerminalSurfaceRuntimeGatewayFor) -> TerminalOutputR
         journal_enabled: false,
         first_provider_byte_started_at: Instant::now(),
         osc7: runtime.native_pty.osc7.clone(),
+        program_statuses: runtime.program_statuses.clone(),
         shell_observation: runtime.shell_observation.clone(),
     }
 }
@@ -1821,6 +1827,7 @@ fn test_ターミナル画面_寸法変更_次の画面_連番で配信する() 
 }
 
 impl TerminalSurfaceEventSink for BlockingSessionSink {
+    fn program_status_changed(&self, _: &str, _: u64) {}
     fn publish(&self, event: TerminalSurfaceOutputEvent) {
         let session_key = event.session_key();
         if session_key != self.blocked_session_key {
@@ -1926,4 +1933,41 @@ fn test_checkpoint一括保存_schedulerの技術的失敗を保持する() {
             Err(TerminalSurfaceGatewayError::Technical(failure))
         );
     }
+}
+
+#[test]
+fn test_端末状態_終了した世代の記録を保ち次の世代は空で始まる() {
+    use crate::domain::terminal_surface::{
+        ProgramStatus, ProgramStatusRecordId, ProgramStatusReport,
+    };
+    // Given
+    let gateway = TerminalSurfaceRuntimeGatewayFor::default();
+    insert_test_session(&gateway, 1, "key", Some("/repo"), None);
+    let context = output_context(&gateway);
+    context
+        .program_statuses
+        .lock()
+        .apply(ProgramStatusReport::Set {
+            record: ProgramStatusRecordId::root(),
+            status: ProgramStatus::Blocked,
+        });
+    assert!(gateway.program_statuses(1).unwrap().has_blocked());
+    // When
+    publish_terminal_exit(&context, Some(0));
+    insert_test_session(&gateway, 2, "key", Some("/repo"), None);
+    let exited = gateway.program_statuses_version(1);
+    let current = gateway.program_statuses_version(2);
+    let absent = gateway.program_statuses_version(3);
+    // Then
+    assert_eq!(exited, Some(gateway.program_statuses(1).unwrap().version()));
+    assert_eq!(
+        current,
+        Some(gateway.program_statuses(2).unwrap().version())
+    );
+    assert_eq!(absent, None);
+    assert!(gateway.program_statuses(1).unwrap().has_blocked());
+    assert_eq!(
+        gateway.program_statuses(2),
+        Some(TerminalProgramStatuses::new(2.into()))
+    );
 }

@@ -47,6 +47,10 @@ impl TerminalSurfaceEventSink for FaultInjectingTerminalSurfaceEventSink {
     fn release_output(&self, session_key: &str) {
         self.target.release_output(session_key);
     }
+    fn program_status_changed(&self, session_key: &str, runtime_generation: u64) {
+        self.target
+            .program_status_changed(session_key, runtime_generation);
+    }
 
     fn publish(&self, event: TerminalSurfaceOutputEvent) {
         if !matches!(event, TerminalSurfaceOutputEvent::Output { .. }) {

@@ -15,6 +15,7 @@ use crate::domain::provider_lifecycle::{
 
 pub(crate) mod hook_health;
 pub(crate) mod ingress;
+mod program_status;
 pub(crate) use hook_health::ProviderHookHealthWarning;
 pub(crate) use hook_health::{
     ProviderHookHealthFailureObservation, ProviderHookHealthFailureQuery,
@@ -24,8 +25,9 @@ pub(crate) use hook_health::{
 pub(crate) use ingress::{
     ProviderExecutionTreeStopCommand, ProviderExecutionTreeStopTransaction,
     ProviderLifecycleIngressUsecase, ProviderLifecycleIngressUsecaseError, ProviderPayloadReceiver,
-    ProviderSessionStartTransaction, ProviderStopFollowUp,
+    ProviderSessionStartTransaction, ProviderStopCommit,
 };
+pub(crate) use program_status::ProviderProgramStatusUsecase;
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum ProviderLifecycleUsecaseError {
@@ -457,4 +459,4 @@ fn scoped(
 mod mod_tests;
 
 #[cfg(test)]
-mod test_helpers;
+pub(crate) mod test_helpers;

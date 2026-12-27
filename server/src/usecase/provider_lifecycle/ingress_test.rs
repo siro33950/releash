@@ -51,31 +51,6 @@ use crate::usecase::agent_session::test_helpers::session_location;
 use crate::usecase::provider_lifecycle::ingress::{ProviderPayloadInput, ProviderPayloadReceiver};
 use crate::usecase::test_helpers::TestCredentials as LocalProviderLifecycleCredentialGateway;
 use std::sync::{Arc, Mutex};
-struct PayloadInterpreter {
-    calls: Mutex<Vec<(ProviderKind, String, ProviderLifecycleScope, Vec<u8>)>>,
-    result: Result<
-        crate::domain::provider_lifecycle::ProviderPayloadInterpretation,
-        crate::domain::provider_lifecycle::ProviderPayloadError,
-    >,
-}
-impl crate::domain::provider_lifecycle::ProviderPayloadInterpreter for PayloadInterpreter {
-    fn interpret(
-        &self,
-        provider: crate::domain::provider_lifecycle::ProviderKind,
-        binding_id: &str,
-        scope: crate::domain::provider_lifecycle::ProviderLifecycleScope,
-        payload: &[u8],
-    ) -> Result<
-        crate::domain::provider_lifecycle::ProviderPayloadInterpretation,
-        crate::domain::provider_lifecycle::ProviderPayloadError,
-    > {
-        self.calls
-            .lock()
-            .unwrap()
-            .push((provider, binding_id.into(), scope, payload.to_vec()));
-        self.result.clone()
-    }
-}
 #[tokio::test]
 async fn test_生payload受付_信号を既存入口へ渡しsubagentと解釈失敗は記録しない() {
     use crate::domain::provider_lifecycle::{
@@ -95,6 +70,7 @@ async fn test_生payload受付_信号を既存入口へ渡しsubagentと解釈�
     )
     .unwrap();
     let sessions = Arc::new(MemoryAgentSessions {
+        reads: Default::default(),
         activity: Default::default(),
         stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
         fail_save: false,
@@ -182,7 +158,11 @@ async fn test_生payload受付_信号を既存入口へ渡しsubagentと解釈�
         Some("provider-session")
     );
     let revision = sessions.stored.lock().unwrap().revision();
-    for ignored in [Parsed::Subagent, Parsed::SessionStartWithoutTranscript] {
+    for ignored in [
+        Parsed::Subagent,
+        Parsed::SessionStartWithoutTranscript,
+        Parsed::HookActivityNotUsed,
+    ] {
         // Given
         let ingress = make_ingress(Arc::new(PayloadInterpreter {
             calls: Mutex::new(Vec::new()),
@@ -368,6 +348,7 @@ async fn test_使用率監視_受理したcodexの開始時刻から現行bindin
     )
     .unwrap();
     let sessions = Arc::new(MemoryAgentSessions {
+        reads: Default::default(),
         activity: Default::default(),
         stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
         fail_save: false,
@@ -502,6 +483,7 @@ async fn test_使用率読取失敗_session開始は読取を待たず適用し�
     )
     .unwrap();
     let sessions = Arc::new(MemoryAgentSessions {
+        reads: Default::default(),
         activity: Default::default(),
         stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
         fail_save: false,
@@ -620,6 +602,7 @@ async fn test_使用率受付_ingressで資格を照合し拒否した要求で�
     )
     .unwrap();
     let sessions = Arc::new(MemoryAgentSessions {
+        reads: Default::default(),
         activity: Default::default(),
         stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
         fail_save: false,
@@ -723,6 +706,7 @@ async fn test_使用率監視_hook保存失敗後の再送で欠けた観測を�
     )
     .unwrap();
     let sessions = Arc::new(MemoryAgentSessions {
+        reads: Default::default(),
         activity: Default::default(),
         stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
         fail_save: false,
@@ -842,6 +826,7 @@ mod signals {
 
         session.take_uncommitted_events();
         let agent_repository = Arc::new(MemoryAgentSessions {
+            reads: Default::default(),
             activity: Mutex::new(Some(AgentSessionActivity::Working)),
             stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
             fail_save: false,
@@ -1052,6 +1037,7 @@ mod signals {
         .unwrap();
         session.take_uncommitted_events();
         let repository = Arc::new(MemoryAgentSessions {
+            reads: Default::default(),
             activity: Default::default(),
             stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
             fail_save: false,
@@ -1146,6 +1132,7 @@ mod signals {
         .unwrap();
         session.take_uncommitted_events();
         let agent_repository = Arc::new(MemoryAgentSessions {
+            reads: Default::default(),
             activity: Default::default(),
             stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
             fail_save: false,
@@ -1270,6 +1257,7 @@ mod signals {
         .unwrap();
         session.take_uncommitted_events();
         let agent_repository = Arc::new(MemoryAgentSessions {
+            reads: Default::default(),
             activity: Default::default(),
             stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
             fail_save: false,
@@ -1375,6 +1363,7 @@ mod signals {
 
         session.take_uncommitted_events();
         let agent_repository = Arc::new(MemoryAgentSessions {
+            reads: Default::default(),
             activity: Mutex::new(Some(AgentSessionActivity::Working)),
             stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
             fail_save: false,
@@ -1492,6 +1481,7 @@ mod signals {
         .unwrap();
         session.take_uncommitted_events();
         let agent_repository = Arc::new(MemoryAgentSessions {
+            reads: Default::default(),
             activity: Default::default(),
             stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
             fail_save: false,
@@ -1584,6 +1574,7 @@ mod signals {
         .unwrap();
         session.take_uncommitted_events();
         let agent_repository = Arc::new(MemoryAgentSessions {
+            reads: Default::default(),
             activity: Default::default(),
             stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
             fail_save: false,
@@ -1684,6 +1675,7 @@ mod signals {
         .unwrap();
         session.take_uncommitted_events();
         let agent_repository = Arc::new(MemoryAgentSessions {
+            reads: Default::default(),
             activity: Default::default(),
             stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
             fail_save: true,
@@ -1782,6 +1774,7 @@ mod signals {
             .unwrap();
         session.take_uncommitted_events();
         let agent_repository = Arc::new(MemoryAgentSessions {
+            reads: Default::default(),
             activity: Default::default(),
             stored: Mutex::new(VersionedAgentSession::restored(session, 2)),
             fail_save: false,
@@ -1874,6 +1867,7 @@ mod signals {
         session.take_uncommitted_events();
         let save_observed = Arc::new(tokio::sync::Notify::new());
         let agent_repository = Arc::new(MemoryAgentSessions {
+            reads: Default::default(),
             activity: Default::default(),
             stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
             fail_save: false,
@@ -1956,6 +1950,7 @@ mod signals {
         session.take_uncommitted_events();
         let save_observed = Arc::new(tokio::sync::Notify::new());
         let agent_repository = Arc::new(MemoryAgentSessions {
+            reads: Default::default(),
             activity: Default::default(),
             stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
             fail_save: false,
@@ -2047,4 +2042,382 @@ mod signals {
             AgentSessionActivity::Working
         );
     }
+}
+
+#[tokio::test]
+async fn test_端末通知_排他を待つ間に交代した世代の状態を読む() {
+    use std::sync::atomic::Ordering;
+    // Given
+    let terminal = Arc::new(Terminal::default());
+    let (usecase, repository, ingress) = program_status_fixture(terminal.clone(), false);
+    let guard = ingress.sessions.lock_operation("session").await.unwrap();
+    let receive = usecase.observe_change("key", 2, "change");
+    tokio::pin!(receive);
+    // When
+    assert!(futures_util::poll!(&mut receive).is_pending());
+    let versions_while_waiting = terminal.version_reads.load(Ordering::SeqCst);
+    let reads_while_waiting = terminal.status_reads.load(Ordering::SeqCst);
+    terminal.changed.store(true, Ordering::SeqCst);
+    drop(guard);
+    receive.await.unwrap();
+    // Then
+    assert_eq!(versions_while_waiting, 1);
+    assert_eq!(reads_while_waiting, 0);
+    assert_eq!(terminal.status_reads.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        *repository.activity.lock().unwrap(),
+        Some(AgentSessionActivity::AwaitingAnswer)
+    );
+}
+
+async fn receive_codex_stop(
+    ingress: &ProviderLifecycleIngressUsecase,
+    repository: &MemoryAgentSessions,
+) {
+    let slot = ProviderLifecycleSlotId::new("slot").unwrap();
+    let scope = ProviderLifecycleScope::new("session").unwrap();
+    let armed = ingress
+        .lifecycle
+        .arm(slot.clone(), ProviderKind::Codex, scope.clone())
+        .await
+        .unwrap();
+    let start = ProviderLifecycleSignal::session_started(
+        armed.binding_id(),
+        ProviderKind::Codex,
+        scope.clone(),
+        "provider",
+        Some("/transcript"),
+    )
+    .unwrap();
+    ingress
+        .receive(&slot, armed.capability(), start)
+        .await
+        .unwrap();
+    let revision = repository.stored.lock().unwrap().revision();
+    let stop = ProviderLifecycleSignal::stop_observed(
+        armed.binding_id(),
+        ProviderKind::Codex,
+        scope,
+        "provider",
+        None,
+    )
+    .unwrap();
+    let result = ingress
+        .receive(&slot, armed.capability(), stop)
+        .await
+        .unwrap();
+    assert_eq!(result, ProviderLifecycleIngressResult::Applied);
+    assert_eq!(repository.stored.lock().unwrap().revision(), revision);
+}
+
+#[tokio::test]
+async fn test_停止の受け付け_停止前の通知では指示待ちを保ち停止後の変更を反映する() {
+    // Given
+    let terminal = Arc::new(Terminal::default());
+    let (usecase, repository, ingress) = program_status_fixture(terminal.clone(), false);
+    // When
+    receive_codex_stop(&ingress, &repository).await;
+    usecase.observe_change("key", 2, "late").await.unwrap();
+    // Then
+    assert_eq!(
+        *repository.activity.lock().unwrap(),
+        Some(AgentSessionActivity::AwaitingInstruction)
+    );
+    // When
+    terminal
+        .changed
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    usecase.reconcile("changed").await.unwrap();
+    // Then
+    assert_eq!(
+        *repository.activity.lock().unwrap(),
+        Some(AgentSessionActivity::AwaitingAnswer)
+    );
+}
+
+#[tokio::test]
+async fn test_停止の受け付け_実行木がなければ未反映の版を読み直して反映する() {
+    // Given
+    let (usecase, repository, ingress, _) = program_status_fixture_with_tree(
+        Arc::new(Terminal::default()),
+        ProviderKind::Codex,
+        false,
+        true,
+    );
+    receive_codex_stop(&ingress, &repository).await;
+    assert_eq!(*repository.activity.lock().unwrap(), None);
+    // When
+    usecase.reconcile("recover").await.unwrap();
+    // Then
+    assert_eq!(
+        *repository.activity.lock().unwrap(),
+        Some(AgentSessionActivity::Working)
+    );
+}
+
+#[tokio::test]
+async fn test_停止の受け付け_停止の記録直後に同じ世代が知らせた状態を反映する() {
+    // Given
+    let terminal = Arc::new(Terminal::default());
+    let (usecase, repository, ingress, stops) =
+        program_status_fixture_with_tree(terminal.clone(), ProviderKind::Codex, false, false);
+    *stops.after_commit.lock().unwrap() = Some(Box::new(move || {
+        terminal
+            .blocked
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }));
+    // When
+    receive_codex_stop(&ingress, &repository).await;
+    usecase.observe_change("key", 2, "changed").await.unwrap();
+    // Then
+    assert_eq!(
+        *repository.activity.lock().unwrap(),
+        Some(AgentSessionActivity::AwaitingAnswer)
+    );
+}
+
+#[tokio::test]
+async fn test_端末通知_隔離先の削除中は活動を保存せず競合を返す() {
+    // Given
+    let (usecase, repository, _, stops) = program_status_fixture_with_tree(
+        Arc::new(Terminal::default()),
+        ProviderKind::Codex,
+        false,
+        false,
+    );
+    let _deletion = stops.operations.delete("/repo/worktree").await.unwrap();
+    // When
+    let result = usecase.observe_change("key", 2, "change").await;
+    // Then
+    assert_eq!(result, Err(ProviderLifecycleIngressUsecaseError::Conflict));
+    assert_eq!(*repository.activity.lock().unwrap(), None);
+}
+
+#[tokio::test]
+async fn test_端末通知_未反映の版だけ会話と活動を一度ずつ読む() {
+    // Given
+    let (usecase, repository, _) = program_status_fixture(Arc::new(Terminal::default()), false);
+    // When
+    usecase.observe_change("key", 2, "first").await.unwrap();
+    let first = std::mem::take(&mut repository.reads.lock().unwrap().calls);
+    usecase.observe_change("key", 2, "repeat").await.unwrap();
+    usecase.reconcile("recover").await.unwrap();
+    // Then
+    assert_eq!(
+        first,
+        [
+            ("find", "session".into()),
+            ("find_for_activity", "session".into())
+        ]
+    );
+    assert!(repository.reads.lock().unwrap().calls.is_empty());
+}
+
+#[tokio::test]
+async fn test_端末通知_会話がなければ活動を読まず変更しない() {
+    // Given
+    let (usecase, repository, _) = program_status_fixture(
+        Arc::new(Terminal {
+            owners: vec![
+                TerminalSurfaceOwner::session(WorkspaceIdentity::new("/repo"), "missing").unwrap(),
+            ],
+            ..Default::default()
+        }),
+        false,
+    );
+    // When
+    usecase.reconcile("recover").await.unwrap();
+    // Then
+    assert_eq!(
+        repository.reads.lock().unwrap().calls,
+        [("find", "missing".into())]
+    );
+    assert_eq!(*repository.activity.lock().unwrap(), None);
+}
+
+#[tokio::test]
+async fn test_端末通知_claudeは活動を保ち同じ版の再通知と再照合で会話を読み直さない() {
+    // Given
+    let terminal = Arc::new(Terminal::default());
+    let (usecase, repository, _, _) =
+        program_status_fixture_with_tree(terminal.clone(), ProviderKind::Claude, false, false);
+    *repository.activity.lock().unwrap() = Some(AgentSessionActivity::AwaitingInstruction);
+    for blocked in [false, true] {
+        terminal
+            .blocked
+            .store(blocked, std::sync::atomic::Ordering::SeqCst);
+        // When
+        usecase.observe_change("key", 2, "first").await.unwrap();
+        let first = std::mem::take(&mut repository.reads.lock().unwrap().calls);
+        let activity = *repository.activity.lock().unwrap();
+        usecase.observe_change("key", 2, "repeat").await.unwrap();
+        usecase.reconcile("recover").await.unwrap();
+        // Then
+        assert_eq!(first, [("find", "session".into())]);
+        assert_eq!(activity, Some(AgentSessionActivity::AwaitingInstruction));
+        assert!(repository.reads.lock().unwrap().calls.is_empty());
+        assert_eq!(*repository.activity.lock().unwrap(), activity);
+    }
+}
+
+#[tokio::test]
+async fn test_端末通知_会話の排他を待つ前にworkspaceと隔離先の変更を受け付ける() {
+    // Given
+    let (usecase, repository, ingress, stops) = program_status_fixture_with_tree(
+        Arc::new(Terminal::default()),
+        ProviderKind::Codex,
+        false,
+        false,
+    );
+    let gate = Arc::new(tokio::sync::Notify::new());
+    repository.reads.lock().unwrap().activity_gate = Some(gate.clone());
+    let guard = ingress.sessions.lock_operation("session").await.unwrap();
+    let receive = usecase.observe_change("key", 2, "change");
+    tokio::pin!(receive);
+    // When
+    assert!(futures_util::poll!(&mut receive).is_pending());
+    let paths = stops.accepted_paths.lock().unwrap().clone();
+    let before = *repository.activity.lock().unwrap();
+    let deletion = stops.operations.delete("/repo/worktree");
+    tokio::pin!(deletion);
+    assert!(futures_util::poll!(&mut deletion).is_pending());
+    drop(guard);
+    assert!(futures_util::poll!(&mut receive).is_pending());
+    assert!(futures_util::poll!(&mut deletion).is_pending());
+    gate.notify_one();
+    receive.await.unwrap();
+    let deleted = futures_util::poll!(&mut deletion);
+    // Then
+    assert!(matches!(deleted, std::task::Poll::Ready(Ok(_))));
+    assert_eq!(paths, ["/repo", "/repo/worktree"]);
+    assert_eq!(before, None);
+    assert_eq!(
+        *repository.activity.lock().unwrap(),
+        Some(AgentSessionActivity::Working)
+    );
+}
+
+#[tokio::test]
+async fn test_端末の再照合_反映済みか未通知の会話の排他を待たず次の会話に反映する() {
+    use crate::domain::terminal_surface::{
+        entities::TerminalProgramStatuses, ProgramStatus, ProgramStatusRecordId,
+        ProgramStatusReport,
+    };
+    use crate::domain::workflow::ReceivedProviderStop;
+    use std::sync::atomic::Ordering;
+    for unreported in [false, true] {
+        // Given
+        let first =
+            TerminalSurfaceOwner::session(WorkspaceIdentity::new("/repo"), "first").unwrap();
+        let second =
+            TerminalSurfaceOwner::session(WorkspaceIdentity::new("/repo"), "session").unwrap();
+        let report = |status| ProgramStatusReport::Set {
+            record: ProgramStatusRecordId::root(),
+            status,
+        };
+        let mut first_statuses = TerminalProgramStatuses::new(1.into());
+        if !unreported {
+            first_statuses.apply(report(ProgramStatus::Working));
+        }
+        let mut second_statuses = TerminalProgramStatuses::new(2.into());
+        second_statuses.apply(report(ProgramStatus::Working));
+        second_statuses.apply(report(ProgramStatus::Error));
+        let terminal = Arc::new(Terminal {
+            owners: vec![first.clone(), second.clone()],
+            records: [(first.clone(), first_statuses), (second, second_statuses)].into(),
+            ..Default::default()
+        });
+        let (usecase, repository, ingress) = program_status_fixture(terminal.clone(), false);
+        *repository.activity.lock().unwrap() = Some(AgentSessionActivity::Working);
+        let guard = ingress.sessions.lock_operation("first").await.unwrap();
+        if !unreported {
+            ingress.sessions.stop_received_after_program_statuses(
+                &ReceivedProviderStop::for_test("first"),
+                &terminal.records[&first],
+            );
+        }
+        // When
+        let reconcile = usecase.reconcile("recover");
+        tokio::pin!(reconcile);
+        let result = futures_util::poll!(&mut reconcile);
+        // Then
+        assert_eq!(result, std::task::Poll::Ready(Ok(())));
+        assert_eq!(
+            repository.reads.lock().unwrap().calls,
+            [
+                ("find", "session".into()),
+                ("find_for_activity", "session".into())
+            ]
+        );
+        assert_eq!(terminal.version_reads.load(Ordering::SeqCst), 2);
+        assert_eq!(terminal.status_reads.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            *repository.activity.lock().unwrap(),
+            Some(AgentSessionActivity::AwaitingInstruction)
+        );
+        drop(guard);
+    }
+}
+
+#[tokio::test]
+async fn test_端末通知_同じ版の通知が並行して排他を待っても活動を一度だけ記録する() {
+    // Given
+    let (usecase, repository, ingress) =
+        program_status_fixture(Arc::new(Terminal::default()), false);
+    let guard = ingress.sessions.lock_operation("session").await.unwrap();
+    let revision = repository.stored.lock().unwrap().revision();
+    let first = usecase.observe_change("key", 2, "first");
+    let second = usecase.observe_change("key", 2, "second");
+    tokio::pin!(first, second);
+    // When
+    assert!(futures_util::poll!(&mut first).is_pending());
+    assert!(futures_util::poll!(&mut second).is_pending());
+    drop(guard);
+    first.await.unwrap();
+    second.await.unwrap();
+    // Then
+    assert_eq!(
+        repository.reads.lock().unwrap().calls,
+        [
+            ("find", "session".into()),
+            ("find", "session".into()),
+            ("find_for_activity", "session".into()),
+        ]
+    );
+    assert_eq!(repository.stored.lock().unwrap().revision(), revision + 1);
+    assert_eq!(
+        *repository.activity.lock().unwrap(),
+        Some(AgentSessionActivity::Working)
+    );
+}
+
+#[tokio::test]
+async fn test_端末通知_排他を待つ間に停止を受領した版で指示待ちを上書きしない() {
+    use crate::domain::workflow::ReceivedProviderStop;
+    // Given
+    let terminal = Arc::new(Terminal::default());
+    let (usecase, repository, ingress) = program_status_fixture(terminal.clone(), false);
+    let owner = TerminalSurfaceOwner::session(WorkspaceIdentity::new("/repo"), "session").unwrap();
+    let guard = ingress.sessions.lock_operation("session").await.unwrap();
+    let receive = usecase.observe_change("key", 2, "late");
+    tokio::pin!(receive);
+    // When
+    assert!(futures_util::poll!(&mut receive).is_pending());
+    let statuses = terminal.current_program_statuses(&owner).unwrap();
+    *repository.activity.lock().unwrap() = Some(AgentSessionActivity::AwaitingInstruction);
+    ingress.sessions.stop_received_after_program_statuses(
+        &ReceivedProviderStop::for_test("session"),
+        &statuses,
+    );
+    drop(guard);
+    receive.await.unwrap();
+    // Then
+    assert_eq!(
+        repository.reads.lock().unwrap().calls,
+        [("find", "session".into())]
+    );
+    assert_eq!(
+        *repository.activity.lock().unwrap(),
+        Some(AgentSessionActivity::AwaitingInstruction)
+    );
 }

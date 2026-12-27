@@ -1,3 +1,4 @@
+use crate::domain::terminal_surface::entities::TerminalProgramStatuses;
 use crate::domain::workflow::NodeFact;
 use crate::domain::workspace_tree::WorkspaceIdentity;
 
@@ -13,6 +14,32 @@ pub enum AgentSessionActivity {
     /// 応答を終えて、次の指示を待っている。
     #[default]
     AwaitingInstruction,
+}
+
+impl AgentSessionActivity {
+    /// provider が Terminal に知らせている状態の記録 `statuses` から、活動を決める。
+    ///
+    /// 次の順に決める。
+    /// 1. 状態が `Blocked` の記録が 1 つでも在れば（`TerminalProgramStatuses::has_blocked`）、
+    ///    `AwaitingAnswer`。根の記録の状態によらない。
+    /// 2. 根の記録（`TerminalProgramStatuses::root`）の状態が `Working` なら、`Working`。
+    /// 3. それ以外は、`AwaitingInstruction`。根の記録の状態が `Idle`、`Done`、`Error` のどれかのときと、
+    ///    根の記録が無いときである。
+    ///
+    /// 根の記録は、provider が会話について知らせる状態である。根の下の記録は、起動時の確認画面の
+    /// ように、会話とは別に知らせる状態である。
+    /// 活動は、いまの記録だけで決まる。記録がそこに至るまでの知らせの順序と、前の活動は使わない。
+    /// 記録が変わるたびに読まなくても、最後に読んだ記録から決めた活動は、知らせを 1 件ずつ順に
+    /// 反映したときの活動と同じである。
+    pub fn reported_by(statuses: &TerminalProgramStatuses) -> Self {
+        if statuses.has_blocked() {
+            Self::AwaitingAnswer
+        } else if statuses.root() == Some(crate::domain::terminal_surface::ProgramStatus::Working) {
+            Self::Working
+        } else {
+            Self::AwaitingInstruction
+        }
+    }
 }
 
 /// Session の活動と、会話を再開してからその活動を観測したか。

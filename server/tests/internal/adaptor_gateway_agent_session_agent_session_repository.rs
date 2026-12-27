@@ -679,8 +679,14 @@ pub async fn test_agent_session_repository_workspace同定子はworktreeと独�
 
     // When: 事実列から導出する
     let found = repository.find("agent-session-ws").await.unwrap().unwrap();
+    let activity = repository
+        .find_for_activity("agent-session-ws")
+        .await
+        .unwrap()
+        .unwrap();
 
     // Then: launch 時の workspace が往復する（terminal surface の owner 鍵になる）
+    assert_eq!(activity.workspace().as_str(), "workspace-1");
     assert_eq!(found.session().workspace().as_str(), "workspace-1");
     assert_eq!(found.session().worktree_path(), "/repo/.worktrees/feature");
 }

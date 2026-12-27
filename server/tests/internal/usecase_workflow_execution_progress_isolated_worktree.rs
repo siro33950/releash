@@ -1771,7 +1771,7 @@ pub async fn test_session再開_完了したnodeは状態を変えずに会話�
         )
         .await
         .unwrap();
-    recorded.await.unwrap();
+    recorded.follow_up.await.unwrap();
     let completed = fixture
         .host
         .progress
