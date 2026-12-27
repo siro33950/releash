@@ -28,13 +28,16 @@ fn unavailable(provider: ProviderKind, reason: ProviderUnavailableReason) -> Pro
 }
 
 #[test]
-fn test_provider_registry_availableはresolved_executableを必ず所有する() {
+fn test_実行可能なプロバイダー_設定した実行先を使い解除すると既定値に戻る() {
+    // Given — 設定した実行先
+    // When
     let entry = available(
         ProviderKind::Claude,
         Some("/custom/claude"),
         "/custom/claude",
     );
 
+    // Then
     assert!(entry.is_available());
     assert_eq!(entry.effective_executable().as_str(), "/custom/claude");
     assert_eq!(
@@ -42,6 +45,10 @@ fn test_provider_registry_availableはresolved_executableを必ず所有する()
         Some(std::path::Path::new("/custom/claude"))
     );
     assert_eq!(entry.unavailable_reason(), None);
+
+    let reset = available(ProviderKind::Claude, None, "/path/claude");
+    assert_eq!(reset.effective_executable().as_str(), "claude");
+    assert_eq!(reset.configured_executable(), None);
 }
 
 #[test]
@@ -57,20 +64,6 @@ fn test_provider_registry_unavailableはreasonを必ず所有しresolvedを持�
         entry.unavailable_reason(),
         Some(ProviderUnavailableReason::NotExecutable)
     );
-}
-
-#[test]
-fn test_provider_registry_overrideとresetでeffective_executableを切り替える() {
-    let overridden = available(
-        ProviderKind::Claude,
-        Some("/custom/claude"),
-        "/custom/claude",
-    );
-    assert_eq!(overridden.effective_executable().as_str(), "/custom/claude");
-
-    let reset = available(ProviderKind::Claude, None, "/path/claude");
-    assert_eq!(reset.effective_executable().as_str(), "claude");
-    assert_eq!(reset.configured_executable(), None);
 }
 
 #[test]

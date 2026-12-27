@@ -3,54 +3,48 @@ use super::*;
 #[test]
 fn test_data_dir解決_明示指定と環境変数と既定の優先順() {
     // Given
-    let _lock = crate::test_support::TEST_ENV_LOCK.lock();
-    struct RestoreEnv(Option<std::ffi::OsString>);
-    impl Drop for RestoreEnv {
-        fn drop(&mut self) {
-            match &self.0 {
-                Some(value) => std::env::set_var("RELEASH_DATA_DIR", value),
-                None => std::env::remove_var("RELEASH_DATA_DIR"),
-            }
-        }
-    }
-    let _restore = RestoreEnv(std::env::var_os("RELEASH_DATA_DIR"));
     let explicit = PathBuf::from("explicit");
     let environment = PathBuf::from("environment");
     let default = default_data_dir_for_profile(BuildProfile::current())
         .ok_or_else(|| "OS data directory is unavailable".to_string());
+    let resolve = |path, value: Option<&str>| {
+        resolve_data_dir_with(path, |key| {
+            assert_eq!(key, "RELEASH_DATA_DIR");
+            value.map(Into::into)
+        })
+    };
 
     // When / Then
-    std::env::set_var("RELEASH_DATA_DIR", &environment);
-    assert_eq!(resolve_data_dir(Some(explicit.clone())), Ok(explicit));
-    assert_eq!(resolve_data_dir(None), Ok(environment));
-    std::env::set_var("RELEASH_DATA_DIR", "");
-    assert_eq!(resolve_data_dir(None), default);
-    std::env::remove_var("RELEASH_DATA_DIR");
-    assert_eq!(resolve_data_dir(None), default);
+    assert_eq!(
+        resolve(Some(explicit.clone()), Some("environment")),
+        Ok(explicit)
+    );
+    assert_eq!(resolve(None, Some("environment")), Ok(environment));
+    assert_eq!(resolve(None, Some("")), default);
+    assert_eq!(resolve(None, None), default);
 }
 
 #[test]
 fn test_workflow保存先_指定されたディレクトリを使い空指定は既定へ戻る() {
     // Given
-    let _lock = crate::test_support::TEST_ENV_LOCK.lock();
-
-    let _empty = crate::test_support::EnvVarGuard::set_value("RELEASH_WORKFLOWS_DIR", "");
+    let resolve = |value: Option<&str>| {
+        specified_workflows_dir_with(|key| {
+            assert_eq!(key, "RELEASH_WORKFLOWS_DIR");
+            value.map(Into::into)
+        })
+        .unwrap()
+    };
     // When / Then
-    assert_eq!(specified_workflows_dir().unwrap(), None);
-    let _relative =
-        crate::test_support::EnvVarGuard::set_value("RELEASH_WORKFLOWS_DIR", "custom/workflows");
+    assert_eq!(resolve(Some("")), None);
     assert_eq!(
-        specified_workflows_dir().unwrap().unwrap(),
-        std::env::current_dir().unwrap().join("custom/workflows")
+        resolve(Some("custom/workflows")),
+        Some(std::env::current_dir().unwrap().join("custom/workflows"))
     );
-    let _directory =
-        crate::test_support::EnvVarGuard::set_value("RELEASH_WORKFLOWS_DIR", "/isolated/workflows");
     assert_eq!(
-        specified_workflows_dir().unwrap().unwrap(),
-        PathBuf::from("/isolated/workflows")
+        resolve(Some("/isolated/workflows")),
+        Some(PathBuf::from("/isolated/workflows"))
     );
-    std::env::remove_var("RELEASH_WORKFLOWS_DIR");
-    assert_eq!(specified_workflows_dir().unwrap(), None);
+    assert_eq!(resolve(None), None);
 }
 
 #[test]

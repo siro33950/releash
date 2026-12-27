@@ -30,7 +30,8 @@ pub(crate) mod tests {
     ];
 
     #[test]
-    pub fn workflow_command_registry_uses_execution_and_node_names() {
+    pub fn test_操作の登録_workflowとworkspaceの担当を区別する() {
+        // Given
         let (app, _data_dir, _store) = make_read_only_app();
         let deps = &app.client;
         let mut dispatch =
@@ -39,6 +40,7 @@ pub(crate) mod tests {
                     releashd::test_support::integration::daemon::serving(),
                 ),
             );
+        // When
         register_shared(&mut dispatch, deps);
         let handles_command = |command| dispatch.contains(command);
 
@@ -52,6 +54,7 @@ pub(crate) mod tests {
             &mut workspace_dispatch,
             deps,
         );
+        // Then
         for command in REQUIRED_WORKSPACE_EXECUTION_COMMANDS {
             assert!(
                 workspace_dispatch.contains(command),
@@ -339,11 +342,8 @@ pub(crate) mod tests {
         assert!(std::path::Path::new(&worktree_path).exists());
     }
 
-    /// Spec [05] Rule: 指定 execution の現在 state を観測する（event log からの純粋投影）。
-    /// 観測結果の露出範囲境界: live runtime registry / OpenTabRegistry 由来の runtime_active /
-    /// tab_open enrichment は含めない（戻り値の runtime_states は空）。
     #[tokio::test]
-    pub async fn execution_projection_preserves_state_without_runtime_enrichment() {
+    pub async fn test_実行状態の読取_開始したnodeを復元し未知の実行は返さない() {
         // Given
         let (app, _data_dir, local_event_store, worktree_path, _r, _w) =
             make_read_only_app_with_managed_worktree();

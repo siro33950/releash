@@ -79,7 +79,7 @@ pub fn test_origin探索_url読取失敗を不在や非githubに変換しない(
 }
 
 #[test]
-pub fn test_git任意読取_get_origin_url_リポジトリでないディレクトリは不在を返す() {
+pub fn test_git任意読取_get_origin_url_リポジトリでないディレクトリや存在しないパスは不在を返す() {
     // Given
     let directory = tempfile::tempdir().unwrap();
     assert_eq!(
@@ -89,44 +89,21 @@ pub fn test_git任意読取_get_origin_url_リポジトリでないディレク�
             .code(),
         git2::ErrorCode::NotFound
     );
-    let path = directory.path().to_path_buf();
-    // When
-    let result = get_origin_url(path.to_str().unwrap());
-    // Then
-    assert_eq!(result.unwrap(), None);
+    for path in [
+        directory.path().to_path_buf(),
+        directory.path().join("missing"),
+    ] {
+        // When
+        let result = get_origin_url(path.to_str().unwrap());
+        // Then
+        assert_eq!(result.unwrap(), None, "{path:?}");
+    }
 }
 
-#[test]
-pub fn test_git任意読取_get_origin_url_存在しないパスは不在を返す() {
-    // Given
-    let directory = tempfile::tempdir().unwrap();
-    assert_eq!(
-        git2::Repository::discover(directory.path())
-            .err()
-            .unwrap()
-            .code(),
-        git2::ErrorCode::NotFound
-    );
-    let path = directory.path().join("missing");
-    // When
-    let result = get_origin_url(path.to_str().unwrap());
-    // Then
-    assert_eq!(result.unwrap(), None);
-}
 pub(crate) mod tests {
 
     use releashd::test_support::integration::platform::get_origin_url;
     use releashd::test_support::integration::platform::is_github_repository;
-
-    #[test]
-    pub fn get_origin_url_no_remote() {
-        let dir = tempfile::TempDir::new().unwrap();
-        git2::Repository::init(dir.path()).unwrap();
-
-        assert!(get_origin_url(dir.path().to_str().unwrap())
-            .unwrap()
-            .is_none());
-    }
 
     #[test]
     pub fn get_origin_url_with_github_remote() {
@@ -139,14 +116,6 @@ pub(crate) mod tests {
             .unwrap()
             .unwrap();
         assert!(url.contains("github.com"));
-    }
-
-    #[test]
-    pub fn is_github_repository_returns_false_for_no_remote() {
-        let dir = tempfile::TempDir::new().unwrap();
-        git2::Repository::init(dir.path()).unwrap();
-
-        assert!(!is_github_repository(dir.path().to_str().unwrap()).unwrap());
     }
 
     #[test]

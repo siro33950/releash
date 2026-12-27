@@ -39,7 +39,6 @@ async fn test_複数worktree作成_リポジトリと各作成先を一度ずつ
     // Given
     use super::*;
     use crate::usecase::git_usecase::WorktreeExecutionArchiver;
-    use std::sync::Arc;
     let runtime =
         crate::usecase::workflow::runtime_command::runtime_command_tests::tests::test_runtime();
     let command = wire::command_request::Command::CreateWorktrees(wire::CreateWorktreesRequest {
@@ -74,12 +73,14 @@ async fn test_ui状態保存_絶対pathキーの保存が終わるまでworktree
     // Given
     use super::*;
     use crate::usecase::git_usecase::WorktreeExecutionArchiver;
-    use std::sync::Arc;
     let runtime =
         crate::usecase::workflow::runtime_command::runtime_command_tests::tests::test_runtime();
-    let guard = runtime
-        .begin_workspace_state_mutation("/repo-worktrees/feature/a")
-        .unwrap();
+    let command =
+        wire::command_request::Command::SaveWorkspaceState(wire::SaveWorkspaceStateRequest {
+            worktree_name: Some("/repo-worktrees/feature/a".into()),
+            state: None,
+        });
+    let guard = admit(Some(&runtime), &command).unwrap();
     // When
     let mut deletion = Box::pin(runtime.begin_worktree_deletion("/repo-worktrees/feature/a"));
     // Then
@@ -127,11 +128,6 @@ async fn test_複数worktree作成_handler破棄後もblocking作成が終わる
     assert!(futures_util::poll!(&mut deletion).is_pending());
     finish.send(()).unwrap();
     // Then
-    drop(
-        tokio::time::timeout(std::time::Duration::from_secs(2), deletion)
-            .await
-            .unwrap()
-            .unwrap(),
-    );
+    drop(deletion.await.unwrap());
     assert_eq!(fake.worktree_creations.lock().len(), 1);
 }

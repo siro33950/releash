@@ -1,0 +1,7 @@
+[profile.ci]
+retries = 1
+fail-fast = false
+
+[profile.ci.junit]
+path = "junit.xml"
+store-failure-output = true

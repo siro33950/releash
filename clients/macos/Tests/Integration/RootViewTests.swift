@@ -45,14 +45,12 @@ final class RootViewTests: IntegrationTestCase {
     let content = try XCTUnwrap(host.window.contentView)
     try await eventuallyView(host) {
       content.layoutSubtreeIfNeeded()
-      return splits(content).count == 2
+      let columns = splits(content)
+      return columns.count == 2
+        && columns.allSatisfy { $0.isVertical && $0.arrangedSubviews.count == 2 }
     }
     let outer = try XCTUnwrap(splits(content).first)
     let inner = try XCTUnwrap(splits(content).last)
-    XCTAssertTrue(outer.isVertical)
-    XCTAssertTrue(inner.isVertical)
-    XCTAssertEqual(outer.arrangedSubviews.count, 2)
-    XCTAssertEqual(inner.arrangedSubviews.count, 2)
     let initialColumnWidth =
       (host.window.contentLayoutRect.width - UIStyle.windowPadding * 2 - 280) / 2
     try await eventuallyView(host) {
@@ -61,9 +59,6 @@ final class RootViewTests: IntegrationTestCase {
         && abs(inner.arrangedSubviews[0].frame.width - initialColumnWidth) < 0.5
         && abs(inner.arrangedSubviews[1].frame.width - initialColumnWidth) < 0.5
     }
-    XCTAssertEqual(outer.arrangedSubviews[0].frame.width, 280, accuracy: 0.5)
-    XCTAssertEqual(inner.arrangedSubviews[0].frame.width, initialColumnWidth, accuracy: 0.5)
-    XCTAssertEqual(inner.arrangedSubviews[1].frame.width, initialColumnWidth, accuracy: 0.5)
     host.window.setContentSize(NSSize(width: 1600, height: 900))
     content.layoutSubtreeIfNeeded()
     inner.setPosition(inner.bounds.width - 560, ofDividerAt: 0)
@@ -83,16 +78,16 @@ final class RootViewTests: IntegrationTestCase {
     try await eventuallyView(host) {
       content.layoutSubtreeIfNeeded()
       return abs(outer.arrangedSubviews[0].frame.width - 400) < 1
+        && outer.arrangedSubviews[0].frame.width <= 400
     }
-    XCTAssertLessThanOrEqual(outer.arrangedSubviews[0].frame.width, 400)
     inner.setPosition(50, ofDividerAt: 0)
     try await eventuallyView(host) {
       content.layoutSubtreeIfNeeded()
       return abs(inner.arrangedSubviews[0].frame.width - 220) < 1
+        && inner.arrangedSubviews[0].frame.width >= 220
+        && inner.arrangedSubviews[1].frame.width > 400
+        && outer.arrangedSubviews[0].frame.width <= 400
     }
-    XCTAssertGreaterThanOrEqual(inner.arrangedSubviews[0].frame.width, 220)
-    XCTAssertGreaterThan(inner.arrangedSubviews[1].frame.width, 400)
-    XCTAssertLessThanOrEqual(outer.arrangedSubviews[0].frame.width, 400)
     inner.setPosition(inner.bounds.width - 50, ofDividerAt: 0)
     try await eventuallyView(host) {
       content.layoutSubtreeIfNeeded()

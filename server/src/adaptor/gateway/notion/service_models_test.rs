@@ -147,7 +147,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn test_query_response_parse_basic() {
+    fn test_タスク一覧_既定の題とid由来のブランチを読みラベルを省く() {
+        // Given
         let json = serde_json::json!({
             "results": [{
                 "id": "page-1",
@@ -167,8 +168,10 @@ pub(crate) mod tests {
             }]
         });
 
+        // When
         let tasks = parse_query_response(&json, &NotionPropertyMapping::default()).unwrap();
 
+        // Then
         assert_eq!(tasks.len(), 1);
         assert_eq!(tasks[0].id, "page-1");
         assert_eq!(tasks[0].title, "Task 1");
@@ -467,7 +470,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn test_filter構築_title_only() {
+    fn test_絞り込み_題だけなら部分一致で検索する() {
+        // Given — 題だけを指定
+        // When
         let filter = build_notion_filter(
             &query("検索語", HashMap::new()),
             &NotionPropertyMapping {
@@ -479,6 +484,7 @@ pub(crate) mod tests {
         )
         .unwrap();
 
+        // Then
         assert_eq!(filter["property"], "Name");
         assert_eq!(filter["title"]["contains"], "検索語");
     }
@@ -513,6 +519,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_filter構築_titleとlabelはandになる() {
+        // Given
         let mut label_filters = HashMap::new();
         label_filters.insert("Status".to_string(), vec!["Todo".to_string()]);
         let mapping = NotionPropertyMapping {
@@ -525,9 +532,17 @@ pub(crate) mod tests {
             branch_prefix: String::new(),
         };
 
+        // When
         let filter = build_notion_filter(&query("検索", label_filters), &mapping).unwrap();
 
         let and_conditions = filter["and"].as_array().unwrap();
+        // Then
+        assert!(and_conditions.contains(&serde_json::json!({
+            "property":"Name","title":{"contains":"検索"}
+        })));
+        assert!(and_conditions.contains(&serde_json::json!({
+            "property":"Status","status":{"equals":"Todo"}
+        })));
         assert_eq!(and_conditions.len(), 2);
     }
 
@@ -547,6 +562,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_filter構築_multi_select複数値はandになる() {
+        // Given
         let mut label_filters = HashMap::new();
         label_filters.insert(
             "Tags".to_string(),
@@ -562,16 +578,22 @@ pub(crate) mod tests {
             branch_prefix: String::new(),
         };
 
+        // When
         let filter = build_notion_filter(&query("", label_filters), &mapping).unwrap();
 
         let and_conditions = filter["and"].as_array().unwrap();
+        // Then
         assert_eq!(and_conditions.len(), 2);
-        assert_eq!(and_conditions[0]["multi_select"]["contains"], "frontend");
-        assert_eq!(and_conditions[1]["multi_select"]["contains"], "bug");
+        for tag in ["frontend", "bug"] {
+            assert!(and_conditions.contains(&serde_json::json!({
+                "property":"Tags","multi_select":{"contains":tag}
+            })));
+        }
     }
 
     #[test]
-    fn test_filter構築_select_status_people複数値はorになる() {
+    fn test_絞り込み_選択と状態と担当者とテキストの複数値をorにする() {
+        // Given
         for (property_type, filter_key) in [
             ("select", "select"),
             ("status", "status"),
@@ -593,13 +615,21 @@ pub(crate) mod tests {
                 branch_prefix: String::new(),
             };
 
+            // When
             let filter = build_notion_filter(&query("", label_filters), &mapping).unwrap();
 
             let or_conditions = filter["or"].as_array().unwrap();
+            // Then
             assert_eq!(or_conditions.len(), 2);
-            assert_eq!(or_conditions[0]["property"], "Field");
-            assert_eq!(or_conditions[1]["property"], "Field");
-            assert!(or_conditions[0].get(filter_key).is_some());
+            let operator = match property_type {
+                "select" | "status" => "equals",
+                _ => "contains",
+            };
+            for value in ["Value 1", "Value 2"] {
+                assert!(or_conditions.contains(&serde_json::json!({
+                    "property":"Field",filter_key:{operator:value}
+                })));
+            }
         }
     }
 }

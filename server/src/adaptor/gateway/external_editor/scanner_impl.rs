@@ -5,9 +5,9 @@ use crate::domain::external_editor::{EditorInfo, InstalledEditorGateway};
 
 pub struct MacInstalledEditorGateway;
 
-fn application_dirs() -> Vec<PathBuf> {
+fn application_dirs(home: Option<std::ffi::OsString>) -> Vec<PathBuf> {
     let mut dirs = vec![PathBuf::from("/Applications")];
-    if let Some(home) = std::env::var_os("HOME") {
+    if let Some(home) = home {
         dirs.push(PathBuf::from(home).join("Applications"));
     }
     dirs
@@ -15,7 +15,7 @@ fn application_dirs() -> Vec<PathBuf> {
 
 impl InstalledEditorGateway for MacInstalledEditorGateway {
     fn scan(&self) -> Vec<EditorInfo> {
-        scan_applications_in(&application_dirs())
+        scan_applications_in(&application_dirs(std::env::var_os("HOME")))
     }
 }
 

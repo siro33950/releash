@@ -17,14 +17,17 @@ final class SettingsWorkflowsTests: XCTestCase {
     state.selectWorkflow("01_author-spec", model)
     state.selectFacetKind("policy", model)
     // Then
-    try await eventually {
-      state.workflows.items.count == 3 && state.workflow?.value.name == "01_author-spec"
-        && state.facets.items.count == 4 && state.diagnostics.items.items.count == 4
-    }
+    let (_, observedSubscriptions) = try await eventually(
+      {
+        (
+          (
+            state.workflows.items.count, state.workflow?.value.name, state.facets.items.count,
+            state.diagnostics.items.items.count
+          ), http.state.withLock { $0.subscriptions }
+        )
+      }, until: { $0.0 == (3, "01_author-spec", 4, 4) })
     let targets = ["workflows", "workflow", "facets", "diagnostics"]
-    let subscriptions = http.state.withLock {
-      $0.subscriptions.filter { targets.contains($0.target) }
-    }
+    let subscriptions = observedSubscriptions.filter { targets.contains($0.target) }
     XCTAssertEqual(subscriptions.count, 4)
     for subscription in subscriptions {
       XCTAssertEqual(
@@ -36,45 +39,48 @@ final class SettingsWorkflowsTests: XCTestCase {
     state.selectWorkflow("broken", model)
     state.selectFacetKind("knowledge", model)
     // Then
-    try await eventually {
-      state.workflow?.value.diagnostics.first?.code == "WFS001"
-        && state.facets.items.first?.kind == "knowledge"
-    }
+    try await eventually(
+      {
+        (state.workflow?.value.diagnostics.first?.code, state.facets.items.first?.kind)
+      }, until: { $0.0 == "WFS001" && $0.1 == "knowledge" })
     // When
     var payload = Releash_Client_V1_StatePayload()
     payload.workflow.value.name = "broken"
     payload.workflow.value.description_p = "修正済み"
     try http.publish(payload, target: "workflow", args: ["broken"])
     // Then
-    try await eventually { state.workflow?.value.description_p == "修正済み" }
+    try await eventually({ state.workflow?.value.description_p }, until: { $0 == "修正済み" })
+    let started = http.state.withLock { storage in
+      storage.subscriptions.filter { targets.contains($0.target) }.map(\.subscriptionID)
+    }
     // When
     state.unsubscribe(model)
     // Then
-    try await eventually {
-      let stopped = http.requests("StopStateSubscription").compactMap {
-        try? Releash_Client_V1_StopStateSubscriptionRequest(serializedBytes: $0.message ?? Data())
-          .subscriptionID
-      }
-      return http.state.withLock {
-        $0.subscriptions.filter { targets.contains($0.target) }
-          .allSatisfy {
-            stopped.contains($0.subscriptionID)
-          }
-      }
-    }
+    try await eventually(
+      {
+        http.requests("StopStateSubscription").compactMap {
+          try? Releash_Client_V1_StopStateSubscriptionRequest(serializedBytes: $0.message ?? Data())
+            .subscriptionID
+        }
+      }, until: { stopped in started.allSatisfy { stopped.contains($0) } })
     let saved = state.workflows
     payload = .init()
     payload.workflows.items = []
     try http.publish(payload, target: "workflows")
     model.selectWorktree("/repo/a")
-    try await eventually { model.workflowNames == ["01_author-spec", "broken", "builtin-flow"] }
+    try await eventually(
+      { model.workflowNames },
+      until: {
+        $0 == ["01_author-spec", "broken", "builtin-flow"]
+      })
     payload = .init()
     payload.workflowNames.items = ["new"]
     try http.publish(payload, target: "workflow-names", args: ["/repo/a"])
-    try await eventually { model.workflowNames == ["new"] }
-    XCTAssertEqual(state.workflows, saved)
+    let (_, observedWorkflows) = try await eventually(
+      { (model.workflowNames, state.workflows) }, until: { $0.0 == ["new"] })
+    XCTAssertEqual(observedWorkflows, saved)
     state.subscribe(model)
-    try await eventually { state.workflows.items.isEmpty }
+    try await eventually({ state.workflows.items }, until: { $0.isEmpty })
     state.unsubscribe(model)
     await model.stop()
   }
@@ -93,19 +99,24 @@ final class SettingsWorkflowsTests: XCTestCase {
     await state.openFacet("guide", model)
     try await model.decideRepositoryTrust("/repo", trusted: false)
     // Then
-    try await eventually {
-      http.state.withLock { state in
+    let (_, workflowRequests, facetRequests, decisions) = try await eventually(
+      {
+        (
+          http.state.withLock { $0.subscriptions }, http.requests("OpenWorkflowInEditor"),
+          http.requests("OpenFacetInEditor"), http.requests("DecideRepositoryTrust")
+        )
+      },
+      until: { snapshot in
         ["workflows", "diagnostics", "workflow", "facet"].allSatisfy { target in
-          state.subscriptions.contains { $0.target == target && $0.args.last == "/repo/a" }
+          snapshot.0.contains { $0.target == target && $0.args.last == "/repo/a" }
         }
-      }
-    }
+      })
     let workflow = try Releash_Client_V1_OpenWorkflowInEditorRequest(
-      serializedBytes: XCTUnwrap(http.requests("OpenWorkflowInEditor").last?.message))
+      serializedBytes: XCTUnwrap(workflowRequests.last?.message))
     let facet = try Releash_Client_V1_OpenFacetInEditorRequest(
-      serializedBytes: XCTUnwrap(http.requests("OpenFacetInEditor").last?.message))
+      serializedBytes: XCTUnwrap(facetRequests.last?.message))
     let decision = try Releash_Client_V1_DecideRepositoryTrustRequest(
-      serializedBytes: XCTUnwrap(http.requests("DecideRepositoryTrust").last?.message))
+      serializedBytes: XCTUnwrap(decisions.last?.message))
     XCTAssertEqual(workflow.worktreePath, "/repo/a")
     XCTAssertEqual(facet.worktreePath, "/repo/a")
     XCTAssertEqual(decision.repoPath, "/repo")

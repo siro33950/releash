@@ -52,7 +52,33 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn public_root_is_the_first_visible_direct_child_of_each_workflow_owner() {
+    fn test_アーカイブ_対象のワークフローの枝だけを隠す() {
+        // Given
+        use crate::domain::workspace_tree::{WorkspaceStructureFact, WorkspaceTreeProjector};
+        let execution_id = "00000000-0000-4000-8000-000000000001";
+        let mut tree = WorkspaceTree::empty("/repo");
+        tree = WorkspaceTreeProjector::project(
+            tree,
+            [WorkspaceStructureFact::WorkflowStarted {
+                execution_id: execution_id.to_string(),
+                workflow_name: "review".to_string(),
+                worktree_path: "/repo".to_string(),
+
+                timestamp: 1.0,
+            }],
+        )
+        .unwrap();
+        // When
+        let hidden = WorkspaceTreeVisibilityPolicy::hidden_branch_ids(&tree, [execution_id]);
+        // Then
+        assert_eq!(hidden, HashSet::from([execution_id.to_string()]));
+        assert_eq!(tree.nodes().len(), 1);
+        assert!(WorkspaceTreeVisibilityPolicy::hidden_branch_ids(&tree, ["other"]).is_empty());
+    }
+
+    #[test]
+    fn test_公開ルート_実行ごとに最初の表示対象の直下の子を使う() {
+        // Given
         let mut retry = node(
             "retry-history",
             Some("owner-a"),
@@ -70,6 +96,20 @@ pub(crate) mod tests {
                 Some("execution-a"),
             ),
             retry,
+            node(
+                "third",
+                Some("owner-a"),
+                1,
+                WorkspaceNodeKind::WorkflowCommand,
+                Some("execution-a"),
+            ),
+            node(
+                "grandchild",
+                Some("first"),
+                0,
+                WorkspaceNodeKind::WorkflowCommand,
+                Some("execution-a"),
+            ),
             node(
                 "second",
                 Some("owner-a"),
@@ -100,14 +140,22 @@ pub(crate) mod tests {
             ),
         ];
 
+        // When
         let roots = WorkspacePublicRoot::all(&nodes);
 
+        // Then
         assert_eq!(roots.len(), 2);
-        assert_eq!(roots[0].owner().id, "owner-a");
-        assert_eq!(roots[0].node().id, "first");
-        assert_eq!(roots[0].public_id(), "execution-a");
-        assert_eq!(roots[1].node().id, "session-root");
-        assert_eq!(roots[1].public_id(), "execution-b");
+        for (execution, owner, child) in [
+            ("execution-a", "owner-a", "first"),
+            ("execution-b", "owner-b", "session-root"),
+        ] {
+            let root = roots
+                .iter()
+                .find(|root| root.public_id() == execution)
+                .unwrap();
+            assert_eq!(root.owner().id, owner);
+            assert_eq!(root.node().id, child);
+        }
     }
 
     #[test]

@@ -113,9 +113,16 @@ mod code_query_service_tests {
 
     #[test]
     fn test_diff_hunks算出は差分のhunkを返す() {
+        // Given
         let s = service();
+        // When
         let result = s.compute_diff_hunks("a\n", "b\n", None).unwrap();
+        // Then
         assert_eq!(result.hunks.len(), 1);
+        let hunk = &result.hunks[0];
+        assert_eq!((hunk.old_start, hunk.old_lines), (1, 1));
+        assert_eq!((hunk.new_start, hunk.new_lines), (1, 1));
+        assert_eq!(hunk.lines, ["-a", "+b"]);
     }
 
     #[test]

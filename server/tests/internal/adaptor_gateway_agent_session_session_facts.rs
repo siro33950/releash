@@ -44,6 +44,7 @@ pub async fn test_session読取_親と自身の実行定義を解釈せず接続
             .await
             .unwrap()
             .unwrap();
+        // Then
         assert_eq!(
             loaded.session().provider(),
             releashd::test_support::integration::providers::ProviderKind::Codex
@@ -161,6 +162,7 @@ pub async fn test_session読取_子sessionにもrootのarchiveとrestoreを反�
         seed_workflow_session_facts, WorkflowSessionFactSeed,
     };
 
+    // Given
     let directory = tempfile::tempdir().unwrap();
     let store = LocalEventStore::open(LocalEventStoreConfig::production(
         directory.path().into(),
@@ -206,12 +208,14 @@ pub async fn test_session読取_子sessionにもrootのarchiveとrestoreを反�
         ),
         NodeFact::RestoreRequested,
     ] {
+        // When
         releashd::test_support::integration::workflow::append_single_fact(
             &store, &root, &fact, 100,
         )
         .await
         .unwrap();
         let records = read_session_records(&backend, &location).await.unwrap();
+        // Then
         assert!(records.iter().any(|record| record.fact == fact));
         use releashd::test_support::integration::sessions::{
             AgentSessionRepository, LocalAgentSessionRepository,
@@ -373,8 +377,10 @@ async fn test_引き継ぎ_実行木の追記後に索引から三回目の接�
         )
         .await
         .unwrap();
+        // When
         let recording = repo.find_for_activity("agent").await.unwrap().unwrap();
         let observation = recording.observe(AgentSessionActivity::Working).unwrap();
+        // Then
         assert_eq!(
             observation.location(),
             &workflow_location(ISOLATED_TREE, meta.node_execution_id.as_str())

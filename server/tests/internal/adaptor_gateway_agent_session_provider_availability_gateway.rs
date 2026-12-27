@@ -29,6 +29,8 @@ impl SearchPathSource for FixedSearchPathSource {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 pub fn test_provider_availability_初期login_shell_path取得失敗をpath探索不能として公開する() {
+    let temporary = tempfile::tempdir().unwrap();
+    let missing = temporary.path().join("absolute-cli");
     let gateway = LocalProviderExecutableProbeGateway::with_initial_search_path(Err(
         LoginShellPathError::Timeout,
     ));
@@ -41,7 +43,7 @@ pub fn test_provider_availability_初期login_shell_path取得失敗をpath探�
     );
     assert_eq!(
         gateway
-            .resolve(&ProviderExecutable::new("/missing/absolute-cli").unwrap())
+            .resolve(&ProviderExecutable::new(missing.to_string_lossy().into_owned()).unwrap())
             .unavailable_reason(),
         Some(ProviderUnavailableReason::NotFound)
     );
@@ -88,7 +90,6 @@ pub fn test_provider_availability_probe_path上のcommandと利用不可理由�
     );
 }
 
-#[cfg(target_os = "linux")]
 #[cfg(target_os = "linux")]
 #[test]
 pub fn test_provider_availability_probe_non_utf8_pathを同一os_pathのまま解決する() {

@@ -117,18 +117,18 @@ final class FileTabLifecycleTests: IntegrationTestCase, FileViewerAcceptanceFixt
         !$0.isHiddenOrHasHiddenAncestor && ($0.documentView?.frame.height ?? 0) >= 2000
       }
     }
-    try await eventually { imageScroll() != nil }
-    let scroll = try XCTUnwrap(imageScroll())
+    let observedScroll = try await eventually({ imageScroll() }, until: { $0 != nil })
+    let scroll = try XCTUnwrap(observedScroll)
     let offset = CGPoint(x: 120, y: 180)
     scroll.contentView.scroll(to: offset)
     scroll.reflectScrolledClipView(scroll.contentView)
-    try await eventually { scroll.contentView.bounds.origin == offset }
+    try await eventually({ scroll.contentView.bounds.origin }, until: { $0 == offset })
     // When
     try await press(host, "other.rs")
     try await selectedPath("other.rs", in: host)
     try await press(host, path)
     // Then
-    try await eventually { imageScroll()?.contentView.bounds.origin == offset }
+    try await eventually({ imageScroll()?.contentView.bounds.origin }, until: { $0 == offset })
   }
 
   func test_ファイルタブ_選び直すと作成前の行選択を捨てる() async throws {
@@ -141,7 +141,7 @@ final class FileTabLifecycleTests: IntegrationTestCase, FileViewerAcceptanceFixt
     let web = try await viewer(host)
     try await wait(web, "all('[data-line]').length > 0")
     try await selectLines(web)
-    try await eventually { self.findElement(host, name: "Thread作成") != nil }
+    try await eventually({ self.findElement(host, name: "Thread作成") }, until: { $0 != nil })
     // When
     try await press(host, "other.rs")
     try await selectedPath("other.rs", in: host)
@@ -163,9 +163,9 @@ final class FileTabLifecycleTests: IntegrationTestCase, FileViewerAcceptanceFixt
     // When
     try await press(host, "Node")
     // Then
-    try await eventually {
-      Set(started.map(\.subscriptionID)).isSubset(of: self.stoppedSubscriptionIDs(http))
-    }
+    let ids = Set(started.map(\.subscriptionID))
+    try await eventually(
+      { self.stoppedSubscriptionIDs(http) }, until: { ids.isSubset(of: $0) })
     try await press(host, "ファイル")
     try await expectStarts(http, in: host, paths: [path], after: started.count)
     XCTAssertEqual(subscriptions(http).count - started.count, 2)
@@ -181,22 +181,32 @@ final class FileTabLifecycleTests: IntegrationTestCase, FileViewerAcceptanceFixt
     // When
     try await press(host, "base と比較")
     // Then
-    try await eventually {
-      self.stoppedSubscriptionIDs(http).contains(original.subscriptionID)
-    }
-    try await eventually {
-      self.subscriptions(http).dropFirst(started.count).contains {
-        $0.target == "file-tab" && $0.args == ["/repo", self.path, "branch-base"]
-      }
-    }
-    try await eventually {
-      self.findElement(host, name: "", role: kAXProgressIndicatorRole as String) != nil
-    }
-    XCTAssertNil(findElement(host, name: "100 bytes"))
+    try await eventually(
+      { self.stoppedSubscriptionIDs(http) },
+      until: {
+        $0.contains(original.subscriptionID)
+      })
+    try await eventually(
+      { self.subscriptions(http).dropFirst(started.count) },
+      until: { observed in
+        observed.contains {
+          $0.target == "file-tab" && $0.args == ["/repo", self.path, "branch-base"]
+        }
+      })
+    let (_, oldSize) = try await eventually(
+      {
+        (
+          self.findElement(host, name: "", role: kAXProgressIndicatorRole as String),
+          findElement(host, name: "100 bytes")
+        )
+      }, until: { $0.0 != nil })
+    XCTAssertNil(oldSize)
     var payload = Releash_Client_V1_StatePayload()
     payload.fileTab.view.binary.modifiedSize = 234
     try http.publish(payload, target: "file-tab", args: ["/repo", path, "branch-base"])
-    try await eventually { self.findElement(host, name: "234 bytes") != nil }
-    XCTAssertEqual(subscriptions(http).count - started.count, 1)
+    let (_, subscriptionDelta) = try await eventually(
+      { (self.findElement(host, name: "234 bytes"), subscriptions(http).count - started.count) },
+      until: { $0.0 != nil })
+    XCTAssertEqual(subscriptionDelta, 1)
   }
 }

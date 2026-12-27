@@ -86,7 +86,6 @@ pub(crate) mod tests {
         action: Mutex<Option<OwnerQueryAction>>,
         action_at_owner_query: usize,
         owner_query_calls: AtomicUsize,
-        paged_owner_query_calls: AtomicUsize,
         committed_action_count: AtomicUsize,
     }
 
@@ -100,7 +99,6 @@ pub(crate) mod tests {
                 action: Mutex::new(Some(action)),
                 action_at_owner_query: 1,
                 owner_query_calls: AtomicUsize::new(0),
-                paged_owner_query_calls: AtomicUsize::new(0),
                 committed_action_count: AtomicUsize::new(0),
             }
         }
@@ -114,17 +112,12 @@ pub(crate) mod tests {
                 action: Mutex::new(Some(action)),
                 action_at_owner_query: 0,
                 owner_query_calls: AtomicUsize::new(0),
-                paged_owner_query_calls: AtomicUsize::new(0),
                 committed_action_count: AtomicUsize::new(0),
             }
         }
 
         fn owner_query_calls(&self) -> usize {
             self.owner_query_calls.load(Ordering::SeqCst)
-        }
-
-        fn paged_owner_query_calls(&self) -> usize {
-            self.paged_owner_query_calls.load(Ordering::SeqCst)
         }
 
         fn committed_action_count(&self) -> usize {
@@ -177,7 +170,7 @@ pub(crate) mod tests {
                 request,
                 LocalEventQuery::CanonicalRuntimeOwnerSnapshot { .. }
             ) {
-                return self.inner.query(request).await;
+                panic!("expected one complete owner snapshot per query, got {request:?}");
             }
             let call = self.owner_query_calls.fetch_add(1, Ordering::SeqCst);
             if call == self.action_at_owner_query {
@@ -373,6 +366,7 @@ pub(crate) mod tests {
         )>,
         protected_worktree: &str,
     ) {
+        // Given
         let app_data = tempfile::tempdir().expect("app data");
         let observer = Arc::new(RecordingObserver::default());
         let composition = ProductionAppDataComposition::with_observer(
@@ -409,6 +403,7 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
+        // When
         let report = composition
             .run_startup_gc_pass(
                 repo_paths,
@@ -418,6 +413,7 @@ pub(crate) mod tests {
             )
             .await;
 
+        // Then
         assert!(report.stopped.is_none());
         assert_eq!(report.report.errors, 0);
         assert_eq!(
@@ -443,11 +439,6 @@ pub(crate) mod tests {
             "canonical owners must be queried again at the sweep boundary"
         );
         assert_eq!(
-            repository.paged_owner_query_calls(),
-            0,
-            "GC owner completeness must not be assembled from independent pages"
-        );
-        assert_eq!(
             repository.committed_action_count(),
             1,
             "the active owner projection must commit after candidate planning"
@@ -464,17 +455,16 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    pub async fn app_data_gc_active_session_committed_after_plan_is_revalidated_before_remove() {
+    pub async fn test_起動時gc_計画後に開始したsessionとworkflowのデータを削除しない() {
+        // Given
         let worktree = "/deleted-before-gc-but-session-became-active";
+        // When / Then
         assert_facts_appended_at_sweep_boundary_are_protected(
             session_root_facts("gc-race-active-session", worktree),
             worktree,
         )
         .await;
-    }
 
-    #[tokio::test]
-    pub async fn app_data_gc_running_workflow_committed_after_plan_is_revalidated_before_remove() {
         let worktree = "/deleted-before-gc-but-workflow-became-running";
         assert_facts_appended_at_sweep_boundary_are_protected(
             workflow_root_facts("gc-race-running-workflow", worktree),
@@ -484,7 +474,8 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    pub async fn app_data_gc_revalidation_query_failure_retains_workspace_keyed_candidates() {
+    pub async fn test_起動時gc_再照会失敗時もキャッシュだけを削除する() {
+        // Given
         let app_data = tempfile::tempdir().expect("app data");
         let observer = Arc::new(RecordingObserver::default());
         let composition = ProductionAppDataComposition::with_observer(
@@ -518,6 +509,7 @@ pub(crate) mod tests {
             .expect("legacy process fixture");
         let (_live_repo, repo_paths) = live_repo_paths();
 
+        // When
         let report = composition
             .run_startup_gc_pass(
                 repo_paths,
@@ -531,6 +523,7 @@ pub(crate) mod tests {
             )
             .await;
 
+        // Then
         assert!(report.stopped.is_none());
         assert_eq!(report.report.errors, 0);
         assert!(workspace_state.exists());
@@ -544,7 +537,6 @@ pub(crate) mod tests {
             "legacy Agent process data must not be deleted by the cutover"
         );
         assert!(repository.owner_query_calls() >= 2);
-        assert_eq!(repository.paged_owner_query_calls(), 0);
         let operations = observer.operations.lock().expect("recorded operations");
         assert_eq!(
             operations
@@ -559,7 +551,8 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    pub async fn app_data_gc_oversize_revalidation_snapshot_retains_workspace_keyed_candidates() {
+    pub async fn test_起動時gc_再照会が上限を超えたら作業領域のデータを保護する() {
+        // Given
         let app_data = tempfile::tempdir().expect("app data");
         let observer = Arc::new(RecordingObserver::default());
         let composition = ProductionAppDataComposition::with_observer(
@@ -584,6 +577,7 @@ pub(crate) mod tests {
             .expect("recorded operations")
             .clear();
 
+        // When
         let report = composition
             .run_startup_gc_pass(
                 repo_paths,
@@ -597,11 +591,11 @@ pub(crate) mod tests {
             )
             .await;
 
+        // Then
         assert!(report.stopped.is_none());
         assert_eq!(report.report.errors, 0);
         assert!(workspace_state.exists());
         assert!(review_comments.exists());
-        assert_eq!(repository.paged_owner_query_calls(), 0);
         let operations = observer.operations.lock().expect("recorded operations");
         assert_eq!(
             operations
@@ -614,7 +608,8 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    pub async fn app_data_gc_wrong_shape_initial_snapshot_retains_workspace_keyed_candidates() {
+    pub async fn test_起動時gc_初回照会が異なる型なら再照会に成功しても削除しない() {
+        // Given
         let app_data = tempfile::tempdir().expect("app data");
         let observer = Arc::new(RecordingObserver::default());
         let composition = ProductionAppDataComposition::with_observer(
@@ -639,6 +634,7 @@ pub(crate) mod tests {
             .expect("recorded operations")
             .clear();
 
+        // When
         let report = composition
             .run_startup_gc_pass(
                 repo_paths,
@@ -652,6 +648,7 @@ pub(crate) mod tests {
             )
             .await;
 
+        // Then
         assert!(report.stopped.is_none());
         assert_eq!(report.report.errors, 0);
         assert!(workspace_state.exists());
@@ -660,7 +657,6 @@ pub(crate) mod tests {
             repository.owner_query_calls() >= 2,
             "fresh sweep-boundary owner query must still run after initial wrong shape"
         );
-        assert_eq!(repository.paged_owner_query_calls(), 0);
         let operations = observer.operations.lock().expect("recorded operations");
         assert_eq!(
             operations
@@ -824,7 +820,7 @@ use releashd::test_support::integration::platform::ProductionAppDataComposition;
 use std::sync::Arc;
 
 #[tokio::test]
-pub async fn test_startup_gc結線_消失候補の未終了実行木をabortしてarchiveする() {
+pub async fn test_起動時gc_既存のディレクトリと実行中の木を保持する() {
     use crate::usecase_workflow_execution_progress_test_helpers::archive_fixture;
     use releashd::test_support::integration::workflow::ExecutionStatus;
     use releashd::test_support::integration::workflow::NodeFact;

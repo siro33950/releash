@@ -49,9 +49,11 @@ final class StatusMenuTests: IntegrationTestCase {
       for window in NSApp.windows where window.delegate === delegate { window.close() }
     }
     let menu = try XCTUnwrap(status.item.menu)
-    try await eventually {
-      http.state.withLock { $0.subscriptions.contains { $0.target == "execution-overview" } }
-    }
+    try await eventually(
+      { http.state.withLock { $0.subscriptions } },
+      until: { snapshot in
+        snapshot.contains { $0.target == "execution-overview" }
+      })
     var payload = Releash_Client_V1_StatePayload()
     payload.executionOverview.status.value = .active
     payload.executionOverview.executions = [
@@ -63,11 +65,15 @@ final class StatusMenuTests: IntegrationTestCase {
       }
     ]
     try http.publish(payload, target: "execution-overview")
-    try await eventually {
-      status.menuNeedsUpdate(menu)
-      return status.item.button?.toolTip == "Releash: active"
-        && menu.items.first?.representedObject as? String == "/repo/linked"
-    }
+    try await eventually(
+      { () -> (String?, [NSMenuItem]) in
+        status.menuNeedsUpdate(menu)
+        return (status.item.button?.toolTip, menu.items)
+      },
+      until: { observed in
+        observed.0 == "Releash: active"
+          && observed.1.first?.representedObject as? String == "/repo/linked"
+      })
     // When
     for window in NSApp.windows where window.delegate === delegate { window.close() }
     let shown = presented.windows.count
@@ -81,7 +87,7 @@ final class StatusMenuTests: IntegrationTestCase {
     let window = try XCTUnwrap(NSApp.windows.first { $0.delegate === delegate && $0.isVisible })
     XCTAssertTrue(presented.windows.dropFirst(shown) == [window])
     XCTAssertEqual(model.selectedWorktree, "/repo/linked")
-    try await eventually { model.layoutLoaded }
+    try await eventually({ model.layoutLoaded }, until: { $0 })
     // When
     menu.performActionForItem(at: 0)
     // Then

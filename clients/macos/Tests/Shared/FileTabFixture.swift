@@ -17,18 +17,23 @@ extension FileViewerAcceptanceFixture where Self: XCTestCase {
   }
 
   func press(_ host: NSWindow, _ name: String) async throws {
-    try await eventually { self.findElement(host, name: name) != nil }
-    let target = try XCTUnwrap(findElement(host, name: name))
+    let observedTarget = try await eventually(
+      { findElement(host, name: name) }, until: { $0 != nil })
+    let target = try XCTUnwrap(observedTarget)
     XCTAssertEqual(AXUIElementPerformAction(target, kAXPressAction as CFString), .success)
   }
 
   func selectedPath(_ name: String, in host: NSWindow) async throws {
-    try await eventually {
-      guard let element = self.findElement(host, name: "file-path") else { return false }
-      var value: CFTypeRef?
-      return AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &value)
-        == .success && value as? String == name
-    }
+    try await eventually(
+      { () -> String? in
+        guard let element = self.findElement(host, name: "file-path") else { return nil }
+        var value: CFTypeRef?
+        guard
+          AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &value)
+            == .success
+        else { return nil }
+        return value as? String
+      }, until: { $0 == name })
   }
 
   func fileLayout(_ names: [String], mode: String = "file") -> PaneLayout {
@@ -42,7 +47,7 @@ extension FileViewerAcceptanceFixture where Self: XCTestCase {
     let http = TestHTTPClient()
     let model = try await testModel(http)
     model.selectWorktree("/repo")
-    try await eventually { model.layoutLoaded }
+    try await eventually({ model.layoutLoaded }, until: { $0 })
     http.state.withLock { state in
       for path in layout.tabs.compactMap(\.filePath) {
         state.fileThreads[["/repo", path]] = .init()
@@ -86,9 +91,11 @@ extension FileViewerAcceptanceFixture where Self: XCTestCase {
       var payload = Releash_Client_V1_StatePayload()
       payload.fileTab.view.binary.modifiedSize = UInt64(count + index + 100)
       try http.publish(payload, target: "file-tab", args: ["/repo", path, "head"])
-      try await eventually {
-        self.findElement(host, name: "\(count + index + 100) bytes") != nil
-      }
+      try await eventually(
+        { self.findElement(host, name: "\(count + index + 100) bytes") },
+        until: {
+          $0 != nil
+        })
     }
     XCTAssertEqual(subscriptionKeys(http, after: count), expectedSubscriptionKeys(paths))
   }
@@ -108,7 +115,8 @@ extension FileViewerAcceptanceFixture where Self: XCTestCase {
     async throws
   {
     let expected = expectedSubscriptionKeys(paths)
-    try await eventually { expected.isSubset(of: self.subscriptionKeys(http, after: count)) }
+    try await eventually(
+      { self.subscriptionKeys(http, after: count) }, until: { expected.isSubset(of: $0) })
   }
 
   func toggleThread(_ web: WKWebView, label: String = "Thread を表示") async throws {
@@ -134,8 +142,8 @@ extension FileViewerAcceptanceFixture where Self: XCTestCase {
         !$0.isHiddenOrHasHiddenAncestor && !$0.visibleRect.isEmpty
       }
     }
-    try await eventually { current() != nil }
-    let web = try XCTUnwrap(current())
+    let observedWeb = try await eventually({ current() }, until: { $0 != nil })
+    let web = try XCTUnwrap(observedWeb)
     web.configuration.preferences.inactiveSchedulingPolicy = .none
     return web
   }

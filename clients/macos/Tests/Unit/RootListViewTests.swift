@@ -14,7 +14,7 @@ final class RootListViewTests: XCTestCase {
       await model.stop()
     }
     model.selectWorktree("/repo")
-    try await eventually { model.layoutLoaded }
+    try await eventually({ model.layoutLoaded }, until: { $0 })
     var row = Releash_Client_V1_WorkspaceTreeItem()
     row.node.id = "previous"
     row.node.contentKind.value = .session
@@ -31,7 +31,7 @@ final class RootListViewTests: XCTestCase {
     let http = TestHTTPClient()
     let model = try await testModel(http)
     model.selectWorktree("/repo")
-    try await eventually { model.layoutLoaded }
+    try await eventually({ model.layoutLoaded }, until: { $0 })
     var session = Releash_Client_V1_WorkspaceTreeItem()
     session.node.id = "session-tree"
     session.node.sessionID = "agent-session"
@@ -93,7 +93,7 @@ final class RootListViewTests: XCTestCase {
     let http = TestHTTPClient()
     let model = try await testModel(http)
     model.selectWorktree("/repo")
-    try await eventually { model.layoutLoaded }
+    try await eventually({ model.layoutLoaded }, until: { $0 })
     var command = Releash_Client_V1_WorkspaceTreeItem()
     command.node.id = "command"
     command.node.title = "Command"
@@ -136,21 +136,20 @@ final class RootListViewTests: XCTestCase {
     detail.id = "command-node"
     detail.executionID = "execution"
     model.retryNode(path: "/repo", id: detail.id)
-    try await eventually {
-      !http.requests("ArchiveWorkspaceWorkflowExecution").isEmpty
-        && !http.requests("RetryWorkspaceNode").isEmpty
-    }
+    let (archives, retries) = try await eventually(
+      { (http.requests("ArchiveWorkspaceWorkflowExecution"), http.requests("RetryWorkspaceNode")) },
+      until: { !$0.0.isEmpty && !$0.1.isEmpty })
     let archive = try Releash_Client_V1_ArchiveWorkspaceWorkflowExecutionRequest(
-      serializedBytes: XCTUnwrap(http.requests("ArchiveWorkspaceWorkflowExecution").first?.message))
+      serializedBytes: XCTUnwrap(archives.first?.message))
     XCTAssertEqual(archive.executionID, "execution")
     XCTAssertEqual(archive.worktreePath, "/repo")
     let retry = try Releash_Client_V1_RetryWorkspaceNodeRequest(
-      serializedBytes: XCTUnwrap(http.requests("RetryWorkspaceNode").first?.message))
+      serializedBytes: XCTUnwrap(retries.first?.message))
     XCTAssertEqual(retry.nodeID, "command-node")
     XCTAssertEqual(retry.worktreePath, "/repo")
     http.state.withLock { $0.failedMethod = "RetryWorkspaceNode" }
     model.retryNode(path: "/repo", id: detail.id)
-    try await eventually { model.failure == "RetryWorkspaceNode failed" }
+    try await eventually({ model.failure }, until: { $0 == "RetryWorkspaceNode failed" })
     await model.stop()
   }
 

@@ -3,30 +3,56 @@ use crate::adaptor::presenter::connect::ConnectFailure;
 use connectrpc::ErrorCode;
 
 #[test]
-fn test_sqlite分類_環境起因の全コードを同じ分類にする() {
+fn test_sqlite読取_障害の分類を両repositoryまで保持する() {
+    use crate::domain::agent_session::repository::AgentSessionRepositoryError;
+    use crate::domain::provider_lifecycle::ProviderLifecycleRepositoryError;
     // Given
-    for code in [
-        rusqlite::ffi::SQLITE_PERM,
-        rusqlite::ffi::SQLITE_READONLY,
-        rusqlite::ffi::SQLITE_CANTOPEN,
-        rusqlite::ffi::SQLITE_FULL,
-        rusqlite::ffi::SQLITE_IOERR,
-        rusqlite::ffi::SQLITE_NOMEM,
-        rusqlite::ffi::SQLITE_PROTOCOL,
-        rusqlite::ffi::SQLITE_TOOBIG,
-        rusqlite::ffi::SQLITE_NOLFS,
-        rusqlite::ffi::SQLITE_INTERRUPT,
-        rusqlite::ffi::SQLITE_AUTH,
+    for (code, expected) in [
+        (rusqlite::ffi::SQLITE_BUSY, ErrorCode::Unavailable),
+        (rusqlite::ffi::SQLITE_LOCKED, ErrorCode::Unavailable),
+        (rusqlite::ffi::SQLITE_CORRUPT, ErrorCode::DataLoss),
+        (rusqlite::ffi::SQLITE_NOTADB, ErrorCode::DataLoss),
+        (rusqlite::ffi::SQLITE_PERM, ErrorCode::FailedPrecondition),
+        (
+            rusqlite::ffi::SQLITE_READONLY,
+            ErrorCode::FailedPrecondition,
+        ),
+        (
+            rusqlite::ffi::SQLITE_CANTOPEN,
+            ErrorCode::FailedPrecondition,
+        ),
+        (rusqlite::ffi::SQLITE_FULL, ErrorCode::FailedPrecondition),
+        (rusqlite::ffi::SQLITE_IOERR, ErrorCode::FailedPrecondition),
+        (rusqlite::ffi::SQLITE_NOMEM, ErrorCode::FailedPrecondition),
+        (
+            rusqlite::ffi::SQLITE_PROTOCOL,
+            ErrorCode::FailedPrecondition,
+        ),
+        (rusqlite::ffi::SQLITE_TOOBIG, ErrorCode::FailedPrecondition),
+        (rusqlite::ffi::SQLITE_NOLFS, ErrorCode::FailedPrecondition),
+        (
+            rusqlite::ffi::SQLITE_INTERRUPT,
+            ErrorCode::FailedPrecondition,
+        ),
+        (rusqlite::ffi::SQLITE_AUTH, ErrorCode::FailedPrecondition),
+        (rusqlite::ffi::SQLITE_ERROR, ErrorCode::Internal),
     ] {
-        let error = rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None);
-        // When / Then
+        let sqlite = rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None);
+        // When
+        let error = storage_unavailable(&sqlite);
+        // Then
+        if expected == ErrorCode::FailedPrecondition {
+            assert_eq!(crate::adaptor::gateway::shared::sqlite_failure::condition(&sqlite),
+            crate::adaptor::gateway::shared::sqlite_failure::SqliteFailureCondition::Inaccessible);
+        }
+        assert_eq!(error.connect_code(), expected);
         assert_eq!(
-            crate::adaptor::gateway::shared::sqlite_failure::condition(&error),
-            crate::adaptor::gateway::shared::sqlite_failure::SqliteFailureCondition::Inaccessible
+            AgentSessionRepositoryError::from(error.clone()).connect_code(),
+            expected
         );
         assert_eq!(
-            storage_unavailable(&error).connect_code(),
-            ErrorCode::FailedPrecondition
+            ProviderLifecycleRepositoryError::from(error).connect_code(),
+            expected
         );
     }
 }

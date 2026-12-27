@@ -35,7 +35,9 @@ pub async fn test_複数作成admission_後方の削除で拒否し先行guard�
             runtime.begin_worktree_deletion(path),
         )
         .await
-        .unwrap()
+        .unwrap_or_else(|_| {
+            panic!("{path}: expected guard release after rejection, deletion still pending")
+        })
         .unwrap();
         drop(guard);
     }
@@ -63,13 +65,12 @@ pub async fn test_複数作成admission_全対象の削除を待たせ成功と�
     for success in [true, false] {
         let guards = admit(Some(&runtime), &command).unwrap();
         assert_eq!(guards.len(), 3);
-        let mut deletions = ["/repo", "/repo-worktrees/a", "/repo-worktrees/b"]
-            .map(|path| Box::pin(runtime.begin_worktree_deletion(path)));
-        for deletion in &mut deletions {
+        let paths = ["/repo", "/repo-worktrees/a", "/repo-worktrees/b"];
+        let mut deletions = paths.map(|path| Box::pin(runtime.begin_worktree_deletion(path)));
+        for (path, deletion) in paths.into_iter().zip(&mut deletions) {
             assert!(
-                tokio::time::timeout(std::time::Duration::from_millis(10), deletion.as_mut())
-                    .await
-                    .is_err()
+                futures_util::poll!(deletion.as_mut()).is_pending(),
+                "{path}"
             );
         }
         let result: Result<(), &str> =
@@ -81,10 +82,10 @@ pub async fn test_複数作成admission_全対象の削除を待たせ成功と�
                 }
             })
             .await;
-        for deletion in deletions {
+        for (path, deletion) in paths.into_iter().zip(deletions) {
             let guard = tokio::time::timeout(std::time::Duration::from_secs(1), deletion)
                 .await
-                .unwrap()
+                .unwrap_or_else(|_| panic!("{path}: expected guard release after success={success}, deletion still pending"))
                 .unwrap();
             drop(guard);
         }

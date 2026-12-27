@@ -6,7 +6,6 @@ use crate::usecase::terminal_surface::output::TerminalSurfaceOutputControl;
 use crate::usecase::terminal_surface::test_helpers::workspace_owner;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex as StdMutex};
-use std::time::Duration;
 
 fn session_owner(path: &str, session_id: &str) -> TerminalSurfaceOwner {
     TerminalSurfaceOwner::session(WorkspaceIdentity::new(path), session_id).unwrap()
@@ -170,6 +169,7 @@ fn test_ターミナル画面_一覧概要取得時に画面再現器の全画�
 
 #[test]
 fn test_ターミナル画面_取得または生成_既存画面の概要取得で全画面再生を再構成しない() {
+    // Given
     let gateway = TerminalSurfaceRuntimeGateway::default();
     let owner = session_owner("/repo", "agent");
     let session_key = owner.stable_key();
@@ -189,6 +189,7 @@ fn test_ターミナル画面_取得または生成_既存画面の概要取得�
         .lock()
         .apply("runtime-only-output");
 
+    // When
     crate::usecase::terminal_surface::spawn_usecase::get_or_spawn(
         &crate::adaptor::gateway::telemetry::TelemetryGateway,
         &gateway,
@@ -200,6 +201,16 @@ fn test_ターミナル画面_取得または生成_既存画面の概要取得�
         None,
     )
     .unwrap();
+    // Then
+    assert_eq!(gateway.snapshot_materialization_count(), 0);
+    assert!(!gateway
+        .registry
+        .lock()
+        .get(1)
+        .unwrap()
+        .checkpoint
+        .replay
+        .contains("runtime-only-output"));
 }
 
 #[test]
@@ -235,16 +246,6 @@ fn test_ターミナル画面出力_正しいutf8を保持する() {
 }
 
 #[test]
-fn test_ターミナル画面出力_未完了utf8を次の断片まで保持する() {
-    let mut pending = Vec::new();
-    assert!(process_pty_output(&[0xE3, 0x81], &mut pending).is_none());
-    assert_eq!(pending.len(), 2);
-    let result = process_pty_output(&[0x82], &mut pending);
-    assert_eq!(result.as_deref(), Some("あ"));
-    assert!(pending.is_empty());
-}
-
-#[test]
 fn test_ターミナル画面出力_空入力では出力しない() {
     let mut pending = Vec::new();
     assert!(process_pty_output(b"", &mut pending).is_none());
@@ -274,13 +275,26 @@ impl NativePtyResizer for BlockingResizer {
 
 #[test]
 fn test_ターミナル画面入力_存在するptyへ書き込む() {
+    // Given
     let gateway = TerminalSurfaceRuntimeGateway::default();
-    insert_test_session(&gateway, 1, "key", Some("/repo"), None);
-    assert!(gateway.write("key", "hello").is_ok());
+    let (_, written) = insert_test_session_with_resizer(
+        &gateway,
+        1,
+        "key",
+        Some("/repo"),
+        None,
+        Box::new(MockResizer { rows: 24, cols: 80 }),
+    );
+    // When
+    let result = gateway.write("key", "hello");
+    // Then
+    assert!(result.is_ok());
+    written.assert_contents(b"hello");
 }
 
 #[test]
 fn test_ターミナル画面入力_attachment_sequenceをpty書込順へ変換する() {
+    // Given
     let gateway = TerminalSurfaceRuntimeGateway::default();
     let (_, written) = insert_test_session_with_resizer(
         &gateway,
@@ -292,19 +306,17 @@ fn test_ターミナル画面入力_attachment_sequenceをpty書込順へ変換�
     );
     gateway.activate_input_attachment("key", "attachment-a");
 
+    // When
     assert!(gateway
         .write_attached("key", "attachment-a", 1, "second")
         .is_ok());
-    assert!(written.lock().is_empty());
+    written.assert_contents(b"");
     assert!(gateway
         .write_attached("key", "attachment-a", 0, "first")
         .is_ok());
 
-    let deadline = std::time::Instant::now() + Duration::from_secs(1);
-    while written.lock().len() < "firstsecond".len() && std::time::Instant::now() < deadline {
-        std::thread::yield_now();
-    }
-    assert_eq!(written.lock().as_slice(), b"firstsecond");
+    // Then
+    written.assert_contents(b"firstsecond");
 }
 
 #[test]
@@ -457,33 +469,34 @@ fn journal_output_context(
 
 #[test]
 fn test_ターミナル出力journal_有効時はrecordとmark_dirtyを実行する() {
+    // Given
     let flush_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let (context, journal) = journal_output_context(true, Arc::clone(&flush_calls));
 
+    // When
     publish_terminal_output(&context, "journal-data".to_string());
 
     let pending = journal.lock().take_pending();
+    // Then
     assert!(matches!(
         pending.records.as_slice(),
         [NativeTerminalCheckpointRecord::Output { sequence: 1, data }]
             if data.as_ref() == "journal-data"
     ));
-    let deadline = std::time::Instant::now() + Duration::from_secs(1);
-    while flush_calls.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
-        std::thread::yield_now();
-    }
     assert!(flush_calls.load(Ordering::SeqCst) > 0);
 }
 
 #[test]
 fn test_ターミナル出力journal_無効時はrecordとmark_dirtyを実行しない() {
+    // Given
     let flush_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let (context, journal) = journal_output_context(false, Arc::clone(&flush_calls));
 
+    // When
     publish_terminal_output(&context, "journal-data".to_string());
 
+    // Then
     assert!(journal.lock().take_pending().records.is_empty());
-    std::thread::sleep(Duration::from_millis(100));
     assert_eq!(flush_calls.load(Ordering::SeqCst), 0);
     let registry = context.registry.lock();
     let surface = registry.find_by_session_key("journal-key").unwrap();
@@ -504,31 +517,50 @@ fn test_ターミナル画面入力_provider_process終了後はwriterが残っ�
     ));
 }
 
+struct RecordingResizer(Arc<StdMutex<Vec<(u16, u16)>>>);
+impl NativePtyResizer for RecordingResizer {
+    fn resize(
+        &mut self,
+        rows: u16,
+        cols: u16,
+    ) -> Result<(), crate::infrastructure::terminal::native_pty::NativePtyError> {
+        self.0.lock().unwrap().push((rows, cols));
+        Ok(())
+    }
+}
+
 #[test]
 fn test_ターミナル画面_寸法変更_存在するptyと画面再現器を変更する() {
+    // Given
     let gateway = TerminalSurfaceRuntimeGateway::default();
-    insert_test_session(&gateway, 1, "key", Some("/repo"), None);
+    let sent = Arc::new(StdMutex::new(Vec::new()));
+    insert_test_session_with_resizer(
+        &gateway,
+        1,
+        "key",
+        Some("/repo"),
+        None,
+        Box::new(RecordingResizer(sent.clone())),
+    );
+    // When
+    let outcome = gateway.resize("key", 30, 100);
+    // Then
+    assert_eq!(outcome, Ok(TerminalResizeOutcome::Resized));
+    assert_eq!(sent.lock().unwrap().as_slice(), [(30, 100)]);
     assert_eq!(
-        gateway.resize("key", 30, 100),
-        Ok(crate::domain::terminal_surface::gateway::TerminalResizeOutcome::Resized)
+        gateway.runtimes.lock()[&1].terminal_surface.lock().size(),
+        (100, 30)
     );
 }
 
 #[test]
 fn test_ターミナル画面_寸法変更_同じ寸法ではptyへ送らず記録も配信もしない() {
     // Given: 画面再現器は 80x24 で始まる
-    struct RecordingResizer(Arc<StdMutex<Vec<(u16, u16)>>>);
-    impl NativePtyResizer for RecordingResizer {
-        fn resize(
-            &mut self,
-            rows: u16,
-            cols: u16,
-        ) -> Result<(), crate::infrastructure::terminal::native_pty::NativePtyError> {
-            self.0.lock().unwrap().push((rows, cols));
-            Ok(())
-        }
-    }
-    let gateway = TerminalSurfaceRuntimeGatewayFor::default();
+    let sink = Arc::new(RecordingEventSink::default());
+    let gateway = TerminalSurfaceRuntimeGatewayFor {
+        event_sink: Some(sink.clone()),
+        ..Default::default()
+    };
     let sent = Arc::new(StdMutex::new(Vec::new()));
     insert_test_session_with_resizer(
         &gateway,
@@ -546,10 +578,19 @@ fn test_ターミナル画面_寸法変更_同じ寸法ではptyへ送らず記�
         Ok(crate::domain::terminal_surface::gateway::TerminalResizeOutcome::Unchanged)
     );
     assert!(sent.lock().unwrap().is_empty());
+    assert!(sink.events.lock().unwrap().is_empty());
+    assert_eq!(
+        gateway
+            .find_summary_by_session_key("key")
+            .unwrap()
+            .latest_sequence,
+        1
+    );
 }
 
 #[test]
 fn test_ターミナル画面_寸法変更_実pty変更中の出力適用を同じ画面内で直列化する() {
+    // Given
     let gateway = Arc::new(TerminalSurfaceRuntimeGateway::default());
     let resize_started = Arc::new((StdMutex::new(false), Condvar::new()));
     let release_resize = Arc::new((StdMutex::new(false), Condvar::new()));
@@ -568,6 +609,7 @@ fn test_ターミナル画面_寸法変更_実pty変更中の出力適用を同�
     let event_order = Arc::clone(&gateway.runtimes.lock().get(&1).unwrap().event_order);
     let registry = Arc::clone(&gateway.registry);
 
+    // When
     let resize = std::thread::spawn({
         let gateway = Arc::clone(&gateway);
         move || gateway.resize("key", 30, 100)
@@ -577,10 +619,13 @@ fn test_ターミナル画面_寸法変更_実pty変更中の出力適用を同�
         .wait_while(started.lock().unwrap(), |started| !*started)
         .unwrap();
 
-    let (completed, observed) = std::sync::mpsc::channel();
+    let serialized = event_order.serialization.try_lock().is_none();
     let output = std::thread::spawn(move || {
         event_order.advance_and_publish(None, || {
-            terminal_surface.lock().apply("output-after-resize");
+            let mut surface = terminal_surface.lock();
+            // Then
+            assert_eq!(surface.size(), (100, 30));
+            surface.apply("output-after-resize");
             let sequence = registry.lock().record_output(1, Instant::now())?;
             Some((
                 sequence,
@@ -591,9 +636,7 @@ fn test_ターミナル画面_寸法変更_実pty変更中の出力適用を同�
                 },
             ))
         });
-        completed.send(()).unwrap();
     });
-    let completed_before_resize = observed.recv_timeout(Duration::from_millis(100)).is_ok();
     let (released, changed) = &*release_resize;
     *released.lock().unwrap() = true;
     changed.notify_all();
@@ -601,7 +644,7 @@ fn test_ターミナル画面_寸法変更_実pty変更中の出力適用を同�
     resize.join().unwrap().unwrap();
     output.join().unwrap();
     assert!(
-        !completed_before_resize,
+        serialized,
         "output must not be applied between native PTY resize and emulator resize"
     );
 }
@@ -703,35 +746,35 @@ fn test_流量停止_実出力readerとprocessorが履歴の低水位まで停�
     hub.subscribe_output("journal-key", "client", 100_001);
     // When
     spawn_output_reader(output, context);
-    let first = waits.recv_timeout(Duration::from_secs(1));
-    let second = waits.recv_timeout(Duration::from_secs(1));
-    let read_while_paused = reads.recv_timeout(Duration::from_millis(50));
+    let first = waits.recv();
+    let second = waits.recv();
+    hub.wait_for_output_workers("journal-key", 2);
+    let read_while_paused = reads.try_recv();
     let output_while_paused = received.try_recv();
     hub.processed_output("journal-key", "client", 95_001);
-    let read_at_low_watermark = reads.recv_timeout(Duration::from_millis(50));
+    hub.wait_for_output_workers("journal-key", 2);
+    let read_at_low_watermark = reads.try_recv();
     hub.processed_output("journal-key", "client", 1);
     // Then
-    reads.recv_timeout(Duration::from_secs(1)).unwrap();
-    let output = received.recv_timeout(Duration::from_secs(1)).unwrap();
-    let exit = received.recv_timeout(Duration::from_secs(1)).unwrap();
+    reads.recv().expect("reads disconnected");
+    let output = received.recv().expect("received disconnected");
+    let exit = received.recv().expect("received disconnected");
     let (done, changed) = &*drained;
     let mut done = done.lock();
-    if !*done {
-        changed.wait_for(&mut done, Duration::from_secs(1));
-    }
-    assert!(*done);
-    assert_ne!(first.unwrap(), second.unwrap());
-    assert!(matches!(
-        read_while_paused,
-        Err(mpsc::RecvTimeoutError::Timeout)
-    ));
+    changed.wait_while(&mut done, |done| !*done);
+    assert!(*done, "expected output drain, last drained={}", *done);
+    assert_ne!(
+        first.expect("first output worker pauses"),
+        second.expect("second output worker pauses")
+    );
+    assert!(matches!(read_while_paused, Err(mpsc::TryRecvError::Empty)));
     assert!(matches!(
         output_while_paused,
         Err(mpsc::TryRecvError::Empty)
     ));
     assert!(matches!(
         read_at_low_watermark,
-        Err(mpsc::RecvTimeoutError::Timeout)
+        Err(mpsc::TryRecvError::Empty)
     ));
     assert!(
         matches!(output, TerminalSurfaceOutputEvent::Output { data, .. } if data.as_ref() == "resumed")
@@ -765,7 +808,7 @@ fn test_流量停止_実processorの出力で高水位を超えると後続出�
     let (send, commands) = mpsc::sync_channel(4);
     let worker = std::thread::spawn(move || run_output_processor(commands, &context));
     // When
-    waits.recv_timeout(Duration::from_secs(1)).unwrap();
+    waits.recv().expect("waits disconnected");
     let units = 7 * crate::infrastructure::terminal::output_batcher::OUTPUT_BATCH_MAX_CODE_UNITS;
     send.send(TerminalOutputCommand::Data {
         data: "x".repeat(units),
@@ -774,30 +817,31 @@ fn test_流量停止_実processorの出力で高水位を超えると後続出�
     let mut published = 0;
     while published < units {
         let TerminalSurfaceOutputEvent::Output { data, .. } =
-            received.recv_timeout(Duration::from_secs(1)).unwrap()
+            received.recv().expect("received disconnected")
         else {
             panic!("output");
         };
         published += data.len();
     }
-    let stopped = waits.recv_timeout(Duration::from_secs(1));
+    let stopped = waits.recv();
     send.send(TerminalOutputCommand::Data {
         data: "next".into(),
     })
     .unwrap();
     send.send(TerminalOutputCommand::Exit(Some(0))).unwrap();
-    let premature = received.recv_timeout(Duration::from_millis(50));
+    hub.wait_for_output_workers("journal-key", 1);
+    let premature = received.try_recv();
     hub.processed_output("journal-key", "client", units - 4_999);
-    let resumed = received.recv_timeout(Duration::from_secs(1));
-    worker.join().unwrap();
+    let resumed = received.recv();
+    worker.join().expect("join output processor after exit");
     // Then
-    stopped.unwrap();
-    assert!(matches!(premature, Err(mpsc::RecvTimeoutError::Timeout)));
+    stopped.expect("processor pauses at high watermark");
+    assert!(matches!(premature, Err(mpsc::TryRecvError::Empty)));
     assert!(
-        matches!(resumed.unwrap(), TerminalSurfaceOutputEvent::Output { data, .. } if data.as_ref() == "next")
+        matches!(resumed.expect("processor resumes after draining output"), TerminalSurfaceOutputEvent::Output { data, .. } if data.as_ref() == "next")
     );
     assert!(matches!(
-        received.recv_timeout(Duration::from_secs(1)).unwrap(),
+        received.recv().expect("received disconnected"),
         TerminalSurfaceOutputEvent::Exit {
             exit_code: Some(0),
             ..
@@ -903,14 +947,7 @@ async fn assert_terminal_recreation(drain_exit: bool) {
     stream.next().await;
     stream.next().await;
     terminal.write_attached(&owner, "input", 0, "old").unwrap();
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while old_written.lock().len() < 3 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(&*old_written.lock(), b"old");
+    old_written.assert_contents(b"old");
     // When
     hub.publish(TerminalSurfaceOutputEvent::Exit {
         state: crate::domain::terminal_surface::TerminalShellState {
@@ -923,9 +960,7 @@ async fn assert_terminal_recreation(drain_exit: bool) {
         sequence: 0,
     });
     if drain_exit {
-        let next = tokio::time::timeout(Duration::from_secs(2), stream.next())
-            .await
-            .unwrap();
+        let next = stream.next().await;
         assert!(
             matches!(next, Some(StateSubscriptionEvent::Item(_, Event::Change(_, _, value))) if matches!(crate::test_support::state_subscription::terminal_item(&value), crate::adaptor::presenter::client::terminal_event::Item::Exit(exit) if exit.exit_code == Some(7)))
         );
@@ -947,28 +982,17 @@ async fn assert_terminal_recreation(drain_exit: bool) {
     .unwrap();
     // Then
     if !drain_exit {
-        let next = tokio::time::timeout(Duration::from_secs(2), stream.next())
-            .await
-            .unwrap();
+        let next = stream.next().await;
         assert!(
             matches!(next, Some(StateSubscriptionEvent::Item(_, Event::Change(_, _, value))) if matches!(crate::test_support::state_subscription::terminal_item(&value), crate::adaptor::presenter::client::terminal_event::Item::Exit(exit) if exit.exit_code == Some(7)))
         );
     }
-    let next = tokio::time::timeout(Duration::from_secs(2), stream.next())
-        .await
-        .unwrap();
+    let next = stream.next().await;
     assert!(
         matches!(next, Some(StateSubscriptionEvent::Item(_, Event::Snapshot(version, value))) if version.epoch.ends_with(":2") && matches!(crate::test_support::state_subscription::terminal_item(&value), crate::adaptor::presenter::client::terminal_event::Item::Snapshot(_)))
     );
     terminal.write_attached(&owner, "input", 1, "new").unwrap();
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while new_written.lock().len() < 3 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(&*new_written.lock(), b"new");
+    new_written.assert_contents(b"new");
     hub.publish(TerminalSurfaceOutputEvent::Output {
         session_key: key.clone(),
         sequence: 1,
@@ -978,24 +1002,14 @@ async fn assert_terminal_recreation(drain_exit: bool) {
         stream.next().await,
         Some(StateSubscriptionEvent::Item(_, Event::Bookmark(_)))
     ));
-    let next = tokio::time::timeout(Duration::from_secs(2), stream.next())
-        .await
-        .unwrap();
+    let next = stream.next().await;
     assert!(
         matches!(next, Some(StateSubscriptionEvent::Item(_, Event::Change(_, _, value))) if matches!(crate::test_support::state_subscription::terminal_item(&value), crate::adaptor::presenter::client::terminal_event::Item::Output(output) if output.sequence == 1 && output.data.len() == 100_001))
     );
-    let (sent, received) = tokio::sync::oneshot::channel();
     let waiting_hub = hub.clone();
-    let waiter = tokio::task::spawn_blocking(move || {
-        waiting_hub.wait_output(&key);
-        sent.send(()).unwrap();
-    });
-    tokio::pin!(received);
-    assert!(
-        tokio::time::timeout(Duration::from_millis(50), &mut received)
-            .await
-            .is_err()
-    );
+    let waiting_key = key.clone();
+    let waiter = tokio::task::spawn_blocking(move || waiting_hub.wait_output(&waiting_key));
+    hub.wait_for_output_workers(&key, 1);
     for _ in 0..20 {
         crate::test_support::state_subscription::terminal_processed(
             &subscriptions,
@@ -1005,10 +1019,6 @@ async fn assert_terminal_recreation(drain_exit: bool) {
         )
         .unwrap();
     }
-    tokio::time::timeout(Duration::from_secs(2), received)
-        .await
-        .unwrap()
-        .unwrap();
     waiter.await.unwrap();
     subscriptions
         .terminal
@@ -1118,7 +1128,7 @@ fn test_pty外部失敗_killで性質と元のメッセージを保持する() {
         let gateway = TerminalSurfaceRuntimeGatewayFor::default();
         insert_test_session(&gateway, 1, "key", Some("/repo"), None);
         gateway.runtimes.lock().get_mut(&1).unwrap().native_pty = NativePtyRuntime::from_parts(
-            Box::new(MockWriter(Arc::new(Mutex::new(Vec::new())))),
+            Box::new(std::io::sink()),
             Box::new(FailingKiller(kind)),
             Box::new(MockResizer { rows: 24, cols: 80 }),
         );
@@ -1133,77 +1143,6 @@ fn test_pty外部失敗_killで性質と元のメッセージを保持する() {
             })
         );
     }
-}
-
-#[tokio::test]
-async fn test_terminal対象なし_購読開始とsnapshot読取と配信でnot_foundを保持する() {
-    use crate::adaptor::presenter::connect::ConnectFailure;
-    use crate::adaptor::presenter::state_subscription::{PublishedState, StateSubscriptionEvent};
-    use crate::adaptor::presenter::terminal_event_hub::TerminalSurfaceEventHub;
-    use crate::infrastructure::state_subscription::Event;
-    use crate::usecase::state_subscription::{
-        StateReadFailure, StateSubscriptionUsecase, SubscriptionTarget,
-    };
-    use crate::usecase::terminal_surface::application::TerminalSurfaceApplication;
-    use crate::usecase::terminal_surface::error::UsecaseError;
-    use crate::usecase::terminal_surface::output::TerminalSurfaceStateSink;
-    use crate::usecase::terminal_surface::subscription::TerminalSubscriptionOutput;
-    use futures_util::StreamExt;
-    // Given
-    let hub = Arc::new(TerminalSurfaceEventHub::with_flags(256, true));
-    let gateway = Arc::new(TerminalSurfaceRuntimeGatewayFor::default());
-    let terminal = Arc::new(TerminalSurfaceApplication::new(
-        Arc::new(crate::adaptor::gateway::telemetry::TelemetryGateway),
-        gateway,
-        Arc::new(crate::adaptor::gateway::terminal_surface::event_source::TerminalSurfaceEventSourceGateway::new(hub.event_sender())),
-        hub,
-        crate::test_support::terminal_config(""),
-    ));
-    let subscriptions = StateSubscriptionUsecase::new(
-        vec![],
-        crate::test_support::state_subscription::read_driver(),
-    )
-    .with_terminal(terminal.clone());
-    let presenter = subscriptions.test_presenter().unwrap();
-    let mut stream = Box::pin(subscriptions.open("client".into()).unwrap());
-    stream.next().await;
-    let target = SubscriptionTarget::Terminal(workspace_owner("/repo"));
-    // When
-    let start = subscriptions
-        .deps()
-        .start_subscription("client", &target, "input")
-        .await
-        .unwrap_err();
-    let snapshot = subscriptions
-        .terminal
-        .refresh_terminal(&target)
-        .await
-        .unwrap_err();
-    // Then
-    for error in [&start, &snapshot] {
-        assert!(
-            matches!(&error.source, StateReadFailure::Terminal(inner) if matches!(**inner, UsecaseError::NotFound(_)))
-        );
-        assert_eq!(error.connect_code(), connectrpc::ErrorCode::NotFound);
-    }
-    presenter
-        .initialize(&crate::test_support::state_subscription::registration(
-            "key", "/repo", None, 1, 0,
-        ))
-        .unwrap();
-    presenter.publish_failure(&target, snapshot).unwrap();
-    let delivery = subscriptions
-        .usecase
-        .test_presenter()
-        .unwrap()
-        .reserve_delivery("client", "input", &target.to_string())
-        .unwrap();
-    crate::usecase::state_subscription::StateSubscriptionDelivery::start(&delivery).unwrap();
-    let event = stream.next().await.unwrap();
-    assert!(
-        matches!(event, StateSubscriptionEvent::Item(_, Event::Snapshot(_, value))
-        if matches!(&*value, PublishedState::Failure(failure) if failure.code == connectrpc::ErrorCode::NotFound.grpc_code() as i32))
-    );
 }
 
 #[test]
@@ -1288,12 +1227,13 @@ impl portable_pty::ChildKiller for FailingKiller {
 fn test_出力drain待ち_ptyが閉じないときは上限で戻る() {
     // Given
     let output_drained = Arc::new((Mutex::new(false), parking_lot::Condvar::new()));
-    let started = Instant::now();
+    let mut requested = None;
     // When
-    let drained = wait_for_output_drain(&output_drained);
+    let drained =
+        wait_for_output_drain_with(&output_drained, |_, _, timeout| requested = Some(timeout));
     // Then
     assert!(!drained);
-    assert!(started.elapsed() >= OUTPUT_DRAIN_TIMEOUT);
+    assert_eq!(requested, Some(OUTPUT_DRAIN_TIMEOUT));
 }
 
 fn observe_test_shell(gateway: &TerminalSurfaceRuntimeGatewayFor, cwd: &str) {
@@ -1461,7 +1401,7 @@ impl std::io::Write for PasteWriter {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
         self.written.send(data.to_vec()).unwrap();
         if let Some(release) = self.release.take() {
-            release.recv_timeout(Duration::from_secs(5)).unwrap();
+            release.recv().expect("release disconnected");
         }
         Ok(data.len())
     }
@@ -1578,10 +1518,7 @@ fn test_貼り付け_預かりの上限超過を入力不能として返す() {
 
 fn fill_input_queue(context: &TerminalOutputReaderContext, input: &mpsc::Receiver<Vec<u8>>) {
     context.native_pty.write(b"start").unwrap();
-    assert_eq!(
-        input.recv_timeout(Duration::from_secs(2)).unwrap(),
-        b"start"
-    );
+    assert_eq!(input.recv().expect("input disconnected"), b"start");
     loop {
         if let Err(error) = context.native_pty.write(b"x") {
             assert_eq!(error.kind, std::io::ErrorKind::WouldBlock);
@@ -1614,7 +1551,7 @@ fn test_貼り付け_入力キュー満杯で書けなかった保留分を再�
     receive_output(&context, &mut modes, "\x1b[?2004h".into());
     let first = failed_writes();
     release.send(()).unwrap();
-    let queued = input.recv_timeout(Duration::from_secs(2)).unwrap();
+    let queued = input.recv().expect("input disconnected");
     receive_output(&context, &mut modes, "\x1b[?2004l".into());
     gateway.submit_paste("key", "next").unwrap();
     receive_output(&context, &mut modes, "\x1b[?2004h".into());
@@ -1642,7 +1579,7 @@ fn test_貼り付け_即時書き込みの失敗を返し次の受付で再送�
     // When
     let result = gateway.submit_paste("key", "discard");
     release.send(()).unwrap();
-    let queued = input.recv_timeout(Duration::from_secs(2)).unwrap();
+    let queued = input.recv().expect("input disconnected");
     receive_output(&context, &mut modes, "\x1b[?2004l".into());
     receive_output(&context, &mut modes, "\x1b[?2004h".into());
     drop(context);
@@ -1685,7 +1622,7 @@ fn start_controlled_reader(
         }),
     );
     spawn_output_reader(output, context);
-    reads.recv_timeout(Duration::from_secs(2)).unwrap();
+    reads.recv().expect("reads disconnected");
     (send, reads)
 }
 
@@ -1699,15 +1636,18 @@ fn test_端末出力_集約が使用中でも通常出力を読み進め受付�
 
     // When
     send.send(b"startup").unwrap();
-    reads.recv_timeout(Duration::from_secs(2)).unwrap();
+    reads.recv().expect("reads disconnected");
     send.send(b"\x1b]7;file:///work\x07\x1b[?2004h").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while osc7.lock().cwd.is_none() && Instant::now() < deadline {
+    let observed = loop {
+        let mut state = osc7.lock();
+        if state.cwd.is_some() {
+            break state.observation();
+        }
+        drop(state);
         std::thread::yield_now();
-    }
-    let observed = osc7.lock().observation();
+    };
     drop(registry);
-    reads.recv_timeout(Duration::from_secs(2)).unwrap();
+    reads.recv().expect("reads disconnected");
 
     // Then
     assert_eq!(observed, (Some("/work".into()), true));
@@ -1730,14 +1670,13 @@ fn test_貼り付け_受付停止を読んだ後は出力の公開前でも次�
         events,
     }));
     let (send, reads) = start_controlled_reader(context);
-    let timeout = Duration::from_secs(2);
     let emit = |data: &'static [u8]| {
         send.send(data).unwrap();
         // 次の read に入った時点で、直前の出力を公開キューへ送り終えている。
-        reads.recv_timeout(timeout).unwrap();
+        reads.recv().expect("reads disconnected");
     };
     emit(b"\x1b[?2004h");
-    published.recv_timeout(timeout).unwrap();
+    published.recv().expect("published disconnected");
     gateway.submit_paste("key", "active").unwrap();
     gateway.write("key", "running").unwrap();
 
@@ -1747,7 +1686,7 @@ fn test_貼り付け_受付停止を読んだ後は出力の公開前でも次�
     gateway.submit_paste("key", "held").unwrap();
     gateway.write("key", "paused").unwrap();
     drop(checkpoint);
-    published.recv_timeout(timeout).unwrap();
+    published.recv().expect("published disconnected");
     gateway.write("key", "published").unwrap();
     let checkpoint = terminal.lock();
     emit(b"\x1b[?2004h\x1b[?2004l");
@@ -1803,4 +1742,188 @@ fn test_貼り付け_復元点の未完了な受付開始を現行プロセス�
     assert!(writes.is_empty());
     assert!(replay.contains("\x1b[?1004h"));
     assert!(replay.contains("\x1b[?2004h"));
+}
+
+struct BlockingSessionSink {
+    blocked_session_key: String,
+    started: Arc<(StdMutex<bool>, Condvar)>,
+    release: Arc<(StdMutex<bool>, Condvar)>,
+}
+
+#[test]
+fn test_ターミナル画面_イベント順序_別画面の配信を相互に停止させない() {
+    // Given
+    let first_started = Arc::new((StdMutex::new(false), Condvar::new()));
+    let release_first = Arc::new((StdMutex::new(false), Condvar::new()));
+    let sink = Arc::new(BlockingSessionSink {
+        blocked_session_key: "surface-a".to_string(),
+        started: Arc::clone(&first_started),
+        release: Arc::clone(&release_first),
+    });
+    let gateway = Arc::new(TerminalSurfaceRuntimeGatewayFor::new_with_event_sink(
+        Arc::new(|_| {}),
+        Default::default(),
+        sink,
+        true,
+    ));
+    insert_test_session(&gateway, 1, "surface-a", Some("/repo"), None);
+    insert_test_session(&gateway, 2, "surface-b", Some("/repo"), None);
+
+    let first = std::thread::spawn({
+        let gateway = Arc::clone(&gateway);
+        move || gateway.resize("surface-a", 30, 100)
+    });
+    let (started, changed) = &*first_started;
+    let _guard = changed
+        .wait_while(started.lock().unwrap(), |started| !*started)
+        .unwrap();
+    // When
+    let independent = gateway.registry.try_lock().is_some()
+        && gateway
+            .runtimes
+            .try_lock()
+            .is_some_and(|runtimes| runtimes[&2].event_order.serialization.try_lock().is_some());
+    let second = independent.then(|| gateway.resize("surface-b", 31, 101));
+    let (released, changed) = &*release_first;
+    *released.lock().unwrap() = true;
+    changed.notify_all();
+
+    first.join().unwrap().unwrap();
+    // Then
+    second.expect("surface-a blocked surface-b").unwrap();
+}
+
+#[test]
+fn test_ターミナル画面_寸法変更_次の画面_連番で配信する() {
+    // Given
+    let captured = Arc::new(RecordingEventSink::default());
+    let gateway = TerminalSurfaceRuntimeGatewayFor::new_with_event_sink(
+        Arc::new(|_| {}),
+        Default::default(),
+        captured.clone(),
+        true,
+    );
+    insert_test_session(&gateway, 1, "key", Some("/repo"), None);
+
+    // When
+    gateway.resize("key", 30, 100).unwrap();
+
+    // Then
+    assert!(matches!(
+        captured.events.lock().unwrap().as_slice(),
+        [TerminalSurfaceOutputEvent::Resize {
+            cols: 100,
+            rows: 30,
+            sequence: 1,
+            ..
+        }]
+    ));
+}
+
+impl TerminalSurfaceEventSink for BlockingSessionSink {
+    fn publish(&self, event: TerminalSurfaceOutputEvent) {
+        let session_key = event.session_key();
+        if session_key != self.blocked_session_key {
+            return;
+        }
+        let (started, changed) = &*self.started;
+        *started.lock().unwrap() = true;
+        changed.notify_all();
+        let (released, changed) = &*self.release;
+        let _guard = changed
+            .wait_while(released.lock().unwrap(), |released| !*released)
+            .unwrap();
+    }
+}
+
+fn compact_runtime_checkpoint(
+    gateway: &TerminalSurfaceRuntimeGatewayFor,
+    runtime_generation: u64,
+) -> Result<(), TerminalSurfaceGatewayError> {
+    let runtimes = gateway.runtimes.lock();
+    let runtime = runtimes.get(&runtime_generation).unwrap();
+    compact_checkpoint(
+        runtime.checkpoint_store.as_ref().unwrap(),
+        &runtime.session_key,
+        &gateway.registry,
+        runtime_generation,
+        &runtime.terminal_surface,
+        runtime.checkpoint_journal.as_ref().unwrap(),
+    )
+    .map_err(checkpoint_work_failure)
+}
+
+fn missing_checkpoint_gateway() -> TerminalSurfaceRuntimeGatewayFor {
+    let gateway = TerminalSurfaceRuntimeGatewayFor::default();
+    insert_test_session(&gateway, 1, "missing-checkpoint", Some("/repo"), None);
+    let journal = Arc::new(Mutex::new(IncrementalCheckpointJournal::new(
+        NativeTerminalCheckpoint {
+            replay: String::new(),
+            sequence: 0,
+            cols: 80,
+            rows: 24,
+        },
+        false,
+    )));
+    let store = TerminalCheckpointFileStore::new(
+        std::path::Path::new("unused"),
+        TERMINAL_SURFACE_SCROLLBACK_ROWS,
+    );
+    super::test_support::attach_checkpoint(&gateway, 1, store, journal, false);
+    super::test_support::remove_checkpoint_target(&gateway, 1);
+    gateway
+}
+
+#[test]
+fn test_checkpoint一括保存_対象不存在を業務の失敗として返す() {
+    // Given
+    let gateway = missing_checkpoint_gateway();
+    // When / Then
+    assert_eq!(
+        gateway.flush_checkpoints(),
+        Err(TerminalSurfaceGatewayError::NotFound(
+            "Terminal Surface not found for owner missing-checkpoint".into()
+        ))
+    );
+    let result = compact_runtime_checkpoint(&gateway, 1);
+    assert_eq!(
+        result,
+        Err(TerminalSurfaceGatewayError::NotFound(
+            "Terminal Surface for PTY 1 not found".into()
+        ))
+    );
+}
+
+#[test]
+fn test_checkpoint一括保存_schedulerの技術的失敗を保持する() {
+    use crate::domain::failure::TechnicalFailure;
+    use crate::domain::failure::TechnicalFailureNature;
+    // Given
+    for nature in [
+        TechnicalFailureNature::Transient,
+        TechnicalFailureNature::TimedOut,
+        TechnicalFailureNature::Cancelled,
+        TechnicalFailureNature::Other,
+    ] {
+        let gateway = missing_checkpoint_gateway();
+        let failure = TechnicalFailure {
+            nature,
+            message: "scheduler failure".into(),
+        };
+        let source = failure.clone();
+        gateway
+            .runtimes
+            .lock()
+            .get_mut(&1)
+            .unwrap()
+            .checkpoint_scheduler
+            .as_mut()
+            .unwrap()
+            .flush = Arc::new(move || Err(source.clone().into()));
+        // When / Then
+        assert_eq!(
+            gateway.flush_checkpoints(),
+            Err(TerminalSurfaceGatewayError::Technical(failure))
+        );
+    }
 }

@@ -79,27 +79,15 @@ fn test_保存定義_壊れたroot情報は定義の非互換と混同しない(
 }
 
 #[test]
-fn test_終端started_読める定義も読めない定義も本文を復元しない() {
+fn test_終端の開始事実_定義の形式によらず記録名だけを読み本文を復元しない() {
     // Given
-    for nodes in [
-        serde_json::json!({"main": {"command": "true"}}),
-        serde_json::json!({"main": {"completion": "approval"}}),
-    ] {
-        let detail = started_detail(nodes);
-        // When
-        let NodeFact::Started(started) = decode_terminal_started(&detail).unwrap() else {
-            panic!()
-        };
-        // Then
-        let root = started.root.unwrap();
-        assert_eq!(root.workflow_name, "example");
-        assert!(root.definition.is_none());
-    }
-}
-
-#[test]
-fn test_終端started_定義本文の名前を読まず開始メタデータだけで復元する() {
-    // Given
+    let valid = started_detail(command_nodes());
+    assert!(decode_started(&valid).is_ok());
+    let mut details = vec![
+        valid,
+        started_detail(serde_json::json!({"main": {"command": "true"}})),
+        started_detail(serde_json::json!({"main": {"completion": "approval"}})),
+    ];
     for definition in [
         serde_json::json!({"name": "different-name", "entry": "main", "nodes": {"main": {"command": "true"}}}),
         serde_json::json!({"name": 42}),
@@ -108,10 +96,12 @@ fn test_終端started_定義本文の名前を読まず開始メタデータだ�
     ] {
         let mut detail: Value = serde_json::from_str(&started_detail(Value::Null)).unwrap();
         detail["root"]["definition"] = definition;
+        details.push(detail.to_string());
+    }
+    for detail in details {
         // When
-        let NodeFact::Started(started) = decode_terminal_started(&detail.to_string()).unwrap()
-        else {
-            panic!()
+        let NodeFact::Started(started) = decode_terminal_started(&detail).unwrap() else {
+            panic!("expected started");
         };
         // Then
         let root = started.root.unwrap();

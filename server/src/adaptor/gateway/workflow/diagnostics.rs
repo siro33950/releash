@@ -258,6 +258,22 @@ pub(super) fn diagnose_layered_lua_workflow_source(
     workflow_name_hint: Option<&str>,
 ) -> WorkflowSourceDiagnostics {
     let base = std::fs::canonicalize(workflows_dir).ok();
+    diagnose_lua_source(
+        origins,
+        source_name,
+        source,
+        base.as_deref(),
+        workflow_name_hint,
+    )
+}
+
+fn diagnose_lua_source(
+    origins: &crate::domain::workflow::DefinitionOrigins,
+    source_name: &str,
+    source: &str,
+    base: Option<&Path>,
+    workflow_name_hint: Option<&str>,
+) -> WorkflowSourceDiagnostics {
     let loaded = match lua::render(source_name, source, origins, Default::default()) {
         Ok(loaded) => loaded,
         Err(error) => {
@@ -265,7 +281,7 @@ pub(super) fn diagnose_layered_lua_workflow_source(
             let span = error
                 .location
                 .as_ref()
-                .map(|location| lua_location_span(location, base.as_deref()));
+                .map(|location| lua_location_span(location, base));
             let mut item =
                 DiagnosticItem::new(error.code, Severity::Error, stage, span, error.message)
                     .workflow(workflow_name_hint.unwrap_or("<unknown>"));
@@ -283,7 +299,7 @@ pub(super) fn diagnose_layered_lua_workflow_source(
     result.node_spans = loaded
         .node_locations
         .iter()
-        .map(|(node, location)| (node.clone(), lua_location_span(location, base.as_deref())))
+        .map(|(node, location)| (node.clone(), lua_location_span(location, base)))
         .collect();
     for item in &mut result.diagnostics {
         item.span = item

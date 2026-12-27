@@ -67,27 +67,32 @@ fn test_失敗記録_文面によらず集約し同じ鍵の古い分類を無�
     // Then
     let current = store.records("a");
     assert_eq!(current.len(), 2);
-    assert_eq!(current[0].record.count, 2);
-    assert_eq!(current[0].record.last_observed_ms, 3);
-    assert_eq!(current[0].record.message, "changed");
-    assert!(!current[0].record.active);
-    assert_eq!(
-        current[1].record.kind,
-        Failure::Technical(TechnicalFailureNature::Other)
-    );
-    assert!(current[1].record.active);
+    let previous = current
+        .iter()
+        .find(|r| r.record.kind == Failure::Technical(TechnicalFailureNature::Transient))
+        .unwrap();
+    assert_eq!(previous.record.count, 2);
+    assert_eq!(previous.record.last_observed_ms, 3);
+    assert_eq!(previous.record.message, "changed");
+    assert!(!previous.record.active);
+    assert!(current.iter().any(|r| r.record.kind
+        == Failure::Technical(TechnicalFailureNature::Other)
+        && r.record.active));
     assert_eq!(store.records("*").len(), 3);
 }
 
 #[test]
 fn test_失敗記録_解消と再観測でも履歴を保ち最新分類だけを有効にする() {
+    // Given
     let store = FailureRecordStore::default();
     let node = key("workflow_start", "node");
+    // When
     store.observe_at(
         &node,
         failure(Failure::Business(BusinessFailure::Other), "repair"),
         1,
     );
+    // Then
     assert!(store.resolve(&node));
     assert!(!store.records("node")[0].record.active);
     assert!(!store.resolve(&node));
@@ -107,8 +112,13 @@ fn test_失敗記録_解消と再観測でも履歴を保ち最新分類だけ�
         3,
     );
     let records = store.records("node");
-    assert!(!records[0].record.active);
-    assert!(records[1].record.active);
+    assert_eq!(records.len(), 2);
+    assert!(records
+        .iter()
+        .any(|r| r.record.kind == Failure::Business(BusinessFailure::Other) && !r.record.active));
+    assert!(records.iter().any(|r| r.record.kind
+        == Failure::Technical(TechnicalFailureNature::Transient)
+        && r.record.active));
 }
 
 #[test]
@@ -131,8 +141,8 @@ fn test_失敗記録_六種類を別記録として保持し同じ種類の再�
     // Then
     let records = store.records("target");
     assert_eq!(records.len(), 6);
-    for (record, kind) in records.iter().zip(kinds) {
-        assert_eq!(record.record.kind, kind);
+    for kind in kinds {
+        let record = records.iter().find(|r| r.record.kind == kind).unwrap();
         assert_eq!(record.record.count, 2);
         assert_eq!(record.record.message, "latest");
     }
@@ -144,38 +154,46 @@ fn test_失敗記録_六種類を別記録として保持し同じ種類の再�
 
 #[test]
 fn test_要対応の変化_同じ理由の再観測では変わらず理由や分類が変わると変わる() {
+    // Given
     let store = FailureRecordStore::default();
     let tree = key("workflow_recovery", "tree");
-    assert!(store.observe(
+    // When / Then
+    assert!(store.observe_at(
         &tree,
-        failure(Failure::Business(BusinessFailure::Other), "repair")
+        failure(Failure::Business(BusinessFailure::Other), "repair"),
+        1,
     ));
-    assert!(!store.observe(
+    assert!(!store.observe_at(
         &tree,
-        failure(Failure::Business(BusinessFailure::Other), "repair")
+        failure(Failure::Business(BusinessFailure::Other), "repair"),
+        2,
     ));
-    assert!(store.observe(
+    assert!(store.observe_at(
         &tree,
-        failure(Failure::Business(BusinessFailure::Other), "new reason")
+        failure(Failure::Business(BusinessFailure::Other), "new reason"),
+        3,
     ));
-    assert!(store.observe(
+    assert!(store.observe_at(
         &tree,
         failure(
             Failure::Technical(TechnicalFailureNature::Cancelled),
             "cancel"
-        )
+        ),
+        4,
     ));
-    assert!(!store.observe(
+    assert!(!store.observe_at(
         &tree,
         failure(
             Failure::Technical(TechnicalFailureNature::Transient),
             "busy"
-        )
+        ),
+        5,
     ));
     assert!(!store.resolve(&tree));
-    store.observe(
+    store.observe_at(
         &tree,
         failure(Failure::Technical(TechnicalFailureNature::Other), "broken"),
+        6,
     );
     assert!(store.resolve(&tree));
 }

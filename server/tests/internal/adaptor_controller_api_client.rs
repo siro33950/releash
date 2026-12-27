@@ -47,7 +47,7 @@ async fn serve(
         axum::serve(listener, router).await.unwrap();
     });
     (
-        rpc::ClientServiceClient::new(HttpClient::plaintext(), config),
+        rpc::ClientServiceClient::new(HttpClient::plaintext_http2_only(), config),
         task,
     )
 }
@@ -140,16 +140,25 @@ pub async fn test_応答未到達_副作用は完了するが照会と再送は�
     );
     let (client, server) = serve(dispatch).await;
     // When
+    let deadline = Duration::from_secs(60);
     let request = client.update_crash_reporting_with_options(
         rpc::UpdateCrashReportingRequest {
             enabled: Some(true),
             ..Default::default()
         },
-        connectrpc::client::CallOptions::default()
-            .with_timeout(std::time::Duration::from_millis(50)),
+        connectrpc::client::CallOptions::default().with_timeout(deadline),
     );
-    let (_, result) = tokio::join!(started.notified(), request);
-    assert!(result.is_err());
+    tokio::pin!(request);
+    tokio::select! {
+        _ = started.notified() => {}
+        result = &mut request => panic!("waiting for update start: RPC returned {result:?}"),
+        _ = tokio::time::sleep(Duration::from_secs(2)) => panic!("waiting for update start: handler not entered"),
+    }
+    tokio::time::pause();
+    tokio::time::advance(deadline).await;
+    let error = request.await.unwrap_err();
+    tokio::time::resume();
+    assert_eq!(error.code, connectrpc::ErrorCode::DeadlineExceeded);
     finish.notify_one();
     tokio::time::timeout(std::time::Duration::from_secs(1), async {
         while effects.load(Ordering::SeqCst) == 0 {
@@ -157,7 +166,7 @@ pub async fn test_応答未到達_副作用は完了するが照会と再送は�
         }
     })
     .await
-    .unwrap();
+    .expect("waiting for the operation to finish: no effects recorded");
     // Then
     assert!(
         client
@@ -251,7 +260,7 @@ pub async fn test_状態購読stream_全段の枠が埋まっていてもイベ�
             .unwrap()
         }
     });
-    let client = rpc::ClientServiceClient::new(HttpClient::plaintext(), config);
+    let client = rpc::ClientServiceClient::new(HttpClient::plaintext_http2_only(), config);
 
     // When
     let mut stream = client
@@ -311,7 +320,7 @@ pub async fn test_状態購読_購読idを入口で128バイトまで受け付�
         .await
         .unwrap();
     });
-    let client = rpc::ClientServiceClient::new(HttpClient::plaintext(), config);
+    let client = rpc::ClientServiceClient::new(HttpClient::plaintext_http2_only(), config);
     // When
     for id in [String::new(), "x".repeat(129), "あ".repeat(43)] {
         let mut stream = client
@@ -378,7 +387,7 @@ pub async fn test_状態購読_connectで初期状態と変更と再購読を配
         .await
         .unwrap();
     });
-    let client = rpc::ClientServiceClient::new(HttpClient::plaintext(), config);
+    let client = rpc::ClientServiceClient::new(HttpClient::plaintext_http2_only(), config);
     let mut stream = client
         .open_state_stream(rpc::OpenStateStreamRequest {
             client_id: "state-test".into(),
@@ -535,13 +544,13 @@ pub async fn test_単発rpc_client切断で処理が終了する() {
     connection.write_all(b"POST /releash.client.v1.ClientService/UpdateExternalEditor HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nConnect-Protocol-Version: 1\r\nContent-Length: 2\r\n\r\n{}").await.unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(2), started.cancelled())
         .await
-        .unwrap();
+        .expect("waiting for RPC start: start signal not received");
     // When
     drop(connection);
     // Then
     let result = tokio::time::timeout(std::time::Duration::from_secs(2), stopped.cancelled()).await;
     server.abort();
-    result.unwrap();
+    result.expect("waiting for RPC shutdown after disconnect: stop signal not received");
     assert_eq!(deps.priority_limits().available("default"), 41);
 }
 
@@ -665,7 +674,7 @@ pub async fn test_terminal購読_connectの後段配線と流量停止中の応�
         .await
         .unwrap();
     });
-    let client = rpc::ClientServiceClient::new(HttpClient::plaintext(), config);
+    let client = rpc::ClientServiceClient::new(HttpClient::plaintext_http2_only(), config);
     let mut stream = client
         .open_state_stream(rpc::OpenStateStreamRequest {
             client_id: "terminal-client".into(),
@@ -680,7 +689,7 @@ pub async fn test_terminal購読_connectの後段配線と流量停止中の応�
                 stream.message::<rpc::OpenStateStreamResponse>(),
             )
             .await
-            .expect("state stream deadline")
+            .expect("waiting for terminal subscription: no next event received")
             .unwrap()
             .unwrap()
             .to_owned_message();
@@ -755,14 +764,12 @@ pub async fn test_terminal購読_connectの後段配線と流量停止中の応�
         }
     }
     let _release_source = ReleaseSource(hub.clone(), first.session_key.clone());
-    let mut paused = tokio::task::spawn_blocking({
+    let paused = tokio::task::spawn_blocking({
         let hub = hub.clone();
         let key = first.session_key.clone();
         move || hub.wait_output(&key)
     });
-    assert!(tokio::time::timeout(Duration::from_millis(50), &mut paused)
-        .await
-        .is_err());
+    hub.wait_for_output_workers(&first.session_key, 1);
 
     // Then: another terminal and another RPC progress.
     hub.publish(TerminalSurfaceOutputEvent::Output {
@@ -784,7 +791,7 @@ pub async fn test_terminal購読_connectの後段配線と流量停止中の応�
         client.get_server_info(rpc::GetServerInfoRequest::default()),
     )
     .await
-    .expect("other RPC deadline")
+    .expect("waiting for GetServerInfo during terminal flow control: no response")
     .unwrap();
 
     // When / Then: only valid processed units release the source below the low watermark.
@@ -807,6 +814,7 @@ pub async fn test_terminal購読_connectの後段配線と流量停止中の応�
             .await
             .unwrap();
     }
+    hub.wait_for_output_workers(&first.session_key, 1);
     assert!(!paused.is_finished());
     client
         .report_terminal_processed(request(5000))
@@ -814,7 +822,7 @@ pub async fn test_terminal購読_connectの後段配線と流量停止中の応�
         .unwrap();
     tokio::time::timeout(Duration::from_secs(2), paused)
         .await
-        .expect("source resume deadline")
+        .expect("waiting for output to resume: worker still blocked after 100000 units")
         .unwrap();
 
     // When / Then: resize resynchronizes the subscriber with a snapshot.
@@ -830,7 +838,7 @@ pub async fn test_terminal購読_connectの後段配線と流量停止中の応�
         ),
     )
     .await
-    .expect("terminal resize deadline")
+    .expect("waiting for terminal resize to 30x120: no response")
     .unwrap();
     assert_eq!(
         *gateway.resizes.lock(),
@@ -918,7 +926,7 @@ pub async fn test_notion購読_正規化した対象を共有し識別子ごと�
         .await
         .unwrap();
     });
-    let client = rpc::ClientServiceClient::new(HttpClient::plaintext(), config);
+    let client = rpc::ClientServiceClient::new(HttpClient::plaintext_http2_only(), config);
     let mut stream = client
         .open_state_stream(rpc::OpenStateStreamRequest {
             client_id: "notion-client".into(),
@@ -933,7 +941,7 @@ pub async fn test_notion購読_正規化した対象を共有し識別子ごと�
                 stream.message::<rpc::OpenStateStreamResponse>(),
             )
             .await
-            .unwrap()
+            .expect("waiting for Notion subscription: no next event received")
             .unwrap()
             .unwrap()
             .to_owned_message();
@@ -981,8 +989,7 @@ pub async fn test_notion購読_正規化した対象を共有し識別子ごと�
             })
             .await
             .unwrap();
-        let mut received = std::collections::HashSet::new();
-        while received.is_empty() {
+        loop {
             let event = next_event!();
             if let Some(Event::Snapshot(payload)) = event.event {
                 assert_eq!(event.subscription_id, format!("notion-{index}"));
@@ -990,10 +997,9 @@ pub async fn test_notion購読_正規化した対象を共有し識別子ごと�
                     panic!("Notion tasks expected")
                 };
                 assert_eq!(snapshot.page.unwrap().has_more, Some(true));
-                received.insert(event.subscription_id);
+                break;
             }
         }
-        assert!(received.contains(&format!("notion-{index}")));
     }
     assert_eq!(reads.0.load(Ordering::SeqCst), 1);
     assert_eq!(subscriptions.test_worker_count(), 1);
@@ -1081,7 +1087,7 @@ pub async fn test_connect受付_停止後の新規streamを拒否し既存stream
         .await
         .unwrap();
     });
-    let client = rpc::ClientServiceClient::new(HttpClient::plaintext(), config);
+    let client = rpc::ClientServiceClient::new(HttpClient::plaintext_http2_only(), config);
     let mut stream = client
         .open_state_stream(rpc::OpenStateStreamRequest {
             client_id: "existing".into(),
@@ -1156,7 +1162,7 @@ pub async fn test_connect受付_停止後の新規streamを拒否し既存stream
         stream.message::<rpc::OpenStateStreamResponse>(),
     )
     .await
-    .unwrap()
+    .expect("waiting for existing-paths change after stop: no event received")
     .unwrap()
     .unwrap()
     .to_owned_message();
@@ -1319,11 +1325,10 @@ async fn test_使用率受信_hook権限とpayload上限を守り購読のread_m
             .unwrap();
         assert_eq!(response.status(), status);
     }
-    assert_eq!(usage.snapshot()[0].windows[0].used_percent, 81.0);
+    let snapshot = usage.snapshot();
+    assert_eq!(snapshot[0].windows[0].used_percent, 81.0);
     let payload = releashd::test_support::integration::platform::payload(
-        &releashd::test_support::integration::subscriptions::StateValue::ProviderUsage(
-            usage.snapshot(),
-        ),
+        &releashd::test_support::integration::subscriptions::StateValue::ProviderUsage(snapshot),
     )
     .unwrap();
     assert!(matches!(

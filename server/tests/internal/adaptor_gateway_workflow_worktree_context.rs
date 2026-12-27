@@ -256,7 +256,7 @@ pub async fn test_隔離読み取り_sessionの起動先を直近の隔離祖先
 }
 
 #[tokio::test]
-pub async fn test_隔離読み取り_実体なしでも実行中と失敗後とabort後のbranchとpathを再構築する() {
+pub async fn test_隔離読み取り_実体なしでも実行中と失敗後と完了後のbranchとpathを再構築する() {
     // Given
     for terminal in [
         None,

@@ -1,5 +1,6 @@
 use connectrpc::client::{ClientConfig, HttpClient};
 use prost::Message;
+use releashd::test_support::wait_until;
 use releashd::test_support::{
     integration::{
         client_protocol::{rpc, wire},
@@ -11,7 +12,7 @@ use releashd::test_support::{
 use serde_json::{json, Value};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 struct Workflow {
     _server: Daemon,
@@ -82,7 +83,7 @@ impl Workflow {
             "authorization",
             format!("Bearer {}", discovery["token"].as_str().unwrap()),
         );
-        let client = rpc::ClientServiceClient::new(HttpClient::plaintext(), config);
+        let client = rpc::ClientServiceClient::new(HttpClient::plaintext_http2_only(), config);
         let path = repo.to_str().unwrap().to_owned();
         client
             .add_repo_path(rpc::AddRepoPathRequest {
@@ -189,27 +190,26 @@ impl Workflow {
     }
 
     async fn finished(&self, id: &str) {
-        let deadline = Instant::now() + Duration::from_secs(45);
-        loop {
-            let state = self.status(id).await;
-            if state["status"] == "completed" {
-                return;
-            }
-            assert!(Instant::now() < deadline, "{state}");
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        wait_until(
+            Duration::from_secs(45),
+            &format!("workflow {id} completed"),
+            async || self.status(id).await,
+            |state| state["status"] == "completed",
+        )
+        .await;
     }
 
     async fn snapshot(&self, target: &str, args: Vec<String>) -> wire::state_payload::Value {
-        self.wait_for_state(target, args, Some).await
+        self.wait_for_state(target, args, |_| true).await
     }
 
-    async fn wait_for_state<T>(
+    async fn wait_for_state(
         &self,
         target: &str,
         args: Vec<String>,
-        select: impl Fn(wire::state_payload::Value) -> Option<T>,
-    ) -> T {
+        matches: impl Fn(&wire::state_payload::Value) -> bool,
+    ) -> wire::state_payload::Value {
+        let condition = format!("state for {target} {args:?} in {}", self.path);
         let id = uuid::Uuid::new_v4().to_string();
         let mut stream = self
             .client
@@ -234,8 +234,10 @@ impl Workflow {
             })
             .await
             .unwrap();
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
+        wait_until(
+            Duration::from_secs(10),
+            &condition,
+            async || loop {
                 let message = stream
                     .message::<rpc::OpenStateStreamResponse>()
                     .await
@@ -253,34 +255,41 @@ impl Workflow {
                     Event::Failure(error) => panic!("subscription {target}: {}", error.message),
                     _ => None,
                 };
-                if let Some(result) = payload.and_then(|p| p.value).and_then(&select) {
-                    return result;
+                if let Some(value) = payload.and_then(|p| p.value) {
+                    return value;
                 }
-            }
-        })
+            },
+            matches,
+        )
         .await
-        .unwrap_or_else(|_| panic!("timed out waiting for {target}"))
     }
 
     async fn rows(&self) -> Value {
-        let tree = self
+        fn tree<'a>(
+            value: &'a wire::state_payload::Value,
+            path: &str,
+        ) -> Option<&'a wire::WorkspaceTreeSnapshot> {
+            let wire::state_payload::Value::Workspaces(state) = value else {
+                panic!("workspaces")
+            };
+            state
+                .repositories
+                .as_ref()?
+                .items
+                .iter()
+                .filter_map(|repo| repo.worktrees.as_ref())
+                .flat_map(|trees| &trees.items)
+                .filter(|tree| tree.path.as_deref() == Some(path))
+                .find_map(|tree| tree.snapshot.as_ref())
+        }
+        let state = self
             .wait_for_state("workspaces", vec![], |value| {
-                let wire::state_payload::Value::Workspaces(state) = value else {
-                    panic!("workspaces")
-                };
-                state
-                    .repositories?
-                    .items
-                    .into_iter()
-                    .filter_map(|repo| repo.worktrees)
-                    .flat_map(|trees| trees.items)
-                    .filter(|tree| tree.path.as_deref() == Some(self.path.as_str()))
-                    .find_map(|tree| tree.snapshot)
+                tree(value, &self.path).is_some()
             })
             .await;
         from_message(
             "releash.client.v1.ListWorkspaceTreeItem",
-            &tree.nodes.unwrap(),
+            tree(&state, &self.path).unwrap().nodes.as_ref().unwrap(),
         )
         .unwrap()
     }
@@ -473,27 +482,28 @@ async fn test_sequenceと入れ子のfanoutの行に親ごとの位置が出る(
 }
 
 async fn active_sessions(workflow: &Workflow, id: &str, count: usize) -> Vec<Value> {
-    let deadline = Instant::now() + Duration::from_secs(45);
-    loop {
-        let state = workflow.status(id).await;
-        let nodes: Vec<_> = state["nodeExecutions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|n| {
-                n["sessionId"].is_string()
-                    && n["status"] == "running"
-                    && n["stopReceived"] == true
-                    && n["submitReceived"] == false
-            })
-            .cloned()
-            .collect();
-        if nodes.len() == count {
-            return nodes;
-        }
-        assert!(Instant::now() < deadline, "{state}");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    wait_until(
+        Duration::from_secs(45),
+        &format!("{count} active sessions for {id}"),
+        async || {
+            let state = workflow.status(id).await;
+            let nodes: Vec<_> = state["nodeExecutions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|n| {
+                    n["sessionId"].is_string()
+                        && n["status"] == "running"
+                        && n["stopReceived"] == true
+                        && n["submitReceived"] == false
+                })
+                .cloned()
+                .collect();
+            nodes
+        },
+        |nodes| nodes.len() == count,
+    )
+    .await
 }
 
 fn session_row<'a>(rows: &'a Value, execution_id: &str) -> &'a Value {

@@ -11,7 +11,7 @@ async fn test_終了処理_telemetryの最終送信を待ちpanicは失敗とし
     struct FailedTelemetry;
     impl Drop for FailedTelemetry {
         fn drop(&mut self) {
-            panic!("telemetry failed");
+            std::panic::resume_unwind(Box::new("telemetry failed"));
         }
     }
     // Given

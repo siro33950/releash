@@ -207,3 +207,45 @@ fn test_workflow診断失敗_業務失敗に分類する() {
         Failure::Business(BusinessFailure::Other)
     );
 }
+
+#[test]
+fn test_会話の保存失敗_競合は読み直し一時停止は続行し破損時は再試行しない() {
+    use crate::domain::agent_session::repository::AgentSessionRepositoryError as Error;
+    // Given
+    for (error, expected) in [
+        (Error::Conflict, Some(AttemptProgress::Reload)),
+        (Error::Unavailable, Some(AttemptProgress::Continue)),
+        (Error::Corrupt, None),
+        (Error::InvalidRequest, None),
+    ] {
+        // When
+        let attempt = next_attempt(Failure::from(&error));
+        // Then
+        assert_eq!(attempt, expected, "{error:?}");
+    }
+}
+
+#[test]
+fn test_provider_title失敗_元の性質だけで再試行を決める() {
+    use crate::domain::agent_session::ProviderSessionTitleGatewayError;
+    for nature in [
+        TechnicalFailureNature::Transient,
+        TechnicalFailureNature::TimedOut,
+        TechnicalFailureNature::Cancelled,
+        TechnicalFailureNature::Other,
+    ] {
+        // Given
+        let error = ProviderSessionTitleGatewayError::Technical(TechnicalFailure {
+            nature,
+            message: "read failure".into(),
+        });
+        // When
+        let failure = Failure::from(&error);
+        // Then
+        assert_eq!(failure, Failure::Technical(nature));
+        assert_eq!(
+            next_attempt(failure).is_some(),
+            nature == TechnicalFailureNature::Transient
+        );
+    }
+}

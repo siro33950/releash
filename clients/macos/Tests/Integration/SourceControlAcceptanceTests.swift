@@ -200,13 +200,13 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
     await host.refresh()
   }
 
-  @MainActor private func dialogText(_ host: ViewHarness) throws -> String {
+  @MainActor private func dialogText(_ host: ViewHarness) -> String? {
     func strings(_ view: NSView) -> [String] {
       if let field = view as? NSTextField { return [field.stringValue] }
       if let field = view as? NSTextView { return [field.string] }
       return view.subviews.flatMap(strings)
     }
-    return strings(try XCTUnwrap(host.window.sheets.first?.contentView)).joined(separator: " ")
+    return host.window.sheets.first?.contentView.map { strings($0).joined(separator: " ") }
   }
 
   private func warnsIrreversible(_ text: String) -> Bool {
@@ -237,17 +237,11 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
       RightPanelView(expanded: .constant(true), model: model),
       size: NSSize(width: 600, height: 1000))
     try await host.press("right-panel:sourceControl")
-    try await eventually {
-      http.state.withLock { $0.subscriptions.contains { $0.target == "source-control" } }
-    }
-    guard http.state.withLock({ $0.subscriptions.contains { $0.target == "source-control" } })
-    else {
-      host.close()
-      await model.stop()
-      throw NSError(
-        domain: "SourceControlAcceptance", code: 1,
-        userInfo: [NSLocalizedDescriptionKey: "Source Control の購読が開始されませんでした"])
-    }
+    try await eventually(
+      { http.state.withLock { $0.subscriptions } },
+      until: { snapshot in
+        snapshot.contains { $0.target == "source-control" }
+      })
     try http.publish(.with { $0.sourceControl = snapshot }, target: "source-control")
     try await eventuallyView(host) {
       let names =
@@ -364,8 +358,10 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
       defer { host.close() }
       try await enterMessage(message, in: host)
       // When / Then
-      try await eventuallyView(host) { host.element("Commit") != nil }
-      XCTAssertFalse(try XCTUnwrap(host.element("Commit")).enabled)
+      try await eventuallyView(host) {
+        host.element("Commit") != nil
+          && host.element("Commit")?.enabled == false
+      }
       try await menu(host) { items in
         for name in ["Commit", "Commit & Push", "Commit & Sync"] {
           let item = items.first { self.commandName($0.title) == name }
@@ -404,9 +400,10 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
     // When
     try await host.press("Push（2 commit）")
     // Then
-    try await eventually { http.requests("GitPush").count == 1 }
+    let recordedRequests = try await eventually(
+      { http.requests("GitPush") }, until: { $0.count == 1 })
     let request = try Releash_Client_V1_GitPushRequest(
-      serializedBytes: XCTUnwrap(http.requests("GitPush").first?.message))
+      serializedBytes: XCTUnwrap(recordedRequests.first?.message))
     XCTAssertEqual(request.worktreePath, "/repo")
     XCTAssertFalse(request.forceWithLease)
     snapshot.tracking.ahead = 0
@@ -508,9 +505,10 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
     // When
     try await host.press("Publish Branch")
     // Then
-    try await eventually { http.requests("GitPush").count == 1 }
+    let recordedRequests = try await eventually(
+      { http.requests("GitPush") }, until: { $0.count == 1 })
     let request = try Releash_Client_V1_GitPushRequest(
-      serializedBytes: XCTUnwrap(http.requests("GitPush").first?.message))
+      serializedBytes: XCTUnwrap(recordedRequests.first?.message))
     XCTAssertEqual(request.worktreePath, "/repo")
     XCTAssertFalse(request.forceWithLease)
     snapshot.tracking = .with { $0.upstream = "origin/feature/thread-ui" }
@@ -567,9 +565,10 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
     // When
     try await menu(host, selecting: "Commit")
     // Then
-    try await eventually { http.requests("GitCommit").count == 1 }
+    let recordedRequests = try await eventually(
+      { http.requests("GitCommit") }, until: { $0.count == 1 })
     let request = try Releash_Client_V1_GitCommitRequest(
-      serializedBytes: XCTUnwrap(http.requests("GitCommit").first?.message))
+      serializedBytes: XCTUnwrap(recordedRequests.first?.message))
     XCTAssertEqual(request.worktreePath, "/repo")
     XCTAssertEqual(request.message, "commit message")
     XCTAssertEqual(request.followUp, .none)
@@ -593,8 +592,8 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
       // When
       try await menu(host, selecting: choice)
       // Then
-      try await eventually { http.requests(method).count == 1 }
-      let bytes = try XCTUnwrap(http.requests(method).first?.message)
+      let requests = try await eventually({ http.requests(method) }, until: { $0.count == 1 })
+      let bytes = try XCTUnwrap(requests.first?.message)
       switch choice {
       case "Pull":
         XCTAssertEqual(
@@ -627,9 +626,10 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
       // When
       try await menu(host, selecting: followUp == .push ? "Commit & Push" : "Commit & Sync")
       // Then
-      try await eventually { http.requests("GitCommit").count == 1 }
+      let recordedRequests = try await eventually(
+        { http.requests("GitCommit") }, until: { $0.count == 1 })
       let request = try Releash_Client_V1_GitCommitRequest(
-        serializedBytes: XCTUnwrap(http.requests("GitCommit").first?.message))
+        serializedBytes: XCTUnwrap(recordedRequests.first?.message))
       XCTAssertEqual(request.worktreePath, "/repo")
       XCTAssertEqual(request.message, "commit message")
       XCTAssertEqual(request.followUp, followUp)
@@ -651,9 +651,10 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
     // When
     try await pressAction("stage", near: "file.txt", in: host, section: "CHANGES")
     // Then
-    try await eventually { http.requests("GitStage").count == 1 }
+    let stageRequests = try await eventually(
+      { http.requests("GitStage") }, until: { $0.count == 1 })
     let stage = try Releash_Client_V1_GitStageRequest(
-      serializedBytes: XCTUnwrap(http.requests("GitStage").first?.message))
+      serializedBytes: XCTUnwrap(stageRequests.first?.message))
     XCTAssertEqual(stage.repoPath, "/repo")
     XCTAssertEqual(stage.paths.items, ["file.txt"])
     snapshot.staged = snapshot.unstaged
@@ -669,9 +670,10 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
     try await eventuallyView(host) { host.element("Commit")?.enabled == true }
     try await host.press("Commit")
     // Then
-    try await eventually { http.requests("GitCommit").count == 1 }
+    let commitRequests = try await eventually(
+      { http.requests("GitCommit") }, until: { $0.count == 1 })
     let commit = try Releash_Client_V1_GitCommitRequest(
-      serializedBytes: XCTUnwrap(http.requests("GitCommit").first?.message))
+      serializedBytes: XCTUnwrap(commitRequests.first?.message))
     XCTAssertEqual(commit.worktreePath, "/repo")
     XCTAssertEqual(commit.message, "commit message")
     XCTAssertEqual(commit.followUp, .none)
@@ -679,7 +681,6 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
     try await eventuallyView(host) {
       self.messageEditor(content)?.isEditable == true && self.messageEditor(content)?.string == ""
     }
-    XCTAssertEqual(messageEditor(content)?.string, "")
     snapshot.staged = []
     snapshot.changedFileCount = 0
     snapshot.canCommit = false
@@ -707,7 +708,7 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
     // When
     try await menu(host, selecting: "Push")
     // Then
-    try await eventually { model.failure?.contains("GitPush failed") == true }
+    try await eventually({ model.failure }, until: { $0?.contains("GitPush failed") == true })
     await model.stop()
   }
 
@@ -721,20 +722,21 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
     }
     let (model, host, http) = try await show(snapshot)
     defer { host.close() }
-    try await eventually { model.layoutLoaded }
+    try await eventually({ model.layoutLoaded }, until: { $0 })
     http.state.withLock { $0.deferGitPush = true }
     // When
     try await menu(host, selecting: "Push")
-    try await eventually { http.state.withLock { $0.pendingGitPush != nil } }
+    let pending = try await eventually(
+      { http.state.withLock { $0.pendingGitPush } }, until: { $0 != nil })
     try await host.press("bridge.js")
     try await eventuallyView(host) { host.element("right-panel:files")?.value == "1" }
-    let respond = try XCTUnwrap(http.state.withLock { $0.pendingGitPush })
+    let respond = try XCTUnwrap(pending)
     respond(
       HTTPResponse(
         code: .internalError, headers: [:], message: nil, trailers: [:],
         error: ConnectError(code: .internalError, message: "GitPush failed"), tracingInfo: nil))
     // Then
-    try await eventually { model.failure?.contains("GitPush failed") == true }
+    try await eventually({ model.failure }, until: { $0?.contains("GitPush failed") == true })
     await model.stop()
   }
 
@@ -750,21 +752,23 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
     // When
     try await host.menu("…", selecting: "Force Push") { _ in }
     // Then
-    try await eventually { !host.window.sheets.isEmpty }
-    XCTAssertTrue(http.requests("GitPush").isEmpty)
+    let (_, observedRequests) = try await eventually(
+      { (host.window.sheets, http.requests("GitPush").isEmpty) }, until: { !$0.0.isEmpty })
+    XCTAssertTrue(observedRequests)
     // When
     try await host.pressAlertButton("キャンセル")
     // Then
     XCTAssertTrue(http.requests("GitPush").isEmpty)
     // When
-    try await eventually { host.window.sheets.isEmpty }
+    try await eventually({ host.window.sheets }, until: { $0.isEmpty })
     try await host.menu("…", selecting: "Force Push") { _ in }
-    try await eventually { !host.window.sheets.isEmpty }
+    try await eventually({ host.window.sheets }, until: { !$0.isEmpty })
     try await host.pressAlertButton("Force Push")
     // Then
-    try await eventually { http.requests("GitPush").count == 1 }
+    let recordedRequests = try await eventually(
+      { http.requests("GitPush") }, until: { $0.count == 1 })
     let request = try Releash_Client_V1_GitPushRequest(
-      serializedBytes: XCTUnwrap(http.requests("GitPush").first?.message))
+      serializedBytes: XCTUnwrap(recordedRequests.first?.message))
     XCTAssertTrue(request.forceWithLease)
     XCTAssertEqual(request.worktreePath, "/repo")
     await model.stop()
@@ -786,11 +790,11 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
       "bridge", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
     // Then
     let args = ["/repo", "search=bridge"]
-    try await eventually {
-      http.state.withLock {
-        $0.subscriptions.contains { $0.target == "source-control" && $0.args == args }
-      }
-    }
+    try await eventually(
+      { http.state.withLock { $0.subscriptions } },
+      until: { snapshot in
+        snapshot.contains { $0.target == "source-control" && $0.args == args }
+      })
     snapshot.unstaged = [change("bridge.js")]
     try http.publish(.with { $0.sourceControl = snapshot }, target: "source-control", args: args)
     try await eventuallyView(host) {
@@ -803,11 +807,11 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
       " 　", replacementRange: NSRange(location: 0, length: blankEditor.string.utf16.count))
     await host.refresh()
     // Then
-    try await eventually {
-      http.state.withLock {
-        $0.subscriptions.last(where: { $0.target == "source-control" })?.args == ["/repo"]
-      }
-    }
+    try await eventually(
+      { http.state.withLock { $0.subscriptions } },
+      until: { snapshot in
+        snapshot.last(where: { $0.target == "source-control" })?.args == ["/repo"]
+      })
     snapshot.unstaged = [change("bridge.js"), change("FileTabPane.swift")]
     try http.publish(
       .with { $0.sourceControl = snapshot }, target: "source-control", args: ["/repo"])
@@ -824,7 +828,7 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
     }
     let (model, host, http) = try await show(snapshot)
     defer { host.close() }
-    try await eventually { model.layoutLoaded }
+    try await eventually({ model.layoutLoaded }, until: { $0 })
     // When
     let filename = try XCTUnwrap(
       descendants(windowElement(host)).first {
@@ -839,11 +843,11 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
     XCTAssertEqual(AXUIElementPerformAction(row, kAXPressAction as CFString), .success)
     // Then
     let args = ["/repo", "bridge.js", "head"]
-    try await eventually {
-      http.state.withLock {
-        $0.subscriptions.contains { $0.target == "file-tab" && $0.args == args }
-      }
-    }
+    try await eventually(
+      { http.state.withLock { $0.subscriptions } },
+      until: { snapshot in
+        snapshot.contains { $0.target == "file-tab" && $0.args == args }
+      })
     var payload = Releash_Client_V1_StatePayload()
     payload.fileTab.initialMode = "diff"
     payload.fileTab.view.textDiff.path = "bridge.js"
@@ -851,13 +855,13 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
     payload.fileTab.view.textDiff.modified = "const after = 2;\n"
     try http.publish(payload, target: "file-tab", args: args)
     try await eventuallyView(host) {
-      host.element("file-path")?.label == "bridge.js"
-        || host.element("file-path")?.value == "bridge.js"
+      (host.element("file-path")?.label == "bridge.js"
+        || host.element("file-path")?.value == "bridge.js")
+        && host.element("right-panel:files")?.value == "1"
+        && host.element("file-mode")?.value == "1"
+        && host.element("HEAD と比較")?.value == "1"
+        && host.element("bridge.js") != nil
     }
-    XCTAssertEqual(host.element("right-panel:files")?.value, "1")
-    XCTAssertEqual(host.element("file-mode")?.value, "1")
-    XCTAssertEqual(host.element("HEAD と比較")?.value, "1")
-    XCTAssertNotNil(host.element("bridge.js"))
     await model.stop()
   }
 
@@ -878,13 +882,14 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
     // When
     try await pressAction("破棄", near: "bridge.js", in: host, section: "CHANGES")
     // Then
-    try await eventually { !host.window.sheets.isEmpty }
-    let warning = try dialogText(host)
+    let (text, noDiscard) = try await eventually(
+      { (dialogText(host), http.requests("GitDiscard").isEmpty) }, until: { $0.0 != nil })
+    let warning = try XCTUnwrap(text)
     XCTAssertTrue(warning.contains("bridge.js"), warning)
     XCTAssertTrue(warning.contains("+23"), warning)
     XCTAssertTrue(warning.replacingOccurrences(of: "-", with: "−").contains("−9"), warning)
     XCTAssertTrue(warnsIrreversible(warning), warning)
-    XCTAssertTrue(http.requests("GitDiscard").isEmpty)
+    XCTAssertTrue(noDiscard)
     // When
     try await host.pressAlertButton("キャンセル")
     // Then
@@ -893,12 +898,13 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
     try assertGroup("bridge.js", contains: ["+23", "−9"], in: section("CHANGES", in: host))
     // When
     try await pressAction("破棄", near: "bridge.js", in: host, section: "CHANGES")
-    try await eventually { !host.window.sheets.isEmpty }
+    try await eventually({ host.window.sheets }, until: { !$0.isEmpty })
     try await host.pressAlertButton("破棄")
     // Then
-    try await eventually { http.requests("GitDiscard").count == 1 }
+    let recordedRequests = try await eventually(
+      { http.requests("GitDiscard") }, until: { $0.count == 1 })
     let request = try Releash_Client_V1_GitDiscardRequest(
-      serializedBytes: XCTUnwrap(http.requests("GitDiscard").first?.message))
+      serializedBytes: XCTUnwrap(recordedRequests.first?.message))
     XCTAssertEqual(request.worktreePath, "/repo")
     XCTAssertEqual(request.paths, ["bridge.js"])
     snapshot.unstaged = []
@@ -933,8 +939,8 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
       // When
       try await pressAction("破棄", near: all ? "CHANGES" : "thread-card.css", in: host)
       // Then
-      try await eventually { !host.window.sheets.isEmpty }
-      let warning = try dialogText(host)
+      let text = try await eventually({ dialogText(host) }, until: { $0 != nil })
+      let warning = try XCTUnwrap(text)
       XCTAssertTrue(warning.contains("ゴミ箱"), warning)
       if all {
         XCTAssertTrue(warning.contains("+27"), warning)
@@ -947,9 +953,10 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
       // When
       try await host.pressAlertButton("破棄")
       // Then
-      try await eventually { http.requests("GitDiscard").count == 1 }
+      let recordedRequests = try await eventually(
+        { http.requests("GitDiscard") }, until: { $0.count == 1 })
       let request = try Releash_Client_V1_GitDiscardRequest(
-        serializedBytes: XCTUnwrap(http.requests("GitDiscard").first?.message))
+        serializedBytes: XCTUnwrap(recordedRequests.first?.message))
       XCTAssertEqual(request.worktreePath, "/repo")
       XCTAssertEqual(Set(request.paths), Set(snapshot.unstaged.map(\.path)))
       snapshot.unstaged = []
@@ -976,9 +983,10 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
     // When
     try await pressAction("unstage", near: "file.txt", in: host)
     // Then
-    try await eventually { http.requests("GitUnstage").count == 1 }
+    let rowRequests = try await eventually(
+      { http.requests("GitUnstage") }, until: { $0.count == 1 })
     let rowRequest = try Releash_Client_V1_GitUnstageRequest(
-      serializedBytes: XCTUnwrap(http.requests("GitUnstage").first?.message))
+      serializedBytes: XCTUnwrap(rowRequests.first?.message))
     XCTAssertEqual(rowRequest.repoPath, "/repo")
     XCTAssertEqual(rowRequest.paths.items, ["file.txt"])
     snapshot.unstaged = snapshot.staged
@@ -997,9 +1005,10 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
     // When
     try await pressAction("stage", near: "CHANGES", in: host)
     // Then
-    try await eventually { http.requests("GitStage").count == 1 }
+    let stageRequests = try await eventually(
+      { http.requests("GitStage") }, until: { $0.count == 1 })
     let stageRequest = try Releash_Client_V1_GitStageRequest(
-      serializedBytes: XCTUnwrap(http.requests("GitStage").first?.message))
+      serializedBytes: XCTUnwrap(stageRequests.first?.message))
     let files = ["file.txt", "second.txt", "third.txt"]
     XCTAssertEqual(stageRequest.repoPath, "/repo")
     XCTAssertTrue(stageRequest.paths.items.isEmpty || Set(stageRequest.paths.items) == Set(files))
@@ -1015,9 +1024,13 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
     // When
     try await pressAction("unstage", near: "STAGED CHANGES", in: host)
     // Then
-    try await eventually { http.requests("GitUnstage").count == 2 }
+    let unstageRequests = try await eventually(
+      { http.requests("GitUnstage") },
+      until: {
+        $0.count == 2
+      })
     let unstageRequest = try Releash_Client_V1_GitUnstageRequest(
-      serializedBytes: XCTUnwrap(http.requests("GitUnstage").last?.message))
+      serializedBytes: XCTUnwrap(unstageRequests.last?.message))
     XCTAssertEqual(unstageRequest.repoPath, "/repo")
     XCTAssertTrue(
       unstageRequest.paths.items.isEmpty || Set(unstageRequest.paths.items) == Set(files))
@@ -1061,9 +1074,10 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
     // When
     try await pressAction("+", near: "bridge.js", in: host)
     // Then
-    try await eventually { http.requests("GitStage").count == 1 }
+    let recordedRequests = try await eventually(
+      { http.requests("GitStage") }, until: { $0.count == 1 })
     let request = try Releash_Client_V1_GitStageRequest(
-      serializedBytes: XCTUnwrap(http.requests("GitStage").first?.message))
+      serializedBytes: XCTUnwrap(recordedRequests.first?.message))
     XCTAssertEqual(request.repoPath, "/repo")
     XCTAssertEqual(request.paths.items, ["bridge.js"])
     snapshot.conflicts = []
@@ -1071,9 +1085,11 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
     snapshot.operation.conflictCount = 0
     snapshot.operation.canContinue = true
     try http.publish(.with { $0.sourceControl = snapshot }, target: "source-control")
-    try await eventuallyView(host) { host.element("Rebase を続ける")?.enabled == true }
-    XCTAssertNil(host.element("conflict をすべて解決すると続けられます"))
-    XCTAssertFalse(try hasFile("bridge.js", section: "CONFLICTS", in: host))
+    try await eventuallyView(host) {
+      host.element("Rebase を続ける")?.enabled == true
+        && host.element("conflict をすべて解決すると続けられます") == nil
+        && (try? (hasFile("bridge.js", section: "CONFLICTS", in: host) == false)) == true
+    }
     try assertSection("STAGED CHANGES", files: ["bridge.js"], in: host)
     await model.stop()
   }
@@ -1096,24 +1112,32 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
     let (model, host, http) = try await show(snapshot)
     defer { host.close() }
     // Then
-    try await eventuallyView(host) { host.element("main への rebase の途中です") != nil }
-    XCTAssertNotNil(host.element("中止"))
-    let editor = try XCTUnwrap(messageEditor(try XCTUnwrap(host.window.contentView)))
-    XCTAssertEqual(editor.string, "")
-    XCTAssertFalse(editor.isEditable)
-    XCTAssertTrue(try XCTUnwrap(host.element("Rebase を続ける")).enabled)
+    try await eventuallyView(host) {
+      guard let content = host.window.contentView, let editor = messageEditor(content) else {
+        return false
+      }
+      return host.element("main への rebase の途中です") != nil && host.element("中止") != nil
+        && editor.string.isEmpty && !editor.isEditable
+        && host.element("Rebase を続ける")?.enabled == true
+    }
     // When
     try await host.press("Rebase を続ける")
     // Then
-    try await eventually { http.requests("GitContinueOperation").count == 1 }
+    let recordedRequests = try await eventually(
+      { http.requests("GitContinueOperation") },
+      until: {
+        $0.count == 1
+      })
     let request = try Releash_Client_V1_GitContinueOperationRequest(
-      serializedBytes: XCTUnwrap(http.requests("GitContinueOperation").first?.message))
+      serializedBytes: XCTUnwrap(recordedRequests.first?.message))
     XCTAssertEqual(request.message, "")
     snapshot.tracking = .with { $0.upstream = "origin/feature/thread-ui" }
     try http.publish(.with { $0.sourceControl = snapshot }, target: "source-control")
-    try await eventuallyView(host) { host.element("Rebase を続ける") == nil }
-    XCTAssertNil(host.element("main への rebase の途中です"))
-    XCTAssertNil(host.element("中止"))
+    try await eventuallyView(host) {
+      host.element("Rebase を続ける") == nil
+        && host.element("main への rebase の途中です") == nil
+        && host.element("中止") == nil
+    }
     await model.stop()
   }
 
@@ -1146,19 +1170,25 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
       if rebase { try await enterMessage(message, in: host) }
       try await host.press(rebase ? "Rebase を続ける" : "Merge を続ける")
       // Then
-      try await eventually { http.requests("GitContinueOperation").count == 1 }
+      let recordedRequests = try await eventually(
+        { http.requests("GitContinueOperation") },
+        until: {
+          $0.count == 1
+        })
       let request = try Releash_Client_V1_GitContinueOperationRequest(
-        serializedBytes: XCTUnwrap(http.requests("GitContinueOperation").first?.message))
+        serializedBytes: XCTUnwrap(recordedRequests.first?.message))
       XCTAssertEqual(request.worktreePath, "/repo")
       XCTAssertEqual(request.message, message)
       snapshot.changedFileCount = 0
       snapshot.tracking = .with { $0.upstream = "origin/feature/thread-ui" }
       snapshot.staged = []
       try http.publish(.with { $0.sourceControl = snapshot }, target: "source-control")
-      try await eventuallyView(host) { host.element("Commit") != nil }
-      XCTAssertNil(host.element("中止"))
-      XCTAssertNil(host.element("Rebase を続ける"))
-      XCTAssertNil(host.element("Merge を続ける"))
+      try await eventuallyView(host) {
+        host.element("Commit") != nil
+          && host.element("中止") == nil
+          && host.element("Rebase を続ける") == nil
+          && host.element("Merge を続ける") == nil
+      }
       await model.stop()
     }
   }
@@ -1186,7 +1216,7 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
     // When
     try await host.press("Rebase を続ける")
     // Then
-    try await eventually { http.requests("GitContinueOperation").count == 1 }
+    try await eventually({ http.requests("GitContinueOperation").count }, until: { $0 == 1 })
     snapshot.operation.rebase.step = 3
     snapshot.operation.message = "third commit"
     snapshot.operation.canContinue = false
@@ -1200,10 +1230,12 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
       }
     ]
     try http.publish(.with { $0.sourceControl = snapshot }, target: "source-control")
-    try await eventuallyView(host) {
-      host.element("3 commit 中 3 つ目") != nil && host.element("next.js") != nil
-        && model.failure?.contains("GitContinueOperation failed") == true
-    }
+    try await eventuallyView(
+      host, reading: { model.failure },
+      until: { observed in
+        host.element("3 commit 中 3 つ目") != nil && host.element("next.js") != nil
+          && observed?.contains("GitContinueOperation failed") == true
+      })
     try assertGroup(
       "CONFLICTS", contains: ["1"], excluding: ["main への rebase の途中です"], in: windowElement(host))
     try assertConflictCount(1, in: host)
@@ -1243,19 +1275,25 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
       // When
       try await host.press("中止")
       // Then
-      try await eventually { http.requests("GitAbortOperation").count == 1 }
+      let recordedRequests = try await eventually(
+        { http.requests("GitAbortOperation") },
+        until: {
+          $0.count == 1
+        })
       let request = try Releash_Client_V1_GitAbortOperationRequest(
-        serializedBytes: XCTUnwrap(http.requests("GitAbortOperation").first?.message))
+        serializedBytes: XCTUnwrap(recordedRequests.first?.message))
       XCTAssertEqual(request.worktreePath, "/repo")
       snapshot.changedFileCount = 0
       snapshot.tracking = .with { $0.upstream = "origin/feature/thread-ui" }
       snapshot.conflicts = []
       try http.publish(.with { $0.sourceControl = snapshot }, target: "source-control")
-      try await eventuallyView(host) { host.element("Commit") != nil }
-      XCTAssertNil(host.element("中止"))
-      XCTAssertNil(host.element("CONFLICTS"))
-      XCTAssertNil(host.element("Rebase を続ける"))
-      XCTAssertNil(host.element("Merge を続ける"))
+      try await eventuallyView(host) {
+        host.element("Commit") != nil
+          && host.element("中止") == nil
+          && host.element("CONFLICTS") == nil
+          && host.element("Rebase を続ける") == nil
+          && host.element("Merge を続ける") == nil
+      }
       await model.stop()
     }
   }
@@ -1268,17 +1306,17 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
     }
     let (model, host, http) = try await show(snapshot)
     defer { host.close() }
-    try await eventually { model.layoutLoaded }
+    try await eventually({ model.layoutLoaded }, until: { $0 })
     try await enterMessage("draft message", in: host)
     // When
     try await host.press("bridge.js")
     try await eventuallyView(host) { host.element("right-panel:files")?.value == "1" }
     try await host.press("right-panel:sourceControl")
-    try await eventually {
-      http.state.withLock {
-        $0.subscriptions.filter { $0.target == "source-control" && $0.args == ["/repo"] }.count == 2
-      }
-    }
+    try await eventually(
+      { http.state.withLock { $0.subscriptions } },
+      until: { snapshot in
+        snapshot.filter { $0.target == "source-control" && $0.args == ["/repo"] }.count == 2
+      })
     try http.publish(
       .with { $0.sourceControl = snapshot }, target: "source-control", args: ["/repo"])
     // Then
@@ -1302,11 +1340,11 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
     try await host.press("right-panel:roots")
     try await eventuallyView(host) { host.element("Merge を続ける") == nil }
     try await host.press("right-panel:sourceControl")
-    try await eventually {
-      http.state.withLock {
-        $0.subscriptions.filter { $0.target == "source-control" && $0.args == ["/repo"] }.count == 2
-      }
-    }
+    try await eventually(
+      { http.state.withLock { $0.subscriptions } },
+      until: { snapshot in
+        snapshot.filter { $0.target == "source-control" && $0.args == ["/repo"] }.count == 2
+      })
     try http.publish(
       .with { $0.sourceControl = snapshot }, target: "source-control", args: ["/repo"])
     // Then
@@ -1318,34 +1356,36 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
     await model.stop()
   }
 
-  @MainActor func test_SourceControl_再購読の初回snapshotを待つ間に入力したメッセージはmerge終了後も残る() async throws {
-    // Given
-    var snapshot = Releash_Client_V1_SourceControlSnapshot.with {
-      $0.operation.merge = .init()
-      $0.operation.message = "merge message"
-    }
-    let (model, host, http) = try await show(snapshot)
-    defer { host.close() }
-    // When
-    try await host.press("right-panel:roots")
-    try await eventuallyView(host) { host.element("Merge を続ける") == nil }
-    try await host.press("right-panel:sourceControl")
-    try await eventually {
-      http.state.withLock {
-        $0.subscriptions.filter { $0.target == "source-control" && $0.args == ["/repo"] }.count == 2
+  @MainActor func test_SourceControl_再購読後にmergeが終了すると初回snapshot前の新しい入力だけが残る() async throws {
+    for input in ["new commit message", ""] {
+      // Given
+      var snapshot = Releash_Client_V1_SourceControlSnapshot.with {
+        $0.operation.merge = .init()
+        $0.operation.message = "merge message"
       }
+      let (model, host, http) = try await show(snapshot)
+      defer { host.close() }
+      // When
+      try await host.press("right-panel:roots")
+      try await eventuallyView(host) { host.element("Merge を続ける") == nil }
+      try await host.press("right-panel:sourceControl")
+      try await eventually(
+        { http.state.withLock { $0.subscriptions } },
+        until: { snapshot in
+          snapshot.filter { $0.target == "source-control" && $0.args == ["/repo"] }.count == 2
+        })
+      if !input.isEmpty { try await enterMessage(input, in: host) }
+      snapshot.branchState = .tracking(.with { $0.upstream = "origin/main" })
+      try http.publish(
+        .with { $0.sourceControl = snapshot }, target: "source-control", args: ["/repo"])
+      // Then
+      let content = try XCTUnwrap(host.window.contentView)
+      try await eventuallyView(host) {
+        host.texts().contains("origin/main") && host.element("Merge を続ける") == nil
+          && self.messageEditor(content)?.string == input
+      }
+      await model.stop()
     }
-    try await enterMessage("new commit message", in: host)
-    snapshot.branchState = .tracking(.with { $0.upstream = "origin/main" })
-    try http.publish(
-      .with { $0.sourceControl = snapshot }, target: "source-control", args: ["/repo"])
-    // Then
-    let content = try XCTUnwrap(host.window.contentView)
-    try await eventuallyView(host) {
-      host.texts().contains("origin/main") && host.element("Merge を続ける") == nil
-        && self.messageEditor(content)?.string == "new commit message"
-    }
-    await model.stop()
   }
 
   @MainActor func test_SourceControl_初回snapshot前にメッセージ入力と絞り込みをしてもmerge終了後にメッセージが残る() async throws {
@@ -1361,22 +1401,22 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
     try await eventuallyView(host) { host.element("Merge を続ける") == nil }
     snapshot.branchState = .tracking(.with { $0.upstream = "origin/main" })
     try await host.press("right-panel:sourceControl")
-    try await eventually {
-      http.state.withLock {
-        $0.subscriptions.filter { $0.target == "source-control" && $0.args == ["/repo"] }.count == 2
-      }
-    }
+    try await eventually(
+      { http.state.withLock { $0.subscriptions } },
+      until: { snapshot in
+        snapshot.filter { $0.target == "source-control" && $0.args == ["/repo"] }.count == 2
+      })
     try await enterMessage("new commit message", in: host)
     try await host.focusTextField(index: 0)
     let editor = try XCTUnwrap(host.window.firstResponder as? NSTextView)
     editor.insertText(
       "bridge", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
     let args = ["/repo", "search=bridge"]
-    try await eventually {
-      http.state.withLock {
-        $0.subscriptions.contains { $0.target == "source-control" && $0.args == args }
-      }
-    }
+    try await eventually(
+      { http.state.withLock { $0.subscriptions } },
+      until: { snapshot in
+        snapshot.contains { $0.target == "source-control" && $0.args == args }
+      })
     try http.publish(
       .with { $0.sourceControl = snapshot }, target: "source-control", args: args)
     // Then
@@ -1384,35 +1424,6 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
     try await eventuallyView(host) {
       host.texts().contains("origin/main") && host.element("Merge を続ける") == nil
         && self.messageEditor(content)?.string == "new commit message"
-    }
-    await model.stop()
-  }
-
-  @MainActor func test_SourceControl_再購読の初回snapshotまで入力しなければmerge終了後にメッセージが空になる() async throws {
-    // Given
-    var snapshot = Releash_Client_V1_SourceControlSnapshot.with {
-      $0.operation.merge = .init()
-      $0.operation.message = "merge message"
-    }
-    let (model, host, http) = try await show(snapshot)
-    defer { host.close() }
-    // When
-    try await host.press("right-panel:roots")
-    try await eventuallyView(host) { host.element("Merge を続ける") == nil }
-    try await host.press("right-panel:sourceControl")
-    try await eventually {
-      http.state.withLock {
-        $0.subscriptions.filter { $0.target == "source-control" && $0.args == ["/repo"] }.count == 2
-      }
-    }
-    snapshot.branchState = .tracking(.with { $0.upstream = "origin/main" })
-    try http.publish(
-      .with { $0.sourceControl = snapshot }, target: "source-control", args: ["/repo"])
-    // Then
-    let content = try XCTUnwrap(host.window.contentView)
-    try await eventuallyView(host) {
-      host.texts().contains("origin/main") && host.element("Merge を続ける") == nil
-        && self.messageEditor(content)?.string == ""
     }
     await model.stop()
   }
@@ -1432,7 +1443,8 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
     try await enterMessage("sent message", in: host)
     // When
     try await menu(host, selecting: "Commit & Sync")
-    try await eventually { http.state.withLock { $0.pendingGitCommit != nil } }
+    let pending = try await eventually(
+      { http.state.withLock { $0.pendingGitCommit } }, until: { $0 != nil })
     snapshot.operation = .with {
       $0.merge = .init()
       $0.message = "merge message"
@@ -1448,17 +1460,19 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
     }
     let failure = ConnectError.Detail(
       type: Releash_Client_V1_CommandError.protoMessageName, payload: try detail.serializedData())
-    let respond = try XCTUnwrap(http.state.withLock { $0.pendingGitCommit })
+    let respond = try XCTUnwrap(pending)
     respond(
       HTTPResponse(
         code: .internalError, headers: [:], message: nil, trailers: [:],
         error: ConnectError(code: .internalError, message: "GitCommit failed", details: [failure]),
         tracingInfo: nil))
     // Then
-    try await eventuallyView(host) {
-      model.failure == "Pull conflict" && self.messageEditor(content)?.isEditable == true
-    }
-    XCTAssertEqual(messageEditor(content)?.string, "merge message")
+    try await eventuallyView(
+      host, reading: { model.failure },
+      until: { observed in
+        observed == "Pull conflict" && self.messageEditor(content)?.isEditable == true
+          && messageEditor(content)?.string == "merge message"
+      })
     await model.stop()
   }
 
@@ -1485,12 +1499,15 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
       } else {
         try await menu(host, selecting: choice)
       }
-      try await eventually { http.state.withLock { $0.pendingGitCommit != nil } }
+      let pending = try await eventually(
+        { http.state.withLock { $0.pendingGitCommit } }, until: { $0 != nil })
       // Then
       let content = try XCTUnwrap(host.window.contentView)
-      try await eventuallyView(host) { self.messageEditor(content)?.isEditable == false }
-      XCTAssertEqual(messageEditor(content)?.string, "sent message")
-      let respond = try XCTUnwrap(http.state.withLock { $0.pendingGitCommit })
+      try await eventuallyView(host) {
+        self.messageEditor(content)?.isEditable == false
+          && messageEditor(content)?.string == "sent message"
+      }
+      let respond = try XCTUnwrap(pending)
       respond(
         HTTPResponse(
           code: .ok, headers: ["content-type": ["application/proto"]], message: Data(),
@@ -1530,11 +1547,12 @@ final class SourceControlAcceptanceTests: IntegrationTestCase {
       // Then
       let content = try XCTUnwrap(host.window.contentView)
       let expectedMessage = code == "GIT_COMMIT_FOLLOW_UP_FAILED" ? "" : "commit message"
-      try await eventuallyView(host) {
-        model.failure == "Push rejected" && self.messageEditor(content)?.isEditable == true
-          && self.messageEditor(content)?.string == expectedMessage
-      }
-      XCTAssertEqual(messageEditor(content)?.string, expectedMessage)
+      try await eventuallyView(
+        host, reading: { model.failure },
+        until: { observed in
+          observed == "Push rejected" && self.messageEditor(content)?.isEditable == true
+            && self.messageEditor(content)?.string == expectedMessage
+        })
       await model.stop()
     }
   }

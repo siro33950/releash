@@ -117,7 +117,6 @@ async fn test_優先度包み_所有taskは要求が消えても完了まで枠�
     ));
     let (started, ready) = tokio::sync::oneshot::channel();
     let (finish, done) = tokio::sync::oneshot::channel();
-    let (released, release) = tokio::sync::oneshot::channel::<()>();
     let call = tokio::spawn(async move {
         gate.run(
             "/signal",
@@ -125,7 +124,6 @@ async fn test_優先度包み_所有taskは要求が消えても完了まで枠�
             None,
             |_| async {
                 super::super::operation_context::owned(None, async move {
-                    let _released = released;
                     started.send(()).unwrap();
                     done.await.unwrap();
                 })
@@ -145,15 +143,6 @@ async fn test_優先度包み_所有taskは要求が消えても完了まで枠�
     // Then
     assert!(limits.admit("default", None).await.is_err());
     finish.send(()).unwrap();
-    let _ = release.await;
-    tokio::time::timeout(std::time::Duration::from_secs(1), async {
-        loop {
-            if limits.admit("default", None).await.is_ok() {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    drop(limits.seats("default").acquire_owned().await.unwrap());
+    assert!(limits.admit("default", None).await.is_ok());
 }

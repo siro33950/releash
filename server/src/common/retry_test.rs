@@ -25,23 +25,18 @@ async fn test_再試行待ち_相手の指定をbackoffより優先する() {
 #[test]
 fn test_待ち時間_共通式で増加し上限後も値を返す() {
     // Given
-    for policy in [
-        RetryBackoff::ITEM,
-        RetryBackoff::RECOVERY,
-        RetryBackoff::CONFLICT,
-        RetryBackoff::POLL,
+    for (policy, expected_ms) in [
+        (RetryBackoff::ITEM, [5, 10, 80, 1_000_000, 1_000_000]),
+        (RetryBackoff::RECOVERY, [800, 1600, 12_800, 30_000, 30_000]),
+        (RetryBackoff::CONFLICT, [10, 50, 1000, 1000, 1000]),
+        (RetryBackoff::POLL, [10; 5]),
     ] {
         // When / Then
-        for count in [1, 2, 5, 100, u64::MAX] {
-            let expected = (policy.initial.as_secs_f64()
-                * policy
-                    .multiplier
-                    .powi(count.saturating_sub(1).min(i32::MAX as u64) as i32))
-            .min(policy.maximum.as_secs_f64());
-            for jitter in [0.8, 1.0, 1.2] {
+        for (count, expected) in [1, 2, 5, 100, u64::MAX].into_iter().zip(expected_ms) {
+            for percent in [80, 100, 120] {
                 assert_eq!(
-                    policy.delay(count, jitter),
-                    Duration::from_secs_f64(expected * jitter)
+                    policy.delay(count, percent as f64 / 100.0),
+                    Duration::from_millis(expected * percent / 100)
                 );
             }
         }
@@ -74,7 +69,17 @@ fn test_再試行頻度_初期100件の後は毎秒10件まで() {
 
 #[test]
 fn test_ばらつき_uuidの固定bitに制限されず両側へ分散する() {
-    let samples: Vec<_> = (0..1024).map(|_| jitter()).collect();
+    // Given — UUIDの固定ビットを含む入力
+    // When
+    let samples: Vec<_> = (0..1024u128)
+        .map(|index| {
+            let id = uuid::Uuid::from_u128(
+                0x00000000_0000_4000_8000_000000000000 | (index * u32::MAX as u128 / 1023),
+            );
+            1.0 + jitter_fraction(id) * JITTER_SPREAD
+        })
+        .collect();
+    // Then
     assert!(samples.iter().all(|value| (0.8..=1.2).contains(value)));
     assert!(samples.iter().any(|value| *value < 0.9));
     assert!(samples.iter().any(|value| *value > 1.1));
@@ -220,13 +225,15 @@ async fn test_予算の即時取得_枯渇を待たずに断り補充後は取�
     assert!(!limiter.try_acquire());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_非同期の待ち_呼出期限と取消で打ち切る() {
+    // Given
     use crate::common::operation_context::{self, Deadline, OperationContext, OperationStopped};
     let limiter = RetryLimiter::deterministic();
     let context = OperationContext::default().with_deadline(Deadline::new(
-        std::time::Instant::now() + Duration::from_millis(30),
+        tokio::time::Instant::now().into_std() + Duration::from_millis(30),
     ));
+    // When / Then
     assert_eq!(
         operation_context::scope(context, limiter.wait(RetryBackoff::RECOVERY, 1)).await,
         Err(OperationStopped::Expired)

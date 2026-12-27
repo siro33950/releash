@@ -95,10 +95,6 @@ impl AgentSessionTuiAcceptanceHost {
         self.composition.terminal()
     }
 
-    fn stop_local_api(&self) -> Result<(), String> {
-        self.composition.stop_local_api()
-    }
-
     fn restart_local_api(&self) -> Result<(), String> {
         self.composition.restart_local_api()
     }
@@ -681,23 +677,18 @@ async fn emit_session_start(
     provider_session_id: &str,
 ) {
     send_session_start(host, attachment, terminal_owner, provider_session_id).await;
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            if host
-                .get(agent_session_id)
+    releashd::test_support::wait_until(
+        Duration::from_secs(10),
+        &format!("SessionStart associates {provider_session_id}"),
+        async || {
+            host.get(agent_session_id)
                 .await
                 .unwrap()
-                .is_some_and(|session| {
-                    session.provider_session_id.as_deref() == Some(provider_session_id)
-                })
-            {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("SessionStart Hook must associate the Provider session ID");
+                .and_then(|session| session.provider_session_id)
+        },
+        |id| id.as_deref() == Some(provider_session_id),
+    )
+    .await;
 }
 
 async fn emit_raw_hook_payload(
@@ -778,7 +769,7 @@ async fn run_atui_030_provider選択からarchive_restore_deleteまで旧message
             stream.message::<rpc::OpenStateStreamResponse>(),
         )
         .await
-        .unwrap()
+        .expect("timed out waiting for stream.message::<rpc::OpenStateStreamResponse>()")
         .unwrap()
         .unwrap()
         .to_owned_message();
@@ -1063,8 +1054,7 @@ async fn run_atui_030_hook配送失敗でもhealthを記録せずprocessと後�
     )
     .await;
     // When
-    host.stop_local_api().unwrap();
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    host.composition.stop_local_api().await.unwrap();
     emit_raw_hook_payload(
         &host,
         &mut terminal,
@@ -1554,19 +1544,24 @@ async fn run_atui_030_provider実行fileが無くてもrestoreできresumeだけ
     let mut retry = host.session_tab(&session_id).await;
     // Then
     for subscription in [&mut retry, &mut tab] {
-        loop {
-            use releashd::test_support::integration::client_protocol::wire::session_tab_session::Access;
-            let session = subscription.next().await.unwrap();
-            assert_eq!(
-                session.item.unwrap().availability,
-                Some(Availability::Paused as i32)
-            );
-            match session.access {
-                Some(Access::Pending(_)) => continue,
-                Some(Access::Failed(_)) => break,
-                other => panic!("expected failed session: {other:?}"),
-            }
-        }
+        use releashd::test_support::integration::client_protocol::wire::session_tab_session::Access;
+        releashd::test_support::wait_until(
+            Duration::from_secs(10),
+            "paused session access fails",
+            async || subscription.next().await.expect("session access stream"),
+            |session| {
+                assert_eq!(
+                    session.item.as_ref().unwrap().availability,
+                    Some(Availability::Paused as i32)
+                );
+                match &session.access {
+                    Some(Access::Pending(_)) => false,
+                    Some(Access::Failed(_)) => true,
+                    other => panic!("expected failed session: {other:?}"),
+                }
+            },
+        )
+        .await;
     }
     drop((retry, tab));
     host.shutdown().await.unwrap();
@@ -1707,14 +1702,11 @@ async fn wait_availability(
     tab: &mut SessionTabSubscription,
     expected: Availability,
 ) -> AgentSessionItemDto {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let item = tab.next().await.unwrap().item.unwrap();
-            if item.availability == Some(expected as i32) {
-                return item;
-            }
-        }
-    })
+    releashd::test_support::wait_until(
+        Duration::from_secs(10),
+        &format!("session availability {expected:?}"),
+        async || tab.next().await.expect("session tab stream").item.unwrap(),
+        |item| item.availability == Some(expected as i32),
+    )
     .await
-    .unwrap()
 }

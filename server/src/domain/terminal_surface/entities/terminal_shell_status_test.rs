@@ -48,40 +48,27 @@ fn test_shell状態_同じ状態は変化として返さず最後の状態を保
 }
 
 #[test]
-fn test_shell終了_最後のcwdを保ち前面処理を無しにする() {
+fn test_shell終了_観測したcwdだけを保ち前面処理を無しにする() {
     // Given
-    let mut status = TerminalShellStatus::default();
-    status.observe(Some("/osc7".into()), true, "/process".into(), true);
-    // When
-    let exited = status.mark_exited();
-    let observed = status.observe(Some("/ignored".into()), true, "/other".into(), true);
-    // Then
-    assert_eq!(observed, None);
-    assert_eq!(status.latest(), Some(exited));
-    assert_eq!(
-        status.latest(),
-        Some(TerminalShellState {
-            cwd: Some("/osc7".into()),
-            has_foreground_process: false,
-        })
-    );
-}
+    let mut running = TerminalShellStatus::default();
+    running.observe(Some("/osc7".into()), true, "/process".into(), true);
+    for (mut status, cwd) in [
+        (running, Some("/osc7".into())),
+        (TerminalShellStatus::default(), None),
+    ] {
+        // When
+        let exited = status.mark_exited();
+        let observed = status.observe(Some("/ignored".into()), true, "/other".into(), true);
 
-#[test]
-fn test_shell終了_観測前でも前面処理無しの状態を返す() {
-    // Given
-    let mut status = TerminalShellStatus::default();
-    // When
-    let exited = status.mark_exited();
-    let observed = status.observe(Some("/ignored".into()), true, "/other".into(), true);
-    // Then
-    assert_eq!(observed, None);
-    assert_eq!(status.latest(), Some(exited));
-    assert_eq!(
-        status.latest(),
-        Some(TerminalShellState {
-            cwd: None,
-            has_foreground_process: false,
-        })
-    );
+        // Then
+        assert_eq!(observed, None);
+        assert_eq!(status.latest(), Some(exited));
+        assert_eq!(
+            status.latest(),
+            Some(TerminalShellState {
+                cwd,
+                has_foreground_process: false,
+            })
+        );
+    }
 }

@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex};
 #[derive(Default)]
 struct Sessions {
     stopped: Mutex<Vec<(String, String)>>,
-    notification: tokio::sync::Notify,
 }
 
 #[async_trait::async_trait]
@@ -46,7 +45,6 @@ impl NodeSessionService for Sessions {
             .lock()
             .unwrap()
             .push((node.to_string(), session.into()));
-        self.notification.notify_one();
         if session == "agent-session-1" {
             return Err(WorkflowError::technical("stop failed"));
         }
@@ -182,16 +180,11 @@ async fn test_実行木の記録_保存成功後だけ終端sessionを停止し�
                 facts: &facts,
             })
             .await;
+        progress.wait_session_stop("agent").await;
         // Then
         assert!(before.node_execution(node).unwrap().status.is_active());
         if revision == 1 && failure.is_none() {
             result.unwrap();
-            tokio::time::timeout(
-                std::time::Duration::from_secs(1),
-                sessions.notification.notified(),
-            )
-            .await
-            .unwrap();
             assert_eq!(repository.saved.lock().unwrap().as_slice(), facts);
             assert_eq!(
                 sessions.stopped.lock().unwrap().as_slice(),
@@ -298,7 +291,7 @@ async fn test_会話の再開_停止処理が終わってから同じsessionの�
     assert_eq!(*gateway.targets.lock().unwrap(), [first]);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_会話の停止_正常終了でも異常終了でも同じ会話を待つ両方の呼び出しが進む() {
     use std::sync::atomic::Ordering;
     for panic in [false, true] {
@@ -332,4 +325,30 @@ async fn test_会話の停止_正常終了でも異常終了でも同じ会話�
             !panic
         );
     }
+}
+
+#[tokio::test]
+async fn test_commit排他_同一実行木で共有し不要なlockを保持し続けない() {
+    // Given
+    use super::super::test_helpers::{progress, singleton_start, Case};
+    let (progress, _) = progress(singleton_start().0, Case::Live);
+    let lock = progress.commit_lock("tree-a").await;
+    let guard = lock.lock().await;
+    let waiter = progress.commit_lock("tree-a").await;
+
+    // When / Then
+    assert!(Arc::ptr_eq(&lock, &waiter));
+    assert!(waiter.try_lock().is_err());
+    let other = progress.commit_lock("tree-b").await;
+    assert!(other.try_lock().is_ok());
+    let weak = Arc::downgrade(&lock);
+    drop(guard);
+    drop(lock);
+    assert!(weak.upgrade().is_some());
+    drop(waiter);
+    assert!(weak.upgrade().is_none());
+    let _next = progress.commit_lock("tree-b").await;
+    let locks = progress.commit_locks.lock().await;
+    assert_eq!(locks.len(), 1);
+    assert!(locks.contains_key("tree-b"));
 }

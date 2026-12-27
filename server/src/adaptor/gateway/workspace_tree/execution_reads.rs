@@ -45,11 +45,11 @@ struct HeldTree {
 }
 
 impl HeldTree {
-    fn expire(&mut self, idle: std::time::Duration) {
+    fn expire(&mut self, now: std::time::Instant, idle: std::time::Duration) {
         if self
             .fold
             .as_ref()
-            .is_some_and(|fold| fold.used_at.elapsed() > idle)
+            .is_some_and(|fold| now.duration_since(fold.used_at) > idle)
         {
             self.fold = None;
         }
@@ -108,7 +108,7 @@ impl ExecutionReads {
             tree.root = row.map(TreeRoot::from_row).transpose()?.flatten();
         }
         tree.head = head;
-        tree.expire(idle);
+        tree.expire(std::time::Instant::now(), idle);
         tree.root_identity = identity;
         Ok(())
     }
@@ -195,7 +195,7 @@ impl ExecutionReads {
                 }
             } else {
                 tree.head = head;
-                tree.expire(idle);
+                tree.expire(std::time::Instant::now(), idle);
             }
         }
         Ok(())

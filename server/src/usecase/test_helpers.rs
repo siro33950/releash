@@ -1,33 +1,8 @@
-use crate::domain::git::file_watcher::FileWatchGateway;
 use crate::domain::git::GitService;
 use crate::domain::git::RepoLocator;
 use crate::domain::git::WorktreeTerminalGateway;
 use crate::test_support::client_api_acceptance::Branch;
 use std::sync::Arc;
-
-use crate::domain::git::file_watcher::WatchChangeHandler;
-use std::sync::Mutex as StdMutex;
-
-#[derive(Default)]
-pub struct Files(pub StdMutex<Vec<String>>);
-impl FileWatchGateway for Files {
-    fn start_tree(&self, path: &str, _on_change: WatchChangeHandler) -> Result<u64, String> {
-        self.0.lock().unwrap().push(path.into());
-        if path == "/missing" {
-            Err("missing path".into())
-        } else {
-            Ok(42)
-        }
-    }
-    fn stop(&self, watcher_id: u64) -> Result<(), String> {
-        self.0.lock().unwrap().push(watcher_id.to_string());
-        if watcher_id == 42 {
-            Ok(())
-        } else {
-            Err("unknown watcher".into())
-        }
-    }
-}
 
 use crate::domain::git::{GitError, RepositoryStatusScan, Worktree};
 use crate::usecase::git_usecase::*;
@@ -307,10 +282,7 @@ impl GitService for FakeRepo {
     ) -> Result<Option<String>, GitError> {
         self.remove_started.notify_one();
         if let Some(receiver) = &self.remove_continue {
-            receiver
-                .lock()
-                .recv_timeout(std::time::Duration::from_secs(5))
-                .unwrap();
+            receiver.lock().recv().unwrap();
         }
         if self.fail_remove_worktree {
             return Err(GitError::External("remove failed".to_string()));
@@ -332,10 +304,7 @@ impl GitService for FakeRepo {
         }
         self.cleanup_started.notify_one();
         if let Some(receiver) = &self.cleanup_continue {
-            receiver
-                .lock()
-                .recv_timeout(std::time::Duration::from_secs(5))
-                .unwrap();
+            receiver.lock().recv().unwrap();
         }
         self.set_branch_base_override_calls
             .lock()
@@ -405,11 +374,11 @@ impl FakeRepo {
     pub async fn wait_for_deletion(&self, path: &str) {
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             while self.operations.mutate(path).is_err() {
-                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                tokio::task::yield_now().await;
             }
         })
         .await
-        .expect("worktree deletion did not finish");
+        .unwrap_or_else(|_| panic!("worktree deletion did not finish: {path} still locked"));
     }
 }
 #[cfg(test)]

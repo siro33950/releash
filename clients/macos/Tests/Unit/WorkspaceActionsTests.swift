@@ -11,7 +11,7 @@ final class WorkspaceActionsTests: XCTestCase {
     let http = TestHTTPClient()
     let model = try await testModel(http)
     model.selectWorktree("/repo/a")
-    try await eventually { model.layoutLoaded }
+    try await eventually({ model.layoutLoaded }, until: { $0 })
     try model.panes.restore(
       .split(
         id: "split", axis: .horizontal, ratio: 0.5,
@@ -36,7 +36,7 @@ final class WorkspaceActionsTests: XCTestCase {
     let http = TestHTTPClient()
     let model = try await testModel(http)
     model.selectWorktree("/repo/a")
-    try await eventually { model.layoutLoaded }
+    try await eventually({ model.layoutLoaded }, until: { $0 })
     try model.panes.restore(.pane(id: "first", tabs: [], active: nil))
     let first = try XCTUnwrap(model.panes.controller.allPaneIds.first)
     let second = try XCTUnwrap(model.panes.controller.splitPane(first, orientation: .vertical))
@@ -51,19 +51,24 @@ final class WorkspaceActionsTests: XCTestCase {
     let launch = Task {
       try await model.startSession(provider: "codex", path: "/repo/a", pane: second)
     }
-    try await eventually { http.state.withLock { $0.pendingSave != nil } }
-    // Then
-    XCTAssertTrue(http.requests("CreateAgentSession").isEmpty)
-    let release = try XCTUnwrap(
-      http.state.withLock { state in
-        let callback = state.pendingSave
-        state.pendingSave = nil
-        state.deferSave = false
-        return callback
-      })
-    let layout = try http.state.withLock { try XCTUnwrap($0.layouts["/repo/a"]) }
-    let saved = try Releash_Client_V1_SaveWorkspaceStateResponse.with { $0.state = layout }
+    let (pending, layout, requested) = try await eventually(
+      {
+        http.state.withLock { state in
+          (
+            state.pendingSave, state.layouts["/repo/a"],
+            state.requests.contains { $0.url.lastPathComponent == "CreateAgentSession" }
+          )
+        }
+      }, until: { $0.0 != nil })
+    XCTAssertFalse(requested)
+    let release = try XCTUnwrap(pending)
+    let state = try XCTUnwrap(layout)
+    let saved = try Releash_Client_V1_SaveWorkspaceStateResponse.with { $0.state = state }
       .serializedData()
+    http.state.withLock {
+      $0.pendingSave = nil
+      $0.deferSave = false
+    }
     release(
       HTTPResponse(
         code: .ok, headers: ["content-type": ["application/proto"]], message: saved, trailers: [:],
@@ -82,15 +87,15 @@ final class WorkspaceActionsTests: XCTestCase {
       let http = TestHTTPClient()
       let model = try await testModel(http)
       model.selectWorktree("/repo/a")
-      try await eventually { model.layoutLoaded }
+      try await eventually({ model.layoutLoaded }, until: { $0 })
       let pane = try XCTUnwrap(model.panes.controller.allPaneIds.first)
       _ = try XCTUnwrap(model.panes.controller.splitPane(pane, orientation: .vertical))
-      model.savePaneLayout()
       http.state.withLock {
         $0.failedMethod = "SaveWorkspaceState"
         $0.failedMethodCode = code
       }
-      try await eventually { model.pendingSaves["/repo/a"] == nil }
+      model.savePaneLayout()
+      try await eventually({ model.pendingSaves["/repo/a"] }, until: { $0 == nil })
       // When
       do {
         try await model.startSession(provider: "codex", path: "/repo/a", pane: pane)
@@ -138,25 +143,6 @@ final class WorkspaceActionsTests: XCTestCase {
     await model.stop()
   }
 
-  @MainActor func testFailedLaunchDoesNotOpenTabs() async throws {
-    let http = TestHTTPClient()
-    let model = try await testModel(http)
-    for method in ["CreateAgentSession", "StartWorkflow"] {
-      http.state.withLock { $0.failedMethod = method }
-      do {
-        if method == "CreateAgentSession" {
-          try await model.startSession(provider: "codex", path: "/repo/a")
-        } else {
-          try await model.startWorkflow(name: "review", path: "/repo/a")
-        }
-        XCTFail("Expected launch failure")
-      } catch {
-        XCTAssertTrue(model.panes.controller.allTabIds.isEmpty)
-      }
-    }
-    await model.stop()
-  }
-
   @MainActor func testRepositoryActionsAndReadAndOperationFailures() async throws {
     let http = TestHTTPClient()
     var repository = Releash_Client_V1_WorkspaceRepositoryList()
@@ -164,43 +150,25 @@ final class WorkspaceActionsTests: XCTestCase {
     repository.status.error = "repository read failed"
     http.state.withLock { $0.repositories = [repository] }
     let model = try await testModel(http)
-    try await eventually { model.repositories.count == 1 }
+    let repositories = try await eventually({ model.repositories }, until: { $0.count == 1 })
     let sidebar = SidebarView(model: model, creating: .constant(false))
-    XCTAssertEqual(sidebar.repositoryFailure(model.repositories[0]), "repository read failed")
+    XCTAssertEqual(sidebar.repositoryFailure(repositories[0]), "repository read failed")
     XCTAssertNil(sidebar.repositoryFailure(.init()))
     model.addRepository("/added/repo")
     model.refresh()
-    try await eventually {
-      !http.requests("AddRepoPath").isEmpty && !http.requests("RefreshWorkspaces").isEmpty
-    }
+    let (addRequests, _) = try await eventually(
+      { (http.requests("AddRepoPath"), http.requests("RefreshWorkspaces")) },
+      until: {
+        !$0.0.isEmpty && !$0.1.isEmpty
+      })
     XCTAssertEqual(
       try Releash_Client_V1_AddRepoPathRequest(
-        serializedBytes: XCTUnwrap(http.requests("AddRepoPath").first?.message)
+        serializedBytes: XCTUnwrap(addRequests.first?.message)
       ).path, "/added/repo")
     http.state.withLock { $0.failedMethod = "RefreshWorkspaces" }
     model.refresh()
-    try await eventually { model.failure?.contains("RefreshWorkspaces failed") == true }
-    await model.stop()
-  }
-
-  @MainActor func testCardReceivesCompletedPR() async throws {
-    let http = TestHTTPClient()
-    var repository = Releash_Client_V1_WorkspaceRepositoryList()
-    repository.path = "/repo"
-    var completed = Releash_Client_V1_WorkspaceBranch()
-    completed.name = "completed-pr"
-    completed.worktreePath = "/repo/completed"
-    completed.prState = "closed"
-    completed.prStateNumber = 42
-    repository.branches.items = [completed]
-    http.state.withLock { $0.repositories = [repository] }
-    let model = try await testModel(http)
-    try await eventually { model.repositories.first?.branches.items.count == 1 }
-    let received = try XCTUnwrap(model.repositories.first)
-    let completedCard = WorktreeCard(
-      model: model, repository: received, branch: received.branches.items[0])
-    XCTAssertEqual(completedCard.branch.prState, "closed")
-    XCTAssertEqual(completedCard.branch.prStateNumber, 42)
+    try await eventually(
+      { model.failure }, until: { $0?.contains("RefreshWorkspaces failed") == true })
     await model.stop()
   }
 
@@ -218,10 +186,14 @@ final class WorkspaceActionsTests: XCTestCase {
       XCTAssertEqual(card.removalButtonTitle, force ? "強制削除" : "削除")
       XCTAssertEqual(
         card.removalTitle, force ? "変更またはロックがあるWorktreeを強制削除しますか？" : "Worktreeを削除しますか？")
+      model.selectWorktree(branch.worktreePath)
       card.remove()
-      try await eventually { http.requests("RemoveWorktree").count == (force ? 2 : 1) }
+      let (removalRequests, _) = try await eventually(
+        {
+          (http.requests("RemoveWorktree"), model.selectedWorktree)
+        }, until: { $0.0.count == (force ? 2 : 1) && $0.1 == nil })
       let removal = try Releash_Client_V1_RemoveWorktreeRequest(
-        serializedBytes: XCTUnwrap(http.requests("RemoveWorktree").last?.message))
+        serializedBytes: XCTUnwrap(removalRequests.last?.message))
       XCTAssertEqual(removal.repoPath, "/repo")
       XCTAssertEqual(removal.worktreePath, "/repo/a")
       XCTAssertEqual(removal.force, force)
@@ -248,7 +220,7 @@ final class WorkspaceActionsTests: XCTestCase {
     }
     var provider = Releash_Client_V1_AgentSessionProviderDto()
     provider.value = .codex
-    try await eventually { model.layoutLoaded }
+    try await eventually({ model.layoutLoaded }, until: { $0 })
     try await model.startSession(provider: provider.wireName, path: branch.worktreePath)
     var root = Releash_Client_V1_WorkspaceTreeItem()
     root.sequence.id = "workflow-execution"
@@ -260,11 +232,12 @@ final class WorkspaceActionsTests: XCTestCase {
     model.repositories = [repository]
     try await model.startWorkflow(name: "review", path: branch.worktreePath)
     XCTAssertTrue(try model.panes.layout().tabs.isEmpty)
-    try await eventually {
-      !http.requests("CreateAgentSession").isEmpty && !http.requests("StartWorkflow").isEmpty
-    }
+    let (sessions, workflows) = try await eventually(
+      {
+        (http.requests("CreateAgentSession"), http.requests("StartWorkflow"))
+      }, until: { !$0.0.isEmpty && !$0.1.isEmpty })
     let session = try Releash_Client_V1_CreateAgentSessionRequest(
-      serializedBytes: XCTUnwrap(http.requests("CreateAgentSession").last?.message))
+      serializedBytes: XCTUnwrap(sessions.last?.message))
     XCTAssertEqual(session.provider, "codex")
     XCTAssertEqual(session.workspaceIdentity, "/repo/a")
     XCTAssertEqual(session.worktreePath, "/repo/a")
@@ -272,7 +245,7 @@ final class WorkspaceActionsTests: XCTestCase {
     XCTAssertEqual(session.cols, UIStyle.terminalColumns)
     XCTAssertFalse(session.callerRequestID.isEmpty)
     let workflow = try Releash_Client_V1_StartWorkflowRequest(
-      serializedBytes: XCTUnwrap(http.requests("StartWorkflow").last?.message))
+      serializedBytes: XCTUnwrap(workflows.last?.message))
     XCTAssertEqual(workflow.workflowName, "review")
     XCTAssertEqual(workflow.worktreePath, "/repo/a")
     XCTAssertFalse(workflow.hasRequest)
@@ -299,10 +272,11 @@ final class WorkspaceActionsTests: XCTestCase {
       $0.failureDetail = packed
     }
     let model = try await testModel(http)
-    try await eventually { model.repositories.first?.branches.items.count == 1 }
+    try await eventually({ model.repositories.first?.branches.items.count }, until: { $0 == 1 })
     model.selectWorktree(branch.worktreePath)
-    try await eventually { model.layoutLoaded }
-    let received = try XCTUnwrap(model.repositories.first)
+    let (_, observedRepository) = try await eventually(
+      { (model.layoutLoaded, model.repositories.first) }, until: { $0.0 })
+    let received = try XCTUnwrap(observedRepository)
     let card = WorktreeCard(model: model, repository: received, branch: received.branches.items[0])
     XCTAssertFalse(card.branch.hasRemovalRequiresForce)
     XCTAssertTrue(card.canRemove)
@@ -311,15 +285,21 @@ final class WorkspaceActionsTests: XCTestCase {
 
     card.remove()
 
-    try await eventually { model.failure == detail.message.value }
+    let (_, removals, paths, selection) = try await eventually(
+      {
+        (
+          model.failure, http.requests("RemoveWorktree"),
+          model.repositories.first?.branches.items.map(\.worktreePath), model.selectedWorktree
+        )
+      }, until: { $0.0 == detail.message.value })
     let removal = try Releash_Client_V1_RemoveWorktreeRequest(
-      serializedBytes: XCTUnwrap(http.requests("RemoveWorktree").last?.message))
+      serializedBytes: XCTUnwrap(removals.last?.message))
     XCTAssertEqual(removal.repoPath, repository.path)
     XCTAssertEqual(removal.worktreePath, branch.worktreePath)
     XCTAssertFalse(removal.force)
     XCTAssertEqual(
-      model.repositories.first?.branches.items.map(\.worktreePath), [branch.worktreePath])
-    XCTAssertEqual(model.selectedWorktree, branch.worktreePath)
+      paths, [branch.worktreePath])
+    XCTAssertEqual(selection, branch.worktreePath)
     await model.stop()
   }
 
@@ -342,25 +322,29 @@ final class WorkspaceActionsTests: XCTestCase {
     form.submit(model: model) { dismissed = true }
     XCTAssertTrue(dismissed)
     XCTAssertNil(model.failure)
-    try await eventually { http.state.withLock { $0.pendingCreation != nil } }
+    let (pending, creations) = try await eventually(
+      { (http.state.withLock { $0.pendingCreation }, http.requests("CreateWorktrees")) },
+      until: { $0.0 != nil })
     let request = try Releash_Client_V1_CreateWorktreesRequest(
-      serializedBytes: XCTUnwrap(http.requests("CreateWorktrees").last?.message))
+      serializedBytes: XCTUnwrap(creations.last?.message))
     XCTAssertEqual(request.repoPath, "/repo")
     XCTAssertEqual(request.baseBranch, "origin/main")
     XCTAssertEqual(request.branches, ["feat/issues/1204", "feat/issues/1205"])
-    let completion = http.state.withLock { state in
-      let completion = state.pendingCreation
-      state.pendingCreation = nil
-      state.deferCreation = false
-      return completion
+    http.state.withLock {
+      $0.pendingCreation = nil
+      $0.deferCreation = false
     }
-    completion?(TestHTTPClient.failure("creation failed"))
-    try await eventually { model.failure?.contains("creation failed") == true }
+    try XCTUnwrap(pending)(TestHTTPClient.failure("creation failed"))
+    try await eventually({ model.failure }, until: { $0?.contains("creation failed") == true })
     form.baseBranch = ""
     form.submit(model: model) {}
-    try await eventually { http.requests("CreateWorktrees").count == 2 }
+    let headRequests = try await eventually(
+      { http.requests("CreateWorktrees") },
+      until: {
+        $0.count == 2
+      })
     let headRequest = try Releash_Client_V1_CreateWorktreesRequest(
-      serializedBytes: XCTUnwrap(http.requests("CreateWorktrees").last?.message))
+      serializedBytes: XCTUnwrap(headRequests.last?.message))
     XCTAssertFalse(headRequest.hasBaseBranch)
     await model.stop()
   }

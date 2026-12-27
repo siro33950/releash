@@ -20,43 +20,22 @@ fn test_worktree登録変更_最初のdirectory作成と配下の追加削除を
 }
 
 #[test]
-fn classify_index_change() {
-    let events = vec![make_event("/repo/.git/index")];
-    let (branch, index) = classify_git_dir_events(&events);
-    assert!(!branch);
-    assert!(index);
-}
-
-#[test]
-fn classify_index_lock() {
-    let events = vec![make_event("/repo/.git/index.lock")];
-    let (branch, index) = classify_git_dir_events(&events);
-    assert!(!branch);
-    assert!(index);
-}
-
-#[test]
-fn classify_head_change() {
-    let events = vec![make_event("/repo/.git/HEAD")];
-    let (branch, index) = classify_git_dir_events(&events);
-    assert!(branch);
-    assert!(!index);
-}
-
-#[test]
-fn classify_refs_heads_change() {
-    let events = vec![make_event("/repo/.git/refs/heads/main")];
-    let (branch, index) = classify_git_dir_events(&events);
-    assert!(branch);
-    assert!(!index);
-}
-
-#[test]
-fn classify_commit_editmsg() {
-    let events = vec![make_event("/repo/.git/COMMIT_EDITMSG")];
-    let (branch, index) = classify_git_dir_events(&events);
-    assert!(!branch);
-    assert!(index);
+fn test_git監視_変更したパスからブランチと索引の更新対象を判定する() {
+    // Given
+    for (path, branch, index) in [
+        ("/repo/.git/index", false, true),
+        ("/repo/.git/index.lock", false, true),
+        ("/repo/.git/HEAD", true, false),
+        ("/repo/.git/refs/heads/main", true, false),
+        ("/repo/.git/COMMIT_EDITMSG", false, true),
+        ("/repo/.git/config", false, false),
+        ("/repo/.git/worktrees/feat/index", false, true),
+    ] {
+        // When
+        let changes = classify_git_dir_events(&[make_event(path)]);
+        // Then
+        assert_eq!(changes, (branch, index), "{path}");
+    }
 }
 
 #[test]
@@ -67,21 +46,5 @@ fn classify_mixed_events() {
     ];
     let (branch, index) = classify_git_dir_events(&events);
     assert!(branch);
-    assert!(index);
-}
-
-#[test]
-fn classify_unrelated_event() {
-    let events = vec![make_event("/repo/.git/config")];
-    let (branch, index) = classify_git_dir_events(&events);
-    assert!(!branch);
-    assert!(!index);
-}
-
-#[test]
-fn classify_worktree_index() {
-    let events = vec![make_event("/repo/.git/worktrees/feat/index")];
-    let (branch, index) = classify_git_dir_events(&events);
-    assert!(!branch);
     assert!(index);
 }

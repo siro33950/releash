@@ -55,14 +55,23 @@ fn test_field_path_参照表面は不正な文字種の段を拒否する() {
 }
 
 #[test]
-fn test_field_path_参照表記を往復できる() {
-    for reference in ["root", "root.field", "root.outer.inner.leaf"] {
-        // Given / When
+fn test_field_path_参照をrootと各段に分けて元の表記に戻せる() {
+    // Given
+    for (reference, segments) in [
+        ("root", vec![]),
+        ("root.field", vec!["field"]),
+        ("root.outer.inner.leaf", vec!["outer", "inner", "leaf"]),
+        (
+            "root.one.two.three.four",
+            vec!["one", "two", "three", "four"],
+        ),
+    ] {
+        // When
         let (root, path) = FieldPath::from_reference(reference).unwrap();
-        let restored = path.to_reference(&root).unwrap();
-
         // Then
-        assert_eq!(restored, reference);
+        assert_eq!(root, "root");
+        assert_eq!(path.segments(), segments);
+        assert_eq!(path.to_reference(&root).unwrap(), reference);
     }
 }
 
@@ -75,15 +84,6 @@ fn test_field_path_空文字と空白と空の段を拒否する() {
         // Then
         assert!(result.is_err(), "{invalid:?} must be rejected");
     }
-}
-
-#[test]
-fn test_field_path_3段以上を保持できる() {
-    // Given / When
-    let (_, path) = FieldPath::from_reference("root.one.two.three.four").unwrap();
-
-    // Then
-    assert_eq!(path.segments(), ["one", "two", "three", "four"]);
 }
 
 #[test]

@@ -27,9 +27,14 @@ async fn test_読み取り接続_期限超過後も同じ接続でトランザ�
         .unwrap();
         worker_pool.run_worker(connection);
     });
+    let start = Instant::now();
+    let end = start + Duration::from_millis(250);
+    let clock = Arc::new(parking_lot::Mutex::new(start));
+    let deadline = Deadline::new(end);
     let context = OperationContext::default()
-        .with_deadline(Deadline::new(Instant::now() + Duration::from_millis(250)));
-    let (started, ready) = tokio::sync::oneshot::channel();
+        .with_deadline(deadline)
+        .with_test_clock(clock.clone());
+
     let expired = scope(
         context,
         pool.submit(move |connection| {
@@ -37,18 +42,11 @@ async fn test_読み取り接続_期限超過後も同じ接続でトランザ�
             transaction
                 .query_row("SELECT 1", [], |row| row.get::<_, i64>(0))
                 .unwrap();
-            started.send(()).unwrap();
-            std::thread::sleep(Duration::from_millis(300));
+            *clock.lock() = end;
             Ok(())
         }),
     );
-    tokio::pin!(expired);
-    tokio::select! {
-        result = &mut expired => panic!("read ended before its transaction started: {result:?}"),
-        result = ready => result.unwrap(),
-    }
     let error = expired.await.unwrap_err();
-
     // When
     let mut results = Vec::new();
     for _ in 0..3 {
@@ -170,14 +168,25 @@ pub async fn test_読み込みキュー_混雑と期限切れとreply喪失を�
     );
 }
 
+async fn wait_for_sqlite(mut observed: impl FnMut() -> bool, condition: &str) {
+    let start = Instant::now();
+    while !observed() {
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "waiting for {condition}, last observation=false"
+        );
+        tokio::task::yield_now().await;
+    }
+}
+
 #[tokio::test]
 pub async fn test_読み込み実行中_期限と取り消しでsqliteを止め接続を再利用できる() {
     use releashd::test_support::integration::platform::Deadline;
 
     use std::time::Duration;
-    use std::time::Instant;
     for expire in [false, true] {
         // Given
+        tokio::time::pause();
         let pool = ReaderPool::new();
         let worker_pool = pool.clone();
         let worker = std::thread::spawn(move || {
@@ -192,25 +201,54 @@ pub async fn test_読み込み実行中_期限と取り消しでsqliteを止め�
             )
         });
         let token = tokio_util::sync::CancellationToken::new();
-        let context = OperationContext::new(
-            expire.then(|| Deadline::new(Instant::now() + Duration::from_millis(30))),
-            Arc::new(token.clone()),
+        let start = tokio::time::Instant::now().into_std();
+        let clock = Arc::new(parking_lot::Mutex::new(start));
+        let end = start + Duration::from_millis(30);
+        let context =
+            OperationContext::new(expire.then(|| Deadline::new(end)), Arc::new(token.clone()))
+                .with_test_clock(clock.clone());
+        let (started, mut ready) = tokio::sync::oneshot::channel();
+        let query = releashd::test_support::integration::platform::scope(
+            context,
+            pool.submit(move |connection| {
+                let mut statement = connection
+                    .prepare(
+                        "WITH RECURSIVE numbers(n) AS (
+                            VALUES(0) UNION ALL SELECT n+1 FROM numbers WHERE n<1000000000
+                        ) SELECT n FROM numbers",
+                    )
+                    .map_err(|error| storage_unavailable(&error))?;
+                let mut rows = statement
+                    .query([])
+                    .map_err(|error| storage_unavailable(&error))?;
+                assert!(rows.next().unwrap().is_some());
+                started.send(()).unwrap();
+                while rows
+                    .next()
+                    .map_err(|error| storage_unavailable(&error))?
+                    .is_some()
+                {}
+                Ok(())
+            }),
         );
-        let (started, ready) = tokio::sync::oneshot::channel();
-        let query = releashd::test_support::integration::platform::scope(context, pool.submit(move |connection| {
-            let _ = started.send(());
-            connection.query_row("WITH RECURSIVE numbers(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM numbers WHERE n<1000000000) SELECT sum(n) FROM numbers", [], |row| row.get::<_, i64>(0)).map_err(|error| storage_unavailable(&error))
-        }));
         tokio::pin!(query);
         assert!(futures_util::poll!(&mut query).is_pending());
-        ready.await.unwrap();
+        wait_for_sqlite(
+            || ready.try_recv().is_ok(),
+            "recursive query returned its first row",
+        )
+        .await;
         // When
-        if !expire {
+        if expire {
+            *clock.lock() = end;
+            tokio::time::advance(Duration::from_millis(30)).await;
+        } else {
             token.cancel();
         }
+        tokio::time::resume();
         let error = tokio::time::timeout(Duration::from_secs(2), query)
             .await
-            .unwrap()
+            .expect("waiting for SQLite interruption after first row, query still pending")
             .unwrap_err();
         // Then
         assert_eq!(
@@ -224,7 +262,7 @@ pub async fn test_読み込み実行中_期限と取り消しでsqliteを止め�
         assert_eq!(
             tokio::time::timeout(Duration::from_secs(2), pool.submit(|_| Ok(42)))
                 .await
-                .unwrap()
+                .expect("waiting for a second query after interruption, reader still unavailable")
                 .unwrap(),
             42
         );
@@ -279,32 +317,33 @@ pub async fn test_読み込み取消_短い文の間で取り消しても次の�
 #[tokio::test]
 pub async fn test_reader_busy待ち_実際のdb競合で期限と取消を引き継ぐ() {
     for expire in [false, true] {
+        // Given
+        tokio::time::pause();
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("busy.db");
         let blocker = Connection::open(&path).unwrap();
         blocker
             .execute_batch("CREATE TABLE value(n); INSERT INTO value VALUES(1);")
             .unwrap();
-        let connection = releashd::test_support::integration::transport::open_reader(
-            &path,
-            std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
-        )
-        .unwrap();
+        let limiter = Arc::new(releashd::test_support::integration::platform::RetryLimiter::new());
+        let connection =
+            releashd::test_support::integration::transport::open_reader(&path, limiter.clone())
+                .unwrap();
         blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
         let pool = ReaderPool::new();
         let worker_pool = pool.clone();
         let worker = std::thread::spawn(move || worker_pool.run_worker(connection));
         let token = tokio_util::sync::CancellationToken::new();
-        let context = OperationContext::new(
-            expire.then(|| Deadline::new(Instant::now() + Duration::from_millis(100))),
-            Arc::new(token.clone()),
-        );
-        let (started, ready) = tokio::sync::oneshot::channel();
+        let start = tokio::time::Instant::now().into_std();
+        let clock = Arc::new(parking_lot::Mutex::new(start));
+        let end = start + Duration::from_millis(100);
+        let context =
+            OperationContext::new(expire.then(|| Deadline::new(end)), Arc::new(token.clone()))
+                .with_test_clock(clock.clone());
         let (finished, completion) = tokio::sync::oneshot::channel();
         let mut query = Box::pin(releashd::test_support::integration::platform::scope(
             context,
             pool.submit(move |connection| {
-                started.send(()).unwrap();
                 let result =
                     connection.query_row("SELECT n FROM value", [], |row| row.get::<_, i64>(0));
                 finished
@@ -318,15 +357,24 @@ pub async fn test_reader_busy待ち_実際のdb競合で期限と取消を引き
                 result.map_err(|error| storage_unavailable(&error))
             }),
         ));
-        tokio::select! { _ = ready => {}, result = &mut query => panic!("query ended early: {result:?}") }
-        tokio::time::sleep(Duration::from_millis(30)).await;
         assert!(futures_util::poll!(&mut query).is_pending());
-        if !expire {
+        wait_for_sqlite(
+            || limiter.test_retry_started(),
+            "SQLite busy handler started a retry",
+        )
+        .await;
+        // When
+        if expire {
+            *clock.lock() = end;
+            tokio::time::advance(Duration::from_millis(100)).await;
+        } else {
             token.cancel();
         }
+        tokio::time::resume();
+        // Then
         let error = tokio::time::timeout(Duration::from_secs(1), query)
             .await
-            .unwrap()
+            .expect("waiting for busy query to stop, retry started but query still pending")
             .unwrap_err();
         assert_eq!(
             error.connect_code(),
@@ -339,7 +387,7 @@ pub async fn test_reader_busy待ち_実際のdb競合で期限と取消を引き
         assert_eq!(
             tokio::time::timeout(Duration::from_secs(1), completion)
                 .await
-                .unwrap()
+                .expect("waiting for DatabaseBusy, query stopped but worker has not reported SQLite result")
                 .unwrap(),
             Some(rusqlite::ErrorCode::DatabaseBusy)
         );
@@ -349,11 +397,12 @@ pub async fn test_reader_busy待ち_実際のdb競合で期限と取消を引き
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 pub async fn test_読み込み資源期限_親が無期限でも長い期限でも二秒で待ちを終える() {
     // Given
     let pool = ReaderPool::new();
-    let start = Instant::now();
+    let start = tokio::time::Instant::now().into_std();
+    let clock = Arc::new(parking_lot::Mutex::new(start));
     let contexts = [
         OperationContext::default(),
         OperationContext::default().with_deadline(Deadline::new(start + Duration::from_secs(10))),
@@ -361,7 +410,7 @@ pub async fn test_読み込み資源期限_親が無期限でも長い期限で�
     let mut queries = Vec::new();
     for context in contexts {
         let mut query = Box::pin(releashd::test_support::integration::platform::scope(
-            context,
+            context.with_test_clock(clock.clone()),
             pool.submit(|_| -> Result<(), LocalEventQueryError> {
                 panic!("expired queued query must not run")
             }),
@@ -370,11 +419,18 @@ pub async fn test_読み込み資源期限_親が無期限でも長い期限で�
         queries.push(query);
     }
     // When
+    tokio::time::advance(Duration::from_millis(1999)).await;
+    for query in &mut queries {
+        assert!(futures_util::poll!(query.as_mut()).is_pending());
+    }
+    tokio::time::advance(Duration::from_millis(1)).await;
+    *clock.lock() = start + Duration::from_secs(2);
+    // Then
     for query in queries {
         assert_eq!(
             tokio::time::timeout(Duration::from_secs(4), query)
                 .await
-                .unwrap(),
+                .expect("waiting for queued read timeout, worker absent and result pending"),
             Err(LocalEventQueryError::Technical(
                 releashd::test_support::integration::platform::TechnicalFailure {
                     nature: releashd::test_support::integration::platform::TechnicalFailureNature::TimedOut,
@@ -383,9 +439,10 @@ pub async fn test_読み込み資源期限_親が無期限でも長い期限で�
             ))
         );
     }
-    // Then
-    assert!(start.elapsed() >= Duration::from_secs(2));
-    assert!(start.elapsed() < Duration::from_secs(4));
+    assert_eq!(
+        tokio::time::Instant::now().into_std() - start,
+        Duration::from_secs(2)
+    );
     let mut connection = releashd::test_support::integration::transport::configure_busy_handler(
         Connection::open_in_memory().unwrap(),
         std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
@@ -599,12 +656,15 @@ pub(crate) mod canonical_runtime_owner_snapshot_tests {
     }
 
     #[test]
-    pub fn app_data_gc_owner_snapshot_returns_one_bounded_lightweight_inventory() {
+    pub fn test_所有者一覧_上限と同数なら実行中のワークフローをすべて返す() {
+        // Given
         let connection = connection_with_active_workflow_owners(2);
 
+        // When
         let owners =
             canonical_runtime_owner_snapshot(&connection, 2).expect("complete owner snapshot");
 
+        // Then
         assert_eq!(owners.len(), 2);
         assert!(owners
             .iter()
@@ -657,7 +717,8 @@ pub(crate) mod canonical_runtime_owner_snapshot_tests {
     }
 
     #[test]
-    pub fn app_data_gc_owner_snapshot_lists_open_session_trees() {
+    pub fn test_所有者一覧_開いているセッションの作業場所を返す() {
+        // Given
         let connection = connection_with_node_events();
         insert_root(
             &connection,
@@ -674,9 +735,11 @@ pub(crate) mod canonical_runtime_owner_snapshot_tests {
             &session_attached("agent-session-1"),
         );
 
+        // When
         let owners =
             canonical_runtime_owner_snapshot(&connection, 8).expect("complete owner snapshot");
 
+        // Then
         assert_eq!(
             owners,
             vec![CanonicalRuntimeOwnerView::AgentSession {
@@ -687,9 +750,11 @@ pub(crate) mod canonical_runtime_owner_snapshot_tests {
     }
 
     #[test]
-    pub fn app_data_gc_owner_snapshot_limit_plus_one_fails_closed() {
+    pub fn test_所有者一覧_上限を一件超えたら一部を返さず失敗する() {
+        // Given
         let connection = connection_with_active_workflow_owners(2);
 
+        // When / Then
         assert_eq!(
             canonical_runtime_owner_snapshot(&connection, 1),
             Err(LocalEventQueryError::ResponseTooLarge)
@@ -697,7 +762,8 @@ pub(crate) mod canonical_runtime_owner_snapshot_tests {
     }
 
     #[test]
-    pub fn app_data_gc_owner_snapshot_applies_limit_after_closed_sessions_are_removed() {
+    pub fn test_所有者一覧_閉じたセッションを除いてから上限を判定する() {
+        // Given
         let connection = connection_with_active_workflow_owners(1);
         for session_id in ["closed-session-1", "closed-session-2"] {
             insert_root(
@@ -717,8 +783,10 @@ pub(crate) mod canonical_runtime_owner_snapshot_tests {
             );
         }
 
+        // When
         let owners = canonical_runtime_owner_snapshot(&connection, 1).unwrap();
 
+        // Then
         assert_eq!(owners.len(), 1);
         assert!(matches!(
             owners[0],

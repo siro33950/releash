@@ -39,12 +39,11 @@ final class WorkspaceFocusObserverTests: IntegrationTestCase {
         try await Task.sleep(for: .milliseconds(30))
       }
       // Then
-      let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-      while clicks < index + 1 && ContinuousClock.now < deadline {
-        try await Task.sleep(for: .milliseconds(20))
-      }
-      XCTAssertEqual(focused, expected)
-      XCTAssertEqual(clicks, index + 1)
+      let (count, focus) = try await eventually(
+        { (clicks, focused) }, timeout: .seconds(3),
+        until: { $0.0 >= index + 1 && $0.1 == expected })
+      XCTAssertEqual(focus, expected)
+      XCTAssertEqual(count, index + 1)
     }
   }
 
@@ -75,13 +74,12 @@ final class WorkspaceFocusObserverTests: IntegrationTestCase {
             context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
         NSApp.postEvent(event, atStart: false)
       }
-      let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-      while split.arrangedSubviews[0].frame.width == left && ContinuousClock.now < deadline {
-        try await Task.sleep(for: .milliseconds(20))
-      }
       // Then
-      XCTAssertGreaterThan((split.arrangedSubviews[0].frame.width - left) * offset, 0)
-      XCTAssertLessThan((split.arrangedSubviews[1].frame.width - right) * offset, 0)
+      let (leftWidth, rightWidth) = try await eventually(
+        { (split.arrangedSubviews[0].frame.width, split.arrangedSubviews[1].frame.width) },
+        timeout: .seconds(3), until: { $0.0 != left && $0.1 != right })
+      XCTAssertGreaterThan((leftWidth - left) * offset, 0)
+      XCTAssertLessThan((rightWidth - right) * offset, 0)
     }
   }
 
@@ -104,14 +102,9 @@ final class WorkspaceFocusObserverTests: IntegrationTestCase {
       try await Task.sleep(for: .milliseconds(30))
     }
     // Then
-    let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-    while model.filePanes.controller.selectedTab(inPane: pane)?.title != "first.rs"
-      && ContinuousClock.now < deadline
-    {
-      try await Task.sleep(for: .milliseconds(20))
-    }
-    XCTAssertEqual(model.filePanes.controller.selectedTab(inPane: pane)?.title, "first.rs")
-    XCTAssertTrue(model.filesFocused)
+    try await eventually(
+      { (model.filePanes.controller.selectedTab(inPane: pane)?.title, model.filesFocused) },
+      timeout: .seconds(3), until: { $0.0 == "first.rs" && $0.1 })
   }
 
 }

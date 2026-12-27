@@ -18,30 +18,44 @@ final class SettingsRepositoriesTests: IntegrationTestCase {
     let state = RepositorySettingsState(path: "/repo")
     let host = await ViewHarness(RepositorySettingsView(model: model, state: state))
     defer { host.close() }
-    try await eventuallyView(host) {
-      host.element("settings-notion-validate")?.enabled == false
-        && http.state.withLock { $0.subscriptions.contains { $0.target == "notion-config" } }
-    }
+    try await eventuallyView(
+      host,
+      reading: {
+        http.state.withLock { $0.subscriptions.map { (target: $0.target, args: $0.args) } }
+      },
+      until: { observed in
+        host.element("settings-notion-validate")?.enabled == false
+          && observed.contains(where: { $0.target == "notion-config" })
+      })
     // When
-    try await host.press("settings-notion-validate")
+    try await host.press("settings-notion-validate", enabled: false)
     var payload = Releash_Client_V1_StatePayload()
     payload.notionConfig.value.apiToken = "saved-token"
     payload.notionConfig.value.databaseID = "saved-database"
     try http.publish(payload, target: "notion-config", args: ["/repo"])
     // Then
-    try await eventuallyView(host) {
-      host.element("settings-notion-database")?.value == "saved-database"
-        && host.element("settings-notion-validate")?.enabled == true
-    }
-    XCTAssertTrue(http.requests("ValidateNotionConfig").isEmpty)
-    XCTAssertNil(state.validation)
-    XCTAssertNotNil(host.element("保存済みです。接続テストでpropertyを選択できます"))
-    XCTAssertNil(host.element("settings-notion-label-Status"))
+    try await eventuallyView(
+      host,
+      reading: {
+        (count: http.requests("ValidateNotionConfig").count, validation: state.validation)
+      },
+      until: {
+        observed in
+        host.element("settings-notion-database")?.value == "saved-database"
+          && host.element("settings-notion-validate")?.enabled == true
+          && observed.count == 0
+          && observed.validation == nil
+          && host.element("保存済みです。接続テストでpropertyを選択できます") != nil
+          && host.element("settings-notion-label-Status") == nil
+      })
     // When
     try await host.press("settings-notion-validate")
-    try await eventually { http.state.withLock { $0.pendingNotionValidation != nil } }
+    let (pending, validations) = try await eventually(
+      {
+        (http.state.withLock { $0.pendingNotionValidation }, http.requests("ValidateNotionConfig"))
+      }, until: { $0.0 != nil })
     let request = try Releash_Client_V1_ValidateNotionConfigRequest(
-      serializedBytes: XCTUnwrap(http.requests("ValidateNotionConfig").last?.message))
+      serializedBytes: XCTUnwrap(validations.last?.message))
     XCTAssertEqual(request.apiToken, "saved-token")
     XCTAssertEqual(request.databaseID, "saved-database")
     let result = Releash_Client_V1_ValidateNotionConfigResponse.with {
@@ -57,35 +71,46 @@ final class SettingsRepositoriesTests: IntegrationTestCase {
         },
       ]
     }
-    let completion = try XCTUnwrap(http.state.withLock { $0.pendingNotionValidation })
+    let completion = try XCTUnwrap(pending)
     completion(
       HTTPResponse(
         code: .ok, headers: ["content-type": ["application/proto"]],
         message: try result.serializedData(), trailers: [:], error: nil,
         tracingInfo: .init(httpStatus: 200)))
     // Then
-    try await eventuallyView(host) {
-      state.validation == result && state.saving.isEmpty
-        && host.element("settings-notion-label-Name")?.enabled == true
-        && host.element("settings-notion-label-Status")?.enabled == true
-    }
-    XCTAssertEqual(http.requests("ValidateNotionConfig").count, 1)
-    XCTAssertEqual(state.apiToken, request.apiToken)
-    XCTAssertEqual(state.databaseID, request.databaseID)
-    XCTAssertEqual(host.element("settings-notion-label-Name")?.role, kAXCheckBoxRole)
-    XCTAssertEqual(host.element("settings-notion-label-Status")?.role, kAXCheckBoxRole)
-    XCTAssertNotNil(host.element("接続に成功しました"))
+    try await eventuallyView(
+      host,
+      reading: {
+        (
+          count: http.requests("ValidateNotionConfig").count, notSaving: state.saving.isEmpty,
+          validation: state.validation, tokenMatches: state.apiToken == request.apiToken,
+          databaseID: state.databaseID
+        )
+      },
+      until: { observed in
+        observed.validation == result && observed.notSaving
+          && host.element("settings-notion-label-Name")?.enabled == true
+          && host.element("settings-notion-label-Status")?.enabled == true
+          && observed.count == 1
+          && observed.tokenMatches
+          && observed.databaseID == request.databaseID
+          && host.element("settings-notion-label-Name")?.role == kAXCheckBoxRole
+          && host.element("settings-notion-label-Status")?.role == kAXCheckBoxRole
+          && host.element("接続に成功しました") != nil
+      })
     // When
     payload.notionConfig.value.propertyMapping.title = "Name"
     try http.publish(payload, target: "notion-config", args: ["/repo"])
     // Then
-    try await eventuallyView(host) {
-      state.mapping.title == "Name"
-        && host.element("settings-notion-label-Name")?.enabled == true
-        && host.element("settings-notion-label-Status")?.enabled == true
-    }
-    XCTAssertEqual(state.validation, result)
-    XCTAssertNotNil(host.element("接続に成功しました"))
+    try await eventuallyView(
+      host, reading: { (title: state.mapping.title, validation: state.validation) },
+      until: { observed in
+        observed.title == "Name"
+          && host.element("settings-notion-label-Name")?.enabled == true
+          && host.element("settings-notion-label-Status")?.enabled == true
+          && observed.validation == result
+          && host.element("接続に成功しました") != nil
+      })
     await model.stop()
   }
 
@@ -101,10 +126,11 @@ final class SettingsRepositoriesTests: IntegrationTestCase {
     let host = await ViewHarness(RepositoriesSettingsView(model: model))
     defer { host.close() }
     // Then
-    try await eventuallyView(host) { host.element("/first") != nil }
-    XCTAssertNil(host.element("settings-base-branch"))
-    XCTAssertNotNil(host.element("/first"))
-    XCTAssertNotNil(host.element("/second"))
+    try await eventuallyView(host) {
+      host.element("/first") != nil
+        && host.element("settings-base-branch") == nil
+        && host.element("/second") != nil
+    }
     // When
     try await host.press("settings-repository-/second")
     // Then
@@ -143,21 +169,24 @@ final class SettingsRepositoriesTests: IntegrationTestCase {
     // Then
     XCTAssertTrue(http.requests("RemoveRepoPath").isEmpty)
     // When
-    try await eventually { !host.window.sheets.isEmpty }
+    try await eventually({ host.window.sheets }, until: { !$0.isEmpty })
     try await host.pressAlertButton("キャンセル")
     // Then
     XCTAssertTrue(http.requests("RemoveRepoPath").isEmpty)
     // When
-    try await eventually { host.window.sheets.isEmpty }
+    try await eventually({ host.window.sheets }, until: { $0.isEmpty })
     try await eventuallyView(host) {
       host.element("settings-remove-repository")?.actions.contains(kAXPressAction) == true
     }
     try await host.press("settings-remove-repository")
-    try await eventually { !host.window.sheets.isEmpty }
+    try await eventually({ host.window.sheets }, until: { !$0.isEmpty })
     try await host.pressAlertButton("削除")
     // Then
-    try await eventually { http.requests("RemoveRepoPath").count == 1 }
-    XCTAssertNotNil(host.element("/repo"))
+    try await eventuallyView(
+      host, reading: { http.requests("RemoveRepoPath").count },
+      until: { observed in
+        observed == 1 && host.element("/repo") != nil
+      })
     // When
     var payload = Releash_Client_V1_StatePayload()
     payload.workspaces.repositories.items = []
@@ -188,23 +217,27 @@ final class SettingsRepositoriesTests: IntegrationTestCase {
       XCTAssertTrue(titles.contains("自動（mainまたはmaster）"))
     }
     // Then
-    try await eventuallyView(host) {
-      model.failure == "SetReleashBase failed"
-        && host.element("settings-base-branch")?.value == "main"
-    }
+    try await eventuallyView(
+      host, reading: { model.failure },
+      until: { observed in
+        observed == "SetReleashBase failed"
+          && host.element("settings-base-branch")?.value == "main"
+      })
     // When
     http.state.withLock { $0.failedMethod = nil }
     model.failure = nil
     try await host.menu("settings-base-branch", selecting: "自動（mainまたはmaster）") { _ in }
-    try await eventually { http.requests("SetReleashBase").count == 2 }
+    try await eventually({ http.requests("SetReleashBase").count }, until: { $0 == 2 })
     var payload = Releash_Client_V1_StatePayload()
     payload.releashBase = .init()
     try http.publish(payload, target: "releash-base", args: ["/repo"])
     // Then
-    try await eventuallyView(host) {
-      host.element("settings-base-branch")?.value == "自動（mainまたはmaster）"
-        && model.failure == nil
-    }
+    try await eventuallyView(
+      host, reading: { model.failure },
+      until: { observed in
+        host.element("settings-base-branch")?.value == "自動（mainまたはmaster）"
+          && observed == nil
+      })
     await model.stop()
   }
 
@@ -236,8 +269,8 @@ final class SettingsRepositoriesTests: IntegrationTestCase {
     defer { host.close() }
     try await eventuallyView(host) {
       host.element("settings-notion-database")?.value == "saved-database"
+        && host.element("settings-notion-save") == nil
     }
-    XCTAssertNil(host.element("settings-notion-save"))
     // When
     try await host.press("settings-notion-validate")
     // Then
@@ -260,22 +293,33 @@ final class SettingsRepositoriesTests: IntegrationTestCase {
     http.state.withLock { $0.failedMethod = "SaveNotionConfig" }
     try await host.press("settings-notion-save")
     // Then
-    try await eventuallyView(host) {
-      model.failure == "SaveNotionConfig failed"
-        && host.element("settings-notion-database")?.value == "saved-database"
-        && host.element("settings-notion-save") == nil
+    func saveState() -> (
+      failure: String?, title: String?, label: String?, branchName: String?, branchPrefix: String?
+    ) {
+      let data: Data? = http.requests("SaveNotionConfig").last?.message
+      let mapping = data.flatMap {
+        try? Releash_Client_V1_SaveNotionConfigRequest(serializedBytes: $0)
+      }?.propertyMapping
+      return (
+        model.failure, mapping?.title, mapping?.labels.items.first?.name, mapping?.branchName,
+        mapping?.branchPrefix
+      )
     }
-    let saved = try Releash_Client_V1_SaveNotionConfigRequest(
-      serializedBytes: XCTUnwrap(http.requests("SaveNotionConfig").last?.message))
-    XCTAssertEqual(saved.propertyMapping.title, "Status")
-    XCTAssertEqual(saved.propertyMapping.labels.items.first?.name, "Status")
-    XCTAssertEqual(saved.propertyMapping.branchName, "Name")
-    XCTAssertEqual(saved.propertyMapping.branchPrefix, "feat/")
+    try await eventuallyView(
+      host, reading: saveState,
+      until: { observed in
+        guard observed.title == "Status", observed.label == "Status",
+          observed.branchName == "Name", observed.branchPrefix == "feat/"
+        else { return false }
+        return observed.failure == "SaveNotionConfig failed"
+          && host.element("settings-notion-database")?.value == "saved-database"
+          && host.element("settings-notion-save") == nil
+      })
     // When
     http.state.withLock { $0.failedMethod = nil }
     model.failure = nil
     try await host.press("settings-notion-delete")
-    try await eventually { http.requests("DeleteNotionConfig").count == 1 }
+    try await eventually({ http.requests("DeleteNotionConfig").count }, until: { $0 == 1 })
     var payload = Releash_Client_V1_StatePayload()
     payload.notionConfig = .init()
     try http.publish(payload, target: "notion-config", args: ["/repo"])
@@ -321,16 +365,23 @@ final class SettingsRepositoriesTests: IntegrationTestCase {
     try await host.press("General")
     try await host.press("Repositories")
     // Then
-    try await eventuallyView(host) {
-      host.element("settings-notion-database")?.value == "draft-database"
-        && host.element("接続に成功しました") != nil
-        && host.element("settings-notion-title")?.value == "Name (title)"
-    }
-    XCTAssertTrue(http.requests("SaveNotionConfig").isEmpty)
+    try await eventuallyView(
+      host, reading: { http.requests("SaveNotionConfig").count },
+      until: {
+        observed in
+        host.element("settings-notion-database")?.value == "draft-database"
+          && host.element("接続に成功しました") != nil
+          && host.element("settings-notion-title")?.value == "Name (title)"
+          && observed == 0
+      })
     try await host.press("settings-notion-save")
-    try await eventually { http.requests("SaveNotionConfig").count == 1 }
+    let recordedRequests = try await eventually(
+      { http.requests("SaveNotionConfig") },
+      until: {
+        $0.count == 1
+      })
     let request = try Releash_Client_V1_SaveNotionConfigRequest(
-      serializedBytes: XCTUnwrap(http.requests("SaveNotionConfig").last?.message))
+      serializedBytes: XCTUnwrap(recordedRequests.last?.message))
     XCTAssertEqual(request.repoPath, "/second")
     XCTAssertEqual(request.apiToken, "draft-token")
     XCTAssertEqual(request.databaseID, "draft-database")

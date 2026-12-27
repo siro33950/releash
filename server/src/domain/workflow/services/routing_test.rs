@@ -65,11 +65,11 @@ fn test_述語の辺_真理値と欠損と非boolean値から遷移を決める(
     use crate::domain::workflow::Predicate::{And, Or, Ref};
     // Given
     let reference = |name: &str| Ref(name.to_string());
-    for passed in [
-        None,
-        Some(WorkflowValue::Boolean(false)),
-        Some(WorkflowValue::Boolean(true)),
-        Some(WorkflowValue::String("true".into())),
+    for (passed, p) in [
+        (None, false),
+        (Some(WorkflowValue::Boolean(false)), false),
+        (Some(WorkflowValue::Boolean(true)), true),
+        (Some(WorkflowValue::String("true".into())), false),
     ] {
         for clean in [false, true] {
             for skipped in [false, true] {
@@ -81,10 +81,6 @@ fn test_述語の辺_真理値と欠損と非boolean値から遷移を決める(
                     fields.insert("passed".into(), value.clone());
                 }
                 let artifact = WorkflowValue::Object(fields);
-                let p = passed
-                    .as_ref()
-                    .and_then(WorkflowValue::as_bool)
-                    .unwrap_or(false);
                 for (on, expected) in [
                     (reference("passed"), p),
                     (
@@ -131,43 +127,22 @@ fn test_述語の辺_真理値と欠損と非boolean値から遷移を決める(
 #[test]
 fn test_述語の辺_多段objectの途中と末端の欠損は葉単位でfalseになる() {
     // Given
-    for artifact in [
-        WorkflowValue::empty_object(),
-        WorkflowValue::Object([("details".into(), WorkflowValue::empty_object())].into()),
-        WorkflowValue::Object([("details".into(), WorkflowValue::Boolean(false))].into()),
-        WorkflowValue::Object(
-            [(
-                "details".into(),
-                WorkflowValue::Object(
-                    [("passed".into(), WorkflowValue::Integer(1_i64.into()))].into(),
-                ),
-            )]
-            .into(),
-        ),
-        WorkflowValue::Object(
-            [(
-                "details".into(),
-                WorkflowValue::Object([("passed".into(), WorkflowValue::Boolean(true))].into()),
-            )]
-            .into(),
-        ),
+    use crate::domain::workflow::Predicate::{And, Or, Ref};
+    let details = |value| WorkflowValue::Object([("details".into(), value)].into());
+    let passed = |value| details(WorkflowValue::Object([("passed".into(), value)].into()));
+    for (artifact, valid) in [
+        (WorkflowValue::empty_object(), false),
+        (details(WorkflowValue::empty_object()), false),
+        (details(WorkflowValue::Boolean(false)), false),
+        (passed(WorkflowValue::Integer(1_i64.into())), false),
+        (passed(WorkflowValue::Boolean(true)), true),
     ] {
-        for operator in ["and", "or"] {
+        let refs = vec![Ref("details.passed".into()), Ref("ok".into())];
+        for (on, expected) in [(And(refs.clone()), valid), (Or(refs), true)] {
             let done = new_definition_id();
             let fix = new_definition_id();
             let rule = ResolvedRule::When {
-                on: {
-                    use crate::domain::workflow::Predicate;
-                    let refs = vec![
-                        Predicate::Ref("details.passed".into()),
-                        Predicate::Ref("ok".into()),
-                    ];
-                    if operator == "and" {
-                        Predicate::And(refs)
-                    } else {
-                        Predicate::Or(refs)
-                    }
-                },
+                on,
                 then: done.clone(),
                 next: fix.clone(),
             };
@@ -177,12 +152,6 @@ fn test_述語の辺_多段objectの途中と末端の欠損は葉単位でfalse
             // When
             let target = raw_target("judge", &[rule], Some(&artifact)).unwrap();
             // Then
-            let expected = operator == "or"
-                || artifact
-                    .get("details")
-                    .and_then(|details| details.get("passed"))
-                    .and_then(WorkflowValue::as_bool)
-                    == Some(true);
             assert_eq!(target.as_ref(), Some(if expected { &done } else { &fix }));
         }
     }
@@ -190,9 +159,7 @@ fn test_述語の辺_多段objectの途中と末端の欠損は葉単位でfalse
 
 pub(crate) mod routing_tests {
     use super::super::*;
-    use crate::domain::workflow::value_objects::{
-        CommandSpec, FanoutSpec, InputSourceRef, NodeKind, SequenceSpec,
-    };
+    use crate::domain::workflow::value_objects::{CommandSpec, FanoutSpec, NodeKind, SequenceSpec};
     use crate::domain::workflow::WorkflowValue;
 
     fn command_node(name: &str) -> NodeDefinition {
@@ -259,7 +226,7 @@ pub(crate) mod routing_tests {
         artifact: Option<&WorkflowValue>,
     ) -> Option<String> {
         let resolved = workflow.load(&mut super::new_definition_id).unwrap();
-        let sequence = resolved.entry_node()?.sequence()?;
+        let sequence = resolved.entry_node().unwrap().sequence().unwrap();
         let id = super::definition_id(&resolved, name);
         match route_in_scope(&resolved, sequence, &id, artifact, &HashMap::new()) {
             Ok(RouteDecision::TransitionTo(target)) => {
@@ -270,225 +237,152 @@ pub(crate) mod routing_tests {
         }
     }
 
-    fn nested_schema(field: &str, schema: SchemaDef, required: bool) -> SchemaDef {
-        SchemaDef::Object {
-            properties: BTreeMap::from([(
-                "outer".to_string(),
-                SchemaDef::Object {
-                    properties: BTreeMap::from([(field.to_string(), schema)]),
-                    required: if required {
-                        BTreeSet::from([field.to_string()])
-                    } else {
-                        BTreeSet::new()
-                    },
-                },
-            )]),
-            required: BTreeSet::new(),
+    fn routing_schema(parent: Option<&str>, key: &str, schema: SchemaDef) -> SchemaDef {
+        let object = SchemaDef::Object {
+            properties: BTreeMap::from([(key.into(), schema)]),
+            required: BTreeSet::from([key.into()]),
+        };
+        match parent {
+            Some(name) => SchemaDef::Object {
+                properties: BTreeMap::from([(name.into(), object)]),
+                required: BTreeSet::new(),
+            },
+            None => object,
+        }
+    }
+
+    fn routing_artifact(parent: Option<&str>, key: &str, value: WorkflowValue) -> WorkflowValue {
+        let object = WorkflowValue::Object([(key.into(), value)].into());
+        match parent {
+            Some(name) => WorkflowValue::Object([(name.into(), object)].into()),
+            None => object,
         }
     }
 
     #[test]
-    fn test_when_空白入り1段propertyをrequired_booleanとして分岐する() {
+    fn test_when_空白を含む名前と任意の中間段を経て必須の真理値で分岐する() {
         // Given
-        let mut work = command_node("work");
-        work.artifact = Some("result".to_string());
-        let mut wf = workflow(vec![
-            sequence_node(
-                "main",
-                vec![
-                    entry_with_rules(
-                        "work",
-                        vec![Rule::When {
-                            on: crate::domain::workflow::Predicate::Ref("legacy flag".to_string()),
-                            then: "yes".to_string(),
-                            next: "no".to_string(),
-                        }],
-                    ),
-                    ChildEntry::reference("yes"),
-                    ChildEntry::reference("no"),
-                ],
-            ),
-            work,
-            command_node("yes"),
-            command_node("no"),
-        ]);
-        wf.schemas.insert(
-            "result".to_string(),
-            SchemaDef::Object {
-                properties: BTreeMap::from([("legacy flag".to_string(), SchemaDef::Boolean)]),
-                required: BTreeSet::from(["legacy flag".to_string()]),
-            },
-        );
-
-        // When
-        let errors = validate_rules(&wf);
-        let when_true = route_from(
-            &wf,
-            "work",
-            Some(&WorkflowValue::Object(
-                [("legacy flag".into(), WorkflowValue::Boolean(true))].into(),
-            )),
-        );
-        let when_false = route_from(
-            &wf,
-            "work",
-            Some(&WorkflowValue::Object(
-                [("legacy flag".into(), WorkflowValue::Boolean(false))].into(),
-            )),
-        );
-
-        // Then
-        assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(when_true, Some("yes".to_string()));
-        assert_eq!(when_false, Some("no".to_string()));
+        for (field, parent, key) in [
+            ("legacy flag", None, "legacy flag"),
+            ("legacy flag.enabled", Some("legacy flag"), "enabled"),
+            ("outer.flag", Some("outer"), "flag"),
+        ] {
+            let mut work = command_node("work");
+            work.artifact = Some("result".to_string());
+            let mut wf = workflow(vec![
+                sequence_node(
+                    "main",
+                    vec![
+                        entry_with_rules(
+                            "work",
+                            vec![Rule::When {
+                                on: crate::domain::workflow::Predicate::Ref(field.to_string()),
+                                then: "yes".to_string(),
+                                next: "no".to_string(),
+                            }],
+                        ),
+                        ChildEntry::reference("yes"),
+                        ChildEntry::reference("no"),
+                    ],
+                ),
+                work,
+                command_node("yes"),
+                command_node("no"),
+            ]);
+            wf.schemas.insert(
+                "result".into(),
+                routing_schema(parent, key, SchemaDef::Boolean),
+            );
+            // When
+            let errors = validate_rules(&wf);
+            // Then
+            assert!(errors.is_empty(), "{field}: {errors:?}");
+            for (value, target) in [(true, "yes"), (false, "no")] {
+                let artifact = routing_artifact(parent, key, WorkflowValue::Boolean(value));
+                assert_eq!(
+                    route_from(&wf, "work", Some(&artifact)).as_deref(),
+                    Some(target),
+                    "{field}"
+                );
+            }
+        }
     }
 
     #[test]
-    fn test_switch_空白入り1段propertyをrequired_string_enumとして分岐する() {
+    fn test_switch_一段と多段の必須列挙値で分岐し未網羅の値を報告する() {
         // Given
-        let mut work = command_node("work");
-        work.artifact = Some("result".to_string());
-        let mut wf = workflow(vec![
-            sequence_node(
-                "main",
-                vec![
-                    entry_with_rules(
-                        "work",
-                        vec![Rule::Switch {
-                            on: "legacy kind".to_string(),
-                            cases: BTreeMap::from([
-                                ("A".to_string(), "a".to_string()),
-                                ("B".to_string(), "b".to_string()),
-                            ]),
-                            next: Some("failed".to_string()),
-                        }],
-                    ),
-                    ChildEntry::reference("a"),
-                    ChildEntry::reference("b"),
-                    ChildEntry::reference("failed"),
-                ],
-            ),
-            work,
-            command_node("a"),
-            command_node("b"),
-            command_node("failed"),
-        ]);
-        wf.schemas.insert(
-            "result".to_string(),
-            SchemaDef::Object {
-                properties: BTreeMap::from([(
-                    "legacy kind".to_string(),
-                    SchemaDef::String {
-                        r#enum: Some(vec!["A".to_string(), "B".to_string()]),
-                    },
-                )]),
-                required: BTreeSet::from(["legacy kind".to_string()]),
-            },
-        );
+        for (field, parent, key) in [
+            ("legacy kind", None, "legacy kind"),
+            ("outer.verdict", Some("outer"), "verdict"),
+        ] {
+            let mut work = command_node("work");
+            work.artifact = Some("result".to_string());
+            let mut wf = workflow(vec![
+                sequence_node(
+                    "main",
+                    vec![
+                        entry_with_rules(
+                            "work",
+                            vec![Rule::Switch {
+                                on: field.to_string(),
+                                cases: BTreeMap::from([
+                                    ("A".to_string(), "a".to_string()),
+                                    ("B".to_string(), "b".to_string()),
+                                ]),
+                                next: Some("failed".to_string()),
+                            }],
+                        ),
+                        ChildEntry::reference("a"),
+                        ChildEntry::reference("b"),
+                        ChildEntry::reference("failed"),
+                    ],
+                ),
+                work,
+                command_node("a"),
+                command_node("b"),
+                command_node("failed"),
+            ]);
+            let kind = SchemaDef::String {
+                r#enum: Some(vec!["A".into(), "B".into()]),
+            };
+            wf.schemas
+                .insert("result".into(), routing_schema(parent, key, kind));
+            // When
+            let errors = validate_rules(&wf);
+            let artifact = routing_artifact(parent, key, WorkflowValue::String("B".into()));
+            let decision = route_from(&wf, "work", Some(&artifact));
+            // Then
+            assert!(errors.is_empty(), "{errors:?}");
+            assert_eq!(decision, Some("b".to_string()));
 
-        // When
-        let errors = validate_rules(&wf);
-        let decision = route_from(
-            &wf,
-            "work",
-            Some(&WorkflowValue::Object(
-                [("legacy kind".into(), WorkflowValue::String("B".into()))].into(),
-            )),
-        );
+            // When
+            let NodeKind::Sequence(sequence) = &mut wf.nodes[0].kind else {
+                unreachable!();
+            };
+            let Rule::Switch {
+                cases,
+                next: switch_next,
+                ..
+            } = sequence.children[0]
+                .rules
+                .as_mut()
+                .unwrap()
+                .first_mut()
+                .unwrap()
+            else {
+                unreachable!();
+            };
+            cases.remove("B");
+            *switch_next = None;
+            let errors = validate_rules(&wf);
 
-        // Then
-        assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(decision, Some("b".to_string()));
-
-        // When
-        let NodeKind::Sequence(sequence) = &mut wf.nodes[0].kind else {
-            unreachable!();
-        };
-        let Rule::Switch {
-            cases,
-            next: switch_next,
-            ..
-        } = sequence.children[0]
-            .rules
-            .as_mut()
-            .unwrap()
-            .first_mut()
-            .unwrap()
-        else {
-            unreachable!();
-        };
-        cases.remove("B");
-        *switch_next = None;
-        let errors = validate_rules(&wf);
-
-        // Then
-        assert!(errors.iter().any(|error| matches!(
-            error,
-            RoutingValidationError::SwitchMissingCases { missing, .. }
-                if missing == &vec!["B".to_string()]
-        )));
-    }
-
-    #[test]
-    fn test_when_空白入り中間段を経由してrequired_booleanを解決する() {
-        // Given
-        let mut work = command_node("work");
-        work.artifact = Some("result".to_string());
-        let mut wf = workflow(vec![
-            sequence_node(
-                "main",
-                vec![
-                    entry_with_rules(
-                        "work",
-                        vec![Rule::When {
-                            on: crate::domain::workflow::Predicate::Ref(
-                                "legacy flag.enabled".to_string(),
-                            ),
-                            then: "yes".to_string(),
-                            next: "no".to_string(),
-                        }],
-                    ),
-                    ChildEntry::reference("yes"),
-                    ChildEntry::reference("no"),
-                ],
-            ),
-            work,
-            command_node("yes"),
-            command_node("no"),
-        ]);
-        wf.schemas.insert(
-            "result".to_string(),
-            SchemaDef::Object {
-                properties: BTreeMap::from([(
-                    "legacy flag".to_string(),
-                    SchemaDef::Object {
-                        properties: BTreeMap::from([("enabled".to_string(), SchemaDef::Boolean)]),
-                        required: BTreeSet::from(["enabled".to_string()]),
-                    },
-                )]),
-                required: BTreeSet::new(),
-            },
-        );
-
-        // When
-        let errors = validate_rules(&wf);
-        let decision = route_from(
-            &wf,
-            "work",
-            Some(&WorkflowValue::Object(
-                [(
-                    "legacy flag".into(),
-                    WorkflowValue::Object(
-                        [("enabled".into(), WorkflowValue::Boolean(true))].into(),
-                    ),
-                )]
-                .into(),
-            )),
-        );
-
-        // Then
-        assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(decision, Some("yes".to_string()));
+            // Then
+            assert!(errors.iter().any(|error| matches!(
+                error,
+                RoutingValidationError::SwitchMissingCases { missing, .. }
+                    if missing == &vec!["B".to_string()]
+            )));
+        }
     }
 
     #[test]
@@ -505,158 +399,6 @@ pub(crate) mod routing_tests {
             // Then
             assert!(result.is_err(), "{field:?} must be rejected");
         }
-    }
-
-    #[test]
-    fn test_when多段参照_中間段がoptionalでもrequired_booleanで分岐する() {
-        // Given
-        let mut work = command_node("work");
-        work.artifact = Some("result".to_string());
-        let mut wf = workflow(vec![
-            sequence_node(
-                "main",
-                vec![
-                    entry_with_rules(
-                        "work",
-                        vec![Rule::When {
-                            on: crate::domain::workflow::Predicate::Ref("outer.flag".to_string()),
-                            then: "yes".to_string(),
-                            next: "no".to_string(),
-                        }],
-                    ),
-                    ChildEntry::reference("yes"),
-                    ChildEntry::reference("no"),
-                ],
-            ),
-            work,
-            command_node("yes"),
-            command_node("no"),
-        ]);
-        wf.schemas.insert(
-            "result".to_string(),
-            nested_schema("flag", SchemaDef::Boolean, true),
-        );
-
-        // When
-        let errors = validate_rules(&wf);
-        let when_true = route_from(
-            &wf,
-            "work",
-            Some(&WorkflowValue::Object(
-                [(
-                    "outer".into(),
-                    WorkflowValue::Object([("flag".into(), WorkflowValue::Boolean(true))].into()),
-                )]
-                .into(),
-            )),
-        );
-        let when_false = route_from(
-            &wf,
-            "work",
-            Some(&WorkflowValue::Object(
-                [(
-                    "outer".into(),
-                    WorkflowValue::Object([("flag".into(), WorkflowValue::Boolean(false))].into()),
-                )]
-                .into(),
-            )),
-        );
-
-        // Then
-        assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(when_true, Some("yes".to_string()));
-        assert_eq!(when_false, Some("no".to_string()));
-    }
-
-    #[test]
-    fn test_switch多段参照_required_string_enumで分岐し網羅性を検査する() {
-        // Given
-        let mut work = command_node("work");
-        work.artifact = Some("result".to_string());
-        let cases = BTreeMap::from([
-            ("A".to_string(), "a".to_string()),
-            ("B".to_string(), "b".to_string()),
-        ]);
-        let mut wf = workflow(vec![
-            sequence_node(
-                "main",
-                vec![
-                    entry_with_rules(
-                        "work",
-                        vec![Rule::Switch {
-                            on: "outer.verdict".to_string(),
-                            cases,
-                            next: Some("failed".to_string()),
-                        }],
-                    ),
-                    ChildEntry::reference("a"),
-                    ChildEntry::reference("b"),
-                    ChildEntry::reference("failed"),
-                ],
-            ),
-            work,
-            command_node("a"),
-            command_node("b"),
-            command_node("failed"),
-        ]);
-        wf.schemas.insert(
-            "result".to_string(),
-            nested_schema(
-                "verdict",
-                SchemaDef::String {
-                    r#enum: Some(vec!["A".to_string(), "B".to_string()]),
-                },
-                true,
-            ),
-        );
-
-        // When
-        let errors = validate_rules(&wf);
-        let decision = route_from(
-            &wf,
-            "work",
-            Some(&WorkflowValue::Object(
-                [(
-                    "outer".into(),
-                    WorkflowValue::Object(
-                        [("verdict".into(), WorkflowValue::String("B".into()))].into(),
-                    ),
-                )]
-                .into(),
-            )),
-        );
-
-        // Then
-        assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(decision, Some("b".to_string()));
-
-        // When
-        let NodeKind::Sequence(sequence) = &mut wf.nodes[0].kind else {
-            unreachable!();
-        };
-        let Rule::Switch {
-            cases,
-            next: switch_next,
-            ..
-        } = sequence.children[0]
-            .rules
-            .as_mut()
-            .unwrap()
-            .first_mut()
-            .unwrap()
-        else {
-            unreachable!();
-        };
-        cases.remove("B");
-        *switch_next = None;
-        let errors = validate_rules(&wf);
-
-        // Then
-        assert!(errors.iter().any(|error| matches!(
-            error,
-            RoutingValidationError::SwitchMissingCases { missing, .. }
-                if missing == &vec!["B".to_string()]
-        )));
     }
 
     #[test]
@@ -794,12 +536,6 @@ pub(crate) mod routing_tests {
             Some("target_only".to_string())
         );
         assert_eq!(route_from(&wf, "target_only", None), None);
-    }
-
-    #[test]
-    fn test_単独実行_rootがleafなら完了する() {
-        let wf = workflow(vec![command_node("main")]);
-        assert_eq!(route_from(&wf, "main", None), None);
     }
 
     #[test]
@@ -990,15 +726,5 @@ pub(crate) mod routing_tests {
         assert!(unreachable.contains(&"orphan_child".to_string()));
         assert!(unreachable.contains(&"unreferenced".to_string()));
         assert!(!unreachable.contains(&"first".to_string()));
-    }
-
-    #[test]
-    fn test_パラメータ配線_供給元参照のroot分解() {
-        let source = InputSourceRef::new("collect_inputs.spec_dir");
-        assert_eq!(source.root(), "collect_inputs");
-        assert_eq!(
-            source.raw().split_once('.').map(|(_, field)| field),
-            Some("spec_dir")
-        );
     }
 }

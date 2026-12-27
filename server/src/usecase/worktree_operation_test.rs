@@ -47,8 +47,8 @@ async fn test_worktree削除_lease解放中も一覧を読め排他終了で対�
             self.releasing.notify_one();
             self.released
                 .lock()
-                .recv_timeout(std::time::Duration::from_secs(5))
-                .unwrap();
+                .recv()
+                .expect("lease解放を確認する側が終了した");
         }
     }
     struct Backend(
@@ -91,11 +91,21 @@ async fn test_worktree削除_lease解放中も一覧を読め排他終了で対�
         })
         .unwrap();
     // When
-    let task = tokio::task::spawn_blocking(move || drop(guard));
+    let mut task = tokio::task::spawn_blocking(move || drop(guard));
     for _ in 0..2 {
-        tokio::time::timeout(std::time::Duration::from_secs(5), releasing.notified())
-            .await
-            .unwrap();
+        tokio::select! {
+            _ = releasing.notified() => {},
+            result = &mut task => panic!("lease解放の通知前に終了した: {result:?}"),
+        }
+        {
+            let slots = operations
+                .worktrees
+                .try_lock()
+                .expect("lease解放中に一覧がロックされている");
+            for slot in slots.values().filter_map(Weak::upgrade) {
+                assert!(slot.state.try_lock().is_some());
+            }
+        }
         // Then
         assert_eq!(deleting(&operations), vec!["/worktree"]);
         assert!(operations.mutate("/worktree").is_err());
@@ -129,16 +139,17 @@ async fn test_worktree削除待ち_取り消しで予約を解放する() {
     assert!(operations.delete("/worktree").await.is_ok());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_worktree削除待ち_期限切れで全対象の予約を解放する() {
     use crate::common::operation_context::{Deadline, OperationContext, OperationStopped};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     // Given
     let operations = WorktreeOperations::default();
     let mutation = operations.mutate("/worktree").unwrap();
     let identities = ["/worktree".to_string(), "/other".to_string()];
-    let context = OperationContext::default()
-        .with_deadline(Deadline::new(Instant::now() + Duration::from_millis(100)));
+    let context = OperationContext::default().with_deadline(Deadline::new(
+        tokio::time::Instant::now().into_std() + Duration::from_millis(100),
+    ));
     let deletion =
         crate::common::operation_context::wait(&context, operations.delete_many(&identities));
     tokio::pin!(deletion);
@@ -149,7 +160,7 @@ async fn test_worktree削除待ち_期限切れで全対象の予約を解放す
     // When
     let result = tokio::time::timeout(Duration::from_secs(2), deletion)
         .await
-        .unwrap();
+        .expect("timed out waiting for deletion");
     // Then
     assert!(matches!(result, Err(OperationStopped::Expired)));
     for identity in &identities {

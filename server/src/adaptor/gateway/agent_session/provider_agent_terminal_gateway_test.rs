@@ -149,7 +149,7 @@ fn test_指示入力_書き込み失敗をgatewayのエラーとして返す() {
 }
 
 #[test]
-fn test_provider_agent_terminal_spawn_error_残る分類とpayloadを保持する() {
+fn test_terminal失敗_設定と操作の分類と技術的失敗の性質と本文を保持する() {
     let cases = [
         (
             crate::usecase::terminal_surface::error::UsecaseError::AppConfig(
@@ -220,6 +220,27 @@ fn test_provider_agent_terminal_spawn_error_残る分類とpayloadを保持す�
 
     for (source, expected) in cases {
         assert_eq!(super::map_terminal_error(source), expected);
+    }
+    use crate::domain::failure::{TechnicalFailure, TechnicalFailureNature};
+    use crate::usecase::terminal_surface::error::UsecaseError;
+    for nature in [
+        TechnicalFailureNature::Transient,
+        TechnicalFailureNature::TimedOut,
+        TechnicalFailureNature::Cancelled,
+        TechnicalFailureNature::Other,
+    ] {
+        // Given
+        let failure = TechnicalFailure {
+            nature,
+            message: "terminal failure".into(),
+        };
+        // When
+        let mapped = super::map_terminal_error(UsecaseError::Technical(failure.clone()));
+        // Then
+        assert_eq!(
+            mapped,
+            ProviderAgentTerminalGatewayError::Technical(failure)
+        );
     }
 }
 
@@ -295,35 +316,6 @@ fn test_provider_agent_terminal_exit_code_終了済みsurfaceのexit_codeを返�
         application.exited_session_owners(),
         vec![(1, owner.clone(), Some(137))]
     );
-}
-
-#[test]
-fn test_terminal失敗_全ての性質とメッセージを操作と起動で保持する() {
-    use crate::domain::failure::{TechnicalFailure, TechnicalFailureNature};
-    use crate::usecase::terminal_surface::error::UsecaseError;
-    for nature in [
-        TechnicalFailureNature::Transient,
-        TechnicalFailureNature::TimedOut,
-        TechnicalFailureNature::Cancelled,
-        TechnicalFailureNature::Other,
-    ] {
-        // Given
-        let failure = TechnicalFailure {
-            nature,
-            message: "terminal failure".into(),
-        };
-        // When
-        let operation = super::map_terminal_error(UsecaseError::Technical(failure.clone()));
-        let spawn = super::map_terminal_error(UsecaseError::Technical(failure.clone()));
-        // Then
-        assert_eq!(
-            operation,
-            crate::domain::agent_session::ProviderAgentTerminalGatewayError::Technical(
-                failure.clone()
-            )
-        );
-        assert_eq!(spawn, ProviderAgentTerminalGatewayError::Technical(failure));
-    }
 }
 
 #[test]

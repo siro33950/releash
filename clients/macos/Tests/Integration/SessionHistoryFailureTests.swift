@@ -37,17 +37,20 @@ final class SessionHistoryFailureTests: IntegrationTestCase {
     }
     let model = try await testModel(http)
     model.selectWorktree("/repo")
-    try await eventually { model.layoutLoaded }
+    try await eventually({ model.layoutLoaded }, until: { $0 })
     model.panes.openSession(id: "existing", nodeID: "existing-node", title: "Existing session")
     model.panes.openNode(.command, id: "command", title: "Command")
     let layout = model.panes.layoutInput
     let host = await ViewHarness(RootListView(model: model, path: "/repo"))
     defer { host.close() }
     try await host.menu("More", selection: ["History…"])
-    try await eventually {
-      !host.window.sheets.isEmpty
-        && http.state.withLock { $0.subscriptions.contains { $0.target == "archived-history" } }
-    }
+    try await eventually(
+      {
+        (
+          host.window.sheets,
+          http.state.withLock { $0.subscriptions.contains { $0.target == "archived-history" } }
+        )
+      }, until: { !$0.0.isEmpty && $0.1 })
     let sheet = try XCTUnwrap(host.window.sheets.first)
     var payload = Releash_Client_V1_StatePayload()
     payload.archivedHistory.items = [
@@ -73,28 +76,34 @@ final class SessionHistoryFailureTests: IntegrationTestCase {
     try await perform(action, in: host)
 
     // Then
-    try await eventuallyView(host) { host.texts().contains { $0.contains("\(method) failed") } }
-    XCTAssertEqual(http.requests(method).count, 1)
-    XCTAssertTrue(host.window.sheets.contains { $0 === sheet })
-    XCTAssertEqual(model.panes.layoutInput, layout)
-    XCTAssertNotNil(host.element(row))
+    try await eventuallyView(
+      host, reading: { (count: http.requests(method).count, layout: model.panes.layoutInput) },
+      until: { observed in
+        host.texts().contains { $0.contains("\(method) failed") }
+          && observed.count == 1
+          && host.window.sheets.contains { $0 === sheet }
+          && observed.layout == layout
+          && host.element(row) != nil
+      })
 
     // When
     http.state.withLock { $0.failedMethod = nil }
     try await perform(action, in: host)
 
     // Then
-    try await eventually { http.requests(method).count == 2 }
+    try await eventually({ http.requests(method).count }, until: { $0 == 2 })
     if method == "DeleteAgentSession" {
       payload.archivedHistory.items.removeFirst()
       try http.publish(payload, target: "archived-history")
-      try await eventuallyView(host) {
-        host.element(row) == nil && !host.texts().contains { $0.contains("\(method) failed") }
-      }
-      XCTAssertTrue(host.window.sheets.contains { $0 === sheet })
-      XCTAssertEqual(model.panes.layoutInput, layout)
+      try await eventuallyView(
+        host, reading: { model.panes.layoutInput },
+        until: { observed in
+          host.element(row) == nil && !host.texts().contains { $0.contains("\(method) failed") }
+            && host.window.sheets.contains { $0 === sheet }
+            && observed == layout
+        })
     } else {
-      try await eventually { host.window.sheets.isEmpty }
+      try await eventually({ host.window.sheets }, until: { $0.isEmpty })
       if method != "ResumeAgentSessionHistoryCandidate" {
         XCTAssertEqual(model.panes.layoutInput, layout)
       }
@@ -114,7 +123,7 @@ final class SessionHistoryFailureTests: IntegrationTestCase {
       let content = try XCTUnwrap(alert.contentView)
       let button = try XCTUnwrap(buttons(content).first { $0.title == "削除" })
       button.performClick(nil)
-      try await eventually { history.attachedSheet == nil }
+      try await eventually({ history.attachedSheet }, until: { $0 == nil })
       await host.refresh()
     }
   }

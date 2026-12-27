@@ -31,10 +31,6 @@ impl From<crate::adaptor::controller::terminal_surface::TerminalCommandError>
     }
 }
 
-#[cfg(test)]
-#[path = "errors_test.rs"]
-mod errors_tests;
-
 #[derive(Debug)]
 pub struct CommandFailure {
     pub(crate) kind: connectrpc::ErrorCode,
@@ -82,3 +78,7 @@ impl From<wire::CommandError> for CommandFailure {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "errors_test.rs"]
+mod errors_tests;

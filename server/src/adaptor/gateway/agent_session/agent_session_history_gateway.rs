@@ -352,3 +352,7 @@ fn claude_project_directory(worktree_path: &str) -> String {
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "agent_session_history_gateway_test.rs"]
+mod agent_session_history_gateway_tests;

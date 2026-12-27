@@ -127,3 +127,7 @@ struct ProviderPayload {
     #[serde(default)]
     tool_name: Option<String>,
 }
+
+#[cfg(test)]
+#[path = "payload_test.rs"]
+mod payload_tests;

@@ -814,8 +814,9 @@ mod memory_tests {
         assert!(lifecycle_events.events.lock().unwrap().is_empty());
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     pub async fn test_agent_session_launch_hookwarning保存完了を待たずpty起動済みsessionを返す() {
+        // Given
         let seed = AgentSession::create(
             "seed",
             WorkspaceIdentity::new("/seed"),
@@ -843,36 +844,27 @@ mod memory_tests {
             Arc::new(RecordingTerminal::default()),
             hook_health.clone(),
         );
-        let mut launch = tokio::spawn(async move {
-            usecase
-                .launch_standalone(AgentSessionLaunchRequest {
-                    pane: None,
-                    workspace: WorkspaceIdentity::new("/repo"),
-                    worktree_path: "/repo/worktree".to_string(),
-                    provider: ProviderKind::Codex,
-                    rows: 24,
-                    cols: 80,
-                    caller_request_id: "launch-hook-warning".to_string(),
-                })
-                .await
+        // When
+        let launch = usecase.launch_standalone(AgentSessionLaunchRequest {
+            pane: None,
+            workspace: WorkspaceIdentity::new("/repo"),
+            worktree_path: "/repo/worktree".to_string(),
+            provider: ProviderKind::Codex,
+            rows: 24,
+            cols: 80,
+            caller_request_id: "launch-hook-warning".to_string(),
         });
-
+        let launched = tokio::time::timeout(Duration::from_secs(1), launch)
+            .await
+            .expect("警告の保存を解放する前に起動結果が返らない")
+            .unwrap();
+        // Then
+        assert_eq!(launched.session().provider(), ProviderKind::Codex);
         tokio::time::timeout(Duration::from_secs(1), barrier.started.notified())
             .await
-            .unwrap();
-        let returned_before_warning_save =
-            tokio::time::timeout(Duration::from_millis(100), &mut launch)
-                .await
-                .is_ok();
+            .expect("起動成功後も警告の保存が始まらない");
         barrier.release.notify_one();
-        if !returned_before_warning_save {
-            launch.await.unwrap().unwrap();
-        }
-        tokio::time::timeout(Duration::from_secs(1), barrier.completed.notified())
-            .await
-            .unwrap();
-
-        assert!(returned_before_warning_save);
+        usecase.wait_for_background_tasks().await.unwrap();
         assert_eq!(hook_health.warnings().await.unwrap().len(), 1);
     }
 
@@ -924,7 +916,7 @@ mod memory_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    pub async fn test_agent_session_launch_同一request_idの並行呼び出しはsessionを一度だけ作成し同じ結果を返す(
+    pub async fn test_agent_session_launch_同一request_idの並行呼び出しはsessionを一度だけ作成し同じ結果を返す(// Given
     ) {
         let seed = AgentSession::create(
             "seed",
@@ -937,7 +929,7 @@ mod memory_tests {
         .unwrap();
         let repository = Arc::new(FailingSaveRepository::new(seed));
         *repository.stored.lock().unwrap() = None;
-        let (entered_sender, entered_receiver) = mpsc::channel();
+        let (entered_sender, entered_receiver) = tokio::sync::oneshot::channel();
         let (release_sender, release_receiver) = mpsc::channel();
         let terminal = Arc::new(BlockingLaunchTerminal {
             presence: Mutex::new(ManagedPtyPresence::ConfirmedAbsent),
@@ -980,22 +972,24 @@ mod memory_tests {
             std::sync::Arc::new(crate::usecase::workflow::test_helpers::TestWorkflowServices),
         ));
 
-        let first = tokio::spawn(
+        // When
+        let mut first = tokio::spawn(
             Arc::clone(&usecase)
                 .launch_standalone_idempotent(idempotent_launch_request("request-dup")),
         );
-        entered_receiver
-            .recv_timeout(Duration::from_secs(1))
-            .unwrap();
-        let second = tokio::spawn(
-            Arc::clone(&usecase)
-                .launch_standalone_idempotent(idempotent_launch_request("request-dup")),
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::select! {
+            result = &mut first => panic!("PTY起動前に要求が終了した: {result:?}"),
+            entered = entered_receiver => entered.unwrap(),
+        }
+        let second = Arc::clone(&usecase)
+            .launch_standalone_idempotent(idempotent_launch_request("request-dup"));
+        tokio::pin!(second);
+        // Then
+        assert!(futures_util::poll!(&mut second).is_pending());
         release_sender.send(()).unwrap();
 
         let first = first.await.unwrap().unwrap();
-        let second = second.await.unwrap().unwrap();
+        let second = second.await.unwrap();
         assert_eq!(first, second);
         assert!(first.starts_with("agent-session-"));
         assert_eq!(repository.atomic_create_calls.load(Ordering::SeqCst), 1);
@@ -1262,6 +1256,7 @@ mod memory_tests {
 
     #[tokio::test]
     pub async fn test_agent_session_launch_codexのhook_delivery未確認を警告しprocessを起動する() {
+        // Given
         let seed = AgentSession::create(
             "seed",
             WorkspaceIdentity::new("/seed"),
@@ -1307,6 +1302,7 @@ mod memory_tests {
             std::sync::Arc::new(crate::usecase::workflow::test_helpers::TestWorkflowServices),
         );
 
+        // When
         let launched = usecase
             .launch_standalone(AgentSessionLaunchRequest {
                 pane: None,
@@ -1320,6 +1316,7 @@ mod memory_tests {
             .await
             .unwrap();
 
+        // Then
         assert_eq!(
             launched.session().id(),
             launch_gateway.armed.lock().unwrap()[0]
@@ -1327,17 +1324,9 @@ mod memory_tests {
                 .agent_session_id()
         );
         assert_eq!(terminal.spawns.lock().unwrap().len(), 1);
-        let warnings = tokio::time::timeout(Duration::from_secs(1), async {
-            loop {
-                let warnings = hook_health.warnings().await.unwrap();
-                if !warnings.is_empty() {
-                    break warnings;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
+        usecase.wait_for_background_tasks().await.unwrap();
+        let warnings = hook_health.warnings().await.unwrap();
+        assert_eq!(warnings.len(), 1);
         assert_eq!(
             warnings[0].reason,
             ProviderLifecycleUnavailableReason::CodexHookDeliveryUnconfirmed

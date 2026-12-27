@@ -76,6 +76,15 @@ fn registry() -> Subscriptions<u64> {
     state
 }
 
+async fn bookmark_at_tick(
+    next: impl std::future::Future<Output = Option<StateSubscriptionEvent<u64>>>,
+    expected: &str,
+) -> Option<StateSubscriptionEvent<u64>> {
+    tokio::time::timeout(std::time::Duration::from_millis(100), next)
+        .await
+        .unwrap_or_else(|_| panic!("{expected}を待機。仮想時間10秒経過後も次のイベントはPending"))
+}
+
 #[tokio::test(start_paused = true)]
 async fn test_定期印_別対象の更新が続いても無通信の購読へ送る() {
     // Given
@@ -111,23 +120,24 @@ async fn test_定期印_別対象の更新が続いても無通信の購読へ�
         stream.next().await,
         Some(StateSubscriptionEvent::Item(_, Event::Bookmark(_)))
     ));
-    let waiting = tokio::spawn(async move { stream.next().await });
-    tokio::task::yield_now().await;
+    let waiting = stream.next();
+    tokio::pin!(waiting);
+    assert!(waiting.as_mut().now_or_never().is_none());
     // When
     for value in 1..=9 {
         tokio::time::advance(std::time::Duration::from_secs(1)).await;
         runtime
             .update(|state| state.publish("busy", value, None))
             .unwrap();
-        tokio::task::yield_now().await;
+        assert!(
+            waiting.as_mut().now_or_never().is_none(),
+            "{value}秒で定期印が届いた"
+        );
     }
     tokio::time::advance(std::time::Duration::from_secs(1)).await;
     // Then
     assert!(matches!(
-        tokio::time::timeout(std::time::Duration::from_millis(100), waiting)
-            .await
-            .unwrap()
-            .unwrap(),
+        bookmark_at_tick(waiting, "idle の版付き定期印").await,
         Some(StateSubscriptionEvent::Item(target, Event::Bookmark(_))) if target == "idle"
     ));
 }
@@ -161,13 +171,14 @@ async fn test_定期印_snapshot待ちの購読だけでもstreamに送る() {
         stream.next().await,
         Some(StateSubscriptionEvent::Ready)
     ));
-    let waiting = tokio::spawn(async move { stream.next().await });
-    tokio::task::yield_now().await;
+    let waiting = stream.next();
+    tokio::pin!(waiting);
+    assert!(waiting.as_mut().now_or_never().is_none());
     // When
     tokio::time::advance(std::time::Duration::from_secs(10)).await;
     // Then
     assert!(matches!(
-        waiting.await.unwrap(),
+        bookmark_at_tick(waiting, "snapshot待ちのstreamの定期印").await,
         Some(StateSubscriptionEvent::Bookmark)
     ));
 }
@@ -207,7 +218,7 @@ async fn test_定期印_変更が送り待ちでもstreamへ間隔どおり送�
     tokio::time::advance(std::time::Duration::from_secs(10)).await;
     // Then
     assert!(matches!(
-        stream.next().await,
+        bookmark_at_tick(stream.next(), "送り待ちの変更に先行するstreamの定期印").await,
         Some(StateSubscriptionEvent::Bookmark)
     ));
     assert!(matches!(
@@ -226,16 +237,14 @@ async fn test_定期印_購読の無いstreamにも間隔ごとに送る() {
         stream.next().await,
         Some(StateSubscriptionEvent::Ready)
     ));
-    let waiting = tokio::spawn(async move { stream.next().await });
-    tokio::task::yield_now().await;
+    let waiting = stream.next();
+    tokio::pin!(waiting);
+    assert!(waiting.as_mut().now_or_never().is_none());
     // When
     tokio::time::advance(std::time::Duration::from_secs(10)).await;
     // Then
     assert!(matches!(
-        tokio::time::timeout(std::time::Duration::from_millis(100), waiting)
-            .await
-            .unwrap()
-            .unwrap(),
+        bookmark_at_tick(waiting, "購読のないstreamの定期印").await,
         Some(StateSubscriptionEvent::Bookmark)
     ));
 }
@@ -530,74 +539,73 @@ fn test_購読開始失敗_切断済みclientの対象を登録せず既存対�
 }
 
 #[test]
-fn test_対象ごとの配信_変更値を購読clientへ届ける() {
-    // Given
-    let mut state = Subscriptions::new("boot".into());
-    state.open("client".into()).unwrap();
-    let raw = "branch-list";
-    state
-        .register(raw.into(), vec!["main".to_string()], Delivery::Full)
-        .unwrap();
-    state
-        .reserve("client", raw, raw)
-        .and_then(|()| {
-            state.activate(raw).inspect_err(|_| {
-                let _ = state.stop("client", raw);
-            })
-        })
-        .unwrap();
-    assert!(
-        matches!(state.next("client"), Some((_, Event::Snapshot(_, value))) if *value == ["main"])
-    );
-    state.next("client");
-    // When
-    state
-        .publish(raw, vec!["main".to_string(), "develop".to_string()], None)
-        .unwrap();
-    // Then
-    assert!(
-        matches!(state.next("client"), Some((id, Event::Change(_, Delivery::Full, value))) if id == raw && *value == ["main", "develop"])
-    );
-    state.stop("client", raw).unwrap();
-    assert!(!state.active_targets().contains(raw));
+fn test_一覧の配信_購読中の対象だけに更新を届けて停止できる() {
+    for (raw, initial, updated) in [
+        ("branch-list", "main", "develop"),
+        ("providers", "codex", "claude"),
+    ] {
+        // Given
+        let mut state = Subscriptions::new("boot".into());
+        state.open("client".into()).unwrap();
+        for (id, value) in [(raw, vec![initial.to_string()]), ("workspaces", vec![])] {
+            state.register(id.into(), value, Delivery::Full).unwrap();
+            state.reserve("client", id, id).unwrap();
+            state.activate(id).unwrap();
+        }
+        let mut events = std::collections::HashMap::new();
+        while let Some((id, event)) = state.next("client") {
+            events.entry(id).or_insert_with(Vec::new).push(event);
+        }
+        for (id, expected) in [(raw, vec![initial]), ("workspaces", vec![])] {
+            assert!(matches!(events[id].as_slice(),
+                [Event::Snapshot(_, value), Event::Bookmark(_)] if **value == expected));
+        }
+        // When
+        state
+            .publish(raw, vec![initial.to_string(), updated.to_string()], None)
+            .unwrap();
+        // Then
+        assert!(
+            matches!(state.next("client"), Some((id, Event::Change(version, Delivery::Full, value))) if id == raw && version.sequence == 1 && *value == [initial,updated])
+        );
+        assert!(state.next("client").is_none());
+        state.stop("client", raw).unwrap();
+        assert!(!state.active_targets().contains(raw));
+        assert!(state.active_targets().contains("workspaces"));
+    }
 }
 
 #[test]
 fn test_複数対象の配信_指定した対象だけに変更値を届ける() {
-    for raw in [
+    // Given
+    let targets = [
         "branch-base",
         "branch-status",
         "current-branch",
         "worktrees",
         "repository-root",
-    ] {
-        // Given
-        let mut state = Subscriptions::new("boot".into());
-        state.open("client".into()).unwrap();
+    ];
+    let mut state = Subscriptions::new("boot".into());
+    state.open("client".into()).unwrap();
+    for raw in targets {
         state
             .register(raw.into(), "before", Delivery::Full)
             .unwrap();
-        state
-            .reserve("client", raw, raw)
-            .and_then(|()| {
-                state.activate(raw).inspect_err(|_| {
-                    let _ = state.stop("client", raw);
-                })
-            })
-            .unwrap();
+        state.reserve("client", raw, raw).unwrap();
+        state.activate(raw).unwrap();
         assert!(
             matches!(state.next("client"), Some((id, Event::Snapshot(_, value))) if id == raw && *value == "before")
         );
-        assert!(matches!(
-            state.next("client"),
-            Some((_, Event::Bookmark(_)))
-        ));
+        assert!(matches!(state.next("client"), Some((id, Event::Bookmark(_))) if id == raw));
+    }
+    for raw in targets {
         // When
         state.publish(raw, "after", None).unwrap();
         // Then
         assert!(
             matches!(state.next("client"), Some((id, Event::Change(version, Delivery::Full, value))) if id == raw && version.sequence == 1 && *value == "after")
         );
+        assert!(state.next("client").is_none());
     }
 }
 
@@ -668,47 +676,6 @@ fn test_購読開始確認_切断後は対象の鍵を解放し他の購読を�
         Err(SubscriptionError::StreamEnded)
     );
     assert!(!state.registered("terminal-startup-command"));
-}
-
-#[test]
-fn test_provider一覧購読_指定対象に更新一覧を配信する() {
-    // Given
-    let mut state = Subscriptions::new("boot".into());
-    state.open("client".into()).unwrap();
-    state
-        .register("providers".into(), vec!["codex"], Delivery::Full)
-        .unwrap();
-    state
-        .reserve("client", "providers", "providers")
-        .and_then(|()| {
-            state.activate("providers").inspect_err(|_| {
-                let _ = state.stop("client", "providers");
-            })
-        })
-        .unwrap();
-    state
-        .register("workspaces".into(), vec![], Delivery::Full)
-        .unwrap();
-    state
-        .reserve("client", "workspaces", "workspaces")
-        .and_then(|()| {
-            state.activate("workspaces").inspect_err(|_| {
-                let _ = state.stop("client", "workspaces");
-            })
-        })
-        .unwrap();
-    for _ in 0..4 {
-        state.next("client");
-    }
-    // When
-    state
-        .publish("providers", vec!["codex", "claude"], None)
-        .unwrap();
-    // Then
-    assert!(
-        matches!(state.next("client"), Some((id, Event::Change(version, Delivery::Full, value))) if id == "providers" && version.sequence == 1 && *value == ["codex", "claude"])
-    );
-    assert!(state.next("client").is_none());
 }
 
 #[test]
@@ -878,7 +845,7 @@ async fn test_定期印_変更の配信で周期の起点をずらさない() {
     tokio::time::advance(std::time::Duration::from_secs(1)).await;
     // Then
     assert!(matches!(
-        stream.next().await,
+        bookmark_at_tick(stream.next(), "変更を配信したtargetの版付き定期印").await,
         Some(StateSubscriptionEvent::Item(_, Event::Bookmark(_)))
     ));
     assert!(stream.next().now_or_never().is_none());
@@ -970,6 +937,14 @@ fn test_差分購読_量の超過と作り直しは現在状態を要求する()
                 true,
             )
             .unwrap();
+        if sequence == 60 {
+            assert_eq!(state.pending_amount("client", target), 100);
+            assert!(state.snapshot_requests("client").is_empty());
+        }
+        if sequence == 61 {
+            assert_eq!(state.pending_amount("client", target), 0);
+            assert_eq!(state.snapshot_requests("client"), vec![target]);
+        }
     }
     // Then
     assert_eq!(state.snapshot_requests("client"), vec![target]);
@@ -1001,6 +976,9 @@ fn test_差分再開_同番号の変更の履歴が欠けたら現在状態を�
         .unwrap();
     // When
     for value in 0..=RETAINED_CHANGES {
+        if value == RETAINED_CHANGES {
+            assert!(!state.needs_snapshot(target, Some(&version)).unwrap());
+        }
         state
             .publish_delta(target, version.clone(), value as u64, 0, false)
             .unwrap();
@@ -1390,14 +1368,10 @@ fn test_対象単位の停止_他の開始途中の状態を保持する() {
         .set_delta_snapshot("delta", version.clone(), 1)
         .unwrap();
     // When
+    assert!(state.stop("client", "delta").unwrap());
     assert!(state
-        .stop("client", "delta")
-        .map(
-            |stopped| state.release_inactive_snapshots_except(&std::collections::HashSet::from([
-                "starting".into()
-            ])) || stopped
-        )
-        .unwrap());
+        .release_inactive_snapshots_except(&std::collections::HashSet::from(["starting".into()])));
+    assert_eq!(state.snapshot("delta"), None);
     // Then
     assert!(state
         .reserve("client", "starting", "starting")
@@ -1410,66 +1384,52 @@ fn test_対象単位の停止_他の開始途中の状態を保持する() {
     );
 }
 
-async fn assert_unregister_epoch(registered: bool, matching: bool, subscribed: bool) {
-    // Given
-    let runtime = StateSubscriptionRuntime::<u64>::new("boot".into());
-    runtime
-        .update(|state| {
-            if registered {
-                state.register_delta(
-                    "target",
-                    Version {
-                        epoch: "current".into(),
-                        sequence: 0,
-                    },
-                    100,
-                )?;
-                if subscribed {
-                    state.open("client".into())?;
-                    state.reserve("client", "target", "target").and_then(|()| {
-                        state.activate("target").inspect_err(|_| {
-                            let _ = state.stop("client", "target");
-                        })
-                    })?;
+#[tokio::test]
+async fn test_版指定の登録解除_一致時だけ通知して購読者の有無を返す() {
+    for (registered, epoch, subscribed, result_expected, notified, retained) in [
+        (false, "current", false, false, false, false),
+        (true, "old", true, false, false, true),
+        (true, "current", true, true, true, false),
+        (true, "current", false, false, true, false),
+    ] {
+        // Given
+        let runtime = StateSubscriptionRuntime::<u64>::new("boot".into());
+        runtime
+            .update(|state| {
+                if registered {
+                    state.register_delta(
+                        "target",
+                        Version {
+                            epoch: "current".into(),
+                            sequence: 0,
+                        },
+                        100,
+                    )?;
+                    if subscribed {
+                        state.open("client".into())?;
+                        state.reserve("client", "target", "target").and_then(|()| {
+                            state.activate("target").inspect_err(|_| {
+                                let _ = state.stop("client", "target");
+                            })
+                        })?;
+                    }
                 }
-            }
-            Ok(true)
-        })
-        .unwrap();
-    let changed = runtime.changed.notified();
-    tokio::pin!(changed);
-    changed.as_mut().enable();
-    // When
-    let result = runtime
-        .mutate(|state| state.unregister_epoch("target", if matching { "current" } else { "old" }));
-    // Then
-    let removed = registered && matching;
-    assert_eq!(result, removed && subscribed);
-    assert_eq!(changed.as_mut().now_or_never().is_some(), removed);
-    assert_eq!(
-        runtime.inspect(|state| state.registered("target")),
-        registered && !removed
-    );
-}
-
-#[tokio::test]
-async fn test_版指定の登録解除_対象が無ければ通知しない() {
-    assert_unregister_epoch(false, true, false).await;
-}
-
-#[tokio::test]
-async fn test_版指定の登録解除_epochが違えば通知せず保持する() {
-    assert_unregister_epoch(true, false, true).await;
-}
-
-#[tokio::test]
-async fn test_版指定の登録解除_一致して購読者ありならtrueを返し通知する() {
-    assert_unregister_epoch(true, true, true).await;
-}
-
-#[tokio::test]
-async fn test_版指定の登録解除_一致して購読者なしならfalseを返し通知する() {
-    assert_unregister_epoch(true, true, false).await;
+                Ok(true)
+            })
+            .unwrap();
+        let changed = runtime.changed.notified();
+        tokio::pin!(changed);
+        changed.as_mut().enable();
+        // When
+        let result = runtime.mutate(|state| state.unregister_epoch("target", epoch));
+        // Then
+        assert_eq!(result, result_expected);
+        assert_eq!(changed.as_mut().now_or_never().is_some(), notified);
+        assert_eq!(
+            runtime.inspect(|state| state.registered("target")),
+            retained
+        );
+    }
 }
 
 #[test]
@@ -1504,8 +1464,13 @@ fn test_購読識別子_全clientで重複を拒み停止と切断後は再利�
         state.lookup("x"),
         Some(("client".into(), "workspaces".into()))
     );
-    assert!(matches!(state.next("client"), Some((id, Event::Snapshot(_, _))) if id == "x"));
-    assert!(matches!(state.next("client"), Some((id, Event::Snapshot(_, _))) if id == "y"));
+    let mut initial = [0, 1].map(|_| {
+        let (id, event) = state.next("client").unwrap();
+        assert!(matches!(event, Event::Snapshot(_, _)));
+        id
+    });
+    initial.sort();
+    assert_eq!(initial, ["x", "y"]);
     state.stop("client", "x").unwrap();
     state.next("client");
     state.publish("workspaces", 1, None).unwrap();
@@ -1614,17 +1579,15 @@ fn test_差分配信_同じclientの二つの識別子へ送り片方の停止�
         )
         .unwrap();
     // Then
-    for id in ["x", "y"] {
-        assert!(
-            matches!(state.next("client"), Some((delivered, Event::Change(_, Delivery::Delta, value))) if delivered == id && *value == 1)
-        );
-    }
-    state
-        .stop("client", "x")
-        .map(|stopped| {
-            state.release_inactive_snapshots_except(&std::collections::HashSet::new()) || stopped
-        })
-        .unwrap();
+    let mut delivered = [0, 1].map(|_| {
+        let (id, event) = state.next("client").unwrap();
+        assert!(matches!(event, Event::Change(_, Delivery::Delta,value) if *value == 1));
+        id
+    });
+    delivered.sort();
+    assert_eq!(delivered, ["x", "y"]);
+    assert!(state.stop("client", "x").unwrap());
+    state.release_inactive_snapshots_except(&std::collections::HashSet::new());
     state
         .publish_delta(
             "terminal",

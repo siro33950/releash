@@ -114,7 +114,9 @@ activated, releashd::test_support::integration::workspace::TestWorkspaceTreeRepo
     let mut expected = releashd::test_support::integration::platform::WorkspaceState::default();
     expected.add_session_tab(launched.session_id(), "node-1", None, &[]);
     assert_eq!(saved, Some(expected));
-    armed.notified().await;
+    tokio::time::timeout(std::time::Duration::from_secs(10), armed.notified())
+        .await
+        .expect("起動保持の期限待ちが始まらない。最後の状態は armed 通知未受信");
     assert_eq!(Arc::strong_count(&usecase), 1);
     assert!(
         usecase
@@ -123,16 +125,17 @@ activated, releashd::test_support::integration::workspace::TestWorkspaceTreeRepo
     );
     // When
     elapsed.notify_one();
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        while usecase
-            .test_has_activated_launch(launched.session_id())
-            .await
-        {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    releashd::test_support::wait_until(
+        std::time::Duration::from_secs(10),
+        &format!("activated launch removed for {}", launched.session_id()),
+        async || {
+            usecase
+                .test_has_activated_launch(launched.session_id())
+                .await
+        },
+        |active| !*active,
+    )
+    .await;
     // Then
     assert_eq!(
         usecase

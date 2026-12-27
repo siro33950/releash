@@ -21,8 +21,13 @@ fn test_現在のnode導出_承認待ちの親か実行中のleafを返す() {
     let mut parent = crate::domain::workflow::services::test_helpers::completed_fanout();
     parent.node_name = "part".into();
     parent.kind = NodeKindName::Sequence;
+    parent.artifact = None;
+    parent.completed_at = None;
     let mut leaf = parent.clone();
     leaf.id = execution_id("child");
+    leaf.parent = Some(crate::domain::workflow::ExecutionParentRef::sequence_child(
+        parent.id.clone(),
+    ));
     leaf.node_name = "inner-b".into();
     leaf.kind = NodeKindName::Session;
     for (parent_status, leaf_status, expected) in [
@@ -39,6 +44,7 @@ fn test_現在のnode導出_承認待ちの親か実行中のleafを返す() {
     ] {
         parent.status = parent_status;
         leaf.status = leaf_status;
+        leaf.completed_at = (leaf_status == NodeExecutionStatus::Completed).then_some(2.0);
         // When
         let fields = derive_workflow_execution_fields(
             "",

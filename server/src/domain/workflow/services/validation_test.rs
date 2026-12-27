@@ -298,64 +298,6 @@ fn test_fanout参照検証_配線とitemsの失敗位置とmap終端のmessage�
     assert!(errors.iter().any(|error| matches!(error, ValidationError::InvalidFanoutItemsReference { reason, .. } if reason == "items reference must resolve to an array field")));
 }
 
-#[test]
-fn test_fanout参照検証_items供給元の直接child参照と既存エラーを維持する() {
-    // Given
-    let workflow: WorkflowDefinitionContent = {
-        use crate::domain::workflow::*;
-        WorkflowDefinitionContent {
-            schemas: [("text".into(), SchemaDef::String { r#enum: None })].into(),
-            ..fixture::workflow(
-                "items-errors",
-                vec![
-                    fixture::sequence(
-                        "main",
-                        vec![
-                            ChildEntry::reference("fan"),
-                            ChildEntry::reference("invalid"),
-                            ChildEntry::reference("silent"),
-                            ChildEntry::reference("missing"),
-                        ],
-                    ),
-                    fixture::fanout("fan", vec![ChildEntry::reference("a")], None),
-                    fixture::command("a", "collect"),
-                    NodeDefinition {
-                        artifact: Some("text".into()),
-                        ..fixture::command("invalid", "collect")
-                    },
-                    fixture::codex_session("silent"),
-                    NodeDefinition {
-                        artifact: Some("unknown".into()),
-                        ..fixture::codex_session("missing")
-                    },
-                ],
-            )
-        }
-    };
-    for (name, expected) in [
-        (
-            "a",
-            "node 'a' is a fanout child and its Artifact is not referenceable",
-        ),
-        (
-            "invalid",
-            "node 'invalid' Artifact Contract is not an object",
-        ),
-        ("silent", "node 'silent' does not produce an Artifact"),
-        (
-            "missing",
-            "node 'missing' has no Artifact field path 'tasks'",
-        ),
-        ("unknown", "unknown Artifact-producing node 'unknown'"),
-    ] {
-        // When / Then
-        assert_eq!(
-            reference::artifact_field_schema(&workflow, name, &FieldPath::new(["tasks"])),
-            Err(expected.to_string())
-        );
-    }
-}
-
 pub(crate) mod tests {
     use super::super::*;
     use crate::domain::provider_lifecycle::ProviderKind;
@@ -584,6 +526,22 @@ pub(crate) mod tests {
         assert!(errors.is_empty(), "{errors:?}");
     }
 
+    fn assert_wiring_sources(errors: &[ValidationError], kind: InputWiringKind, expected: &[&str]) {
+        let sources: Vec<_> = errors
+            .iter()
+            .filter_map(|error| match error {
+                ValidationError::InvalidInputWiring(violation) if violation.kind == kind => {
+                    Some(violation.source.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sources.len(), expected.len(), "{errors:?}");
+        for source in expected {
+            assert!(sources.contains(source), "missing {source:?}: {errors:?}");
+        }
+    }
+
     #[test]
     fn test_配線_多段の存在しない段と非object中間段を拒否する() {
         // Given
@@ -629,17 +587,11 @@ pub(crate) mod tests {
         let errors = validate_all(&wf);
 
         // Then
-        let violations = errors
-            .iter()
-            .filter(|error| {
-                matches!(
-                    error,
-                    ValidationError::InvalidInputWiring(violation)
-                        if violation.kind == InputWiringKind::UnknownSourceField
-                )
-            })
-            .count();
-        assert_eq!(violations, 2, "{errors:?}");
+        assert_wiring_sources(
+            &errors,
+            InputWiringKind::UnknownSourceField,
+            &["collect.outer.missing", "collect.scalar.leaf"],
+        );
     }
 
     #[test]
@@ -698,17 +650,11 @@ pub(crate) mod tests {
         let errors = validate_all(&wf);
 
         // Then
-        let invalid_formats = errors
-            .iter()
-            .filter(|error| {
-                matches!(
-                    error,
-                    ValidationError::InvalidInputWiring(violation)
-                        if violation.kind == InputWiringKind::InvalidSourceFormat
-                )
-            })
-            .count();
-        assert_eq!(invalid_formats, 2, "{errors:?}");
+        assert_wiring_sources(
+            &errors,
+            InputWiringKind::InvalidSourceFormat,
+            &["request.field", "items.field"],
+        );
     }
 
     #[test]
@@ -741,17 +687,11 @@ pub(crate) mod tests {
         let errors = validate_all(&wf);
 
         // Then
-        let invalid_formats = errors
-            .iter()
-            .filter(|error| {
-                matches!(
-                    error,
-                    ValidationError::InvalidInputWiring(violation)
-                        if violation.kind == InputWiringKind::InvalidSourceFormat
-                )
-            })
-            .count();
-        assert_eq!(invalid_formats, 4, "{errors:?}");
+        assert_wiring_sources(
+            &errors,
+            InputWiringKind::InvalidSourceFormat,
+            &["", "bad source", "source..leaf", "source."],
+        );
     }
 
     #[test]
@@ -827,14 +767,18 @@ pub(crate) mod tests {
 
     #[test]
     fn test_予約パラメータ名_requestとitemsは宣言できない() {
-        let mut node = command_node("main", "echo");
-        node.input = vec![untyped_param("request")];
-        let wf = workflow(vec![node]);
+        // Given
+        for name in ["request", "items"] {
+            let mut node = command_node("main", "echo");
+            node.input = vec![untyped_param(name)];
+            let wf = workflow(vec![node]);
 
-        assert!(validate_all(&wf).iter().any(|error| matches!(
-            error,
-            ValidationError::ReservedInputParameterName { parameter, .. } if parameter == "request"
-        )));
+            // When / Then
+            assert!(validate_all(&wf).iter().any(|error| matches!(
+                error,
+                ValidationError::ReservedInputParameterName { parameter, .. } if parameter == name
+            )), "{name}");
+        }
     }
 
     #[test]
@@ -953,28 +897,26 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn test_ネスト_sequenceの子のsequenceが通る() {
-        let wf = workflow(vec![
-            sequence_node("main", vec![ChildEntry::reference("part")]),
-            sequence_node("part", vec![ChildEntry::reference("leaf")]),
-            command_node("leaf", "echo hi"),
-        ]);
-
-        assert!(validate(&wf).is_ok(), "{:?}", validate(&wf));
-        assert!(validate_all(&wf).is_empty(), "{:?}", validate_all(&wf));
-    }
-
-    #[test]
-    fn test_ネスト_fanoutの子のsequenceが通る() {
-        let wf = workflow(vec![
-            sequence_node("main", vec![ChildEntry::reference("fan")]),
-            fanout_node("fan", vec![ChildEntry::reference("part")], None),
-            sequence_node("part", vec![ChildEntry::reference("worker")]),
-            command_node("worker", "echo hi"),
-        ]);
-
-        assert!(validate(&wf).is_ok(), "{:?}", validate(&wf));
-        assert!(validate_all(&wf).is_empty(), "{:?}", validate_all(&wf));
+    fn test_ネスト_sequenceとfanoutの子にsequenceを指定できる() {
+        // Given
+        for wf in [
+            workflow(vec![
+                sequence_node("main", vec![ChildEntry::reference("part")]),
+                sequence_node("part", vec![ChildEntry::reference("leaf")]),
+                command_node("leaf", "echo hi"),
+            ]),
+            workflow(vec![
+                sequence_node("main", vec![ChildEntry::reference("fan")]),
+                fanout_node("fan", vec![ChildEntry::reference("part")], None),
+                sequence_node("part", vec![ChildEntry::reference("worker")]),
+                command_node("worker", "echo hi"),
+            ]),
+        ] {
+            // When / Then
+            validate(&wf).expect("子の sequence は有効");
+            let errors = validate_all(&wf);
+            assert!(errors.is_empty(), "{wf:?}: {errors:?}");
+        }
     }
 
     #[test]
@@ -1186,11 +1128,26 @@ pub(crate) mod tests {
         let errors = validate_all(&wf);
 
         // Then
-        let invalid_items = errors
+        let invalid_items: Vec<_> = errors
             .iter()
-            .filter(|error| matches!(error, ValidationError::InvalidFanoutItemsReference { .. }))
-            .count();
-        assert_eq!(invalid_items, 3, "{errors:?}");
+            .filter_map(|error| match error {
+                ValidationError::InvalidFanoutItemsReference {
+                    node, reference, ..
+                } => Some((node.as_str(), reference.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(invalid_items.len(), 3, "{errors:?}");
+        for expected in [
+            ("fan-missing", "list.payload.missing"),
+            ("fan-scalar", "list.scalar.leaf"),
+            ("fan-not-array", "list.payload.not-array"),
+        ] {
+            assert!(
+                invalid_items.contains(&expected),
+                "{expected:?}: {errors:?}"
+            );
+        }
     }
 
     #[test]
@@ -1270,36 +1227,50 @@ pub(crate) mod tests {
 
     #[test]
     fn test_再帰カウント_上限超過を拒否する() {
-        let mut nodes = vec![sequence_node(
-            "main",
-            (0..MAX_NODES_PER_WORKFLOW)
-                .map(|i| ChildEntry::reference(format!("n{i}")))
-                .collect(),
-        )];
-        for i in 0..MAX_NODES_PER_WORKFLOW {
-            nodes.push(command_node(&format!("n{i}"), "echo hi"));
-        }
-        let wf = workflow(nodes);
-
+        // Given
+        let build = |children: usize| {
+            let mut nodes = vec![sequence_node(
+                "main",
+                (0..children)
+                    .map(|i| ChildEntry::reference(format!("n{i}")))
+                    .collect(),
+            )];
+            for i in 0..children {
+                nodes.push(command_node(&format!("n{i}"), "echo hi"));
+            }
+            workflow(nodes)
+        };
+        let at_limit = build(MAX_NODES_PER_WORKFLOW - 1);
+        // When
+        validate(&at_limit).expect("上限ちょうどは受理する");
+        let wf = build(MAX_NODES_PER_WORKFLOW);
+        // Then
         assert!(matches!(
             validate(&wf),
-            Err(ValidationError::TooManyNodes { .. })
+            Err(ValidationError::TooManyNodes { count, max }) if count == MAX_NODES_PER_WORKFLOW + 1 && max == MAX_NODES_PER_WORKFLOW
         ));
     }
 
     #[test]
     fn test_fanout_children数_上限超過を拒否する() {
-        let child_names = (0..=MAX_FANOUT_CHILDREN)
-            .map(|index| format!("child-{index}"))
-            .collect::<Vec<_>>();
-        let mut nodes = vec![fanout_node(
-            "main",
-            child_names.iter().map(ChildEntry::reference).collect(),
-            None,
-        )];
-        nodes.extend(child_names.iter().map(|name| command_node(name, "echo hi")));
-        let wf = workflow(nodes);
-
+        // Given
+        let build = |children: usize| {
+            let child_names = (0..children)
+                .map(|index| format!("child-{index}"))
+                .collect::<Vec<_>>();
+            let mut nodes = vec![fanout_node(
+                "main",
+                child_names.iter().map(ChildEntry::reference).collect(),
+                None,
+            )];
+            nodes.extend(child_names.iter().map(|name| command_node(name, "echo hi")));
+            workflow(nodes)
+        };
+        let at_limit = build(MAX_FANOUT_CHILDREN);
+        // When
+        validate(&at_limit).expect("上限ちょうどは受理する");
+        let wf = build(MAX_FANOUT_CHILDREN + 1);
+        // Then
         assert!(matches!(
             validate(&wf),
             Err(ValidationError::TooManyFanoutChildren { node, count, max })
@@ -1597,4 +1568,16 @@ fn test_定義検査_失敗の種類から診断コードと段階を決める()
         assert_eq!(code, expected_code, "wrong code for {error:?}");
         assert_eq!(stage, expected_stage, "wrong stage for {error:?}");
     }
+}
+
+#[test]
+fn test_定義名_不正な文字を含む名前を示して拒否する() {
+    // Given
+    let name = "bad name!";
+    // When
+    let result = validate_name(name);
+    // Then
+    assert!(
+        matches!(result, Err(ValidationError::InvalidChars {name: rejected}) if rejected == name)
+    );
 }

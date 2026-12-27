@@ -1,3 +1,4 @@
+import Synchronization
 import XCTest
 
 final class WorkbenchTests: XCTestCase {
@@ -668,5 +669,134 @@ extension WorkbenchTests {
         decoding: try fixture.process(git, ["show", "HEAD:file.txt"], at: repository), as: UTF8.self
       ),
       "source control acceptance\n")
+  }
+}
+
+extension WorkbenchTests {
+  @MainActor func testStartWorkflowAndApproveCommand() async throws {
+    // Given
+    try fixture.writeWorkflow(
+      "approval-e2e",
+      """
+      description: Approval
+      nodes:
+        main:
+          command: printf approval-ready
+          completion:
+            require: approval
+      """)
+    try await fixture.startServer()
+    _ = try await fixture.repository("approval-repository")
+    launch()
+    let card = app.buttons["worktree:main"].firstMatch
+    XCTAssertTrue(card.waitForExistence(timeout: 30), app.debugDescription)
+    card.click()
+    // When
+    let open = app.menuButtons["開く"].firstMatch
+    let ready = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "exists == true AND enabled == true"), object: open)
+    guard await XCTWaiter.fulfillment(of: [ready], timeout: 30) == .completed else {
+      return XCTFail("開くメニューが無効です: \(app.debugDescription)")
+    }
+    open.click()
+    let workflow = open.menuItems["Workflow"]
+    XCTAssertTrue(workflow.waitForExistence(timeout: 10), app.debugDescription)
+    workflow.hover()
+    let choice = app.menuItems["approval-e2e"].firstMatch
+    XCTAssertTrue(choice.waitForExistence(timeout: 10), app.debugDescription)
+    choice.click()
+    // Then
+    let visible = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "label CONTAINS %@", "approval-e2e"), object: card)
+    let started = await XCTWaiter.fulfillment(of: [visible], timeout: 30)
+    XCTAssertEqual(started, .completed, app.debugDescription)
+    let panel = app.checkBoxes["Node"]
+    XCTAssertTrue(panel.waitForExistence(timeout: 10), app.debugDescription)
+    panel.click()
+    let approve = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'approve:'"))
+      .firstMatch
+    XCTAssertTrue(approve.waitForExistence(timeout: 30), app.debugDescription)
+    let id = String(approve.identifier.dropFirst("approve:".count))
+    // When
+    approve.click()
+    // Then
+    let completed = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "value == 'idle'"),
+      object: app.buttons["root:\(id)"].firstMatch)
+    let result = await XCTWaiter.fulfillment(of: [completed], timeout: 30)
+    XCTAssertEqual(result, .completed, app.debugDescription)
+  }
+
+  @MainActor func testRetryInterruptedCommandStartsNewAttempt() async throws {
+    // Given
+    try fixture.writeWorkflow(
+      "retry-e2e",
+      """
+      description: Retry
+      nodes:
+        main:
+          command: if test -f first-attempt; then printf retried-command > second-attempt; else touch first-attempt; exec sleep 3600; fi
+      """)
+    try await fixture.startServer()
+    let repository = try await fixture.repository("retry-repository")
+    let (client, headers) = try fixture.client()
+    var start = Releash_Client_V1_StartWorkflowRequest()
+    start.workflowName = "retry-e2e"
+    start.worktreePath = repository.path
+    let execution = try await client.startWorkflow(request: start, headers: headers).result.get()
+    let marker = repository.appendingPathComponent("first-attempt")
+    let first = XCTNSPredicateExpectation(
+      predicate: NSPredicate { _, _ in
+        FileManager.default.fileExists(atPath: marker.path)
+      }, object: nil)
+    guard await XCTWaiter.fulfillment(of: [first], timeout: 30) == .completed else {
+      return XCTFail("最初の Command が起動していません: \(marker.path)")
+    }
+    var archive = Releash_Client_V1_ArchiveWorkspaceWorkflowExecutionRequest()
+    archive.worktreePath = repository.path
+    archive.executionID = execution.value
+    _ = try await client.archiveWorkspaceWorkflowExecution(request: archive, headers: headers)
+      .result.get()
+    var restore = Releash_Client_V1_RestoreWorkspaceWorkflowExecutionRequest()
+    restore.worktreePath = repository.path
+    restore.executionID = execution.value
+    _ = try await client.restoreWorkspaceWorkflowExecution(request: restore, headers: headers)
+      .result.get()
+    launch()
+    let card = app.buttons["worktree:main"].firstMatch
+    XCTAssertTrue(card.waitForExistence(timeout: 30), app.debugDescription)
+    card.click()
+    let panel = app.checkBoxes["Node"]
+    XCTAssertTrue(panel.waitForExistence(timeout: 10), app.debugDescription)
+    panel.click()
+    let root = app.buttons["root:\(execution.value)"].firstMatch
+    XCTAssertTrue(root.waitForExistence(timeout: 30), app.debugDescription)
+    root.click()
+    let retry = app.buttons["Retry"].firstMatch
+    XCTAssertTrue(retry.waitForExistence(timeout: 30), app.debugDescription)
+    // When
+    retry.click()
+    // Then
+    let next = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "value == '2'"),
+      object: app.buttons["past-attempts:\(execution.value)"].firstMatch)
+    let second = repository.appendingPathComponent("second-attempt")
+    let last = Mutex("未読")
+    let output = XCTNSPredicateExpectation(
+      predicate: NSPredicate { _, _ in
+        do {
+          let value = try String(contentsOf: second, encoding: .utf8)
+          last.withLock { $0 = String(reflecting: value) }
+          return value == "retried-command"
+        } catch {
+          last.withLock { $0 = error.localizedDescription }
+          return false
+        }
+      }, object: nil)
+    let result = await XCTWaiter.fulfillment(of: [next, output], timeout: 30)
+    XCTAssertEqual(
+      result, .completed,
+      "attempt == 2, second-attempt == retried-command, 最後の読み取り: \(last.withLock { $0 })\n\(app.debugDescription)"
+    )
   }
 }

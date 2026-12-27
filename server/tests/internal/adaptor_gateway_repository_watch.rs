@@ -11,9 +11,7 @@ pub(crate) mod tests {
     }
 
     fn create_worktree(repo: &git2::Repository) -> (String, PathBuf, tempfile::TempDir) {
-        static WT_COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let id = WT_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let wt_name = format!("wt-test-{}", id);
+        let wt_name = "wt-test".to_string();
         let wt_dir = tempfile::TempDir::new().unwrap();
         let wt_path = wt_dir.path().join(&wt_name);
         repo.worktree(&wt_name, &wt_path, None).unwrap();
@@ -63,7 +61,10 @@ pub(crate) mod tests {
 
     #[test]
     pub fn test_git監視の対象_repositoryでないpathは失敗を返す() {
-        assert!(resolve_worktree_git_dir("/nonexistent/path").is_err());
+        // Given
+        let directory = tempfile::tempdir().unwrap();
+        // When / Then
+        assert!(resolve_worktree_git_dir(directory.path().to_str().unwrap()).is_err());
     }
 
     #[test]

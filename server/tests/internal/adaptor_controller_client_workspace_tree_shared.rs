@@ -30,13 +30,13 @@ pub async fn test_一覧更新dispatch_登録済みrepositoryの走査をやり�
             .find(|repository| repository.path == path)
             .and_then(|repository| repository.worktrees.value.as_ref().map(Vec::len))
     };
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        while worktree_count().await != Some(1) {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    releashd::test_support::wait_until(
+        std::time::Duration::from_secs(10),
+        "one registered worktree",
+        async || worktree_count().await,
+        |count| *count == Some(1),
+    )
+    .await;
     let worktrees = tempfile::tempdir().unwrap();
     repo.worktree("feature", &worktrees.path().join("feature"), None)
         .unwrap();

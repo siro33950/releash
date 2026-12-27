@@ -1,41 +1,6 @@
 use super::*;
 
 #[test]
-fn test_agent_session活動導出_終了と再開は活動を保ち観測時に更新する() {
-    use crate::domain::agent_session::{AgentSessionActivity, SessionActivity};
-    // Given
-    let working = SessionActivity::default().observed(AgentSessionActivity::Working);
-    let stop = NodeFact::StopReceived(StopReceivedFact {
-        result_summary: None,
-        token_usage: None,
-    });
-    let exit = NodeFact::ProcessExited(ProcessExitedFact {
-        failure_kind: None,
-        exit_code: Some(0),
-        result_summary: None,
-        failure_reason: None,
-    });
-    // When
-    let resumed = working.after_fact(&NodeFact::ResumeRequested);
-    // Then
-    assert_eq!(
-        working.after_fact(&stop).current(),
-        AgentSessionActivity::AwaitingInstruction
-    );
-    assert_eq!(working.after_fact(&exit), working);
-    assert_eq!(resumed.current(), AgentSessionActivity::Working);
-    assert!(resumed.predates_resume());
-    assert_eq!(
-        resumed.after_fact(&NodeFact::AgentActivityObserved(
-            AgentActivityObservedFact {
-                activity: AgentSessionActivity::Working
-            }
-        )),
-        working
-    );
-}
-
-#[test]
 fn test_process_exited_終了結果の全項目から異常終了を判定する() {
     let process_exited = |exit_code, failure_reason, failure_kind| ProcessExitedFact {
         exit_code,
@@ -122,79 +87,28 @@ mod session_execution_tree_root_facts_tests {
 
     #[test]
     fn test_session実行木root構築_空入力と空白だけの入力を各項目で拒否する() {
-        // When / Then
-        assert_eq!(
-            SessionExecutionTreeRootFacts::new(
-                "",
-                definition_id(),
-                "workspace-1",
-                "/repo",
-                ProviderKind::Claude,
-                None
-            )
-            .unwrap_err(),
-            SessionExecutionTreeRootFactsError::SessionId
-        );
-        assert_eq!(
-            SessionExecutionTreeRootFacts::new(
-                " \t",
-                definition_id(),
-                "workspace-1",
-                "/repo",
-                ProviderKind::Claude,
-                None
-            )
-            .unwrap_err(),
-            SessionExecutionTreeRootFactsError::SessionId
-        );
-        assert_eq!(
-            SessionExecutionTreeRootFacts::new(
-                "session-1",
-                definition_id(),
-                "",
-                "/repo",
-                ProviderKind::Claude,
-                None
-            )
-            .unwrap_err(),
-            SessionExecutionTreeRootFactsError::WorkspaceIdentity
-        );
-        assert_eq!(
-            SessionExecutionTreeRootFacts::new(
-                "session-1",
-                definition_id(),
-                " \t",
-                "/repo",
-                ProviderKind::Claude,
-                None
-            )
-            .unwrap_err(),
-            SessionExecutionTreeRootFactsError::WorkspaceIdentity
-        );
-        assert_eq!(
-            SessionExecutionTreeRootFacts::new(
-                "session-1",
-                definition_id(),
-                "workspace-1",
-                "",
-                ProviderKind::Claude,
-                None,
-            )
-            .unwrap_err(),
-            SessionExecutionTreeRootFactsError::WorktreePath
-        );
-        assert_eq!(
-            SessionExecutionTreeRootFacts::new(
-                "session-1",
-                definition_id(),
-                "workspace-1",
-                " \t",
-                ProviderKind::Claude,
-                None,
-            )
-            .unwrap_err(),
-            SessionExecutionTreeRootFactsError::WorktreePath
-        );
+        // Given
+        use SessionExecutionTreeRootFactsError as Error;
+        for blank in ["", " \t"] {
+            for (session, workspace, worktree, expected) in [
+                (blank, "workspace-1", "/repo", Error::SessionId),
+                ("session-1", blank, "/repo", Error::WorkspaceIdentity),
+                ("session-1", "workspace-1", blank, Error::WorktreePath),
+            ] {
+                // When
+                let error = SessionExecutionTreeRootFacts::new(
+                    session,
+                    definition_id(),
+                    workspace,
+                    worktree,
+                    ProviderKind::Claude,
+                    None,
+                )
+                .unwrap_err();
+                // Then
+                assert_eq!(error, expected, "{blank:?}");
+            }
+        }
     }
 }
 
@@ -249,31 +163,33 @@ fn test_続行指示_同じsessionでも呼び出しごとに受理を区別す�
 }
 
 #[test]
-fn test_会話を引き継ぐ定義では新しい会話でも提出前のstopを数えない() {
-    use crate::domain::workflow::value_objects::{ConversationInheritance, StopBeforeSubmit};
+fn test_会話の再利用_初回と後継では提出前のstopを数えない() {
     // Given
-    let inheritance = ConversationInheritance::Fresh { worktree: None };
-    // When
-    let policy = inheritance.stop_before_submit();
-    // Then
-    assert_eq!(policy, StopBeforeSubmit::NotCounted);
-}
-
-#[test]
-fn test_会話の再利用_初回と後継の呼び出しが対象になる() {
-    // Given
-    let values = [
-        ConversationInheritance::Never { worktree: None },
-        ConversationInheritance::Fresh { worktree: None },
-        ConversationInheritance::Successor {
-            source: NodeExecutionId::new("previous".into()).unwrap(),
-            worktree: InheritedWorktree::Root,
-        },
-    ];
-    // When
-    let reuse = values.map(|v| v.reuses_conversation());
-    // Then
-    assert_eq!(reuse, [false, true, true]);
+    use crate::domain::workflow::value_objects::StopBeforeSubmit::{Counted, NotCounted};
+    for (inheritance, reuse, policy) in [
+        (
+            ConversationInheritance::Never { worktree: None },
+            false,
+            Counted,
+        ),
+        (
+            ConversationInheritance::Fresh { worktree: None },
+            true,
+            NotCounted,
+        ),
+        (
+            ConversationInheritance::Successor {
+                source: NodeExecutionId::new("previous".into()).unwrap(),
+                worktree: InheritedWorktree::Root,
+            },
+            true,
+            NotCounted,
+        ),
+    ] {
+        // When / Then
+        assert_eq!(inheritance.reuses_conversation(), reuse);
+        assert_eq!(inheritance.stop_before_submit(), policy);
+    }
 }
 
 #[test]

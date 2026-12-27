@@ -174,8 +174,6 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc;
 use std::sync::Arc;
 
-use std::time::Duration;
-
 #[cfg(test)]
 use crate::domain::agent_session::aggregates::agent_session::AgentSession;
 use crate::domain::agent_session::aggregates::agent_session::ManagedPtyPresence;
@@ -653,7 +651,6 @@ pub struct MemoryHookHealthRepository {
 pub struct HookHealthSaveBarrier {
     pub started: tokio::sync::Notify,
     pub release: tokio::sync::Notify,
-    pub completed: tokio::sync::Notify,
 }
 
 #[async_trait::async_trait]
@@ -692,11 +689,6 @@ impl ProviderHookHealthRepository for MemoryHookHealthRepository {
             .lock()
             .unwrap()
             .insert(saved.health().provider(), saved.clone());
-        if save_number == 1 {
-            if let Some(barrier) = &self.block_first_save {
-                barrier.completed.notify_one();
-            }
-        }
         Ok(saved)
     }
 }
@@ -726,7 +718,7 @@ pub struct RecordingTerminal {
 
 pub struct BlockingLaunchTerminal {
     pub presence: Mutex<ManagedPtyPresence>,
-    pub spawn_entered: Mutex<Option<mpsc::Sender<()>>>,
+    pub spawn_entered: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     pub spawn_release: Mutex<Option<mpsc::Receiver<()>>>,
     pub spawns: AtomicUsize,
     pub deletes: Mutex<usize>,
@@ -750,8 +742,8 @@ impl ProviderAgentTerminalGateway for BlockingLaunchTerminal {
                 .unwrap()
                 .take()
                 .unwrap()
-                .recv_timeout(Duration::from_secs(2))
-                .unwrap();
+                .recv()
+                .expect("PTY起動の再開前に送信側が終了した");
         }
         *self.presence.lock().unwrap() = ManagedPtyPresence::Live;
         Ok(())

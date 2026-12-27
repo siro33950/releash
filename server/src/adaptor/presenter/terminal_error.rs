@@ -157,3 +157,7 @@ impl TerminalCommandError {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "terminal_error_test.rs"]
+mod terminal_error_tests;

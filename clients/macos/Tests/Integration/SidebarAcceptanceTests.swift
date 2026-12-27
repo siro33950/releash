@@ -31,9 +31,10 @@ final class SidebarAcceptanceTests: IntegrationTestCase {
       SidebarView(model: model, creating: .constant(false)),
       size: NSSize(width: 340, height: 700))
     defer { host.close() }
-    try await eventuallyView(host) { host.element("Worktreeを作成") != nil }
-    // Then
-    XCTAssertNil(host.element("Workspaces"))
+    try await eventuallyView(host) {
+      host.element("Worktreeを作成") != nil
+        && host.element("Workspaces") == nil
+    }
     let create = try frame("Worktreeを作成", in: host)
     let add = try frame("Repositoryを追加", in: host)
     let refresh = try frame("更新", in: host)
@@ -58,10 +59,12 @@ final class SidebarAcceptanceTests: IntegrationTestCase {
     }
     let root = await ViewHarness(RootView(model: model))
     defer { root.close() }
-    try await eventuallyView(root) { root.element("Worktreeを作成") != nil }
-    XCTAssertEqual(
-      try frame("Worktreeを作成", in: root).midY,
-      try frame("閉じる", in: root).midY, accuracy: 1)
+    try await eventuallyView(root) {
+      root.element("Worktreeを作成") != nil
+        && root.element("閉じる") != nil
+        && (try? (abs(frame("Worktreeを作成", in: root).midY - frame("閉じる", in: root).midY) <= 1))
+          == true
+    }
     await model.stop()
   }
 
@@ -75,7 +78,7 @@ final class SidebarAcceptanceTests: IntegrationTestCase {
     try await eventuallyView(host) { host.element("worktree:before") != nil }
     // When
     try await host.press("更新")
-    try await eventually { http.requests("RefreshWorkspaces").count == 1 }
+    try await eventually({ http.requests("RefreshWorkspaces").count }, until: { $0 == 1 })
     var payload = Releash_Client_V1_StatePayload()
     payload.workspaces.repositories.items = [repository(["after"])]
     try http.publish(payload, target: "workspaces")
@@ -109,21 +112,22 @@ final class SidebarAcceptanceTests: IntegrationTestCase {
       // When
       if !selection.isEmpty { try await host.press("worktree:" + selection) }
       // Then
-      try await eventuallyView(host) { host.element("right-panel:sourceControl") != nil }
-      if expected.isEmpty {
-        let toggle = try frame("right-panel:sourceControl", in: host)
-        try await eventuallyView(host) {
-          (try? hasGrayBadge(in: host, rect: toggle.insetBy(dx: -10, dy: -10))) == false
-        }
-        XCTAssertFalse(try hasGrayBadge(in: host, rect: toggle.insetBy(dx: -10, dy: -10)))
-      } else {
-        try await eventuallyView(host) { host.element(expected) != nil }
-        let badge = try frame(expected, in: host)
-        let toggle = try frame("right-panel:sourceControl", in: host)
-        XCTAssertGreaterThan(badge.midX, toggle.midX)
-        XCTAssertLessThan(badge.midY, toggle.midY)
-        XCTAssertTrue(try hasGrayBadge(in: host, rect: badge.insetBy(dx: -12, dy: -12)))
-      }
+      let path = selection.isEmpty ? nil : "/acceptance/" + selection
+      try await eventuallyView(
+        host, reading: { model.selectedWorktree },
+        until: { observed in
+          guard observed == path, host.element("right-panel:sourceControl") != nil,
+            let toggle = try? frame("right-panel:sourceControl", in: host)
+          else { return false }
+          if expected.isEmpty {
+            return (try? hasGrayBadge(in: host, rect: toggle.insetBy(dx: -10, dy: -10))) == false
+          }
+          guard host.element(expected) != nil, let badge = try? frame(expected, in: host) else {
+            return false
+          }
+          return badge.midX > toggle.midX && badge.midY < toggle.midY
+            && (try? hasGrayBadge(in: host, rect: badge.insetBy(dx: -12, dy: -12))) == true
+        })
     }
     await model.stop()
   }
@@ -259,12 +263,6 @@ private struct SidebarIconRaster {
   let height: Int
   let pixels: [SIMD3<Double>]
 
-  init(width: Int, height: Int, pixels: [SIMD3<Double>]) {
-    self.width = width
-    self.height = height
-    self.pixels = pixels
-  }
-
   /// 参照画像を、実画面と同じ描画経路（NSHostingView を cacheDisplay で写す）で作る。
   /// 描画経路が違うと、8 ポイントのような小さい大きさでは同じ SVG でも画素が合わない
   @MainActor init(image: NSImage, size: Int, scale: CGFloat? = nil) throws {
@@ -394,13 +392,9 @@ extension SidebarAcceptanceTests {
       guard let label = host.element("worktree:main")?.label else { return false }
       return label.contains("Healthy workflow") && label.contains("Workflow, attention")
         && label.contains(id)
+        && label.lowercased().range(
+          of: "unreadable|cannot read|読み込め|読み取れ", options: .regularExpression) != nil
     }
-
-    // Then
-    let label = try XCTUnwrap(host.element("worktree:main")).label.lowercased()
-    XCTAssertTrue(label.contains(id))
-    XCTAssertNotNil(
-      label.range(of: "unreadable|cannot read|読み込め|読み取れ", options: .regularExpression))
     try await host.menu("worktree:main", selecting: nil) { XCTAssertEqual($0, normalMenu) }
     let controls = try axElements(in: host).filter { element in
       let label = attribute(element, kAXDescriptionAttribute) as? String ?? ""

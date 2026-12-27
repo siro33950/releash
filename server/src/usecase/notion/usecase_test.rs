@@ -57,12 +57,7 @@ struct FakeNotionApiGateway {
     queries: Mutex<Vec<NotionTaskQuery>>,
     configs: Mutex<Vec<app_config_vo::NotionRepoConfig>>,
     database_pages: Mutex<HashMap<String, NotionTaskPage>>,
-    gate: Mutex<
-        Option<(
-            tokio::sync::oneshot::Sender<()>,
-            tokio::sync::oneshot::Receiver<()>,
-        )>,
-    >,
+    gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     query_pages: Mutex<std::collections::VecDeque<Result<NotionTaskPage, NotionError>>>,
     query_calls: AtomicUsize,
     label_calls: AtomicUsize,
@@ -97,12 +92,8 @@ impl NotionApiGateway for FakeNotionApiGateway {
     ) -> Result<NotionTaskPage, NotionError> {
         self.configs.lock().unwrap().push(config.clone());
         let gate = self.gate.lock().unwrap().take();
-        if let Some((entered, resume)) = gate {
-            entered.send(()).unwrap();
-            tokio::time::timeout(std::time::Duration::from_secs(5), resume)
-                .await
-                .unwrap()
-                .unwrap();
+        if let Some(resume) = gate {
+            resume.await.unwrap();
         }
         if let Some(page) = self.database_pages.lock().unwrap().get(&config.database_id) {
             self.query_calls.fetch_add(1, Ordering::SeqCst);
@@ -269,40 +260,41 @@ async fn test_validate_空入力はnot_configuredでapiを呼ばない() {
 }
 
 #[tokio::test]
-async fn test_validate_空でない入力はapiへ委譲する() {
-    let expected = NotionValidationResult {
-        status: NotionConfigStatus::Configured,
-        properties: vec![NotionPropertyInfo {
-            name: "Name".to_string(),
-            property_type: "title".to_string(),
-            options: Vec::new(),
-        }],
-    };
-    let api = FakeNotionApiGateway::with_validate_result(expected.clone());
+async fn test_validate_設定済みとトークン無効の応答をそのまま返す() {
+    // Given
+    for (token, expected) in [
+        (
+            "ntn_token",
+            NotionValidationResult {
+                status: NotionConfigStatus::Configured,
+                properties: vec![NotionPropertyInfo {
+                    name: "Name".to_string(),
+                    property_type: "title".to_string(),
+                    options: Vec::new(),
+                }],
+            },
+        ),
+        (
+            "ntn_invalid",
+            NotionValidationResult {
+                status: NotionConfigStatus::InvalidToken,
+                properties: Vec::new(),
+            },
+        ),
+    ] {
+        let api = FakeNotionApiGateway::with_validate_result(expected.clone());
 
-    let result = validate_config(&api, "ntn_token".to_string(), "db-1".to_string())
-        .await
-        .unwrap();
+        // When
+        let result = validate_config(&api, token.to_string(), "db-1".to_string())
+            .await
+            .unwrap();
 
-    assert_eq!(result, expected);
-    assert_eq!(api.validate_calls.load(Ordering::SeqCst), 1);
+        // Then
+        assert_eq!(result, expected);
+        assert_eq!(api.validate_calls.load(Ordering::SeqCst), 1);
+    }
 }
 
-#[tokio::test]
-async fn test_validate_invalid_tokenはgateway結果をそのまま返す() {
-    let expected = NotionValidationResult {
-        status: NotionConfigStatus::InvalidToken,
-        properties: Vec::new(),
-    };
-    let api = FakeNotionApiGateway::with_validate_result(expected.clone());
-
-    let result = validate_config(&api, "ntn_invalid".to_string(), "db-1".to_string())
-        .await
-        .unwrap();
-
-    assert_eq!(result, expected);
-    assert_eq!(api.validate_calls.load(Ordering::SeqCst), 1);
-}
 struct ConfigQuery;
 impl super::super::query_service::NotionConfigQueryService for ConfigQuery {
     fn get_config(&self, _: &str) -> Result<Option<NotionRepoConfigDto>, AppConfigError> {
@@ -388,7 +380,7 @@ async fn test_notion一覧_最終ページで件数に達したら続き無し�
     .unwrap();
     // Then
     assert_eq!(result.tasks, (0..20).map(task).collect::<Vec<_>>());
-    assert_eq!(result.has_more, false);
+    assert!(!result.has_more);
     assert_eq!(shorter.tasks, (0..20).map(task).collect::<Vec<_>>());
     assert!(!shorter.has_more);
 }
@@ -404,7 +396,7 @@ async fn test_notion一覧_件数の途中で切ったら続き有りを返す()
         .unwrap();
     // Then
     assert_eq!(result.tasks, (0..10).map(task).collect::<Vec<_>>());
-    assert_eq!(result.has_more, true);
+    assert!(result.has_more);
 }
 
 #[tokio::test]
@@ -456,84 +448,29 @@ async fn test_notion購読_タスクの取得失敗で前の一覧と失敗を�
 }
 
 #[tokio::test]
-async fn test_notion設定_保存で対象repoの購読へ通知する() {
-    // Given
-    let subscriptions = crate::test_support::state_subscription::test_subscriptions();
-    let mut changes = subscriptions.changes();
-    let (notion, _) = notion_fixture();
-    let notion = notion.with_state_publisher(subscriptions);
-    // When
-    notion.save_config("/repo".into(), config()).unwrap();
-    // Then
-    assert_eq!(
-        changes.try_recv().unwrap(),
-        crate::usecase::state_subscription::StateChangeSource::AppConfig
-    );
-    assert_eq!(
-        changes.try_recv().unwrap(),
-        crate::usecase::state_subscription::StateChangeSource::NotionConfig("/repo".into())
-    );
-}
-
-#[tokio::test]
-async fn test_notion設定_削除で対象repoの購読へ通知する() {
-    // Given
-    let subscriptions = crate::test_support::state_subscription::test_subscriptions();
-    let mut changes = subscriptions.changes();
-    let (notion, _) = notion_fixture();
-    let notion = notion.with_state_publisher(subscriptions);
-    // When
-    notion.delete_config("/repo").unwrap();
-    // Then
-    assert_eq!(
-        changes.try_recv().unwrap(),
-        crate::usecase::state_subscription::StateChangeSource::AppConfig
-    );
-    assert_eq!(
-        changes.try_recv().unwrap(),
-        crate::usecase::state_subscription::StateChangeSource::NotionConfig("/repo".into())
-    );
-}
-
-async fn blocked_fetch(
-    notion: Arc<NotionUsecase>,
-    api: &FakeNotionApiGateway,
-) -> (
-    tokio::task::JoinHandle<()>,
-    tokio::sync::oneshot::Sender<()>,
-) {
-    let (entered, wait) = tokio::sync::oneshot::channel();
-    let (resume, paused) = tokio::sync::oneshot::channel();
-    notion.acquire_tasks(&task_request());
-    *api.gate.lock().unwrap() = Some((entered, paused));
-    let worker = tokio::spawn(async move { notion.refresh_tasks(&task_request()).await });
-    tokio::time::timeout(std::time::Duration::from_secs(2), wait)
-        .await
-        .unwrap()
-        .unwrap();
-    (worker, resume)
-}
-
-#[tokio::test]
-async fn test_notion購読_取得中に同じ対象を解放したら結果を書き戻さない() {
-    // Given
-    let (notion, api) = notion_fixture();
-    let notion = Arc::new(notion);
-    let (worker, resume) = blocked_fetch(notion.clone(), &api).await;
-    let (completed, wait) = std::sync::mpsc::channel();
-    let releasing = notion.clone();
-    // When
-    let release = std::thread::spawn(move || {
-        releasing.release_tasks(&task_request());
-        completed.send(()).unwrap();
-    });
-    let result = wait.recv_timeout(std::time::Duration::from_secs(1));
-    resume.send(()).unwrap();
-    worker.await.unwrap();
-    release.join().unwrap();
-    // Then
-    result.unwrap();
-    assert!(notion.cached_tasks(&task_request()).is_none());
+async fn test_notion設定_保存と削除で全体と対象リポジトリの購読へ通知する() {
+    use crate::usecase::state_subscription::StateChangeSource;
+    for save in [true, false] {
+        // Given
+        let subscriptions = crate::test_support::state_subscription::test_subscriptions();
+        let mut changes = subscriptions.changes();
+        let (notion, _) = notion_fixture();
+        let notion = notion.with_state_publisher(subscriptions);
+        // When
+        if save {
+            notion.save_config("/repo".into(), config()).unwrap();
+        } else {
+            notion.delete_config("/repo").unwrap();
+        }
+        // Then
+        let notifications = [changes.try_recv().unwrap(), changes.try_recv().unwrap()];
+        assert!(notifications.contains(&StateChangeSource::AppConfig));
+        assert!(notifications.contains(&StateChangeSource::NotionConfig("/repo".into())));
+        assert_eq!(
+            changes.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        );
+    }
 }
 
 fn task_request() -> NotionTaskListRequest {
@@ -547,24 +484,30 @@ fn task_request() -> NotionTaskListRequest {
 }
 
 #[tokio::test]
-async fn test_notion購読_取得中に解放して作り直した項目に古い結果を書かない() {
-    // Given
-    let (notion, api) = notion_fixture();
-    let notion = Arc::new(notion);
-    let (worker, resume) = blocked_fetch(notion.clone(), &api).await;
-    // When
-    notion.release_tasks(&task_request());
-    notion.acquire_tasks(&task_request());
-    let recreated = notion.cached_tasks(&task_request()).unwrap();
-    resume.send(()).unwrap();
-    worker.await.unwrap();
-    // Then
-    assert_eq!(notion.cached_tasks(&task_request()), Some(recreated));
-    assert!(notion
-        .cached_tasks(&task_request())
-        .unwrap()
-        .value
-        .is_none());
+async fn test_notion購読_取得中に解放したら再購読の有無によらず古い応答を捨てる() {
+    for reacquire in [false, true] {
+        // Given
+        let (notion, api) = notion_fixture();
+        let request = task_request();
+        let (resume, paused) = tokio::sync::oneshot::channel();
+        *api.gate.lock().unwrap() = Some(paused);
+        let refresh = notion.refresh_tasks(&request);
+        tokio::pin!(refresh);
+        assert!(futures_util::poll!(&mut refresh).is_pending());
+        assert!(api.gate.lock().unwrap().is_none());
+        // When
+        notion.release_tasks(&request);
+        assert!(notion.cached_tasks(&request).is_none());
+        if reacquire {
+            notion.acquire_tasks(&request);
+        }
+        let expected = reacquire.then(Fetched::default);
+        assert_eq!(notion.cached_tasks(&request), expected);
+        resume.send(()).unwrap();
+        refresh.await;
+        // Then
+        assert_eq!(notion.cached_tasks(&request), expected);
+    }
 }
 
 #[tokio::test]
@@ -589,6 +532,10 @@ async fn test_notion購読_設定が戻れば次の取り直しで失敗が消�
     let (notion, _) = notion_fixture();
     notion.delete_config("/repo").unwrap();
     notion.refresh_tasks(&task_request()).await;
+    assert_eq!(
+        notion.cached_tasks(&task_request()).unwrap().error,
+        Some(NotionUsecaseError::ConfigNotFound)
+    );
     // When
     notion.save_config("/repo".into(), config()).unwrap();
     notion.refresh_tasks(&task_request()).await;

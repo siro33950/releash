@@ -1,5 +1,9 @@
 use super::*;
 use crate::domain::agent_session::services::AgentSessionDerivationError;
+use crate::domain::workflow::services::test_helpers::session_attached as attached;
+use crate::domain::workflow::{
+    ArchiveRequestedFact, ProcessExitedFact, SessionAttachedFact, SessionExecutionTreeRootFacts,
+};
 
 #[test]
 fn test_session接続の再生_別の実行木と開始前の接続を拒む() {
@@ -52,10 +56,7 @@ fn test_session接続の再生_別の実行木と開始前の接続を拒む() {
 #[test]
 fn test_会話の状態_アーカイブと再開と終了で直前の活動を保持する() {
     use crate::domain::agent_session::AgentSessionActivity::{AwaitingInstruction, Working};
-    use crate::domain::workflow::{
-        AgentActivityObservedFact, ArchiveRequestedFact, ProcessExitedFact,
-        SessionExecutionTreeRootFacts,
-    };
+    use crate::domain::workflow::AgentActivityObservedFact;
     use AgentSessionLifecycle::{Archived, Open, Paused};
     // Given
     let root = SessionExecutionTreeRootFacts::new(
@@ -119,4 +120,102 @@ fn test_会話の状態_アーカイブと再開と終了で直前の活動を�
             "step {idx}"
         );
     }
+}
+
+fn standalone_views<const N: usize>(id: &str, facts: [NodeFact; N]) -> [Arc<SessionFactsView>; N] {
+    let root = SessionExecutionTreeRootFacts::new(
+        "root-exec",
+        crate::domain::workflow::entities::workflow_execution::test_helpers::new_definition_id(),
+        "/repo",
+        "/repo",
+        crate::domain::provider_lifecycle::ProviderKind::Codex,
+        None,
+    )
+    .unwrap();
+    let mut tree = TreeSessionFacts::new(&root.meta.tree_id);
+    let record = |seq, fact| NodeFactRecord {
+        meta: root.meta.clone(),
+        fact,
+        seq,
+        timestamp_ms: seq * 1000,
+    };
+    tree.push(&record(1, root.started)).unwrap();
+    let mut seq = 1;
+    facts.map(|fact| {
+        seq += 1;
+        tree.push(&record(seq, fact)).unwrap();
+        assert_eq!(
+            tree.connections().current_node(id),
+            Some(&root.meta.node_execution_id)
+        );
+        tree.views().remove(id).unwrap()
+    })
+}
+
+#[test]
+fn test_単独session_archiveとrestoreが最終状態として導出される() {
+    // Given — アーカイブと復元の履歴
+    // When
+    let [_, archived, restored] = standalone_views(
+        "root-exec",
+        [
+            attached("root-exec"),
+            NodeFact::ArchiveRequested(ArchiveRequestedFact { archived_at: 0.0 }),
+            NodeFact::RestoreRequested,
+        ],
+    );
+
+    // Then
+    assert_eq!(archived.lifecycle(), AgentSessionLifecycle::Archived);
+    assert_eq!(restored.lifecycle(), AgentSessionLifecycle::Paused);
+}
+
+#[test]
+fn test_単独session_process_exitの状態と異常終了を導出する() {
+    // Given
+    let exited = |code| {
+        NodeFact::ProcessExited(ProcessExitedFact {
+            failure_kind: None,
+            exit_code: Some(code),
+            result_summary: None,
+            failure_reason: None,
+        })
+    };
+    // When
+    let [_, normal, reattached, non_zero] = standalone_views(
+        "session-1",
+        [
+            attached("session-1"),
+            exited(0),
+            attached("session-1"),
+            exited(1),
+        ],
+    );
+
+    for view in [normal, reattached, non_zero] {
+        // Then
+        assert_eq!(view.lifecycle(), AgentSessionLifecycle::Paused);
+    }
+}
+
+#[test]
+fn test_provider参照なしのattachは確定済みprovider参照を上書きしない() {
+    // Given — 確定後に参照を省略した履歴
+    // When
+    let [_, view] = standalone_views(
+        "session-1",
+        [
+            NodeFact::SessionAttached(SessionAttachedFact {
+                session_id: "session-1".to_string(),
+                provider_session_id: Some("provider-session-1".to_string()),
+                transcript_ref: Some("provider://transcript/1".to_string()),
+                initial_instruction_admitted: false,
+            }),
+            attached("session-1"),
+        ],
+    );
+
+    // Then
+    assert_eq!(view.provider_session_id(), Some("provider-session-1"));
+    assert_eq!(view.transcript_ref(), Some("provider://transcript/1"));
 }

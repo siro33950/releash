@@ -43,31 +43,16 @@ fn test_terminal起動設定_nulを含む入力で既存設定を変えない() 
 }
 
 #[test]
-fn test_追加_新規パス() {
-    let mut app = config();
-
-    let added = app.add_repo_path("/repo/a");
-    assert!(added);
-    assert_eq!(app.repo_paths(), vec!["/repo/a"]);
-}
-
-#[test]
-fn test_追加_重複はfalse() {
-    let mut app = config();
-
-    app.add_repo_path("/repo/a");
-    let added = app.add_repo_path("/repo/a");
-    assert!(!added);
-    assert_eq!(app.repo_paths().len(), 1);
-}
-
-#[test]
-fn test_追加_正規化してから重複判定() {
-    let mut app = config();
-
-    app.add_repo_path("/repo/a/");
-    let added = app.add_repo_path("/repo/a");
-    assert!(!added);
+fn test_リポジトリ登録_末尾の区切りによらず同じパスを一度だけ登録する() {
+    // Given
+    for path in ["/repo/a", "/repo/a/"] {
+        let mut app = config();
+        // When / Then
+        assert!(app.add_repo_path(path));
+        assert_eq!(app.repo_paths(), ["/repo/a"]);
+        assert!(!app.add_repo_path("/repo/a"));
+        assert_eq!(app.repo_paths(), ["/repo/a"]);
+    }
 }
 
 #[test]
@@ -80,21 +65,14 @@ fn test_追加_空パスはfalse() {
 }
 
 #[test]
-fn test_削除_既存() {
+fn test_リポジトリ登録解除_登録済みのパスを取り除いたときだけ成功する() {
+    // Given
     let mut app = config();
-
-    app.add_repo_path("/repo/a");
-    let removed = app.remove_repo_path("/repo/a");
-    assert!(removed);
+    // When / Then
+    assert!(!app.remove_repo_path("/repo/a"));
+    assert!(app.add_repo_path("/repo/a"));
+    assert!(app.remove_repo_path("/repo/a"));
     assert!(app.repo_paths().is_empty());
-}
-
-#[test]
-fn test_削除_未存在はfalse() {
-    let mut app = config();
-
-    let removed = app.remove_repo_path("/repo/a");
-    assert!(!removed);
 }
 
 #[test]

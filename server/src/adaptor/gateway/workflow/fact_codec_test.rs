@@ -163,14 +163,21 @@ mod vocabulary_tests {
     }
 
     #[test]
-    fn test_事実語彙_未知のevent_typeは拒否する() {
-        // 遷移イベントは語彙に存在しない
-        assert_eq!(
-            fact_codec::decode("node_completed", "{}"),
-            Err(NodeFactDecodeError::UnknownEventType(
-                "node_completed".to_string()
-            ))
-        );
+    fn test_事実の復元_未知の種類は本文によらず種類名を返す() {
+        // Given
+        for (kind, detail) in [
+            ("node_completed", "{}"),
+            ("abort_requested", "{}"),
+            ("abort_requested", r#"{"reason":"user abort"}"#),
+        ] {
+            // When
+            let result = fact_codec::decode(kind, detail);
+            // Then
+            assert_eq!(
+                result,
+                Err(NodeFactDecodeError::UnknownEventType(kind.into()))
+            );
+        }
     }
 
     #[test]
@@ -187,16 +194,23 @@ mod vocabulary_tests {
     #[test]
     fn test_payloadなし事実のdetailはjson_object以外を拒否する() {
         // Given
-        for event_type in ["retry_requested", "resume_requested", "restore_requested"] {
+        for event_type in [
+            "retry_requested",
+            "resume_requested",
+            "restore_requested",
+            "execution_completed",
+        ] {
             // When / Then
             assert!(fact_codec::decode(event_type, "{}").is_ok());
-            let error = fact_codec::decode(event_type, "not-json")
-                .expect_err("a corrupted detail must not decode");
-            assert!(matches!(
-                error,
-                NodeFactDecodeError::DetailMismatch { event_type: actual, .. }
-                    if actual == event_type
-            ));
+            for detail in ["not-json", "[]"] {
+                let error = fact_codec::decode(event_type, detail)
+                    .expect_err("a corrupted detail must not decode");
+                assert!(matches!(
+                    error,
+                    NodeFactDecodeError::DetailMismatch { event_type: actual, .. }
+                        if actual == event_type
+                ));
+            }
         }
     }
 
@@ -377,21 +391,6 @@ mod detail_round_trip_tests {
 }
 
 #[test]
-fn test_旧abort事実_理由の有無にかかわらず未知の種類として返す() {
-    // Given
-    for detail in ["{}", r#"{"reason":"user abort"}"#] {
-        // When / Then
-        assert_eq!(
-            fact_codec::decode("abort_requested", detail),
-            Err(NodeFactDecodeError::UnknownEventType(
-                "abort_requested".into()
-            ))
-        );
-    }
-    assert!(fact_codec::decode("execution_completed", "[]").is_err());
-}
-
-#[test]
 fn test_archive事実codec_精密な時刻を往復する() {
     let fact = NodeFact::ArchiveRequested(ArchiveRequestedFact {
         archived_at: 12.345678,
@@ -456,22 +455,27 @@ fn test_command起動事実_実行環境を往復し旧記録も読める() {
 }
 
 #[test]
-fn item_definition_fact_preserves_source_id_and_index() {
+fn test_項目定義の作成事実_元の定義idと項目の添字を保持する() {
+    // Given
     let fact = NodeFact::ItemDefinitionsCreated(vec![ItemDefinitionRecord {
         id: NodeDefinitionId::new("00000000-0000-4000-8000-000000000001").unwrap(),
         source: NodeDefinitionId::new("00000000-0000-4000-8000-000000000002").unwrap(),
         item_index: 3,
     }]);
-    assert_eq!(round_trip(fact.clone()), fact);
+    // When
+    let restored = round_trip(fact.clone());
+    // Then
+    assert_eq!(restored, fact);
 }
 
 #[test]
-fn workflow_value_json_round_trip_preserves_numeric_boundaries() {
+fn test_ワークフローの値_jsonとの往復で整数の境界と小数を保持する() {
+    // Given
     let value = serde_json::json!({"values":[i64::MIN,u64::MAX,0.5,null,true,"日本語"]});
-    assert_eq!(
-        workflow_value_to_json(&workflow_value_from_json(value.clone())),
-        value
-    );
+    // When
+    let restored = workflow_value_to_json(&workflow_value_from_json(value.clone()));
+    // Then
+    assert_eq!(restored, value);
 }
 
 #[test]

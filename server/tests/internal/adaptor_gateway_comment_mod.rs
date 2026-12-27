@@ -199,25 +199,30 @@ pub(crate) mod tests {
     }
 
     #[test]
-    pub fn missing_state_file_loads_as_empty_list() {
+    pub fn test_スレッド一覧_未作成なら空を返す() {
+        // Given
         let dir = TempDir::new().unwrap();
         let store = Arc::new(FileReviewEventStore::default());
 
+        // When
         let threads = usecase(store)
             .list_threads(dir.path(), "wt", None, ReviewActor::human())
             .unwrap();
 
+        // Then
         assert!(threads.is_empty());
     }
 
     #[test]
-    pub fn load_propagates_parse_error_without_overwriting_file() {
+    pub fn test_スレッド作成_壊れた記録を上書きせず解析エラーを返す() {
+        // Given
         let dir = TempDir::new().unwrap();
         let file = state_file(dir.path(), "wt");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "{not-json").unwrap();
         let store = Arc::new(FileReviewEventStore::default());
 
+        // When
         let result = usecase(store).create_thread(
             dir.path(),
             "wt",
@@ -227,12 +232,14 @@ pub(crate) mod tests {
             Default::default(),
         );
 
+        // Then
         assert!(matches!(result, Err(ReviewError::Serialize(_))));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{not-json");
     }
 
     #[test]
-    pub fn same_basename_worktrees_use_distinct_storage_keys() {
+    pub fn test_スレッド保存_末尾の名前が同じ作業場所を区別する() {
+        // Given
         let dir = TempDir::new().unwrap();
         let parent_a = TempDir::new().unwrap();
         let parent_b = TempDir::new().unwrap();
@@ -243,6 +250,7 @@ pub(crate) mod tests {
         let store = Arc::new(FileReviewEventStore::default());
         let usecase = usecase(store);
 
+        // When
         usecase
             .create_thread(
                 dir.path(),
@@ -254,6 +262,7 @@ pub(crate) mod tests {
             )
             .unwrap();
 
+        // Then
         assert!(usecase
             .list_threads(
                 dir.path(),
@@ -266,20 +275,23 @@ pub(crate) mod tests {
     }
 
     #[test]
-    pub fn existing_lock_file_is_reused_without_ttl_steal() {
+    pub fn test_コメントの排他_既存のロックファイルを解放後も残す() {
+        // Given
         let dir = TempDir::new().unwrap();
         let lock = lock_file(dir.path(), "wt");
         std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
         std::fs::write(&lock, "").unwrap();
 
+        // When
         let guard = acquire_worktree_file_lock(dir.path(), "wt").unwrap();
+        // Then
         assert!(lock.exists());
         drop(guard);
         assert!(lock.exists());
     }
 
     #[test]
-    pub fn multi_store_writes_keep_all_comments_and_resolve_once() {
+    pub fn test_コメント保存_並行追記を両方残し解決は一度だけ許す() {
         use releashd::test_support::integration::platform::MetadataValue::Text;
         // Given
         let dir = TempDir::new().unwrap();
@@ -357,7 +369,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    pub fn lockless_reads_do_not_observe_torn_json_during_concurrent_writes() {
+    pub fn test_コメント読取_並行書込中も一覧と詳細で件数が後退しない() {
+        // Given
         let dir = TempDir::new().unwrap();
         let initial_usecase = usecase(Arc::new(FileReviewEventStore::default()));
         let thread = initial_usecase
@@ -373,9 +386,11 @@ pub(crate) mod tests {
         let app_data_dir = dir.path().to_path_buf();
         let thread_id = thread.id.clone();
         let start = Arc::new(Barrier::new(2));
-        let done = Arc::new(AtomicBool::new(false));
+
+        let (observed, first_read) = std::sync::mpsc::channel();
         let writer_start = Arc::clone(&start);
-        let writer_done = Arc::clone(&done);
+
+        // When
         let writer = std::thread::spawn(move || {
             writer_start.wait();
             for index in 0..30 {
@@ -389,9 +404,12 @@ pub(crate) mod tests {
                         Default::default(),
                     )
                     .unwrap();
-                std::thread::sleep(Duration::from_millis(1));
+                if index == 0 {
+                    first_read
+                        .recv_timeout(Duration::from_secs(5))
+                        .expect("first comment written but reader has not observed it");
+                }
             }
-            writer_done.store(true, Ordering::Release);
         });
 
         let reader_usecase = usecase(Arc::new(FileReviewEventStore::default()));
@@ -400,7 +418,8 @@ pub(crate) mod tests {
         let mut observed_concurrent_write = false;
         start.wait();
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !done.load(Ordering::Acquire) && Instant::now() < deadline {
+        while !writer.is_finished() {
+            assert!(Instant::now() < deadline, "waiting for 30 writes, writer unfinished, list={last_list_count}, detail={last_get_count}, first read acknowledged={observed_concurrent_write}");
             let threads = reader_usecase
                 .list_threads(dir.path(), "wt", None, ReviewActor::human())
                 .unwrap();
@@ -420,13 +439,15 @@ pub(crate) mod tests {
                 get_count >= last_get_count,
                 "get observed comment count rollback: {last_get_count} -> {get_count}"
             );
-            if get_count > 1 {
+            if get_count > 1 && !observed_concurrent_write {
+                observed.send(()).unwrap();
                 observed_concurrent_write = true;
             }
             last_get_count = get_count;
             std::thread::yield_now();
         }
 
+        // Then
         writer.join().unwrap();
         assert!(observed_concurrent_write);
         let final_thread = reader_usecase
@@ -436,101 +457,54 @@ pub(crate) mod tests {
     }
 
     #[test]
-    pub fn test_comment変更_in_process_lock待ちを期限と取消で終了する() {
-        use releashd::test_support::integration::platform::Deadline;
-        use releashd::test_support::integration::platform::OperationContext;
-        use releashd::test_support::integration::platform::OperationStopped;
-        for expire in [false, true] {
-            let dir = TempDir::new().unwrap();
-            let store = Arc::new(FileReviewEventStore::default());
-            let _guard = store.test_file_lock().lock();
-            let token = tokio_util::sync::CancellationToken::new();
-            let context = OperationContext::new(
-                expire.then(|| Deadline::new(Instant::now() + Duration::from_millis(50))),
-                Arc::new(token.clone()),
-            );
-            let (started, ready) = std::sync::mpsc::channel();
-            std::thread::scope(|scope| {
-                let store = store.clone();
-                let dir = dir.path();
-                let worker = scope.spawn(move || {
+    fn test_コメント変更_プロセス内とファイルのロック待ちを期限と取消で終了する() {
+        for file_lock in [false, true] {
+            for expire in [false, true] {
+                // Given
+                let dir = TempDir::new().unwrap();
+                let store = Arc::new(FileReviewEventStore::default());
+                let local = (!file_lock).then(|| store.test_file_lock().lock());
+                let disk = file_lock.then(|| acquire_worktree_file_lock(dir.path(), "wt").unwrap());
+                let token = Arc::new(tokio_util::sync::CancellationToken::new());
+                let start = Instant::now();
+                let deadline = start + Duration::from_millis(if file_lock { 100 } else { 50 });
+                let waited = Arc::new(AtomicBool::new(false));
+                let observed = waited.clone();
+                let context =
+                    OperationContext::new(expire.then(|| Deadline::new(deadline)), token.clone())
+                        .with_test_lock_clock(start, move |now| {
+                            assert!(
+                                !observed.swap(true, Ordering::Relaxed),
+                                "lock wait continued after stop"
+                            );
+                            if expire {
+                                deadline
+                            } else {
+                                token.cancel();
+                                now
+                            }
+                        });
+                // When
+                let result =
                     releashd::test_support::integration::platform::sync_scope(context, || {
-                        started.send(()).unwrap();
-                        usecase(store).create_thread(
-                            dir,
+                        usecase(store.clone()).create_thread(
+                            dir.path(),
                             "wt",
                             agent("s1"),
                             target(),
-                            "Claim".to_string(),
+                            "Claim".into(),
                             Default::default(),
                         )
-                    })
-                });
-                ready.recv().unwrap();
-                if !expire {
-                    std::thread::sleep(Duration::from_millis(30));
-                    token.cancel();
-                }
-                let result = worker.join().unwrap();
+                    });
+                // Then
+                assert!(waited.load(Ordering::Relaxed));
                 assert!(
                     matches!(result, Err(ReviewError::Technical(error)) if error == if expire { OperationStopped::Expired.into() } else { OperationStopped::Cancelled.into() })
                 );
-            });
-            assert!(!state_file(dir.path(), "wt").exists());
-        }
-    }
-
-    #[test]
-    pub fn test_comment変更_実ファイルlock待ちを期限と取消で終了する() {
-        // Given
-        for expire in [false, true] {
-            let dir = TempDir::new().unwrap();
-            let store = Arc::new(FileReviewEventStore::default());
-            let guard = acquire_worktree_file_lock(dir.path(), "wt").unwrap();
-            let token = tokio_util::sync::CancellationToken::new();
-            let (started, ready) = std::sync::mpsc::channel();
-            let (sent, received) = std::sync::mpsc::channel();
-            std::thread::scope(|scope| {
-                let store = store.clone();
-                let path = dir.path();
-                let cancellation = token.clone();
-                scope.spawn(move || {
-                    let started_at = Instant::now();
-                    let context = OperationContext::new(
-                        expire.then(|| Deadline::new(started_at + Duration::from_millis(100))),
-                        Arc::new(cancellation),
-                    );
-                    started.send(started_at).unwrap();
-                    let result =
-                        releashd::test_support::integration::platform::sync_scope(context, || {
-                            usecase(store).create_thread(
-                                path,
-                                "wt",
-                                agent("s1"),
-                                target(),
-                                "Claim".into(),
-                                Default::default(),
-                            )
-                        });
-                    sent.send(result).unwrap();
-                });
-                // When / Then
-                let started_at = ready.recv_timeout(Duration::from_secs(2)).unwrap();
-                if !expire {
-                    assert!(received.recv_timeout(Duration::from_millis(30)).is_err());
-                    token.cancel();
-                }
-                let result = received.recv_timeout(Duration::from_secs(2)).unwrap();
-                if expire {
-                    assert!(started_at.elapsed() >= Duration::from_millis(100));
-                }
-                assert!(
-                    matches!(result, Err(ReviewError::Technical(error)) if error == if expire { OperationStopped::Expired.into() } else { OperationStopped::Cancelled.into() })
-                );
-                assert!(!state_file(path, "wt").exists());
-            });
-            drop(guard);
-            assert!(acquire_worktree_file_lock(dir.path(), "wt").is_ok());
+                assert!(!state_file(dir.path(), "wt").try_exists().unwrap());
+                drop((local, disk));
+                assert!(acquire_worktree_file_lock(dir.path(), "wt").is_ok());
+            }
         }
     }
 
@@ -544,116 +518,102 @@ pub(crate) mod tests {
             let context = OperationContext::new(
                 parent_deadline.then(|| Deadline::new(start + Duration::from_secs(30))),
                 Arc::new(tokio_util::sync::CancellationToken::new()),
-            );
-            let path = dir.path().to_path_buf();
-            let (sent, received) = std::sync::mpsc::channel();
-            let worker = std::thread::spawn(move || {
-                let result =
-                    releashd::test_support::integration::platform::sync_scope(context, || {
-                        acquire_worktree_file_lock(&path, "wt").map(drop)
-                    });
-                sent.send(result).unwrap();
+            )
+            .with_test_lock_clock(start, move |now| {
+                assert_eq!(
+                    releashd::test_support::integration::platform::current().remaining(start),
+                    Some(Duration::from_secs(10))
+                );
+                assert_eq!(
+                    now, start,
+                    "lock still waiting at ten seconds, parent_deadline={parent_deadline}"
+                );
+                start + Duration::from_secs(10)
             });
             // When
-            let result = received.recv_timeout(Duration::from_secs(15));
-            let elapsed = start.elapsed();
-            drop(guard);
-            worker.join().unwrap();
+            let result = releashd::test_support::integration::platform::sync_scope(context, || {
+                acquire_worktree_file_lock(dir.path(), "wt")
+            });
             // Then
-            assert!(matches!(
-                result.unwrap(),
-                Err(ReviewError::Technical(
-                    releashd::test_support::integration::platform::TechnicalFailure {
-                        nature: releashd::test_support::integration::platform::TechnicalFailureNature::TimedOut,
-                        ..
-                    }
-                ))
-            ));
-            assert!(elapsed >= Duration::from_secs(10));
-            assert!(elapsed < Duration::from_secs(15));
+            assert!(matches!(result, Err(ReviewError::Technical(releashd::test_support::integration::platform::TechnicalFailure {
+nature: releashd::test_support::integration::platform::TechnicalFailureNature::TimedOut,..}))));
+            drop(guard);
             assert!(acquire_worktree_file_lock(dir.path(), "wt").is_ok());
         }
     }
 
     #[test]
-    pub fn read_only_operations_do_not_wait_for_in_process_write_guard() {
-        let dir = TempDir::new().unwrap();
-        let store = Arc::new(FileReviewEventStore::default());
-        let thread = usecase(Arc::clone(&store))
-            .create_thread(
+    pub fn test_スレッド読取_プロセス内とファイルの書込ロックを待たず一覧と詳細を返す() {
+        // Given
+        for file_lock in [false, true] {
+            let dir = TempDir::new().unwrap();
+            let store = Arc::new(FileReviewEventStore::default());
+            let thread = usecase(Arc::clone(&store))
+                .create_thread(
+                    dir.path(),
+                    "wt",
+                    agent("s1"),
+                    target(),
+                    "Claim".to_string(),
+                    Default::default(),
+                )
+                .unwrap();
+            let in_process = (!file_lock).then(|| store.test_file_lock().lock());
+            let on_disk = file_lock.then(|| acquire_worktree_file_lock(dir.path(), "wt").unwrap());
+            // When
+            let reader = usecase(store.clone());
+            let (sent, received) = std::sync::mpsc::channel();
+            let path = dir.path().to_path_buf();
+            let id = thread.id.clone();
+            let worker = std::thread::spawn(move || {
+                let threads = reader
+                    .list_threads(&path, "wt", None, ReviewActor::human())
+                    .unwrap();
+                let got = reader.get_thread(&path, "wt", &id).unwrap();
+                sent.send((threads.len(), got.id)).unwrap();
+            });
+            let result = received.recv_timeout(Duration::from_secs(2));
+            drop((in_process, on_disk));
+            worker.join().unwrap();
+            // Then
+            assert_eq!(
+                result.unwrap_or_else(|error| panic!(
+                    "expected list and detail with file_lock={file_lock}, last receive={error}"
+                )),
+                (1, thread.id)
+            );
+        }
+    }
+
+    #[test]
+    pub fn test_スレッド作成_上限超過またはnulを含む本文では保存ファイルを作らない() {
+        // Given
+        for content in [
+            "a".repeat(MAX_REVIEW_TEXT_BYTES + 1),
+            "bad\0content".to_string(),
+        ] {
+            let dir = TempDir::new().unwrap();
+            let store = Arc::new(FileReviewEventStore::default());
+            // When
+
+            let result = usecase(store).create_thread(
                 dir.path(),
                 "wt",
-                agent("s1"),
+                ReviewActor::human(),
                 target(),
-                "Claim".to_string(),
+                content,
                 Default::default(),
-            )
-            .unwrap();
-        let _guard = store.test_file_lock().lock();
+            );
 
-        let started = Instant::now();
-        let threads = usecase(Arc::clone(&store))
-            .list_threads(dir.path(), "wt", None, ReviewActor::human())
-            .unwrap();
-        let got = usecase(Arc::clone(&store))
-            .get_thread(dir.path(), "wt", &thread.id)
-            .unwrap();
-
-        assert_eq!(threads.len(), 1);
-        assert_eq!(got.id, thread.id);
-        assert!(started.elapsed() < Duration::from_millis(500));
+            // Then
+            assert!(matches!(result, Err(ReviewError::InvalidInput(_))));
+            assert!(!state_file(dir.path(), "wt").exists());
+        }
     }
 
     #[test]
-    pub fn read_only_operations_do_not_wait_for_process_file_lock() {
-        let dir = TempDir::new().unwrap();
-        let store = Arc::new(FileReviewEventStore::default());
-        let thread = usecase(Arc::clone(&store))
-            .create_thread(
-                dir.path(),
-                "wt",
-                agent("s1"),
-                target(),
-                "Claim".to_string(),
-                Default::default(),
-            )
-            .unwrap();
-        let _guard = acquire_worktree_file_lock(dir.path(), "wt").unwrap();
-
-        let started = Instant::now();
-        let threads = usecase(Arc::clone(&store))
-            .list_threads(dir.path(), "wt", None, ReviewActor::human())
-            .unwrap();
-        let got = usecase(Arc::clone(&store))
-            .get_thread(dir.path(), "wt", &thread.id)
-            .unwrap();
-
-        assert_eq!(threads.len(), 1);
-        assert_eq!(got.id, thread.id);
-        assert!(started.elapsed() < Duration::from_millis(500));
-    }
-
-    #[test]
-    pub fn invalid_content_does_not_create_state_file() {
-        let dir = TempDir::new().unwrap();
-        let store = Arc::new(FileReviewEventStore::default());
-        let too_long = "a".repeat(MAX_REVIEW_TEXT_BYTES + 1);
-
-        let result = usecase(store).create_thread(
-            dir.path(),
-            "wt",
-            ReviewActor::human(),
-            target(),
-            too_long,
-            Default::default(),
-        );
-
-        assert!(matches!(result, Err(ReviewError::InvalidInput(_))));
-        assert!(!state_file(dir.path(), "wt").exists());
-    }
-
-    #[test]
-    pub fn invalid_target_does_not_create_state_file() {
+    pub fn test_スレッド作成_不正なパスと行範囲では記録を作らない() {
+        // Given
         let dir = TempDir::new().unwrap();
         let store = Arc::new(FileReviewEventStore::default());
         let absolute_path = if cfg!(windows) {
@@ -699,6 +659,7 @@ pub(crate) mod tests {
             },
         ];
 
+        // When
         for target in invalid_targets {
             let result = usecase(Arc::clone(&store)).create_thread(
                 dir.path(),
@@ -709,31 +670,15 @@ pub(crate) mod tests {
                 Default::default(),
             );
 
+            // Then
             assert!(matches!(result, Err(ReviewError::InvalidInput(_))));
             assert!(!state_file(dir.path(), "wt").exists());
         }
     }
 
     #[test]
-    pub fn nul_content_does_not_create_state_file() {
-        let dir = TempDir::new().unwrap();
-        let store = Arc::new(FileReviewEventStore::default());
-
-        let result = usecase(store).create_thread(
-            dir.path(),
-            "wt",
-            ReviewActor::human(),
-            target(),
-            "bad\0content".to_string(),
-            Default::default(),
-        );
-
-        assert!(matches!(result, Err(ReviewError::InvalidInput(_))));
-        assert!(!state_file(dir.path(), "wt").exists());
-    }
-
-    #[test]
-    pub fn nul_mutations_do_not_update_existing_state_file() {
+    pub fn test_コメント変更_追記と解決にnulがあると記録を変えない() {
+        // Given
         let dir = TempDir::new().unwrap();
         let store = Arc::new(FileReviewEventStore::default());
         let usecase = usecase(store);
@@ -750,6 +695,7 @@ pub(crate) mod tests {
         let file = state_file(dir.path(), "wt");
         let before = std::fs::read_to_string(&file).unwrap();
 
+        // When
         let append = usecase.append_comment(
             dir.path(),
             "wt",
@@ -758,6 +704,7 @@ pub(crate) mod tests {
             "bad\0comment".to_string(),
             Default::default(),
         );
+        // Then
         assert!(matches!(append, Err(ReviewError::InvalidInput(_))));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
 
@@ -785,50 +732,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    pub fn persisted_actor_keeps_existing_session_id_field() {
-        let dir = TempDir::new().unwrap();
-        let store = Arc::new(FileReviewEventStore::default());
-
-        usecase(store)
-            .create_thread(
-                dir.path(),
-                "wt",
-                agent("secret-session"),
-                target(),
-                "Claim".to_string(),
-                Default::default(),
-            )
-            .unwrap();
-
-        let json = std::fs::read_to_string(state_file(dir.path(), "wt")).unwrap();
-        let events: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(events[0]["actor"]["sessionId"], "secret-session");
-    }
-
-    #[test]
-    pub fn persisted_human_actor_keeps_session_id_null_field() {
-        let dir = TempDir::new().unwrap();
-        let store = Arc::new(FileReviewEventStore::default());
-
-        usecase(store)
-            .create_thread(
-                dir.path(),
-                "wt",
-                ReviewActor::human(),
-                target(),
-                "Claim".to_string(),
-                Default::default(),
-            )
-            .unwrap();
-
-        let json = std::fs::read_to_string(state_file(dir.path(), "wt")).unwrap();
-        let events: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert!(events[0]["actor"].get("sessionId").is_some());
-        assert!(events[0]["actor"]["sessionId"].is_null());
-    }
-
-    #[test]
-    pub fn loaded_actor_session_id_survives_rewrite() {
+    pub fn test_コメント保存_再書込で旧形式の投稿者のセッションを保持する() {
+        // Given
         let dir = TempDir::new().unwrap();
         let file = state_file(dir.path(), "wt");
         let thread_id = "018f8f6d-0e6a-7b2c-9d10-111111111111";
@@ -859,6 +764,7 @@ pub(crate) mod tests {
         std::fs::write(&file, json).unwrap();
         let store = Arc::new(FileReviewEventStore::default());
 
+        // When
         usecase(store)
             .append_comment(
                 dir.path(),
@@ -871,6 +777,7 @@ pub(crate) mod tests {
             .unwrap();
 
         let json = std::fs::read_to_string(file).unwrap();
+        // Then
         let events: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(events[0]["actor"]["sessionId"], "legacy-session");
         assert_eq!(events[1]["actor"]["sessionId"], "new-session");

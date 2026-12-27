@@ -5,7 +5,14 @@ use crate::domain::agent_session::ProviderAgentTerminalGatewayError;
 fn test_session起動停止_分類をruntimeまで保持する() {
     use crate::common::operation_context::OperationStopped;
     // Given
-    for stopped in [OperationStopped::Expired, OperationStopped::Cancelled] {
+    use crate::domain::failure::TechnicalFailureNature;
+    for (stopped, expected) in [
+        (OperationStopped::Expired, TechnicalFailureNature::TimedOut),
+        (
+            OperationStopped::Cancelled,
+            TechnicalFailureNature::Cancelled,
+        ),
+    ] {
         // When
         let error = activation_error(
             "session",
@@ -13,7 +20,7 @@ fn test_session起動停止_分類をruntimeまで保持する() {
         );
         // Then
         assert!(
-            matches!(error, WorkflowError::Technical(WorkflowTechnicalFailure::Failure(actual)) if actual.nature == crate::domain::failure::TechnicalFailure::from(stopped).nature)
+            matches!(error, WorkflowError::Technical(WorkflowTechnicalFailure::Failure(actual)) if actual.nature == expected)
         );
     }
 }
@@ -38,7 +45,6 @@ fn test_session依存先の技術的失敗_性質とメッセージをruntimeま
         };
         let launch = ProviderAgentLaunchGatewayError::Technical(failure.clone());
         let terminal = ProviderAgentTerminalGatewayError::Technical(failure.clone());
-        let spawn = ProviderAgentTerminalGatewayError::Technical(failure.clone());
         // When
         let errors = [
             launch_failure(
@@ -49,10 +55,6 @@ fn test_session依存先の技術的失敗_性質とメッセージをruntimeま
                 "launch Workflow AgentSession for NodeExecution 'node-1'".into(),
                 AgentSessionLaunchUsecaseError::Terminal(terminal.clone()),
             ),
-            launch_failure(
-                "launch Workflow AgentSession for NodeExecution 'node-1'".into(),
-                AgentSessionLaunchUsecaseError::Terminal(spawn.clone()),
-            ),
             lifecycle_error(
                 "launch Workflow AgentSession for NodeExecution 'node-1'".into(),
                 AgentSessionLifecycleUsecaseError::Launch(launch),
@@ -60,10 +62,6 @@ fn test_session依存先の技術的失敗_性質とメッセージをruntimeま
             lifecycle_error(
                 "launch Workflow AgentSession for NodeExecution 'node-1'".into(),
                 AgentSessionLifecycleUsecaseError::Terminal(terminal),
-            ),
-            lifecycle_error(
-                "launch Workflow AgentSession for NodeExecution 'node-1'".into(),
-                AgentSessionLifecycleUsecaseError::Terminal(spawn),
             ),
         ];
         // Then
@@ -76,41 +74,35 @@ fn test_session依存先の技術的失敗_性質とメッセージをruntimeま
 }
 
 #[test]
-fn test_workflow_agent_session_activation_terminal_spawn分類をcontext付きで保持する() {
+fn test_workflow_agent_session_activation_端末と起動の技術的失敗にsessionの文脈を添える() {
     // Given
-    let input = AgentSessionLaunchUsecaseError::Terminal(
-        ProviderAgentTerminalGatewayError::Technical(crate::domain::failure::TechnicalFailure {
-            nature: crate::domain::failure::TechnicalFailureNature::Other,
-            message: "openpty failed".to_string(),
-        }),
-    );
-    // When
-    let error = activation_error("agent-session-1", input);
-    // Then
-    assert_eq!(
-        error.to_string(),
-        "activate Workflow AgentSession 'agent-session-1': openpty failed"
-    );
-}
-
-#[test]
-fn test_workflow_agent_session_activation_terminal以外の既存表現を維持する() {
-    // Given
-    let input = AgentSessionLaunchUsecaseError::Launch(
-        crate::domain::agent_session::ProviderAgentLaunchGatewayError::Technical(
-            crate::domain::failure::TechnicalFailure {
-                nature: crate::domain::failure::TechnicalFailureNature::Transient,
-                message: "unavailable".into(),
-            },
+    use crate::domain::agent_session::ProviderAgentLaunchGatewayError;
+    use crate::domain::failure::{TechnicalFailure, TechnicalFailureNature};
+    for (input, expected) in [
+        (
+            AgentSessionLaunchUsecaseError::Terminal(ProviderAgentTerminalGatewayError::Technical(
+                TechnicalFailure {
+                    nature: TechnicalFailureNature::Other,
+                    message: "openpty failed".into(),
+                },
+            )),
+            "activate Workflow AgentSession 'agent-session-1': openpty failed",
         ),
-    );
-    // When
-    let error = activation_error("agent-session-1", input);
-    // Then
-    assert_eq!(
-        error.to_string(),
-        "activate Workflow AgentSession 'agent-session-1': unavailable"
-    );
+        (
+            AgentSessionLaunchUsecaseError::Launch(ProviderAgentLaunchGatewayError::Technical(
+                TechnicalFailure {
+                    nature: TechnicalFailureNature::Transient,
+                    message: "unavailable".into(),
+                },
+            )),
+            "activate Workflow AgentSession 'agent-session-1': unavailable",
+        ),
+    ] {
+        // When
+        let error = activation_error("agent-session-1", input);
+        // Then
+        assert_eq!(error.to_string(), expected);
+    }
 }
 
 #[test]

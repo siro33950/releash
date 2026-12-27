@@ -201,3 +201,22 @@ fn test_notion_config_model_debugでtokenをマスクする() {
     assert!(output.contains("[REDACTED]"));
     assert!(!output.contains("ntn_secret_token"));
 }
+
+#[test]
+fn test_設定の復元_各セクションの省略時に初期設定と同じ値を使う() {
+    // Given — 空の設定
+    // When
+    let restored: ReleashConfig = toml::from_str("").unwrap();
+    for config in [ReleashConfig::default(), restored] {
+        // Then
+        assert!(config.telemetry.crash_reporting);
+        assert!(config.telemetry.performance_telemetry);
+        assert!(!config.workflow.approval_auto_approve);
+        assert!(!config.app.auto_launch);
+        assert!(!config.app.start_minimized);
+        assert!(config.app.last_repo_paths.is_empty());
+        assert!(config.app.external_editor.is_empty());
+        assert!(config.agents.claude.cli_path.is_none());
+        assert!(config.agents.codex.cli_path.is_none());
+    }
+}

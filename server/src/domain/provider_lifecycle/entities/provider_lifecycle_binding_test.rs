@@ -404,47 +404,29 @@ fn test_providerライフサイクル再生_durable_event列から同じbinding�
 }
 
 #[test]
-fn test_providerライフサイクル再生_利用不能の報告はbindingの復元対象として拒否する() {
-    let events = vec![
-        binding(ProviderKind::Codex).armed_event(&slot_id()),
-        ProviderLifecycleEvent::LifecycleUnavailable {
-            binding_id: "binding-1".to_string(),
-            provider: ProviderKind::Codex,
-            scope: scope("agent-session-1"),
-            reason: ProviderLifecycleUnavailableReason::SessionStartDeadlineExceeded,
-        },
-        ProviderLifecycleEvent::SessionAssociated {
-            binding_id: "binding-1".to_string(),
-            provider_session_id: "provider-session-1".to_string(),
-            transcript_ref: Some("provider://transcript/1".to_string()),
-        },
-    ];
+fn test_providerライフサイクル再生_session関連付けの前後とも利用不能を拒否する() {
+    // Given
+    let armed = binding(ProviderKind::Codex).armed_event(&slot_id());
+    let unavailable = ProviderLifecycleEvent::LifecycleUnavailable {
+        binding_id: "binding-1".to_string(),
+        provider: ProviderKind::Codex,
+        scope: scope("agent-session-1"),
+        reason: ProviderLifecycleUnavailableReason::SessionStartDeadlineExceeded,
+    };
+    let associated = ProviderLifecycleEvent::SessionAssociated {
+        binding_id: "binding-1".to_string(),
+        provider_session_id: "provider-session-1".to_string(),
+        transcript_ref: Some("provider://transcript/1".to_string()),
+    };
 
-    assert_eq!(
-        ProviderLifecycleBinding::rehydrate(events),
-        Err(ProviderLifecycleReplayError::InvalidTransition)
-    );
-}
+    for events in [
+        [armed.clone(), unavailable.clone(), associated.clone()],
+        [armed, associated, unavailable],
+    ] {
+        // When
+        let result = ProviderLifecycleBinding::rehydrate(events);
 
-#[test]
-fn test_providerライフサイクル再生_session関連付け後の利用不能を拒否する() {
-    let events = vec![
-        binding(ProviderKind::Codex).armed_event(&slot_id()),
-        ProviderLifecycleEvent::SessionAssociated {
-            binding_id: "binding-1".to_string(),
-            provider_session_id: "provider-session-1".to_string(),
-            transcript_ref: Some("provider://transcript/1".to_string()),
-        },
-        ProviderLifecycleEvent::LifecycleUnavailable {
-            binding_id: "binding-1".to_string(),
-            provider: ProviderKind::Codex,
-            scope: scope("agent-session-1"),
-            reason: ProviderLifecycleUnavailableReason::SessionStartDeadlineExceeded,
-        },
-    ];
-
-    assert_eq!(
-        ProviderLifecycleBinding::rehydrate(events),
-        Err(ProviderLifecycleReplayError::InvalidTransition)
-    );
+        // Then
+        assert_eq!(result, Err(ProviderLifecycleReplayError::InvalidTransition));
+    }
 }

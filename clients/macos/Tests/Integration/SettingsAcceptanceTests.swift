@@ -23,15 +23,20 @@ final class SettingsAcceptanceTests: IntegrationTestCase {
       XCTAssertLessThan(upper.maxY, lower.midY)
       XCTAssertEqual(upper.minX, lower.minX, accuracy: 2)
     }
-    for title in titles { try assertIconPresent(title, host) }
+    for (title, icon) in zip(titles, ["settings", "folder", "terminal", "waypoints", "monitor"]) {
+      try assertIconPresent(title, icon: icon, host)
+    }
     XCTAssertLessThan(
       try frame("General", host).maxX, try frame("settings-terminal-command", host).minX)
     // When
     try await host.press("System")
     // Then
-    try await eventuallyView(host) { host.element("settings-auto-launch") != nil }
-    XCTAssertLessThan(try frame("System", host).maxX, try frame("settings-auto-launch", host).minX)
-    XCTAssertFalse(host.window.title.contains("System"))
+    try await eventuallyView(host) {
+      host.element("settings-auto-launch") != nil
+        && host.element("System") != nil
+        && (try? (frame("System", host).maxX < frame("settings-auto-launch", host).minX)) == true
+        && !host.window.title.contains("System")
+    }
     let content = try XCTUnwrap(host.window.contentView)
     for item in try elements("System", host) {
       XCTAssertLessThanOrEqual(
@@ -110,20 +115,28 @@ final class SettingsAcceptanceTests: IntegrationTestCase {
     // When
     try await host.press("Repositories")
     // Then
-    try await eventuallyView(host) { host.texts().contains(where: { $0.contains("releash") }) }
-    for (name, path, otherPath) in [
-      ("releash", "/work", "/articles"), ("articles", "/articles", "/work"),
-    ] {
-      let row = try repositoryRow(name, path: path, host)
-      XCTAssertFalse(texts(in: row).contains { $0.contains(otherPath) })
+    try await eventuallyView(host) {
+      guard host.texts().contains(where: { $0.contains("releash") }),
+        host.element("settings-base-branch") == nil, let root = try? window(host)
+      else { return false }
+      let rows = descendants(root).filter {
+        [kAXRowRole, kAXButtonRole].contains(attribute($0, kAXRoleAttribute) as? String ?? "")
+      }.map { texts(in: $0) }
+      return [("releash", "/work", "/articles"), ("articles", "/articles", "/work")].allSatisfy {
+        name, path, otherPath in
+        let row = rows.first { text in
+          text.contains { $0.contains(name) } && text.contains { $0.contains(path) }
+        }
+        return row?.contains { $0.contains(otherPath) } == false
+      }
     }
-    XCTAssertNil(host.element("settings-base-branch"))
     // When
     try await selectRepository("releash", host)
     // Then
-    try await eventuallyView(host) { host.element("settings-base-branch") != nil }
+    try await eventuallyView(host) {
+      host.element("settings-base-branch") != nil && host.element("/work") != nil
+    }
     try assertDetailHeader("releash", host)
-    XCTAssertNotNil(host.element("/work"))
     try assertGroup(
       ["/work", "settings-base-branch"],
       excluding: ["settings-notion-token", "settings-remove-repository"], host)
@@ -141,11 +154,11 @@ final class SettingsAcceptanceTests: IntegrationTestCase {
     }
     try await host.press("settings-notion-validate")
     // Then
-    try await eventuallyView(host) { host.element("settings-notion-label-Status") != nil }
-    for property in ["Name", "Status"] {
-      let toggle = try XCTUnwrap(host.element("settings-notion-label-\(property)"))
-      XCTAssertTrue(toggle.enabled)
-      XCTAssertEqual(toggle.role, kAXCheckBoxRole)
+    try await eventuallyView(host) {
+      ["Name", "Status"].allSatisfy { property in
+        guard let toggle = host.element("settings-notion-label-\(property)") else { return false }
+        return toggle.enabled && toggle.role == kAXCheckBoxRole
+      }
     }
     try assertDescription("Labels", "新しい Worktree のダイアログで、Notion task を絞り込むのに使います。", host)
     // When
@@ -211,20 +224,14 @@ final class SettingsAcceptanceTests: IntegrationTestCase {
     try await host.press("Workflows")
     // Then
     try await eventuallyView(host) {
-      host.element("settings-workflow-01_author-spec")?.label.contains("error: 1") == true
+      guard let running = host.element("settings-workflow-01_author-spec") else { return false }
+      return running.label.contains("01_author-spec") && running.label.contains("実行中")
+        && running.label.contains("error: 1") && host.element("定義") != nil
+        && host.element("Facet") != nil && host.element("定義のフォルダを外部エディタで開く") != nil
+        && host.element("settings-workflow-builtin-flow")?.label.components(separatedBy: ", ")
+          .contains("builtin") == true
+        && host.element("error: 3") != nil && host.element("info: 1") != nil
     }
-    XCTAssertNotNil(host.element("定義"))
-    XCTAssertNotNil(host.element("Facet"))
-    XCTAssertNotNil(host.element("定義のフォルダを外部エディタで開く"))
-    let running = try XCTUnwrap(host.element("settings-workflow-01_author-spec"))
-    XCTAssertTrue(running.label.contains("01_author-spec"))
-    XCTAssertTrue(running.label.contains("実行中"))
-    XCTAssertTrue(running.label.contains("error: 1"))
-    XCTAssertTrue(
-      try XCTUnwrap(host.element("settings-workflow-builtin-flow")).label
-        .components(separatedBy: ", ").contains("builtin"))
-    XCTAssertNotNil(host.element("error: 3"))
-    XCTAssertNotNil(host.element("info: 1"))
     let rowBounds = try ["01_author-spec", "builtin-flow", "broken"].map {
       try frame("settings-workflow-\($0)", host)
     }
@@ -259,7 +266,9 @@ final class SettingsAcceptanceTests: IntegrationTestCase {
       try await eventuallyView(host) { host.element("settings-facet-policy-\(key)") != nil }
       try await host.press("settings-facet-policy-\(key)")
       // Then
-      try await eventuallyView(host) { host.element("settings-facet-kind") == nil }
+      try await eventuallyView(host) {
+        host.element("policy / \(key)") != nil && host.element("settings-facet-kind") == nil
+      }
       let heading = try detailHeading(key, host)
       let kinds = try elements(containing: "policy", host).map(screenFrame)
       XCTAssertTrue(kinds.contains { abs($0.midY - heading.midY) < max($0.height, heading.height) })
@@ -313,9 +322,13 @@ final class SettingsAcceptanceTests: IntegrationTestCase {
         windowNumber: host.window.windowNumber, context: nil, characters: "\r",
         charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
     host.window.sendEvent(enter)
-    try await eventually { !http.requests("UpdateTerminalStartupCommand").isEmpty }
+    let recordedRequests = try await eventually(
+      { http.requests("UpdateTerminalStartupCommand") },
+      until: {
+        !$0.isEmpty
+      })
     let request = try Releash_Client_V1_UpdateTerminalStartupCommandRequest(
-      serializedBytes: XCTUnwrap(http.requests("UpdateTerminalStartupCommand").last?.message))
+      serializedBytes: XCTUnwrap(recordedRequests.last?.message))
     XCTAssertEqual(request.command, "echo accepted")
     http.state.withLock { $0.terminalStartupCommand = request.command }
     var payload = Releash_Client_V1_StatePayload()
@@ -466,20 +479,6 @@ final class SettingsAcceptanceTests: IntegrationTestCase {
     }
   }
 
-  @MainActor private func repositoryRow(_ name: String, path: String, _ host: ViewHarness) throws
-    -> AXUIElement
-  {
-    let rows = try descendants(window(host)).filter {
-      [kAXRowRole, kAXButtonRole].contains(
-        attribute($0, kAXRoleAttribute) as? String ?? "")
-    }
-    return try XCTUnwrap(
-      rows.first { row in
-        let text = texts(in: row)
-        return text.contains { $0.contains(name) } && text.contains { $0.contains(path) }
-      }, "B-004: 同じ Repository の行に \(name) と \(path) が出る")
-  }
-
   @MainActor private func assertDetailHeader(_ name: String, _ host: ViewHarness) throws {
     let heading = try detailHeading(name, host)
     let bounds = try screenFrame(window(host))
@@ -498,16 +497,15 @@ final class SettingsAcceptanceTests: IntegrationTestCase {
     _ identifier: String, _ host: ViewHarness, file: StaticString = #filePath, line: UInt = #line
   ) async throws {
     let deadline = ContinuousClock.now + .seconds(5)
-    repeat {
+    while true {
       await host.refresh()
       guard host.element(identifier) == nil else {
-        XCTFail("B-020: \(identifier) が表示された: \(host.debugDump())", file: file, line: line)
-        return
+        return XCTFail(
+          "B-020: 5秒間 \(identifier) が表示されないこと。最後の画面: \(host.debugDump())", file: file, line: line)
       }
+      if ContinuousClock.now >= deadline { return }
       try await Task.sleep(for: .milliseconds(20))
-    } while ContinuousClock.now < deadline
-    await host.refresh()
-    XCTAssertNil(host.element(identifier), file: file, line: line)
+    }
   }
 
   @MainActor private func assertTopRight(_ control: String, title: String, _ host: ViewHarness)
@@ -550,7 +548,9 @@ final class SettingsAcceptanceTests: IntegrationTestCase {
     try contentRect(of: match(name, host), in: host.window)
   }
 
-  @MainActor private func assertIconPresent(_ title: String, _ host: ViewHarness) throws {
+  @MainActor private func assertIconPresent(_ title: String, icon: String, _ host: ViewHarness)
+    throws
+  {
     let view = try XCTUnwrap(host.window.contentView)
     host.window.appearance = NSAppearance(named: .aqua)
     view.layoutSubtreeIfNeeded()
@@ -560,12 +560,11 @@ final class SettingsAcceptanceTests: IntegrationTestCase {
     view.cacheDisplay(in: region, to: bitmap)
     let actual = try IconRaster(bitmap: bitmap)
     let scale = CGFloat(bitmap.pixelsWide) / region.width
-    for svg in LucideAcceptanceReference.svg.values {
-      let image = try XCTUnwrap(NSImage(data: Data(svg.utf8)))
-      for size in 10...20 {
-        let reference = try IconRaster(image: image, size: size, scale: scale)
-        if actual.find(reference, color: nil) != nil { return }
-      }
+    let svg = try XCTUnwrap(LucideAcceptanceReference.svg[icon])
+    let image = try XCTUnwrap(NSImage(data: Data(svg.utf8)))
+    for size in [14] + (10...20).filter({ $0 != 14 }) {
+      let reference = try IconRaster(image: image, size: size, scale: scale)
+      if actual.find(reference, color: nil) != nil { return }
     }
     XCTFail("B-001: \(title) にアイコンが描画されている")
   }

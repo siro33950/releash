@@ -175,11 +175,12 @@ final class LoginItemRegistrationTests: XCTestCase {
     var calls = 0
     item.register = { calls += 1 }
     let task = Task { try await item.synchronize(autoLaunch: true, model: model) }
-    try await eventually { http.state.withLock { $0.pendingTerminal != nil } }
+    let pending = try await eventually(
+      { http.state.withLock { $0.pendingTerminal } }, until: { $0 != nil })
     // When
     task.cancel()
     try await item.synchronize(autoLaunch: false, model: model)
-    let completion = try XCTUnwrap(http.state.withLock { $0.pendingTerminal })
+    let completion = try XCTUnwrap(pending)
     let allowed = Releash_Client_V1_CheckLoginRegistrationResponse.with { $0.status = .allowed }
     completion(
       HTTPResponse(

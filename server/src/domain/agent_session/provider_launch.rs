@@ -121,3 +121,7 @@ impl ProviderSessionLaunch {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "provider_launch_test.rs"]
+mod provider_launch_tests;

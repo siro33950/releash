@@ -288,6 +288,10 @@ fn test_配置初期化_未保存だけ空paneを作り設定を保持する() {
     let initialized = state.initialize_panes();
     // Then
     assert_eq!(initialized.version, 9);
+    assert_eq!(
+        pane_tabs(initialized.panes.as_ref().unwrap()),
+        (&[][..], None)
+    );
     assert_eq!(initialized.clone().initialize_panes(), initialized);
     let mut missing = initialized.clone();
     missing.panes = None;
@@ -400,37 +404,46 @@ fn test_実行木のタブ増減_retry履歴を除くsessionを持つnodeだけ�
     use crate::domain::workspace_tree::WorkspaceTree;
     // Given
     let tree = execution_tree();
-    let mut state = WorkspaceState::default();
-    let unrelated = tab("unrelated", PaneTabKind::Session, None, Some("other"));
-    state.panes = Some(pane(
-        "pane",
-        vec![
-            unrelated.clone(),
-            tab("pending", PaneTabKind::Session, Some("node-0"), None),
-        ],
-        Some("unrelated"),
-    ));
-    // When
-    state.add_execution_tabs(&tree);
-    state.add_execution_tabs(&tree);
-    // Then
-    let (tabs, active) = pane_tabs(state.panes.as_ref().unwrap());
-    assert_eq!(active, Some("unrelated"));
-    assert_eq!(tabs.len(), 3);
-    assert_eq!(tabs[1].id, "pending");
-    assert_eq!(tabs[1].agent_session_id.as_deref(), Some("one"));
-    assert_eq!(tabs[2].agent_session_id.as_deref(), Some("two"));
-    // When
-    state.remove_execution_tabs(&tree);
-    // Then
-    assert_eq!(
-        pane_tabs(state.panes.as_ref().unwrap()),
-        (&[unrelated][..], Some("unrelated"))
-    );
-    let original = state.clone();
-    state.add_execution_tabs(&WorkspaceTree::empty("empty"));
-    state.remove_execution_tabs(&WorkspaceTree::empty("empty"));
-    assert_eq!(state, original);
+    let mut nodes = tree.nodes().to_vec();
+    nodes
+        .iter_mut()
+        .find(|node| node.is_retry_history)
+        .unwrap()
+        .status = crate::domain::workspace_tree::WorkspaceNodeStatus::Running;
+    let running_history = WorkspaceTree::restore("workspace", nodes).unwrap();
+    for tree in [tree, running_history] {
+        let mut state = WorkspaceState::default();
+        let unrelated = tab("unrelated", PaneTabKind::Session, None, Some("other"));
+        state.panes = Some(pane(
+            "pane",
+            vec![
+                unrelated.clone(),
+                tab("pending", PaneTabKind::Session, Some("node-0"), None),
+            ],
+            Some("unrelated"),
+        ));
+        // When
+        state.add_execution_tabs(&tree);
+        state.add_execution_tabs(&tree);
+        // Then
+        let (tabs, active) = pane_tabs(state.panes.as_ref().unwrap());
+        assert_eq!(active, Some("unrelated"));
+        assert_eq!(tabs.len(), 3);
+        assert_eq!(tabs[1].id, "pending");
+        assert_eq!(tabs[1].agent_session_id.as_deref(), Some("one"));
+        assert_eq!(tabs[2].agent_session_id.as_deref(), Some("two"));
+        // When
+        state.remove_execution_tabs(&tree);
+        // Then
+        assert_eq!(
+            pane_tabs(state.panes.as_ref().unwrap()),
+            (&[unrelated][..], Some("unrelated"))
+        );
+        let original = state.clone();
+        state.add_execution_tabs(&WorkspaceTree::empty("empty"));
+        state.remove_execution_tabs(&WorkspaceTree::empty("empty"));
+        assert_eq!(state, original);
+    }
 }
 
 #[test]
@@ -555,16 +568,23 @@ fn test_session追従_正常終了と異常終了で対象だけ閉じ未保存�
 fn test_session追従_再開で追加しpendingを関連付け既存タブと選択を保持する() {
     // Given
     let session = followed_session();
-    for tabs in [
-        vec![tab("other", PaneTabKind::Session, None, Some("other"))],
-        vec![
-            tab("other", PaneTabKind::Session, None, Some("other")),
-            tab("pending", PaneTabKind::Session, Some("node"), None),
-        ],
-        vec![
-            tab("other", PaneTabKind::Session, None, Some("other")),
-            tab("existing", PaneTabKind::Session, None, Some("session")),
-        ],
+    let other = tab("other", PaneTabKind::Session, None, Some("other"));
+    for (tabs, expected_id) in [
+        (vec![other.clone()], None),
+        (
+            vec![
+                other.clone(),
+                tab("pending", PaneTabKind::Session, Some("node"), None),
+            ],
+            Some("pending"),
+        ),
+        (
+            vec![
+                other.clone(),
+                tab("existing", PaneTabKind::Session, None, Some("session")),
+            ],
+            Some("existing"),
+        ),
     ] {
         let mut state = WorkspaceState {
             panes: Some(pane("pane", tabs, Some("other"))),
@@ -572,15 +592,26 @@ fn test_session追従_再開で追加しpendingを関連付け既存タブと選
         };
         let mut expected = state.clone();
         expected.add_session_tab("session", "node", None, &[]);
-        // When
-        state.follow_session(&session, &AgentSessionLifecycleEvent::Resumed);
-        state.follow_session(&session, &AgentSessionLifecycleEvent::Resumed);
-        // Then
-        assert!(WorkspaceState::follows_session_event(
-            &AgentSessionLifecycleEvent::Resumed
-        ));
-        assert_eq!(state, expected);
+        for _ in 0..2 {
+            // When
+            state.follow_session(&session, &AgentSessionLifecycleEvent::Resumed);
+            // Then
+            assert_eq!(state, expected);
+            let (tabs, active) = pane_tabs(state.panes.as_ref().unwrap());
+            assert_eq!(active, Some("other"));
+            assert_eq!(tabs.len(), 2);
+            assert_eq!(tabs[0], other);
+            if let Some(id) = expected_id {
+                assert_eq!(tabs[1].id, id);
+            }
+            assert_eq!(tabs[1].kind, PaneTabKind::Session);
+            assert_eq!(tabs[1].node_id, None);
+            assert_eq!(tabs[1].agent_session_id.as_deref(), Some("session"));
+        }
     }
+    assert!(WorkspaceState::follows_session_event(
+        &AgentSessionLifecycleEvent::Resumed
+    ));
     let mut state = WorkspaceState {
         panes: None,
         ..WorkspaceState::default()
@@ -589,6 +620,10 @@ fn test_session追従_再開で追加しpendingを関連付け既存タブと選
     expected.add_session_tab("session", "node", None, &[]);
     state.follow_session(&session, &AgentSessionLifecycleEvent::Resumed);
     assert_eq!(state, expected);
+    let (tabs, active) = pane_tabs(state.panes.as_ref().unwrap());
+    assert_eq!(active, None);
+    assert_eq!(tabs.len(), 1);
+    assert_eq!(tabs[0].agent_session_id.as_deref(), Some("session"));
 }
 
 #[test]

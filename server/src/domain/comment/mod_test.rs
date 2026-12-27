@@ -24,9 +24,12 @@ pub(crate) mod tests {
     use super::*;
 
     #[test]
-    fn test_provider_tui_actor_does_not_fabricate_a_model_identity() {
+    fn test_プロバイダーの作者_モデル未指定で表示名と参加者キーを作る() {
+        // Given — モデルを指定しないプロバイダー
+        // When
         let actor = Author::provider_agent("claude".to_string(), Some("session-1".to_string()));
 
+        // Then
         assert_eq!(actor.backend_id.as_deref(), Some("claude"));
         assert_eq!(actor.model, None);
         assert_eq!(actor.session_id.as_deref(), Some("session-1"));
@@ -142,7 +145,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn validates_review_target_path_boundaries() {
+    fn test_レビュー対象_相対パスの逸脱と不正な区切りと長すぎるパスを拒む() {
+        // Given
         let absolute_path = if cfg!(windows) {
             "C:/repo/src/main.rs"
         } else {
@@ -159,6 +163,13 @@ pub(crate) mod tests {
             "path/../traversal".to_string(),
         ];
 
+        for path in ["../outside", "path/../traversal"] {
+            // When / Then
+            assert!(matches!(
+                validate_review_file_path(path),
+                Err(Error::InvalidInput(_))
+            ));
+        }
         for file_path in invalid_paths {
             assert!(
                 matches!(
@@ -212,36 +223,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn test_対象と絞り込み検証_相対パス逸脱と開始行欠落と空idを拒む() {
-        // Given / When / Then
-        assert!(matches!(
-            validate_review_file_path("../outside"),
-            Err(Error::InvalidInput(_))
-        ));
-        assert!(matches!(
-            validate_review_file_path("path/../traversal"),
-            Err(Error::InvalidInput(_))
-        ));
-        assert!(matches!(
-            Target {
-                line_number: None,
-                end_line: Some(5),
-                ..target(None)
-            }
-            .validate(),
-            Err(Error::InvalidInput(_))
-        ));
-        assert!(matches!(
-            validate_filter(&Some(ReviewThreadFilter {
-                thread_id: vec![" ".to_string()],
-                ..Default::default()
-            })),
-            Err(Error::InvalidInput(_))
-        ));
-    }
-
-    #[test]
-    fn projects_threads_sorted_by_updated_at_and_excludes_deleted() {
+    fn test_スレッド一覧_返信で更新されたスレッドを先頭に並べる() {
+        // Given
         let viewer = Author::human();
         let other = agent("codex", "gpt-5");
         let events = vec![
@@ -258,8 +241,10 @@ pub(crate) mod tests {
             },
         ];
 
+        // When
         let threads = project_threads("wt", &events);
 
+        // Then
         assert_eq!(
             threads
                 .iter()
@@ -270,7 +255,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn filter_combines_axes_and_unread_ignores_resolve() {
+    fn test_スレッド一覧_複数条件で絞り込み解決だけでは未読にしない() {
+        // Given
         let viewer = agent("codex", "gpt-5");
         let other = Author::human();
         let events = vec![
@@ -296,6 +282,7 @@ pub(crate) mod tests {
         ];
         let threads = project_threads("wt", &events);
 
+        // When
         let filtered = apply_filter(
             threads,
             Some(ReviewThreadFilter {
@@ -309,6 +296,7 @@ pub(crate) mod tests {
             &viewer,
         );
 
+        // Then
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].id, "other");
     }

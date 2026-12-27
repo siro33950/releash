@@ -29,3 +29,7 @@ pub enum LocalApiServerError {
 pub(crate) use server::test_binding;
 
 pub(crate) use server::generate_token;
+
+#[cfg(test)]
+#[path = "mod_test.rs"]
+mod mod_tests;

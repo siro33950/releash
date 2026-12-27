@@ -72,7 +72,7 @@ final class PullRequestAcceptanceTests: IntegrationTestCase {
     }
   }
 
-  @MainActor func test_B002_B004_PRを選ぶと作成欄が出る() async throws {
+  @MainActor func test_B002_B004_B006_PRを選ぶと作成欄が出てTitleが空なら作成できない() async throws {
     // Given
     try await withPanel { http, _, host in
       // When
@@ -81,9 +81,10 @@ final class PullRequestAcceptanceTests: IntegrationTestCase {
       // Then
       try await eventuallyView(host) {
         host.element("このブランチの PR はありません") != nil
-      }
-      for label in ["Title", "Description（任意）", "base", "draft で作る", "PR を作成"] {
-        XCTAssertNotNil(host.element(label), host.debugDump())
+          && host.element("PR を作成")?.enabled == false
+          && ["Title", "Description（任意）", "base", "draft で作る", "PR を作成"].allSatisfy {
+            host.element($0) != nil
+          }
       }
     }
   }
@@ -105,17 +106,6 @@ final class PullRequestAcceptanceTests: IntegrationTestCase {
     }
   }
 
-  @MainActor func test_B006_Titleが空なら作成できない() async throws {
-    // Given
-    try await withPanel { http, _, host in
-      try await host.press("PR")
-      try await deliver(.with { $0.absent = .init() }, http: http)
-      // When / Then
-      try await eventuallyView(host) { host.element("PR を作成") != nil }
-      XCTAssertFalse(try XCTUnwrap(host.element("PR を作成")).enabled)
-    }
-  }
-
   @MainActor func test_B014_見出しにタイトルと番号が出て状態の文字は出ない() async throws {
     // Given
     try await withPanel { http, _, host in
@@ -123,9 +113,11 @@ final class PullRequestAcceptanceTests: IntegrationTestCase {
       try await host.press("PR")
       try await deliver(.with { $0.present = pullRequest() }, http: http)
       // Then
-      try await eventuallyView(host) { host.element("Thread 面を作り直す") != nil }
-      XCTAssertNotNil(host.element("#2128"), host.debugDump())
-      XCTAssertFalse(host.texts().contains("Open"), host.debugDump())
+      try await eventuallyView(host) {
+        host.element("Thread 面を作り直す") != nil
+          && host.element("#2128") != nil
+          && !host.texts().contains("Open")
+      }
     }
   }
 
@@ -156,9 +148,10 @@ final class PullRequestAcceptanceTests: IntegrationTestCase {
       try await host.press("PR")
       try await deliver(.with { $0.present = pr }, http: http)
       // Then
-      try await eventuallyView(host) { host.element("build running") != nil }
-      for text in ["build failed", "build cancelled", "4 分で失敗", "実行中 6 分"] {
-        XCTAssertNotNil(host.element(text), host.debugDump())
+      try await eventuallyView(host) {
+        ["build running", "build failed", "build cancelled", "4 分で失敗", "実行中 6 分"].allSatisfy {
+          host.element($0) != nil
+        }
       }
       let icons = try ["build failed", "build cancelled", "build running"].map {
         try checkIcon(beside: $0, host).pixels
@@ -183,10 +176,10 @@ final class PullRequestAcceptanceTests: IntegrationTestCase {
       try await host.press("PR")
       try await deliver(.with { $0.present = pr }, http: http)
       // Then
-      try await eventuallyView(host) { host.element("通過した 7 件") != nil }
-      XCTAssertNotNil(host.element("skip した 2 件"), host.debugDump())
-      for name in pr.checks.passedNames + pr.checks.skippedNames {
-        XCTAssertNil(host.element(name), host.debugDump())
+      try await eventuallyView(host) {
+        host.element("通過した 7 件") != nil
+          && host.element("skip した 2 件") != nil
+          && (pr.checks.passedNames + pr.checks.skippedNames).allSatisfy { host.element($0) == nil }
       }
       // When
       try await host.press("通過した 7 件")
@@ -219,8 +212,10 @@ final class PullRequestAcceptanceTests: IntegrationTestCase {
       try await host.press("PR")
       try await deliver(.with { $0.present = pr }, http: http)
       // Then
-      try await eventuallyView(host) { host.element("external-service") != nil }
-      XCTAssertNil(host.element("ログを開く"), host.debugDump())
+      try await eventuallyView(host) {
+        host.element("external-service") != nil
+          && host.element("ログを開く") == nil
+      }
     }
   }
 
@@ -272,8 +267,10 @@ final class PullRequestAcceptanceTests: IntegrationTestCase {
       // When
       try await creationForm(http, host)
       // Then
-      try await eventuallyView(host) { host.element("base")?.value == "main" }
-      XCTAssertEqual(try value("base", host), "main")
+      try await eventuallyView(host) {
+        host.element("base")?.value == "main"
+          && currentValue("base", host) == "main"
+      }
       try await host.menu("base") { menu in
         XCTAssertEqual(
           Set(menu.items.filter { !$0.isSeparatorItem }.map(\.title)), ["main", "develop"])
@@ -287,7 +284,7 @@ final class PullRequestAcceptanceTests: IntegrationTestCase {
       try await creationForm(http, host)
       try await edit("Title", text: "New PR title", host)
       try await edit("Description（任意）", text: "New PR description", host)
-      try await host.menu("base", selection: ["develop"])
+      try await host.menu("base", selecting: "develop") { _ in }
       // When
       try await pressButton("PR を作成", host)
       // Then
@@ -397,14 +394,15 @@ final class PullRequestAcceptanceTests: IntegrationTestCase {
       // When
       try await show(pr, http, host)
       // Then
-      try await eventuallyView(host) { host.element("second item") != nil }
-      XCTAssertNotNil(host.element("first item"))
-      XCTAssertFalse(host.texts().contains(pr.body))
-      let list = elements(host).contains {
-        attribute($0, kAXRoleAttribute) as? String == kAXListRole
+      try await eventuallyView(host) {
+        let list = elements(host).contains {
+          attribute($0, kAXRoleAttribute) as? String == kAXListRole
+        }
+        let texts = host.texts()
+        return host.element("second item") != nil && host.element("first item") != nil
+          && !texts.contains(pr.body)
+          && (list || texts.contains { $0.contains("•") || $0.contains("◦") })
       }
-      XCTAssertTrue(
-        list || host.texts().contains { $0.contains("•") || $0.contains("◦") }, host.debugDump())
     }
   }
 
@@ -419,9 +417,10 @@ final class PullRequestAcceptanceTests: IntegrationTestCase {
       // When
       try await host.press("新しい PR を作る")
       // Then
-      try await eventuallyView(host) { host.element("Title") != nil }
-      for label in ["Description（任意）", "base", "draft で作る", "PR を作成"] {
-        XCTAssertNotNil(host.element(label))
+      try await eventuallyView(host) {
+        ["Title", "Description（任意）", "base", "draft で作る", "PR を作成"].allSatisfy {
+          host.element($0) != nil
+        }
       }
       try await edit("Title", text: "Replacement PR", host)
       // When
@@ -579,18 +578,25 @@ final class PullRequestAcceptanceTests: IntegrationTestCase {
       // When
       try await pressButton("Comment", host)
       // Then
-      try await eventually { !http.requests("PostPullRequestComment").isEmpty }
+      let recordedRequests = try await eventually(
+        { http.requests("PostPullRequestComment") },
+        until: {
+          !$0.isEmpty
+        })
       let request = try Releash_Client_V1_PostPullRequestCommentRequest(
-        serializedBytes: XCTUnwrap(http.requests("PostPullRequestComment").last?.message))
+        serializedBytes: XCTUnwrap(recordedRequests.last?.message))
       XCTAssertEqual(request.worktreePath, "/repo/a")
       XCTAssertEqual(request.number, 2128)
       XCTAssertEqual(request.body, "posted comment")
       pr.comments.append(comment("Alice", body: "posted comment", secondsAgo: 0))
       try await deliver(.with { $0.present = pr }, http: http)
-      try await eventuallyView(host) { host.element("posted comment") != nil }
-      XCTAssertGreaterThan(
-        try screenFrame(find("posted comment", host)).midY,
-        try screenFrame(find("existing comment", host)).midY)
+      try await eventuallyView(host) {
+        host.element("posted comment") != nil
+          && host.element("existing comment") != nil
+          && (try?
+            (screenFrame(find("posted comment", host)).midY
+            > screenFrame(find("existing comment", host)).midY)) == true
+      }
       try await eventuallyView(host) { currentValue("Comment", host, editable: true) == "" }
     }
   }
@@ -605,8 +611,10 @@ final class PullRequestAcceptanceTests: IntegrationTestCase {
       try await pressButton("Comment", host)
       try await reject(http, reason: "GitHub refused comment")
       // Then
-      try await eventually { model.failure == "GitHub refused comment" }
-      XCTAssertEqual(try value("Comment", host, editable: true), "retained comment")
+      let (_, retainedComment) = try await eventually(
+        { (model.failure, currentValue("Comment", host, editable: true)) },
+        until: { $0.0 == "GitHub refused comment" })
+      XCTAssertEqual(retainedComment, "retained comment")
     }
   }
 
@@ -692,8 +700,12 @@ final class PullRequestAcceptanceTests: IntegrationTestCase {
   @MainActor private func creationRequest(_ http: TestHTTPClient) async throws
     -> Releash_Client_V1_CreatePullRequestRequest
   {
-    try await eventually { !http.requests("CreatePullRequest").isEmpty }
-    return try .init(serializedBytes: XCTUnwrap(http.requests("CreatePullRequest").last?.message))
+    let creationRequests = try await eventually(
+      { http.requests("CreatePullRequest") },
+      until: {
+        !$0.isEmpty
+      })
+    return try .init(serializedBytes: XCTUnwrap(creationRequests.last?.message))
   }
 
   @MainActor private func assertDetail(
@@ -701,11 +713,8 @@ final class PullRequestAcceptanceTests: IntegrationTestCase {
   ) async throws {
     try await eventuallyView(host) {
       host.element(pr.title) != nil && host.element("PR を作成") == nil
+        && [pr.body, "CHECKS", "COMMENTS"].allSatisfy { host.element($0) != nil }
     }
-    for text in [pr.body, "CHECKS", "COMMENTS"] {
-      XCTAssertNotNil(host.element(text), host.debugDump())
-    }
-    XCTAssertNil(host.element("PR を作成"))
   }
 
   @MainActor private func assertCreationFailure(_ reason: String) async throws {
@@ -719,19 +728,27 @@ final class PullRequestAcceptanceTests: IntegrationTestCase {
       try await pressButton("PR を作成", host)
       try await reject(http, reason: reason)
       // Then
-      try await eventually { model.failure == reason }
-      XCTAssertEqual(try value("Title", host, editable: true), "Retained title")
-      XCTAssertEqual(try value("Description（任意）", host, editable: true), "Retained description")
+      let (_, retainedTitle, retainedDescription) = try await eventually(
+        {
+          (
+            model.failure, currentValue("Title", host, editable: true),
+            currentValue("Description（任意）", host, editable: true)
+          )
+        }, until: { $0.0 == reason })
+      XCTAssertEqual(retainedTitle, "Retained title")
+      XCTAssertEqual(retainedDescription, "Retained description")
     }
   }
 
   @MainActor private func reject(_ http: TestHTTPClient, reason: String) async throws {
-    try await eventually { http.state.withLock { $0.pendingTerminal != nil } }
-    let callback = try XCTUnwrap(
-      http.state.withLock { state in
-        defer { state.pendingTerminal = nil }
-        return state.pendingTerminal
-      })
+    let pending = try await eventually(
+      {
+        http.state.withLock { state in
+          defer { state.pendingTerminal = nil }
+          return state.pendingTerminal
+        }
+      }, until: { $0 != nil })
+    let callback = try XCTUnwrap(pending)
     callback(
       HTTPResponse(
         code: .failedPrecondition, headers: [:], message: nil, trailers: [:],
@@ -751,9 +768,11 @@ final class PullRequestAcceptanceTests: IntegrationTestCase {
   @MainActor private func waitForSubscription(
     _ target: String, args: [String], _ http: TestHTTPClient
   ) async throws {
-    try await eventually {
-      http.state.withLock { $0.subscriptions.contains { $0.target == target && $0.args == args } }
-    }
+    try await eventually(
+      { http.state.withLock { $0.subscriptions } },
+      until: { snapshot in
+        snapshot.contains { $0.target == target && $0.args == args }
+      })
   }
 
   @MainActor private func lookup(
@@ -779,12 +798,6 @@ final class PullRequestAcceptanceTests: IntegrationTestCase {
       lookup(name, host, role: role, editable: editable), name + ": " + host.debugDump())
   }
 
-  @MainActor private func value(
-    _ name: String, _ host: ViewHarness, editable: Bool = false
-  ) throws -> String {
-    try XCTUnwrap(attribute(find(name, host, editable: editable), kAXValueAttribute) as? String)
-  }
-
   @MainActor private func currentValue(
     _ name: String, _ host: ViewHarness, editable: Bool = false
   ) -> String? {
@@ -805,11 +818,13 @@ final class PullRequestAcceptanceTests: IntegrationTestCase {
   }
 
   @MainActor private func pressButton(_ name: String, _ host: ViewHarness) async throws {
+    var observed: AXUIElement?
     try await eventuallyView(host) {
-      guard let button = lookup(name, host, role: kAXButtonRole) else { return false }
-      return attribute(button, kAXEnabledAttribute) as? Bool == true
+      observed = lookup(name, host, role: kAXButtonRole)
+      guard let observed else { return false }
+      return attribute(observed, kAXEnabledAttribute) as? Bool == true
     }
-    let button = try find(name, host, role: kAXButtonRole)
+    let button = try XCTUnwrap(observed)
     XCTAssertEqual(AXUIElementPerformAction(button, kAXPressAction as CFString), .success)
     await host.refresh()
   }
@@ -956,11 +971,7 @@ final class PullRequestAcceptanceTests: IntegrationTestCase {
     _ snapshot: Releash_Client_V1_PullRequestSnapshot, http: TestHTTPClient,
     path: String = "/repo/a"
   ) async throws {
-    try await eventually {
-      http.state.withLock {
-        $0.subscriptions.contains { $0.target == "pull-request" && $0.args == [path] }
-      }
-    }
+    try await waitForSubscription("pull-request", args: [path], http)
     try http.publish(.with { $0.pullRequest = snapshot }, target: "pull-request", args: [path])
   }
 

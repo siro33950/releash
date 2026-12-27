@@ -356,10 +356,6 @@ impl ExecutionProgressUsecase {
         &self.activation_gates
     }
 
-    pub fn test_commit_locks(&self) -> &Mutex<HashMap<String, Weak<Mutex<()>>>> {
-        &self.commit_locks
-    }
-
     pub async fn test_commit_lock(&self, tree: &str) -> Arc<Mutex<()>> {
         self.commit_lock(tree).await
     }

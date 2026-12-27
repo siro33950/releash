@@ -1,8 +1,9 @@
 #![cfg(unix)]
 
+use releashd::test_support::wait_until;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use futures_util::StreamExt;
 use serde_json::Value;
@@ -64,6 +65,12 @@ async fn subscribe_state(socket: &Socket, target: &str, args: Vec<String>) -> St
                 let payload = match event.event {
                     Some(wire::open_state_stream_response::Event::Snapshot(value)) => Some(value),
                     Some(wire::open_state_stream_response::Event::Change(value)) => value.payload,
+                    Some(wire::open_state_stream_response::Event::Failure(error)) => {
+                        panic!(
+                            "state subscription failed: {} ({})",
+                            error.message, error.code
+                        )
+                    }
                     _ => None,
                 };
                 if let Some(wire::StatePayload { value: Some(value) }) = payload {
@@ -90,36 +97,36 @@ async fn expect_state(
     phase: &str,
     predicate: impl Fn(&wire::state_payload::Value) -> bool,
 ) -> wire::state_payload::Value {
-    let mut last = None;
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let value = stream.next().await.unwrap();
-            if predicate(&value) {
-                return value;
-            }
-            last = Some(value);
-        }
-    })
+    wait_until(
+        Duration::from_secs(10),
+        phase,
+        async || {
+            stream
+                .next()
+                .await
+                .unwrap_or_else(|| panic!("subscription ended before {phase}"))
+        },
+        predicate,
+    )
     .await
-    .unwrap_or_else(|_| panic!("state subscription did not reflect {phase}: {last:?}"))
 }
 async fn expect_workspace(
     stream: &mut WorkspaceStream,
     phase: &str,
     predicate: impl Fn(&wire::WorkspaceListSnapshot) -> bool,
 ) -> wire::WorkspaceListSnapshot {
-    let mut last = None;
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let value = stream.next().await.unwrap();
-            if predicate(&value) {
-                return value;
-            }
-            last = Some(value);
-        }
-    })
+    wait_until(
+        Duration::from_secs(10),
+        phase,
+        async || {
+            stream
+                .next()
+                .await
+                .unwrap_or_else(|| panic!("subscription ended before {phase}"))
+        },
+        predicate,
+    )
     .await
-    .unwrap_or_else(|_| panic!("workspace subscription did not reflect {phase}: {last:?}"))
 }
 fn find_worktree<'a>(
     value: &'a wire::WorkspaceListSnapshot,
@@ -168,7 +175,7 @@ impl Drop for Daemon {
     }
 }
 
-fn start(directory: &Path) -> (Daemon, Value) {
+async fn start(directory: &Path) -> (Daemon, Value) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_releashd"));
     command
         .arg("--data-dir")
@@ -184,26 +191,13 @@ fn start(directory: &Path) -> (Daemon, Value) {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
-    wait_for_discovery(Daemon(command.spawn().unwrap()), directory)
+    wait_for_discovery(Daemon(command.spawn().unwrap()), directory).await
 }
 
-fn wait_for_discovery(mut child: Daemon, directory: &Path) -> (Daemon, Value) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        assert!(
-            child.0.try_wait().unwrap().is_none(),
-            "daemon exited before discovery"
-        );
-        if let Ok(bytes) = std::fs::read(directory.join("client-api.json")) {
-            if let Ok(discovery) = serde_json::from_slice::<Value>(&bytes) {
-                if discovery["pid"].as_u64() == Some(child.0.id() as u64) {
-                    return (child, discovery);
-                }
-            }
-        }
-        assert!(Instant::now() < deadline, "daemon discovery timed out");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+async fn wait_for_discovery(mut child: Daemon, directory: &Path) -> (Daemon, Value) {
+    let discovery =
+        releashd::test_support::wait_for_daemon_discovery(&mut child.0, directory).await;
+    (child, discovery)
 }
 
 async fn connect(discovery: &Value) -> Socket {
@@ -217,11 +211,8 @@ async fn connect(discovery: &Value) -> Socket {
         "authorization",
         format!("Bearer {}", discovery["token"].as_str().unwrap()),
     );
-    let client = rpc::ClientServiceClient::new(HttpClient::plaintext(), config);
-    client
-        .get_server_info(rpc::GetServerInfoRequest::default())
-        .await
-        .unwrap();
+    let client = rpc::ClientServiceClient::new(HttpClient::plaintext_http2_only(), config);
+    client.get_server_info(rpc::GetServerInfoRequest::default()).await.unwrap();
     Socket { client }
 }
 
@@ -231,18 +222,15 @@ async fn quit(daemon: &mut Daemon, socket: &mut Socket) {
         wire::command_request::Command::StopDaemon(wire::StopDaemonRequest {}),
     )
     .await;
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        if let Some(status) = daemon.0.try_wait().unwrap() {
-            assert!(status.success(), "{status}");
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "daemon did not finish coordinated shutdown"
-        );
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+    let status = wait_until(
+        Duration::from_secs(15),
+        "coordinated daemon shutdown",
+        async || daemon.0.try_wait().unwrap(),
+        Option::is_some,
+    )
+    .await
+    .unwrap();
+    assert!(status.success(), "{status}");
 }
 
 use std::os::unix::fs::PermissionsExt;
@@ -284,7 +272,7 @@ hook() {{
   printf '{{"session_id":"provider-%s","transcript_path":"provider://fixture/%s","hook_event_name":"%s"}}' "$RELEASH_SESSION_ID" "$RELEASH_SESSION_ID" "$1" | {cli} hook receive --provider claude
 }}
 if [ ! -f {root}/without-conversation ]; then hook SessionStart || exit 90; fi
-echo $$ > "$control.ready"
+echo $$ > "$control.ready.pending" && mv "$control.ready.pending" "$control.ready" || exit 91
 while :; do
   if [ -f "$control.command" ]; then
     command=$(cat "$control.command")
@@ -299,7 +287,7 @@ while :; do
 done
 "#, root = quote(&path), cli = quote(cli))).unwrap();
         std::fs::set_permissions(&fixture, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let (daemon, discovery) = start(&path);
+        let (daemon, discovery) = start(&path).await;
         let socket = connect(&discovery).await;
         let host = Self {
             daemon,
@@ -351,20 +339,15 @@ done
     }
 
     async fn ready(&self, session: &str, previous: Option<&str>) -> String {
-        tokio::time::timeout(Duration::from_secs(15), async {
-            loop {
-                if let Ok(pid) =
-                    std::fs::read_to_string(self.root.path().join(format!("{session}.ready")))
-                {
-                    if previous != Some(pid.as_str()) {
-                        return pid;
-                    }
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
+        let path = self.root.path().join(format!("{session}.ready"));
+        wait_until(
+            Duration::from_secs(15),
+            &format!("{session}: new provider PID after {previous:?}"),
+            async || std::fs::read_to_string(&path),
+            |pid| pid.as_deref().is_ok_and(|value| Some(value) != previous),
+        )
         .await
-        .expect("provider process ready")
+        .expect("read new provider PID")
     }
 
     fn provider(&self, session: &str, command: &str) {
@@ -393,16 +376,20 @@ done
         state.value.unwrap()
     }
 
-    async fn tabs(&self, session: &str, count: usize) {
+    async fn tabs(&self, session: &str, count: usize) -> wire::WorkspaceStateDto {
         let mut stream = subscribe_state(
             &self.socket,
             "workspace-state",
             vec![self.worktree.clone(), self.worktree.clone()],
         )
         .await;
-        expect_state(&mut stream, &format!("{session}: {count} tabs"), |value| {
+        let value = expect_state(&mut stream, &format!("{session}: {count} tabs"), |value| {
             matches!(value, wire::state_payload::Value::WorkspaceState(state) if state.value.as_ref().is_some_and(|state| tab_count(state.pane_layout.as_ref(), session) == count))
         }).await;
+        let wire::state_payload::Value::WorkspaceState(state) = value else {
+            unreachable!()
+        };
+        state.value.unwrap()
     }
 
     async fn assert_single_tab_remains(&self, session: &str) {
@@ -662,8 +649,7 @@ async fn test_会話タブ_停止中の明示表示を保ちresumeで一つ開�
         // Given
         let host = Host::new().await;
         let session = host.standalone().await;
-        host.tabs(&session, 1).await;
-        let layout = host.layout().await;
+        let layout = host.tabs(&session, 1).await;
         let pid = host.ready(&session, None).await;
         let stream = host.running_session(&session).await;
         host.provider(&session, "exit");
@@ -712,8 +698,7 @@ async fn test_会話タブ_workflow完了とarchiveで閉じる() {
         } else {
             None
         };
-        host.tabs(&session, 1).await;
-        let layout = host.layout().await;
+        let layout = host.tabs(&session, 1).await;
         if action == "reopen-archive" {
             let stream = host.running_session(&session).await;
             host.provider(&session, "exit");
@@ -838,9 +823,8 @@ async fn test_会話タブ_pane指定の起動で指定したpaneに開く() {
     // When
     let session = host.standalone_in(Some("second")).await;
     // Then
-    host.tabs(&session, 1).await;
     let Some(wire::pane_layout::Node::Split(split)) = host
-        .layout()
+        .tabs(&session, 1)
         .await
         .pane_layout
         .and_then(|layout| layout.node)
@@ -869,17 +853,15 @@ async fn expect_rows(host: &Host, ids: &[&str], visible: bool) {
 
 async fn stopped(pid: &str) {
     let pid = pid.trim().parse::<i32>().unwrap();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while unsafe { libc::kill(pid, 0) } == 0 {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        assert_eq!(
-            std::io::Error::last_os_error().raw_os_error(),
-            Some(libc::ESRCH)
-        );
-    })
+    let error = wait_until(
+        Duration::from_secs(10),
+        &format!("provider {pid} stopped"),
+        async || (unsafe { libc::kill(pid, 0) } != 0).then(std::io::Error::last_os_error),
+        Option::is_some,
+    )
     .await
-    .expect("provider process stopped");
+    .unwrap();
+    assert_eq!(error.raw_os_error(), Some(libc::ESRCH));
 }
 
 // issues-2173 B-001, B-002
@@ -943,7 +925,8 @@ async fn test_実行木の復元_途中の実行木はarchive中に進まず復�
     .await;
     let mut archived =
         subscribe_state(&host.socket, "workflow-execution", vec![execution.clone()]).await;
-    let Some(wire::state_payload::Value::WorkflowExecution(snapshot)) = archived.next().await
+    let wire::state_payload::Value::WorkflowExecution(snapshot) =
+        expect_state(&mut archived, "first archived workflow snapshot", |_| true).await
     else {
         panic!("archived workflow snapshot")
     };
@@ -1024,7 +1007,12 @@ async fn test_実行木の復元_途中の実行木はarchive中に進まず復�
         .is_err());
     let mut current =
         subscribe_state(&host.socket, "workflow-execution", vec![execution.clone()]).await;
-    let wire::state_payload::Value::WorkflowExecution(snapshot) = current.next().await.unwrap()
+    let wire::state_payload::Value::WorkflowExecution(snapshot) = expect_state(
+        &mut current,
+        "first workflow snapshot after rejected submission",
+        |_| true,
+    )
+    .await
     else {
         panic!("execution snapshot")
     };
@@ -1187,15 +1175,15 @@ async fn test_作業ツリーの削除_再作成後に実行木は戻らず一�
             let expired = filetime::FileTime::from_unix_time(1, 0);
             filetime::set_file_mtime(&entry, expired).unwrap();
             filetime::set_file_mtime(&cache, expired).unwrap();
-            (host.daemon, host.discovery) = start(&host.root.path().canonicalize().unwrap());
+            (host.daemon, host.discovery) = start(&host.root.path().canonicalize().unwrap()).await;
             host.socket = connect(&host.discovery).await;
-            tokio::time::timeout(Duration::from_secs(15), async {
-                while cache.try_exists().unwrap() {
-                    tokio::time::sleep(Duration::from_millis(30)).await;
-                }
-            })
-            .await
-            .expect("startup GC swept the expired cache");
+            wait_until(
+                Duration::from_secs(15),
+                "startup GC swept the expired cache",
+                async || cache.try_exists().unwrap(),
+                |exists| !*exists,
+            )
+            .await;
         } else {
             host.command(C::RemoveWorktree(wire::RemoveWorktreeRequest {
                 repo_path: Some(repo.clone()),
@@ -1263,41 +1251,3 @@ async fn test_実行木の購読_進行中の各nodeの状態を返す() {
 }
 
 // issues-2173 B-020
-#[tokio::test]
-async fn test_実行木の一覧_abortの記録がある過去の実行木はworktreeの読み込めない実行として出る() {
-    // Given
-    let mut host = Host::new().await;
-    let execution = host.workflow("  main: {command: 'printf done'}\n").await;
-    quit(&mut host.daemon, &mut host.socket).await;
-    let root = host.root.path().canonicalize().unwrap();
-    {
-        let db = rusqlite::Connection::open(root.join("local-event-store.sqlite3")).unwrap();
-        let inserted = db.execute(
-            "INSERT INTO node_events (tree_id, seq, node_execution_id, parent_id, node_name, kind, attempt, event_type, session_id, detail, timestamp)
-             SELECT tree_id, (SELECT MAX(seq) + 1 FROM node_events WHERE tree_id = ?1),
-                    node_execution_id, parent_id, node_name, kind, attempt, 'abort_requested', NULL, '{}', timestamp
-             FROM node_events WHERE tree_id = ?1 AND seq = 1",
-            [&execution],
-        ).unwrap();
-        assert_eq!(inserted, 1);
-    }
-    // When
-    (host.daemon, host.discovery) = start(&root);
-    host.socket = connect(&host.discovery).await;
-    let mut stream = subscribe_workspaces(&host.socket).await;
-    // Then
-    expect_workspace(
-        &mut stream,
-        "legacy Abort row in the selected worktree",
-        |snapshot| {
-            find_worktree(snapshot, &host.worktree).is_some_and(|tree| {
-                tree.unreadable_executions.iter().any(|row| {
-                    row.execution_id == execution
-                        && row.fact_type.as_deref() == Some("abort_requested")
-                })
-            })
-        },
-    )
-    .await;
-    host.finish().await;
-}

@@ -63,12 +63,7 @@ pub async fn test_worktree変更排他_最後の所有者だけがファイル�
         std::fs::read_dir(&first.test_directory()).unwrap().count(),
         3
     );
-    assert!(tokio::time::timeout(
-        std::time::Duration::from_millis(30),
-        first.deletion("/repo/worktree")
-    )
-    .await
-    .is_err());
+    assert!(futures_util::poll!(first.deletion("/repo/worktree")).is_pending());
     drop(another);
     assert_eq!(
         std::fs::read_dir(&first.test_directory()).unwrap().count(),
@@ -94,11 +89,7 @@ pub async fn test_worktree削除排他_別所有者の変更を待ち削除待�
     // When
     let deletion = second.deletion("/repo/worktree/");
     tokio::pin!(deletion);
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(30), &mut deletion)
-            .await
-            .is_err()
-    );
+    assert!(futures_util::poll!(&mut deletion).is_pending());
     // Then
     assert!(first.mutation("/repo/worktree").is_err());
     assert!(first.mutation("/other").is_ok());
@@ -119,12 +110,7 @@ pub async fn test_worktree削除排他_取消時は変更受付を戻し別表�
     let mutation = locks.mutation(path.to_str().unwrap()).unwrap();
     // When
     let alias = path.join(".");
-    assert!(tokio::time::timeout(
-        std::time::Duration::from_millis(30),
-        locks.deletion(alias.to_str().unwrap())
-    )
-    .await
-    .is_err());
+    assert!(futures_util::poll!(locks.deletion(alias.to_str().unwrap())).is_pending());
     // Then
     assert!(locks.mutation(path.to_str().unwrap()).is_ok());
     drop(mutation);
@@ -177,34 +163,43 @@ pub async fn test_worktree削除排他_保存先がファイルならioエラー
 
 #[tokio::test]
 pub async fn test_worktree削除排他_registryとactive待ちを期限と取消で終了する() {
-    use releashd::test_support::integration::platform::Deadline;
-    use releashd::test_support::integration::platform::OperationContext;
-    use releashd::test_support::integration::platform::OperationStopped;
-    use std::sync::Arc;
-    use std::time::Duration;
-    use std::time::Instant;
+    // Given
     for registry_wait in [false, true] {
         for expire in [false, true] {
             let directory = tempfile::tempdir().unwrap();
             let locks = FileWorktreeOperationLocks::new(directory.path());
+            tokio::time::pause();
+            let start = tokio::time::Instant::now().into_std();
             let registry = registry_wait.then(|| locks.registry_lock().unwrap());
             let mutation = (!registry_wait).then(|| locks.mutation("/repo/worktree").unwrap());
             let token = tokio_util::sync::CancellationToken::new();
             let context = OperationContext::new(
-                expire.then(|| Deadline::new(Instant::now() + Duration::from_millis(50))),
+                expire.then(|| Deadline::new(start + Duration::from_millis(50))),
                 Arc::new(token.clone()),
             );
+            let context = context.with_test_clock(Arc::new(parking_lot::Mutex::new(start)));
+            // When
             let mut deletion = Box::pin(releashd::test_support::integration::platform::scope(
                 context,
                 locks.deletion("/repo/worktree"),
             ));
+            // Then
             assert!(futures_util::poll!(&mut deletion).is_pending());
-            if !expire {
+            if expire {
+                tokio::time::advance(Duration::from_millis(50)).await;
+            } else {
                 token.cancel();
             }
             let result = tokio::time::timeout(Duration::from_secs(2), deletion)
                 .await
-                .unwrap();
+                .unwrap_or_else(|_| {
+                    panic!(
+                        "deletion still waiting for {} after {}",
+                        if registry_wait { "registry" } else { "active" },
+                        if expire { "deadline" } else { "cancellation" }
+                    )
+                });
+            tokio::time::resume();
             assert!(
                 matches!(result, Err(GitError::Technical(error)) if error == if expire { OperationStopped::Expired.into() } else { OperationStopped::Cancelled.into() })
             );
@@ -234,53 +229,33 @@ pub fn test_worktree削除排他_複製されたfdが残ってもleaseの破棄�
 
 #[test]
 pub fn test_worktree変更排他_registry待ちを期限と取消で終了し再取得できる() {
-    use releashd::test_support::integration::platform::Cancellation;
-
-    use std::sync::mpsc;
-
-    struct ObservedCancellation {
-        token: tokio_util::sync::CancellationToken,
-        checked: mpsc::Sender<()>,
-    }
-    impl Cancellation for ObservedCancellation {
-        fn is_cancelled(&self) -> bool {
-            let _ = self.checked.send(());
-            self.token.is_cancelled()
-        }
-    }
     for expire in [false, true] {
         // Given
         let directory = tempfile::tempdir().unwrap();
         let locks = FileWorktreeOperationLocks::new(directory.path());
         let registry = locks.registry_lock().unwrap();
         let token = tokio_util::sync::CancellationToken::new();
-        let (checked, observed) = mpsc::channel();
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(200);
         let context = OperationContext::new(
-            expire.then(|| Deadline::new(Instant::now() + Duration::from_millis(200))),
-            Arc::new(ObservedCancellation {
-                token: token.clone(),
-                checked,
-            }),
-        );
-        let worker_locks = locks.clone();
-        let (reply, result) = mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            let result = releashd::test_support::integration::platform::sync_scope(context, || {
-                worker_locks.mutation("/repo/worktree").map(drop)
-            });
-            reply.send(result).unwrap();
+            expire.then(|| Deadline::new(deadline)),
+            Arc::new(token.clone()),
+        )
+        .with_test_lock_clock(start, move |now| {
+            if expire {
+                deadline
+            } else {
+                token.cancel();
+                now
+            }
         });
         // When
-        observed.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert!(result.try_recv().is_err());
-        if !expire {
-            token.cancel();
-        }
-        let stopped = result.recv_timeout(Duration::from_secs(2));
+        let stopped = releashd::test_support::integration::platform::sync_scope(context, || {
+            locks.mutation("/repo/worktree").map(drop)
+        });
         drop(registry);
-        worker.join().unwrap();
         // Then
-        assert!(matches!(stopped.unwrap(), Err(GitError::Technical(error))
+        assert!(matches!(stopped, Err(GitError::Technical(error))
             if error == if expire { OperationStopped::Expired.into() } else { OperationStopped::Cancelled.into() }));
         drop(locks.mutation("/repo/worktree").unwrap());
         assert_eq!(
@@ -328,8 +303,8 @@ pub fn test_worktree排他_停止済みscopeの破棄でも最後の所有者が
     }
 }
 
-#[test]
-pub fn test_worktree排他_破棄時のregistry競合では待たずlockを解放する() {
+#[tokio::test]
+pub async fn test_worktree排他_破棄時のregistry競合では待たずlockを解放する() {
     for expire in [false, true] {
         for deleting in [false, true] {
             // Given
@@ -360,12 +335,14 @@ pub fn test_worktree排他_破棄時のregistry競合では待たずlockを解�
             }
             drop(registry);
             worker.join().unwrap();
-            result.unwrap();
-            let start = Instant::now();
-            while std::fs::read_dir(&locks.test_directory()).unwrap().count() != 1 {
-                assert!(start.elapsed() < Duration::from_secs(2));
-                std::thread::sleep(Duration::from_millis(10));
-            }
+            result.expect("waiting for lease drop while registry is held, worker has not signalled completion");
+            releashd::test_support::wait_until(
+                Duration::from_secs(2),
+                "only registry file remains",
+                async || std::fs::read_dir(locks.test_directory()).unwrap().count(),
+                |count| *count == 1,
+            )
+            .await;
         }
     }
 }

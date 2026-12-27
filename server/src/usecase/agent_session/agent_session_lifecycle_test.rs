@@ -4,7 +4,7 @@ mod error_tests {
     use crate::domain::workflow::WorkflowError;
 
     #[test]
-    fn test_session操作を経由してもworkflowの失敗分類を保持する() {
+    fn test_session操作を経由してもworkflowの失敗分類と保存結果不明を保持する() {
         // Given / When / Then
         for error in [
             WorkflowError::Technical(crate::domain::workflow::WorkflowTechnicalFailure::Store(
@@ -37,6 +37,9 @@ mod error_tests {
                 .into(),
             )),
             WorkflowError::Conflict("revision".into()),
+            WorkflowError::Technical(crate::domain::workflow::WorkflowTechnicalFailure::Store(
+                crate::domain::local_event::CommitBatchError::AppendOutcomeUnknown.into(),
+            )),
         ] {
             let expected = match &error {
                 WorkflowError::Technical(
@@ -50,21 +53,6 @@ mod error_tests {
             };
             assert_eq!(map_workflow_error(error), expected);
         }
-    }
-
-    #[test]
-    fn test_workflowの結果不明を一時的なstore失敗に変えない() {
-        let error =
-            WorkflowError::Technical(crate::domain::workflow::WorkflowTechnicalFailure::Store(
-                crate::domain::local_event::CommitBatchError::AppendOutcomeUnknown.into(),
-            ));
-        // When / Then
-        assert_eq!(
-            map_workflow_error(error),
-            AgentSessionLifecycleUsecaseError::Store(
-                crate::domain::local_event::CommitBatchError::AppendOutcomeUnknown.into()
-            )
-        );
     }
 }
 

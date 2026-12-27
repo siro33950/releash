@@ -40,7 +40,7 @@ pub(crate) mod tests {
             );
         }
 
-        #[tokio::test]
+        #[tokio::test(start_paused = true)]
         async fn test_workflow失敗_stopと起動登録で元の分類を保持する() {
             // Given
             for error in [
@@ -314,13 +314,12 @@ pub(crate) mod tests {
         let exit = abnormal_exit(sessions::TREE, "agent");
         // When
         let start = tokio::time::Instant::now();
-        let (result, ()) = tokio::join!(
-            runtime.restart_after_abnormal_exit(sessions::TREE, &exit),
-            async {
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                sessions::stop_daemon(&runtime.progress).await;
-            }
-        );
+        let restart = runtime.restart_after_abnormal_exit(sessions::TREE, &exit);
+        tokio::pin!(restart);
+        assert!(futures_util::poll!(&mut restart).is_pending());
+        assert_eq!(gateway.reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+        sessions::stop_daemon(&runtime.progress).await;
+        let result = restart.await;
         // Then
         assert_eq!(result, Ok(()));
         assert!(start.elapsed() >= std::time::Duration::from_secs(1));
@@ -328,7 +327,7 @@ pub(crate) mod tests {
         assert!(gateway.calls.lock().unwrap().is_empty());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn test_会話の再開_自動再試行の最終失敗と置き換えた会話の停止を待つ() {
         use crate::usecase::agent_session::SessionResumeOutcome;
         use crate::usecase::workflow::execution_progress::test_helpers as sessions;
@@ -425,7 +424,10 @@ pub(crate) mod tests {
                 *gateway.calls.lock().unwrap(),
                 vec!["load_active", "commit"]
             );
-            assert!(changes.try_recv().is_err());
+            assert!(matches!(
+                changes.try_recv(),
+                Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+            ));
             follow_up.await.unwrap();
             assert!(changes.try_recv().is_ok());
         }
@@ -715,5 +717,33 @@ pub(crate) mod tests {
         assert!(matches!(submit_err, WorkflowError::Validation(_)));
 
         assert!(gateway.calls.lock().unwrap().is_empty());
+    }
+    #[tokio::test]
+    async fn test_実行指示_有効な定義を開始し不正な名前やcontractを拒否する() {
+        // Given
+        let runtime = test_runtime();
+        let mut command = StartExecutionCommand {
+            workflow_name: "wf".into(),
+            worktree_path: "/tmp/wt".into(),
+            request: None,
+        };
+        // When / Then
+        runtime.start_execution(command.clone()).await.unwrap();
+        command.workflow_name = "bad name!".into();
+        assert!(matches!(
+            runtime.start_execution(command).await,
+            Err(WorkflowError::Diagnostics(items)) if items.len()==1 && items[0].code=="WFS006"
+        ));
+        let submit = SubmitOutputCommand {
+            node_execution_id: "node-execution-1".into(),
+            artifact: Some(crate::usecase::workflow::command::SubmitOutputArtifact {
+                contract: " ".into(),
+                value: crate::domain::workflow::WorkflowValue::Object(Default::default()),
+            }),
+        };
+        assert!(matches!(
+            runtime.submit_output(submit).await,
+            Err(WorkflowError::Validation(_))
+        ));
     }
 }

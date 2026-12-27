@@ -25,9 +25,6 @@ on:
         default: false
         type: boolean
 
-permissions:
-  contents: read
-
 env:
   CARGO_PROFILE_DEV_DEBUG: "0"
   NX_DAEMON: "false"
@@ -37,6 +34,9 @@ jobs:
     name: ${{ matrix.target }}
     runs-on: ${{ inputs.affected && inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 30
+    concurrency:
+      group: flaky-${{ inputs.project }}-${{ matrix.target }}-${{ github.event_name == 'push' && inputs.project == 'cli' && startsWith(matrix.target, 'test-') && 'main' || format('{0}-{1}', github.run_id, inputs.runner) }}
+      queue: max
     strategy:
       fail-fast: false
       matrix:
@@ -68,7 +68,20 @@ jobs:
       - name: Run check
         if: inputs.affected
         env:
+          NEXTEST_PROFILE: ci
           NX_PROJECT: ${{ inputs.project }}
           NX_TARGET: ${{ matrix.target }}
           BUF_SKIP_BREAKING: ${{ inputs.skip-breaking }}
         run: ./nx run "$NX_PROJECT:$NX_TARGET" --parallel=1 --outputStyle=static
+      - name: Report flaky Rust tests
+        if: always() && inputs.affected && startsWith(matrix.target, 'test-') && hashFiles('target/nextest/ci/junit.xml') != ''
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const { execFileSync } = require('node:child_process');
+            const tests = JSON.parse(execFileSync('python3', [
+              '.github/scripts/rust-flaky-tests.py', 'target/nextest/ci/junit.xml',
+            ], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }));
+            if (tests.length) await require('./.github/scripts/flaky-tests.cjs').report({
+              github, context, core, tests, platform: 'Rust',
+            });

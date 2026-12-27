@@ -60,7 +60,7 @@ pub(super) struct LuaDocument {
     pub node_paths: BTreeMap<String, Option<String>>,
     pub node_locations: BTreeMap<String, LuaSourceLocation>,
 }
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, PartialEq)]
 pub struct LuaWorkflowDefinition {
     pub yaml: String,
@@ -89,19 +89,27 @@ pub fn load_lua_workflow(
     source: &str,
     workflows_dir: &Path,
 ) -> Result<LuaWorkflowDefinition, LuaWorkflowError> {
-    load_lua_workflow_with_limits(source_name, source, workflows_dir, LuaLimits::default())
+    load_with_origins(
+        source_name,
+        source,
+        &test_origins(workflows_dir),
+        LuaLimits::default(),
+    )
 }
-#[cfg(feature = "test-support")]
-pub fn load_lua_workflow_with_limits(
+
+#[cfg(any(test, feature = "test-support"))]
+fn load_with_origins(
     source_name: &str,
     source: &str,
-    workflows_dir: &Path,
+    origins: &DefinitionOrigins,
     limits: LuaLimits,
 ) -> Result<LuaWorkflowDefinition, LuaWorkflowError> {
-    let doc = render(source_name, source, &test_origins(workflows_dir), limits)?;
+    let doc = render(source_name, source, origins, limits)?;
     let result = super::diagnostics::diagnose_rendered(
         &doc,
-        Path::new(source_name).file_stem().and_then(|n| n.to_str()),
+        std::path::Path::new(source_name)
+            .file_stem()
+            .and_then(|n| n.to_str()),
     );
     if let Some(workflow) = result.workflow {
         return Ok(LuaWorkflowDefinition {
@@ -1558,41 +1566,3 @@ fn build_error(
 #[cfg(test)]
 #[path = "mod_test.rs"]
 mod mod_tests;
-
-#[cfg(feature = "test-support")]
-impl WorkflowLuaHost {
-    pub fn test_predicate_entries(&self) -> usize {
-        self.predicate_entries
-    }
-    pub fn test_predicates(&self) -> &Vec<(Predicate<usize>, usize)> {
-        &self.predicates
-    }
-    pub fn test_rules(&self) -> &Vec<RuleDraft> {
-        &self.rules
-    }
-    pub fn test_sources(&self) -> &Vec<SourceDraft> {
-        &self.sources
-    }
-}
-
-#[cfg(feature = "test-support")]
-impl WorkflowLuaHost {
-    pub fn test_predicate_entries_mut(&mut self) -> &mut usize {
-        &mut self.predicate_entries
-    }
-}
-
-#[cfg(feature = "test-support")]
-impl WorkflowLuaHost {
-    pub fn test_child_inputs(&self, index: usize) -> &[(String, usize)] {
-        &self.children[index].inputs
-    }
-    pub fn test_source_fields(&self, path: usize) -> Vec<String> {
-        self.source_paths.fields(path)
-    }
-}
-
-#[cfg(feature = "test-support")]
-pub fn test_handle_index(value: &LuaData, kind: &str) -> Option<usize> {
-    expect_handle(value, kind).ok()
-}

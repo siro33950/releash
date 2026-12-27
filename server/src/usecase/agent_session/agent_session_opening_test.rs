@@ -23,7 +23,7 @@ async fn test_sessionを開く_登録前に取り消すと未開始に戻して�
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_sessionを開く_登録中は重複を防ぎ配信開始後に後継の起動失敗を記録する() {
     // Given
     let subscriptions = test_subscriptions();
@@ -35,12 +35,15 @@ async fn test_sessionを開く_登録中は重複を防ぎ配信開始後に後�
     let notification = changes.try_recv();
     // Then
     assert!(duplicate.is_none());
-    assert!(notification.is_err());
+    assert!(matches!(
+        notification,
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
     // When
     drop(registered);
     let change = tokio::time::timeout(std::time::Duration::from_secs(2), changes.recv())
         .await
-        .unwrap()
+        .expect("登録解除後のSessionOpening通知を待機中、変更通知なし")
         .unwrap();
     // Then
     assert!(matches!(change, StateChangeSource::SessionOpening(id) if id == "agent"));

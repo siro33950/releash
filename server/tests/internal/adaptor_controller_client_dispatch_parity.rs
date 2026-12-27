@@ -84,7 +84,7 @@ async fn assert_parity(
 #[tokio::test]
 pub async fn test_クライアントdispatch_proto全commandの登録と引数検証() {
     // Given
-    let (_app, dispatch) = parity_app();
+    let (app, dispatch) = parity_app();
     // When / Then
     assert!(wire::COMMAND_NAMES.contains(&"start_workflow"));
     assert!(wire::COMMAND_NAMES.contains(&"refresh_workspaces"));
@@ -92,7 +92,7 @@ pub async fn test_クライアントdispatch_proto全commandの登録と引数�
         assert!(dispatch.contains(command), "{command}");
     }
     for args in [json!({}), json!({"workflowName":9})] {
-        let error = invoke_dispatch(&_app, "start_workflow", args)
+        let error = invoke_dispatch(&app, "start_workflow", args)
             .await
             .unwrap_err();
         assert_eq!(error["code"], "INVALID_REQUEST");
@@ -151,24 +151,42 @@ pub async fn test_クライアントrpc_期限切れで処理を止め要求枠�
             token: "client".into(),
         },
     );
-    for _ in 0..64 {
+    use std::time::Duration;
+    // Connect converts its std deadline to Tokio time, including earlier virtual advances.
+    let timeout = || {
+        tokio::time::Instant::now()
+            .into_std()
+            .saturating_duration_since(std::time::Instant::now())
+            + Duration::from_secs(3)
+    };
+    for attempt in 1..=64 {
         let request = client.start_workflow_with_options(
             releashd::test_support::integration::transport::rpc::StartWorkflowRequest {
                 workflow_name: Some("workflow".into()),
                 worktree_path: Some("/repo".into()),
                 ..Default::default()
             },
-            connectrpc::client::CallOptions::default()
-                .with_timeout(std::time::Duration::from_millis(20)),
+            connectrpc::client::CallOptions::default().with_timeout(timeout()),
         );
-        let (_, result) = tokio::join!(started.notified(), request);
+        tokio::pin!(request);
+        tokio::select! {
+            _ = started.notified() => {}
+            result = &mut request => panic!("request {attempt} returned before handler started: {result:?}"),
+            _ = tokio::time::sleep(Duration::from_secs(2)) => panic!("request {attempt}: no handler start, available permits: {}",active.available_permits()),
+        }
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(3)).await;
+        let result = request.await;
+        tokio::time::resume();
         assert_eq!(
             result.unwrap_err().code,
             connectrpc::ErrorCode::DeadlineExceeded
         );
         let stopped = tokio::time::timeout(std::time::Duration::from_secs(1), active.acquire())
             .await
-            .unwrap()
+            .unwrap_or_else(|_| {
+                panic!("request {attempt}: handler still holds permit after deadline")
+            })
             .unwrap();
         drop(stopped);
     }
@@ -181,8 +199,7 @@ pub async fn test_クライアントrpc_期限切れで処理を止め要求枠�
                 worktree_path: Some("/repo".into()),
                 ..Default::default()
             },
-            connectrpc::client::CallOptions::default()
-                .with_timeout(std::time::Duration::from_secs(1)),
+            connectrpc::client::CallOptions::default().with_timeout(timeout()),
         )
         .await
         .unwrap();
@@ -306,13 +323,13 @@ pub async fn test_worktree削除_protoは実引数の成功とusecaseエラー�
         runtime: &releashd::test_support::integration::workflow::WorkflowRuntimeUsecase,
         path: &str,
     ) {
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while runtime.begin_worktree_mutation(path).is_err() {
-                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-            }
-        })
-        .await
-        .unwrap();
+        releashd::test_support::wait_until(
+            std::time::Duration::from_secs(5),
+            &format!("worktree mutation available at {path}"),
+            async || runtime.begin_worktree_mutation(path).err(),
+            Option::is_none,
+        )
+        .await;
     }
     // Given
     let (_temp, path) = mutation_repository();
@@ -436,25 +453,8 @@ pub async fn test_staging変更_protoは複数pathとusecaseエラーを保持�
     );
     for name in ["git_stage", "git_unstage"] {
         let missing = format!("{path}/missing-repo");
-        let expected = if name == "git_stage" {
-            outcome(
-                invoke_dispatch(
-                    &app,
-                    "git_stage",
-                    json!({"repoPath": missing.clone(),"paths": paths.clone()}),
-                )
-                .await,
-            )
-        } else {
-            outcome(
-                invoke_dispatch(
-                    &app,
-                    "git_unstage",
-                    json!({"repoPath": missing.clone(),"paths": paths.clone()}),
-                )
-                .await,
-            )
-        };
+        let expected =
+            outcome(invoke_dispatch(&app, name, json!({"repoPath":missing,"paths":paths})).await);
         assert!(expected.is_err());
         assert_parity(
             &dispatch,
@@ -628,7 +628,7 @@ pub async fn test_workspace保存_connectで保存した項目を再起動後に
 }
 
 #[tokio::test]
-pub async fn test_生成要求_必須fieldと非有限数をusecase実行前に拒否する() {
+pub async fn test_生成要求_workflow名とworkspaceのetagの欠落を拒否する() {
     // Given
     let (_, dispatch) = parity_app();
     use wire::command_request::Command;

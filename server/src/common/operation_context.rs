@@ -23,11 +23,19 @@ pub trait Cancellation: Send + Sync {
     fn is_cancelled(&self) -> bool;
 }
 
+#[cfg(feature = "test-support")]
+struct TestClock {
+    now: Arc<parking_lot::Mutex<Instant>>,
+    on_wait: Box<dyn Fn(Instant) -> Instant + Send + Sync>,
+}
+
 #[derive(Clone, Default)]
 pub struct OperationContext {
     deadline: Option<Deadline>,
     cancellation: Option<Arc<dyn Cancellation>>,
     retained: Option<Arc<dyn Send + Sync>>,
+    #[cfg(feature = "test-support")]
+    clock: Option<Arc<TestClock>>,
 }
 
 impl OperationContext {
@@ -36,6 +44,8 @@ impl OperationContext {
             deadline,
             cancellation: Some(cancellation),
             retained: None,
+            #[cfg(feature = "test-support")]
+            clock: None,
         }
     }
     pub fn with_deadline(&self, deadline: Deadline) -> Self {
@@ -46,7 +56,44 @@ impl OperationContext {
             ),
             cancellation: self.cancellation.clone(),
             retained: self.retained.clone(),
+            #[cfg(feature = "test-support")]
+            clock: self.clock.clone(),
         }
+    }
+    #[cfg(feature = "test-support")]
+    pub fn with_test_clock(mut self, now: Arc<parking_lot::Mutex<Instant>>) -> Self {
+        self.clock = Some(Arc::new(TestClock {
+            now,
+            on_wait: Box::new(std::convert::identity),
+        }));
+        self
+    }
+    #[cfg(feature = "test-support")]
+    pub fn with_test_lock_clock(
+        mut self,
+        start: Instant,
+        on_wait: impl Fn(Instant) -> Instant + Send + Sync + 'static,
+    ) -> Self {
+        self.clock = Some(Arc::new(TestClock {
+            now: Arc::new(parking_lot::Mutex::new(start)),
+            on_wait: Box::new(on_wait),
+        }));
+        self
+    }
+    #[cfg(feature = "test-support")]
+    pub(crate) fn lock_wait_started(&self) {
+        if let Some(clock) = &self.clock {
+            let now = *clock.now.lock();
+            let next = (clock.on_wait)(now);
+            *clock.now.lock() = next;
+        }
+    }
+    pub(crate) fn sync_now(&self) -> Instant {
+        #[cfg(feature = "test-support")]
+        if let Some(clock) = &self.clock {
+            return *clock.now.lock();
+        }
+        tokio::time::Instant::now().into_std()
     }
     pub fn retaining(mut self, resource: Arc<dyn Send + Sync>) -> Self {
         self.retained = Some(resource);
@@ -126,11 +173,13 @@ where
 }
 
 pub fn check() -> Result<(), OperationStopped> {
-    current().check(Instant::now())
+    let context = current();
+    context.check(context.sync_now())
 }
 
 pub fn with_timeout(duration: Duration) -> OperationContext {
-    current().with_deadline(Deadline::new(Instant::now() + duration))
+    let context = current();
+    context.with_deadline(Deadline::new(context.sync_now() + duration))
 }
 
 pub async fn wait<T>(
@@ -139,13 +188,14 @@ pub async fn wait<T>(
 ) -> Result<T, OperationStopped> {
     tokio::pin!(future);
     loop {
-        context.check(Instant::now())?;
+        let now = context.sync_now();
+        context.check(now)?;
         let interval = context
-            .remaining(Instant::now())
+            .remaining(now)
             .unwrap_or(Duration::from_millis(10))
             .min(Duration::from_millis(10));
         tokio::select! {
-            value = &mut future => { context.check(Instant::now())?; return Ok(value); }
+            value = &mut future => { context.check(context.sync_now())?; return Ok(value); }
             _ = tokio::time::sleep(interval) => {}
         }
     }
@@ -154,14 +204,14 @@ pub async fn wait<T>(
 pub fn sleep(context: &OperationContext, duration: Duration) -> Result<(), OperationStopped> {
     let until = Instant::now() + duration;
     loop {
-        context.check(Instant::now())?;
+        context.check(context.sync_now())?;
         let remaining = until.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Ok(());
         }
         std::thread::sleep(
             remaining
-                .min(context.remaining(Instant::now()).unwrap_or(remaining))
+                .min(context.remaining(context.sync_now()).unwrap_or(remaining))
                 .min(Duration::from_millis(10)),
         );
     }
@@ -187,7 +237,7 @@ pub async fn ingress_result<T, E>(
     let _cancel_on_drop = cancellation.clone().drop_guard();
     let context = OperationContext::new(deadline.map(Deadline::new), Arc::new(cancellation));
     let result = scope(context.clone(), operation).await;
-    match context.check(Instant::now()) {
+    match context.check(context.sync_now()) {
         Ok(()) => result,
         Err(error) => Err(stopped(&context, error)),
     }
@@ -246,6 +296,8 @@ pub fn poll<T>(mut attempt: impl FnMut() -> Option<T>) -> Result<T, OperationSto
         if let Some(value) = before(&mut attempt)? {
             return Ok(value);
         }
+        #[cfg(feature = "test-support")]
+        current().lock_wait_started();
     }
 }
 

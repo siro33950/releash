@@ -1,8 +1,15 @@
+#[cfg(test)]
 use crate::adaptor::gateway::provider_lifecycle::ProviderLaunchContext;
-use crate::domain::provider_lifecycle::{ProviderLifecycleScope, ProviderLifecycleSlotId};
+#[cfg(test)]
+use crate::domain::provider_lifecycle::ProviderLifecycleScope;
+use crate::domain::provider_lifecycle::ProviderLifecycleSlotId;
+
+#[cfg(test)]
 pub fn scope() -> ProviderLifecycleScope {
     ProviderLifecycleScope::new("agent-1").unwrap()
 }
+
+#[cfg(test)]
 pub fn context() -> ProviderLaunchContext {
     ProviderLaunchContext::new(
         slot_id(),
@@ -17,6 +24,7 @@ pub fn slot_id() -> ProviderLifecycleSlotId {
     ProviderLifecycleSlotId::new("slot-1").unwrap()
 }
 
+#[cfg(test)]
 pub fn prepared_process(
     spec: &super::ProviderLaunchSpec,
     executable: &str,

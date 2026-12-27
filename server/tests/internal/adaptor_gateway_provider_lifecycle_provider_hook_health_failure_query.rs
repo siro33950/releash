@@ -33,6 +33,9 @@ pub async fn test_hook警告読取_正常な記録と破損を一緒に返す() 
     // When
     let records = query.list(3).await.unwrap();
     // Then
+    assert_eq!(records.len(), 3);
+    assert!(records[0].is_ok());
+    assert!(records[1].is_ok());
     assert!(matches!(
         records[2],
         Err(releashd::test_support::integration::providers::ProviderHookHealthFailureQueryError::Corrupt)
@@ -99,40 +102,34 @@ pub async fn test_hook警告読取_置き場所が無ければ警告なしを返
 
 #[cfg(unix)]
 #[tokio::test]
-pub async fn test_hook警告読取_記録情報を読めない場合も他の警告を返す() {
-    use std::os::unix::fs::PermissionsExt;
-    // Given
-    let directory = tempfile::tempdir().unwrap();
-    let healthy = directory
-        .path()
-        .join("provider-launches/a/healthy/hook-health.json");
-    let path = directory
-        .path()
-        .join("provider-launches/b/invalid/hook-health.json");
-    for marker in [&healthy, &path] {
-        releashd::test_support::integration::providers::write_hook_failure(
-            marker, "claude", "launch",
-        )
-        .unwrap();
-    }
-    std::fs::set_permissions(
-        path.parent().unwrap(),
-        std::fs::Permissions::from_mode(0o000),
-    )
-    .unwrap();
-    let query = LocalProviderHookHealthFailureQuery::new(directory.path().into());
-    // When
-    let result = query.list(10).await;
-    std::fs::set_permissions(
-        path.parent().unwrap(),
-        std::fs::Permissions::from_mode(0o700),
-    )
-    .unwrap();
-    // Then
-    let records = result.unwrap();
-    assert_eq!(records.len(), 2);
-    assert!(records[0].is_ok());
-    assert_eq!(
+pub async fn test_hook警告読取_sessionと記録情報と本文の権限エラーでも他の警告を返す() {
+    for depth in 0..=2 {
+        // Given
+        let directory = tempfile::tempdir().unwrap();
+        let healthy = directory
+            .path()
+            .join("provider-launches/a/healthy/hook-health.json");
+        let path = directory
+            .path()
+            .join("provider-launches/b/invalid/hook-health.json");
+        for marker in [&healthy, &path] {
+            releashd::test_support::integration::providers::write_hook_failure(
+                marker, "claude", "launch",
+            )
+            .unwrap();
+        }
+        let denied = path.ancestors().nth(depth).unwrap();
+        let original = std::fs::metadata(denied).unwrap().permissions();
+        std::fs::set_permissions(denied, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let query = LocalProviderHookHealthFailureQuery::new(directory.path().into());
+        // When
+        let result = query.list(10).await;
+        std::fs::set_permissions(denied, original).unwrap();
+        // Then
+        let records = result.unwrap();
+        assert_eq!(records.len(), 2);
+        assert!(records[0].is_ok());
+        assert_eq!(
         records[1],
         Err(
             releashd::test_support::integration::providers::ProviderHookHealthFailureQueryError::Technical(
@@ -143,189 +140,47 @@ pub async fn test_hook警告読取_記録情報を読めない場合も他の警
             )
         )
     );
+    }
 }
 
 #[cfg(unix)]
 #[tokio::test]
-pub async fn test_hook警告読取_通常ファイルではない場合も他の警告を返す() {
-    // Given
-    let directory = tempfile::tempdir().unwrap();
-    let healthy = directory
-        .path()
-        .join("provider-launches/a/healthy/hook-health.json");
-    let path = directory
-        .path()
-        .join("provider-launches/b/invalid/hook-health.json");
-    for marker in [&healthy, &path] {
-        releashd::test_support::integration::providers::write_hook_failure(
-            marker, "claude", "launch",
-        )
-        .unwrap();
-    }
-    std::fs::remove_file(&path).unwrap();
-    std::fs::create_dir(&path).unwrap();
-    let query = LocalProviderHookHealthFailureQuery::new(directory.path().into());
-    // When
-    let result = query.list(10).await;
-
-    // Then
-    let records = result.unwrap();
-    assert_eq!(records.len(), 2);
-    assert!(records[0].is_ok());
-    assert_eq!(
-        records[1],
-        Err(releashd::test_support::integration::providers::ProviderHookHealthFailureQueryError::Corrupt)
-    );
-}
-
-#[cfg(unix)]
-#[tokio::test]
-pub async fn test_hook警告読取_サイズが大きすぎる場合も他の警告を返す() {
-    // Given
-    let directory = tempfile::tempdir().unwrap();
-    let healthy = directory
-        .path()
-        .join("provider-launches/a/healthy/hook-health.json");
-    let path = directory
-        .path()
-        .join("provider-launches/b/invalid/hook-health.json");
-    for marker in [&healthy, &path] {
-        releashd::test_support::integration::providers::write_hook_failure(
-            marker, "claude", "launch",
-        )
-        .unwrap();
-    }
-    std::fs::write(&path, vec![b'x'; 4097]).unwrap();
-    let query = LocalProviderHookHealthFailureQuery::new(directory.path().into());
-    // When
-    let result = query.list(10).await;
-
-    // Then
-    let records = result.unwrap();
-    assert_eq!(records.len(), 2);
-    assert!(records[0].is_ok());
-    assert_eq!(
-        records[1],
-        Err(releashd::test_support::integration::providers::ProviderHookHealthFailureQueryError::Corrupt)
-    );
-}
-
-#[cfg(unix)]
-#[tokio::test]
-pub async fn test_hook警告読取_中身を読めない場合も他の警告を返す() {
-    // Given
-    let directory = tempfile::tempdir().unwrap();
-    let healthy = directory
-        .path()
-        .join("provider-launches/a/healthy/hook-health.json");
-    let path = directory
-        .path()
-        .join("provider-launches/b/invalid/hook-health.json");
-    for marker in [&healthy, &path] {
-        releashd::test_support::integration::providers::write_hook_failure(
-            marker, "claude", "launch",
-        )
-        .unwrap();
-    }
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let query = LocalProviderHookHealthFailureQuery::new(directory.path().into());
-    // When
-    let result = query.list(10).await;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    // Then
-    let records = result.unwrap();
-    assert_eq!(records.len(), 2);
-    assert!(records[0].is_ok());
-    assert_eq!(
-        records[1],
-        Err(
-            releashd::test_support::integration::providers::ProviderHookHealthFailureQueryError::Technical(
-                releashd::test_support::integration::platform::TechnicalFailure {
-                    nature: releashd::test_support::integration::platform::TechnicalFailureNature::Other,
-                    message: std::io::Error::from_raw_os_error(13).to_string()
-                }
+pub async fn test_hook警告読取_通常ファイル以外と容量超過と解析失敗を破損として他の警告も返す() {
+    use releashd::test_support::integration::providers::ProviderHookHealthFailureQueryError;
+    for contents in [None, Some(vec![b'x'; 4097]), Some(b"broken".to_vec())] {
+        // Given
+        let directory = tempfile::tempdir().unwrap();
+        let healthy = directory
+            .path()
+            .join("provider-launches/a/healthy/hook-health.json");
+        let path = directory
+            .path()
+            .join("provider-launches/b/invalid/hook-health.json");
+        for marker in [&healthy, &path] {
+            releashd::test_support::integration::providers::write_hook_failure(
+                marker, "claude", "launch",
             )
-        )
-    );
-}
+            .unwrap();
+        }
+        if let Some(contents) = contents {
+            std::fs::write(&path, contents).unwrap();
+        } else {
+            std::fs::remove_file(&path).unwrap();
+            std::fs::create_dir(&path).unwrap();
+        }
+        let query = LocalProviderHookHealthFailureQuery::new(directory.path().into());
+        // When
+        let result = query.list(10).await;
 
-#[cfg(unix)]
-#[tokio::test]
-pub async fn test_hook警告読取_解析できない場合も他の警告を返す() {
-    // Given
-    let directory = tempfile::tempdir().unwrap();
-    let healthy = directory
-        .path()
-        .join("provider-launches/a/healthy/hook-health.json");
-    let path = directory
-        .path()
-        .join("provider-launches/b/invalid/hook-health.json");
-    for marker in [&healthy, &path] {
-        releashd::test_support::integration::providers::write_hook_failure(
-            marker, "claude", "launch",
-        )
-        .unwrap();
+        // Then
+        let records = result.unwrap();
+        assert_eq!(records.len(), 2);
+        assert!(records[0].is_ok());
+        assert_eq!(
+            records[1],
+            Err(ProviderHookHealthFailureQueryError::Corrupt)
+        );
     }
-    std::fs::write(&path, "broken").unwrap();
-    let query = LocalProviderHookHealthFailureQuery::new(directory.path().into());
-    // When
-    let result = query.list(10).await;
-
-    // Then
-    let records = result.unwrap();
-    assert_eq!(records.len(), 2);
-    assert!(records[0].is_ok());
-    assert_eq!(
-        records[1],
-        Err(releashd::test_support::integration::providers::ProviderHookHealthFailureQueryError::Corrupt)
-    );
-}
-
-#[cfg(unix)]
-#[tokio::test]
-pub async fn test_hook警告読取_sessionを読めない場合も他の警告を返す() {
-    // Given
-    let directory = tempfile::tempdir().unwrap();
-    let healthy = directory
-        .path()
-        .join("provider-launches/a/healthy/hook-health.json");
-    let path = directory
-        .path()
-        .join("provider-launches/b/invalid/hook-health.json");
-    for marker in [&healthy, &path] {
-        releashd::test_support::integration::providers::write_hook_failure(
-            marker, "claude", "launch",
-        )
-        .unwrap();
-    }
-    std::fs::set_permissions(
-        path.parent().unwrap().parent().unwrap(),
-        std::fs::Permissions::from_mode(0o000),
-    )
-    .unwrap();
-    let query = LocalProviderHookHealthFailureQuery::new(directory.path().into());
-    // When
-    let result = query.list(10).await;
-    std::fs::set_permissions(
-        path.parent().unwrap().parent().unwrap(),
-        std::fs::Permissions::from_mode(0o700),
-    )
-    .unwrap();
-    // Then
-    let records = result.unwrap();
-    assert_eq!(records.len(), 2);
-    assert!(records[0].is_ok());
-    assert_eq!(
-        records[1],
-        Err(
-            releashd::test_support::integration::providers::ProviderHookHealthFailureQueryError::Technical(
-                releashd::test_support::integration::platform::TechnicalFailure {
-                    nature: releashd::test_support::integration::platform::TechnicalFailureNature::Other,
-                    message: std::io::Error::from_raw_os_error(13).to_string()
-                }
-            )
-        )
-    );
 }
 
 #[cfg(unix)]

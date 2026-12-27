@@ -41,30 +41,35 @@ async fn test_terminal購読の実配線でsnapshotと出力を届ける() {
         .unwrap();
     let first = tokio::time::timeout(Duration::from_secs(5), subscription.next())
         .await
-        .unwrap()
-        .unwrap();
+        .expect("waiting for initial Snapshot, no event received")
+        .expect("subscription ended before initial Snapshot");
+    assert!(
+        matches!(first, TerminalSurfaceStreamItemV1::Snapshot { .. }),
+        "expected initial Snapshot, got {first:?}"
+    );
     runtime
         .write(owner.clone(), "integration-output\r")
         .unwrap();
+    let mut last = first;
+    let mut last_output = None;
     let output = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if let Some(TerminalSurfaceStreamItemV1::Output { data, .. }) =
-                subscription.next().await
-            {
+            let Some(item) = subscription.next().await else {
+                panic!("subscription ended before integration-output, last={last:?}, last_output={last_output:?}");
+            };
+            if let TerminalSurfaceStreamItemV1::Output { ref data, .. } = item {
                 if data.contains("integration-output") {
-                    break data;
+                    break data.clone();
                 }
+                last_output = Some(data.clone());
             }
+            last = item;
         }
     })
     .await
-    .unwrap();
+    .unwrap_or_else(|_| panic!("waiting for Output containing integration-output, last={last:?}, last_output={last_output:?}"));
 
     // Then
-    assert!(matches!(
-        first,
-        TerminalSurfaceStreamItemV1::Snapshot { .. }
-    ));
     assert!(output.contains("integration-output"));
     runtime.kill(owner).unwrap();
 }

@@ -36,7 +36,7 @@ pub fn test_base解決_各停止点で欠損へ変換せず次の候補へ進ま
 }
 
 #[test]
-pub fn test_git任意読取_resolve_effective_base_branch_リポジトリでないディレクトリは不在を返す() {
+fn test_git任意読取_リポジトリ外と存在しないパスでは実効baseを返さない() {
     // Given
     let directory = tempfile::tempdir().unwrap();
     assert_eq!(
@@ -46,30 +46,19 @@ pub fn test_git任意読取_resolve_effective_base_branch_リポジトリでな�
             .code(),
         git2::ErrorCode::NotFound
     );
-    let path = directory.path().to_path_buf();
-    // When
-    let result = resolve_effective_base_branch(path.to_str().unwrap());
-    // Then
-    assert_eq!(result.unwrap(), None);
+    // When / Then
+    for path in [
+        directory.path().to_path_buf(),
+        directory.path().join("missing"),
+    ] {
+        assert_eq!(
+            resolve_effective_base_branch(path.to_str().unwrap()).unwrap(),
+            None,
+            "{path:?}"
+        );
+    }
 }
 
-#[test]
-pub fn test_git任意読取_resolve_effective_base_branch_存在しないパスは不在を返す() {
-    // Given
-    let directory = tempfile::tempdir().unwrap();
-    assert_eq!(
-        git2::Repository::discover(directory.path())
-            .err()
-            .unwrap()
-            .code(),
-        git2::ErrorCode::NotFound
-    );
-    let path = directory.path().join("missing");
-    // When
-    let result = resolve_effective_base_branch(path.to_str().unwrap());
-    // Then
-    assert_eq!(result.unwrap(), None);
-}
 pub(crate) mod git_config_gateway_tests {
     use super::*;
 
@@ -78,13 +67,16 @@ pub(crate) mod git_config_gateway_tests {
     use releashd::test_support::integration::repository::set_releash_base;
 
     #[test]
-    pub fn test_releash_base_取得設定() {
+    pub fn test_releash_base_未設定から保存して削除すると再び未設定になる() {
+        // Given
         let (dir, repo) = create_test_repo();
         create_initial_commit(&repo);
 
         let repo_path = dir.path().to_str().unwrap();
 
+        // When
         let base = get_releash_base(repo_path).unwrap();
+        // Then
         assert_eq!(base, None);
 
         set_releash_base(repo_path, Some("develop")).unwrap();
@@ -105,7 +97,8 @@ pub(crate) mod git_config_gateway_tests {
     }
 
     #[test]
-    pub fn test_現在ブランチbase解決_override優先() {
+    pub fn test_現在ブランチbase解決_リポジトリの設定よりブランチ指定を優先する() {
+        // Given
         let (dir, repo) = create_test_repo();
         create_initial_commit(&repo);
         let repo_path = dir.path().to_str().unwrap();
@@ -114,15 +107,30 @@ pub(crate) mod git_config_gateway_tests {
         checkout_feature_branch(&repo);
         set_branch_base_override(repo_path, "feature", Some(&default_branch)).unwrap();
 
+        // When / Then
+        assert_eq!(
+            git().resolve_current_base_branch(repo_path).unwrap(),
+            Some(default_branch.clone())
+        );
+        set_releash_base(repo_path, Some("fallback")).unwrap();
         let result = git().resolve_current_base_branch(repo_path).unwrap();
         assert_eq!(result, Some(default_branch));
     }
 
     #[test]
-    pub fn test_現在ブランチbase解決_detached_none() {
+    pub fn test_現在ブランチbase解決_detachedでは設定があっても返さない() {
+        // Given
         let (dir, repo) = create_test_repo();
         let oid = create_initial_commit(&repo);
         repo.set_head_detached(oid).unwrap();
+        // When / Then
+        assert_eq!(
+            git()
+                .resolve_current_base_branch(dir.path().to_str().unwrap())
+                .unwrap(),
+            None
+        );
+        set_releash_base(dir.path().to_str().unwrap(), Some("configured")).unwrap();
 
         let result = git()
             .resolve_current_base_branch(dir.path().to_str().unwrap())

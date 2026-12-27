@@ -460,7 +460,3 @@ pub fn create_worktree_with_hook(
         before_add,
     )
 }
-
-#[cfg(test)]
-#[path = "worktree_test.rs"]
-mod worktree_tests;

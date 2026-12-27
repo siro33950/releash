@@ -1,5 +1,4 @@
 use std::sync::Mutex;
-use std::time::Duration;
 
 use crate::domain::application_lifecycle::{ApplicationLifecycleError, ApplicationShutdownGateway};
 
@@ -9,7 +8,7 @@ pub const STAGES: [&str; 5] = ["commands", "observer", "terminals", "api", "tele
 pub struct FakeShutdown {
     pub failed: Option<&'static str>,
     pub blocked: Option<&'static str>,
-    pub delay: Duration,
+    pub delay: Option<fn() -> tokio::time::Sleep>,
     pub calls: Mutex<Vec<&'static str>>,
     pub failure_id: String,
 }
@@ -18,7 +17,9 @@ impl FakeShutdown {
     async fn stage(&self, name: &'static str) -> Result<(), ApplicationLifecycleError> {
         self.calls.lock().unwrap().push(name);
         println!("shutdown-stage:{name}");
-        tokio::time::sleep(self.delay).await;
+        if let Some(delay) = self.delay {
+            delay().await;
+        }
         if self.blocked == Some(name) {
             std::future::pending::<()>().await;
         }

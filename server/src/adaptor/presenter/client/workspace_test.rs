@@ -146,7 +146,7 @@ fn child_node(
 }
 
 #[test]
-fn sequence_and_fanout_are_distinct_recursive_branches_under_the_public_root() {
+fn test_実行木の転送_直列の中の並列とその子を別の種類で公開する() {
     // Given
     let execution_id = "workflow-execution";
     let owner = tree_owner(execution_id);
@@ -189,7 +189,7 @@ fn sequence_and_fanout_are_distinct_recursive_branches_under_the_public_root() {
 }
 
 #[test]
-fn standalone_session_is_a_public_node_root_with_backend_lifecycle_capabilities() {
+fn test_単独セッションの転送_公開ルートに接続先とアーカイブ可否を含める() {
     // Given
     let execution_id = "session-tree";
     let owner = tree_owner(execution_id);
@@ -217,7 +217,7 @@ fn standalone_session_is_a_public_node_root_with_backend_lifecycle_capabilities(
 }
 
 #[test]
-fn leaf_workflow_root_keeps_workflow_capabilities_on_the_node() {
+fn test_コマンドの転送_公開ルートにワークフローの操作可否を含める() {
     // Given
     let execution_id = "leaf-workflow";
     let owner = tree_owner(execution_id);
@@ -256,23 +256,17 @@ fn assert_public_root_title(kind: WorkspaceNodeKind) {
 }
 
 #[test]
-fn test_workspaceツリー投影_sequenceのpublic_root表示名にworkflow名を返す() {
-    assert_public_root_title(WorkspaceNodeKind::Sequence);
-}
-
-#[test]
-fn test_workspaceツリー投影_fanoutのpublic_root表示名にworkflow名を返す() {
-    assert_public_root_title(WorkspaceNodeKind::Fanout);
-}
-
-#[test]
-fn test_workspaceツリー投影_sessionのpublic_root表示名にworkflow名を返す() {
-    assert_public_root_title(WorkspaceNodeKind::WorkflowSession);
-}
-
-#[test]
-fn test_workspaceツリー投影_commandのpublic_root表示名にworkflow名を返す() {
-    assert_public_root_title(WorkspaceNodeKind::WorkflowCommand);
+fn test_ツリー投影_公開ルートは種類によらずワークフロー名を表示する() {
+    // Given
+    for kind in [
+        WorkspaceNodeKind::Sequence,
+        WorkspaceNodeKind::Fanout,
+        WorkspaceNodeKind::WorkflowSession,
+        WorkspaceNodeKind::WorkflowCommand,
+    ] {
+        // When / Then
+        assert_public_root_title(kind);
+    }
 }
 
 #[test]
@@ -439,7 +433,8 @@ fn test_workspaceツリー契約_nodeとsequenceとfanoutは3分類だけを返�
 }
 
 #[test]
-fn test_workspaceツリー契約_bind前sessionを青で公開する() {
+fn test_接続前のセッション_稼働中として公開し名前変更を許可しない() {
+    // Given
     let execution_id = "workflow-execution";
     let owner = tree_owner(execution_id);
     let mut session = child_node(
@@ -453,8 +448,10 @@ fn test_workspaceツリー契約_bind前sessionを青で公開する() {
     session.can_rename = true;
     let tree = WorkspaceTree::restore("/repo", vec![owner, session]).unwrap();
 
+    // When
     let json = nodes_json(&tree);
 
+    // Then
     assert_eq!(json[0]["status"], "active");
     assert_eq!(json[0]["capabilities"]["canRename"], false);
     assert!(json[0].get("workflowCapabilities").is_some());
@@ -879,6 +876,10 @@ fn test_pr状態の転送_初回失敗と取得後の失敗を区別する() {
     let initial = branch(&initial);
     let retained = branch(&retained);
     // Then
+    assert_eq!(initial.pr_state, None);
+    assert_eq!(initial.pr_state_number, None);
+    assert_eq!(retained.pr_state.as_deref(), Some("open"));
+    assert_eq!(retained.pr_state_number, Some(42));
     assert_eq!(initial.pull_request_error.as_deref(), Some("PR denied"));
     assert_eq!(retained.pull_request_error.as_deref(), Some("PR denied"));
 }
@@ -928,7 +929,7 @@ fn test_実行サマリー_行の状態とnode数を配信する() {
 }
 
 #[test]
-fn test_pr状態の転送_完了済みprは既存のopen用フィールドに含めない() {
+fn test_pr状態の転送_マージ済みとクローズ済みを番号とともに区別する() {
     use crate::domain::git_host::PrState;
     // Given
     for (state, expected) in [(PrState::Merged, "merged"), (PrState::Closed, "closed")] {

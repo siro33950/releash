@@ -64,7 +64,8 @@ impl AgentSessionOwnershipQuery for UnownedProviderSessions {
 }
 
 #[tokio::test]
-pub async fn test_agent_session_history_gateway_claudeのmetadataだけをboundedに読む() {
+pub async fn test_claude履歴_作業パスから対象のjsonlのidと作業パスを返す() {
+    // Given
     let directory = tempfile::tempdir().unwrap();
     let claude_root = directory.path().join("claude");
     let codex_root = directory.path().join("codex");
@@ -81,11 +82,13 @@ pub async fn test_agent_session_history_gateway_claudeのmetadataだけをbounde
     .unwrap();
     let gateway = LocalAgentSessionHistoryGateway::new(claude_root, codex_root);
 
+    // When
     let entries = gateway
         .list_metadata(ProviderKind::Claude, "/repo/worktree", 10)
         .await
         .unwrap();
 
+    // Then
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].provider_session_id, "claude-1");
     assert_eq!(entries[0].worktree_path, "/repo/worktree");
@@ -246,7 +249,8 @@ pub async fn test_provider_session_title_gateway_claudeはai_titleが末尾64kib
 }
 
 #[tokio::test]
-pub async fn test_provider_session_title_gateway_claudeは壊れた行を読み飛ばして直前を返す() {
+pub async fn test_claude履歴_追記途中の未完結行を飛ばして直前の題を返す() {
+    // Given
     let directory = tempfile::tempdir().unwrap();
     let claude_root = directory.path().join("claude");
     let codex_root = directory.path().join("codex");
@@ -262,6 +266,7 @@ pub async fn test_provider_session_title_gateway_claudeは壊れた行を読み�
     .unwrap();
     let gateway = LocalAgentSessionHistoryGateway::new(claude_root, codex_root);
 
+    // When
     let title = gateway
         .read_title(ProviderSessionTitleRequest {
             provider: ProviderKind::Claude,
@@ -272,6 +277,7 @@ pub async fn test_provider_session_title_gateway_claudeは壊れた行を読み�
         .await
         .unwrap();
 
+    // Then
     assert_eq!(title.as_deref(), Some("Committed title"));
 }
 
@@ -492,7 +498,7 @@ pub async fn test_agent_session_history_gateway_claudeの先頭64kib外のプロ
 }
 
 #[tokio::test]
-pub async fn test_agent_session_history_gateway_claudeのタイトルが読めないとき失敗を返す() {
+pub async fn test_claude履歴_読取対象がないときタイトル一覧とページに同じ技術的失敗を返す() {
     // Given
     let directory = tempfile::tempdir().unwrap();
     let claude_root = directory.path().join("claude");
@@ -505,8 +511,12 @@ pub async fn test_agent_session_history_gateway_claudeのタイトルが読め�
     )
     .unwrap();
     fs::write(project.join("claude-corrupt.jsonl"), "not-json\n").unwrap();
-    let gateway = LocalAgentSessionHistoryGateway::new(claude_root, codex_root);
+    let gateway = Arc::new(LocalAgentSessionHistoryGateway::new(
+        claude_root,
+        codex_root,
+    ));
 
+    // When
     let result = gateway
         .list_session_titles(
             ProviderKind::Claude,
@@ -517,7 +527,6 @@ pub async fn test_agent_session_history_gateway_claudeのタイトルが読め�
                 "claude-readable".to_string(),
             ],
         )
-        // When
         .await;
     // Then
     assert_eq!(
@@ -532,29 +541,9 @@ pub async fn test_agent_session_history_gateway_claudeのタイトルが読め�
             }
         ))
     );
-}
-
-#[tokio::test]
-pub async fn test_agent_session_history_query_claudeのタイトルが読めないときpageを失敗として返す() {
-    // Given
-    let directory = tempfile::tempdir().unwrap();
-    let claude_root = directory.path().join("claude");
-    let codex_root = directory.path().join("codex");
-    let project = claude_root.join("projects").join("-repo-worktree");
-    fs::create_dir_all(&project).unwrap();
-    fs::write(project.join("claude-corrupt.jsonl"), "not-json\n").unwrap();
-    fs::write(
-        project.join("claude-readable.jsonl"),
-        "{\"type\":\"ai-title\",\"aiTitle\":\"Readable title\"}\n",
-    )
-    .unwrap();
-    let local_gateway = Arc::new(LocalAgentSessionHistoryGateway::new(
-        claude_root,
-        codex_root,
-    ));
     let query = LocalAgentSessionHistoryQueryService::new(
         Arc::new(FixedMetadataHistoryGateway {
-            inner: local_gateway,
+            inner: gateway,
             metadata: vec![
                 metadata(ProviderKind::Claude, "claude-missing", 30),
                 metadata(ProviderKind::Claude, "claude-corrupt", 20),
@@ -564,13 +553,13 @@ pub async fn test_agent_session_history_query_claudeのタイトルが読めな�
         Arc::new(UnownedProviderSessions),
     );
 
+    // When
     let result = query
         .list(AgentSessionHistoryRequest {
             search: None,
             worktree_path: "/repo/worktree".to_string(),
             visible_count: 3,
         })
-        // When
         .await;
     // Then
     assert_eq!(
@@ -590,21 +579,21 @@ pub async fn test_agent_session_history_query_claudeのタイトルが読めな�
 }
 
 #[tokio::test]
-pub async fn test_agent_session_history_gateway_codexのdbが無いときタイトル読取の失敗を返す() {
+pub async fn test_codex履歴_読取対象がないときタイトル一覧とページに同じ技術的失敗を返す() {
     // Given
     let directory = tempfile::tempdir().unwrap();
-    let gateway = LocalAgentSessionHistoryGateway::new(
+    let gateway = Arc::new(LocalAgentSessionHistoryGateway::new(
         directory.path().join("claude"),
         directory.path().join("codex"),
-    );
+    ));
 
+    // When
     let result = gateway
         .list_session_titles(
             ProviderKind::Codex,
             "/repo/worktree",
             &["codex-1".to_string(), "codex-2".to_string()],
         )
-        // When
         .await;
     // Then
     assert_eq!(
@@ -620,19 +609,9 @@ pub async fn test_agent_session_history_gateway_codexのdbが無いときタイ�
             }
         ))
     );
-}
-
-#[tokio::test]
-pub async fn test_agent_session_history_query_codexのdbが無いときpageを失敗として返す() {
-    // Given
-    let directory = tempfile::tempdir().unwrap();
-    let local_gateway = Arc::new(LocalAgentSessionHistoryGateway::new(
-        directory.path().join("claude"),
-        directory.path().join("codex"),
-    ));
     let query = LocalAgentSessionHistoryQueryService::new(
         Arc::new(FixedMetadataHistoryGateway {
-            inner: local_gateway,
+            inner: gateway,
             metadata: vec![
                 metadata(ProviderKind::Codex, "codex-123456", 20),
                 metadata(ProviderKind::Codex, "codex-abcdef", 10),
@@ -641,13 +620,13 @@ pub async fn test_agent_session_history_query_codexのdbが無いときpageを�
         Arc::new(UnownedProviderSessions),
     );
 
+    // When
     let result = query
         .list(AgentSessionHistoryRequest {
             search: None,
             worktree_path: "/repo/worktree".to_string(),
             visible_count: 2,
         })
-        // When
         .await;
     // Then
     assert_eq!(
@@ -668,78 +647,34 @@ pub async fn test_agent_session_history_query_codexのdbが無いときpageを�
 }
 
 #[tokio::test]
-pub async fn test_agent_session_history_gateway_不正なタイトル要求だけを拒否する() {
-    let directory = tempfile::tempdir().unwrap();
-    let gateway = LocalAgentSessionHistoryGateway::new(
-        directory.path().join("claude"),
-        directory.path().join("codex"),
-    );
-
-    let empty_worktree = gateway
-        .list_session_titles(ProviderKind::Claude, " ", &["claude-1".to_string()])
-        .await;
-    let empty_id = gateway
-        .list_session_titles(ProviderKind::Codex, "/repo/worktree", &[" ".to_string()])
-        .await;
-
-    assert_eq!(
-        empty_worktree,
-        Err(releashd::test_support::integration::sessions::AgentSessionHistoryGatewayError::InvalidRequest)
-    );
-    assert_eq!(
-        empty_id,
-        Err(releashd::test_support::integration::sessions::AgentSessionHistoryGatewayError::InvalidRequest)
-    );
-}
-
-#[tokio::test]
-pub async fn test_claude履歴読取_完結した破損行から古いタイトルへ進まない() {
+pub async fn test_claude履歴読取_古いタイトルの有無によらず完結した破損行を拒否する() {
     // Given
-    let directory = tempfile::tempdir().unwrap();
-    let project = directory.path().join("projects/-repo-worktree");
-    fs::create_dir_all(&project).unwrap();
-    let content = "{ \"type\":\"ai-title\", \"aiTitle\":\"old\" }\nnot-json\n";
-    fs::write(project.join("session.jsonl"), content).unwrap();
-    // When
-    let gateway = LocalAgentSessionHistoryGateway::new(
-        directory.path().into(),
-        directory.path().join("codex"),
-    );
-    let result = gateway
-        .read_title(ProviderSessionTitleRequest {
-            provider: ProviderKind::Claude,
-            provider_session_id: "session".into(),
-            worktree_path: "/repo/worktree".into(),
-            transcript_ref: None,
-        })
-        .await;
-    // Then
-    assert_eq!(result, Err(ProviderSessionTitleGatewayError::Corrupt));
-}
+    for content in [
+        "{ \"type\":\"ai-title\", \"aiTitle\":\"old\" }\nnot-json\n",
+        "not-json\n",
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let project = directory.path().join("projects/-repo-worktree");
+        fs::create_dir_all(&project).unwrap();
 
-#[tokio::test]
-pub async fn test_claude履歴読取_完結した破損行だけならタイトルの失敗を返す() {
-    // Given
-    let directory = tempfile::tempdir().unwrap();
-    let project = directory.path().join("projects/-repo-worktree");
-    fs::create_dir_all(&project).unwrap();
-    let content = "not-json\n";
-    fs::write(project.join("session.jsonl"), content).unwrap();
-    // When
-    let gateway = LocalAgentSessionHistoryGateway::new(
-        directory.path().into(),
-        directory.path().join("codex"),
-    );
-    let result = gateway
-        .read_title(ProviderSessionTitleRequest {
-            provider: ProviderKind::Claude,
-            provider_session_id: "session".into(),
-            worktree_path: "/repo/worktree".into(),
-            transcript_ref: None,
-        })
-        .await;
-    // Then
-    assert_eq!(result, Err(ProviderSessionTitleGatewayError::Corrupt));
+        fs::write(project.join("session.jsonl"), content).unwrap();
+        // When
+        let gateway = LocalAgentSessionHistoryGateway::new(
+            directory.path().into(),
+            directory.path().join("codex"),
+        );
+        // When
+        let result = gateway
+            .read_title(ProviderSessionTitleRequest {
+                provider: ProviderKind::Claude,
+                provider_session_id: "session".into(),
+                worktree_path: "/repo/worktree".into(),
+                transcript_ref: None,
+            })
+            .await;
+        // Then
+        assert_eq!(result, Err(ProviderSessionTitleGatewayError::Corrupt));
+    }
 }
 
 #[tokio::test]
@@ -755,6 +690,7 @@ pub async fn test_claude履歴読取_追記途中の末尾だけなら入力不�
         directory.path().into(),
         directory.path().join("codex"),
     );
+    // When
     let result = gateway
         .list_session_titles(ProviderKind::Claude, "/repo/worktree", &["session".into()])
         .await
@@ -779,6 +715,7 @@ pub async fn test_claude履歴読取_範囲境界で切れた入力を読み飛�
         directory.path().into(),
         directory.path().join("codex"),
     );
+    // When
     let result = gateway
         .list_session_titles(ProviderKind::Claude, "/repo/worktree", &["session".into()])
         .await

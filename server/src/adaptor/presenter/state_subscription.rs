@@ -301,10 +301,6 @@ impl StateSubscriptionOutput for StateSubscriptionPresenter {
     }
 }
 
-#[cfg(test)]
-#[path = "state_subscription_test.rs"]
-pub(crate) mod state_subscription_tests;
-
 fn directory_delta(
     previous: Option<&PublishedState>,
     current: &PublishedState,
@@ -358,3 +354,7 @@ fn directory_delta(
         .into(),
     )
 }
+
+#[cfg(test)]
+#[path = "state_subscription_test.rs"]
+pub(crate) mod state_subscription_tests;

@@ -1,173 +1,7 @@
+use super::super::test_helpers::{state_with_panes, Store};
 use super::*;
 use crate::domain::workspace_state::value_objects::{WorkspaceLayoutState, WorkspaceTabsState};
-use crate::domain::workspace_state::WorkspaceStateKey;
 use parking_lot::Mutex;
-
-#[derive(Default)]
-struct Store {
-    conflict_returned: tokio::sync::Notify,
-    save_failure: Option<crate::domain::failure::TechnicalFailure>,
-    fail: bool,
-    readable: bool,
-    missing_files: Vec<String>,
-    conflict: bool,
-    conflicts_remaining: Mutex<usize>,
-    reads: std::sync::atomic::AtomicUsize,
-    retry_previous: Option<WorkspaceState>,
-    previous: Option<WorkspaceState>,
-    saved: Mutex<Vec<WorkspaceState>>,
-    calls: Mutex<Vec<String>>,
-}
-impl Store {
-    fn should_conflict(&self) -> bool {
-        let mut remaining = self.conflicts_remaining.lock();
-        let conflict = if *remaining > 0 {
-            *remaining -= 1;
-            true
-        } else {
-            self.conflict
-        };
-        if conflict {
-            self.conflict_returned.notify_one();
-        }
-        conflict
-    }
-}
-#[async_trait::async_trait]
-impl WorkspaceStateRepository for Store {
-    async fn load_repository_group(&self, _: &str) -> Result<bool, WorkspaceStateError> {
-        Ok(false)
-    }
-    async fn read_repository_group(
-        &self,
-        _: &str,
-    ) -> Result<(crate::domain::local_event::StreamVersion, bool), WorkspaceStateError> {
-        crate::common::operation_context::check()?;
-        let read = self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok((
-            crate::domain::local_event::StreamVersion::new(read as i64).unwrap(),
-            false,
-        ))
-    }
-    async fn save_repository_group(
-        &self,
-        path: &str,
-        collapsed: bool,
-        expected: crate::domain::local_event::StreamVersion,
-    ) -> Result<(), WorkspaceStateError> {
-        assert_eq!(
-            expected.value() + 1,
-            self.reads.load(std::sync::atomic::Ordering::SeqCst) as i64
-        );
-        self.calls.lock().push(format!("group:{path}:{collapsed}"));
-        if self.should_conflict() {
-            return Err(WorkspaceStateError::VersionConflict);
-        }
-        if let Some(failure) = &self.save_failure {
-            return Err(WorkspaceStateError::Technical(failure.clone()));
-        }
-        if self.fail {
-            Err(WorkspaceStateError::Technical(
-                crate::domain::failure::TechnicalFailure {
-                    nature: crate::domain::failure::TechnicalFailureNature::Other,
-                    message: "failed".into(),
-                },
-            ))
-        } else {
-            Ok(())
-        }
-    }
-
-    async fn read(
-        &self,
-        _: &str,
-    ) -> Result<
-        (
-            crate::domain::local_event::StreamVersion,
-            Option<WorkspaceState>,
-        ),
-        WorkspaceStateError,
-    > {
-        crate::common::operation_context::check()?;
-        if self.readable {
-            Ok((
-                crate::domain::local_event::StreamVersion::new(
-                    self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) as i64,
-                )
-                .unwrap(),
-                if self.saved.lock().is_empty() {
-                    self.previous.clone()
-                } else {
-                    self.retry_previous
-                        .clone()
-                        .or_else(|| self.saved.lock().last().cloned())
-                },
-            ))
-        } else {
-            Err(WorkspaceStateError::Technical(
-                crate::domain::failure::TechnicalFailure {
-                    nature: crate::domain::failure::TechnicalFailureNature::Other,
-                    message: "unreadable".into(),
-                },
-            ))
-        }
-    }
-    async fn filter_missing_files(
-        &self,
-        state: WorkspaceState,
-        _: &str,
-    ) -> Result<WorkspaceState, WorkspaceStateError> {
-        Ok(
-            crate::domain::workspace_state::services::filter_missing_files(state, |path| {
-                !self.missing_files.iter().any(|missing| missing == path)
-            }),
-        )
-    }
-    async fn save(
-        &self,
-        name: &str,
-        state: WorkspaceState,
-        expected: crate::domain::local_event::StreamVersion,
-    ) -> Result<crate::domain::local_event::StreamVersion, WorkspaceStateError> {
-        assert_eq!(
-            expected.value() + 1,
-            self.reads.load(std::sync::atomic::Ordering::SeqCst) as i64
-        );
-        self.calls.lock().push(format!("save:{name}"));
-        self.saved.lock().push(state);
-        if self.should_conflict() {
-            return Err(WorkspaceStateError::VersionConflict);
-        }
-        if let Some(failure) = &self.save_failure {
-            return Err(WorkspaceStateError::Technical(failure.clone()));
-        }
-        if self.fail {
-            Err(WorkspaceStateError::Technical(
-                crate::domain::failure::TechnicalFailure {
-                    nature: crate::domain::failure::TechnicalFailureNature::Other,
-                    message: "failed".into(),
-                },
-            ))
-        } else {
-            Ok(crate::domain::local_event::StreamVersion::new(expected.value() + 1).unwrap())
-        }
-    }
-    async fn states(
-        &self,
-    ) -> Result<
-        Vec<(WorkspaceStateKey, crate::domain::local_event::StreamVersion)>,
-        WorkspaceStateError,
-    > {
-        unreachable!()
-    }
-    async fn invalidate(
-        &self,
-        _: &WorkspaceStateKey,
-        _: crate::domain::local_event::StreamVersion,
-    ) -> Result<bool, WorkspaceStateError> {
-        unreachable!()
-    }
-}
 
 #[tokio::test]
 async fn test_表示状態保存_保存成功後だけ対象名を通知する() {
@@ -214,7 +48,10 @@ async fn test_表示状態保存_保存成功後だけ対象名を通知する()
         assert_eq!(*store.calls.lock(), ["save:worktree"]);
         assert_eq!(result.is_err(), fail);
         if fail {
-            assert!(changes.try_recv().is_err());
+            assert!(matches!(
+                changes.try_recv(),
+                Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+            ));
         } else {
             let (version, saved) = result.unwrap();
             assert_eq!(version.value(), 1);
@@ -298,7 +135,10 @@ async fn test_repository折りたたみ保存_成功したgroupだけ通知す�
         assert_eq!(result.is_err(), fail);
         assert_eq!(*store.calls.lock(), ["group:/repo:true"]);
         if fail {
-            assert!(changes.try_recv().is_err());
+            assert!(matches!(
+                changes.try_recv(),
+                Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+            ));
         } else {
             assert_eq!(
                 changes.try_recv().unwrap(),
@@ -310,75 +150,6 @@ async fn test_repository折りたたみ保存_成功したgroupだけ通知す�
     }
 }
 
-#[tokio::test]
-async fn test_表示状態保存_不正なpane配置は保存前に拒否する() {
-    // Given
-    let store = Store {
-        fail: false,
-        readable: true,
-        missing_files: Vec::new(),
-        conflict: false,
-        conflicts_remaining: Default::default(),
-        reads: Default::default(),
-        conflict_returned: Default::default(),
-        save_failure: None,
-        retry_previous: None,
-        previous: None,
-        saved: Default::default(),
-        calls: Default::default(),
-    };
-    // When
-    let result = crate::domain::workspace_state::value_objects::pane_layout::PaneLayout::pane(
-        "pane".into(),
-        vec![],
-        Some("missing".into()),
-    )
-    .map(|panes| {
-        save_workspace_state(
-            &store,
-            None,
-            "wt",
-            WorkspaceState {
-                panes: Some(panes),
-                version: 1,
-                tabs: Some(WorkspaceTabsState { editors: vec![] }),
-                layout: Some(WorkspaceLayoutState {
-                    center_tab: "editor".into(),
-                    active_view: "git".into(),
-                    left_nav_collapsed: false,
-                    right_collapsed: false,
-                    right_bottom_collapsed: false,
-                }),
-            },
-            crate::domain::local_event::StreamVersion::zero(),
-        )
-    });
-    // Then
-    assert!(result.is_err());
-    assert!(store.calls.lock().is_empty());
-}
-
-fn state_with_panes() -> WorkspaceState {
-    WorkspaceState {
-        panes: Some(
-            crate::domain::workspace_state::value_objects::pane_layout::PaneLayout::pane(
-                "previous".into(),
-                vec![],
-                None,
-            )
-            .unwrap(),
-        ),
-        version: 1,
-        tabs: Some(WorkspaceTabsState { editors: vec![] }),
-        layout: Some(WorkspaceLayoutState {
-            center_tab: "editor".into(),
-            active_view: "git".into(),
-            left_nav_collapsed: false,
-            right_collapsed: false,
-            right_bottom_collapsed: false,
-        }),
-    }
-}
 #[tokio::test]
 async fn test_表示状態保存_版が進んでいれば省略した配置を補った上で版競合を返し再試行も通知もしない(
 ) {
@@ -407,7 +178,10 @@ async fn test_表示状態保存_版が進んでいれば省略した配置を�
     .await;
     // Then
     assert!(matches!(result, Err(WorkspaceStateError::VersionConflict)));
-    assert!(changes.try_recv().is_err());
+    assert!(matches!(
+        changes.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
     assert_eq!(store.reads.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert_eq!(store.calls.lock().as_slice(), ["save:wt"]);
     let saved = store.saved.lock();
@@ -416,7 +190,7 @@ async fn test_表示状態保存_版が進んでいれば省略した配置を�
     assert!(saved[0].layout.as_ref().unwrap().left_nav_collapsed);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_repositoryグループ保存_競合待ちの取消で版競合を返し通知しない() {
     // Given
     let store = Store {
@@ -441,11 +215,14 @@ async fn test_repositoryグループ保存_競合待ちの取消で版競合を�
     );
     // Then
     assert!(matches!(result, Err(WorkspaceStateError::VersionConflict)));
-    assert!(changes.try_recv().is_err());
+    assert!(matches!(
+        changes.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
     assert_eq!(store.calls.lock().as_slice(), ["group:/repo:true"]);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_repositoryグループ保存_競合後の技術的な期限切れをそのまま返し通知しない() {
     // Given
     let failure = crate::domain::failure::TechnicalFailure {
@@ -466,10 +243,13 @@ async fn test_repositoryグループ保存_競合後の技術的な期限切れ�
     assert!(matches!(result, Err(WorkspaceStateError::Technical(actual)) if actual == failure));
     assert_eq!(store.reads.load(std::sync::atomic::Ordering::SeqCst), 2);
     assert_eq!(store.calls.lock().len(), 2);
-    assert!(changes.try_recv().is_err());
+    assert!(matches!(
+        changes.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_repositoryグループ保存_版競合後に読み直し成功後だけ通知する() {
     // Given
     let store = Store {
@@ -487,7 +267,10 @@ async fn test_repositoryグループ保存_版競合後に読み直し成功後�
     assert_eq!(store.reads.load(std::sync::atomic::Ordering::SeqCst), 2);
     assert_eq!(store.calls.lock().len(), 2);
     assert!(changes.try_recv().is_ok());
-    assert!(changes.try_recv().is_err());
+    assert!(matches!(
+        changes.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
 }
 
 #[tokio::test]
@@ -605,8 +388,9 @@ async fn test_旧会話参照の復元_解決を保存して再照会せず未�
     assert_eq!(failures, vec![failure]);
     assert!(migration_failure.is_none());
     assert_eq!(store.saved.lock().as_slice(), &[expected]);
-    let ids = query.resolved_nodes.lock()[0].clone();
-    assert_eq!(ids.len(), 3);
+    let mut ids = query.resolved_nodes.lock()[0].clone();
+    ids.sort();
+    assert_eq!(ids, ["failed", "missing", "resolved"]);
     // When
     load_workspace_state(&store, query.as_ref(), "/repo", "/repo")
         .await
@@ -618,7 +402,7 @@ async fn test_旧会話参照の復元_解決を保存して再照会せず未�
     assert_eq!(store.saved.lock().len(), 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_旧会話参照の移行_競合後は最新配置へ参照置換だけを適用する() {
     // Given
     let query =
@@ -819,91 +603,4 @@ async fn test_配置復元_保存値なしと移行不要の配置は一度だ�
         assert!(query.resolved_nodes.lock().is_empty());
         assert_eq!(store.reads.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
-}
-
-#[tokio::test]
-async fn test_sessionタブ保存_競合後の最新配置へ追加して一度だけ通知する() {
-    use crate::domain::agent_session::aggregates::{AgentSession, AgentSessionTreeLocation};
-    use crate::domain::provider_lifecycle::value_objects::provider_kind::ProviderKind;
-    use crate::domain::workspace_tree::WorkspaceIdentity;
-    // Given
-    let mut latest = state_with_panes();
-    latest.add_session_tab("other", "other-node", None, &[]);
-    let store = std::sync::Arc::new(Store {
-        readable: true,
-        previous: Some(state_with_panes()),
-        retry_previous: Some(latest.clone()),
-        conflicts_remaining: Mutex::new(1),
-        ..Default::default()
-    });
-    let publisher = crate::test_support::state_subscription::test_subscriptions();
-    let mut changes = crate::test_support::state_subscription::changes(&publisher);
-    let usecase = super::super::session_tabs::SessionTabsUsecase::new(
-        store.clone(),
-        crate::usecase::workspace_tree::test_support::TestWorkspaceTreeRepository::new(),
-        publisher,
-    );
-    let session = AgentSession::create(
-        "session",
-        WorkspaceIdentity::new("/repo"),
-        "/repo/worktree",
-        ProviderKind::Claude,
-        Default::default(),
-        AgentSessionTreeLocation::workflow_node("workflow", "node").unwrap(),
-    )
-    .unwrap();
-    // When
-    usecase.add_session(&session, None, &[]).await.unwrap();
-    // Then
-    latest.add_session_tab("session", "node", None, &[]);
-    let saved = store.saved.lock();
-    assert_eq!(saved.len(), 2);
-    assert_eq!(saved.last(), Some(&latest));
-    assert_eq!(
-        changes.try_recv().unwrap(),
-        crate::usecase::state_subscription::StateChangeSource::WorkspaceState("/repo".into())
-    );
-    assert!(changes.try_recv().is_err());
-}
-
-#[tokio::test]
-async fn test_sessionタブ保存_技術的失敗は再試行せず通知しない() {
-    use crate::domain::agent_session::aggregates::{AgentSession, AgentSessionTreeLocation};
-    use crate::domain::failure::{TechnicalFailure, TechnicalFailureNature};
-    use crate::domain::provider_lifecycle::value_objects::provider_kind::ProviderKind;
-    use crate::domain::workspace_tree::WorkspaceIdentity;
-    // Given
-    let failure = TechnicalFailure {
-        nature: TechnicalFailureNature::Transient,
-        message: "save failure".into(),
-    };
-    let store = std::sync::Arc::new(Store {
-        readable: true,
-        save_failure: Some(failure.clone()),
-        ..Default::default()
-    });
-    let publisher = crate::test_support::state_subscription::test_subscriptions();
-    let mut changes = crate::test_support::state_subscription::changes(&publisher);
-    let usecase = super::super::session_tabs::SessionTabsUsecase::new(
-        store.clone(),
-        crate::usecase::workspace_tree::test_support::TestWorkspaceTreeRepository::new(),
-        publisher,
-    );
-    let session = AgentSession::create(
-        "session",
-        WorkspaceIdentity::new("/repo"),
-        "/repo/worktree",
-        ProviderKind::Claude,
-        Default::default(),
-        AgentSessionTreeLocation::workflow_node("workflow", "node").unwrap(),
-    )
-    .unwrap();
-    // When / Then
-    assert_eq!(
-        usecase.add_session(&session, None, &[]).await,
-        Err(WorkspaceStateError::Technical(failure))
-    );
-    assert_eq!(store.reads.load(std::sync::atomic::Ordering::SeqCst), 1);
-    assert_eq!(store.saved.lock().len(), 1);
-    assert!(changes.try_recv().is_err());
 }

@@ -41,7 +41,3 @@ impl PriorityEvents for PriorityFailureReporter {
 
     fn admitted(&self) {}
 }
-
-#[cfg(test)]
-#[path = "client_priority_test.rs"]
-mod client_priority_tests;

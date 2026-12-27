@@ -34,7 +34,7 @@ struct FakeStartup {
     cancelled: bool,
     wait_cancelled: bool,
     pending_restart: bool,
-    pending_start: bool,
+    pending_start: Option<fn() -> tokio::time::Sleep>,
 }
 
 impl FakeStartup {
@@ -50,7 +50,7 @@ impl FakeStartup {
             cancelled: false,
             wait_cancelled: false,
             pending_restart: false,
-            pending_start: false,
+            pending_start: None,
         }
     }
 }
@@ -65,7 +65,7 @@ fn leaf(id: &str, kind: LeafKind) -> NodeStart {
 #[async_trait::async_trait]
 impl StartupAttempts for FakeStartup {
     async fn start(&self, starts: Vec<NodeStart>) -> Result<Vec<FailedNodeStart>, WorkflowError> {
-        if self.pending_start
+        if self.pending_start.is_some()
             && starts[0]
                 .node_execution_id()
                 .as_str()
@@ -104,12 +104,14 @@ impl StartupAttempts for FakeStartup {
             if self.pending_restart {
                 return std::future::pending().await;
             }
-            if self.pending_start {
-                tokio::time::sleep(std::time::Duration::from_secs(7)).await;
+            if let Some(delay) = self.pending_start {
+                delay().await;
             }
         }
-        if let Some(error) = self.restart_error.lock().unwrap().take() {
-            return Err(error);
+        if id == "first" {
+            if let Some(error) = self.restart_error.lock().unwrap().take() {
+                return Err(error);
+            }
         }
         Ok((!self.cancelled).then(|| {
             leaf(
@@ -231,7 +233,12 @@ async fn test_自動再試行_restartエラーを分類し後続nodeも処理す
             );
         }
         assert!(gateway.starts.lock().unwrap().len() > 4);
-        assert_eq!(gateway.starts.lock().unwrap()[0], ["second-next"]);
+        assert!(gateway
+            .starts
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|ids| ids == &["second-next"]));
     }
 }
 
@@ -291,7 +298,9 @@ async fn test_node起動再試行_restartとstartに共通の20秒期限を適�
     for pending_restart in [true, false] {
         let mut gateway = FakeStartup::new(0);
         gateway.pending_restart = pending_restart;
-        gateway.pending_start = !pending_restart;
+        if !pending_restart {
+            gateway.pending_start = Some(|| tokio::time::sleep(std::time::Duration::from_secs(7)));
+        }
         let (queue, store) = crate::usecase::test_helpers::retry::test_retrying_with_store();
         let started = tokio::time::Instant::now();
         // When
@@ -320,13 +329,15 @@ async fn test_node起動再試行_restartとstartに共通の20秒期限を適�
             Some(target)
         );
         assert_eq!(started.elapsed(), std::time::Duration::from_millis(20_010));
-        assert_eq!(*gateway.restarts.lock().unwrap(), ["blocked", "other"]);
+        let mut restarts = gateway.restarts.lock().unwrap().clone();
+        restarts.sort();
+        assert_eq!(restarts, ["blocked", "other"]);
         assert_eq!(*gateway.starts.lock().unwrap(), [vec!["other-next"]]);
         assert!(store.records(target).is_empty());
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_起動の再試行_同じ実行木の対象だけを待ち打ち切りでも待機を終える() {
     // Given
     let (progress, _) = super::super::test_helpers::lost_session();

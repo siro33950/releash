@@ -16,6 +16,7 @@ pub(crate) async fn assert_expired_releases<T: Send + std::fmt::Debug + 'static>
     let child = Arc::new(std::sync::Mutex::new(None));
     let blocked = BlockedRequest::new(path.clone(), child.clone());
     let release_path = path.clone();
+    tokio::time::pause();
     let task = tokio::spawn(async move {
         with_blocked_request(blocked, async move {
             let _release = ReleaseAfterChild(release_path);
@@ -23,7 +24,7 @@ pub(crate) async fn assert_expired_releases<T: Send + std::fmt::Debug + 'static>
         })
         .await
     });
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
     let resource = loop {
         if let Ok(file) = std::fs::File::open(&path) {
             if fs2::FileExt::try_lock_exclusive(&file).is_err() {
@@ -31,12 +32,13 @@ pub(crate) async fn assert_expired_releases<T: Send + std::fmt::Debug + 'static>
             }
         }
         assert!(
-            tokio::time::Instant::now() < deadline,
-            "worker did not acquire resource"
+            !task.is_finished() && std::time::Instant::now() < deadline,
+            "expected worker lock, file exists: {}, task finished: {}",
+            path.exists(),
+            task.is_finished()
         );
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        tokio::task::yield_now().await;
     };
-    tokio::time::pause();
     tokio::time::advance(Duration::from_secs(20)).await;
     let error = task.await.unwrap().unwrap_err();
     tokio::time::resume();

@@ -90,7 +90,8 @@ fn test_workflow_session_node_detail_session_surfaceを公開する() {
 }
 
 #[test]
-fn workflow_node_detail_exposes_backend_owned_signal_and_capabilities_without_attempt() {
+fn test_ノードの詳細_停止を受けた後の待機対象と操作可否を公開する() {
+    // Given
     let mut workflow_session = node();
     workflow_session.node_execution_id = Some("node-execution-1".to_string());
     workflow_session.execution_id = Some("execution-1".to_string());
@@ -103,8 +104,10 @@ fn workflow_node_detail_exposes_backend_owned_signal_and_capabilities_without_at
     workflow_session.can_retry = true;
     workflow_session.can_rename = true;
 
+    // When
     let detail = serde_json::to_value(node_detail(workflow_session, false)).unwrap();
 
+    // Then
     assert!(detail.get("attempt").is_none());
     assert_eq!(detail["submitReceived"], false);
     assert_eq!(detail["stopReceived"], true);
@@ -122,7 +125,8 @@ fn test_workspaceノード詳細契約_状態アイコン用分類を返さな�
 }
 
 #[test]
-fn execution_summary_rejects_non_finite_timestamp() {
+fn test_実行の要約_開始時刻が非数なら保存状態の破損を返す() {
+    // Given
     let record = WorkflowExecutionMetadataRecord {
         execution_id: "execution".to_string(),
         workflow_name: "workflow".to_string(),
@@ -134,6 +138,7 @@ fn execution_summary_rejects_non_finite_timestamp() {
         completed_at_bits: None,
         total_token_usage: TokenUsage::default(),
     };
+    // When / Then
     assert!(matches!(
         execution_summary(record),
         Err(WorkflowError::CorruptStoredState(_))
@@ -270,28 +275,19 @@ fn test_node詳細_node実行idと名前とmodelを配る() {
 }
 
 #[test]
-fn test_行の詳細_引き継がれた行は成果物を残しsessionのidを返さない() {
+fn test_行の詳細_接続前と引き継ぎ後はセッションidを省略し引き継ぎと成果物を区別する() {
     // Given
+    use crate::domain::workflow::NodeSessionUse;
     let mut previous = node();
-    previous.session = crate::domain::workflow::NodeSessionUse::HandedOver;
+    previous.session = NodeSessionUse::HandedOver;
     previous.has_artifact = true;
-    // When
-    let detail = node_detail(previous, false);
-    // Then
-    assert!(detail.has_artifact);
-    assert!(
-        matches!(detail.content, WorkspaceNodeContentDto::Session(session) if session.session_id.is_none() && session.session_handed_over)
-    );
-}
-
-#[test]
-fn test_行の詳細_未接続の行は引き継ぎ済みではない() {
-    // Given
-    let pending = node();
-    // When
-    let detail = node_detail(pending, false);
-    // Then
-    assert!(
-        matches!(detail.content, WorkspaceNodeContentDto::Session(session) if !session.session_handed_over && session.session_id.is_none())
-    );
+    for (row, handed_over) in [(node(), false), (previous, true)] {
+        // When
+        let detail = node_detail(row, false);
+        // Then
+        assert_eq!(detail.has_artifact, handed_over);
+        assert!(
+            matches!(detail.content, WorkspaceNodeContentDto::Session(session) if session.session_id.is_none() && session.session_handed_over == handed_over)
+        );
+    }
 }

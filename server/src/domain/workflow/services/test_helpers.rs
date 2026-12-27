@@ -998,3 +998,71 @@ pub fn node_started(
         }),
     }
 }
+
+#[cfg(test)]
+pub(crate) mod facets {
+    use crate::domain::workflow::{
+        value_objects::diagnostic::{DiagnosticFacet, DiagnosticItem, Severity},
+        DefinitionOrigins, FacetKind, FacetRefs, NodeDefinition, NodeKind, SessionSpec,
+        WorkflowDefinitionContent, WorkflowDirectory,
+    };
+
+    pub(crate) fn origins() -> DefinitionOrigins {
+        DefinitionOrigins::new(WorkflowDirectory::new("/user".into()), "/builtin".into())
+    }
+    pub(crate) const INVALID_CONTENT: &str = "{{ unknown }} {{ other }}";
+
+    pub(crate) fn assert_reference_errors(items: &[DiagnosticItem]) {
+        assert_eq!(items.len(), 2);
+        for (item, name) in items.iter().zip(["unknown", "other"]) {
+            assert_eq!(item.code, "WFR003");
+            assert_eq!(item.message, format!("Artifact参照 '{name}' が不正です: `{{{{ ... }}}}` references must be declared input parameter names"));
+            assert_eq!(item.severity, Severity::Error);
+            assert_eq!(item.workflow_name.as_deref(), Some("wf"));
+            assert_eq!(item.node_name.as_deref(), Some("main"));
+            assert_eq!(
+                item.facet,
+                Some(DiagnosticFacet {
+                    kind: FacetKind::Instruction,
+                    path: "review".into()
+                })
+            );
+            assert_eq!(item.file, None);
+            assert_eq!(item.span, None);
+        }
+    }
+
+    pub(crate) fn workflow_with_shared_facets() -> WorkflowDefinitionContent {
+        WorkflowDefinitionContent {
+            nodes: ["first", "second"]
+                .map(|name| NodeDefinition {
+                    name: name.into(),
+                    kind: NodeKind::Session(SessionSpec {
+                        facets: FacetRefs {
+                            policy: Some("p".into()),
+                            knowledge: vec!["ok".into(), "k".into()],
+                            instruction: Some("i".into()),
+                        },
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                })
+                .into(),
+            ..Default::default()
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn push_record(
+    records: &mut Vec<crate::domain::workflow::NodeFactRecord>,
+    pending: PendingNodeFact,
+) {
+    let seq = records.len() as i64 + 1;
+    records.push(crate::domain::workflow::NodeFactRecord {
+        seq,
+        meta: pending.meta,
+        fact: pending.fact,
+        timestamp_ms: (pending.timestamp * 1000.0) as i64,
+    });
+}

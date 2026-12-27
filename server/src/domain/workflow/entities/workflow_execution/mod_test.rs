@@ -72,10 +72,7 @@ fn test_workflow状態復元_三状態をそのまま復元する() {
     }
 }
 
-#[test]
-
-fn test_単独session_node完了事実はworkflowの木で拒否される() {
-    // Given
+fn tree_with_session_root() -> ExecutionTree {
     let mut tree = execution(fixture::workflow(
         "session",
         vec![fixture::codex_session("main")],
@@ -95,6 +92,14 @@ fn test_単独session_node完了事実はworkflowの木で拒否される() {
         1.0,
     )
     .unwrap();
+    tree
+}
+
+#[test]
+
+fn test_単独session_node完了事実はworkflowの木で拒否される() {
+    // Given
+    let mut tree = tree_with_session_root();
     let root_before = tree
         .node_execution(&test_execution_id("root"))
         .unwrap()
@@ -176,25 +181,7 @@ fn test_単独session_node完了事実は子nodeで拒否される() {
 
 fn test_単独session_node完了事実は存在しないnodeで拒否される() {
     // Given
-    let mut tree = execution(fixture::workflow(
-        "session",
-        vec![fixture::codex_session("main")],
-    ));
-    tree.begin_node_attempt(
-        tree.workflow_definition()
-            .unwrap()
-            .ids_by_display_name("main")
-            .pop()
-            .unwrap(),
-        "main".into(),
-        NodeKindName::Session,
-        1,
-        None,
-        NodeExecutionId::new("root".into()).unwrap(),
-        Default::default(),
-        1.0,
-    )
-    .unwrap();
+    let mut tree = tree_with_session_root();
     tree.runtime.launched_as = ExecutionTreeLaunch::Session;
     let nodes_before = tree.node_executions().to_vec();
     // When
@@ -210,25 +197,7 @@ fn test_単独session_node完了事実は存在しないnodeで拒否される()
 
 fn test_単独session_node完了事実はrootを一度だけ完了する() {
     // Given
-    let mut tree = execution(fixture::workflow(
-        "session",
-        vec![fixture::codex_session("main")],
-    ));
-    tree.begin_node_attempt(
-        tree.workflow_definition()
-            .unwrap()
-            .ids_by_display_name("main")
-            .pop()
-            .unwrap(),
-        "main".into(),
-        NodeKindName::Session,
-        1,
-        None,
-        NodeExecutionId::new("root".into()).unwrap(),
-        Default::default(),
-        1.0,
-    )
-    .unwrap();
+    let mut tree = tree_with_session_root();
     tree.runtime.launched_as = ExecutionTreeLaunch::Session;
     // When
     let outcome = tree.complete_standalone_session_node(&test_execution_id("root"), 2.0);
@@ -266,111 +235,51 @@ fn test_単独session_node完了事実はrootを一度だけ完了する() {
 }
 
 #[test]
-
-fn test_provider停止_完了済みsessionではstopを受理しnodeの完了シグナルは適用しない() {
+fn test_provider停止_完了または置換済みのsessionでは停止だけを受理しnodeを変えない() {
     // Given
-    let mut tree = execution(fixture::workflow(
-        "session",
-        vec![fixture::codex_session("main")],
-    ));
-    tree.begin_node_attempt(
-        tree.workflow_definition()
-            .unwrap()
-            .ids_by_display_name("main")
-            .pop()
-            .unwrap(),
-        "main".into(),
-        NodeKindName::Session,
-        1,
-        None,
-        NodeExecutionId::new("root".into()).unwrap(),
-        Default::default(),
-        1.0,
-    )
-    .unwrap();
-    tree.runtime.launched_as = ExecutionTreeLaunch::Session;
-    tree.attach_node_session(&test_execution_id("root"), "agent".into(), 2.0)
+    let root = test_execution_id("root");
+    let mut completed = tree_with_session_root();
+    completed.runtime.launched_as = ExecutionTreeLaunch::Session;
+    completed
+        .attach_node_session(&root, "agent".into(), 2.0)
         .unwrap();
     assert_eq!(
-        tree.complete_standalone_session_node(&test_execution_id("root"), 3.0),
+        completed.complete_standalone_session_node(&root, 3.0),
         TransitionOutcome::Applied
     );
-    let node_before = tree
-        .node_execution(&test_execution_id("root"))
-        .unwrap()
-        .clone();
-    // When
-    let outcome = tree.record_provider_stop(
-        &test_execution_id("root"),
-        "agent",
-        &mut id_source(),
-        &mut new_definition_id,
-        4.0,
-    );
-    // Then
-    assert_eq!(
-        outcome.map(|accepted| accepted.node_signal),
-        Ok(TransitionOutcome::NotApplicable)
-    );
-    assert_eq!(
-        tree.node_execution(&test_execution_id("root")).unwrap(),
-        &node_before
-    );
+
+    let mut replaced = tree_with_session_root();
+    replaced
+        .attach_node_session(&root, "agent".into(), 2.0)
+        .unwrap();
+    replaced.supersede_node_execution(&root, &test_execution_id("successor"), 3.0);
+
+    for mut tree in [completed, replaced] {
+        let node_before = tree.node_execution(&root).unwrap().clone();
+
+        // When
+        let outcome = tree.record_provider_stop(
+            &root,
+            "agent",
+            &mut id_source(),
+            &mut new_definition_id,
+            4.0,
+        );
+
+        // Then
+        assert_eq!(
+            outcome.map(|accepted| accepted.node_signal),
+            Ok(TransitionOutcome::NotApplicable)
+        );
+        assert_eq!(tree.node_execution(&root).unwrap(), &node_before);
+    }
 }
 
-#[test]
-
-fn test_provider停止_置換済みsessionではstopを受理しnodeの完了シグナルは適用しない() {
-    // Given
-    let mut tree = execution(fixture::workflow(
-        "session",
-        vec![fixture::codex_session("main")],
-    ));
-    tree.begin_node_attempt(
-        tree.workflow_definition()
-            .unwrap()
-            .ids_by_display_name("main")
-            .pop()
-            .unwrap(),
-        "main".into(),
-        NodeKindName::Session,
-        1,
-        None,
-        NodeExecutionId::new("root".into()).unwrap(),
-        Default::default(),
-        1.0,
-    )
-    .unwrap();
-    tree.attach_node_session(&test_execution_id("root"), "agent".into(), 2.0)
-        .unwrap();
-    tree.supersede_node_execution(
-        &test_execution_id("root"),
-        &test_execution_id("successor"),
-        3.0,
-    );
-    let node_before = tree
-        .node_execution(&test_execution_id("root"))
-        .unwrap()
-        .clone();
-
-    // When
-    let outcome = tree.record_provider_stop(
-        &test_execution_id("root"),
-        "agent",
-        &mut id_source(),
-        &mut new_definition_id,
-        4.0,
-    );
-
-    // Then
-    assert_eq!(
-        outcome.map(|accepted| accepted.node_signal),
-        Ok(TransitionOutcome::NotApplicable)
-    );
-    assert_eq!(
-        tree.node_execution(&test_execution_id("root")).unwrap(),
-        &node_before
-    );
+fn root_execution(tree: &ExecutionTree) -> &RuntimeNodeExecution {
+    tree.node_executions()
+        .iter()
+        .find(|node| node.parent.is_none())
+        .expect("expected a root node")
 }
 
 pub(crate) fn finish_leaf(
@@ -644,7 +553,7 @@ fn test_sequenceの成果_成果を持たない子だけなら空mapで完了す
     // Then
     assert_eq!(*execution.state(), RuntimeExecutionState::Completed);
     assert_eq!(
-        execution.node_executions()[0].artifact,
+        root_execution(&execution).artifact,
         Some(WorkflowValue::empty_object())
     );
     assert!(!completed.facts.iter().any(|event| matches!(
@@ -724,7 +633,7 @@ fn test_sequenceの成果_後方辺で再訪した子は最後の成果だけを
     // Then
     assert_eq!(*execution.state(), RuntimeExecutionState::Completed);
     assert_eq!(
-        execution.node_executions()[0].artifact,
+        root_execution(&execution).artifact,
         Some(WorkflowValue::Object(
             [(
                 "repeat".into(),
@@ -903,7 +812,18 @@ fn test_fanoutの成果_itemsの有無と複数childrenでキーが決まり空�
 
         // When
         if let ExecutionAdvanceDecision::StartNodes(leaves) = started.decision {
-            for (index, leaf) in leaves.iter().enumerate().rev() {
+            let names: Vec<String> = match items {
+                Some(values) => (0..values.len())
+                    .flat_map(|i| children.iter().map(move |name| format!("{name}#{i}")))
+                    .collect(),
+                None => children.iter().map(|name| name.to_string()).collect(),
+            };
+            assert_eq!(leaves.len(), names.len());
+            for (index, name) in names.iter().enumerate().rev() {
+                let leaf = leaves
+                    .iter()
+                    .find(|leaf| leaf.node_name() == name)
+                    .unwrap_or_else(|| panic!("missing fanout child {name}"));
                 execution.record_pending_result(
                     leaf.node_execution_id(),
                     None,
@@ -929,11 +849,8 @@ fn test_fanoutの成果_itemsの有無と複数childrenでキーが決まり空�
         // Then
         let slot_count = expected.as_object().unwrap().len() as u64;
         assert_eq!(*execution.state(), RuntimeExecutionState::Completed);
-        assert_eq!(
-            execution.node_executions()[0].artifact,
-            Some(expected.clone())
-        );
-        let root = &execution.node_executions()[0];
+        let root = root_execution(&execution);
+        assert_eq!(root.artifact, Some(expected.clone()));
         assert_eq!(root.result_summary.as_deref(), Some("complete"));
         assert_eq!(
             root.token_usage,
@@ -972,10 +889,20 @@ fn test_fanoutの成果_artifact未宣言の完了slotをnullで残す() {
     });
     let mut new_id = id_source();
     let leaves = start_fanout(&mut execution, &mut new_id);
-    finish_leaf(&mut execution, &leaves[0], None, &mut new_id);
+    let silent = leaves
+        .iter()
+        .find(|leaf| leaf.node_name() == "silent")
+        .unwrap();
+    let failed = leaves
+        .iter()
+        .find(|leaf| leaf.node_name() == "failed")
+        .unwrap();
+
+    // When
+    finish_leaf(&mut execution, silent, None, &mut new_id);
     finish_leaf(
         &mut execution,
-        &leaves[1],
+        failed,
         Some(WorkflowValue::Object(
             [("ok".into(), WorkflowValue::Boolean(false))].into(),
         )),
@@ -984,7 +911,7 @@ fn test_fanoutの成果_artifact未宣言の完了slotをnullで残す() {
 
     // Then
     assert_eq!(
-        execution.node_executions()[0].artifact,
+        root_execution(&execution).artifact,
         Some(WorkflowValue::Object(
             [
                 ("silent".into(), WorkflowValue::Null),
@@ -1120,7 +1047,7 @@ fn test_fanoutの成果_解決不能な展開座標は集約エラーになる()
         parent.fanout_slot().unwrap().item_index,
         1,
     );
-    let scope_id = execution.node_executions()[0].id.clone();
+    let scope_id = parent.parent_id.clone();
 
     // When
     let result = execution.complete_scope(&scope_id, false, &mut AdvanceEffects::Derive, 2.0);
@@ -1808,7 +1735,7 @@ pub(crate) mod tests {
 
     #[test]
 
-    fn newly_terminal_sessions_activeから終端への初回遷移だけを導出する() {
+    fn test_会話停止の対象_実行中から終端への最初の遷移だけを選ぶ() {
         // Given
         for active in [
             RuntimeNodeExecutionStatus::Running,
@@ -1857,6 +1784,8 @@ pub(crate) mod tests {
                     }],
                     "{active:?}, replaced={replaced}"
                 );
+                after.id = "different-execution".into();
+                assert!(after.newly_terminal_sessions_since(&before).is_empty());
             }
         }
     }
@@ -2433,7 +2362,8 @@ pub(crate) mod tests {
 
     #[test]
 
-    fn completion_handshake_applies_the_domain_transition_and_uses_the_supplied_next_id() {
+    fn test_完了信号_状態を進め指定した識別子を後続に使う() {
+        // Given
         let mut execution = execution({
             use crate::domain::workflow::*;
             fixture::workflow(
@@ -2495,6 +2425,7 @@ pub(crate) mod tests {
         );
 
         let mut new_id = || test_execution_id("node-execution-2".to_string());
+        // When
         let result = execution
             .apply_node_completion_handshake(
                 &test_execution_id("node-execution-1"),
@@ -2504,6 +2435,7 @@ pub(crate) mod tests {
             )
             .unwrap();
 
+        // Then
         assert_eq!(
             result.advance,
             Some(ExecutionAdvanceDecision::StartNodes(vec![NodeStart::Leaf(
@@ -2516,7 +2448,7 @@ pub(crate) mod tests {
             )]))
         );
         assert_eq!(
-            execution.node_executions().last().unwrap().id,
+            execution_id_of(&execution, "verify").as_str(),
             "node-execution-2"
         );
         assert!(result
@@ -2576,7 +2508,7 @@ pub(crate) mod tests {
 
     #[test]
 
-    fn new_attempt_isolates_previous_completion_signals_and_preserves_its_history() {
+    fn test_再試行_以前の履歴を残して完了信号を分ける() {
         // Given
         let mut execution = restored_execution(RuntimeExecutionState::Running);
         let previous_id = execution
@@ -2639,7 +2571,9 @@ pub(crate) mod tests {
             .unwrap();
 
         assert_eq!(execution.node_executions().len(), 2);
-        let previous = &execution.node_executions()[0];
+        let previous = execution
+            .node_execution(&test_execution_id(&previous_id))
+            .unwrap();
         assert_eq!(previous.id.as_str(), previous_id);
         assert_eq!(previous.status, RuntimeNodeExecutionStatus::Completed);
         assert_eq!(
@@ -2654,7 +2588,8 @@ pub(crate) mod tests {
             ))
         );
 
-        let current = &execution.node_executions()[1];
+        let current_id = test_execution_id("node-execution-2");
+        let current = execution.node_execution(&current_id).unwrap();
         assert_eq!(current.id, "node-execution-2");
         assert_eq!(current.attempt, 2);
         assert_eq!(current.status, RuntimeNodeExecutionStatus::Running);
@@ -2680,7 +2615,10 @@ pub(crate) mod tests {
             TransitionOutcome::NotApplicable
         );
         assert_eq!(
-            execution.node_executions()[1].completion_signals,
+            execution
+                .node_execution(&current_id)
+                .unwrap()
+                .completion_signals,
             NodeCompletionSignalState::Pending
         );
     }
@@ -2843,7 +2781,7 @@ pub(crate) mod tests {
 
     #[test]
 
-    fn fanout_child_completion_updates_slot_and_node_as_one_transition() {
+    fn test_並列実行の子の完了_枠とノードをまとめて更新する() {
         // Given
         let mut execution = ExecutionTree::restore_runtime(ExecutionTreeRestore::started(
             "execution-1".into(),
@@ -2946,14 +2884,21 @@ pub(crate) mod tests {
             .unwrap()
             .fanout()
             .unwrap();
-        assert_eq!(fanout.children[0].state, FanoutChildRuntimeState::Completed);
+        let child = |id: &str| {
+            fanout
+                .children
+                .iter()
+                .find(|slot| slot.node_execution_id.as_str() == id)
+                .unwrap()
+        };
+        assert_eq!(child("child-1").state, FanoutChildRuntimeState::Completed);
         assert_eq!(
-            fanout.children[0].artifact,
+            child("child-1").artifact,
             Some(WorkflowValue::Object(
                 [("ok".into(), WorkflowValue::Boolean(true))].into()
             ))
         );
-        assert_eq!(fanout.children[1].state, FanoutChildRuntimeState::Running);
+        assert_eq!(child("child-2").state, FanoutChildRuntimeState::Running);
         assert_eq!(
             execution
                 .node_executions()
@@ -3136,6 +3081,38 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn test_単独実行_rootがleafなら完了する() {
+        // Given
+        let mut execution = tree_execution(vec![NodeDefinition {
+            name: "main".into(),
+            kind: NodeKind::Command(CommandSpec {
+                command: "echo hi".into(),
+                env: Default::default(),
+            }),
+            ..Default::default()
+        }]);
+        let mut new_id = tree_id_source();
+        let start = execution
+            .start_root(&mut new_id, &mut definition_id_source(), 1.0)
+            .unwrap();
+        let ExecutionAdvanceDecision::StartNodes(leaves) = start.decision else {
+            panic!("expected root command");
+        };
+        let [root] = leaves.as_slice() else {
+            panic!("expected only the root command");
+        };
+
+        // When
+        let result = execution
+            .complete_test_leaf(root.node_execution_id(), &mut new_id, 2.0)
+            .unwrap();
+
+        // Then
+        assert!(matches!(result.decision, ExecutionAdvanceDecision::Persist));
+        assert_eq!(execution.state(), &RuntimeExecutionState::Completed);
+    }
+
+    #[test]
 
     fn test_command_env_resumeは保存済み宣言と再構築bindingから値を再解決できる() {
         let mut command = tree_command_node("run");
@@ -3225,7 +3202,7 @@ pub(crate) mod tests {
 
     #[test]
 
-    fn fanout_child_sequence_runs_recursively_and_completes_bottom_up() {
+    fn test_並列実行の子の直列処理_入れ子の内側から完了する() {
         // Given
         let mut execution = tree_execution(vec![
             tree_sequence_node(
@@ -3255,13 +3232,15 @@ pub(crate) mod tests {
             .start_root(&mut new_id, &mut definition_id_source(), 1.0)
             .unwrap();
         // When / Then
-        assert_eq!(
-            started_names(&applied.facts),
-            ["main", "fan", "part", "s1", "solo"]
-        );
-        let ExecutionAdvanceDecision::StartNodes(leaves) = applied.decision else {
+        let mut started = started_names(&applied.facts);
+        let solo = started.iter().position(|name| name == "solo").unwrap();
+        assert!(solo >= 2, "solo must start after fan: {started:?}");
+        started.remove(solo);
+        assert_eq!(started, ["main", "fan", "part", "s1"]);
+        let ExecutionAdvanceDecision::StartNodes(mut leaves) = applied.decision else {
             panic!("nested start must yield leaves");
         };
+        leaves.sort_by(|a, b| a.node_name().cmp(b.node_name()));
         assert_eq!(
             leaves
                 .iter()
@@ -3481,7 +3460,8 @@ pub(crate) mod tests {
 
     #[test]
 
-    fn parallel_fanout_lanes_keep_independent_loop_guard_counts() {
+    fn test_並列実行の繰り返し_分岐ごとに回数を数える() {
+        // Given
         // fan は同じ部品 sequence "part" を items 2 件で並走させる。part 内の
         // fix は loop_guard(2) で自己ループする。lane 0 が予算を使い切っても
         // lane 1 の fix は自分のスコープの予算で 2 回目に入れる。
@@ -3520,12 +3500,15 @@ pub(crate) mod tests {
         ]);
         let mut new_id = tree_id_source();
 
+        // When
         let applied = execution
             .start_root(&mut new_id, &mut definition_id_source(), 1.0)
             .unwrap();
-        let ExecutionAdvanceDecision::StartNodes(leaves) = applied.decision else {
+        let ExecutionAdvanceDecision::StartNodes(mut leaves) = applied.decision else {
             panic!("start must yield one fix leaf per lane");
         };
+        leaves.sort_by(|a, b| a.node_name().cmp(b.node_name()));
+        // Then
         assert_eq!(
             leaves
                 .iter()
@@ -3697,7 +3680,8 @@ pub(crate) mod tests {
 
     #[test]
 
-    fn direct_fanout_child_lanes_each_start_at_attempt_one_and_retry_independently() {
+    fn test_並列実行の直下の子_各試行は一回目から始まり個別に再試行する() {
+        // Given
         // items 2 件の直接 fanout 子（leaf）は lane ごとに attempt 1 で始まり、
         // 片方の retry だけがその lane の attempt 2 になる。
         let mut execution = tree_execution(vec![
@@ -3717,12 +3701,19 @@ pub(crate) mod tests {
         ]);
         let mut new_id = tree_id_source();
 
+        // When
         let applied = execution
             .start_root(&mut new_id, &mut definition_id_source(), 1.0)
             .unwrap();
-        let ExecutionAdvanceDecision::StartNodes(leaves) = applied.decision else {
+        let ExecutionAdvanceDecision::StartNodes(mut leaves) = applied.decision else {
             panic!("start must yield one worker leaf per lane");
         };
+        leaves.sort_by(|a, b| a.node_name().cmp(b.node_name()));
+        // Then
+        assert_eq!(
+            leaves.iter().map(NodeStart::node_name).collect::<Vec<_>>(),
+            ["worker#0", "worker#1"]
+        );
         let attempts: Vec<u32> = leaves
             .iter()
             .map(|leaf| {
@@ -3905,13 +3896,10 @@ fn test_command準備_実行環境を記録し終了済みattemptには上書き
         .fact,
         NodeFact::CommandSpawned(_)
     ));
-    assert_eq!(
-        tree.node_execution(&test_execution_id("root"))
-            .unwrap()
-            .cwd
-            .as_deref(),
-        Some("/repo")
-    );
+    let node = tree.node_execution(&test_execution_id("root")).unwrap();
+    assert_eq!(node.display_command.as_deref(), Some("true"));
+    assert_eq!(node.shell.as_deref(), Some("/bin/sh"));
+    assert_eq!(node.cwd.as_deref(), Some("/repo"));
 }
 
 #[test]

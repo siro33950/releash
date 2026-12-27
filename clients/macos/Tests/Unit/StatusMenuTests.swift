@@ -13,9 +13,11 @@ final class StatusMenuTests: XCTestCase {
     let status = StatusMenu(model: model, statusBar: NSStatusBar()) { opened += 1 }
     defer { status.remove() }
     let menu = try XCTUnwrap(status.item.menu)
-    try await eventually {
-      http.state.withLock { $0.subscriptions.contains { $0.target == "execution-overview" } }
-    }
+    try await eventually(
+      { http.state.withLock { $0.subscriptions } },
+      until: { snapshot in
+        snapshot.contains { $0.target == "execution-overview" }
+      })
     // When
     for value: Releash_Client_V1_WorkspaceStatusClassification.Value in [
       .attention, .active, .idle,
@@ -38,9 +40,15 @@ final class StatusMenuTests: XCTestCase {
       ]
       try http.publish(payload, target: "execution-overview")
       // Then
-      try await eventually { status.item.button?.toolTip == "Releash: \(value)" }
-      XCTAssertEqual(status.item.button?.contentTintColor, NSColor(UIStyle.statusColor("\(value)")))
-      XCTAssertEqual(status.item.button?.image?.isTemplate, true)
+      let (_, observedItem, isTemplate) = try await eventually(
+        {
+          (
+            status.item.button?.toolTip, status.item.button?.contentTintColor,
+            status.item.button?.image?.isTemplate
+          )
+        }, until: { $0.0 == "Releash: \(value)" })
+      XCTAssertEqual(observedItem, NSColor(UIStyle.statusColor("\(value)")))
+      XCTAssertEqual(isTemplate, true)
     }
     status.menuNeedsUpdate(menu)
     XCTAssertEqual(
@@ -54,29 +62,30 @@ final class StatusMenuTests: XCTestCase {
     // Then
     XCTAssertEqual(opened, 1)
     XCTAssertEqual(model.selectedWorktree, "/repo/a")
-    try await eventually {
-      http.state.withLock {
-        $0.subscriptions.contains {
+    try await eventually(
+      { http.state.withLock { $0.subscriptions } },
+      until: { snapshot in
+        snapshot.contains {
           $0.target == "workspace-state" && $0.args == ["/repo/a", "/repo/a"]
         }
-      }
-    }
+      })
     // When
     model.reconnecting = true
     // Then
-    try await eventually { status.item.button?.contentTintColor == nil }
+    try await eventually({ status.item.button?.contentTintColor }, until: { $0 == nil })
     status.menuNeedsUpdate(menu)
     XCTAssertEqual(menu.items.first?.title, "開く")
     XCTAssertTrue(menu.items.allSatisfy { $0.representedObject == nil })
     // When
     model.reconnecting = false
     // Then
-    try await Task.sleep(for: .milliseconds(20))
+    await Task.yield()
     XCTAssertNil(status.item.button?.contentTintColor)
     var payload = Releash_Client_V1_StatePayload()
     payload.executionOverview.status.value = .idle
     try http.publish(payload, target: "execution-overview")
-    try await eventually { status.item.button?.contentTintColor == NSColor(UIStyle.idle) }
+    try await eventually(
+      { status.item.button?.contentTintColor }, until: { $0 == NSColor(UIStyle.idle) })
     status.menuNeedsUpdate(menu)
     XCTAssertEqual(menu.items.first?.title, "開く")
     // When
@@ -87,17 +96,24 @@ final class StatusMenuTests: XCTestCase {
     stream.receiveClose(
       .unavailable, [:], ConnectError(code: .unavailable, message: "disconnected"))
     // Then
-    try await eventually { model.reconnecting && status.item.button?.contentTintColor == nil }
-    try await eventually {
-      !model.reconnecting && status.item.button?.toolTip == "Releash: idle"
-        && http.state.withLock {
-          $0.subscriptions.last { $0.target == "execution-overview" }?.subscriptionID != previous
-        }
-    }
+    try await eventually(
+      { (model.reconnecting, status.item.button?.contentTintColor) },
+      until: {
+        $0.0 && $0.1 == nil
+      })
+    try await eventually(
+      {
+        (
+          model.reconnecting, status.item.button?.toolTip,
+          http.state.withLock {
+            $0.subscriptions.last { $0.target == "execution-overview" }?.subscriptionID != previous
+          }
+        )
+      }, until: { !$0.0 && $0.1 == "Releash: idle" && $0.2 })
     // When
     model.connected = false
     // Then
-    try await eventually { status.item.button?.contentTintColor == nil }
+    try await eventually({ status.item.button?.contentTintColor }, until: { $0 == nil })
     await model.stop()
   }
 
@@ -108,9 +124,11 @@ final class StatusMenuTests: XCTestCase {
     let status = StatusMenu(model: model, statusBar: NSStatusBar()) {}
     defer { status.remove() }
     let menu = try XCTUnwrap(status.item.menu)
-    try await eventually {
-      http.state.withLock { $0.subscriptions.contains { $0.target == "execution-overview" } }
-    }
+    try await eventually(
+      { http.state.withLock { $0.subscriptions } },
+      until: { snapshot in
+        snapshot.contains { $0.target == "execution-overview" }
+      })
     var payload = Releash_Client_V1_StatePayload()
     payload.executionOverview.status.value = .attention
     payload.executionOverview.executions = [
@@ -131,25 +149,33 @@ final class StatusMenuTests: XCTestCase {
     for onlyFailure in [false, true] {
       if onlyFailure { payload.executionOverview.executions = [] }
       try http.publish(payload, target: "execution-overview")
-      try await eventually {
-        status.menuNeedsUpdate(menu)
-        return menu.items.contains { $0.title == "実行木 broken を読み取れません: read failed" }
-          && (menu.items.contains { $0.representedObject as? String == "/repo" }) == !onlyFailure
-      }
-      XCTAssertEqual(status.item.button?.toolTip, "Releash: attention")
-      XCTAssertFalse(try XCTUnwrap(menu.items.first { $0.title.contains("broken") }).isEnabled)
-      XCTAssertTrue(menu.items.contains { $0.title == "開く" })
+      let (tooltip, items) = try await eventually(
+        { () -> (String?, [NSMenuItem]) in
+          status.menuNeedsUpdate(menu)
+          return (status.item.button?.toolTip, menu.items)
+        },
+        until: { observed in
+          observed.1.contains { $0.title == "実行木 broken を読み取れません: read failed" }
+            && (observed.1.contains { $0.representedObject as? String == "/repo" }) == !onlyFailure
+        })
+      XCTAssertEqual(tooltip, "Releash: attention")
+      XCTAssertFalse(try XCTUnwrap(items.first { $0.title.contains("broken") }).isEnabled)
+      XCTAssertTrue(items.contains { $0.title == "開く" })
     }
     // When
     payload.executionOverview.failures = [:]
     payload.executionOverview.status.value = .idle
     try http.publish(payload, target: "execution-overview")
     // Then
-    try await eventually {
-      status.menuNeedsUpdate(menu)
-      return status.item.button?.toolTip == "Releash: idle"
-        && !menu.items.contains { $0.title.contains("broken") }
-    }
+    try await eventually(
+      { () -> (String?, [NSMenuItem]) in
+        status.menuNeedsUpdate(menu)
+        return (status.item.button?.toolTip, menu.items)
+      },
+      until: { observed in
+        observed.0 == "Releash: idle"
+          && !observed.1.contains { $0.title.contains("broken") }
+      })
     await model.stop()
   }
 

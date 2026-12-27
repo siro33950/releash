@@ -64,7 +64,7 @@ targets:
         excludes: [client-descriptor.bin]
       - path: Generated/client-descriptor.bin
         buildPhase: resources
-      - path: .build/Helpers/$(CONFIGURATION)/releashd
+      - path: $(RELEASH_HELPERS_DIR)/releashd
         optional: true
         type: file
         buildPhase:
@@ -72,7 +72,7 @@ targets:
             destination: wrapper
             subpath: Contents/Helpers
         attributes: [CodeSignOnCopy]
-      - path: .build/Helpers/$(CONFIGURATION)/releash
+      - path: $(RELEASH_HELPERS_DIR)/releash
         optional: true
         type: file
         buildPhase:
@@ -82,6 +82,7 @@ targets:
         attributes: [CodeSignOnCopy]
     settings:
       base:
+        RELEASH_HELPERS_DIR: .build/Helpers/$(CONFIGURATION)
         PRODUCT_NAME: Releash
         PRODUCT_MODULE_NAME: Releash
         INFOPLIST_FILE: Info.plist

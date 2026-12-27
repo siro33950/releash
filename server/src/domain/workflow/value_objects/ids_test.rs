@@ -46,3 +46,43 @@ fn test_実行識別子_空文字と空白だけの値を拒む() {
     // Then
     assert_eq!(accepted, [false, false, true]);
 }
+
+#[test]
+fn test_実行木id_uuidの桁数と文字種と前後の空白を検査する() {
+    // Given
+    // 受理: 正規 UUID（生成値）と既知サンプル
+    let generated = uuid::Uuid::new_v4().to_string();
+    let accepted = [
+        generated.as_str(),
+        "550e8400-e29b-41d4-a716-446655440000",
+        "00000000-0000-0000-0000-000000000000",
+    ];
+    for input in accepted {
+        // When / Then
+        assert!(
+            super::ExecutionTreeId::new(input).is_ok(),
+            "valid UUID must be accepted: {input}"
+        );
+    }
+
+    // 拒否: 空文字 / 非 UUID / path traversal / 不正文字 / 余分なスペース / 長さ違い
+    let rejected = [
+        "",
+        "not-a-uuid",
+        "../etc/passwd",
+        "../../workflow_executions/secret",
+        "execution-1",
+        "550e8400-e29b-41d4-a716-44665544000",   // 1 文字不足
+        "550e8400-e29b-41d4-a716-4466554400000", // 1 文字過剰
+        "550e8400-e29b-41d4-a716-44665544000g",  // 非 hex
+        "550e8400-e29b-41d4-a716-446655440000\n",
+        " 550e8400-e29b-41d4-a716-446655440000",
+        "550e8400-e29b-41d4-a716-446655440000 ",
+    ];
+    for input in rejected {
+        assert!(
+            super::ExecutionTreeId::new(input).is_err(),
+            "invalid execution_id must be rejected: {input:?}"
+        );
+    }
+}

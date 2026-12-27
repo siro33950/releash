@@ -149,6 +149,7 @@ impl AgentSessionOwnershipQuery for FixedOwnershipQuery {
 
 #[tokio::test]
 async fn test_agent_session_history_query_metadataだけを並べ管理中idを除外する() {
+    // Given
     let history = Arc::new(FixedHistoryGateway {
         entries: vec![
             metadata(ProviderKind::Claude, "claude-old", 10),
@@ -188,6 +189,7 @@ async fn test_agent_session_history_query_metadataだけを並べ管理中idを�
         }),
     );
 
+    // When
     let page = query
         .list(AgentSessionHistoryRequest {
             search: None,
@@ -197,6 +199,7 @@ async fn test_agent_session_history_query_metadataだけを並べ管理中idを�
         .await
         .unwrap();
 
+    // Then
     assert_eq!(
         page.items
             .iter()
@@ -229,8 +232,13 @@ async fn test_agent_session_history_query_metadataだけを並べ管理中idを�
         ]
     );
     assert!(page.has_more);
+    let mut requests = history.title_requests.lock().unwrap().clone();
+    for (_, ids) in &mut requests {
+        ids.sort();
+    }
+    requests.sort_by_key(|(provider, _)| *provider == ProviderKind::Codex);
     assert_eq!(
-        history.title_requests.lock().unwrap().as_slice(),
+        requests.as_slice(),
         &[
             (ProviderKind::Claude, vec!["claude-old".to_string()]),
             (
@@ -243,6 +251,7 @@ async fn test_agent_session_history_query_metadataだけを並べ管理中idを�
 
 #[tokio::test]
 async fn test_agent_session_history_query_表示件数を増やすと先頭から指定件数を返す() {
+    // Given
     let query = LocalAgentSessionHistoryQueryService::new(
         Arc::new(FixedHistoryGateway {
             entries: vec![
@@ -260,6 +269,7 @@ async fn test_agent_session_history_query_表示件数を増やすと先頭か�
             owned: HashSet::new(),
         }),
     );
+    // When
     let first = query
         .list(AgentSessionHistoryRequest {
             search: None,
@@ -277,9 +287,11 @@ async fn test_agent_session_history_query_表示件数を増やすと先頭か�
         .await
         .unwrap();
 
+    // Then
     assert_eq!(first.items.len(), 2);
     assert!(first.has_more);
     assert_eq!(second.items.len(), 3);
+    assert_eq!(second.items[..2], first.items);
     assert_eq!(second.items[2].provider_session_id, "claude-1");
     assert!(!second.has_more);
 }
@@ -456,24 +468,33 @@ async fn test_履歴検索_区切りをまたいで所有されない一致だ�
             ["s-63", "s-64"]
         );
         assert_eq!(page.has_more, matches >= 3);
-        assert_eq!(
-            ownership
-                .requests
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|(_, id)| id.clone())
-                .collect::<Vec<_>>(),
-            (0..if matches >= 3 { 128 } else { 201 })
-                .map(|i| format!("s-{i}"))
-                .collect::<Vec<_>>()
-        );
-        let requests = history.title_requests.lock().unwrap();
-        assert_eq!(requests[0].1.len(), 63);
-        assert!(!requests[0].1.contains(&"s-62".to_string()));
-        assert_eq!(requests[0].1.last().unwrap(), "s-63");
-        assert_eq!(requests[1].1.first().unwrap(), "s-64");
-        assert_eq!(requests.len(), if matches >= 3 { 2 } else { 4 });
+        let end = if matches >= 3 { 128 } else { 201 };
+        let mut actual = ownership.requests.lock().unwrap().clone();
+        actual.sort_by(|a, b| a.1.cmp(&b.1));
+        let mut expected = (0..end)
+            .map(|i| (ProviderKind::Codex, format!("s-{i}")))
+            .collect::<Vec<_>>();
+        expected.sort_by(|a, b| a.1.cmp(&b.1));
+        assert_eq!(actual, expected);
+
+        let mut requests = history.title_requests.lock().unwrap().clone();
+        for (_, ids) in &mut requests {
+            ids.sort();
+        }
+        let mut batches = (0..end)
+            .step_by(64)
+            .map(|start| {
+                let mut ids = (start..(start + 64).min(end))
+                    .filter(|i| *i != 62)
+                    .map(|i| format!("s-{i}"))
+                    .collect::<Vec<_>>();
+                ids.sort();
+                (ProviderKind::Codex, ids)
+            })
+            .collect::<Vec<_>>();
+        requests.sort_by(|a, b| a.1.cmp(&b.1));
+        batches.sort_by(|a, b| a.1.cmp(&b.1));
+        assert_eq!(requests, batches);
     }
 }
 

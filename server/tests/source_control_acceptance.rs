@@ -1,9 +1,9 @@
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use futures_util::StreamExt;
-use serde_json::Value;
+use releashd::test_support::{wait_for_daemon_discovery, wait_until};
 
 use releashd::test_support::integration::client_protocol::{rpc, wire};
 fn to_wire<T: prost::Message + Default>(
@@ -93,19 +93,7 @@ async fn start(directory: &Path) -> (Daemon, Socket) {
             .spawn()
             .unwrap(),
     );
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let discovery = loop {
-        assert!(daemon.0.try_wait().unwrap().is_none(), "daemon exited");
-        if let Ok(bytes) = std::fs::read(directory.join("client-api.json")) {
-            if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
-                if value["pid"].as_u64() == Some(u64::from(daemon.0.id())) {
-                    break value;
-                }
-            }
-        }
-        assert!(Instant::now() < deadline, "daemon discovery timed out");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
+    let discovery = wait_for_daemon_discovery(&mut daemon.0, directory).await;
     let config = connectrpc::client::ClientConfig::new(
         format!("http://127.0.0.1:{}", discovery["port"])
             .parse()
@@ -119,11 +107,11 @@ async fn start(directory: &Path) -> (Daemon, Socket) {
         daemon,
         Socket {
             git: rpc::GitServiceClient::new(
-                connectrpc::client::HttpClient::plaintext(),
+                connectrpc::client::HttpClient::plaintext_http2_only(),
                 config.clone(),
             ),
             client: rpc::ClientServiceClient::new(
-                connectrpc::client::HttpClient::plaintext(),
+                connectrpc::client::HttpClient::plaintext_http2_only(),
                 config,
             ),
         },
@@ -219,16 +207,20 @@ impl Fixture {
             args.push(format!("search={search}"));
         }
         let mut stream = subscribe_state(&self.socket, "source-control", args).await;
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while let Some(value) = stream.next().await {
-                if let wire::state_payload::Value::SourceControl(snapshot) = value {
-                    return snapshot;
-                }
-            }
-            panic!("source-control stream closed");
-        })
-        .await
-        .expect("source-control snapshot timed out")
+        let value = wait_until(
+            Duration::from_secs(10),
+            &format!(
+                "source-control snapshot for {} with search {search:?}",
+                self.path()
+            ),
+            async || stream.next().await.expect("source-control stream closed"),
+            |value| matches!(value, wire::state_payload::Value::SourceControl(_)),
+        )
+        .await;
+        let wire::state_payload::Value::SourceControl(snapshot) = value else {
+            unreachable!()
+        };
+        snapshot
     }
 
     async fn stage(&self, paths: &[&str]) {

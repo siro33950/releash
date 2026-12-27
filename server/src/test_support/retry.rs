@@ -18,16 +18,8 @@ pub fn test_retrying_with_store() -> (Arc<Retrying>, Arc<FailureRecordStore>) {
 }
 
 pub fn shared() -> &'static Arc<Retrying> {
-    &shared_pair().0
-}
-
-pub fn shared_store() -> &'static Arc<FailureRecordStore> {
-    &shared_pair().1
-}
-
-fn shared_pair() -> &'static (Arc<Retrying>, Arc<FailureRecordStore>) {
-    static SHARED: OnceLock<(Arc<Retrying>, Arc<FailureRecordStore>)> = OnceLock::new();
-    SHARED.get_or_init(test_retrying_with_store)
+    static SHARED: OnceLock<Arc<Retrying>> = OnceLock::new();
+    SHARED.get_or_init(test_retrying)
 }
 
 pub fn shared_limiter() -> Arc<RetryLimiter> {

@@ -1,9 +1,9 @@
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use futures_util::StreamExt;
-use serde_json::Value;
+use releashd::test_support::{wait_for_daemon_discovery, wait_until};
 
 use releashd::test_support::integration::client_protocol::{rpc, wire};
 fn to_wire<T: prost::Message + Default>(
@@ -92,19 +92,7 @@ async fn start(directory: &Path) -> (Daemon, Socket) {
             .spawn()
             .unwrap(),
     );
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let discovery = loop {
-        assert!(daemon.0.try_wait().unwrap().is_none(), "daemon exited");
-        if let Ok(bytes) = std::fs::read(directory.join("client-api.json")) {
-            if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
-                if value["pid"].as_u64() == Some(u64::from(daemon.0.id())) {
-                    break value;
-                }
-            }
-        }
-        assert!(Instant::now() < deadline, "daemon discovery timed out");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
+    let discovery = wait_for_daemon_discovery(&mut daemon.0, directory).await;
     let config = connectrpc::client::ClientConfig::new(
         format!("http://127.0.0.1:{}", discovery["port"])
             .parse()
@@ -118,7 +106,7 @@ async fn start(directory: &Path) -> (Daemon, Socket) {
         daemon,
         Socket {
             client: rpc::ClientServiceClient::new(
-                connectrpc::client::HttpClient::plaintext(),
+                connectrpc::client::HttpClient::plaintext_http2_only(),
                 config,
             ),
         },
@@ -173,29 +161,30 @@ async fn test_リポジトリ名_originと一覧の同名から決めて配信�
         }
         let mut stream = subscribe_state(&socket, "workspaces", vec![]).await;
         // Then
-        let mut observed = Vec::new();
-        let result = tokio::time::timeout(Duration::from_secs(10), async {
-            while let Some(value) = stream.next().await {
-                if let wire::state_payload::Value::Workspaces(snapshot) = value {
-                    observed = snapshot
+        wait_until(
+            Duration::from_secs(10),
+            &format!("workspace rows {expected:?}"),
+            async || {
+                let value = stream.next().await.expect("workspace stream ended");
+                let wire::state_payload::Value::Workspaces(snapshot) = value else {
+                    return None;
+                };
+                Some(
+                    snapshot
                         .repositories
                         .unwrap()
                         .items
                         .into_iter()
                         .map(|row| (row.path.unwrap(), row.name.unwrap()))
-                        .collect();
-                    if expected.iter().all(|row| observed.contains(row)) {
-                        return;
-                    }
-                }
-            }
-            panic!("workspace stream ended");
-        })
+                        .collect::<Vec<_>>(),
+                )
+            },
+            |rows| {
+                rows.as_ref()
+                    .is_some_and(|rows| expected.iter().all(|row| rows.contains(row)))
+            },
+        )
         .await;
-        assert!(
-            result.is_ok(),
-            "expected {expected:?}, observed {observed:?}"
-        );
     }
 }
 
@@ -218,7 +207,7 @@ async fn test_ターミナル起動コマンド_確定した値を再購読し�
     let mut stream = subscribe_state(&socket, "terminal-startup-command", vec![]).await;
     let value = tokio::time::timeout(Duration::from_secs(10), stream.next())
         .await
-        .unwrap()
+        .expect("ターミナル起動コマンド_確定した値を再購読して取得する: timed out waiting for stream.next()")
         .unwrap();
     let wire::state_payload::Value::TerminalStartupCommand(command) = value else {
         panic!("terminal command payload");

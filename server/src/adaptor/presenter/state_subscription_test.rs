@@ -1,7 +1,6 @@
 use super::*;
 use crate::test_support::state_subscription::WakeFlag;
 use crate::usecase::state_subscription::StateSubscriptionDelivery;
-use crate::usecase::state_subscription::StateSubscriptionUsecase;
 use futures_util::StreamExt;
 
 #[test]
@@ -9,6 +8,7 @@ fn test_配信失敗_usecaseの失敗分類へ意味を保って変換する() {
     use crate::infrastructure::state_subscription::SubscriptionError as DeliveryError;
     use crate::usecase::state_subscription::SubscriptionError;
 
+    // Given
     let cases = [
         (DeliveryError::InvalidId, SubscriptionError::InvalidId),
         (
@@ -30,17 +30,18 @@ fn test_配信失敗_usecaseの失敗分類へ意味を保って変換する() {
         ),
     ];
     for (source, expected) in cases {
+        // When / Then
         assert_eq!(SubscriptionError::from(source), expected);
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_購読開始失敗_対象削除を待機中streamへ通知する() {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::task::{Context, Waker};
 
     // Given
-    let presenter = Arc::new(StateSubscriptionPresenter::new());
+    let presenter = StateSubscriptionPresenter::new();
     let target = SubscriptionTarget::ReleashBase("/repo".into()).to_string();
     let payload = crate::adaptor::presenter::state_subscription_wire::payload(
         &StateValue::TerminalStartupCommand(String::new()),
@@ -58,15 +59,8 @@ async fn test_購読開始失敗_対象削除を待機中streamへ通知する()
                 .map(|_| true)
         })
         .unwrap();
-    let usecase = StateSubscriptionUsecase::new_with_output(
-        presenter.clone(),
-        crate::test_support::state_subscription::read_driver(),
-    );
-    let mut stream = Box::pin(
-        crate::test_support::state_subscription::deps(usecase, presenter.clone())
-            .stream("waiting".into())
-            .unwrap(),
-    );
+    presenter.open("waiting".into()).unwrap();
+    let mut stream = Box::pin(presenter.stream("waiting".into(), (), |_, _| {}));
     assert!(matches!(
         stream.next().await,
         Some(StateSubscriptionEvent::Ready)
@@ -91,22 +85,16 @@ async fn test_購読開始失敗_対象削除を待機中streamへ通知する()
     assert!(flag.0.load(Ordering::SeqCst));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_購読再開始_状態不変なら通知せず初回開始だけ通知する() {
     use crate::infrastructure::state_subscription::Event;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::task::{Context, Waker};
 
-    let presenter = Arc::new(StateSubscriptionPresenter::new());
-    let usecase = StateSubscriptionUsecase::new_with_output(
-        presenter.clone(),
-        crate::test_support::state_subscription::read_driver(),
-    );
-    let mut stream = Box::pin(
-        crate::test_support::state_subscription::deps(usecase, presenter.clone())
-            .stream("client".into())
-            .unwrap(),
-    );
+    // Given
+    let presenter = StateSubscriptionPresenter::new();
+    presenter.open("client".into()).unwrap();
+    let mut stream = Box::pin(presenter.stream("client".into(), (), |_, _| {}));
     assert!(matches!(
         stream.next().await,
         Some(StateSubscriptionEvent::Ready)
@@ -128,7 +116,9 @@ async fn test_購読再開始_状態不変なら通知せず初回開始だけ�
     let delivery = presenter
         .reserve_delivery("client", "subscription", &target)
         .unwrap();
+    // When
     delivery.start().unwrap();
+    // Then
     assert!(flag.0.swap(false, Ordering::SeqCst));
     assert!(matches!(
         stream.next().await,

@@ -59,7 +59,7 @@ final class SessionTabTests: XCTestCase {
     let http = TestHTTPClient()
     let model = try await testModel(http)
     model.selectWorktree("/repo")
-    try await eventually { model.layoutLoaded }
+    try await eventually({ model.layoutLoaded }, until: { $0 })
     var root = Releash_Client_V1_WorkspaceTreeItem()
     root.node.id = "session-tree"
     root.node.sessionID = "agent-session"
@@ -79,7 +79,7 @@ final class SessionTabTests: XCTestCase {
     XCTAssertEqual(try model.panes.layout().tabs.first?.nodeID, "session-tree")
     XCTAssertNil(try model.panes.layout().tabs.first?.agentSessionID)
     // When: サーバが仮タブに Session を結び付けた配置を配信し、一覧からも同じ会話を開く
-    try await eventually { model.pendingSaves["/repo"] == nil }
+    try await eventually({ model.pendingSaves["/repo"] }, until: { $0 == nil })
     guard case .pane(let paneID, _, _) = try model.panes.layout() else {
       return XCTFail("Expected a single pane")
     }
@@ -95,9 +95,11 @@ final class SessionTabTests: XCTestCase {
     payload.workspaceState.value.etag = "9"
     http.state.withLock { $0.layouts["/repo"] = payload.workspaceState.value }
     try http.publish(payload, target: "workspace-state")
-    try await eventually {
-      (try? model.panes.layout().tabs.first?.agentSessionID) == "agent-session"
-    }
+    try await eventually(
+      { (try? model.panes.layout().tabs.first?.agentSessionID) },
+      until: {
+        $0 == "agent-session"
+      })
     model.openRoot(root)
     // Then
     XCTAssertEqual(model.panes.controller.allTabIds, [original])
@@ -112,7 +114,7 @@ final class SessionTabTests: XCTestCase {
       let http = TestHTTPClient()
       let model = try await testModel(http)
       model.selectWorktree("/repo")
-      try await eventually { model.layoutLoaded }
+      try await eventually({ model.layoutLoaded }, until: { $0 })
       let other = PaneTab(id: "other", kind: .session, agentSessionID: "other")
       let added = PaneTab(
         id: "session-agent-session", kind: .session, agentSessionID: "agent-session")
@@ -128,7 +130,7 @@ final class SessionTabTests: XCTestCase {
       payload.workspaceState.value.etag = "1"
       http.state.withLock { $0.layouts["/repo"] = payload.workspaceState.value }
       try http.publish(payload, target: "workspace-state")
-      try await eventually { model.panes.controller.allTabIds.count == 1 }
+      try await eventually({ model.panes.controller.allTabIds.count }, until: { $0 == 1 })
       let target = try XCTUnwrap(
         model.panes.controller.allPaneIds.first { model.panes.paneIdentifier($0) == "second" })
       let first = try XCTUnwrap(
@@ -148,7 +150,7 @@ final class SessionTabTests: XCTestCase {
       }
       if pushFirst {
         try pushAdded()
-        try await eventually { model.panes.controller.allTabIds.count == 2 }
+        try await eventually({ model.panes.controller.allTabIds.count }, until: { $0 == 2 })
       }
       let saves = http.requests("SaveWorkspaceState").count
       // When: 起動の応答が届く
@@ -162,18 +164,20 @@ final class SessionTabTests: XCTestCase {
         try pushAdded()
       }
       // Then: 足されたタブが選ばれ、その選択が保存される
-      try await eventually { model.panes.controller.allTabIds.count == 2 }
-      try await eventually { selectedSession() == "agent-session" }
-      try await eventually {
-        guard let data = http.requests("SaveWorkspaceState").last?.message,
-          let saved = try? Releash_Client_V1_SaveWorkspaceStateRequest(serializedBytes: data),
-          let layout = try? PaneLayout(saved.state.paneLayout),
-          case .split(_, _, _, _, let second) = layout,
-          case .pane(_, _, let active) = second
-        else { return false }
-        return active == added.id
-      }
-      XCTAssertEqual(try model.panes.layout().tabs.map(\.id), [other.id, added.id])
+      try await eventually({ model.panes.controller.allTabIds.count }, until: { $0 == 2 })
+      try await eventually({ selectedSession() }, until: { $0 == "agent-session" })
+      let (_, tabIDs) = try await eventually(
+        { (http.requests("SaveWorkspaceState"), try? model.panes.layout().tabs.map(\.id)) },
+        until: { observed in
+          guard let data = observed.0.last?.message,
+            let saved = try? Releash_Client_V1_SaveWorkspaceStateRequest(serializedBytes: data),
+            let layout = try? PaneLayout(saved.state.paneLayout),
+            case .split(_, _, _, _, let second) = layout,
+            case .pane(_, _, let active) = second
+          else { return false }
+          return active == added.id
+        })
+      XCTAssertEqual(tabIDs, [other.id, added.id])
       await model.stop()
     }
   }
@@ -183,7 +187,7 @@ final class SessionTabTests: XCTestCase {
     let http = TestHTTPClient()
     let model = try await testModel(http)
     model.selectWorktree("/repo")
-    try await eventually { model.layoutLoaded }
+    try await eventually({ model.layoutLoaded }, until: { $0 })
     let other = PaneTab(id: "session-other", kind: .session, agentSessionID: "other")
     let added = PaneTab(
       id: "session-agent-session", kind: .session, agentSessionID: "agent-session")
@@ -193,23 +197,30 @@ final class SessionTabTests: XCTestCase {
     payload.workspaceState.value.etag = "1"
     http.state.withLock { $0.layouts["/repo"] = payload.workspaceState.value }
     try http.publish(payload, target: "workspace-state")
-    try await eventually { model.panes.controller.allTabIds.count == 1 }
+    try await eventually({ model.panes.controller.allTabIds.count }, until: { $0 == 1 })
     try await model.startSession(provider: "codex", path: "/repo")
     // When: 既に届いている別の会話 "other" を開き、その後に "agent-session" のタブが届く
     var later = Releash_Client_V1_SessionSelection()
     later.agentSessionID = "other"
     model.openSession(later, path: "/repo")
-    try await eventually { model.pendingSaves["/repo"] == nil }
+    try await eventually({ model.pendingSaves["/repo"] }, until: { $0 == nil })
     payload.workspaceState.value.paneLayout =
       PaneLayout.pane(id: "pane", tabs: [other, added], active: other.id).message
     payload.workspaceState.value.etag = http.state.withLock { $0.layouts["/repo"]?.etag ?? "2" }
     http.state.withLock { $0.layouts["/repo"] = payload.workspaceState.value }
     try http.publish(payload, target: "workspace-state")
-    try await eventually { model.panes.controller.allTabIds.count == 2 }
     // Then: 後に開いた "other" の選択が保たれる
-    let pane = try XCTUnwrap(model.panes.controller.allPaneIds.first)
-    let selected = try XCTUnwrap(model.panes.controller.selectedTab(inPane: pane)?.id)
-    XCTAssertEqual(model.panes.tab(selected)?.agentSessionID, "other")
+    let (_, activeSession) = try await eventually(
+      {
+        let selected = model.panes.controller.allPaneIds.first.flatMap {
+          model.panes.controller.selectedTab(inPane: $0)?.id
+        }
+        return (
+          model.panes.controller.allTabIds.count,
+          selected.flatMap { model.panes.tab($0)?.agentSessionID }
+        )
+      }, until: { $0.0 == 2 })
+    XCTAssertEqual(activeSession, "other")
     await model.stop()
   }
 
@@ -353,14 +364,17 @@ final class SessionTabTests: XCTestCase {
     model.requestArchiveSessionTab(snapshot)
     model.confirmArchiveSessionTab()
     // Then
-    try await eventually { http.requests("ArchiveWorkspaceWorkflowExecution").count == 1 }
-    XCTAssertNil(model.panes.archivingSession)
+    let (_, observedPanes) = try await eventually(
+      { (http.requests("ArchiveWorkspaceWorkflowExecution").count, model.panes.archivingSession) },
+      until: { $0.0 == 1 })
+    XCTAssertNil(observedPanes)
     // Given
     snapshot.node.archiveStopsProcess = false
     // When
     model.requestArchiveSessionTab(snapshot)
     // Then
-    try await eventually { http.requests("ArchiveWorkspaceWorkflowExecution").count == 2 }
+    try await eventually(
+      { http.requests("ArchiveWorkspaceWorkflowExecution").count }, until: { $0 == 2 })
     // Given
     snapshot.session.item.operations.canArchive = false
     snapshot.node.archiveStopsProcess = true
@@ -372,14 +386,20 @@ final class SessionTabTests: XCTestCase {
     // When
     model.renameSessionTab(snapshot, name: "Renamed")
     // Then
-    try await eventually { http.requests("RenameWorkspaceSessionNode").count == 1 }
+    let (renameRequests, archiveRequests) = try await eventually(
+      {
+        (
+          http.requests("RenameWorkspaceSessionNode"),
+          http.requests("ArchiveWorkspaceWorkflowExecution")
+        )
+      }, until: { $0.0.count == 1 })
     let rename = try Releash_Client_V1_RenameWorkspaceSessionNodeRequest(
-      serializedBytes: XCTUnwrap(http.requests("RenameWorkspaceSessionNode").first?.message))
+      serializedBytes: XCTUnwrap(renameRequests.first?.message))
     XCTAssertEqual(rename.name, "Renamed")
     XCTAssertEqual(rename.nodeID, "node")
     XCTAssertEqual(rename.worktreePath, "/repo")
     let archive = try Releash_Client_V1_ArchiveWorkspaceWorkflowExecutionRequest(
-      serializedBytes: XCTUnwrap(http.requests("ArchiveWorkspaceWorkflowExecution").first?.message))
+      serializedBytes: XCTUnwrap(archiveRequests.first?.message))
     XCTAssertEqual(archive.executionID, "tree")
     XCTAssertEqual(archive.worktreePath, "/repo")
     // Given
@@ -389,13 +409,14 @@ final class SessionTabTests: XCTestCase {
     // When
     model.requestArchiveSessionTab(snapshot)
     // Then
-    try await eventually { model.failure == "ArchiveWorkspaceWorkflowExecution failed" }
+    try await eventually(
+      { model.failure }, until: { $0 == "ArchiveWorkspaceWorkflowExecution failed" })
     // Given
     http.state.withLock { $0.failedMethod = "RenameWorkspaceSessionNode" }
     // When
     model.renameSessionTab(snapshot, name: "failure")
     // Then
-    try await eventually { model.failure == "RenameWorkspaceSessionNode failed" }
+    try await eventually({ model.failure }, until: { $0 == "RenameWorkspaceSessionNode failed" })
     await model.stop()
   }
 
@@ -415,8 +436,9 @@ final class SessionTabTests: XCTestCase {
       // When
       let subscription = model.subscribe("session-tab", ["agent"]) { _ in received = true }
       // Then
-      try await eventually { model.failure == "Sessionの購読データが不正です" }
-      XCTAssertFalse(received)
+      let (_, didReceive) = try await eventually(
+        { (model.failure, received) }, until: { $0.0 == "Sessionの購読データが不正です" })
+      XCTAssertFalse(didReceive)
       model.unsubscribe(subscription)
       await model.stop()
     }

@@ -18,50 +18,33 @@ pub(crate) mod repo_paths_gateway_tests {
     }
 
     #[test]
-    pub fn test_追加_設定へ永続化() {
+    pub fn test_リポジトリ設定_追加と削除を共有パスと設定ファイルへ反映する() {
         // Given
         let dir = TempDir::new().unwrap();
         let gw = make_gateway(&dir);
-        let mut config = gw.load().unwrap();
-        config.add_repo_path("/repo/a");
-        config.add_repo_path("/repo/b");
+        let path = dir.path().join("releash.toml");
+        let assert_saved = |expected: &[&str]| {
+            assert_eq!(gw.get(), expected);
+            assert_eq!(gw.test_app_config().load().unwrap().repo_paths(), expected);
+            let saved = releashd::test_support::integration::settings::load_or_create_config(&path)
+                .unwrap();
+            assert_eq!(saved.app.last_repo_paths, expected);
+        };
 
         // When
-        gw.save(config).unwrap();
-
-        // Then
-        assert_eq!(gw.get(), vec!["/repo/a", "/repo/b"]);
-        assert_eq!(gw.test_app_config().load().unwrap().repo_paths(), gw.get());
-        let saved = releashd::test_support::integration::settings::load_or_create_config(
-            &dir.path().join("releash.toml"),
-        )
-        .unwrap();
-        assert_eq!(saved.app.last_repo_paths, gw.get());
-    }
-
-    #[test]
-    pub fn test_削除_設定へ永続化() {
-        // Given
-        let dir = TempDir::new().unwrap();
-        let gw = make_gateway(&dir);
         let mut config = gw.load().unwrap();
         config.add_repo_path("/repo/a");
         config.add_repo_path("/repo/b");
         gw.save(config).unwrap();
+        // Then
+        assert_saved(&["/repo/a", "/repo/b"]);
+
+        // When
         let mut config = gw.load().unwrap();
         config.remove_repo_path("/repo/a");
-
-        // When
         gw.save(config).unwrap();
-
         // Then
-        assert_eq!(gw.get(), vec!["/repo/b"]);
-        assert_eq!(gw.test_app_config().load().unwrap().repo_paths(), gw.get());
-        let saved = releashd::test_support::integration::settings::load_or_create_config(
-            &dir.path().join("releash.toml"),
-        )
-        .unwrap();
-        assert_eq!(saved.app.last_repo_paths, gw.get());
+        assert_saved(&["/repo/b"]);
     }
 
     #[test]

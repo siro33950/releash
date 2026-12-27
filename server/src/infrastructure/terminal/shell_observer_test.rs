@@ -8,6 +8,7 @@ fn test_shell観測駆動_exec前は待ち本当の失敗だけを警告する()
     let message = format!("shell-observer-{}", uuid::Uuid::new_v4());
     let mut ticks = 0;
     let mut calls = 0;
+    let mut waits = 0;
     // When
     run(
         || {
@@ -26,9 +27,11 @@ fn test_shell観測駆動_exec前は待ち本当の失敗だけを警告する()
             ticks <= 3
         },
         |_| panic!("no observation available"),
+        |_| waits += 1,
     );
     // Then
     assert_eq!(calls, 3);
+    assert_eq!(waits, 3);
     let warnings = crate::test_support::captured_warning_messages();
     assert_eq!(
         warnings

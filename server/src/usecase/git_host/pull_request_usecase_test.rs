@@ -562,7 +562,7 @@ async fn test_checkログ_repository失敗ではproviderを呼ばない() {
 }
 
 #[test]
-fn test_pr解放_保持していた内容と失敗を捨てる() {
+fn test_pr購読_開始時に保持し解放時に内容と失敗を捨てる() {
     // Given
     let host = Arc::new(Host::default());
     let status = Arc::new(FakePrCache::with_lookup(Some(
@@ -571,6 +571,7 @@ fn test_pr解放_保持していた内容と失敗を捨てる() {
     let cache = Arc::new(Cache::default());
     let usecase = reader(host.clone(), status, cache.clone());
     usecase.acquire("/worktree");
+    assert_eq!(*cache.1.lock().unwrap(), ["/worktree"]);
     cache.record("/worktree", Ok(pr()));
     cache.record("/worktree", Err(GitHostError::External("offline".into())));
     assert!(usecase.read("/worktree").unwrap().value.is_some());
@@ -670,21 +671,6 @@ async fn test_pr操作_provider失敗では再取得も購読通知もしない(
         );
         assert!(crate::test_support::state_subscription::take_changes(&mut changes).is_empty());
     }
-}
-
-#[test]
-fn test_pr購読開始_worktreeの内容を保持し始める() {
-    // Given
-    let cache = Arc::new(Cache::default());
-    let usecase = reader(
-        Arc::new(Host::default()),
-        Arc::new(FakePrCache::default()),
-        cache.clone(),
-    );
-    // When
-    usecase.acquire("/worktree");
-    // Then
-    assert_eq!(*cache.1.lock().unwrap(), ["/worktree"]);
 }
 
 #[tokio::test]

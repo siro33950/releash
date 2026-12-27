@@ -1,3 +1,4 @@
+use super::super::test_helpers::{state_with_panes, Store};
 use super::super::test_support::MemoryWorkspaceStateRepository;
 use super::*;
 use crate::domain::failure::{TechnicalFailure, TechnicalFailureNature};
@@ -5,6 +6,7 @@ use crate::domain::workspace_state::value_objects::pane_layout::{
     PaneLayout, PaneTab, PaneTabKind,
 };
 use crate::domain::workspace_tree::{WorkspaceTree, WorkspaceTreeNode};
+use parking_lot::Mutex;
 
 #[test]
 fn test_タブ保存エラー_workflowの分類と技術的失敗を保持する() {
@@ -245,7 +247,10 @@ async fn test_実行木のarchiveとrestore_対象sessionの配置を保存し�
     );
     assert_eq!(restored, Some(state.clone()));
     assert_eq!(changes.try_recv().unwrap(), expected);
-    assert!(changes.try_recv().is_err());
+    assert!(matches!(
+        changes.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
     // When
     usecase
         .restore_execution("workspace", "execution")
@@ -255,7 +260,10 @@ async fn test_実行木のarchiveとrestore_対象sessionの配置を保存し�
     let (version, unchanged) = repository.read("workspace").await.unwrap();
     assert_eq!(version.value(), 3);
     assert_eq!(unchanged, Some(state));
-    assert!(changes.try_recv().is_err());
+    assert!(matches!(
+        changes.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
     assert_eq!(
         *trees.calls.lock(),
         vec![("workspace".into(), "execution".into()); 3]
@@ -286,7 +294,10 @@ async fn test_実行木のタブ更新_木が見つからなければ保存も�
         Err(WorkflowError::NotFound("missing".into()))
     );
     assert_eq!(repository.read("workspace").await.unwrap().1, None);
-    assert!(changes.try_recv().is_err());
+    assert!(matches!(
+        changes.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
 }
 
 #[tokio::test]
@@ -340,7 +351,10 @@ async fn test_session追従_事実の順に更新して保存通知し空の事�
         repository.read("workspace").await.unwrap(),
         (version, Some(expected.clone()))
     );
-    assert!(changes.try_recv().is_err());
+    assert!(matches!(
+        changes.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
     *repository.next_save_error.lock() = Some(WorkspaceStateError::InvalidLayout);
     // When / Then
     assert_eq!(
@@ -351,7 +365,10 @@ async fn test_session追従_事実の順に更新して保存通知し空の事�
         repository.read("workspace").await.unwrap(),
         (version, Some(expected))
     );
-    assert!(changes.try_recv().is_err());
+    assert!(matches!(
+        changes.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
     // When
     usecase
         .follow_session(&session, &[AgentSessionLifecycleEvent::Resumed, exited])
@@ -366,7 +383,10 @@ async fn test_session追従_事実の順に更新して保存通知し空の事�
         changes.try_recv().unwrap(),
         StateChangeSource::WorkspaceState("workspace".into())
     );
-    assert!(changes.try_recv().is_err());
+    assert!(matches!(
+        changes.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
 }
 
 #[tokio::test]
@@ -404,7 +424,10 @@ async fn test_session追従_対象外の事実だけなら配置を読まず対�
     usecase.follow_session(&session, &events).await.unwrap();
     // Then
     assert_eq!(repository.read_calls.load(Ordering::SeqCst), 0);
-    assert!(changes.try_recv().is_err());
+    assert!(matches!(
+        changes.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
     assert_eq!(repository.read("workspace").await.unwrap().1, None);
     // When
     events.insert(1, AgentSessionLifecycleEvent::Resumed);
@@ -419,7 +442,10 @@ async fn test_session追従_対象外の事実だけなら配置を読まず対�
         changes.try_recv().unwrap(),
         StateChangeSource::WorkspaceState("workspace".into())
     );
-    assert!(changes.try_recv().is_err());
+    assert!(matches!(
+        changes.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
 }
 
 #[tokio::test]
@@ -495,7 +521,10 @@ async fn test_sessionタブ追加_指定paneへ保存し対象workspaceの購読
         changes.try_recv().unwrap(),
         StateChangeSource::WorkspaceState("workspace".into())
     );
-    assert!(changes.try_recv().is_err());
+    assert!(matches!(
+        changes.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
     // When
     usecase
         .add_session(&session, Some("first"), &[])
@@ -506,5 +535,101 @@ async fn test_sessionタブ追加_指定paneへ保存し対象workspaceの購読
         repository.read("workspace").await.unwrap(),
         (version, Some(saved))
     );
-    assert!(changes.try_recv().is_err());
+    assert!(matches!(
+        changes.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_sessionタブ保存_競合後の最新配置へ追加して一度だけ通知する() {
+    use crate::domain::agent_session::aggregates::{AgentSession, AgentSessionTreeLocation};
+    use crate::domain::provider_lifecycle::value_objects::provider_kind::ProviderKind;
+    use crate::domain::workspace_tree::WorkspaceIdentity;
+    // Given
+    let mut latest = state_with_panes();
+    latest.add_session_tab("other", "other-node", None, &[]);
+    let store = std::sync::Arc::new(Store {
+        readable: true,
+        previous: Some(state_with_panes()),
+        retry_previous: Some(latest.clone()),
+        conflicts_remaining: Mutex::new(1),
+        ..Default::default()
+    });
+    let publisher = crate::test_support::state_subscription::test_subscriptions();
+    let mut changes = crate::test_support::state_subscription::changes(&publisher);
+    let usecase = SessionTabsUsecase::new(
+        store.clone(),
+        crate::usecase::workspace_tree::test_support::TestWorkspaceTreeRepository::new(),
+        publisher,
+    );
+    let session = AgentSession::create(
+        "session",
+        WorkspaceIdentity::new("/repo"),
+        "/repo/worktree",
+        ProviderKind::Claude,
+        Default::default(),
+        AgentSessionTreeLocation::workflow_node("workflow", "node").unwrap(),
+    )
+    .unwrap();
+    // When
+    usecase.add_session(&session, None, &[]).await.unwrap();
+    // Then
+    latest.add_session_tab("session", "node", None, &[]);
+    let saved = store.saved.lock();
+    assert_eq!(saved.len(), 2);
+    assert_eq!(saved.last(), Some(&latest));
+    assert_eq!(
+        changes.try_recv().unwrap(),
+        crate::usecase::state_subscription::StateChangeSource::WorkspaceState("/repo".into())
+    );
+    assert!(matches!(
+        changes.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+}
+
+#[tokio::test]
+async fn test_sessionタブ保存_技術的失敗は再試行せず通知しない() {
+    use crate::domain::agent_session::aggregates::{AgentSession, AgentSessionTreeLocation};
+    use crate::domain::failure::{TechnicalFailure, TechnicalFailureNature};
+    use crate::domain::provider_lifecycle::value_objects::provider_kind::ProviderKind;
+    use crate::domain::workspace_tree::WorkspaceIdentity;
+    // Given
+    let failure = TechnicalFailure {
+        nature: TechnicalFailureNature::Transient,
+        message: "save failure".into(),
+    };
+    let store = std::sync::Arc::new(Store {
+        readable: true,
+        save_failure: Some(failure.clone()),
+        ..Default::default()
+    });
+    let publisher = crate::test_support::state_subscription::test_subscriptions();
+    let mut changes = crate::test_support::state_subscription::changes(&publisher);
+    let usecase = SessionTabsUsecase::new(
+        store.clone(),
+        crate::usecase::workspace_tree::test_support::TestWorkspaceTreeRepository::new(),
+        publisher,
+    );
+    let session = AgentSession::create(
+        "session",
+        WorkspaceIdentity::new("/repo"),
+        "/repo/worktree",
+        ProviderKind::Claude,
+        Default::default(),
+        AgentSessionTreeLocation::workflow_node("workflow", "node").unwrap(),
+    )
+    .unwrap();
+    // When / Then
+    assert_eq!(
+        usecase.add_session(&session, None, &[]).await,
+        Err(WorkspaceStateError::Technical(failure))
+    );
+    assert_eq!(store.reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(store.saved.lock().len(), 1);
+    assert!(matches!(
+        changes.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
 }

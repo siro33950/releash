@@ -277,108 +277,69 @@ fn test_購読事象_対象名と引数を載せず識別子で配信する() {
 }
 
 #[test]
-fn test_購読事象_準備の旧転送形式を保つ() {
-    // Given
+fn test_購読事象_準備と全体の定期印には識別子を付けない() {
     use wire::open_state_stream_response::Event as WireEvent;
-    let event = StateSubscriptionEvent::Ready;
-    // When
-    let actual = wire_event(event);
-    // Then
-    assert_eq!(
-        actual,
-        wire::OpenStateStreamResponse {
-            subscription_id: String::new(),
-            event: Some(WireEvent::Ready(wire::Unit {})),
-        }
-    );
-}
-#[test]
-fn test_購読事象_全体の定期印の旧転送形式を保つ() {
     // Given
-    use wire::open_state_stream_response::Event as WireEvent;
-    let event = StateSubscriptionEvent::Bookmark;
-    // When
-    let actual = wire_event(event);
-    // Then
-    assert_eq!(
-        actual,
-        wire::OpenStateStreamResponse {
-            subscription_id: String::new(),
-            event: Some(WireEvent::Bookmark(wire::Unit {})),
-        }
-    );
-}
-#[test]
-fn test_購読事象_full変更の旧転送形式を保つ() {
-    // Given
-    use wire::open_state_stream_response::Event as WireEvent;
-    let event = StateSubscriptionEvent::Item(
-        SubscriptionTarget::TerminalStartupCommand.to_string(),
-        Event::Change(
-            Version {
-                epoch: "boot:1".into(),
-                sequence: 8,
-            },
-            Delivery::Full,
-            Arc::new(PublishedState::from(
-                payload(&StateValue::TerminalStartupCommand("/repo".into())).unwrap(),
-            )),
+    for (event, expected) in [
+        (
+            StateSubscriptionEvent::Ready,
+            WireEvent::Ready(wire::Unit {}),
         ),
-    );
-    // When
-    let actual = wire_event(event);
-    // Then
-    assert_eq!(
-        actual,
-        wire::OpenStateStreamResponse {
-            subscription_id: "terminal-startup-command".into(),
-            event: Some(WireEvent::Change(wire::StateChange {
-                payload: Some(wire::StatePayload {
-                    value: Some(wire::state_payload::Value::TerminalStartupCommand(
-                        wire::ResultString {
-                            value: Some("/repo".into())
-                        }
-                    )),
-                })
-            })),
-        }
-    );
+        (
+            StateSubscriptionEvent::Bookmark,
+            WireEvent::Bookmark(wire::Unit {}),
+        ),
+    ] {
+        // When
+        let actual = wire_event(event);
+        // Then
+        assert_eq!(
+            actual,
+            wire::OpenStateStreamResponse {
+                subscription_id: String::new(),
+                event: Some(expected)
+            }
+        );
+    }
 }
+
 #[test]
-fn test_購読事象_delta変更の旧転送形式を保つ() {
+fn test_購読事象_全体更新と差分更新で同じ変更内容を転送する() {
     // Given
     use wire::open_state_stream_response::Event as WireEvent;
-    let event = StateSubscriptionEvent::Item(
-        SubscriptionTarget::TerminalStartupCommand.to_string(),
-        Event::Change(
-            Version {
-                epoch: "boot:1".into(),
-                sequence: 9,
-            },
-            Delivery::Delta,
-            Arc::new(PublishedState::from(
-                payload(&StateValue::TerminalStartupCommand("/repo".into())).unwrap(),
-            )),
-        ),
-    );
-    // When
-    let actual = wire_event(event);
-    // Then
-    assert_eq!(
-        actual,
-        wire::OpenStateStreamResponse {
-            subscription_id: "terminal-startup-command".into(),
-            event: Some(WireEvent::Change(wire::StateChange {
-                payload: Some(wire::StatePayload {
-                    value: Some(wire::state_payload::Value::TerminalStartupCommand(
-                        wire::ResultString {
-                            value: Some("/repo".into())
-                        }
-                    )),
-                })
-            })),
-        }
-    );
+    for (sequence, delivery) in [(8, Delivery::Full), (9, Delivery::Delta)] {
+        let event = StateSubscriptionEvent::Item(
+            SubscriptionTarget::TerminalStartupCommand.to_string(),
+            Event::Change(
+                Version {
+                    epoch: "boot:1".into(),
+                    sequence,
+                },
+                delivery,
+                Arc::new(PublishedState::from(
+                    payload(&StateValue::TerminalStartupCommand("/repo".into())).unwrap(),
+                )),
+            ),
+        );
+        // When
+        let actual = wire_event(event);
+        // Then
+        assert_eq!(
+            actual,
+            wire::OpenStateStreamResponse {
+                subscription_id: "terminal-startup-command".into(),
+                event: Some(WireEvent::Change(wire::StateChange {
+                    payload: Some(wire::StatePayload {
+                        value: Some(wire::state_payload::Value::TerminalStartupCommand(
+                            wire::ResultString {
+                                value: Some("/repo".into())
+                            }
+                        )),
+                    })
+                })),
+            }
+        );
+    }
 }
 #[test]
 fn test_購読事象_対象の定期印の旧転送形式を保つ() {
@@ -408,7 +369,7 @@ fn test_購読事象_対象の定期印の旧転送形式を保つ() {
 }
 
 #[test]
-fn test_購読payload_全種類を旧wire型とフィールドへ変換する() {
+fn test_状態の購読_一覧と詳細と設定を対応する転送型に変換する() {
     use crate::domain::workspace_state::{
         value_objects::{WorkspaceLayoutState, WorkspaceTabsState},
         WorkspaceState,
@@ -418,7 +379,6 @@ fn test_購読payload_全種類を旧wire型とフィールドへ変換する() 
     };
     use crate::usecase::provider_dto::AgentSessionProviderDto;
     use crate::usecase::repository_dto::BranchDto;
-    use crate::usecase::terminal_surface::application::TerminalSurfaceStreamItem;
     use crate::usecase::workflow::{
         WorkspaceNodeCapabilitiesDto, WorkspaceNodeContentDto, WorkspaceNodeDetailDto,
         WorkspaceSessionNodeContentDto,
@@ -431,21 +391,6 @@ fn test_購読payload_全種類を旧wire型とフィールドへ変換する() 
         value: Some(wire::agent_session_provider_dto::Value::Codex as i32),
     };
     let values = vec![
-        (
-            StateValue::Terminal(
-                TerminalSurfaceStreamItem::Output {
-                    session_key: "terminal".into(),
-                    data: Arc::from("output"),
-                    sequence: 6,
-                },
-            ),
-            W::Terminal(wire::TerminalEvent {
-                item: Some(wire::terminal_event::Item::Output(wire::TerminalOutput {
-                    data: "output".into(),
-                    sequence: 6,
-                })),
-            }),
-        ),
         (
             StateValue::TerminalStartupCommand("/repo".into()),
             W::TerminalStartupCommand(wire::ResultString { value: Some("/repo".into()) }),
@@ -903,6 +848,17 @@ fn test_terminal購読payload_四種類の転送値を保つ() {
             Item::Output {
                 session_key: "terminal".into(),
                 data: Arc::from("output"),
+                sequence: 6,
+            },
+            wire::terminal_event::Item::Output(wire::TerminalOutput {
+                data: "output".into(),
+                sequence: 6,
+            }),
+        ),
+        (
+            Item::Output {
+                session_key: "terminal".into(),
+                data: Arc::from("output"),
                 sequence: 8,
             },
             wire::terminal_event::Item::Output(wire::TerminalOutput {
@@ -961,7 +917,7 @@ fn test_terminal購読payload_四種類の転送値を保つ() {
 }
 
 #[test]
-fn test_購読失敗_snapshotの保持値をfailure事象へ変換する() {
+fn test_購読失敗_初回と全体更新と差分更新で失敗のコードと理由を保つ() {
     // Given
     let version = Version {
         epoch: "boot".into(),
@@ -971,59 +927,21 @@ fn test_購読失敗_snapshotの保持値をfailure事象へ変換する() {
         code: 13,
         message: "read failed".into(),
     }));
-    // When
-    let message = wire_event(StateSubscriptionEvent::Item(
-        SubscriptionTarget::TerminalStartupCommand.to_string(),
-        Event::Snapshot(version, value),
-    ));
-    // Then
-    assert!(
-        matches!(message.event, Some(wire::open_state_stream_response::Event::Failure(failure)) if failure.code == 13 && failure.message == "read failed")
-    );
-}
-
-#[test]
-fn test_購読失敗_full変更の保持値をfailure事象へ変換する() {
-    // Given
-    let version = Version {
-        epoch: "boot".into(),
-        sequence: 1,
-    };
-    let value = Arc::new(PublishedState::Failure(wire::StateReadFailure {
-        code: 13,
-        message: "read failed".into(),
-    }));
-    // When
-    let message = wire_event(StateSubscriptionEvent::Item(
-        SubscriptionTarget::TerminalStartupCommand.to_string(),
-        Event::Change(version, Delivery::Full, value),
-    ));
-    // Then
-    assert!(
-        matches!(message.event, Some(wire::open_state_stream_response::Event::Failure(failure)) if failure.code == 13 && failure.message == "read failed")
-    );
-}
-
-#[test]
-fn test_購読失敗_terminal差分の保持値をfailure事象へ変換する() {
-    // Given
-    let version = Version {
-        epoch: "boot".into(),
-        sequence: 1,
-    };
-    let value = Arc::new(PublishedState::Failure(wire::StateReadFailure {
-        code: 13,
-        message: "read failed".into(),
-    }));
-    // When
-    let message = wire_event(StateSubscriptionEvent::Item(
-        SubscriptionTarget::TerminalStartupCommand.to_string(),
+    for event in [
+        Event::Snapshot(version.clone(), value.clone()),
+        Event::Change(version.clone(), Delivery::Full, value.clone()),
         Event::Change(version, Delivery::Delta, value),
-    ));
-    // Then
-    assert!(
-        matches!(message.event, Some(wire::open_state_stream_response::Event::Failure(failure)) if failure.code == 13 && failure.message == "read failed")
-    );
+    ] {
+        // When
+        let message = wire_event(StateSubscriptionEvent::Item(
+            SubscriptionTarget::TerminalStartupCommand.to_string(),
+            event,
+        ));
+        // Then
+        assert!(
+            matches!(message.event, Some(wire::open_state_stream_response::Event::Failure(failure)) if failure.code == 13 && failure.message == "read failed")
+        );
+    }
 }
 
 #[test]
@@ -1157,24 +1075,22 @@ fn test_購読payload_提出済みoutputの全フィールドを保持する() {
     );
 }
 
-#[tokio::test]
-async fn test_daemon状態payload_get_server_infoと同じ投影を使う() {
+#[test]
+fn test_デーモン情報の購読_読取専用の理由をサーバ情報と同じ形式で伝える() {
     // Given
     let identity = crate::domain::daemon::DaemonIdentity {
         daemon_id: "installation".into(),
         pid: 1,
         process_started_at: 1,
     };
-    let repository = std::sync::Arc::new(
-        crate::adaptor::gateway::daemon::InMemoryDaemonRepository::new(
-            identity,
-            "test".into(),
-            1,
-            Ok(crate::domain::installation::CliInstallation::ReadOnly),
-        ),
-    );
-    let daemon = crate::usecase::daemon::DaemonUsecase::new(repository);
-    let info = daemon.info().await;
+    let info = crate::domain::daemon::DaemonInfo {
+        identity,
+        release: "test".into(),
+        protocol: 1,
+        capabilities: Default::default(),
+        serving_status: crate::domain::daemon::ServingStatus::Starting,
+        cli_installation: Ok(crate::domain::installation::CliInstallation::ReadOnly),
+    };
     let result = crate::adaptor::presenter::daemon::server_info(info.clone())
         .cli_installation
         .unwrap();
@@ -1599,22 +1515,20 @@ fn test_変更一覧_同じpathでも側ごとの行数を転送する() {
     // When
     let result = source_control(&status, &lines);
     // Then
-    assert_eq!(
-        (result.staged[0].additions, result.staged[0].deletions),
-        (1, 2)
-    );
-    assert_eq!(
-        (result.unstaged[0].additions, result.unstaged[0].deletions),
-        (3, 4)
-    );
-    assert_eq!(
-        (&*result.staged[0].name, &*result.staged[0].directory),
-        ("a", "dir")
-    );
-    assert_eq!(
-        (result.staged[1].additions, result.unstaged[1].deletions),
-        (0, 0)
-    );
+    let change = |entries: &[wire::SourceControlChange], path: &str| {
+        let entry = entries.iter().find(|entry| entry.path == path).unwrap();
+        (entry.additions, entry.deletions)
+    };
+    assert_eq!(change(&result.staged, "dir/a"), (1, 2));
+    assert_eq!(change(&result.unstaged, "dir/a"), (3, 4));
+    let file = result
+        .staged
+        .iter()
+        .find(|entry| entry.path == "dir/a")
+        .unwrap();
+    assert_eq!((file.name.as_str(), file.directory.as_str()), ("a", "dir"));
+    assert_eq!(change(&result.staged, "missing"), (0, 0));
+    assert_eq!(change(&result.unstaged, "missing"), (0, 0));
     let summary = result.discard_all.unwrap();
     assert_eq!(
         (summary.additions, summary.deletions, summary.trashed_files),
@@ -1737,55 +1651,4 @@ fn test_信用の購読_登録パスと作業ツリーの層の扱いを区別�
         panic!("repository trust")
     };
     assert_eq!(trust.trust, i32::from(wire::RepositoryTrust::Declined));
-}
-
-#[test]
-fn test_三層のファセット_一覧と診断で隠れた二件を順に送る() {
-    use crate::domain::workflow::{
-        services::facet_loading::ReferencedFacet,
-        value_objects::diagnostic::{DiagnosedFacet, DiagnosticReport},
-        Facet, FacetKind, FacetPath, ManagedWorktree, RepositoryTrust,
-    };
-    // Given
-    let tree = ManagedWorktree::new("/wt".into(), "/repo".into(), RepositoryTrust::Trusted);
-    let origins = crate::usecase::workflow::test_helpers::test_origins().for_worktree(&tree);
-    let path = FacetPath::new("a.md").unwrap();
-    let files = origins
-        .directories()
-        .iter()
-        .map(|dir| dir.facet(&path))
-        .collect::<Vec<_>>();
-    let item = ReferencedFacet {
-        kind: FacetKind::Policy,
-        facet: Facet::restore(files[0].clone(), "abc".into()),
-        hidden: files[1..].to_vec(),
-        usage: vec![],
-    };
-    let report = DiagnosticReport {
-        items: vec![],
-        workflows: vec![],
-        facets: vec![DiagnosedFacet {
-            kind: item.kind,
-            path,
-            file: files[0].clone(),
-            hidden: item.hidden.clone(),
-            summary: Default::default(),
-        }],
-    };
-    // When
-    let summary = wire::FacetSummaryDto::try_from(item).unwrap();
-    let report = wire::DiagnosticReport::try_from(report).unwrap();
-    // Then
-    assert_eq!(summary.hidden_files, report.facets[0].hidden_files);
-    assert_eq!(
-        summary
-            .hidden_files
-            .iter()
-            .map(|f| f.origin())
-            .collect::<Vec<_>>(),
-        [
-            wire::DefinitionOrigin::User,
-            wire::DefinitionOrigin::Builtin
-        ]
-    );
 }

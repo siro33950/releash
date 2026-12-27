@@ -6,8 +6,6 @@ fn test_入力モード再生_全分割位置のsnapshot後も設定と保存ス
     // Given
     let output =
         "\x1b[?2004h\x1b[>7u\x1b[?1004h\x1b[?1049h\x1b[>7u\x1b[?1007l\x1b[?1000;1002;1003;1006h";
-    let mut expected = NativeTerminalEmulator::new(80, 24, TEST_SCROLLBACK_ROWS);
-    expected.apply(output);
     for split in 0..=output.len() {
         let mut emulator = NativeTerminalEmulator::new(80, 24, TEST_SCROLLBACK_ROWS);
         emulator.apply(&output[..split]);
@@ -24,8 +22,8 @@ fn test_入力モード再生_全分割位置のsnapshot後も設定と保存ス
         ] {
             let mut actual =
                 NativeTerminalEmulator::restore(&restored.snapshot(2), TEST_SCROLLBACK_ROWS);
-            let mut expected =
-                NativeTerminalEmulator::restore(&expected.snapshot(2), TEST_SCROLLBACK_ROWS);
+            let mut expected = NativeTerminalEmulator::new(80, 24, TEST_SCROLLBACK_ROWS);
+            expected.apply(output);
             actual.apply(continuation);
             expected.apply(continuation);
             let mut actual_modes = String::new();
@@ -60,13 +58,18 @@ fn test_ターミナル画面再生_旧64kib生出力末尾ではなく画面意
 
 #[test]
 fn test_ターミナル画面再現_復元点生成時だけドメイン連番を受け取る() {
+    // Given
     let mut emulator = NativeTerminalEmulator::new(80, 24, TEST_SCROLLBACK_ROWS);
 
-    assert_eq!(emulator.apply("first"), ());
-    assert_eq!(emulator.apply("second"), ());
+    let (): () = emulator.apply("first");
+    let (): () = emulator.apply("second");
 
+    // When
     let checkpoint = emulator.snapshot(17);
+    // Then
     assert_eq!(checkpoint.sequence, 17);
+    let restored = NativeTerminalEmulator::restore(&checkpoint, TEST_SCROLLBACK_ROWS);
+    assert!(restored.terminal.text().join("\n").contains("firstsecond"));
 }
 
 #[test]
@@ -123,14 +126,18 @@ mod restored_memory_tests {
             "/tests/fixtures/terminal-input-modes.json"
         )))
         .unwrap();
+        assert!(!fixtures.is_empty());
         for fixture in fixtures {
             let mut emulator = NativeTerminalEmulator::new(80, 24, TEST_SCROLLBACK_ROWS);
             // When
             emulator.apply(&fixture.output);
             // Then
+            let generated = emulator.snapshot(1);
+            assert_eq!(generated.cols, fixture.checkpoint.cols);
+            assert_eq!(generated.rows, fixture.checkpoint.rows);
+            assert_eq!(generated.sequence, fixture.checkpoint.sequence);
             assert_eq!(
-                emulator.snapshot(1).replay,
-                fixture.checkpoint.replay,
+                generated.replay, fixture.checkpoint.replay,
                 "{}",
                 fixture.name
             );

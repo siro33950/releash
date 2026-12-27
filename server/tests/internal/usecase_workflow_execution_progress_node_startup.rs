@@ -92,8 +92,7 @@ async fn test_起動再試行登録_読込の一時失敗をやり直し停止�
                 )
             );
         }
-        let observations =
-            releashd::test_support::integration::platform::shared_store().records(id.as_str());
+        let observations = fixture.host.failures.records(id.as_str());
         assert!(observations
             .iter()
             .all(|observation| observation.record.operation != "workflow_node_start"));

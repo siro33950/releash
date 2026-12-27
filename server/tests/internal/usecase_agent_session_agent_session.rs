@@ -39,7 +39,8 @@ use releashd::test_support::integration::sessions::{
 };
 
 #[tokio::test]
-pub async fn test_agent_session_history_resume_実行木登録失敗ではcreateをrollbackする() {
+pub async fn test_履歴再開_実行木の登録に失敗したら作成を取り消す() {
+    // Given
     let directory = tempfile::tempdir().unwrap();
     let store = releashd::test_support::integration::persistence::LocalEventStore::open(
         releashd::test_support::integration::persistence::LocalEventStoreConfig::production(
@@ -93,6 +94,7 @@ tokio::sync::mpsc::unbounded_channel().0, releashd::test_support::integration::w
         std::sync::Arc::new(crate::workflow_execution_test_services::TestWorktrees::default()),
 );
 
+    // When
     let error = usecase
         .resume_history(AgentSessionHistoryResumeRequest {
             workspace: WorkspaceIdentity::new("/repo"),
@@ -106,6 +108,7 @@ tokio::sync::mpsc::unbounded_channel().0, releashd::test_support::integration::w
         .await
         .unwrap_err();
 
+    // Then
     assert_eq!(error, AgentSessionLaunchUsecaseError::StorageUnavailable);
     let expected_id = execution_trees.tree_ids.lock().unwrap()[0].clone();
     assert!(sessions.find(&expected_id).await.unwrap().is_none());
@@ -117,7 +120,7 @@ tokio::sync::mpsc::unbounded_channel().0, releashd::test_support::integration::w
 }
 
 #[tokio::test]
-pub async fn test_agent_session_history_resume_同一要求の再送は既存sessionへ収束する() {
+pub async fn test_履歴再開_同じ要求の再送では既存の会話を選ぶ() {
     // Given: provider history に再開対象が存在する
     let directory = tempfile::tempdir().unwrap();
     let store = releashd::test_support::integration::persistence::LocalEventStore::open(
@@ -211,7 +214,8 @@ tokio::sync::mpsc::unbounded_channel().0, releashd::test_support::integration::w
 }
 
 #[tokio::test]
-pub async fn test_agent_session_history_resumeは新しいsessionを作り失敗時もidを保持する() {
+pub async fn test_履歴再開_端末の起動に失敗しても新しい会話の識別子を保持する() {
+    // Given
     install_capturing_logger();
     let directory = tempfile::tempdir().unwrap();
     let store = releashd::test_support::integration::persistence::LocalEventStore::open(
@@ -272,6 +276,7 @@ pub async fn test_agent_session_history_resumeは新しいsessionを作り失敗
         Arc::new(RepositoryIsolatedWorktreeGateway),
     );
 
+    // When
     let outcome = usecase
         .resume_history(AgentSessionHistoryResumeRequest {
             workspace: WorkspaceIdentity::new(directory.path().to_str().unwrap()),
@@ -285,6 +290,7 @@ pub async fn test_agent_session_history_resumeは新しいsessionを作り失敗
         .await
         .unwrap();
 
+    // Then
     let expected_id = match outcome {
         AgentSessionHistoryResumeOutcome::Paused(session) => session.session().id().to_string(),
         AgentSessionHistoryResumeOutcome::Open(_) => panic!("expected paused session"),
@@ -315,7 +321,8 @@ pub async fn test_agent_session_history_resumeは新しいsessionを作り失敗
 }
 
 #[tokio::test]
-pub async fn test_agent_session_history_resume_lifecycle準備失敗でもpausedへ収束する() {
+pub async fn test_履歴再開_ライフサイクルの準備に失敗したら一時停止する() {
+    // Given
     let directory = tempfile::tempdir().unwrap();
     let store = releashd::test_support::integration::persistence::LocalEventStore::open(
         releashd::test_support::integration::persistence::LocalEventStoreConfig::production(
@@ -368,6 +375,7 @@ pub async fn test_agent_session_history_resume_lifecycle準備失敗でもpaused
         std::sync::Arc::new(crate::workflow_execution_test_services::TestWorktrees::default()),
     );
 
+    // When
     let outcome = usecase
         .resume_history(AgentSessionHistoryResumeRequest {
             workspace: WorkspaceIdentity::new("/repo"),
@@ -381,6 +389,7 @@ pub async fn test_agent_session_history_resume_lifecycle準備失敗でもpaused
         .await
         .unwrap();
 
+    // Then
     let expected_id = match outcome {
         AgentSessionHistoryResumeOutcome::Paused(session) => session.session().id().to_string(),
         AgentSessionHistoryResumeOutcome::Open(_) => panic!("expected paused session"),
@@ -418,7 +427,8 @@ fn durable_usecase(
 }
 
 #[tokio::test]
-pub async fn test_agent_session_usecase_process_exit_resume_archive_deleteを永続化する() {
+pub async fn test_会話の永続化_終了と再開とアーカイブを経て削除する() {
+    // Given
     let directory = tempfile::tempdir().unwrap();
     let (store, usecase) = durable_usecase(&directory);
     usecase
@@ -437,6 +447,7 @@ pub async fn test_agent_session_usecase_process_exit_resume_archive_deleteを永
         .await
         .unwrap();
 
+    // When
     assert_eq!(
         usecase
             .observe_process_exit("agent-session-1", Some(0), "exit-1")
@@ -444,6 +455,7 @@ pub async fn test_agent_session_usecase_process_exit_resume_archive_deleteを永
             .unwrap(),
         AgentSessionProcessExitOutcome::Paused
     );
+    // Then
     assert_eq!(
         usecase
             .find("agent-session-1")
@@ -517,7 +529,8 @@ pub async fn test_agent_session_usecase_process_exit_resume_archive_deleteを永
 }
 
 #[tokio::test]
-pub async fn test_agent_session_usecase_gcはpty不在確定時だけunknown_idを削除する() {
+pub async fn test_会話の回収_端末の不在が確定した場合だけ未紐付けの会話を削除する() {
+    // Given
     let directory = tempfile::tempdir().unwrap();
     let (_store, usecase) = durable_usecase(&directory);
     usecase
@@ -532,6 +545,7 @@ pub async fn test_agent_session_usecase_gcはpty不在確定時だけunknown_id�
         .await
         .unwrap();
 
+    // When
     assert_eq!(
         usecase
             .garbage_collect(
@@ -551,12 +565,12 @@ pub async fn test_agent_session_usecase_gcはpty不在確定時だけunknown_id�
         )
         .await
         .unwrap();
+    // Then
     assert!(usecase.find("agent-session-gc").await.unwrap().is_none());
 }
 
 #[tokio::test]
-pub async fn test_provider_agent_workflow_session_launch_workflow関連付け後に初回指示付きprovider_tuiを起動する(
-) {
+pub async fn test_ワークフロー起動_紐付けの後に初回指示付きで端末を起動する() {
     let directory = tempfile::tempdir().unwrap();
     let store = releashd::test_support::integration::persistence::LocalEventStore::open(
         releashd::test_support::integration::persistence::LocalEventStoreConfig::production(
@@ -655,8 +669,8 @@ tokio::sync::mpsc::unbounded_channel().0, releashd::test_support::integration::w
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-pub async fn test_provider_agent_workflow_session_launch_別sessionのactivateを起動待ちで直列化しない(
-) {
+pub async fn test_ワークフロー起動_別の会話の起動完了を待たない() {
+    // Given
     let directory = tempfile::tempdir().unwrap();
     let store = releashd::test_support::integration::persistence::LocalEventStore::open(
         releashd::test_support::integration::persistence::LocalEventStoreConfig::production(
@@ -673,7 +687,7 @@ pub async fn test_provider_agent_workflow_session_launch_別sessionのactivate�
         Arc::default(),
         Arc::default(),
     ));
-    let (entered_sender, entered_receiver) = mpsc::channel();
+    let (entered_sender, entered_receiver) = tokio::sync::oneshot::channel();
     let (release_sender, release_receiver) = mpsc::channel();
     let terminal = Arc::new(BlockingLaunchTerminal {
         presence: Mutex::new(ManagedPtyPresence::ConfirmedAbsent),
@@ -741,9 +755,15 @@ tokio::sync::mpsc::unbounded_channel().0, releashd::test_support::integration::w
             .activate_workflow_node(&first_session_id, "node-first")
             .await
     });
-    entered_receiver
-        .recv_timeout(Duration::from_secs(1))
-        .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), entered_receiver)
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "PTY起動開始を待機中に期限切れ。起動通知は未受信、起動回数={}",
+                terminal.spawns.load(Ordering::SeqCst)
+            )
+        })
+        .expect("PTY起動の通知前に送信側が終了した");
     let second_session_id = second.session_id().to_string();
     let second_usecase = Arc::clone(&usecase);
     let mut second_activation = tokio::spawn(async move {
@@ -751,25 +771,27 @@ tokio::sync::mpsc::unbounded_channel().0, releashd::test_support::integration::w
             .activate_workflow_node(&second_session_id, "node-second")
             .await
     });
+    // When
     let second_result = tokio::time::timeout(Duration::from_secs(5), &mut second_activation).await;
     release_sender.send(()).unwrap();
     first_activation.await.unwrap().unwrap();
 
+    // Then
     match second_result {
         Ok(result) => {
             result.unwrap().unwrap();
         }
         Err(_) => {
             second_activation.await.unwrap().unwrap();
-            panic!("unrelated workflow activation waited for another terminal spawn");
+            panic!("最初のPTY起動を止めた間に別sessionのactivateが完了しなかった。期限時点で完了通知は未受信");
         }
     }
     assert_eq!(terminal.spawns.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]
-pub async fn test_provider_agent_workflow_session_launch_activate後のrollbackで起動資源を解放する()
-{
+pub async fn test_ワークフロー起動_起動後に取り消すと資源を解放する() {
+    // Given
     let directory = tempfile::tempdir().unwrap();
     let store = releashd::test_support::integration::persistence::LocalEventStore::open(
         releashd::test_support::integration::persistence::LocalEventStoreConfig::production(
@@ -831,11 +853,13 @@ tokio::sync::mpsc::unbounded_channel().0, releashd::test_support::integration::w
         .await
         .unwrap();
 
+    // When
     usecase
         .rollback_workflow_node(launched.session_id(), "node-rollback")
         .await
         .unwrap();
 
+    // Then
     assert_eq!(*terminal.deletes.lock().unwrap(), 1);
     assert_eq!(
         launch_gateway.cleanups.lock().unwrap().as_slice(),
@@ -850,7 +874,8 @@ tokio::sync::mpsc::unbounded_channel().0, releashd::test_support::integration::w
 }
 
 #[tokio::test]
-pub async fn test_agent_session_launch_spawn失敗時はsessionとlaunch資源をrollbackする() {
+pub async fn test_会話の起動_端末起動失敗時に会話と起動資源を片付ける() {
+    // Given
     install_capturing_logger();
     let directory = tempfile::tempdir().unwrap();
     let store = releashd::test_support::integration::persistence::LocalEventStore::open(
@@ -904,6 +929,7 @@ tokio::sync::mpsc::unbounded_channel().0, releashd::test_support::integration::w
         std::sync::Arc::new(crate::workflow_execution_test_services::TestWorktrees::default()),
 );
 
+    // When
     let result = usecase
         .launch_standalone(AgentSessionLaunchRequest {
             pane: None,
@@ -916,6 +942,7 @@ tokio::sync::mpsc::unbounded_channel().0, releashd::test_support::integration::w
         })
         .await;
 
+    // Then
     assert_eq!(
         result.unwrap_err(),
         AgentSessionLaunchUsecaseError::Terminal(ProviderAgentTerminalGatewayError::Technical(
@@ -938,32 +965,47 @@ tokio::sync::mpsc::unbounded_channel().0, releashd::test_support::integration::w
 }
 
 #[tokio::test]
-pub async fn test_agent_session_launch_prepare失敗時のrollbackのterminal削除失敗でも後続cleanupが走り一次原因を返す(
-) {
-    let directory = tempfile::tempdir().unwrap();
-    let store = releashd::test_support::integration::persistence::LocalEventStore::open(
-        releashd::test_support::integration::persistence::LocalEventStoreConfig::production(
-            directory.path().to_path_buf(),
-            std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
-        ),
-    )
-    .unwrap();
-    let sessions = Arc::new(test_sessions(
-        Arc::new(
-            releashd::test_support::integration::sessions::LocalAgentSessionRepository::new(
-                store.clone(),
+pub async fn test_セッション起動_端末削除に失敗しても後始末を続け準備または起動の一次原因を返す() {
+    for (prepare, request_id) in [
+        (true, "rollback-delete-failure-1"),
+        (false, "rollback-spawn-delete-failure-1"),
+    ] {
+        // Given
+        let directory = tempfile::tempdir().unwrap();
+        let store = releashd::test_support::integration::persistence::LocalEventStore::open(
+            releashd::test_support::integration::persistence::LocalEventStoreConfig::production(
+                directory.path().to_path_buf(),
+                std::sync::Arc::new(
+                    releashd::test_support::integration::platform::RetryLimiter::new(),
+                ),
             ),
-        ),
-        Arc::default(),
-        Arc::default(),
-        Arc::default(),
+        )
+        .unwrap();
+        let sessions = Arc::new(test_sessions(
+            Arc::new(
+                releashd::test_support::integration::sessions::LocalAgentSessionRepository::new(
+                    store.clone(),
+                ),
+            ),
+            Arc::default(),
+            Arc::default(),
+            Arc::default(),
+        ));
+        let launch_gateway = Arc::new(RecordingLaunchGateway::default());
+        let terminal = Arc::new(RecordingTerminal::default());
+        if prepare {
+            *launch_gateway.fail_prepare.lock().unwrap() = true;
+        } else {
+            *terminal.spawn_error.lock().unwrap() = Some(ProviderAgentTerminalGatewayError::Technical(
+        releashd::test_support::integration::platform::TechnicalFailure {
+            nature: releashd::test_support::integration::platform::TechnicalFailureNature::Other,
+            message: "openpty failed".to_string(),
+        },
     ));
-    let launch_gateway = Arc::new(RecordingLaunchGateway::default());
-    *launch_gateway.fail_prepare.lock().unwrap() = true;
-    let terminal = Arc::new(RecordingTerminal::default());
-    *terminal.fail_delete.lock().unwrap() = true;
-    let execution_trees = started_execution_trees();
-    let usecase = AgentSessionLaunchUsecase::new(
+        }
+        *terminal.fail_delete.lock().unwrap() = true;
+        let execution_trees = started_execution_trees();
+        let usecase = AgentSessionLaunchUsecase::new(
 std::sync::Arc::new(releashd::test_support::integration::telemetry::TelemetryGateway),
 sessions.clone(),
 Arc::new(ProviderLifecycleUsecase::new(
@@ -989,21 +1031,24 @@ tokio::sync::mpsc::unbounded_channel().0, releashd::test_support::integration::w
         std::sync::Arc::new(crate::workflow_execution_test_services::TestWorktrees::default()),
 );
 
-    let result = usecase
-        .launch_standalone(AgentSessionLaunchRequest {
-            pane: None,
-            workspace: WorkspaceIdentity::new("/repo"),
-            worktree_path: "/repo/worktree".to_string(),
-            provider: ProviderKind::Codex,
-            rows: 24,
-            cols: 80,
-            caller_request_id: "rollback-delete-failure-1".to_string(),
-        })
-        .await;
+        // When
+        let result = usecase
+            .launch_standalone(AgentSessionLaunchRequest {
+                pane: None,
+                workspace: WorkspaceIdentity::new("/repo"),
+                worktree_path: "/repo/worktree".to_string(),
+                provider: ProviderKind::Codex,
+                rows: 24,
+                cols: 80,
+                caller_request_id: request_id.to_string(),
+            })
+            .await;
 
-    assert_eq!(
-        result.unwrap_err(),
-        AgentSessionLaunchUsecaseError::Launch(
+        // Then
+        assert_eq!(
+            result.unwrap_err(),
+            if prepare {
+                AgentSessionLaunchUsecaseError::Launch(
             releashd::test_support::integration::sessions::ProviderAgentLaunchGatewayError::Technical(
                 releashd::test_support::integration::platform::TechnicalFailure {
                     nature: releashd::test_support::integration::platform::TechnicalFailureNature::Transient,
@@ -1011,104 +1056,25 @@ tokio::sync::mpsc::unbounded_channel().0, releashd::test_support::integration::w
                 }
             )
         )
-    );
-    assert_eq!(*terminal.deletes.lock().unwrap(), 1);
-    let expected_id = launch_gateway.cleanups.lock().unwrap()[0].clone();
-    assert_eq!(
-        launch_gateway.cleanups.lock().unwrap().as_slice(),
-        std::slice::from_ref(&expected_id)
-    );
-
-    assert!(sessions.find(&expected_id).await.unwrap().is_none());
-}
-
-#[tokio::test]
-pub async fn test_agent_session_launch_spawn失敗時のrollbackのterminal削除失敗でも後続cleanupが走り一次原因を返す(
-) {
-    let directory = tempfile::tempdir().unwrap();
-    let store = releashd::test_support::integration::persistence::LocalEventStore::open(
-        releashd::test_support::integration::persistence::LocalEventStoreConfig::production(
-            directory.path().to_path_buf(),
-            std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
-        ),
-    )
-    .unwrap();
-    let sessions = Arc::new(test_sessions(
-        Arc::new(
-            releashd::test_support::integration::sessions::LocalAgentSessionRepository::new(
-                store.clone(),
-            ),
-        ),
-        Arc::default(),
-        Arc::default(),
-        Arc::default(),
-    ));
-    let launch_gateway = Arc::new(RecordingLaunchGateway::default());
-    let terminal = Arc::new(RecordingTerminal::default());
-    *terminal.spawn_error.lock().unwrap() = Some(ProviderAgentTerminalGatewayError::Technical(
-        releashd::test_support::integration::platform::TechnicalFailure {
-            nature: releashd::test_support::integration::platform::TechnicalFailureNature::Other,
-            message: "openpty failed".to_string(),
-        },
-    ));
-    *terminal.fail_delete.lock().unwrap() = true;
-    let execution_trees = started_execution_trees();
-    let usecase = AgentSessionLaunchUsecase::new(
-std::sync::Arc::new(releashd::test_support::integration::telemetry::TelemetryGateway),
-sessions.clone(),
-Arc::new(ProviderLifecycleUsecase::new(
-            Arc::new(
-                releashd::test_support::integration::providers::LocalProviderLifecycleCredentialGateway,
-            ),
-            Arc::new(RecordingLifecycleEvents::default()),
-        )),
-provider_runtime(
-            Arc::new(FixedAvailability {
-                available: true,
-                checks: Mutex::new(Vec::new()),
-            }),
-            launch_gateway.clone(),
-            terminal.clone(),
-        ),
-Arc::new(FixedHistory {
-            entries: Vec::new(),
-        }),
-hook_health_usecase(),
-execution_trees.clone(),
-tokio::sync::mpsc::unbounded_channel().0, releashd::test_support::integration::workspace::TestWorkspaceTreeRepository::new(),releashd::test_support::integration::workspace::test_session_tabs(),
-        std::sync::Arc::new(crate::workflow_execution_test_services::TestWorktrees::default()),
-);
-
-    let result = usecase
-        .launch_standalone(AgentSessionLaunchRequest {
-            pane: None,
-            workspace: WorkspaceIdentity::new("/repo"),
-            worktree_path: "/repo/worktree".to_string(),
-            provider: ProviderKind::Codex,
-            rows: 24,
-            cols: 80,
-            caller_request_id: "rollback-spawn-delete-failure-1".to_string(),
-        })
-        .await;
-
-    assert_eq!(
-        result.unwrap_err(),
-        AgentSessionLaunchUsecaseError::Terminal(ProviderAgentTerminalGatewayError::Technical(
+            } else {
+                AgentSessionLaunchUsecaseError::Terminal(ProviderAgentTerminalGatewayError::Technical(
             releashd::test_support::integration::platform::TechnicalFailure {
                 nature:
                     releashd::test_support::integration::platform::TechnicalFailureNature::Other,
                 message: "openpty failed".to_string()
             }
         ))
-    );
-    assert_eq!(*terminal.deletes.lock().unwrap(), 1);
-    let expected_id = launch_gateway.cleanups.lock().unwrap()[0].clone();
-    assert_eq!(
-        launch_gateway.cleanups.lock().unwrap().as_slice(),
-        std::slice::from_ref(&expected_id)
-    );
+            }
+        );
+        assert_eq!(*terminal.deletes.lock().unwrap(), 1);
+        let expected_id = launch_gateway.cleanups.lock().unwrap()[0].clone();
+        assert_eq!(
+            launch_gateway.cleanups.lock().unwrap().as_slice(),
+            std::slice::from_ref(&expected_id)
+        );
 
-    assert!(sessions.find(&expected_id).await.unwrap().is_none());
+        assert!(sessions.find(&expected_id).await.unwrap().is_none());
+    }
 }
 
 #[tokio::test]
@@ -1264,7 +1230,9 @@ tokio::sync::mpsc::unbounded_channel().0, Arc::new(Trees(error.clone())),releash
             caller_request_id: "history-resume-idempotent".to_string(),
         };
 
+        // When
         let usecase = Arc::new(usecase);
+        // Then
         assert_eq!(
             usecase
                 .clone()
@@ -1288,7 +1256,8 @@ tokio::sync::mpsc::unbounded_channel().0, Arc::new(Trees(error.clone())),releash
     }
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-pub async fn test_agent_session_launch_pty起動中のsessionをgcしない() {
+pub async fn test_会話の回収_端末の起動中は削除しない() {
+    // Given
     let directory = tempfile::tempdir().unwrap();
     let store = releashd::test_support::integration::persistence::LocalEventStore::open(
         releashd::test_support::integration::persistence::LocalEventStoreConfig::production(
@@ -1313,7 +1282,7 @@ pub async fn test_agent_session_launch_pty起動中のsessionをgcしない() {
         ),
         Arc::new(RecordingLifecycleEvents::default()),
     ));
-    let (entered_sender, entered_receiver) = mpsc::channel();
+    let (entered_sender, entered_receiver) = tokio::sync::oneshot::channel();
     let (release_sender, release_receiver) = mpsc::channel();
     let terminal = Arc::new(BlockingLaunchTerminal {
         presence: Mutex::new(ManagedPtyPresence::ConfirmedAbsent),
@@ -1365,6 +1334,7 @@ pub async fn test_agent_session_launch_pty起動中のsessionをgcしない() {
         std::sync::Arc::new(crate::workflow_execution_test_services::TestWorktrees::default()),
     ));
 
+    // When
     let launching = tokio::spawn(async move {
         launch
             .launch_standalone(AgentSessionLaunchRequest {
@@ -1378,25 +1348,32 @@ pub async fn test_agent_session_launch_pty起動中のsessionをgcしない() {
             })
             .await
     });
-    entered_receiver
-        .recv_timeout(Duration::from_secs(1))
-        .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), entered_receiver)
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "PTY起動開始を待機中に期限切れ。起動通知は未受信、起動回数={}",
+                terminal.spawns.load(Ordering::SeqCst)
+            )
+        })
+        .expect("PTY起動の通知前に送信側が終了した");
     let expected_id = launches.armed.lock().unwrap()[0]
         .scope()
         .agent_session_id()
         .to_string();
-    let gc_agent_session_id = expected_id.clone();
-    let collecting = tokio::spawn(async move {
-        lifecycle
-            .reconcile_garbage_collection(&gc_agent_session_id, "gc-during-launch")
-            .await
-    });
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    let collecting = lifecycle.reconcile_garbage_collection(&expected_id, "gc-during-launch");
+    tokio::pin!(collecting);
+    let pending = futures_util::poll!(&mut collecting).is_pending();
     release_sender.send(()).unwrap();
+    assert!(
+        pending,
+        "collecting completed before the blocked launch was released"
+    );
 
     launching.await.unwrap().unwrap();
+    // Then
     assert_eq!(
-        collecting.await.unwrap().unwrap(),
+        collecting.await.unwrap(),
         releashd::test_support::integration::sessions::AgentSessionGarbageCollectionOutcome::Retained
     );
     assert!(sessions.find(&expected_id).await.unwrap().is_some());
@@ -1404,7 +1381,7 @@ pub async fn test_agent_session_launch_pty起動中のsessionをgcしない() {
 }
 
 #[tokio::test]
-pub async fn test_agent_session_history_resume_sessionタブ保存失敗でもpausedへ収束する() {
+pub async fn test_履歴再開_タブ保存失敗でも一時停止する() {
     use releashd::test_support::integration::platform::{
         TechnicalFailure, TechnicalFailureNature, WorkspaceStateError,
     };
@@ -1412,6 +1389,7 @@ pub async fn test_agent_session_history_resume_sessionタブ保存失敗でもpa
     use releashd::test_support::integration::workspace::{
         MemoryWorkspaceStateRepository, SessionTabsUsecase, TestWorkspaceTreeRepository,
     };
+    // Given
     let directory = tempfile::tempdir().unwrap();
     let store = releashd::test_support::integration::persistence::LocalEventStore::open(
         releashd::test_support::integration::persistence::LocalEventStoreConfig::production(
@@ -1475,6 +1453,7 @@ pub async fn test_agent_session_history_resume_sessionタブ保存失敗でもpa
         std::sync::Arc::new(crate::workflow_execution_test_services::TestWorktrees::default()),
 );
 
+    // When
     let outcome = usecase
         .resume_history(AgentSessionHistoryResumeRequest {
             workspace: WorkspaceIdentity::new("/repo"),
@@ -1488,6 +1467,7 @@ pub async fn test_agent_session_history_resume_sessionタブ保存失敗でもpa
         .await
         .unwrap();
 
+    // Then
     let expected_id = match outcome {
         AgentSessionHistoryResumeOutcome::Paused(session) => session.session().id().to_string(),
         AgentSessionHistoryResumeOutcome::Open(_) => panic!("expected paused session"),

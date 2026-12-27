@@ -2,45 +2,44 @@ pub(crate) mod tests {
     use super::super::*;
 
     #[test]
-    fn telemetry_is_noop_without_endpoint_or_key() {
-        assert!(!telemetry_active(BuildType::Release, "", "key", true));
-        assert!(!telemetry_active(BuildType::Release, "endpoint", "", true));
+    fn test_計測の有効化_送信設定が揃ったときだけビルドと利用者設定で決める() {
+        use BuildType::{Dev, Release};
+        // Given
+        for (build, endpoint, key, enabled, expected) in [
+            (Release, "", "key", true, false),
+            (Release, "endpoint", "", true, false),
+            (Dev, " ", "key", true, false),
+            (Dev, "endpoint", "  ", true, false),
+            (Dev, "endpoint", "key", false, true),
+            (Release, "endpoint", "key", true, true),
+            (Release, "endpoint", "key", false, false),
+        ] {
+            // When
+            let active = telemetry_active(build, endpoint, key, enabled);
+            // Then
+            assert_eq!(active, expected, "{build:?} {endpoint:?} {enabled}");
+        }
     }
 
     #[test]
-    fn dev_sends_when_configured_even_if_user_setting_is_false() {
-        assert!(telemetry_active(BuildType::Dev, "endpoint", "key", false));
-    }
-
-    #[test]
-    fn release_respects_user_opt_out() {
-        assert!(telemetry_active(
-            BuildType::Release,
-            "endpoint",
-            "key",
-            true
-        ));
-        assert!(!telemetry_active(
-            BuildType::Release,
-            "endpoint",
-            "key",
-            false
-        ));
-    }
-
-    #[test]
-    fn signal_endpoint_appends_signal_path_to_base_endpoint() {
-        assert_eq!(
-            signal_endpoint("https://otlp.nr-data.net:4318", "metrics"),
-            "https://otlp.nr-data.net:4318/v1/metrics"
-        );
-    }
-
-    #[test]
-    fn signal_endpoint_replaces_existing_signal_path() {
-        assert_eq!(
-            signal_endpoint("https://collector.example/v1/traces", "logs"),
-            "https://collector.example/v1/logs"
-        );
+    fn test_計測送信先_信号のパスを追加または置換する() {
+        // Given
+        for (input, signal, expected) in [
+            (
+                "https://otlp.nr-data.net:4318",
+                "metrics",
+                "https://otlp.nr-data.net:4318/v1/metrics",
+            ),
+            (
+                "https://collector.example/v1/traces",
+                "logs",
+                "https://collector.example/v1/logs",
+            ),
+        ] {
+            // When
+            let actual = signal_endpoint(input, signal);
+            // Then
+            assert_eq!(actual, expected, "{input:?}");
+        }
     }
 }

@@ -73,15 +73,13 @@ pub(crate) mod tests {
                 std::fs::write(&path, "updated").unwrap();
             }
             let expected = path.canonicalize().unwrap();
-            tokio::time::timeout(Duration::from_secs(5), async {
-                loop {
-                    if events.recv().await.unwrap().unwrap().path == expected {
-                        break;
-                    }
-                }
-            })
-            .await
-            .unwrap();
+            releashd::test_support::wait_until(
+                Duration::from_secs(5),
+                &format!("file watcher event for {}", expected.display()),
+                async || events.recv().await.expect("watcher closed").unwrap().path,
+                |observed| observed == &expected,
+            )
+            .await;
         }
         manager.stop_watching(id).unwrap();
     }

@@ -18,7 +18,7 @@ fn test_git情報の保持_lock保持中のpanic後も読み書きできる() {
     // When
     let pr_panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let _guard = prs.entries.lock();
-        panic!("interrupted writer");
+        std::panic::resume_unwind(Box::new("interrupted writer"));
     }));
     prs.record("/repo", Ok(PrStatus::default()));
     let pr_result = prs.result("/repo");
@@ -28,7 +28,7 @@ fn test_git情報の保持_lock保持中のpanic後も読み書きできる() {
 }
 
 #[test]
-fn test_pr内容保持_失敗しても最後の内容を残す() {
+fn test_pr内容保持_失敗後も内容を保持し解放したパスの内容と失敗だけを捨てる() {
     use crate::domain::git_host::{
         Checks, PrConversation, PrInfo, PrState, PullRequest, PullRequestCache,
     };
@@ -51,21 +51,15 @@ fn test_pr内容保持_失敗しても最後の内容を残す() {
     // When
     cache.record("/repo", Err(GitHostError::External("offline".into())));
     // Then
-    assert_eq!(cache.result("/repo").value, Some(pr.clone()));
-    assert!(cache.result("/repo").error.is_some());
+    let failed = cache.result("/repo");
+    assert_eq!(failed.value, Some(pr.clone()));
+    assert_eq!(failed.error, Some(GitHostError::External("offline".into())));
     assert_eq!(cache.result("/other"), CachedResult::default());
     cache.record("/repo", Ok(pr));
     assert!(cache.result("/repo").error.is_none());
-    // When
     cache.forget("/repo");
-    // Then
     assert_eq!(cache.result("/repo"), CachedResult::default());
-}
 
-#[test]
-fn test_pr内容保持_解放したpathの内容と失敗だけを捨てる() {
-    // Given
-    let cache = LatestPullRequests::default();
     cache.hold("/worktree");
     cache.hold("/other");
     let error = GitHostError::External("offline".into());

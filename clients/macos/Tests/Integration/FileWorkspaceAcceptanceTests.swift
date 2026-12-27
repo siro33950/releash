@@ -16,7 +16,7 @@ final class FileWorkspaceAcceptanceTests: IntegrationTestCase {
     let http = TestHTTPClient()
     let model = try await testModel(http)
     model.selectWorktree("/repo")
-    try await eventually { model.layoutLoaded }
+    try await eventually({ model.layoutLoaded }, until: { $0 })
     let host = await ViewHarness(
       HStack {
         if center { WorkspacePaneView(model: model) }
@@ -24,9 +24,11 @@ final class FileWorkspaceAcceptanceTests: IntegrationTestCase {
       },
       size: NSSize(width: center ? 1400 : 1000, height: 700))
     try await host.press("ファイル")
-    try await eventually {
-      http.state.withLock { $0.subscriptions.contains { $0.target == "directory" } }
-    }
+    try await eventually(
+      { http.state.withLock { $0.subscriptions } },
+      until: { snapshot in
+        snapshot.contains { $0.target == "directory" }
+      })
     return (http, model, host)
   }
 
@@ -58,11 +60,13 @@ final class FileWorkspaceAcceptanceTests: IntegrationTestCase {
 
   @MainActor private func publishFile(_ name: String, http: TestHTTPClient) async throws {
     let args = ["/repo", name, "head"]
-    try await eventually {
-      http.state.withLock {
-        $0.subscriptions.contains { $0.target == "file-tab" && $0.args == args }
-      }
-    }
+    let threadArgs = ["/repo", name]
+    try await eventually(
+      { http.state.withLock { $0.subscriptions } },
+      until: { snapshot in
+        snapshot.contains { $0.target == "file-tab" && $0.args == args }
+          && snapshot.contains { $0.target == "file-threads" && $0.args == threadArgs }
+      })
     var payload = Releash_Client_V1_StatePayload()
     payload.fileTab.initialMode = "file"
     payload.fileTab.view.textDiff.path = name
@@ -70,7 +74,7 @@ final class FileWorkspaceAcceptanceTests: IntegrationTestCase {
     payload.fileTab.view.textDiff.modified = "fn main() {}\n"
     try http.publish(payload, target: "file-tab", args: args)
     try http.publish(
-      .with { $0.fileThreads = .init() }, target: "file-threads", args: ["/repo", name])
+      .with { $0.fileThreads = .init() }, target: "file-threads", args: threadArgs)
   }
 
   @MainActor private func views<T: NSView>(_ view: NSView, of type: T.Type) -> [T] {
@@ -270,12 +274,16 @@ final class FileWorkspaceAcceptanceTests: IntegrationTestCase {
     try await clickRow("first.rs", in: host)
     try await publishFile("first.rs", http: http)
     // Then
-    try await eventuallyView(host) { host.element("file-content") != nil }
-    XCTAssertEqual(try strip("first.rs", in: host), ["first.rs"])
-    XCTAssertEqual(try strip("Terminal 1", in: host), centerTabs)
-    XCTAssertEqual(host.element("file-path")?.value, "first.rs")
-    XCTAssertGreaterThan(
-      try frame("file-content", in: host).minX, try tabFrame("Terminal 1", in: host).maxX)
+    try await eventuallyView(host) {
+      host.element("file-content") != nil
+        && host.element("first.rs") != nil
+        && host.element("Terminal 1") != nil
+        && (try? (strip("first.rs", in: host) == ["first.rs"])) == true
+        && (try? (strip("Terminal 1", in: host) == centerTabs)) == true
+        && host.element("file-path")?.value == "first.rs"
+        && (try? (frame("file-content", in: host).minX > tabFrame("Terminal 1", in: host).maxX))
+          == true
+    }
     await model.stop()
   }
 
@@ -288,8 +296,10 @@ final class FileWorkspaceAcceptanceTests: IntegrationTestCase {
     // When
     try await clickRow("first.rs", in: host)
     // Then
-    try await eventuallyView(host) { (try? self.selected("first.rs", in: host)) == true }
-    XCTAssertEqual(try strip("first.rs", in: host), tabs)
+    try await eventuallyView(host) {
+      (try? self.selected("first.rs", in: host)) == true
+        && (try? (strip("first.rs", in: host) == tabs)) == true
+    }
     await model.stop()
   }
 
@@ -305,8 +315,9 @@ final class FileWorkspaceAcceptanceTests: IntegrationTestCase {
     // Then
     try await eventuallyView(host) {
       Set((try? self.strip("first.rs", in: host)) ?? []) == ["first.rs", "third.rs"]
+        && host.element("second.rs") != nil
+        && (try? (strip("second.rs", in: host) == other)) == true
     }
-    XCTAssertEqual(try strip("second.rs", in: host), other)
     await model.stop()
   }
 
@@ -336,17 +347,31 @@ final class FileWorkspaceAcceptanceTests: IntegrationTestCase {
     defer { host.close() }
     // When
     model.selectWorktree("/other")
-    try await eventuallyView(host) {
-      model.selectedWorktree == "/other" && model.layoutLoaded
-        && http.state.withLock {
-          $0.subscriptions.contains { $0.target == "directory" && $0.args.first == "/other" }
-        }
-    }
+    try await eventuallyView(
+      host,
+      reading: {
+        (
+          loaded: model.layoutLoaded, selectedWorktree: model.selectedWorktree,
+          subscriptions: http.state.withLock {
+            $0.subscriptions.map { (target: $0.target, args: $0.args) }
+          }
+        )
+      },
+      until: { observed in
+        observed.selectedWorktree == "/other" && observed.loaded
+          && observed.subscriptions.contains(where: {
+            $0.target == "directory" && $0.args.first == "/other"
+          })
+      })
     try await eventuallyView(host) {
       (try? self.element("first.rs", in: host, role: kAXButtonRole)) == nil
     }
     model.selectWorktree("/repo")
-    try await eventually { model.selectedWorktree == "/repo" && model.layoutLoaded }
+    try await eventually(
+      { (model.selectedWorktree, model.layoutLoaded) },
+      until: {
+        $0.0 == "/repo" && $0.1
+      })
     try await host.press("ファイル")
     // Then
     try await eventuallyView(host) { (try? self.strip("first.rs", in: host)) == ["first.rs"] }
@@ -366,14 +391,14 @@ final class FileWorkspaceAcceptanceTests: IntegrationTestCase {
       }
       let previous = http.state.withLock { Set($0.subscriptions.map(\.subscriptionID)) }
       try await host.press("ファイル")
-      try await eventually {
-        http.state.withLock {
-          $0.subscriptions.contains {
+      try await eventually(
+        { http.state.withLock { $0.subscriptions } },
+        until: { snapshot in
+          snapshot.contains {
             $0.target == "directory" && $0.args == ["/repo", "."]
               && !previous.contains($0.subscriptionID)
           }
-        }
-      }
+        })
       try publish(http, entries: [entry("first.rs")])
       try await eventuallyView(host) {
         host.element("file:first.rs") != nil && host.element("file-path") != nil
@@ -417,17 +442,19 @@ final class FileWorkspaceAcceptanceTests: IntegrationTestCase {
     // When
     try await host.press("IDE で開く")
     // Then
-    try await eventually { http.requests("OpenInEditor").count == 1 }
+    let worktreeRequests = try await eventually(
+      { http.requests("OpenInEditor") }, until: { $0.count == 1 })
     let worktree = try Releash_Client_V1_OpenInEditorRequest(
-      serializedBytes: XCTUnwrap(http.requests("OpenInEditor").first?.message))
+      serializedBytes: XCTUnwrap(worktreeRequests.first?.message))
     XCTAssertEqual(worktree.worktreePath, "/repo")
     XCTAssertFalse(worktree.hasFile)
     // When
     try await host.press("file-open-editor")
     // Then
-    try await eventually { http.requests("OpenInEditor").count == 2 }
+    let fileRequests = try await eventually(
+      { http.requests("OpenInEditor") }, until: { $0.count == 2 })
     let file = try Releash_Client_V1_OpenInEditorRequest(
-      serializedBytes: XCTUnwrap(http.requests("OpenInEditor").last?.message))
+      serializedBytes: XCTUnwrap(fileRequests.last?.message))
     XCTAssertEqual(file.worktreePath, "/repo")
     XCTAssertEqual(file.file, "file.rs")
     await model.stop()
@@ -442,11 +469,11 @@ final class FileWorkspaceAcceptanceTests: IntegrationTestCase {
         http, entries: [entry("opened", directory: true), entry("closed", directory: true)])
       try await eventuallyView(host) { host.element("file:opened") != nil }
       try await host.setRowExpanded("file:opened", true)
-      try await eventually {
-        http.state.withLock {
-          $0.subscriptions.contains { $0.target == "directory" && $0.args.last == "opened" }
-        }
-      }
+      try await eventually(
+        { http.state.withLock { $0.subscriptions } },
+        until: { snapshot in
+          snapshot.contains { $0.target == "directory" && $0.args.last == "opened" }
+        })
       try publish(http, directory: "opened", entries: [entry("opened/ordinary.rs")])
       try await eventuallyView(host) { host.element("file:opened/ordinary.rs") != nil }
       if search {
@@ -455,11 +482,11 @@ final class FileWorkspaceAcceptanceTests: IntegrationTestCase {
         try await host.press("差分のみ")
       }
       let args = search ? ["/repo", "name=needle"] : ["/repo", "changed=true"]
-      try await eventually {
-        http.state.withLock {
-          $0.subscriptions.contains { $0.target == "filtered-files" && $0.args == args }
-        }
-      }
+      try await eventually(
+        { http.state.withLock { $0.subscriptions } },
+        until: { snapshot in
+          snapshot.contains { $0.target == "filtered-files" && $0.args == args }
+        })
       var changedMatch = entry("closed/needle.rs")
       changedMatch.status = "modified"
       let cleanMatch = entry("closed/needle-clean.rs")
@@ -478,41 +505,44 @@ final class FileWorkspaceAcceptanceTests: IntegrationTestCase {
       ]
       try http.publish(payload, target: "filtered-files", args: args)
       try await eventuallyView(host) {
-        host.element("file:closed/needle.rs") != nil
-          && host.element("file:\(search ? cleanMatch.path : changedOther.path)") != nil
+        guard host.element("file:closed/needle.rs") != nil,
+          let row = try? host.tableRow("file:closed")
+        else { return false }
+        var value: CFTypeRef?
+        let expanded =
+          AXUIElementCopyAttributeValue(row, kAXDisclosingAttribute as CFString, &value) == .success
+          && value as? Bool == true
+        return host.element("file:\(search ? cleanMatch.path : changedOther.path)") != nil
+          && host.element("file:opened/ordinary.rs") == nil
+          && host.element("file:\(search ? changedOther.path : cleanMatch.path)") == nil
+          && expanded
       }
-      XCTAssertNil(host.element("file:opened/ordinary.rs"))
-      XCTAssertNil(host.element("file:\(search ? changedOther.path : cleanMatch.path)"))
-      var expanded: CFTypeRef?
-      XCTAssertEqual(
-        AXUIElementCopyAttributeValue(
-          try host.tableRow("file:closed"), kAXDisclosingAttribute as CFString, &expanded), .success
-      )
-      XCTAssertEqual(expanded as? Bool, true)
       if search {
         try await host.press("差分のみ")
         let combined = ["/repo", "name=needle", "changed=true"]
-        try await eventually {
-          http.state.withLock {
-            $0.subscriptions.contains { $0.target == "filtered-files" && $0.args == combined }
-          }
-        }
+        try await eventually(
+          { http.state.withLock { $0.subscriptions } },
+          until: { snapshot in
+            snapshot.contains { $0.target == "filtered-files" && $0.args == combined }
+          })
         var combinedPayload = payload
         combinedPayload.filteredFiles.directories[1].entries = [changedMatch]
         try http.publish(combinedPayload, target: "filtered-files", args: combined)
         try await eventuallyView(host) {
           host.element("file:closed/needle.rs") != nil
             && host.element("file:closed/needle-clean.rs") == nil
+            && host.element("file:closed/other.rs") == nil
+            && host.element("file:opened/ordinary.rs") == nil
         }
-        XCTAssertNil(host.element("file:closed/other.rs"))
-        XCTAssertNil(host.element("file:opened/ordinary.rs"))
+        let previousCount = http.state.withLock { $0.subscriptions.count }
         try await host.press("差分のみ")
-        try await eventually {
-          http.state.withLock {
-            $0.subscriptions.contains { $0.target == "filtered-files" && $0.args == args }
-          }
-        }
+        try await eventually(
+          { http.state.withLock { Array($0.subscriptions.dropFirst(previousCount)) } },
+          until: { snapshot in
+            snapshot.contains { $0.target == "filtered-files" && $0.args == args }
+          })
         try http.publish(payload, target: "filtered-files", args: args)
+        try await eventuallyView(host) { host.element("file:closed/needle-clean.rs") != nil }
       }
       // When
       if search {
@@ -524,15 +554,16 @@ final class FileWorkspaceAcceptanceTests: IntegrationTestCase {
         http, entries: [entry("opened", directory: true), entry("closed", directory: true)])
       try publish(http, directory: "opened", entries: [entry("opened/ordinary.rs")])
       // Then
-      try await eventuallyView(host) { host.element("file:opened/ordinary.rs") != nil }
-      XCTAssertNil(host.element("file:closed/needle.rs"))
-      for (name, expanded) in [("opened", true), ("closed", false)] {
-        var value: CFTypeRef?
-        XCTAssertEqual(
-          AXUIElementCopyAttributeValue(
-            try host.tableRow("file:\(name)"), kAXDisclosingAttribute as CFString, &value), .success
-        )
-        XCTAssertEqual(value as? Bool, expanded)
+      try await eventuallyView(host) {
+        host.element("file:opened/ordinary.rs") != nil
+          && host.element("file:closed/needle.rs") == nil
+          && [("opened", true), ("closed", false)].allSatisfy { name, expanded in
+            guard let row = try? host.tableRow("file:\(name)") else { return false }
+            var value: CFTypeRef?
+            return AXUIElementCopyAttributeValue(row, kAXDisclosingAttribute as CFString, &value)
+              == .success
+              && value as? Bool == expanded
+          }
       }
       await model.stop()
     }
@@ -542,9 +573,11 @@ final class FileWorkspaceAcceptanceTests: IntegrationTestCase {
     let (http, model, host) = try await panel()
     defer { host.close() }
     try await enterSearch("needle", in: host)
-    try await eventually {
-      http.state.withLock { $0.subscriptions.contains { $0.target == "filtered-files" } }
-    }
+    try await eventually(
+      { http.state.withLock { $0.subscriptions } },
+      until: { snapshot in
+        snapshot.contains { $0.target == "filtered-files" }
+      })
     for truncated in [false, true, false] {
       var payload = Releash_Client_V1_StatePayload()
       payload.filteredFiles.truncated = truncated
@@ -561,15 +594,13 @@ final class FileWorkspaceAcceptanceTests: IntegrationTestCase {
         guard host.element("file:needle-0.rs") != nil else { return false }
         let partial = host.texts().contains { $0.contains("一部") }
         let refine = host.texts().contains { $0.contains("入力") && $0.contains("絞") }
-        return partial == truncated && refine == truncated
-      }
-      let outline = try XCTUnwrap(
-        views(try XCTUnwrap(host.window.contentView), of: NSOutlineView.self).first)
-      XCTAssertEqual(outline.numberOfRows, 512)
-      if truncated {
-        let message = try XCTUnwrap(host.texts().first { $0.contains("一部") })
-        XCTAssertGreaterThanOrEqual(
-          try frame(message, in: host).minY, try frame("差分のみ", in: host).maxY)
+        guard let content = host.window.contentView,
+          let outline = views(content, of: NSOutlineView.self).first,
+          outline.numberOfRows == 512, partial == truncated, refine == truncated
+        else { return false }
+        guard truncated else { return true }
+        guard let message = host.texts().first(where: { $0.contains("一部") }) else { return false }
+        return (try? (frame(message, in: host).minY >= frame("差分のみ", in: host).maxY)) == true
       }
     }
     await model.stop()

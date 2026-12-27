@@ -106,7 +106,11 @@ fn start_tasks() -> (
     // When
     let applied = settle_session_leaf(&mut execution, "create-detailed-design", &mut new_id, 5.0);
     assert_eq!(
-        started_names(&applied.facts),
+        {
+            let mut names = started_names(&applied.facts);
+            names.sort();
+            names
+        },
         [
             "implement_all",
             "implement_and_verify#0",
@@ -122,7 +126,7 @@ fn start_tasks() -> (
         execution.execution_worktree_path(scopes[1].node_execution_id())
     );
 
-    let implement_leaves = scopes
+    let mut implement_leaves = scopes
         .iter()
         .map(|scope| {
             let prepared = execution
@@ -140,6 +144,7 @@ fn start_tasks() -> (
             starts.remove(0)
         })
         .collect::<Vec<_>>();
+    implement_leaves.sort_by_key(|leaf| leaf.node_name().to_owned());
     (execution, new_id, implement_leaves)
 }
 
@@ -290,17 +295,16 @@ pub fn test_正本サンプル_fanout内の隔離sequenceが実装と検証の�
 
     // Then
     assert_eq!(final_started, ["merge_implementations"]);
-    let worktrees = execution
-        .node_executions
-        .iter()
-        .filter(|node| {
-            matches!(
-                node.node_name.as_str(),
-                "implement_and_verify#0" | "implement_and_verify#1"
-            )
-        })
-        .map(|node| node.inheritance.own_worktree().unwrap())
-        .collect::<Vec<_>>();
+    let worktrees = ["implement_and_verify#0", "implement_and_verify#1"].map(|name| {
+        execution
+            .node_executions
+            .iter()
+            .find(|node| node.node_name == name)
+            .unwrap()
+            .inheritance
+            .own_worktree()
+            .unwrap()
+    });
     let expected_results = serde_json::json!({
         "0": {"task_done":{"ok":true},"implement_task":{"task_id": "task-1", "summary": "implemented"}, "verify_task": {"task_id": "task-1", "complete": true, "reason": "ok"}, "worktree": {"branch": worktrees[0].branch, "path": worktrees[0].path}},
         "1": {"task_done":{"ok":true},"implement_task":{"task_id": "task-2", "summary": "implemented"}, "verify_task": {"task_id": "task-2", "complete": true, "reason": "ok"}, "worktree": {"branch": worktrees[1].branch, "path": worktrees[1].path}}

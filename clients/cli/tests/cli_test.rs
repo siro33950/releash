@@ -1,4 +1,6 @@
 mod support;
+#[path = "support/wait.rs"]
+mod wait;
 use releash::wire;
 use std::process::Command;
 
@@ -300,17 +302,27 @@ fn test_hook_不透明なpayloadとenvのscopeをconnectに渡す() {
 }
 
 #[test]
-fn test_cli_クライアントが古い場合は操作を送らない() {
-    let server = support::Server::start(3, wire::StatePayload::default());
-    let output = server.run(&["workflow", "status", "id", "--json"]);
-    assert_eq!(output.status.code(), Some(1));
-    let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
-    assert_eq!(error["error"]["code"], "failed_precondition");
-    assert!(error["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("client is older"));
-    assert_eq!(server.finish().len(), 1);
+fn test_cli_クライアントが古い場合は操作を送らず更新を案内する() {
+    for args in [
+        &["workflow", "status", "id", "--json"][..],
+        &["review", "list", "--session-id", "id", "--json"],
+    ] {
+        // Given
+        let server = support::Server::start(3, wire::StatePayload::default());
+        // When
+        let output = server.run(args);
+        // Then
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error["error"]["code"], "failed_precondition");
+        let message = error["error"]["message"].as_str().unwrap();
+        assert!(message.contains("client is older"), "{args:?}: {message}");
+        assert!(
+            message.contains("update the Releash client"),
+            "{args:?}: {message}"
+        );
+        assert_eq!(server.finish().len(), 1, "{args:?}");
+    }
 }
 
 #[test]
@@ -1050,23 +1062,6 @@ fn test_cli_status_互換性に関わらずserver_infoと接続先を出しtoken
 }
 
 #[test]
-fn test_cli_クライアントが古い場合は更新を案内する() {
-    // Given
-    let server = support::Server::start(3, wire::StatePayload::default());
-    // When
-    let output = server.run(&["review", "list", "--session-id", "id", "--json"]);
-    // Then
-    assert_eq!(output.status.code(), Some(1));
-    let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
-    assert_eq!(error["error"]["code"], "failed_precondition");
-    assert!(error["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("update the Releash client"));
-    assert_eq!(server.finish().len(), 1);
-}
-
-#[test]
 fn test_cli_unimplementedと購読失敗で再起動を案内する() {
     // Given
     for subscribed in [false, true] {
@@ -1216,9 +1211,14 @@ fn test_cli_停止を確認できなければshutdown期限で失敗する() {
     let output = server.run(&["server", "stop"]);
     // Then
     assert_eq!(output.status.code(), Some(1));
-    assert!(started.elapsed() >= releash::daemon::timeout("shutdown_timeout_ms"));
+    let elapsed = started.elapsed();
+    let deadline = releash::daemon::timeout("shutdown_timeout_ms");
+    assert!(
+        elapsed >= deadline,
+        "server stop returned after {elapsed:?} before shutdown deadline {deadline:?}"
+    );
     assert!(String::from_utf8(output.stderr)
-        .unwrap()
+        .expect("decode server stop timeout message")
         .contains("停止を確認できません"));
     assert_eq!(server.finish().len(), 2);
 }
@@ -1433,24 +1433,23 @@ fn test_cli_statusline_同じstdinを転送し転送失敗でも利用者のstdo
         assert_eq!(output.stdout, payload);
         completed
             .recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap();
+            .unwrap_or_else(|error| {
+                panic!(
+                    "expected statusline transfer, received {} bytes: {error}",
+                    recorded.lock().unwrap().len()
+                )
+            });
         assert_eq!(*recorded.lock().unwrap(), payload);
         assert!(output.stderr.is_empty());
         if transfer_fails {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            loop {
-                let log =
-                    std::fs::read_to_string(server.directory().join("logs/provider-usage.stderr"))
-                        .unwrap();
-                if log.contains("usage failed") {
-                    break;
-                }
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "transfer failure was not reported: {log}"
-                );
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
+            wait::wait_until(
+                deadline,
+                "usage failed in provider-usage.stderr",
+                || std::fs::read_to_string(server.directory().join("logs/provider-usage.stderr")),
+                |log| log.as_ref().is_ok_and(|text| text.contains("usage failed")),
+            )
+            .expect("read provider usage error log");
         }
         server.finish();
     }
@@ -1474,7 +1473,9 @@ fn test_cli_statusline_応答しないサーバでも利用者の表示を返し
         assert_eq!(request.agent_session_id, "session");
         assert_eq!(request.payload, b"{}");
         received.send(()).unwrap();
-        released.recv_timeout(Duration::from_secs(10)).unwrap();
+        released
+            .recv_timeout(Duration::from_secs(10))
+            .expect("waiting to release provider usage response: statusline still pending");
         (200, Vec::new())
     }));
     let limit = Duration::from_secs(2);
@@ -1495,21 +1496,28 @@ fn test_cli_statusline_応答しないサーバでも利用者の表示を返し
         .spawn()
         .unwrap();
     child.stdin.take().unwrap().write_all(b"{}").unwrap();
-    while child.try_wait().unwrap().is_none() && start.elapsed() < limit {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let exited = child.try_wait().unwrap().is_some();
-    if !exited {
-        child.kill().unwrap();
-    }
+    wait::wait_until(
+        start + limit,
+        "statusLine exit before provider usage response",
+        || {
+            let status = child.try_wait().unwrap();
+            if status.is_none() && start.elapsed() >= limit {
+                child.kill().unwrap();
+                child.wait().unwrap();
+            }
+            status
+        },
+        Option::is_some,
+    );
     let output = child.wait_with_output().unwrap();
     // Then
-    assert!(exited, "statusLine waited for provider usage transfer");
     assert!(start.elapsed() < limit);
     assert!(output.status.success());
     assert_eq!(output.stdout, b"{}");
     assert!(output.stderr.is_empty());
-    pending.recv_timeout(Duration::from_secs(5)).unwrap();
+    pending
+        .recv_timeout(Duration::from_secs(5))
+        .expect("waiting for ReceiveProviderUsage: statusline exited without transfer");
     release.send(()).unwrap();
     server.finish();
 }

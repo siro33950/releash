@@ -62,21 +62,29 @@ async fn test_repository走査_一時的な失敗をやり直して走査を終�
         worktree_scans: AtomicUsize::new(0),
         transient_failures: AtomicUsize::new(2),
     });
+    let subscriptions = crate::test_support::state_subscription::test_subscriptions();
+    let mut changes = subscriptions.changes();
+    let (retrying, store) = crate::test_support::retry::test_retrying_with_store();
+    let runtime = Arc::new(TestRepositoryStateWorkerRuntime);
     let state = WorktreeState::new(
         "/repo".to_string(),
         true,
         scanner.clone(),
-        crate::test_support::state_subscription::test_subscriptions(),
-        Arc::new(TestRepositoryStateWorkerRuntime),
-        crate::test_support::state_subscription::scan_driver(Duration::ZERO),
+        subscriptions,
+        runtime.clone(),
+        start(
+            retrying,
+            runtime,
+            crate::infrastructure::timer::delays(Duration::ZERO),
+        ),
     );
     // When
     state.invalidate(InvalidateReason::change());
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    changes.recv().await.unwrap();
     // Then
     assert_eq!(scanner.scans.load(Ordering::SeqCst), 3);
     assert_eq!(state.snapshot_for_read().version, 1);
-    let records = crate::test_support::retry::shared_store().records("/repo");
+    let records = store.records("/repo");
     assert!(records.iter().all(|record| !record.record.active));
     state.shutdown();
 }
@@ -91,11 +99,13 @@ async fn test_repository走査_偽の遅延で理由を併合しshutdown後は�
     });
     let runtime = Arc::new(TestRepositoryStateWorkerRuntime);
     let (workers, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    let subscriptions = crate::test_support::state_subscription::test_subscriptions();
+    let mut changes = subscriptions.changes();
     let state = WorktreeState::new(
         "/repo-fake".into(),
         true,
         scanner.clone(),
-        crate::test_support::state_subscription::test_subscriptions(),
+        subscriptions,
         runtime.clone(),
         workers,
     );
@@ -124,18 +134,13 @@ async fn test_repository走査_偽の遅延で理由を併合しshutdown後は�
     state.invalidate(InvalidateReason::refs());
     state.invalidate(InvalidateReason::files());
     elapsed.notify_one();
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while state.snapshot_for_read().version == 0
-            || scanner.worktree_scans.load(Ordering::SeqCst) == 0
-        {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    changes.recv().await.unwrap();
+    let version = state.snapshot_for_read().version;
+    let scans = scanner.worktree_scans.load(Ordering::SeqCst);
     // Then
+    assert_ne!(version, 0);
     assert_eq!(scanner.scans.load(Ordering::SeqCst), 1);
-    assert_eq!(scanner.worktree_scans.load(Ordering::SeqCst), 1);
+    assert_eq!(scans, 1);
     // When
     state.invalidate(InvalidateReason::files());
     armed.notified().await;
@@ -168,7 +173,9 @@ async fn test_repository走査_単回操作は一時エラーを再試行せず�
     let generation = state.requested_generation();
     // When
     let status = state.scan_once(scanner.clone(), &runtime).await;
-    assert!(status.is_err());
+    assert!(
+        matches!(&status, Err(RepositoryStateError::Background {message, ..}) if message == "busy")
+    );
     let next = state
         .finish_worker_scan(generation, reason, Some(status), scanner.clone(), &runtime)
         .await;

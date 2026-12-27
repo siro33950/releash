@@ -67,28 +67,11 @@ fn test_層の順序_信用したときだけリポジトリを探し重複し�
         let winner = catalog.get("x").unwrap();
         assert_eq!(winner.origin(), DefinitionOrigin::Repository);
         assert_eq!(winner.diagnostics().len(), 2);
+        assert_eq!(catalog.entries().len(), 3);
         for hidden in &catalog.entries()[1..] {
             assert_eq!(hidden.hidden_by(), winner.files());
         }
     }
-}
-#[test]
-fn test_部品名_直下と階層を解決し空要素や区切りを拒む() {
-    // Given / When / Then
-    for invalid in ["", ".types.releash", "a..b", "a.", "a/b", "../x", "β"] {
-        assert_eq!(
-            LuaModuleName::new(invalid).unwrap_err().to_string(),
-            format!("invalid require module name '{invalid}'")
-        );
-    }
-    assert_eq!(
-        LuaModuleName::new("checks").unwrap().relative_path(),
-        "checks.lua"
-    );
-    assert_eq!(
-        LuaModuleName::new("lib.x-1_a").unwrap().relative_path(),
-        "lib/x-1_a.lua"
-    );
 }
 
 #[test]

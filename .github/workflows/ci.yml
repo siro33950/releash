@@ -45,6 +45,9 @@ jobs:
 
   server-checks:
     needs: plan
+    permissions:
+      contents: read
+      issues: write
     uses: ./.github/workflows/ci-checks.yml
     with:
       affected: ${{ contains(fromJSON(needs.plan.outputs.projects), 'server') }}
@@ -55,6 +58,9 @@ jobs:
 
   cli-checks:
     needs: plan
+    permissions:
+      contents: read
+      issues: write
     uses: ./.github/workflows/ci-checks.yml
     with:
       affected: ${{ contains(fromJSON(needs.plan.outputs.projects), 'cli') }}
@@ -65,6 +71,9 @@ jobs:
 
   cli-macos-checks:
     needs: plan
+    permissions:
+      contents: read
+      issues: write
     uses: ./.github/workflows/ci-checks.yml
     with:
       affected: ${{ contains(fromJSON(needs.plan.outputs.projects), 'cli') }}
@@ -76,6 +85,9 @@ jobs:
 
   cli-behavior-checks:
     needs: plan
+    permissions:
+      contents: read
+      issues: write
     uses: ./.github/workflows/ci-checks.yml
     with:
       affected: ${{ contains(fromJSON(needs.plan.outputs.projects), 'cli') || contains(fromJSON(needs.plan.outputs.projects), 'server') }}
@@ -86,6 +98,9 @@ jobs:
 
   cli-macos-behavior-checks:
     needs: plan
+    permissions:
+      contents: read
+      issues: write
     uses: ./.github/workflows/ci-checks.yml
     with:
       affected: ${{ contains(fromJSON(needs.plan.outputs.projects), 'cli') || contains(fromJSON(needs.plan.outputs.projects), 'server') }}
@@ -143,18 +158,6 @@ jobs:
       - name: Install Metal Toolchain
         if: contains(fromJSON(needs.plan.outputs.projects), 'macos') && matrix.target != 'lint'
         run: xcodebuild -downloadComponent MetalToolchain
-      # helper は server と cli からしか作られない。Swift だけの変更では cargo を走らせない
-      - uses: actions/cache@v6
-        if: contains(fromJSON(needs.plan.outputs.projects), 'macos') && matrix.target != 'lint'
-        id: helpers
-        with:
-          path: clients/macos/.build/Helpers/Debug
-          key: macos-helpers-debug-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'proto/**', 'workflows/**', 'server/**', 'clients/cli/**', '.github/scripts/macos-helpers.py') }}
-      - name: Install Rust toolchain
-        if: contains(fromJSON(needs.plan.outputs.projects), 'macos') && matrix.target != 'lint' && steps.helpers.outputs.cache-hit != 'true'
-        run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        if: contains(fromJSON(needs.plan.outputs.projects), 'macos') && matrix.target != 'lint' && steps.helpers.outputs.cache-hit != 'true'
       - uses: actions/cache@v6
         if: contains(fromJSON(needs.plan.outputs.projects), 'macos') && matrix.target != 'lint'
         with:
@@ -169,9 +172,8 @@ jobs:
         if: contains(fromJSON(needs.plan.outputs.projects), 'macos')
         env:
           NX_TARGET: ${{ matrix.target }}
-          RELEASH_HELPERS_RESTORED: ${{ steps.helpers.outputs.cache-hit }}
           XCODE_XCCONFIG_FILE: ${{ runner.temp }}/ci.xcconfig
-          RELEASH_TEST_RETRY: ${{ matrix.target == 'test-integration' && '-retry-tests-on-failure -test-iterations 2 -test-repetition-relaunch-enabled YES' || '' }}
+          RELEASH_TEST_RETRY: "1"
         run: |
           cat > "$XCODE_XCCONFIG_FILE" <<'EOF'
           CODE_SIGN_IDENTITY = -
@@ -181,13 +183,17 @@ jobs:
           ./nx run "macos:$NX_TARGET" --parallel=2 --outputStyle=stream
       - name: Find flaky tests
         id: flaky
-        if: always() && matrix.target == 'test-integration' && contains(fromJSON(needs.plan.outputs.projects), 'macos')
+        if: always() && matrix.target != 'lint' && contains(fromJSON(needs.plan.outputs.projects), 'macos')
         uses: actions/github-script@v9
         with:
           script: |
-            require('./.github/scripts/macos-flaky-tests.cjs').detect({
-              core, directory: 'clients/macos/.build/Tests-integration/Logs/Test',
-            });
+            const file = 'clients/macos/.build/Tests-${{ matrix.target == 'test-unit' && 'unit' || 'integration' }}/flaky.json';
+            const fs = require('node:fs');
+            const reports = [file];
+            if (file.includes('Tests-unit')) reports.push(file.replace('flaky.json', 'viewer-flaky.json'));
+            const tests = reports.filter(path => fs.existsSync(path)).flatMap(path => JSON.parse(fs.readFileSync(path, 'utf8')));
+            core.setOutput('found', String(tests.length > 0));
+            core.setOutput('tests', JSON.stringify(tests));
       - name: Upload test results
         id: results
         if: (failure() || cancelled() || steps.flaky.outputs.found == 'true') && matrix.target != 'lint'
@@ -205,10 +211,57 @@ jobs:
           ARTIFACT_URL: ${{ steps.results.outputs.artifact-url }}
         with:
           script: |
-            await require('./.github/scripts/macos-flaky-tests.cjs').report({
+            await require('./.github/scripts/flaky-tests.cjs').report({
               github, context, core, tests: JSON.parse(process.env.FLAKY_TESTS),
-              artifactUrl: process.env.ARTIFACT_URL,
+              platform: 'macOS',
+              evidence: process.env.ARTIFACT_URL
+                ? '[スクリーンショット・xcresult を取得](' + process.env.ARTIFACT_URL + ')'
+                : '証跡の保存に失敗しました。実行ログを確認してください。',
             });
+
+  stress:
+    needs: plan
+    if: github.event_name == 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [linux, macos]
+    runs-on: ${{ matrix.platform == 'macos' && 'xcode-27' || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+          fetch-depth: 0
+      - uses: jdx/mise-action@v3
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - if: matrix.platform == 'macos'
+        id: xcode
+        run: echo "version=$(cat clients/macos/.xcode-version)" >> "$GITHUB_OUTPUT"
+      - if: matrix.platform == 'macos'
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: ${{ steps.xcode.outputs.version }}
+      - if: matrix.platform == 'macos'
+        run: |
+          xcodebuild -downloadComponent MetalToolchain
+          cat > "$RUNNER_TEMP/ci.xcconfig" <<'EOF'
+          CODE_SIGN_IDENTITY = -
+          CODE_SIGN_STYLE = Manual
+          DEVELOPMENT_TEAM =
+          EOF
+          echo "XCODE_XCCONFIG_FILE=$RUNNER_TEMP/ci.xcconfig" >> "$GITHUB_ENV"
+      - name: Repeat changed tests under load
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PLATFORM: ${{ matrix.platform }}
+        run: node .github/scripts/stress-tests.cjs "$PLATFORM"
+      - if: failure()
+        run: echo "::warning::変更したテストの反復に失敗しました。実行ログを確認してください。"
 
   server-required:
     needs: [plan, server-checks]

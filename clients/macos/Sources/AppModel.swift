@@ -47,7 +47,9 @@ import SwiftProtobuf
     let message: String
   }
   private(set) var notices: [Notice] = []
-  @ObservationIgnored var noticeDuration: Duration = .seconds(4)
+  @ObservationIgnored var waitForNoticeExpiry: @MainActor () async -> Void = {
+    try? await Task.sleep(for: .seconds(4))
+  }
   @ObservationIgnored var hoveredNotice: UUID?
   private var workspaceReadErrors: Set<String> = []
   var failure: String? {
@@ -60,10 +62,10 @@ import SwiftProtobuf
     let notice = Notice(message: message)
     notices.removeAll { $0.message == message }
     notices.append(notice)
-    let duration = noticeDuration
+    let wait = waitForNoticeExpiry
     Task { [weak self] in
-      try? await Task.sleep(for: duration)
-      while self?.hoveredNotice == notice.id { try? await Task.sleep(for: duration) }
+      await wait()
+      while self?.hoveredNotice == notice.id { await wait() }
       self?.notices.removeAll { $0.id == notice.id }
     }
   }
@@ -730,12 +732,14 @@ import SwiftProtobuf
       _ = try await client.refreshWorkspaces(request: .init(), headers: self.headers).result.get()
     }
   }
-  func addRepository() {
+  @ObservationIgnored var chooseRepository: @MainActor () -> String? = {
     let panel = NSOpenPanel()
     panel.canChooseDirectories = true
     panel.canChooseFiles = false
-    guard panel.runModal() == .OK, let path = panel.url?.path else { return }
-    addRepository(path)
+    return panel.runModal() == .OK ? panel.url?.path : nil
+  }
+  func addRepository() {
+    if let path = chooseRepository() { addRepository(path) }
   }
   func stageAll() {
     guard let path = selectedWorktree, let client = gitClient else { return }

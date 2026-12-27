@@ -153,20 +153,12 @@ pub use crate::adaptor::presenter::connect_wire::rpc;
 pub type NativeClient = rpc::ClientServiceClient<connectrpc::client::HttpClient>;
 
 pub fn connect_client(endpoint: &ClientEndpoint) -> NativeClient {
-    use crate::adaptor::presenter::client::descriptor;
     use connectrpc::client::{ClientConfig, HttpClient};
-    let options = descriptor::pool()
-        .get_service_by_name("releash.client.v1.ClientService")
-        .unwrap()
-        .options();
-    let timeout = descriptor::option(&options, "default_timeout_ms")
-        .as_u32()
-        .unwrap();
     rpc::ClientServiceClient::new(
         HttpClient::plaintext_http2_only(),
         ClientConfig::new(endpoint.url.parse().unwrap())
             .with_default_header("authorization", format!("Bearer {}", endpoint.token))
-            .with_default_timeout(std::time::Duration::from_millis(timeout.into())),
+            .with_default_timeout(crate::adaptor::controller::daemon::default_timeout()),
     )
 }
 
@@ -327,10 +319,14 @@ impl WorkspacePaneSubscription {
     }
 
     async fn next_pane(&mut self, initial: bool) -> wire::Pane {
+        let mut last = "no event";
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
                 let payload = match next_payload(&mut self.0, "workspace").await.unwrap() {
-                    SubscriptionPayload::Bookmark => continue,
+                    SubscriptionPayload::Bookmark => {
+                        last = "bookmark";
+                        continue;
+                    }
                     SubscriptionPayload::Snapshot(value) if initial => value,
                     SubscriptionPayload::Change(value) if !initial => value,
                     other => panic!("unexpected workspace event (initial: {initial}): {other:?}"),
@@ -347,7 +343,9 @@ impl WorkspacePaneSubscription {
             }
         })
         .await
-        .expect("workspace pane timed out")
+        .unwrap_or_else(|_| {
+            panic!("waiting for workspace pane (initial: {initial}), last state: {last}")
+        })
     }
 }
 
@@ -368,12 +366,15 @@ impl SessionTabSubscription {
     }
 
     pub async fn wait_removed(&mut self) -> Result<(), String> {
+        let mut last = "no payload";
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            while self.next_session().await?.is_some() {}
+            while self.next_session().await?.is_some() {
+                last = "present";
+            }
             Ok(())
         })
         .await
-        .map_err(|_| "timed out waiting for AgentSession removal".to_string())?
+        .map_err(|_| format!("timed out waiting for AgentSession removal: last state {last}"))?
     }
 
     async fn next_tab(&mut self) -> Result<Option<wire::SessionTabSnapshot>, String> {
@@ -388,24 +389,27 @@ impl SessionTabSubscription {
     }
 
     async fn next_session(&mut self) -> Result<Option<wire::SessionTabSession>, String> {
+        let mut last = "no event";
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
                 if let Some(tab) = self.next_tab().await? {
                     return Ok(tab.session);
                 }
+                last = "bookmark";
             }
         })
         .await
-        .map_err(|_| "session tab timed out".to_string())?
+        .map_err(|_| format!("waiting for session tab, last state: {last}"))?
     }
 
     pub async fn wait_ready(&mut self) -> Result<(), String> {
         use wire::session_tab_session::Access;
+        let mut last = "no payload";
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
                 let session = self.next().await?;
                 match session.access {
-                    Some(Access::Pending(_)) => continue,
+                    Some(Access::Pending(_)) => last = "Pending",
                     Some(Access::Ready(_)) => return Ok(()),
                     Some(Access::Failed(failure)) => return Err(failure.reason),
                     _ => return Err("expected ready session".into()),
@@ -413,7 +417,7 @@ impl SessionTabSubscription {
             }
         })
         .await
-        .map_err(|_| "session readiness timed out".to_string())?
+        .map_err(|_| format!("session readiness timed out: last access {last}"))?
     }
 }
 

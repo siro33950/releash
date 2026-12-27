@@ -187,6 +187,7 @@ async fn assert_workflow_child_activity_projection(
 
 #[tokio::test]
 pub async fn test_workspace_tree_query_記録済み活動状態を一覧と詳細へ反映し再起動後も再現する() {
+    // Given
     let directory = tempfile::tempdir().unwrap();
     let store = LocalEventStore::open(LocalEventStoreConfig::production(
         directory.path().to_path_buf(),
@@ -210,6 +211,7 @@ pub async fn test_workspace_tree_query_記録済み活動状態を一覧と詳�
         )
         .await
         .unwrap();
+    // When
     sessions
         .observe_activity(
             "standalone-activity-session",
@@ -220,6 +222,7 @@ pub async fn test_workspace_tree_query_記録済み活動状態を一覧と詳�
         .unwrap();
     drop(sessions);
 
+    // Then
     assert_working_session_projection(store.clone()).await;
     drop(store);
 
@@ -371,6 +374,7 @@ pub async fn test_workspace_tree_query_作業中に終了した単独sessionは�
 #[tokio::test]
 pub async fn test_workspace_tree_query_workflow子sessionの活動状態を一覧と詳細へ反映し再起動後も再現する(
 ) {
+    // Given
     let directory = tempfile::tempdir().unwrap();
     let store = LocalEventStore::open(LocalEventStoreConfig::production(
         directory.path().to_path_buf(),
@@ -398,6 +402,7 @@ pub async fn test_workspace_tree_query_workflow子sessionの活動状態を一�
         Arc::default(),
         Arc::default(),
     );
+    // When
     sessions
         .observe_activity(
             "workflow-child-session",
@@ -408,6 +413,7 @@ pub async fn test_workspace_tree_query_workflow子sessionの活動状態を一�
         .unwrap();
     drop(sessions);
 
+    // Then
     assert_workflow_child_activity_projection(store.clone(), "active").await;
     drop(store);
 
@@ -631,7 +637,8 @@ pub async fn test_workspace_tree_query_stop事実と後続活動を一覧と詳�
 }
 
 #[tokio::test]
-pub async fn launch区分が同じworktreeのworkflow一覧とsession一覧を分ける() {
+pub async fn test_起動区分_同じ作業ツリーでワークフローと単独セッションの一覧を分ける() {
+    // Given
     let directory = tempfile::tempdir().unwrap();
     let store = LocalEventStore::open(LocalEventStoreConfig::production(
         directory.path().to_path_buf(),
@@ -674,6 +681,7 @@ pub async fn launch区分が同じworktreeのworkflow一覧とsession一覧を�
     );
     let query = service(&store);
 
+    // When
     let workflow_ids = query
         .execution_summaries(Some(&WorkspaceIdentity::new("/repo")), None)
         .await
@@ -690,6 +698,7 @@ pub async fn launch区分が同じworktreeのworkflow一覧とsession一覧を�
         .map(|session| session.id())
         .collect::<Vec<_>>();
 
+    // Then
     assert_eq!(workflow_ids, ["00000000-0000-4000-8000-000000001705"]);
     assert_eq!(session_ids, ["standalone-session"]);
 }
@@ -1001,7 +1010,7 @@ pub async fn test_workspace読取_未対応定義が完了済みでもcommand出
 }
 
 #[tokio::test]
-pub async fn test_archive履歴_手動とworktree消失の事実の時刻と理由をそのまま投影する() {
+pub async fn test_アーカイブ履歴_保存時刻を保ち実行の更新時刻順に並べる() {
     // Given
     let directory = tempfile::tempdir().unwrap();
     let store = LocalEventStore::open(LocalEventStoreConfig::production(
@@ -1097,7 +1106,7 @@ async fn archive_completed(
 }
 
 #[tokio::test]
-pub async fn test_workflow単一取得_単独sessionをworkflow_summaryとして返さない() {
+pub async fn test_全体の実行一覧_単独セッションを除く() {
     use releashd::test_support::integration::workflow::SessionExecutionTreeRootFacts;
     // Given
     let directory = tempfile::tempdir().unwrap();
@@ -1153,44 +1162,8 @@ pub async fn test_workflow単一取得_単独sessionをworkflow_summaryとして
 }
 
 #[tokio::test]
-pub async fn test_workspace読取_実経路で失敗分類を保持する() {
-    use releashd::test_support::integration::persistence::ReadFailure;
-    use releashd::test_support::integration::transport::classified_error;
+pub async fn test_セッション選択_所在の一致するノードだけを返す() {
     // Given
-    let directory = tempfile::tempdir().unwrap();
-    let store = LocalEventStore::open(LocalEventStoreConfig::production(
-        directory.path().into(),
-        std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
-    ))
-    .unwrap();
-    let repository = SqliteWorkspaceTreeRepository::new(
-        store.clone(),
-        std::sync::Arc::new(FailureRecordStore::default()),
-    );
-    let query = service(&store);
-    let workspace = WorkspaceIdentity::new("/repo");
-    for (failure, expected) in ReadFailure::cases() {
-        for mode in 0..2 {
-            store.fail_next_read(failure.clone());
-            // When
-            let result = if mode == 1 {
-                repository
-                    .load_trees(std::slice::from_ref(&workspace))
-                    .await
-                    .pop()
-                    .unwrap()
-                    .map(|_| ())
-            } else {
-                query.execution_records(None, None).await.map(|_| ())
-            };
-            // Then
-            assert_eq!(classified_error(result.unwrap_err()).code, expected);
-        }
-    }
-}
-
-#[tokio::test]
-pub async fn test_session選択_記録済みsessionとnodeのdtoを返し対象外は無しを返す() {
     let directory = tempfile::tempdir().unwrap();
     let store = LocalEventStore::open(LocalEventStoreConfig::production(
         directory.path().into(),
@@ -1226,11 +1199,13 @@ pub async fn test_session選択_記録済みsessionとnodeのdtoを返し対象�
         .unwrap()
         .id
         .clone();
+    // When
     let selected = repository
         .load_node_by_session_id(&workspace, "selection-session")
         .await
         .unwrap()
         .unwrap();
+    // Then
     assert_eq!(selected.session.current(), Some("selection-session"));
     assert_eq!(selected.id, expected);
     assert!(repository
@@ -1498,7 +1473,7 @@ pub async fn test_command起動失敗_差分読取と再読込で詳細と過去
 }
 
 #[tokio::test]
-pub async fn test_command詳細_完了済み実行のabort不可をrepositoryから配る() {
+pub async fn test_完了後のコマンド詳細_実行木の識別子とアーカイブ時の停止指定を返す() {
     // Given
     let directory = tempfile::tempdir().unwrap();
     let store = LocalEventStore::open(LocalEventStoreConfig::production(
@@ -1790,7 +1765,7 @@ pub async fn test_準備中の会話詳細_起動失敗の理由を返し紐付�
 }
 
 #[tokio::test]
-pub async fn test_準備中の会話詳細_中止後に観測した起動失敗の理由を詳細と実行木の両方で返す() {
+pub async fn test_準備中の会話詳細_完了後の起動失敗を詳細と実行木に反映する() {
     use releashd::test_support::integration::workflow::{
         append_single_fact, read_tree_records, NodeExecutionFailureKind, RuntimeFailureObservedFact,
     };
@@ -2337,7 +2312,7 @@ pub async fn test_旧会話参照照会_保持した動的並列の親と出現�
         );
     }
     // When: an earlier occurrence is corrupt, later children must not inherit its alias.
-    let first = expected.keys().min().unwrap();
+    let first = records[boundary - 1].meta.node_execution_id.as_str();
     rusqlite::Connection::open(directory.path().join("local-event-store.sqlite3")).unwrap()
         .execute("UPDATE node_events SET detail = 'broken' WHERE node_execution_id = ?1 AND event_type = 'started'", [first]).unwrap();
     let query = service(&store);
@@ -2355,6 +2330,7 @@ pub async fn test_session更新時刻_兄弟の受理済み操作を含め未受
     use releashd::test_support::integration::workflow::{
         append_single_fact, session_timestamp_facts,
     };
+    // Given
     let records = session_timestamp_facts();
     let directory = tempfile::tempdir().unwrap();
     let store = LocalEventStore::open(LocalEventStoreConfig::production(
@@ -2375,6 +2351,7 @@ pub async fn test_session更新時刻_兄弟の受理済み操作を含め未受
         if record.seq < 8 {
             continue;
         }
+        // When
         let detail = session_detail(&*repository, &workspace, &record.meta.tree_id, "node-main")
             .await
             .unwrap()
@@ -2387,6 +2364,7 @@ pub async fn test_session更新時刻_兄弟の受理済み操作を含め未受
         .await
         .unwrap()
         .unwrap();
+        // Then
         assert_eq!(detail.updated_at, list.updated_at(), "seq {}", record.seq);
         assert_eq!(detail.error_reason, list.failure_reason());
         let expected = match record.seq {
@@ -3248,7 +3226,7 @@ pub async fn test_実行木読取_複数repositoryとqueryが同じfoldを共有
 }
 
 #[tokio::test]
-pub async fn test_実行記録読取_全実行木読取と失敗のvariantと分類が一致する() {
+pub async fn test_workspace読取_指定した木と全実行木と記録の障害分類を保持する() {
     use releashd::test_support::integration::persistence::ReadFailure;
     use releashd::test_support::integration::transport::classified_error;
     // Given
@@ -3261,8 +3239,17 @@ pub async fn test_実行記録読取_全実行木読取と失敗のvariantと分
     let repository =
         SqliteWorkspaceTreeRepository::new(store.clone(), Arc::new(FailureRecordStore::default()));
     let query = service(&store);
+    let workspace = WorkspaceIdentity::new("/repo");
     // When / Then
     for (failure, code) in ReadFailure::cases() {
+        store.fail_next_read(failure.clone());
+        let selected = repository
+            .load_trees(std::slice::from_ref(&workspace))
+            .await
+            .pop()
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(classified_error(selected).code, code);
         store.fail_next_read(failure.clone());
         let all = repository.load_all_trees().await.unwrap_err();
         store.fail_next_read(failure);

@@ -232,79 +232,56 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    pub async fn reader_fails_closed_when_schema_changes_after_open() {
-        // Given
-        let root = tempfile::TempDir::new().expect("read-only app data");
-        let writer = LocalEventStore::open(LocalEventStoreConfig::production(
-            root.path().to_path_buf(),
-            std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
-        ))
-        .expect("canonical writer");
-        drop(writer);
-        let reader = LocalEventReadStore::open(
-            root.path(),
-            std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
-        )
-        .expect("canonical reader");
-        let database_path = StoreLayout::new(root.path()).database_path();
-        let maintenance = open_writer(
-            &database_path,
-            std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
-        )
-        .expect("maintenance connection");
-        maintenance
-            .pragma_update(None, "user_version", 2)
-            .expect("replace schema marker");
-        drop(maintenance);
-
-        // When
-        let error = reader
-            .query(LocalEventQuery::SessionProjectionByIdentity {
-                session_id: "missing-session".to_string(),
-            })
-            .await
-            .expect_err("stale schema must fail closed on every read");
-
-        // Then
-        assert!(matches!(error, LocalEventQueryError::Corrupt { .. }));
-    }
-
-    #[tokio::test]
-    pub async fn reader_fails_closed_when_installation_changes_after_open() {
-        let root = tempfile::TempDir::new().expect("read-only app data");
-        let writer = LocalEventStore::open(LocalEventStoreConfig::production(
-            root.path().to_path_buf(),
-            std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
-        ))
-        .expect("canonical writer");
-        drop(writer);
-        let reader = LocalEventReadStore::open(
-            root.path(),
-            std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
-        )
-        .expect("canonical reader");
-        let database_path = StoreLayout::new(root.path()).database_path();
-        let maintenance = open_writer(
-            &database_path,
-            std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
-        )
-        .expect("maintenance connection");
-        maintenance
-            .execute(
-                "UPDATE store_metadata SET installation_id = ?1 WHERE id = 1",
-                [uuid::Uuid::new_v4().to_string()],
+    pub async fn test_読取専用ストア_開いた後にスキーマ版か設置識別子が変われば読取を拒否する() {
+        for (change, sql) in [
+            ("schema", "PRAGMA user_version = 2"),
+            (
+                "installation",
+                "UPDATE store_metadata SET installation_id = 'replacement' WHERE id = 1",
+            ),
+        ] {
+            // Given
+            let root = tempfile::TempDir::new().expect("read-only app data");
+            let writer = LocalEventStore::open(LocalEventStoreConfig::production(
+                root.path().to_path_buf(),
+                std::sync::Arc::new(
+                    releashd::test_support::integration::platform::RetryLimiter::new(),
+                ),
+            ))
+            .expect("canonical writer");
+            drop(writer);
+            let reader = LocalEventReadStore::open(
+                root.path(),
+                std::sync::Arc::new(
+                    releashd::test_support::integration::platform::RetryLimiter::new(),
+                ),
             )
-            .expect("replace installation identity");
-        drop(maintenance);
+            .expect("canonical reader");
+            let database_path = StoreLayout::new(root.path()).database_path();
+            let maintenance = open_writer(
+                &database_path,
+                std::sync::Arc::new(
+                    releashd::test_support::integration::platform::RetryLimiter::new(),
+                ),
+            )
+            .expect("maintenance connection");
+            maintenance.execute_batch(sql).unwrap();
+            drop(maintenance);
 
-        let error = reader
-            .query(LocalEventQuery::SessionProjectionByIdentity {
-                session_id: "missing-session".to_string(),
-            })
-            .await
-            .expect_err("installation replacement must fail closed on every read");
+            // When
+            let error = reader
+                .query(LocalEventQuery::SessionProjectionByIdentity {
+                    session_id: "missing-session".to_string(),
+                })
+                .await
+                .expect_err(change);
 
-        assert!(matches!(error, LocalEventQueryError::Corrupt { .. }));
+            // Then
+            assert!(
+                matches!(error, LocalEventQueryError::Corrupt { .. }),
+                "{change}"
+            );
+        }
     }
 
     #[tokio::test]

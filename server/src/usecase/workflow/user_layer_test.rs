@@ -68,6 +68,10 @@ fn test_利用者の層_決めた場所に移してから補完を用意し各�
         let calls = ["candidates", "apply", "generate"];
         let end = calls.iter().position(|c| *c == fail).unwrap_or(2);
         assert_eq!(*gateway.calls.lock().unwrap(), calls[..=end]);
-        assert_eq!(result.is_ok(), fail.is_empty());
+        if fail.is_empty() {
+            result.unwrap();
+        } else {
+            assert_eq!(result, Err(WorkflowError::technical(fail)));
+        }
     }
 }

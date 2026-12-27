@@ -8,7 +8,3 @@ pub async fn recover(
 ) -> Result<(), WorkflowError> {
     usecase.recover(retrying).await
 }
-
-#[cfg(test)]
-#[path = "workflow_startup_test.rs"]
-mod workflow_startup_tests;

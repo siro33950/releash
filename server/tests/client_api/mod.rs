@@ -66,21 +66,30 @@ async fn request(client: &NativeClient, frame: Value) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn test_クライアントconnect_認証と相関を保つ() {
+async fn test_クライアント接続_認証失敗と不正protoを区別して正常な購読の相関を保つ() {
     // Given
     let fixture = Fixture::new().await;
-    let response = reqwest::Client::new()
-        .post(format!(
-            "{}/releash.client.v1.ClientService/UpdateExternalEditor",
-            fixture.url
-        ))
-        .bearer_auth("wrong")
-        .header("content-type", "application/proto")
-        .body(Vec::new())
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status().as_u16(), 401);
+    let http = reqwest::Client::new();
+    let url = format!(
+        "{}/releash.client.v1.ClientService/UpdateExternalEditor",
+        fixture.url
+    );
+    for (token, body, expected) in [
+        ("wrong", Vec::new(), 401),
+        (&*fixture.token, vec![1u8], 400),
+    ] {
+        // When
+        let response = http
+            .post(&url)
+            .bearer_auth(token)
+            .header("content-type", "application/proto")
+            .body(body)
+            .send()
+            .await
+            .unwrap();
+        // Then
+        assert_eq!(response.status().as_u16(), expected);
+    }
     let client = fixture.client();
     // When
     let response = request(
@@ -88,6 +97,7 @@ async fn test_クライアントconnect_認証と相関を保つ() {
         json!({"request_id":"one","command":"current-branch","args":fixture.args()}),
     )
     .await;
+    // Then
     assert_eq!(response["request_id"], "one");
     assert_eq!(response["result"], "ws-branch");
 }
@@ -110,24 +120,6 @@ async fn test_クライアント購読_失敗と不正引数の分類と説明�
             .as_ref()
             .is_some_and(|message| !message.is_empty()));
     }
-}
-
-#[tokio::test]
-async fn test_connect_不正protoを拒否する() {
-    let fixture = Fixture::new().await;
-    let http = reqwest::Client::new();
-    let response = http
-        .post(format!(
-            "{}/releash.client.v1.ClientService/UpdateExternalEditor",
-            fixture.url
-        ))
-        .bearer_auth(&*fixture.token)
-        .header("content-type", "application/proto")
-        .body(vec![1u8])
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 400);
 }
 
 #[tokio::test]
@@ -158,11 +150,7 @@ async fn test_生成client_各protocolで非圧縮とgzipの呼出しと購読�
                     .compress_requests("gzip")
                     .with_compression_policy(CompressionPolicy::default().with_min_size(0));
             }
-            let transport = if matches!(protocol, Protocol::Grpc) {
-                HttpClient::plaintext_http2_only()
-            } else {
-                HttpClient::plaintext()
-            };
+            let transport = HttpClient::plaintext_http2_only();
             let client = rpc::ClientServiceClient::new(transport, config);
 
             // When / Then: unary and streaming share the same compression settings.
@@ -335,16 +323,14 @@ where
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_connect_defaultの枠と待ち行列を超える要求を拒否する() {
-    let started = Arc::new(tokio::sync::Notify::new());
     let (resume, receiver) = std::sync::mpsc::channel();
     let receiver = std::sync::Mutex::new(receiver);
     let fixture = Fixture::with_branch(Arc::new(BranchStub(move |repo_path: &str| {
-        started.notify_one();
         receiver
             .lock()
             .unwrap()
             .recv_timeout(Duration::from_secs(10))
-            .unwrap();
+            .expect("waiting for branch scan to resume: release not received");
         releashd::test_support::integration::repository::get_current_branch(repo_path)
     })))
     .await;
@@ -357,7 +343,10 @@ async fn test_connect_defaultの枠と待ち行列を超える要求を拒否す
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(5), pending.join_next())
             .await
-            .unwrap()
+            .unwrap_or_else(|_| panic!(
+                "expected rejection, {} requests still pending",
+                pending.len()
+            ))
             .unwrap()
             .unwrap()
             .unwrap_err()

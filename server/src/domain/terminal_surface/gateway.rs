@@ -69,10 +69,6 @@ impl TerminalSurfaceInputUnavailableCause {
     }
 }
 
-#[cfg(test)]
-#[path = "gateway_test.rs"]
-mod gateway_tests;
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TerminalSurfaceEvent {
     Exit {

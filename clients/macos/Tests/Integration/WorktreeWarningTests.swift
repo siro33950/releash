@@ -27,19 +27,21 @@ final class WorktreeWarningTests: IntegrationTestCase {
       if view.toolTip == "Repository failed" { return view.convert(view.bounds, to: content) }
       return view.subviews.lazy.compactMap { warningFrame($0) }.first
     }
-    try await eventually { warningFrame(content) != nil }
-    let initial = try XCTUnwrap(warningFrame(content))
+    let observedInitial = try await eventually({ warningFrame(content) }, until: { $0 != nil })
+    let initial = try XCTUnwrap(observedInitial)
     let trailing = content.bounds.maxX - initial.maxX
 
     // When
     host.window.setContentSize(NSSize(width: 400, height: 700))
 
     // Then
-    try await eventually {
-      guard let frame = warningFrame(content) else { return false }
-      return abs(frame.maxX - initial.maxX - 120) < 1
-    }
-    let resized = try XCTUnwrap(warningFrame(content))
+    let observedResized = try await eventually(
+      { warningFrame(content) },
+      until: { observed in
+        guard let frame = observed else { return false }
+        return abs(frame.maxX - initial.maxX - 120) < 1
+      })
+    let resized = try XCTUnwrap(observedResized)
     XCTAssertEqual(content.bounds.maxX - resized.maxX, trailing, accuracy: 1)
     XCTAssertGreaterThan(resized.minX, content.bounds.midX)
     XCTAssertTrue(content.bounds.contains(resized))

@@ -31,10 +31,12 @@ fn test_osc7_長すぎる列から回復する() {
 #[test]
 fn test_osc7_ローカルhostだけを採り終端の後は次の列を読める() {
     // Given
-    let mut value = Osc7Directory::default();
-    let local = local_hostname().unwrap();
+    let mut value = Osc7Directory {
+        local_host: Some("local-machine".to_string()),
+        ..Default::default()
+    };
     // When / Then
-    for host in ["", "localhost", local.as_str()] {
+    for host in ["", "localhost", "LOCAL-machine"] {
         value.feed(format!("\x1b]7;file://{host}/tmp/local\x07").as_bytes());
         assert_eq!(value.observation(), (Some("/tmp/local".into()), true));
         assert!(value.pending.is_empty());
@@ -48,6 +50,8 @@ fn test_osc7_ローカルhostだけを採り終端の後は次の列を読める
         assert!(value.pending.is_empty());
         if rejected.contains("other-host") {
             assert_eq!(value.observation(), (None, true));
+        } else {
+            assert_eq!(value.observation(), (Some("/tmp/next".into()), false));
         }
         value.feed(b"\x1b]7;file:///tmp/next\x07");
         assert_eq!(value.observation(), (Some("/tmp/next".into()), true));

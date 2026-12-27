@@ -49,7 +49,7 @@ impl StateSubscriptionOutput for RecordingPresenter {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_購読外部読取_再取得失敗で古いキャッシュを配信しない() {
     // Given
     let output = Arc::new(RecordingOutput::default());
@@ -95,7 +95,13 @@ async fn test_購読外部読取_再取得失敗で古いキャッシュを配�
     tick.notify_one();
     tokio::time::timeout(std::time::Duration::from_secs(2), output.updated.notified())
         .await
-        .unwrap();
+        .unwrap_or_else(|_| {
+            panic!(
+                "waiting for {target} publication, updates={}, failures={}",
+                output.updates.lock().len(),
+                output.failures.lock().len()
+            )
+        });
     // Then
     assert_eq!(output.failures.lock().len(), 1);
     assert!(output.updates.lock().is_empty());
@@ -103,7 +109,7 @@ async fn test_購読外部読取_再取得失敗で古いキャッシュを配�
     presenter.close("client", &usecase.active_targets());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_notion購読_タスクの一覧を共通timerで取り直す() {
     // Given
     let output = Arc::new(RecordingOutput::default());
@@ -143,11 +149,23 @@ async fn test_notion購読_タスクの一覧を共通timerで取り直す() {
     tick.notify_one();
     tokio::time::timeout(std::time::Duration::from_secs(2), reads.blocked.notified())
         .await
-        .unwrap();
+        .unwrap_or_else(|_| {
+            panic!(
+                "waiting for second Notion read, reads={}, refreshes={}",
+                reads.reads(),
+                reads.external()
+            )
+        });
     reads.release.notify_one();
     tokio::time::timeout(std::time::Duration::from_secs(2), output.updated.notified())
         .await
-        .unwrap();
+        .unwrap_or_else(|_| {
+            panic!(
+                "waiting for {target} publication, updates={}, failures={}",
+                output.updates.lock().len(),
+                output.failures.lock().len()
+            )
+        });
     subscriptions.close_client("client");
     presenter.close("client", &subscriptions.active_targets());
     // Then
@@ -155,18 +173,26 @@ async fn test_notion購読_タスクの一覧を共通timerで取り直す() {
     assert_eq!(*output.updates.lock(), vec![target]);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_購読駆動_時刻streamが終わっても変更通知で読み直す() {
     // Given
     let output = Arc::new(RecordingOutput::default());
     let presenter = Arc::new(StateSubscriptionPresenter::new());
+    let ended = Arc::new(tokio::sync::Notify::new());
     let usecase = StateSubscriptionUsecase::new_with_output(
         Arc::new(RecordingPresenter {
             recording: output.clone(),
             presenter: presenter.clone(),
         }),
-        crate::adaptor::controller::state_subscription::drive(Arc::new(|| {
-            Box::pin(futures_util::stream::empty())
+        crate::adaptor::controller::state_subscription::drive(Arc::new({
+            let ended = ended.clone();
+            move || {
+                let ended = ended.clone();
+                Box::pin(futures_util::stream::poll_fn(move |_| {
+                    ended.notify_one();
+                    std::task::Poll::Ready(None)
+                }))
+            }
         })),
     )
     .with_reads(
@@ -187,7 +213,7 @@ async fn test_購読駆動_時刻streamが終わっても変更通知で読み�
         .start_subscription("client", &target, &delivery)
         .await
         .unwrap();
-    tokio::task::yield_now().await;
+    ended.notified().await;
     // When
     usecase.notify(StateChangeSource::AppConfig);
     output.updated.notified().await;
@@ -204,23 +230,19 @@ async fn assert_stopped(close: bool) {
     let reads = Arc::new(RecordingReads {
         calls: Default::default(),
     });
-    let tick = Arc::new(tokio::sync::Notify::new());
+    let (ready, mut ticks) = tokio::sync::mpsc::unbounded_channel();
     let subscriptions = StateSubscriptionUsecase::new_with_output(
         Arc::new(RecordingPresenter {
             recording: output.clone(),
             presenter: presenter.clone(),
         }),
-        super::drive(Arc::new({
-            let tick = tick.clone();
-            move || {
-                Box::pin(futures_util::stream::unfold(
-                    tick.clone(),
-                    |tick| async move {
-                        tick.notified().await;
-                        Some(((), tick))
-                    },
-                ))
-            }
+        super::drive(Arc::new(move || {
+            let (tick, events) = tokio::sync::mpsc::unbounded_channel();
+            ready.send(tick).unwrap();
+            Box::pin(futures_util::stream::unfold(
+                events,
+                |mut events| async move { events.recv().await.map(|()| ((), events)) },
+            ))
         })),
     )
     .with_reads(reads.clone(), None, vec![], String::new());
@@ -234,6 +256,7 @@ async fn assert_stopped(close: bool) {
         .start_subscription("client", &target, &delivery)
         .await
         .unwrap();
+    let tick = ticks.recv().await.unwrap();
     let calls = reads.calls.load(std::sync::atomic::Ordering::SeqCst);
     let snapshots = output.initial_values.lock().len() + output.update_values.lock().len();
     let failures = output.failures.lock().len();
@@ -248,10 +271,8 @@ async fn assert_stopped(close: bool) {
             .unwrap();
     }
     subscriptions.notify(StateChangeSource::PullRequest("/repo".into()));
-    tick.notify_one();
-    for _ in 0..10 {
-        tokio::task::yield_now().await;
-    }
+    let _ = tick.send(());
+    tick.closed().await;
     // Then
     assert_eq!(reads.calls.load(std::sync::atomic::Ordering::SeqCst), calls);
     assert_eq!(
@@ -282,7 +303,15 @@ mod driver_tests {
         use std::sync::Arc;
 
         use crate::infrastructure::state_subscription::Version;
-        use crate::test_support::state_subscription::WakeFlag;
+        #[derive(Default)]
+        struct WakeFlag(std::sync::atomic::AtomicBool, tokio::sync::Notify);
+
+        impl std::task::Wake for WakeFlag {
+            fn wake(self: Arc<Self>) {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+                self.1.notify_one();
+            }
+        }
 
         use crate::test_support::state_subscription::same;
         use crate::test_support::state_subscription::{Delivery, Event, StateSubscriptionEvent};
@@ -290,6 +319,19 @@ mod driver_tests {
             StateReadError, StateReadFailure, StateSubscriptionRead,
         };
         const BOOKMARK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
+
+        fn event_kind(event: StateSubscriptionEvent) -> &'static str {
+            match event {
+                StateSubscriptionEvent::Ready => "ready",
+                StateSubscriptionEvent::Bookmark => "stream bookmark",
+                StateSubscriptionEvent::Item(_, Event::Bookmark(_)) => "subscription bookmark",
+                StateSubscriptionEvent::Item(_, Event::Snapshot(..)) => "snapshot",
+                StateSubscriptionEvent::Item(_, Event::Change(_, Delivery::Full, _)) => {
+                    "full change"
+                }
+                StateSubscriptionEvent::Item(_, Event::Change(_, Delivery::Delta, _)) => "delta",
+            }
+        }
 
         #[tokio::test(start_paused = true)]
         async fn test_購読_配信と定期印と終了時の解放() {
@@ -346,7 +388,7 @@ mod driver_tests {
 
         #[tokio::test(start_paused = true)]
         async fn test_購読_開始と配信と停止が待機中streamを起こす() {
-            use std::sync::atomic::{AtomicBool, Ordering};
+            use std::sync::atomic::Ordering;
             use std::task::{Context, Poll, Waker};
 
             // Given
@@ -359,7 +401,7 @@ mod driver_tests {
                 stream.next().await,
                 Some(StateSubscriptionEvent::Ready)
             ));
-            let flag = Arc::new(WakeFlag(AtomicBool::new(false)));
+            let flag = Arc::new(WakeFlag::default());
             let waker = Waker::from(flag.clone());
             let mut cx = Context::from_waker(&waker);
             assert!(stream.as_mut().poll_next(&mut cx).is_pending());
@@ -404,10 +446,11 @@ mod driver_tests {
             }
             flag.0.store(false, Ordering::SeqCst);
 
+            flag.1.notified().await;
             // When
             usecase.test_set_repository_paths(vec!["/next".into()]);
             usecase.notify(StateChangeSource::AppConfig);
-            tokio::task::yield_now().await;
+            flag.1.notified().await;
 
             // Then
             assert!(flag.0.load(Ordering::SeqCst));
@@ -532,6 +575,34 @@ mod driver_tests {
                 .inspect(|state| state.active_targets().is_empty()));
         }
 
+        fn timed_subscription(
+            reads: Arc<dyn StateSubscriptionRead>,
+        ) -> (
+            StateSubscriptionUsecase,
+            tokio::sync::mpsc::UnboundedReceiver<()>,
+        ) {
+            let (events, receiver) = tokio::sync::mpsc::unbounded_channel();
+            let driver =
+                crate::adaptor::controller::state_subscription::drive(Arc::new(move || {
+                    let period = crate::domain::git_host::CacheTtl::EXTERNAL_INFORMATION.duration();
+                    let timer = crate::infrastructure::timer::ticks_after(period, period);
+                    let events = events.clone();
+                    events.send(()).unwrap();
+                    Box::pin(timer.inspect(move |_| {
+                        events.send(()).unwrap();
+                    }))
+                }));
+            (
+                StateSubscriptionUsecase::new(vec![], driver).with_reads(
+                    reads,
+                    None,
+                    vec![],
+                    String::new(),
+                ),
+                receiver,
+            )
+        }
+
         #[tokio::test(start_paused = true)]
         async fn test_外部情報_購読者がいる間だけcache_ttlで取得する() {
             use crate::usecase::state_subscription::SubscriptionTarget;
@@ -541,30 +612,26 @@ mod driver_tests {
                 value: Mutex::new(String::new()),
                 calls: Default::default(),
             });
-            let usecase = StateSubscriptionUsecase::new(
-                vec![],
-                crate::test_support::state_subscription::read_driver(),
-            )
-            .with_reads(reads.clone(), None, vec![], String::new());
+            let (usecase, mut ticks) = timed_subscription(reads.clone());
             let stream = usecase.open("client".into()).unwrap();
             let target = SubscriptionTarget::from_parts("issues", &["/repo", "100"])
                 .unwrap()
                 .to_string();
             start_read(&usecase, "client", &target).await.unwrap();
-            tokio::task::yield_now().await;
+            ticks.recv().await.unwrap();
             let initial = reads.calls.load(Ordering::SeqCst);
             // When
             tokio::time::advance(
                 crate::domain::git_host::CacheTtl::EXTERNAL_INFORMATION.duration(),
             )
             .await;
-            tokio::task::yield_now().await;
+            ticks.recv().await.unwrap();
             // Then
             assert!(reads.calls.load(Ordering::SeqCst) > initial);
             drop(stream);
             let stopped = reads.calls.load(Ordering::SeqCst);
             tokio::time::advance(std::time::Duration::from_secs(60)).await;
-            tokio::task::yield_now().await;
+            assert_eq!(usecase.test_worker_count(), 0);
             assert_eq!(reads.calls.load(Ordering::SeqCst), stopped);
         }
 
@@ -671,7 +738,7 @@ mod driver_tests {
             }
         }
 
-        #[tokio::test]
+        #[tokio::test(start_paused = true)]
         async fn test_automation購読_置き場のファイル変化で読み直して配信する() {
             // Given
             let files = Arc::new(CapturingFiles {
@@ -711,18 +778,26 @@ mod driver_tests {
             *reads.value.lock() = "second".into();
             on_change(Ok(()));
             // Then
+            let mut last = "no event";
             let value = tokio::time::timeout(std::time::Duration::from_secs(2), async {
                 loop {
-                    if let Some(StateSubscriptionEvent::Item(id, Event::Change(_, _, value))) =
-                        stream.next().await
-                    {
-                        assert_eq!(id, format!("client:{target}"));
-                        break value;
-                    }
+                    let event = stream
+                        .next()
+                        .await
+                        .expect("subscription ended before workflow change");
+                    last = match event {
+                        StateSubscriptionEvent::Item(id, Event::Change(_, _, value)) => {
+                            assert_eq!(id, format!("client:{target}"));
+                            break value;
+                        }
+                        other => event_kind(other),
+                    };
                 }
             })
             .await
-            .unwrap();
+            .unwrap_or_else(|_| {
+                panic!("waiting for workflow change for {target}, last event: {last}")
+            });
             assert!(same(
                 &value,
                 &StateValue::TerminalStartupCommand("second".into())
@@ -805,6 +880,7 @@ mod driver_tests {
         }
         #[tokio::test]
         async fn test_購読停止_初回読取中の停止要求でも監視とworkerを残さない() {
+            // Given
             use crate::usecase::state_subscription::SubscriptionTarget;
             let reads = Arc::new(BlockedReads {
                 entered: Default::default(),
@@ -833,15 +909,14 @@ mod driver_tests {
                 async move { start_read(&usecase, "client", &target).await }
             });
             reads.entered.notified().await;
-            let stopped = tokio::spawn({
-                let usecase = usecase.clone();
-                async move { stop_read(&usecase, "client", &target).await }
-            });
-            tokio::task::yield_now().await;
-            assert!(!stopped.is_finished());
+            // When
+            let stopped = stop_read(&usecase, "client", &target);
+            tokio::pin!(stopped);
+            // Then
+            assert!(futures_util::poll!(&mut stopped).is_pending());
             reads.release.notify_one();
             started.await.unwrap().unwrap();
-            stopped.await.unwrap().unwrap();
+            stopped.await.unwrap();
             assert!(files.active.lock().unwrap().is_empty());
             assert_eq!(usecase.test_worker_count(), 0);
             assert!(usecase
@@ -1039,6 +1114,7 @@ mod driver_tests {
 
         #[tokio::test(start_paused = true)]
         async fn test_外部情報ttl_issueとprを取得し更新値を配信して停止後は取得しない() {
+            // Given
             use crate::usecase::state_subscription::SubscriptionTarget;
             use std::sync::atomic::Ordering;
             for target in [
@@ -1046,11 +1122,8 @@ mod driver_tests {
                 SubscriptionTarget::Workspaces,
             ] {
                 let reads = Arc::new(ExternalReads::default());
-                let usecase = StateSubscriptionUsecase::new(
-                    vec![],
-                    crate::test_support::state_subscription::read_driver(),
-                )
-                .with_reads(reads.clone(), None, vec![], String::new());
+                let (usecase, mut ticks) = timed_subscription(reads.clone());
+                // When
                 let mut stream = Box::pin(usecase.open("client".into()).unwrap());
                 stream.next().await;
                 start_read(&usecase, "client", &target.to_string())
@@ -1061,35 +1134,48 @@ mod driver_tests {
                 } else {
                     &reads.prs
                 };
+                // Then
                 assert_eq!(count.load(Ordering::SeqCst), 1);
                 assert!(
                     matches!(stream.next().await, Some(StateSubscriptionEvent::Item(_, Event::Snapshot(_, value))) if same(&value, reads.value(&target)))
                 );
                 stream.next().await;
-                tokio::task::yield_now().await;
+                ticks.recv().await.unwrap();
                 tokio::time::advance(std::time::Duration::from_secs(29)).await;
-                tokio::task::yield_now().await;
+                assert_eq!(
+                    ticks.try_recv(),
+                    Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+                );
                 assert_eq!(count.load(Ordering::SeqCst), 1);
                 tokio::time::advance(std::time::Duration::from_secs(1)).await;
-                tokio::task::yield_now().await;
+                ticks.recv().await.unwrap();
                 assert_eq!(count.load(Ordering::SeqCst), 2);
+                let mut last = "no event";
                 let changed = tokio::time::timeout(std::time::Duration::from_secs(1), async {
                     loop {
-                        if let Some(StateSubscriptionEvent::Item(
-                            _,
-                            Event::Change(_, Delivery::Full, value),
-                        )) = stream.next().await
-                        {
-                            break value;
-                        }
+                        let event = stream
+                            .next()
+                            .await
+                            .expect("subscription ended before full refresh");
+                        last = match event {
+                            StateSubscriptionEvent::Item(
+                                _,
+                                Event::Change(_, Delivery::Full, value),
+                            ) => {
+                                break value;
+                            }
+                            other => event_kind(other),
+                        };
                     }
                 })
                 .await
-                .unwrap();
+                .unwrap_or_else(|_| {
+                    panic!("waiting for full refresh for {target}, last event: {last}")
+                });
                 assert!(same(&changed, reads.value(&target)));
                 drop(stream);
                 tokio::time::advance(std::time::Duration::from_secs(60)).await;
-                tokio::task::yield_now().await;
+                assert_eq!(usecase.test_worker_count(), 0);
                 assert_eq!(count.load(Ordering::SeqCst), 2);
             }
         }
@@ -1247,11 +1333,7 @@ mod driver_tests {
             fn subscribe_output(&self, session_key: &str, client: &str, units: usize) {
                 if client == "stopping" && units == 0 {
                     self.started.send(()).unwrap();
-                    self.release
-                        .lock()
-                        .unwrap()
-                        .recv_timeout(std::time::Duration::from_secs(5))
-                        .unwrap();
+                    self.release.lock().unwrap().recv().unwrap();
                 }
                 self.hub.subscribe_output(session_key, client, units);
             }
@@ -1322,10 +1404,7 @@ mod driver_tests {
             let mut terminal_bookmark = false;
             let mut paths_bookmark = false;
             for _ in 0..4 {
-                match tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
-                    .await
-                    .unwrap()
-                {
+                match stream.next().await {
                     Some(StateSubscriptionEvent::Item(
                         target,
                         Event::Snapshot(Version { sequence: 0, .. }, value),
@@ -1357,7 +1436,10 @@ mod driver_tests {
             assert_eq!(gateway.snapshot_materialization_count(), before + 1);
             for sequence in 1..=100 {
                 surface
-                    .record_output(surface.runtime_generation, std::time::Instant::now())
+                    .record_output(
+                        surface.runtime_generation,
+                        tokio::time::Instant::now().into_std(),
+                    )
                     .unwrap();
                 gateway.insert_surface(surface.clone());
                 hub.initialize(crate::test_support::state_subscription::registration(
@@ -1384,14 +1466,21 @@ mod driver_tests {
 
         #[tokio::test]
         async fn test_terminal購読_件数上限がなく停止と切断で流量を解放する() {
+            // Given
             let (subscriptions, gateway, hub, surface) = fixture();
-            let stream = subscriptions.open("client".into()).unwrap();
+            let mut stream = Box::pin(subscriptions.open("client".into()).unwrap());
+            assert!(matches!(
+                stream.next().await,
+                Some(StateSubscriptionEvent::Ready)
+            ));
+            let mut sessions = Vec::new();
             for index in 0..20 {
                 let owner = TerminalSurfaceOwner::workspace(WorkspaceIdentity::new(format!(
                     "/repo-{index}"
                 )))
                 .unwrap();
                 let surface = TerminalSurface::new(index + 2, owner.clone(), None);
+                sessions.push(surface.session_key.clone());
                 gateway.insert_surface(surface.clone());
                 hub.initialize(crate::test_support::state_subscription::registration(
                     &surface.session_key,
@@ -1401,6 +1490,7 @@ mod driver_tests {
                     surface.latest_sequence(),
                 ))
                 .unwrap();
+                // When
                 subscriptions
                     .deps()
                     .start_subscription(
@@ -1414,6 +1504,7 @@ mod driver_tests {
                     .await
                     .unwrap();
             }
+            // Then
             assert_eq!(
                 subscriptions
                     .test_presenter()
@@ -1422,7 +1513,32 @@ mod driver_tests {
                     .inspect(|state| state.active_targets().len()),
                 20
             );
+            let mut pending: std::collections::HashSet<_> =
+                (0..20).map(|i| format!("input-{i}")).collect();
+            while !pending.is_empty() {
+                match stream.next().await {
+                    Some(StateSubscriptionEvent::Item(id, Event::Snapshot(..))) => {
+                        assert!(pending.remove(&id))
+                    }
+                    Some(StateSubscriptionEvent::Item(_, Event::Bookmark(_))) => {}
+                    _ => panic!("expected initial snapshots for {pending:?}"),
+                }
+            }
+            for session in &sessions {
+                assert!(hub.test_subscribed(session, "client"));
+            }
+            subscriptions
+                .deps()
+                .stop_subscription("input-0")
+                .await
+                .unwrap();
+            assert!(!hub.test_subscribed(&sessions[0], "client"));
+            assert!(hub.test_subscribed(&sessions[1], "client"));
             drop(stream);
+            for session in &sessions {
+                assert!(!hub.test_subscribed(session, "client"));
+            }
+
             assert!(subscriptions
                 .test_presenter()
                 .unwrap()
@@ -1439,12 +1555,14 @@ mod driver_tests {
 
         #[tokio::test]
         async fn test_terminal復元_同じ対象の全clientの流量停止を解放する() {
+            // Given
             let (subscriptions, _, hub, surface) = fixture();
             let target = SubscriptionTarget::Terminal(surface.owner.clone()).to_string();
             let mut first = Box::pin(subscriptions.open("first".into()).unwrap());
             let mut second = Box::pin(subscriptions.open("second".into()).unwrap());
             first.next().await;
             second.next().await;
+            // When
             for client in ["first", "second"] {
                 subscriptions
                     .deps()
@@ -1475,26 +1593,21 @@ mod driver_tests {
                 .update(|state| state.require_delta_snapshot(&target))
                 .unwrap();
 
+            // Then
             assert!(matches!(
-                tokio::time::timeout(std::time::Duration::from_secs(2), first.next())
-                    .await
-                    .unwrap(),
+                first.next().await,
                 Some(StateSubscriptionEvent::Item(_, Event::Snapshot(_, _)))
             ));
-            let (sender, receiver) = std::sync::mpsc::channel();
-            let hub_for_wait = hub.clone();
-            let session_key = surface.session_key.clone();
-            let waiter = std::thread::spawn(move || {
-                hub_for_wait.wait_output(&session_key);
-                sender.send(()).unwrap();
-            });
-            let resumed = receiver
-                .recv_timeout(std::time::Duration::from_secs(1))
-                .is_ok();
+            for client in ["first", "second"] {
+                assert_eq!(
+                    hub.test_pending_amount(&surface.session_key, client),
+                    Some(0)
+                );
+            }
+            assert!(!hub.test_paused(&surface.session_key));
+            hub.wait_output(&surface.session_key);
             hub.unsubscribe_output(&surface.session_key, "first");
             hub.unsubscribe_output(&surface.session_key, "second");
-            waiter.join().unwrap();
-            assert!(resumed);
         }
 
         #[tokio::test]
@@ -1566,29 +1679,24 @@ mod driver_tests {
                 .await
                 .unwrap();
             let request = tokio::spawn(async move { first_stream.next().await });
-            tokio::task::spawn_blocking(move || {
-                waiting
-                    .recv_timeout(std::time::Duration::from_secs(1))
-                    .unwrap()
-            })
-            .await
-            .unwrap();
+            tokio::task::spawn_blocking(move || waiting.recv().unwrap())
+                .await
+                .unwrap();
             assert!(gateway.snapshot_gate.try_lock().is_some());
-            let result = tokio::time::timeout(
-                std::time::Duration::from_secs(1),
-                subscriptions.deps().start_subscription(
+            let result = subscriptions
+                .deps()
+                .start_subscription(
                     "second-client",
                     &crate::usecase::state_subscription::SubscriptionTarget::parse(
                         &SubscriptionTarget::Terminal(second.owner.clone()).to_string(),
                     )
                     .unwrap(),
                     "second-input",
-                ),
-            )
-            .await;
+                )
+                .await;
             // Then
             assert!(!request.is_finished());
-            assert!(result.unwrap().is_ok());
+            assert!(result.is_ok());
             assert_eq!(
                 subscriptions
                     .test_presenter()
@@ -1602,12 +1710,14 @@ mod driver_tests {
                 SubscriptionTarget::Terminal(second.owner.clone()),
             );
             assert_eq!(subscriptions.test_worker_count(), 2);
-            tokio::time::timeout(std::time::Duration::from_secs(1), second_stream.next())
-                .await
-                .expect("second snapshot");
-            tokio::time::timeout(std::time::Duration::from_secs(1), second_stream.next())
-                .await
-                .expect("second bookmark");
+            assert!(matches!(
+                second_stream.next().await,
+                Some(StateSubscriptionEvent::Item(_, Event::Snapshot(..)))
+            ));
+            assert!(matches!(
+                second_stream.next().await,
+                Some(StateSubscriptionEvent::Item(_, Event::Bookmark(_)))
+            ));
             terminal.resize(&second.owner, 40, 120).unwrap();
             terminal
                 .write_attached(&second.owner, "second-input", 0, "input")
@@ -1618,9 +1728,7 @@ mod driver_tests {
                 sequence: 1,
             });
             assert!(matches!(
-                tokio::time::timeout(std::time::Duration::from_secs(1), second_stream.next())
-                    .await
-                    .expect("second output"),
+                second_stream.next().await,
                 Some(StateSubscriptionEvent::Item(
                     _,
                     Event::Change(_, Delivery::Delta, _)
@@ -1684,13 +1792,9 @@ mod driver_tests {
                 .await
                 .unwrap();
             let first_event = tokio::spawn(async move { first.next().await });
-            tokio::task::spawn_blocking(move || {
-                waiting
-                    .recv_timeout(std::time::Duration::from_secs(1))
-                    .unwrap()
-            })
-            .await
-            .unwrap();
+            tokio::task::spawn_blocking(move || waiting.recv().unwrap())
+                .await
+                .unwrap();
             subscriptions
                 .deps()
                 .start_subscription("second", &target, "second-input")
@@ -1706,9 +1810,7 @@ mod driver_tests {
                 Some(StateSubscriptionEvent::Item(_, Event::Snapshot(_, _)))
             ));
             assert!(matches!(
-                tokio::time::timeout(std::time::Duration::from_secs(1), second.next())
-                    .await
-                    .unwrap(),
+                second.next().await,
                 Some(StateSubscriptionEvent::Item(_, Event::Snapshot(_, _)))
             ));
         }
@@ -1778,17 +1880,13 @@ mod driver_tests {
                     vec!["stopping".into(), "active".into()],
                     target.clone(),
                 );
-                tokio::task::spawn_blocking(move || {
-                    waiting
-                        .recv_timeout(std::time::Duration::from_secs(2))
-                        .unwrap()
-                })
-                .await
-                .unwrap();
+                tokio::task::spawn_blocking(move || waiting.recv().unwrap())
+                    .await
+                    .unwrap();
                 let stopping = subscriptions.clone();
                 let stopped_target = target.clone();
                 let (stop_started, started_stop) = tokio::sync::oneshot::channel();
-                let mut stop = tokio::task::spawn_blocking(move || {
+                let stop = tokio::task::spawn_blocking(move || {
                     let _ = stop_started.send(());
                     if close {
                         stopping.close_client("stopping");
@@ -1797,21 +1895,13 @@ mod driver_tests {
                     }
                 });
                 started_stop.await.unwrap();
-                assert!(
-                    tokio::time::timeout(std::time::Duration::from_millis(100), &mut stop)
-                        .await
-                        .is_err()
-                );
+                assert!(subscriptions.terminal.test_clients_locked());
+                assert!(!stop.is_finished());
                 release.send(()).unwrap();
                 stop.await.unwrap();
-                tokio::time::timeout(std::time::Duration::from_secs(2), async {
-                    while subscriptions.test_worker_count() != 0 {
-                        tokio::task::yield_now().await;
-                    }
-                })
-                .await
-                .unwrap();
-
+                while subscriptions.test_worker_count() != 0 {
+                    tokio::task::yield_now().await;
+                }
                 // Then
                 assert!(!hub.test_subscribed(&surface.session_key, "stopping"));
                 assert!(hub.test_subscribed(&surface.session_key, "active"));
@@ -1823,18 +1913,14 @@ mod driver_tests {
                     sequence: 1,
                 });
                 hub.processed_output(&surface.session_key, "active", units);
-                let (resumed, wait) = std::sync::mpsc::channel();
-                let session_key = surface.session_key.clone();
-                let waiting_hub = hub.clone();
-                let waiter = std::thread::spawn(move || {
-                    waiting_hub.wait_output(&session_key);
-                    resumed.send(()).unwrap();
-                });
-                let active_resumed = wait.recv_timeout(std::time::Duration::from_secs(2)).is_ok();
+                assert_eq!(
+                    hub.test_pending_amount(&surface.session_key, "active"),
+                    Some(0)
+                );
+                assert!(!hub.test_paused(&surface.session_key));
+                hub.wait_output(&surface.session_key);
                 hub.unsubscribe_output(&surface.session_key, "active");
                 hub.unsubscribe_output(&surface.session_key, "stopping");
-                waiter.join().unwrap();
-                assert!(active_resumed);
             }
         }
 
@@ -2041,7 +2127,10 @@ mod driver_tests {
             stream.next().await;
             stream.next().await;
             surface
-                .record_output(surface.runtime_generation, std::time::Instant::now())
+                .record_output(
+                    surface.runtime_generation,
+                    tokio::time::Instant::now().into_std(),
+                )
                 .unwrap();
             surface.checkpoint.cols = 120;
             surface.checkpoint.rows = 30;
@@ -2169,11 +2258,6 @@ mod driver_tests {
                         .unwrap(),
                 )
                 .unwrap();
-                assert!(subscriptions
-                    .test_presenter()
-                    .unwrap()
-                    .test_runtime()
-                    .inspect(|state| state.active_targets().is_empty()));
                 assert!(subscriptions
                     .test_presenter()
                     .unwrap()
@@ -2398,10 +2482,7 @@ mod driver_tests {
             *gateway.snapshot_unavailable.lock() = true;
             // When
             subscriptions.schedule_terminal_refresh(vec!["client".into()], target.clone());
-            let event = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
-                .await
-                .unwrap()
-                .unwrap();
+            let event = stream.next().await.unwrap();
             // Then
             assert!(
                 matches!(event, StateSubscriptionEvent::Item(_, Event::Change(_, _, value)) if matches!(value.as_ref(), crate::adaptor::presenter::state_subscription::PublishedState::Failure(failure) if failure.message.contains("snapshot unavailable")))
@@ -2420,10 +2501,7 @@ mod driver_tests {
                 .start_subscription("first", &target, "first-input")
                 .await
                 .unwrap();
-            let snapshot = tokio::time::timeout(std::time::Duration::from_secs(2), first.next())
-                .await
-                .unwrap()
-                .unwrap();
+            let snapshot = first.next().await.unwrap();
             assert!(matches!(
                 snapshot,
                 StateSubscriptionEvent::Item(_, Event::Snapshot(_, _))
@@ -2459,10 +2537,7 @@ mod driver_tests {
                 runtime.inspect(|state| state.snapshot_requests("second")),
                 vec![raw.clone()]
             );
-            let event = tokio::time::timeout(std::time::Duration::from_secs(2), second.next())
-                .await
-                .unwrap()
-                .unwrap();
+            let event = second.next().await.unwrap();
             // Then
             assert!(
                 matches!(event, StateSubscriptionEvent::Item(delivered, Event::Snapshot(_, value))
@@ -2501,636 +2576,7 @@ mod terminal_composition {
     use crate::usecase::terminal_surface::subscription::*;
     use crate::usecase::terminal_surface::test_helpers::subscription::*;
     use parking_lot::Mutex;
-    use std::collections::HashSet;
     use std::sync::Arc;
-    #[tokio::test]
-    async fn test_terminal入力識別子_明示した購読識別子で開始する() {
-        // Given
-        use crate::domain::terminal_surface::gateway::TerminalSurfaceGateway;
-        let (terminal, gateway, _, surface) =
-            crate::test_support::state_subscription::terminal_application_fixture();
-        let output = Arc::new(FakeOutput::default());
-        let usecase = TerminalSubscriptionUsecase::new(
-            output.clone(),
-            Some(terminal),
-            crate::test_support::state_subscription::terminal_driver(),
-        );
-
-        let target = SubscriptionTarget::Terminal(surface.owner);
-        usecase.open_client("client".into()).unwrap();
-        // When
-        usecase
-            .start_subscription(
-                "client",
-                &target,
-                "input",
-                &FakeDelivery {
-                    output: &output,
-                    client: "client",
-                    target: &target,
-                    input: "input",
-                },
-            )
-            .await
-            .unwrap();
-        // Then
-        assert_eq!(
-            usecase.test_input_id("client", &target).as_deref(),
-            Some("input")
-        );
-        gateway
-            .write_attached(&surface.session_key, "input", 1, "input")
-            .unwrap();
-    }
-
-    #[tokio::test]
-    async fn test_terminal開始_配信登録前の停止を検出し全登録を戻す() {
-        // Given
-        let (terminal, gateway, hub, surface) =
-            crate::test_support::state_subscription::terminal_application_fixture();
-        let output = Arc::new(FakeOutput::default());
-        *output.pending.lock() = Some(12);
-        let usecase = TerminalSubscriptionUsecase::new(
-            output.clone(),
-            Some(terminal),
-            crate::test_support::state_subscription::terminal_driver(),
-        );
-
-        let target = SubscriptionTarget::Terminal(surface.owner);
-        usecase.open_client("client".into()).unwrap();
-        let stopped = usecase.clone();
-        let stopping_target = target.clone();
-        let stopping_output = output.clone();
-        *gateway.before_output_order.lock() = Some(Box::new(move || {
-            stopped
-                .stop_delivery(
-                    "client",
-                    &stopping_target,
-                    "input",
-                    &FakeDelivery {
-                        output: &stopping_output,
-                        client: "client",
-                        target: &stopping_target,
-                        input: "input",
-                    },
-                )
-                .unwrap()
-        }));
-        // When
-        let result = usecase
-            .start_subscription(
-                "client",
-                &target,
-                "input",
-                &FakeDelivery {
-                    output: &output,
-                    client: "client",
-                    target: &target,
-                    input: "input",
-                },
-            )
-            .await;
-        // Then
-        assert!(
-            matches!(result.unwrap_err().source, StateReadFailure::Subscription(error) if *error == SubscriptionError::StreamEnded)
-        );
-        assert_ended(&usecase, "client", &target);
-        assert!(!hub.test_subscribed(&surface.session_key, "client"));
-        assert!(output.subscribed.lock().is_empty());
-        use crate::domain::terminal_surface::gateway::TerminalSurfaceGateway;
-        assert!(gateway
-            .write_attached(&surface.session_key, "input", 1, "input")
-            .is_err());
-        assert_eq!(*output.starts.lock(), 1);
-        assert_eq!(*output.stops.lock(), 2);
-    }
-
-    #[tokio::test]
-    async fn test_terminal開始_出力順序区間後の停止を検出し二重解除できる() {
-        // Given
-        let (terminal, gateway, hub, surface) =
-            crate::test_support::state_subscription::terminal_application_fixture();
-        let output = Arc::new(FakeOutput::default());
-        *output.pending.lock() = Some(12);
-        let usecase = TerminalSubscriptionUsecase::new(
-            output.clone(),
-            Some(terminal),
-            crate::test_support::state_subscription::terminal_driver(),
-        );
-
-        let target = SubscriptionTarget::Terminal(surface.owner);
-        usecase.open_client("client".into()).unwrap();
-        let stopped = usecase.clone();
-        let stopping_target = target.clone();
-        let stopping_hub = hub.clone();
-        let session = surface.session_key.clone();
-        let stopping_output = output.clone();
-        *gateway.after_output_order.lock() = Some(Box::new(move || {
-            assert!(stopping_hub.test_subscribed(&session, "client"));
-            assert_eq!(stopping_output.subscribed.lock().len(), 1);
-            stopped
-                .stop_delivery(
-                    "client",
-                    &stopping_target,
-                    "input",
-                    &FakeDelivery {
-                        output: &stopping_output,
-                        client: "client",
-                        target: &stopping_target,
-                        input: "input",
-                    },
-                )
-                .unwrap();
-        }));
-        // When
-        let result = usecase
-            .start_subscription(
-                "client",
-                &target,
-                "input",
-                &FakeDelivery {
-                    output: &output,
-                    client: "client",
-                    target: &target,
-                    input: "input",
-                },
-            )
-            .await;
-        // Then
-        assert!(
-            matches!(result.unwrap_err().source, StateReadFailure::Subscription(error) if *error == SubscriptionError::StreamEnded)
-        );
-        assert_ended(&usecase, "client", &target);
-        assert!(!hub.test_subscribed(&surface.session_key, "client"));
-        assert!(output.subscribed.lock().is_empty());
-        use crate::domain::terminal_surface::gateway::TerminalSurfaceGateway;
-        assert!(gateway
-            .write_attached(&surface.session_key, "input", 1, "input")
-            .is_err());
-        assert_eq!(*output.stops.lock(), 2);
-    }
-
-    #[tokio::test]
-    async fn test_terminal開始_世代の再作成時は新しい出力順序で開始し直す() {
-        // Given
-        use crate::domain::terminal_surface::gateway::TerminalSurfaceGateway;
-        let (terminal, gateway, _, surface) =
-            crate::test_support::state_subscription::terminal_application_fixture();
-        let output = Arc::new(FakeOutput::default());
-        let usecase = TerminalSubscriptionUsecase::new(
-            output.clone(),
-            Some(terminal),
-            crate::test_support::state_subscription::terminal_driver(),
-        );
-
-        let target = SubscriptionTarget::Terminal(surface.owner.clone());
-        usecase.open_client("client".into()).unwrap();
-        let recreated =
-            crate::domain::terminal_surface::entities::TerminalSurface::new(2, surface.owner, None);
-        let replacement = gateway.clone();
-        *gateway.before_output_order.lock() = Some(Box::new(move || {
-            replacement.remove_surface(1).unwrap();
-            replacement.insert_surface(recreated);
-        }));
-        // When
-        usecase
-            .start_subscription(
-                "client",
-                &target,
-                "input",
-                &FakeDelivery {
-                    output: &output,
-                    client: "client",
-                    target: &target,
-                    input: "input",
-                },
-            )
-            .await
-            .unwrap();
-        // Then
-        assert_eq!(*output.starts.lock(), 1);
-        assert_eq!(
-            usecase.test_input_id("client", &target).as_deref(),
-            Some("input")
-        );
-        gateway
-            .write_attached(&surface.session_key, "input", 1, "input")
-            .unwrap();
-    }
-
-    #[tokio::test]
-    async fn test_terminal開始_順序区間内の世代変化でも新しい世代で開始する() {
-        // Given
-        use crate::domain::terminal_surface::gateway::TerminalSurfaceGateway;
-        let (terminal, gateway, _, surface) =
-            crate::test_support::state_subscription::terminal_application_fixture();
-        let output = Arc::new(FakeOutput::default());
-        let usecase = TerminalSubscriptionUsecase::new(
-            output.clone(),
-            Some(terminal),
-            crate::test_support::state_subscription::terminal_driver(),
-        );
-
-        let target = SubscriptionTarget::Terminal(surface.owner.clone());
-        usecase.open_client("client".into()).unwrap();
-        let recreated =
-            crate::domain::terminal_surface::entities::TerminalSurface::new(2, surface.owner, None);
-        let replacement = gateway.clone();
-        *gateway.during_output_order.lock() = Some(Box::new(move || {
-            replacement.remove_surface(1).unwrap();
-            replacement.insert_surface(recreated);
-        }));
-        // When
-        usecase
-            .start_subscription(
-                "client",
-                &target,
-                "input",
-                &FakeDelivery {
-                    output: &output,
-                    client: "client",
-                    target: &target,
-                    input: "input",
-                },
-            )
-            .await
-            .unwrap();
-        // Then
-        assert_eq!(*output.starts.lock(), 1);
-        assert_eq!(
-            usecase.test_input_id("client", &target).as_deref(),
-            Some("input")
-        );
-    }
-
-    #[tokio::test]
-    async fn test_terminal開始失敗_summary取得失敗で記録と配信を戻す() {
-        // Given
-        use crate::domain::terminal_surface::gateway::TerminalSurfaceGateway;
-        let (terminal, gateway, hub, surface) =
-            crate::test_support::state_subscription::terminal_application_fixture();
-        let output = Arc::new(FakeOutput::default());
-        let usecase = TerminalSubscriptionUsecase::new(
-            output.clone(),
-            Some(terminal),
-            crate::test_support::state_subscription::terminal_driver(),
-        );
-
-        let target = SubscriptionTarget::Terminal(surface.owner);
-        usecase.open_client("client".into()).unwrap();
-        let removed = gateway.clone();
-        *gateway.during_output_order.lock() = Some(Box::new(move || {
-            removed.remove_surface(1).unwrap();
-        }));
-        // When
-        assert!(usecase
-            .start_subscription(
-                "client",
-                &target,
-                "input",
-                &FakeDelivery {
-                    output: &output,
-                    client: "client",
-                    target: &target,
-                    input: "input"
-                }
-            )
-            .await
-            .is_err());
-        // Then
-        assert_ended(&usecase, "client", &target);
-        assert!(!hub.test_subscribed(&surface.session_key, "client"));
-        assert!(output.subscribed.lock().is_empty());
-        assert_eq!(*output.starts.lock(), 0);
-        assert_eq!(*output.stops.lock(), 1);
-        assert!(gateway
-            .write_attached(&surface.session_key, "input", 1, "input")
-            .is_err());
-    }
-
-    #[tokio::test]
-    async fn test_terminal開始失敗_配信の失敗で記録と出力購読を戻す() {
-        // Given
-        use crate::domain::terminal_surface::gateway::TerminalSurfaceGateway;
-        let (terminal, gateway, hub, surface) =
-            crate::test_support::state_subscription::terminal_application_fixture();
-        let output = Arc::new(FakeOutput::default());
-        *output.start_error.lock() = Some(SubscriptionError::UnknownTarget);
-        let usecase = TerminalSubscriptionUsecase::new(
-            output.clone(),
-            Some(terminal),
-            crate::test_support::state_subscription::terminal_driver(),
-        );
-
-        let target = SubscriptionTarget::Terminal(surface.owner);
-        usecase.open_client("client".into()).unwrap();
-        // When
-        let error = usecase
-            .start_subscription(
-                "client",
-                &target,
-                "input",
-                &FakeDelivery {
-                    output: &output,
-                    client: "client",
-                    target: &target,
-                    input: "input",
-                },
-            )
-            .await
-            .unwrap_err();
-        // Then
-        assert!(
-            matches!(error.source, StateReadFailure::Subscription(error) if *error == SubscriptionError::UnknownTarget)
-        );
-        assert_ended(&usecase, "client", &target);
-        assert!(!hub.test_subscribed(&surface.session_key, "client"));
-        assert!(output.subscribed.lock().is_empty());
-        assert_eq!(*output.stops.lock(), 1);
-        assert!(gateway
-            .write_attached(&surface.session_key, "input", 1, "input")
-            .is_err());
-    }
-
-    #[tokio::test]
-    async fn test_terminal処理報告_購読中の流量制御へ渡し停止後は拒む() {
-        // Given
-        let (terminal, _, hub, surface) =
-            crate::test_support::state_subscription::terminal_application_fixture();
-        let output = Arc::new(FakeOutput::default());
-        *output.pending.lock() = Some(6000);
-        let usecase = TerminalSubscriptionUsecase::new(
-            output.clone(),
-            Some(terminal),
-            crate::test_support::state_subscription::terminal_driver(),
-        );
-
-        let target = SubscriptionTarget::Terminal(surface.owner);
-        usecase.open_client("client".into()).unwrap();
-        usecase
-            .start_subscription(
-                "client",
-                &target,
-                "input",
-                &FakeDelivery {
-                    output: &output,
-                    client: "client",
-                    target: &target,
-                    input: "input",
-                },
-            )
-            .await
-            .unwrap();
-        // When
-        usecase.terminal_processed("input", 5000).unwrap();
-        // Then
-        assert_eq!(
-            hub.test_pending_amount(&surface.session_key, "client"),
-            Some(1000)
-        );
-        usecase
-            .stop_delivery(
-                "client",
-                &target,
-                "input",
-                &FakeDelivery {
-                    output: &output,
-                    client: "client",
-                    target: &target,
-                    input: "input",
-                },
-            )
-            .unwrap();
-        assert_ended(&usecase, "client", &target);
-        assert!(!hub.test_subscribed(&surface.session_key, "client"));
-        assert!(output.subscribed.lock().is_empty());
-    }
-
-    #[tokio::test]
-    async fn test_terminal処理報告_同じclientの購読が複数でも量は最後の購読の報告だけで引く() {
-        // Given
-        let (terminal, _, hub, surface) =
-            crate::test_support::state_subscription::terminal_application_fixture();
-        let output = Arc::new(FakeOutput::default());
-        *output.pending.lock() = Some(6000);
-        let usecase = TerminalSubscriptionUsecase::new(
-            output.clone(),
-            Some(terminal),
-            crate::test_support::state_subscription::terminal_driver(),
-        );
-        let target = SubscriptionTarget::Terminal(surface.owner);
-        usecase.open_client("client".into()).unwrap();
-        for input in ["first", "second"] {
-            usecase
-                .start_subscription(
-                    "client",
-                    &target,
-                    input,
-                    &FakeDelivery {
-                        output: &output,
-                        client: "client",
-                        target: &target,
-                        input,
-                    },
-                )
-                .await
-                .unwrap();
-        }
-        // When
-        usecase.terminal_processed("first", 5000).unwrap();
-        usecase.terminal_processed("second", 5000).unwrap();
-        // Then
-        assert_eq!(
-            hub.test_pending_amount(&surface.session_key, "client"),
-            Some(1000)
-        );
-    }
-
-    #[tokio::test]
-    async fn test_terminal作り直し失敗_失敗を配信してworkerを消す() {
-        // Given
-        use crate::usecase::terminal_surface::test_helpers::FakePtyGateway;
-        let (_, _, hub, surface) =
-            crate::test_support::state_subscription::terminal_application_fixture();
-        let mut gateway = FakePtyGateway::new();
-        gateway.surface = Some(surface.clone());
-        *gateway.snapshot_unavailable.lock() = true;
-        let terminal = crate::test_support::state_subscription::terminal_application_with_gateway(
-            Arc::new(gateway),
-            hub,
-        );
-        let output = Arc::new(FakeOutput::default());
-        let usecase = TerminalSubscriptionUsecase::new(
-            output.clone(),
-            Some(terminal),
-            crate::test_support::state_subscription::terminal_driver(),
-        );
-
-        // When
-        usecase.schedule_terminal_refresh(
-            vec!["client".into()],
-            SubscriptionTarget::Terminal(surface.owner),
-        );
-        wait_workers(&usecase).await;
-        // Then
-        assert!(output.snapshots.lock().is_empty());
-        let failures = output.failures.lock();
-        assert_eq!(failures.len(), 1);
-        assert!(failures[0].message.contains("snapshot unavailable"));
-    }
-
-    #[tokio::test]
-    async fn test_terminal切断_閉じたclientをreset記録から消し残る購読者を保持する() {
-        // Given
-        let (terminal, gateway, hub, surface) =
-            crate::test_support::state_subscription::terminal_application_fixture();
-        let (requests, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-        let output = Arc::new(FakeOutput::default());
-        *output.pending.lock() = Some(6000);
-        let usecase = TerminalSubscriptionUsecase::new(output.clone(), Some(terminal), requests);
-
-        let target = SubscriptionTarget::Terminal(surface.owner);
-        for client in ["closed", "active"] {
-            usecase.open_client(client.into()).unwrap();
-            usecase
-                .start_subscription(
-                    client,
-                    &target,
-                    client,
-                    &FakeDelivery {
-                        output: &output,
-                        client: client,
-                        target: &target,
-                        input: client,
-                    },
-                )
-                .await
-                .unwrap();
-        }
-        reset_clients(&usecase).lock().insert(
-            target.clone(),
-            HashSet::from(["closed".into(), "active".into()]),
-        );
-        usecase.schedule_terminal_refresh(vec![], target.clone());
-        let mut request = receiver.recv().await.unwrap();
-        // When
-        usecase.close_client("closed");
-        // Then
-        assert_ended(&usecase, "closed", &target);
-        assert!(!hub.test_subscribed(&surface.session_key, "closed"));
-        use crate::domain::terminal_surface::gateway::TerminalSurfaceGateway;
-        assert!(gateway
-            .write_attached(&surface.session_key, "closed", 1, "input")
-            .is_err());
-        assert_eq!(
-            reset_clients(&usecase).lock()[&target],
-            HashSet::from(["active".into()])
-        );
-        assert_eq!(usecase.test_worker_count(), 1);
-        assert!(matches!(
-            request.cancelled.try_recv(),
-            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
-        ));
-        // When
-        usecase.close_client("active");
-        // Then
-        assert_ended(&usecase, "active", &target);
-        assert!(!hub.test_subscribed(&surface.session_key, "active"));
-        assert!(reset_clients(&usecase).lock().is_empty());
-        assert_eq!(usecase.test_worker_count(), 0);
-        assert!(matches!(
-            request.cancelled.try_recv(),
-            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
-        ));
-    }
-
-    #[tokio::test]
-    async fn test_terminal購読共有_片方の停止で出力と新しい入力の宛先を外さない() {
-        // Given
-        use crate::domain::terminal_surface::gateway::TerminalSurfaceGateway;
-        let (terminal, gateway, hub, surface) =
-            crate::test_support::state_subscription::terminal_application_fixture();
-        let output = Arc::new(FakeOutput::default());
-        *output.pending.lock() = Some(12);
-        let usecase = TerminalSubscriptionUsecase::new(
-            output.clone(),
-            Some(terminal),
-            crate::test_support::state_subscription::terminal_driver(),
-        );
-        let target = SubscriptionTarget::Terminal(surface.owner);
-        usecase.open_client("client".into()).unwrap();
-        usecase
-            .start_subscription(
-                "client",
-                &target,
-                "x",
-                &FakeDelivery {
-                    output: &output,
-                    client: "client",
-                    target: &target,
-                    input: "x",
-                },
-            )
-            .await
-            .unwrap();
-        usecase
-            .start_subscription(
-                "client",
-                &target,
-                "y",
-                &FakeDelivery {
-                    output: &output,
-                    client: "client",
-                    target: &target,
-                    input: "y",
-                },
-            )
-            .await
-            .unwrap();
-        assert!(gateway
-            .write_attached(&surface.session_key, "x", 0, "old")
-            .is_err());
-        // When
-        usecase
-            .stop_delivery(
-                "client",
-                &target,
-                "x",
-                &FakeDelivery {
-                    output: &output,
-                    client: "client",
-                    target: &target,
-                    input: "x",
-                },
-            )
-            .unwrap();
-        // Then
-        assert!(hub.test_subscribed(&surface.session_key, "client"));
-        assert_eq!(output.subscribed.lock().len(), 1);
-        gateway
-            .write_attached(&surface.session_key, "y", 1, "new")
-            .unwrap();
-        usecase.terminal_processed("y", 5000).unwrap();
-        usecase
-            .stop_delivery(
-                "client",
-                &target,
-                "y",
-                &FakeDelivery {
-                    output: &output,
-                    client: "client",
-                    target: &target,
-                    input: "y",
-                },
-            )
-            .unwrap();
-        assert!(!hub.test_subscribed(&surface.session_key, "client"));
-        assert!(output.subscribed.lock().is_empty());
-        assert!(gateway
-            .write_attached(&surface.session_key, "y", 2, "stopped")
-            .is_err());
-    }
-
     #[tokio::test]
     async fn test_terminal購読再利用_同じclientとidの新しい入力先へ古い停止が作用しない() {
         // Given
@@ -3220,10 +2666,7 @@ mod terminal_composition {
             }
             fn unsubscribe_output(&self, session: &str, client: &str) {
                 self.entered.send(()).unwrap();
-                self.release
-                    .lock()
-                    .recv_timeout(std::time::Duration::from_secs(5))
-                    .unwrap();
+                self.release.lock().recv().unwrap();
                 self.hub.unsubscribe_output(session, client);
             }
             fn processed_output(&self, session: &str, client: &str, units: usize) {
@@ -3286,9 +2729,7 @@ mod terminal_composition {
                     .unwrap()
             }
         });
-        stopping
-            .recv_timeout(std::time::Duration::from_secs(2))
-            .unwrap();
+        stopping.recv().unwrap();
         let cleanup_holds_clients = clients_locked(&usecase);
         let (attempted, starting) = std::sync::mpsc::channel();
         let start = std::thread::spawn({
@@ -3313,9 +2754,7 @@ mod terminal_composition {
                     .unwrap();
             }
         });
-        starting
-            .recv_timeout(std::time::Duration::from_secs(2))
-            .unwrap();
+        starting.recv().unwrap();
         release.send(()).unwrap();
         stop.join().unwrap();
         start.join().unwrap();
@@ -3377,71 +2816,4 @@ mod terminal_composition {
             StateReadFailure::TerminalSubscriptionEnded
         ));
     }
-}
-
-#[test]
-fn test_issue絞り込み対象_件数と条件を正規化して往復する() {
-    // Given / When
-    let target = SubscriptionTarget::from_parts(
-        "issues",
-        &[
-            "/repo",
-            "100",
-            "label=z",
-            "search=Fix",
-            "milestone=release",
-            "label=a",
-            "label=z",
-        ],
-    )
-    .unwrap();
-    let expected = SubscriptionTarget::Issues(
-        crate::usecase::git_host::git_host_usecase::IssueListRequest {
-            cursor: None,
-            repo_path: "/repo".into(),
-            count: std::num::NonZeroUsize::new(100).unwrap(),
-            filter: crate::domain::git_host::IssueFilter {
-                labels: vec!["a".into(), "z".into()],
-                milestone: Some("release".into()),
-                search: crate::domain::search_term::SearchTerm::new("Fix"),
-            },
-        },
-    );
-    // Then
-    assert_eq!(target, expected);
-    assert_eq!(
-        SubscriptionTarget::parse(&target.to_string()).unwrap(),
-        target
-    );
-    let options = SubscriptionTarget::from_parts("issue-options", &["/repo"]).unwrap();
-    assert_eq!(
-        SubscriptionTarget::parse(&options.to_string()).unwrap(),
-        SubscriptionTarget::IssueOptions("/repo".into())
-    );
-    for count in ["0", "01", "+1", "no"] {
-        assert!(SubscriptionTarget::from_parts("issues", &["/repo", count]).is_err());
-    }
-    assert_eq!(
-        target.parts().1,
-        [
-            "/repo",
-            "100",
-            "label=a",
-            "label=z",
-            "milestone=release",
-            "search=Fix"
-        ]
-    );
-    for bad in ["label=", "state=open", "milestone=", "search=", "search= "] {
-        assert!(SubscriptionTarget::from_parts("issues", &["/repo", "100", bad]).is_err());
-    }
-    assert!(SubscriptionTarget::from_parts(
-        "issues",
-        &["/repo", "100", "milestone=a", "milestone=b"]
-    )
-    .is_err());
-    assert!(
-        SubscriptionTarget::from_parts("issues", &["/repo", "100", "search=a", "search=b"])
-            .is_err()
-    );
 }

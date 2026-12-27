@@ -1,32 +1,24 @@
 use std::ffi::OsStr;
 use std::io::Write;
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::sync::mpsc;
 
 use portable_pty::CommandBuilder;
 
-use super::{configure_terminal_environment, NativePtyResizer, NativePtyRuntime, NativePtySystem};
+use super::{configure_terminal_environment, NativePtyResizer, NativePtyRuntime};
 
 struct BlockingWriter {
-    started: Arc<(Mutex<bool>, Condvar)>,
-    release: Arc<(Mutex<bool>, Condvar)>,
-    written: Arc<(Mutex<Vec<u8>>, Condvar)>,
+    started: Option<mpsc::Sender<()>>,
+    release: mpsc::Receiver<()>,
+    written: mpsc::Sender<Vec<u8>>,
 }
 
 impl Write for BlockingWriter {
     fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
-        let (started, changed) = &*self.started;
-        *started.lock().unwrap() = true;
-        changed.notify_all();
-
-        let (released, changed) = &*self.release;
-        let _guard = changed
-            .wait_while(released.lock().unwrap(), |released| !*released)
-            .unwrap();
-
-        let (written, changed) = &*self.written;
-        written.lock().unwrap().extend_from_slice(buffer);
-        changed.notify_all();
+        if let Some(started) = self.started.take() {
+            started.send(()).unwrap();
+            self.release.recv().unwrap();
+        }
+        self.written.send(buffer.to_vec()).unwrap();
         Ok(buffer.len())
     }
 
@@ -61,11 +53,6 @@ impl NativePtyResizer for NoopResizer {
 }
 
 #[test]
-fn test_実pty基盤_プロセスを起動せず構築できる() {
-    let _system = NativePtySystem;
-}
-
-#[test]
 fn test_実pty基盤_provider_tuiから親processの色抑止環境を除去する() {
     let mut command = CommandBuilder::new("provider");
     command.env("NO_COLOR", "1");
@@ -92,56 +79,33 @@ fn test_実pty基盤_通常terminalでは利用者の色抑止環境を維持す
 
 #[test]
 fn test_実pty基盤_入力はwriter完了を待たず順序キューへ受け付ける() {
-    let started = Arc::new((Mutex::new(false), Condvar::new()));
-    let release = Arc::new((Mutex::new(false), Condvar::new()));
-    let written = Arc::new((Mutex::new(Vec::new()), Condvar::new()));
+    // Given
+    let (started, blocked) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    let (written, captured) = mpsc::channel();
     let runtime = NativePtyRuntime::from_parts(
         Box::new(BlockingWriter {
-            started: Arc::clone(&started),
-            release: Arc::clone(&release),
-            written: Arc::clone(&written),
+            started: Some(started),
+            release: resume,
+            written,
         }),
         Box::new(NoopKiller),
         Box::new(NoopResizer),
     );
+    runtime.write(b"first").unwrap();
+    blocked.recv().unwrap();
 
-    let first = std::thread::spawn({
-        let runtime = runtime.clone();
-        move || runtime.write(b"first")
-    });
-    let (has_started, changed) = &*started;
-    let guard = changed
-        .wait_while(has_started.lock().unwrap(), |has_started| !*has_started)
-        .unwrap();
-    drop(guard);
+    // When
+    let second = runtime.write(b"second");
+    release.send(()).unwrap();
+    drop(runtime);
 
-    let (completed_tx, completed_rx) = std::sync::mpsc::channel();
-    let second = std::thread::spawn(move || {
-        completed_tx.send(runtime.write(b"second")).unwrap();
-    });
-    let second_completed_while_writer_blocked = completed_rx
-        .recv_timeout(Duration::from_millis(100))
-        .is_ok();
-
-    let (released, changed) = &*release;
-    *released.lock().unwrap() = true;
-    changed.notify_all();
-    first.join().unwrap().unwrap();
-    second.join().unwrap();
-
-    let (captured, changed) = &*written;
-    let captured = changed
-        .wait_timeout_while(
-            captured.lock().unwrap(),
-            Duration::from_secs(1),
-            |captured| captured.len() < b"firstsecond".len(),
-        )
-        .unwrap()
-        .0
-        .clone();
-
-    assert!(second_completed_while_writer_blocked);
-    assert_eq!(captured, b"firstsecond");
+    // Then
+    second.expect("second write accepted");
+    assert_eq!(
+        captured.into_iter().flatten().collect::<Vec<_>>(),
+        b"firstsecond"
+    );
 }
 
 #[test]

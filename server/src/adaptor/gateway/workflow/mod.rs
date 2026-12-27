@@ -23,8 +23,6 @@ pub(crate) mod node_process;
 pub(crate) mod runtime_command_gateway;
 
 pub(crate) mod schema;
-#[cfg(test)]
-mod schema_contract_tests;
 pub(crate) mod secret_source;
 pub(crate) mod span_map;
 pub(crate) mod startup_repository;

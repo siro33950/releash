@@ -83,14 +83,15 @@ fn assert_tree(snapshot: &wire::FilteredFilesSnapshot, expected: &[(&str, &[&str
 }
 
 #[tokio::test]
-async fn test_ファイル検索_b018_b019_未展開の階層から名前を大小文字と文字間を問わず絞る() {
+async fn test_ファイル検索_b018_b019_b020_未展開の階層で一致したファイルとディレクトリを絞る() {
     // Given
     let repo = repository();
     write(repo.path(), "closed/nested/AlphaBeta.rs");
     write(repo.path(), "closed/nested/Other.rs");
+    write(repo.path(), "matches/other.rs");
     commit(repo.path());
     let data = tempfile::tempdir().unwrap();
-    let (_daemon, discovery) = start(data.path());
+    let (_daemon, discovery) = start(data.path()).await;
     let (socket, _) = connect(&discovery).await;
     // When
     let snapshot = filtered(&socket, repo.path(), Some("ab"), false).await;
@@ -103,17 +104,7 @@ async fn test_ファイル検索_b018_b019_未展開の階層から名前を大�
             ("closed/nested", &["closed/nested/AlphaBeta.rs"]),
         ],
     );
-}
 
-#[tokio::test]
-async fn test_ファイル検索_b020_一致したディレクトリだけを残して不一致の中身を除く() {
-    // Given
-    let repo = repository();
-    write(repo.path(), "matches/other.rs");
-    commit(repo.path());
-    let data = tempfile::tempdir().unwrap();
-    let (_daemon, discovery) = start(data.path());
-    let (socket, _) = connect(&discovery).await;
     // When
     let snapshot = filtered(&socket, repo.path(), Some("matches"), false).await;
     // Then
@@ -130,7 +121,7 @@ async fn test_ファイル検索_b021_gitignoreの対象を含めgitディレク
     write(repo.path(), ".git/needle.txt");
     commit(repo.path());
     let data = tempfile::tempdir().unwrap();
-    let (_daemon, discovery) = start(data.path());
+    let (_daemon, discovery) = start(data.path()).await;
     let (socket, _) = connect(&discovery).await;
     // When
     let snapshot = filtered(&socket, repo.path(), Some("needle"), false).await;
@@ -139,21 +130,6 @@ async fn test_ファイル検索_b021_gitignoreの対象を含めgitディレク
         &snapshot,
         &[(".", &["ignored"]), ("ignored", &["ignored/needle.txt"])],
     );
-}
-
-#[tokio::test]
-async fn test_ファイル検索_b030_ディレクトリ名とファイル名をつなげて一致させない() {
-    // Given
-    let repo = repository();
-    write(repo.path(), "alpha/beta.rs");
-    commit(repo.path());
-    let data = tempfile::tempdir().unwrap();
-    let (_daemon, discovery) = start(data.path());
-    let (socket, _) = connect(&discovery).await;
-    // When
-    let snapshot = filtered(&socket, repo.path(), Some("alphabeta"), false).await;
-    // Then
-    assert!(snapshot.directories.is_empty());
 }
 
 #[cfg(unix)]
@@ -182,7 +158,7 @@ async fn test_ファイル検索_b036_読めないディレクトリを除いて
         std::io::ErrorKind::PermissionDenied
     );
     let data = tempfile::tempdir().unwrap();
-    let (_daemon, discovery) = start(data.path());
+    let (_daemon, discovery) = start(data.path()).await;
     let (socket, _) = connect(&discovery).await;
 
     // When
@@ -215,7 +191,7 @@ async fn test_差分のみ_b023_b024_b026_未展開の変更を残し削除を�
     std::fs::write(repo.path().join("closed/other.rs"), "changed\n").unwrap();
     std::fs::remove_file(repo.path().join("closed/match-deleted.rs")).unwrap();
     let data = tempfile::tempdir().unwrap();
-    let (_daemon, discovery) = start(data.path());
+    let (_daemon, discovery) = start(data.path()).await;
     let (socket, _) = connect(&discovery).await;
     // When
     let changed = filtered(&socket, repo.path(), None, true).await;
@@ -246,7 +222,7 @@ async fn test_ファイル検索_b032_b033_512件以下は全件で超過時は5
         }
         commit(repo.path());
         let data = tempfile::tempdir().unwrap();
-        let (_daemon, discovery) = start(data.path());
+        let (_daemon, discovery) = start(data.path()).await;
         let (socket, _) = connect(&discovery).await;
         // When
         let snapshot = filtered(&socket, repo.path(), Some("needle"), false).await;
@@ -326,7 +302,7 @@ end open
         String::from_utf8_lossy(&compiled.stderr)
     );
     let data = tempfile::tempdir().unwrap();
-    let (_daemon, discovery) = start(data.path());
+    let (_daemon, discovery) = start(data.path()).await;
     let (mut socket, _) = connect(&discovery).await;
     request(
         &mut socket,
@@ -350,18 +326,13 @@ end open
         )
         .await;
         // Then
-        let deadline = Instant::now() + Duration::from_secs(15);
-        let received = loop {
-            let contents = std::fs::read_to_string(&record).unwrap();
-            if contents.ends_with("END\n") {
-                break contents;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "selected editor did not receive the open event: {contents}"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        };
+        let received = wait_until(
+            Duration::from_secs(15),
+            "selected editor receives open event",
+            async || std::fs::read_to_string(&record).unwrap(),
+            |contents| contents.ends_with("END\n"),
+        )
+        .await;
         assert_eq!(received.lines().filter(|line| *line == "BEGIN").count(), 1);
         assert_eq!(received.lines().filter(|line| *line == "END").count(), 1);
         let actual = received

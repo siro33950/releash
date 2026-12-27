@@ -24,7 +24,3 @@ pub(crate) use store::{LocalEventStore, LocalEventStoreConfig};
 
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod test_helpers;
-
-#[cfg(test)]
-#[path = "mod_test.rs"]
-mod mod_tests;

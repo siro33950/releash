@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use crate::usecase::terminal_surface::output::TerminalSurfaceEventSink;
 use crate::usecase::terminal_surface::output::TerminalSurfaceOutputControl;
@@ -196,13 +195,9 @@ fn test_流量停止_配信を塞がず最も遅い購読が処理すると出�
     hub.subscribe_output("session", "fast", 0);
     hub.subscribe_output("session", "slow", 0);
     hub.publish(output_event(1, &"x".repeat(100_001)));
-    let (done, receiver) = std::sync::mpsc::channel();
     let worker = std::thread::spawn({
         let hub = hub.clone();
-        move || {
-            hub.wait_output("session");
-            done.send(()).unwrap();
-        }
+        move || hub.wait_output("session")
     });
     // When
     hub.processed_output("session", "fast", 100_000);
@@ -214,51 +209,42 @@ fn test_流量停止_配信を塞がず最も遅い購読が処理すると出�
         sequence: 2,
     });
     // Then
-    assert!(receiver.recv_timeout(Duration::from_millis(30)).is_err());
+    hub.wait_for_output_workers("session", 1);
     hub.processed_output("session", "slow", 100_000);
-    receiver.recv_timeout(Duration::from_secs(1)).unwrap();
-    worker.join().unwrap();
+    assert!(!hub.test_paused("session"));
+    worker.join().expect("join resumed output worker");
 }
 
 #[test]
 fn test_購読解除_停止中の出力元を解放する() {
+    // Given
     let hub = Arc::new(TerminalSurfaceEventHub::with_flags(8, true));
     hub.subscribe_output("session", "client", 0);
     hub.publish(output_event(1, &"x".repeat(100_001)));
-    let (done, receiver) = std::sync::mpsc::channel();
     let worker = std::thread::spawn({
         let hub = hub.clone();
-        move || {
-            hub.wait_output("session");
-            done.send(()).unwrap();
-        }
+        move || hub.wait_output("session")
     });
+    hub.wait_for_output_workers("session", 1);
+    // When
     hub.unsubscribe_output("session", "client");
-    receiver.recv_timeout(Duration::from_secs(1)).unwrap();
+    // Then
+    assert!(!hub.test_paused("session"));
     worker.join().unwrap();
 }
 
 #[test]
 fn test_流量制御無効_高水位を超える履歴再開と後続出力でも停止しない() {
     // Given
-    let hub = Arc::new(TerminalSurfaceEventHub::with_flags(8, false));
+    let hub = TerminalSurfaceEventHub::with_flags(8, false);
     // When
     hub.subscribe_output("session", "client", 150_000);
     hub.publish(output_event(1, &"x".repeat(100_001)));
     hub.processed_output("session", "client", 5_000);
-    let (done, receiver) = std::sync::mpsc::channel();
-    let worker = std::thread::spawn({
-        let hub = hub.clone();
-        move || {
-            hub.wait_output("session");
-            done.send(()).unwrap();
-        }
-    });
     // Then
-    let completed = receiver.recv_timeout(Duration::from_secs(1));
+    assert!(hub.output.test_pause("session").is_none());
+    hub.wait_output("session");
     hub.release_output("session");
-    worker.join().unwrap();
-    completed.unwrap();
 }
 
 #[test]
@@ -311,22 +297,16 @@ fn test_ターミナル削除_購読の有無によらず停止中の出力元�
             data: "x".repeat(100_001).into(),
         });
         let pause = hub.output.test_pause(&surface.session_key).unwrap();
-        let (done, receiver) = std::sync::mpsc::channel();
         let worker = std::thread::spawn({
             let pause = pause.clone();
-            move || {
-                pause.wait();
-                done.send(()).unwrap();
-            }
+            move || pause.wait()
         });
-        assert!(receiver.recv_timeout(Duration::from_millis(30)).is_err());
+        pause.wait_for_workers(1);
         // When
         assert_eq!(hub.remove(surface.runtime_generation.value()), subscribed);
         // Then
-        let completed = receiver.recv_timeout(Duration::from_secs(1));
-        pause.set(false);
+        assert!(!pause.test_paused());
         worker.join().unwrap();
-        completed.unwrap();
         assert!(hub.output.test_pause(&surface.session_key).is_none());
     }
 }

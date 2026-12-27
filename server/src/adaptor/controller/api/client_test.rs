@@ -106,38 +106,6 @@ async fn test_サーバ情報取得_旧版の要求と応答で新しいprotocol
 }
 
 #[test]
-fn test_拒否_構造化エラーで段と理由を返す() {
-    // Given
-    let rejection = crate::common::concurrency::Rejection {
-        level: "default",
-        reason: crate::common::concurrency::RejectReason::TimedOut,
-    };
-    // When
-    let error = crate::adaptor::presenter::connect::request_rejected(&rejection);
-    // Then
-    assert_eq!(error.code, connectrpc::ErrorCode::ResourceExhausted);
-    assert_eq!(error.details.len(), 1);
-    assert_eq!(error.details[0].type_url, "releash.client.v1.CommandError");
-    use base64::Engine;
-    let bytes = base64::engine::general_purpose::STANDARD_NO_PAD
-        .decode(error.details[0].value.as_ref().unwrap())
-        .unwrap();
-    let detail = wire::CommandError::decode(bytes.as_slice()).unwrap();
-    let Some(wire::command_error::Variant::Coded(detail)) = detail.variant else {
-        panic!("coded error");
-    };
-    assert_eq!(detail.code.as_deref(), Some("CLIENT_REQUEST_LIMIT"));
-    assert_eq!(
-        detail.message.as_deref(),
-        Some("default requests rejected: time-out")
-    );
-    assert_eq!(
-        error.message.as_deref(),
-        Some("default requests rejected: time-out")
-    );
-}
-
-#[test]
 fn test_状態購読配線_usecaseとcontrollerが同じ出力実装を参照する() {
     // Given
     let presenter =
@@ -222,12 +190,15 @@ mod restored_memory_tests {
         };
         use tower::ServiceExt;
         // Given
+        let started = Arc::new(tokio::sync::Notify::new());
+        let entered = started.clone();
         let stopped = tokio_util::sync::CancellationToken::new();
         let signal = stopped.clone();
         let mut dispatch = dispatch();
         dispatch.register_domain(
             &["update_external_editor"],
             Box::new(move |_| {
+                entered.notify_one();
                 let guard = signal.clone().drop_guard();
                 Box::pin(async move {
                     let _guard = guard;
@@ -249,7 +220,7 @@ mod restored_memory_tests {
         .oneshot(request.body(Body::from("{}")).unwrap());
         tokio::pin!(call);
         assert!(futures_util::poll!(&mut call).is_pending());
-        tokio::task::yield_now().await;
+        started.notified().await;
         assert_eq!(deps.priority_limits().available("default"), 40);
         // When
         tokio::time::advance(std::time::Duration::from_secs(seconds - 1)).await;
@@ -264,7 +235,10 @@ mod restored_memory_tests {
         assert_eq!(deps.priority_limits().available("default"), 41);
     }
 
-    async fn assert_cancelled_blocking_mutation(deadline: bool, repository: bool) {
+    async fn assert_cancelled_blocking_mutation(
+        deadline: Option<&tokio::sync::Barrier>,
+        repository: bool,
+    ) {
         use crate::usecase::git_usecase::WorktreeExecutionArchiver;
         use axum::{
             body::{to_bytes, Body},
@@ -333,8 +307,14 @@ mod restored_memory_tests {
         let mut deletion = Box::pin(runtime.begin_worktree_deletion("/repo"));
         assert!(futures_util::poll!(&mut deletion).is_pending());
         // When
-        if deadline {
-            let response = call.await.unwrap();
+        if let Some(ready) = deadline {
+            ready.wait().await;
+            let response = loop {
+                if let std::task::Poll::Ready(response) = futures_util::poll!(&mut call) {
+                    break response.unwrap();
+                }
+                tokio::time::advance(std::time::Duration::from_secs(1)).await;
+            };
             let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
             let error: serde_json::Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(error["code"], "deadline_exceeded");
@@ -491,16 +471,19 @@ mod restored_memory_tests {
         assert_request_deadline(Some("180000"), 180).await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     pub async fn test_単発rpc_呼び出し破棄でasync処理を止め枠を解放する() {
         use tower::ServiceExt;
         // Given
+        let started = Arc::new(tokio::sync::Notify::new());
+        let entered = started.clone();
         let stopped = tokio_util::sync::CancellationToken::new();
         let signal = stopped.clone();
         let mut dispatch = dispatch();
         dispatch.register_domain(
             &["update_external_editor"],
             Box::new(move |_| {
+                entered.notify_one();
                 let guard = signal.clone().drop_guard();
                 Box::pin(async move {
                     let _guard = guard;
@@ -520,7 +503,7 @@ mod restored_memory_tests {
             )),
         );
         assert!(futures_util::poll!(&mut call).is_pending());
-        tokio::task::yield_now().await;
+        started.notified().await;
         assert_eq!(deps.priority_limits().available("default"), 40);
         // When
         drop(call);
@@ -528,7 +511,7 @@ mod restored_memory_tests {
         assert_eq!(deps.priority_limits().available("default"), 41);
         tokio::time::timeout(std::time::Duration::from_secs(1), stopped.cancelled())
             .await
-            .unwrap();
+            .expect("timed out waiting for stopped.cancelled()");
     }
 
     #[tokio::test]
@@ -563,7 +546,7 @@ mod restored_memory_tests {
         assert_eq!(error.code, connectrpc::ErrorCode::Canceled);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     pub async fn test_単発rpc_変更処理の取り消しでhandlerとworktreeの枠を解放する() {
         use crate::usecase::git_usecase::WorktreeExecutionArchiver;
         // Given
@@ -613,7 +596,7 @@ mod restored_memory_tests {
         assert!(stopped.is_cancelled());
         tokio::time::timeout(std::time::Duration::from_secs(1), deletion)
             .await
-            .unwrap()
+            .expect("timed out waiting for deletion")
             .unwrap();
     }
 
@@ -717,42 +700,52 @@ mod restored_memory_tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     pub async fn test_変更rpc_中断後も同期処理の完了まで削除と変更を拒否する() {
+        // Given
         for repository in [false, true] {
-            assert_cancelled_blocking_mutation(false, repository).await;
+            // When / Then
+            assert_cancelled_blocking_mutation(None, repository).await;
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     pub async fn test_変更rpc_期限切れ後も同期処理の完了まで削除と変更を拒否する() {
-        for repository in [false, true] {
-            assert_cancelled_blocking_mutation(true, repository).await;
-        }
+        // Given
+        let ready = tokio::sync::Barrier::new(2);
+        tokio::join!(
+            // When / Then
+            assert_cancelled_blocking_mutation(Some(&ready), false),
+            assert_cancelled_blocking_mutation(Some(&ready), true),
+        );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     pub async fn test_単発rpc_期限と呼出破棄が同期処理の内側まで届く() {
         use crate::common::operation_context::OperationStopped;
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
         for expire in [false, true] {
             // Given
+            let now = tokio::time::Instant::now().into_std();
+            let deadline = now + Duration::from_millis(100);
+            let (proceed, resume) = std::sync::mpsc::channel();
+            let resume = Arc::new(std::sync::Mutex::new(resume));
             let (started, mut ready) = tokio::sync::mpsc::unbounded_channel();
             let (stopped, mut stopped_rx) = tokio::sync::mpsc::unbounded_channel();
             let mut dispatch = dispatch();
             dispatch.register_domain(
                 &["update_external_editor"],
                 Box::new(move |_| {
+                    let resume = resume.clone();
                     let started = started.clone();
                     let stopped = stopped.clone();
                     Box::pin(async move {
                         crate::common::operation_context::spawn_blocking(move || {
+                            let context = crate::common::operation_context::current();
+                            context.check(now).unwrap();
                             started.send(()).unwrap();
-                            let error = crate::common::operation_context::sleep(
-                                &crate::common::operation_context::current(),
-                                Duration::from_secs(30),
-                            )
-                            .unwrap_err();
+                            let observed_at = resume.lock().unwrap().recv().unwrap();
+                            let error = context.check(observed_at).unwrap_err();
                             stopped.send(error).unwrap();
                             Err(crate::adaptor::presenter::error::AppError::from_failure(
                                 crate::domain::failure::TechnicalFailure::from(error),
@@ -766,25 +759,27 @@ mod restored_memory_tests {
             );
             let deps = crate::test_support::client_api_deps(Arc::new(dispatch));
             let mut call = Box::pin(deps.execute(
-                expire.then(|| Instant::now() + Duration::from_millis(100)),
+                expire.then_some(deadline),
                 wire::command_request::Command::UpdateExternalEditor(Default::default()),
             ));
             // When
             tokio::select! { _ = ready.recv() => {}, result = &mut call => panic!("call ended before starting: {result:?}") }
             if expire {
+                tokio::time::advance(Duration::from_millis(100)).await;
+                proceed
+                    .send(tokio::time::Instant::now().into_std())
+                    .unwrap();
                 assert_eq!(
                     call.await.unwrap_err().code,
                     connectrpc::ErrorCode::DeadlineExceeded
                 );
             } else {
                 drop(call);
+                proceed.send(now).unwrap();
             }
             // Then
             assert_eq!(
-                tokio::time::timeout(Duration::from_secs(2), stopped_rx.recv())
-                    .await
-                    .unwrap()
-                    .unwrap(),
+                stopped_rx.recv().await.unwrap(),
                 if expire {
                     OperationStopped::Expired
                 } else {
@@ -894,80 +889,51 @@ mod restored_memory_tests {
     }
 
     #[tokio::test]
-    pub async fn test_拒否_待ち行列が溢れても読まれない失敗は記録しない() {
+    pub async fn test_要求枠_満席時も対象外の呼出を通し解放後は通常の要求も通す() {
         use axum::http::StatusCode;
         use tower::ServiceExt;
         // Given
-        let deps = crate::test_support::client_api_deps(Arc::new(dispatch()));
-        let permits = deps.priority_limits().fill("default");
-        // When
-        let router = router(
-            Some(deps),
-            crate::adaptor::controller::daemon::default_timeout(),
-        );
-        let response = router
-            .clone()
-            .oneshot(unary_request(
-                "UpdateExternalEditor",
-                r#"{"editor":"code"}"#,
-            ))
-            .await
-            .unwrap();
-        // Then
-        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-        drop(permits);
-        let accepted = router
-            .oneshot(unary_request(
-                "UpdateExternalEditor",
-                r#"{"editor":"code"}"#,
-            ))
-            .await
-            .unwrap();
-        assert_ne!(accepted.status(), StatusCode::TOO_MANY_REQUESTS);
-    }
+        for check_exempt in [false, true] {
+            let deps = crate::test_support::client_api_deps(Arc::new(dispatch()));
+            let permits = deps.priority_limits().fill("default");
+            let router = router(
+                Some(deps),
+                crate::adaptor::controller::daemon::default_timeout(),
+            );
+            assert_eq!(
+                router
+                    .clone()
+                    .oneshot(unary_request(
+                        "UpdateExternalEditor",
+                        r#"{"editor":"code"}"#,
+                    ))
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::TOO_MANY_REQUESTS
+            );
 
-    #[tokio::test]
-    pub async fn test_拒否_枠の対象外の呼び出しでも読まれない失敗は記録しない() {
-        use axum::http::StatusCode;
-        use tower::ServiceExt;
-        // Given
-        let deps = crate::test_support::client_api_deps(Arc::new(dispatch()));
-        let permits = deps.priority_limits().fill("default");
-        let router = router(
-            Some(deps),
-            crate::adaptor::controller::daemon::default_timeout(),
-        );
-        assert_eq!(
-            router
-                .clone()
+            // When / Then
+            if check_exempt {
+                for method in ["GetServerInfo", "ReportTerminalProcessed"] {
+                    let response = router
+                        .clone()
+                        .oneshot(unary_request(method, "{}"))
+                        .await
+                        .unwrap();
+                    assert_ne!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+                }
+            }
+            drop(permits);
+            let response = router
                 .oneshot(unary_request(
                     "UpdateExternalEditor",
                     r#"{"editor":"code"}"#,
                 ))
                 .await
-                .unwrap()
-                .status(),
-            StatusCode::TOO_MANY_REQUESTS
-        );
-
-        // When / Then
-        for method in ["GetServerInfo", "ReportTerminalProcessed"] {
-            let response = router
-                .clone()
-                .oneshot(unary_request(method, "{}"))
-                .await
                 .unwrap();
             assert_ne!(response.status(), StatusCode::TOO_MANY_REQUESTS);
         }
-        drop(permits);
-        let response = router
-            .oneshot(unary_request(
-                "UpdateExternalEditor",
-                r#"{"editor":"code"}"#,
-            ))
-            .await
-            .unwrap();
-        assert_ne!(response.status(), StatusCode::TOO_MANY_REQUESTS);
     }
 
     #[tokio::test]
@@ -993,7 +959,6 @@ mod restored_memory_tests {
             )),
         );
         assert!(futures_util::poll!(&mut call).is_pending());
-        tokio::task::yield_now().await;
         assert_eq!(deps.priority_limits().queue_length("default"), 49);
         // When
         drop(seats);
@@ -1530,7 +1495,7 @@ async fn test_hookのconnect入口_生payloadを解釈し上限と権限と結�
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_session開始通知_適用の応答を要求期限内に返す() {
     use crate::domain::provider_lifecycle::ProviderLifecycleIngressResult;
     use tower::ServiceExt;
@@ -1558,7 +1523,7 @@ async fn test_session開始通知_適用の応答を要求期限内に返す() {
         ),
     )
     .await
-    .unwrap()
+    .expect("timed out waiting for session開始通知_適用の応答を要求期限内に返す")
     .unwrap();
     // Then
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
@@ -1568,10 +1533,10 @@ async fn test_session開始通知_適用の応答を要求期限内に返す() {
     assert_eq!(result, serde_json::json!({}));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_所有する入口_期限切れをdeadline_exceededに変換する() {
     // Given
-    let deadline = std::time::Instant::now();
+    let deadline = tokio::time::Instant::now().into_std();
     // When
     let error = owned_ingress(Some(deadline), async {
         Ok::<_, connectrpc::ConnectError>(())

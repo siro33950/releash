@@ -91,20 +91,18 @@ fn install_panic_hook() {
     });
 }
 
-fn scrub_home_dir(path: &str) -> String {
-    if let Some(home) = dirs::home_dir() {
-        if let Some(home_str) = home.to_str() {
-            return path.replacen(home_str, "~", 1);
-        }
+fn scrub_home_dir(path: &str, home: Option<&std::path::Path>) -> String {
+    match home.and_then(std::path::Path::to_str) {
+        Some(home) => path.replacen(home, "~", 1),
+        None => path.to_string(),
     }
-    path.to_string()
 }
 
 fn scrub_paths(text: &str) -> String {
     static UNIX_PATH_RE: OnceLock<Regex> = OnceLock::new();
     static WINDOWS_PATH_RE: OnceLock<Regex> = OnceLock::new();
 
-    let text = scrub_home_dir(text);
+    let text = scrub_home_dir(text, dirs::home_dir().as_deref());
     let text = UNIX_PATH_RE
         .get_or_init(|| Regex::new(r#"(^|[\s'"(])(/[^\s'")]+)"#).unwrap())
         .replace_all(&text, "$1[path]")

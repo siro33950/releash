@@ -25,8 +25,10 @@ final class NodePaneTests: IntegrationTestCase {
     defer { host.close() }
 
     // Then
-    try await eventuallyView(host) { host.texts().contains("Sessionは後の実行に引き継がれました") }
-    XCTAssertFalse(host.texts().contains("Sessionを準備しています"))
+    try await eventuallyView(host) {
+      host.texts().contains("Sessionは後の実行に引き継がれました")
+        && !host.texts().contains("Sessionを準備しています")
+    }
   }
 
   @MainActor func testNodeTabsSaveAndRestoreTheirSubscriptionsAndContent() async throws {
@@ -53,7 +55,7 @@ final class NodePaneTests: IntegrationTestCase {
     }
     let model = try await testModel(http)
     model.selectWorktree("/repo/a")
-    try await eventually { model.layoutLoaded }
+    try await eventually({ model.layoutLoaded }, until: { $0 })
     let sessionTab = PaneTab(kind: .session, agentSessionID: "agent")
     let commandTab = PaneTab(kind: .command, nodeID: "command-node")
     let layout = PaneLayout.split(
@@ -62,16 +64,18 @@ final class NodePaneTests: IntegrationTestCase {
       second: .pane(id: "command-pane", tabs: [commandTab], active: commandTab.id))
     try model.panes.restore(layout)
     model.savePaneLayout()
-    try await eventually { model.pendingSaves["/repo/a"] == nil }
+    let (_, saveRequests) = try await eventually(
+      { (model.pendingSaves["/repo/a"], http.requests("SaveWorkspaceState")) },
+      until: { $0.0 == nil })
     let save = try Releash_Client_V1_SaveWorkspaceStateRequest(
-      serializedBytes: XCTUnwrap(http.requests("SaveWorkspaceState").last?.message))
+      serializedBytes: XCTUnwrap(saveRequests.last?.message))
     XCTAssertEqual(try PaneLayout(save.state.paneLayout), layout)
 
     // When / Then: reselecting and restarting both restore the actual pane view.
     model.selectWorktree("/repo/b")
-    try await eventually { model.layoutLoaded }
+    try await eventually({ model.layoutLoaded }, until: { $0 })
     model.selectWorktree("/repo/a")
-    try await eventually { model.layoutLoaded && model.layout == layout }
+    try await eventually({ (model.layoutLoaded, model.layout) }, until: { $0.0 && $0.1 == layout })
     for restarting in [false, true] {
       let restored: AppModel
       if restarting {
@@ -81,27 +85,32 @@ final class NodePaneTests: IntegrationTestCase {
         restored = model
       }
       restored.selectWorktree("/repo/a")
-      try await eventually { restored.layoutLoaded && restored.layout == layout }
+      let (_, nodeIDs) = try await eventually(
+        {
+          (
+            (restored.layoutLoaded, restored.layout),
+            try? restored.panes.layout().tabs.map(\.nodeID)
+          )
+        }, until: { $0.0.0 && $0.0.1 == layout })
       XCTAssertEqual(
-        try restored.panes.layout().tabs.map(\.nodeID), [nil, "command-node"])
+        nodeIDs, [nil, "command-node"])
       http.state.withLock { $0.subscriptions.removeAll { $0.target == "node-detail" } }
       let host = await ViewHarness(WorkspacePaneView(model: restored))
-      try await eventually {
-        http.state.withLock { state in
-          state.subscriptions.contains { $0.target == "session-tab" && $0.args == ["agent"] }
-            && state.subscriptions.contains {
+      try await eventually(
+        { http.state.withLock { $0.subscriptions } },
+        until: { snapshot in
+          snapshot.contains { $0.target == "session-tab" && $0.args == ["agent"] }
+            && snapshot.contains {
               $0.target == "node-detail" && $0.args == ["/repo/a", "command-node"]
             }
-        }
-      }
+        })
       try await eventuallyView(host) {
         host.element("session-pending") != nil
           && host.value(host.element("command-stdout")) == "saved command output"
+          && restored.panes.controller.allTabIds.contains {
+            restored.panes.controller.tab($0)?.title == "Restored Session"
+          }
       }
-      XCTAssertTrue(
-        restored.panes.controller.allTabIds.contains {
-          restored.panes.controller.tab($0)?.title == "Restored Session"
-        })
       host.close()
       if restarting { await restored.stop() }
     }
@@ -157,37 +166,36 @@ final class NodePaneTests: IntegrationTestCase {
     }
     let model = try await testModel(http)
     model.selectWorktree("/repo")
-    try await eventually { model.layoutLoaded }
+    try await eventually({ model.layoutLoaded }, until: { $0 })
     let host = await ViewHarness(
       NodePane(model: model, path: "/repo", nodeID: "root", focused: true))
     try await eventuallyView(host) {
       host.value(host.element("command-stdout")) == "current stdout"
         && host.value(host.element("command-stderr")) == "current stderr"
+        && [
+          "printf current", "/actual/worktree", "/bin/sh", "current failure",
+          "Exit code: 2 · 123 ms",
+        ].allSatisfy { host.texts().contains($0) }
     }
-    for text in [
-      "printf current", "/actual/worktree", "/bin/sh", "current failure", "Exit code: 2 · 123 ms",
-    ] { XCTAssertTrue(host.texts().contains(text), text) }
-    XCTAssertEqual(host.value(host.element("command-stdout")), "current stdout")
-    XCTAssertEqual(host.value(host.element("command-stderr")), "current stderr")
     try await host.press("Retry")
-    try await eventually {
-      !http.requests("RetryWorkspaceNode").isEmpty
-    }
+    let retryRequests = try await eventually(
+      { http.requests("RetryWorkspaceNode") },
+      until: {
+        !$0.isEmpty
+      })
     let retry = try Releash_Client_V1_RetryWorkspaceNodeRequest(
-      serializedBytes: XCTUnwrap(http.requests("RetryWorkspaceNode").last?.message))
+      serializedBytes: XCTUnwrap(retryRequests.last?.message))
     XCTAssertEqual(retry.nodeID, "root")
     let label = "\(Date(timeIntervalSince1970: 12345).formatted()) · old failure"
     try await host.press(label)
-    try await eventually { (try? model.panes.layout().tabs.last?.nodeID) == "old" }
+    try await eventually({ (try? model.panes.layout().tabs.last?.nodeID) }, until: { $0 == "old" })
     let oldHost = await ViewHarness(
       NodePane(model: model, path: "/repo", nodeID: "old", focused: true))
     try await eventuallyView(oldHost) {
       oldHost.value(oldHost.element("command-stdout")) == "old stdout"
         && oldHost.value(oldHost.element("command-stderr")) == "old stderr"
+        && oldHost.texts().contains("Exit code: 7 · 123 ms")
     }
-    XCTAssertEqual(oldHost.value(oldHost.element("command-stdout")), "old stdout")
-    XCTAssertEqual(oldHost.value(oldHost.element("command-stderr")), "old stderr")
-    XCTAssertTrue(oldHost.texts().contains("Exit code: 7 · 123 ms"))
     oldHost.close()
     detail.capabilities.canRetry = false
     var payload = Releash_Client_V1_StatePayload()

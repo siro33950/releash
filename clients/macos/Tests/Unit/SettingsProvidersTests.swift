@@ -16,11 +16,14 @@ final class SettingsProvidersTests: XCTestCase {
     state.subscribe(model)
     state.subscribe(model)
     // Then
-    try await eventually { state.snapshot == saved }
-    XCTAssertEqual(state.executables, ["claude": "/custom/claude", "codex": ""])
-    let subscriptions = http.state.withLock {
-      $0.subscriptions.filter { $0.target == "provider-availability" }
-    }
+    let (_, observedExecutables, subscriptions) = try await eventually(
+      {
+        (
+          state.snapshot, state.executables,
+          http.state.withLock { $0.subscriptions.filter { $0.target == "provider-availability" } }
+        )
+      }, until: { $0.0 == saved })
+    XCTAssertEqual(observedExecutables, ["claude": "/custom/claude", "codex": ""])
     XCTAssertEqual(subscriptions.count, 1)
     XCTAssertEqual(subscriptions.first?.args, [])
     // When
@@ -30,14 +33,17 @@ final class SettingsProvidersTests: XCTestCase {
     state.unsubscribe(model)
     state.unsubscribe(model)
     // Then
-    try await eventually {
-      http.requests("StopStateSubscription").contains {
-        let request = try? Releash_Client_V1_StopStateSubscriptionRequest(
-          serializedBytes: $0.message ?? Data())
-        return request?.subscriptionID == subscriptions.first?.subscriptionID
-      }
-    }
-    XCTAssertEqual(state.snapshot, saved)
+    let (_, observedSnapshot) = try await eventually(
+      { (http.requests("StopStateSubscription"), state.snapshot) },
+      until: { pair in
+        let observed = pair.0
+        return observed.contains {
+          let request = try? Releash_Client_V1_StopStateSubscriptionRequest(
+            serializedBytes: $0.message ?? Data())
+          return request?.subscriptionID == subscriptions.first?.subscriptionID
+        }
+      })
+    XCTAssertEqual(observedSnapshot, saved)
     await model.stop()
   }
 
@@ -48,7 +54,7 @@ final class SettingsProvidersTests: XCTestCase {
     let model = try await testModel(http)
     let state = ProvidersSettingsState()
     state.subscribe(model)
-    try await eventually { state.snapshot != nil }
+    try await eventually({ state.snapshot }, until: { $0 != nil })
     // When
     state.executables["claude"] = "/new/claude"
     await state.updateExecutable("claude", model: model)
@@ -70,14 +76,16 @@ final class SettingsProvidersTests: XCTestCase {
     payload.providerAvailability.providers.items[0].effectiveExecutable = "/server/claude"
     try http.publish(payload, target: "provider-availability")
     // Then
-    try await eventually { state.executables["claude"] == "/server/claude" }
-    XCTAssertEqual(state.snapshot?.providers.items.first?.effectiveExecutable, "/server/claude")
+    let (_, observedSnapshot) = try await eventually(
+      { (state.executables["claude"], state.snapshot?.providers.items.first?.effectiveExecutable) },
+      until: { $0.0 == "/server/claude" })
+    XCTAssertEqual(observedSnapshot, "/server/claude")
     // When
     state.unsubscribe(model)
     let reopened = ProvidersSettingsState()
     reopened.subscribe(model)
     // Then
-    try await eventually { reopened.executables["claude"] == "/server/claude" }
+    try await eventually({ reopened.executables["claude"] }, until: { $0 == "/server/claude" })
     reopened.unsubscribe(model)
     await model.stop()
   }
@@ -90,7 +98,7 @@ final class SettingsProvidersTests: XCTestCase {
     let model = try await testModel(http)
     let state = ProvidersSettingsState()
     state.subscribe(model)
-    try await eventually { state.snapshot != nil }
+    try await eventually({ state.snapshot }, until: { $0 != nil })
     // When
     await state.resetExecutable("claude", model: model)
     await state.refresh(model: model)
@@ -118,8 +126,10 @@ final class SettingsProvidersTests: XCTestCase {
     payload.providerAvailability.providers.items[1].clearUnavailableReason()
     try http.publish(payload, target: "provider-availability")
     // Then
-    try await eventually { state.snapshot == payload.providerAvailability }
-    XCTAssertEqual(state.executables["claude"], "")
+    let (_, observedExecutables) = try await eventually(
+      { (state.snapshot, state.executables["claude"]) },
+      until: { $0.0 == payload.providerAvailability })
+    XCTAssertEqual(observedExecutables, "")
     state.unsubscribe(model)
     await model.stop()
   }
@@ -132,7 +142,7 @@ final class SettingsProvidersTests: XCTestCase {
     let model = try await testModel(http)
     let state = ProvidersSettingsState()
     state.subscribe(model)
-    try await eventually { state.snapshot != nil }
+    try await eventually({ state.snapshot }, until: { $0 != nil })
     for method in [
       "UpdateProviderExecutable", "ResetProviderExecutable", "RefreshProviderAvailability",
     ] {
@@ -200,11 +210,12 @@ final class SettingsProvidersTests: XCTestCase {
     let model = try await testModel(http)
     let state = ProvidersSettingsState()
     state.subscribe(model)
-    try await eventually { state.snapshot != nil }
+    try await eventually({ state.snapshot }, until: { $0 != nil })
     state.executables["claude"] = "/new/claude"
     // When
     let save = Task { await state.updateExecutable("claude", model: model) }
-    try await eventually { http.state.withLock { $0.pendingSave != nil } }
+    let respond = try await eventually(
+      { http.state.withLock { $0.pendingSave } }, until: { $0 != nil })
     await state.updateExecutable("claude", model: model)
     // Then
     XCTAssertEqual(http.requests("UpdateProviderExecutable").count, 1)
@@ -214,11 +225,10 @@ final class SettingsProvidersTests: XCTestCase {
     payload.providerAvailability = testProviderAvailability()
     payload.providerAvailability.providers.items[0].configuredExecutable = "/new/claude"
     try http.publish(payload, target: "provider-availability")
-    try await eventually {
-      state.snapshot?.providers.items.first { $0.provider == "claude" }?.configuredExecutable
-        == "/new/claude"
-    }
-    let respond = http.state.withLock { $0.pendingSave }
+    try await eventually(
+      {
+        state.snapshot?.providers.items.first { $0.provider == "claude" }?.configuredExecutable
+      }, until: { $0 == "/new/claude" })
     try XCTUnwrap(respond)(
       HTTPResponse(
         code: .ok, headers: ["content-type": ["application/proto"]], message: Data(),
@@ -242,10 +252,11 @@ final class SettingsProvidersTests: XCTestCase {
       let model = try await testModel(http)
       let state = ProvidersSettingsState()
       state.subscribe(model)
-      try await eventually { state.snapshot != nil }
+      try await eventually({ state.snapshot }, until: { $0 != nil })
       state.executables["claude"] = "/new/claude"
       let save = Task { await state.updateExecutable("claude", model: model) }
-      try await eventually { http.state.withLock { $0.pendingSave != nil } }
+      let respond = try await eventually(
+        { http.state.withLock { $0.pendingSave } }, until: { $0 != nil })
       state.executables["codex"] = "/draft/codex"
       // When
       var payload = Releash_Client_V1_StatePayload()
@@ -257,12 +268,13 @@ final class SettingsProvidersTests: XCTestCase {
       payload.providerAvailability.providers.items[1].clearUnavailableReason()
       try http.publish(payload, target: "provider-availability")
       // Then
-      try await eventually { state.snapshot == payload.providerAvailability }
-      XCTAssertEqual(state.executables["codex"], "/draft/codex")
-      XCTAssertEqual(state.snapshot?.providers.items[1].effectiveExecutable, "codex")
-      XCTAssertEqual(state.snapshot?.providers.items[1].resolvedExecutable, "/resolved/codex")
+      let (observedProvider, observedExecutables) = try await eventually(
+        { (state.snapshot, state.executables["codex"]) },
+        until: { $0.0 == payload.providerAvailability })
+      XCTAssertEqual(observedExecutables, "/draft/codex")
+      XCTAssertEqual(observedProvider?.providers.items[1].effectiveExecutable, "codex")
+      XCTAssertEqual(observedProvider?.providers.items[1].resolvedExecutable, "/resolved/codex")
       // When
-      let respond = http.state.withLock { $0.pendingSave }
       try XCTUnwrap(respond)(
         HTTPResponse(
           code: .ok, headers: ["content-type": ["application/proto"]], message: Data(),
@@ -289,7 +301,7 @@ final class SettingsProvidersTests: XCTestCase {
         payload.providerAvailability.providers.items[1].effectiveExecutable = "/draft/codex"
         try http.publish(payload, target: "provider-availability")
         // Then
-        try await eventually { state.executables["codex"] == "/draft/codex" }
+        try await eventually({ state.executables["codex"] }, until: { $0 == "/draft/codex" })
       }
       state.unsubscribe(model)
       await model.stop()

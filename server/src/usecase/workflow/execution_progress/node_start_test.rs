@@ -207,8 +207,16 @@ async fn test_起動_本文の一時的な読取失敗は該当会話だけを�
         implement("agent"),
         fixture::command("check", "true"),
     ]);
-    let agent = tree.node_executions[1].id.clone();
-    let command = tree.node_executions[2].id.clone();
+    let node_id = |name: &str| {
+        tree.node_executions
+            .iter()
+            .find(|node| node.node_name == name)
+            .unwrap()
+            .id
+            .clone()
+    };
+    let agent = node_id("agent");
+    let command = node_id("check");
     let (mut progress, gateway) = progress(tree, Case::Lost);
     progress.commands = gateway.clone();
     gateway

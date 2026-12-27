@@ -6,45 +6,38 @@ pub(crate) mod tests {
     use super::super::*;
 
     #[test]
-    fn build_resource_has_exact_attribute_set() {
-        let resource = build_resource(config::BuildType::Release);
-        let attrs = resource
-            .iter()
-            .map(|(key, value)| (key.as_str().to_string(), value.clone()))
-            .collect::<BTreeMap<_, _>>();
+    fn test_計測属性_本番と開発の区別と公開項目を保つ() {
+        // Given
+        for (build, expected) in [
+            (config::BuildType::Release, "release"),
+            (config::BuildType::Dev, "dev"),
+        ] {
+            // When
+            let resource = build_resource(build);
+            let attrs = resource
+                .iter()
+                .map(|(key, value)| (key.as_str().to_string(), value.clone()))
+                .collect::<BTreeMap<_, _>>();
 
-        assert_eq!(
-            attrs.keys().map(String::as_str).collect::<Vec<_>>(),
-            [
-                "os.type",
-                "releash.build_type",
-                "service.name",
-                "service.version"
-            ]
-        );
-        assert_eq!(
-            attrs.get("releash.build_type"),
-            Some(&Value::String("release".into()))
-        );
-        assert_eq!(
-            attrs.get("service.name"),
-            Some(&Value::String("releash".into()))
-        );
-    }
-
-    #[test]
-    fn build_resource_uses_build_type_value() {
-        let resource = build_resource(config::BuildType::Dev);
-        let attrs = resource
-            .iter()
-            .map(|(key, value)| (key.as_str().to_string(), value.clone()))
-            .collect::<BTreeMap<_, _>>();
-
-        assert_eq!(
-            attrs.get("releash.build_type"),
-            Some(&Value::String("dev".into()))
-        );
-        assert_eq!(attrs.len(), 4);
+            // Then
+            assert_eq!(
+                attrs.keys().map(String::as_str).collect::<Vec<_>>(),
+                [
+                    "os.type",
+                    "releash.build_type",
+                    "service.name",
+                    "service.version"
+                ]
+            );
+            assert_eq!(
+                attrs.get("releash.build_type"),
+                Some(&Value::String(expected.into()))
+            );
+            assert_eq!(
+                attrs.get("service.name"),
+                Some(&Value::String("releash".into()))
+            );
+        }
     }
 }
 
@@ -52,28 +45,26 @@ mod telemetry_tests {
     use super::super::*;
     use opentelemetry_sdk::error::{OTelSdkError, OTelSdkResult};
     use opentelemetry_sdk::metrics::{
-        data::ResourceMetrics, exporter::PushMetricExporter, Temporality,
+        data::ResourceMetrics, reader::MetricReader, InstrumentKind, Pipeline, Temporality,
     };
-    use std::sync::{mpsc, Mutex};
+    use std::sync::Weak;
     use std::time::Duration;
 
-    struct BlockingMetricExporter(Mutex<mpsc::Receiver<()>>);
+    #[derive(Debug)]
+    struct TimedOutReader;
 
-    impl PushMetricExporter for BlockingMetricExporter {
-        async fn export(&self, _metrics: &ResourceMetrics) -> OTelSdkResult {
+    impl MetricReader for TimedOutReader {
+        fn register_pipeline(&self, _pipeline: Weak<Pipeline>) {}
+        fn collect(&self, _metrics: &mut ResourceMetrics) -> OTelSdkResult {
             Ok(())
         }
-
         fn force_flush(&self) -> OTelSdkResult {
             unreachable!("shutdown does not force flush")
         }
-
-        fn shutdown_with_timeout(&self, _timeout: Duration) -> OTelSdkResult {
-            self.0.lock().unwrap().recv().unwrap();
-            Ok(())
+        fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
+            Err(OTelSdkError::Timeout(timeout))
         }
-
-        fn temporality(&self) -> Temporality {
+        fn temporality(&self, _kind: InstrumentKind) -> Temporality {
             Temporality::Cumulative
         }
     }
@@ -82,19 +73,17 @@ mod telemetry_tests {
     fn test_telemetry終了_meterのタイムアウトをログに残してloggerを停止する() {
         // Given
         crate::test_support::install_capturing_logger();
-        let (release, receiver) = mpsc::channel();
         let logger_provider = SdkLoggerProvider::builder().build();
         let telemetry = TelemetryGuard {
             tracer_provider: SdkTracerProvider::builder().build(),
             meter_provider: SdkMeterProvider::builder()
-                .with_periodic_exporter(BlockingMetricExporter(Mutex::new(receiver)))
+                .with_reader(TimedOutReader)
                 .build(),
             logger_provider: logger_provider.clone(),
         };
 
         // When
         drop(telemetry);
-        release.send(()).unwrap();
 
         // Then
         assert!(crate::test_support::captured_error_messages()

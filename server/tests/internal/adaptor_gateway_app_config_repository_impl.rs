@@ -8,47 +8,38 @@ use releashd::test_support::integration::repository::ConfigSecretRepository;
 use tempfile::TempDir;
 
 #[test]
-pub fn test_設定の秘匿対象_ファイル不在でもメモリ上のnotionを収集する() {
-    // Given
-    let dir = TempDir::new().unwrap();
-    let path = dir.path().join("releash.toml");
-    let config =
-        toml::from_str("[notion.'/repo']\napi_token = 'notion-value-1234'\ndatabase_id = 'db'")
-            .unwrap();
-    let config = AppConfig::new(config, path.clone());
-    // When
-    let secrets = config.configured_secret_values().unwrap();
-    // Then
-    assert_eq!(secrets, ["notion-value-1234"]);
-    assert!(!path.exists());
-}
-
-#[test]
-pub fn test_設定の秘匿対象_設定ファイル取得失敗でも収集済みnotionを保持する() {
-    for parse_failure in [false, true] {
+fn test_設定の秘匿対象_設定ファイルが不在でも読めなくてもメモリ上のnotionを収集する() {
+    enum FileState {
+        Missing,
+        Directory,
+        Invalid,
+    }
+    for state in [FileState::Missing, FileState::Directory, FileState::Invalid] {
         // Given
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("releash.toml");
-        if parse_failure {
-            fs::write(&path, "[server]\ntoken = 'legacy-sensitive-value' invalid").unwrap();
-        } else {
-            fs::create_dir(&path).unwrap();
+        match state {
+            FileState::Missing => {}
+            FileState::Directory => fs::create_dir(&path).unwrap(),
+            FileState::Invalid => {
+                fs::write(&path, "[server]\ntoken = 'legacy-sensitive-value' invalid").unwrap()
+            }
         }
         let config =
             toml::from_str("[notion.'/repo']\napi_token = 'notion-value-1234'\ndatabase_id = 'db'")
                 .unwrap();
-        let config = AppConfig::new(config, path);
-
+        let config = AppConfig::new(config, path.clone());
         // When
         let secrets = config.configured_secret_values().unwrap();
-
         // Then
         assert_eq!(secrets, ["notion-value-1234"]);
+        if matches!(state, FileState::Missing) {
+            assert!(!path.try_exists().unwrap());
+        }
     }
 }
 
 pub(crate) mod tests {
-
     use releashd::test_support::integration::settings::NotionPropertyMappingModel;
     use releashd::test_support::integration::settings::NotionRepoConfigModel;
 
@@ -240,7 +231,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    pub fn provider_executable_config既存tomlのoverrideをupdateしresetする() {
+    pub fn test_起動設定_既存の実行パスを更新して解除する() {
         // Given
         let dir = TempDir::new().unwrap();
         let path = config_path(&dir);
@@ -295,13 +286,15 @@ pub(crate) mod tests {
     }
 
     #[test]
-    pub fn provider_executable_config保存失敗時はmemory上のoverrideも進めない() {
+    pub fn test_起動設定_保存失敗時はメモリ上の実行パスも変更しない() {
         // Given
         let dir = TempDir::new().unwrap();
         let mut config = ReleashConfig::default();
         config.agents.claude.cli_path = Some("/before/claude".into());
         let blocked_parent = dir.path().join("blocked-parent");
         fs::write(&blocked_parent, "not a directory").unwrap();
+        let source = fs::create_dir_all(&blocked_parent).unwrap_err();
+        assert_eq!(source.kind(), std::io::ErrorKind::AlreadyExists);
         let app_config = AppConfig::new(config, blocked_parent.join("releash.toml"));
         let before = AppConfigRepository::load(&app_config).unwrap();
 
@@ -321,7 +314,7 @@ pub(crate) mod tests {
                         nature: releashd::test_support::integration::platform::TechnicalFailureNature::Other,
                         message: format!(
                             "ディレクトリ作成失敗: {}",
-                            std::io::Error::from_raw_os_error(17)
+                            source
                         ),
                     }
                 )
@@ -382,69 +375,32 @@ close_to_tray = false
     }
 
     #[test]
-    pub fn performance_telemetry_defaults_to_true() {
-        let dir = TempDir::new().unwrap();
-        let path = config_path(&dir);
-
-        let content = "[server]\nport = 9700\n";
-        fs::write(&path, content).unwrap();
-
-        let config = load_or_create_config(&path).unwrap();
-        assert!(config.telemetry.performance_telemetry);
-    }
-
-    #[test]
-    pub fn performance_telemetry_disabled_persists() {
-        let dir = TempDir::new().unwrap();
-        let path = config_path(&dir);
-
-        let content = "[server]\nport = 9700\n\n[telemetry]\nperformance_telemetry = false\n";
-        fs::write(&path, content).unwrap();
-
-        let config = load_or_create_config(&path).unwrap();
-        assert!(!config.telemetry.performance_telemetry);
-    }
-
-    #[test]
-    pub fn legacy_telemetry_enabled_true_defaults_performance_telemetry_to_true() {
-        let dir = TempDir::new().unwrap();
-        let path = config_path(&dir);
-
-        let content = r#"
+    pub fn test_計測設定_既定値と旧設定より明示した設定を優先する() {
+        // Given
+        for (content, expected) in [
+            ("[server]\nport = 9700\n", true),
+            (
+                "[server]\nport = 9700\n\n[telemetry]\nperformance_telemetry = false\n",
+                false,
+            ),
+            (
+                r#"
 telemetry_enabled = true
 
 [server]
 token = "existing_token_value_here_with_enough_length_!!"
-"#;
-        fs::write(&path, content).unwrap();
-
-        let config = load_or_create_config(&path).unwrap();
-
-        assert!(config.telemetry.performance_telemetry);
-    }
-
-    #[test]
-    pub fn missing_legacy_telemetry_enabled_defaults_performance_telemetry_to_true() {
-        let dir = TempDir::new().unwrap();
-        let path = config_path(&dir);
-
-        let content = r#"
+"#,
+                true,
+            ),
+            (
+                r#"
 [server]
 token = "existing_token_value_here_with_enough_length_!!"
-"#;
-        fs::write(&path, content).unwrap();
-
-        let config = load_or_create_config(&path).unwrap();
-
-        assert!(config.telemetry.performance_telemetry);
-    }
-
-    #[test]
-    pub fn explicit_new_performance_telemetry_true_wins_over_legacy_false() {
-        let dir = TempDir::new().unwrap();
-        let path = config_path(&dir);
-
-        let content = r#"
+"#,
+                true,
+            ),
+            (
+                r#"
 telemetry_enabled = false
 
 [server]
@@ -452,20 +408,11 @@ token = "existing_token_value_here_with_enough_length_!!"
 
 [telemetry]
 performance_telemetry = true
-"#;
-        fs::write(&path, content).unwrap();
-
-        let config = load_or_create_config(&path).unwrap();
-
-        assert!(config.telemetry.performance_telemetry);
-    }
-
-    #[test]
-    pub fn explicit_new_performance_telemetry_false_wins_over_legacy_true() {
-        let dir = TempDir::new().unwrap();
-        let path = config_path(&dir);
-
-        let content = r#"
+"#,
+                true,
+            ),
+            (
+                r#"
 telemetry_enabled = true
 
 [server]
@@ -473,16 +420,27 @@ token = "existing_token_value_here_with_enough_length_!!"
 
 [telemetry]
 performance_telemetry = false
-"#;
-        fs::write(&path, content).unwrap();
-
-        let config = load_or_create_config(&path).unwrap();
-
-        assert!(!config.telemetry.performance_telemetry);
+"#,
+                false,
+            ),
+        ] {
+            let dir = TempDir::new().unwrap();
+            let path = config_path(&dir);
+            fs::write(&path, content).unwrap();
+            // When
+            let config = load_or_create_config(&path).unwrap();
+            // Then
+            assert_eq!(fs::read_to_string(&path).unwrap(), content);
+            assert_eq!(
+                config.telemetry.performance_telemetry, expected,
+                "{content}"
+            );
+        }
     }
 
     #[test]
-    pub fn read_config_if_exists_does_not_migrate_legacy_telemetry_enabled() {
+    pub fn test_設定の参照_旧計測設定のファイルを変更しない() {
+        // Given
         let dir = TempDir::new().unwrap();
         let path = config_path(&dir);
 
@@ -494,27 +452,32 @@ token = "existing_token_value_here_with_enough_length_!!"
 "#;
         fs::write(&path, content).unwrap();
 
+        // When
         let config = read_config_if_exists(&path).unwrap().unwrap();
         let unchanged = fs::read_to_string(&path).unwrap();
 
+        // Then
         assert!(config.telemetry.performance_telemetry);
         assert!(unchanged.contains("telemetry_enabled = false"));
         assert!(!unchanged.contains("performance_telemetry = false"));
     }
 
     #[test]
-    pub fn atomic_write_leaves_no_tmp_file() {
+    pub fn test_設定保存_保存後に一時ファイルを残さない() {
+        // Given
         let dir = TempDir::new().unwrap();
         let path = config_path(&dir);
 
         let config = ReleashConfig::default();
+        // When
         write_config(&path, &config).unwrap();
 
+        // Then
         assert!(path.exists());
         assert!(!path.with_extension("toml.tmp").exists());
         let tmp_files = fs::read_dir(dir.path())
             .unwrap()
-            .filter_map(Result::ok)
+            .map(Result::unwrap)
             .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
             .count();
         assert_eq!(tmp_files, 0);
@@ -522,14 +485,17 @@ token = "existing_token_value_here_with_enough_length_!!"
 
     #[cfg(unix)]
     #[test]
-    pub fn config_tmp_file_is_created_with_owner_only_permissions() {
+    pub fn test_設定保存_一時ファイルは所有者だけが読み書きできる() {
         use std::os::unix::fs::PermissionsExt;
 
+        // Given
         let dir = TempDir::new().unwrap();
         let tmp_path = dir.path().join("releash.toml.tmp");
 
+        // When
         write_config_tmp_file(&tmp_path, "secret").unwrap();
 
+        // Then
         let mode = fs::metadata(&tmp_path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
     }
@@ -556,23 +522,27 @@ token = "existing_token_value_here_with_enough_length_!!"
     }
 
     #[test]
-    pub fn telemetry_roundtrip() {
+    pub fn test_計測設定_クラッシュ報告と性能計測の無効化を保存する() {
+        // Given
         let dir = TempDir::new().unwrap();
         let path = config_path(&dir);
 
         let mut config = ReleashConfig::default();
         config.telemetry.crash_reporting = false;
         config.telemetry.performance_telemetry = false;
+        // When
         write_config(&path, &config).unwrap();
 
         let reloaded = fs::read_to_string(&path).unwrap();
         let reloaded: ReleashConfig = toml::from_str(&reloaded).unwrap();
+        // Then
         assert!(!reloaded.telemetry.crash_reporting);
         assert!(!reloaded.telemetry.performance_telemetry);
     }
 
     #[test]
-    pub fn existing_config_without_telemetry_gets_defaults() {
+    pub fn test_設定読込_旧サーバ設定だけなら省略された各項目に既定値を使う() {
+        // Given
         let dir = TempDir::new().unwrap();
         let path = config_path(&dir);
 
@@ -584,44 +554,39 @@ token = "existing_token_value_here_with_enough_length_!!"
 "#;
         fs::write(&path, content).unwrap();
 
+        // When
         let config = load_or_create_config(&path).unwrap();
+        // Then
         assert!(config.telemetry.crash_reporting);
         assert!(config.telemetry.performance_telemetry);
+        assert!(!config.workflow.approval_auto_approve);
+        assert!(!config.app.auto_launch);
+        assert!(!config.app.start_minimized);
+        assert!(config.app.last_repo_paths.is_empty());
+        assert!(config.notion.is_empty());
+        assert!(config.agents.codex.cli_path.is_none());
     }
 
     #[test]
-    pub fn workflow_section_roundtrip() {
+    pub fn test_ワークフロー設定_自動承認の有効化を保存する() {
+        // Given
         let dir = TempDir::new().unwrap();
         let path = config_path(&dir);
 
         let mut config = ReleashConfig::default();
         config.workflow.approval_auto_approve = true;
+        // When
         write_config(&path, &config).unwrap();
 
         let reloaded = fs::read_to_string(&path).unwrap();
         let reloaded: ReleashConfig = toml::from_str(&reloaded).unwrap();
+        // Then
         assert!(reloaded.workflow.approval_auto_approve);
     }
 
     #[test]
-    pub fn existing_config_without_workflow_gets_defaults() {
-        let dir = TempDir::new().unwrap();
-        let path = config_path(&dir);
-
-        let content = r#"
-[server]
-bind = "127.0.0.1"
-port = 9700
-token = "existing_token_value_here_with_enough_length_!!"
-"#;
-        fs::write(&path, content).unwrap();
-
-        let config = load_or_create_config(&path).unwrap();
-        assert!(!config.workflow.approval_auto_approve);
-    }
-
-    #[test]
-    pub fn app_section_roundtrip() {
+    pub fn test_アプリ設定_起動方法と作業場所とエディタを保存する() {
+        // Given
         let dir = TempDir::new().unwrap();
         let path = config_path(&dir);
 
@@ -630,10 +595,12 @@ token = "existing_token_value_here_with_enough_length_!!"
         config.app.start_minimized = true;
         config.app.last_repo_paths = vec!["/repo/path".to_string(), "/repo/path2".to_string()];
         config.app.external_editor = "/Applications/Cursor.app".to_string();
+        // When
         write_config(&path, &config).unwrap();
 
         let reloaded = fs::read_to_string(&path).unwrap();
         let reloaded: ReleashConfig = toml::from_str(&reloaded).unwrap();
+        // Then
         assert!(reloaded.app.auto_launch);
         assert!(reloaded.app.start_minimized);
         assert_eq!(
@@ -644,26 +611,8 @@ token = "existing_token_value_here_with_enough_length_!!"
     }
 
     #[test]
-    pub fn existing_config_without_app_gets_defaults() {
-        let dir = TempDir::new().unwrap();
-        let path = config_path(&dir);
-
-        let content = r#"
-[server]
-bind = "127.0.0.1"
-port = 9700
-token = "existing_token_value_here_with_enough_length_!!"
-"#;
-        fs::write(&path, content).unwrap();
-
-        let config = load_or_create_config(&path).unwrap();
-        assert!(!config.app.auto_launch);
-        assert!(!config.app.start_minimized);
-        assert!(config.app.last_repo_paths.is_empty());
-    }
-
-    #[test]
-    pub fn old_config_without_last_repo_paths_gets_empty_default_and_ignores_last_bind_ip() {
+    pub fn test_旧設定の読込_複数の作業場所が未設定なら空とし起動方法を保持する() {
+        // Given
         let dir = TempDir::new().unwrap();
         let path = config_path(&dir);
 
@@ -683,7 +632,9 @@ last_bind_ip = "192.168.1.1"
 "#;
         fs::write(&path, content).unwrap();
 
+        // When
         let config = load_or_create_config(&path).unwrap();
+        // Then
         assert!(config.app.last_repo_paths.is_empty());
         assert!(config.app.auto_launch);
         assert!(config.app.start_minimized);
@@ -694,7 +645,8 @@ last_bind_ip = "192.168.1.1"
     }
 
     #[test]
-    pub fn last_repo_paths_roundtrip() {
+    pub fn test_アプリ設定_作業場所の順番を再読込後も保持する() {
+        // Given
         let dir = TempDir::new().unwrap();
         let path = config_path(&dir);
 
@@ -704,9 +656,11 @@ last_bind_ip = "192.168.1.1"
             "/repo/b".to_string(),
             "/repo/c".to_string(),
         ];
+        // When
         write_config(&path, &config).unwrap();
 
         let reloaded = load_or_create_config(&path).unwrap();
+        // Then
         assert_eq!(
             reloaded.app.last_repo_paths,
             vec!["/repo/a", "/repo/b", "/repo/c"]
@@ -714,24 +668,8 @@ last_bind_ip = "192.168.1.1"
     }
 
     #[test]
-    pub fn existing_config_without_notion_gets_empty_default() {
-        let dir = TempDir::new().unwrap();
-        let path = config_path(&dir);
-
-        let content = r#"
-[server]
-bind = "127.0.0.1"
-port = 9700
-token = "existing_token_value_here_with_enough_length_!!"
-"#;
-        fs::write(&path, content).unwrap();
-
-        let config = load_or_create_config(&path).unwrap();
-        assert!(config.notion.is_empty());
-    }
-
-    #[test]
-    pub fn notion_config_roundtrip() {
+    pub fn test_notion設定_リポジトリ別の接続情報と既定のタイトルを保存する() {
+        // Given
         let dir = TempDir::new().unwrap();
         let path = config_path(&dir);
 
@@ -744,10 +682,12 @@ token = "existing_token_value_here_with_enough_length_!!"
                 property_mapping: NotionPropertyMappingModel::default(),
             },
         );
+        // When
         write_config(&path, &config).unwrap();
 
         let reloaded = fs::read_to_string(&path).unwrap();
         let reloaded: ReleashConfig = toml::from_str(&reloaded).unwrap();
+        // Then
         assert_eq!(reloaded.notion.len(), 1);
         let repo_config = reloaded.notion.get("/path/to/repo").unwrap();
         assert_eq!(repo_config.api_token, "ntn_test_token");
@@ -756,7 +696,7 @@ token = "existing_token_value_here_with_enough_length_!!"
     }
 
     #[test]
-    pub fn notion_config_repository_upsert_get_remove_preserves_all_fields() {
+    pub fn test_notion設定_全項目を保存し削除後も基準ブランチを保持する() {
         let dir = TempDir::new().unwrap();
         let path = config_path(&dir);
         let app_config = AppConfig::new(ReleashConfig::default(), path.clone());
@@ -828,53 +768,29 @@ token = "existing_token_value_here_with_enough_length_!!"
     }
 
     #[test]
-    pub fn agents_codex_cli_path_roundtrip() {
-        let dir = TempDir::new().unwrap();
-        let path = config_path(&dir);
-
-        let mut config = ReleashConfig::default();
-        config.agents.codex.cli_path = Some("/opt/bin/codex".to_string());
-        write_config(&path, &config).unwrap();
-
-        let reloaded = fs::read_to_string(&path).unwrap();
-        let reloaded: ReleashConfig = toml::from_str(&reloaded).unwrap();
-        assert_eq!(
-            reloaded.agents.codex.cli_path,
-            Some("/opt/bin/codex".to_string())
-        );
-    }
-
-    #[test]
-    pub fn agents_claude_cli_path_roundtrip() {
-        let dir = TempDir::new().unwrap();
-        let path = config_path(&dir);
-
-        let mut config = ReleashConfig::default();
-        config.agents.claude.cli_path = Some("/opt/bin/claude".to_string());
-        write_config(&path, &config).unwrap();
-
-        let reloaded = fs::read_to_string(&path).unwrap();
-        let reloaded: ReleashConfig = toml::from_str(&reloaded).unwrap();
-        assert_eq!(
-            reloaded.agents.claude.cli_path,
-            Some("/opt/bin/claude".to_string())
-        );
-    }
-
-    #[test]
-    pub fn existing_config_without_agents_gets_defaults() {
-        let dir = TempDir::new().unwrap();
-        let path = config_path(&dir);
-
-        let content = r#"
-[server]
-bind = "127.0.0.1"
-port = 9700
-token = "existing_token_value_here_with_enough_length_!!"
-"#;
-        fs::write(&path, content).unwrap();
-
-        let config = load_or_create_config(&path).unwrap();
-        assert!(config.agents.codex.cli_path.is_none());
+    fn test_起動設定_指定したプロバイダーの実行パスを保存する() {
+        for (provider, executable) in [
+            (ProviderKind::Codex, "/opt/bin/codex"),
+            (ProviderKind::Claude, "/opt/bin/claude"),
+        ] {
+            // Given
+            let dir = TempDir::new().unwrap();
+            let path = config_path(&dir);
+            let mut config = ReleashConfig::default();
+            match provider {
+                ProviderKind::Codex => config.agents.codex.cli_path = Some(executable.into()),
+                ProviderKind::Claude => config.agents.claude.cli_path = Some(executable.into()),
+            }
+            // When
+            write_config(&path, &config).unwrap();
+            let reloaded: ReleashConfig =
+                toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            // Then
+            assert_eq!(reloaded.agents.codex.cli_path, config.agents.codex.cli_path);
+            assert_eq!(
+                reloaded.agents.claude.cli_path,
+                config.agents.claude.cli_path
+            );
+        }
     }
 }

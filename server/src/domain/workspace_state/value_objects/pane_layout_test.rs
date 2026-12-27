@@ -27,9 +27,10 @@ fn test_sessionタブ削除_旧node参照を消し選択中なら隣へ移す() 
     )
     .unwrap();
     // When
+    let previous = layout.clone();
     layout.remove_session_tab(None, None);
     // Then
-    assert!(matches!(layout.view(), PaneLayoutView::Pane { tabs, .. } if tabs.len() == 3));
+    assert_eq!(layout, previous);
     // When
     layout.remove_session_tab(None, Some("node"));
     // Then
@@ -185,8 +186,10 @@ fn test_node参照_sessionとcommandで保持し空文字と他の種類を拒�
         value.node_id = Some("node".into());
         // When / Then
         assert!(PaneLayout::pane("pane".into(), vec![value.clone()], None).is_ok());
-        value.node_id = Some(" ".into());
-        assert!(PaneLayout::pane("pane".into(), vec![value], None).is_err());
+        for invalid in ["", " ", "bad\0id"] {
+            value.node_id = Some(invalid.into());
+            assert!(PaneLayout::pane("pane".into(), vec![value.clone()], None).is_err());
+        }
     }
     let mut value = tab("terminal", PaneTabKind::Terminal);
     value.node_id = Some("node".into());

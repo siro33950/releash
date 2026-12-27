@@ -16,50 +16,40 @@ mod provider_history_label_tests {
     }
 
     #[test]
-    fn test_provider_history_label_空タイトルなら最初のユーザープロンプトを表示する() {
-        assert_eq!(
-            provider_history_label(
-                ProviderKind::Codex,
+    fn test_履歴の表示名_題が空なら最初の指示を使い指示も空なら短縮識別子を使う() {
+        // Given
+        use ProviderKind::{Claude, Codex};
+        for (provider, id, title, prompt, expected) in [
+            (
+                Codex,
                 "abcdef123456",
                 Some(" \t "),
                 Some("  Fix the release workflow  "),
+                "Fix the release workflow",
             ),
-            "Fix the release workflow"
-        );
-    }
-
-    #[test]
-    fn test_provider_history_label_空文字なら各段から次の段へ落とす() {
-        assert_eq!(
-            provider_history_label(
-                ProviderKind::Codex,
+            (
+                Codex,
                 "abcdef123456",
                 Some(""),
                 Some("Fix the release workflow"),
+                "Fix the release workflow",
             ),
-            "Fix the release workflow"
-        );
-        assert_eq!(
-            provider_history_label(ProviderKind::Claude, "4f3a9b21-1234", None, Some(""),),
-            "Claude 4f3a9b21…"
-        );
-    }
-
-    #[test]
-    fn test_provider_history_label_空タイトルと空プロンプトならprovider名と短縮idへ落とす() {
-        assert_eq!(
-            provider_history_label(
-                ProviderKind::Claude,
+            (Claude, "4f3a9b21-1234", None, Some(""), "Claude 4f3a9b21…"),
+            (
+                Claude,
                 "4f3a9b21-1234",
                 Some(" \t "),
                 Some("\n \t"),
+                "Claude 4f3a9b21…",
             ),
-            "Claude 4f3a9b21…"
-        );
-        assert_eq!(
-            provider_history_label(ProviderKind::Codex, "abcdef123456", None, None),
-            "Codex abcdef12…"
-        );
+            (Codex, "abcdef123456", None, None, "Codex abcdef12…"),
+        ] {
+            // When / Then
+            assert_eq!(
+                provider_history_label(provider, id, title, prompt),
+                expected
+            );
+        }
     }
 
     #[test]

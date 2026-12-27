@@ -13,10 +13,14 @@ async fn test_実行context_同期処理へ引き継ぎ次の処理へ漏らさ�
 
 #[test]
 fn test_実行context_panic時も元のcontextに戻す() {
+    // Given
     let context = with_timeout(Duration::ZERO);
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    // When
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         sync_scope(context, || panic!("test"))
     }));
+    // Then
+    assert!(result.is_err());
     assert_eq!(check(), Ok(()));
 }
 
@@ -41,12 +45,15 @@ async fn test_受け口_期限を超えても処理の完了を待ってから�
 
 #[tokio::test]
 async fn test_受け口_dropで同期処理へ取り消しを伝える() {
+    // Given
     let (started, ready) = tokio::sync::oneshot::channel();
+    let (resume, resumed) = tokio::sync::oneshot::channel();
     let (stopped, done) = tokio::sync::oneshot::channel();
     let call = tokio::spawn(ingress(None, async {
         spawn_blocking(move || {
             let context = current();
             let _ = started.send(());
+            resumed.blocking_recv().unwrap();
             let result = sleep(&context, Duration::from_secs(5));
             let _ = stopped.send(result);
         })
@@ -54,19 +61,17 @@ async fn test_受け口_dropで同期処理へ取り消しを伝える() {
         .unwrap();
     }));
     ready.await.unwrap();
+    // When
     call.abort();
+    // Then
     assert!(call.await.unwrap_err().is_cancelled());
-    assert_eq!(
-        tokio::time::timeout(Duration::from_secs(1), done)
-            .await
-            .unwrap()
-            .unwrap(),
-        Err(OperationStopped::Cancelled)
-    );
+    resume.send(()).unwrap();
+    assert_eq!(done.await.unwrap(), Err(OperationStopped::Cancelled));
 }
 
 #[tokio::test]
 async fn test_実行task_dropで内部taskを中止しpanicを返す() {
+    // Given
     let token = tokio_util::sync::CancellationToken::new();
     let signal = token.clone();
     let (started, ready) = tokio::sync::oneshot::channel();
@@ -77,10 +82,10 @@ async fn test_実行task_dropで内部taskを中止しpanicを返す() {
     }));
     assert!(futures_util::poll!(&mut task).is_pending());
     ready.await.unwrap();
+    // When
     drop(task);
-    tokio::time::timeout(Duration::from_secs(1), token.cancelled())
-        .await
-        .unwrap();
+    token.cancelled().await;
+    // Then
     assert!(spawned(async { crate::test_support::panic_in_test_task() })
         .await
         .unwrap_err()
@@ -152,10 +157,10 @@ fn test_停止理由_期限切れと取り消しを区別する() {
     assert_eq!(OperationContext::default().check(now), Ok(()));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_接続期限_親より長くせず結果と内部contextを保つ() {
     // Given
-    let parent = with_timeout(Duration::ZERO);
+    let parent = current().with_deadline(Deadline::new(tokio::time::Instant::now().into_std()));
     // When / Then
     assert_eq!(
         scope(
@@ -183,7 +188,7 @@ async fn test_接続期限_親より長くせず結果と内部contextを保つ(
         current().remaining(Instant::now()).is_some()
     })
     .await
-    .unwrap());
+    .expect("timed out waiting for 接続期限_親より長くせず結果と内部contextを保つ"));
     assert_eq!(check(), Ok(()));
 }
 
@@ -210,7 +215,7 @@ fn test_同期接続期限_親期限と取消を維持し終了後はcontextを�
     assert_eq!(timeout_sync(Duration::from_secs(1), || 42), 42);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_接続期限_期限切れで資源を破棄する() {
     // Given
     let token = tokio_util::sync::CancellationToken::new();
@@ -226,18 +231,20 @@ async fn test_接続期限_期限切れで資源を破棄する() {
     assert!(token.is_cancelled());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_所有task_呼出元が消えても処理を完了する() {
     // Given
     let (started, ready) = tokio::sync::oneshot::channel();
     let (finish, done) = tokio::sync::oneshot::channel();
     let (completed, completion) = tokio::sync::oneshot::channel();
     let call = tokio::spawn(owned(
-        Some(Instant::now() + Duration::from_secs(5)),
+        Some(tokio::time::Instant::now().into_std() + Duration::from_secs(5)),
         async move {
             started.send(()).unwrap();
             done.await.unwrap();
-            completed.send(check()).unwrap();
+            completed
+                .send(current().check(tokio::time::Instant::now().into_std()))
+                .unwrap();
         },
     ));
     ready.await.unwrap();
@@ -246,31 +253,24 @@ async fn test_所有task_呼出元が消えても処理を完了する() {
     assert!(call.await.unwrap_err().is_cancelled());
     finish.send(()).unwrap();
     // Then
-    assert_eq!(
-        tokio::time::timeout(Duration::from_secs(1), completion)
-            .await
-            .unwrap()
-            .unwrap(),
-        Ok(())
-    );
+    assert_eq!(completion.await.unwrap(), Ok(()));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_所有task_期限を超えても完了を待ち期限切れとpanicを返す() {
     // Given
-    let deadline = Instant::now() + Duration::from_millis(50);
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(50);
     let (started, ready) = tokio::sync::oneshot::channel();
     let (finish, done) = tokio::sync::oneshot::channel();
     let (completed, completion) = tokio::sync::oneshot::channel();
-    let call = tokio::spawn(owned(Some(deadline), async move {
+    let call = tokio::spawn(owned(Some(deadline.into_std()), async move {
         started.send(()).unwrap();
         done.await.unwrap();
         completed.send(()).unwrap();
     }));
     ready.await.unwrap();
     // When
-    tokio::time::sleep_until(deadline.into()).await;
-    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_millis(50)).await;
     assert!(!call.is_finished());
     finish.send(()).unwrap();
     // Then
@@ -283,11 +283,24 @@ async fn test_所有task_期限を超えても完了を待ち期限切れとpani
             .is_panic()
     );
     assert_eq!(
-        owned(Some(Instant::now()), async {
+        owned(Some(tokio::time::Instant::now().into_std()), async {
             panic!("期限切れの処理は開始しない")
         })
         .await
         .unwrap(),
         Err(OperationStopped::Expired)
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_実行期限_仮想時計を進めた後も同期と非同期が同じ期限を使う() {
+    // Given
+    tokio::time::advance(Duration::from_secs(10)).await;
+    let context = with_timeout(Duration::from_secs(1));
+    // When
+    let before = wait(&context, async {}).await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    // Then
+    assert_eq!(before, Ok(()));
+    assert_eq!(sync_scope(context, check), Err(OperationStopped::Expired));
 }

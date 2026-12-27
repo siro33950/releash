@@ -21,12 +21,17 @@ pub async fn test_木監視_未作成のディレクトリの生成を検知し�
         )
         .unwrap();
     // Then
-    changes.try_recv().unwrap();
+    changes.try_recv().expect("initial watch notification");
     std::fs::create_dir(&path).unwrap();
     std::fs::write(path.join("session.json"), "{}").unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(5), changes.recv())
         .await
-        .unwrap()
+        .unwrap_or_else(|_| {
+            panic!(
+                "waiting for tree change at {}, last notification: initial watch",
+                path.display()
+            )
+        })
         .unwrap();
     gateway.stop(id).unwrap();
 }

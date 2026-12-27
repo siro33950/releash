@@ -188,7 +188,7 @@ async fn test_pr読取_取得失敗を前の成功と区別し回復時に解除
     // Then
     assert_eq!(initial.value, Some(PrStatus::default()));
     assert!(initial.error.is_none());
-    assert!(failure.is_err());
+    assert_eq!(failure, Err(GitHostError::External("denied".into())));
     assert_eq!(failed.value, initial.value);
     assert_eq!(
         failed.error.unwrap().kind,
@@ -326,31 +326,22 @@ async fn provider_absent_fetches_empty_values() {
         .is_empty());
 }
 
-#[tokio::test]
-async fn test_pr状態の読み取り_最後に取れた値を返し取りに行かない() {
+#[test]
+fn test_pr状態の読み取り_取得済みでも未取得でも外部を呼ばず保持値を返す() {
     // Given
-    let known = sample_pr_status();
-    let provider = Arc::new(FakeProvider::new(PrStatus::default(), Vec::new()));
-    let uc = GitHostUsecase::new(
-        provider.clone(),
-        Arc::new(FakePrCache::with_lookup(Some(known.clone()))),
-    );
-    // When
-    let result = uc.pr_status_result("/repo");
-    // Then
-    assert_eq!(result.value, Some(known));
-    assert_eq!(provider.pr_fetch_count(), 0);
-}
-#[tokio::test]
-async fn test_pr状態の読み取り_未取得なら取りに行かず未設定を返す() {
-    // Given
-    let provider = Arc::new(FakeProvider::empty());
-    let uc = GitHostUsecase::new(provider.clone(), Arc::new(FakePrCache::default()));
-    // When
-    let result = uc.pr_status_result("/repo");
-    // Then
-    assert_eq!(result.value, None);
-    assert_eq!(provider.pr_fetch_count(), 0);
+    for known in [Some(sample_pr_status()), None] {
+        let provider = Arc::new(FakeProvider::empty());
+        let uc = GitHostUsecase::new(
+            provider.clone(),
+            Arc::new(FakePrCache::with_lookup(known.clone())),
+        );
+        // When
+        let result = uc.pr_status_result("/repo");
+        // Then
+        assert_eq!(result.value, known);
+        assert!(result.error.is_none());
+        assert_eq!(provider.pr_fetch_count(), 0);
+    }
 }
 
 #[tokio::test]
@@ -381,47 +372,43 @@ async fn test_pr状態の取り直し_変わったときだけ保持してworksp
 }
 
 #[tokio::test]
-async fn test_pr状態の取り直し_同じ失敗なら記録も通知もしない() {
+async fn test_pr状態の取り直し_失敗が変わったときだけ記録して通知する() {
     // Given
-    let error = GitHostError::External("offline".into());
-    let provider = Arc::new(FakeProvider {
-        pr_status: Err(error.clone()),
-        ..FakeProvider::empty()
-    });
-    let cache = Arc::new(FakePrCache::default());
-    let publisher = crate::test_support::state_subscription::test_subscriptions();
-    let mut changes = crate::test_support::state_subscription::changes(&publisher);
-    let uc = GitHostUsecase::new(provider, cache.clone()).with_state_publisher(publisher);
-    uc.refresh_pr_status("/repo").await.unwrap_err();
-    crate::test_support::state_subscription::take_changes(&mut changes);
-    // When
-    let result = uc.refresh_pr_status("/repo").await;
-    // Then
-    assert_eq!(result, Err(error));
-    assert_eq!(cache.records.load(Ordering::SeqCst), 1);
-    assert!(crate::test_support::state_subscription::take_changes(&mut changes).is_empty());
-}
-
-#[tokio::test]
-async fn test_pr状態の取り直し_違う失敗なら記録して通知する() {
-    // Given
-    let error = GitHostError::External("offline".into());
-    let provider = Arc::new(FakeProvider {
-        pr_status: Err(error.clone()),
-        ..FakeProvider::empty()
-    });
-    let cache = Arc::new(FakePrCache::default());
-    cache.record("/repo", Err(GitHostError::External("denied".into())));
-    let publisher = crate::test_support::state_subscription::test_subscriptions();
-    let mut changes = crate::test_support::state_subscription::changes(&publisher);
-    let uc = GitHostUsecase::new(provider, cache.clone()).with_state_publisher(publisher);
-    // When
-    let result = uc.refresh_pr_status("/repo").await;
-    // Then
-    assert_eq!(result, Err(error));
-    assert_eq!(cache.records.load(Ordering::SeqCst), 2);
-    assert_eq!(
-        crate::test_support::state_subscription::take_changes(&mut changes),
-        vec![crate::usecase::state_subscription::StateChangeSource::WorkspaceList]
-    );
+    use crate::usecase::state_subscription::StateChangeSource;
+    for (previous, changed) in [("offline", false), ("denied", true)] {
+        let error = GitHostError::External("offline".into());
+        let provider = Arc::new(FakeProvider {
+            pr_status: Err(error.clone()),
+            ..FakeProvider::empty()
+        });
+        let cache = Arc::new(FakePrCache::default());
+        let publisher = crate::test_support::state_subscription::test_subscriptions();
+        let mut changes = crate::test_support::state_subscription::changes(&publisher);
+        let uc = GitHostUsecase::new(provider, cache.clone()).with_state_publisher(publisher);
+        if changed {
+            cache.record("/repo", Err(GitHostError::External(previous.into())));
+        } else {
+            assert_eq!(uc.refresh_pr_status("/repo").await, Err(error.clone()));
+            assert_eq!(
+                crate::test_support::state_subscription::take_changes(&mut changes),
+                vec![StateChangeSource::WorkspaceList]
+            );
+        }
+        // When
+        let result = uc.refresh_pr_status("/repo").await;
+        // Then
+        assert_eq!(result, Err(error));
+        assert_eq!(
+            cache.records.load(Ordering::SeqCst),
+            1 + usize::from(changed)
+        );
+        assert_eq!(
+            crate::test_support::state_subscription::take_changes(&mut changes),
+            if changed {
+                vec![StateChangeSource::WorkspaceList]
+            } else {
+                vec![]
+            }
+        );
+    }
 }

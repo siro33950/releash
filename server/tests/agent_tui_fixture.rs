@@ -10,22 +10,10 @@ use std::net::TcpListener;
 use std::thread;
 use std::time::{Duration, Instant};
 
-#[derive(Debug)]
-pub enum CapturedLifecyclePayload {
-    Signal(FixtureLifecycleSignal),
-    Invalid(String),
-}
-
-#[derive(Debug)]
-pub struct CapturedLifecycleFrame {
-    pub received_after: Duration,
-    pub payload: CapturedLifecyclePayload,
-}
-
 pub struct FixtureRun {
     pub exit_code: u32,
     pub terminal_output: String,
-    pub lifecycle: Vec<CapturedLifecycleFrame>,
+    pub lifecycle: Vec<Option<FixtureLifecycleSignal>>,
     pub lifecycle_commands: Vec<FixtureLifecycleCommandResult>,
 }
 
@@ -76,10 +64,8 @@ pub fn run_fixture(mut plan: FixturePlan, options: FixtureRunOptions) -> Fixture
     } else {
         plan.lifecycle.len()
     };
-    let started_at = Instant::now();
-    let capture_thread = thread::spawn(move || {
-        collect_fixture_lifecycle(listener, expected_lifecycle_count, started_at)
-    });
+    let capture_thread =
+        thread::spawn(move || collect_fixture_lifecycle(listener, expected_lifecycle_count));
 
     let pair = native_pty_system()
         .openpty(PtySize {
@@ -205,8 +191,7 @@ fn read_pty_to_end(reader: &mut impl Read) -> Vec<u8> {
 fn collect_fixture_lifecycle(
     listener: TcpListener,
     expected_count: usize,
-    started_at: Instant,
-) -> Vec<CapturedLifecycleFrame> {
+) -> Vec<Option<FixtureLifecycleSignal>> {
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut captured = Vec::new();
     while captured.len() < expected_count {
@@ -219,15 +204,8 @@ fn collect_fixture_lifecycle(
                 stream
                     .read_to_string(&mut payload)
                     .expect("read lifecycle fixture payload");
-                let payload = payload.trim_end().to_string();
-                let parsed = match serde_json::from_str(&payload) {
-                    Ok(signal) => CapturedLifecyclePayload::Signal(signal),
-                    Err(_) => CapturedLifecyclePayload::Invalid(payload),
-                };
-                captured.push(CapturedLifecycleFrame {
-                    received_after: started_at.elapsed(),
-                    payload: parsed,
-                });
+
+                captured.push(serde_json::from_str(payload.trim_end()).ok());
             }
             Err(error) if error.kind() == ErrorKind::WouldBlock => {
                 if Instant::now() >= deadline {
@@ -242,13 +220,7 @@ fn collect_fixture_lifecycle(
 }
 
 pub fn parsed_signals(run: &FixtureRun) -> Vec<&FixtureLifecycleSignal> {
-    run.lifecycle
-        .iter()
-        .filter_map(|frame| match &frame.payload {
-            CapturedLifecyclePayload::Signal(signal) => Some(signal),
-            CapturedLifecyclePayload::Invalid(_) => None,
-        })
-        .collect()
+    run.lifecycle.iter().flatten().collect()
 }
 
 pub fn signal_events(run: &FixtureRun) -> Vec<&str> {

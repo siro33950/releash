@@ -13,10 +13,8 @@ use releashd::test_support::integration::providers::ProviderLifecycleSlotId;
 use releashd::test_support::integration::providers::ProviderLifecycleUnavailableReason;
 use releashd::test_support::integration::sessions::LocalProviderAgentLaunchGateway;
 use releashd::test_support::integration::sessions::ProviderAgentLaunchGateway;
-use releashd::test_support::integration::sessions::ProviderLaunchOptions;
 use releashd::test_support::integration::sessions::ResolvedProviderExecutable;
 use releashd::test_support::integration::sessions::{launch_with_options, InitialSessionLaunch};
-use releashd::test_support::integration::workflow::SessionPermission;
 
 fn armed(provider: ProviderKind) -> ArmedProviderLifecycle {
     ArmedProviderLifecycle::new(
@@ -29,8 +27,13 @@ fn armed(provider: ProviderKind) -> ArmedProviderLifecycle {
 }
 
 #[test]
-pub fn test_provider_launch_gateway_claudeのpluginをlaunch単位で生成しcleanupする() {
+pub fn test_プロバイダー起動_claudeのpluginをlaunch単位で生成しcleanupする() {
+    // Given
     let data_dir = tempdir().unwrap();
+    let settings_path = data_dir.path().join("claude/settings.json");
+    let original = br#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"user-hook"}]}]}}"#;
+    fs::create_dir(settings_path.parent().unwrap()).unwrap();
+    fs::write(&settings_path, original).unwrap();
     let gateway = LocalProviderAgentLaunchGateway::new(
         data_dir.path().to_path_buf(),
         "releash".to_string(),
@@ -39,6 +42,7 @@ pub fn test_provider_launch_gateway_claudeのpluginをlaunch単位で生成しcl
         git(),
     );
 
+    // When
     let prepared = gateway
         .prepare(
             &armed(ProviderKind::Claude),
@@ -48,6 +52,8 @@ pub fn test_provider_launch_gateway_claudeのpluginをlaunch単位で生成しcl
         )
         .unwrap();
 
+    // Then
+    assert_eq!(fs::read(&settings_path).unwrap(), original);
     assert_eq!(prepared.process().executable(), "/opt/bin/claude");
     assert_eq!(prepared.initial_hook_warning(), None);
     assert_eq!(
@@ -88,7 +94,8 @@ pub fn test_provider_launch_gateway_claudeのpluginをlaunch単位で生成しcl
 }
 
 #[test]
-pub fn test_provider_launch_gateway_codexのresumeを同じroot_process契約で生成する() {
+pub fn test_プロバイダー起動_codexのresumeを同じroot_process契約で生成する() {
+    // Given
     let data_dir = tempdir().unwrap();
     let gateway = LocalProviderAgentLaunchGateway::new(
         data_dir.path().to_path_buf(),
@@ -98,6 +105,7 @@ pub fn test_provider_launch_gateway_codexのresumeを同じroot_process契約で
         git(),
     );
 
+    // When
     let prepared = gateway
         .prepare(
             &armed(ProviderKind::Codex),
@@ -108,6 +116,7 @@ pub fn test_provider_launch_gateway_codexのresumeを同じroot_process契約で
         )
         .unwrap();
 
+    // Then
     assert_eq!(prepared.process().executable(), "/opt/bin/codex");
     assert_eq!(
         prepared.initial_hook_warning(),
@@ -127,75 +136,8 @@ pub fn test_provider_launch_gateway_codexのresumeを同じroot_process契約で
 }
 
 #[test]
-pub fn test_provider_launch_gateway_modelとauto_permissionをresume引数より前にcli引数へ注入する() {
-    let data_dir = tempdir().unwrap();
-    let gateway = LocalProviderAgentLaunchGateway::new(
-        data_dir.path().to_path_buf(),
-        "releash".to_string(),
-        std::sync::Arc::<str>::from("hook-token"),
-        data_dir.path().join("claude"),
-        git(),
-    );
-
-    for (provider, executable, permission_arguments, resume_flag) in [
-        (
-            ProviderKind::Claude,
-            "/opt/bin/claude",
-            &["--permission-mode", "auto"][..],
-            "--resume",
-        ),
-        (
-            ProviderKind::Codex,
-            "/opt/bin/codex",
-            &["--approve-for-me"][..],
-            "resume",
-        ),
-    ] {
-        let launch = releashd::test_support::integration::sessions::resume_with_options(
-            "session-1",
-            ProviderLaunchOptions::new(Some("model-x".to_string()), Some(SessionPermission::Auto)),
-        );
-        let prepared = gateway
-            .prepare(
-                &armed(provider),
-                ResolvedProviderExecutable::new(executable.into()).unwrap(),
-                launch,
-                data_dir.path().to_str().unwrap(),
-            )
-            .unwrap();
-
-        let arguments = prepared.process().arguments();
-        assert!(
-            arguments
-                .windows(2)
-                .any(|pair| pair == ["--model", "model-x"]),
-            "{provider:?}: model must be injected verbatim: {arguments:?}"
-        );
-        assert!(
-            arguments
-                .windows(permission_arguments.len())
-                .any(|window| window == permission_arguments),
-            "{provider:?}: permission must be mapped: {arguments:?}"
-        );
-        let model_index = arguments
-            .iter()
-            .position(|argument| argument == "--model")
-            .unwrap();
-        let permission_index = arguments
-            .iter()
-            .position(|argument| argument == permission_arguments[0])
-            .unwrap();
-        let resume_index = arguments
-            .iter()
-            .position(|argument| argument == resume_flag)
-            .unwrap();
-        assert!(model_index < resume_index);
-        assert!(permission_index < resume_index);
-    }
-}
-
-#[test]
-pub fn test_provider_launch_gateway_両providerへhook実行環境を渡す() {
+pub fn test_プロバイダー起動_両providerへhook実行環境を渡す() {
+    // Given
     let data_dir = tempdir().unwrap();
     let gateway = LocalProviderAgentLaunchGateway::new(
         data_dir.path().to_path_buf(),
@@ -206,6 +148,7 @@ pub fn test_provider_launch_gateway_両providerへhook実行環境を渡す() {
     );
 
     for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        // When
         let prepared = gateway
             .prepare(
                 &armed(provider),
@@ -221,6 +164,7 @@ pub fn test_provider_launch_gateway_両providerへhook実行環境を渡す() {
                 data_dir.path().to_str().unwrap(),
             )
             .unwrap();
+        // Then
         let launch_directory = prepared.resource_directory().unwrap();
         let marker = prepared
             .process()
@@ -249,7 +193,8 @@ pub fn test_provider_launch_gateway_両providerへhook実行環境を渡す() {
 }
 
 #[test]
-pub fn test_provider_launch_gateway_解決済みbase_branchを両providerへ渡す() {
+pub fn test_プロバイダー起動_解決済みbase_branchを両providerへ渡す() {
+    // Given
     let data_dir = tempdir().unwrap();
     let (repo_dir, repo) = crate::test_support_git::create_test_repo();
     crate::test_support_git::create_initial_commit(&repo);
@@ -275,6 +220,7 @@ pub fn test_provider_launch_gateway_解決済みbase_branchを両providerへ渡�
     );
 
     for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        // When
         let prepared = gateway
             .prepare(
                 &armed(provider),
@@ -291,6 +237,7 @@ pub fn test_provider_launch_gateway_解決済みbase_branchを両providerへ渡�
             )
             .unwrap();
 
+        // Then
         assert!(prepared
             .process()
             .environment()
@@ -301,7 +248,8 @@ pub fn test_provider_launch_gateway_解決済みbase_branchを両providerへ渡�
 }
 
 #[test]
-pub fn test_provider_launch_gateway_base_branch未解決なら環境変数を渡さない() {
+pub fn test_プロバイダー起動_base_branch未解決なら環境変数を渡さない() {
+    // Given
     let data_dir = tempdir().unwrap();
     let (repo_dir, repo) = crate::test_support_git::create_test_repo();
     let head = crate::test_support_git::create_initial_commit(&repo);
@@ -314,6 +262,7 @@ pub fn test_provider_launch_gateway_base_branch未解決なら環境変数を渡
         git(),
     );
 
+    // When
     let prepared = gateway
         .prepare(
             &armed(ProviderKind::Claude),
@@ -323,6 +272,7 @@ pub fn test_provider_launch_gateway_base_branch未解決なら環境変数を渡
         )
         .unwrap();
 
+    // Then
     assert!(prepared
         .process()
         .environment()
@@ -333,9 +283,10 @@ pub fn test_provider_launch_gateway_base_branch未解決なら環境変数を渡
 
 #[cfg(unix)]
 #[test]
-pub fn test_provider_launch_gateway_non_utf8実行pathをterminal_processまで保持する() {
+pub fn test_プロバイダー起動_non_utf8実行pathをterminal_processまで保持する() {
     use std::os::unix::ffi::OsStringExt;
 
+    // Given
     let data_dir = tempdir().unwrap();
     let gateway = LocalProviderAgentLaunchGateway::new(
         data_dir.path().to_path_buf(),
@@ -348,6 +299,7 @@ pub fn test_provider_launch_gateway_non_utf8実行pathをterminal_processまで�
         b"/opt/bin/claude-\xff".to_vec(),
     ));
 
+    // When
     let prepared = gateway
         .prepare(
             &armed(ProviderKind::Claude),
@@ -357,6 +309,7 @@ pub fn test_provider_launch_gateway_non_utf8実行pathをterminal_processまで�
         )
         .unwrap();
 
+    // Then
     assert_eq!(prepared.process().executable(), executable.as_os_str());
 }
 

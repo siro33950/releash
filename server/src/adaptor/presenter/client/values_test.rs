@@ -57,3 +57,20 @@ fn test_sessionの応答_作成と復元と履歴からの再開で選択を返�
         assert_eq!(result.as_ref(), Some(&selection));
     }
 }
+
+#[test]
+fn test_workflow値_整数境界と浮動小数を区別して保持する() {
+    use super::wire::WorkflowValue;
+    use prost::Message;
+    use serde_json::json;
+    // Given
+    let value = json!({"integers": [i64::MIN, u64::MAX, 3], "numbers": [3.0, 0.25]});
+    use crate::adaptor::gateway::workflow::fact_codec::{
+        workflow_value_from_json, workflow_value_to_json,
+    };
+    // When
+    let wire = WorkflowValue::try_from(workflow_value_from_json(value.clone())).unwrap();
+    let decoded = WorkflowValue::decode(wire.encode_to_vec().as_slice()).unwrap();
+    // Then
+    assert_eq!(workflow_value_to_json(&decoded.try_into().unwrap()), value);
+}

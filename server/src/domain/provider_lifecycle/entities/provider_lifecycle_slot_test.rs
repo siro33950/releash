@@ -46,76 +46,67 @@ fn test_providerライフサイクル登録_capability不一致の信号を拒�
 }
 
 #[test]
-fn test_providerライフサイクルslot_新bindingが旧bindingを失効させる() {
-    let mut slot = ProviderLifecycleSlot::new(slot_id());
-    slot.arm(binding(ProviderKind::Codex), capability(1));
-    let replacement =
-        ProviderLifecycleBinding::arm("binding-2", ProviderKind::Codex, scope("agent-session-1"))
-            .unwrap();
-
-    let events = slot.arm(replacement, capability(2));
-    let stale = slot.receive(&capability(1), session_start(ProviderKind::Codex));
-
-    assert_eq!(
-        events,
-        vec![
-            ScopedProviderLifecycleEvent::new(
-                scope("agent-session-1"),
-                ProviderLifecycleEvent::BindingExpired {
-                    binding_id: "binding-1".to_string(),
-                },
-            ),
-            ScopedProviderLifecycleEvent::new(
-                scope("agent-session-1"),
-                ProviderLifecycleEvent::BindingArmed {
-                    slot_id: "workflow-slot-1".to_string(),
-                    binding_id: "binding-2".to_string(),
-                    provider: ProviderKind::Codex,
-                    scope: scope("agent-session-1"),
-                },
-            ),
-        ]
-    );
-    assert_eq!(
-        stale,
-        ProviderLifecycleOutcome::Rejected(ProviderLifecycleRejection::BindingExpired)
-    );
-}
-
-#[test]
-fn test_providerライフサイクル登録_同一slotの再起動が旧bindingを失効させる() {
-    let mut slot = ProviderLifecycleSlot::new(slot_id());
-    let previous = ProviderLifecycleBinding::arm(
-        "binding-previous",
-        ProviderKind::Codex,
-        scope("agent-session-previous"),
-    )
-    .unwrap();
-    slot.arm(previous, capability(1));
-    let current = ProviderLifecycleBinding::arm(
-        "binding-current",
-        ProviderKind::Codex,
-        scope("agent-session-current"),
-    )
-    .unwrap();
-
-    slot.arm(current, capability(2));
-    let stale = slot.receive(
-        &capability(1),
-        ProviderLifecycleSignal::session_started(
+fn test_providerライフサイクル登録_同一slotではscopeの変更にかかわらず旧bindingを失効させる() {
+    // Given
+    let provider = ProviderKind::Codex;
+    for (old_id, old_scope, new_id, new_scope, signal) in [
+        (
+            "binding-1",
+            scope("agent-session-1"),
+            "binding-2",
+            scope("agent-session-1"),
+            session_start(provider),
+        ),
+        (
             "binding-previous",
-            ProviderKind::Codex,
             scope("agent-session-previous"),
-            "provider-session-previous",
-            Some("/provider/rollout.jsonl"),
-        )
-        .unwrap(),
-    );
+            "binding-current",
+            scope("agent-session-current"),
+            ProviderLifecycleSignal::session_started(
+                "binding-previous",
+                provider,
+                scope("agent-session-previous"),
+                "provider-session-previous",
+                Some("/provider/rollout.jsonl"),
+            )
+            .unwrap(),
+        ),
+    ] {
+        let mut slot = ProviderLifecycleSlot::new(slot_id());
+        let previous = ProviderLifecycleBinding::arm(old_id, provider, old_scope.clone()).unwrap();
+        let current = ProviderLifecycleBinding::arm(new_id, provider, new_scope.clone()).unwrap();
+        slot.arm(previous, capability(1));
 
-    assert_eq!(
-        stale,
-        ProviderLifecycleOutcome::Rejected(ProviderLifecycleRejection::BindingExpired)
-    );
+        // When
+        let events = slot.arm(current, capability(2));
+        let stale = slot.receive(&capability(1), signal);
+
+        // Then
+        assert_eq!(
+            events,
+            vec![
+                ScopedProviderLifecycleEvent::new(
+                    old_scope,
+                    ProviderLifecycleEvent::BindingExpired {
+                        binding_id: old_id.to_string(),
+                    },
+                ),
+                ScopedProviderLifecycleEvent::new(
+                    new_scope.clone(),
+                    ProviderLifecycleEvent::BindingArmed {
+                        slot_id: "workflow-slot-1".to_string(),
+                        binding_id: new_id.to_string(),
+                        provider,
+                        scope: new_scope,
+                    },
+                ),
+            ]
+        );
+        assert_eq!(
+            stale,
+            ProviderLifecycleOutcome::Rejected(ProviderLifecycleRejection::BindingExpired)
+        );
+    }
 }
 
 #[test]

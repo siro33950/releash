@@ -239,10 +239,3 @@ fn compose(
 #[cfg(test)]
 #[path = "list_test.rs"]
 mod list_tests;
-
-#[cfg(feature = "test-support")]
-impl WorkspaceListUsecase {
-    pub fn test_replace_repository_state(&mut self, repository_state: Arc<RepositoryStateService>) {
-        self.repository_state = repository_state;
-    }
-}

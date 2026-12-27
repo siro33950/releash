@@ -15,41 +15,23 @@ mod value_objects_tests {
         assert!(!output.contains("ntn_secret_token"));
     }
     #[test]
-    fn test_notion設定_tokenかdatabaseが空または空白だけなら未設定() {
+    fn test_notion設定_トークンとデータベースの両方に空白以外があれば設定済み() {
         // Given
-        let cases = [("", "db"), ("token", ""), (" \t", "db"), ("token", "\n ")];
-        // When
-        let results: Vec<_> = cases
-            .into_iter()
-            .map(|(token, database)| {
-                NotionRepoConfig {
-                    api_token: token.into(),
-                    database_id: database.into(),
-                    property_mapping: Default::default(),
-                }
-                .is_configured()
-            })
-            .collect();
-        // Then
-        assert_eq!(results, vec![false; cases.len()]);
-    }
-    #[test]
-    fn test_notion設定_tokenとdatabaseが空白以外を持てば設定済み() {
-        // Given
-        let cases = [("token", "db"), (" token ", " db ")];
-        // When
-        let results: Vec<_> = cases
-            .into_iter()
-            .map(|(token, database)| {
-                NotionRepoConfig {
-                    api_token: token.into(),
-                    database_id: database.into(),
-                    property_mapping: Default::default(),
-                }
-                .is_configured()
-            })
-            .collect();
-        // Then
-        assert_eq!(results, vec![true; cases.len()]);
+        for (token, database, expected) in [
+            ("", "db", false),
+            ("token", "", false),
+            (" \t", "db", false),
+            ("token", "\n ", false),
+            ("token", "db", true),
+            (" token ", " db ", true),
+        ] {
+            let config = NotionRepoConfig {
+                api_token: token.into(),
+                database_id: database.into(),
+                property_mapping: Default::default(),
+            };
+            // When / Then
+            assert_eq!(config.is_configured(), expected);
+        }
     }
 }

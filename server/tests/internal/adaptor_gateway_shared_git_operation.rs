@@ -64,113 +64,30 @@ pub fn test_checkout_notifyで操作途中の取消を検出する() {
 }
 
 #[test]
-pub fn test_既定ブランチ探索_停止地点0を未検出や空名へ変換しない() {
+pub fn test_既定ブランチ探索_各地点での取消を未検出や空名へ変換しない() {
     // Given
     let directory = tempfile::tempdir().unwrap();
     let repo = git2::Repository::init(directory.path()).unwrap();
-    let context = OperationContext::new(
-        None,
-        Arc::new(CancelAfter {
-            remaining: AtomicUsize::new(0),
-        }),
-    );
-    // When
-    let result = releashd::test_support::integration::platform::sync_scope(context, || {
-        detect_default_branch(&repo)
-    });
-    // Then
-    assert!(matches!(
-        result,
-        Err(GitOperationError::Stopped(OperationStopped::Cancelled))
-    ));
-}
-
-#[test]
-pub fn test_既定ブランチ探索_停止地点1を未検出や空名へ変換しない() {
-    // Given
-    let directory = tempfile::tempdir().unwrap();
-    let repo = git2::Repository::init(directory.path()).unwrap();
-    let context = OperationContext::new(
-        None,
-        Arc::new(CancelAfter {
-            remaining: AtomicUsize::new(1),
-        }),
-    );
-    // When
-    let result = releashd::test_support::integration::platform::sync_scope(context, || {
-        detect_default_branch(&repo)
-    });
-    // Then
-    assert!(matches!(
-        result,
-        Err(GitOperationError::Stopped(OperationStopped::Cancelled))
-    ));
-}
-
-#[test]
-pub fn test_既定ブランチ探索_停止地点2を未検出や空名へ変換しない() {
-    // Given
-    let directory = tempfile::tempdir().unwrap();
-    let repo = git2::Repository::init(directory.path()).unwrap();
-    let context = OperationContext::new(
-        None,
-        Arc::new(CancelAfter {
-            remaining: AtomicUsize::new(2),
-        }),
-    );
-    // When
-    let result = releashd::test_support::integration::platform::sync_scope(context, || {
-        detect_default_branch(&repo)
-    });
-    // Then
-    assert!(matches!(
-        result,
-        Err(GitOperationError::Stopped(OperationStopped::Cancelled))
-    ));
-}
-
-#[test]
-pub fn test_既定ブランチ探索_停止地点3を未検出や空名へ変換しない() {
-    // Given
-    let directory = tempfile::tempdir().unwrap();
-    let repo = git2::Repository::init(directory.path()).unwrap();
-    let context = OperationContext::new(
-        None,
-        Arc::new(CancelAfter {
-            remaining: AtomicUsize::new(3),
-        }),
-    );
-    // When
-    let result = releashd::test_support::integration::platform::sync_scope(context, || {
-        detect_default_branch(&repo)
-    });
-    // Then
-    assert!(matches!(
-        result,
-        Err(GitOperationError::Stopped(OperationStopped::Cancelled))
-    ));
-}
-
-#[test]
-pub fn test_既定ブランチ探索_停止地点4を未検出や空名へ変換しない() {
-    // Given
-    let directory = tempfile::tempdir().unwrap();
-    let repo = git2::Repository::init(directory.path()).unwrap();
-    let context = OperationContext::new(
-        None,
-        Arc::new(CancelAfter {
-            remaining: AtomicUsize::new(4),
-        }),
-    );
-    // When
-    let result = releashd::test_support::integration::platform::sync_scope(context, || {
-        detect_default_branch(&repo)
-    });
-    // Then
-    assert!(matches!(
-        result,
-        Err(GitOperationError::Stopped(OperationStopped::Cancelled))
-    ));
+    for stop_at in 0..=4 {
+        let context = OperationContext::new(
+            None,
+            Arc::new(CancelAfter {
+                remaining: AtomicUsize::new(stop_at),
+            }),
+        );
+        // When
+        let result = releashd::test_support::integration::platform::sync_scope(context, || {
+            detect_default_branch(&repo)
+        });
+        // Then
+        assert!(
+            matches!(
+                result,
+                Err(GitOperationError::Stopped(OperationStopped::Cancelled))
+            ),
+            "checkpoint {stop_at}"
+        );
+    }
 }
 
 #[test]
@@ -192,47 +109,30 @@ pub fn test_既定ブランチ探索_期限切れを未検出や空名へ変換�
 }
 
 #[test]
-pub fn test_ブランチ名探索_停止地点0を未検出や空名へ変換しない() {
+pub fn test_ブランチ名探索_各地点での取消を未検出や空名へ変換しない() {
     // Given
     let directory = tempfile::tempdir().unwrap();
     let repo = git2::Repository::init(directory.path()).unwrap();
-    let context = OperationContext::new(
-        None,
-        Arc::new(CancelAfter {
-            remaining: AtomicUsize::new(0),
-        }),
-    );
-    // When
-    let result = releashd::test_support::integration::platform::sync_scope(context, || {
-        get_branch_name_for_repo(&repo)
-    });
-    // Then
-    assert!(matches!(
-        result,
-        Err(GitOperationError::Stopped(OperationStopped::Cancelled))
-    ));
-}
-
-#[test]
-pub fn test_ブランチ名探索_停止地点1を未検出や空名へ変換しない() {
-    // Given
-    let directory = tempfile::tempdir().unwrap();
-    let repo = git2::Repository::init(directory.path()).unwrap();
-    let context = OperationContext::new(
-        None,
-        Arc::new(CancelAfter {
-            remaining: AtomicUsize::new(1),
-        }),
-    );
-    // When
-    let result = releashd::test_support::integration::platform::sync_scope(context, || {
-        get_branch_name_for_repo(&repo)
-    });
-    // Then
-    assert!(matches!(
-        result,
-        Err(GitOperationError::Stopped(OperationStopped::Cancelled))
-    ));
+    for stop_at in 0..=1 {
+        let context = OperationContext::new(
+            None,
+            Arc::new(CancelAfter {
+                remaining: AtomicUsize::new(stop_at),
+            }),
+        );
+        // When
+        let result = releashd::test_support::integration::platform::sync_scope(context, || {
+            get_branch_name_for_repo(&repo)
+        });
+        // Then
+        assert!(
+            matches!(
+                result,
+                Err(GitOperationError::Stopped(OperationStopped::Cancelled))
+            ),
+            "checkpoint {stop_at}"
+        );
+    }
 }
 
 #[test]

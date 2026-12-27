@@ -82,8 +82,21 @@ fn test_終端復元_完了したfanoutで置換前のattemptを除いてusage�
             }
         }
         if succeeded {
-            execution.complete_node_execution(&test_execution_id("fan"), None, None, 6.0);
+            assert_eq!(
+                execution.complete_node_execution(&test_execution_id("fan"), None, None, 6.0),
+                TransitionOutcome::Applied
+            );
         }
+        assert_eq!(
+            execution
+                .node_execution(&test_execution_id("old"))
+                .unwrap()
+                .token_usage,
+            Some(TokenUsage {
+                input_tokens: 100,
+                output_tokens: 200
+            })
+        );
 
         // When
         execution.replay_terminal_fact(&NodeFact::ExecutionCompleted, 7.0);

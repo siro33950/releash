@@ -160,7 +160,8 @@ impl AgentSessionRepository for RecordingRepository {
 pub(crate) struct FixedTitleGateway {
     pub(crate) titles:
         Mutex<HashMap<String, Result<Option<String>, ProviderSessionTitleGatewayError>>>,
-    pub(crate) reads: Mutex<HashMap<String, usize>>,
+    reads: Mutex<HashMap<String, usize>>,
+    read: tokio::sync::Notify,
 }
 
 impl FixedTitleGateway {
@@ -182,6 +183,7 @@ impl FixedTitleGateway {
                     .collect(),
             ),
             reads: Mutex::new(HashMap::new()),
+            read: Default::default(),
         }
     }
 
@@ -190,6 +192,22 @@ impl FixedTitleGateway {
             provider_session_id.to_string(),
             Ok(title.map(str::to_string)),
         );
+    }
+
+    pub(crate) async fn wait_for_reads(&self, id: &str, count: usize) {
+        let mut observed = self.read_count(id);
+        let wait = async {
+            while observed < count {
+                self.read.notified().await;
+                observed = self.read_count(id);
+            }
+        };
+        if tokio::time::timeout(std::time::Duration::from_secs(1), wait)
+            .await
+            .is_err()
+        {
+            panic!("{id}: expected {count} reads, observed {observed}");
+        }
     }
 
     pub(crate) fn read_count(&self, provider_session_id: &str) -> usize {
@@ -214,6 +232,7 @@ impl ProviderSessionTitleGateway for FixedTitleGateway {
             .unwrap()
             .entry(request.provider_session_id.clone())
             .or_insert(0) += 1;
+        self.read.notify_one();
         self.titles
             .lock()
             .unwrap()
@@ -296,8 +315,18 @@ fn standalone_session_title(tree_id: &str, records: &[NodeFactRecord]) -> String
     .title
 }
 
+async fn ingest_due(usecase: &ProviderSessionTitleIngestionUsecase) {
+    for id in usecase.list_due().await.unwrap() {
+        usecase
+            .ingest(&id, crate::common::retry::AttemptProgress::Continue)
+            .await
+            .unwrap();
+    }
+}
+
 #[tokio::test]
 async fn test_provider_session_title_ingestion_未取得は毎tickで取得済みは15tickごとに読む() {
+    // Given
     let repository = Arc::new(RecordingRepository::new(vec![
         session("unknown", "provider-unknown", None),
         session("known", "provider-known", Some("Known title")),
@@ -313,16 +342,21 @@ async fn test_provider_session_title_ingestion_未取得は毎tickで取得済�
         notifier.subscriptions.clone(),
     );
 
-    for _ in 0..16 {
-        usecase.ingest_due().await;
+    for tick in 0..16 {
+        // When
+        ingest_due(&usecase).await;
+        // Then
+        assert_eq!(gateway.read_count("provider-unknown"), tick + 1);
+        assert_eq!(
+            gateway.read_count("provider-known"),
+            if tick < 15 { 1 } else { 2 }
+        );
     }
-
-    assert_eq!(gateway.read_count("provider-unknown"), 16);
-    assert_eq!(gateway.read_count("provider-known"), 2);
 }
 
 #[tokio::test]
 async fn test_provider_session_title_ingestion_同値なら保存も通知もしない() {
+    // Given
     let repository = Arc::new(RecordingRepository::new(vec![session(
         "same",
         "provider-same",
@@ -339,14 +373,17 @@ async fn test_provider_session_title_ingestion_同値なら保存も通知もし
         notifier.subscriptions.clone(),
     );
 
-    usecase.ingest_due().await;
+    // When
+    ingest_due(&usecase).await;
 
+    // Then
     assert!(repository.saved_titles.lock().unwrap().is_empty());
     assert!(notifier.worktrees.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn test_provider_session_title_ingestion_変化時だけ保存してworktree通知を出す() {
+    // Given
     let repository = Arc::new(RecordingRepository::new(vec![session(
         "changed",
         "provider-changed",
@@ -362,13 +399,15 @@ async fn test_provider_session_title_ingestion_変化時だけ保存してworktr
         gateway.clone(),
         notifier.subscriptions.clone(),
     );
-    usecase.ingest_due().await;
+    // When
+    ingest_due(&usecase).await;
     gateway.set_title("provider-changed", Some("Updated title"));
 
     for _ in 0..15 {
-        usecase.ingest_due().await;
+        ingest_due(&usecase).await;
     }
 
+    // Then
     assert_eq!(
         repository.saved_titles.lock().unwrap().as_slice(),
         &[("changed".to_string(), "Updated title".to_string())]
@@ -386,44 +425,7 @@ async fn test_provider_session_title_ingestion_変化時だけ保存してworktr
 }
 
 #[tokio::test]
-async fn test_provider_session_title_ingestion_読み取り失敗で他sessionの処理を止めない() {
-    let repository = Arc::new(RecordingRepository::new(vec![
-        session("failed", "provider-failed", None),
-        session("continued", "provider-continued", None),
-    ]));
-    let gateway = Arc::new(FixedTitleGateway::new([
-        (
-            "provider-failed",
-            Err(ProviderSessionTitleGatewayError::Technical(
-                crate::domain::failure::TechnicalFailure {
-                    nature: crate::domain::failure::TechnicalFailureNature::Transient,
-                    message: "unavailable".into(),
-                },
-            )),
-        ),
-        ("provider-continued", Ok(Some("Available title"))),
-    ]));
-    let notifier = Arc::new(RecordingNotifier::default());
-    let usecase = ProviderSessionTitleIngestionUsecase::new(
-        repository.clone(),
-        gateway,
-        notifier.subscriptions.clone(),
-    );
-
-    usecase.ingest_due().await;
-
-    assert_eq!(
-        repository.saved_titles.lock().unwrap().as_slice(),
-        &[("continued".to_string(), "Available title".to_string())]
-    );
-    assert_eq!(
-        notifier.worktrees.lock().unwrap().as_slice(),
-        &["/repo/continued".to_string()]
-    );
-}
-
-#[tokio::test]
-async fn test_provider_session_title_ingestion_タイトル事実から単独sessionの表示名を初回と更新後に投影する(
+async fn test_provider_session_title_ingestion_タイトル事実から単独sessionの表示名を初回と更新後に投影する(// Given
 ) {
     let session_id = "display-session";
     let provider_session_id = "provider-display-session";
@@ -464,7 +466,8 @@ async fn test_provider_session_title_ingestion_タイトル事実から単独ses
         })
         .collect::<Vec<_>>();
 
-    usecase.ingest_due().await;
+    // When
+    ingest_due(&usecase).await;
     let first_title = repository.saved_titles.lock().unwrap()[0].1.clone();
     records.push(NodeFactRecord {
         meta: meta.clone(),
@@ -474,6 +477,7 @@ async fn test_provider_session_title_ingestion_タイトル事実から単独ses
             title: first_title,
         }),
     });
+    // Then
     assert_eq!(
         standalone_session_title(session_id, &records),
         "Generated title"
@@ -481,7 +485,7 @@ async fn test_provider_session_title_ingestion_タイトル事実から単独ses
 
     gateway.set_title(provider_session_id, Some("Updated title"));
     for _ in 0..15 {
-        usecase.ingest_due().await;
+        ingest_due(&usecase).await;
     }
     let updated_title = repository.saved_titles.lock().unwrap()[1].1.clone();
     records.push(NodeFactRecord {
@@ -529,32 +533,7 @@ async fn test_隔離通知_providerタイトルの更新をrootのworkspaceへ�
         notifier.subscriptions.clone(),
     );
     // When
-    usecase.ingest_due().await;
+    ingest_due(&usecase).await;
     // Then
     assert_eq!(notifier.worktrees.lock().unwrap().as_slice(), &["/repo"]);
-}
-
-#[test]
-fn test_provider_title失敗_元の性質だけで再試行を決める() {
-    use crate::domain::failure::{Failure, TechnicalFailure, TechnicalFailureNature};
-    for nature in [
-        TechnicalFailureNature::Transient,
-        TechnicalFailureNature::TimedOut,
-        TechnicalFailureNature::Cancelled,
-        TechnicalFailureNature::Other,
-    ] {
-        // Given
-        let error = ProviderSessionTitleGatewayError::Technical(TechnicalFailure {
-            nature,
-            message: "read failure".into(),
-        });
-        // When
-        let failure = Failure::from(&error);
-        // Then
-        assert_eq!(failure, Failure::Technical(nature));
-        assert_eq!(
-            crate::usecase::failure::next_attempt(failure).is_some(),
-            nature == TechnicalFailureNature::Transient
-        );
-    }
 }

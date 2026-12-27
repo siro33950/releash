@@ -58,7 +58,7 @@ async fn test_workspace状態保存_設定未保存のsession配置を再起動�
 }
 
 #[tokio::test]
-pub async fn save_and_load_roundtrip() {
+pub async fn test_表示状態の復元_未保存から保存すると二つのタブと配置を読み出せる() {
     // Given
     let dir = TempDir::new().unwrap();
     let worktree_dir = dir.path().join("worktree");
@@ -66,46 +66,6 @@ pub async fn save_and_load_roundtrip() {
     std::fs::write(worktree_dir.join("src/main.rs"), "fn main() {}").unwrap();
     std::fs::write(worktree_dir.join("src/lib.rs"), "// lib").unwrap();
 
-    let store = releashd::test_support::integration::platform::workspace_state_store(
-        dir.path().to_path_buf(),
-    );
-    let pending_state = make_state();
-    releashd::test_support::integration::platform::save_workspace_state(
-        &store,
-        None,
-        "wt1",
-        pending_state,
-    )
-    .await
-    .unwrap();
-
-    // When
-    let loaded = load(&store, "wt1", worktree_dir.to_str().unwrap())
-        .await
-        .unwrap()
-        .unwrap();
-    // Then
-    assert_eq!(loaded.version, 1);
-    assert_eq!(loaded.tabs.as_ref().unwrap().editors.len(), 2);
-    assert_eq!(loaded.layout.as_ref().unwrap().center_tab, "editor");
-}
-
-#[tokio::test]
-pub async fn load_nonexistent_returns_none() {
-    // Given
-    let dir = TempDir::new().unwrap();
-    let store = releashd::test_support::integration::platform::workspace_state_store(
-        dir.path().to_path_buf(),
-    );
-    // When
-    let loaded = load(&store, "nonexistent", "/tmp").await.unwrap();
-    // Then
-    assert!(loaded.is_none());
-}
-
-#[tokio::test]
-pub async fn get_set_in_memory() {
-    let dir = TempDir::new().unwrap();
     let store = releashd::test_support::integration::platform::workspace_state_store(
         dir.path().to_path_buf(),
     );
@@ -119,58 +79,41 @@ pub async fn get_set_in_memory() {
     )
     .await
     .unwrap();
-    assert_eq!(
-        store
-            .read("wt1")
-            .await
-            .unwrap()
-            .1
-            .unwrap()
-            .tabs
-            .as_ref()
-            .unwrap()
-            .editors
-            .len(),
-        2
-    );
-}
-
-#[tokio::test]
-pub async fn save_returns_workspace_state_error_when_state_dir_cannot_be_created() {
-    let dir = TempDir::new().unwrap();
-    let app_data_file = dir.path().join("app-data");
-    std::fs::write(&app_data_file, "not a directory").unwrap();
-    use releashd::test_support::integration::persistence::{
-        LocalEventStore, LocalEventStoreConfig,
-    };
-    let result = LocalEventStore::open(LocalEventStoreConfig::production(
-        app_data_file,
-        std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::default()),
-    ));
-    assert!(result.is_err());
-}
-
-#[tokio::test]
-pub async fn test_表示状態保存_ファイルが無ければ保存を許す() {
-    // Given
-    let directory = tempfile::tempdir().unwrap();
-    let store = releashd::test_support::integration::platform::workspace_state_store(
-        directory.path().into(),
-    );
 
     // When
-    let result = store.read("wt").await;
+    let stored = store.read("wt1").await.unwrap().1.unwrap();
+    let loaded = load(&store, "wt1", worktree_dir.to_str().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
     // Then
-    assert!(result.is_ok());
+    assert_eq!(stored.tabs.as_ref().unwrap().editors.len(), 2);
+    assert_eq!(loaded.version, 1);
+    assert_eq!(loaded.tabs.as_ref().unwrap().editors.len(), 2);
+    assert_eq!(loaded.layout.as_ref().unwrap().center_tab, "editor");
 }
 
 #[tokio::test]
-pub async fn test_表示状態保存_正常なファイルなら保存を許す() {
+pub async fn test_表示状態の復元_未保存なら状態を返さない() {
+    // Given
+    let dir = TempDir::new().unwrap();
+    let store = releashd::test_support::integration::platform::workspace_state_store(
+        dir.path().to_path_buf(),
+    );
+    // When
+    let loaded = load(&store, "nonexistent", "/tmp").await.unwrap();
+    // Then
+    assert!(loaded.is_none());
+}
+
+#[tokio::test]
+pub async fn test_表示状態の読取_未保存と保存後に成功し履歴を追加しない() {
     // Given
     let directory = tempfile::tempdir().unwrap();
     let store = releashd::test_support::integration::platform::workspace_state_store(
         directory.path().into(),
     );
+    assert!(store.read("wt").await.is_ok());
     let pending_state = make_state();
     releashd::test_support::integration::platform::save_workspace_state(
         &store,
@@ -189,7 +132,7 @@ pub async fn test_表示状態保存_正常なファイルなら保存を許す(
 }
 
 #[tokio::test]
-pub async fn test_表示状態保存_正常に読めた後に破損したファイルの上書きを拒む() {
+pub async fn test_表示状態の再読取_破損した事実を変更せずエラーを返す() {
     // Given
     let directory = tempfile::tempdir().unwrap();
     let store = releashd::test_support::integration::platform::workspace_state_store(
@@ -209,7 +152,7 @@ pub async fn test_表示状態保存_正常に読めた後に破損したファ�
     // When
     let result = store.read("wt").await;
     // Then
-    assert!(!result.is_ok());
+    assert!(result.is_err());
     assert_eq!(event_payload(directory.path()), b"broken");
 }
 
@@ -589,13 +532,15 @@ async fn wait_for_ui_writes(
     store: &releashd::test_support::integration::persistence::LocalEventStore,
     count: usize,
 ) {
+    let mut pending = store.pending_write_request_count();
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        while store.pending_write_request_count() != count {
+        while pending != count {
             tokio::task::yield_now().await;
+            pending = store.pending_write_request_count();
         }
     })
     .await
-    .unwrap();
+    .unwrap_or_else(|_| panic!("expected {count} queued UI writes, last pending count: {pending}"));
 }
 
 #[tokio::test]
@@ -715,7 +660,7 @@ async fn test_ui状態保存_handler破棄後も受理済みjobが完了する�
     drop(
         tokio::time::timeout(std::time::Duration::from_secs(2), deletion)
             .await
-            .unwrap()
+            .expect("expected deletion permission for /repo/wt after the accepted save finished, last poll: Pending")
             .unwrap(),
     );
     assert!(store.read("/repo/wt").await.unwrap().1.is_some());

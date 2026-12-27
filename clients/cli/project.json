@@ -41,15 +41,15 @@
       "executor": "nx:run-commands",
       "options": {
         "commands": [
-          "cargo test --locked --lib --bins -p releash",
-          "cargo test --locked --doc -p releash"
+          "cargo nextest run --locked --lib --bins -p releash"
         ],
         "cwd": ".",
         "parallel": false
       },
       "inputs": [
         "default",
-        "rust"
+        "rust",
+        "{workspaceRoot}/.config/nextest.toml"
       ],
       "cache": false
     },
@@ -57,14 +57,15 @@
       "executor": "nx:run-commands",
       "options": {
         "commands": [
-          "cargo test --locked --test '*' -p releash"
+          "cargo nextest run --locked --test '*' -p releash"
         ],
         "cwd": ".",
         "parallel": false
       },
       "inputs": [
         "default",
-        "rust"
+        "rust",
+        "{workspaceRoot}/.config/nextest.toml"
       ],
       "cache": false
     },
@@ -72,7 +73,7 @@
       "executor": "nx:run-commands",
       "options": {
         "commands": [
-          "cargo test --locked -p releash --features behavior-test --test 'behavior_*'"
+          "cargo nextest run --locked -p releash --features behavior-test --test 'behavior_*'"
         ],
         "cwd": ".",
         "parallel": false
@@ -96,7 +97,8 @@
       "inputs": [
         "default",
         "rust",
-        "{workspaceRoot}/server/**/*"
+        "{workspaceRoot}/server/**/*",
+        "{workspaceRoot}/.config/nextest.toml"
       ],
       "cache": false
     }

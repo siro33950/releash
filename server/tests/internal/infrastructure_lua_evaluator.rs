@@ -101,41 +101,34 @@ pub(crate) mod tests {
     }
 
     #[test]
-    pub fn test_lua評価_循環参照するtableを拒否する() {
-        let error = evaluate(
-            request("local t = {}\nt.self = t\nreturn t"),
-            TestHost::default(),
-        )
-        .unwrap_err();
-
-        assert_eq!(error.kind, LuaFailureKind::Evaluation);
-        assert!(error.message.contains("recursive reference"));
-    }
-
-    #[test]
-    pub fn test_lua評価_table入れ子の上限を超えたら拒否する() {
-        let source = format!(
-            "local t = {{}}\nfor _ = 1, {} do t = {{ inner = t }} end\nreturn t",
-            MAX_TABLE_DEPTH + 1
-        );
-
-        let error = evaluate(request(&source), TestHost::default()).unwrap_err();
-
-        assert_eq!(error.kind, LuaFailureKind::Evaluation);
-        assert!(error.message.contains("nesting exceeded"));
-    }
-
-    #[test]
-    pub fn test_lua評価_table要素数の上限を超えたら拒否する() {
-        let source = format!(
-            "local t = {{}}\nfor i = 1, {} do t[i] = i end\nreturn t",
-            MAX_TABLE_ELEMENTS + 1
-        );
-
-        let error = evaluate(request(&source), TestHost::default()).unwrap_err();
-
-        assert_eq!(error.kind, LuaFailureKind::Evaluation);
-        assert!(error.message.contains("exceeded the limit"));
+    pub fn test_lua評価_tableの循環と深さと要素数の超過を区別して拒否する() {
+        // Given
+        for (source, message) in [
+            (
+                "local t = {}\nt.self = t\nreturn t".to_string(),
+                "recursive reference",
+            ),
+            (
+                format!(
+                    "local t = {{}}\nfor _ = 1, {} do t = {{ inner = t }} end\nreturn t",
+                    MAX_TABLE_DEPTH + 1
+                ),
+                "nesting exceeded",
+            ),
+            (
+                format!(
+                    "local t = {{}}\nfor i = 1, {} do t[i] = i end\nreturn t",
+                    MAX_TABLE_ELEMENTS + 1
+                ),
+                "exceeded the limit",
+            ),
+        ] {
+            // When
+            let error = evaluate(request(&source), TestHost::default()).unwrap_err();
+            // Then
+            assert_eq!(error.kind, LuaFailureKind::Evaluation);
+            assert!(error.message.contains(message), "{message}: {error}");
+        }
     }
 
     #[test]

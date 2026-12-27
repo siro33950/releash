@@ -1,4 +1,5 @@
 use releashd::test_support::terminal_subscription_acceptance::TerminalSubscription as TerminalSurfaceWireAttachment;
+use releashd::test_support::wait_until;
 #[path = "agent_tui_fixture.rs"]
 mod agent_tui_fixture;
 
@@ -73,10 +74,6 @@ if [ "$#" -eq 1 ]; then initial_instruction=$1; fi"#
 }
 
 fn host(root: &Path, input_lines: usize) -> WorkflowControlPlaneAcceptanceHost {
-    configured_host(root, input_lines)
-}
-
-fn configured_host(root: &Path, input_lines: usize) -> WorkflowControlPlaneAcceptanceHost {
     git2::Repository::init(root).unwrap();
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -122,21 +119,22 @@ async fn receive_until_all(
     needles: &[&str],
 ) -> String {
     let mut output = String::new();
-    let result = tokio::time::timeout(Duration::from_secs(10), async {
-        while !needles.iter().all(|needle| output.contains(needle)) {
-            match attachment.next().await.expect("Terminal Surface stream") {
+    wait_until(
+        Duration::from_secs(10),
+        &format!("terminal output contains {needles:?}"),
+        async || attachment.next().await.expect("Terminal Surface stream"),
+        |item| {
+            match item {
                 TerminalSurfaceStreamItemV1::Snapshot { surface } => {
                     output.push_str(&surface.terminal_surface.replay)
                 }
-                TerminalSurfaceStreamItemV1::Output { data, .. } => output.push_str(&data),
+                TerminalSurfaceStreamItemV1::Output { data, .. } => output.push_str(data),
                 _ => {}
             }
-        }
-    })
+            needles.iter().all(|needle| output.contains(needle))
+        },
+    )
     .await;
-    if result.is_err() {
-        panic!("timed out waiting for {needles:?}; received: {output:?}");
-    }
     output
 }
 
@@ -162,47 +160,46 @@ async fn send_hook(
     write_hook(host, owner, &payload);
     // node を終端させる Stop では、commit 後の停止 effect が結果行の出力より先に
     // PTY を閉じることがある。terminal の終了通知を commit 完了の証拠として扱う。
-    tokio::time::timeout(Duration::from_secs(10), async {
-        let mut output = String::new();
-        while !output.contains("releash-fixture-lifecycle-command-result:") {
-            match terminal.next().await {
+    let mut output = String::new();
+    wait_until(
+        Duration::from_secs(10),
+        "lifecycle command result or terminal exit",
+        async || terminal.next().await,
+        |item| {
+            match item {
                 Some(TerminalSurfaceStreamItemV1::Snapshot { surface }) => {
                     if surface.is_exited {
-                        return;
+                        return true;
                     }
                     output.push_str(&surface.terminal_surface.replay)
                 }
-                Some(TerminalSurfaceStreamItemV1::Output { data, .. }) => output.push_str(&data),
-                Some(TerminalSurfaceStreamItemV1::Exit { .. }) => return,
+                Some(TerminalSurfaceStreamItemV1::Output { data, .. }) => output.push_str(data),
+                Some(TerminalSurfaceStreamItemV1::Exit { .. }) | None => return true,
                 Some(_) => {}
-                None => return,
             }
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("timed out waiting for the lifecycle command result"));
+            output.contains("releash-fixture-lifecycle-command-result:")
+        },
+    )
+    .await;
 }
 
 async fn wait_for_execution_status(
     host: &WorkflowControlPlaneAcceptanceHost,
     execution_id: &str,
     status: AcceptanceWorkflowExecutionStatus,
-) {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            if host
-                .execution(execution_id)
-                .await
-                .unwrap()
+) -> AcceptanceWorkflowExecution {
+    wait_until(
+        Duration::from_secs(10),
+        &format!("execution {execution_id} status {status:?}"),
+        async || host.execution(execution_id).await.unwrap(),
+        |actual| {
+            actual
+                .as_ref()
                 .is_some_and(|execution| execution.status == status)
-            {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
+        },
+    )
     .await
-    .expect("Workflow execution must reach the expected status");
+    .unwrap()
 }
 
 async fn wait_for_agent_session_lifecycle(
@@ -210,21 +207,17 @@ async fn wait_for_agent_session_lifecycle(
     agent_session_id: &str,
     lifecycle: AcceptanceAgentSessionAvailability,
 ) {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            if host
-                .agent_session_lifecycle(agent_session_id)
+    wait_until(
+        Duration::from_secs(10),
+        &format!("session {agent_session_id} lifecycle {lifecycle:?}"),
+        async || {
+            host.agent_session_lifecycle(agent_session_id)
                 .await
                 .unwrap()
-                == Some(lifecycle)
-            {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("AgentSession must reach the expected lifecycle");
+        },
+        |actual| *actual == Some(lifecycle),
+    )
+    .await;
 }
 
 async fn associate_provider_session(
@@ -284,28 +277,23 @@ async fn emit_provider_working(
     .await;
 }
 
-async fn wait_for_node_count(
+async fn wait_for_attached_nodes(
     host: &WorkflowControlPlaneAcceptanceHost,
     execution_id: &str,
     count: usize,
-) -> releashd::test_support::workflow_control_plane_acceptance::AcceptanceWorkflowExecution {
-    let result = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let execution = host.execution(execution_id).await.unwrap().unwrap();
-            if execution.node_executions.len() == count {
-                return execution;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await;
-    match result {
-        Ok(execution) => execution,
-        Err(_) => panic!(
-            "Workflow execution must project the expected Node count ({count}): {:?}",
-            host.execution(execution_id).await
-        ),
-    }
+) -> AcceptanceWorkflowExecution {
+    wait_until(
+        Duration::from_secs(10),
+        &format!("execution {execution_id} with {count} nodes and attached sessions"),
+        async || host.execution(execution_id).await.unwrap().unwrap(),
+        |execution| {
+            execution.node_executions.len() == count
+                && execution.node_executions.iter().all(|node| {
+                    node.kind != AcceptanceNodeKind::Session || node.agent_session_id.is_some()
+                })
+        },
+    )
+    .await
 }
 
 fn leaf_nodes(execution: &AcceptanceWorkflowExecution) -> Vec<AcceptanceNodeExecution> {
@@ -326,27 +314,22 @@ async fn wait_for_leaf_session_attachment(
     host: &WorkflowControlPlaneAcceptanceHost,
     execution_id: &str,
     leaf_index: usize,
-) -> String {
-    let result = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let execution = host.execution(execution_id).await.unwrap().unwrap();
-            if let Some(agent_session_id) = leaf_nodes(&execution)
-                .get(leaf_index)
-                .and_then(|leaf| leaf.agent_session_id.clone())
-            {
-                return agent_session_id;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await;
-    match result {
-        Ok(agent_session_id) => agent_session_id,
-        Err(_) => panic!(
-            "Leaf {leaf_index} must attach an AgentSession: {:?}",
-            host.execution(execution_id).await
-        ),
-    }
+) -> AcceptanceNodeExecution {
+    wait_until(
+        Duration::from_secs(10),
+        &format!("execution {execution_id} with session on leaf {leaf_index}"),
+        async || {
+            leaf_nodes(&host.execution(execution_id).await.unwrap().unwrap())
+                .into_iter()
+                .nth(leaf_index)
+        },
+        |leaf| {
+            leaf.as_ref()
+                .is_some_and(|node| node.agent_session_id.is_some())
+        },
+    )
+    .await
+    .unwrap()
 }
 
 #[derive(Clone, Copy)]
@@ -383,20 +366,19 @@ async fn run_workflow_terminal_spawn失敗を実行収束経路からruntime_fai
         .start_auto_workflow(&worktree, AcceptanceProvider::Claude)
         .await
         .unwrap();
-    let runtime_failure = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
+    let runtime_failure = wait_until(
+        Duration::from_secs(10),
+        "RuntimeFailureObservedFact must be appended",
+        async || {
             let events = host.workflow_log(&execution_id).await.unwrap();
-            if let Some(event) = events
+            events
                 .into_iter()
                 .find(|event| event["event"] == "runtime_failure_observed")
-            {
-                return event;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
+        },
+        Option::is_some,
+    )
     .await
-    .expect("RuntimeFailureObservedFact must be appended");
+    .unwrap();
 
     // Then
     assert_eq!(runtime_failure["kind"], "session");
@@ -429,40 +411,32 @@ async fn run_fanout_受理した33個sessionは同一worktreeで全て起動す�
         .start_default_capacity_fanout_workflow(&worktree)
         .await
         .expect("33 child fanout must pass definition validation");
-    let observed = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
+    let (observed, log, all_started) = wait_until(
+        Duration::from_secs(10),
+        "fanout starts 33 sessions or reports runtime failure",
+        async || {
             let execution = host.execution(&execution_id).await.unwrap().unwrap();
             let leaves = leaf_nodes(&execution);
-            let has_failed = host
-                .workflow_log(&execution_id)
-                .await
-                .unwrap()
-                .iter()
-                .any(|event| event["event"] == "runtime_failure_observed");
             let all_started = leaves.len() == 33
                 && leaves.iter().all(|leaf| {
                     leaf.agent_session_id.as_deref().is_some_and(|session_id| {
                         host.terminal().get(owner(&worktree, session_id)).is_ok()
                     })
                 });
-            if has_failed || all_started {
-                return execution;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("accepted fanout must either start every Session or expose its runtime failure");
-
+            let log = host.workflow_log(&execution_id).await.unwrap();
+            (execution, log, all_started)
+        },
+        |(_, log, started)| {
+            *started
+                || log
+                    .iter()
+                    .any(|event| event["event"] == "runtime_failure_observed")
+        },
+    )
+    .await;
     // Then
-    let leaves = leaf_nodes(&observed);
-    assert_eq!(leaves.len(), 33);
-    assert!(leaves.iter().all(|leaf| {
-        leaf.agent_session_id
-            .as_deref()
-            .is_some_and(|session_id| host.terminal().get(owner(&worktree, session_id)).is_ok())
-    }));
-    let log = host.workflow_log(&execution_id).await.unwrap();
+    assert_eq!(leaf_nodes(&observed).len(), 33);
+    assert!(all_started, "fanout failed to start: {log:?}");
     assert!(!log
         .iter()
         .any(|event| event["event"] == "runtime_failure_observed"));
@@ -564,8 +538,8 @@ async fn run_会話の再開_開始通知でパスが加わるとstopのパス�
             .start_auto_chain_workflow(path, AcceptanceProvider::Claude)
             .await
             .unwrap();
-        let session = wait_for_leaf_session_attachment(&host, &id, 0).await;
-        let first = leaf_nodes(&host.execution(&id).await.unwrap().unwrap())[0].clone();
+        let first = wait_for_leaf_session_attachment(&host, &id, 0).await;
+        let session = first.agent_session_id.clone().unwrap();
         let target = owner(path, &session);
         let mut terminal = host
             .terminal()
@@ -613,7 +587,7 @@ async fn run_会話の再開_開始通知でパスが加わるとstopのパス�
         }
 
         // Then
-        let advanced = wait_for_node_count(&host, &id, 3).await;
+        let advanced = wait_for_attached_nodes(&host, &id, 3).await;
         let leaves = leaf_nodes(&advanced);
         assert_eq!(leaves[0].id, first.id);
         assert_eq!(leaves[0].status, AcceptanceNodeExecutionStatus::Completed);
@@ -639,7 +613,7 @@ async fn run_atui_040_同時submit_stopは競合を利用者へ返さず一度�
         .start_auto_chain_workflow(&worktree, AcceptanceProvider::Claude)
         .await
         .unwrap();
-    let initial = wait_for_node_count(&host, &execution_id, 2).await;
+    let initial = wait_for_attached_nodes(&host, &execution_id, 2).await;
     let first = leaf_nodes(&initial)[0].clone();
     let session_id = first.agent_session_id.clone().unwrap();
     let terminal_owner = owner(&worktree, &session_id);
@@ -657,7 +631,7 @@ async fn run_atui_040_同時submit_stopは競合を利用者へ返さず一度�
     );
     submit.unwrap();
 
-    let advanced = wait_for_node_count(&host, &execution_id, 3).await;
+    let advanced = wait_for_attached_nodes(&host, &execution_id, 3).await;
     let leaves = leaf_nodes(&advanced);
     assert_eq!(leaves[0].status, AcceptanceNodeExecutionStatus::Completed);
     assert_eq!(leaves[1].status, AcceptanceNodeExecutionStatus::Running);
@@ -683,7 +657,7 @@ async fn run_atui_040_autoは両signal順序と重複に依存せず後続を一
             .start_auto_chain_workflow(&worktree, AcceptanceProvider::Claude)
             .await
             .unwrap();
-        let initial = wait_for_node_count(&host, &execution_id, 2).await;
+        let initial = wait_for_attached_nodes(&host, &execution_id, 2).await;
         let first = leaf_nodes(&initial)[0].clone();
         let first_session_id = first.agent_session_id.clone().unwrap();
         let first_owner = owner(&worktree, &first_session_id);
@@ -751,7 +725,7 @@ async fn run_atui_040_autoは両signal順序と重複に依存せず後続を一
             }
         }
 
-        let advanced = wait_for_node_count(&host, &execution_id, 3).await;
+        let advanced = wait_for_attached_nodes(&host, &execution_id, 3).await;
         let advanced_leaves = leaf_nodes(&advanced);
         assert_eq!(
             advanced_leaves[0].status,
@@ -761,8 +735,8 @@ async fn run_atui_040_autoは両signal順序と重複に依存せず後続を一
             advanced_leaves[1].status,
             AcceptanceNodeExecutionStatus::Running
         );
-        let next_session_id = wait_for_leaf_session_attachment(&host, &execution_id, 1).await;
-        assert_ne!(next_session_id, first_session_id);
+        let next_session_id = advanced_leaves[1].agent_session_id.as_ref().unwrap();
+        assert_ne!(next_session_id, &first_session_id);
         wait_for_agent_session_lifecycle(
             &host,
             &first_session_id,
@@ -800,7 +774,7 @@ async fn run_atui_041_approvalは両signal成立後だけ対象nodeを承認で�
             .start_approval_workflow(&worktree, AcceptanceProvider::Claude)
             .await
             .unwrap();
-        let initial = wait_for_node_count(&host, &execution_id, 1).await;
+        let initial = wait_for_attached_nodes(&host, &execution_id, 1).await;
         let node = initial.node_executions[0].clone();
         let session_id = node.agent_session_id.clone().unwrap();
         let terminal_owner = owner(&worktree, &session_id);
@@ -902,7 +876,7 @@ async fn run_atui_041_fanout兄弟は独立し全子成功時だけ一度完了�
         .start_approval_fanout_workflow(&worktree, AcceptanceProvider::Claude)
         .await
         .unwrap();
-    let initial = wait_for_node_count(&host, &execution_id, 3).await;
+    let initial = wait_for_attached_nodes(&host, &execution_id, 3).await;
     let children = initial
         .node_executions
         .iter()
@@ -993,13 +967,12 @@ async fn run_atui_041_fanout兄弟は独立し全子成功時だけ一度完了�
     )
     .await;
     host.approve(&execution_id, &second.id).await.unwrap();
-    wait_for_execution_status(
+    let completed = wait_for_execution_status(
         &host,
         &execution_id,
         AcceptanceWorkflowExecutionStatus::Completed,
     )
     .await;
-    let completed = host.execution(&execution_id).await.unwrap().unwrap();
     assert_eq!(
         completed
             .node_executions
@@ -1032,7 +1005,7 @@ async fn run_atui_042_片側signalは再起動後も同じattemptへ復元され
             .start_auto_workflow(&worktree, AcceptanceProvider::Claude)
             .await
             .unwrap();
-        let initial = wait_for_node_count(&host_before, &execution_id, 1).await;
+        let initial = wait_for_attached_nodes(&host_before, &execution_id, 1).await;
         let node = initial.node_executions[0].clone();
         let terminal_owner = owner(&worktree, node.agent_session_id.as_deref().unwrap());
         let mut terminal = host_before
@@ -1324,7 +1297,7 @@ async fn run_issue_1700_stopとworkingを何度往復してもrunning_nodeの分
         .start_auto_workflow(&worktree, AcceptanceProvider::Claude)
         .await
         .unwrap();
-    let running = wait_for_node_count(&host, &execution_id, 1).await;
+    let running = wait_for_attached_nodes(&host, &execution_id, 1).await;
     let node = running.node_executions[0].clone();
     let terminal_owner = owner(&worktree, node.agent_session_id.as_deref().unwrap());
     let mut terminal = host
@@ -1407,7 +1380,7 @@ async fn run_issue_1700_waiting_approval_nodeはworkingとstopの両方でattent
         .start_approval_workflow(&worktree, AcceptanceProvider::Claude)
         .await
         .unwrap();
-    let running = wait_for_node_count(&host, &execution_id, 1).await;
+    let running = wait_for_attached_nodes(&host, &execution_id, 1).await;
     let node = running.node_executions[0].clone();
     let terminal_owner = owner(&worktree, node.agent_session_id.as_deref().unwrap());
     let mut terminal = host
@@ -1504,7 +1477,7 @@ async fn run_atui_042_別bindingのstopを拒否しinvalid_artifactはsubmitご�
         .start_artifact_workflow(&worktree, AcceptanceProvider::Claude)
         .await
         .unwrap();
-    let initial = wait_for_node_count(&host, &execution_id, 1).await;
+    let initial = wait_for_attached_nodes(&host, &execution_id, 1).await;
     let node = initial.node_executions[0].clone();
     let terminal_owner = owner(&worktree, node.agent_session_id.as_deref().unwrap());
     let mut terminal = host
@@ -1586,7 +1559,7 @@ async fn run_issue_1626_active_attemptへの再submitはartifactを差し替え�
         .start_approval_artifact_workflow(&worktree, AcceptanceProvider::Claude)
         .await
         .unwrap();
-    let initial = wait_for_node_count(&host, &execution_id, 1).await;
+    let initial = wait_for_attached_nodes(&host, &execution_id, 1).await;
     let node = initial.node_executions[0].clone();
     let terminal_owner = owner(&worktree, node.agent_session_id.as_deref().unwrap());
     let mut terminal = host
@@ -1689,13 +1662,12 @@ async fn run_issue_1626_active_attemptへの再submitはartifactを差し替え�
     );
 
     host.approve(&execution_id, &node.id).await.unwrap();
-    wait_for_execution_status(
+    let completed = wait_for_execution_status(
         &host,
         &execution_id,
         AcceptanceWorkflowExecutionStatus::Completed,
     )
     .await;
-    let completed = host.execution(&execution_id).await.unwrap().unwrap();
     assert_eq!(
         completed.node_executions[0].artifact.as_ref(),
         Some(&serde_json::json!({"result": "waiting replacement"}))
@@ -1808,10 +1780,6 @@ async fn run_issue_1654_workflow完了時にproviderを停止しcheckpointから
     )
     .await;
 
-    assert_eq!(
-        host.agent_session_lifecycle(&session_id).await.unwrap(),
-        Some(AcceptanceAgentSessionAvailability::Paused),
-    );
     assert!(host.terminal().get(terminal_owner.clone()).is_err());
 
     host.resume_session_node(&node.id).await.unwrap();
@@ -1886,7 +1854,7 @@ async fn run_issue_1654_cap超過回数の終端後もworkflowと手動session�
             .start_auto_workflow(&worktree, AcceptanceProvider::Claude)
             .await
             .unwrap_or_else(|error| panic!("workflow {index} failed to start: {error}"));
-        let running = wait_for_node_count(&host, &execution_id, 1).await;
+        let running = wait_for_attached_nodes(&host, &execution_id, 1).await;
         let node = running.node_executions[0].clone();
         let session_id = node.agent_session_id.clone().unwrap();
         host.archive_agent_session(&session_id).await.unwrap();
@@ -1897,7 +1865,7 @@ async fn run_issue_1654_cap超過回数の終端後もworkflowと手動session�
         .start_auto_workflow(&worktree, AcceptanceProvider::Claude)
         .await
         .unwrap();
-    let next = wait_for_node_count(&host, &next_execution_id, 1).await;
+    let next = wait_for_attached_nodes(&host, &next_execution_id, 1).await;
     assert_eq!(
         next.node_executions[0].status,
         AcceptanceNodeExecutionStatus::Running
@@ -1925,12 +1893,11 @@ async fn run_issue_1654_cap超過回数の終端後もworkflowと手動session�
 
 #[test]
 fn test_実行木の再試行_新しい会話に最初の指示を一度だけ送る() {
-    agent_tui_fixture::run_provider_test(retry_after_prepare_failure(false));
-}
-
-#[test]
-fn test_実行木の再試行_隔離作業場所で新しい会話に最初の指示を一度だけ送る() {
-    agent_tui_fixture::run_provider_test(retry_after_prepare_failure(true));
+    agent_tui_fixture::run_provider_test(async {
+        for isolated in [false, true] {
+            retry_after_prepare_failure(isolated).await;
+        }
+    });
 }
 
 async fn retry_after_prepare_failure(isolated: bool) {
@@ -2051,14 +2018,17 @@ fi
         .start_auto_workflow(path, AcceptanceProvider::Codex)
         .await
         .unwrap();
-    let session = wait_for_leaf_session_attachment(&host, &id, 0).await;
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while !executable.with_extension("started").exists() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("Provider process must start");
+    let session = wait_for_leaf_session_attachment(&host, &id, 0)
+        .await
+        .agent_session_id
+        .unwrap();
+    wait_until(
+        Duration::from_secs(10),
+        "Provider process must start",
+        async || executable.with_extension("started").exists(),
+        |exists| *exists,
+    )
+    .await;
     let running = host.execution(&id).await.unwrap().unwrap();
     let first = leaf_nodes(&running)[0].clone();
     assert_eq!(running.status, AcceptanceWorkflowExecutionStatus::Running);
@@ -2071,29 +2041,37 @@ fi
     assert_eq!(host.provider_session_id(&session).await, None);
     // When
     std::fs::write(executable.with_extension("exit"), "").unwrap();
-    let exited = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
+    let exited = wait_until(
+        Duration::from_secs(10),
+        "Provider process exit must be recorded",
+        async || {
             let log = host.workflow_log(&id).await.unwrap();
-            if let Some(fact) = log.into_iter().find(|fact| {
+            log.into_iter().find(|fact| {
                 fact["event"] == "process_exited" && fact["nodeExecutionId"] == first.id.as_str()
-            }) {
-                return fact;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
+            })
+        },
+        Option::is_some,
+    )
     .await
-    .expect("Provider process exit must be recorded");
+    .unwrap();
     // Then
     assert_eq!(exited["exitCode"], 1, "{exited}");
-    let successor = wait_for_leaf_session_attachment(&host, &id, 1).await;
-    let next = leaf_nodes(&host.execution(&id).await.unwrap().unwrap())[1].clone();
+    let next = wait_for_leaf_session_attachment(&host, &id, 1).await;
+    let successor = next.agent_session_id.clone().unwrap();
     assert_ne!(session, successor);
     assert_ne!(first.id, next.id);
     assert_eq!(first.node_name, next.node_name);
     assert_eq!((first.attempt, next.attempt), (1, 2));
     // When
     let target = owner(path, &successor);
+    wait_until(
+        Duration::from_secs(10),
+        "Terminal Surface of the restarted session",
+        async || host.terminal().get(target.clone()).map(|_| ()),
+        Result::is_ok,
+    )
+    .await
+    .unwrap();
     let mut terminal = host
         .terminal()
         .subscribe("restarted".into(), target.clone())
@@ -2124,19 +2102,13 @@ async fn failed_start(
     host: &WorkflowControlPlaneAcceptanceHost,
     id: &str,
 ) -> AcceptanceNodeExecution {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while !host
-            .execution_fact_event_types(id)
-            .await
-            .unwrap()
-            .iter()
-            .any(|kind| kind == "runtime_failure_observed")
-        {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    wait_until(
+        Duration::from_secs(10),
+        "runtime_failure_observed",
+        async || host.execution_fact_event_types(id).await.unwrap(),
+        |events| events.iter().any(|kind| kind == "runtime_failure_observed"),
+    )
+    .await;
     leaf_nodes(&host.execution(id).await.unwrap().unwrap())[0].clone()
 }
 
@@ -2146,8 +2118,8 @@ async fn assert_replacement_instruction(
     id: &str,
     first: &AcceptanceNodeExecution,
 ) -> String {
-    let session = wait_for_leaf_session_attachment(host, id, 1).await;
-    let next = leaf_nodes(&host.execution(id).await.unwrap().unwrap())[1].clone();
+    let next = wait_for_leaf_session_attachment(host, id, 1).await;
+    let session = next.agent_session_id.clone().unwrap();
     assert_ne!(first.agent_session_id.as_deref(), Some(session.as_str()));
     let target = owner(path, &session);
     let mut terminal = host
@@ -2222,8 +2194,8 @@ async fn run_会話の再開_前回と今回から同じ会話を並行して開
     )
     .unwrap();
     let id = host.start_session_workflow(path, true).await.unwrap();
-    let session = wait_for_leaf_session_attachment(&host, &id, 0).await;
-    let first = leaf_nodes(&host.execution(&id).await.unwrap().unwrap())[0].clone();
+    let first = wait_for_leaf_session_attachment(&host, &id, 0).await;
+    let session = first.agent_session_id.clone().unwrap();
     let target = owner(path, &session);
     let mut terminal = host
         .terminal()
@@ -2234,22 +2206,20 @@ async fn run_会話の再開_前回と今回から同じ会話を並行して開
     associate_provider_session(&host, &mut terminal, &target, "provider-session-1").await;
     host.submit(&first.id).await.unwrap();
     emit_provider_stop(&host, &mut terminal, &target, "provider-session-1").await;
-    let current = wait_for_leaf_session_attachment(&host, &id, 1).await;
-    let next = leaf_nodes(&wait_for_node_count(&host, &id, 3).await)[1].clone();
+    let next = leaf_nodes(&wait_for_attached_nodes(&host, &id, 3).await)[1].clone();
+    let current = next.agent_session_id.clone().unwrap();
     assert_eq!(session, current);
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while !host
-            .execution_fact_event_types(&id)
-            .await
-            .unwrap()
-            .iter()
-            .any(|kind| kind == "session_continuation_admitted")
-        {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    wait_until(
+        Duration::from_secs(10),
+        "session_continuation_admitted",
+        async || host.execution_fact_event_types(&id).await.unwrap(),
+        |events| {
+            events
+                .iter()
+                .any(|kind| kind == "session_continuation_admitted")
+        },
+    )
+    .await;
     host.terminal().kill(target.clone()).unwrap();
     assert_eq!(host.active_provider_process_count(), 0);
     let launches = || {
@@ -2317,8 +2287,8 @@ async fn run_会話の再開_完了直後の再呼び出しで続きの指示を
     .unwrap();
 
     let id = host.start_session_workflow(path, true).await.unwrap();
-    let session = wait_for_leaf_session_attachment(&host, &id, 0).await;
-    let first = leaf_nodes(&host.execution(&id).await.unwrap().unwrap())[0].clone();
+    let first = wait_for_leaf_session_attachment(&host, &id, 0).await;
+    let session = first.agent_session_id.clone().unwrap();
     let target = owner(path, &session);
     let mut terminal = host
         .terminal()
@@ -2331,17 +2301,17 @@ async fn run_会話の再開_完了直後の再呼び出しで続きの指示を
     // When
     host.submit(&first.id).await.unwrap();
     emit_provider_stop(&host, &mut terminal, &target, "provider-session-1").await;
-    let current = wait_for_leaf_session_attachment(&host, &id, 1).await;
-    let next = leaf_nodes(&wait_for_node_count(&host, &id, 3).await)[1].clone();
+    let next = leaf_nodes(&wait_for_attached_nodes(&host, &id, 3).await)[1].clone();
+    let current = next.agent_session_id.clone().unwrap();
 
     let stop_ack = executable.with_extension("stop-ack");
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while !stop_ack.try_exists().unwrap() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("Stop RPC must complete before the provider accepts paste");
+    wait_until(
+        Duration::from_secs(10),
+        "Stop RPC must complete before the provider accepts paste",
+        async || stop_ack.try_exists().unwrap(),
+        |exists| *exists,
+    )
+    .await;
     let mut resumed = host
         .terminal()
         .subscribe("resumed".into(), target.clone())

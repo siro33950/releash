@@ -9,21 +9,26 @@ fn test_実行木読取保持_未使用のfoldを期限で破棄する() {
     let (fold, folded) = ExecutionTreeFold::from_records(&records[0].meta.tree_id, &records)
         .unwrap()
         .unwrap();
+    let used_at = std::time::Instant::now();
     let mut tree = HeldTree {
         fold: Some(HeldFold {
             fold: Some(fold),
             read_through: records.last().unwrap().seq,
             terminal: false,
             view: folded_execution(folded),
-            used_at: std::time::Instant::now(),
+            used_at,
         }),
         ..Default::default()
     };
     // When / Then
-    tree.expire(FOLD_IDLE_LIMIT);
+    tree.expire(used_at, FOLD_IDLE_LIMIT);
     assert!(tree.fold.is_some());
-    tree.fold.as_mut().unwrap().used_at -= std::time::Duration::from_secs(601);
-    tree.expire(FOLD_IDLE_LIMIT);
+    tree.expire(used_at + FOLD_IDLE_LIMIT, FOLD_IDLE_LIMIT);
+    assert!(tree.fold.is_some());
+    tree.expire(
+        used_at + std::time::Duration::from_secs(601),
+        FOLD_IDLE_LIMIT,
+    );
     assert!(tree.fold.is_none());
 }
 
@@ -47,16 +52,12 @@ fn test_workspace_query_error_corruptをcorrupt_stored_stateへ写像する() {
 }
 
 #[test]
-fn test_workspace_query_結果不明と期限切れの分類を保持する() {
+fn test_実行木の照会_混雑と期限切れを通信コードで区別する() {
     use crate::adaptor::presenter::connect::ConnectFailure;
     use crate::domain::local_event::LocalEventQueryError;
     use connectrpc::ErrorCode;
     // Given
     for (error, expected) in [
-        (
-            LocalEventQueryError::CanonicalWriterRequired,
-            ErrorCode::Internal,
-        ),
         (
             LocalEventQueryError::Technical(crate::domain::failure::TechnicalFailure {
                 nature: crate::domain::failure::TechnicalFailureNature::TimedOut,

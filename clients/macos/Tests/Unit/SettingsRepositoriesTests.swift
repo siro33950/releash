@@ -27,21 +27,21 @@ final class SettingsRepositoriesTests: XCTestCase {
     let model = try await testModel(http)
     let state = RepositorySettingsState(path: "/repo")
     state.subscribe(model)
-    try await eventually { state.apiToken == "saved-token" }
+    try await eventually({ state.apiToken }, until: { $0 == "saved-token" })
     await state.validateNotion(model: model)
     let result = try XCTUnwrap(state.validation)
     let first = http.state.withLock { $0.subscriptions.last { $0.target == "notion-config" } }
     // When
     state.unsubscribe(model)
     state.subscribe(model)
-    try await eventually {
-      http.state.withLock {
-        guard let current = $0.subscriptions.last(where: { $0.target == "notion-config" }) else {
+    try await eventually(
+      { http.state.withLock { $0.subscriptions } },
+      until: { snapshot in
+        guard let current = snapshot.last(where: { $0.target == "notion-config" }) else {
           return false
         }
         return current.subscriptionID != first?.subscriptionID
-      }
-    }
+      })
     var payload = Releash_Client_V1_StatePayload()
     payload.notionConfig = try XCTUnwrap(state.notion)
     try http.publish(payload, target: "notion-config", args: ["/repo"])
@@ -49,9 +49,10 @@ final class SettingsRepositoriesTests: XCTestCase {
     marker.releashBase.value = "after-notion"
     try http.publish(marker, target: "releash-base", args: ["/repo"])
     // Then
-    try await eventually { state.base?.value == "after-notion" }
-    XCTAssertEqual(state.validation, result)
-    XCTAssertEqual(state.apiToken, "saved-token")
+    let (_, observedValidation, savedToken) = try await eventually(
+      { (state.base?.value, state.validation, state.apiToken) }, until: { $0.0 == "after-notion" })
+    XCTAssertEqual(observedValidation, result)
+    XCTAssertEqual(savedToken, "saved-token")
     state.unsubscribe(model)
     await model.stop()
   }
@@ -79,7 +80,7 @@ final class SettingsRepositoriesTests: XCTestCase {
     let model = try await testModel(http)
     let state = RepositorySettingsState(path: "/repo")
     state.subscribe(model)
-    try await eventually { state.databaseID == "saved-database" }
+    try await eventually({ state.databaseID }, until: { $0 == "saved-database" })
     await state.validateNotion(model: model)
     let result = try XCTUnwrap(state.validation)
     // When
@@ -87,17 +88,19 @@ final class SettingsRepositoriesTests: XCTestCase {
     payload.notionConfig = try XCTUnwrap(state.notion)
     payload.notionConfig.value.propertyMapping.title = "Name"
     try http.publish(payload, target: "notion-config", args: ["/repo"])
-    try await eventually { state.mapping.title == "Name" }
+    let (_, validation, message) = try await eventually(
+      { (state.mapping.title, state.validation, state.validationMessage) },
+      until: { $0.0 == "Name" })
     // Then
-    XCTAssertEqual(state.validation, result)
-    XCTAssertEqual(state.validationMessage, "接続に成功しました")
-    XCTAssertEqual(state.validation?.properties.items.map(\.name), ["Name", "Status"])
+    XCTAssertEqual(validation, result)
+    XCTAssertEqual(message, "接続に成功しました")
+    XCTAssertEqual(validation?.properties.items.map(\.name), ["Name", "Status"])
     // When
     payload.notionConfig.value.databaseID = "other-database"
     try http.publish(payload, target: "notion-config", args: ["/repo"])
-    try await eventually { state.databaseID == "other-database" }
-    // Then
-    XCTAssertNil(state.validation)
+    let (_, observedValidation) = try await eventually(
+      { (state.databaseID, state.validation) }, until: { $0.0 == "other-database" })
+    XCTAssertNil(observedValidation)
     state.unsubscribe(model)
     await model.stop()
   }
@@ -120,16 +123,17 @@ final class SettingsRepositoriesTests: XCTestCase {
     state.subscribe(model)
     state.subscribe(model)
     // Then
-    try await eventually {
-      state.base?.value == "develop" && state.branches?.items.first?.name == "develop"
-        && state.apiToken == "saved-token"
-    }
-    XCTAssertEqual(state.databaseID, "saved-database")
-    XCTAssertEqual(state.mapping.title, "Name")
     let targets = ["releash-base", "branches", "notion-config"]
-    let subscriptions = http.state.withLock {
-      $0.subscriptions.filter { targets.contains($0.target) }
-    }
+    let (_, observedDatabaseID, mappingTitle, subscriptions) = try await eventually(
+      {
+        (
+          (state.base?.value, state.branches?.items.first?.name, state.apiToken), state.databaseID,
+          state.mapping.title,
+          http.state.withLock { $0.subscriptions.filter { targets.contains($0.target) } }
+        )
+      }, until: { $0.0 == ("develop", "develop", "saved-token") })
+    XCTAssertEqual(observedDatabaseID, "saved-database")
+    XCTAssertEqual(mappingTitle, "Name")
     XCTAssertEqual(subscriptions.count, targets.count)
     XCTAssertTrue(subscriptions.allSatisfy { $0.args == ["/repo"] })
     // When
@@ -139,22 +143,24 @@ final class SettingsRepositoriesTests: XCTestCase {
     payload.notionConfig.value.apiToken = "updated"
     try http.publish(payload, target: "notion-config", args: ["/repo"])
     // Then
-    try await eventually { state.apiToken == "updated" }
+    try await eventually({ state.apiToken }, until: { $0 == "updated" })
     // When
     state.unsubscribe(model)
     // Then
-    try await eventually {
-      let stopped = http.requests("StopStateSubscription").compactMap {
-        try? Releash_Client_V1_StopStateSubscriptionRequest(serializedBytes: $0.message ?? Data())
-          .subscriptionID
-      }
-      return subscriptions.allSatisfy { stopped.contains($0.subscriptionID) }
-    }
+    try await eventually(
+      { http.requests("StopStateSubscription") },
+      until: { observed in
+        let stopped = observed.compactMap {
+          try? Releash_Client_V1_StopStateSubscriptionRequest(serializedBytes: $0.message ?? Data())
+            .subscriptionID
+        }
+        return subscriptions.allSatisfy { stopped.contains($0.subscriptionID) }
+      })
     // When
     let reopened = RepositorySettingsState(path: "/repo")
     reopened.subscribe(model)
     // Then
-    try await eventually { reopened.apiToken == "updated" }
+    try await eventually({ reopened.apiToken }, until: { $0 == "updated" })
     reopened.unsubscribe(model)
     await model.stop()
   }
@@ -166,7 +172,7 @@ final class SettingsRepositoriesTests: XCTestCase {
     let model = try await testModel(http)
     let state = RepositorySettingsState(path: "/repo")
     state.subscribe(model)
-    try await eventually { state.base?.value == "main" }
+    try await eventually({ state.base?.value }, until: { $0 == "main" })
     // When
     await state.updateBase("develop", model: model)
     // Then
@@ -180,7 +186,7 @@ final class SettingsRepositoriesTests: XCTestCase {
     payload.releashBase.value = "develop"
     try http.publish(payload, target: "releash-base", args: ["/repo"])
     // Then
-    try await eventually { state.base?.value == "develop" }
+    try await eventually({ state.base?.value }, until: { $0 == "develop" })
     // When
     await state.updateBase("", model: model)
     // Then
@@ -193,8 +199,9 @@ final class SettingsRepositoriesTests: XCTestCase {
     payload.releashBase = .init()
     try http.publish(payload, target: "releash-base", args: ["/repo"])
     // Then
-    try await eventually { state.base?.hasValue == false }
-    XCTAssertNil(model.failure)
+    let (_, observedFailure) = try await eventually(
+      { (state.base?.hasValue, model.failure) }, until: { $0.0 == false })
+    XCTAssertNil(observedFailure)
     state.unsubscribe(model)
     await model.stop()
   }
@@ -253,7 +260,7 @@ final class SettingsRepositoriesTests: XCTestCase {
     let model = try await testModel(http)
     let state = RepositorySettingsState(path: "/repo")
     state.subscribe(model)
-    try await eventually { state.notion != nil }
+    try await eventually({ state.notion }, until: { $0 != nil })
     state.apiToken = "new-token"
     state.databaseID = "new-database"
     await state.validateNotion(model: model)
@@ -288,7 +295,11 @@ final class SettingsRepositoriesTests: XCTestCase {
     payload.notionConfig.value.propertyMapping = request.propertyMapping
     try http.publish(payload, target: "notion-config", args: ["/repo"])
     // Then
-    try await eventually { state.apiToken == "new-token" && state.mapping.branchPrefix == "feat/" }
+    try await eventually(
+      { (state.apiToken, state.mapping.branchPrefix) },
+      until: {
+        $0.0 == "new-token" && $0.1 == "feat/"
+      })
     // When
     await state.deleteNotion(model: model)
     // Then
@@ -300,9 +311,16 @@ final class SettingsRepositoriesTests: XCTestCase {
     payload.notionConfig = .init()
     try http.publish(payload, target: "notion-config", args: ["/repo"])
     // Then
-    try await eventually { state.notion?.hasValue == false && state.apiToken.isEmpty }
-    for method in ["ValidateNotionConfig", "SaveNotionConfig", "DeleteNotionConfig"] {
-      XCTAssertEqual(http.requests(method).last?.headers["authorization"], ["Bearer operator-test"])
+    let methods = ["ValidateNotionConfig", "SaveNotionConfig", "DeleteNotionConfig"]
+    let (_, _, headers) = try await eventually(
+      {
+        (
+          state.notion?.hasValue, state.apiToken,
+          methods.map { http.requests($0).last?.headers["authorization"] }
+        )
+      }, until: { $0.0 == false && $0.1.isEmpty })
+    for (method, header) in zip(methods, headers) {
+      XCTAssertEqual(header, ["Bearer operator-test"], method)
     }
     state.unsubscribe(model)
     await model.stop()
@@ -323,7 +341,7 @@ final class SettingsRepositoriesTests: XCTestCase {
       let model = try await testModel(http)
       let state = RepositorySettingsState(path: "/repo")
       state.subscribe(model)
-      try await eventually { state.apiToken == "saved-token" }
+      try await eventually({ state.apiToken }, until: { $0 == "saved-token" })
       state.apiToken = "token A"
       state.databaseID = "database A"
       state.mapping.title = "Title A"
@@ -350,12 +368,19 @@ final class SettingsRepositoriesTests: XCTestCase {
       payload.notionConfig.value.propertyMapping = request.propertyMapping
       try http.publish(payload, target: "notion-config", args: ["/repo"])
       // Then
-      try await eventually { state.notion == payload.notionConfig }
-      XCTAssertEqual(state.apiToken, apiToken, field)
-      XCTAssertEqual(state.databaseID, databaseID, field)
-      XCTAssertEqual(state.mapping, mapping, field)
-      XCTAssertEqual(state.validation, validation, field)
-      XCTAssertEqual(http.requests("SaveNotionConfig").count, 1)
+      let (_, observedAPIToken, observedDatabase, observedMapping, observedResult, saveCount) =
+        try await eventually(
+          {
+            (
+              state.notion, state.apiToken, state.databaseID, state.mapping, state.validation,
+              http.requests("SaveNotionConfig").count
+            )
+          }, until: { $0.0 == payload.notionConfig })
+      XCTAssertEqual(observedAPIToken, apiToken, field)
+      XCTAssertEqual(observedDatabase, databaseID, field)
+      XCTAssertEqual(observedMapping, mapping, field)
+      XCTAssertEqual(observedResult, validation, field)
+      XCTAssertEqual(saveCount, 1)
       state.unsubscribe(model)
       await model.stop()
     }
@@ -366,7 +391,7 @@ final class SettingsRepositoriesTests: XCTestCase {
     let http = TestHTTPClient()
     http.state.withLock { $0.repositories = [.with { $0.path = "/repo" }] }
     let model = try await testModel(http)
-    try await eventually { model.repositories.count == 1 }
+    try await eventually({ model.repositories.count }, until: { $0 == 1 })
     let state = RepositorySettingsState(path: "/repo")
     // When
     await state.removeRepository(model: model)
@@ -382,7 +407,7 @@ final class SettingsRepositoriesTests: XCTestCase {
     payload.workspaces.repositories.items = []
     try http.publish(payload, target: "workspaces")
     // Then
-    try await eventually { model.repositories.isEmpty }
+    try await eventually({ model.repositories }, until: { $0.isEmpty })
     await model.stop()
   }
 
@@ -401,7 +426,11 @@ final class SettingsRepositoriesTests: XCTestCase {
     let model = try await testModel(http)
     let state = RepositorySettingsState(path: "/repo")
     state.subscribe(model)
-    try await eventually { state.apiToken == "saved-token" && state.base?.value == "main" }
+    try await eventually(
+      { (state.apiToken, state.base?.value) },
+      until: {
+        $0.0 == "saved-token" && $0.1 == "main"
+      })
     for method in [
       "SetReleashBase", "SaveNotionConfig", "DeleteNotionConfig", "RemoveRepoPath",
       "ValidateNotionConfig",
@@ -450,7 +479,8 @@ final class SettingsRepositoriesTests: XCTestCase {
     state.apiToken = "old-token"
     state.databaseID = "database"
     let validation = Task { await state.validateNotion(model: model) }
-    try await eventually { http.state.withLock { $0.pendingNotionValidation != nil } }
+    let pending = try await eventually(
+      { http.state.withLock { $0.pendingNotionValidation } }, until: { $0 != nil })
     // When
     await state.validateNotion(model: model)
     await state.saveNotion(model: model)
@@ -459,7 +489,7 @@ final class SettingsRepositoriesTests: XCTestCase {
     let result = Releash_Client_V1_ValidateNotionConfigResponse.with {
       $0.status.value = .configured
     }
-    let completion = try XCTUnwrap(http.state.withLock { $0.pendingNotionValidation })
+    let completion = try XCTUnwrap(pending)
     completion(
       HTTPResponse(
         code: .ok, headers: ["content-type": ["application/proto"]],

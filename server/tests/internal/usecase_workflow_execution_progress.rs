@@ -1,3 +1,4 @@
+use crate::usecase_workflow_execution_progress_test_helpers::command_gate;
 use crate::usecase_workflow_execution_progress_test_helpers::tree_status;
 use releashd::test_support::integration::platform::FailureRecordStore;
 use releashd::test_support::integration::sessions::AgentSessionRepository;
@@ -246,7 +247,7 @@ pub async fn test_起動時recovery_gcのarchiveと直列化しarchive後に実�
         let (recovered, archived) =
             tokio::time::timeout(std::time::Duration::from_secs(5), operations)
                 .await
-                .unwrap();
+                .expect("timed out waiting for recovery and archive after releasing activation gate");
         recovered.unwrap();
         archived.unwrap();
         crate::usecase_workflow_execution_progress_test_helpers::reconcile_startup(
@@ -338,7 +339,7 @@ pub async fn test_起動時recovery_通常起動と同じsessionを一度だけ�
         }
     })
     .await
-    .unwrap();
+    .expect("timed out waiting for a persisted tree before activation, no tree ID observed");
     let gate = Arc::new(TestActivationGate::new());
     let guard = gate.test_lock().lock().await;
     gates.insert(id.clone(), Arc::downgrade(&gate));
@@ -359,7 +360,7 @@ pub async fn test_起動時recovery_通常起動と同じsessionを一度だけ�
         tokio::join!(start, recovery)
     })
     .await
-    .unwrap();
+    .expect("timed out waiting for start and recovery after gate release, join pending");
     assert_eq!(started, id);
     recovered.unwrap();
 
@@ -427,7 +428,9 @@ pub async fn test_起動時recovery_回復が先に起動したsessionへの古�
         }
     })
     .await
-    .unwrap();
+    .expect(
+        "timed out waiting for session preparation, no entry notification and recovery pending",
+    );
 
     // When
     let mut start = Box::pin(fixture.host.progress.test_start_nodes(
@@ -439,7 +442,7 @@ pub async fn test_起動時recovery_回復が先に起動したsessionへの古�
     fixture.sessions.preparation_release.notify_one();
     tokio::time::timeout(std::time::Duration::from_secs(5), recovery)
         .await
-        .unwrap()
+        .expect("timed out waiting for recovery, still pending after preparation release")
         .unwrap();
     let before = releashd::test_support::integration::workflow::read_tree_records(
         &fixture.store,
@@ -449,7 +452,7 @@ pub async fn test_起動時recovery_回復が先に起動したsessionへの古�
     .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(5), start)
         .await
-        .unwrap()
+        .expect("timed out waiting for start, still pending after recovery")
         .unwrap();
 
     // Then
@@ -502,7 +505,7 @@ pub async fn test_workflow起動_構築時に渡した保存先のfacetをsessio
 }
 
 #[tokio::test]
-pub async fn test_workflow永続化_本番構成で起動から完了まで状態ファイルを作らない() {
+pub async fn test_workflow永続化_本番構成で起動と完了の記録から状態を復元する() {
     {
         let status = ExecutionStatus::Completed;
         // Given
@@ -764,11 +767,11 @@ pub async fn test_実行木archive_書込失敗ではarchiveを記録しない()
     fixture.store.close_write_queue_for_tests();
     // When
     assert!(tokio::time::timeout(
-        std::time::Duration::from_millis(100),
+        std::time::Duration::from_secs(5),
         fixture.runtime.archive_execution_tree(&id)
     )
     .await
-    .unwrap()
+    .expect("timed out waiting for archive with closed write queue, operation pending")
     .is_err());
     // Then
     assert_eq!(
@@ -1334,18 +1337,10 @@ pub async fn test_worktree削除中_外部変更を拒否して読み取りと�
 }
 
 #[tokio::test]
-pub async fn test_旧実行木gc_任意位置のlinked_worktreeを対象repoの読取結果だけで判定する() {
-    assert_legacy_linked_worktree_gc(false, false).await;
-}
-
-#[tokio::test]
-pub async fn test_旧実行木gc_任意位置のlinked_worktreeの所属をフォルダ消失後も保持する() {
-    assert_legacy_linked_worktree_gc(true, false).await;
-}
-
-#[tokio::test]
-pub async fn test_旧実行木gc_初回gc前にフォルダが消えていてもgit登録から所属を保持する() {
-    assert_legacy_linked_worktree_gc(true, true).await;
+pub async fn test_旧実行木gc_フォルダの消失時期によらずgit登録から所属を保持する() {
+    for (remove_directory, remove_before_gc) in [(false, false), (true, false), (true, true)] {
+        assert_legacy_linked_worktree_gc(remove_directory, remove_before_gc).await;
+    }
 }
 
 async fn assert_legacy_linked_worktree_gc(remove_directory: bool, remove_before_gc: bool) {
@@ -1720,7 +1715,10 @@ pub async fn test_起動時前進_reply喪失後は保存済みなら続行し�
             ),
             host.progress.clone(),
         );
-        fixture.store.fault_injector().arm_drop_reply();
+        // 二つの実行木のどちらが先に追記しても、最初の応答を失わせる。
+        for _ in [&interrupted, &healthy] {
+            fixture.store.fault_injector().arm_drop_reply();
+        }
 
         // When
         let result = releashd::test_support::integration::platform::recover(
@@ -1832,7 +1830,10 @@ pub async fn test_起動時session紐付け_reply喪失後は保存済みなら�
             ),
             host.progress.clone(),
         );
-        fixture.store.fault_injector().arm_drop_reply();
+        // 二つの実行木のどちらが先に追記しても、最初の応答を失わせる。
+        for _ in [&interrupted, &healthy] {
+            fixture.store.fault_injector().arm_drop_reply();
+        }
 
         // When
         let result = releashd::test_support::integration::platform::recover(
@@ -1907,31 +1908,6 @@ pub async fn test_起動時session紐付け_reply喪失後は保存済みなら�
 }
 
 #[tokio::test]
-pub async fn test_commit排他_同一実行木で共有し不要なlockを保持し続けない() {
-    // Given
-    let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
-    let lock = fixture.host.progress.test_commit_lock("tree-a").await;
-    let guard = lock.lock().await;
-    let waiter = fixture.host.progress.test_commit_lock("tree-a").await;
-
-    // When / Then
-    assert!(Arc::ptr_eq(&lock, &waiter));
-    assert!(waiter.try_lock().is_err());
-    let other = fixture.host.progress.test_commit_lock("tree-b").await;
-    assert!(other.try_lock().is_ok());
-    let weak = Arc::downgrade(&lock);
-    drop(guard);
-    drop(lock);
-    assert!(weak.upgrade().is_some());
-    drop(waiter);
-    assert!(weak.upgrade().is_none());
-    let _next = fixture.host.progress.test_commit_lock("tree-b").await;
-    let locks = fixture.host.progress.test_commit_locks().lock().await;
-    assert_eq!(locks.len(), 1);
-    assert!(locks.contains_key("tree-b"));
-}
-
-#[tokio::test]
 pub async fn test_commit排他_別実行木のcommitとcommand起動判定を妨げない() {
     // Given
     let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
@@ -1953,7 +1929,7 @@ pub async fn test_commit排他_別実行木のcommitとcommand起動判定を妨
     assert!(
         tokio::time::timeout(std::time::Duration::from_secs(5), other.as_mut())
             .await
-            .unwrap()
+            .expect("timed out waiting for other tree spawn commit, still pending while first tree locked")
             .unwrap()
     );
     drop(other);
@@ -1961,7 +1937,7 @@ pub async fn test_commit排他_別実行木のcommitとcommand起動判定を妨
     let mut spawn = Box::pin(second_input.start(&fixture.host.progress));
     tokio::time::timeout(std::time::Duration::from_secs(5), spawn.as_mut())
         .await
-        .unwrap()
+        .expect("timed out waiting for archived tree launch check, still pending while first tree locked")
         .unwrap();
     assert!(fixture
         .host
@@ -2833,7 +2809,7 @@ pub async fn test_command起動失敗競合_最新attemptへ保存し終端や�
 }
 
 #[tokio::test]
-pub async fn test_command起動失敗競合_上限で不反映理由を残し競合を障害事実にしない() {
+pub async fn test_command起動と失敗_五回競合しても対象の事実を一度だけ保存する() {
     const CONFLICT_COUNT: usize = 5;
     for spawned in [true, false] {
         // Given
@@ -2917,7 +2893,7 @@ pub async fn test_command起動失敗競合_上限で不反映理由を残し競
 #[tokio::test]
 pub async fn test_session準備競合_最新記録で紐付けを再評価し準備を繰り返さない() {
     const CONFLICT_COUNT: usize = 5;
-    for change in ["sibling", "abort", "attached", "exhausted"] {
+    for change in ["sibling", "abort", "attached", "repeated"] {
         // Given
         let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
         let snapshot = fixture.persist_started(
@@ -2950,7 +2926,7 @@ pub async fn test_session準備競合_最新記録で紐付けを再評価し準
             "/repo",
             starts,
         ));
-        let attempts = if change == "exhausted" {
+        let attempts = if change == "repeated" {
             CONFLICT_COUNT
         } else {
             1
@@ -2998,7 +2974,7 @@ pub async fn test_session準備競合_最新記録で紐付けを再評価し準
         let result = operation.await;
 
         // Then
-        if matches!(change, "sibling" | "exhausted") {
+        if matches!(change, "sibling" | "repeated") {
             result.unwrap();
             assert!(fixture.sessions.rolled_back.lock().unwrap().is_empty());
             assert_eq!(
@@ -3026,7 +3002,7 @@ pub async fn test_session準備競合_最新記録で紐付けを再評価し準
                 .iter()
                 .filter(|record| matches!(record.fact, NodeFact::SessionAttached(_)))
                 .count(),
-            usize::from(matches!(change, "sibling" | "attached" | "exhausted"))
+            usize::from(matches!(change, "sibling" | "attached" | "repeated"))
         );
         assert!(!records
             .iter()
@@ -3038,7 +3014,7 @@ pub async fn test_session準備競合_最新記録で紐付けを再評価し準
             .await
             .unwrap();
         let expected = match change {
-            "sibling" | "exhausted" => Some(format!("agent-{}", target.id)),
+            "sibling" | "repeated" => Some(format!("agent-{}", target.id)),
             "attached" => Some("external-session".into()),
             _ => None,
         };
@@ -3050,9 +3026,9 @@ pub async fn test_session準備競合_最新記録で紐付けを再評価し準
 }
 
 #[tokio::test]
-pub async fn test_自動再起動競合_最新記録で再評価し上限まで再試行する() {
+pub async fn test_自動再起動競合_五回の競合後も再試行し終端では中止する() {
     const CONFLICT_COUNT: usize = 5;
-    for change in ["sibling", "abort", "exhausted"] {
+    for change in ["sibling", "abort", "repeated"] {
         // Given
         let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
         let snapshot = fixture.persist_started(
@@ -3083,7 +3059,7 @@ pub async fn test_自動再起動競合_最新記録で再評価し上限まで�
                 .progress
                 .test_restart_attempt(&snapshot.id, &target.id),
         );
-        let attempts = if change == "exhausted" {
+        let attempts = if change == "repeated" {
             CONFLICT_COUNT
         } else {
             1
@@ -3131,7 +3107,7 @@ pub async fn test_自動再起動競合_最新記録で再評価し上限まで�
 
         // Then
         match change {
-            "sibling" | "exhausted" => {
+            "sibling" | "repeated" => {
                 let start = result.unwrap().unwrap();
                 assert_ne!(start.node_execution_id(), &target.id);
                 let latest = fixture
@@ -3169,7 +3145,7 @@ pub async fn test_自動再起動競合_最新記録で再評価し上限まで�
                 .iter()
                 .filter(|record| matches!(record.fact, NodeFact::RetryRequested))
                 .count(),
-            usize::from(matches!(change, "sibling" | "exhausted"))
+            usize::from(matches!(change, "sibling" | "repeated"))
         );
         assert!(!records
             .iter()
@@ -3298,6 +3274,7 @@ pub async fn test_node事実追記_sqlite混雑をruntimeとconnectまで保持�
         timestamp: 3.0,
         fact: stopped(),
     };
+    // When
     let error = facts::ExecutionTreeFactRepository::new(Some(fixture.store.clone()))
         .append(
             &facts::ExecutionTreeId::new(&snapshot.id).unwrap(),
@@ -3590,9 +3567,10 @@ pub async fn test_command完了監視_起動元の期限後も完了を反映し
         .persist_started("  main: {command: true}", cwd)
         .await;
     let mut input = command_input(&snapshot);
-    input.launch.command = "while [ ! -f release ]; do sleep 0.01; done; printf done".into();
+    let mut release = command_gate(fixture._directory.path());
+    input.launch.command = "read -r line < release && printf done".into();
     let id = input.launch.node_execution_id.to_string().clone();
-    let deadline = Instant::now() + Duration::from_millis(300);
+    let deadline = Instant::now() + Duration::from_secs(30);
     let context = releashd::test_support::integration::platform::ingress(Some(deadline), async {
         input.start(&fixture.host.progress).await.unwrap();
         releashd::test_support::integration::platform::current()
@@ -3607,12 +3585,17 @@ pub async fn test_command完了監視_起動元の期限後も完了を反映し
         .await
         .contains_key(id.as_str()));
     // When
-    tokio::time::sleep(deadline.saturating_duration_since(Instant::now())).await;
+    tokio::time::pause();
+    tokio::time::advance(
+        deadline.saturating_duration_since(tokio::time::Instant::now().into_std()),
+    )
+    .await;
     assert_eq!(
-        context.check(Instant::now()),
+        context.check(tokio::time::Instant::now().into_std()),
         Err(OperationStopped::Expired)
     );
-    std::fs::write(fixture._directory.path().join("release"), "").unwrap();
+    tokio::time::resume();
+    std::io::Write::write_all(&mut release, b"go\n").unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if !fixture
@@ -3629,7 +3612,7 @@ pub async fn test_command完了監視_起動元の期限後も完了を反映し
         }
     })
     .await
-    .unwrap();
+    .expect("waiting for command completion observer removal, observer still registered");
     // Then
     let records = releashd::test_support::integration::workflow::read_tree_records(
         &fixture.store,
@@ -4078,27 +4061,37 @@ pub(crate) mod workflow_host_tests {
             }
 
             // When
-            let result = tokio::time::timeout(
-                std::time::Duration::from_millis(100),
-                input.clone().commit_output(
-                    &fixture.host.progress,
-                    CommandOutput {
-                        stdout_value: None,
-                        exit_code: 0,
-                        stdout: "done".into(),
-                        stderr: String::new(),
-                        duration_ms: 1,
-                    },
-                ),
-            )
-            .await;
-
-            // Then
+            let operation = input.clone().commit_output(
+                &fixture.host.progress,
+                CommandOutput {
+                    stdout_value: None,
+                    exit_code: 0,
+                    stdout: "done".into(),
+                    stderr: String::new(),
+                    duration_ms: 1,
+                },
+            );
             if durable {
-                result.unwrap().unwrap();
+                tokio::time::timeout(std::time::Duration::from_secs(5), operation)
+                    .await
+                    .expect("waiting for durable commit readback, operation still pending")
+                    .unwrap();
             } else {
-                assert!(result.is_err());
+                let mut operation = Box::pin(operation);
+                crate::usecase_workflow_execution_progress_test_helpers::poll_until_pending(
+                    operation.as_mut(),
+                    || {
+                        fixture
+                            .host
+                            .failures
+                            .records(execution_id.as_str())
+                            .iter()
+                            .any(|failure| failure.record.active && failure.record.count >= 2)
+                    },
+                )
+                .await;
             }
+            // Then
             let records = releashd::test_support::integration::workflow::read_tree_records(
                 &fixture.store,
                 execution_id,
@@ -4219,23 +4212,33 @@ pub(crate) mod workflow_host_tests {
 
             // When
             let control_plane = host.control_plane.clone();
-            let result = tokio::time::timeout(
-                std::time::Duration::from_millis(100),
-                control_plane.resolve_approval(ApprovalCommand {
-                    execution_id: execution_id.clone(),
-                    node_name: node.node_name.clone(),
-                    node_execution_id: Some(node.id.clone()),
-                    comment: None,
-                }),
-            )
-            .await;
-
-            // Then
+            let operation = control_plane.resolve_approval(ApprovalCommand {
+                execution_id: execution_id.clone(),
+                node_name: node.node_name.clone(),
+                node_execution_id: Some(node.id.clone()),
+                comment: None,
+            });
             if durable {
-                result.unwrap().unwrap();
+                tokio::time::timeout(std::time::Duration::from_secs(5), operation)
+                    .await
+                    .expect("waiting for durable commit readback, operation still pending")
+                    .unwrap();
             } else {
-                assert!(result.is_err());
+                let mut operation = Box::pin(operation);
+                crate::usecase_workflow_execution_progress_test_helpers::poll_until_pending(
+                    operation.as_mut(),
+                    || {
+                        fixture
+                            .host
+                            .failures
+                            .records(execution_id.as_str())
+                            .iter()
+                            .any(|failure| failure.record.active && failure.record.count >= 2)
+                    },
+                )
+                .await;
             }
+            // Then
             let records = releashd::test_support::integration::workflow::read_tree_records(
                 &fixture.store,
                 execution_id,
@@ -4291,6 +4294,7 @@ pub(crate) mod workflow_host_tests {
 
     #[tokio::test]
     pub async fn test_command_env_未束縛inputではprocessを起動せずnode_failureにする() {
+        // Given
         let directory = tempfile::tempdir().unwrap();
         let store = LocalEventStore::open(LocalEventStoreConfig::production(
             directory.path().to_path_buf(),
@@ -4329,11 +4333,13 @@ nodes:
         )
         .unwrap();
 
+        // When
         let execution_id = host
             .start(workflow, &directory.path().to_string_lossy(), None)
             .await
             .unwrap();
 
+        // Then
         assert!(!directory.path().join("command-spawned.marker").exists());
         crate::usecase_workflow_execution_progress_test_helpers::wait_startup_retries(&host).await;
         let snapshot = host
@@ -4376,6 +4382,7 @@ nodes:
 
     #[tokio::test]
     pub async fn test_command_env_nulによるspawn失敗を既存node_failureにする() {
+        // Given
         let directory = tempfile::tempdir().unwrap();
         let store = LocalEventStore::open(LocalEventStoreConfig::production(
             directory.path().to_path_buf(),
@@ -4420,6 +4427,7 @@ nodes:
         )
         .unwrap();
 
+        // When
         let execution_id = host
             .start(
                 workflow,
@@ -4429,6 +4437,7 @@ nodes:
             .await
             .unwrap();
 
+        // Then
         assert!(!directory.path().join("command-spawned.marker").exists());
         let snapshot = host
             .progress
@@ -5045,6 +5054,7 @@ nodes:
 
         #[tokio::test]
         pub async fn test_started実行木登録_store未管理ならsession_storeを返す() {
+            // Given
             let fixture = runtime_effect_fixture(NodeCompletion::default(), false).await;
             let unmanaged = fixture.host.progress.test_with_trees(Arc::new(
                 releashd::test_support::integration::workflow::ExecutionTreeFactRepository::new(
@@ -5052,19 +5062,23 @@ nodes:
                 ),
             ));
 
+            // When
             let error = unmanaged
                 .test_register_started_execution_tree(&fixture.execution_id)
                 .await
                 .unwrap_err();
 
+            // Then
             assert!(matches!(error, WorkflowError::Technical(_)));
         }
 
         #[tokio::test]
         pub async fn test_started実行木登録_tree不在ならexecution_not_foundを返す() {
+            // Given
             let fixture = runtime_effect_fixture(NodeCompletion::default(), false).await;
             let missing_tree_id = "00000000-0000-4000-8000-000000000099";
 
+            // When
             let error = fixture
                 .host
                 .progress
@@ -5072,6 +5086,7 @@ nodes:
                 .await
                 .unwrap_err();
 
+            // Then
             assert!(matches!(
                 error,
                 WorkflowError::NotFound(message) if message == format!("No workflow execution found for session '{missing_tree_id}'")
@@ -5303,6 +5318,7 @@ nodes:
 
         #[tokio::test]
         pub async fn test_session実行木登録失敗後もreconciliationはプロセス喪失を記録しない() {
+            // Given
             let fixture = runtime_effect_fixture(NodeCompletion::default(), false).await;
             let session_id = "agent-session-registration-failed";
             LocalAgentSessionRepository::new(fixture.store.clone())
@@ -5325,6 +5341,7 @@ nodes:
                     None,
                 ),
             ));
+            // When
             assert!(unmanaged
                 .test_register_started_execution_tree(session_id)
                 .await
@@ -5337,6 +5354,7 @@ nodes:
             .await
             .unwrap();
 
+            // Then
             let records = releashd::test_support::integration::workflow::read_tree_records(
                 &fixture.store,
                 session_id,
@@ -5643,7 +5661,7 @@ nodes:
                 .await
                 .unwrap();
 
-            // Then: cache は両方を保持し、workflow registry は workflow だけを保持する
+            // Then
             assert!(host.progress.test_load_execution(session_id).await.is_ok());
             assert!(host
                 .progress
@@ -5655,21 +5673,23 @@ nodes:
         }
 
         async fn wait_for_single_terminal_stop(fixture: &RuntimeEffectFixture) {
-            let observed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                loop {
-                    if !fixture.stop_calls.lock().unwrap().is_empty() {
-                        return;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-                }
-            })
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                fixture
+                    .control_plane
+                    .wait_session_stop(EFFECT_AGENT_SESSION_ID),
+            )
+            .await
+            .expect("waiting for terminal stop task to finish, still pending");
+            let observed = releashd::test_support::wait_until(
+                std::time::Duration::from_secs(5),
+                "terminal stop effect after durable commit",
+                async || fixture.stop_calls.lock().unwrap().clone(),
+                |calls| !calls.is_empty(),
+            )
             .await;
-            assert!(
-                observed.is_ok(),
-                "terminal stop effect must run after durable commit"
-            );
             assert_eq!(
-                fixture.stop_calls.lock().unwrap().as_slice(),
+                observed.as_slice(),
                 &[(
                     fixture.node_execution_id.clone(),
                     EFFECT_AGENT_SESSION_ID.to_string(),
@@ -5824,19 +5844,13 @@ nodes:
                 node_execution_id: fixture.first_node_execution_id.clone(),
                 agent_session_id: fixture.first_agent_session_id.clone(),
             };
-            let observed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                loop {
-                    if fixture.calls.lock().unwrap().contains(&expected_stop) {
-                        return;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-                }
-            })
+            releashd::test_support::wait_until(
+                std::time::Duration::from_secs(5),
+                "terminal stop effect after durable commit",
+                async || fixture.calls.lock().unwrap().clone(),
+                |calls| calls.contains(&expected_stop),
+            )
             .await;
-            assert!(
-                observed.is_ok(),
-                "terminal stop effect must run after durable commit"
-            );
         }
 
         #[tokio::test]
@@ -5872,8 +5886,9 @@ nodes:
             .await;
 
             // Then
-            let result =
-                result.expect("provider Stop acceptance must not block on the session stop effect");
+            let result = result.expect(
+                "waiting for provider Stop acceptance, still pending with session stop blocked",
+            );
             assert!(result.is_ok(), "unexpected provider Stop error: {result:?}");
             assert_eq!(
                 persisted_node_status(&fixture).await,
@@ -6293,6 +6308,7 @@ nodes:
             const CORRUPT_TREE_ID: &str = "00000000-0000-4000-8000-000000000001";
             const VALID_TREE_ID: &str = "00000000-0000-4000-8000-000000000002";
 
+            // Given
             let directory = tempfile::tempdir().unwrap();
             let store = LocalEventStore::open(LocalEventStoreConfig::production(
                 directory.path().to_path_buf(),
@@ -6357,9 +6373,11 @@ nodes:
                 Arc::new(releashd::test_support::integration::workflow::WorkflowNodeProcesses::new(directory.path().into(), None)),
             );
 
+            // When
             crate::usecase_workflow_execution_progress_test_helpers::reconcile_startup(&host, &app)
                 .await
                 .unwrap();
+            // Then
             let corrupt = releashd::test_support::integration::workflow::fold_tree_from(
                 &releashd::test_support::integration::workflow::FactLogReadBackend::Live(
                     store.clone(),
@@ -6387,6 +6405,7 @@ nodes:
         pub async fn test_起動時復旧_未対応permissionはabortせず読み込めない実行として残す() {
             const TREE_ID: &str = "00000000-0000-4000-8000-000000000004";
             use releashd::test_support::integration::workflow::UnreadableReason;
+            // Given
             let directory = tempfile::tempdir().unwrap();
             let store = LocalEventStore::open(LocalEventStoreConfig::production(
                 directory.path().to_path_buf(),
@@ -6474,9 +6493,11 @@ nodes:
                         repository.clone(),
                         runtime.clone(),
                     );
+                // When
                 releashd::test_support::integration::platform::recover(&queue, &startup)
                     .await
                     .unwrap();
+                // Then
                 let after = fold_tree_from(&FactLogReadBackend::Live(store.clone()), TREE_ID)
                     .await
                     .unwrap()
@@ -6605,7 +6626,7 @@ async fn test_archive停止は実行木を読み込めなくても進行中の�
         tokio::join!(progress.test_stop_tree(&id), resume)
     })
     .await
-    .unwrap();
+    .expect("timed out waiting for archive stop and resume cancellation, join pending");
     // Then
     assert!(stopped.is_err());
     assert!(resumed.unwrap_err().to_string().contains("cancelled"));
@@ -6613,10 +6634,12 @@ async fn test_archive停止は実行木を読み込めなくても進行中の�
 }
 
 #[tokio::test]
-async fn runtime_usecase_delegates_active_command_shutdown() {
+async fn test_実行中のコマンド停止_runtimeから停止するとプロセスを取り消す() {
+    // Given
     use facts::{CommandLaunch, CommandProcessService, ExecutionTreeId, NodeExecutionId};
     let fixture = crate::usecase_workflow_execution_progress_test_helpers::Fixture::new(0);
     let worktree = tempfile::tempdir().unwrap();
+    let _gate = command_gate(worktree.path());
     let id = NodeExecutionId::new("running-command".into()).unwrap();
     let tree = "00000000-0000-4000-8000-000000000001".to_owned();
     fixture
@@ -6626,7 +6649,7 @@ async fn runtime_usecase_delegates_active_command_shutdown() {
             execution_tree_id: ExecutionTreeId::new(tree.clone()).unwrap(),
             node_execution_id: id.clone(),
             worktree_path: worktree.path().to_str().unwrap().into(),
-            command: "exec sleep 10".into(),
+            command: "read -r line < release".into(),
             definition_env: Default::default(),
         })
         .unwrap();
@@ -6638,8 +6661,10 @@ async fn runtime_usecase_delegates_active_command_shutdown() {
         .await
         .insert(id.clone(), tree);
 
+    // When
     fixture.host.runtime.shutdown_active_commands().await;
 
+    // Then
     assert!(matches!(
         fixture.host.node_processes.wait_exit(&id).await,
         CommandExit::Cancelled
@@ -6660,7 +6685,7 @@ async fn test_サーバ停止_command同期中も停止を受理する() {
         daemon::stop_daemon_shared(&daemon, &sender),
     )
     .await
-    .unwrap()
+    .expect("timed out waiting for daemon stop acceptance, pending with command admission held")
     .unwrap();
     // Then
     drop(admission);

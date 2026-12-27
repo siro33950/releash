@@ -7,13 +7,6 @@ import XCTest
 @testable import Releash
 
 final class RootListViewTests: IntegrationTestCase {
-  @MainActor func testChildRowsDefaultExpansionFollowsStatus() async throws {
-    for status in [Releash_Client_V1_WorkspaceStatusClassification.Value.idle, .active, .attention]
-    {
-      try await checkExpansion(initial: status, updates: [])
-    }
-  }
-
   @MainActor func testChildRowsCloseWhenIdleAndReopenWhenRunning() async throws {
     for status in [Releash_Client_V1_WorkspaceStatusClassification.Value.active, .attention] {
       try await checkExpansion(initial: status, updates: [(.idle, false), (status, true)])
@@ -135,15 +128,18 @@ final class RootListViewTests: IntegrationTestCase {
     let http = TestHTTPClient()
     let model = try await testModel(http)
     model.selectWorktree("/a")
-    try await eventually { model.layoutLoaded }
+    try await eventually({ model.layoutLoaded }, until: { $0 })
     try await model.startWorkflow(name: "flow", path: "/a")
     XCTAssertEqual(model.pendingRoots["/a"], "workflow-execution")
     model.selectWorktree("/b")
-    try await eventually { model.layoutLoaded }
-    XCTAssertNil(model.pendingRoots["/b"])
+    let (_, observedPendingRoots) = try await eventually(
+      { (model.layoutLoaded, model.pendingRoots["/b"]) }, until: { $0.0 })
+    XCTAssertNil(observedPendingRoots)
     let host = await ViewHarness(RootListView(model: model, path: "/b"))
-    try await eventuallyView(host) { host.element("New") != nil }
-    XCTAssertNil(host.element("Starting Workflow…"))
+    try await eventuallyView(host) {
+      host.element("New") != nil
+        && host.element("Starting Workflow…") == nil
+    }
     var root = Releash_Client_V1_WorkspaceTreeItem()
     root.node.id = "workflow-execution"
     root.node.title = "A command"
@@ -158,19 +154,32 @@ final class RootListViewTests: IntegrationTestCase {
     var payload = Releash_Client_V1_StatePayload()
     payload.workspaces.repositories.items = [repo]
     try http.publish(payload, target: "workspaces")
-    try await eventually { model.repositories.first?.worktrees.items.count == 2 }
-    XCTAssertTrue(model.panes.controller.allTabIds.isEmpty)
-    XCTAssertEqual(model.pendingRoots["/a"], "workflow-execution")
+    let (_, observedPanes, pendingRoot) = try await eventually(
+      {
+        (
+          model.repositories.first?.worktrees.items.count, model.panes.controller.allTabIds.isEmpty,
+          model.pendingRoots["/a"]
+        )
+      }, until: { $0.0 == 2 })
+    XCTAssertTrue(observedPanes)
+    XCTAssertEqual(pendingRoot, "workflow-execution")
     try await model.startWorkflow(name: "another", path: "/b")
     XCTAssertEqual(model.pendingRoots["/b"], "workflow-execution")
     host.close()
     model.deselectWorktree("/b")
     XCTAssertEqual(model.pendingRoots.count, 2)
     model.selectWorktree("/a")
-    try await eventually { model.layoutLoaded && model.pendingRoots["/a"] == nil }
-    XCTAssertEqual(try model.panes.layout().tabs.last?.nodeID, "workflow-execution")
-    XCTAssertEqual(try model.panes.layout().tabs.last?.kind, .command)
-    XCTAssertEqual(model.pendingRoots["/b"], "workflow-execution")
+    let (_, nodeID, kind, otherRoot) = try await eventually(
+      {
+        (
+          (model.layoutLoaded, model.pendingRoots["/a"]),
+          try? model.panes.layout().tabs.last?.nodeID, try? model.panes.layout().tabs.last?.kind,
+          model.pendingRoots["/b"]
+        )
+      }, until: { $0.0.0 && $0.0.1 == nil })
+    XCTAssertEqual(nodeID, "workflow-execution")
+    XCTAssertEqual(kind, .command)
+    XCTAssertEqual(otherRoot, "workflow-execution")
     await model.stop()
   }
 
@@ -205,7 +214,7 @@ final class RootListViewTests: IntegrationTestCase {
     http.state.withLock { $0.repositories = [repo] }
     let model = try await testModel(http)
     model.selectWorktree("/repo")
-    try await eventually { model.layoutLoaded }
+    try await eventually({ model.layoutLoaded }, until: { $0 })
     let host = await ViewHarness(
       VStack {
         RootListView(model: model, path: "/repo")
@@ -234,11 +243,15 @@ final class RootListViewTests: IntegrationTestCase {
     }
     XCTAssertTrue(model.panes.controller.allTabIds.isEmpty)
     try await host.selectRow("root:session-root")
-    try await eventually { detailSubscribed("session-root") }
-    XCTAssertTrue(model.panes.controller.allTabIds.isEmpty)
+    let (_, tabsEmpty) = try await eventually(
+      { (detailSubscribed("session-root"), model.panes.controller.allTabIds.isEmpty) },
+      until: { $0.0 })
+    XCTAssertTrue(tabsEmpty)
     try await host.press("root:sequence-root")
-    try await eventually { detailSubscribed("sequence-root") }
-    XCTAssertTrue(model.panes.controller.allTabIds.isEmpty)
+    let (_, observedPanes) = try await eventually(
+      { (detailSubscribed("sequence-root"), model.panes.controller.allTabIds.isEmpty) },
+      until: { $0.0 })
+    XCTAssertTrue(observedPanes)
     try await host.press("root:session-root")
     XCTAssertEqual(try model.panes.layout().tabs.last?.agentSessionID, "agent-session")
     try await host.press("root:session-root")
@@ -254,18 +267,24 @@ final class RootListViewTests: IntegrationTestCase {
     var payload = Releash_Client_V1_StatePayload()
     payload.workspaces.repositories.items = [repo]
     try http.publish(payload, target: "workspaces")
-    try await eventually {
-      guard
-        case .node(let root) = model.repositories.first?.worktrees.items.first?.snapshot.nodes.items
-          .first?.variant
-      else { return false }
-      return root.capabilities.canRename
-    }
+    try await eventually(
+      {
+        model.repositories.first?.worktrees.items.first?.snapshot.nodes.items.first?.variant
+      },
+      until: {
+        guard case .node(let root) = $0
+        else { return false }
+        return root.capabilities.canRename
+      })
     try await host.menu("root:session-root", selecting: "Archive") { texts in
       for action in ["Rename", "Archive"] { XCTAssertTrue(texts.contains(action)) }
     }
-    try await eventuallyView(host) { host.element("Cancel") != nil }
-    XCTAssertTrue(http.requests("ArchiveWorkspaceWorkflowExecution").isEmpty)
+    try await eventuallyView(
+      host, reading: { http.requests("ArchiveWorkspaceWorkflowExecution").count },
+      until: { observed in
+        host.element("Cancel") != nil
+          && observed == 0
+      })
     try await host.pressAlertButton("Cancel")
     XCTAssertTrue(http.requests("ArchiveWorkspaceWorkflowExecution").isEmpty)
     try await host.menu("root:session-root", selecting: "Archive") {
@@ -274,16 +293,21 @@ final class RootListViewTests: IntegrationTestCase {
     try await eventuallyView(host) { host.element("Cancel") != nil }
     try await host.pressAlertButton(
       processArchiveButton(in: host.window, texts: host.texts(), cancel: "Cancel"))
-    try await eventually { http.requests("ArchiveWorkspaceWorkflowExecution").count == 1 }
+    try await eventually(
+      { http.requests("ArchiveWorkspaceWorkflowExecution").count }, until: { $0 == 1 })
     try await host.menu("root:session-root", selecting: "Rename") {
       XCTAssertTrue($0.contains("Rename"))
     }
     try await eventuallyView(host) { host.element("Save") != nil }
     try await host.setTextField("Renamed title")
     try await host.pressAlertButton("Save")
-    try await eventually { !http.requests("RenameWorkspaceSessionNode").isEmpty }
+    let recordedRequests = try await eventually(
+      { http.requests("RenameWorkspaceSessionNode") },
+      until: {
+        !$0.isEmpty
+      })
     let request = try Releash_Client_V1_RenameWorkspaceSessionNodeRequest(
-      serializedBytes: XCTUnwrap(http.requests("RenameWorkspaceSessionNode").last?.message))
+      serializedBytes: XCTUnwrap(recordedRequests.last?.message))
     XCTAssertEqual(request.nodeID, "session-root")
     XCTAssertEqual(request.name, "Renamed title")
     var tabSnapshot = Releash_Client_V1_SessionTabSnapshot()
@@ -301,15 +325,22 @@ final class RootListViewTests: IntegrationTestCase {
     repo.worktrees.items = [tree]
     payload.workspaces.repositories.items = [repo]
     try http.publish(payload, target: "workspaces")
-    try await eventuallyView(host) {
-      model.panes.controller.allPaneIds.flatMap { model.panes.controller.tabs(inPane: $0) }.last?
-        .title == "Renamed title"
-        && host.element("root:session-root")?.label.contains("Renamed title") == true
-    }
+    try await eventuallyView(
+      host,
+      reading: {
+        model.panes.controller.allPaneIds.flatMap { model.panes.controller.tabs(inPane: $0) }.last?
+          .title
+      },
+      until: { observed in
+        observed == "Renamed title"
+          && host.element("root:session-root")?.label.contains("Renamed title") == true
+      })
     try await host.menu("root:session-root", selecting: "Archive") {
       XCTAssertTrue($0.contains("Archive"))
     }
-    try await eventually { http.requests("ArchiveWorkspaceWorkflowExecution").count == 2 }
+    try await eventually(
+      { http.requests("ArchiveWorkspaceWorkflowExecution").count }, until: { $0 == 2 })
+    await host.refresh()
     XCTAssertNil(host.element("Cancel"))
     tree.snapshot.nodes.items.removeFirst()
     repo.worktrees.items = [tree]
@@ -326,8 +357,10 @@ final class RootListViewTests: IntegrationTestCase {
     try await host.menu("root:sequence-root", selecting: "Archive") {
       XCTAssertTrue($0.contains("Archive"))
     }
-    try await eventually { http.requests("ArchiveWorkspaceWorkflowExecution").count == 3 }
-    XCTAssertNil(host.window.attachedSheet)
+    let (_, attachedSheet) = try await eventually(
+      { (http.requests("ArchiveWorkspaceWorkflowExecution").count, host.window.attachedSheet) },
+      until: { $0.0 == 3 })
+    XCTAssertNil(attachedSheet)
     host.close()
     await model.stop()
   }
@@ -372,45 +405,47 @@ final class RootListViewTests: IntegrationTestCase {
     let model = try await testModel(http)
     let host = await ViewHarness(RootListView(model: model, path: "/repo"))
     defer { host.close() }
-    try await eventuallyView(host) { host.element("root:plain-fanout") != nil }
-    for (id, reason) in [
-      ("specified-session", "Session failed"), ("failed-command", "Command failed"),
-      ("failed-sequence", "Sequence failed"),
-    ] {
-      XCTAssertEqual(host.element("node-failure:\(id)")?.value, reason)
-      XCTAssertFalse(try XCTUnwrap(host.element("root:\(id)")).label.contains(reason))
+    try await eventuallyView(host) {
+      for (id, reason) in [
+        ("specified-session", "Session failed"), ("failed-command", "Command failed"),
+        ("failed-sequence", "Sequence failed"),
+      ] {
+        guard host.element("node-failure:\(id)")?.value == reason,
+          host.element("root:\(id)")?.label.contains(reason) == false
+        else { return false }
+      }
+      for (id, title, modelValue, artifact) in [
+        ("specified-session", "Specified session", "session-model", "◆×3"),
+        ("unset-session", "Unset session", "—", ""),
+        ("failed-command", "Failed command", "shell", "◆"),
+      ] {
+        guard host.element("node-model:\(id)")?.label == "\(title), Model \(modelValue)",
+          host.element("node-artifact:\(id)")?.value == artifact
+        else { return false }
+      }
+      for (id, kind, title) in [
+        ("specified-session", "Session", "Specified session"),
+        ("failed-command", "Command", "Failed command"),
+        ("failed-sequence", "Sequence", "Flow"), ("plain-fanout", "Fanout", "Parallel"),
+      ] {
+        guard host.element("root:\(id)")?.label == "\(kind), \(title)" else { return false }
+      }
+      let texts = host.texts()
+      return ["Node", "Elapsed", "Active", "Token", "Cost", "Model", "Artifact", "Timeline"]
+        .allSatisfy { texts.contains($0) }
+        && host.element("node-failure:unset-session") == nil
+        && host.element("node-failure:plain-fanout") == nil
+        && host.element("node-model:plain-fanout")?.label == "Parallel, Model "
+        && host.element("node-events-empty") != nil
+        && host.element("root:past-session") == nil
+        && host.element("past-attempts:specified-session")?.label == "Past attempts"
+        && host.element("past-attempts:specified-session")?.value == "2"
     }
-    for id in ["unset-session", "plain-fanout"] {
-      XCTAssertNil(host.element("node-failure:\(id)"))
-    }
-    for (id, title, modelValue, artifact) in [
-      ("specified-session", "Specified session", "session-model", "◆×3"),
-      ("unset-session", "Unset session", "—", ""),
-      ("failed-command", "Failed command", "shell", "◆"),
-    ] {
-      XCTAssertEqual(
-        try XCTUnwrap(host.element("node-model:\(id)")).label, "\(title), Model \(modelValue)")
-      XCTAssertEqual(try XCTUnwrap(host.element("node-artifact:\(id)")).value, artifact)
-    }
-    XCTAssertEqual(try XCTUnwrap(host.element("node-model:plain-fanout")).label, "Parallel, Model ")
-    for (id, kind, title) in [
-      ("specified-session", "Session", "Specified session"),
-      ("failed-command", "Command", "Failed command"),
-      ("failed-sequence", "Sequence", "Flow"), ("plain-fanout", "Fanout", "Parallel"),
-    ] {
-      XCTAssertEqual(try XCTUnwrap(host.element("root:\(id)")).label, "\(kind), \(title)")
-    }
-    for column in ["Node", "Elapsed", "Active", "Token", "Cost", "Model", "Artifact", "Timeline"] {
-      XCTAssertTrue(host.texts().contains(column), column)
-    }
-    XCTAssertNotNil(host.element("node-events-empty"))
-    XCTAssertNil(host.element("root:past-session"))
-    XCTAssertEqual(host.element("past-attempts:specified-session")?.label, "Past attempts")
-    XCTAssertEqual(host.element("past-attempts:specified-session")?.value, "2")
     try await host.press("past-attempts:specified-session")
-    try await eventuallyView(host) { host.element("root:past-session") != nil }
-    XCTAssertTrue(
-      try XCTUnwrap(host.element("root:past-session")).label.contains("Previous session"))
+    try await eventuallyView(host) {
+      host.element("root:past-session") != nil
+        && host.element("root:past-session")?.label.contains("Previous session") == true
+    }
     try await host.press("past-attempts:specified-session")
     try await eventuallyView(host) { host.element("root:past-session") == nil }
     await model.stop()
@@ -438,12 +473,16 @@ final class RootListViewTests: IntegrationTestCase {
     let host = await ViewHarness(RootListView(model: model, path: "/repo"))
     defer { host.close() }
 
-    try await eventuallyView(host) { host.element("root:execution") != nil }
-    XCTAssertTrue(host.texts().contains("No Node selected"))
+    try await eventuallyView(host) {
+      host.element("root:execution") != nil
+        && host.texts().contains("No Node selected")
+    }
     try await host.press("root:execution")
-    try await eventuallyView(host) { host.element("node-detail-title")?.value == "dev-cycle" }
-    XCTAssertFalse(host.texts().contains("main"))
-    XCTAssertNotNil(host.element("node-panel-divider"))
+    try await eventuallyView(host) {
+      host.element("node-detail-title")?.value == "dev-cycle"
+        && !host.texts().contains("main")
+        && host.element("node-panel-divider") != nil
+    }
     await model.stop()
   }
 
@@ -475,26 +514,40 @@ final class RootListViewTests: IntegrationTestCase {
     let model = try await testModel(http)
     let host = await ViewHarness(RootListView(model: model, path: "/repo"))
     defer { host.close() }
-    try await eventuallyView(host) { host.element("root:command") != nil }
-    XCTAssertNil(host.element("root:past"))
+    try await eventuallyView(host) {
+      host.element("root:command") != nil
+        && host.element("root:past") == nil
+    }
     try await host.press("Past attempts")
-    try await eventuallyView(host) { host.element("root:past") != nil }
-    XCTAssertNotNil(host.element("root:command"))
+    try await eventuallyView(host) {
+      host.element("root:past") != nil
+        && host.element("root:command") != nil
+    }
     try await host.setRowExpanded("root:sequence", false)
-    try await eventuallyView(host) { host.element("root:command") == nil }
-    XCTAssertNotNil(host.element("root:past"))
+    try await eventuallyView(host) {
+      host.element("root:command") == nil
+        && host.element("root:past") != nil
+    }
     try await host.press("Past attempts")
-    try await eventuallyView(host) { host.element("root:past") == nil }
-    XCTAssertNil(host.element("root:command"))
+    try await eventuallyView(host) {
+      host.element("root:past") == nil
+        && host.element("root:command") == nil
+    }
     try await host.press("Past attempts")
-    try await eventuallyView(host) { host.element("root:past") != nil }
-    XCTAssertNil(host.element("root:command"))
+    try await eventuallyView(host) {
+      host.element("root:past") != nil
+        && host.element("root:command") == nil
+    }
     try await host.setRowExpanded("root:sequence", true)
-    try await eventuallyView(host) { host.element("root:command") != nil }
-    XCTAssertNotNil(host.element("root:past"))
+    try await eventuallyView(host) {
+      host.element("root:command") != nil
+        && host.element("root:past") != nil
+    }
     try await host.press("Past attempts")
-    try await eventuallyView(host) { host.element("root:past") == nil }
-    XCTAssertNotNil(host.element("root:command"))
+    try await eventuallyView(host) {
+      host.element("root:past") == nil
+        && host.element("root:command") != nil
+    }
     await model.stop()
   }
 
@@ -567,7 +620,7 @@ final class RootListViewTests: IntegrationTestCase {
     }
     let model = try await testModel(http)
     model.selectWorktree("/repo")
-    try await eventually { model.layoutLoaded }
+    try await eventually({ model.layoutLoaded }, until: { $0 })
     let host = await ViewHarness(RootListView(model: model, path: "/repo"))
     host.window.setContentSize(NSSize(width: 540, height: 900))
     try await eventuallyView(host) { host.element("root:flow") != nil }
@@ -580,18 +633,26 @@ final class RootListViewTests: IntegrationTestCase {
     }
     try await eventuallyView(host) { host.element("root:deep") != nil }
     try await host.press("root:leaf-0")
-    try await eventually {
-      http.state.withLock {
-        $0.subscriptions.contains { $0.target == "node-detail" && $0.args == ["/repo", "leaf-0"] }
-      }
-    }
-    try await eventuallyView(host) { host.texts().contains("implementation_plan") }
-    XCTAssertEqual(try model.panes.layout().tabs.map(\.nodeID), ["leaf-0"])
+    try await eventually(
+      { http.state.withLock { $0.subscriptions } },
+      until: { snapshot in
+        snapshot.contains { $0.target == "node-detail" && $0.args == ["/repo", "leaf-0"] }
+      })
+    try await eventuallyView(
+      host, reading: { try? model.panes.layout() },
+      until: { observed in
+        host.texts().contains("implementation_plan")
+          && observed?.tabs.map(\.nodeID) == ["leaf-0"]
+      })
     let before = http.state.withLock { $0.subscriptions.count }
     try await host.setRowExpanded("root:parallel", false)
-    try await eventuallyView(host) { host.element("root:leaf-0") == nil }
-    XCTAssertTrue(host.texts().contains("implementation_plan"))
-    XCTAssertEqual(http.state.withLock { $0.subscriptions.count }, before)
+    try await eventuallyView(
+      host, reading: { http.state.withLock { $0.subscriptions.count } },
+      until: { observed in
+        host.element("root:leaf-0") == nil
+          && host.texts().contains("implementation_plan")
+          && observed == before
+      })
     var command = Releash_Client_V1_WorkspaceTreeItem()
     command.node.id = "new-command"
     command.node.title = "New command"
@@ -610,33 +671,43 @@ final class RootListViewTests: IntegrationTestCase {
     var payload = Releash_Client_V1_StatePayload()
     payload.workspaces.repositories.items = [repo]
     try http.publish(payload, target: "workspaces")
-    try await eventuallyView(host) { host.element("root:new-command") != nil }
-    XCTAssertNil(host.element("root:leaf-0"))
-    XCTAssertTrue(host.texts().contains("implementation_plan"))
+    try await eventuallyView(host) {
+      host.element("root:new-command") != nil
+        && host.element("root:leaf-0") == nil
+        && host.texts().contains("implementation_plan")
+    }
     try await host.setRowExpanded("root:parallel", true)
-    try await eventuallyView(host) { host.element("approve:leaf-0") != nil }
-    var selected: CFTypeRef?
-    XCTAssertEqual(
-      AXUIElementCopyAttributeValue(
-        try host.tableRow("root:leaf-0"), kAXSelectedAttribute as CFString, &selected), .success)
-    XCTAssertEqual(selected as? Bool, true)
-    XCTAssertTrue(host.texts().contains("implementation_plan"))
+    try await eventuallyView(host) {
+      guard host.element("approve:leaf-0") != nil, let row = try? host.tableRow("root:leaf-0")
+      else { return false }
+      var selected: CFTypeRef?
+      return AXUIElementCopyAttributeValue(row, kAXSelectedAttribute as CFString, &selected)
+        == .success
+        && selected as? Bool == true && host.texts().contains("implementation_plan")
+        && host.element("approve:flow") != nil && host.element("approve:parallel") != nil
+    }
     for id in ["flow", "parallel"] {
-      XCTAssertNotNil(host.element("approve:" + id))
+      try await eventuallyView(host) { host.element("approve:" + id) != nil }
       let count = http.requests("ApproveWorkspaceNode").count
       try await host.press("approve:" + id)
-      try await eventually { http.requests("ApproveWorkspaceNode").count == count + 1 }
+      let recordedRequests = try await eventually(
+        { http.requests("ApproveWorkspaceNode") },
+        until: {
+          $0.count == count + 1
+        })
       let request = try Releash_Client_V1_ApproveWorkspaceNodeRequest(
-        serializedBytes: XCTUnwrap(http.requests("ApproveWorkspaceNode").last?.message))
+        serializedBytes: XCTUnwrap(recordedRequests.last?.message))
       XCTAssertEqual(request.nodeID, id)
       XCTAssertEqual(request.worktreePath, "/repo")
     }
-    XCTAssertNil(host.element("approve:depth-1"))
+    try await eventuallyView(host) { host.element("approve:depth-1") == nil }
     let approveCount = http.requests("ApproveWorkspaceNode").count
     try await host.press("approve:leaf-0")
-    try await eventually { http.requests("ApproveWorkspaceNode").count == approveCount + 1 }
+    let recordedRequests = try await eventually(
+      { http.requests("ApproveWorkspaceNode") }, until: { $0.count == approveCount + 1 })
+    await host.refresh()
     let request = try Releash_Client_V1_ApproveWorkspaceNodeRequest(
-      serializedBytes: XCTUnwrap(http.requests("ApproveWorkspaceNode").last?.message))
+      serializedBytes: XCTUnwrap(recordedRequests.last?.message))
     XCTAssertEqual(request.nodeID, "leaf-0")
     XCTAssertEqual(request.worktreePath, "/repo")
     XCTAssertNil(host.element("approve:leaf-1"))
@@ -721,9 +792,12 @@ extension RootListViewTests {
 
     // Then
     XCTAssertEqual(actions, ["Archive"])
-    try await eventually { !http.requests("ArchiveWorkspaceWorkflowExecution").isEmpty }
+    let recordedRequests = try await eventually(
+      {
+        http.requests("ArchiveWorkspaceWorkflowExecution")
+      }, until: { !$0.isEmpty })
     let request = try Releash_Client_V1_ArchiveWorkspaceWorkflowExecutionRequest(
-      serializedBytes: XCTUnwrap(http.requests("ArchiveWorkspaceWorkflowExecution").last?.message))
+      serializedBytes: XCTUnwrap(recordedRequests.last?.message))
     XCTAssertEqual(request.executionID, execution)
     XCTAssertEqual(request.worktreePath, path)
 
@@ -731,9 +805,12 @@ extension RootListViewTests {
     try await host.press("archive:\(execution)")
 
     // Then
-    try await eventually { http.requests("ArchiveWorkspaceWorkflowExecution").count == 2 }
+    let pressedRequests = try await eventually(
+      {
+        http.requests("ArchiveWorkspaceWorkflowExecution")
+      }, until: { $0.count == 2 })
     let pressed = try Releash_Client_V1_ArchiveWorkspaceWorkflowExecutionRequest(
-      serializedBytes: XCTUnwrap(http.requests("ArchiveWorkspaceWorkflowExecution").last?.message))
+      serializedBytes: XCTUnwrap(pressedRequests.last?.message))
     XCTAssertEqual(pressed.executionID, execution)
     await model.stop()
   }

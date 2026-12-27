@@ -98,43 +98,53 @@ mod repo_paths_usecase_tests {
             } else {
                 assert!(paths.get().is_empty());
             }
-            assert!(changes.try_recv().is_err());
+            assert_eq!(
+                changes.try_recv(),
+                Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+            );
         }
     }
 
     #[test]
-    fn test_追加_取得_削除を委譲する() {
-        let (uc, _) = usecase_with(Arc::new(FakeRepoPaths::default()));
-        assert!(uc.add("/repo/a").unwrap());
-        assert!(!uc.add("/repo/a").unwrap());
-        assert_eq!(uc.get(), vec!["/repo/a".to_string()]);
-        assert!(uc.remove("/repo/a").unwrap());
-        assert!(uc.get().is_empty());
-    }
-
-    #[test]
     fn test_ドメインエラーをusecaseエラーへ変換する() {
+        // Given
         let (uc, mut changes) = usecase_with(Arc::new(FakeRepoPaths {
             fail: true,
             ..Default::default()
         }));
+        // When / Then
         assert_eq!(uc.add("/repo/a").unwrap_err().to_string(), "boom");
-        assert!(changes.try_recv().is_err());
+        assert_eq!(
+            changes.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        );
     }
 
     #[test]
-    fn test_追加削除成功時のみ購読口へ通知する() {
+    fn test_リポジトリ一覧_追加と削除で一覧が変わったときだけ通知する() {
         use crate::usecase::state_subscription::StateChangeSource;
         // Given
         let (uc, mut changes) = usecase_with(Arc::new(FakeRepoPaths::default()));
         // When
         assert!(uc.add("/repo/a").unwrap());
         assert!(!uc.add("/repo/a").unwrap());
+        // Then
+        assert_eq!(uc.get(), vec!["/repo/a"]);
+        assert_eq!(changes.try_recv().unwrap(), StateChangeSource::Repositories);
+        assert_eq!(
+            changes.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        );
+
+        // When
         assert!(uc.remove("/repo/a").unwrap());
         assert!(!uc.remove("/repo/a").unwrap());
         // Then
+        assert!(uc.get().is_empty());
         assert_eq!(changes.try_recv().unwrap(), StateChangeSource::Repositories);
-        assert_eq!(changes.try_recv().unwrap(), StateChangeSource::Repositories);
-        assert!(changes.try_recv().is_err());
+        assert_eq!(
+            changes.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        );
     }
 }

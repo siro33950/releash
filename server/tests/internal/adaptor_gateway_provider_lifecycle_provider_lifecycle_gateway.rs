@@ -1,8 +1,6 @@
-use releashd::test_support::integration::fixtures::fixtures_adaptor_gateway_provider_lifecycle_mod_context as context;
 use releashd::test_support::integration::fixtures::fixtures_adaptor_gateway_provider_lifecycle_mod_slot_id as slot_id;
-use releashd::test_support::integration::fixtures::prepared_process;
 use std::fs;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -28,374 +26,12 @@ use releashd::test_support::integration::platform::UncommittedDomainEvent;
 use releashd::test_support::integration::providers::LocalProviderLifecycleCredentialGateway;
 use releashd::test_support::integration::providers::LocalProviderLifecycleEventRepository;
 use releashd::test_support::integration::providers::ProviderKind;
-use releashd::test_support::integration::providers::ProviderLaunchSpec;
 use releashd::test_support::integration::providers::ProviderLifecycleIngressResult;
 use releashd::test_support::integration::providers::ProviderLifecycleRejection;
 use releashd::test_support::integration::providers::ProviderLifecycleScope;
 use releashd::test_support::integration::providers::ProviderLifecycleSignal;
 use releashd::test_support::integration::providers::ProviderLifecycleUsecase;
 use releashd::test_support::integration::repository::LocalEventTransactionRepository;
-use releashd::test_support::integration::sessions::ProviderLaunchOptions;
-use releashd::test_support::integration::sessions::{launch_with_options, InitialSessionLaunch};
-use releashd::test_support::integration::workflow::SessionPermission;
-
-#[test]
-pub fn test_provider起動設定_development_profileでは両providerにreleash_devを使う() {
-    let plugin_directory = tempdir().unwrap();
-    let claude = ProviderLaunchSpec::for_provider(
-        ProviderKind::Claude,
-        context(),
-        "releash-dev",
-        Some(plugin_directory.path()),
-        serde_json::Value::Null,
-    )
-    .unwrap();
-    let codex = ProviderLaunchSpec::for_provider(
-        ProviderKind::Codex,
-        context(),
-        "releash-dev",
-        None,
-        serde_json::Value::Null,
-    )
-    .unwrap();
-
-    let claude_hooks = claude
-        .files()
-        .iter()
-        .find(|file| file.relative_path() == std::path::Path::new("hooks/hooks.json"))
-        .unwrap();
-    assert!(std::str::from_utf8(claude_hooks.contents())
-        .unwrap()
-        .contains("releash-dev hook receive --provider claude"));
-    assert!(codex
-        .arguments()
-        .iter()
-        .any(|argument| { argument.contains("releash-dev hook receive --provider codex") }));
-}
-
-#[test]
-pub fn test_provider起動設定_claudeはsession_pluginを使いuser_settingsを変更しない() {
-    let directory = tempdir().unwrap();
-    let settings_path = directory.path().join("settings.json");
-    let original = br#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"user-hook"}]}]}}"#;
-    fs::write(&settings_path, original).unwrap();
-    let plugin_directory = directory.path().join("launch-plugin");
-
-    let spec = ProviderLaunchSpec::for_provider(
-        ProviderKind::Claude,
-        context(),
-        "releash",
-        Some(&plugin_directory),
-        serde_json::Value::Null,
-    )
-    .unwrap();
-
-    assert_eq!(
-        spec.arguments(),
-        &[
-            "--plugin-dir".to_string(),
-            plugin_directory.to_string_lossy().into_owned(),
-            "--settings".to_string(),
-            serde_json::json!({"statusLine":{"type":"command","command":"releash hook statusline"}}).to_string(),
-        ]
-    );
-    assert_eq!(fs::read(&settings_path).unwrap(), original);
-    assert!(!spec.requires_hook_trust());
-
-    let manifest = spec
-        .files()
-        .iter()
-        .find(|file| file.relative_path() == std::path::Path::new(".claude-plugin/plugin.json"))
-        .unwrap();
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(manifest.contents()).unwrap(),
-        serde_json::json!({
-            "name":"releash-provider-lifecycle",
-            "version":"1.0.0",
-            "description":"Releash Provider lifecycle integration",
-            "author":{"name":"Releash"}
-        })
-    );
-    let hooks = spec
-        .files()
-        .iter()
-        .find(|file| file.relative_path() == std::path::Path::new("hooks/hooks.json"))
-        .unwrap();
-    let hooks = serde_json::from_slice::<serde_json::Value>(hooks.contents()).unwrap();
-    for event in [
-        "SessionStart",
-        "Stop",
-        "StopFailure",
-        "UserPromptSubmit",
-        "PreToolUse",
-        "PostToolUse",
-        "PermissionRequest",
-    ] {
-        assert_eq!(
-            hooks["hooks"][event][0]["hooks"][0]["command"],
-            "releash hook receive --provider claude"
-        );
-    }
-}
-
-#[test]
-pub fn test_provider起動設定_claudeのnewとresumeをstructured_root_processへ変換する() {
-    let directory = tempdir().unwrap();
-    let spec = ProviderLaunchSpec::for_provider(
-        ProviderKind::Claude,
-        context(),
-        "releash",
-        Some(directory.path()),
-        serde_json::Value::Null,
-    )
-    .unwrap();
-
-    let new = prepared_process(
-        &spec,
-        "/opt/bin/claude",
-        launch_with_options(InitialSessionLaunch::New, Default::default()),
-    );
-    assert_eq!(new.executable(), "/opt/bin/claude");
-    assert_eq!(
-        new.arguments(),
-        &[
-            "--plugin-dir".to_string(),
-            directory.path().to_string_lossy().into_owned(),
-            "--settings".to_string(),
-            serde_json::json!({"statusLine":{"type":"command","command":"releash hook statusline"}}).to_string(),
-        ]
-    );
-    let mut expected = spec.environment().to_vec();
-    expected.extend([
-        (
-            "RELEASH_PROVIDER_LIFECYCLE_HEALTH_FILE".into(),
-            "/hooks/hook-health.json".into(),
-        ),
-        ("PATH".into(), "/data/bin:/usr/bin".into()),
-        ("RELEASH_SESSION_ID".into(), "agent-1".into()),
-        ("RELEASH_BASE_BRANCH".into(), "main".into()),
-    ]);
-    assert_eq!(new.environment().variables(), expected);
-
-    let resumed = prepared_process(
-        &spec,
-        "/opt/bin/claude",
-        releashd::test_support::integration::sessions::resume_launch("claude-session-1").unwrap(),
-    );
-    assert_eq!(
-        resumed.arguments(),
-        &[
-            "--plugin-dir".to_string(),
-            directory.path().to_string_lossy().into_owned(),
-            "--settings".to_string(),
-            serde_json::json!({"statusLine":{"type":"command","command":"releash hook statusline"}}).to_string(),
-            "--resume".to_string(),
-            "claude-session-1".to_string(),
-        ]
-    );
-}
-
-#[test]
-pub fn test_provider起動設定_claudeの初回指示を起動時promptとして渡す() {
-    let directory = tempdir().unwrap();
-    let spec = ProviderLaunchSpec::for_provider(
-        ProviderKind::Claude,
-        context(),
-        "releash",
-        Some(directory.path()),
-        serde_json::Value::Null,
-    )
-    .unwrap();
-
-    let process = prepared_process(
-        &spec,
-        "/opt/bin/claude",
-        launch_with_options(
-            InitialSessionLaunch::new_with_initial_instruction("Implement the workflow node.")
-                .unwrap(),
-            Default::default(),
-        ),
-    );
-
-    assert_eq!(
-        process.arguments().last().map(String::as_str),
-        Some("Implement the workflow node.")
-    );
-}
-
-#[test]
-pub fn test_provider起動設定_permissionの4値をprovider別引数列へ写像する() {
-    let cases: [(ProviderKind, SessionPermission, &[&str]); 8] = [
-        (
-            ProviderKind::Claude,
-            SessionPermission::Manual,
-            &["--permission-mode", "default"],
-        ),
-        (
-            ProviderKind::Claude,
-            SessionPermission::Auto,
-            &["--permission-mode", "auto"],
-        ),
-        (
-            ProviderKind::Claude,
-            SessionPermission::Bypass,
-            &["--permission-mode", "bypassPermissions"],
-        ),
-        (
-            ProviderKind::Claude,
-            SessionPermission::ReadOnly,
-            &["--permission-mode", "plan"],
-        ),
-        (
-            ProviderKind::Codex,
-            SessionPermission::Manual,
-            &[
-                "--sandbox",
-                "workspace-write",
-                "--ask-for-approval",
-                "on-request",
-            ],
-        ),
-        (
-            ProviderKind::Codex,
-            SessionPermission::Auto,
-            &["--approve-for-me"],
-        ),
-        (
-            ProviderKind::Codex,
-            SessionPermission::Bypass,
-            &["--dangerously-bypass-approvals-and-sandbox"],
-        ),
-        (
-            ProviderKind::Codex,
-            SessionPermission::ReadOnly,
-            &["--sandbox", "read-only", "--ask-for-approval", "never"],
-        ),
-    ];
-
-    for (provider, permission, expected_permission_arguments) in cases {
-        let plugin_directory = tempdir().unwrap();
-        let spec = ProviderLaunchSpec::for_provider(
-            provider,
-            context(),
-            "releash",
-            (provider == ProviderKind::Claude).then_some(plugin_directory.path()),
-            serde_json::Value::Null,
-        )
-        .unwrap();
-        let launch = releashd::test_support::integration::sessions::launch_with_options(
-            InitialSessionLaunch::new_with_initial_instruction("complete-action").unwrap(),
-            ProviderLaunchOptions::new(Some("model-x".to_string()), Some(permission)),
-        );
-
-        let process = prepared_process(&spec, "provider", launch);
-        let expected_suffix = ["--model", "model-x"]
-            .into_iter()
-            .chain(expected_permission_arguments.iter().copied())
-            .chain(["complete-action"])
-            .map(str::to_string)
-            .collect::<Vec<_>>();
-
-        assert!(
-            process.arguments().ends_with(&expected_suffix),
-            "{provider:?} {permission}: {:?}",
-            process.arguments()
-        );
-    }
-}
-
-#[test]
-pub fn test_provider起動設定_permission省略時は権限引数なしでmodelを無変換に保つ() {
-    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
-        let plugin_directory = tempdir().unwrap();
-        let spec = ProviderLaunchSpec::for_provider(
-            provider,
-            context(),
-            "releash",
-            (provider == ProviderKind::Claude).then_some(plugin_directory.path()),
-            serde_json::Value::Null,
-        )
-        .unwrap();
-        let launch = releashd::test_support::integration::sessions::launch_with_options(
-            InitialSessionLaunch::new_with_initial_instruction("complete-action").unwrap(),
-            ProviderLaunchOptions::new(Some("provider-model-value".to_string()), None),
-        );
-
-        let process = prepared_process(&spec, "provider", launch);
-
-        assert!(process.arguments().ends_with(&[
-            "--model".to_string(),
-            "provider-model-value".to_string(),
-            "complete-action".to_string(),
-        ]));
-        assert!(process.arguments().iter().all(|argument| !matches!(
-            argument.as_str(),
-            "--permission-mode"
-                | "--sandbox"
-                | "--ask-for-approval"
-                | "--approve-for-me"
-                | "--dangerously-bypass-approvals-and-sandbox"
-        )));
-    }
-}
-
-#[test]
-pub fn test_provider起動設定_launch_contextをchild_environmentだけに保持する() {
-    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
-        let plugin_directory = tempdir().unwrap();
-        let spec = ProviderLaunchSpec::for_provider(
-            provider,
-            context(),
-            "releash",
-            (provider == ProviderKind::Claude).then_some(plugin_directory.path()),
-            serde_json::Value::Null,
-        )
-        .unwrap();
-        assert_eq!(
-            spec.environment(),
-            &[
-                (
-                    "RELEASH_PROVIDER_LIFECYCLE_TOKEN".to_string(),
-                    "hook-token".to_string()
-                ),
-                (
-                    "RELEASH_PROVIDER_LIFECYCLE_SLOT_ID".to_string(),
-                    "slot-1".to_string(),
-                ),
-                (
-                    "RELEASH_PROVIDER_LIFECYCLE_BINDING_ID".to_string(),
-                    "binding-1".to_string(),
-                ),
-                (
-                    "RELEASH_PROVIDER_LIFECYCLE_CAPABILITY".to_string(),
-                    "capability-1".to_string(),
-                ),
-                (
-                    "RELEASH_PROVIDER_LIFECYCLE_AGENT_SESSION_ID".to_string(),
-                    "agent-1".to_string(),
-                ),
-            ]
-        );
-
-        let visible_configuration = spec
-            .arguments()
-            .iter()
-            .map(String::as_str)
-            .chain(
-                spec.files()
-                    .iter()
-                    .map(|file| std::str::from_utf8(file.contents()).unwrap()),
-            )
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(!visible_configuration.contains("binding-1"));
-        assert!(!visible_configuration.contains("slot-1"));
-        assert!(!visible_configuration.contains("capability-1"));
-        assert!(!visible_configuration.contains("agent-1"));
-        assert!(!visible_configuration.contains("workflow-1"));
-        assert!(!visible_configuration.contains("node-1"));
-    }
-}
 
 fn persistence_scope() -> ProviderLifecycleScope {
     ProviderLifecycleScope::new("agent-1").unwrap()
@@ -441,26 +77,19 @@ async fn provider_event_count(store: &LocalEventStore, agent_session_id: &str) -
         .count()
 }
 
-struct ResolveFailureOnceRepository {
-    inner: Arc<LocalEventStore>,
-    fail_resolve_once: AtomicBool,
-}
-
 struct ResolveFailureRepository {
     inner: Arc<LocalEventStore>,
-    fail_resolve: AtomicBool,
+    failures_remaining: AtomicUsize,
+    failed: tokio::sync::Notify,
 }
 
 impl ResolveFailureRepository {
-    fn new(inner: Arc<LocalEventStore>) -> Self {
+    fn new(inner: Arc<LocalEventStore>, failures: usize) -> Self {
         Self {
             inner,
-            fail_resolve: AtomicBool::new(false),
+            failures_remaining: AtomicUsize::new(failures),
+            failed: tokio::sync::Notify::new(),
         }
-    }
-
-    fn set_resolve_failure(&self, fail: bool) {
-        self.fail_resolve.store(fail, Ordering::SeqCst);
     }
 }
 
@@ -491,64 +120,12 @@ impl LocalEventTransactionRepository for ResolveFailureRepository {
         &self,
         identity: CommitIdentity,
     ) -> Result<CommitResolution, LocalEventQueryError> {
-        if self.fail_resolve.load(Ordering::SeqCst) {
-            return Err(LocalEventQueryError::QueryBusy);
-        }
-        self.inner.resolve_commit(identity).await
-    }
-
-    async fn load_stream(
-        &self,
-        request: LoadStreamRequest,
-    ) -> Result<DomainEventPage, LocalEventQueryError> {
-        self.inner.load_stream(request).await
-    }
-
-    async fn query(
-        &self,
-        request: LocalEventQuery,
-    ) -> Result<LocalEventQueryResult, LocalEventQueryError> {
-        self.inner.query(request).await
-    }
-}
-
-impl ResolveFailureOnceRepository {
-    fn new(inner: Arc<LocalEventStore>) -> Self {
-        Self {
-            inner,
-            fail_resolve_once: AtomicBool::new(true),
-        }
-    }
-}
-
-#[async_trait::async_trait]
-impl LocalEventTransactionRepository for ResolveFailureOnceRepository {
-    fn canonical_mutation_identity_v1(
-        &self,
-        mutation: &LocalStateMutation,
-    ) -> Result<Vec<u8>, String> {
-        self.inner.canonical_mutation_identity_v1(mutation)
-    }
-
-    fn canonical_event_batch_identity_v1(
-        &self,
-        events: &[UncommittedDomainEvent],
-    ) -> Result<Vec<u8>, String> {
-        self.inner.canonical_event_batch_identity_v1(events)
-    }
-
-    async fn commit_batch(
-        &self,
-        batch: LocalAtomicBatch,
-    ) -> Result<CommitBatchResult, CommitBatchError> {
-        self.inner.commit_batch(batch).await
-    }
-
-    async fn resolve_commit(
-        &self,
-        identity: CommitIdentity,
-    ) -> Result<CommitResolution, LocalEventQueryError> {
-        if self.fail_resolve_once.swap(false, Ordering::SeqCst) {
+        if self
+            .failures_remaining
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            self.failed.notify_one();
             return Err(LocalEventQueryError::QueryBusy);
         }
         self.inner.resolve_commit(identity).await
@@ -772,13 +349,14 @@ pub async fn test_providerライフサイクル再試行_outcome_unknown後もdu
 
 #[tokio::test]
 pub async fn test_providerライフサイクル再試行_outcome_unknownの照会失敗後も同一commitを確定する() {
+    // Given
     let directory = TempDir::new().unwrap();
     let store = LocalEventStore::open(LocalEventStoreConfig::production(
         directory.path().to_path_buf(),
         std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
     ))
     .unwrap();
-    let repository = Arc::new(ResolveFailureOnceRepository::new(store.clone()));
+    let repository = Arc::new(ResolveFailureRepository::new(store.clone(), 1));
     let events = LocalProviderLifecycleEventRepository::new(
         releashd::test_support::integration::platform::shared().clone(),
         repository as Arc<dyn LocalEventTransactionRepository>,
@@ -800,10 +378,12 @@ pub async fn test_providerライフサイクル再試行_outcome_unknownの照�
         Some("provider://claude/resolve-retry"),
     )
     .unwrap();
+    // When
     store
         .fault_injector()
         .arm_crash_after_commit_before_readback();
 
+    // Then
     assert_eq!(
         usecase
             .receive(armed.slot_id(), armed.capability(), session_start)
@@ -816,13 +396,14 @@ pub async fn test_providerライフサイクル再試行_outcome_unknownの照�
 
 #[tokio::test]
 pub async fn test_providerライフサイクル再試行_中断後も同一commitを確定して重複を防ぐ() {
+    // Given
     let directory = TempDir::new().unwrap();
     let store = LocalEventStore::open(LocalEventStoreConfig::production(
         directory.path().to_path_buf(),
         std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
     ))
     .unwrap();
-    let repository = Arc::new(ResolveFailureRepository::new(store.clone()));
+    let repository = Arc::new(ResolveFailureRepository::new(store.clone(), 0));
     let events = LocalProviderLifecycleEventRepository::new(
         releashd::test_support::integration::platform::shared().clone(),
         repository.clone() as Arc<dyn LocalEventTransactionRepository>,
@@ -846,22 +427,30 @@ pub async fn test_providerライフサイクル再試行_中断後も同一commi
         )
         .unwrap()
     };
-    repository.set_resolve_failure(true);
+    repository
+        .failures_remaining
+        .store(usize::MAX, Ordering::SeqCst);
     store
         .fault_injector()
         .arm_crash_after_commit_before_readback();
 
-    let first = tokio::time::timeout(
-        std::time::Duration::from_millis(100),
-        usecase.receive(armed.slot_id(), armed.capability(), session_start()),
-    )
-    .await;
-    assert!(
-        first.is_err(),
-        "temporary resolution failures remain retryable"
-    );
+    // When
+    {
+        let first = usecase.receive(armed.slot_id(), armed.capability(), session_start());
+        tokio::pin!(first);
+        for observed in 0..2 {
+            tokio::select! {
+                result = &mut first => panic!("temporary resolution failures must remain retryable: {result:?}"),
+                _ = repository.failed.notified() => {}
+                _ = tokio::time::sleep(std::time::Duration::from_secs(2)) =>
+                    panic!("waiting for two failed commit resolutions, observed {observed}"),
+            }
+        }
+        assert!(futures_util::poll!(&mut first).is_pending());
+    }
 
-    repository.set_resolve_failure(false);
+    // Then
+    repository.failures_remaining.store(0, Ordering::SeqCst);
     assert_eq!(
         usecase
             .receive(armed.slot_id(), armed.capability(), session_start())
@@ -1022,7 +611,8 @@ async fn test_provider停止_永続化後の処理が同じsessionの操作lock�
 
     // Then
     assert_eq!(
-        result.expect("永続化後の処理がSession操作lockを再取得して完了する"),
+        result
+            .expect("Session操作lockの再取得と永続化結果の確認を待ったが、停止通知の処理が未完了"),
         Ok(ProviderLifecycleIngressResult::Applied)
     );
 }

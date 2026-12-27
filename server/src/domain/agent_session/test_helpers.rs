@@ -88,6 +88,7 @@ pub fn launch_with_options(
     session.initial_launch(launch)
 }
 
+#[cfg(test)]
 pub fn resume_with_options(id: &str, options: ProviderLaunchOptions) -> ProviderSessionLaunch {
     resume_launch(id).unwrap().with_options(options)
 }

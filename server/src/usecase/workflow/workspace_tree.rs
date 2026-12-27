@@ -372,3 +372,7 @@ fn node_read_failure(error: LocalEventQueryError) -> WorkflowError {
             .into(),
     )
 }
+
+#[cfg(test)]
+#[path = "workspace_tree_test.rs"]
+mod workspace_tree_tests;

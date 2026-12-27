@@ -1,14 +1,15 @@
 use super::*;
 
 #[test]
-fn alias_name_for_profile_returns_releash_for_production() {
-    assert_eq!(alias_name_for_profile(BuildProfile::Production), "releash");
-}
-
-#[test]
-fn alias_name_for_profile_returns_releash_dev_for_development() {
-    assert_eq!(
-        alias_name_for_profile(BuildProfile::Development),
-        "releash-dev"
-    );
+fn test_別名_本番と開発のコマンド名を区別する() {
+    // Given
+    for (profile, expected) in [
+        (BuildProfile::Production, "releash"),
+        (BuildProfile::Development, "releash-dev"),
+    ] {
+        // When
+        let name = alias_name_for_profile(profile);
+        // Then
+        assert_eq!(name, expected);
+    }
 }

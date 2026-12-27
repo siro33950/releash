@@ -29,32 +29,9 @@ fn test_agent_session_repository_commit_errorの理由別分類を保持する()
 }
 
 #[test]
-fn test_所有照会_版の競合と所有済みを業務の失敗として保持する() {
-    use crate::domain::agent_session::AgentSessionHistoryGatewayError;
-
-    // Given
-    for (error, expected) in [
-        (
-            AgentSessionRepositoryError::Conflict,
-            AgentSessionHistoryGatewayError::Conflict,
-        ),
-        (
-            AgentSessionRepositoryError::ProviderSessionAlreadyOwned {
-                agent_session_id: "owner".into(),
-            },
-            AgentSessionHistoryGatewayError::ProviderSessionAlreadyOwned {
-                agent_session_id: "owner".into(),
-            },
-        ),
-    ] {
-        // When / Then
-        assert_eq!(map_ownership_error(error), expected);
-    }
-}
-
-#[test]
-fn test_所有照会_所有済みと競合と一時的失敗の分類を保持する() {
+fn test_所有照会_失敗の分類と所有者を保持する() {
     use crate::adaptor::presenter::connect::ConnectFailure;
+    use crate::domain::agent_session::AgentSessionHistoryGatewayError as HistoryError;
     use connectrpc::ErrorCode;
     // Given
     for (error, expected) in [
@@ -85,7 +62,19 @@ fn test_所有照会_所有済みと競合と一時的失敗の分類を保持�
             ErrorCode::DeadlineExceeded,
         ),
     ] {
-        // When / Then
-        assert_eq!(map_ownership_error(error).connect_code(), expected);
+        // When
+        let mapped = map_ownership_error(error);
+        // Then
+        assert_eq!(mapped.connect_code(), expected);
+        match expected {
+            ErrorCode::FailedPrecondition => assert_eq!(
+                mapped,
+                HistoryError::ProviderSessionAlreadyOwned {
+                    agent_session_id: "owner".into()
+                }
+            ),
+            ErrorCode::Aborted => assert_eq!(mapped, HistoryError::Conflict),
+            _ => {}
+        }
     }
 }

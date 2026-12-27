@@ -90,7 +90,7 @@ struct MockGateway {
     block_spawn: AtomicBool,
     spawn_started: (Mutex<bool>, Condvar),
     release_spawn: (Mutex<bool>, Condvar),
-    reserve_attempts: (Mutex<usize>, Condvar),
+    waiting_for_spawn: (Mutex<bool>, Condvar),
     spawn_resolved: Condvar,
 }
 
@@ -111,7 +111,7 @@ impl MockGateway {
             block_spawn: AtomicBool::new(false),
             spawn_started: (Mutex::new(false), Condvar::new()),
             release_spawn: (Mutex::new(false), Condvar::new()),
-            reserve_attempts: (Mutex::new(0), Condvar::new()),
+            waiting_for_spawn: (Mutex::new(false), Condvar::new()),
             spawn_resolved: Condvar::new(),
         }
     }
@@ -258,9 +258,6 @@ impl TerminalSurfaceGateway for MockGateway {
         &self,
         session_key: &str,
     ) -> Result<TerminalSurfaceSpawnReservation, TerminalSurfaceSpawnReservationError> {
-        let (attempts, changed) = &self.reserve_attempts;
-        *attempts.lock().unwrap() += 1;
-        changed.notify_all();
         self.registry
             .lock()
             .unwrap()
@@ -306,6 +303,9 @@ impl TerminalSurfaceGateway for MockGateway {
             if !registry.is_spawn_reserved(session_key) {
                 return None;
             }
+            let (waiting, changed) = &self.waiting_for_spawn;
+            *waiting.lock().unwrap() = true;
+            changed.notify_all();
             registry = self.spawn_resolved.wait(registry).unwrap();
         }
     }
@@ -358,22 +358,27 @@ impl TerminalSurfaceGateway for MockGateway {
 }
 
 #[test]
-fn test_ターミナル画面取得または生成_上限未到達なら新規生成する() {
-    let gateway = MockGateway::new();
+fn test_ターミナル画面生成_通信文脈なしでラベルの有無によらず一度起動する() {
+    for label in [Some("dev".to_string()), None] {
+        // Given
+        let gateway = MockGateway::new();
 
-    get_or_spawn(
-        &crate::usecase::test_helpers::NoopPerformance,
-        &gateway,
-        &NoopOutput,
-        24,
-        80,
-        Some("/repo".to_string()),
-        workspace_owner("/repo"),
-        Some("dev".to_string()),
-    )
-    .unwrap();
+        // When
+        get_or_spawn(
+            &crate::usecase::test_helpers::NoopPerformance,
+            &gateway,
+            &NoopOutput,
+            24,
+            80,
+            Some("/repo".to_string()),
+            workspace_owner("/repo"),
+            label,
+        )
+        .unwrap();
 
-    assert_eq!(*gateway.spawn_count.lock().unwrap(), 1);
+        // Then
+        assert_eq!(*gateway.spawn_count.lock().unwrap(), 1);
+    }
 }
 
 #[test]
@@ -546,42 +551,71 @@ fn test_agent_session_terminal再開_終了済みruntimeを新しいprocessへ�
 }
 
 #[test]
-fn test_agent_session_terminal_archiveは停止してcheckpointを保持しdeleteは破棄する() {
-    let gateway = MockGateway::new();
-    *gateway.checkpoint.lock().unwrap() = Some(TerminalSurfaceCheckpoint {
-        replay: "last frame".to_string(),
-        sequence: 7,
-        cols: 80,
-        rows: 24,
-    });
-    let owner = TerminalSurfaceOwner::session(WorkspaceIdentity::new("/repo"), "agent-1").unwrap();
-    let generation = gateway.insert_session("agent-1", "/repo");
+fn test_ターミナル再生成_アーカイブで保った復元点も明示終了で破棄し起動コマンドを実行する() {
+    for (id, replay, archive) in [
+        ("agent-1", "last frame", true),
+        ("session-1", "stale", false),
+    ] {
+        // Given
+        let gateway = MockGateway::new();
+        let owner = TerminalSurfaceOwner::session(WorkspaceIdentity::new("/repo"), id).unwrap();
+        let mut generation = gateway.insert_session(id, "/repo");
+        *gateway.checkpoint.lock().unwrap() = Some(TerminalSurfaceCheckpoint {
+            replay: replay.into(),
+            sequence: 7,
+            cols: 80,
+            rows: 24,
+        });
+        if archive {
+            // When
+            crate::usecase::terminal_surface::lifecycle_usecase::stop_preserving_checkpoint(
+                &gateway, &owner,
+            )
+            .unwrap();
+            // Then
+            assert_eq!(*gateway.killed.lock().unwrap(), vec![generation]);
+            assert!(gateway.snapshot(generation).is_none());
+            assert_eq!(
+                gateway
+                    .checkpoint
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map(|c| c.replay.as_str()),
+                Some("last frame")
+            );
+            generation = gateway.insert_session(id, "/repo");
+        }
+        // When
+        crate::usecase::terminal_surface::lifecycle_usecase::kill(&gateway, &owner).unwrap();
+        // Then
+        assert!(gateway.snapshot(generation).is_none());
+        assert!(gateway.checkpoint.lock().unwrap().is_none());
+        // When
+        get_or_spawn_with_config(
+            &crate::usecase::test_helpers::NoopPerformance,
+            &gateway,
+            &NoopOutput,
+            24,
+            80,
+            Some("/repo".to_string()),
+            owner,
+            None,
+            crate::test_support::terminal_config("cargo test").as_ref(),
+        )
+        .unwrap();
 
-    crate::usecase::terminal_surface::lifecycle_usecase::stop_preserving_checkpoint(
-        &gateway, &owner,
-    )
-    .unwrap();
-
-    assert_eq!(*gateway.killed.lock().unwrap(), vec![generation]);
-    assert!(gateway.snapshot(generation).is_none());
-    assert_eq!(
-        gateway
-            .checkpoint
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|checkpoint| checkpoint.replay.as_str()),
-        Some("last frame")
-    );
-
-    let regenerated = gateway.insert_session("agent-1", "/repo");
-    crate::usecase::terminal_surface::lifecycle_usecase::kill(&gateway, &owner).unwrap();
-    assert!(gateway.snapshot(regenerated).is_none());
-    assert!(gateway.checkpoint.lock().unwrap().is_none());
+        // Then
+        assert_eq!(
+            gateway.written_inputs.lock().unwrap().as_slice(),
+            ["cargo test\n"]
+        );
+    }
 }
 
 #[test]
 fn test_ターミナル画面_取得または生成_同一所有者の生成中に再接続すると同じ画面へ合流する() {
+    // Given
     let gateway = Arc::new(MockGateway::new());
     gateway.block_spawn.store(true, Ordering::SeqCst);
 
@@ -605,6 +639,7 @@ fn test_ターミナル画面_取得または生成_同一所有者の生成中�
         .wait_while(started.lock().unwrap(), |started| !*started)
         .unwrap();
 
+    // When
     let second = std::thread::spawn({
         let gateway = Arc::clone(&gateway);
         move || {
@@ -620,9 +655,9 @@ fn test_ターミナル画面_取得または生成_同一所有者の生成中�
             )
         }
     });
-    let (attempts, changed) = &gateway.reserve_attempts;
+    let (waiting, changed) = &gateway.waiting_for_spawn;
     let _guard = changed
-        .wait_while(attempts.lock().unwrap(), |attempts| *attempts < 2)
+        .wait_while(waiting.lock().unwrap(), |waiting| !*waiting)
         .unwrap();
     let (released, changed) = &gateway.release_spawn;
     *released.lock().unwrap() = true;
@@ -630,24 +665,8 @@ fn test_ターミナル画面_取得または生成_同一所有者の生成中�
 
     let _first = first.join().unwrap().unwrap();
     let _second = second.join().unwrap().unwrap();
+    // Then
     assert_eq!(*gateway.spawn_count.lock().unwrap(), 1);
-}
-
-#[test]
-fn test_ターミナル画面取得または生成_通信文脈を要求しない() {
-    let gateway = MockGateway::new();
-
-    get_or_spawn(
-        &crate::usecase::test_helpers::NoopPerformance,
-        &gateway,
-        &NoopOutput,
-        24,
-        80,
-        Some("/repo".to_string()),
-        workspace_owner("/repo"),
-        None,
-    )
-    .unwrap();
 }
 
 #[test]
@@ -802,6 +821,7 @@ fn test_ターミナル画面生成_出力読取開始失敗時に新規画面�
 
 #[test]
 fn test_ターミナル画面生成_出力読取開始失敗時は復元点も破棄して再試行の起動コマンドを実行する() {
+    // Given
     let gateway = MockGateway::new();
     *gateway.checkpoint.lock().unwrap() = Some(TerminalSurfaceCheckpoint {
         replay: "stale".to_string(),
@@ -811,6 +831,7 @@ fn test_ターミナル画面生成_出力読取開始失敗時は復元点も�
     });
     gateway.fail_start_reader.store(true, Ordering::SeqCst);
 
+    // When
     let failed = get_or_spawn_with_config(
         &crate::usecase::test_helpers::NoopPerformance,
         &gateway,
@@ -822,7 +843,10 @@ fn test_ターミナル画面生成_出力読取開始失敗時は復元点も�
         None,
         crate::test_support::terminal_config("cargo test").as_ref(),
     );
-    assert!(failed.is_err());
+    // Then
+    assert!(
+        matches!(failed, Err(UsecaseError::Technical(error)) if error.message == "reader failed")
+    );
     assert!(gateway.checkpoint.lock().unwrap().is_none());
 
     gateway.fail_start_reader.store(false, Ordering::SeqCst);
@@ -834,41 +858,6 @@ fn test_ターミナル画面生成_出力読取開始失敗時は復元点も�
         80,
         Some("/repo".to_string()),
         workspace_owner("/repo"),
-        None,
-        crate::test_support::terminal_config("cargo test").as_ref(),
-    )
-    .unwrap();
-
-    assert_eq!(
-        gateway.written_inputs.lock().unwrap().as_slice(),
-        ["cargo test\n"]
-    );
-}
-
-#[test]
-fn test_ターミナル画面明示終了_復元点も破棄して再生成の起動コマンドを実行する() {
-    let gateway = MockGateway::new();
-    let owner =
-        TerminalSurfaceOwner::session(WorkspaceIdentity::new("/repo"), "session-1").unwrap();
-    gateway.insert_session("session-1", "/repo");
-    *gateway.checkpoint.lock().unwrap() = Some(TerminalSurfaceCheckpoint {
-        replay: "stale".to_string(),
-        sequence: 7,
-        cols: 80,
-        rows: 24,
-    });
-
-    crate::usecase::terminal_surface::lifecycle_usecase::kill(&gateway, &owner).unwrap();
-    assert!(gateway.checkpoint.lock().unwrap().is_none());
-
-    get_or_spawn_with_config(
-        &crate::usecase::test_helpers::NoopPerformance,
-        &gateway,
-        &NoopOutput,
-        24,
-        80,
-        Some("/repo".to_string()),
-        owner,
         None,
         crate::test_support::terminal_config("cargo test").as_ref(),
     )
@@ -915,9 +904,12 @@ fn test_ターミナル画面生成_後始末終了失敗時は明示再試行�
 
 #[test]
 fn test_ターミナル画面取得または生成_既存所有者なら生成せず画面を返す() {
+    // Given
     let gateway = MockGateway::new();
     let _runtime_generation = gateway.insert_session("session-1", "/repo");
 
+    gateway.fail_load_checkpoint.store(true, Ordering::SeqCst);
+    // When
     let _result = get_or_spawn(
         &crate::usecase::test_helpers::NoopPerformance,
         &gateway,
@@ -929,25 +921,8 @@ fn test_ターミナル画面取得または生成_既存所有者なら生成�
         None,
     )
     .unwrap();
+    // Then
     assert_eq!(*gateway.spawn_count.lock().unwrap(), 0);
-}
-
-#[test]
-fn test_ターミナル画面取得または生成_既存所有者確認で復元点本体を読み出さない() {
-    let gateway = MockGateway::new();
-    gateway.insert_session("session-1", "/repo");
-
-    let _result = get_or_spawn(
-        &crate::usecase::test_helpers::NoopPerformance,
-        &gateway,
-        &NoopOutput,
-        24,
-        80,
-        Some("/repo".to_string()),
-        TerminalSurfaceOwner::session(WorkspaceIdentity::new("/repo"), "session-1").unwrap(),
-        None,
-    )
-    .unwrap();
 }
 
 #[test]
@@ -997,55 +972,11 @@ fn test_ターミナル画面_再起動復元_復元点寸法で新規ptyを開�
 }
 
 #[test]
-fn test_terminal登録_workspace_terminalの持ち主をそのまま渡す() {
+fn test_ターミナル登録_所有者ごとのキーで復元点を読み同じ所有者を通知する() {
     // Given
     let gateway = FakePtyGateway::new();
     let output = RecordingOutput::default();
-    let owner =
-        TerminalSurfaceOwner::workspace_terminal(WorkspaceIdentity::new("/repo"), "tab").unwrap();
-    // When
-    get_or_spawn(
-        &crate::usecase::test_helpers::NoopPerformance,
-        &gateway,
-        &output,
-        24,
-        80,
-        None,
-        owner.clone(),
-        None,
-    )
-    .unwrap();
-    // Then
-    assert_eq!(output.initialized.lock().unwrap()[0].1, owner);
-}
-
-#[test]
-fn test_checkpoint取得_workspace_terminalのstable_keyを使う() {
-    // Given
-    let gateway = FakePtyGateway::new();
-    let owner =
-        TerminalSurfaceOwner::workspace_terminal(WorkspaceIdentity::new("/repo"), "tab").unwrap();
-    // When
-    get_or_spawn(
-        &crate::usecase::test_helpers::NoopPerformance,
-        &gateway,
-        &NoopOutput,
-        24,
-        80,
-        None,
-        owner.clone(),
-        None,
-    )
-    .unwrap();
-    // Then
-    assert_eq!(*gateway.checkpoint_keys.lock(), [owner.stable_key()]);
-}
-
-#[test]
-fn test_checkpoint取得_terminal_idが違えば別のkeyを使う() {
-    // Given
-    let gateway = FakePtyGateway::new();
-    let owners = ["first", "second"].map(|id| {
+    let owners = ["tab", "first", "second"].map(|id| {
         TerminalSurfaceOwner::workspace_terminal(WorkspaceIdentity::new("/repo"), id).unwrap()
     });
     // When
@@ -1053,7 +984,7 @@ fn test_checkpoint取得_terminal_idが違えば別のkeyを使う() {
         get_or_spawn(
             &crate::usecase::test_helpers::NoopPerformance,
             &gateway,
-            &NoopOutput,
+            &output,
             24,
             80,
             None,
@@ -1064,8 +995,15 @@ fn test_checkpoint取得_terminal_idが違えば別のkeyを使う() {
     }
     // Then
     let keys = gateway.checkpoint_keys.lock();
-    assert_eq!(*keys, owners.map(|owner| owner.stable_key()));
-    assert_ne!(keys[0], keys[1]);
+    let initialized = output.initialized.lock().unwrap();
+    assert_eq!(keys.len(), owners.len());
+    assert_eq!(initialized.len(), owners.len());
+    for ((key, registration), owner) in keys.iter().zip(initialized.iter()).zip(owners) {
+        assert_eq!(*key, owner.stable_key());
+        assert_eq!(registration.0, *key);
+        assert_eq!(registration.1, owner);
+    }
+    assert_ne!(keys[1], keys[2]);
 }
 
 #[test]

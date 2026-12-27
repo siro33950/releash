@@ -380,12 +380,16 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
         &self.terminal
     }
 
-    pub fn stop_local_api(&self) -> Result<(), String> {
-        self.local_api
+    pub async fn stop_local_api(&self) -> Result<(), String> {
+        let server = self
+            .local_api
             .lock()
             .map_err(|_| "lock local API server".to_string())?
-            .shutdown();
-        Ok(())
+            .clone();
+        server
+            .shutdown_and_wait()
+            .await
+            .map_err(|error| format!("join local API server: {error}"))
     }
 
     pub fn restart_local_api(&self) -> Result<(), String> {

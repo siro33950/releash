@@ -5,13 +5,21 @@ pub(crate) fn spawn(
     active: impl FnMut() -> bool + Send + 'static,
     observed: impl FnMut(NativeShellObservation) + Send + 'static,
 ) {
-    std::thread::spawn(move || run(|| native.observe_shell(), active, observed));
+    std::thread::spawn(move || {
+        run(
+            || native.observe_shell(),
+            active,
+            observed,
+            std::thread::sleep,
+        )
+    });
 }
 
 fn run(
     mut observe: impl FnMut() -> Result<Option<NativeShellObservation>, NativePtyError>,
     mut active: impl FnMut() -> bool,
     mut observed: impl FnMut(NativeShellObservation),
+    mut wait: impl FnMut(std::time::Duration),
 ) {
     let mut failure_reported = false;
     while active() {
@@ -28,7 +36,7 @@ fn run(
                 failure_reported = true;
             }
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        wait(std::time::Duration::from_millis(100));
     }
 }
 

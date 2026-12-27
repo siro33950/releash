@@ -14,6 +14,9 @@ final class SettingsSystemTests: IntegrationTestCase {
     var registered = 0
     var unregistered = 0
     let item = LoginItemRegistration()
+    let suite = "SettingsSystemTests.\(UUID().uuidString)"
+    item.defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { item.defaults.removePersistentDomain(forName: suite) }
     item.status = { status }
     item.register = {
       registered += 1
@@ -38,13 +41,18 @@ final class SettingsSystemTests: IntegrationTestCase {
     try await eventuallyView(host) {
       host.element("settings-auto-launch")?.value == "0"
         && host.element("settings-auto-launch")?.enabled == true
+        && host.element("settings-open-login-items") == nil
     }
-    XCTAssertNil(host.element("settings-open-login-items"))
     // When
     try await host.press("settings-auto-launch")
-    try await eventually {
-      http.requests("UpdateLoginItemPreference").count == 1 && state.saving.isEmpty
-    }
+    try await eventuallyView(
+      host,
+      reading: {
+        (count: http.requests("UpdateLoginItemPreference").count, notSaving: state.saving.isEmpty)
+      },
+      until: { observed in
+        observed.count == 1 && observed.notSaving
+      })
     // Then
     XCTAssertEqual(registered, 0)
     XCTAssertNil(host.element("settings-open-login-items"))
@@ -53,21 +61,25 @@ final class SettingsSystemTests: IntegrationTestCase {
     payload.desktopSettings.autoLaunch = true
     try http.publish(payload, target: "desktop-settings")
     // Then
-    try await eventuallyView(host) {
-      host.texts().contains("ログイン項目は承認待ちです")
-        && host.element("settings-open-login-items") != nil
-    }
-    XCTAssertEqual(registered, 1)
-    XCTAssertTrue(state.requiresApproval, "OS status: \(status)")
+    try await eventuallyView(
+      host, reading: { (registered: registered, requiresApproval: state.requiresApproval) },
+      until: { observed in
+        host.texts().contains("ログイン項目は承認待ちです")
+          && host.element("settings-open-login-items") != nil
+          && observed.registered == 1
+          && observed.requiresApproval
+      })
     try await host.press("settings-open-login-items")
     XCTAssertTrue(opened)
     // When
     try await host.press("settings-auto-launch")
-    try await eventually {
-      http.requests("UpdateLoginItemPreference").count == 2 && state.saving.isEmpty
-    }
+    let (_, _, unregistrationCount) = try await eventually(
+      { (http.requests("UpdateLoginItemPreference").count, state.saving, unregistered) },
+      until: {
+        $0.0 == 2 && $0.1.isEmpty
+      })
     // Then
-    XCTAssertEqual(unregistered, 0)
+    XCTAssertEqual(unregistrationCount, 0)
     // When
     payload.desktopSettings.autoLaunch = false
     try http.publish(payload, target: "desktop-settings")
@@ -75,8 +87,8 @@ final class SettingsSystemTests: IntegrationTestCase {
     try await eventuallyView(host) {
       host.element("settings-open-login-items") == nil
         && !host.texts().contains("ログイン項目は承認待ちです")
+        && unregistered == 1
     }
-    XCTAssertEqual(unregistered, 1)
     await model.stop()
   }
 
@@ -85,12 +97,11 @@ final class SettingsSystemTests: IntegrationTestCase {
     let host = await ViewHarness(SystemSettingsView(model: AppModel()))
     defer { host.close() }
     // Then
-    try await eventuallyView(host) { host.element("settings-auto-launch") != nil }
-    for id in [
-      "settings-auto-launch", "settings-start-minimized", "settings-performance-telemetry",
-      "settings-crash-reporting", "settings-install-cli",
-    ] {
-      XCTAssertEqual(host.element(id)?.enabled, false, id)
+    try await eventuallyView(host) {
+      [
+        "settings-auto-launch", "settings-start-minimized", "settings-performance-telemetry",
+        "settings-crash-reporting", "settings-install-cli",
+      ].allSatisfy { host.element($0)?.enabled == false }
     }
   }
 
@@ -109,20 +120,23 @@ final class SettingsSystemTests: IntegrationTestCase {
     let host = await ViewHarness(SystemSettingsView(model: model))
     defer { host.close() }
     // Then
-    try await eventuallyView(host) {
-      host.element("settings-start-minimized")?.value == "1"
-        && host.texts().contains("アプリをApplicationsに移動してください")
-        && host.texts().contains("CLIの設置先は読み取り専用です")
-    }
-    XCTAssertEqual(host.element("settings-auto-launch")?.value, "0")
-    XCTAssertEqual(host.element("settings-start-minimized")?.enabled, false)
-    XCTAssertEqual(host.element("settings-performance-telemetry")?.value, "1")
-    XCTAssertEqual(host.element("settings-crash-reporting")?.value, "0")
-    XCTAssertEqual(host.element("settings-install-cli")?.enabled, false)
-    XCTAssertTrue(host.texts().contains("/usr/local/bin/releash"))
-    let request = try Releash_Client_V1_CheckLoginRegistrationRequest(
-      serializedBytes: XCTUnwrap(http.requests("CheckLoginRegistration").last?.message))
-    XCTAssertEqual(request.executablePath, Bundle.main.executablePath)
+    try await eventuallyView(
+      host, reading: { http.requests("CheckLoginRegistration").last?.message },
+      until: { observed in
+        guard let data = observed,
+          let request = try? Releash_Client_V1_CheckLoginRegistrationRequest(serializedBytes: data)
+        else { return false }
+        return host.element("settings-start-minimized")?.value == "1"
+          && host.texts().contains("アプリをApplicationsに移動してください")
+          && host.texts().contains("CLIの設置先は読み取り専用です")
+          && host.element("settings-auto-launch")?.value == "0"
+          && host.element("settings-start-minimized")?.enabled == false
+          && host.element("settings-performance-telemetry")?.value == "1"
+          && host.element("settings-crash-reporting")?.value == "0"
+          && host.element("settings-install-cli")?.enabled == false
+          && host.texts().contains("/usr/local/bin/releash")
+          && request.executablePath == Bundle.main.executablePath
+      })
     // When
     var payload = Releash_Client_V1_StatePayload()
     payload.desktopSettings.autoLaunch = true
@@ -139,8 +153,8 @@ final class SettingsSystemTests: IntegrationTestCase {
         && host.element("settings-performance-telemetry")?.value == "0"
         && host.element("settings-crash-reporting")?.value == "1"
         && host.element("settings-install-cli")?.enabled == true
+        && host.element("settings-cli-installation-reason") == nil
     }
-    XCTAssertNil(host.element("settings-cli-installation-reason"))
     await model.stop()
   }
 
@@ -162,25 +176,32 @@ final class SettingsSystemTests: IntegrationTestCase {
       // When
       try await host.press(id)
       // Then
-      try await eventuallyView(host) {
-        model.failure == "\(method) failed" && host.element(id)?.value == saved
-      }
-      XCTAssertEqual(http.requests(method).count, 1)
+      try await eventuallyView(
+        host,
+        reading: { () -> (failure: String?, value: String?, count: Int) in
+          (
+            failure: model.failure, value: host.element(id)?.value,
+            count: http.requests(method).count
+          )
+        },
+        until: { $0.failure == "\(method) failed" && $0.value == saved && $0.count == 1 })
     }
     // When
     http.state.withLock { $0.failedMethod = nil }
     model.failure = nil
     try await host.press("settings-crash-reporting")
-    try await eventually { http.requests("UpdateCrashReporting").count == 2 }
+    try await eventually({ http.requests("UpdateCrashReporting").count }, until: { $0 == 2 })
     var payload = Releash_Client_V1_StatePayload()
     payload.desktopSettings.autoLaunch = true
     payload.desktopSettings.crashReporting = true
     try http.publish(payload, target: "desktop-settings")
     // Then
-    try await eventuallyView(host) {
-      host.element("settings-crash-reporting")?.value == "1"
-        && model.failure == nil
-    }
+    try await eventuallyView(
+      host, reading: { model.failure },
+      until: { observed in
+        host.element("settings-crash-reporting")?.value == "1"
+          && observed == nil
+      })
     await model.stop()
   }
 
@@ -211,8 +232,10 @@ final class SettingsSystemTests: IntegrationTestCase {
     state.loginItemStatus = { .enabled }
     state.refreshLoginItemStatus()
     // Then
-    try await eventuallyView(host) { host.element("settings-open-login-items") == nil }
-    XCTAssertFalse(host.texts().contains("ログイン項目は承認待ちです"))
+    try await eventuallyView(host) {
+      host.element("settings-open-login-items") == nil
+        && !host.texts().contains("ログイン項目は承認待ちです")
+    }
     await model.stop()
   }
 
@@ -235,16 +258,22 @@ final class SettingsSystemTests: IntegrationTestCase {
       // When
       try await host.press("settings-install-cli")
       // Then
-      try await eventuallyView(host) { host.texts().contains(text) }
-      XCTAssertTrue(host.texts().contains("/usr/local/bin/releash"))
+      try await eventuallyView(host) {
+        host.texts().contains(text)
+          && host.texts().contains("/usr/local/bin/releash")
+      }
     }
     // When
     http.state.withLock { $0.failedMethod = "InstallCli" }
     try await host.press("settings-install-cli")
     // Then
-    try await eventuallyView(host) { model.failure == "InstallCli failed" }
-    XCTAssertFalse(host.texts().contains("CLIを設置しました"))
-    XCTAssertFalse(host.texts().contains("CLIは設置済みです"))
+    try await eventuallyView(
+      host, reading: { model.failure },
+      until: { observed in
+        observed == "InstallCli failed"
+          && !host.texts().contains("CLIを設置しました")
+          && !host.texts().contains("CLIは設置済みです")
+      })
     await model.stop()
   }
 }

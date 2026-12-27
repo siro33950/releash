@@ -18,7 +18,7 @@ use releashd::test_support::integration::workspace::{WorkspaceIdentity, Workspac
 use std::sync::Arc;
 
 #[tokio::test]
-pub async fn test_実行中の実行木を二度archiveしても一度だけ記録し状態を保つ() {
+pub async fn test_実行木のアーカイブ_実行中に二度要求しても一度だけ記録し状態を保つ() {
     // Given
     let fixture = archive_fixture();
     let id = archive_workflow(&fixture).await;

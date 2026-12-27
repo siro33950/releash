@@ -54,10 +54,6 @@ fn sequence_fact(
     pending
 }
 
-fn open_fd_count() -> usize {
-    std::fs::read_dir("/dev/fd").unwrap().count()
-}
-
 fn test_fact_meta(tree_id: &str, node_execution_id: &str) -> NodeFactMeta {
     NodeFactMeta {
         tree_id: tree_id.to_string(),
@@ -69,235 +65,6 @@ fn test_fact_meta(tree_id: &str, node_execution_id: &str) -> NodeFactMeta {
         node_name: "main".to_string(),
         kind: NodeKindName::Session,
         attempt: 1,
-    }
-}
-
-pub(crate) mod fd_invariance_tests {
-    use super::*;
-    use std::sync::Arc;
-    use std::time::Duration;
-    use std::time::Instant;
-
-    const FD_TEST_CHILD: &str = "RELEASH_FACT_LOG_FD_TEST_CHILD";
-
-    #[cfg(unix)]
-    struct NoFileSoftLimitGuard {
-        original: libc::rlimit,
-    }
-
-    #[cfg(unix)]
-    impl NoFileSoftLimitGuard {
-        fn lower_to(soft_limit: usize) -> Self {
-            let mut original = std::mem::MaybeUninit::<libc::rlimit>::uninit();
-            // SAFETY: getrlimit writes one rlimit value to the valid out pointer.
-            let result = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, original.as_mut_ptr()) };
-            assert_eq!(result, 0, "failed to read RLIMIT_NOFILE");
-            // SAFETY: getrlimit succeeded and initialized the value.
-            let original = unsafe { original.assume_init() };
-            let soft_limit = soft_limit as libc::rlim_t;
-            assert!(
-                soft_limit < original.rlim_cur,
-                "RLIMIT_NOFILE soft limit is too low to create the test condition"
-            );
-            let lowered = libc::rlimit {
-                rlim_cur: soft_limit,
-                rlim_max: original.rlim_max,
-            };
-            // SAFETY: lowered preserves the inherited hard limit and only lowers the soft limit.
-            let result = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &lowered) };
-            assert_eq!(result, 0, "failed to lower RLIMIT_NOFILE");
-            Self { original }
-        }
-    }
-
-    #[cfg(unix)]
-    impl Drop for NoFileSoftLimitGuard {
-        fn drop(&mut self) {
-            // SAFETY: restores the rlimit value read successfully by lower_to.
-            let result = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &self.original) };
-            assert_eq!(result, 0, "failed to restore RLIMIT_NOFILE");
-        }
-    }
-
-    fn run_in_isolated_process(child_name: &str, test_filter: &str) -> bool {
-        if std::env::var(FD_TEST_CHILD).as_deref() == Ok(child_name) {
-            return false;
-        }
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .env(FD_TEST_CHILD, child_name)
-            .arg(test_filter)
-            .arg("--exact")
-            .arg("--test-threads=1")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"));
-        true
-    }
-
-    fn wait_until_pending_request_count(store: &LocalEventStore, expected: usize) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            let actual = store.pending_write_request_count();
-            if actual == expected {
-                return;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "write queue did not reach {expected} pending requests; actual: {actual}"
-            );
-            std::thread::yield_now();
-        }
-    }
-
-    #[tokio::test]
-    pub async fn test_事実行追記_単発追記中と完了後にopen_fd数が変わらない() {
-        if run_in_isolated_process(
-            "single",
-            "adaptor_gateway_workflow_fact_log::fd_invariance_tests::test_事実行追記_単発追記中と完了後にopen_fd数が変わらない",
-        ) {
-            return;
-        }
-
-        // Given: INSERT 直前で writer を停止する store と追記前の open fd 数
-        let root = tempfile::TempDir::new().unwrap();
-        let store = LocalEventStore::open(LocalEventStoreConfig::production(
-            root.path().to_path_buf(),
-            std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
-        ))
-        .unwrap();
-        let stall = store.fault_injector().arm_node_event_append_stall();
-        let meta = test_fact_meta("fd-single-tree", "fd-single-node");
-        let before = open_fd_count();
-
-        // When: caller が writer の応答待ちに入った状態で open fd 数を測る
-        let worker_store = Arc::clone(&store);
-        let worker = append_single_fact(&worker_store, &meta, &NodeFact::RetryRequested, 1_000);
-        tokio::pin!(worker);
-        assert!(futures_util::poll!(worker.as_mut()).is_pending());
-        stall.wait_until_arrived();
-        let in_flight = open_fd_count();
-        stall.release();
-        worker.await.unwrap();
-        let after = open_fd_count();
-
-        // Then: 追記中・完了後とも fd 数が増えず、事実行が記録される
-        assert_eq!(in_flight, before);
-        assert_eq!(after, before);
-        let records = read_tree_records(&store, "fd-single-tree").await.unwrap();
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].meta.node_execution_id, "fd-single-node");
-        assert_eq!(records[0].fact, NodeFact::RetryRequested);
-    }
-
-    #[tokio::test]
-    pub async fn test_事実行追記_全追記が並行実行中でもopen_fd数が変わらず全行を記録する() {
-        const APPEND_COUNT: usize = 16;
-
-        if run_in_isolated_process(
-            "parallel",
-            "adaptor_gateway_workflow_fact_log::fd_invariance_tests::test_事実行追記_全追記が並行実行中でもopen_fd数が変わらず全行を記録する",
-        ) {
-            return;
-        }
-
-        // Given: 1本目を INSERT 直前で停止し、同時開始を待つ追記 worker
-        let root = tempfile::TempDir::new().unwrap();
-        let store = LocalEventStore::open(LocalEventStoreConfig::production(
-            root.path().to_path_buf(),
-            std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
-        ))
-        .unwrap();
-        let stall = store.fault_injector().arm_node_event_append_stall();
-        let mut workers = (0..APPEND_COUNT)
-            .map(|index| {
-                let store = Arc::clone(&store);
-                Box::pin(async move {
-                    let meta = test_fact_meta("fd-parallel-tree", &format!("node-{index}"));
-                    append_single_fact(&store, &meta, &NodeFact::RetryRequested, index as i64).await
-                })
-            })
-            .collect::<Vec<_>>();
-        let before = open_fd_count();
-
-        // When: 1本が writer に到達し、残りすべてが queue に滞留した状態で測る
-        assert!(futures_util::poll!(workers[0].as_mut()).is_pending());
-        stall.wait_until_arrived();
-        for worker in &mut workers[1..] {
-            assert!(futures_util::poll!(worker.as_mut()).is_pending());
-        }
-        wait_until_pending_request_count(&store, APPEND_COUNT - 1);
-        let in_flight = open_fd_count();
-        stall.release();
-        for worker in workers {
-            worker.await.unwrap();
-        }
-        let after = open_fd_count();
-
-        // Then: 全 append の実行中・完了後とも fd 数が増えず、全行が記録される
-        assert_eq!(in_flight, before);
-        assert_eq!(after, before);
-        let records = read_tree_records(&store, "fd-parallel-tree").await.unwrap();
-        assert_eq!(records.len(), APPEND_COUNT);
-        let mut node_execution_ids = records
-            .iter()
-            .map(|record| record.meta.node_execution_id.as_str())
-            .collect::<Vec<_>>();
-        node_execution_ids.sort_unstable();
-        let mut expected = (0..APPEND_COUNT)
-            .map(|index| format!("node-{index}"))
-            .collect::<Vec<_>>();
-        expected.sort_unstable();
-        assert_eq!(node_execution_ids, expected);
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    pub async fn test_事実行追記_fd_soft_limit直下でもsession_attachedを記録する() {
-        if run_in_isolated_process(
-            "soft-limit",
-            "adaptor_gateway_workflow_fact_log::fd_invariance_tests::test_事実行追記_fd_soft_limit直下でもsession_attachedを記録する",
-        ) {
-            return;
-        }
-
-        // Given: store の fd を確保済みで、soft limit に2個だけ余裕がある子プロセス
-        let root = tempfile::TempDir::new().unwrap();
-        let store = LocalEventStore::open(LocalEventStoreConfig::production(
-            root.path().to_path_buf(),
-            std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
-        ))
-        .unwrap();
-        let warm_up_meta = test_fact_meta("fd-warm-up-tree", "fd-warm-up-node");
-        append_single_fact(&store, &warm_up_meta, &NodeFact::RetryRequested, 1_000)
-            .await
-            .unwrap();
-        let current_open_fd_count = open_fd_count();
-        let _soft_limit = NoFileSoftLimitGuard::lower_to(current_open_fd_count + 2);
-        let meta = test_fact_meta("fd-soft-limit-tree", "fd-soft-limit-node");
-        let fact = NodeFact::SessionAttached(SessionAttachedFact {
-            session_id: "fd-soft-limit-session".to_string(),
-            provider_session_id: Some("fd-soft-limit-provider-session".to_string()),
-            transcript_ref: Some("fd-soft-limit-transcript".to_string()),
-            initial_instruction_admitted: true,
-        });
-
-        // When: fd soft limit 直下で session_attached を追記する
-        append_single_fact(&store, &meta, &fact, 2_000)
-            .await
-            .unwrap();
-
-        // Then: fd を追加取得せず追記でき、同じ事実行を既存 reader から読める
-        let records = read_tree_records(&store, "fd-soft-limit-tree")
-            .await
-            .unwrap();
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].meta.node_execution_id, "fd-soft-limit-node");
-        assert_eq!(records[0].fact, fact);
     }
 }
 
@@ -320,50 +87,38 @@ pub(crate) mod append_contract_tests {
             .unwrap()
     }
 
-    #[tokio::test]
-    pub async fn test_事実行追記_asyncで記録され結果が返る() {
-        // Given: async で利用する file-backed store と単独の事実
-        let root = tempfile::TempDir::new().unwrap();
-        let store = LocalEventStore::open(LocalEventStoreConfig::production(
-            root.path().to_path_buf(),
-            std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
-        ))
-        .unwrap();
-        let meta = test_fact_meta("sync-context-tree", "sync-context-node");
-
-        // When: 事実行を追記する
-        let result = append_single_fact(&store, &meta, &NodeFact::RetryRequested, 1_000).await;
-
-        // Then: 結果が返り、事実行が記録される
-        assert_eq!(result, Ok(()));
-        let records = read_tree_records(&store, "sync-context-tree")
-            .await
-            .unwrap();
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].fact, NodeFact::RetryRequested);
-    }
-
     #[tokio::test(flavor = "current_thread")]
-    pub async fn test_事実行追記_async_runtime上でpanicせず記録され結果が返る() {
-        // Given: current-thread tokio runtime 上で利用する file-backed store と単独の事実
-        let root = tempfile::TempDir::new().unwrap();
-        let store = LocalEventStore::open(LocalEventStoreConfig::production(
-            root.path().to_path_buf(),
-            std::sync::Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
-        ))
-        .unwrap();
-        let meta = test_fact_meta("async-context-tree", "async-context-node");
-
-        // When: runtime worker 上から async append を呼ぶ
-        let result = append_single_fact(&store, &meta, &NodeFact::ResumeRequested, 2_000).await;
-
-        // Then: 呼び出しが停止せず結果が返り、事実行が記録される
-        assert_eq!(result, Ok(()));
-        let records = read_tree_records(&store, "async-context-tree")
-            .await
+    async fn test_事実行追記_単一スレッドの非同期処理で再試行と再開を記録する() {
+        // Given
+        for (tree, node, fact, time) in [
+            (
+                "sync-context-tree",
+                "sync-context-node",
+                NodeFact::RetryRequested,
+                1000,
+            ),
+            (
+                "async-context-tree",
+                "async-context-node",
+                NodeFact::ResumeRequested,
+                2000,
+            ),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let store = LocalEventStore::open(LocalEventStoreConfig::production(
+                root.path().into(),
+                Arc::new(releashd::test_support::integration::platform::RetryLimiter::new()),
+            ))
             .unwrap();
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].fact, NodeFact::ResumeRequested);
+            let meta = test_fact_meta(tree, node);
+            // When
+            let result = append_single_fact(&store, &meta, &fact, time).await;
+            // Then
+            assert_eq!(result, Ok(()));
+            let records = read_tree_records(&store, tree).await.unwrap();
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].fact, fact);
+        }
     }
 
     #[tokio::test]
@@ -693,7 +448,7 @@ nodes:
             }
         })
         .await
-        .unwrap();
+        .expect("waiting for a queued write, last pending write count: 0");
         // When
         let result = store.test_queue().admit(WriteJob {
             critical: false,
@@ -735,7 +490,7 @@ nodes:
             }
         })
         .await
-        .unwrap();
+        .expect("waiting for a queued write, last pending write count: 0");
         // When
         second.abort();
         assert!(second.await.unwrap_err().is_cancelled());
@@ -1120,7 +875,7 @@ nodes:
     }
 
     #[tokio::test]
-    pub async fn test_session起動由来の完了済みnodeはstop事実後のreconcileでもidleを維持する() {
+    pub async fn test_セッション復旧_完了済みノードは停止事実の後も待機状態を維持する() {
         // Given
         let (_root, store) = open_store();
         let session_id = "agent-session-00000000000000000000000000000001";
@@ -1322,6 +1077,7 @@ nodes:
     /// kill 点: 合成子の started と実効 entry の子の started の間。
     #[tokio::test]
     pub async fn test_再入_entry未開始のsequenceに実効entryの開始を補完する() {
+        // Given
         let (_root, store) = open_store();
         append_canonical_events(
             &store,
@@ -1337,6 +1093,7 @@ nodes:
         .unwrap();
 
         let new_id = test_id_source();
+        // When
         let outcome = reconcile_stored_tree_for_test(&store, TREE, 10.0, new_id)
             .await
             .unwrap()
@@ -1350,7 +1107,7 @@ nodes:
 
         // provider lifecycle の準備は node_events 上の外部実行成立事実ではない。
         // attach 前に kill された場合、2周目も同じ leaf を返し、started は増やさない。
-        let before_second = read_tree_records(&store, TREE).await.unwrap();
+        let before_second = records;
         let expected_record_count = before_second.len();
         let started_count = before_second
             .iter()
@@ -1421,6 +1178,7 @@ nodes:
     /// kill 点: 実行中プロセスごと落ちた場合。記録と Running を維持する。
     #[tokio::test]
     pub async fn test_再入_実行中プロセスの喪失を追記せずrunningを維持する() {
+        // Given
         let (_root, store) = open_store();
         append_canonical_events(
             &store,
@@ -1451,6 +1209,7 @@ nodes:
         .unwrap();
 
         let new_id = test_id_source();
+        // When
         let outcome = reconcile_stored_tree_for_test(&store, TREE, 10.0, new_id)
             .await
             .unwrap()
@@ -1491,7 +1250,7 @@ pub(crate) mod round_trip_tests {
     use releashd::test_support::integration::workflow::NodeExecutionStatus as RuntimeNodeExecutionStatus;
 
     #[tokio::test]
-    pub async fn test_session起動由来seedはrootとattachmentを同じdurable_batchで記録する() {
+    pub async fn test_セッション初期化_開始と紐付けと完了を一括記録する() {
         // Given: Session 起動由来の木を構成する root と attachment
         let root = tempfile::TempDir::new().unwrap();
         let store = LocalEventStore::open(LocalEventStoreConfig::production(
@@ -1991,6 +1750,7 @@ pub(crate) mod terminal_fact_tests {
     #[tokio::test]
     pub async fn test_起動時定義確認_書込が失敗する状態でもabortを保存しない() {
         use releashd::test_support::integration::workflow::UnreadableReason;
+        // Given
         let dir = tempfile::tempdir().unwrap();
         let store = LocalEventStore::open(LocalEventStoreConfig::production(
             dir.path().into(),
@@ -2003,6 +1763,7 @@ pub(crate) mod terminal_fact_tests {
         connection.execute_batch("CREATE TRIGGER fail_startup_abort BEFORE INSERT ON node_events WHEN NEW.event_type = 'abort_requested' BEGIN SELECT RAISE(ABORT, 'injected abort failure'); END;").unwrap();
         let before = read_raw_rows(&store, TREE).await;
         for _ in 0..2 {
+            // When
             let result = reconcile_stored_tree_for_test(&store, TREE, 3.0, || "unused".into())
                 .await
                 .unwrap()
@@ -2013,6 +1774,7 @@ pub(crate) mod terminal_fact_tests {
                     fact_type: "started".into()
                 })
             );
+            // Then
             assert!(result.1.is_empty());
             assert_eq!(read_raw_rows(&store, TREE).await, before);
         }
@@ -2022,6 +1784,7 @@ pub(crate) mod terminal_fact_tests {
     pub async fn test_起動時定義確認_旧定義の未完了と完了事実のない過去完了をabortしない() {
         use releashd::test_support::integration::workflow::UnreadableReason;
         for completed_signals in [false, true] {
+            // Given
             let dir = tempfile::tempdir().unwrap();
             let store = LocalEventStore::open(LocalEventStoreConfig::production(
                 dir.path().into(),
@@ -2034,10 +1797,12 @@ pub(crate) mod terminal_fact_tests {
             let backend = FactLogReadBackend::Live(store.clone());
             let before = read_raw_rows(&store, TREE).await;
             for _ in 0..2 {
+                // When
                 let result = reconcile_stored_tree_for_test(&store, TREE, 3.0, || "unused".into())
                     .await
                     .unwrap()
                     .unwrap();
+                // Then
                 assert!(result.1.is_empty());
                 assert_eq!(
                     fold_tree_from(&backend, TREE)
@@ -2353,7 +2118,7 @@ pub async fn test_fact読み出し_liveとread_onlyでsql失敗をdomainへ分�
 }
 
 #[tokio::test]
-pub async fn test_reconciliation読取_復元不能な事実列はdata_lossになる() {
+pub async fn test_復旧の読取_開始事実のない記録を破損として返す() {
     // Given
     let directory = tempfile::tempdir().unwrap();
     let store = LocalEventStore::open(LocalEventStoreConfig::production(

@@ -41,7 +41,7 @@ impl ShutdownChild for FakeChild {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_command停止_waitとsignalとkillとreapのos失敗をログへ残して続行する() {
     crate::test_support::install_capturing_logger();
     for pid in [Some(42), None] {
@@ -90,10 +90,14 @@ async fn test_command停止_waitとsignalとkillとreapのos失敗をログへ�
 
 #[tokio::test(start_paused = true)]
 async fn test_command停止_graceを超えたら次のsignalへ進み終了済みなら止める() {
-    for (waits, seconds, wait_count) in [
-        (vec![Some(true)], 0, 1),
-        (vec![None, Some(true)], 5, 2),
-        (vec![None, None, Some(true)], 10, 3),
+    for (waits, seconds, calls) in [
+        (vec![Some(true)], 0, &["wait"][..]),
+        (vec![None, Some(true)], 5, &["wait", "kill", "wait"][..]),
+        (
+            vec![None, None, Some(true)],
+            10,
+            &["wait", "kill", "wait", "kill", "wait"][..],
+        ),
     ] {
         // Given
         let mut child = FakeChild {
@@ -107,14 +111,7 @@ async fn test_command停止_graceを超えたら次のsignalへ進み終了済�
         staged_shutdown_child(&mut child, "test command").await;
         // Then
         assert_eq!(started.elapsed(), Duration::from_secs(seconds));
-        assert_eq!(
-            child.calls.iter().filter(|call| **call == "wait").count(),
-            wait_count
-        );
-        assert_eq!(
-            child.calls.iter().filter(|call| **call == "kill").count(),
-            wait_count - 1
-        );
+        assert_eq!(child.calls, calls);
     }
 }
 

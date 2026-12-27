@@ -1,3 +1,4 @@
+use crate::usecase_workflow_execution_progress_test_helpers::command_gate;
 use crate::usecase_workflow_execution_progress_test_helpers::Fixture;
 use releashd::test_support::integration::daemon::DaemonRepository;
 use releashd::test_support::integration::process::CommandRunOutput;
@@ -254,7 +255,9 @@ pub async fn test_終了処理_commandの保存待ちを終了し結果も後続
             tokio::join!(completion, shutdown);
         })
         .await
-        .unwrap();
+        .expect(
+            "waiting for completion and shutdown after releasing the commit lock, join pending",
+        );
 
         // Then
         let records = releashd::test_support::integration::workflow::read_tree_records(
@@ -298,7 +301,8 @@ pub async fn test_終了処理_commandの起動待ちを終了し停止後は起
         .iter()
         .find(|node| node.node_name == "main")
         .unwrap();
-    let input = TestCommand::new(node, cwd, "exec sleep 60");
+    let _gate = command_gate(fixture._directory.path());
+    let input = TestCommand::new(node, cwd, "read -r line < release");
     let commit_lock = fixture
         .host
         .progress
@@ -338,7 +342,7 @@ pub async fn test_終了処理_commandの起動待ちを終了し停止後は起
         .contains_key(&node.id));
     tokio::time::timeout(std::time::Duration::from_secs(12), shutdown)
         .await
-        .unwrap();
+        .expect("waiting for shutdown after releasing the commit lock, shutdown pending");
 
     // Then
     input.start(&fixture.host.progress).await.unwrap();
@@ -396,6 +400,7 @@ pub async fn test_command起動_別executionのobserver登録を待たずプロ�
     // Given
     let fixture = Fixture::new(0);
     let mut inputs = Vec::new();
+    let mut gates = Vec::new();
     for index in 0..2 {
         let directory = fixture._directory.path().join(format!("worktree-{index}"));
         std::fs::create_dir(&directory).unwrap();
@@ -408,7 +413,8 @@ pub async fn test_command起動_別executionのobserver登録を待たずプロ�
             .iter()
             .find(|node| node.node_name == "main")
             .unwrap();
-        inputs.push(TestCommand::new(node, cwd, "exec sleep 60"));
+        gates.push(command_gate(&directory));
+        inputs.push(TestCommand::new(node, cwd, "read -r line < release"));
     }
     let observers = fixture
         .host
@@ -472,7 +478,7 @@ pub async fn test_command起動_別executionのobserver登録を待たずプロ�
     second.unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(12), shutdown)
         .await
-        .unwrap();
+        .expect("waiting for shutdown after both launches, shutdown pending");
     // Then
     assert!(
         second_registered,

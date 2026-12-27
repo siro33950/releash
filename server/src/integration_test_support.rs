@@ -5,7 +5,6 @@ pub mod code {
     pub use crate::domain::code::WorktreeEntries;
     pub use crate::usecase::directory_query::DirectoryQuery;
 
-    pub use crate::adaptor::gateway::code::diff_compute::diff_buffers;
     pub use crate::adaptor::gateway::code::file_content::binary_by_attributes;
     pub use crate::adaptor::gateway::code::file_content::review_blob_at_ref;
     pub use crate::adaptor::gateway::code::file_content::FileContentGateway;
@@ -287,12 +286,9 @@ pub mod platform {
     pub use crate::domain::child_process_environment::{ChildProcessEnvironment, CliSearchPath};
     pub use crate::domain::comment::Author as ReviewActor;
     pub use crate::domain::comment::AuthorKind as ReviewActorKind;
-    pub use crate::domain::comment::AuthorScope;
     pub use crate::domain::comment::Error as ReviewError;
     pub use crate::domain::comment::MetadataValue;
-    pub use crate::domain::comment::ReviewEvent;
     pub use crate::domain::comment::ReviewHistoryEntry;
-    pub use crate::domain::comment::ReviewThreadFilter;
     pub use crate::domain::comment::State as ReviewThreadState;
     pub use crate::domain::comment::MAX_REVIEW_TEXT_BYTES;
     pub use crate::domain::comment::{LineSide as ReviewLineSide, Target as ReviewTarget};
@@ -351,7 +347,6 @@ pub mod platform {
     pub use crate::domain::notion::value_objects::NotionValidationResult;
     pub use crate::domain::workspace_state::entities::workspace_state::WorkspaceState;
     pub use crate::domain::workspace_state::error::WorkspaceStateError;
-    pub use crate::domain::workspace_state::services::filter_missing_files;
     pub use crate::domain::workspace_state::value_objects::pane_layout::{
         PaneLayout, PaneTab, PaneTabKind, SplitAxis,
     };
@@ -411,16 +406,12 @@ pub mod platform {
     pub use crate::test_support::retry::record_retry_failure;
     pub use crate::test_support::retry::shared;
     pub use crate::test_support::retry::shared_limiter;
-    pub use crate::test_support::retry::shared_store;
     pub use crate::test_support::retry::test_retrying;
     pub use crate::test_support::retry::test_retrying_with_store;
     pub use crate::usecase::application_lifecycle::test_helpers::FakeShutdown;
     pub use crate::usecase::application_lifecycle::test_helpers::STAGES;
     pub use crate::usecase::code_dto::ReviewFileViewDto;
     pub use crate::usecase::comment::ReviewClock;
-    pub use crate::usecase::comment::ReviewEventMutation;
-    pub use crate::usecase::comment::ReviewEventStore;
-    pub use crate::usecase::comment::ReviewIdGenerator;
     pub use crate::usecase::comment::{
         ReviewCommentUsecase, ReviewContextUsecase, SessionReviewUsecase,
     };
@@ -445,12 +436,9 @@ pub mod platform {
     pub use crate::usecase::repository_state::snapshot::RepositorySnapshotParts;
     pub use crate::usecase::repository_state::worker::InvalidateReason;
     pub use crate::usecase::repository_state::worktree::NoopRepositoryStateWatcher;
-    pub use crate::usecase::repository_state::worktree::RepositoryStateWatchSession;
-    pub use crate::usecase::repository_state::worktree::RepositoryStateWatcher;
     pub use crate::usecase::repository_state::worktree::WorktreeState;
     pub use crate::usecase::review_usecase::ReviewUsecase;
     pub use crate::usecase::test_helpers::watcher::SubscriptionFiles;
-    pub use crate::usecase::watcher::UsecaseError as watcher_UsecaseError;
     pub use crate::usecase::watcher::WatcherUsecase;
     pub use crate::usecase::workspace_state::usecase::save_repository_group_state;
 
@@ -510,7 +498,6 @@ pub mod providers {
     pub use crate::adaptor::gateway::provider_lifecycle::hook_health_failure_query_impl::LocalProviderHookHealthFailureQuery;
     pub use crate::adaptor::gateway::provider_lifecycle::hook_health_repository_impl::LocalProviderHookHealthRepository;
     pub use crate::adaptor::gateway::provider_lifecycle::launch_spec::ProviderLaunchContext;
-    pub use crate::adaptor::gateway::provider_lifecycle::launch_spec::ProviderLaunchSpec;
     pub use crate::domain::provider_lifecycle::entities::provider_hook_health::ProviderHookHealth;
     pub use crate::domain::provider_lifecycle::entities::provider_hook_health::ProviderHookHealthOutcome;
     pub use crate::domain::provider_lifecycle::entities::provider_lifecycle_binding::ProviderLifecycleBinding;
@@ -701,10 +688,8 @@ pub mod sessions {
     pub use crate::domain::agent_session::repository::AgentSessionRepository;
     pub use crate::domain::agent_session::repository::AgentSessionRepositoryError;
     pub use crate::domain::agent_session::repository::VersionedAgentSession;
+    pub use crate::domain::agent_session::test_helpers::launch_with_options;
     pub use crate::domain::agent_session::test_helpers::resume_launch;
-    pub use crate::domain::agent_session::test_helpers::{
-        launch_with_options, resume_with_options,
-    };
     pub use crate::usecase::agent_session::agent_session_history::AgentSessionHistoryCandidateDto;
     pub use crate::usecase::agent_session::agent_session_history::AgentSessionHistoryPageDto;
     pub use crate::usecase::agent_session::agent_session_history::AgentSessionHistoryQueryError;
@@ -822,10 +807,8 @@ pub mod telemetry {
 pub mod terminal {
     pub use crate::adaptor::gateway::terminal_surface::event_source::TerminalSurfaceEventSourceGateway;
     pub use crate::adaptor::gateway::terminal_surface::runtime_gateway_impl::test_support::attach_checkpoint;
-    pub use crate::adaptor::gateway::terminal_surface::runtime_gateway_impl::test_support::compact_runtime_checkpoint;
 
     pub use crate::adaptor::gateway::terminal_surface::runtime_gateway_impl::test_support::remove_checkpoint_target;
-    pub use crate::adaptor::gateway::terminal_surface::runtime_gateway_impl::test_support::replace_checkpoint_flush;
     pub use crate::adaptor::gateway::terminal_surface::runtime_gateway_impl::test_support::BackgroundCheckpointFixture;
 
     pub use crate::adaptor::gateway::terminal_surface::runtime_gateway_impl::TerminalSurfaceRuntimeGatewayFor;
@@ -890,6 +873,7 @@ pub mod transport {
 pub mod workflow {
     pub use crate::acceptance_test_support::builtin_directory;
     pub use crate::adaptor::gateway::workflow::storage::UserLayerMigration;
+    pub use crate::adaptor::gateway::workflow::test_helpers::expected_stage_for_code;
     pub use crate::domain::workflow::services::facet_loading::FacetUsageEntry;
     pub use crate::domain::workflow::{
         DefinitionOrigin, RepositoryLayer, UserLayerCandidates, UserLayerMigrationService,
@@ -1053,14 +1037,14 @@ pub mod workflow {
         progress: ExecutionProgressUsecase,
         tabs: crate::usecase::workspace_state::session_tabs::SessionTabsUsecase,
         archives: std::sync::Arc<dyn ExecutionTreeArchiveRepository>,
-        facets: std::sync::Arc<dyn crate::domain::workflow::FacetRepository>,
+        retrying: std::sync::Arc<crate::usecase::retry::Retrying>,
         origins: DefinitionOrigins,
         definitions: std::sync::Arc<dyn crate::domain::workflow::WorkflowDefinitionRepository>,
         worktrees: std::sync::Arc<dyn ManagedWorktreeService>,
     ) -> WorkflowRuntimeUsecase {
         use std::sync::Arc;
         WorkflowRuntimeUsecase::new_with_worktree_operations(
-            crate::test_support::retry::shared().clone(),
+            retrying,
             progress,
             crate::test_support::terminal_config(""),
             archives,
@@ -1072,7 +1056,7 @@ pub mod workflow {
                     checks: Default::default(),
                 },
             ),
-            facets,
+            Arc::new(WorkflowFacetFileRepository),
             origins,
             definitions,
             worktrees,
@@ -1173,26 +1157,8 @@ pub mod workflow {
     pub use crate::adaptor::gateway::workflow::fact_log::FactReadError;
     pub use crate::adaptor::gateway::workflow::fact_log::PendingFactRow;
     pub use crate::adaptor::gateway::workflow::fact_log::{append_facts, append_single_fact};
-    pub use crate::adaptor::gateway::workflow::lua::handle;
     pub use crate::adaptor::gateway::workflow::lua::load_lua_workflow;
-    pub use crate::adaptor::gateway::workflow::lua::load_lua_workflow_with_limits;
     pub use crate::adaptor::gateway::workflow::lua::stubs::generate_editor_support;
-    pub use crate::adaptor::gateway::workflow::lua::test_handle_index;
-    pub use crate::adaptor::gateway::workflow::lua::LuaWorkflowDefinition;
-    pub use crate::adaptor::gateway::workflow::lua::LuaWorkflowError;
-    pub use crate::adaptor::gateway::workflow::lua::RuleDraft;
-    pub use crate::adaptor::gateway::workflow::lua::SourceDraft;
-    pub use crate::adaptor::gateway::workflow::lua::SourceRoot;
-    pub use crate::adaptor::gateway::workflow::lua::WorkflowLuaHost;
-    pub use crate::adaptor::gateway::workflow::lua::FN_ALL;
-    pub use crate::adaptor::gateway::workflow::lua::FN_ANY;
-    pub use crate::adaptor::gateway::workflow::lua::FN_WHEN;
-    pub use crate::adaptor::gateway::workflow::lua::HANDLE_CHILD;
-    pub use crate::adaptor::gateway::workflow::lua::HANDLE_NODE;
-    pub use crate::adaptor::gateway::workflow::lua::HANDLE_PREDICATE;
-    pub use crate::adaptor::gateway::workflow::lua::HANDLE_RULE;
-    pub use crate::adaptor::gateway::workflow::lua::HANDLE_SOURCE;
-    pub use crate::adaptor::gateway::workflow::lua::MAX_HOST_ARENA_ENTRIES;
     pub use crate::adaptor::gateway::workflow::node_process::WorkflowNodeProcesses;
     pub use crate::adaptor::gateway::workflow::runtime_command_gateway::WorkflowRuntimeCommandGateway;
     pub use crate::adaptor::gateway::workflow::runtime_command_gateway::WorkflowRuntimeCommandGatewayDeps;
@@ -1545,10 +1511,8 @@ pub mod fixtures {
     pub use crate::adaptor::gateway::agent_session::test_helpers::FailingSearchPathSource as availability_FailingSearchPathSource;
     pub use crate::domain::workflow::services::test_helpers::session_attached;
     pub use crate::usecase::repository_state::test_helpers::EmptyScanner as repository_state_EmptyScanner;
-    pub use crate::usecase::test_helpers::Files as watcher_Files;
 
     pub use crate::adaptor::gateway::workflow::test_helpers::predicate_yaml as fixtures_adaptor_gateway_workflow_diagnostics_predicate_yaml;
-    pub use crate::usecase::repository_state::test_helpers::counting_service as repository_state_counting_service;
 
     pub use crate::usecase::repository_state::test_helpers::CountingScanner as repository_state_CountingScanner;
 
@@ -1565,12 +1529,9 @@ pub mod fixtures {
 
     pub use crate::adaptor::gateway::repository::test_helpers::state_with_subscriptions as fixtures_adaptor_gateway_repository_state_state_with_subscriptions;
 
-    pub use crate::adaptor::gateway::provider_lifecycle::test_helpers::context as fixtures_adaptor_gateway_provider_lifecycle_mod_context;
-    pub use crate::adaptor::gateway::provider_lifecycle::test_helpers::prepared_process;
     pub use crate::adaptor::gateway::provider_lifecycle::test_helpers::slot_id as fixtures_adaptor_gateway_provider_lifecycle_mod_slot_id;
 
     pub use crate::adaptor::gateway::local_event_store::test_helpers::scope as fixtures_adaptor_gateway_local_event_store_provider_lifecycle_codec_scope;
-    pub use crate::domain::comment::test_helpers::agent as fixtures_domain_comment_mod_agent;
     pub use crate::usecase::terminal_surface::test_helpers::workspace_owner as fixtures_usecase_terminal_surface_spawn_usecase_workspace_owner;
     pub use crate::usecase::test_helpers::start_read as fixtures_infrastructure_state_subscription_start_read;
     pub use crate::usecase::test_helpers::stop_read as fixtures_infrastructure_state_subscription_stop_read;

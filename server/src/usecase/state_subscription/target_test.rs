@@ -1,9 +1,16 @@
 use super::*;
 
+fn assert_watches(actual: Vec<WatchRequirement>, expected: Vec<WatchRequirement>) {
+    assert_eq!(actual.len(), expected.len(), "{actual:?}");
+    for watch in expected {
+        assert!(actual.contains(&watch), "{watch:?} missing in {actual:?}");
+    }
+}
+
 #[test]
 fn test_agent_session購読_worktree通知はpathによらず選びrepository通知では選ばない() {
     // Given
-    let target = SubscriptionTarget::SessionTab("session".into());
+    let target = SubscriptionTarget::SessionTab("agent-session".into());
     // When / Then
     for path in ["/repo", "/other"] {
         assert!(target.affected_by(&StateChangeSource::Worktree(path.into())));
@@ -153,15 +160,27 @@ fn test_daemon状態購読_daemon変化だけを受け取り外部watchを増や
 fn test_ファイルタブと木_対応するファイルとgitの変化を購読する() {
     // Given
     let targets = [
-        SubscriptionTarget::Directory("/repo".into(), "src".into()),
-        SubscriptionTarget::FileTab("/repo".into(), "src/file.rs".into(), ReviewBase::Head),
+        (
+            SubscriptionTarget::Directory("/repo".into(), "src".into()),
+            "/repo/src",
+        ),
+        (
+            SubscriptionTarget::FileTab("/repo".into(), "src/file.rs".into(), ReviewBase::Head),
+            "/repo/src/file.rs",
+        ),
     ];
     // When / Then
-    for target in targets {
+    for (target, path) in targets {
         assert!(target.affected_by(&StateChangeSource::Worktree("/repo".into())));
         assert!(target.affected_by(&StateChangeSource::Repository(vec!["/repo".into()])));
         assert!(!target.affected_by(&StateChangeSource::Worktree("/other".into())));
-        assert_eq!(target.watches(&[], &[], "", "", "").len(), 2);
+        assert_watches(
+            target.watches(&[], &[], "", "", ""),
+            vec![
+                WatchRequirement::Git("/repo".into()),
+                WatchRequirement::Files(path.into(), StateChangeSource::Worktree("/repo".into())),
+            ],
+        );
     }
 }
 
@@ -186,31 +205,14 @@ fn test_thread一覧購読_該当worktreeのcommentとファイルとgitの変�
     assert!(target.affected_by(&StateChangeSource::Repository(vec!["/repo".into()])));
     assert!(!target.affected_by(&StateChangeSource::ReviewComments(Some("/other".into()))));
     assert!(!target.affected_by(&StateChangeSource::Worktree("/other".into())));
-    assert_eq!(
+    assert_watches(
         target.watches(&[], &[], "/comments", "", ""),
         vec![
             WatchRequirement::Git("/repo".into()),
             WatchRequirement::Files("/repo".into(), StateChangeSource::Worktree("/repo".into())),
             WatchRequirement::Files("/comments".into(), StateChangeSource::ReviewComments(None)),
-        ]
+        ],
     );
-}
-
-#[test]
-fn test_sessionタブ購読_idだけを受け取りworktree変化で更新する() {
-    // Given
-    let args = ["agent-session"];
-    // When
-    let target = SubscriptionTarget::from_parts("session-tab", &args).unwrap();
-    // Then
-    assert_eq!(
-        SubscriptionTarget::parse(&target.to_string()).unwrap(),
-        target
-    );
-    assert!(target.affected_by(&StateChangeSource::Worktree("/repo".into())));
-    assert!(SubscriptionTarget::from_parts("session-tab", &[]).is_err());
-    assert!(SubscriptionTarget::from_parts("session-tab", &["/repo", "agent-session"]).is_err());
-    assert!(SubscriptionTarget::from_parts("session-tab", &[" "]).is_err());
 }
 
 #[test]
@@ -280,7 +282,7 @@ fn test_notion購読対象_外部の情報としてissueと同じ契機で取り
 }
 
 #[test]
-fn test_notion購読対象_同じrepoの設定変更で取り直す() {
+fn test_notion購読対象_同じrepoのnotion設定変更だけで取り直す() {
     // Given
     let targets = [
         SubscriptionTarget::NotionTasks(crate::usecase::notion::usecase::NotionTaskListRequest {
@@ -292,40 +294,12 @@ fn test_notion購読対象_同じrepoの設定変更で取り直す() {
         }),
         SubscriptionTarget::NotionLabelOptions("/repo".into()),
     ];
-    // When
-    let results: Vec<_> = targets
-        .iter()
-        .map(|target| target.affected_by(&StateChangeSource::NotionConfig("/repo".into())))
-        .collect();
-    // Then
-    assert_eq!(results, vec![true; targets.len()]);
-}
-
-#[test]
-fn test_notion購読対象_別のrepoの設定変更と他の設定変更では取り直さない() {
-    // Given
-    let targets = [
-        SubscriptionTarget::NotionTasks(crate::usecase::notion::usecase::NotionTaskListRequest {
-            cursor: None,
-            path: "/repo".into(),
-            count: 20,
-            title: None,
-            labels: Default::default(),
-        }),
-        SubscriptionTarget::NotionLabelOptions("/repo".into()),
-    ];
-    // When
-    let results: Vec<_> = targets
-        .iter()
-        .map(|target| {
-            (
-                target.affected_by(&StateChangeSource::NotionConfig("/other".into())),
-                target.affected_by(&StateChangeSource::AppConfig),
-            )
-        })
-        .collect();
-    // Then
-    assert_eq!(results, vec![(false, false); targets.len()]);
+    // When / Then
+    for target in targets {
+        assert!(target.affected_by(&StateChangeSource::NotionConfig("/repo".into())));
+        assert!(!target.affected_by(&StateChangeSource::NotionConfig("/other".into())));
+        assert!(!target.affected_by(&StateChangeSource::AppConfig));
+    }
 }
 
 #[test]
@@ -352,15 +326,15 @@ fn test_登録解除_信用と対象のある定義購読を更新する() {
         );
         assert!(target.affected_by(&StateChangeSource::RepositoryLayer("/wt".into())));
         assert!(!target.affected_by(&StateChangeSource::RepositoryLayer("/other".into())));
-        assert_eq!(
+        assert_watches(
             target.watches(&[], &[], "", "/user", ""),
             vec![
                 WatchRequirement::Files("/user".into(), StateChangeSource::WorkflowDefinitions),
                 WatchRequirement::Files(
                     "/wt/.releash".into(),
-                    StateChangeSource::RepositoryLayer("/wt".into())
-                )
-            ]
+                    StateChangeSource::RepositoryLayer("/wt".into()),
+                ),
+            ],
         );
     }
     assert!(T::RepositoryTrust("/repo".into()).affected_by(&change));

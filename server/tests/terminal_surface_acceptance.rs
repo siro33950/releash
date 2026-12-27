@@ -2,6 +2,7 @@ use releashd::test_support::terminal_subscription_acceptance::{
     TerminalSubscription as TerminalSurfaceWireAttachment,
     TerminalSubscriptionHarness as TerminalSurfaceRuntime,
 };
+use releashd::test_support::wait_until;
 #[path = "agent_tui_fixture.rs"]
 mod agent_tui_fixture;
 
@@ -83,117 +84,116 @@ fn shell_quote(value: &str) -> String {
 }
 
 async fn wait_file_content(path: &std::path::Path) -> String {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            if let Ok(content) = std::fs::read_to_string(path) {
-                if !content.is_empty() {
-                    return content;
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("timed out waiting for file content: {}", path.display()))
+    wait_file(path, None).await
 }
 
 async fn wait_file_content_equals(path: &std::path::Path, expected: &str) {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            if std::fs::read_to_string(path).ok().as_deref() == Some(expected) {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
+    wait_file(path, Some(expected)).await;
+}
+
+async fn wait_file(path: &std::path::Path, expected: Option<&str>) -> String {
+    wait_until(
+        Duration::from_secs(10),
+        &format!("{} content {expected:?}", path.display()),
+        async || std::fs::read_to_string(path),
+        |result| {
+            result
+                .as_ref()
+                .is_ok_and(|s| expected.map_or(!s.is_empty(), |value| value == s))
+        },
+    )
     .await
-    .unwrap_or_else(|_| {
-        panic!(
-            "timed out waiting for exact file content {expected:?}: {}",
-            path.display()
-        )
-    });
+    .unwrap()
 }
 
 #[cfg(unix)]
 async fn wait_process_exit(pid: &str) {
     let pid = pid.trim().parse::<libc::pid_t>().expect("parse shell pid");
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let result = unsafe { libc::kill(pid, 0) };
-            if result == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("old Terminal Surface process remained alive: {pid}"));
+    wait_until(
+        Duration::from_secs(10),
+        &format!("old Terminal Surface process {pid} exits"),
+        async || (unsafe { libc::kill(pid, 0) } == -1).then(std::io::Error::last_os_error),
+        |error| error.as_ref().and_then(std::io::Error::raw_os_error) == Some(libc::ESRCH),
+    )
+    .await;
+}
+
+async fn first_snapshot(attachment: &mut TerminalSurfaceWireAttachment) -> TerminalSurfaceV1 {
+    let first = wait_until(
+        Duration::from_secs(10),
+        "first Terminal Surface event must be a snapshot",
+        async || attachment.next().await,
+        |_| true,
+    )
+    .await;
+    match first {
+        Some(TerminalSurfaceStreamItemV1::Snapshot { surface }) => surface,
+        other => panic!("expected initial Terminal Surface snapshot, got {other:?}"),
+    }
 }
 
 async fn receive_until(
     attachment: &mut TerminalSurfaceWireAttachment,
     needle: &str,
 ) -> Vec<TerminalSurfaceStreamItemV1> {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        let mut items = Vec::new();
-        let mut output = String::new();
-        while !output.contains(needle) {
-            let item = attachment.next().await.unwrap_or_else(|| {
+    let mut output = String::new();
+    let mut items = Vec::new();
+    wait_until(
+        Duration::from_secs(10),
+        needle,
+        async || attachment.next().await,
+        |item| {
+            let item = item.as_ref().unwrap_or_else(|| {
                 panic!("Terminal Surface stream closed before: {needle}; output: {output:?}")
             });
-            match &item {
+            match item {
                 TerminalSurfaceStreamItemV1::Snapshot { surface } => {
-                    output.push_str(&surface.terminal_surface.replay);
+                    output.push_str(&surface.terminal_surface.replay)
                 }
                 TerminalSurfaceStreamItemV1::Output { data, .. } => output.push_str(data),
                 _ => {}
             }
-            items.push(item);
-        }
-        items
-    })
-    .await
-    .unwrap_or_else(|_| panic!("timed out waiting for Terminal Surface output: {needle}"))
+            items.push(item.clone());
+            output.contains(needle)
+        },
+    )
+    .await;
+    items
 }
 
 async fn receive_resynchronization(attachment: &mut TerminalSurfaceWireAttachment) {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let item = attachment.next().await;
-            if matches!(item, Some(TerminalSurfaceStreamItemV1::Status { .. })) {
-                continue;
-            }
-            assert!(
-                matches!(item, Some(TerminalSurfaceStreamItemV1::Snapshot { .. })),
-                "expected resynchronization snapshot, got {item:?}"
-            );
-            break;
-        }
-    })
-    .await
-    .expect("fault must produce a resynchronization snapshot");
+    let item = wait_until(
+        Duration::from_secs(10),
+        "resynchronization snapshot",
+        async || attachment.next().await,
+        |item| !matches!(item, Some(TerminalSurfaceStreamItemV1::Status { .. })),
+    )
+    .await;
+    assert!(
+        matches!(item, Some(TerminalSurfaceStreamItemV1::Snapshot { .. })),
+        "expected resynchronization snapshot, got {item:?}"
+    );
 }
 
 async fn receive_exit(
     attachment: &mut TerminalSurfaceWireAttachment,
 ) -> Vec<TerminalSurfaceStreamItemV1> {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        let mut items = Vec::new();
-        loop {
+    let mut items = Vec::new();
+    wait_until(
+        Duration::from_secs(10),
+        "Terminal Surface exit",
+        async || {
             let item = attachment
                 .next()
                 .await
                 .expect("Terminal Surface exit stream");
-            let exited = matches!(item, TerminalSurfaceStreamItemV1::Exit { .. });
-            items.push(item);
-            if exited {
-                return items;
-            }
-        }
-    })
-    .await
-    .expect("timed out waiting for Terminal Surface exit")
+            items.push(item.clone());
+            item
+        },
+        |item| matches!(item, TerminalSurfaceStreamItemV1::Exit { .. }),
+    )
+    .await;
+    items
 }
 
 async fn wait_surface_contains(
@@ -201,23 +201,13 @@ async fn wait_surface_contains(
     owner: &TerminalSurfaceOwnerV1,
     needle: &str,
 ) {
-    let result = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let surface = runtime.get(owner.clone()).expect("read Terminal Surface");
-            if surface_text(&surface).contains(needle) {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
+    wait_until(
+        Duration::from_secs(10),
+        &format!("Terminal Surface checkpoint {needle}"),
+        async || surface_text(&runtime.get(owner.clone()).expect("read Terminal Surface")),
+        |text| text.contains(needle),
+    )
     .await;
-    if result.is_err() {
-        let replay = runtime
-            .get(owner.clone())
-            .map(|surface| surface.terminal_surface.replay)
-            .unwrap_or_else(|error| format!("failed to read surface: {error}"));
-        panic!("timed out waiting for Terminal Surface checkpoint: {needle}; replay: {replay:?}");
-    }
 }
 
 async fn wait_surface_cursor(
@@ -225,18 +215,15 @@ async fn wait_surface_cursor(
     owner: &TerminalSurfaceOwnerV1,
     expected: (usize, usize),
 ) {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let surface = runtime.get(owner.clone()).expect("read Terminal Surface");
-            let terminal = restore_surface(&surface);
-            if terminal.cursor() == expected {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("timed out waiting for Terminal Surface cursor: {expected:?}"));
+    wait_until(
+        Duration::from_secs(10),
+        &format!("Terminal Surface cursor {expected:?}"),
+        async || {
+            restore_surface(&runtime.get(owner.clone()).expect("read Terminal Surface")).cursor()
+        },
+        |cursor| *cursor == expected,
+    )
+    .await;
 }
 
 fn restore_surface(surface: &TerminalSurfaceV1) -> avt::Vt {
@@ -354,10 +341,9 @@ async fn test_atui_010_実ptyのproduction_attachが欠落重複逆転なく再�
         .subscribe("atui-010-production".to_string(), owner.clone())
         .await
         .expect("production attach");
-    let first = attached.next().await.expect("initial snapshot");
-    let attached_surface = snapshot(std::slice::from_ref(&first));
+    let attached_surface = first_snapshot(&mut attached).await;
 
-    let mut forwarded = vec![first];
+    let mut forwarded = Vec::new();
     for (index, marker) in markers
         .iter()
         .enumerate()
@@ -403,14 +389,13 @@ async fn test_atui_010_実ptyのproduction_attachが欠落重複逆転なく再�
         .subscribe("atui-010-reload".to_string(), owner.clone())
         .await
         .expect("reattach after renderer reload");
-    let first_reloaded = reloaded.next().await.expect("reload snapshot");
-    let reloaded_surface = snapshot(std::slice::from_ref(&first_reloaded));
+    let reloaded_surface = first_snapshot(&mut reloaded).await;
     assert!(surface_text(&reloaded_surface).contains(&format!(
         "received-{}:{}",
         REATTACH_BOUNDARY - 1,
         markers[REATTACH_BOUNDARY - 1]
     )));
-    let mut reloaded_items = vec![first_reloaded];
+    let mut reloaded_items = Vec::new();
     for (index, marker) in markers.iter().enumerate().skip(REATTACH_BOUNDARY) {
         runtime
             .write(owner.clone(), &format!("{marker}\r"))
@@ -461,10 +446,7 @@ async fn test_atui_010_実ptyのproduction_attachが注入された欠落重複�
         .subscribe("atui-010-faults".to_string(), owner.clone())
         .await
         .expect("attach production continuity detector");
-    assert!(matches!(
-        attached.next().await,
-        Some(TerminalSurfaceStreamItemV1::Snapshot { .. })
-    ));
+    first_snapshot(&mut attached).await;
 
     faults.arm(TerminalSurfaceEventFault::DuplicateNext);
     runtime
@@ -562,7 +544,7 @@ async fn test_atui_011_terminal_checkpointが画面属性と終了後のbounded_
         .subscribe("atui-011-checkpoint".to_string(), owner.clone())
         .await
         .expect("attach checkpoint");
-    let surface = snapshot(&[attached.next().await.expect("checkpoint snapshot")]);
+    let surface = first_snapshot(&mut attached).await;
     assert_eq!(
         (surface.terminal_surface.cols, surface.terminal_surface.rows),
         (111, 37)
@@ -821,8 +803,6 @@ async fn test_atui_012_app再構築後は同一process扱いせず最終画面�
             Some("ATUI-012 fixture".to_string()),
         )
         .expect("cold restore into new PTY");
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(std::fs::read_to_string(&startup_count_path).unwrap(), "x");
     second_runtime
         .write(
             owner.clone(),
@@ -833,12 +813,13 @@ async fn test_atui_012_app再構築後は同一process扱いせず最終画面�
         )
         .expect("capture restored shell pid");
     let second_pid = wait_file_content(&second_pid_path).await;
+    assert_eq!(std::fs::read_to_string(&startup_count_path).unwrap(), "x");
     assert_ne!(first_pid, second_pid);
     let mut attachment = second_runtime
         .subscribe("atui-012-restored".to_string(), owner.clone())
         .await
         .expect("attach cold-restored surface");
-    let surface = snapshot(&[attachment.next().await.expect("restored snapshot")]);
+    let surface = first_snapshot(&mut attachment).await;
     assert!(!surface.is_exited);
     let mut terminal = avt::Vt::builder()
         .size(
@@ -884,10 +865,7 @@ async fn test_atui_012_通常終了は実ptyを停止して出力drain後の最�
         .subscribe("atui-012-shutdown-monitor".to_string(), owner.clone())
         .await
         .expect("attach shutdown-drain monitor");
-    assert!(matches!(
-        monitor.next().await,
-        Some(TerminalSurfaceStreamItemV1::Snapshot { .. })
-    ));
+    first_snapshot(&mut monitor).await;
     first_runtime
         .write(
             owner.clone(),
@@ -907,15 +885,6 @@ async fn test_atui_012_通常終了は実ptyを停止して出力drain後の最�
     let stopped_sequence = stopped.terminal_surface.sequence;
     let stopped_text = surface_text(&stopped);
     assert!(stopped_text.contains("shutdown-frame-"));
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(
-        first_runtime
-            .get(owner.clone())
-            .expect("read stable stopped surface")
-            .terminal_surface
-            .sequence,
-        stopped_sequence
-    );
     assert!(first_runtime
         .write(owner.clone(), "echo must-not-run\n")
         .is_err());
@@ -928,6 +897,14 @@ async fn test_atui_012_通常終了は実ptyを停止して出力drain後の最�
             None,
         )
         .is_err());
+    assert_eq!(
+        first_runtime
+            .get(owner.clone())
+            .expect("read stable stopped surface")
+            .terminal_surface
+            .sequence,
+        stopped_sequence
+    );
     drop(first_runtime);
 
     let second_runtime = TerminalSurfaceRuntime::new(
@@ -1098,21 +1075,19 @@ async fn test_terminalタブ_別shellへ接続しcwdと前面処理を配信す�
         .subscribe("tab-exec".into(), replaced.clone())
         .await
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            match stream.next().await.unwrap() {
-                TerminalSurfaceStreamItemV1::Snapshot { surface }
-                    if !surface_text(&surface).trim().is_empty() =>
-                {
-                    break
-                }
-                TerminalSurfaceStreamItemV1::Output { data, .. } if !data.is_empty() => break,
-                _ => {}
+    wait_until(
+        Duration::from_secs(10),
+        "nonempty shell output or snapshot before exec",
+        async || stream.next().await.expect("shell stream before exec"),
+        |item| match item {
+            TerminalSurfaceStreamItemV1::Snapshot { surface } => {
+                !surface_text(surface).trim().is_empty()
             }
-        }
-    })
-    .await
-    .expect("shell initial output before exec");
+            TerminalSurfaceStreamItemV1::Output { data, .. } => !data.is_empty(),
+            _ => false,
+        },
+    )
+    .await;
     runtime.write(replaced.clone(), "exec sleep 30\r").unwrap();
     let path = worktree.path().canonicalize().unwrap();
     wait_shell_state(&mut stream, Some(path.to_str().unwrap()), true).await;
@@ -1127,32 +1102,30 @@ async fn wait_shell_state(
 ) {
     let mut last = None;
     let mut output = String::new();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let state = match stream.next().await.unwrap() {
-                TerminalSurfaceStreamItemV1::Snapshot { surface } => surface.shell_state,
-                TerminalSurfaceStreamItemV1::Status { state, .. } => Some(state),
-                TerminalSurfaceStreamItemV1::Output { data, .. } => { output = data.to_string(); None },
-                _ => None,
-            };
-            if state.is_some() {
-                last = state.clone();
+    wait_until(
+        Duration::from_secs(10),
+        &format!("shell cwd={cwd:?} busy={busy}"),
+        async || {
+            match stream.next().await.expect("shell state stream") {
+                TerminalSurfaceStreamItemV1::Snapshot { surface } => last = surface.shell_state,
+                TerminalSurfaceStreamItemV1::Status { state, .. } => last = Some(state),
+                TerminalSurfaceStreamItemV1::Output { data, .. } => output = data.to_string(),
+                _ => {}
             }
-            if state.is_some_and(|state| {
+            (last.clone(), output.clone())
+        },
+        |(state, _)| {
+            state.as_ref().is_some_and(|state| {
                 state.cwd.as_deref() == cwd && state.has_foreground_process == busy
-            }) {
-                return;
-            }
-        }
-    })
-    .await
-    .unwrap_or_else(|error| {
-        panic!("shell state subscription cwd={cwd:?} busy={busy}, last={last:?}, output={output:?}: {error}")
-    });
+            })
+        },
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn test_terminal_surfaceのresizeが購読中のattachmentへ新しい寸法のsnapshotを再送する() {
+async fn test_端末のサイズ変更_寸法が変わったときだけ購読中の端末へsnapshotを再送する() {
+    // Given
     let queue =
         releashd::test_support::terminal_surface::initialize_background_work_for_acceptance();
     let data_dir = tempfile::TempDir::new().unwrap();
@@ -1177,67 +1150,7 @@ async fn test_terminal_surfaceのresizeが購読中のattachmentへ新しい寸�
         .subscribe("resize-monitor".to_string(), owner.clone())
         .await
         .expect("attach monitor");
-    let initial = snapshot(&[monitor.next().await.expect("initial snapshot")]);
-    assert_eq!(
-        (initial.terminal_surface.cols, initial.terminal_surface.rows),
-        (80, 24)
-    );
-
-    runtime
-        .resize(owner.clone(), 37, 111)
-        .expect("resize Terminal Surface");
-
-    let resynchronized = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            if let TerminalSurfaceStreamItemV1::Snapshot { surface } = monitor
-                .next()
-                .await
-                .expect("stream closed before the snapshot after resize")
-            {
-                break surface;
-            }
-        }
-    })
-    .await
-    .expect("snapshot after resize");
-    assert_eq!(
-        (
-            resynchronized.terminal_surface.cols,
-            resynchronized.terminal_surface.rows
-        ),
-        (111, 37)
-    );
-    runtime.kill(owner).expect("kill PTY");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn test_terminal_surfaceの同じ寸法のresizeは購読中のattachmentへsnapshotを再送しない() {
-    // Given
-    let queue =
-        releashd::test_support::terminal_surface::initialize_background_work_for_acceptance();
-    let data_dir = tempfile::TempDir::new().unwrap();
-    let cwd = tempfile::TempDir::new().unwrap();
-    let path = cwd.path().to_string_lossy().into_owned();
-    let owner = workspace_owner(&path);
-    let runtime = TerminalSurfaceRuntime::new(
-        queue.clone(),
-        data_dir.path().to_path_buf(),
-        releashd::test_support::terminal_config(""),
-    );
-    runtime
-        .get_or_spawn(
-            24,
-            80,
-            Some(path.clone()),
-            owner.clone(),
-            Some("same size resize".to_string()),
-        )
-        .expect("spawn PTY");
-    let mut monitor = runtime
-        .subscribe("same-size-monitor".to_string(), owner.clone())
-        .await
-        .expect("attach monitor");
-    let initial = snapshot(&[monitor.next().await.expect("initial snapshot")]);
+    let initial = first_snapshot(&mut monitor).await;
     assert_eq!(
         (initial.terminal_surface.cols, initial.terminal_surface.rows),
         (80, 24)
@@ -1247,21 +1160,48 @@ async fn test_terminal_surfaceの同じ寸法のresizeは購読中のattachment�
     runtime
         .resize(owner.clone(), 24, 80)
         .expect("resize Terminal Surface to the same size");
+    runtime
+        .write(owner.clone(), "printf 'resize-%s\\n' unchanged\r")
+        .expect("write after same-size resize");
 
     // Then
-    let resent = tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            match monitor.next().await {
-                Some(TerminalSurfaceStreamItemV1::Snapshot { surface }) => break Some(surface),
-                Some(_) => continue,
-                None => break None,
-            }
-        }
-    })
-    .await;
+    let items = receive_until(&mut monitor, "resize-unchanged").await;
     assert!(
-        resent.is_err(),
-        "same-size resize must not resend a snapshot to the attachment: {resent:?}"
+        !items
+            .iter()
+            .any(|item| matches!(item, TerminalSurfaceStreamItemV1::Snapshot { .. })),
+        "unexpected snapshot after same-size resize: {items:?}"
+    );
+
+    // When
+    runtime
+        .resize(owner.clone(), 37, 111)
+        .expect("resize Terminal Surface");
+
+    // Then
+    let TerminalSurfaceStreamItemV1::Snapshot {
+        surface: resynchronized,
+    } = wait_until(
+        Duration::from_secs(10),
+        "snapshot after 111x37 resize",
+        async || {
+            monitor
+                .next()
+                .await
+                .expect("stream closed before snapshot after resize")
+        },
+        |item| matches!(item, TerminalSurfaceStreamItemV1::Snapshot { .. }),
+    )
+    .await
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        (
+            resynchronized.terminal_surface.cols,
+            resynchronized.terminal_surface.rows
+        ),
+        (111, 37)
     );
     runtime.kill(owner).expect("kill PTY");
 }

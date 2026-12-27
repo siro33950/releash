@@ -169,9 +169,7 @@ impl TerminalSurfaceGateway for FakePtyGateway {
         let gate = self.snapshot_gate.lock().take();
         if let Some((started, release)) = gate {
             started.send(()).unwrap();
-            release
-                .recv_timeout(std::time::Duration::from_secs(5))
-                .unwrap();
+            release.recv().unwrap();
         }
         self.surface.clone().or_else(|| {
             self.additional_surfaces
@@ -362,22 +360,13 @@ pub(crate) mod subscription {
         usecase: &TerminalSubscriptionUsecase,
         client: &str,
         target: &SubscriptionTarget,
+        input: &str,
     ) {
         assert!(usecase.test_input_id(client, target).is_none());
         assert!(matches!(
-            usecase.terminal_processed(client, 5000).unwrap_err().source,
+            usecase.terminal_processed(input, 5000).unwrap_err().source,
             StateReadFailure::TerminalSubscriptionEnded
         ));
-    }
-
-    pub(crate) async fn wait_workers(usecase: &TerminalSubscriptionUsecase) {
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            while usecase.test_worker_count() != 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
     }
 
     pub(crate) fn add_reset(

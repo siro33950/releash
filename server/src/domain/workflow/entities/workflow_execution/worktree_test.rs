@@ -538,7 +538,7 @@ fn test_隔離実行_items展開された同じsequenceのslotを独立させる
     let mut ids = ids();
 
     // When
-    let groups = leaves(
+    let mut groups = leaves(
         execution
             .start_root(&mut ids, &mut new_definition_id, 1.0)
             .unwrap(),
@@ -546,6 +546,9 @@ fn test_隔離実行_items展開された同じsequenceのslotを独立させる
 
     // Then
     assert_eq!(groups.len(), 2);
+    groups.sort_by(|a, b| a.node_name().cmp(b.node_name()));
+    assert_eq!(groups[0].node_name(), "group#0");
+    assert_eq!(groups[1].node_name(), "group#1");
     let paths = groups
         .iter()
         .map(|group| {
@@ -574,7 +577,13 @@ fn test_隔離実行_items展開された同じsequenceのslotを独立させる
         );
         complete(&mut execution, &work, None, &mut ids);
     }
-    let artifact = execution.node_executions[0].artifact.as_ref().unwrap();
+    let root = super::test_helpers::execution_id_of(&execution, "main");
+    let artifact = execution
+        .node_execution(&root)
+        .unwrap()
+        .artifact
+        .as_ref()
+        .unwrap();
     assert_eq!(
         artifact
             .get("0")

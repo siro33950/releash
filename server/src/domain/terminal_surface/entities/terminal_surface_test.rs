@@ -70,21 +70,24 @@ fn test_ターミナル画面_復元点_古い連番を拒否する() {
     assert_eq!(surface.checkpoint.replay, "new");
 }
 
-#[test]
-fn test_ターミナル画面_連番_出力だけで増加し寸法変更終了は同じ番号を返す() {
+#[tokio::test(start_paused = true)]
+async fn test_ターミナル画面_連番_出力だけで増加し寸法変更終了は同じ番号を返す() {
+    // Given
     let mut surface = surface();
     let runtime_generation = TerminalRuntimeGeneration::new(7);
 
-    assert_eq!(
-        surface.record_output(runtime_generation, std::time::Instant::now()),
-        Some(1)
-    );
+    // When
+    let sequence =
+        surface.record_output(runtime_generation, tokio::time::Instant::now().into_std());
+
+    // Then
+    assert_eq!(sequence, Some(1));
     assert_eq!(surface.record_resize(runtime_generation), Some(1));
     assert_eq!(surface.mark_exited(runtime_generation, Some(0)), Some(1));
     assert_eq!(surface.latest_sequence(), 1);
     assert_eq!(surface.checkpoint.sequence, 0);
     assert_eq!(
-        surface.record_output(runtime_generation, std::time::Instant::now()),
+        surface.record_output(runtime_generation, tokio::time::Instant::now().into_std()),
         None
     );
     assert_eq!(surface.record_resize(runtime_generation), None);
@@ -92,33 +95,35 @@ fn test_ターミナル画面_連番_出力だけで増加し寸法変更終了�
 }
 
 #[test]
-fn test_ターミナル書込可否_実行中は書込を受理する() {
-    let surface = surface();
-
-    assert_eq!(surface.ensure_writable(), Ok(()));
-}
-
-#[test]
-fn test_ターミナル書込可否_終了済みは書込を拒否する() {
+fn test_ターミナル書込可否_実行中は受理し終了後は拒否する() {
+    // Given
     let mut surface = surface();
+    assert_eq!(surface.ensure_writable(), Ok(()));
+
+    // When
     surface
         .mark_exited(TerminalRuntimeGeneration::new(7), Some(0))
         .unwrap();
 
+    // Then
     assert_eq!(surface.ensure_writable(), Err(TerminalSurfaceNotWritable));
 }
 
-#[test]
-fn test_ターミナル画面_出力記録_最終出力時刻をsummaryへ載せる() {
+#[tokio::test(start_paused = true)]
+async fn test_ターミナル画面_出力記録_最終出力時刻をsummaryへ載せる() {
+    // Given
     let mut surface = surface();
     let runtime_generation = TerminalRuntimeGeneration::new(7);
     assert_eq!(surface.summary().last_output_at, None);
 
-    let now = std::time::Instant::now();
+    // When
+    let now = tokio::time::Instant::now().into_std();
     surface.record_output(runtime_generation, now).unwrap();
 
+    // Then
     assert_eq!(surface.summary().last_output_at, Some(now));
 
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
     surface.record_resize(runtime_generation).unwrap();
     assert_eq!(
         surface.summary().last_output_at,

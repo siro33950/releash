@@ -201,10 +201,8 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    pub async fn b006_all_client_surfaces_use_the_production_workspace_query_contract() {
-        // Given: the production composition root owns one live query object,
-        // and the standalone loopback composition opens the same SQLite
-        // authority through its read-only backend.
+    pub async fn test_workspace読取_保存済みの実行を表示対象の木に含める() {
+        // Given
         let root = tempfile::tempdir().unwrap();
         let store = LocalEventStore::open(
             releashd::test_support::integration::persistence::LocalEventStoreConfig::production(
@@ -229,9 +227,10 @@ pub(crate) mod tests {
             Arc::new(releashd::test_support::integration::workflow::NoopEditorLauncherGateway),
             releashd::test_support::integration::workspace::ExecutionReads::new(store.clone()),
             None,
-            None,
+            Some(root.path().join("workflows")),
             releashd::test_support::integration::workflow::builtin_directory(),
         );
+        // When
         let tree = workflow
             .retained_workspace_trees(&[workflow.resolve_worktree_path(&workspace).await.unwrap()])
             .await
@@ -378,14 +377,15 @@ async fn test_workflow開始_本番runtime配線で隔離したfacet本文をses
         )
         .await
         .unwrap();
+    let mut last_read = None;
     let received = tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
-            match std::fs::read_to_string(&captured) {
+            last_read = Some(match std::fs::read_to_string(&captured) {
                 Ok(value) if !value.is_empty() => break value,
-                Ok(_) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Ok(value) => Ok(value),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(error),
                 Err(error) => panic!("read initial instruction: {error}"),
-            }
+            });
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     })
@@ -393,6 +393,6 @@ async fn test_workflow開始_本番runtime配線で隔離したfacet本文をses
     runtime.archive_execution_tree(&execution_id).await.unwrap();
 
     // Then
-    let received = received.unwrap_or_else(|error| panic!("initial instruction: {error}"));
+    let received = received.unwrap_or_else(|error| panic!("waiting for nonempty initial instruction file {captured:?}: {error}; last read: {last_read:?}"));
     assert_eq!(received.split_once("\n\n").unwrap().0, instruction);
 }

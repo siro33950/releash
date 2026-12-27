@@ -8,13 +8,45 @@ const CURRENT: &str = r#"{
 use releashd::test_support::integration::workflow::generate_editor_support;
 
 #[test]
-pub fn test_worktreeのstub_生成物が型とhandleと全builderの公開契約を持つ() {
+fn test_lua補完_空のディレクトリに公開型と設定を生成する() {
     // Given
-    let directory = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
     // When
-    generate_editor_support(directory.path()).unwrap();
-    let stub = std::fs::read_to_string(directory.path().join(".types/releash.lua")).unwrap();
+    generate_editor_support(dir.path()).unwrap();
     // Then
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join(".luarc.json")).unwrap(),
+        CURRENT
+    );
+    let stub = std::fs::read_to_string(dir.path().join(".types/releash.lua")).unwrap();
+    assert_worktree_types(&stub);
+    assert_predicate_types(&stub);
+    assert_completion_types(&stub);
+    assert_permission_types(&stub);
+    let mut fields = stub
+        .split_once("---@class ReleashWorkflowOptions\n")
+        .unwrap()
+        .1
+        .lines()
+        .take_while(|line| line.starts_with("---@field "))
+        .collect::<Vec<_>>();
+    fields.sort_unstable();
+    assert_eq!(
+        fields,
+        ["---@field description string", "---@field main ReleashNode"]
+    );
+    for field in [
+        "policy? string",
+        "instruction? string",
+        "knowledge? string[]",
+    ] {
+        assert!(stub.contains(field));
+    }
+    assert!(!dir.path().join(".releash/facets.lua").exists());
+    assert!(!dir.path().join(".releash/facets").exists());
+}
+
+fn assert_worktree_types(stub: &str) {
     assert!(stub.lines().any(|line| line == "---@class ReleashWorktree"));
     let class = |name: &str| {
         stub.split(&format!("---@class {name}\n"))
@@ -50,14 +82,7 @@ pub fn test_worktreeのstub_生成物が型とhandleと全builderの公開契約
     }
 }
 
-#[test]
-pub fn test_lua述語stub_生成物の型とbuilderが公開apiと一致する() {
-    // Given
-    let directory = tempfile::tempdir().unwrap();
-    // When
-    generate_editor_support(directory.path()).unwrap();
-    let stub = std::fs::read_to_string(directory.path().join(".types/releash.lua")).unwrap();
-    // Then
+fn assert_predicate_types(stub: &str) {
     assert!(stub.contains("---@class ReleashPredicate"));
     for class in ["ReleashNode", "ReleashArtifactField"] {
         assert!(stub.contains(&format!(
@@ -73,14 +98,7 @@ pub fn test_lua述語stub_生成物の型とbuilderが公開apiと一致する()
     assert!(stub.contains("---@class ReleashSwitchOptions\n---@field on ReleashArtifactField\n"));
 }
 
-#[test]
-pub fn test_completionのstub_要求tableと承認handleの型を区別する() {
-    // Given
-    let directory = tempfile::tempdir().unwrap();
-    // When
-    generate_editor_support(directory.path()).unwrap();
-    let stub = std::fs::read_to_string(directory.path().join(".types/releash.lua")).unwrap();
-    // Then
+fn assert_completion_types(stub: &str) {
     assert!(stub
         .contains("---@class ReleashCompletion\n---@field require ReleashCompletionRequirement\n"));
     assert!(stub.contains("---@field approval ReleashCompletionRequirement\n"));
@@ -91,9 +109,28 @@ pub fn test_completionのstub_要求tableと承認handleの型を区別する() 
     );
 }
 
+fn assert_permission_types(stub: &str) {
+    let permission_aliases = stub
+        .lines()
+        .filter(|line| line.starts_with("---@alias ReleashPermission "))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        permission_aliases,
+        vec!["---@alias ReleashPermission \"manual\" | \"auto\" | \"bypass\" | \"read-only\""]
+    );
+
+    let permission_fields = stub
+        .lines()
+        .filter(|line| line.starts_with("---@field permission? "))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        permission_fields,
+        vec!["---@field permission? ReleashPermission"]
+    );
+}
+
 pub(crate) mod tests {
 
-    use super::CURRENT;
     use releashd::test_support::integration::workflow::generate_editor_support;
     use std::fs;
     use tempfile::TempDir;
@@ -127,48 +164,7 @@ pub(crate) mod tests {
             r#"{"custom":true}"#
         );
     }
-    #[test]
-    pub fn test_編集支援生成_permission補完を4値unionに限定する() {
-        // Given
-        let directory = TempDir::new().unwrap();
-
-        // When
-        generate_editor_support(directory.path()).unwrap();
-        let releash = fs::read_to_string(directory.path().join(".types/releash.lua")).unwrap();
-
-        // Then
-        let permission_aliases = releash
-            .lines()
-            .filter(|line| line.starts_with("---@alias ReleashPermission "))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            permission_aliases,
-            vec!["---@alias ReleashPermission \"manual\" | \"auto\" | \"bypass\" | \"read-only\""]
-        );
-
-        let permission_fields = releash
-            .lines()
-            .filter(|line| line.starts_with("---@field permission? "))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            permission_fields,
-            vec!["---@field permission? ReleashPermission"]
-        );
-    }
-
-    #[test]
-    pub fn generates_luarc_only_when_absent() {
-        let directory = TempDir::new().unwrap();
-
-        generate_editor_support(directory.path()).unwrap();
-
-        assert_eq!(
-            fs::read_to_string(directory.path().join(".luarc.json")).unwrap(),
-            CURRENT
-        );
-    }
 }
-
 fn builder_workflow(builder: &str, args: &str) -> String {
     let call = match builder {
         "facets" => format!("r.session{{provider=r.provider.codex,facets={{{args}}}}}"),
@@ -500,78 +496,6 @@ pub fn test_lua補完_生成した各項目の値と省略可否を実際のbuil
                 },
                 "{builder}.{extra}"
             );
-        }
-    }
-}
-
-#[test]
-fn test_lua補完_パスと配列を宣言する() {
-    // Given
-    let dir = tempfile::tempdir().unwrap();
-    // When
-    releashd::test_support::integration::workflow::generate_editor_support(dir.path()).unwrap();
-    // Then
-    let stub = std::fs::read_to_string(dir.path().join(".types/releash.lua")).unwrap();
-    let fields = stub
-        .split_once("---@class ReleashWorkflowOptions\n")
-        .unwrap()
-        .1
-        .lines()
-        .take_while(|line| line.starts_with("---@field "))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        fields,
-        ["---@field description string", "---@field main ReleashNode"]
-    );
-    for field in [
-        "policy? string",
-        "instruction? string",
-        "knowledge? string[]",
-    ] {
-        assert!(stub.contains(field));
-    }
-    assert!(!dir.path().join(".releash/facets.lua").exists());
-    assert!(!dir.path().join(".releash/facets").exists());
-}
-#[test]
-fn test_lua補完_成果物の項目を要求するbuilderは戻り値を使わなくても不正な参照を拒否する() {
-    // Given
-    use releashd::test_support::integration::workflow::load_lua_workflow;
-    let dir = tempfile::tempdir().unwrap();
-    for call in [
-        "r.fanout{items=VALUE,children={r.child{node=node}}}",
-        "r.when{on=VALUE,on_true=node,next=node}",
-        "r.switch{on=VALUE,cases={yes=node}}",
-        "r.all{VALUE}",
-        "r.any{VALUE}",
-    ] {
-        for value in [
-            "node",
-            "input",
-            "input.field",
-            "r.request",
-            "r.items",
-            "{node}",
-            "node.flag",
-        ] {
-            let expression = call.replace("VALUE", value);
-            let source = format!(
-                r#"local r=require('releash')
-local input=r.input('doc')
-local node=r.command{{command='true'}}
-{expression}
-return r.workflow{{description='test',main=node}}"#
-            );
-            // When
-            let result = load_lua_workflow("probe.lua", &source, dir.path());
-            // Then
-            if value == "node.flag" {
-                result.unwrap_or_else(|e| panic!("{expression}: {e:?}"));
-            } else {
-                let error = result.unwrap_err();
-                assert_eq!(error.code, "WFS002", "{expression}");
-                assert_eq!(error.location.unwrap().line, 4, "{expression}");
-            }
         }
     }
 }

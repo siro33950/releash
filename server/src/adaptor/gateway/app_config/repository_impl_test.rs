@@ -1,7 +1,6 @@
 use super::*;
 use crate::adaptor::gateway::app_config::config_models::{
-    AgentsSection, AppSection, NotionLabelPropertyModel, NotionPropertyMappingModel,
-    NotionRepoConfigModel, WorkflowSection,
+    NotionLabelPropertyModel, NotionPropertyMappingModel, NotionRepoConfigModel,
 };
 
 #[test]
@@ -88,28 +87,6 @@ fn test_notion設定_保存値が無いとき購読用出力を返さない() {
 }
 
 #[test]
-fn telemetry_defaults_to_enabled() {
-    let config = ReleashConfig::default();
-    assert!(config.telemetry.crash_reporting);
-    assert!(config.telemetry.performance_telemetry);
-}
-
-#[test]
-fn workflow_section_defaults_to_manual_approval() {
-    let workflow = WorkflowSection::default();
-    assert!(!workflow.approval_auto_approve);
-}
-
-#[test]
-fn app_section_defaults() {
-    let app = AppSection::default();
-    assert!(!app.auto_launch);
-    assert!(!app.start_minimized);
-    assert!(app.last_repo_paths.is_empty());
-    assert!(app.external_editor.is_empty());
-}
-
-#[test]
 fn notion_config_model_domain_conversion_roundtrip_preserves_mapping() {
     let model = NotionRepoConfigModel {
         api_token: "ntn_test_token".to_string(),
@@ -156,21 +133,9 @@ fn notion_config_model_domain_conversion_roundtrip_preserves_mapping() {
 }
 
 #[test]
-fn agents_section_defaults() {
-    let agents = AgentsSection::default();
-    assert!(agents.claude.cli_path.is_none());
-    assert!(agents.codex.cli_path.is_none());
-}
-
-#[test]
 fn test_設定読み込み_ロック破損を技術的な失敗として返す() {
     // Given
-    let _crash_guard = crate::test_support::lock_crash_telemetry();
-    let gateway = AppConfig::new(ReleashConfig::default(), PathBuf::new());
-    let _ = std::panic::catch_unwind(|| {
-        let _lock = gateway.config.lock().unwrap();
-        panic!("poison config lock");
-    });
+    let gateway = poisoned_config();
 
     // When
     let result = AppConfigRepository::load(&gateway);
@@ -215,18 +180,11 @@ fn test_設定読み込み_不正なprovider実行ファイルを入力エラー
 #[test]
 fn test_repository設定_ロック破損を読み込みと保存の失敗として返す() {
     // Given
-    let _crash_guard = crate::test_support::lock_crash_telemetry();
-    let gateway = std::sync::Arc::new(AppConfig::new(ReleashConfig::default(), PathBuf::new()));
-    let poisoned = gateway.clone();
-    let _ = std::thread::spawn(move || {
-        let _lock = poisoned.config.lock().unwrap();
-        panic!("poison config lock");
-    })
-    .join();
+    let gateway = poisoned_config();
 
     // When / Then
     assert!(matches!(
-        RepositoryConfigRepository::load(&*gateway, "/repo"),
+        RepositoryConfigRepository::load(&gateway, "/repo"),
         Err(AppConfigError::Technical(_))
     ));
     let config = crate::domain::app_config::RepositoryConfig::new(
@@ -237,7 +195,7 @@ fn test_repository設定_ロック破損を読み込みと保存の失敗とし�
         None,
     );
     assert!(matches!(
-        RepositoryConfigRepository::save(&*gateway, config),
+        RepositoryConfigRepository::save(&gateway, config),
         Err(AppConfigError::Technical(_))
     ));
 }
@@ -278,4 +236,14 @@ fn test_desktop設定の読み取り_保存モデルの値をentityに写す() {
         assert_eq!(config.telemetry().crash_reporting, enabled);
         assert_eq!(config.telemetry().performance_telemetry, !enabled);
     }
+}
+
+fn poisoned_config() -> AppConfig {
+    let gateway = AppConfig::new(ReleashConfig::default(), PathBuf::new());
+    let result = std::panic::catch_unwind(|| {
+        let _lock = gateway.config.lock().unwrap();
+        std::panic::resume_unwind(Box::new("poison config lock"));
+    });
+    assert!(result.is_err());
+    gateway
 }

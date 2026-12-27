@@ -523,28 +523,57 @@ func testThreadExcerpts(
   }
 }
 
-@MainActor func eventually(
-  _ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line
-) async throws {
-  let deadline = ContinuousClock.now + .seconds(5)
-  while !condition() && ContinuousClock.now < deadline {
-    try await Task.sleep(for: .milliseconds(5))
+func waitCondition(_ file: StaticString, _ line: UInt) -> String {
+  let path = String(describing: file)
+  guard let source = try? String(contentsOfFile: path, encoding: .utf8) else {
+    return "\(path):\(line)"
   }
-  XCTAssertTrue(condition(), file: file, line: line)
+  let lines = source.components(separatedBy: .newlines).dropFirst(Int(line) - 1)
+  guard let first = lines.first else { return "\(path):\(line)" }
+  let indentation = first.prefix(while: \.isWhitespace).count
+  let body = lines.dropFirst().prefix { row in
+    row.prefix(while: \.isWhitespace).count > indentation
+  }
+  return ([first] + body).joined(separator: "\n")
 }
 
-@MainActor func testModel(_ http: TestHTTPClient) async throws -> AppModel {
+@discardableResult
+@MainActor func eventually<State>(
+  _ read: () -> State, timeout: Duration = .seconds(5), file: StaticString = #filePath,
+  line: UInt = #line,
+  until matches: (State) -> Bool
+) async throws -> State {
+  let deadline = ContinuousClock.now + timeout
+  while true {
+    let state = read()
+    if matches(state) { return state }
+    if ContinuousClock.now >= deadline {
+      let message = "\(waitCondition(file, line)) 最後の状態: \(String(describing: state))"
+      XCTFail(message, file: file, line: line)
+      throw CLIFailure(message: message)
+    }
+    try await Task.sleep(for: .milliseconds(20))
+  }
+}
+
+@MainActor func testModel(_ http: TestHTTPClient, onStop: (@Sendable () -> Void)? = nil)
+  async throws -> AppModel
+{
   let status = try http.serverStatus()
   let model = AppModel(
     cli: CLI(
       executable: URL(fileURLWithPath: "/test/releash"),
       run: { _, args in
+        if args == ["server", "stop"], let onStop {
+          onStop()
+          return Data()
+        }
         XCTAssertEqual(args, ["status", "--json"])
         return status
       }), httpClient: http)
   model.fileLayoutDefaults = try XCTUnwrap(UserDefaults(suiteName: http.fileLayoutDefaultsName))
   await model.start()
-  try await eventually { model.connected }
+  try await eventually({ model.connected }, until: { $0 })
   return model
 }
 
