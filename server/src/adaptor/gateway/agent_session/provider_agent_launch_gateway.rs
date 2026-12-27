@@ -5,9 +5,9 @@ use sha2::{Digest, Sha256};
 use crate::adaptor::gateway::provider_lifecycle::{ProviderLaunchContext, ProviderLaunchSpec};
 use crate::domain::agent_session::{
     aggregates::ResolvedProviderExecutable, PreparedProviderLaunch, ProviderAgentLaunchGateway,
-    ProviderAgentLaunchGatewayError, ProviderSessionLaunch,
+    ProviderAgentLaunchGatewayError, ProviderLaunchTarget, ProviderSessionLaunch,
 };
-use crate::domain::provider_lifecycle::{ArmedProviderLifecycle, ProviderKind};
+use crate::domain::provider_lifecycle::ProviderKind;
 
 pub struct LocalProviderAgentLaunchGateway {
     data_dir: PathBuf,
@@ -44,11 +44,12 @@ impl LocalProviderAgentLaunchGateway {
 impl ProviderAgentLaunchGateway for LocalProviderAgentLaunchGateway {
     fn prepare(
         &self,
-        armed: &ArmedProviderLifecycle,
+        target: &ProviderLaunchTarget<'_>,
         executable: ResolvedProviderExecutable,
         launch: ProviderSessionLaunch,
-        worktree_path: &str,
     ) -> Result<PreparedProviderLaunch, ProviderAgentLaunchGatewayError> {
+        let armed = target.armed();
+        let worktree_path = target.session().worktree_path();
         let session_directory = self.session_directory(armed.scope().agent_session_id());
         let resource_directory = session_directory.join(digest(armed.binding_id()));
         let context = ProviderLaunchContext::new(
@@ -91,16 +92,11 @@ impl ProviderAgentLaunchGateway for LocalProviderAgentLaunchGateway {
         )
         .map_err(map_files_error)?;
         let base_branch =
-            crate::adaptor::gateway::repository::git_config::resolve_effective_base_branch_with_git(
+            crate::adaptor::gateway::repository::git_config::child_process_base_branch(
                 worktree_path,
-                self.git.as_ref(),
+                |path| self.git.resolve_current_base_branch(path),
             )
-            .or_else(|error| match error {
-                crate::domain::git::GitError::Technical(stopped) => {
-                    Err(ProviderAgentLaunchGatewayError::Technical(stopped))
-                }
-                _ => Ok(None),
-            })?;
+            .map_err(ProviderAgentLaunchGatewayError::Technical)?;
         let arguments = spec.launch_arguments(launch);
         let hooks = spec
             .into_hook_variables(&resource_directory)
@@ -110,7 +106,7 @@ impl ProviderAgentLaunchGateway for LocalProviderAgentLaunchGateway {
             arguments,
             &hooks,
             &search_path,
-            armed.scope().agent_session_id(),
+            target,
             base_branch.as_deref(),
             Some(resource_directory),
             initial_hook_warning,

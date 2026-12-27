@@ -11,7 +11,7 @@ use crate::domain::agent_session::repository::VersionedAgentSession;
 use crate::domain::agent_session::{
     AgentSessionHistoryGateway, AgentSessionHistoryGatewayError, InitialSessionLaunch,
     ProviderAgentLaunchGateway, ProviderAgentTerminalGateway, ProviderAgentTerminalGatewayError,
-    ProviderAvailabilityReader, ProviderSessionLaunch,
+    ProviderAvailabilityReader, ProviderLaunchTarget, ProviderSessionLaunch,
 };
 use crate::domain::provider_lifecycle::{
     ArmedProviderLifecycle, ProviderKind, ProviderLifecycleScope, ProviderLifecycleSlotId,
@@ -885,16 +885,13 @@ impl AgentSessionLaunchUsecase {
         let launch_file_materialize = self.performance.start_terminal_launch_phase(
             crate::usecase::telemetry::TerminalLaunch::LaunchFileMaterialize,
         );
-        let prepared = match self
-            .launch_gateway
-            .prepare(
-                &durable.armed,
-                durable.executable.clone(),
-                launch,
-                durable.created.session().worktree_path(),
-            )
-            .map_err(AgentSessionLaunchUsecaseError::Launch)
-        {
+        let prepared = match ProviderLaunchTarget::new(&durable.armed, durable.created.session())
+            .map_err(|_| AgentSessionLaunchUsecaseError::Corrupt)
+            .and_then(|target| {
+                self.launch_gateway
+                    .prepare(&target, durable.executable.clone(), launch)
+                    .map_err(AgentSessionLaunchUsecaseError::Launch)
+            }) {
             Ok(prepared) => prepared,
             Err(error) => {
                 self.rollback_failed_new_launch_preserving_cause(

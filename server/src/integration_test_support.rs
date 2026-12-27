@@ -676,9 +676,11 @@ pub mod sessions {
     pub use crate::domain::agent_session::provider_launch::InitialSessionLaunch;
     pub use crate::domain::agent_session::provider_launch::ProviderLaunchOptions;
     pub use crate::domain::agent_session::provider_launch::ProviderSessionLaunch;
-    pub use crate::domain::agent_session::provider_launch_gateway::PreparedProviderLaunch;
     pub use crate::domain::agent_session::provider_launch_gateway::ProviderAgentLaunchGateway;
     pub use crate::domain::agent_session::provider_launch_gateway::ProviderAgentLaunchGatewayError;
+    pub use crate::domain::agent_session::provider_launch_gateway::{
+        PreparedProviderLaunch, ProviderLaunchTarget,
+    };
     pub use crate::domain::agent_session::provider_session_title_gateway::ProviderSessionTitleGateway;
     pub use crate::domain::agent_session::provider_session_title_gateway::ProviderSessionTitleGatewayError;
     pub use crate::domain::agent_session::provider_session_title_gateway::ProviderSessionTitleRequest;
@@ -1160,6 +1162,22 @@ pub mod workflow {
     pub use crate::adaptor::gateway::workflow::lua::load_lua_workflow;
     pub use crate::adaptor::gateway::workflow::lua::stubs::generate_editor_support;
     pub use crate::adaptor::gateway::workflow::node_process::WorkflowNodeProcesses;
+    impl WorkflowNodeProcesses {
+        pub fn new(
+            data_dir: std::path::PathBuf,
+            terminal: Option<
+                std::sync::Arc<dyn crate::domain::agent_session::ProviderAgentTerminalGateway>,
+            >,
+        ) -> Self {
+            use crate::adaptor::gateway::{app_config::AppConfig, repository::git::GitGateway};
+            use std::sync::Arc;
+            let config = Arc::new(AppConfig::new(
+                Default::default(),
+                data_dir.join("config.json"),
+            ));
+            Self::with_git(Arc::new(GitGateway::new(config)), data_dir, terminal)
+        }
+    }
     pub use crate::adaptor::gateway::workflow::runtime_command_gateway::WorkflowRuntimeCommandGateway;
     pub use crate::adaptor::gateway::workflow::runtime_command_gateway::WorkflowRuntimeCommandGatewayDeps;
     pub use crate::adaptor::gateway::workflow::secret_source::collect_configured_secret_values;

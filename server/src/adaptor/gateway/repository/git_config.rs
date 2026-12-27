@@ -2,7 +2,7 @@
 //! git config 読み書きを封じ込める。
 
 use crate::adaptor::gateway::shared::git_operation;
-use crate::domain::git::{GitError, GitService};
+use crate::domain::git::GitError;
 use crate::infrastructure::git::client;
 
 /// `value` が `Some` なら `key` を設定、`None` なら削除する。削除時の
@@ -95,17 +95,28 @@ fn resolve_base_ref_oid(
     Ok(None)
 }
 
-/// Provider TUI の `RELEASH_BASE_BRANCH` に渡す現在ブランチの実効 base 名を返す。
+pub(crate) fn child_process_base_branch(
+    repo_path: &str,
+    resolve: impl FnOnce(&str) -> Result<Option<String>, GitError>,
+) -> Result<Option<String>, crate::domain::failure::TechnicalFailure> {
+    match resolve_effective_base_branch_with_git(repo_path, resolve) {
+        Ok(branch) => Ok(branch),
+        Err(GitError::Technical(failure)) => Err(failure),
+        Err(_) => Ok(None),
+    }
+}
+
+/// 子プロセスの `RELEASH_BASE_BRANCH` に渡す現在ブランチの実効 base 名を返す。
 /// detached / unborn / ref 不在 / merge-base 不成立は `None`。
 pub fn resolve_effective_base_branch_with_git(
     repo_path: &str,
-    git: &dyn GitService,
+    resolve: impl FnOnce(&str) -> Result<Option<String>, GitError>,
 ) -> Result<Option<String>, GitError> {
     let Some(repo) = git_operation::optional(git_operation::run(|| client::open(repo_path)))?
     else {
         return Ok(None);
     };
-    let Some(base_name) = git.resolve_current_base_branch(repo_path)? else {
+    let Some(base_name) = resolve(repo_path)? else {
         return Ok(None);
     };
     let Some(head) = git_operation::optional(git_operation::run(|| repo.head()))? else {

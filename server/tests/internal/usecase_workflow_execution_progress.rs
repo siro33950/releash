@@ -3742,6 +3742,95 @@ nodes:
         );
     }
 
+    #[tokio::test]
+    async fn test_command起動_作業場所のブランチに指定したbaseを渡す() {
+        // Given
+        let (dir, repo) = crate::test_support_git::create_test_repo();
+        let head = crate::test_support_git::create_initial_commit(&repo);
+        repo.branch("target", &repo.find_commit(head).unwrap(), false)
+            .unwrap();
+        let path = dir.path().to_str().unwrap();
+        releashd::test_support::integration::repository::set_branch_base_override(
+            path,
+            repo.head().unwrap().shorthand().unwrap(),
+            Some("target"),
+        )
+        .unwrap();
+        let processes = WorkflowNodeProcesses::new(dir.path().join("server"), None);
+        let input = CommandLaunch {
+            execution_tree_id: ExecutionTreeId::new("00000000-0000-4000-8000-000000000001")
+                .unwrap(),
+            node_execution_id: NodeExecutionId::new("node".into()).unwrap(),
+            worktree_path: path.into(),
+            command: r#"printf '%s' "$RELEASH_BASE_BRANCH""#.into(),
+            definition_env: Default::default(),
+        };
+        // When
+        processes.start(&input).unwrap();
+        let exit = processes.wait_exit(&input.node_execution_id).await;
+        // Then
+        assert!(
+            matches!(exit,CommandExit::Exited(output) if output.exit_code == 0 && output.stdout == "target")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_command起動_detachedではbaseを追加せず起動する() {
+        // Given
+        let (dir, repo) = crate::test_support_git::create_test_repo();
+        let head = crate::test_support_git::create_initial_commit(&repo);
+        repo.set_head_detached(head).unwrap();
+        let processes = WorkflowNodeProcesses::new(dir.path().join("server"), None);
+        let input = CommandLaunch {
+            execution_tree_id: ExecutionTreeId::new("00000000-0000-4000-8000-000000000001")
+                .unwrap(),
+            node_execution_id: NodeExecutionId::new("node".into()).unwrap(),
+            worktree_path: dir.path().to_string_lossy().into_owned(),
+            command: r#"if [ "${RELEASH_BASE_BRANCH+x}" = x ]; then printf 'present:%s' "$RELEASH_BASE_BRANCH"; else printf 'absent'; fi"#.into(),
+            definition_env: Default::default(),
+        };
+        let inherited = std::env::var_os("RELEASH_BASE_BRANCH");
+        // When
+        processes.start(&input).unwrap();
+        let exit = processes.wait_exit(&input.node_execution_id).await;
+        // Then
+        let CommandExit::Exited(output) = exit else {
+            panic!("Command did not exit")
+        };
+        assert_eq!(output.exit_code, 0);
+        match inherited {
+            None => assert_eq!(output.stdout, "absent"),
+            Some(value) => assert_eq!(
+                output.stdout,
+                format!("present:{}", value.to_string_lossy())
+            ),
+        }
+    }
+
+    #[test]
+    fn test_command起動_baseの読み取り中止を準備失敗として返す() {
+        use releashd::test_support::integration::platform::{sync_scope, OperationContext};
+        // Given
+        let (dir, _repo) = crate::test_support_git::create_test_repo();
+        let processes = WorkflowNodeProcesses::new(dir.path().join("server"), None);
+        let input = CommandLaunch {
+            execution_tree_id: ExecutionTreeId::new("00000000-0000-4000-8000-000000000001")
+                .unwrap(),
+            node_execution_id: NodeExecutionId::new("node".into()).unwrap(),
+            worktree_path: dir.path().to_string_lossy().into_owned(),
+            command: "true".into(),
+            definition_env: Default::default(),
+        };
+        let token = tokio_util::sync::CancellationToken::new();
+        token.cancel();
+        let context = OperationContext::new(None, std::sync::Arc::new(token));
+        // When
+        let error = sync_scope(context, || processes.start(&input)).unwrap_err();
+        // Then
+        assert!(matches!(error, WorkflowError::Technical(_)));
+        assert!(error.to_string().starts_with("failed to prepare command: "));
+    }
+
     #[test]
     fn test_command起動_wrapperを作れないときは準備失敗を返す() {
         // Given

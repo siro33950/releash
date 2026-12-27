@@ -17,9 +17,19 @@ pub struct WorkflowRuntimeDependencies {
 pub(super) fn command_env(
     data_dir: &std::path::Path,
     launch: &CommandLaunch,
+    git: &dyn crate::domain::git::GitService,
 ) -> std::io::Result<ChildProcessEnvironment> {
+    use crate::adaptor::gateway::repository::git_config;
     let path = prepare_cli_search_path(data_dir)?;
-    Ok(ChildProcessEnvironment::for_command(&path, launch))
+    let base_branch = git_config::child_process_base_branch(&launch.worktree_path, |path| {
+        git.resolve_current_base_branch(path)
+    })
+    .map_err(|error| std::io::Error::other(error.message))?;
+    Ok(ChildProcessEnvironment::for_command(
+        &path,
+        launch,
+        base_branch.as_deref(),
+    ))
 }
 
 pub fn current_timestamp() -> f64 {

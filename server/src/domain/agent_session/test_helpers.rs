@@ -1,6 +1,23 @@
 use super::{InitialSessionLaunch, ProviderLaunchOptions, ProviderSessionLaunch};
 use crate::domain::agent_session::aggregates::AgentSessionTreeLocation;
 
+#[cfg(test)]
+pub(crate) fn armed_for_session(
+    id: &str,
+    provider: crate::domain::provider_lifecycle::ProviderKind,
+) -> crate::domain::provider_lifecycle::ArmedProviderLifecycle {
+    use crate::domain::provider_lifecycle::{
+        ArmedProviderLifecycle, ProviderLifecycleScope, ProviderLifecycleSlotId,
+    };
+    ArmedProviderLifecycle::new(
+        ProviderLifecycleSlotId::new("slot-1").unwrap(),
+        "binding-1".into(),
+        "capability-1".into(),
+        provider,
+        ProviderLifecycleScope::new(id).unwrap(),
+    )
+}
+
 pub fn session_location(id: &str) -> AgentSessionTreeLocation {
     AgentSessionTreeLocation::session_tree_root(id).unwrap()
 }

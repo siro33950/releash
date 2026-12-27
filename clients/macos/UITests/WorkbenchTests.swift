@@ -754,12 +754,12 @@ extension WorkbenchTests {
     }
     var archive = Releash_Client_V1_ArchiveWorkspaceWorkflowExecutionRequest()
     archive.worktreePath = repository.path
-    archive.executionID = execution.value
+    archive.executionID = execution.executionID
     _ = try await client.archiveWorkspaceWorkflowExecution(request: archive, headers: headers)
       .result.get()
     var restore = Releash_Client_V1_RestoreWorkspaceWorkflowExecutionRequest()
     restore.worktreePath = repository.path
-    restore.executionID = execution.value
+    restore.executionID = execution.executionID
     _ = try await client.restoreWorkspaceWorkflowExecution(request: restore, headers: headers)
       .result.get()
     launch()
@@ -769,7 +769,7 @@ extension WorkbenchTests {
     let panel = app.checkBoxes["Node"]
     XCTAssertTrue(panel.waitForExistence(timeout: 10), app.debugDescription)
     panel.click()
-    let root = app.buttons["root:\(execution.value)"].firstMatch
+    let root = app.buttons["root:\(execution.executionID)"].firstMatch
     XCTAssertTrue(root.waitForExistence(timeout: 30), app.debugDescription)
     root.click()
     let retry = app.buttons["Retry"].firstMatch
@@ -779,7 +779,7 @@ extension WorkbenchTests {
     // Then
     let next = XCTNSPredicateExpectation(
       predicate: NSPredicate(format: "value == '2'"),
-      object: app.buttons["past-attempts:\(execution.value)"].firstMatch)
+      object: app.buttons["past-attempts:\(execution.executionID)"].firstMatch)
     let second = repository.appendingPathComponent("second-attempt")
     let last = Mutex("未読")
     let output = XCTNSPredicateExpectation(

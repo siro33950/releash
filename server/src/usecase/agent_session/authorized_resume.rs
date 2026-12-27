@@ -7,6 +7,7 @@
 use crate::domain::agent_session::aggregates::{AgentSessionRecoveryResult, AuthorizedResume};
 use crate::domain::agent_session::{
     ProviderAgentLaunchGateway, ProviderAgentTerminalGateway, ProviderAvailabilityReader,
+    ProviderLaunchTarget,
 };
 use crate::domain::provider_lifecycle::{
     ArmedProviderLifecycle, ProviderLifecycleScope, ProviderLifecycleSlotId,
@@ -174,16 +175,17 @@ impl AuthorizedResumeLaunch<'_> {
             Err(error) => return Ok(Err(error)),
         };
         let session = session.session();
-        let prepared = match self.launch_gateway.prepare(
-            &armed,
-            executable,
-            resume.launch().clone(),
-            session.worktree_path(),
-        ) {
+        let prepared = match ProviderLaunchTarget::new(&armed, session)
+            .map_err(|_| AgentSessionLifecycleUsecaseError::Corrupt)
+            .and_then(|target| {
+                self.launch_gateway
+                    .prepare(&target, executable, resume.launch().clone())
+                    .map_err(AgentSessionLifecycleUsecaseError::Launch)
+            }) {
             Ok(prepared) => prepared,
             Err(error) => {
                 self.cleanup_unspawned(agent_session_id).await?;
-                return Ok(Err(AgentSessionLifecycleUsecaseError::Launch(error)));
+                return Ok(Err(error));
             }
         };
         if let Err(error) = self

@@ -635,12 +635,16 @@ impl WorkflowControlPlaneAcceptanceHost {
             ),
             terminal.subscriptions(),
         );
+        let launch_git = Arc::new(crate::adaptor::gateway::repository::git::GitGateway::new(
+            Arc::new(crate::adaptor::gateway::app_config::AppConfig::new(
+                Default::default(),
+                std::path::PathBuf::new(),
+            )),
+        ));
         let composition = compose_agent_sessions(AgentSessionCompositionInput {
             failures: work.failures.clone(),
             session_tabs: session_tabs.clone(),
-            git: Arc::new(crate::adaptor::gateway::repository::git::GitGateway::new(Arc::new(
-                crate::adaptor::gateway::app_config::AppConfig::new(Default::default(), std::path::PathBuf::new()),
-            ))),
+            git: launch_git.clone(),
             config_mutation: Default::default(),
  hook_token: std::sync::Arc::<str>::from("hook-token"),
 launch_retention: crate::adaptor::controller::agent_session_launch_retention::run(crate::infrastructure::timer::delays(crate::adaptor::controller::agent_session_launch_retention::RETENTION)),
@@ -670,7 +674,8 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
 
         let workflows_dir = config.data_dir.join("acceptance-workflows");
         let node_processes = Arc::new(
-            crate::adaptor::gateway::workflow::node_process::WorkflowNodeProcesses::new(
+            crate::adaptor::gateway::workflow::node_process::WorkflowNodeProcesses::with_git(
+                launch_git,
                 config.data_dir.clone(),
                 Some(terminal.application()),
             ),

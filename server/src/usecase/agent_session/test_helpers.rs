@@ -596,11 +596,11 @@ pub struct RecordingLaunchGateway {
 impl ProviderAgentLaunchGateway for RecordingLaunchGateway {
     fn prepare(
         &self,
-        armed: &ArmedProviderLifecycle,
+        target: &crate::domain::agent_session::ProviderLaunchTarget<'_>,
         executable: ResolvedProviderExecutable,
         launch: ProviderSessionLaunch,
-        _worktree_path: &str,
     ) -> Result<PreparedProviderLaunch, ProviderAgentLaunchGatewayError> {
+        let armed = target.armed();
         if *self.fail_prepare.lock().unwrap() {
             return Err(ProviderAgentLaunchGatewayError::Technical(
                 crate::domain::failure::TechnicalFailure {
@@ -622,7 +622,7 @@ impl ProviderAgentLaunchGateway for RecordingLaunchGateway {
             )])
             .unwrap(),
             &CliSearchPath::new("/opt/bin".as_ref(), None),
-            armed.scope().agent_session_id(),
+            target,
             None,
             None,
             (armed.provider() == ProviderKind::Codex)

@@ -7,11 +7,14 @@ use super::entities::{
     TerminalSurface, TerminalSurfaceSpawnReservation, TerminalSurfaceSpawnReservationError,
     TerminalSurfaceSummary,
 };
-use super::{TerminalProcessLaunch, TerminalSurfaceCheckpoint};
+use super::{TerminalProcessLaunch, TerminalSurfaceCheckpoint, TerminalSurfaceOwner};
 
+/// terminal のプロセスを起動する要求。
 pub struct TerminalRuntimeSpawnRequest {
     pub runtime_generation: u64,
-    pub session_key: String,
+    /// 起動する terminal の持ち主。terminal を見分ける鍵は、持ち主から決まる
+    /// （`TerminalSurfaceOwner::stable_key`）。
+    pub owner: TerminalSurfaceOwner,
     pub rows: u16,
     pub cols: u16,
     pub cwd: Option<String>,
@@ -139,6 +142,10 @@ pub trait TerminalSurfaceGateway: TerminalSurfaceRepository {
     /// `ChildProcessEnvironment::for_terminal_shell` が決めた環境変数を渡す。`for_terminal_shell` に渡す
     /// `CliSearchPath` は、その型の説明のとおりに作る。CLI の wrapper を用意できなかったときは、
     /// `TerminalSurfaceGatewayError::Technical` で失敗する。
+    /// `for_terminal_shell` に渡す worktree のパスは、`request.owner` の Workspace の worktree のパス
+    /// （`TerminalSurfaceOwner::workspace_identity`）である。Terminal パネルは Workspace に属し、利用者は
+    /// その Workspace の worktree で shell を開く。`request.cwd` は shell の作業ディレクトリであり、
+    /// 無いことがあるので、worktree のパスには使わない。
     /// `request.process` があるときは、その内容のプロセスを起動し、
     /// `ChildProcessEnvironment::for_terminal_process` が決めた環境変数を渡す。`for_terminal_process` には、
     /// `request.process` が持つ環境変数を渡す。

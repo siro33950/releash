@@ -26,9 +26,14 @@ fn test_commandの環境変数_名前順の値に検索先と実行idと作業�
     let path = CliSearchPath::new("/data/bin".as_ref(), Some("/usr/bin"));
 
     // When
-    let env = ChildProcessEnvironment::for_command(&path, &input);
+    let env = ChildProcessEnvironment::for_command(&path, &input, Some("main"));
+    let unresolved = ChildProcessEnvironment::for_command(&path, &input, None);
 
     // Then
+    assert!(unresolved
+        .variables()
+        .iter()
+        .all(|(name, _)| name != "RELEASH_BASE_BRANCH"));
     assert!(EnvironmentVariableName::new("RELEASH_WORKTREE_PATH").is_err());
     assert_eq!(
         env.variables(),
@@ -36,6 +41,8 @@ fn test_commandの環境変数_名前順の値に検索先と実行idと作業�
             ("DOC".into(), "document".into()),
             ("Z".into(), "last".into()),
             ("PATH".into(), "/data/bin:/usr/bin".into()),
+            ("RELEASH_WORKTREE_PATH".into(), "/repo/worktree".into()),
+            ("RELEASH_BASE_BRANCH".into(), "main".into()),
             (
                 "RELEASH_WORKFLOW_EXECUTION_ID".into(),
                 "00000000-0000-4000-8000-000000000001".into(),
@@ -44,7 +51,6 @@ fn test_commandの環境変数_名前順の値に検索先と実行idと作業�
                 "RELEASH_NODE_EXECUTION_ID".into(),
                 "node-execution-1".into()
             ),
-            ("RELEASH_WORKTREE_PATH".into(), "/repo/worktree".into()),
         ]
     );
 }
@@ -66,7 +72,7 @@ fn test_子プロセスの環境変数_空の名前と重複を拒否する() {
 }
 
 #[test]
-fn test_端末のシェル_検索先と端末の世代だけを渡す() {
+fn test_端末のシェル_検索先と作業場所と端末の世代だけを渡す() {
     for (server_path, expected) in [
         (None, "/data/bin"),
         (Some(""), "/data/bin"),
@@ -75,12 +81,13 @@ fn test_端末のシェル_検索先と端末の世代だけを渡す() {
         // Given
         let path = CliSearchPath::new("/data/bin".as_ref(), server_path);
         // When
-        let env = ChildProcessEnvironment::for_terminal_shell(&path, 42);
+        let env = ChildProcessEnvironment::for_terminal_shell(&path, "/repo", 42);
         // Then
         assert_eq!(
             env.variables(),
             &[
                 ("PATH".into(), expected.into()),
+                ("RELEASH_WORKTREE_PATH".into(), "/repo".into()),
                 ("RELEASH_PTY_ID".into(), "42".into())
             ]
         );
@@ -111,13 +118,15 @@ fn test_端末のプロセス_起動内容の順を保ち端末の世代を置�
 
 #[test]
 fn test_sessionの起動_hookの同名変数を除き解決したbaseだけを渡す() {
-    use crate::domain::agent_session::PreparedProviderLaunch;
     // Given
     let hooks = ChildProcessEnvironment::new(
         [
             "Z",
             "PATH",
             "RELEASH_SESSION_ID",
+            "RELEASH_WORKTREE_PATH",
+            "RELEASH_WORKFLOW_EXECUTION_ID",
+            "RELEASH_NODE_EXECUTION_ID",
             "RELEASH_BASE_BRANCH",
             "A",
         ]
@@ -127,29 +136,30 @@ fn test_sessionの起動_hookの同名変数を除き解決したbaseだけを�
     )
     .unwrap();
     let path = CliSearchPath::new("/data/bin".as_ref(), None);
-    for branch in [Some("main"), None] {
+    for (branch, workflow) in [
+        (Some("main"), Some("tree")),
+        (None, None),
+        (None, Some("tree")),
+        (Some("main"), None),
+    ] {
         // When
-        let launch = PreparedProviderLaunch::new(
-            "provider",
-            vec![],
-            &hooks,
-            &path,
-            "session",
-            branch,
-            None,
-            None,
-        )
-        .unwrap();
+        let env = ChildProcessEnvironment::for_session(
+            &path, "session", "/repo", branch, workflow, &hooks,
+        );
         // Then
         let mut expected = vec![
             ("Z".into(), "hook".into()),
             ("A".into(), "hook".into()),
             ("PATH".into(), "/data/bin".into()),
-            ("RELEASH_SESSION_ID".into(), "session".into()),
+            ("RELEASH_WORKTREE_PATH".into(), "/repo".into()),
         ];
         if let Some(branch) = branch {
             expected.push(("RELEASH_BASE_BRANCH".into(), branch.into()));
         }
-        assert_eq!(launch.process().environment().variables(), expected);
+        if let Some(id) = workflow {
+            expected.push(("RELEASH_WORKFLOW_EXECUTION_ID".into(), id.into()));
+        }
+        expected.push(("RELEASH_SESSION_ID".into(), "session".into()));
+        assert_eq!(env.variables(), expected);
     }
 }
