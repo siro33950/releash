@@ -419,12 +419,13 @@ pub async fn test_読み込み資源期限_親が無期限でも長い期限で�
         queries.push(query);
     }
     // When
+    *clock.lock() = start + Duration::from_millis(1999);
     tokio::time::advance(Duration::from_millis(1999)).await;
     for query in &mut queries {
         assert!(futures_util::poll!(query.as_mut()).is_pending());
     }
-    tokio::time::advance(Duration::from_millis(1)).await;
     *clock.lock() = start + Duration::from_secs(2);
+    tokio::time::advance(Duration::from_millis(1)).await;
     // Then
     for query in queries {
         assert_eq!(

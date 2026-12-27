@@ -22,7 +22,6 @@ type ShutdownGate = (
 );
 
 pub struct FakePtyGateway {
-    pub(crate) spawns: Mutex<Vec<TerminalRuntimeSpawnRequest>>,
     pub shell_state: Option<crate::domain::terminal_surface::TerminalShellState>,
     pub checkpoint_keys: Mutex<Vec<String>>,
     pub list_summaries_calls: Mutex<usize>,
@@ -47,7 +46,6 @@ pub struct FakePtyGateway {
 impl FakePtyGateway {
     pub fn new() -> Self {
         Self {
-            spawns: Default::default(),
             shell_state: None,
             checkpoint_keys: Default::default(),
             list_summaries_calls: Mutex::new(0),
@@ -147,9 +145,8 @@ impl TerminalSurfaceGateway for FakePtyGateway {
 
     fn spawn_runtime(
         &self,
-        request: TerminalRuntimeSpawnRequest,
+        _request: TerminalRuntimeSpawnRequest,
     ) -> Result<(), TerminalSurfaceGatewayError> {
-        self.spawns.lock().push(request);
         Ok(())
     }
 

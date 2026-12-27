@@ -6,32 +6,34 @@ use std::process::Command;
 
 #[test]
 fn test_cli_サーバが古い場合は操作を呼ばずfailed_preconditionを返す() {
-    // Given
-    let server = support::Server::start(1, wire::StatePayload::default());
-    // When
-    let output = server.run(&["workflow", "status", "id", "--json"]);
-    // Then
-    assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
-    let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
-    assert_eq!(error["error"]["code"], "failed_precondition");
-    assert!(error["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("server is older"));
-    assert!(error["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("releash server restart"));
-    assert!(error["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("0.0.0"));
-    assert!(error["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains(env!("CARGO_PKG_VERSION")));
-    assert_eq!(server.finish().len(), 1);
+    for args in [
+        &["workflow", "status", "id", "--json"][..],
+        &["review", "list", "--session-id", "id", "--json"],
+    ] {
+        // Given
+        let server = support::Server::start(1, wire::StatePayload::default());
+        // When
+        let output = server.run(args);
+        // Then
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert_eq!(error["error"]["code"], "failed_precondition");
+        let message = error["error"]["message"].as_str().unwrap();
+        for expected in [
+            "server is older",
+            "releash server restart",
+            "0.0.0",
+            env!("CARGO_PKG_VERSION"),
+        ] {
+            assert!(message.contains(expected), "{args:?}: {message}");
+        }
+        assert_eq!(
+            server.finish(),
+            ["POST /releash.client.v1.ClientService/GetServerInfo HTTP/1.1"],
+            "{args:?}"
+        );
+    }
 }
 
 #[test]
@@ -992,72 +994,59 @@ fn test_hook_到達不能と拒否と上限超過はstderrへ失敗を出しexit
 }
 
 #[test]
-fn test_状態表示_インストール可能な場合はallowedを返して成功する() {
-    for protocol in [1, 2, 3] {
-        // Given
-        let server = support::Server::start(protocol, wire::StatePayload::default());
-        // When
-        let output = server.run(&["status", "--json"]);
-        server.finish();
-        // Then
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(
-            value["server"]["cliInstallation"],
-            serde_json::json!({"status":"allowed"})
-        );
-    }
-}
-
-#[test]
 fn test_cli_status_互換性に関わらずserver_infoと接続先を出しtokenを隠す() {
     for (protocol, compatibility, guidance) in [
         (2, "compatible", "compatible"),
         (1, "server_older", "releash server restart"),
         (3, "client_older", "update the Releash client"),
     ] {
-        // Given
-        let server = support::Server::start_with_undetermined_installation(protocol);
-        // When
-        let output = server.run(&["status", "--json"]);
-        // Then
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(value["running"], true);
-        assert_eq!(value["server"]["daemonId"], "fixture");
-        assert_eq!(value["server"]["release"], "0.0.0");
-        assert_eq!(value["server"]["pid"], std::process::id());
-        assert_eq!(value["server"]["protocol"], serde_json::json!(protocol));
-        assert_eq!(
-            value["server"]["capabilities"],
-            serde_json::json!(["fixture-capability"])
-        );
-        assert_eq!(
-            value["server"]["cliInstallation"],
-            serde_json::json!({"status":"undetermined","reason":"unknown location"})
-        );
-        assert_eq!(value["compatibility"], compatibility);
-        assert_eq!(value["release_compatibility"], "server_older");
-        assert!(value["guidance"].as_str().unwrap().contains(guidance));
-        assert_eq!(value["connection"]["host"], "127.0.0.1");
-        assert!(value["connection"]["port"].as_u64().unwrap() > 0);
-        assert!(value["uptime_seconds"].is_u64());
-        assert!(value["discovery_file"]
-            .as_str()
-            .unwrap()
-            .ends_with("/client-api.json"));
-        assert!(!String::from_utf8(output.stdout)
-            .unwrap()
-            .contains("operator"));
-        assert_eq!(server.finish().len(), 1);
+        for allowed in [true, false] {
+            // Given
+            let (server, installation) = if allowed {
+                (
+                    support::Server::start(protocol, wire::StatePayload::default()),
+                    serde_json::json!({"status":"allowed"}),
+                )
+            } else {
+                (
+                    support::Server::start_with_undetermined_installation(protocol),
+                    serde_json::json!({"status":"undetermined","reason":"unknown location"}),
+                )
+            };
+            // When
+            let output = server.run(&["status", "--json"]);
+            // Then
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(value["running"], true);
+            assert_eq!(value["server"]["daemonId"], "fixture");
+            assert_eq!(value["server"]["release"], "0.0.0");
+            assert_eq!(value["server"]["pid"], std::process::id());
+            assert_eq!(value["server"]["protocol"], serde_json::json!(protocol));
+            assert_eq!(
+                value["server"]["capabilities"],
+                serde_json::json!(["fixture-capability"])
+            );
+            assert_eq!(value["server"]["cliInstallation"], installation);
+            assert_eq!(value["compatibility"], compatibility);
+            assert_eq!(value["release_compatibility"], "server_older");
+            assert!(value["guidance"].as_str().unwrap().contains(guidance));
+            assert_eq!(value["connection"]["host"], "127.0.0.1");
+            assert!(value["connection"]["port"].as_u64().unwrap() > 0);
+            assert!(value["uptime_seconds"].is_u64());
+            assert!(value["discovery_file"]
+                .as_str()
+                .unwrap()
+                .ends_with("/client-api.json"));
+            assert!(!String::from_utf8(output.stdout)
+                .unwrap()
+                .contains("operator"));
+            assert_eq!(server.finish().len(), 1);
+        }
     }
 }
 
@@ -1699,26 +1688,6 @@ fn test_停止_未起動なら失敗する() {
     assert!(String::from_utf8(output.stderr)
         .unwrap()
         .starts_with("error: unavailable: "));
-}
-
-#[test]
-fn test_review一覧_protocolが古いサーバには購読を送らず再起動を案内する() {
-    // Given
-    let server = support::Server::start(1, wire::StatePayload::default());
-    // When
-    let output = server.run(&["review", "list", "--session-id", "session", "--json"]);
-    // Then
-    assert_eq!(output.status.code(), Some(1));
-    let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
-    assert_eq!(error["error"]["code"], "failed_precondition");
-    assert!(error["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("releash server restart"));
-    assert_eq!(
-        server.finish(),
-        ["POST /releash.client.v1.ClientService/GetServerInfo HTTP/1.1"]
-    );
 }
 
 #[test]

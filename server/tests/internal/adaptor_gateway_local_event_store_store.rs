@@ -538,11 +538,12 @@ pub async fn test_書込待ち_期限と取り消しで待ちを終えても受�
         let token = tokio_util::sync::CancellationToken::new();
         tokio::time::pause();
         let start = tokio::time::Instant::now().into_std();
+        let clock = Arc::new(parking_lot::Mutex::new(start));
         let context = OperationContext::new(
             expire.then(|| Deadline::new(start + Duration::from_millis(30))),
             std::sync::Arc::new(token.clone()),
         )
-        .with_test_clock(Arc::new(parking_lot::Mutex::new(start)));
+        .with_test_clock(clock.clone());
         let append = releashd::test_support::integration::platform::scope(
             context,
             store.append_node_event(fact_row(), None),
@@ -552,6 +553,7 @@ pub async fn test_書込待ち_期限と取り消しで待ちを終えても受�
         stall.wait_until_arrived();
         // When
         if expire {
+            *clock.lock() = start + Duration::from_millis(30);
             tokio::time::advance(Duration::from_millis(30)).await;
         } else {
             token.cancel();

@@ -177,7 +177,8 @@ pub async fn test_worktree削除排他_registryとactive待ちを期限と取消
                 expire.then(|| Deadline::new(start + Duration::from_millis(50))),
                 Arc::new(token.clone()),
             );
-            let context = context.with_test_clock(Arc::new(parking_lot::Mutex::new(start)));
+            let clock = Arc::new(parking_lot::Mutex::new(start));
+            let context = context.with_test_clock(clock.clone());
             // When
             let mut deletion = Box::pin(releashd::test_support::integration::platform::scope(
                 context,
@@ -186,6 +187,7 @@ pub async fn test_worktree削除排他_registryとactive待ちを期限と取消
             // Then
             assert!(futures_util::poll!(&mut deletion).is_pending());
             if expire {
+                *clock.lock() = start + Duration::from_millis(50);
                 tokio::time::advance(Duration::from_millis(50)).await;
             } else {
                 token.cancel();

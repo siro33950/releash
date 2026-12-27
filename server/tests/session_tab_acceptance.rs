@@ -212,7 +212,10 @@ async fn connect(discovery: &Value) -> Socket {
         format!("Bearer {}", discovery["token"].as_str().unwrap()),
     );
     let client = rpc::ClientServiceClient::new(HttpClient::plaintext_http2_only(), config);
-    client.get_server_info(rpc::GetServerInfoRequest::default()).await.unwrap();
+    client
+        .get_server_info(rpc::GetServerInfoRequest::default())
+        .await
+        .unwrap();
     Socket { client }
 }
 

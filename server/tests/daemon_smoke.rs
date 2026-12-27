@@ -379,6 +379,16 @@ async fn wait_for_pid(path: &Path) -> i32 {
     .unwrap()
 }
 
+async fn wait_for_file(path: &Path) {
+    wait_until(
+        Duration::from_secs(10),
+        &format!("{} exists", path.display()),
+        async || path.exists(),
+        |exists| *exists,
+    )
+    .await;
+}
+
 async fn quit(daemon: &mut Daemon, socket: &mut Socket) {
     let _ = call(
         &socket.client,
@@ -824,17 +834,14 @@ async fn test_daemon本番配線_状態を購読へ配信する() {
         panic!("session creation result");
     };
     let provider_data_dir = root.join("provider-fixture.data-dir");
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while !provider_data_dir.exists() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
+    wait_until(
+        Duration::from_secs(10),
+        "provider reports its data directory",
+        async || std::fs::read_to_string(&provider_data_dir),
+        |result| matches!(result, Ok(value) if value.as_str() == root.to_string_lossy()),
+    )
     .await
-    .expect("provider did not start");
-    assert_eq!(
-        std::fs::read_to_string(provider_data_dir).unwrap(),
-        root.to_string_lossy()
-    );
+    .unwrap();
     let selected = selected.selection.unwrap();
     let selected_node_id = selected.node_id.unwrap();
     assert_eq!(
@@ -2024,13 +2031,7 @@ nodes:
     )
     .await;
     // Then
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while !path.join("done").exists() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("Command did not finish");
+    wait_for_file(&path.join("done")).await;
     let read = |file: &str| std::fs::read_to_string(path.join(file)).unwrap();
     assert_eq!(
         read("primary-path").trim(),
@@ -2095,13 +2096,7 @@ nodes:
     .await;
 
     // Then
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while !path.join("provider-done").exists() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("provider did not start");
+    wait_for_file(&path.join("provider-done")).await;
     assert_eq!(read("provider-data-dir"), root.to_string_lossy());
     assert_eq!(read("provider-path"), read("primary-path"));
     assert_eq!(read("provider-output"), read("primary-output"));
