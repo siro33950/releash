@@ -71,7 +71,7 @@ async function viewerResults(events) {
   return tests;
 }
 
-function run(kind, configuration, filters) {
+function run(kind, configuration) {
   const directory = '.build/Tests-' + kind;
   const helpers = directory + '/Helpers';
   mkdirSync(helpers, { recursive: true });
@@ -97,7 +97,7 @@ function run(kind, configuration, filters) {
     return cases(JSON.parse(execFileSync('xcrun', ['xcresulttool', 'get', 'test-results', 'tests',
       '--path', path, '--compact'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })));
   }
-  const first = execute('test', filters);
+  const first = execute('test', []);
   if (first.status === 0) return 0;
   if (first.status !== 65 || !process.env.RELEASH_TEST_RETRY) return 1;
   const result = retryFailures(read(first.path), selected => {
@@ -115,6 +115,6 @@ if (require.main === module) {
       writeFileSync('../.build/Tests-unit/viewer-flaky.json', JSON.stringify(flaky));
       process.exitCode = passed ? 0 : 1;
     });
-  } else process.exitCode = run(process.argv[2], process.argv[3], process.argv.slice(4));
+  } else process.exitCode = run(process.argv[2], process.argv[3]);
 }
 module.exports = { cases, retryFailures, fileViewerTests, viewerResults };

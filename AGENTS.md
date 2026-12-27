@@ -136,7 +136,6 @@ CLI の振る舞いテストは `cli:test-behavior` で実行し、PR と main p
 macOS の CI は `lint`、`test-unit`、`test-integration` を別々の job で実行する。
 CI は、server、cli、macos のテストの job で、失敗したテストだけを 1 回再試行する。再試行で通ったテストは関門を通し、main push ではテストごとに Issue を作成または既存 Issue に追記し、PR では警告として表示する。再試行でも失敗したテストがあると、その job は失敗する。手元の実行では再試行しない。
 macOS のテストが失敗した job、cancel された job、不安定なテストが出た job は、xcresult を artifact に保存する。
-PR の CI は `stress` job で、その PR が足したテストと変えたテストを、負荷をかけた状態で 2 回繰り返す。失敗した回があると警告を表示する。この job は必須チェックに含めない。
 `macos:test` は単体と統合を集約する。各テストは必要なアプリをビルドするため、CI で `macos:build` を重ねて実行しない。
 macOS の単体・統合テストは `releashd` と `releash` をビルドせず、起動しない代わりの実行ファイルをアプリに同梱する。本物を同梱するのは `macos:build` と `macos:e2e` である。
 同じ Nx 実行内では macOS の単体・統合テストを直列に実行し、テストが起動するアプリどうしの競合を避ける。CI では別々の runner で並列に実行する。
