@@ -82,7 +82,12 @@ impl CommandProcessService for WorkflowNodeProcesses {
     fn start(&self, launch: &CommandLaunch) -> Result<SpawnedCommand, WorkflowError> {
         let environment =
             super::workflow_host::command_env(&self.data_dir, launch, self.git.as_ref()).map_err(
-                |error| WorkflowError::technical(format!("failed to prepare command: {error}")),
+                |failure| {
+                    WorkflowError::Technical(
+                        WorkflowTechnicalFailure::from(failure)
+                            .with_context("failed to prepare command"),
+                    )
+                },
             )?;
         let running = command_runner::spawn_shell_command(
             &launch.worktree_path,

@@ -3809,7 +3809,10 @@ nodes:
 
     #[test]
     fn test_command起動_baseの読み取り中止を準備失敗として返す() {
-        use releashd::test_support::integration::platform::{sync_scope, OperationContext};
+        use releashd::test_support::integration::platform::{
+            sync_scope, OperationContext, TechnicalFailureNature,
+        };
+        use releashd::test_support::integration::workflow::WorkflowTechnicalFailure;
         // Given
         let (dir, _repo) = crate::test_support_git::create_test_repo();
         let processes = WorkflowNodeProcesses::new(dir.path().join("server"), None);
@@ -3827,7 +3830,11 @@ nodes:
         // When
         let error = sync_scope(context, || processes.start(&input)).unwrap_err();
         // Then
-        assert!(matches!(error, WorkflowError::Technical(_)));
+        assert!(matches!(
+            &error,
+            WorkflowError::Technical(WorkflowTechnicalFailure::Failure(failure))
+                if failure.nature == TechnicalFailureNature::Cancelled
+        ));
         assert!(error.to_string().starts_with("failed to prepare command: "));
     }
 
