@@ -172,6 +172,7 @@ async fn test_端末の購読_取りこぼした通知を再照合して会話�
         exits.clone(),
     ));
     let (status, repository, _) = program_status_fixture(Arc::new(Terminal::default()), false);
+    let saved = repository.fail_next_activity_saves(0);
     hub.program_status_changed("key", 2);
     hub.publish(TerminalSurfaceOutputEvent::Exit {
         state: crate::domain::terminal_surface::TerminalShellState {
@@ -187,7 +188,9 @@ async fn test_端末の購読_取りこぼした通知を再照合して会話�
     let task = tokio::spawn(super::run_agent_session_terminal_observer(
         stream, exit, status,
     ));
-    exits.observed.notified().await;
+    tokio::time::timeout(std::time::Duration::from_secs(1), saved.notified())
+        .await
+        .expect("再照合した活動を保存できなかった");
     cancel.cancel();
     task.await.unwrap();
     // Then
@@ -241,5 +244,97 @@ async fn test_端末の購読_通知と再照合の保存失敗を終了通知�
             *repository.activity.lock().unwrap(),
             Some(crate::domain::agent_session::AgentSessionActivity::Working)
         );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_端末の購読_操作待ちの間も別の会話の終了を記録し同じ会話の状態通知をまとめる() {
+    use crate::usecase::provider_lifecycle::test_helpers::{program_status_fixture, Terminal};
+    // Given
+    let hub = TerminalSurfaceEventHub::with_flags(64, false);
+    let stream = crate::adaptor::gateway::terminal_surface::event_source::TerminalSurfaceEventSourceGateway::new(hub.event_sender()).subscribe();
+    let cancel = stream.cancellation.clone();
+    let exits = Arc::new(RecordingExitPort::default());
+    let exit = Arc::new(AgentSessionExitUsecase::new(
+        Arc::new(FixedTerminalObservation),
+        exits.clone(),
+    ));
+    let terminal = Arc::new(Terminal::default());
+    let (status, repository, ingress) = program_status_fixture(terminal.clone(), false);
+    let guard = ingress.hold_session_operation("session").await;
+    let observer = super::run_agent_session_terminal_observer(stream, exit, status);
+    tokio::pin!(observer);
+    hub.program_status_changed("key", 2);
+    assert!(futures_util::poll!(&mut observer).is_pending());
+    assert_eq!(repository.reads_for("session"), 1);
+    // When
+    terminal.report_blocked();
+    for _ in 0..32 {
+        hub.program_status_changed("key", 2);
+    }
+    hub.publish(TerminalSurfaceOutputEvent::Exit {
+        state: crate::domain::terminal_surface::TerminalShellState {
+            cwd: None,
+            has_foreground_process: false,
+        },
+        session_key: "agent-surface".into(),
+        runtime_generation: 3,
+        exit_code: Some(0),
+        sequence: 1,
+    });
+    assert!(futures_util::poll!(&mut observer).is_pending());
+    // Then
+    assert_eq!(*exits.calls.lock().unwrap(), ["agent-1"]);
+    assert_eq!(terminal.version_read_count(), 1);
+    assert_eq!(*repository.activity.lock().unwrap(), None);
+    drop(guard);
+    assert!(futures_util::poll!(&mut observer).is_pending());
+    assert_eq!(terminal.version_read_count(), 2);
+    assert_eq!(
+        *repository.activity.lock().unwrap(),
+        Some(crate::domain::agent_session::AgentSessionActivity::AwaitingAnswer)
+    );
+    cancel.cancel();
+    observer.await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_端末の購読_再照合と再試行で先の会話の操作待ちが次の会話の保存を止めない() {
+    use crate::usecase::provider_lifecycle::test_helpers::{program_status_fixture, Terminal};
+    for retry in [false, true] {
+        // Given
+        let hub = TerminalSurfaceEventHub::with_flags(1, false);
+        let stream = crate::adaptor::gateway::terminal_surface::event_source::TerminalSurfaceEventSourceGateway::new(hub.event_sender()).subscribe();
+        let cancel = stream.cancellation.clone();
+        let exit = Arc::new(AgentSessionExitUsecase::new(
+            Arc::new(FixedTerminalObservation),
+            Arc::new(RecordingExitPort::default()),
+        ));
+        let terminal = Arc::new(Terminal::with_sessions(&["busy", "session"]));
+        let (status, repository, ingress) = program_status_fixture(terminal, false);
+        repository.add_waiting_session("busy", retry);
+        let guard = ingress.hold_session_operation("busy").await;
+        let saved = repository.fail_next_activity_saves(usize::from(retry));
+        // When
+        hub.program_status_changed("key", 2);
+        hub.program_status_changed("key", 1);
+        let task = tokio::spawn(super::run_agent_session_terminal_observer(
+            stream, exit, status,
+        ));
+        tokio::time::timeout(std::time::Duration::from_secs(3), saved.notified())
+            .await
+            .expect("別の会話の状態を保存できなかった");
+        // Then
+        assert_eq!(repository.reads_for("busy"), if retry { 2 } else { 1 });
+        assert_eq!(
+            *repository.activity.lock().unwrap(),
+            Some(crate::domain::agent_session::AgentSessionActivity::Working)
+        );
+        cancel.cancel();
+        tokio::time::timeout(std::time::Duration::from_secs(1), task)
+            .await
+            .expect("操作待ちのまま購読を終了できなかった")
+            .unwrap();
+        drop(guard);
     }
 }

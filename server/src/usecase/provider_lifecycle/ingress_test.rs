@@ -2044,6 +2044,15 @@ mod signals {
     }
 }
 
+impl ProviderLifecycleIngressUsecase {
+    pub(crate) async fn hold_session_operation(
+        &self,
+        id: &str,
+    ) -> tokio::sync::OwnedMutexGuard<()> {
+        self.sessions.lock_operation(id).await.unwrap()
+    }
+}
+
 #[tokio::test]
 async fn test_端末通知_排他を待つ間に交代した世代の状態を読む() {
     use std::sync::atomic::Ordering;
@@ -2051,7 +2060,8 @@ async fn test_端末通知_排他を待つ間に交代した世代の状態を�
     let terminal = Arc::new(Terminal::default());
     let (usecase, repository, ingress) = program_status_fixture(terminal.clone(), false);
     let guard = ingress.sessions.lock_operation("session").await.unwrap();
-    let receive = usecase.observe_change("key", 2, "change");
+    let owner = usecase.owner_for_change("key", 2).unwrap();
+    let receive = usecase.reflect(&owner, "change");
     tokio::pin!(receive);
     // When
     assert!(futures_util::poll!(&mut receive).is_pending());
@@ -2117,7 +2127,10 @@ async fn test_停止の受け付け_停止前の通知では指示待ちを保�
     let (usecase, repository, ingress) = program_status_fixture(terminal.clone(), false);
     // When
     receive_codex_stop(&ingress, &repository).await;
-    usecase.observe_change("key", 2, "late").await.unwrap();
+    usecase
+        .reflect(&usecase.owner_for_change("key", 2).unwrap(), "late")
+        .await
+        .unwrap();
     // Then
     assert_eq!(
         *repository.activity.lock().unwrap(),
@@ -2127,7 +2140,10 @@ async fn test_停止の受け付け_停止前の通知では指示待ちを保�
     terminal
         .changed
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    usecase.reconcile("changed").await.unwrap();
+    usecase
+        .reflect(&usecase.reconciliation_targets().next().unwrap(), "changed")
+        .await
+        .unwrap();
     // Then
     assert_eq!(
         *repository.activity.lock().unwrap(),
@@ -2147,7 +2163,10 @@ async fn test_停止の受け付け_実行木がなければ未反映の版を�
     receive_codex_stop(&ingress, &repository).await;
     assert_eq!(*repository.activity.lock().unwrap(), None);
     // When
-    usecase.reconcile("recover").await.unwrap();
+    usecase
+        .reflect(&usecase.reconciliation_targets().next().unwrap(), "recover")
+        .await
+        .unwrap();
     // Then
     assert_eq!(
         *repository.activity.lock().unwrap(),
@@ -2168,7 +2187,10 @@ async fn test_停止の受け付け_停止の記録直後に同じ世代が知�
     }));
     // When
     receive_codex_stop(&ingress, &repository).await;
-    usecase.observe_change("key", 2, "changed").await.unwrap();
+    usecase
+        .reflect(&usecase.owner_for_change("key", 2).unwrap(), "changed")
+        .await
+        .unwrap();
     // Then
     assert_eq!(
         *repository.activity.lock().unwrap(),
@@ -2187,7 +2209,9 @@ async fn test_端末通知_隔離先の削除中は活動を保存せず競合�
     );
     let _deletion = stops.operations.delete("/repo/worktree").await.unwrap();
     // When
-    let result = usecase.observe_change("key", 2, "change").await;
+    let result = usecase
+        .reflect(&usecase.owner_for_change("key", 2).unwrap(), "change")
+        .await;
     // Then
     assert_eq!(result, Err(ProviderLifecycleIngressUsecaseError::Conflict));
     assert_eq!(*repository.activity.lock().unwrap(), None);
@@ -2198,10 +2222,19 @@ async fn test_端末通知_未反映の版だけ会話と活動を一度ずつ�
     // Given
     let (usecase, repository, _) = program_status_fixture(Arc::new(Terminal::default()), false);
     // When
-    usecase.observe_change("key", 2, "first").await.unwrap();
+    usecase
+        .reflect(&usecase.owner_for_change("key", 2).unwrap(), "first")
+        .await
+        .unwrap();
     let first = std::mem::take(&mut repository.reads.lock().unwrap().calls);
-    usecase.observe_change("key", 2, "repeat").await.unwrap();
-    usecase.reconcile("recover").await.unwrap();
+    usecase
+        .reflect(&usecase.owner_for_change("key", 2).unwrap(), "repeat")
+        .await
+        .unwrap();
+    usecase
+        .reflect(&usecase.reconciliation_targets().next().unwrap(), "recover")
+        .await
+        .unwrap();
     // Then
     assert_eq!(
         first,
@@ -2219,14 +2252,20 @@ async fn test_端末通知_次の版では会話全体を復元せず活動の�
     let terminal = Arc::new(Terminal::default());
     let (usecase, repository, _, stops) =
         program_status_fixture_with_tree(terminal.clone(), ProviderKind::Codex, false, false);
-    usecase.observe_change("key", 2, "first").await.unwrap();
+    usecase
+        .reflect(&usecase.owner_for_change("key", 2).unwrap(), "first")
+        .await
+        .unwrap();
     repository.reads.lock().unwrap().calls.clear();
     stops.accepted_paths.lock().unwrap().clear();
     // When
     terminal
         .blocked
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    usecase.observe_change("key", 2, "blocked").await.unwrap();
+    usecase
+        .reflect(&usecase.owner_for_change("key", 2).unwrap(), "blocked")
+        .await
+        .unwrap();
     // Then
     assert_eq!(
         repository.reads.lock().unwrap().calls,
@@ -2255,7 +2294,10 @@ async fn test_端末通知_会話がなければ活動を読まず変更しな�
         false,
     );
     // When
-    usecase.reconcile("recover").await.unwrap();
+    usecase
+        .reflect(&usecase.reconciliation_targets().next().unwrap(), "recover")
+        .await
+        .unwrap();
     // Then
     assert_eq!(
         repository.reads.lock().unwrap().calls,
@@ -2276,11 +2318,20 @@ async fn test_端末通知_claudeは活動を保ち同じ版の再通知と再�
             .blocked
             .store(blocked, std::sync::atomic::Ordering::SeqCst);
         // When
-        usecase.observe_change("key", 2, "first").await.unwrap();
+        usecase
+            .reflect(&usecase.owner_for_change("key", 2).unwrap(), "first")
+            .await
+            .unwrap();
         let first = std::mem::take(&mut repository.reads.lock().unwrap().calls);
         let activity = *repository.activity.lock().unwrap();
-        usecase.observe_change("key", 2, "repeat").await.unwrap();
-        usecase.reconcile("recover").await.unwrap();
+        usecase
+            .reflect(&usecase.owner_for_change("key", 2).unwrap(), "repeat")
+            .await
+            .unwrap();
+        usecase
+            .reflect(&usecase.reconciliation_targets().next().unwrap(), "recover")
+            .await
+            .unwrap();
         // Then
         if blocked {
             assert!(first.is_empty());
@@ -2305,7 +2356,8 @@ async fn test_端末通知_会話の排他を待つ前にworkspaceと隔離先�
     let gate = Arc::new(tokio::sync::Notify::new());
     repository.reads.lock().unwrap().activity_gate = Some(gate.clone());
     let guard = ingress.sessions.lock_operation("session").await.unwrap();
-    let receive = usecase.observe_change("key", 2, "change");
+    let owner = usecase.owner_for_change("key", 2).unwrap();
+    let receive = usecase.reflect(&owner, "change");
     tokio::pin!(receive);
     // When
     assert!(futures_util::poll!(&mut receive).is_pending());
@@ -2370,11 +2422,11 @@ async fn test_端末の再照合_反映済みか未通知の会話の排他を�
             );
         }
         // When
-        let reconcile = usecase.reconcile("recover");
-        tokio::pin!(reconcile);
-        let result = futures_util::poll!(&mut reconcile);
+        for owner in usecase.reconciliation_targets() {
+            let result = futures_util::poll!(Box::pin(usecase.reflect(&owner, "recover")));
+            assert_eq!(result, std::task::Poll::Ready(Ok(())));
+        }
         // Then
-        assert_eq!(result, std::task::Poll::Ready(Ok(())));
         assert_eq!(
             repository.reads.lock().unwrap().calls,
             [
@@ -2399,8 +2451,9 @@ async fn test_端末通知_同じ版の通知が並行して排他を待って�
         program_status_fixture(Arc::new(Terminal::default()), false);
     let guard = ingress.sessions.lock_operation("session").await.unwrap();
     let revision = repository.stored.lock().unwrap().revision();
-    let first = usecase.observe_change("key", 2, "first");
-    let second = usecase.observe_change("key", 2, "second");
+    let owner = usecase.owner_for_change("key", 2).unwrap();
+    let first = usecase.reflect(&owner, "first");
+    let second = usecase.reflect(&owner, "second");
     tokio::pin!(first, second);
     // When
     assert!(futures_util::poll!(&mut first).is_pending());
@@ -2432,7 +2485,7 @@ async fn test_端末通知_排他を待つ間に停止を受領した版で指�
     let (usecase, repository, ingress) = program_status_fixture(terminal.clone(), false);
     let owner = TerminalSurfaceOwner::session(WorkspaceIdentity::new("/repo"), "session").unwrap();
     let guard = ingress.sessions.lock_operation("session").await.unwrap();
-    let receive = usecase.observe_change("key", 2, "late");
+    let receive = usecase.reflect(&owner, "late");
     tokio::pin!(receive);
     // When
     assert!(futures_util::poll!(&mut receive).is_pending());

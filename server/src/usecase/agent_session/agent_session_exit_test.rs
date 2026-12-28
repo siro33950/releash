@@ -84,10 +84,11 @@ async fn test_agent_session_exit_session所有surfaceだけを通知する() {
     });
     let usecase = AgentSessionExitUsecase::new(terminal, exits.clone());
 
-    assert!(usecase
-        .observe_exit("session-key", 7, "terminal-exit-7")
+    let owner = usecase.exit_owner("session-key", 7).unwrap();
+    usecase
+        .observe_exit(&owner, 7, usecase.exit_code(&owner), "terminal-exit-7")
         .await
-        .unwrap());
+        .unwrap();
     assert_eq!(
         exits.observed.lock().unwrap().as_slice(),
         &[(
@@ -122,17 +123,14 @@ async fn test_agent_session_exit_lagged後にexited_surfaceを再照合する() 
     });
     let usecase = AgentSessionExitUsecase::new(terminal, exits.clone());
 
-    assert!(!usecase
-        .observe_exit("workspace-key", 1, "terminal-exit-workspace")
+    assert!(usecase.exit_owner("workspace-key", 1).is_none());
+    let mut targets = usecase.exited_sessions();
+    let (generation, owner, code) = targets.next().unwrap();
+    assert!(targets.next().is_none());
+    usecase
+        .observe_exit(&owner, generation, code, "terminal-reconcile.agent-2")
         .await
-        .unwrap());
-    assert_eq!(
-        usecase
-            .reconcile_exited("terminal-reconcile")
-            .await
-            .unwrap(),
-        1
-    );
+        .unwrap();
     assert_eq!(
         exits.observed.lock().unwrap().as_slice(),
         &[(
@@ -156,9 +154,6 @@ async fn test_agent_session_exit_旧runtime世代の遅延exitで現行session�
     });
     let usecase = AgentSessionExitUsecase::new(terminal, exits.clone());
 
-    assert!(!usecase
-        .observe_exit("session-key", 7, "terminal-exit-stale-generation")
-        .await
-        .unwrap());
+    assert!(usecase.exit_owner("session-key", 7).is_none());
     assert!(exits.observed.lock().unwrap().is_empty());
 }

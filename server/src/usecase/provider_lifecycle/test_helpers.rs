@@ -35,6 +35,7 @@ use crate::domain::agent_session::{
 #[derive(Default)]
 pub(super) struct SessionReads {
     remaining_save_failures: usize,
+    other_session: Option<VersionedAgentSession>,
     pub(super) activity_gate: Option<Arc<tokio::sync::Notify>>,
     pub(super) calls: Vec<(&'static str, String)>,
     pub(super) errors: std::collections::HashMap<String, AgentSessionRepositoryError>,
@@ -50,6 +51,35 @@ pub(crate) struct MemoryAgentSessions {
 }
 
 impl MemoryAgentSessions {
+    pub(crate) fn add_waiting_session(&self, id: &str, fail_first_read: bool) {
+        let mut reads = self.reads.lock().unwrap();
+        let session = AgentSession::create(
+            id,
+            WorkspaceIdentity::new("/repo"),
+            "/repo/worktree",
+            ProviderKind::Codex,
+            Default::default(),
+            crate::usecase::agent_session::test_helpers::session_location(id),
+        )
+        .unwrap();
+        reads.other_session = Some(VersionedAgentSession::restored(session, 1));
+        if fail_first_read {
+            reads
+                .errors
+                .insert(id.to_owned(), AgentSessionRepositoryError::Unavailable);
+        }
+    }
+
+    pub(crate) fn reads_for(&self, id: &str) -> usize {
+        self.reads
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .filter(|(_, session)| session == id)
+            .count()
+    }
+
     pub(crate) fn fail_next_activity_saves(&self, count: usize) -> Arc<tokio::sync::Notify> {
         self.reads.lock().unwrap().remaining_save_failures = count;
         self.save_observed.clone().unwrap()
@@ -83,6 +113,13 @@ impl AgentSessionRepository for MemoryAgentSessions {
         reads.calls.push(("find", session_id.to_owned()));
         if let Some(error) = reads.errors.remove(session_id) {
             return Err(error);
+        }
+        if let Some(other) = reads
+            .other_session
+            .as_ref()
+            .filter(|s| s.session().id() == session_id)
+        {
+            return Ok(Some(other.clone()));
         }
         let stored = self.stored.lock().unwrap();
         Ok((stored.session().id() == session_id).then(|| stored.clone()))
@@ -493,6 +530,27 @@ impl ProviderAgentTerminalObservationGateway for Terminal {
 }
 
 impl Terminal {
+    pub(crate) fn with_sessions(ids: &[&str]) -> Self {
+        Self {
+            owners: ids
+                .iter()
+                .map(|id| {
+                    TerminalSurfaceOwner::session(WorkspaceIdentity::new("/repo"), *id).unwrap()
+                })
+                .collect(),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn report_blocked(&self) {
+        self.blocked
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(crate) fn version_read_count(&self) -> usize {
+        self.version_reads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     fn read_statuses<T>(
         &self,
         owner: &TerminalSurfaceOwner,

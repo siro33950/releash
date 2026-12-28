@@ -29,54 +29,42 @@ impl AgentSessionExitUsecase {
         Self { terminal, sessions }
     }
 
-    pub(crate) async fn observe_exit(
+    pub(crate) fn exit_owner(
         &self,
         session_key: &str,
         runtime_generation: u64,
-        caller_request_id: &str,
-    ) -> Result<bool, AgentSessionLifecycleUsecaseError> {
-        let Some(owner) = self
-            .terminal
+    ) -> Option<TerminalSurfaceOwner> {
+        self.terminal
             .owner_for_runtime_generation(session_key, runtime_generation)
-        else {
-            return Ok(false);
-        };
-        let TerminalSurfaceOwner::Session { ref session_id, .. } = owner else {
-            return Ok(false);
-        };
-        let session_id = session_id.clone();
-        let exit_code = self.terminal.session_exit_code(&owner);
-        self.sessions
-            .observe_process_exit(
-                &session_id,
-                runtime_generation,
-                exit_code,
-                caller_request_id,
-            )
-            .await?;
-        Ok(true)
+            .filter(|owner| matches!(owner, TerminalSurfaceOwner::Session { .. }))
     }
 
-    pub(crate) async fn reconcile_exited(
+    pub(crate) fn exited_sessions(
         &self,
+    ) -> impl Iterator<Item = (u64, TerminalSurfaceOwner, Option<i32>)> {
+        self.terminal
+            .exited_session_owners()
+            .into_iter()
+            .filter(|(_, owner, _)| matches!(owner, TerminalSurfaceOwner::Session { .. }))
+    }
+
+    pub(crate) fn exit_code(&self, owner: &TerminalSurfaceOwner) -> Option<i32> {
+        self.terminal.session_exit_code(owner)
+    }
+
+    pub(crate) async fn observe_exit(
+        &self,
+        owner: &TerminalSurfaceOwner,
+        runtime_generation: u64,
+        exit_code: Option<i32>,
         caller_request_id: &str,
-    ) -> Result<usize, AgentSessionLifecycleUsecaseError> {
-        let mut observed = 0;
-        for (runtime_generation, owner, exit_code) in self.terminal.exited_session_owners() {
-            let TerminalSurfaceOwner::Session { session_id, .. } = owner else {
-                continue;
-            };
-            self.sessions
-                .observe_process_exit(
-                    &session_id,
-                    runtime_generation,
-                    exit_code,
-                    &format!("{caller_request_id}.{session_id}"),
-                )
-                .await?;
-            observed += 1;
-        }
-        Ok(observed)
+    ) -> Result<(), AgentSessionLifecycleUsecaseError> {
+        let TerminalSurfaceOwner::Session { session_id, .. } = owner else {
+            return Ok(());
+        };
+        self.sessions
+            .observe_process_exit(session_id, runtime_generation, exit_code, caller_request_id)
+            .await
     }
 }
 
