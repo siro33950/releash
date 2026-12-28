@@ -46,3 +46,30 @@ fn test_開始通知の解釈_codexの参照なしだけを反映対象から外
         assert_eq!(actual, Ok(ProviderPayloadInterpretation::Signal(expected)));
     }
 }
+
+#[test]
+fn test_活動通知の解釈_claudeの信号の不備を返しcodexでは信号を作らない() {
+    // Given
+    let activity = |provider| {
+        ProviderPayloadInterpretation::activity(
+            "binding",
+            provider,
+            ProviderLifecycleScope::new("session").unwrap(),
+            "",
+            None,
+            AgentSessionActivity::Working,
+        )
+    };
+    // When
+    let claude = activity(ProviderKind::Claude);
+    let codex = activity(ProviderKind::Codex);
+    // Then
+    assert_eq!(
+        claude,
+        Err(ProviderLifecycleInputError::Empty("provider_session_id"))
+    );
+    assert_eq!(
+        codex,
+        Ok(ProviderPayloadInterpretation::HookActivityNotUsed)
+    );
+}

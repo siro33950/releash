@@ -9,6 +9,7 @@ struct RecordingEventSink {
 }
 
 impl TerminalSurfaceEventSink for RecordingEventSink {
+    fn program_status_changed(&self, _: &str, _: u64) {}
     fn remove(&self, runtime_generation: u64) -> bool {
         self.removed.lock().unwrap().push(runtime_generation);
         true

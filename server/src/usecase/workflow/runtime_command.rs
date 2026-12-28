@@ -228,7 +228,7 @@ impl crate::usecase::provider_lifecycle::ProviderExecutionTreeStopTransaction
         command: crate::usecase::provider_lifecycle::ProviderExecutionTreeStopCommand,
         lifecycle_events: Vec<crate::domain::provider_lifecycle::ScopedProviderLifecycleEvent>,
     ) -> Result<
-        crate::usecase::provider_lifecycle::ProviderStopFollowUp,
+        crate::usecase::provider_lifecycle::ProviderStopCommit,
         crate::usecase::provider_lifecycle::ProviderLifecycleIngressUsecaseError,
     > {
         let recorded = self
@@ -236,6 +236,7 @@ impl crate::usecase::provider_lifecycle::ProviderExecutionTreeStopTransaction
             .record_provider_stop(command, &lifecycle_events)
             .await
             .map_err(provider_stop_error)?;
+        let received_stop = recorded.received_stop().cloned();
         if !lifecycle_events.is_empty() {
             if let Err(error) = self.progress.provider_events.append(lifecycle_events).await {
                 log::warn!(
@@ -244,12 +245,15 @@ impl crate::usecase::provider_lifecycle::ProviderExecutionTreeStopTransaction
             }
         }
         let control_plane = self.control_plane.clone();
-        Ok(Box::pin(async move {
-            control_plane
-                .advance_after_provider_stop(recorded)
-                .await
-                .map_err(provider_stop_error)
-        }))
+        Ok(crate::usecase::provider_lifecycle::ProviderStopCommit {
+            received_stop,
+            follow_up: Box::pin(async move {
+                control_plane
+                    .advance_after_provider_stop(recorded)
+                    .await
+                    .map_err(provider_stop_error)
+            }),
+        })
     }
 }
 

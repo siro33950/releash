@@ -527,6 +527,7 @@ pub mod providers {
     pub use crate::usecase::provider_lifecycle::ingress::ProviderLifecycleIngressUsecase;
     pub use crate::usecase::provider_lifecycle::ingress::ProviderLifecycleIngressUsecaseError;
     pub use crate::usecase::provider_lifecycle::ingress::ProviderSessionStartTransaction;
+    pub use crate::usecase::provider_lifecycle::ingress::ProviderStopCommit;
     pub use crate::usecase::provider_lifecycle::ProviderLifecycleUsecase;
 }
 pub mod repository {

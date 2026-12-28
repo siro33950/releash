@@ -161,22 +161,6 @@ impl ProviderLaunchSpec {
                         format!(
                             "hooks.Stop=[{{hooks=[{{type=\"command\",command=\"{command}\"}}]}}]"
                         ),
-                        "-c".to_string(),
-                        format!(
-                            "hooks.UserPromptSubmit=[{{hooks=[{{type=\"command\",command=\"{command}\"}}]}}]"
-                        ),
-                        "-c".to_string(),
-                        format!(
-                            "hooks.PreToolUse=[{{hooks=[{{type=\"command\",command=\"{command}\"}}]}}]"
-                        ),
-                        "-c".to_string(),
-                        format!(
-                            "hooks.PostToolUse=[{{hooks=[{{type=\"command\",command=\"{command}\"}}]}}]"
-                        ),
-                        "-c".to_string(),
-                        format!(
-                            "hooks.PermissionRequest=[{{hooks=[{{type=\"command\",command=\"{command}\"}}]}}]"
-                        ),
                     ],
                     environment,
                     files: Vec::new(),

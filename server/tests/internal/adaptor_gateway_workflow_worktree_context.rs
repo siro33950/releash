@@ -244,11 +244,17 @@ pub async fn test_隔離読み取り_sessionの起動先を直近の隔離祖先
                 fixture.store.clone(),
             );
         let context = repository.find("agent").await.unwrap().unwrap();
+        let activity = repository
+            .find_for_activity("agent")
+            .await
+            .unwrap()
+            .unwrap();
         let workspace = workspace_worktree_path(&fixture.backend, &expected.path)
             .await
             .unwrap();
 
         // Then
+        assert_eq!(activity.workspace().as_str(), ROOT);
         assert_eq!(context.session().worktree_path(), expected.path);
         assert_eq!(context.session().workspace().as_str(), ROOT);
         assert_eq!(workspace, ROOT);

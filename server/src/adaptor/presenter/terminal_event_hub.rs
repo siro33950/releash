@@ -144,6 +144,14 @@ impl TerminalSurfaceEventSink for TerminalSurfaceEventHub {
     fn wait_output(&self, session_key: &str) {
         self.output.wait(session_key);
     }
+    fn program_status_changed(&self, session_key: &str, runtime_generation: u64) {
+        let _ = self
+            .sender
+            .send(TerminalSurfaceEvent::ProgramStatusChanged {
+                session_key: session_key.to_owned(),
+                runtime_generation,
+            });
+    }
     fn publish(&self, event: TerminalSurfaceOutputEvent) {
         if let TerminalSurfaceOutputEvent::Output { data, sequence, .. } = &event {
             self.output

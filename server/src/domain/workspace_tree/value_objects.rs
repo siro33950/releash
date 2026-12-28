@@ -491,8 +491,10 @@ impl WorkspaceNodeClassification {
     /// 2. 完了した行は `Idle`。
     /// 3. プロセスが居ない（`ConfirmedAbsent`）Command の行は `Attention`。
     /// 4. Session をいま使っている（`NodeSessionUse::Current`）Session の行は、プロセスが居なければ
-    ///    `Attention`。活動が `AwaitingInstruction` で、completion signal が `Pending` か `StopReceived` のときも
-    ///    `Attention`。それ以外は `Active`。
+    ///    `Attention`。活動が `AwaitingInstruction` で、completion signal が `Pending`、`SubmitReceived`、
+    ///    `StopReceived` のどれかのときも `Attention`。提出していても、応答を終えて指示を待っている
+    ///    Session は、Stop が届くまで完了せず、利用者の対応が要るからである。provider によらない。
+    ///    それ以外は `Active`。
     /// 5. それ以外は `Active`。Session を接続していない行と、Session を引き継がれた
     ///    （`NodeSessionUse::HandedOver`）行は、ここに当たる。
     pub(crate) fn classify(
@@ -522,7 +524,9 @@ impl WorkspaceNodeClassification {
                 (
                     _,
                     Some(AgentSessionActivity::AwaitingInstruction),
-                    NodeCompletionSignalState::Pending | NodeCompletionSignalState::StopReceived,
+                    NodeCompletionSignalState::Pending
+                    | NodeCompletionSignalState::SubmitReceived
+                    | NodeCompletionSignalState::StopReceived,
                 ) => C::Attention,
                 _ => C::Active,
             }

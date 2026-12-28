@@ -371,3 +371,30 @@ fn test_貼り付け_所有者の端末に渡し終了処理後は受け付け�
         [(owner.stable_key(), "first".into())]
     );
 }
+
+#[test]
+fn test_端末状態_版の取得を省略したgatewayでも記録がある世代だけその版を返す() {
+    use crate::domain::terminal_surface::{
+        entities::TerminalProgramStatuses, ProgramStatus, ProgramStatusRecordId,
+        ProgramStatusReport,
+    };
+    use crate::usecase::terminal_surface::test_helpers::FakePtyGateway;
+    // Given
+    let mut gateway = FakePtyGateway::new();
+    let mut statuses = TerminalProgramStatuses::new(2.into());
+    statuses.apply(ProgramStatusReport::Set {
+        record: ProgramStatusRecordId::root(),
+        status: ProgramStatus::Working,
+    });
+    gateway.statuses = Some(statuses);
+    let application = make_application(Arc::new(gateway));
+    // When
+    let current = application.program_statuses_version(2);
+    let missing = application.program_statuses_version(1);
+    // Then
+    assert_eq!(
+        current,
+        Some(application.program_statuses(2).unwrap().version())
+    );
+    assert_eq!(missing, None);
+}

@@ -86,6 +86,11 @@ pub fn insert_test_session_with_resizer(
     gateway.runtimes.lock().insert(
         runtime_generation,
         AttachedTerminalRuntime {
+            program_statuses: Arc::new(Mutex::new(
+                crate::domain::terminal_surface::entities::TerminalProgramStatuses::new(
+                    runtime_generation.into(),
+                ),
+            )),
             shell_observation: Default::default(),
             native_pty: NativePtyRuntime::from_parts(
                 Box::new(MockWriter(Arc::clone(&written))),

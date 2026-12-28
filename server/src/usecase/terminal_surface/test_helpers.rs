@@ -22,6 +22,7 @@ type ShutdownGate = (
 );
 
 pub struct FakePtyGateway {
+    pub(crate) statuses: Option<crate::domain::terminal_surface::entities::TerminalProgramStatuses>,
     pub shell_state: Option<crate::domain::terminal_surface::TerminalShellState>,
     pub checkpoint_keys: Mutex<Vec<String>>,
     pub list_summaries_calls: Mutex<usize>,
@@ -55,6 +56,7 @@ impl FakePtyGateway {
             writes: Mutex::new(Vec::new()),
             input_ingress: Mutex::new(TerminalSurfaceInputIngressRegistry::default()),
             surface: None,
+            statuses: None,
             snapshot_unavailable: Mutex::new(false),
             additional_surfaces: Vec::new(),
             snapshot_gate: Mutex::new(None),
@@ -125,6 +127,16 @@ impl TerminalSurfaceRepository for FakePtyGateway {
 }
 
 impl TerminalSurfaceGateway for FakePtyGateway {
+    fn program_statuses(
+        &self,
+        generation: u64,
+    ) -> Option<crate::domain::terminal_surface::entities::TerminalProgramStatuses> {
+        self.statuses
+            .as_ref()
+            .filter(|statuses| statuses.runtime_generation().value() == generation)
+            .cloned()
+    }
+
     fn shell_state(&self, _: u64) -> Option<crate::domain::terminal_surface::TerminalShellState> {
         self.shell_state.clone()
     }

@@ -8,16 +8,18 @@ use crate::domain::agent_session::aggregates::{
     AgentSessionInitialInstructionOutcome, AgentSessionLifecycleEvent, AgentSessionMutationOutcome,
     AgentSessionOpenFailure, AgentSessionOpenOutcome, AgentSessionOpeningTrial,
     AgentSessionOpenings, AgentSessionProcessExitOutcome, AgentSessionRecoveryResult,
-    AgentSessionWithheldExit, ManagedPtyPresence,
+    AgentSessionWithheldExit, ManagedPtyPresence, ReflectedProgramStatuses,
 };
 use crate::domain::agent_session::repository::{
     AgentSessionRepository, AgentSessionRepositoryError, VersionedAgentSession,
 };
 use crate::domain::agent_session::services::{AgentSessionSendThreadError, AgentSessionService};
-use crate::domain::agent_session::AgentSessionActivity;
+use crate::domain::agent_session::{AgentSessionActivity, SessionActivityRecording};
 use crate::domain::comment::ThreadRepository;
 use crate::domain::provider_lifecycle::ProviderKind;
 use crate::domain::provider_lifecycle::ScopedProviderLifecycleEvent;
+use crate::domain::terminal_surface::entities::TerminalProgramStatuses;
+use crate::domain::workflow::ReceivedProviderStop;
 use crate::domain::workspace_tree::WorkspaceIdentity;
 use crate::usecase::workspace_state::session_tabs::SessionTabsUsecase;
 
@@ -60,6 +62,18 @@ pub struct AgentSessionActivityObservation {
     pub(crate) worktree_path: String,
 }
 
+pub(crate) struct ProgramStatusSession {
+    pub(crate) workspace: WorkspaceIdentity,
+    pub(crate) worktree_path: String,
+    pub(crate) provider: ProviderKind,
+}
+
+#[derive(Default)]
+struct ProgramStatusObservation {
+    session: Option<Arc<ProgramStatusSession>>,
+    reflected: ReflectedProgramStatuses,
+}
+
 /// Session の操作に必要な取得、排他、ドメイン処理を調整する。
 pub struct AgentSessionUsecase {
     repository: Arc<dyn AgentSessionRepository>,
@@ -68,6 +82,9 @@ pub struct AgentSessionUsecase {
     service: AgentSessionService,
     session_tabs: SessionTabsUsecase,
     openings: Arc<parking_lot::Mutex<AgentSessionOpenings<AgentSessionLifecycleUsecaseError>>>,
+    /// SessionConnections::inherit は同じ定義と作業場所への引き継ぎだけを許す。
+    /// 記録先の NodeExecution は変わるので保持しない。
+    program_statuses: parking_lot::Mutex<HashMap<String, ProgramStatusObservation>>,
 }
 
 impl AgentSessionUsecase {
@@ -85,6 +102,7 @@ impl AgentSessionUsecase {
             service,
             session_tabs,
             openings: Arc::default(),
+            program_statuses: parking_lot::Mutex::default(),
         }
     }
 
@@ -359,6 +377,17 @@ impl AgentSessionUsecase {
             .await
             .map_err(map_repository_error)?
             .ok_or(AgentSessionUsecaseError::NotFound)?;
+        self.record_activity(recording, activity, caller_request_id)
+            .await
+    }
+
+    /// 読んだ `recording` に、活動 `activity` の観測を受け付けさせ、受け付けた観測を保存する。
+    async fn record_activity(
+        &self,
+        recording: SessionActivityRecording,
+        activity: AgentSessionActivity,
+        caller_request_id: &str,
+    ) -> Result<AgentSessionActivityObservation, AgentSessionUsecaseError> {
         let worktree_path = recording.workspace().as_str().to_string();
         let outcome = match recording.observe(activity) {
             Some(observation) => {
@@ -374,6 +403,114 @@ impl AgentSessionUsecase {
             outcome,
             worktree_path,
         })
+    }
+
+    pub(crate) async fn program_status_session(
+        &self,
+        id: &str,
+    ) -> Result<Option<Arc<ProgramStatusSession>>, AgentSessionUsecaseError> {
+        if let Some(session) = self
+            .program_statuses
+            .lock()
+            .get(id)
+            .and_then(|entry| entry.session.clone())
+        {
+            return Ok(Some(session));
+        }
+        Ok(self.find(id).await?.map(|stored| {
+            let session = stored.session();
+            Arc::new(ProgramStatusSession {
+                workspace: session.workspace().clone(),
+                worktree_path: session.worktree_path().to_owned(),
+                provider: session.provider(),
+            })
+        }))
+    }
+
+    /// AgentSession `agent_session_id` の Terminal の記録の版 `version` が、まだ反映し終えていない版か
+    /// （`ReflectedProgramStatuses::awaits`）。保存した値は読まない。Session の操作の排他も取らない。
+    pub(crate) fn awaits_program_statuses(
+        &self,
+        agent_session_id: &str,
+        version: crate::domain::terminal_surface::TerminalProgramStatusesVersion,
+    ) -> bool {
+        self.program_statuses
+            .lock()
+            .get(agent_session_id)
+            .map(|entry| entry.reflected)
+            .unwrap_or_default()
+            .awaits(version)
+    }
+
+    /// AgentSession `agent_session_id` の Terminal で、provider が知らせている
+    /// 状態の記録 `statuses` を、活動に反映する。呼び出し元が、その Session の操作の排他を取っていること。
+    /// `session` は [`Self::program_status_session`] から取得する。
+    ///
+    /// 反映するかと、記録する活動は、`ReflectedProgramStatuses::reflect` が決める。その AgentSession の
+    /// 反映し終えた版の複製に `reflect` を行う。
+    /// 活動が返らなかったときは、保存した値を読まず、持っている値を複製に替えて、None を返す。
+    /// 活動が返ったときは、その活動を [`Self::observe_activity`] と同じ手順で記録し終えてから、持っている
+    /// 値を複製に替えて、記録の結果を返す。
+    /// 活動を記録する先の AgentSession が無ければ、何も変えずに None を返す。
+    /// 活動の記録に失敗したときは、複製を捨てて失敗を返す。次に呼ぶと、同じ記録をもう一度反映する。
+    pub(crate) async fn observe_program_statuses(
+        &self,
+        agent_session_id: &str,
+        session: Arc<ProgramStatusSession>,
+        statuses: &TerminalProgramStatuses,
+        caller_request_id: &str,
+    ) -> Result<Option<AgentSessionActivityObservation>, AgentSessionUsecaseError> {
+        let current = self
+            .program_statuses
+            .lock()
+            .get(agent_session_id)
+            .map(|entry| entry.reflected)
+            .unwrap_or_default();
+        let mut reflected = current;
+        let observation = match reflected.reflect(session.provider, statuses) {
+            Some(activity) => {
+                let Some(recording) = self
+                    .repository
+                    .find_for_activity(agent_session_id)
+                    .await
+                    .map_err(map_repository_error)?
+                else {
+                    return Ok(None);
+                };
+                Some(
+                    self.record_activity(recording, activity, caller_request_id)
+                        .await?,
+                )
+            }
+            None => None,
+        };
+        if reflected != current {
+            self.program_statuses.lock().insert(
+                agent_session_id.to_string(),
+                ProgramStatusObservation {
+                    session: Some(session),
+                    reflected,
+                },
+            );
+        }
+        Ok(observation)
+    }
+
+    /// AgentSession が Stop `stop` を受領したことを、その AgentSession の反映し終えた Terminal の記録の版に
+    /// 伝える（`ReflectedProgramStatuses::stop_received`）。`statuses_before_stop` には、Stop を記録する前に
+    /// 読んだ記録を渡す。
+    /// 呼び出し元が、その Session の操作の排他を取っていること。
+    pub(crate) fn stop_received_after_program_statuses(
+        &self,
+        stop: &ReceivedProviderStop,
+        statuses_before_stop: &TerminalProgramStatuses,
+    ) {
+        self.program_statuses
+            .lock()
+            .entry(stop.agent_session_id().to_string())
+            .or_default()
+            .reflected
+            .stop_received(stop, statuses_before_stop);
     }
 
     pub(crate) async fn stop_for_terminal_execution_tree_node(
@@ -411,8 +548,8 @@ impl AgentSessionUsecase {
         Ok(outcome)
     }
 
-    /// Archive 済みの Session を削除し、その Session のタブを閉じる。Session を使える状態にする試みの記録も
-    /// 消す（`AgentSessionOpenings::forget`）。
+    /// Archive 済みの Session を削除し、その Session のタブを閉じる。Session を使える状態にする試みの記録
+    /// （`AgentSessionOpenings::forget`）と、活動に反映し終えた Terminal の記録の版も消す。
     pub async fn delete(
         &self,
         agent_session_id: &str,
@@ -429,12 +566,14 @@ impl AgentSessionUsecase {
             .await
             .map_err(map_repository_error)?;
         self.openings.lock().forget(agent_session_id);
+        self.program_statuses.lock().remove(agent_session_id);
         self.close_removed_session_tab(&removed).await;
         Ok(())
     }
 
     /// 会話を始めずに process が無くなった Session を削除し、その Session のタブを閉じる。Session を使える
-    /// 状態にする試みの記録も消す（`AgentSessionOpenings::forget`）。
+    /// 状態にする試みの記録（`AgentSessionOpenings::forget`）と、活動に反映し終えた Terminal の記録の版も
+    /// 消す。
     pub async fn garbage_collect(
         &self,
         agent_session_id: &str,
@@ -452,6 +591,7 @@ impl AgentSessionUsecase {
             .await
             .map_err(map_repository_error)?;
         self.openings.lock().forget(agent_session_id);
+        self.program_statuses.lock().remove(agent_session_id);
         self.close_removed_session_tab(&removed).await;
         Ok(())
     }

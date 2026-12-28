@@ -1363,6 +1363,208 @@ async fn run_issue_1700_stopとworkingを何度往復してもrunning_nodeの分
 }
 
 #[test]
+fn test_会話の活動_codexがエラーで応答を終えると提出前のnodeがattentionになる() {
+    agent_tui_fixture::run_provider_test(
+        run_会話の活動_codexがエラーで応答を終えると提出前のnodeがattentionになる(),
+    );
+}
+
+async fn run_会話の活動_codexがエラーで応答を終えると提出前のnodeがattentionになる() {
+    // Given
+    let root = agent_tui_fixture::provider_test_root();
+    let worktree = root.path().join("codex-error-turn");
+    std::fs::create_dir_all(&worktree).unwrap();
+    let worktree = worktree.to_string_lossy().into_owned();
+    let host = host(root.path(), 8);
+    let execution_id = host
+        .start_auto_workflow(&worktree, AcceptanceProvider::Codex)
+        .await
+        .unwrap();
+    let running = wait_for_attached_nodes(&host, &execution_id, 1).await;
+    let node = running.node_executions[0].clone();
+    let terminal_owner = owner(&worktree, node.agent_session_id.as_deref().unwrap());
+    let mut terminal = host
+        .terminal()
+        .subscribe(
+            "issue-1726-codex-error-turn".to_string(),
+            terminal_owner.clone(),
+        )
+        .await
+        .unwrap();
+    receive_until(&mut terminal, "releash-fixture-input-complete-0").await;
+    associate_provider_session(
+        &host,
+        &mut terminal,
+        &terminal_owner,
+        "provider-issue-1726-codex-error-turn",
+    )
+    .await;
+    host.terminal()
+        .write(
+            terminal_owner.clone(),
+            "\x1b]7501;state=working:app=codex\x1b\\\r",
+        )
+        .unwrap();
+    receive_until(&mut terminal, "releash-fixture-input-complete-2").await;
+    wait_until(
+        Duration::from_secs(10),
+        "node status Active after Codex reported working",
+        async || host.workspace_node_status(&node.id).await.unwrap(),
+        |status| *status == Some(AcceptanceWorkspaceNodeStatus::Active),
+    )
+    .await;
+    assert_eq!(
+        host.workspace_node_status(&node.id).await.unwrap(),
+        Some(AcceptanceWorkspaceNodeStatus::Active)
+    );
+
+    // When — Codex は、エラーで応答を終えると Stop hook を出さず、端末に OSC 7501 の error を出す
+    host.terminal()
+        .write(
+            terminal_owner.clone(),
+            "\x1b]7501;state=error:app=codex\x1b\\\r",
+        )
+        .unwrap();
+    receive_until_all(
+        &mut terminal,
+        &[
+            "\x1b]7501;state=error:app=codex\x1b\\",
+            "releash-fixture-input-complete-3",
+        ],
+    )
+    .await;
+
+    // Then
+    wait_until(
+        Duration::from_secs(10),
+        "node status Attention after Codex reported an error turn",
+        async || host.workspace_node_status(&node.id).await.unwrap(),
+        |status| *status == Some(AcceptanceWorkspaceNodeStatus::Attention),
+    )
+    .await;
+
+    host.shutdown().await.unwrap();
+}
+
+#[test]
+fn test_会話の活動_端末を購読していない提出済みの会話がエラーで黄になり完了しない() {
+    agent_tui_fixture::run_provider_test(async {
+        // Given
+        let root = agent_tui_fixture::provider_test_root();
+        let worktree = root.path().join("codex-submitted");
+        std::fs::create_dir_all(&worktree).unwrap();
+        let worktree = worktree.to_string_lossy().into_owned();
+        let host = host(root.path(), 8);
+        let execution_id = host
+            .start_auto_workflow(&worktree, AcceptanceProvider::Codex)
+            .await
+            .unwrap();
+        let running = wait_for_attached_nodes(&host, &execution_id, 1).await;
+        let node = &running.node_executions[0];
+        let terminal_owner = owner(&worktree, node.agent_session_id.as_deref().unwrap());
+        let mut terminal = host
+            .terminal()
+            .subscribe("submitted".into(), terminal_owner.clone())
+            .await
+            .unwrap();
+        receive_until(&mut terminal, "releash-fixture-input-complete-0").await;
+        associate_provider_session(&host, &mut terminal, &terminal_owner, "provider-submitted")
+            .await;
+        drop(terminal);
+        host.terminal()
+            .write(
+                terminal_owner.clone(),
+                "\x1b]7501;state=working:app=codex\x1b\\\r",
+            )
+            .unwrap();
+        wait_until(
+            Duration::from_secs(10),
+            "working without terminal subscription",
+            async || host.workspace_node_status(&node.id).await.unwrap(),
+            |status| *status == Some(AcceptanceWorkspaceNodeStatus::Active),
+        )
+        .await;
+        host.submit(&node.id).await.unwrap();
+        assert_eq!(
+            host.workspace_node_status(&node.id).await.unwrap(),
+            Some(AcceptanceWorkspaceNodeStatus::Active)
+        );
+
+        // When
+        host.terminal()
+            .write(terminal_owner, "\x1b]7501;state=error:app=codex\x1b\\\r")
+            .unwrap();
+
+        // Then
+        wait_until(
+            Duration::from_secs(10),
+            "submitted node awaiting instruction",
+            async || host.workspace_node_status(&node.id).await.unwrap(),
+            |status| *status == Some(AcceptanceWorkspaceNodeStatus::Attention),
+        )
+        .await;
+        let execution = host.execution(&execution_id).await.unwrap().unwrap();
+        let submitted = &execution.node_executions[0];
+        assert!(submitted.submit_received);
+        assert!(!submitted.stop_received);
+        assert_eq!(submitted.status, AcceptanceNodeExecutionStatus::Running);
+        host.shutdown().await.unwrap();
+    });
+}
+
+#[test]
+fn test_会話の活動_単独の会話が完了を知らせた直後に終了しても緑になる() {
+    agent_tui_fixture::run_provider_test(async {
+        // Given
+        let root = agent_tui_fixture::provider_test_root();
+        let worktree = root.path().join("codex-done");
+        std::fs::create_dir_all(&worktree).unwrap();
+        let worktree = worktree.to_string_lossy().into_owned();
+        let host = host(root.path(), 3);
+        let id = host
+            .launch_manual_agent_session(&worktree, AcceptanceProvider::Codex, "standalone-done")
+            .await
+            .unwrap();
+        let owner = owner(&worktree, &id);
+        let mut terminal = host
+            .terminal()
+            .subscribe("done".into(), owner.clone())
+            .await
+            .unwrap();
+        receive_until(&mut terminal, "codex-workflow-fixture 日本語").await;
+        associate_provider_session(&host, &mut terminal, &owner, "provider-done").await;
+        host.terminal()
+            .write(owner.clone(), "\x1b]7501;state=working:app=codex\x1b\\\r")
+            .unwrap();
+        wait_until(
+            Duration::from_secs(10),
+            "standalone working",
+            async || host.workspace_node_status(&id).await.unwrap(),
+            |status| *status == Some(AcceptanceWorkspaceNodeStatus::Active),
+        )
+        .await;
+        // When
+        host.terminal()
+            .write(owner, "\x1b]7501;state=done:app=codex\x1b\\\r")
+            .unwrap();
+        // Then
+        wait_until(
+            Duration::from_secs(10),
+            "standalone idle after exit",
+            async || {
+                (
+                    host.active_provider_process_count(),
+                    host.workspace_node_status(&id).await.unwrap(),
+                )
+            },
+            |state| *state == (0, Some(AcceptanceWorkspaceNodeStatus::Idle)),
+        )
+        .await;
+        host.shutdown().await.unwrap();
+    });
+}
+
+#[test]
 fn test_issue_1700_waiting_approval_nodeはworkingとstopの両方でattentionを維持する() {
     agent_tui_fixture::run_provider_test(
         run_issue_1700_waiting_approval_nodeはworkingとstopの両方でattentionを維持する(),

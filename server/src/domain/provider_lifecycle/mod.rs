@@ -18,7 +18,7 @@ pub(crate) use repository::{
     VersionedProviderHookHealth,
 };
 pub(crate) use value_objects::{
-    ArmedProviderLifecycle, IssuedProviderLifecycleCredential, ProviderKind,
+    ActivitySource, ArmedProviderLifecycle, IssuedProviderLifecycleCredential, ProviderKind,
     ProviderLifecycleCapabilityHash, ProviderLifecycleEvent, ProviderLifecycleIngressResult,
     ProviderLifecycleOutcome, ProviderLifecycleRejection, ProviderLifecycleScope,
     ProviderLifecycleSignal, ProviderLifecycleSignalKind, ProviderLifecycleSlotId,

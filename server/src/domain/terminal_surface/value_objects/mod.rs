@@ -1,3 +1,4 @@
+mod program_status;
 pub(crate) mod terminal_process_launch;
 
 pub(crate) mod terminal_process_state;
@@ -6,6 +7,10 @@ pub(crate) mod terminal_surface_checkpoint;
 pub(crate) mod terminal_surface_owner;
 mod terminal_surface_startup_command;
 
+pub use program_status::{
+    InvalidProgramStatusRecordId, ProgramStatus, ProgramStatusRecordId, ProgramStatusReport,
+    TerminalProgramStatusesVersion,
+};
 pub use terminal_process_launch::TerminalProcessLaunch;
 pub use terminal_process_state::TerminalProcessState;
 pub use terminal_runtime_generation::TerminalRuntimeGeneration;

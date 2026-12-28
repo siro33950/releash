@@ -488,43 +488,40 @@ async fn test_provider停止_永続化後の処理が同じsessionの操作lock�
             &self,
             command: providers::ProviderExecutionTreeStopCommand,
             events: Vec<providers::ScopedProviderLifecycleEvent>,
-        ) -> Result<
-            std::pin::Pin<
-                Box<
-                    dyn std::future::Future<
-                            Output = Result<(), providers::ProviderLifecycleIngressUsecaseError>,
-                        > + Send,
-                >,
-            >,
-            providers::ProviderLifecycleIngressUsecaseError,
-        > {
+        ) -> Result<providers::ProviderStopCommit, providers::ProviderLifecycleIngressUsecaseError>
+        {
             self.events.append(events).await.unwrap();
             let sessions = self.sessions.clone();
             let events = self.events.clone();
-            Ok(Box::pin(async move {
-                let _operation = sessions
-                    .lock_operation(&command.agent_session_id)
-                    .await
-                    .unwrap();
-                let session = sessions
-                    .find(&command.agent_session_id)
-                    .await
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(
-                    session.session().provider_session_id(),
-                    Some("provider-session")
-                );
-                let saved = events
-                    .load_scope(&ProviderLifecycleScope::new(&command.agent_session_id).unwrap())
-                    .await
-                    .unwrap();
-                assert!(saved.into_iter().any(|event| matches!(
-                    event.into_parts().1,
-                    providers::ProviderLifecycleEvent::StopObserved { .. }
-                )));
-                Ok(())
-            }))
+            Ok(providers::ProviderStopCommit {
+                received_stop: None,
+                follow_up: Box::pin(async move {
+                    let _operation = sessions
+                        .lock_operation(&command.agent_session_id)
+                        .await
+                        .unwrap();
+                    let session = sessions
+                        .find(&command.agent_session_id)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(
+                        session.session().provider_session_id(),
+                        Some("provider-session")
+                    );
+                    let saved = events
+                        .load_scope(
+                            &ProviderLifecycleScope::new(&command.agent_session_id).unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    assert!(saved.into_iter().any(|event| matches!(
+                        event.into_parts().1,
+                        providers::ProviderLifecycleEvent::StopObserved { .. }
+                    )));
+                    Ok(())
+                }),
+            })
         }
     }
 

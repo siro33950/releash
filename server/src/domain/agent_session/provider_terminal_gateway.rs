@@ -1,5 +1,6 @@
 use crate::domain::agent_session::aggregates::ManagedPtyPresence;
 use crate::domain::agent_session::PreparedProviderLaunch;
+use crate::domain::terminal_surface::entities::TerminalProgramStatuses;
 use crate::domain::terminal_surface::TerminalSurfaceOwner;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,6 +92,33 @@ pub(crate) trait ProviderAgentTerminalObservationGateway: Send + Sync {
 
     /// owner の surface summary が保持する exit_code。surface 不在・実行中は None。
     fn session_exit_code(&self, owner: &TerminalSurfaceOwner) -> Option<i32>;
+
+    /// `owner` の Terminal で、いまの世代のプロセスが知らせた状態の記録を返す。
+    ///
+    /// 読んでも、記録は変わらない。記録が変わらない間は、何度読んでも同じ版
+    /// （`TerminalProgramStatuses::version`）の記録を返す。
+    /// 返す記録は、呼んだ時点の Terminal のいまの世代のプロセスのものである。前の世代のプロセスの記録は
+    /// 返さない。プロセスが 1 件も知らせていないときは、1 回も変わっていない空の記録を返す。
+    /// プロセスが終わっていても、Terminal が在る間は、そのプロセスが最後に知らせた記録を返す。
+    /// プロセスが状態を知らせた直後に終わっても、その状態を読めるようにするためである。
+    /// Terminal が無いときは、None を返す。
+    fn current_program_statuses(
+        &self,
+        owner: &TerminalSurfaceOwner,
+    ) -> Option<TerminalProgramStatuses>;
+
+    /// `owner` の Terminal で、いまの世代のプロセスが知らせた状態の記録の版を返す。
+    ///
+    /// [`Self::current_program_statuses`] が同じ時点で返す記録の版（`TerminalProgramStatuses::version`）と
+    /// 同じ値を返す。None を返す条件も同じである。
+    /// 実装は、記録の本体を複製しない。記録を活動に反映するかを、記録を読む前に確かめるために使う。
+    fn current_program_statuses_version(
+        &self,
+        owner: &TerminalSurfaceOwner,
+    ) -> Option<crate::domain::terminal_surface::TerminalProgramStatusesVersion>;
+
+    /// Terminal すべての owner を返す。プロセスが終わっている Terminal も含める。
+    fn terminal_owners(&self) -> Vec<TerminalSurfaceOwner>;
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 use super::{
     ProviderKind, ProviderLifecycleInputError, ProviderLifecycleScope, ProviderLifecycleSignal,
 };
+use crate::domain::agent_session::AgentSessionActivity;
 
 /// provider の通知を、Session に反映するかで分けたもの。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11,6 +12,8 @@ pub enum ProviderPayloadInterpretation {
     Subagent,
     /// 会話の記録への参照を持たない、Codex の開始通知。Session に反映しない。
     SessionStartWithoutTranscript,
+    /// 活動を hook の通知から決めない provider の、活動を表す通知。Session に反映しない。
+    HookActivityNotUsed,
 }
 
 impl ProviderPayloadInterpretation {
@@ -41,6 +44,36 @@ impl ProviderPayloadInterpretation {
             Err(error) => Err(error),
         }
     }
+
+    /// 活動を表す通知（利用者の入力、tool の実行の前後、承認の要求）を Session に反映するかを決める。
+    ///
+    /// `activity` は、通知が表す活動である。
+    /// provider の活動の決め方（`ProviderKind::activity_source`）が `HookNotification` のときは、
+    /// 活動の signal を [`ProviderLifecycleSignal::activity_observed`] で作り、`Signal` で返す。
+    /// signal を作れないときは、その失敗を返す。
+    /// `ProgramStatus` のときは、signal を作らず、`HookActivityNotUsed` を返す。通知は失敗にしない。
+    /// その provider の通知は、どの活動を表していても、Session の活動を変えない。
+    pub fn activity(
+        binding_id: impl Into<String>,
+        provider: ProviderKind,
+        scope: ProviderLifecycleScope,
+        provider_session_id: impl Into<String>,
+        transcript_ref: Option<&str>,
+        activity: AgentSessionActivity,
+    ) -> Result<Self, ProviderLifecycleInputError> {
+        match provider.activity_source() {
+            super::ActivitySource::HookNotification => ProviderLifecycleSignal::activity_observed(
+                binding_id,
+                provider,
+                scope,
+                provider_session_id,
+                transcript_ref,
+                activity,
+            )
+            .map(Self::Signal),
+            super::ActivitySource::ProgramStatus => Ok(Self::HookActivityNotUsed),
+        }
+    }
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderPayloadError {
@@ -68,7 +101,8 @@ impl From<ProviderLifecycleInputError> for ProviderPayloadError {
 /// provider が送った通知の本文を、domain の解釈に変える。
 pub trait ProviderPayloadInterpreter: Send + Sync {
     /// 通知の本文 `payload` を解釈する。開始通知の解釈は
-    /// [`ProviderPayloadInterpretation::session_start`] で作る。
+    /// [`ProviderPayloadInterpretation::session_start`] で、活動を表す通知の解釈は
+    /// [`ProviderPayloadInterpretation::activity`] で作る。
     fn interpret(
         &self,
         provider: ProviderKind,

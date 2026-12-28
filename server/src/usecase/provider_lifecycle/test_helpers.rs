@@ -32,12 +32,58 @@ impl Default for RecordingChangeNotifier {
 use crate::domain::agent_session::{
     AcceptedActivityObservation, AgentSessionActivity, SessionActivityRecording,
 };
-pub(super) struct MemoryAgentSessions {
-    pub(super) activity: Mutex<Option<AgentSessionActivity>>,
+#[derive(Default)]
+pub(super) struct SessionReads {
+    remaining_save_failures: usize,
+    other_session: Option<VersionedAgentSession>,
+    pub(super) activity_gate: Option<Arc<tokio::sync::Notify>>,
+    pub(super) calls: Vec<(&'static str, String)>,
+    pub(super) errors: std::collections::HashMap<String, AgentSessionRepositoryError>,
+}
+
+pub(crate) struct MemoryAgentSessions {
+    pub(super) reads: Mutex<SessionReads>,
+    pub(crate) activity: Mutex<Option<AgentSessionActivity>>,
     pub(super) stored: Mutex<VersionedAgentSession>,
     pub(super) fail_save: bool,
     pub(super) fail_activity_save: bool,
     pub(super) save_observed: Option<Arc<tokio::sync::Notify>>,
+}
+
+impl MemoryAgentSessions {
+    pub(crate) fn add_waiting_session(&self, id: &str, fail_first_read: bool) {
+        let mut reads = self.reads.lock().unwrap();
+        let session = AgentSession::create(
+            id,
+            WorkspaceIdentity::new("/repo"),
+            "/repo/worktree",
+            ProviderKind::Codex,
+            Default::default(),
+            crate::usecase::agent_session::test_helpers::session_location(id),
+        )
+        .unwrap();
+        reads.other_session = Some(VersionedAgentSession::restored(session, 1));
+        if fail_first_read {
+            reads
+                .errors
+                .insert(id.to_owned(), AgentSessionRepositoryError::Unavailable);
+        }
+    }
+
+    pub(crate) fn reads_for(&self, id: &str) -> usize {
+        self.reads
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .filter(|(_, session)| session == id)
+            .count()
+    }
+
+    pub(crate) fn fail_next_activity_saves(&self, count: usize) -> Arc<tokio::sync::Notify> {
+        self.reads.lock().unwrap().remaining_save_failures = count;
+        self.save_observed.clone().unwrap()
+    }
 }
 
 #[async_trait::async_trait]
@@ -63,6 +109,18 @@ impl AgentSessionRepository for MemoryAgentSessions {
         &self,
         session_id: &str,
     ) -> Result<Option<VersionedAgentSession>, AgentSessionRepositoryError> {
+        let mut reads = self.reads.lock().unwrap();
+        reads.calls.push(("find", session_id.to_owned()));
+        if let Some(error) = reads.errors.remove(session_id) {
+            return Err(error);
+        }
+        if let Some(other) = reads
+            .other_session
+            .as_ref()
+            .filter(|s| s.session().id() == session_id)
+        {
+            return Ok(Some(other.clone()));
+        }
         let stored = self.stored.lock().unwrap();
         Ok((stored.session().id() == session_id).then(|| stored.clone()))
     }
@@ -90,7 +148,16 @@ impl AgentSessionRepository for MemoryAgentSessions {
         &self,
         id: &str,
     ) -> Result<Option<SessionActivityRecording>, AgentSessionRepositoryError> {
-        let Some(stored) = self.find(id).await? else {
+        let gate = {
+            let mut reads = self.reads.lock().unwrap();
+            reads.calls.push(("find_for_activity", id.to_owned()));
+            reads.activity_gate.take()
+        };
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
+        let stored = self.stored.lock().unwrap();
+        if stored.session().id() != id {
             return Ok(None);
         };
         let session = stored.session();
@@ -112,6 +179,12 @@ impl AgentSessionRepository for MemoryAgentSessions {
         observation: AcceptedActivityObservation,
         _caller_request_id: &str,
     ) -> Result<(), AgentSessionRepositoryError> {
+        let mut reads = self.reads.lock().unwrap();
+        if reads.remaining_save_failures > 0 {
+            reads.remaining_save_failures -= 1;
+            return Err(AgentSessionRepositoryError::Unavailable);
+        }
+        drop(reads);
         if self.fail_activity_save || self.fail_save {
             return Err(AgentSessionRepositoryError::Unavailable);
         }
@@ -148,7 +221,11 @@ impl ProviderSessionStartTransaction for MemoryAgentSessions {
 
 #[derive(Default)]
 pub(super) struct MemoryWorkflowStops {
-    pub(super) follow_up: Mutex<Option<super::ProviderStopFollowUp>>,
+    session: Option<Arc<MemoryAgentSessions>>,
+    missing_tree: bool,
+    pub(super) after_commit: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    pub(super) follow_up: Mutex<Option<super::ingress::ProviderStopFollowUp>>,
+    pub(super) accepted_paths: Mutex<Vec<String>>,
     pub(super) operations: crate::usecase::worktree_operation::WorktreeOperations,
     pub(super) commits: Mutex<
         Vec<(
@@ -167,26 +244,43 @@ impl ProviderExecutionTreeStopTransaction for MemoryWorkflowStops {
         crate::usecase::worktree_operation::WorktreeMutationGuard,
         super::ProviderLifecycleIngressUsecaseError,
     > {
-        self.operations
+        let guard = self
+            .operations
             .mutate(path)
-            .map_err(|_| super::ProviderLifecycleIngressUsecaseError::Conflict)
+            .map_err(|_| super::ProviderLifecycleIngressUsecaseError::Conflict)?;
+        self.accepted_paths.lock().unwrap().push(path.to_owned());
+        Ok(guard)
     }
 
     async fn commit_provider_stop(
         &self,
         command: ProviderExecutionTreeStopCommand,
         lifecycle_events: Vec<ScopedProviderLifecycleEvent>,
-    ) -> Result<super::ProviderStopFollowUp, super::ProviderLifecycleIngressUsecaseError> {
+    ) -> Result<super::ProviderStopCommit, super::ProviderLifecycleIngressUsecaseError> {
+        let received_stop = (!self.missing_tree).then(|| {
+            if let Some(session) = &self.session {
+                *session.activity.lock().unwrap() = Some(AgentSessionActivity::AwaitingInstruction);
+            }
+            crate::domain::workflow::ReceivedProviderStop::for_test(
+                command.agent_session_id.clone(),
+            )
+        });
         self.commits
             .lock()
             .unwrap()
             .push((command, lifecycle_events));
-        Ok(self
-            .follow_up
-            .lock()
-            .unwrap()
-            .take()
-            .unwrap_or_else(|| Box::pin(async { Ok(()) })))
+        if let Some(after_commit) = self.after_commit.lock().unwrap().take() {
+            after_commit();
+        }
+        Ok(super::ProviderStopCommit {
+            received_stop,
+            follow_up: self
+                .follow_up
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap_or_else(|| Box::pin(async { Ok(()) })),
+        })
     }
 }
 
@@ -257,5 +351,230 @@ impl ProviderHookHealthRepository for MemoryHookHealth {
             .unwrap()
             .insert(saved.health().provider(), saved.clone());
         Ok(saved)
+    }
+}
+
+pub(super) struct PayloadInterpreter {
+    pub(super) calls: Mutex<Vec<(ProviderKind, String, ProviderLifecycleScope, Vec<u8>)>>,
+    pub(super) result: Result<
+        crate::domain::provider_lifecycle::ProviderPayloadInterpretation,
+        crate::domain::provider_lifecycle::ProviderPayloadError,
+    >,
+}
+impl crate::domain::provider_lifecycle::ProviderPayloadInterpreter for PayloadInterpreter {
+    fn interpret(
+        &self,
+        provider: crate::domain::provider_lifecycle::ProviderKind,
+        binding_id: &str,
+        scope: crate::domain::provider_lifecycle::ProviderLifecycleScope,
+        payload: &[u8],
+    ) -> Result<
+        crate::domain::provider_lifecycle::ProviderPayloadInterpretation,
+        crate::domain::provider_lifecycle::ProviderPayloadError,
+    > {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((provider, binding_id.into(), scope, payload.to_vec()));
+        self.result.clone()
+    }
+}
+
+pub(crate) fn program_status_fixture(
+    terminal: Arc<dyn crate::domain::agent_session::ProviderAgentTerminalObservationGateway>,
+    fail_activity_save: bool,
+) -> (
+    Arc<super::ProviderProgramStatusUsecase>,
+    Arc<MemoryAgentSessions>,
+    Arc<super::ProviderLifecycleIngressUsecase>,
+) {
+    let (status, repository, ingress, _) =
+        program_status_fixture_with_tree(terminal, ProviderKind::Codex, fail_activity_save, false);
+    (status, repository, ingress)
+}
+
+pub(super) fn program_status_fixture_with_tree(
+    terminal: Arc<dyn crate::domain::agent_session::ProviderAgentTerminalObservationGateway>,
+    provider: ProviderKind,
+    fail_activity_save: bool,
+    missing_tree: bool,
+) -> (
+    Arc<super::ProviderProgramStatusUsecase>,
+    Arc<MemoryAgentSessions>,
+    Arc<super::ProviderLifecycleIngressUsecase>,
+    Arc<MemoryWorkflowStops>,
+) {
+    use crate::domain::agent_session::services::AgentSessionService;
+    use crate::domain::workspace_tree::WorkspaceIdentity;
+    use crate::usecase::agent_session::test_helpers::{
+        session_location, FakeThreadRepository, RecordingTerminal, RecordingTerminalInput,
+    };
+    use crate::usecase::agent_session::AgentSessionUsecase;
+    use crate::usecase::test_helpers::{TestCredentials, TestIdentity};
+
+    let session = AgentSession::create(
+        "session",
+        WorkspaceIdentity::new("/repo"),
+        "/repo/worktree",
+        provider,
+        Default::default(),
+        session_location("session"),
+    )
+    .unwrap();
+    let repository = Arc::new(MemoryAgentSessions {
+        reads: Default::default(),
+        activity: Default::default(),
+        stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
+        fail_save: false,
+        fail_activity_save,
+        save_observed: Some(Arc::default()),
+    });
+    let stops = Arc::new(MemoryWorkflowStops {
+        session: Some(repository.clone()),
+        missing_tree,
+        ..Default::default()
+    });
+    let ingress = super::ProviderLifecycleIngressUsecase::new(
+        Arc::new(PayloadInterpreter {
+            calls: Mutex::default(),
+            result: Err(crate::domain::provider_lifecycle::ProviderPayloadError::InvalidPayload),
+        }),
+        Arc::new(TestIdentity),
+        Arc::new(super::ProviderLifecycleUsecase::new(
+            Arc::new(TestCredentials),
+            Arc::new(MemoryLifecycleEvents),
+        )),
+        Arc::new(AgentSessionUsecase::new(
+            repository.clone(),
+            Arc::new(FakeThreadRepository::default()),
+            AgentSessionService::new(
+                Arc::new(RecordingTerminal::default()),
+                Arc::new(RecordingTerminalInput::default()),
+            ),
+            crate::usecase::workspace_state::test_support::test_session_tabs(),
+        )),
+        Arc::new(super::ProviderHookHealthUsecase::new(Arc::new(
+            MemoryHookHealth::default(),
+        ))),
+        (repository.clone(), stops.clone()),
+        crate::test_support::state_subscription::test_subscriptions(),
+    )
+    .with_program_statuses(terminal.clone());
+    let ingress = Arc::new(ingress);
+    (
+        Arc::new(super::ProviderProgramStatusUsecase::new(
+            terminal,
+            ingress.clone(),
+            Arc::new(crate::common::retry::RetryLimiter::deterministic()),
+        )),
+        repository,
+        ingress,
+        stops,
+    )
+}
+
+use crate::domain::terminal_surface::entities::TerminalProgramStatuses;
+use crate::domain::terminal_surface::{ProgramStatus, ProgramStatusRecordId, ProgramStatusReport};
+use crate::domain::workspace_tree::WorkspaceIdentity;
+
+use crate::domain::agent_session::ProviderAgentTerminalObservationGateway;
+use crate::domain::terminal_surface::TerminalSurfaceOwner;
+
+#[derive(Default)]
+pub(crate) struct Terminal {
+    pub(super) records: std::collections::HashMap<TerminalSurfaceOwner, TerminalProgramStatuses>,
+    pub(super) version_reads: std::sync::atomic::AtomicUsize,
+    pub(super) status_reads: std::sync::atomic::AtomicUsize,
+    pub(super) owners: Vec<TerminalSurfaceOwner>,
+    pub(super) blocked: std::sync::atomic::AtomicBool,
+    pub(super) changed: std::sync::atomic::AtomicBool,
+}
+
+impl ProviderAgentTerminalObservationGateway for Terminal {
+    fn owner_for_runtime_generation(
+        &self,
+        _: &str,
+        generation: u64,
+    ) -> Option<TerminalSurfaceOwner> {
+        (generation == 2 && !self.changed.load(std::sync::atomic::Ordering::SeqCst))
+            .then(|| self.terminal_owners().remove(0))
+    }
+    fn exited_session_owners(&self) -> Vec<(u64, TerminalSurfaceOwner, Option<i32>)> {
+        vec![]
+    }
+    fn session_exit_code(&self, _: &TerminalSurfaceOwner) -> Option<i32> {
+        None
+    }
+    fn terminal_owners(&self) -> Vec<TerminalSurfaceOwner> {
+        if !self.owners.is_empty() {
+            return self.owners.clone();
+        }
+        vec![TerminalSurfaceOwner::session(WorkspaceIdentity::new("/repo"), "session").unwrap()]
+    }
+    fn current_program_statuses(
+        &self,
+        owner: &TerminalSurfaceOwner,
+    ) -> Option<TerminalProgramStatuses> {
+        self.status_reads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Some(self.read_statuses(owner, TerminalProgramStatuses::clone))
+    }
+    fn current_program_statuses_version(
+        &self,
+        owner: &TerminalSurfaceOwner,
+    ) -> Option<crate::domain::terminal_surface::TerminalProgramStatusesVersion> {
+        self.version_reads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Some(self.read_statuses(owner, TerminalProgramStatuses::version))
+    }
+}
+
+impl Terminal {
+    pub(crate) fn with_sessions(ids: &[&str]) -> Self {
+        Self {
+            owners: ids
+                .iter()
+                .map(|id| {
+                    TerminalSurfaceOwner::session(WorkspaceIdentity::new("/repo"), *id).unwrap()
+                })
+                .collect(),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn report_blocked(&self) {
+        self.blocked
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(crate) fn version_read_count(&self) -> usize {
+        self.version_reads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn read_statuses<T>(
+        &self,
+        owner: &TerminalSurfaceOwner,
+        read: impl FnOnce(&TerminalProgramStatuses) -> T,
+    ) -> T {
+        if let Some(statuses) = self.records.get(owner) {
+            return read(statuses);
+        }
+        let changed = self.changed.load(std::sync::atomic::Ordering::SeqCst);
+        let mut statuses = TerminalProgramStatuses::new(if changed { 3 } else { 2 }.into());
+        statuses.apply(ProgramStatusReport::Set {
+            record: ProgramStatusRecordId::root(),
+            status: if changed {
+                ProgramStatus::Blocked
+            } else {
+                ProgramStatus::Working
+            },
+        });
+        if self.blocked.load(std::sync::atomic::Ordering::SeqCst) {
+            statuses.apply(ProgramStatusReport::Set {
+                record: ProgramStatusRecordId::root(),
+                status: ProgramStatus::Blocked,
+            });
+        }
+        read(&statuses)
     }
 }

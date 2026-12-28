@@ -34,6 +34,7 @@ use releashd::test_support::integration::providers::ProviderLifecycleScope;
 use releashd::test_support::integration::providers::ProviderLifecycleSignal;
 use releashd::test_support::integration::providers::ProviderLifecycleSlotId;
 use releashd::test_support::integration::providers::ProviderLifecycleUsecase;
+use releashd::test_support::integration::providers::ProviderStopCommit;
 use releashd::test_support::integration::providers::ScopedProviderLifecycleEvent;
 
 use releashd::test_support::integration::platform::{ChildProcessEnvironment, CliSearchPath};
@@ -286,16 +287,11 @@ impl ProviderExecutionTreeStopTransaction for NoopProviderExecutionTreeStops {
         &self,
         _command: ProviderExecutionTreeStopCommand,
         _lifecycle_events: Vec<ScopedProviderLifecycleEvent>,
-    ) -> Result<
-        std::pin::Pin<
-            Box<
-                dyn std::future::Future<Output = Result<(), ProviderLifecycleIngressUsecaseError>>
-                    + Send,
-            >,
-        >,
-        ProviderLifecycleIngressUsecaseError,
-    > {
-        Ok(Box::pin(async { Ok(()) }))
+    ) -> Result<ProviderStopCommit, ProviderLifecycleIngressUsecaseError> {
+        Ok(ProviderStopCommit {
+            received_stop: None,
+            follow_up: Box::pin(async { Ok(()) }),
+        })
     }
 }
 

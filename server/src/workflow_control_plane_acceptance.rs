@@ -826,9 +826,10 @@ launch_retention: crate::adaptor::controller::agent_session_launch_retention::ru
         let terminal_events = terminal.application().subscribe_events();
         let exit_observer_cancellation = terminal_events.cancellation.clone();
         let exit_observer = tokio::spawn(
-			crate::adaptor::controller::agent_session_exit_observer::run_agent_session_exit_observer(
+			crate::adaptor::controller::agent_session_terminal_observer::run_agent_session_terminal_observer(
 				terminal_events,
 				composition.exit.clone(),
+            composition.program_status.clone(),
 			),
 		);
 
