@@ -379,8 +379,7 @@ impl ProviderLifecycleIngressUsecase {
     ///    （`AgentSessionUsecase::awaits_program_statuses` が false）、ここで終える。記録の本体も、保存した
     ///    値も読まず、Session の操作の排他も待たない。活動に反映する記録が無い Session の操作が、ほかの
     ///    Session の反映を待たせないためである。
-    /// 2. AgentSession を読む（`AgentSessionUsecase::find`）。記録先、作業場所、provider を決める規則は、
-    ///    AgentSession を読むときに domain が当てる。
+    /// 2. 初回に AgentSession から読んだ作業場所と provider を使う。活動の記録先は手順 6 で読み直す。
     /// 3. その workspace と worktree の path の変更を受け付ける。受け付けは待たない。worktree を削除して
     ///    いる間は、失敗を返す。Session の操作の排他を待つ前に受け付けるのは、待つ間に始まる worktree の
     ///    削除を、この反映が終わるまで待たせるためである。hook の通知を受けるとき（[`Self::receive`]）と
@@ -421,16 +420,14 @@ impl ProviderLifecycleIngressUsecase {
         }
         let Some(session) = self
             .sessions
-            .find(agent_session_id)
+            .program_status_session(agent_session_id)
             .await
             .map_err(map_session_error)?
         else {
             return Ok(());
         };
-        let _mutation = self.begin_worktree_mutations(
-            session.session().workspace(),
-            session.session().worktree_path(),
-        )?;
+        let _mutation =
+            self.begin_worktree_mutations(&session.workspace, &session.worktree_path)?;
         let _operation = self
             .sessions
             .lock_operation(agent_session_id)
@@ -441,12 +438,7 @@ impl ProviderLifecycleIngressUsecase {
         };
         if let Some(observation) = self
             .sessions
-            .observe_program_statuses(
-                agent_session_id,
-                session.session().provider(),
-                &statuses,
-                caller_request_id,
-            )
+            .observe_program_statuses(agent_session_id, session, &statuses, caller_request_id)
             .await
             .map_err(map_session_error)?
         {

@@ -14,7 +14,11 @@ impl ProgramStatusDecoder {
         const PREFIX: &[u8] = b"\x1b]7501;";
         for &byte in bytes {
             if self.pending.len() == 4096 {
+                let starts_escape = self.pending.last() == Some(&0x1b);
                 self.pending.clear();
+                if starts_escape {
+                    self.pending.push(0x1b);
+                }
             }
             if self.pending.len() >= PREFIX.len() {
                 let escaped = self.pending.last() == Some(&0x1b);

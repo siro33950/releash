@@ -1,6 +1,10 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
+use crate::common::retry::{RetryBackoff, RetryLimiter};
 use crate::domain::agent_session::ProviderAgentTerminalObservationGateway;
+use crate::domain::terminal_surface::TerminalSurfaceOwner;
+use crate::usecase::failure::next_attempt;
 
 use super::{ProviderLifecycleIngressUsecase, ProviderLifecycleIngressUsecaseError};
 
@@ -13,14 +17,24 @@ use super::{ProviderLifecycleIngressUsecase, ProviderLifecycleIngressUsecaseErro
 pub(crate) struct ProviderProgramStatusUsecase {
     terminal: Arc<dyn ProviderAgentTerminalObservationGateway>,
     ingress: Arc<ProviderLifecycleIngressUsecase>,
+    pending: parking_lot::Mutex<HashSet<TerminalSurfaceOwner>>,
+    retry: tokio::sync::Notify,
+    limiter: Arc<RetryLimiter>,
 }
 
 impl ProviderProgramStatusUsecase {
     pub(crate) fn new(
         terminal: Arc<dyn ProviderAgentTerminalObservationGateway>,
         ingress: Arc<ProviderLifecycleIngressUsecase>,
+        limiter: Arc<RetryLimiter>,
     ) -> Self {
-        Self { terminal, ingress }
+        Self {
+            terminal,
+            ingress,
+            pending: Default::default(),
+            retry: Default::default(),
+            limiter,
+        }
     }
 
     /// `session_key` の Terminal で、世代 `runtime_generation` のプロセスが知らせている状態の記録が
@@ -41,9 +55,7 @@ impl ProviderProgramStatusUsecase {
         else {
             return Ok(());
         };
-        self.ingress
-            .receive_program_statuses(&owner, caller_request_id)
-            .await
+        self.reflect(owner, caller_request_id).await
     }
 
     /// Terminal すべてについて、いまの世代のプロセスの記録を AgentSession の活動に反映する。
@@ -56,20 +68,66 @@ impl ProviderProgramStatusUsecase {
         &self,
         caller_request_id: &str,
     ) -> Result<(), ProviderLifecycleIngressUsecaseError> {
+        self.reflect_all(self.terminal.terminal_owners(), caller_request_id)
+            .await
+    }
+
+    pub(crate) async fn wait_for_retry(
+        &self,
+        failures: u64,
+    ) -> Result<(), crate::common::operation_context::OperationStopped> {
+        self.retry.notified().await;
+        self.limiter.wait(RetryBackoff::RECOVERY, failures).await
+    }
+
+    pub(crate) async fn retry_pending(
+        &self,
+        caller_request_id: &str,
+    ) -> Result<(), ProviderLifecycleIngressUsecaseError> {
+        let owners = std::mem::take(&mut *self.pending.lock());
+        self.reflect_all(owners, caller_request_id).await
+    }
+
+    async fn reflect(
+        &self,
+        owner: TerminalSurfaceOwner,
+        caller_request_id: &str,
+    ) -> Result<(), ProviderLifecycleIngressUsecaseError> {
+        let result = self
+            .ingress
+            .receive_program_statuses(&owner, caller_request_id)
+            .await;
+        if let Err(error) = &result {
+            if retryable(error) && self.pending.lock().insert(owner) {
+                self.retry.notify_one();
+            }
+        }
+        result
+    }
+
+    async fn reflect_all(
+        &self,
+        owners: impl IntoIterator<Item = TerminalSurfaceOwner>,
+        caller_request_id: &str,
+    ) -> Result<(), ProviderLifecycleIngressUsecaseError> {
         let mut first_failure = None;
-        for owner in self.terminal.terminal_owners() {
-            if let Err(error) = self
-                .ingress
-                .receive_program_statuses(
-                    &owner,
-                    &format!("{caller_request_id}.{}", owner.stable_key()),
-                )
-                .await
-            {
+        for owner in owners {
+            let request_id = format!("{caller_request_id}.{}", owner.stable_key());
+            if let Err(error) = self.reflect(owner, &request_id).await {
                 first_failure.get_or_insert(error);
             }
         }
         first_failure.map_or(Ok(()), Err)
+    }
+}
+
+fn retryable(error: &ProviderLifecycleIngressUsecaseError) -> bool {
+    use ProviderLifecycleIngressUsecaseError::*;
+    match error {
+        StorageUnavailable | Conflict => true,
+        Store(error) => next_attempt(error.into()).is_some(),
+        Technical(error) => next_attempt(error.into()).is_some(),
+        InvalidInput | Payload(_) | Corrupt => false,
     }
 }
 

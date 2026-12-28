@@ -2214,6 +2214,35 @@ async fn test_端末通知_未反映の版だけ会話と活動を一度ずつ�
 }
 
 #[tokio::test]
+async fn test_端末通知_次の版では会話全体を復元せず活動の記録先を読み直す() {
+    // Given
+    let terminal = Arc::new(Terminal::default());
+    let (usecase, repository, _, stops) =
+        program_status_fixture_with_tree(terminal.clone(), ProviderKind::Codex, false, false);
+    usecase.observe_change("key", 2, "first").await.unwrap();
+    repository.reads.lock().unwrap().calls.clear();
+    stops.accepted_paths.lock().unwrap().clear();
+    // When
+    terminal
+        .blocked
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    usecase.observe_change("key", 2, "blocked").await.unwrap();
+    // Then
+    assert_eq!(
+        repository.reads.lock().unwrap().calls,
+        [("find_for_activity", "session".into())]
+    );
+    assert_eq!(
+        *stops.accepted_paths.lock().unwrap(),
+        ["/repo", "/repo/worktree"]
+    );
+    assert_eq!(
+        *repository.activity.lock().unwrap(),
+        Some(AgentSessionActivity::AwaitingAnswer)
+    );
+}
+
+#[tokio::test]
 async fn test_端末通知_会話がなければ活動を読まず変更しない() {
     // Given
     let (usecase, repository, _) = program_status_fixture(
@@ -2253,7 +2282,11 @@ async fn test_端末通知_claudeは活動を保ち同じ版の再通知と再�
         usecase.observe_change("key", 2, "repeat").await.unwrap();
         usecase.reconcile("recover").await.unwrap();
         // Then
-        assert_eq!(first, [("find", "session".into())]);
+        if blocked {
+            assert!(first.is_empty());
+        } else {
+            assert_eq!(first, [("find", "session".into())]);
+        }
         assert_eq!(activity, Some(AgentSessionActivity::AwaitingInstruction));
         assert!(repository.reads.lock().unwrap().calls.is_empty());
         assert_eq!(*repository.activity.lock().unwrap(), activity);

@@ -34,6 +34,7 @@ use crate::domain::agent_session::{
 };
 #[derive(Default)]
 pub(super) struct SessionReads {
+    remaining_save_failures: usize,
     pub(super) activity_gate: Option<Arc<tokio::sync::Notify>>,
     pub(super) calls: Vec<(&'static str, String)>,
     pub(super) errors: std::collections::HashMap<String, AgentSessionRepositoryError>,
@@ -46,6 +47,13 @@ pub(crate) struct MemoryAgentSessions {
     pub(super) fail_save: bool,
     pub(super) fail_activity_save: bool,
     pub(super) save_observed: Option<Arc<tokio::sync::Notify>>,
+}
+
+impl MemoryAgentSessions {
+    pub(crate) fn fail_next_activity_saves(&self, count: usize) -> Arc<tokio::sync::Notify> {
+        self.reads.lock().unwrap().remaining_save_failures = count;
+        self.save_observed.clone().unwrap()
+    }
 }
 
 #[async_trait::async_trait]
@@ -134,6 +142,12 @@ impl AgentSessionRepository for MemoryAgentSessions {
         observation: AcceptedActivityObservation,
         _caller_request_id: &str,
     ) -> Result<(), AgentSessionRepositoryError> {
+        let mut reads = self.reads.lock().unwrap();
+        if reads.remaining_save_failures > 0 {
+            reads.remaining_save_failures -= 1;
+            return Err(AgentSessionRepositoryError::Unavailable);
+        }
+        drop(reads);
         if self.fail_activity_save || self.fail_save {
             return Err(AgentSessionRepositoryError::Unavailable);
         }
@@ -376,7 +390,7 @@ pub(super) fn program_status_fixture_with_tree(
         stored: Mutex::new(VersionedAgentSession::restored(session, 1)),
         fail_save: false,
         fail_activity_save,
-        save_observed: None,
+        save_observed: Some(Arc::default()),
     });
     let stops = Arc::new(MemoryWorkflowStops {
         session: Some(repository.clone()),
@@ -414,6 +428,7 @@ pub(super) fn program_status_fixture_with_tree(
         Arc::new(super::ProviderProgramStatusUsecase::new(
             terminal,
             ingress.clone(),
+            Arc::new(crate::common::retry::RetryLimiter::deterministic()),
         )),
         repository,
         ingress,

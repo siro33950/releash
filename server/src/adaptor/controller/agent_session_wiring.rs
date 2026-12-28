@@ -420,6 +420,7 @@ pub fn compose_agent_sessions(
         crate::usecase::provider_lifecycle::ProviderProgramStatusUsecase::new(
             input.terminal.clone(),
             lifecycle_ingress.clone(),
+            input.retrying.limiter.clone(),
         ),
     );
     let exit = Arc::new(AgentSessionExitUsecase::new(

@@ -30,6 +30,29 @@ fn test_端末通知_読み取りの境界によらず終端まで届いた通�
 }
 
 #[test]
+fn test_端末通知_上限の最後のバイトから始まる次の通知を読み取る() {
+    // Given
+    let bytes = format!("\x1b]7501;{}\x1b]7501;state=blocked\x07", "x".repeat(4088));
+    for split in 0..=bytes.len() {
+        let mut decoder = ProgramStatusDecoder::default();
+        let mut reports = Vec::new();
+        // When
+        let (first, second) = bytes.as_bytes().split_at(split);
+        decoder.feed(first, |report| reports.push(report));
+        decoder.feed(second, |report| reports.push(report));
+        // Then
+        assert_eq!(
+            reports,
+            [ProgramStatusReport::Set {
+                record: ProgramStatusRecordId::root(),
+                status: ProgramStatus::Blocked,
+            }],
+            "split={split}"
+        );
+    }
+}
+
+#[test]
 fn test_端末通知_壊れた通知を捨てて次の状態を読む() {
     // Given
     let mut decoder = ProgramStatusDecoder::default();
