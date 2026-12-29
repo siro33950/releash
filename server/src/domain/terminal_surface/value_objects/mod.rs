@@ -9,7 +9,7 @@ mod terminal_surface_startup_command;
 
 pub use program_status::{
     InvalidProgramStatusRecordId, ProgramStatus, ProgramStatusRecordId, ProgramStatusReport,
-    TerminalProgramStatusesVersion,
+    RootWork, RootWorkState, TerminalProgramStatusesVersion,
 };
 pub use terminal_process_launch::TerminalProcessLaunch;
 pub use terminal_process_state::TerminalProcessState;

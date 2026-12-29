@@ -20,3 +20,13 @@ pub fn test_sessions(
         crate::usecase::workspace_state::test_support::test_session_tabs(),
     )
 }
+
+pub fn conversation_after_stop(
+    id: &str,
+) -> crate::domain::agent_session::aggregates::ConversationAfterStop {
+    crate::domain::agent_session::aggregates::ConversationProgresses::default().stopped(
+        id,
+        None,
+        crate::domain::agent_session::BackgroundWorkAtStop::NotReported,
+    )
+}

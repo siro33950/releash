@@ -167,6 +167,7 @@ pub async fn test_起動時判定_読取後に追記された最新の終端状�
         NodeFact::ExecutionCompleted,
         NodeFact::StopReceived(
             releashd::test_support::integration::workflow::StopReceivedFact {
+                activity_after_stop: Default::default(),
                 result_summary: None,
                 token_usage: None,
             },

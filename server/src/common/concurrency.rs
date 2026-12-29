@@ -2,6 +2,43 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+pub(crate) struct BurstLimiter {
+    limit: usize,
+    delay: Duration,
+    consecutive: usize,
+}
+
+impl BurstLimiter {
+    pub(crate) fn new(limit: usize, delay: Duration) -> Self {
+        Self {
+            limit,
+            delay,
+            consecutive: 0,
+        }
+    }
+
+    pub(crate) async fn run<T>(
+        &mut self,
+        operation: impl std::future::Future<Output = T>,
+        pending: impl Fn() -> bool,
+        interrupted: impl Fn() -> bool,
+        interrupt: &tokio::sync::Notify,
+    ) -> T {
+        let result = operation.await;
+        self.consecutive += 1;
+        if self.consecutive >= self.limit || !pending() {
+            self.consecutive = 0;
+            if !interrupted() {
+                tokio::select! {
+                    _ = interrupt.notified() => {},
+                    _ = tokio::time::sleep(self.delay) => {},
+                }
+            }
+        }
+        result
+    }
+}
+
 const WAIT_LIMIT: Duration = Duration::from_secs(60);
 
 pub struct PriorityLevel {

@@ -3,6 +3,7 @@ use super::test_helpers::*;
 use super::*;
 use crate::domain::workflow::entities::workflow_execution::test_helpers::definition_fixture as fixture;
 use crate::domain::workflow::{NodeDefinition, NodeKind, WorkflowDefinitionContent, WorkflowError};
+use crate::test_support::agent_session::conversation_after_stop;
 
 use crate::domain::workflow::services::test_helpers::execution_id as test_execution_id;
 
@@ -260,7 +261,7 @@ fn test_provider停止_完了または置換済みのsessionでは停止だけ�
         // When
         let outcome = tree.record_provider_stop(
             &root,
-            "agent",
+            conversation_after_stop("agent"),
             &mut id_source(),
             &mut new_definition_id,
             4.0,
@@ -2030,7 +2031,7 @@ pub(crate) mod tests {
         assert_eq!(
             execution.record_provider_stop(
                 &test_execution_id(&node_execution_id),
-                "session-2",
+                conversation_after_stop("session-2"),
                 &mut id_source(),
                 &mut new_definition_id,
                 12.0
@@ -2041,7 +2042,7 @@ pub(crate) mod tests {
             execution
                 .record_provider_stop(
                     &test_execution_id(&node_execution_id),
-                    "session-1",
+                    conversation_after_stop("session-1"),
                     &mut id_source(),
                     &mut new_definition_id,
                     13.0
@@ -2053,7 +2054,7 @@ pub(crate) mod tests {
             execution
                 .record_provider_stop(
                     &test_execution_id(&node_execution_id),
-                    "session-1",
+                    conversation_after_stop("session-1"),
                     &mut id_source(),
                     &mut new_definition_id,
                     14.0
@@ -3998,7 +3999,13 @@ fn test_archive後の起動と接続とstopは実行木を進めない() {
     tree.record_node_completion_signal(id, NodeCompletionSignal::Submit, 5.0);
     tree.archive(6.0);
     let accepted = tree
-        .record_provider_stop(id, "session", &mut id_source(), &mut new_definition_id, 7.0)
+        .record_provider_stop(
+            id,
+            conversation_after_stop("session"),
+            &mut id_source(),
+            &mut new_definition_id,
+            7.0,
+        )
         .unwrap();
     assert_eq!(accepted.stop.agent_session_id(), "session");
     assert_eq!(accepted.node_signal, TransitionOutcome::NotApplicable);

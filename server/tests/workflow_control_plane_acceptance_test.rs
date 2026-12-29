@@ -1406,17 +1406,14 @@ async fn run_会話の活動_codexがエラーで応答を終えると提出前�
         )
         .unwrap();
     receive_until(&mut terminal, "releash-fixture-input-complete-2").await;
-    wait_until(
+    let active = wait_until(
         Duration::from_secs(10),
         "node status Active after Codex reported working",
         async || host.workspace_node_status(&node.id).await.unwrap(),
         |status| *status == Some(AcceptanceWorkspaceNodeStatus::Active),
     )
     .await;
-    assert_eq!(
-        host.workspace_node_status(&node.id).await.unwrap(),
-        Some(AcceptanceWorkspaceNodeStatus::Active)
-    );
+    assert_eq!(active, Some(AcceptanceWorkspaceNodeStatus::Active));
 
     // When — Codex は、エラーで応答を終えると Stop hook を出さず、端末に OSC 7501 の error を出す
     host.terminal()
@@ -1560,6 +1557,113 @@ fn test_会話の活動_単独の会話が完了を知らせた直後に終了�
             |state| *state == (0, Some(AcceptanceWorkspaceNodeStatus::Idle)),
         )
         .await;
+        host.shutdown().await.unwrap();
+    });
+}
+
+#[test]
+fn test_会話の活動_claudeの親が応答を終えてもサブエージェントが動作中なら提出前のnodeがactiveのままになる(
+) {
+    agent_tui_fixture::run_provider_test(async {
+        // Given
+        let root = agent_tui_fixture::provider_test_root();
+        let worktree = root.path().join("claude-subagent-running");
+        std::fs::create_dir_all(&worktree).unwrap();
+        let worktree = worktree.to_string_lossy().into_owned();
+        let host = host(root.path(), 8);
+        let execution_id = host
+            .start_auto_workflow(&worktree, AcceptanceProvider::Claude)
+            .await
+            .unwrap();
+        let running = wait_for_attached_nodes(&host, &execution_id, 1).await;
+        let node = running.node_executions[0].clone();
+        let terminal_owner = owner(&worktree, node.agent_session_id.as_deref().unwrap());
+        let mut terminal = host
+            .terminal()
+            .subscribe(
+                "claude-subagent-running".to_string(),
+                terminal_owner.clone(),
+            )
+            .await
+            .unwrap();
+        receive_until(&mut terminal, "releash-fixture-input-complete-0").await;
+        associate_provider_session(&host, &mut terminal, &terminal_owner, "provider-subagent")
+            .await;
+        emit_provider_working(&host, &mut terminal, &terminal_owner, "provider-subagent").await;
+        assert_eq!(
+            host.workspace_node_status(&node.id).await.unwrap(),
+            Some(AcceptanceWorkspaceNodeStatus::Active)
+        );
+
+        // When — Claude は、バックグラウンドのサブエージェントの完了を待たずに応答を終え、
+        // Stop の入力の background_tasks に動作中のサブエージェントを載せる
+        send_hook(
+            &host,
+            &mut terminal,
+            &terminal_owner,
+            serde_json::json!({
+                "session_id": "provider-subagent",
+                "transcript_path": "provider://fixture/provider-subagent",
+                "hook_event_name": "Stop",
+                "background_tasks": [{
+                    "id": "task-001",
+                    "type": "subagent",
+                    "status": "running",
+                    "description": "調査",
+                    "agent_type": "Explore"
+                }]
+            }),
+        )
+        .await;
+
+        // Then
+        let after_stop = host.execution(&execution_id).await.unwrap().unwrap();
+        assert!(after_stop.node_executions[0].stop_received);
+        assert_eq!(
+            host.workspace_node_status(&node.id).await.unwrap(),
+            Some(AcceptanceWorkspaceNodeStatus::Active),
+            "サブエージェントが動作中の間、行は青のままである"
+        );
+
+        host.shutdown().await.unwrap();
+    });
+}
+
+#[test]
+fn test_会話の活動_最初の指示を渡して起動した会話は最初の活動の前から提出前のnodeがactiveになる() {
+    agent_tui_fixture::run_provider_test(async {
+        // Given
+        let root = agent_tui_fixture::provider_test_root();
+        let worktree = root.path().join("claude-launched-with-instruction");
+        std::fs::create_dir_all(&worktree).unwrap();
+        let worktree = worktree.to_string_lossy().into_owned();
+        let host = host(root.path(), 8);
+
+        // When — 最初の指示を渡して起動し、provider の通知はまだ 1 件も届いていない
+        let execution_id = host
+            .start_auto_workflow(&worktree, AcceptanceProvider::Claude)
+            .await
+            .unwrap();
+        let running = wait_for_attached_nodes(&host, &execution_id, 1).await;
+        let node = running.node_executions[0].clone();
+        let terminal_owner = owner(&worktree, node.agent_session_id.as_deref().unwrap());
+        let mut terminal = host
+            .terminal()
+            .subscribe(
+                "claude-launched-with-instruction".to_string(),
+                terminal_owner,
+            )
+            .await
+            .unwrap();
+        receive_until(&mut terminal, "releash-fixture-input-complete-0").await;
+
+        // Then
+        assert_eq!(
+            host.workspace_node_status(&node.id).await.unwrap(),
+            Some(AcceptanceWorkspaceNodeStatus::Active),
+            "最初の指示を渡して起動した会話の行は、起動直後から青である"
+        );
+
         host.shutdown().await.unwrap();
     });
 }

@@ -322,6 +322,7 @@ pub async fn test_隔離出力_再構築後もcontractなしsessionと合成子�
         .await;
     fixture
         .append_child(NodeFact::StopReceived(StopReceivedFact {
+            activity_after_stop: Default::default(),
             result_summary: None,
             token_usage: None,
         }))
@@ -394,6 +395,7 @@ pub async fn test_隔離出力_contractの提出情報を保ちworktreeを合成
         .await;
     fixture
         .append_child(NodeFact::StopReceived(StopReceivedFact {
+            activity_after_stop: Default::default(),
             result_summary: None,
             token_usage: None,
         }))
@@ -534,6 +536,7 @@ pub async fn test_隔離出力_contractなしslotも最後に提出した所有�
             &fixture.store,
             meta,
             &NodeFact::StopReceived(StopReceivedFact {
+                activity_after_stop: Default::default(),
                 result_summary: None,
                 token_usage: None,
             }),

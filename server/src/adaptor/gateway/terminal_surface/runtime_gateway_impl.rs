@@ -556,6 +556,21 @@ fn run_output_processor(
     changed.notify_all();
 }
 
+fn answer_program_status_query(context: &TerminalOutputReaderContext) {
+    const RESPONSE: &[u8] =
+        b"\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\";
+    let accepts = context
+        .registry
+        .lock()
+        .get(context.runtime_generation)
+        .is_some_and(|surface| surface.owner.accepts_program_status());
+    if accepts {
+        if let Err(error) = context.native_pty.write(RESPONSE) {
+            log::warn!("failed to answer program status query: {error:?}");
+        }
+    }
+}
+
 fn spawn_output_reader(mut output: NativePtyOutput, context: TerminalOutputReaderContext) {
     let (sender, receiver) = mpsc::sync_channel(OUTPUT_READER_QUEUE_CAPACITY);
     let context = Arc::new(context);
@@ -581,7 +596,7 @@ fn spawn_output_reader(mut output: NativePtyOutput, context: TerminalOutputReade
                             context.first_provider_byte_started_at.elapsed(),
                         );
                     }
-                    reports.feed(&buf[..n], |report| {
+                    let queried = reports.feed(&buf[..n], |report| {
                         let mut statuses = context.program_statuses.lock();
                         if !statuses.apply(report) {
                             return;
@@ -592,6 +607,9 @@ fn spawn_output_reader(mut output: NativePtyOutput, context: TerminalOutputReade
                             sink.program_status_changed(&context.session_key, generation);
                         }
                     });
+                    for _ in 0..queried {
+                        answer_program_status_query(&context);
+                    }
                     context.osc7.lock().feed(&buf[..n]);
                     if let Some(data) = process_pty_output(&buf[..n], &mut pending) {
                         if let Some(accepting) = modes.apply(&data) {

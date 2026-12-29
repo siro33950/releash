@@ -57,8 +57,9 @@ fn test_provider信号変換_claude_payloadを正確なdomain_signalへ変換す
 #[test]
 fn test_provider信号変換_claudeの子の停止とツール使用を親の信号にしない() {
     // Given
-    for payload in [
-        br#"{
+    for (payload, expected) in [
+        (
+            br#"{
             "session_id":"claude-session-1",
             "transcript_path":"/provider/claude/transcript.jsonl",
             "cwd":"/workspace",
@@ -66,20 +67,28 @@ fn test_provider信号変換_claudeの子の停止とツール使用を親の信
             "agent_id":"agent-child-1",
             "agent_type":"Explore"
         }"#
-        .as_slice(),
-        br#"{
+            .as_slice(),
+            ProviderPayloadInterpretation::Subagent,
+        ),
+        (
+            br#"{
             "session_id":"claude-session-1",
             "hook_event_name":"PreToolUse",
             "tool_name":"Bash",
             "agent_id":"agent-child-1"
         }"#
-        .as_slice(),
+            .as_slice(),
+            ProviderPayloadInterpretation::SubagentNoticed {
+                subagent: crate::domain::agent_session::SubagentId::parse("agent-child-1").unwrap(),
+                notice: SubagentNotice::Progressed,
+            },
+        ),
     ] {
         // When
         let result =
             parse_provider_payload(ProviderKind::Claude, "binding-1", scope(), payload).unwrap();
         // Then
-        assert_eq!(result, ProviderPayloadInterpretation::Subagent);
+        assert_eq!(result, expected);
     }
 }
 
@@ -349,11 +358,89 @@ fn parse_signal(
     crate::domain::provider_lifecycle::ProviderPayloadError,
 > {
     match parse_provider_payload(provider, binding_id, scope, payload)? {
-        ProviderPayloadInterpretation::Signal(signal) => Ok(signal),
-        ProviderPayloadInterpretation::Subagent
+        ProviderPayloadInterpretation::Signal(signal)
+        | ProviderPayloadInterpretation::Stop { signal, .. } => Ok(signal),
+        ProviderPayloadInterpretation::SubagentNoticed { .. }
+        | ProviderPayloadInterpretation::Subagent
         | ProviderPayloadInterpretation::HookActivityNotUsed
         | ProviderPayloadInterpretation::SessionStartWithoutTranscript => {
             panic!("expected root signal")
         }
     }
+}
+
+#[test]
+fn test_子の通知_許可と進行と終了と記録先を親の通知から分ける() {
+    use SubagentNotice::*;
+    // Given
+    for (provider, event, expected) in [
+        (ProviderKind::Claude, "PermissionRequest", AwaitsPermission),
+        (ProviderKind::Claude, "PostToolUse", Progressed),
+        (ProviderKind::Claude, "SubagentStop", Stopped),
+        (
+            ProviderKind::Codex,
+            "SubagentStart",
+            Started {
+                transcript_ref: "path".into(),
+            },
+        ),
+    ] {
+        let payload = serde_json::json!({"hook_event_name":event,"agent_id":"child","session_id":"s","transcript_path":"path"});
+        // When
+        let result = parse_provider_payload(
+            provider,
+            "binding",
+            scope(),
+            &serde_json::to_vec(&payload).unwrap(),
+        )
+        .unwrap();
+        // Then
+        assert_eq!(
+            result,
+            ProviderPayloadInterpretation::SubagentNoticed {
+                subagent: crate::domain::agent_session::SubagentId::parse("child").unwrap(),
+                notice: expected
+            }
+        );
+    }
+}
+
+#[test]
+fn test_背景の通知_作業の種類を読み記録先のない子は除く() {
+    // Given
+    let stop=br#"{"session_id":"s","hook_event_name":"Stop","background_tasks":[{"type":"shell"},{"type":"workflow"}]}"#;
+    let start = br#"{"session_id":"s","agent_id":"child","hook_event_name":"SubagentStart"}"#;
+    // When
+    let stopped = parse_provider_payload(ProviderKind::Claude, "binding", scope(), stop);
+    let started = parse_provider_payload(ProviderKind::Codex, "binding", scope(), start);
+    // Then
+    assert!(matches!(
+        stopped,
+        Ok(ProviderPayloadInterpretation::Stop {
+            background_work: crate::domain::agent_session::BackgroundWorkAtStop::Reported {
+                running: true
+            },
+            ..
+        })
+    ));
+    assert_eq!(started, Ok(ProviderPayloadInterpretation::Subagent));
+}
+
+#[test]
+fn test_背景の通知_shellだけなら作業中にしない() {
+    // Given
+    let input =
+        br#"{"session_id":"s","hook_event_name":"Stop","background_tasks":[{"type":"shell"}]}"#;
+    // When
+    let result = parse_provider_payload(ProviderKind::Claude, "binding", scope(), input);
+    // Then
+    assert!(matches!(
+        result,
+        Ok(ProviderPayloadInterpretation::Stop {
+            background_work: crate::domain::agent_session::BackgroundWorkAtStop::Reported {
+                running: false
+            },
+            ..
+        })
+    ));
 }

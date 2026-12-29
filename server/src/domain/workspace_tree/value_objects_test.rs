@@ -443,6 +443,33 @@ fn test_再開後のworkingは初回の活動観測までattentionに分類す�
 }
 
 #[test]
+fn test_表示状態分類_新しいattemptに置き換えられた行はsessionの表示状態を持たない() {
+    // Given
+    let mut previous = node(
+        WorkspaceNodeKind::WorkflowSession,
+        WorkspaceNodeStatus::Completed,
+    );
+    previous.is_retry_history = true;
+    for (activity, presence) in [
+        (
+            AgentSessionActivity::Working,
+            NodeProcessPresence::ConfirmedAbsent,
+        ),
+        (
+            AgentSessionActivity::AwaitingAnswer,
+            NodeProcessPresence::Live,
+        ),
+    ] {
+        previous.activity = Some(SessionActivity::default().observed(activity));
+        previous.process_presence = presence;
+        // When
+        let status = previous.classification_input().session_classification();
+        // Then
+        assert_eq!(status, None, "{activity:?}");
+    }
+}
+
+#[test]
 fn test_表示状態分類_引き継がれた完了行は自身と子の状態だけを反映する() {
     use WorkspaceNodeStatusClassification as C;
     // Given

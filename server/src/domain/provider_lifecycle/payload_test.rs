@@ -73,3 +73,36 @@ fn test_活動通知の解釈_claudeの信号の不備を返しcodexでは信号
         Ok(ProviderPayloadInterpretation::HookActivityNotUsed)
     );
 }
+
+#[test]
+fn test_子の通知_反映する通知だけ識別子と記録先を検査する() {
+    use ProviderPayloadInterpretation as P;
+    use SubagentNotice::*;
+    // Given
+    let blank = Started {
+        transcript_ref: " ".into(),
+    };
+    // When
+    let ignored = P::subagent(ProviderKind::Claude, "", blank.clone());
+    let invalid = P::subagent(ProviderKind::Codex, "id", blank);
+    // Then
+    assert_eq!(ignored, Ok(P::Subagent));
+    assert_eq!(
+        invalid,
+        Err(ProviderLifecycleInputError::Empty("transcript_ref"))
+    );
+    assert_eq!(
+        P::subagent(ProviderKind::Claude, "", AwaitsPermission),
+        Err(ProviderLifecycleInputError::InvalidSubagentId)
+    );
+    assert_eq!(
+        P::subagent(ProviderKind::Claude, &"a".repeat(129), AwaitsPermission),
+        Err(ProviderLifecycleInputError::InvalidSubagentId)
+    );
+    for notice in [AwaitsPermission, Progressed, Stopped] {
+        assert_eq!(
+            P::subagent(ProviderKind::Codex, "", notice),
+            Ok(P::Subagent)
+        );
+    }
+}

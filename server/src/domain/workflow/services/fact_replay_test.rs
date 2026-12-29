@@ -607,6 +607,7 @@ fn artifact(contract: &str, value: WorkflowValue) -> NodeFact {
 
 fn stop() -> NodeFact {
     NodeFact::StopReceived(StopReceivedFact {
+        activity_after_stop: Default::default(),
         result_summary: None,
         token_usage: None,
     })
@@ -614,6 +615,7 @@ fn stop() -> NodeFact {
 
 fn stop_with_summary(summary: &str) -> NodeFact {
     NodeFact::StopReceived(StopReceivedFact {
+        activity_after_stop: Default::default(),
         result_summary: Some(summary.to_string()),
         token_usage: None,
     })
@@ -821,6 +823,7 @@ mod standalone_session_tests {
         log.push(
             root_meta,
             NodeFact::StopReceived(StopReceivedFact {
+                activity_after_stop: Default::default(),
                 result_summary: Some("summarized".to_string()),
                 token_usage: None,
             }),
@@ -1534,6 +1537,7 @@ mod fanout_tests {
                 log.push(
                     leaf,
                     NodeFact::StopReceived(StopReceivedFact {
+                        activity_after_stop: Default::default(),
                         result_summary: None,
                         token_usage: (index < usage_count).then_some(TokenUsage {
                             input_tokens: index as u64 + 1,
@@ -2592,6 +2596,7 @@ fn test_終端復元_定義がなくても再試行関係と記録済みの表�
     log.push(
         new.clone(),
         NodeFact::StopReceived(StopReceivedFact {
+            activity_after_stop: Default::default(),
             result_summary: Some("done".into()),
             token_usage: Some(crate::domain::workflow::TokenUsage {
                 input_tokens: 1,
@@ -2962,6 +2967,7 @@ fn test_事実復元_定義なしでも承認事実の完了時刻と提出属�
     log.push(
         root.clone(),
         NodeFact::StopReceived(StopReceivedFact {
+            activity_after_stop: Default::default(),
             result_summary: Some("done".into()),
             token_usage: Some(crate::domain::workflow::TokenUsage {
                 input_tokens: 1,
@@ -3087,6 +3093,7 @@ fn test_終端復元_読める定義の承認条件と全node公開情報を維�
         log.push(
             child.clone(),
             NodeFact::StopReceived(StopReceivedFact {
+                activity_after_stop: Default::default(),
                 result_summary: Some("done".into()),
                 token_usage: Some(crate::domain::workflow::TokenUsage {
                     input_tokens: 3,

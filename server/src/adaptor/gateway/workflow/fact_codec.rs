@@ -460,6 +460,8 @@ struct StopReceivedFactDetail {
     pub result_summary: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub token_usage: Option<TokenUsage>,
+    #[serde(default)]
+    pub activity_after_stop: AgentSessionActivity,
 }
 
 #[derive(Serialize, Deserialize)]

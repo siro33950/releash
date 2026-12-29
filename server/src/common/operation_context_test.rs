@@ -304,3 +304,29 @@ async fn test_実行期限_仮想時計を進めた後も同期と非同期が�
     assert_eq!(before, Ok(()));
     assert_eq!(sync_scope(context, check), Err(OperationStopped::Expired));
 }
+
+#[tokio::test(start_paused = true)]
+async fn test_実行context_親の期限と取り消しを引き継ぎ子の取り消しは親に伝えない() {
+    // Given
+    let now = tokio::time::Instant::now().into_std();
+    let deadline = now + Duration::from_secs(1);
+    let parent = tokio_util::sync::CancellationToken::new();
+    let child = tokio_util::sync::CancellationToken::new();
+    let context = OperationContext::new(Some(Deadline::new(deadline)), Arc::new(parent.clone()));
+    let nested = context.clone().with_cancellation(Arc::new(child.clone()));
+    let sibling = context
+        .clone()
+        .with_cancellation(Arc::new(tokio_util::sync::CancellationToken::new()));
+    // When
+    child.cancel();
+    let before = context.check(now);
+    let independent = sibling.check(now);
+    let cancelled = nested.check(now);
+    parent.cancel();
+    // Then
+    assert_eq!(before, Ok(()));
+    assert_eq!(independent, Ok(()));
+    assert_eq!(cancelled, Err(OperationStopped::Cancelled));
+    assert_eq!(sibling.check(now), Err(OperationStopped::Cancelled));
+    assert_eq!(nested.check(deadline), Err(OperationStopped::Expired));
+}

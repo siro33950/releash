@@ -723,7 +723,7 @@ impl AgentSessionRepository for LocalAgentSessionRepository {
         &self,
         observation: AcceptedActivityObservation,
         caller_request_id: &str,
-    ) -> Result<(), AgentSessionRepositoryError> {
+    ) -> Result<SessionActivityRecording, AgentSessionRepositoryError> {
         if caller_request_id.trim().is_empty() {
             return Err(AgentSessionRepositoryError::InvalidRequest);
         }
@@ -745,7 +745,13 @@ impl AgentSessionRepository for LocalAgentSessionRepository {
             caller_request_id,
             "activity",
         )
-        .await
+        .await?;
+        Ok(SessionActivityRecording::restore(
+            observation.agent_session_id().to_owned(),
+            observation.location().clone(),
+            observation.workspace().clone(),
+            [&fact],
+        ))
     }
 
     async fn save_provider_session_title(

@@ -450,7 +450,7 @@ pub async fn test_会話の永続化_終了と再開とアーカイブを経て�
     // When
     assert_eq!(
         usecase
-            .observe_process_exit("agent-session-1", Some(0), "exit-1")
+            .observe_process_exit("agent-session-1", None, Some(0), "exit-1")
             .await
             .unwrap(),
         AgentSessionProcessExitOutcome::Paused

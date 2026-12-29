@@ -67,6 +67,8 @@ fn test_provider起動設定_codexはprocess_configを使いhook_trustを要求�
             "hooks.SessionStart=[{hooks=[{type=\"command\",command=\"releash hook receive --provider codex\"}]}]".to_string(),
             "-c".to_string(),
             "hooks.Stop=[{hooks=[{type=\"command\",command=\"releash hook receive --provider codex\"}]}]".to_string(),
+            "-c".to_string(),
+            "hooks.SubagentStart=[{hooks=[{type=\"command\",command=\"releash hook receive --provider codex\"}]}]".to_string(),
         ]
     );
     assert!(spec.requires_hook_trust());
@@ -123,6 +125,8 @@ fn test_provider起動設定_codexのnewとresumeをstructured_root_processへ�
             "hooks.SessionStart=[{hooks=[{type=\"command\",command=\"releash hook receive --provider codex\"}]}]".to_string(),
             "-c".to_string(),
             "hooks.Stop=[{hooks=[{type=\"command\",command=\"releash hook receive --provider codex\"}]}]".to_string(),
+            "-c".to_string(),
+            "hooks.SubagentStart=[{hooks=[{type=\"command\",command=\"releash hook receive --provider codex\"}]}]".to_string(),
             "resume".to_string(),
             "codex-session-1".to_string(),
         ]
@@ -405,6 +409,7 @@ fn test_provider起動設定_claudeはsession_pluginにmanifestと各hookを設�
         "SessionStart",
         "Stop",
         "StopFailure",
+        "SubagentStop",
         "UserPromptSubmit",
         "PreToolUse",
         "PostToolUse",

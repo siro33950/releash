@@ -56,6 +56,7 @@ mod vocabulary_tests {
             }),
             NodeFact::SubmitReceived(SubmitReceivedFact { request_id: None }),
             NodeFact::StopReceived(StopReceivedFact {
+                activity_after_stop: Default::default(),
                 result_summary: None,
                 token_usage: None,
             }),
@@ -380,6 +381,7 @@ mod detail_round_trip_tests {
     #[test]
     fn test_stop_received_結果summaryとtoken_usageが往復する() {
         let fact = NodeFact::StopReceived(StopReceivedFact {
+            activity_after_stop: AgentSessionActivity::Working,
             result_summary: Some("done".to_string()),
             token_usage: Some(TokenUsage {
                 input_tokens: 10,
@@ -582,4 +584,20 @@ fn test_旧開始事実_固定の印がなくても単独sessionとcommandの定
         assert!(!definition.facets_fixed());
         assert!(definition.entry_node().is_some());
     }
+}
+
+#[test]
+fn test_停止の再生_活動を持たない旧形式は指示待ちになる() {
+    // Given
+    let detail = "{}";
+    // When
+    let fact = decode(STOP_RECEIVED_EVENT_TYPE, detail).unwrap();
+    // Then
+    assert!(matches!(
+        fact,
+        NodeFact::StopReceived(StopReceivedFact {
+            activity_after_stop: AgentSessionActivity::AwaitingInstruction,
+            ..
+        })
+    ));
 }

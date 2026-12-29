@@ -82,3 +82,26 @@ fn test_状態記録_取消後に上限を超えたら残っている最古の�
         ProgramStatus::Working
     );
 }
+
+#[test]
+fn test_根の状態_上限で根が消えても明示的な取消まで作業中である() {
+    use crate::domain::terminal_surface::RootWorkState;
+    // Given
+    let mut statuses = TerminalProgramStatuses::new(1.into());
+    statuses.apply(ProgramStatusReport::Set {
+        record: ProgramStatusRecordId::root(),
+        status: ProgramStatus::Working,
+    });
+    for n in 0..TerminalProgramStatuses::MAX_RECORDS {
+        statuses.apply(set(&n.to_string(), ProgramStatus::Idle));
+    }
+    assert_eq!(statuses.root(), None);
+    assert_eq!(statuses.root_work().state(), RootWorkState::InProgress);
+    // When
+    let changed = statuses.apply(ProgramStatusReport::Clear {
+        record: ProgramStatusRecordId::root(),
+    });
+    // Then
+    assert!(changed);
+    assert_eq!(statuses.root_work().state(), RootWorkState::Unreported);
+}

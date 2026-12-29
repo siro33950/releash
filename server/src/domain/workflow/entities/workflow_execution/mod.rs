@@ -580,23 +580,35 @@ pub enum ProviderStopRejection {
 /// 実行木が受け付けた provider の Stop。Stop を受領したことを、ほかの集約へ伝える。
 ///
 /// 作るのは `WorkflowExecution::record_provider_stop` だけである。この値があることが、実行木が
-/// その Session の Stop を受け付けたことを表す。Stop を受領したときにだけ行う操作は、この値を引数に取る。
+/// その Session の Stop を受け付けたことを表す。Stop を受領したときにだけ行う操作は、この値を引数に取る
+/// （`ConversationProgresses::stop_received`）。
+/// 実行木が Stop と一緒に受け取った、Stop の後の会話の進み具合の候補を持つ。候補を、受け付けた Stop と
+/// 別々に持ち回らないので、別の Stop の候補と取り違えない。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReceivedProviderStop {
-    agent_session_id: String,
+    conversation_after_stop: crate::domain::agent_session::aggregates::ConversationAfterStop,
 }
 
 impl ReceivedProviderStop {
     #[cfg(any(test, feature = "test-support"))]
-    pub fn for_test(agent_session_id: impl Into<String>) -> Self {
+    pub fn for_test(
+        conversation_after_stop: crate::domain::agent_session::aggregates::ConversationAfterStop,
+    ) -> Self {
         Self {
-            agent_session_id: agent_session_id.into(),
+            conversation_after_stop,
         }
     }
 
     /// Stop を受領した AgentSession の ID。
     pub fn agent_session_id(&self) -> &str {
-        &self.agent_session_id
+        self.conversation_after_stop.agent_session_id()
+    }
+
+    /// 実行木が Stop と一緒に受け取った、Stop の後の会話の進み具合の候補を取り出す。
+    pub fn into_conversation_after_stop(
+        self,
+    ) -> crate::domain::agent_session::aggregates::ConversationAfterStop {
+        self.conversation_after_stop
     }
 }
 
@@ -1602,10 +1614,12 @@ impl ExecutionTree {
     /// `handshake` は、この Stop の後に進めた完了の握手の結果である。握手が NodeExecution を
     /// 完了させていたら、完了時の result_summary と token_usage を事実に持たせる。
     /// 握手を進めていないとき（None）と、握手が完了させていないときは、どちらも持たせない。
+    /// `activity_after_stop` は、Stop を受けた後の Session の活動である。そのまま事実に持たせる。
     fn stop_received_fact(
         &self,
         node_execution_id: &NodeExecutionId,
         handshake: Option<&AppliedNodeCompletionHandshake>,
+        activity_after_stop: crate::domain::agent_session::AgentSessionActivity,
         timestamp: f64,
     ) -> Result<PendingNodeFact, crate::domain::workflow::WorkflowError> {
         let completed = handshake
@@ -1616,6 +1630,7 @@ impl ExecutionTree {
             NodeFact::StopReceived(crate::domain::workflow::StopReceivedFact {
                 result_summary: completed.and_then(|n| n.result_summary.clone()),
                 token_usage: completed.and_then(|n| n.token_usage.clone()),
+                activity_after_stop,
             }),
             timestamp,
         )
@@ -3369,16 +3384,27 @@ impl ExecutionTree {
 
     /// provider の Stop を受け付ける。
     ///
-    /// NodeExecution `node_execution_id` が、Session `agent_session_id` をいま使っている NodeExecution
+    /// `conversation_after_stop` は、Stop を受けた後の会話の進み具合の候補である
+    /// （`ConversationProgresses::stopped`）。Stop を受けた Session は、候補の AgentSession
+    /// （`ConversationAfterStop::agent_session_id`）である。
+    /// NodeExecution `node_execution_id` が、その Session をいま使っている NodeExecution
     /// （[`Self::session_current_node`]）でなければ、`SessionDoesNotOwnAttempt` で失敗し、何も記録しない。
     /// 前の NodeExecution は、引き継がれた後も Session の ID を持ち続けるので、Session の ID の一致では
     /// 確かめない。
     /// Stop が NodeExecution の完了シグナルとして新しく適用されたときは、続けて完了の握手を進める。
+    /// NodeExecution の完了は、候補の活動によらない。提出済みの NodeExecution は、サブエージェントが
+    /// 動作中でも、Stop で完了する。
+    /// 候補の活動（`ConversationAfterStop::activity`）を、Stop の事実に持たせる
+    /// （[`Self::stop_received_fact`]）。Session の活動は、Stop の事実で、この活動になる
+    /// （`SessionActivity::after_fact`）。Stop の受領とその後の活動を 1 つの事実で記録するので、間に、
+    /// 別の活動は読めない。
     /// 記録する事実は、Stop の事実（`StopReceived`）を先頭に、握手に伴う事実が続く。
+    /// 受け付けたら、候補を、受け付けた Stop（[`ReceivedProviderStop`]）に持たせて返す。受け付けなかったら、
+    /// 候補は残らない。
     pub fn record_provider_stop(
         &mut self,
         node_execution_id: &NodeExecutionId,
-        agent_session_id: &str,
+        conversation_after_stop: crate::domain::agent_session::aggregates::ConversationAfterStop,
         new_id: &mut dyn FnMut() -> NodeExecutionId,
         new_definition_id: &mut dyn FnMut() -> crate::domain::workflow::NodeDefinitionId,
         timestamp: f64,
@@ -3391,7 +3417,9 @@ impl ExecutionTree {
         {
             return Err(ProviderStopRejection::NodeExecutionNotFound);
         }
-        if self.session_current_node(agent_session_id) != Some(node_execution_id) {
+        if self.session_current_node(conversation_after_stop.agent_session_id())
+            != Some(node_execution_id)
+        {
             return Err(ProviderStopRejection::SessionDoesNotOwnAttempt);
         }
         let node_signal = if self.is_active() {
@@ -3417,7 +3445,12 @@ impl ExecutionTree {
             None
         };
         let mut facts = vec![self
-            .stop_received_fact(node_execution_id, handshake.as_ref(), timestamp)
+            .stop_received_fact(
+                node_execution_id,
+                handshake.as_ref(),
+                conversation_after_stop.activity(),
+                timestamp,
+            )
             .map_err(ProviderStopRejection::Workflow)?];
         let advance = handshake.and_then(|applied| {
             facts.extend(applied.facts);
@@ -3425,7 +3458,7 @@ impl ExecutionTree {
         });
         Ok(ProviderStopAccepted {
             stop: ReceivedProviderStop {
-                agent_session_id: agent_session_id.to_string(),
+                conversation_after_stop,
             },
             node_signal,
             advance,

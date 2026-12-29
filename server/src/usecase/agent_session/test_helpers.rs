@@ -451,12 +451,24 @@ impl AgentSessionRepository for FailingSaveRepository {
         &self,
         observation: crate::domain::agent_session::AcceptedActivityObservation,
         _: &str,
-    ) -> Result<(), AgentSessionRepositoryError> {
+    ) -> Result<crate::domain::agent_session::SessionActivityRecording, AgentSessionRepositoryError>
+    {
+        let fact = crate::domain::workflow::NodeFact::AgentActivityObserved(
+            crate::domain::workflow::AgentActivityObservedFact {
+                activity: observation.activity(),
+            },
+        );
+        let recording = crate::domain::agent_session::SessionActivityRecording::restore(
+            observation.agent_session_id().to_owned(),
+            observation.location().clone(),
+            observation.workspace().clone(),
+            [&fact],
+        );
         if !self.save_success.load(Ordering::SeqCst) {
             return Err(AgentSessionRepositoryError::Unavailable);
         }
         self.observations.lock().unwrap().push(observation);
-        Ok(())
+        Ok(recording)
     }
     async fn save(
         &self,

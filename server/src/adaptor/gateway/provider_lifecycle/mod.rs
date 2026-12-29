@@ -4,6 +4,8 @@ pub(crate) mod hook_health_failure_query_impl;
 pub(crate) mod hook_health_repository_impl;
 pub(crate) mod launch_spec;
 mod payload;
+mod subagent_transcript;
+pub(crate) use subagent_transcript::LocalSubagentTranscriptReader;
 
 pub(crate) use credential_gateway_impl::LocalProviderLifecycleCredentialGateway;
 pub(crate) use event_repository_impl::LocalProviderLifecycleEventRepository;

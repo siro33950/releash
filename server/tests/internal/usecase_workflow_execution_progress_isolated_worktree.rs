@@ -1762,7 +1762,10 @@ pub async fn test_session再開_完了したnodeは状態を変えずに会話�
     let recorded = control
         .commit_provider_stop(
             releashd::test_support::integration::providers::ProviderExecutionTreeStopCommand {
-                agent_session_id: original.connected_session(&node.id).unwrap().to_owned(),
+                conversation_after_stop:
+                    releashd::test_support::integration::sessions::conversation_after_stop(
+                        original.connected_session(&node.id).unwrap(),
+                    ),
                 tree_id: id.clone(),
                 node_execution_id: node.id.to_string(),
                 binding_id: "binding".into(),

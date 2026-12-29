@@ -60,7 +60,8 @@ impl AgentSessionRepository for RecordingRepository {
         &self,
         _: crate::domain::agent_session::AcceptedActivityObservation,
         _: &str,
-    ) -> Result<(), AgentSessionRepositoryError> {
+    ) -> Result<crate::domain::agent_session::SessionActivityRecording, AgentSessionRepositoryError>
+    {
         panic!("unexpected activity write")
     }
 

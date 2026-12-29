@@ -74,3 +74,20 @@ fn test_ターミナル画面所有者_空白とnulを含む不正なパスや�
         );
     }
 }
+
+#[test]
+fn test_ターミナル画面所有者_会話だけが識別子を返し状態通知を受け付ける() {
+    // Given
+    let workspace = WorkspaceIdentity::new("/repo");
+    let owners = [
+        TerminalSurfaceOwner::workspace(workspace.clone()).unwrap(),
+        TerminalSurfaceOwner::workspace_terminal(workspace.clone(), "id").unwrap(),
+        TerminalSurfaceOwner::session(workspace, "id").unwrap(),
+    ];
+    // When
+    let values = owners
+        .each_ref()
+        .map(|owner| (owner.agent_session_id(), owner.accepts_program_status()));
+    // Then
+    assert_eq!(values, [(None, false), (None, false), (Some("id"), true)]);
+}

@@ -148,6 +148,7 @@ nodes:
     for fact in [
         NodeFact::SubmitReceived(SubmitReceivedFact { request_id: None }),
         NodeFact::StopReceived(StopReceivedFact {
+            activity_after_stop: Default::default(),
             result_summary: None,
             token_usage: None,
         }),

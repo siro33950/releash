@@ -16,6 +16,7 @@ use crate::usecase::agent_session::{
 struct RecordingExitPort {
     calls: Mutex<Vec<String>>,
     observed: tokio::sync::Notify,
+    release: Option<tokio::sync::Notify>,
 }
 
 #[async_trait::async_trait]
@@ -32,15 +33,20 @@ impl AgentSessionExitPort for RecordingExitPort {
             .unwrap()
             .push(agent_session_id.to_string());
         self.observed.notify_one();
+        if let Some(release) = &self.release {
+            release.notified().await;
+        }
         Ok(())
     }
 }
 
-struct FixedTerminalObservation;
+struct FixedTerminalObservation {
+    missed: bool,
+}
 
 fn program_status() -> Arc<crate::usecase::provider_lifecycle::ProviderProgramStatusUsecase> {
     crate::usecase::provider_lifecycle::test_helpers::program_status_fixture(
-        Arc::new(FixedTerminalObservation),
+        Arc::new(FixedTerminalObservation { missed: false }),
         false,
     )
     .0
@@ -58,7 +64,14 @@ impl ProviderAgentTerminalObservationGateway for FixedTerminalObservation {
     }
 
     fn exited_session_owners(&self) -> Vec<(u64, TerminalSurfaceOwner, Option<i32>)> {
-        Vec::new()
+        if !self.missed {
+            return vec![];
+        }
+        vec![(
+            4,
+            TerminalSurfaceOwner::session(WorkspaceIdentity::new("/repo"), "missed").unwrap(),
+            Some(0),
+        )]
     }
 
     fn current_program_statuses(
@@ -90,7 +103,7 @@ async fn test_agent_session_terminal_observer_frontendなしでexitをusecaseへ
     let cancellation = stream.cancellation.clone();
     let exits = Arc::new(RecordingExitPort::default());
     let usecase = Arc::new(AgentSessionExitUsecase::new(
-        Arc::new(FixedTerminalObservation),
+        Arc::new(FixedTerminalObservation { missed: false }),
         exits.clone(),
     ));
     let task = tokio::spawn(super::run_agent_session_terminal_observer(
@@ -132,7 +145,7 @@ async fn test_終了処理_observer停止後のterminal終了をsessionへ記録
     let stream = crate::adaptor::gateway::terminal_surface::event_source::TerminalSurfaceEventSourceGateway::new(hub.event_sender()).subscribe();
     let exits = Arc::new(RecordingExitPort::default());
     let usecase = Arc::new(AgentSessionExitUsecase::new(
-        Arc::new(FixedTerminalObservation),
+        Arc::new(FixedTerminalObservation { missed: false }),
         exits.clone(),
     ));
 
@@ -168,7 +181,7 @@ async fn test_端末の購読_取りこぼした通知を再照合して会話�
     let cancel = stream.cancellation.clone();
     let exits = Arc::new(RecordingExitPort::default());
     let exit = Arc::new(AgentSessionExitUsecase::new(
-        Arc::new(FixedTerminalObservation),
+        Arc::new(FixedTerminalObservation { missed: false }),
         exits.clone(),
     ));
     let (status, repository, _) = program_status_fixture(Arc::new(Terminal::default()), false);
@@ -210,7 +223,7 @@ async fn test_端末の購読_通知と再照合の保存失敗を終了通知�
         let cancel = stream.cancellation.clone();
         let exits = Arc::new(RecordingExitPort::default());
         let exit = Arc::new(AgentSessionExitUsecase::new(
-            Arc::new(FixedTerminalObservation),
+            Arc::new(FixedTerminalObservation { missed: false }),
             exits.clone(),
         ));
         let (status, repository, _) = program_status_fixture(Arc::new(Terminal::default()), false);
@@ -240,6 +253,7 @@ async fn test_端末の購読_通知と再照合の保存失敗を終了通知�
         cancel.cancel();
         task.await.unwrap();
         // Then
+        assert_eq!(*exits.calls.lock().unwrap(), ["agent-1"]);
         assert_eq!(
             *repository.activity.lock().unwrap(),
             Some(crate::domain::agent_session::AgentSessionActivity::Working)
@@ -256,7 +270,7 @@ async fn test_端末の購読_操作待ちの間も別の会話の終了を記�
     let cancel = stream.cancellation.clone();
     let exits = Arc::new(RecordingExitPort::default());
     let exit = Arc::new(AgentSessionExitUsecase::new(
-        Arc::new(FixedTerminalObservation),
+        Arc::new(FixedTerminalObservation { missed: false }),
         exits.clone(),
     ));
     let terminal = Arc::new(Terminal::default());
@@ -285,11 +299,15 @@ async fn test_端末の購読_操作待ちの間も別の会話の終了を記�
     assert!(futures_util::poll!(&mut observer).is_pending());
     // Then
     assert_eq!(*exits.calls.lock().unwrap(), ["agent-1"]);
-    assert_eq!(terminal.version_read_count(), 1);
+    assert_eq!(repository.reads_for("agent-1"), 1);
+    assert_eq!(terminal.version_read_count(), 2);
     assert_eq!(*repository.activity.lock().unwrap(), None);
+    // When
     drop(guard);
     assert!(futures_util::poll!(&mut observer).is_pending());
-    assert_eq!(terminal.version_read_count(), 2);
+    // Then
+    assert_eq!(repository.reads_for("agent-1"), 1);
+    assert_eq!(terminal.version_read_count(), 3);
     assert_eq!(
         *repository.activity.lock().unwrap(),
         Some(crate::domain::agent_session::AgentSessionActivity::AwaitingAnswer)
@@ -307,7 +325,7 @@ async fn test_端末の購読_再照合と再試行で先の会話の操作待�
         let stream = crate::adaptor::gateway::terminal_surface::event_source::TerminalSurfaceEventSourceGateway::new(hub.event_sender()).subscribe();
         let cancel = stream.cancellation.clone();
         let exit = Arc::new(AgentSessionExitUsecase::new(
-            Arc::new(FixedTerminalObservation),
+            Arc::new(FixedTerminalObservation { missed: false }),
             Arc::new(RecordingExitPort::default()),
         ));
         let terminal = Arc::new(Terminal::with_sessions(&["busy", "session"]));
@@ -336,5 +354,147 @@ async fn test_端末の購読_再照合と再試行で先の会話の操作待�
             .expect("操作待ちのまま購読を終了できなかった")
             .unwrap();
         drop(guard);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_端末の購読_取りこぼした終了通知を再照合で記録する() {
+    // Given
+    let hub = TerminalSurfaceEventHub::with_flags(1, false);
+    let stream=crate::adaptor::gateway::terminal_surface::event_source::TerminalSurfaceEventSourceGateway::new(hub.event_sender()).subscribe();
+    let cancel = stream.cancellation.clone();
+    let exits = Arc::new(RecordingExitPort::default());
+    let exit = Arc::new(AgentSessionExitUsecase::new(
+        Arc::new(FixedTerminalObservation { missed: true }),
+        exits.clone(),
+    ));
+    hub.publish(TerminalSurfaceOutputEvent::Exit {
+        state: crate::domain::terminal_surface::TerminalShellState {
+            cwd: None,
+            has_foreground_process: false,
+        },
+        session_key: "lost".into(),
+        runtime_generation: 4,
+        exit_code: Some(0),
+        sequence: 1,
+    });
+    hub.program_status_changed("other", 1);
+    // When
+    let task = tokio::spawn(super::run_agent_session_terminal_observer(
+        stream,
+        exit,
+        program_status(),
+    ));
+    tokio::time::timeout(std::time::Duration::from_secs(1), exits.observed.notified())
+        .await
+        .expect("取りこぼした終了の記録を待機");
+    cancel.cancel();
+    task.await.unwrap();
+    // Then
+    assert_eq!(*exits.calls.lock().unwrap(), ["missed"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_端末の購読_連続する変更の反映頻度を制限し最後の状態を記録する() {
+    use crate::usecase::provider_lifecycle::test_helpers::{program_status_fixture, Terminal};
+    // Given
+    let hub = TerminalSurfaceEventHub::new();
+    let stream=crate::adaptor::gateway::terminal_surface::event_source::TerminalSurfaceEventSourceGateway::new(hub.event_sender()).subscribe();
+    let cancel = stream.cancellation.clone();
+    let exit = Arc::new(AgentSessionExitUsecase::new(
+        Arc::new(FixedTerminalObservation { missed: false }),
+        Arc::new(RecordingExitPort::default()),
+    ));
+    let terminal = Arc::new(Terminal::default());
+    let (status, repo, _) = program_status_fixture(terminal.clone(), false);
+    let observer = super::run_agent_session_terminal_observer(stream, exit, status);
+    tokio::pin!(observer);
+    hub.program_status_changed("key", 2);
+    assert!(futures_util::poll!(&mut observer).is_pending());
+    // When
+    terminal.report_blocked();
+    for _ in 0..10 {
+        hub.program_status_changed("key", 2);
+        assert!(futures_util::poll!(&mut observer).is_pending());
+    }
+    // Then
+    assert_eq!(terminal.version_read_count(), 1);
+    // When
+    tokio::time::advance(std::time::Duration::from_millis(100)).await;
+    assert!(futures_util::poll!(&mut observer).is_pending());
+    // Then
+    assert_eq!(
+        *repo.activity.lock().unwrap(),
+        Some(crate::domain::agent_session::AgentSessionActivity::AwaitingAnswer)
+    );
+    cancel.cancel();
+    observer.await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_端末の購読_同じ会話の終了が再試行待ちを中断する() {
+    use crate::common::retry::RetryBackoff;
+    use crate::domain::agent_session::AgentSessionActivity;
+    use crate::usecase::provider_lifecycle::test_helpers::{program_status_fixture, Terminal};
+    for (failures, expected) in [(1, Some(AgentSessionActivity::Working)), (2, None)] {
+        // Given
+        let hub = TerminalSurfaceEventHub::new();
+        let stream = crate::adaptor::gateway::terminal_surface::event_source::TerminalSurfaceEventSourceGateway::new(hub.event_sender()).subscribe();
+        let cancel = stream.cancellation.clone();
+        let exits = Arc::new(RecordingExitPort {
+            release: Some(tokio::sync::Notify::new()),
+            ..Default::default()
+        });
+        let terminal = Arc::new(Terminal::default());
+        let exit = Arc::new(AgentSessionExitUsecase::new(
+            terminal.clone(),
+            exits.clone(),
+        ));
+        let (status, repo, _) = program_status_fixture(terminal.clone(), false);
+        repo.fail_next_activity_saves(failures);
+        let observer = super::run_agent_session_terminal_observer(stream, exit, status);
+        tokio::pin!(observer);
+        let started = tokio::time::Instant::now();
+        hub.program_status_changed("key", 2);
+        assert!(futures_util::poll!(&mut observer).is_pending());
+        assert_eq!(terminal.version_read_count(), 1);
+        // When
+        hub.program_status_changed("key", 2);
+        hub.publish(TerminalSurfaceOutputEvent::Exit {
+            state: crate::domain::terminal_surface::TerminalShellState {
+                cwd: None,
+                has_foreground_process: false,
+            },
+            session_key: "key".into(),
+            runtime_generation: 2,
+            exit_code: Some(0),
+            sequence: 1,
+        });
+        assert!(futures_util::poll!(&mut observer).is_pending());
+        let retry_delay = RetryBackoff::RECOVERY.delay(1, 1.0);
+        tokio::select! {
+            _ = &mut observer => panic!("終了記録前に購読が停止した"),
+            result = tokio::time::timeout(retry_delay, exits.observed.notified()) => {
+                result.unwrap_or_else(|_| panic!(
+                    "再試行前に session の終了記録を待機中に時間切れ。終了履歴 {:?}、端末の版の読み取り {} 回、保存済みの活動 {:?}",
+                    exits.calls.lock().unwrap(),
+                    terminal.version_read_count(),
+                    repo.activity.lock().unwrap(),
+                ));
+            }
+        }
+        // Then
+        assert!(started.elapsed() < retry_delay);
+        assert_eq!(*exits.calls.lock().unwrap(), ["session"]);
+        assert_eq!(terminal.version_read_count(), 2);
+        assert_eq!(*repo.activity.lock().unwrap(), expected);
+        // When
+        exits.release.as_ref().unwrap().notify_one();
+        assert!(futures_util::poll!(&mut observer).is_pending());
+        cancel.cancel();
+        observer.await;
+        // Then
+        assert_eq!(terminal.version_read_count(), 2);
+        assert_eq!(*repo.activity.lock().unwrap(), expected);
     }
 }

@@ -550,7 +550,16 @@ impl AgentSessionLifecycleUsecase {
         }
         let outcome = self
             .sessions
-            .observe_process_exit(agent_session_id, exit_code, caller_request_id)
+            .observe_process_exit(
+                agent_session_id,
+                Some(
+                    crate::domain::terminal_surface::TerminalRuntimeGeneration::new(
+                        runtime_generation,
+                    ),
+                ),
+                exit_code,
+                caller_request_id,
+            )
             .await
             .map_err(map_session_error)?;
         if matches!(

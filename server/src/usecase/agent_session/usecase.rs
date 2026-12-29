@@ -8,13 +8,18 @@ use crate::domain::agent_session::aggregates::{
     AgentSessionInitialInstructionOutcome, AgentSessionLifecycleEvent, AgentSessionMutationOutcome,
     AgentSessionOpenFailure, AgentSessionOpenOutcome, AgentSessionOpeningTrial,
     AgentSessionOpenings, AgentSessionProcessExitOutcome, AgentSessionRecoveryResult,
-    AgentSessionWithheldExit, ManagedPtyPresence, ReflectedProgramStatuses,
+    AgentSessionWithheldExit, ConversationAdvance, ConversationAfterStop, ConversationNotice,
+    ConversationProgresses, ConversationReading, ManagedPtyPresence, TranscribedSubagent,
 };
 use crate::domain::agent_session::repository::{
     AgentSessionRepository, AgentSessionRepositoryError, VersionedAgentSession,
 };
 use crate::domain::agent_session::services::{AgentSessionSendThreadError, AgentSessionService};
-use crate::domain::agent_session::{AgentSessionActivity, SessionActivityRecording};
+use crate::domain::agent_session::{
+    AgentSessionActivity, BackgroundWorkAtStop, ObservedConversationAdvance,
+    RecordedConversationAdvance, SubagentId, SubagentNotice, SubagentTurn,
+    UnrecordedConversationAdvance,
+};
 use crate::domain::comment::ThreadRepository;
 use crate::domain::provider_lifecycle::ProviderKind;
 use crate::domain::provider_lifecycle::ScopedProviderLifecycleEvent;
@@ -68,12 +73,6 @@ pub(crate) struct ProgramStatusSession {
     pub(crate) provider: ProviderKind,
 }
 
-#[derive(Default)]
-struct ProgramStatusObservation {
-    session: Option<Arc<ProgramStatusSession>>,
-    reflected: ReflectedProgramStatuses,
-}
-
 /// Session の操作に必要な取得、排他、ドメイン処理を調整する。
 pub struct AgentSessionUsecase {
     repository: Arc<dyn AgentSessionRepository>,
@@ -82,9 +81,12 @@ pub struct AgentSessionUsecase {
     service: AgentSessionService,
     session_tabs: SessionTabsUsecase,
     openings: Arc<parking_lot::Mutex<AgentSessionOpenings<AgentSessionLifecycleUsecaseError>>>,
+    /// AgentSession ごとの会話の進み具合。進み具合の寿命と、知らせを受ける規則は、この集約が持つ。
+    conversations: parking_lot::Mutex<ConversationProgresses>,
+    /// Terminal の記録を反映するときに使う AgentSession の一部の、読み込みの控え。
     /// SessionConnections::inherit は同じ定義と作業場所への引き継ぎだけを許す。
     /// 記録先の NodeExecution は変わるので保持しない。
-    program_statuses: parking_lot::Mutex<HashMap<String, ProgramStatusObservation>>,
+    program_status_sessions: parking_lot::Mutex<HashMap<String, Arc<ProgramStatusSession>>>,
 }
 
 impl AgentSessionUsecase {
@@ -102,7 +104,8 @@ impl AgentSessionUsecase {
             service,
             session_tabs,
             openings: Arc::default(),
-            program_statuses: parking_lot::Mutex::default(),
+            conversations: parking_lot::Mutex::default(),
+            program_status_sessions: parking_lot::Mutex::default(),
         }
     }
 
@@ -270,6 +273,8 @@ impl AgentSessionUsecase {
     /// （`AgentSession::prepared_node_session`）を、保存した AgentSession と一緒に返す。
     /// この値は、最初の指示を受け付ける前に作る。受け付けた後の AgentSession からは作れないからである。
     /// workflow の Node の AgentSession でなければ、値は None である。
+    /// 保存し終えたら、その AgentSession を起こしたことを、会話の進み具合に伝える
+    /// （`ConversationProgresses::launched`）。
     pub(crate) async fn create_with_lifecycle_events(
         &self,
         request: AgentSessionCreateRequest,
@@ -302,6 +307,9 @@ impl AgentSessionUsecase {
             .create_with_lifecycle_events(session, lifecycle_events, caller_request_id)
             .await
             .map_err(map_repository_error)?;
+        self.conversations
+            .lock()
+            .launched(&request.agent_session_id, request.admit_initial_instruction);
         Ok((created, prepared_node))
     }
 
@@ -351,9 +359,16 @@ impl AgentSessionUsecase {
         Ok(session)
     }
 
+    /// AgentSession `agent_session_id` の provider のプロセスが居なくなったことを記録する。
+    ///
+    /// `runtime_generation` は、そのプロセスの、Terminal での世代である。Terminal のプロセスを起こす前に
+    /// 止めた Session では、None を渡す。AgentSession を保存した後で、会話の進み具合に渡す
+    /// （`ConversationProgresses::process_exited`）。会話の進み具合は、その世代のプロセスの記録を、
+    /// これ以降は反映しない。
     pub async fn observe_process_exit(
         &self,
         agent_session_id: &str,
+        runtime_generation: Option<crate::domain::terminal_surface::TerminalRuntimeGeneration>,
         exit_code: Option<i32>,
         caller_request_id: &str,
     ) -> Result<AgentSessionProcessExitOutcome, AgentSessionUsecaseError> {
@@ -362,59 +377,173 @@ impl AgentSessionUsecase {
             .session_mut()
             .observe_provider_process_exit(exit_code);
         self.save_if_changed(session, caller_request_id).await?;
+        self.conversations
+            .lock()
+            .process_exited(agent_session_id, runtime_generation);
         Ok(outcome)
     }
 
+    /// hook の通知が知らせた親の活動 `activity` を、AgentSession `agent_session_id` の会話の進み具合に
+    /// 受けさせ（`ConversationProgress::parent_observed`）、進めた後の活動を記録する。
+    /// 呼び出し元が、その Session の操作の排他を取っていること。
+    ///
+    /// 記録する活動は、`activity` と違うことがある。利用者の許可を待つサブエージェントが在る間は、
+    /// 親が tool を実行しても、回答待ちを記録する。
     pub async fn observe_activity(
         &self,
         agent_session_id: &str,
         activity: AgentSessionActivity,
         caller_request_id: &str,
     ) -> Result<AgentSessionActivityObservation, AgentSessionUsecaseError> {
-        let recording = self
-            .repository
-            .find_for_activity(agent_session_id)
-            .await
-            .map_err(map_repository_error)?
-            .ok_or(AgentSessionUsecaseError::NotFound)?;
-        self.record_activity(recording, activity, caller_request_id)
-            .await
+        self.record_notice(
+            agent_session_id,
+            ConversationNotice::ParentActivity(activity),
+            caller_request_id,
+        )
+        .await
     }
 
-    /// 読んだ `recording` に、活動 `activity` の観測を受け付けさせ、受け付けた観測を保存する。
-    async fn record_activity(
+    /// サブエージェント `subagent` についての通知 `notice` を、AgentSession `agent_session_id` の会話の
+    /// 進み具合に受けさせ（`ConversationProgress::subagent_noticed`）、進めた後の活動を記録する。
+    /// 呼び出し元が、その Session の操作の排他を取っていること。
+    pub(crate) async fn observe_subagent_notice(
         &self,
-        recording: SessionActivityRecording,
-        activity: AgentSessionActivity,
+        agent_session_id: &str,
+        subagent: SubagentId,
+        notice: SubagentNotice,
         caller_request_id: &str,
     ) -> Result<AgentSessionActivityObservation, AgentSessionUsecaseError> {
-        let worktree_path = recording.workspace().as_str().to_string();
-        let outcome = match recording.observe(activity) {
-            Some(observation) => {
-                self.repository
-                    .save_activity(observation, caller_request_id)
-                    .await
-                    .map_err(map_repository_error)?;
-                AgentSessionMutationOutcome::Applied
-            }
-            None => AgentSessionMutationOutcome::AlreadyApplied,
+        self.record_notice(
+            agent_session_id,
+            ConversationNotice::Subagent { subagent, notice },
+            caller_request_id,
+        )
+        .await
+    }
+
+    /// サブエージェントの会話の記録から、1 回の読み取りで読めた応答の様子の組 `turns` を、AgentSession
+    /// `agent_session_id` の会話の進み具合にまとめて受けさせた候補を作り
+    /// （`ConversationProgresses::read`）、候補の活動を 1 回だけ記録する（[`Self::record_advance`]）。
+    /// 読んだ様子が新しくなく、候補が無いときは、保存した値を読まずに None を返す。
+    /// 活動を記録する先の AgentSession が無ければ、候補を捨てて `NotFound` を返す。
+    /// 呼び出し元が、その Session の操作の排他を取っていること。
+    pub(crate) async fn observe_subagent_turns(
+        &self,
+        agent_session_id: &str,
+        turns: &[(SubagentId, SubagentTurn)],
+        caller_request_id: &str,
+    ) -> Result<Option<AgentSessionActivityObservation>, AgentSessionUsecaseError> {
+        let reading = ConversationReading::SubagentTurns { turns };
+        let Some(advance) = self.conversations.lock().read(agent_session_id, reading) else {
+            return Ok(None);
         };
-        Ok(AgentSessionActivityObservation {
+        self.record_advance(advance, caller_request_id)
+            .await?
+            .ok_or(AgentSessionUsecaseError::NotFound)
+            .map(Some)
+    }
+
+    /// AgentSession `agent_session_id` の、会話の記録を読んで様子を決めるサブエージェント
+    /// （`ConversationProgresses::transcribed_subagents`）。
+    pub(crate) fn transcribed_subagents(&self, agent_session_id: &str) -> Vec<TranscribedSubagent> {
+        self.conversations
+            .lock()
+            .transcribed_subagents(agent_session_id)
+    }
+
+    /// サブエージェントの応答の終わりを待っている AgentSession の ID
+    /// （`ConversationProgresses::sessions_awaiting_subagents`）。保存した値は読まない。
+    pub(crate) fn sessions_awaiting_subagents(&self) -> Vec<String> {
+        self.conversations.lock().sessions_awaiting_subagents()
+    }
+
+    /// AgentSession `agent_session_id` の会話の進み具合に、provider の hook の通知 `notice` を受けさせた
+    /// 候補を作り（`ConversationProgresses::notified`）、候補の活動を記録する
+    /// （[`Self::record_advance`]）。通知が進み具合を変えなかったときも、候補の活動を記録する先に
+    /// 観測させて、その結果を返す。
+    /// 活動を記録する先の AgentSession が無ければ、候補を捨てて `NotFound` を返す。
+    async fn record_notice(
+        &self,
+        agent_session_id: &str,
+        notice: ConversationNotice,
+        caller_request_id: &str,
+    ) -> Result<AgentSessionActivityObservation, AgentSessionUsecaseError> {
+        let advance = self.conversations.lock().notified(agent_session_id, notice);
+        self.record_advance(advance, caller_request_id)
+            .await?
+            .ok_or(AgentSessionUsecaseError::NotFound)
+    }
+
+    /// 会話の進み具合の候補 `advance` の活動を記録し、持っている進み具合を候補に替える。
+    ///
+    /// 次の順に行う。
+    /// 1. 候補の AgentSession の、活動を記録する先を読む。
+    /// 2. 記録する先に、候補の活動の観測を受け付けさせる（`SessionActivityRecording::observe_advance`）。
+    /// 3. 候補の活動がまだ記録されていなければ、記録する観測を保存する
+    ///    （`AgentSessionRepository::save_activity`）。保存が返した、記録した後の記録する先に、候補の
+    ///    活動が記録されていることを確かめさせる（`SessionActivityRecording::confirm_recorded`）。
+    /// 4. 記録し終えた候補を渡して、持っている進み具合を替える（`ConversationProgresses::settle`）。
+    ///
+    /// 活動を記録する先の AgentSession が無ければ、候補を捨てて None を返す。None は、このときだけ返す。
+    /// 記録する先が候補を受け付けなかったとき（別の AgentSession の候補だったとき）は、候補を捨てて
+    /// `InvalidOperation` を返す。
+    /// 保存に失敗したときは、失敗を返す。記録し終えた候補が無いので、持っている進み具合は替わらない。
+    /// 次に同じ知らせを受けると、もう一度受けられる。
+    /// 保存が返した記録する先に、候補の活動が記録されていなかったときは、`Corrupt` を返す。
+    async fn record_advance(
+        &self,
+        advance: ConversationAdvance,
+        caller_request_id: &str,
+    ) -> Result<Option<AgentSessionActivityObservation>, AgentSessionUsecaseError> {
+        let Some(recording) = self
+            .repository
+            .find_for_activity(advance.agent_session_id())
+            .await
+            .map_err(map_repository_error)?
+        else {
+            return Ok(None);
+        };
+        let worktree_path = recording.workspace().as_str().to_string();
+        let Some(observed) = recording.observe_advance(advance) else {
+            return Err(AgentSessionUsecaseError::InvalidOperation);
+        };
+        let recorded = match observed {
+            ObservedConversationAdvance::AlreadyRecorded(recorded) => recorded,
+            ObservedConversationAdvance::Unrecorded(unrecorded) => {
+                self.save_unrecorded(unrecorded, caller_request_id).await?
+            }
+        };
+        let outcome = recorded.outcome();
+        self.conversations.lock().settle(recorded);
+        Ok(Some(AgentSessionActivityObservation {
             outcome,
             worktree_path,
-        })
+        }))
+    }
+
+    /// まだ記録していない候補 `unrecorded` の観測を保存し、記録し終えた候補を返す。
+    ///
+    /// 保存が返した、記録した後の記録する先に、候補の活動が記録されていることを確かめさせる
+    /// （`SessionActivityRecording::confirm_recorded`）。記録されていなかったときは、`Corrupt` を返す。
+    /// 保存に失敗したときは、失敗を返す。
+    async fn save_unrecorded(
+        &self,
+        unrecorded: UnrecordedConversationAdvance,
+        caller_request_id: &str,
+    ) -> Result<RecordedConversationAdvance, AgentSessionUsecaseError> {
+        self.repository
+            .save_activity(unrecorded.observation().clone(), caller_request_id)
+            .await
+            .map_err(map_repository_error)?
+            .confirm_recorded(unrecorded)
+            .ok_or(AgentSessionUsecaseError::Corrupt)
     }
 
     pub(crate) async fn program_status_session(
         &self,
         id: &str,
     ) -> Result<Option<Arc<ProgramStatusSession>>, AgentSessionUsecaseError> {
-        if let Some(session) = self
-            .program_statuses
-            .lock()
-            .get(id)
-            .and_then(|entry| entry.session.clone())
-        {
+        if let Some(session) = self.program_status_sessions.lock().get(id).cloned() {
             return Ok(Some(session));
         }
         Ok(self.find(id).await?.map(|stored| {
@@ -428,31 +557,29 @@ impl AgentSessionUsecase {
     }
 
     /// AgentSession `agent_session_id` の Terminal の記録の版 `version` が、まだ反映し終えていない版か
-    /// （`ReflectedProgramStatuses::awaits`）。保存した値は読まない。Session の操作の排他も取らない。
+    /// （`ConversationProgresses::awaits_program_statuses`）。保存した値は読まない。Session の操作の
+    /// 排他も取らない。
     pub(crate) fn awaits_program_statuses(
         &self,
         agent_session_id: &str,
         version: crate::domain::terminal_surface::TerminalProgramStatusesVersion,
     ) -> bool {
-        self.program_statuses
+        self.conversations
             .lock()
-            .get(agent_session_id)
-            .map(|entry| entry.reflected)
-            .unwrap_or_default()
-            .awaits(version)
+            .awaits_program_statuses(agent_session_id, version)
     }
 
     /// AgentSession `agent_session_id` の Terminal で、provider が知らせている
     /// 状態の記録 `statuses` を、活動に反映する。呼び出し元が、その Session の操作の排他を取っていること。
     /// `session` は [`Self::program_status_session`] から取得する。
     ///
-    /// 反映するかと、記録する活動は、`ReflectedProgramStatuses::reflect` が決める。その AgentSession の
-    /// 反映し終えた版の複製に `reflect` を行う。
-    /// 活動が返らなかったときは、保存した値を読まず、持っている値を複製に替えて、None を返す。
-    /// 活動が返ったときは、その活動を [`Self::observe_activity`] と同じ手順で記録し終えてから、持っている
-    /// 値を複製に替えて、記録の結果を返す。
-    /// 活動を記録する先の AgentSession が無ければ、何も変えずに None を返す。
-    /// 活動の記録に失敗したときは、複製を捨てて失敗を返す。次に呼ぶと、同じ記録をもう一度反映する。
+    /// 反映するかと、記録する活動は、`ConversationProgress::reflect` が決める。その AgentSession の
+    /// 会話の進み具合に、読んだ記録を受けさせた候補を作る（`ConversationProgresses::read`）。
+    /// 反映し終えた版の記録で、候補が無いときは、何も変えずに None を返す。
+    /// 候補が在るときは、その活動を記録して（[`Self::record_advance`]）、記録の結果を返す。Terminal の
+    /// 記録を反映するときに使う AgentSession の一部 `session` も、読み込みの控えに残す。
+    /// 活動を記録する先の AgentSession が無ければ、候補を捨てて None を返す。
+    /// 活動の記録に失敗したときは、候補を捨てて失敗を返す。次に呼ぶと、同じ記録をもう一度反映する。
     pub(crate) async fn observe_program_statuses(
         &self,
         agent_session_id: &str,
@@ -460,57 +587,41 @@ impl AgentSessionUsecase {
         statuses: &TerminalProgramStatuses,
         caller_request_id: &str,
     ) -> Result<Option<AgentSessionActivityObservation>, AgentSessionUsecaseError> {
-        let current = self
-            .program_statuses
-            .lock()
-            .get(agent_session_id)
-            .map(|entry| entry.reflected)
-            .unwrap_or_default();
-        let mut reflected = current;
-        let observation = match reflected.reflect(session.provider, statuses) {
-            Some(activity) => {
-                let Some(recording) = self
-                    .repository
-                    .find_for_activity(agent_session_id)
-                    .await
-                    .map_err(map_repository_error)?
-                else {
-                    return Ok(None);
-                };
-                Some(
-                    self.record_activity(recording, activity, caller_request_id)
-                        .await?,
-                )
-            }
-            None => None,
+        let reading = ConversationReading::ProgramStatuses {
+            provider: session.provider,
+            statuses,
         };
-        if reflected != current {
-            self.program_statuses.lock().insert(
-                agent_session_id.to_string(),
-                ProgramStatusObservation {
-                    session: Some(session),
-                    reflected,
-                },
-            );
-        }
-        Ok(observation)
+        let Some(advance) = self.conversations.lock().read(agent_session_id, reading) else {
+            return Ok(None);
+        };
+        let Some(observation) = self.record_advance(advance, caller_request_id).await? else {
+            return Ok(None);
+        };
+        self.program_status_sessions
+            .lock()
+            .insert(agent_session_id.to_string(), session);
+        Ok(Some(observation))
     }
 
-    /// AgentSession が Stop `stop` を受領したことを、その AgentSession の反映し終えた Terminal の記録の版に
-    /// 伝える（`ReflectedProgramStatuses::stop_received`）。`statuses_before_stop` には、Stop を記録する前に
-    /// 読んだ記録を渡す。
-    /// 呼び出し元が、その Session の操作の排他を取っていること。
-    pub(crate) fn stop_received_after_program_statuses(
+    /// AgentSession `agent_session_id` が Stop を受けた後の、会話の進み具合の候補を作る
+    /// （`ConversationProgresses::stopped`）。持っている進み具合は変えない。
+    /// `statuses_before_stop` には、Stop を記録する前に読んだ Terminal の記録を渡す。`background_work` には、
+    /// Stop の通知から決めた背景の作業を渡す。
+    pub(crate) fn conversation_after_stop(
         &self,
-        stop: &ReceivedProviderStop,
-        statuses_before_stop: &TerminalProgramStatuses,
-    ) {
-        self.program_statuses
+        agent_session_id: &str,
+        statuses_before_stop: Option<&TerminalProgramStatuses>,
+        background_work: BackgroundWorkAtStop,
+    ) -> ConversationAfterStop {
+        self.conversations
             .lock()
-            .entry(stop.agent_session_id().to_string())
-            .or_default()
-            .reflected
-            .stop_received(stop, statuses_before_stop);
+            .stopped(agent_session_id, statuses_before_stop, background_work)
+    }
+
+    /// 実行木が Stop `stop` を受け付けて記録した。持っている会話の進み具合を、`stop` が持つ候補に替える
+    /// （`ConversationProgresses::stop_received`）。
+    pub(crate) fn stop_received(&self, stop: ReceivedProviderStop) {
+        self.conversations.lock().stop_received(stop);
     }
 
     pub(crate) async fn stop_for_terminal_execution_tree_node(
@@ -566,7 +677,8 @@ impl AgentSessionUsecase {
             .await
             .map_err(map_repository_error)?;
         self.openings.lock().forget(agent_session_id);
-        self.program_statuses.lock().remove(agent_session_id);
+        self.conversations.lock().forget(agent_session_id);
+        self.program_status_sessions.lock().remove(agent_session_id);
         self.close_removed_session_tab(&removed).await;
         Ok(())
     }
@@ -591,7 +703,8 @@ impl AgentSessionUsecase {
             .await
             .map_err(map_repository_error)?;
         self.openings.lock().forget(agent_session_id);
-        self.program_statuses.lock().remove(agent_session_id);
+        self.conversations.lock().forget(agent_session_id);
+        self.program_status_sessions.lock().remove(agent_session_id);
         self.close_removed_session_tab(&removed).await;
         Ok(())
     }

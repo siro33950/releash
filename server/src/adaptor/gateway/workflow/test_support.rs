@@ -222,6 +222,8 @@ fn synthesized_metadata_facts(execution: &WorkflowExecutionMetadata) -> Vec<Pend
             NodeFact::StopReceived(StopReceivedFact {
                 result_summary: None,
                 token_usage: Some(execution.total_token_usage.clone()),
+                activity_after_stop:
+                    crate::domain::agent_session::AgentSessionActivity::AwaitingInstruction,
             }),
             NodeFact::ExecutionCompleted,
         ] {

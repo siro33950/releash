@@ -5,6 +5,7 @@ use crate::domain::workflow::{
     PendingNodeFact,
 };
 use crate::domain::workflow::{NodeExecutionId, WorkflowError};
+use crate::test_support::agent_session::conversation_after_stop;
 use crate::usecase::workflow::NodeSessionService;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -284,7 +285,13 @@ pub(crate) fn singleton_start() -> (ExecutionTree, Vec<NodeStart>) {
     tree.record_pending_result(&first, Some("done".into()), None, None, None, 1.6);
     tree.record_node_completion_signal(&first, wf::NodeCompletionSignal::Submit, 1.7);
     let ExecutionAdvanceDecision::StartNodes(starts) = tree
-        .record_provider_stop(&first, "agent", &mut ids, &mut new_definition_id, 2.)
+        .record_provider_stop(
+            &first,
+            conversation_after_stop("agent"),
+            &mut ids,
+            &mut new_definition_id,
+            2.,
+        )
         .unwrap()
         .advance
         .unwrap()

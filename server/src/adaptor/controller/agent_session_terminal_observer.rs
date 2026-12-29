@@ -5,6 +5,7 @@ use futures_util::{stream::FuturesUnordered, StreamExt};
 use parking_lot::Mutex;
 use tokio::sync::Notify;
 
+use crate::common::operation_context::{self, Cancellation};
 use crate::domain::terminal_surface::gateway::{
     TerminalSurfaceEvent, TerminalSurfaceEventReceiveError, TerminalSurfaceEventStream,
 };
@@ -21,7 +22,13 @@ struct Pending {
 #[derive(Default)]
 struct SessionEvents {
     pending: Mutex<Pending>,
-    changed: Notify,
+    exited: Notify,
+}
+
+impl Cancellation for SessionEvents {
+    fn is_cancelled(&self) -> bool {
+        self.pending.lock().exit.is_some()
+    }
 }
 
 pub(crate) async fn run_agent_session_terminal_observer(
@@ -48,10 +55,10 @@ pub(crate) async fn run_agent_session_terminal_observer(
             let mut pending = events.pending.lock();
             if let Some(exit) = exit {
                 pending.exit = Some(exit);
+                events.exited.notify_waiters();
             } else {
                 pending.status = true;
             }
-            events.changed.notify_waiters();
         };
         match event {
             Ok(TerminalSurfaceEvent::Exit {
@@ -92,45 +99,53 @@ async fn process_session(
     exits: &AgentSessionExitUsecase,
     statuses: &ProviderProgramStatusUsecase,
 ) -> TerminalSurfaceOwner {
-    let mut failures = 0u64;
+    let mut limiter =
+        crate::common::concurrency::BurstLimiter::new(2, std::time::Duration::from_millis(100));
     loop {
-        let mut pending = std::mem::take(&mut *events.pending.lock());
-        if !pending.status && pending.exit.is_none() {
-            if failures == 0 {
-                break;
-            }
-            tokio::select! {
-                _ = events.changed.notified() => continue,
-                result = statuses.wait_for_retry(failures) => {
-                    if result.is_err() {
-                        break;
-                    }
-                    pending.status = true;
-                }
-            }
+        let status = std::mem::take(&mut events.pending.lock().status);
+        if status {
+            let context = operation_context::current().with_cancellation(events.clone());
+            limiter
+                .run(
+                    operation_context::scope(context, reflect_status(statuses, &owner)),
+                    || events.pending.lock().status,
+                    || events.is_cancelled(),
+                    &events.exited,
+                )
+                .await;
         }
-        if pending.status {
-            let request = format!("program-status-{}", uuid::Uuid::new_v4());
-            failures = match statuses.reflect(&owner, &request).await {
-                Ok(()) => 0,
-                Err(error) => {
-                    log::warn!("failed to observe AgentSession program status: {error:?}");
-                    if error.retryable() {
-                        failures.saturating_add(1)
-                    } else {
-                        0
-                    }
-                }
-            };
-        }
-        if let Some((generation, code)) = pending.exit {
+        let exit = {
+            let mut pending = events.pending.lock();
+            if pending.exit.is_some() {
+                pending.status = false;
+            }
+            pending.exit.take()
+        };
+        if let Some((generation, code)) = exit {
+            let request = program_status_request_id();
+            if let Err(error) = statuses.reflect(&owner, &request).await {
+                log::warn!("failed to observe AgentSession program status before exit: {error:?}");
+            }
             let request = format!("terminal-exit-{}", uuid::Uuid::new_v4());
             if let Err(error) = exits.observe_exit(&owner, generation, code, &request).await {
                 log::warn!("failed to observe AgentSession terminal exit: {error:?}");
             }
+        } else if !status {
+            break;
         }
     }
     owner
+}
+
+fn program_status_request_id() -> String {
+    format!("program-status-{}", uuid::Uuid::new_v4())
+}
+
+async fn reflect_status(statuses: &ProviderProgramStatusUsecase, owner: &TerminalSurfaceOwner) {
+    let request = program_status_request_id();
+    if let Err(error) = statuses.reflect_with_retry(owner, &request).await {
+        log::warn!("failed to observe AgentSession program status: {error:?}");
+    }
 }
 
 #[cfg(test)]

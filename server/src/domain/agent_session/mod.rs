@@ -14,9 +14,12 @@ pub(crate) mod provider_session_title_gateway;
 pub(crate) mod provider_terminal_gateway;
 pub mod repository;
 pub(crate) mod services;
+mod subagent;
 
 pub use activity::{
-    AcceptedActivityObservation, AgentSessionActivity, SessionActivity, SessionActivityRecording,
+    AcceptedActivityObservation, AgentSessionActivity, ObservedConversationAdvance,
+    RecordedConversationAdvance, SessionActivity, SessionActivityRecording,
+    UnrecordedConversationAdvance,
 };
 pub use conversation_continuity::ConversationContinuity;
 pub(crate) use display_name::{AgentSessionDisplayName, AgentSessionDisplayNameError};
@@ -49,6 +52,11 @@ pub(crate) use provider_session_title_gateway::{
 pub(crate) use provider_terminal_gateway::{
     ProviderAgentTerminalGateway, ProviderAgentTerminalGatewayError,
     ProviderAgentTerminalInputGateway, ProviderAgentTerminalObservationGateway,
+};
+pub(crate) use subagent::ProviderSubagentTranscriptReader;
+pub use subagent::{
+    BackgroundTaskKind, BackgroundWorkAtStop, InvalidSubagentId, SubagentId, SubagentNotice,
+    SubagentTurn,
 };
 
 #[cfg(any(test, feature = "test-support"))]

@@ -386,7 +386,10 @@ impl AgentSessionRepository for SaveFailingAgentSessionRepository {
         &self,
         _: releashd::test_support::integration::sessions::AcceptedActivityObservation,
         _: &str,
-    ) -> Result<(), AgentSessionRepositoryError> {
+    ) -> Result<
+        releashd::test_support::integration::sessions::SessionActivityRecording,
+        AgentSessionRepositoryError,
+    > {
         panic!("unexpected activity write")
     }
 
@@ -742,7 +745,7 @@ async fn setup_activity_stop_exclusion_with_events(
             workflow_execution_id: &workflow_execution_id,
             node_execution_id: &node_execution_id,
             session_id: &agent_session_id,
-            initial_instruction_admitted: true,
+            initial_instruction_admitted: false,
         },
     )
     .await
@@ -2068,7 +2071,7 @@ pub async fn test_会話操作_resume状態保存失敗時は起動済みprocess
     )
     .await
     .unwrap();
-    seed.observe_process_exit("agent-save-failure", Some(0), "pause-save-failure")
+    seed.observe_process_exit("agent-save-failure", None, Some(0), "pause-save-failure")
         .await
         .unwrap();
     let sessions = Arc::new(test_sessions(
@@ -2157,7 +2160,7 @@ pub async fn test_会話操作_resume_残存bindingを解放して単一launch�
         .await
         .unwrap();
     sessions
-        .observe_process_exit("agent-stale-binding", Some(0), "pause-stale-binding")
+        .observe_process_exit("agent-stale-binding", None, Some(0), "pause-stale-binding")
         .await
         .unwrap();
     *terminal.presence.lock().unwrap() = ManagedPtyPresence::ConfirmedAbsent;
@@ -2229,6 +2232,7 @@ pub async fn test_会話操作_resume_同一sessionへの並行要求はptyを�
     sessions
         .observe_process_exit(
             "agent-concurrent-resume",
+            None,
             Some(0),
             "pause-concurrent-resume",
         )
@@ -2939,7 +2943,7 @@ pub async fn test_workflowのprovider回復_同じnodeを繰り返し再開し�
     for round in 1..=2 {
         context
             .sessions
-            .observe_process_exit("workflow-agent", Some(1), &format!("exit-{round}"))
+            .observe_process_exit("workflow-agent", None, Some(1), &format!("exit-{round}"))
             .await
             .unwrap();
         *context.terminal.presence.lock().unwrap() = ManagedPtyPresence::ConfirmedAbsent;
@@ -3012,12 +3016,12 @@ pub async fn test_workflowのprovider回復_同じnodeを繰り返し再開し�
     let inputs = input.0.lock().unwrap().len();
     context
         .sessions
-        .observe_process_exit("next-agent", Some(0), "exit-next")
+        .observe_process_exit("next-agent", None, Some(0), "exit-next")
         .await
         .unwrap();
     context
         .sessions
-        .observe_process_exit("workflow-agent", Some(1), "exit-before-failure")
+        .observe_process_exit("workflow-agent", None, Some(1), "exit-before-failure")
         .await
         .unwrap();
     *context.terminal.presence.lock().unwrap() = ManagedPtyPresence::ConfirmedAbsent;

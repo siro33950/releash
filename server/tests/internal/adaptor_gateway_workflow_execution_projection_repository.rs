@@ -119,6 +119,7 @@ async fn test_隔離合成子の出力取得_保存されない成果を一度�
             &store,
             &leaf,
             &NodeFact::StopReceived(StopReceivedFact {
+                activity_after_stop: Default::default(),
                 result_summary: None,
                 token_usage: None,
             }),

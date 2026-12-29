@@ -209,14 +209,21 @@ impl WorkflowReviewAcceptanceHost {
     }
 
     pub async fn stop_implementation(&self, tree: &str, node: &RuntimeNodeExecution) {
+        let agent_session_id = self.connected_session(tree, node).await.unwrap();
+        let conversation_after_stop =
+            crate::domain::agent_session::aggregates::ConversationProgresses::default().stopped(
+                &agent_session_id,
+                None,
+                crate::domain::agent_session::BackgroundWorkAtStop::NotReported,
+            );
         let recorded = self
             .control
             .record_provider_stop(
                 ProviderExecutionTreeStopCommand {
-                    agent_session_id: self.connected_session(tree, node).await.unwrap(),
                     tree_id: tree.into(),
                     node_execution_id: node.id.to_string(),
                     binding_id: "binding".into(),
+                    conversation_after_stop,
                 },
                 &[],
             )

@@ -3,6 +3,9 @@ pub enum ProviderLifecycleInputError {
     Empty(&'static str),
     /// Codex の開始の signal に、会話の記録への参照が無い。
     MissingTranscript,
+    /// サブエージェントの通知の `agent_id` が、サブエージェントの ID として使えない
+    /// （`SubagentId::parse`）。空のとき、空白だけのとき、長さの上限を超えるときである。
+    InvalidSubagentId,
 }
 
 impl std::fmt::Display for ProviderLifecycleInputError {
@@ -12,6 +15,7 @@ impl std::fmt::Display for ProviderLifecycleInputError {
             Self::MissingTranscript => {
                 formatter.write_str("Codex session start requires transcript_ref")
             }
+            Self::InvalidSubagentId => formatter.write_str("agent_id is not a valid subagent id"),
         }
     }
 }

@@ -161,6 +161,10 @@ impl ProviderLaunchSpec {
                         format!(
                             "hooks.Stop=[{{hooks=[{{type=\"command\",command=\"{command}\"}}]}}]"
                         ),
+                        "-c".to_string(),
+                        format!(
+                            "hooks.SubagentStart=[{{hooks=[{{type=\"command\",command=\"{command}\"}}]}}]"
+                        ),
                     ],
                     environment,
                     files: Vec::new(),
@@ -261,6 +265,7 @@ fn claude_plugin_files(hook_command: &str) -> Vec<ProviderLaunchFile> {
         "hooks": {
             "SessionStart": [{"hooks": [{"type": "command", "command": hook_command}]}],
             "Stop": [{"hooks": [{"type": "command", "command": hook_command}]}],
+            "SubagentStop": [{"hooks": [{"type": "command", "command": hook_command}]}],
             "StopFailure": [{"hooks": [{"type": "command", "command": hook_command}]}],
             "UserPromptSubmit": [{"hooks": [{"type": "command", "command": hook_command}]}],
             "PreToolUse": [{"hooks": [{"type": "command", "command": hook_command}]}],

@@ -18,11 +18,12 @@ pub(crate) use repository::{
     VersionedProviderHookHealth,
 };
 pub(crate) use value_objects::{
-    ActivitySource, ArmedProviderLifecycle, IssuedProviderLifecycleCredential, ProviderKind,
-    ProviderLifecycleCapabilityHash, ProviderLifecycleEvent, ProviderLifecycleIngressResult,
-    ProviderLifecycleOutcome, ProviderLifecycleRejection, ProviderLifecycleScope,
-    ProviderLifecycleSignal, ProviderLifecycleSignalKind, ProviderLifecycleSlotId,
-    ProviderLifecycleUnavailableReason, ScopedProviderLifecycleEvent,
+    ActivitySource, ArmedProviderLifecycle, BackgroundWorkSource,
+    IssuedProviderLifecycleCredential, ProviderKind, ProviderLifecycleCapabilityHash,
+    ProviderLifecycleEvent, ProviderLifecycleIngressResult, ProviderLifecycleOutcome,
+    ProviderLifecycleRejection, ProviderLifecycleScope, ProviderLifecycleSignal,
+    ProviderLifecycleSignalKind, ProviderLifecycleSlotId, ProviderLifecycleUnavailableReason,
+    ScopedProviderLifecycleEvent,
 };
 
 mod payload;
